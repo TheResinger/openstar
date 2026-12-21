@@ -84,6 +84,9 @@ struct ModelEffect {
     duration_ms: i32,
     path: Arc<str>,
     attachment: u16,
+    /// `modelItemSlot`, `modelItemCostumeSide`.
+    item_slot: u16,
+    item_side: u8,
     /// `modelSequenceIdTarget00`, 0 for none.
     sequence: u16,
     scale: f32,
@@ -156,6 +159,11 @@ pub struct ModelPlay {
     pub path: Arc<str>,
     /// `modelAttachmentId`: the `ModelAttachment` id of the unit's point.
     pub attachment: u16,
+    /// `modelItemSlot` (`+0xd4`): the `ItemSlot` whose item model holds the point instead of the unit's own model,
+    /// 0 for none (`FUN_14071ccd0`; spec `spell-animation.md` §5).
+    pub item_slot: u16,
+    /// `modelItemCostumeSide` (`+0xd8`): which of the slot's item models, 0 the right hand's, 1 the left's.
+    pub item_side: u8,
     /// `modelSequenceIdTarget00`: the model's sequence, 0 for its birth and death (1334 and 165) when it carries
     /// both, else `Default_Stand` (150) (`FUN_14071c4e0`).
     pub sequence: u16,
@@ -277,6 +285,7 @@ impl SpellVisuals {
             (column(e, "modelAssetPath")?, column(e, "modelAttachmentId")?, column(e, "modelScale")?);
         let rotation = [column(e, "modelRotationX")?, column(e, "modelRotationY")?, column(e, "modelRotationZ")?];
         let tint = column(e, "particleDiffuseColor")?;
+        let (item_slot, item_side) = (column(e, "modelItemSlot")?, column(e, "modelItemCostumeSide")?);
         let effects: HashMap<u32, Effect> = (0..e.row_count)
             .filter(|&r| e.u32(r, prerequisite) == 0)
             .filter_map(|r| {
@@ -292,6 +301,8 @@ impl SpellVisuals {
                         duration_ms: e.u32(r, duration) as i32,
                         path: e.str(r, path).into(),
                         attachment: e.u32(r, attachment) as u16,
+                        item_slot: e.u32(r, item_slot) as u16,
+                        item_side: e.u32(r, item_side) as u8,
                         sequence: e.u32(r, targets[0]) as u16,
                         scale: e.f32(r, scale),
                         rotation: rotation.map(|c| e.f32(r, c)),
@@ -417,6 +428,8 @@ impl SpellVisuals {
                 unit,
                 path: e.path.clone(),
                 attachment: e.attachment,
+                item_slot: e.item_slot,
+                item_side: e.item_side,
                 sequence: e.sequence,
                 delay_ms,
                 event,
@@ -717,20 +730,21 @@ mod tests {
         let mut columns: Vec<(&str, ColType)> = [
             "ID", "visualType", "startDelay", "duration", "modelSequenceIdTarget00", "modelSequenceIdTarget01",
             "modelSequenceIdTarget02", "flags", "prerequisiteId", "modelAttachmentId", "particleDiffuseColor",
+            "modelItemSlot", "modelItemCostumeSide",
         ]
         .iter()
         .map(|&n| (n, ColType::U32))
         .collect();
         columns.push(("modelAssetPath", ColType::Str));
         columns.extend(["modelScale", "modelRotationX", "modelRotationY", "modelRotationZ"].map(|n| (n, ColType::F32)));
-        let row = |v: [u32; 11], path: &str, scale: f32, rotation: [f32; 3]| {
+        let row = |v: [u32; 13], path: &str, scale: f32, rotation: [f32; 3]| {
             let mut cells: Vec<Cell> = v.iter().map(|&v| Cell::W(v)).collect();
             cells.push(Cell::S(path.into()));
             cells.extend([scale, rotation[0], rotation[1], rotation[2]].map(|f| Cell::W(f.to_bits())));
             cells
         };
         let sequence = |v: [u32; 9]| {
-            let mut all = [0; 11];
+            let mut all = [0; 13];
             all[..9].copy_from_slice(&v);
             row(all, "", 0.0, [0.0; 3])
         };
@@ -744,9 +758,14 @@ mod tests {
                 sequence([13, 0, 0, 0, 1473, 0, 0, 0x1000, 0]),
                 sequence([14, 7, 0, 0, 0, 0, 0, 0, 0]),
                 sequence([15, 0, 0, 0, 115, 0, 0, 0, 9]),
-                row([16, 5, 0, 0, 150, 0, 0, 0x14, 0, 180, 0xFF00_FF00], r"Art\FX\Shield.m3", 1.2, [90.0, 0.0, 0.0]),
+                row(
+                    [16, 5, 0, 0, 150, 0, 0, 0x14, 0, 180, 0xFF00_FF00, 20, 1],
+                    r"Art\FX\Shield.m3",
+                    1.2,
+                    [90.0, 0.0, 0.0],
+                ),
                 // A model with no path plays nothing.
-                row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180, 0], "", 1.0, [0.0; 3]),
+                row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180, 0, 0, 0], "", 1.0, [0.0; 3]),
             ],
         );
         let mut columns: Vec<(&str, ColType)> = [
@@ -836,6 +855,8 @@ mod tests {
             unit: 8,
             path: r"Art\FX\Shield.m3".into(),
             attachment: 180,
+            item_slot: 20,
+            item_side: 1,
             sequence: 150,
             delay_ms: 30,
             event: 0,

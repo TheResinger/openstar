@@ -8,9 +8,13 @@
 //! time, moves and retires its particles, then spawns new ones. [`EmitterSim::particles`] is laid out as the client's
 //! particle array (`0x1C` bytes each), which is also the vertex shader's instance stream.
 //!
-//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), the mesh and attachment-path
-//! shapes (8..12), force fields (header slot `0x308`), the world's wind, the ground snap, the LOD and particle quality
-//! scale on the spawn rate, the base acceleration (object `+0x70`) and the depth sort, which needs the camera.
+//! The mesh shapes (8..11) spawn on a [`SpawnMesh`] as posed this frame ([`MeshPose`]): the effect model's own or the
+//! unit it is attached to. The attachment path (12) spawns along the weapon-trail points of the model the effect is
+//! attached to ([`Trail`]).
+//!
+//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), force fields (header slot
+//! `0x308`), the world's wind, the ground snap, the LOD and particle quality scale on the spawn rate, the base
+//! acceleration (object `+0x70`) and the depth sort, which needs the camera.
 
 use std::f32::consts::TAU;
 
@@ -32,6 +36,55 @@ const FLAG_FLY_TO_TARGET: u32 = 0x1;
 const FLAG_TARGET_TRACK: u32 = 0x2;
 /// `+0x0A`: spread a burst evenly over the shape.
 const SHAPE_FLAG_STEPPED: u16 = 0x1;
+/// `+0x0A`: a mesh shape keeps only the particles inside the shape's box (§6).
+const SHAPE_FLAG_BOX: u16 = 0x2;
+/// `+0x0A`: a mesh shape spawns only on the submeshes of `geoset_keys` (§6.1).
+const SHAPE_FLAG_GEOSETS: u16 = 0x4;
+/// The shape that spawns along the parent's weapon-trail points (§6.2).
+const SHAPE_TRAIL: u16 = 12;
+
+/// The `ModelAttachment` points shape 12 runs through, in order (`DAT_140af1508`): `WEAPONTRAIL_1..4`.
+pub const TRAIL_POINTS: [u16; 4] = [27, 28, 29, 30];
+/// `WEAPONTRAIL_CENTER`: the point its particles move out from.
+pub const TRAIL_CENTER: u16 = 31;
+
+/// The weapon-trail points of the model an effect is attached to, in the world, as posed this frame: those of
+/// [`TRAIL_POINTS`] and [`TRAIL_CENTER`] the model carries (the parent's vtable `+0x350` / `+0x358`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Trail {
+    pub points: [Option<Vec3>; 4],
+    pub center: Option<Vec3>,
+}
+
+/// Shape 12's path, as the emitter's update builds it when its parent changes (`FUN_140314d80`): the trail points up
+/// to the first the parent lacks, as they stood then (object `+0x20`, count `+0x18`), and the running length to each
+/// over the whole (`+0x3DC`; 0 for the first).
+#[derive(Debug, Clone, PartialEq)]
+struct TrailPath {
+    points: Vec<Vec3>,
+    lengths: Vec<f32>,
+}
+
+impl TrailPath {
+    /// `None` when the parent has not even the first point: the client then leaves its path as it was.
+    fn new(trail: &Trail) -> Option<TrailPath> {
+        let points: Vec<Vec3> = trail.points.iter().map_while(|p| *p).collect();
+        if points.is_empty() {
+            return None;
+        }
+        let mut total = 0.0;
+        let mut lengths = vec![0.0];
+        for w in points.windows(2) {
+            total += (w[1] - w[0]).length();
+            lengths.push(total);
+        }
+        // A path of no length divides by zero as the client's does: its lengths are NaN and nothing spawns on it.
+        for l in &mut lengths {
+            *l /= total;
+        }
+        Some(TrailPath { points, lengths })
+    }
+}
 
 /// One particle, laid out as the client's (`0x1C` bytes, the vertex shader's instance stream: `POSITION`, `NORMAL`,
 /// `TEXCOORD0`).
@@ -81,6 +134,243 @@ pub struct Frame<'a> {
     /// The instance's motion scalar that term divides by (instance vtable `+0x58`, `[unproven]` meaning); the term is
     /// skipped while it is not positive.
     pub model_speed: f32,
+    /// The effect model's own mesh, for shapes 8 and 9.
+    pub own: Option<MeshPose<'a>>,
+    /// The mesh of the model the effect is attached to (instance `+0x4C0`), for shapes 10 and 11; they use the own
+    /// mesh without one.
+    pub parent: Option<MeshPose<'a>>,
+    /// The weapon-trail points of the model the effect is attached to, for shape 12; `None` without that model.
+    pub trail: Option<&'a Trail>,
+}
+
+/// A model's mesh as the mesh spawn shapes read it (`FUN_14032da00`, §6): its vertices, their skin, its triangles and
+/// the geometry record's spawn tables ([`openstar_vfs::m3::SpawnTables`]), in the model's space.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnMesh {
+    positions: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    bones: Vec<[u16; 4]>,
+    /// All zero for a model with no skeleton: its vertices are not skinned.
+    weights: Vec<[f32; 4]>,
+    /// Relative to their submesh's first vertex.
+    indices: Vec<u32>,
+    /// Per submesh, its first index and first vertex.
+    submeshes: Vec<(u32, u32)>,
+    /// Per submesh, its vertex count and the geoset key a geoset-limited shape matches it by: `None` when it has no
+    /// geoset with a key, or its header slot `0x0F0` record is missing or has bit 4 (`FUN_14032f130`).
+    limits: Vec<(u32, Option<u16>)>,
+    tables: openstar_vfs::m3::SpawnTables,
+}
+
+/// An emitter's tables for spawning only on the submeshes of its geosets (shape flag 4, `FUN_14032f130`): per
+/// submesh, the area (object `+0x400`) and the vertices (object `+0x3F0`) of the kept ones before it, then their
+/// totals.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Limited {
+    area: Vec<f32>,
+    vertices: Vec<u32>,
+}
+
+impl SpawnMesh {
+    /// `None` for a model with no mesh, or whose spawn tables do not cover its submeshes.
+    pub fn new(model: &openstar_vfs::m3::Model) -> Option<SpawnMesh> {
+        let t = &model.spawn;
+        let n = model.submeshes.len();
+        if model.vertices.is_empty() || n == 0 || t.first_vertex.len() <= n || t.first_triangle.len() <= n {
+            return None;
+        }
+        let skinned = !model.bones.is_empty();
+        let v = &model.vertices;
+        Some(SpawnMesh {
+            positions: v.iter().map(|v| Vec3::from(v.position)).collect(),
+            normals: v.iter().map(|v| Vec3::from(v.normal)).collect(),
+            bones: v.iter().map(|v| v.bone_indices).collect(),
+            weights: v.iter().map(|v| if skinned { v.bone_weights } else { [0.0; 4] }).collect(),
+            indices: model.indices.clone(),
+            submeshes: model.submeshes.iter().map(|s| (s.start_index, s.start_vertex)).collect(),
+            limits: model.submeshes.iter().map(|s| (s.vertex_count, limit_key(model, s))).collect(),
+            tables: t.clone(),
+        })
+    }
+
+    /// The tables of an emitter limited to the geosets with `keys` (`FUN_14032f130`). A submesh is kept when its key
+    /// is one of them; its area is its share of the running areas.
+    fn limited(&self, keys: &[u32; 4]) -> Limited {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(0.0);
+        let (mut a, mut v) = (0.0f32, 0u32);
+        let mut out = Limited::default();
+        for (s, &(count, key)) in self.limits.iter().enumerate() {
+            out.area.push(a);
+            out.vertices.push(v);
+            if key.is_some_and(|k| keys.contains(&u32::from(k))) {
+                a += area(t.first_triangle[s + 1] as usize) - area(t.first_triangle[s] as usize);
+                v += count;
+            }
+        }
+        out.area.push(a);
+        out.vertices.push(v);
+        out
+    }
+
+    /// The submesh and its triangle (from 0) a draw `r` in `[0, total)` lands on with `limited`'s areas, `None` when
+    /// the submesh's share is below `1e-5`. The draw is moved into the submesh's running areas, from its second
+    /// triangle's, and rounded to a half float twice as the client's is.
+    fn limited_triangle_at(&self, limited: &Limited, r: f32) -> Option<(usize, usize)> {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(f32::MAX);
+        let c = &limited.area;
+        let k = first_failing(1, self.submeshes.len(), |k| c[k] <= r);
+        let share = c[k] - c[k - 1];
+        if share < 1e-5 {
+            return None;
+        }
+        let (start, end) = (t.first_triangle[k - 1] as usize, t.first_triangle[k] as usize);
+        let from = area(start + 1);
+        let half = |v: f32| f16_to_f32(f32_to_f16(v));
+        let r = half(half((area(end) - from) * ((r - c[k - 1]) / share)) + from);
+        Some((k - 1, first_failing(start + 1, end, |j| area(j) <= r) - start - 1))
+    }
+
+    /// The vertex a draw `v` of `limited`'s vertices takes, as [`SpawnMesh::vertex_for`] over its counts.
+    fn limited_vertex_for(&self, limited: &Limited, v: u32) -> Option<usize> {
+        let c = &limited.vertices;
+        let k = first_failing(1, self.submeshes.len(), |k| c[k] <= v);
+        usize::try_from(i64::from(self.submeshes[k - 1].1) - i64::from(c[k - 1]) + i64::from(v)).ok()
+    }
+
+    /// The submesh and its triangle (from 0) a draw `r` in `[0, 1)` lands on: the last submesh whose first running
+    /// area is at most `r`, then the first of its triangles whose running area passes `r` (or its last).
+    fn triangle_at(&self, r: f32) -> (usize, usize) {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(f32::MAX);
+        let first = |s: usize| t.first_triangle[s] as usize;
+        let k = first_failing(1, self.submeshes.len(), |k| area(first(k)) <= r);
+        let start = first(k - 1);
+        (k - 1, first_failing(start + 1, first(k), |j| area(j) <= r) - start - 1)
+    }
+
+    /// The vertex a draw `v` of the counted ones takes: the submesh it falls in by the vertices before each, at `v`'s
+    /// place in it. A submesh the tables skip (no spawns on it) adds nothing to the count.
+    fn vertex_for(&self, v: u32) -> Option<usize> {
+        let t = &self.tables;
+        let k = first_failing(1, self.submeshes.len(), |k| t.first_vertex[k] <= v);
+        usize::try_from(i64::from(self.submeshes[k - 1].1) - i64::from(t.first_vertex[k - 1]) + i64::from(v)).ok()
+    }
+}
+
+/// The geoset key submesh `s` is matched by in geoset-limited spawning (`FUN_14032f130`): its geoset's key (the low
+/// half of its `geoset_lut` entry) when that is not 0 and its header slot `0x0F0` record exists without bit 4.
+fn limit_key(model: &openstar_vfs::m3::Model, s: &openstar_vfs::m3::Submesh) -> Option<u16> {
+    let key = model.geoset_lut.get(usize::from(s.geoset_id)).map(|&e| e as u16).filter(|&k| k != 0)?;
+    let flags = model.flags_0f0.get(usize::from(s.field_18))?;
+    (flags & 4 == 0).then_some(key)
+}
+
+/// A [`SpawnMesh`] as posed this frame: `skin` holds the skinning matrices its vertices' bones index (to the model's
+/// space), `world` places the model in the world.
+#[derive(Debug, Clone, Copy)]
+pub struct MeshPose<'a> {
+    pub mesh: &'a SpawnMesh,
+    pub skin: &'a [Mat4],
+    pub world: Mat4,
+}
+
+impl MeshPose<'_> {
+    /// Vertex `v`'s skinning matrix: its bones' matrices by their weights, up to the first zero weight. A vertex with
+    /// no weights is not skinned (`FUN_14032da00`).
+    fn skin_matrix(&self, v: usize) -> Mat4 {
+        let (b, w) = (self.mesh.bones[v], self.mesh.weights[v]);
+        if w == [0.0; 4] {
+            return Mat4::IDENTITY;
+        }
+        let bone = |i: usize| self.skin.get(usize::from(b[i])).copied().unwrap_or(Mat4::IDENTITY);
+        let mut m = bone(0) * w[0];
+        for (i, &weight) in w.iter().enumerate().skip(1) {
+            if weight == 0.0 {
+                break;
+            }
+            m += bone(i) * weight;
+        }
+        m
+    }
+
+    /// Vertex `v` skinned: its position and normal in the model's space.
+    fn vertex_at(&self, v: usize) -> Option<(Vec3, Vec3)> {
+        let p = *self.mesh.positions.get(v)?;
+        let m = self.skin_matrix(v);
+        Some((m.transform_point3(p), m.transform_vector3(self.mesh.normals[v])))
+    }
+
+    /// Shapes 8 and 10: a point on a triangle picked by area. A draw in `[0, 1)` finds the submesh, then the triangle
+    /// in it, by the running areas; two more weigh its corners `(a, b, 1 − a − b)`, not folded back into the triangle.
+    fn surface(&self, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
+        if self.mesh.tables.area.is_empty() {
+            return None;
+        }
+        let (submesh, triangle) = self.mesh.triangle_at(rng.range(0.0, 1.0));
+        self.on_triangle(rng, submesh, triangle)
+    }
+
+    /// Shapes 8 and 10 limited to geosets: as [`MeshPose::surface`], the draw in `[0, total)` over `limited`'s areas.
+    fn limited_surface(&self, rng: &mut Rng, limited: &Limited) -> Option<(Vec3, Vec3)> {
+        let total = *limited.area.last()?;
+        if total == 0.0 {
+            return None;
+        }
+        let (submesh, triangle) = self.mesh.limited_triangle_at(limited, rng.range(0.0, total))?;
+        self.on_triangle(rng, submesh, triangle)
+    }
+
+    /// A point on `submesh`'s `triangle`, its corners weighed by two draws.
+    fn on_triangle(&self, rng: &mut Rng, submesh: usize, triangle: usize) -> Option<(Vec3, Vec3)> {
+        let mesh = self.mesh;
+        let (first_index, first_vertex) = mesh.submeshes[submesh];
+        let base = triangle * 3 + first_index as usize;
+        let mut corners = [(Vec3::ZERO, Vec3::ZERO); 3];
+        for (c, corner) in corners.iter_mut().enumerate() {
+            let v = *mesh.indices.get(base + c)? + first_vertex;
+            let (p, n) = self.vertex_at(v as usize)?;
+            *corner = (p, n.normalize_or_zero());
+        }
+        let (a, b) = (rng.range(0.0, 1.0), rng.range(0.0, 1.0));
+        let weights = [a, b, 1.0 - a - b];
+        let weighed = corners.iter().zip(weights);
+        Some(weighed.fold((Vec3::ZERO, Vec3::ZERO), |(p, n), (&(cp, cn), w)| (p + cp * w, n + cn * w)))
+    }
+
+    /// Shapes 9 and 11: a vertex drawn from those of the submeshes the tables count (geometry `+0x90`, their total),
+    /// found in its submesh by the vertices before each.
+    fn vertex(&self, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
+        let total = self.mesh.tables.first_vertex.last().copied().unwrap_or(0);
+        if total == 0 {
+            return None;
+        }
+        self.vertex_at(self.mesh.vertex_for(rng.randi(0, total - 1))?)
+    }
+
+    /// Shapes 9 and 11 limited to geosets: a vertex drawn from `limited`'s.
+    fn limited_vertex(&self, rng: &mut Rng, limited: &Limited) -> Option<(Vec3, Vec3)> {
+        let total = *limited.vertices.last()?;
+        if total == 0 {
+            return None;
+        }
+        self.vertex_at(self.mesh.limited_vertex_for(limited, rng.randi(0, total - 1))?)
+    }
+}
+
+/// The first index in `lo..hi` where `passes` fails, `hi` if none does, for `passes` true then false over the range:
+/// the client's binary searches over the spawn tables.
+fn first_failing(mut lo: usize, mut hi: usize, passes: impl Fn(usize) -> bool) -> usize {
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if passes(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 /// One effect's CPU emitter.
@@ -99,6 +389,11 @@ pub struct EmitterSim {
     /// The 32 random variations the particles pick from by `counter mod 32` (§9.1).
     variations: [Variation; VARIATIONS],
     rng: Rng,
+    /// The geoset-limited tables (shape flag 4) and the mesh they were built for, by address: the client builds them
+    /// when the emitter is made and again when its model is attached or detached (`FUN_14032f130`).
+    limited: Option<(usize, Limited)>,
+    /// Shape 12's path, and how many points it was built from (§6.2).
+    trail: Option<TrailPath>,
 }
 
 impl EmitterSim {
@@ -123,6 +418,8 @@ impl EmitterSim {
             bounds: None,
             variations,
             rng,
+            limited: None,
+            trail: None,
         })
     }
 
@@ -235,6 +532,15 @@ impl EmitterSim {
             }
         }
 
+        // The client rebuilds the path when the parent model changes. **PROVISIONAL**: a host passes no model identity,
+        // so ours is rebuilt when the number of points the parent carries changes.
+        if let Some(trail) = frame.trail.filter(|_| emitter.shape == SHAPE_TRAIL) {
+            let count = trail.points.iter().take_while(|p| p.is_some()).count();
+            if self.trail.as_ref().is_none_or(|t| t.points.len() != count) {
+                self.trail = TrailPath::new(trail).or(self.trail.take());
+            }
+        }
+
         let on = sample_u8(&effect.enabled, frame.time_ms) != 0;
         if on {
             self.spawn(emitter, &p, &ctx, frame, origin, rotation, dt);
@@ -292,10 +598,14 @@ impl EmitterSim {
         let smear = self.prev_origin.map_or(Vec3::ZERO, |prev| (prev - origin) / count as f32);
 
         for i in 0..count {
-            let offset = smear * (count - i - 1) as f32;
-            let Some(local) = self.shape_position(e, p, &batch, i, count) else { continue };
-            let position = frame.bone.transform_point3(local) + offset;
-            let velocity = self.birth_velocity(e, p, ctx, rotation, local, position);
+            let Some((position, outward)) = self.shape_position(e, p, &batch, frame, i, count) else { continue };
+            // The mesh and trail shapes' particles are not spread along the path.
+            let position = if (8..=SHAPE_TRAIL).contains(&e.shape) {
+                position
+            } else {
+                position + smear * (count - i - 1) as f32
+            };
+            let velocity = self.birth_velocity(e, p, ctx, rotation, outward, position);
             let life = self.rng.randi(p.lifetime[0], p.lifetime[1]).min(MAX_LIFE_MS) as i16;
             let size = self.rng.range(p.size[0], p.size[1]).min(MAX_SIZE);
             self.particles.push(Particle {
@@ -310,8 +620,89 @@ impl EmitterSim {
         }
     }
 
-    /// Where shape `+0x08` puts particle `i` of `count`, in the bone's frame (`FUN_14032da00`, §6).
-    fn shape_position(&mut self, e: &Emitter, p: &Params, batch: &Batch, i: u32, count: u32) -> Option<Vec3> {
+    /// Where shape `+0x08` puts particle `i` of `count` in the world, and the outward direction in the bone's frame
+    /// (`FUN_14032da00`, §6).
+    #[allow(clippy::too_many_arguments)]
+    fn shape_position(
+        &mut self,
+        e: &Emitter,
+        p: &Params,
+        batch: &Batch,
+        frame: &Frame,
+        i: u32,
+        count: u32,
+    ) -> Option<(Vec3, Vec3)> {
+        if (8..=11).contains(&e.shape) {
+            return self.mesh_position(e, p, frame);
+        }
+        if e.shape == SHAPE_TRAIL {
+            return self.trail_position(frame);
+        }
+        let local = self.local_position(e, p, batch, i, count)?;
+        Some((frame.bone.transform_point3(local), local.normalize_or_zero()))
+    }
+
+    /// Shapes 8..11: a point of the own (8, 9) or parent (10, 11) model's mesh, posed, in the world, and its normal in
+    /// the bone's frame. With shape flag 2 a point outside the box the shape's six values bound in the bone's frame
+    /// (`[p0, p1) × [p2, p3) × [p4, p5)`) spawns nothing.
+    fn mesh_position(&mut self, e: &Emitter, p: &Params, frame: &Frame) -> Option<(Vec3, Vec3)> {
+        let pose = if e.shape >= 10 { frame.parent.or(frame.own) } else { frame.own }?;
+        let surface = e.shape.is_multiple_of(2);
+        let (at, normal) = if e.shape_flags & SHAPE_FLAG_GEOSETS != 0 {
+            let id = std::ptr::from_ref(pose.mesh) as usize;
+            if self.limited.as_ref().is_none_or(|(at, _)| *at != id) {
+                self.limited = Some((id, pose.mesh.limited(&e.geoset_keys)));
+            }
+            let (_, limited) = self.limited.as_ref()?;
+            if surface { pose.limited_surface(&mut self.rng, limited) } else { pose.limited_vertex(&mut self.rng, limited) }
+        } else if surface {
+            pose.surface(&mut self.rng)
+        } else {
+            pose.vertex(&mut self.rng)
+        }?;
+        let at = pose.world.transform_point3(at);
+        let to_bone = frame.bone.inverse();
+        if e.shape_flags & SHAPE_FLAG_BOX != 0 {
+            let (l, s) = (to_bone.transform_point3(at), &p.shape);
+            let inside = |v: f32, lo: f32, hi: f32| lo <= v && v < hi;
+            if !(inside(l.x, s[0], s[1]) && inside(l.y, s[2], s[3]) && inside(l.z, s[4], s[5])) {
+                return None;
+            }
+        }
+        Some((at, to_bone.transform_vector3(pose.world.transform_vector3(normal)).normalize_or_zero()))
+    }
+
+    /// Shape 12 (§6.2): a point drawn along the parent's trail path, at the same share of its length on the live
+    /// points, and the direction from the parent's trail centre (else the path's first point as built) to it in the
+    /// bone's frame. Needs a parent and a path of two points at least.
+    fn trail_position(&mut self, frame: &Frame) -> Option<(Vec3, Vec3)> {
+        let trail = frame.trail?;
+        let path = self.trail.as_ref().filter(|t| t.points.len() >= 2)?;
+        let r = self.rng.range(0.0, 1.0);
+        let l = &path.lengths;
+        // The first segment whose end reaches r, else the last; with NaN lengths the first.
+        let mut i = 0;
+        while i < l.len() - 2 && l[i + 1] <= r && r != l[i + 1] {
+            i += 1;
+        }
+        let span = l[i + 1] - l[i];
+        let at = if span == 0.0 {
+            path.points[i]
+        } else {
+            // The live points; a point the parent no longer carries reads as the origin (**PROVISIONAL**).
+            let (a, b) = (trail.points[i].unwrap_or(Vec3::ZERO), trail.points[i + 1].unwrap_or(Vec3::ZERO));
+            a.lerp(b, (r - l[i]) / span)
+        };
+        // The client's NaN would reach the particle; ours spawns nothing instead.
+        if !at.is_finite() {
+            return None;
+        }
+        let from = trail.center.unwrap_or(path.points[0]);
+        Some((at, frame.bone.inverse().transform_vector3(at - from).normalize_or_zero()))
+    }
+
+    /// Shapes 0..6: the position in the bone's frame.
+    fn local_position(&mut self, e: &Emitter, p: &Params, batch: &Batch, i: u32, count: u32) -> Option<Vec3> {
         let stepped = e.shape_flags & SHAPE_FLAG_STEPPED != 0;
         let s = &p.shape;
         let half = |rng: &mut Rng, v: f32| rng.range(v * -0.5, v * 0.5);
@@ -339,18 +730,25 @@ impl EmitterSim {
                 }
                 d.normalize() * self.rng.range(s[0], s[1])
             }
-            // 8..11 spawn on the model's mesh and 12 along the parent's attachment points: not built yet.
             _ => return None,
         })
     }
 
-    /// The velocity a particle is born with (§7.1 step 4).
-    fn birth_velocity(&mut self, e: &Emitter, p: &Params, ctx: &StepContext, rotation: Mat3, local: Vec3, at: Vec3) -> Vec3 {
+    /// The velocity a particle is born with (§7.1 step 4); `outward` is the radial direction in the bone's frame.
+    fn birth_velocity(
+        &mut self,
+        e: &Emitter,
+        p: &Params,
+        ctx: &StepContext,
+        rotation: Mat3,
+        outward: Vec3,
+        at: Vec3,
+    ) -> Vec3 {
         let v = if e.flags & FLAG_FLY_TO_TARGET != 0 {
             (ctx.target - at).normalize_or_zero() * p.speed
         } else {
             let along = cone(&mut self.rng, p.direction, p.cone);
-            let radial = cone(&mut self.rng, local.normalize_or_zero(), p.radial_cone);
+            let radial = cone(&mut self.rng, outward, p.radial_cone);
             rotation * (radial * p.radial_speed + along * p.speed) + cone(&mut self.rng, p.extra_velocity, p.cone)
         };
         v * self.rng.range(p.speed_scale[0], p.speed_scale[1])
@@ -457,6 +855,12 @@ pub struct FxModel {
     model: openstar_vfs::m3::Model,
     /// The model's textures, decoded, by index; `None` where one is not used or does not load.
     textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Texture>)>>,
+    /// The model's mesh, kept when an emitter spawns on a mesh (shapes 8..11: 10 and 11 fall back to it).
+    mesh: Option<SpawnMesh>,
+    /// The bones' inverse bind matrices, which make their posed matrices skinning ones.
+    inverse_bind: Vec<Mat4>,
+    /// The textures of the model's own mesh, decoded, when it has one to draw ([`FxModel::decode_mesh_textures`]).
+    mesh_textures: Option<crate::world::DecodedTextures>,
 }
 
 /// One play's emitters.
@@ -492,7 +896,61 @@ impl FxModel {
                 }
             })
             .collect();
-        Ok(FxModel { model, textures })
+        let on_mesh = model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| (8..=11).contains(&e.shape)));
+        let mesh = if on_mesh { SpawnMesh::new(&model) } else { None };
+        let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
+        Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None })
+    }
+
+    /// The model.
+    pub fn model(&self) -> &openstar_vfs::m3::Model {
+        &self.model
+    }
+
+    /// Whether the model has triangles of its own to draw, besides its particles.
+    pub fn has_mesh(&self) -> bool {
+        self.model.submeshes.iter().any(|s| s.index_count >= 3)
+    }
+
+    /// Decode the textures of the model's own mesh, when it has one. Heavy: off the render thread.
+    pub fn decode_mesh_textures(&mut self, fs: std::sync::Arc<openstar_vfs::FileSystem>) {
+        if self.has_mesh() {
+            self.mesh_textures = Some(crate::world::DecodedTextures::decode_all(fs, std::slice::from_ref(&self.model)));
+        }
+    }
+
+    /// The textures of the model's own mesh, `None` before [`FxModel::decode_mesh_textures`] or without a mesh.
+    pub fn mesh_textures(&self) -> Option<&crate::world::DecodedTextures> {
+        self.mesh_textures.as_ref()
+    }
+
+    /// What each submesh is drawn with, with the instance's sequences at `layers` (oldest first, the main one last),
+    /// from the render state it takes ([`render_states`], [`StateValue::draw`]): `None` for one not drawn. `tint` is
+    /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own; `root` the
+    /// state the records without a parent build on ([`render_states`]).
+    pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
+        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
+        let states = render_states(&self.model.render_states, At { main, layers }, tint, root);
+        let default = StateValue::DEFAULT;
+        self.model
+            .submeshes
+            .iter()
+            .map(|s| {
+                let blend = s.material.and_then(|m| self.model.materials.get(m)).map_or(0, |m| m.blend);
+                states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)
+            })
+            .collect()
+    }
+
+    /// Whether an emitter spawns on the mesh of the model the effect is attached to (shapes 10 and 11).
+    pub fn wants_parent(&self) -> bool {
+        self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| matches!(e.shape, 10 | 11)))
+    }
+
+    /// Whether an emitter spawns along the weapon-trail points of the model the effect is attached to (shape 12).
+    pub fn wants_trail(&self) -> bool {
+        self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| e.shape == SHAPE_TRAIL))
     }
 
     /// Fresh emitters for one play, drawn from `seed`.
@@ -525,10 +983,27 @@ impl FxModel {
 
     /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
     /// the model placed at `world`. The bones, which carry the emitters, are posed from every layer as a unit's are.
-    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4) {
-        let Some(&(time_ms, _)) = layers.last() else { return };
+    /// `parent` is the posed mesh of the model the effect is attached to, for the shapes that spawn on it, and `trail`
+    /// that model's weapon-trail points. Returns the bones' skinning matrices when the model has a mesh (to draw or
+    /// to spawn on), else none.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance(
+        &self,
+        sims: &mut FxSims,
+        dt_ms: f32,
+        layers: &[Layer],
+        world: Mat4,
+        parent: Option<MeshPose>,
+        trail: Option<&Trail>,
+    ) -> Vec<Mat4> {
+        let Some(&(time_ms, _)) = layers.last() else { return Vec::new() };
         let poses = layers.iter().map(|&(t, w)| (t as f32, w));
         let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
+        let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
+            true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
+            false => Vec::new(),
+        };
+        let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
             let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
@@ -539,9 +1014,13 @@ impl FxModel {
                 layers,
                 model_motion: Vec3::ZERO,
                 model_speed: 0.0,
+                own,
+                parent,
+                trail,
             };
             sim.update(effect, &frame);
         }
+        skin
     }
 
     /// The emitters of `sims` to draw, with the instance's playing sequences at `layers` (their model times and
@@ -569,7 +1048,8 @@ impl FxModel {
 /// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
 /// over and over, with a second's pause between, so that its emitters' switches turn on again each time.
 pub struct FxInstance {
-    fx: FxModel,
+    path: std::sync::Arc<str>,
+    fx: std::sync::Arc<FxModel>,
     sims: FxSims,
     /// The first sequence's window of the animation timeline, ms.
     window: (u32, u32),
@@ -577,18 +1057,24 @@ pub struct FxInstance {
     clock_ms: f32,
     time_ms: u32,
     scale: f32,
+    /// Where it stands and its bones' skinning matrices, for its own mesh.
+    world: Mat4,
+    skin: Vec<Mat4>,
 }
 
 /// The pause between an [`FxInstance`]'s loops, ms.
 const FX_PAUSE_MS: u32 = 1000;
 
 impl FxInstance {
-    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxInstance> {
-        let fx = FxModel::load(fs, path)?;
+    pub fn load(fs: &std::sync::Arc<openstar_vfs::FileSystem>, path: &str) -> anyhow::Result<FxInstance> {
+        let mut fx = FxModel::load(fs, path)?;
+        fx.decode_mesh_textures(fs.clone());
         let sims = fx.sims(0x9E37_79B9_7F4A_7C15);
         let window = fx.first_window();
         log::info!("particles: {path}: {} of {} effects simulated", sims.len(), fx.model.effects.len());
-        Ok(FxInstance { fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0 })
+        let (world, skin) = (Mat4::IDENTITY, Vec::new());
+        let (path, fx) = (path.into(), fx.into());
+        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0, world, skin })
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
@@ -600,13 +1086,191 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None, None);
+        self.world = world;
+    }
+
+    /// This frame's mesh of the model to draw, `None` for a model without one.
+    pub fn mesh_draw(&self) -> Option<crate::scene::EffectMeshDraw> {
+        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw {
+            id: u64::MAX,
+            path: self.path.clone(),
+            fx: self.fx.clone(),
+            world: self.world,
+            skin: self.skin.clone(),
+            states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT, StateValue::DEFAULT),
+        })
     }
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
         self.fx.draws(&self.sims, &[(self.time_ms, 1.0)], self.scale, crate::scene::NO_TINT)
     }
+}
+
+/// A model instance's render state as evaluated for a frame (`FUN_140300fd0`, the instance's `+0x1f0` states, `0x60`
+/// bytes each), the parts the forward pass reads (`FUN_1403283c0`, `spec/rules/spell-animation.md` §5.1). The
+/// deferred passes' `[10]`, `[11]`, `[14]`, `[15]` and `[12]` are not kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateValue {
+    /// `[0..4]`: the colour, R, G, B, A.
+    pub colour: glam::Vec4,
+    /// `[4..8]`: the added colour.
+    pub add: glam::Vec4,
+    /// `[8]`: the opacity.
+    pub opacity: f32,
+    /// `[9]`: the distortion pass's strength (`ModelPS` `cb2[1].z`).
+    pub value_9: f32,
+    /// `[13]` (`u16`): whether it is shown.
+    pub visible: bool,
+    /// `[16..20]`: the rim colour, premultiplied by its strength, and the strength.
+    pub rim: glam::Vec4,
+    /// `[20]`: the rim's exponent.
+    pub rim_power: f32,
+}
+
+/// What a submesh of an effect model is drawn with from its render state ([`StateValue::draw`]): the forward
+/// `ModelPS`'s per-draw values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectSubmesh {
+    /// The colour's R, G, B and the opacity, which multiply the lit colour and the alpha.
+    pub tint: [f32; 4],
+    /// Added to the emissive colour (`cb2[3]`).
+    pub add: [f32; 3],
+    /// The rim's colour and strength (`cb2[9]`).
+    pub rim: [f32; 4],
+    /// The rim's exponent (`cb2[10].x`).
+    pub rim_power: f32,
+}
+
+impl StateValue {
+    /// The instance's own state the records without a parent build on (instance `+0x190`): its colour and frame
+    /// parameters, white, opaque and shown for an effect. A model of its own takes the frame parameters of the static
+    /// block `DAT_140dc0cf0` (`FUN_140300dd0`: `[9]`, the rim and its exponent 0) over the constructor's instance
+    /// values (`FUN_1402f22e0`: `+0xcc` 0, `+0xc8` 1, colour 1, add 0), which is this. A model held at an attachment
+    /// point takes its parent's state on that point's bone instead (bone `+0x06`, `FUN_140305b60`): with the default
+    /// instance values that state is the root as it stands, `[9]` being `0 ⊕ p = p` and the added colour `p + 0`.
+    pub const DEFAULT: StateValue = StateValue {
+        colour: glam::Vec4::ONE,
+        add: glam::Vec4::ZERO,
+        opacity: 1.0,
+        value_9: 0.0,
+        visible: true,
+        rim: glam::Vec4::ZERO,
+        rim_power: 0.0,
+    };
+
+    /// The tint a submesh taking this state is drawn with, `None` when it is not drawn: `FUN_140310f70` leaves out a
+    /// submesh whose state is hidden or has both `[8]` and `[9]` zero. In the forward `ModelPS` the colour's R, G, B
+    /// multiply the lit colour (`cb2[6]` / `cb2[7]`, their `.w` never read) and the opacity the alpha (the instance
+    /// row the vertex shader passes as `v6.x`); the tint does both. Its alpha multiplies the layer opacity before
+    /// the client's alpha floor rather than after, which differs only for blends 0 and 1. The distortion `[9]` is
+    /// drawn by a pass not built yet.
+    pub fn tint(&self) -> Option<[f32; 4]> {
+        if !self.visible || (self.opacity == 0.0 && self.value_9 == 0.0) {
+            return None;
+        }
+        let c = self.colour;
+        Some([c.x, c.y, c.z, self.opacity])
+    }
+
+    /// What a submesh whose material has blend `blend` is drawn with ([`StateValue::tint`] for whether it is): the
+    /// per-draw constants `FUN_1403283c0` builds from the state. The added colour is zeroed for blends 3 to 6; the
+    /// rim colour is unpremultiplied, `[16..19] / ([19] + 1e-5)`, and its exponent is `[20] + 1e-5`.
+    pub fn draw(&self, blend: u32) -> Option<EffectSubmesh> {
+        let tint = self.tint()?;
+        let add = if (3..=6).contains(&blend) { [0.0; 3] } else { self.add.truncate().to_array() };
+        let strength = self.rim.w;
+        let rim = (self.rim.truncate() / (strength + 1e-5)).extend(strength).to_array();
+        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5 })
+    }
+}
+
+/// Evaluate a model's render states with the instance's sequences `at` (`FUN_140300fd0`), each over its parent's (or
+/// over `root` when its parent is one past the records, the instance's own: [`StateValue::DEFAULT`] for a model of its
+/// own, the state of the parent's bone for one held at an attachment point, [`StateValue::DEFAULT`]'s doc):
+/// - the colour track (`+0x08`) multiplies the parent's colour, unless the instance has a tint, whose colour replaces
+///   it (`instance + 0x110` set, the colour at `+0x100`);
+/// - the opacity track (`+0x38`) multiplies the parent's opacity, unless that is already 0;
+/// - the `+0x50` track `a` makes `[9]` `a + b − ab` over the parent's `b`;
+/// - the visibility track (`+0x80`, stepped) hides it when 0, and it is hidden with its parent.
+///
+/// A record without a track takes its parent's value. The client evaluates the records in order, so one whose parent
+/// comes after it reads that parent's value from the frame before; this reads `root` instead.
+pub fn render_states(
+    records: &[openstar_vfs::m3::RenderState],
+    at: At,
+    tint: Option<glam::Vec4>,
+    root: StateValue,
+) -> Vec<StateValue> {
+    let mut out: Vec<StateValue> = Vec::with_capacity(records.len());
+    for r in records {
+        let parent = out.get(usize::from(r.parent)).copied().unwrap_or(root);
+        let colour = match tint {
+            Some(t) => t,
+            None if r.colour.is_empty() => parent.colour,
+            None => colour_at(&r.colour, at) * parent.colour,
+        };
+        let opacity = match r.scalar_38.is_empty() || parent.opacity == 0.0 {
+            true => parent.opacity,
+            false => byte_at(&r.scalar_38, at) * parent.opacity,
+        };
+        let value_9 = match r.scalar_50.is_empty() {
+            true => parent.value_9,
+            false => {
+                let a = byte_at(&r.scalar_50, at);
+                a + parent.value_9 - a * parent.value_9
+            }
+        };
+        let add = match r.add.is_empty() {
+            true => parent.add,
+            false => colour_at(&r.add, at) + parent.add,
+        };
+        // Over the parent's by its alpha, premultiplied (`FUN_140306b90`: a single key keeps its alpha).
+        let rim = match r.colour_98.is_empty() {
+            true => parent.rim,
+            false => {
+                let v = colour_with_alpha_at(&r.colour_98, at);
+                (v.truncate() * v.w).extend(v.w) + parent.rim * (1.0 - v.w)
+            }
+        };
+        let rim_power = r.value_b0.max(parent.rim_power);
+        let visible = match r.visible.is_empty() || !parent.visible {
+            true => parent.visible,
+            false => sample_u8(&r.visible, at.main) != 0,
+        };
+        out.push(StateValue { colour, add, opacity, value_9, visible, rim, rim_power });
+    }
+    out
+}
+
+/// A render state's colour track (`FUN_1403068b0`): packed `u32`s whose bytes are B, G, R, A over 255, linear between
+/// keys and blended over the sequences as the half-float tracks are ([`At::blend`]). A single key is read with its
+/// alpha forced to 255.
+fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
+    match track {
+        [(_, v)] => bgra(*v).truncate().extend(1.0),
+        _ => colour_with_alpha_at(track, at),
+    }
+}
+
+/// Packed `u32` colour bytes B, G, R, A as R, G, B, A over 255.
+fn bgra([b, g, r, a]: [u8; 4]) -> glam::Vec4 {
+    glam::Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0
+}
+
+/// A render state's colour track read as [`colour_at`] reads it, but with a single key's alpha kept, as the rim
+/// colour's (`+0x98`, `FUN_140306b90`) is.
+fn colour_with_alpha_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
+    let keys: Vec<(u32, glam::Vec4)> = track.iter().map(|&(t, v)| (t, bgra(v))).collect();
+    at.blend(|t| sample(&keys, t, glam::Vec4::ZERO, |a, b, k| a.lerp(b, k)), |a, b, k| a.lerp(b, k))
+}
+
+/// A render state's byte track (`FUN_140306730`): bytes over 255, linear between keys and blended over the sequences
+/// as the half-float tracks are ([`At::blend`]).
+fn byte_at(track: &[(u32, u8)], at: At) -> f32 {
+    let keys: Vec<(u32, f32)> = track.iter().map(|&(t, v)| (t, f32::from(v) / 255.0)).collect();
+    at.blend(|t| sample(&keys, t, 0.0, lerp), lerp)
 }
 
 /// The values the frame's spawns and steps read, sampled from the emitter's tracks (`FUN_1403146b0`).
@@ -992,10 +1656,12 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             continue;
         };
         println!(
-            "  effect {i}: bone {} kind {} shape {} blend {} flags {:#x}{}",
+            "  effect {i}: bone {} kind {} shape {} (flags {:#x}, geosets {:?}) blend {} flags {:#x}{}",
             fx.bone,
             e.kind,
             e.shape,
+            e.shape_flags,
+            e.geoset_keys,
             fx.blend,
             e.flags,
             if e.kind == 0 { "" } else { " (not simulated)" }
@@ -1028,14 +1694,23 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
     println!("  sequence from {start} ms");
     let dt = 33u32;
     let frames = (seconds * 1000.0 / dt as f32).ceil() as u32;
+    let mesh = SpawnMesh::new(&model);
+    let inverse_bind: Vec<Mat4> = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
     for f in 1..=frames {
+        let time_ms = start + f * dt;
+        let bones = crate::scene::blended_world_transforms(&model.bones, std::iter::once((time_ms as f32, 1.0)));
+        let skin: Vec<Mat4> = bones.iter().zip(&inverse_bind).map(|(b, i)| *b * *i).collect();
+        let own = mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world: Mat4::IDENTITY });
         let frame = Frame {
             bone: Mat4::IDENTITY,
             dt_ms: dt,
-            time_ms: start + f * dt,
+            time_ms,
             layers: &[],
             model_motion: Vec3::ZERO,
             model_speed: 0.0,
+            own,
+            parent: None,
+            trail: None,
         };
         for (i, sim) in &mut sims {
             sim.update(&model.effects[*i], &frame);
@@ -1098,6 +1773,99 @@ mod tests {
         assert_eq!(curve_points(&c, at(&layers), Values::Byte, 0.0), [(1.0, 3.0)]);
     }
 
+    fn state(parent: u16) -> openstar_vfs::m3::RenderState {
+        openstar_vfs::m3::RenderState { parent, ..Default::default() }
+    }
+
+    #[test]
+    fn render_states_build_on_their_parents() {
+        // 0 is the instance's own child; 1 fades over 0 and takes a colour; 2 is hidden from 100 ms.
+        let mut fade = state(0);
+        fade.colour = vec![(0, [0, 128, 255, 0])];
+        fade.scalar_38 = vec![(0, 0), (100, 255)];
+        let mut hidden = state(1);
+        hidden.visible = vec![(0, 1), (100, 0)];
+        let records = [state(u16::MAX), fade, hidden];
+        let s = render_states(&records, at(&[(50, 1.0)]), None, StateValue::DEFAULT);
+        assert_eq!(s[0], StateValue::DEFAULT);
+        // B, G, R bytes; the single key's alpha is read as 255.
+        assert_eq!(s[1].colour, glam::Vec4::new(1.0, 128.0 / 255.0, 0.0, 1.0));
+        assert!((s[1].opacity - 127.5 / 255.0).abs() < 1e-6);
+        assert_eq!((s[2].colour, s[2].opacity, s[2].visible), (s[1].colour, s[1].opacity, true));
+        assert!(!render_states(&records, at(&[(100, 1.0)]), None, StateValue::DEFAULT)[2].visible);
+        // The instance's tint replaces the colour tracks.
+        let tint = glam::Vec4::new(0.5, 0.5, 0.5, 1.0);
+        assert_eq!(render_states(&records, at(&[(50, 1.0)]), Some(tint), StateValue::DEFAULT)[1].colour, tint);
+    }
+
+    #[test]
+    fn an_attached_models_states_build_on_its_parents_bone_state() {
+        // The parent's bone: a red rim at half strength, exponent 0.5, half faded, hidden.
+        let bone = StateValue {
+            rim: glam::Vec4::new(0.5, 0.0, 0.0, 0.5),
+            rim_power: 0.5,
+            opacity: 0.5,
+            ..StateValue::DEFAULT
+        };
+        let mut fade = state(0);
+        fade.scalar_38 = vec![(0, 0), (100, 255)];
+        let s = render_states(&[state(u16::MAX), fade], at(&[(50, 1.0)]), None, bone);
+        assert_eq!(s[0], bone);
+        assert_eq!((s[1].rim, s[1].rim_power), (bone.rim, 0.5));
+        assert!((s[1].opacity - 0.25).abs() < 1e-3);
+        let hidden = StateValue { visible: false, ..bone };
+        assert!(render_states(&[state(u16::MAX)], at(&[(0, 1.0)]), None, hidden)[0].tint().is_none());
+    }
+
+    #[test]
+    fn a_faded_out_state_stays_out_and_its_submeshes_are_not_drawn() {
+        let mut out = state(u16::MAX);
+        out.scalar_38 = vec![(0, 0)];
+        let mut back = state(0);
+        back.scalar_38 = vec![(0, 255)];
+        let s = render_states(&[out, back], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
+        assert_eq!((s[0].opacity, s[1].opacity), (0.0, 0.0));
+        assert_eq!(s[1].tint(), None);
+        let hidden = StateValue { visible: false, ..StateValue::DEFAULT };
+        assert_eq!(hidden.tint(), None);
+        // Alpha is the opacity alone, not the colour's.
+        let c = StateValue { colour: glam::Vec4::new(1.0, 0.5, 0.0, 0.0), opacity: 0.25, ..StateValue::DEFAULT };
+        assert_eq!(c.tint(), Some([1.0, 0.5, 0.0, 0.25]));
+    }
+
+    #[test]
+    fn the_added_colour_adds_up_and_the_rim_lies_over_its_parent_by_its_alpha() {
+        let mut base = state(u16::MAX);
+        base.add = vec![(0, [0, 0, 51, 0])];
+        base.colour_98 = vec![(0, [0, 0, 255, 255])];
+        base.value_b0 = 2.0;
+        let mut over = state(0);
+        over.add = vec![(0, [51, 0, 0, 0])];
+        // Blue at half strength: a single key keeps its alpha.
+        over.colour_98 = vec![(0, [255, 0, 0, 128])];
+        over.value_b0 = 1.0;
+        let s = render_states(&[base, over], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
+        assert_eq!(s[1].add, glam::Vec4::new(0.2, 0.0, 0.2, 2.0));
+        let k = 128.0 / 255.0;
+        assert!((s[1].rim - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-6);
+        assert_eq!(s[1].rim_power, 2.0);
+
+        // Drawn: the rim unpremultiplied, the added colour dropped for the additive blends.
+        let d = s[1].draw(2).unwrap();
+        assert_eq!(d.add, [0.2, 0.0, 0.2]);
+        assert!((glam::Vec4::from_array(d.rim) - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-4);
+        assert_eq!(d.rim_power, 2.0 + 1e-5);
+        assert_eq!(s[1].draw(3).unwrap().add, [0.0; 3]);
+    }
+
+    #[test]
+    fn render_state_tracks_blend_over_the_sequences() {
+        let mut fade = state(u16::MAX);
+        fade.scalar_38 = vec![(0, 0), (1000, 255)];
+        let s = render_states(&[fade], at(&[(0, 1.0), (1000, 0.25)]), None, StateValue::DEFAULT);
+        assert!((s[0].opacity - 0.25).abs() < 1e-6);
+    }
+
     #[test]
     fn the_intensity_mixes_each_newer_sequence_in_by_its_weight() {
         let mut fx = effect(Emitter::default());
@@ -1156,7 +1924,215 @@ mod tests {
     }
 
     fn frame(time_ms: u32, dt_ms: u32) -> Frame<'static> {
-        Frame { bone: Mat4::IDENTITY, dt_ms, time_ms, layers: &[], model_motion: Vec3::ZERO, model_speed: 0.0 }
+        Frame {
+            bone: Mat4::IDENTITY,
+            dt_ms,
+            time_ms,
+            layers: &[],
+            model_motion: Vec3::ZERO,
+            model_speed: 0.0,
+            own: None,
+            parent: None,
+            trail: None,
+        }
+    }
+
+    /// Two submeshes in the XZ plane: a triangle of area 1/4 of the whole with two unused vertices, then one of 3/4.
+    fn two_triangles() -> SpawnMesh {
+        let p = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+        SpawnMesh {
+            positions: vec![
+                p(0.0, 0.0),
+                p(1.0, 0.0),
+                p(0.0, 1.0),
+                Vec3::ZERO,
+                Vec3::ZERO,
+                p(5.0, 0.0),
+                p(8.0, 0.0),
+                p(5.0, 2.0),
+            ],
+            normals: vec![Vec3::Y; 8],
+            bones: vec![[0; 4]; 8],
+            weights: vec![[0.0; 4]; 8],
+            indices: vec![0, 1, 2, 0, 1, 2],
+            submeshes: vec![(0, 0), (3, 5)],
+            limits: vec![(5, Some(61)), (3, Some(62))],
+            tables: openstar_vfs::m3::SpawnTables {
+                first_vertex: vec![0, 5, 8],
+                area: vec![0.0, 0.25, 1.0],
+                first_triangle: vec![0, 1, 2],
+            },
+        }
+    }
+
+    #[test]
+    fn a_surface_draw_lands_on_the_triangle_whose_area_covers_it() {
+        let mesh = two_triangles();
+        assert_eq!(mesh.triangle_at(0.1), (0, 0));
+        assert_eq!(mesh.triangle_at(0.25), (1, 0));
+        assert_eq!(mesh.triangle_at(0.9), (1, 0));
+        // Several triangles in one submesh.
+        let mut many = two_triangles();
+        many.submeshes.truncate(1);
+        many.tables.first_triangle = vec![0, 4];
+        many.tables.area = vec![0.0, 0.1, 0.2, 0.7, 1.0];
+        assert_eq!(many.triangle_at(0.15), (0, 1));
+        assert_eq!(many.triangle_at(0.7), (0, 3));
+    }
+
+    #[test]
+    fn a_vertex_draw_is_placed_in_its_submesh() {
+        let mut mesh = two_triangles();
+        assert_eq!(mesh.vertex_for(3), Some(3));
+        assert_eq!(mesh.vertex_for(5), Some(5));
+        // A submesh whose first vertex is not the count before it: the draw is placed from its first vertex.
+        mesh.tables.first_vertex = vec![0, 3, 6];
+        assert_eq!(mesh.vertex_for(2), Some(2));
+        assert_eq!(mesh.vertex_for(3), Some(5));
+        assert_eq!(mesh.vertex_for(5), Some(7));
+    }
+
+    #[test]
+    fn geoset_limited_tables_keep_the_submeshes_with_the_emitters_keys() {
+        let mut mesh = two_triangles();
+        let only_second = mesh.limited(&[62, 0, 0, 0]);
+        assert_eq!(only_second, Limited { area: vec![0.0, 0.0, 0.75], vertices: vec![0, 0, 3] });
+        assert_eq!(mesh.limited(&[61, 62, 0, 0]), Limited { area: vec![0.0, 0.25, 1.0], vertices: vec![0, 5, 8] });
+        // A submesh with no key is never kept, even for a key of 0.
+        mesh.limits[0].1 = None;
+        assert_eq!(mesh.limited(&[0; 4]).vertices, [0, 0, 0]);
+
+        // Any draw lands on the second submesh; a vertex draw starts at its first vertex.
+        assert_eq!(mesh.limited_triangle_at(&only_second, 0.0), Some((1, 0)));
+        assert_eq!(mesh.limited_triangle_at(&only_second, 0.7), Some((1, 0)));
+        assert_eq!(mesh.limited_vertex_for(&only_second, 0), Some(5));
+        assert_eq!(mesh.limited_vertex_for(&only_second, 2), Some(7));
+        // A draw past a submesh with no share spawns nothing.
+        let only_first = Limited { area: vec![0.0, 0.25, 0.25], vertices: vec![0, 5, 5] };
+        assert_eq!(mesh.limited_triangle_at(&only_first, 0.3), None);
+    }
+
+    #[test]
+    fn a_geoset_limited_shape_spawns_only_on_its_geosets() {
+        let mesh = two_triangles();
+        let mut e = fountain(40, 100, 5000);
+        e.shape = 9;
+        e.shape_flags = SHAPE_FLAG_GEOSETS;
+        e.geoset_keys = [62, 0, 0, 0];
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::IDENTITY });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 40);
+        assert!(sim.particles().iter().all(|q| q.position[0] >= 5.0));
+    }
+
+    #[test]
+    fn a_vertex_is_skinned_by_its_weights_up_to_the_first_zero() {
+        let mut mesh = two_triangles();
+        mesh.bones[0] = [1, 2, 0, 0];
+        mesh.weights[0] = [0.5, 0.5, 0.0, 1.0];
+        let skin = [
+            Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0)),
+            Mat4::from_translation(Vec3::X),
+            Mat4::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+        ];
+        let pose = MeshPose { mesh: &mesh, skin: &skin, world: Mat4::IDENTITY };
+        assert_eq!(pose.vertex_at(0).unwrap().0, Vec3::new(2.0, 0.0, 0.0));
+        // No weights: not skinned.
+        assert_eq!(pose.vertex_at(1).unwrap().0, Vec3::X);
+    }
+
+    #[test]
+    fn mesh_shapes_spawn_on_the_posed_mesh_in_the_world() {
+        let mesh = two_triangles();
+        let world = Mat4::from_translation(Vec3::new(0.0, 10.0, 0.0));
+        let mut e = fountain(20, 100, 5000);
+        e.shape = 8;
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 3).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 20);
+        // On the triangles' plane, moved by the model's place; the weights are not folded, so not always inside.
+        assert!(sim.particles().iter().all(|q| (q.position[1] - 10.0).abs() < 1e-4));
+
+        // Shape 10 takes the parent's mesh when there is one.
+        let mut e = fountain(20, 100, 5000);
+        e.shape = 11;
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 3).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world });
+        f.parent = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::from_translation(Vec3::new(0.0, -4.0, 0.0)) });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 20);
+        let vertices: Vec<Vec3> = mesh.positions.iter().map(|p| *p - Vec3::new(0.0, 4.0, 0.0)).collect();
+        assert!(sim.particles().iter().all(|q| vertices.contains(&Vec3::from(q.position))));
+    }
+
+    #[test]
+    fn a_boxed_mesh_shape_keeps_only_the_points_in_its_box() {
+        let mesh = two_triangles();
+        let mut e = fountain(40, 100, 5000);
+        e.shape = 9;
+        e.shape_flags = SHAPE_FLAG_BOX;
+        // x in [4, 10), y in [-1, 1), z in [-1, 1): the second triangle's two vertices on the X axis.
+        e.shape_params.mesh = [-1.0f32, 1.0, -1.0, 1.0, 4.0, 10.0].map(|v| vec![(0, v)]);
+        e.shape_params.mesh.swap(0, 4);
+        e.shape_params.mesh.swap(1, 5);
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 5).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::IDENTITY });
+        sim.update(&fx, &f);
+        assert!(!sim.particles().is_empty() && sim.particles().len() < 40);
+        assert!(sim.particles().iter().all(|q| q.position[2] == 0.0 && q.position[0] >= 5.0));
+    }
+
+    #[test]
+    fn a_trail_path_runs_to_the_first_missing_point_over_its_whole_length() {
+        let x = |v: f32| Some(Vec3::new(v, 0.0, 0.0));
+        let path = TrailPath::new(&Trail { points: [x(0.0), x(1.0), x(4.0), None], center: None }).unwrap();
+        assert_eq!(path.points.len(), 3);
+        assert_eq!(path.lengths, [0.0, 0.25, 1.0]);
+        // A gap ends the path, even with later points.
+        let path = TrailPath::new(&Trail { points: [x(0.0), None, x(4.0), x(5.0)], center: None }).unwrap();
+        assert_eq!(path.points.len(), 1);
+        assert!(TrailPath::new(&Trail::default()).is_none());
+    }
+
+    #[test]
+    fn a_trail_shape_spawns_along_the_live_points() {
+        let x = |v: f32| Some(Vec3::new(v, 0.0, 0.0));
+        let mut e = fountain(30, 100, 5000);
+        e.shape = SHAPE_TRAIL;
+        let fx = effect(e);
+
+        // No parent, or a parent with a single point: nothing.
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        sim.update(&fx, &frame(100, 100));
+        let one = Trail { points: [x(0.0), None, None, None], center: None };
+        sim.update(&fx, &Frame { trail: Some(&one), ..frame(200, 100) });
+        assert!(sim.particles().is_empty());
+
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        let built = Trail { points: [x(0.0), x(1.0), x(3.0), None], center: x(1.5) };
+        sim.update(&fx, &Frame { trail: Some(&built), ..frame(100, 100) });
+        assert_eq!(sim.particles().len(), 30);
+        assert!(sim.particles().iter().all(|q| q.position[1] == 0.0 && (0.0..=3.0).contains(&q.position[0])));
+
+        // The same points moved up: the path keeps its lengths and the particles follow the points.
+        let up = |v: f32| Some(Vec3::new(v, 2.0, 0.0));
+        let moved = Trail { points: [up(0.0), up(1.0), up(3.0), None], center: up(1.5) };
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        sim.update(&fx, &Frame { trail: Some(&built), ..frame(100, 0) });
+        sim.update(&fx, &Frame { trail: Some(&moved), ..frame(200, 100) });
+        assert_eq!(sim.trail.as_ref().unwrap().points[2], Vec3::new(3.0, 0.0, 0.0));
+        assert!(!sim.particles().is_empty());
+        assert!(sim.particles().iter().all(|q| q.position[1] == 2.0));
     }
 
     #[test]

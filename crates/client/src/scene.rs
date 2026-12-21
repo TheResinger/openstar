@@ -44,7 +44,7 @@ mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
-pub use world_view::{terrain_vertices, PickShape, TerrainVertices, UnitDraw};
+pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
@@ -364,6 +364,9 @@ struct DrawCall {
     material_set: vk::DescriptorSet,
     /// Drawn by the layered path, which takes the camera in its push constants.
     layered: bool,
+    /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh draw
+    /// ([`Frame::submeshes`]) is looked up by.
+    submesh: u32,
 }
 
 /// The sky dome (`SkyVS`/`SkyPS`): a camera-centred cube whose fragments
@@ -410,6 +413,7 @@ fn build_dome_mesh(
         glow: [0.0; 2],
         uv_scale: 1.0,
         two_sided: true,
+        submesh: 0,
         material_set: shared.legacy_material_set,
         layered: false,
     };
@@ -1705,7 +1709,7 @@ impl Scene {
     ) -> Result<Character> {
         let model = &costume.body;
 
-        let animator = if is_skinned(model) {
+        let mut animator = if is_skinned(model) {
             Animator::new(model)
         } else {
             None
@@ -1768,6 +1772,9 @@ impl Scene {
                 // Its own textures: an object model is not painted from the atlases.
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
+                if let Some(a) = animator.as_mut() {
+                    a.hold((piece.slot, piece.side), pm, id, anchor, self.start.elapsed().as_secs_f32() * 1000.0);
+                }
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
                 continue;
             }
@@ -2082,8 +2089,11 @@ impl Scene {
                     if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
                         continue;
                     }
+                    let submeshes = frame.submeshes.iter().find(|t| t.0 == item).map(|t| t.1.as_slice());
                     let item = item as u32;
-                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin);
+                    self.draw_mesh(
+                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes,
+                    );
                 }
                 mark(match blend {
                     Blend::Opaque => "gpu opaque",
@@ -2212,6 +2222,7 @@ impl Scene {
             camera,
             items,
             ground: 0..0,
+            submeshes: Vec::new(),
             skies: &self.skies[screen],
             lighting_set,
             near: backdrop::CAMERA_NEAR,
@@ -2239,6 +2250,7 @@ impl Scene {
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
                     cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item, None,
+                    None,
                 );
             }
         }
@@ -2262,6 +2274,8 @@ impl Scene {
         item: u32,
         // Skinning matrices to bind in place of the mesh's own (a unit's pose of a shared figure).
         skin: Option<SkinBinding>,
+        // Per-submesh draws ([`Frame::submeshes`]).
+        submeshes: Option<&[Option<SubmeshDraw>]>,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2310,12 +2324,18 @@ impl Scene {
             self.pipelines.for_blend(sky, blend),
         );
         for d in draws {
+            let mut state = 0;
+            if let Some(submeshes) = submeshes {
+                let Some(Some(s)) = submeshes.get(d.submesh as usize) else { continue };
+                push.tint = (mesh.tint * Vec4::from_array(s.tint)).to_array();
+                state = s.state;
+            }
             if d.layered {
                 // The layered path has no use for params/glow; they carry the
-                // camera instead.
+                // camera instead, and glow.w the submesh's render state.
                 let (eye, forward) = camera.unwrap_or((Vec3::ZERO, Vec3::ZERO));
                 push.params = [eye.x, eye.y, eye.z, item as f32];
-                push.glow = [forward.x, forward.y, forward.z, 0.0];
+                push.glow = [forward.x, forward.y, forward.z, state as f32];
             } else {
                 push.params = d.params;
                 let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
@@ -2362,6 +2382,28 @@ pub enum Part {
     Rest,
 }
 
+/// How one submesh of an item is drawn ([`Frame::submeshes`]).
+#[derive(Debug, Clone, Copy)]
+struct SubmeshDraw {
+    /// Multiplies the mesh's tint.
+    tint: [f32; 4],
+    /// One more than the index in set 3's `worlds` of its render state's block ([`effect_state_block`]), 0 for
+    /// none. The layered draw takes it in `glow.w`.
+    state: u32,
+}
+
+/// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
+/// added colour, the rim's colour and strength, and the rim's exponent, as the columns of one matrix.
+fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
+    let [r, g, b] = s.add;
+    Mat4::from_cols(
+        Vec4::new(r, g, b, 0.0),
+        Vec4::from_array(s.rim),
+        Vec4::new(s.rim_power, 0.0, 0.0, 0.0),
+        Vec4::ZERO,
+    )
+}
+
 /// What [`Scene::frame`] sets up for one frame's draws.
 pub struct Frame<'a> {
     camera: CameraPose,
@@ -2370,6 +2412,9 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
+    /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
+    /// `None` leaves a submesh undrawn.
+    submeshes: Vec<(usize, Vec<Option<SubmeshDraw>>)>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2638,7 +2683,7 @@ fn build_mesh(
     // (blend group, index in it, layer views, offset into `uniforms`).
     let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; 8], usize)> = Vec::new();
 
-    for sm in model.submeshes.iter() {
+    for (submesh, sm) in model.submeshes.iter().enumerate() {
         if sm.index_count == 0 {
             continue;
         }
@@ -2694,6 +2739,7 @@ fn build_mesh(
                 glow: [0.0; 2],
                 uv_scale: 1.0,
                 two_sided: m.is_two_sided(),
+                submesh: submesh as u32,
                 material_set: shared.legacy_material_set,
                 layered: true,
             };
@@ -2774,6 +2820,7 @@ fn build_mesh(
                 .and_then(|m| m.layers.first())
                 .map_or(1.0, |l| uv_mode_scale(l.uv_mode)),
             two_sided: material.is_some_and(|m| m.is_two_sided()),
+            submesh: submesh as u32,
             material_set: shared.legacy_material_set,
             layered: false,
         };
@@ -3044,6 +3091,19 @@ struct Animator {
     /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
     /// ([`attachment_anchor`]).
     points: HashMap<u16, (usize, Mat4)>,
+    /// The attachment points of the item models the body holds (a weapon), by `ItemSlot`, side (0 the right hand's
+    /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
+    /// it.
+    held: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
+    held_states: HashMap<(u16, u8, u16), HeldState>,
+    /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
+    spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
+    /// The model's render states (header slot `0x0F0`), which the effects held at its points build on
+    /// ([`Animator::point_state`]).
+    render_states: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
+    /// The render state of each attachment point's bone (bone `+0x06`), by `ModelAttachment` id.
+    point_states: HashMap<u16, u16>,
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -3182,13 +3242,81 @@ impl Animator {
                 .iter()
                 .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
                 .collect(),
+            held: HashMap::new(),
+            held_states: HashMap::new(),
+            spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
+            render_states: model.render_states.clone().into(),
+            point_states: model
+                .attachments
+                .iter()
+                .filter_map(|a| Some((a.id, model.bones.get(a.bone)?.render_state)))
+                .collect(),
         })
     }
 
-    /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed.
-    fn point(&self, skin: &[Mat4], id: u16) -> Option<Mat4> {
-        let &(bone, offset) = self.points.get(&id)?;
+    /// The render state of attachment point `id`'s bone with `layers` playing at scene time `now_ms`, which a model
+    /// attached at that point builds its own states on (`FUN_140305b60` passes the parent's evaluated state of the
+    /// point's bone, bone `+0x06`, as `FUN_140300fd0`'s frame parameters). The model's own states build on the
+    /// default ones, as a model of its own does (`FUN_140300dd0`). `None` for a point the model lacks or a bone whose
+    /// state is past the records.
+    fn point_state(&self, layers: &[Layer], id: u16, now_ms: f32) -> Option<crate::particles::StateValue> {
+        self.state_at(layers, *self.point_states.get(&id)?, now_ms)
+    }
+
+    /// [`Animator::point_state`] for point `id` of the item model held in `ItemSlot` `item` on `side`: the item's
+    /// state on that point's bone, built on the body's state at the point the item hangs from ([`HeldState`]).
+    /// `since_ms` is when the unit took its items, for a unit drawn with a shared figure; `None` for the figure's own.
+    fn held_point_state(
+        &self,
+        layers: &[Layer],
+        (item, side): (u16, u8),
+        id: u16,
+        now_ms: f32,
+        since_ms: Option<f32>,
+    ) -> Option<crate::particles::StateValue> {
+        let held = self.held_states.get(&(item, side, id))?;
+        let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
+        held.state(root, now_ms, since_ms)
+    }
+
+    /// Render state `index` of the model with `layers` playing at scene time `now_ms`, `None` past the records.
+    fn state_at(&self, layers: &[Layer], index: u16, now_ms: f32) -> Option<crate::particles::StateValue> {
+        let index = usize::from(index);
+        if index >= self.render_states.len() {
+            return None;
+        }
+        let shares: Vec<crate::particles::Layer> =
+            layers.iter().map(|l| (l.clip.track_time(now_ms) as u32, l.weight(now_ms))).collect();
+        let main = shares.last()?.0;
+        let at = crate::particles::At { main, layers: &shares };
+        let states = crate::particles::render_states(
+            &self.render_states,
+            at,
+            None,
+            crate::particles::StateValue::DEFAULT,
+        );
+        states.get(index).copied()
+    }
+
+    /// The model's mesh posed by skinning matrices `skin` this animator posed, placed at `world`.
+    pub(crate) fn spawn_mesh(&self, skin: &[Mat4], world: Mat4) -> Option<crate::spell_fx::UnitMesh> {
+        let mesh = self.spawn.clone()?;
+        Some(crate::spell_fx::UnitMesh { mesh, skin: skin.to_vec(), world })
+    }
+
+    /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed. With an `item` slot
+    /// and `side`, the point of the item model held there, `None` without one (the costume's vtable `+0x70`,
+    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent).
+    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8)) -> Option<Mat4> {
+        let &(bone, offset) = if item == 0 { self.points.get(&id) } else { self.held.get(&(item, side, id)) }?;
         Some(*skin.get(bone)? * offset)
+    }
+
+    /// Take the attachment points of `piece`, an item model held at the body's point `point` anchored at `anchor`
+    /// ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
+    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4), now_ms: f32) {
+        held_points(&mut self.held, item, piece, anchor);
+        held_states(&mut self.held_states, item, piece, point, now_ms);
     }
 
     /// The sequence playing (the newest layer).
@@ -3575,6 +3703,114 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))
+}
+
+/// The render state an effect held at a point of an item model builds on (`FUN_140305b60` for the effect, and again
+/// for the item model itself, attached at a point of the body): the item's state on the point's bone, built on the
+/// body's state at the point the item hangs from, with the item model's own sequence playing ([`ItemPlay`]). Of the
+/// 395 weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant rim.
+#[derive(Clone, Debug)]
+pub(crate) struct HeldState {
+    /// The item model's render states.
+    records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
+    /// The state of the point's bone (bone `+0x06`).
+    index: u16,
+    /// The body's `ModelAttachment` id the item hangs from.
+    anchor: u16,
+    /// The sequence the item model plays, `None` for a model without any (its records read at time 0).
+    play: Option<ItemPlay>,
+}
+
+/// The sequence an item model plays from when it is loaded (`FUN_1401e6bf0`, after each of the costume item's models
+/// loads): `Default_Stand` (150) through the instance's play (vtable `+0x248`, `FUN_1402f80c0`) on channel 0, at
+/// speed 1, starting then, with flag `0x80`, so that at its end the instance plays it again itself (no callback is
+/// set on these). For a model without 150 the play's lookup (`FUN_1402f6c40`) takes the model's default entry
+/// (lookup `+0x1c`), here its first sequence, as for the spell effects (**PROVISIONAL**). The replay's fade over the
+/// held last frame is not modelled: the time wraps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ItemPlay {
+    /// The sequence's window of the timeline, ms.
+    start_ms: u32,
+    length_ms: u32,
+    /// The scene time the play began, ms.
+    since_ms: f32,
+}
+
+/// The sequence item models play ([`ItemPlay`]).
+const ITEM_SEQUENCE: u16 = 150;
+
+impl ItemPlay {
+    /// What a model with sequences `anims` plays from scene time `since_ms` (when the items were taken: a figure's
+    /// own, or each unit's, [`HeldState::state`]), `None` for one without any.
+    fn new(anims: &[openstar_vfs::m3::Animation], since_ms: f32) -> Option<ItemPlay> {
+        let a = anims.iter().find(|a| a.sequence_id == ITEM_SEQUENCE).or_else(|| anims.first())?;
+        Some(ItemPlay { start_ms: a.start_ms, length_ms: a.end_ms.saturating_sub(a.start_ms), since_ms })
+    }
+
+    /// The model time at scene time `now_ms` for items taken at `since_ms`: the sequence replays from its start at
+    /// each end.
+    fn time(&self, now_ms: f32, since_ms: f32) -> u32 {
+        let t = (now_ms - since_ms).max(0.0) as u32;
+        self.start_ms + if self.length_ms > 0 { t % self.length_ms } else { 0 }
+    }
+}
+
+impl HeldState {
+    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at
+    /// [`HeldState::anchor`]; `None` past the records. Each unit's item models play from when it took them
+    /// (`FUN_1401e6bf0` runs per unit's costume): `since_ms` for a unit drawn with a set shared by several, `None`
+    /// for the time the set was taken.
+    pub(crate) fn state(
+        &self,
+        root: crate::particles::StateValue,
+        now_ms: f32,
+        since_ms: Option<f32>,
+    ) -> Option<crate::particles::StateValue> {
+        let time = |p: ItemPlay| p.time(now_ms, since_ms.unwrap_or(p.since_ms));
+        let at = crate::particles::At { main: self.play.map_or(0, time), layers: &[] };
+        crate::particles::render_states(&self.records, at, None, root).get(usize::from(self.index)).copied()
+    }
+}
+
+/// Put the render states of `piece`'s attachment points ([`HeldState`]), an item model in `ItemSlot` `slot` on `side`
+/// held at the body's point `anchor` and taken at scene time `now_ms`, in `states` by slot, side and
+/// `ModelAttachment` id.
+fn held_states(
+    states: &mut HashMap<(u16, u8, u16), HeldState>,
+    (slot, side): (u16, u8),
+    piece: &Model,
+    anchor: u16,
+    now_ms: f32,
+) {
+    let records: std::sync::Arc<[openstar_vfs::m3::RenderState]> = piece.render_states.clone().into();
+    let play = ItemPlay::new(&piece.animations, now_ms);
+    for a in &piece.attachments {
+        let Some(b) = piece.bones.get(a.bone) else { continue };
+        let held = HeldState { records: records.clone(), index: b.render_state, anchor, play };
+        states.insert((slot, side, a.id), held);
+    }
+}
+
+/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` on `side` held at the body's bone `bone`
+/// with offset `offset` ([`attachment_anchor`]), in `held` by slot, side and `ModelAttachment` id. Its bones stay at
+/// their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
+/// (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no inverse bind: the weapons'
+/// `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place them along the blade, tip to guard,
+/// as the mesh runs (**PROVISIONAL**: read from the data, e.g. `WPN_Sword2H_Osun_000.m3`, where the blade runs to
+/// z = −2.13 and point 27's inverse bind stands at −2.13).
+fn held_points(
+    held: &mut HashMap<(u16, u8, u16), (usize, Mat4)>,
+    (slot, side): (u16, u8),
+    piece: &Model,
+    (bone, offset): (usize, Mat4),
+) {
+    let rest = world_transforms(&piece.bones, None);
+    for a in &piece.attachments {
+        let Some(b) = piece.bones.get(a.bone) else { continue };
+        let inverse = Mat4::from_cols_array(&b.inverse_bind);
+        let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
+        held.insert((slot, side, a.id), (bone, offset * at));
+    }
 }
 
 /// The skinning matrices of a rigid piece held at `anchor`: every one of its
@@ -4622,12 +4858,42 @@ mod tests {
     /// One root bone whose x translation is 0 through the idle (0..1000 ms),
     /// 10 through the run (1000..2000), 20 through the transition
     /// (3000..3500) and 30 through the sit (4000..5000).
+    #[test]
+    fn an_item_models_point_builds_on_its_bone_and_the_body_under_it() {
+        use crate::particles::StateValue;
+        use openstar_vfs::m3::RenderState;
+        // The item's root record, then a record under it with a constant blue rim at full strength, exponent 0.25.
+        let blue = vec![(0, [255, 101, 0, 255])];
+        let rim = RenderState { parent: 0, colour_98: blue, value_b0: 0.25, ..Default::default() };
+        let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
+        let held = HeldState { records, index: 1, anchor: 7, play: None };
+        let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
+        let s = held.state(body, 0.0, None).expect("a record");
+        assert_eq!(s.opacity, 0.5);
+        assert_eq!((s.rim, s.rim_power), (glam::Vec4::new(0.0, 101.0 / 255.0, 1.0, 1.0), 0.25));
+        assert!(HeldState { index: 2, ..held }.state(body, 0.0, None).is_none());
+    }
+
+    #[test]
+    fn an_item_model_plays_its_stand_from_when_it_is_taken_and_replays_it() {
+        let seq = |sequence_id, start_ms, end_ms| Animation { sequence_id, start_ms, end_ms, ..Default::default() };
+        let play = ItemPlay::new(&[seq(5, 0, 100), seq(150, 1000, 1500)], 2000.0).expect("a sequence");
+        let time = |now_ms| play.time(now_ms, play.since_ms);
+        assert_eq!((time(1000.0), time(2200.0), time(2700.0)), (1000, 1200, 1200));
+        // A unit that took the same items later plays them from then.
+        assert_eq!(play.time(2700.0, 2600.0), 1100);
+        // Without 150, the first sequence.
+        assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0, 0.0)), Some(350));
+        assert_eq!(ItemPlay::new(&[], 0.0), None);
+    }
+
     fn animator() -> Animator {
         let bone = Bone {
             id: 0,
             name_hash: 0,
             parent: None,
             flags: 0,
+            render_state: 0,
             scale: Vec::new(),
             scale_divisor: Vec::new(),
             translation: [(0, 0.0), (999, 0.0), (1000, 10.0), (2000, 10.0), (3000, 20.0), (3500, 20.0), (4000, 30.0), (5000, 30.0)]
@@ -4659,7 +4925,25 @@ mod tests {
             actions: actions::Actions::default(),
             full_matrices: false,
             points: HashMap::new(),
+            held: HashMap::new(),
+            held_states: HashMap::new(),
+            spawn: None,
+            render_states: Vec::new().into(),
+            point_states: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn an_item_slot_point_comes_from_the_item_model_held_on_that_side() {
+        let mut a = animator();
+        a.points.insert(31, (0, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))));
+        a.held.insert((20, 0, 31), (0, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0))));
+        let skin = [Mat4::IDENTITY];
+        let at = |item| a.point(&skin, 31, item).map(|m| m.w_axis.truncate());
+        assert_eq!(at((0, 0)), Some(Vec3::new(0.0, 1.0, 0.0)));
+        assert_eq!(at((20, 0)), Some(Vec3::new(2.0, 0.0, 0.0)));
+        // No left-hand item: no point, rather than the body's.
+        assert_eq!(at((20, 1)), None);
     }
 
     fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {

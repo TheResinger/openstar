@@ -12,6 +12,8 @@ The renderer can be checked without anyone looking at the screen:
   grade (`post.rs`), to compare the scene as drawn.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
+  `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses the fake characters (`20:8133`: a two-handed sword, to
+  capture the effects held on a weapon).
   `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
   client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;

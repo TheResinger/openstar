@@ -22,6 +22,11 @@ client_functions:
   - FUN_140313c20
   - FUN_140314d80
   - FUN_14032da00
+  - FUN_14032f130
+  - FUN_14032f6f0
+  - FUN_1402fb4e0
+  - FUN_1402fb7e0
+  - FUN_1402fbb00
   - FUN_14032ca60
   - FUN_1403174a0
   - FUN_140318840
@@ -281,14 +286,120 @@ matrix then takes it to world space.
 | 4 | `+0x40`: `p0`, `p1`, `p2` | in the box `p0 × p1 × p2` centred on the origin |
 | 5 | `+0x48`: `r0`, `r1`, `a0`, `a1` | on the XZ disc: radius `rand(r0, r1)`, angle `rand(a0, a1)`, `(cos a · r, 0, sin a · r)`; stepped, one radius for the burst and angle `a0 + j + (a1 − a0)·i/n` |
 | 6 | `+0x50` | in a sphere: a random direction (each component `rand(−1, 1)`, drawn again until non-zero, normalised) × `rand(p0, p1)` |
-| 8, 10 | `+0x60` | on the surface of the own (8) or parent (10) model's mesh, triangles weighted by area |
-| 9, 11 | `+0x60` | at the own (9) or parent (11) model's vertices |
-| 12 | | along the path through the parent's attachment points (the list at `DAT_140af1508`) |
+| 8, 10 | `+0x60`: the box `p0..p5` (flag 2) | on the surface of the own (8) or parent (10) model's mesh, triangles weighted by area (§6.1) |
+| 9, 11 | `+0x60`: the box `p0..p5` (flag 2) | at the own (9) or parent (11) model's vertices (§6.1) |
+| 12 | | along the path through the parent's attachment points (the list at `DAT_140af1508`, §6.2) |
 | 2, 7, other | | nothing spawns |
 
 A stepped burst (flag 1) draws its jitter `j` once for the burst (object `+0x3D4` / `+0x3D8`, `FUN_140314d80`): shape 1
 `j = rand(0, p0/n)`; shape 5 the radius `rand(r0, r1)` and `j = rand(0, (a1 − a0)/n)`. Kind 2 then replaces the
 position with three random draws `[unproven]` ranges.
+
+### 6.1 The mesh shapes (8..11)
+
+The model is the emitter's own instance (object `+0x28`) for 8 and 9, and the instance it is attached to (own
+`+0x4C0`) for 10 and 11, the own one when there is none. They read the model's geometry record (runtime model
+`+0x38`, its `+0x40` the record as loaded):
+
+| Record | Type | Contents |
+|---|---|---|
+| `+0x80` / `+0x88` | count, offset | the submeshes (`0x70` bytes: `+0x00` first index, `+0x04` first vertex, `+0x10` the bone map's offset for the submesh) |
+| `+0x90` | `u32` | the vertices the tables count (the last of `+0x98`) |
+| `+0x98` / `+0xA0` | count, offset | `u32` per submesh, the counted vertices before it, then their total (`submeshes + 1`) |
+| `+0xA8` / `+0xB0` | count, offset | `f16`, the triangles' running area from 0 to 1 over the counted triangles (`triangles + 1`) |
+| `+0xB8` / `+0xC0` | count, offset | `u32` per submesh, the counted triangles before it, then their total (`submeshes + 1`): where its running areas start |
+
+`[data]` A submesh can be left out of the counts: in `SnareField_TriWall_PNK.m3` the two group-0 submeshes and the
+last add nothing, so `+0x90` is 200 of its 804 vertices. Of the 4192 effect models the VisualEffect table names that
+parse, 2274 have a mesh with the tables, 1849 no mesh, and 69 a mesh with no tables (every count 0, `+0x90` too); in
+the 2274 `+0x90` equals the last of `+0x98`, and `+0xA8` holds one more than the last of `+0xB8`, ending at 1.
+
+`rand()` below is the emitter's `rand(0, 1)` (its random source, vtable `+0x38`), `randi` its integer one (`+0x40`).
+
+- **Surface (8, 10).** With no running areas, nothing spawns. `r = rand()`. The submesh is the last whose first running
+  area `area[first[k]]` is at most `r` (a binary search over `k` in `1..submeshes`, the submesh `k − 1`); its
+  triangle is the first whose running area passes `r` (a binary search over `first[k − 1] + 1 .. first[k]`, the last
+  when none does). Its three indices (relative to the submesh's first vertex) give three vertices, each skinned
+  (below), the normal normalised after skinning. Then `a = rand()`, `b = rand()` and the point and normal are the
+  corners weighed `(a, b, 1 − a − b)`, **not** folded back into the triangle, so a point can fall outside it.
+- **Vertices (9, 11).** With no counted vertices, nothing spawns. `v = randi(0, +0x90 − 1)`; the submesh is found by
+  the same search over `+0x98`, and the vertex is the submesh's first vertex `− +0x98[k − 1] + v`, skinned.
+- **Skinning.** A vertex whose bone index and weight bytes are all 0 is not skinned (the vertex shape tests it; the
+  surface shape keeps the last corner's matrix while the bytes repeat, starting from the same unskinned one).
+  Otherwise its matrix is the sum of its bones' skinning matrices (instance
+  `+0x338`, through the submesh's bone map) by their weights `/ 255`, stopping at the first zero weight; it moves the
+  position and turns the normal.
+- **Flag 4** limits the draws to the submeshes of the geosets at `+0x0C..+0x18`, from the emitter's own tables (below).
+  The surface draw is `r = rand(0, c[n])` (the table's total, not 1) and picks the submesh in `c` (object `+0x400`) by
+  the same search, nothing spawning when its share `c[k] − c[k − 1]` is below `1e-5`; it then moves `r` into the
+  submesh's running areas from its second triangle's, `area[first + 1] + (area[end] − area[first + 1]) × (r − c[k −
+  1]) / (c[k] − c[k − 1])`, rounding the product and then the sum to `f16`, and searches `first + 1 .. end`. The vertex
+  draw is `randi(0, total − 1)` over the kept vertices (object `+0x3EC`), placed by their running counts (`+0x3F0`).
+  With a total of 0 nothing spawns.
+- **The limited tables** (`FUN_14032f130`, the emitter's vtable slot 15, `+0x78`, of the CPU emitter's vtable at
+  `0x140B64260`): the shape's model is found as above, and for each submesh, in order, the table takes the running
+  total so far, then adds the submesh's area share `area[first[i + 1]] − area[first[i]]` (8, 10; into `+0x400`) or its
+  vertex count (submesh `+0x0C`; 9, 11; into `+0x3F0`, the total at `+0x3EC`) when all hold:
+  - its geoset (submesh `+0x1E`) is in the header's geoset table (slot `0x200`) and that entry's key (its low `u16`)
+    is not 0;
+  - its submesh `+0x18` indexes a record of header slot `0x0F0` (`0xB8` bytes, the render states of
+    [spell-animation.md](spell-animation.md) §5.1) whose first byte does not have bit 4;
+  - the key is one of the emitter's four keys (a key of 0 in the list matches nothing, as no kept key is 0).
+
+  The table ends with the total; a total of 0 clears the end pointer (`+0x408` / `+0x3F8`) so that nothing spawns.
+  The emitter's set-up (`FUN_14032f6f0`) builds them with argument 0, for every mesh shape. Attaching the model to a
+  parent (`FUN_1402fb4e0` at an attachment point, `FUN_1402fb7e0` without one) and detaching it (`FUN_1402fbb00`)
+  rebuild them with argument 1, which only shapes 10 and 11 act on. Which geosets are shown does not enter into it.
+  `[data]` Of the 370 emitters with flag 4, 263 find submeshes with their key on their own model; 10 of shape 8 or 9
+  find none, nor do 97 of shape 10 or 11 (their parent's mesh decides). No submesh with a matching key in the scanned
+  models is removed by the `0x0F0` bit.
+- The point is in the model's space. The update's third argument (the `r8` of the emitter's slot 6 call in
+  `FUN_140300fd0`, the inverse of the effect bone's matrix there) takes it to the emitter's frame, the space the
+  particles live in. **PROVISIONAL**: a parent's mesh goes through the same matrix, so the attached model's space
+  is taken as the parent's: Openstar poses the parent's mesh with its own skin and world matrix. Openstar keeps the
+  particles in world space, so it takes the own mesh through the effect model's world matrix.
+- **Flag 2**: the point, brought into the bone's frame (the inverse of the update's bone matrix), must lie in
+  `[p0, p1) × [p2, p3) × [p4, p5)` (the six `+0x60` tracks, `[data]` e.g. `(−100, 100)` pairs); otherwise nothing
+  spawns.
+- The birth velocity's radial direction is the normal, turned into the bone's frame (§7.1 step 4). The mesh shapes'
+  spawns are not spread along the emitter's path (§7.1 step 4 of the spawn).
+
+`[data]` Of the emitters in those models, shape 10 is the most used (969), then 8 (402), 11 (331), 9 (152) and 12
+(23); 370 have flag 4.
+
+### 6.2 The attachment path (12)
+
+The path runs through the `ModelAttachment` points `DAT_140af1508` = `[27, 28, 29, 30]` (`WEAPONTRAIL_1..4`) of the
+parent, the model the effect is attached to (instance `+0x4C0`); 31 (`WEAPONTRAIL_CENTER`) is its centre.
+
+**The path** (`FUN_140314d80`, built when the shape is 12 and the parent differs from the one cached at object
+`+0x10`): for each id in order, stop at the first the parent lacks (vtable `+0x350`); store its position (vtable
+`+0x358`, fourth argument 0) in the array at object `+0x20` (`0x40` bytes, four `vec4`s), and the running length
+`L += |pᵢ − pᵢ₋₁|` at `+0x3DC + 4i` (0 for the first). The count goes to `+0x18`. With none, it returns without caching
+the parent; otherwise every length is divided by the total (a total of 0 makes them NaN) and the parent is cached.
+
+**A spawn** (`FUN_14032da00`) needs object `+0x18 ≥ 2` and a parent:
+
+1. `r = rand()` (generator vtable `+0x38`).
+2. The segment `i` is the first in `0..count−2` whose end reaches `r` (`r ≤ L[i+1]`), else `count − 2`; with NaN
+   lengths the first.
+3. With `L[i+1] − L[i] = 0` the point is the stored `+0x20[i]` (0 without the array); otherwise the parent's points
+   `ids[i]` and `ids[i+1]` as they are now (vtable `+0x358`) mixed by `(r − L[i]) / (L[i+1] − L[i])`.
+4. The radial direction is the point less the parent's point 31 (vtable `+0x350` / `+0x358`), or less the stored
+   `+0x20[0]` when the parent lacks it.
+
+The position then goes through the frame argument as the mesh shapes' does, the direction is the radial one of §7.1,
+and the frame's spawns are not spread along the bone's path.
+
+**Data.** 23 emitters in 7 models use the shape: `Sword_Charge_01/02/03_ORA.m3` (4 each), `GroundStab_CastAction02` and
+`OGE_31.m3` (3), and three test models. Their `VisualEffect` rows name `modelItemSlot` 20 with point 31 (or 27), so the
+parent is the weapon (`FUN_14071ccd0`, `spell-animation.md` §5): the weapon models carry the points (`WPN_Sword2H_Osun_000.m3` has 27,
+28, 29 and 31, no 30, so its path has three points, tip, edge and guard), the bodies none.
+
+**In Openstar** (`crates/client/src/particles.rs`, `TrailPath`). The host passes the parent's points in the world each
+frame (`Trail`). **PROVISIONAL**: the points are taken as world positions, as the parent mesh is; with no model
+identity to compare, the path is rebuilt when the number of points the parent carries changes; a point whose NaN the
+client would pass on spawns nothing.
 
 ## 7. Simulation (the CPU emitter)
 
@@ -308,7 +419,8 @@ Then, when the `+0x50` switch is on:
    `min(max particles, 1024)`. A spawn budget at object `+0x178` (`-1` = none) stops the burst when it runs out
    `[unproven]` source.
 4. The spawns are spread along the path the bone moved since the last frame: particle *i* of *n* is placed
-   `(previous origin − origin) / n × (n − i − 1)` back from where the shape puts it.
+   `(previous origin − origin) / n × (n − i − 1)` back from where the shape puts it (`FUN_14032da00`'s last argument;
+   the mesh shapes do not use it).
 3. A particle (`0x1C` bytes, the object's array at `+0x460`):
 
 | Offset | Type | Contents |
@@ -326,7 +438,8 @@ Then, when the `+0x50` switch is on:
    - With `+0xEC8 & 1`: `v = speed × normalise(target − position)`.
    - Otherwise, in the bone's frame:
      `v = radial speed × cone(normalise(local position), radial cone) + speed × cone(emit direction, cone)`,
-     rotated to world, then `+ cone(extra velocity, cone)`.
+     rotated to world, then `+ cone(extra velocity, cone)`. The mesh shapes use the mesh's normal in the bone's frame
+     for the local position's direction.
    - Either way, `v ×= rand(speed scale min, max)`.
 
 With the depth sort on (`+0x1C == 0`), the particles are sorted back to front after the update. The emitter's box is

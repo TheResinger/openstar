@@ -73,6 +73,54 @@ pub struct Model {
     pub collision_max: [f32; 3],
     /// The particle emitters and ribbons (header slot `0x2F8`, `spec/rules/particles.md`).
     pub effects: Vec<Effect>,
+    /// The tables the emitters' mesh spawn shapes pick from (geometry record `+0x98..+0xC0`, `particles.md` §6).
+    pub spawn: SpawnTables,
+    /// The first `u32` of each `0xB8`-byte record of header slot `0x0F0`, which [`Submesh::field_18`] indexes. Bit 4
+    /// keeps a submesh out of geoset-limited particle spawning (`FUN_14032f130`); the records are [`RenderState`]s.
+    pub flags_0f0: Vec<u32>,
+    /// Header slot `0x0F0`'s records in full: the animated render states the submeshes (`+0x18`) and bones (`+0x06`)
+    /// take, each evaluated over its parent's (`FUN_140300fd0`, see [`RenderState`]).
+    pub render_states: Vec<RenderState>,
+}
+
+/// One `0xB8`-byte record of header slot `0x0F0`: an animated render state, evaluated each frame over its parent's
+/// (`FUN_140300fd0`, the loop over the model's `+0xf0` records into the instance's `+0x1f0` states, 0x60 bytes each).
+/// Its tracks have the bones' layout (count, key times, values) with byte values.
+#[derive(Debug, Clone, Default)]
+pub struct RenderState {
+    /// `+0x00`.
+    pub flags: u16,
+    /// `+0x02`: the record whose evaluated state this one builds on; one past the records for the instance's own.
+    pub parent: u16,
+    /// `+0x08`: colour (packed `u32`, bytes / 255), multiplied into the parent's.
+    pub colour: Vec<(u32, [u8; 4])>,
+    /// `+0x20`: colour (packed `u32`), added to the parent's.
+    pub add: Vec<(u32, [u8; 4])>,
+    /// `+0x38`: a scalar (byte / 255) multiplied into the parent's state `[8]`.
+    pub scalar_38: Vec<(u32, u8)>,
+    /// `+0x50`: a scalar combined with the parent's state `[9]` as `a + b − ab`.
+    pub scalar_50: Vec<(u32, u8)>,
+    /// `+0x68`: a scalar combined with the parent's state `[12]` as `a + b − ab`.
+    pub scalar_68: Vec<(u32, u8)>,
+    /// `+0x80`: visible (stepped byte), and-ed with the parent's.
+    pub visible: Vec<(u32, u8)>,
+    /// `+0x98`: a colour (packed `u32`) lerped over the parent's state `[16..20]` by its alpha.
+    pub colour_98: Vec<(u32, [u8; 4])>,
+    /// `+0xB0`: the larger of it and the parent's state `[20]`.
+    pub value_b0: f32,
+}
+
+/// The geometry record's tables for spawning particles on the mesh (`FUN_14032da00`, `spec/rules/particles.md` §6).
+/// Empty when the file carries none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpawnTables {
+    /// `+0x98`: per submesh, the vertices before it, then the total (`submeshes + 1` entries).
+    pub first_vertex: Vec<u32>,
+    /// `+0xA8`: the triangles' running area, the model's whole area being 1 (`f16`, `triangles + 1` entries from 0).
+    pub area: Vec<f32>,
+    /// `+0xB8`: per submesh, the triangles before it, then the total (`submeshes + 1` entries): where its triangles'
+    /// running areas start in [`area`](Self::area).
+    pub first_triangle: Vec<u32>,
 }
 
 /// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
@@ -129,6 +177,9 @@ pub struct Bone {
     pub parent: Option<usize>,
     /// Bone behaviour flags (billboard / inheritance; see the M3 bone flags).
     pub flags: u16,
+    /// Record `+0x06`: the render state ([`Model::render_states`]) it takes. A model attached at an attachment point
+    /// on this bone builds its own states over that one (`FUN_140305b60`, `spec/rules/spell-animation.md` §5.1).
+    pub render_state: u16,
     /// Scale keyframes `(time_ms, [x, y, z])`, in key-time order (empty = unit).
     pub scale: Vec<(u32, [f32; 3])>,
     /// Scale-divisor keyframes `(time_ms, [x, y, z])`: the scale is divided by
@@ -319,6 +370,9 @@ pub struct Submesh {
     /// into [`Model::texture_animations`], or `0xFFFF` for none
     /// (`FUN_1403283c0` reads it for each of the material's layers).
     pub uv_animations: [u16; 4],
+    /// Record `+0x18`: the render state it takes, an index into header slot `0x0F0`'s records
+    /// ([`Model::render_states`], `spec/rules/spell-animation.md` §5.1).
+    pub field_18: u16,
     /// Per-layer texture-coordinate set (record `+0x28`, four `u16`s):
     /// 1 = the first set, 2 = the second, 3 = the default (the first). See
     /// [`Submesh::layer_uses_uv1`].
@@ -412,7 +466,7 @@ impl Material {
 
 /// One layer of a material. `texture_a` is the colour/albedo map, `texture_b`
 /// the normal map, each an index into [`Model::textures`] or `None`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MaterialLayer {
     pub texture_a: Option<usize>,
     pub texture_b: Option<usize>,
@@ -429,6 +483,10 @@ pub struct MaterialLayer {
     pub channel_values: [Option<f32>; 5],
     /// First key of the layer's glow-colour track (layer `+0x108`, RGB floats).
     pub glow_colour: Option<[f32; 3]>,
+    /// The channels' value tracks in full (height, opacity, gloss, glow, shader): `(key time ms, value)`.
+    pub channel_tracks: [Vec<(u32, f32)>; 5],
+    /// The glow-colour track in full: `(key time ms, RGB)`.
+    pub glow_colour_track: Vec<(u32, [f32; 3])>,
     /// First key of the four scalar tracks after the gates (layer `+0xA8`,
     /// `+0xC0`, `+0xD8`, `+0xF0`). `ModelPS` uses the first two as the height
     /// blend's per-layer scale (`max(v, 0)`) and offset (`v + 0.001`)
@@ -566,6 +624,9 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+/// `0xB8`-byte records each submesh's `+0x18` indexes ([`Model::flags_0f0`]).
+const SLOT_0F0: usize = 0x0F0;
+const RECORD_0F0_SIZE: usize = 0xB8;
 const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
 const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
@@ -597,6 +658,7 @@ const ANIMATION_RECORD_SIZE: usize = 112;
 const BONE_ID: usize = 0x00;
 const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
+const BONE_RENDER_STATE: usize = 0x06;
 const BONE_NAME_HASH: usize = 0x08;
 const BONE_SCALE_TRACK: usize = 0x10;
 const BONE_SCALE_DIVISOR_TRACK: usize = 0x40;
@@ -629,6 +691,9 @@ const GEO_INDEX_COUNT: usize = 0x68;
 const GEO_INDEX_SIZE: usize = 0x6C;
 const GEO_INDEX_BLOB: usize = 0x70;
 const GEO_SUBMESHES: usize = 0x80;
+const GEO_SPAWN_VERTICES: usize = 0x98;
+const GEO_SPAWN_AREAS: usize = 0xA8;
+const GEO_SPAWN_TRIANGLES: usize = 0xB8;
 
 const NO_TEXTURE_SLOT: u16 = 0xFFFF;
 
@@ -754,6 +819,22 @@ impl Model {
                 log::warn!("m3: particle effects unreadable: {e}");
                 Vec::new()
             }),
+            render_states: read_render_states(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: render states: {e}");
+                Vec::new()
+            }),
+            flags_0f0: read_flags_0f0(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: header slot 0x0F0 unreadable: {e}");
+                Vec::new()
+            }),
+            spawn: if geometry_count == 0 {
+                SpawnTables::default()
+            } else {
+                read_spawn_tables(bytes).unwrap_or_else(|e| {
+                    log::warn!("m3: mesh spawn tables unreadable: {e}");
+                    SpawnTables::default()
+                })
+            },
         })
     }
 
@@ -887,6 +968,10 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                         std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
                             .map(|v| v.map(|v| v[0]));
                     let uv_mode = u32_at(bytes, l + 0x120)?;
+                    let channel_tracks = std::array::from_fn(|c| {
+                        read_f32_track(bytes, layer_nested, l + 0x18 + c * 0x18).unwrap_or_default()
+                    });
+                    let glow_colour_track = read_vec3_track(bytes, layer_nested, l + 0x108).unwrap_or_default();
                     layers.push(MaterialLayer {
                         texture_a: texture_index(a),
                         texture_b: texture_index(b),
@@ -894,6 +979,8 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
                         gates,
                         channel_values,
                         glow_colour,
+                        channel_tracks,
+                        glow_colour_track,
                         extra_values,
                         uv_mode,
                     });
@@ -1066,6 +1153,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
             name_hash: u32_at(bytes, r + BONE_NAME_HASH)?,
             parent,
             flags,
+            render_state: u16_at(bytes, r + BONE_RENDER_STATE)?,
             scale,
             scale_divisor,
             translation,
@@ -1237,6 +1325,12 @@ fn read_track_header(
     Ok((times, values))
 }
 
+/// A `Float` track: one `f32` per key.
+fn read_f32_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, f32)>> {
+    let (times, values) = read_track_header(bytes, nested, desc, 4)?;
+    times.iter().enumerate().map(|(i, &t)| Ok((t, f32_at(bytes, values + i * 4)?))).collect()
+}
+
 /// A `Float3` track: three `f32` per key.
 fn read_vec3_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32, [f32; 3])>> {
     let (times, values) = read_track_header(bytes, nested, desc, 12)?;
@@ -1297,6 +1391,61 @@ fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32,
         ));
     }
     Ok(out)
+}
+
+/// The first `u32` of each of header slot `0x0F0`'s records ([`Model::flags_0f0`]).
+fn read_flags_0f0(bytes: &[u8]) -> Result<Vec<u32>> {
+    let (n, at) = resolve_array(bytes, SLOT_0F0, HEADER_SIZE, RECORD_0F0_SIZE)?;
+    (0..n).map(|i| u32_at(bytes, at + i * RECORD_0F0_SIZE)).collect()
+}
+
+/// Header slot `0x0F0`'s records ([`RenderState`]).
+fn read_render_states(bytes: &[u8]) -> Result<Vec<RenderState>> {
+    let (n, at) = resolve_array(bytes, SLOT_0F0, HEADER_SIZE, RECORD_0F0_SIZE)?;
+    let nested = at + align_up_16(n * RECORD_0F0_SIZE);
+    let bytes_track = |desc: usize| -> Vec<(u32, u8)> {
+        let Ok((times, values)) = read_track_header(bytes, nested, desc, 1) else { return Vec::new() };
+        times.iter().enumerate().filter_map(|(i, &t)| Some((t, *bytes.get(values + i)?))).collect()
+    };
+    let colour_track = |desc: usize| -> Vec<(u32, [u8; 4])> {
+        let Ok((times, values)) = read_track_header(bytes, nested, desc, 4) else { return Vec::new() };
+        let at = |i: usize| bytes.get(values + i * 4..values + i * 4 + 4).map(|b| [b[0], b[1], b[2], b[3]]);
+        times.iter().enumerate().filter_map(|(i, &t)| Some((t, at(i)?))).collect()
+    };
+    (0..n)
+        .map(|i| {
+            let r = at + i * RECORD_0F0_SIZE;
+            Ok(RenderState {
+                flags: u16_at(bytes, r)?,
+                parent: u16_at(bytes, r + 2)?,
+                colour: colour_track(r + 0x08),
+                add: colour_track(r + 0x20),
+                scalar_38: bytes_track(r + 0x38),
+                scalar_50: bytes_track(r + 0x50),
+                scalar_68: bytes_track(r + 0x68),
+                visible: bytes_track(r + 0x80),
+                colour_98: colour_track(r + 0x98),
+                value_b0: f32_at(bytes, r + 0xB0)?,
+            })
+        })
+        .collect()
+}
+
+/// The first geometry record's mesh spawn tables ([`SpawnTables`]).
+fn read_spawn_tables(bytes: &[u8]) -> Result<SpawnTables> {
+    let (count, geometry) = resolve_array(bytes, SLOT_GEOMETRY, HEADER_SIZE, GEOMETRY_RECORD_SIZE)?;
+    let nested = geometry + align_up_16(GEOMETRY_RECORD_SIZE * count);
+    let u32s = |slot: usize| -> Result<Vec<u32>> {
+        let (n, at) = resolve_array(bytes, geometry + slot, nested, 4)?;
+        (0..n).map(|i| u32_at(bytes, at + i * 4)).collect()
+    };
+    let (n, at) = resolve_array(bytes, geometry + GEO_SPAWN_AREAS, nested, 2)?;
+    let area = (0..n).map(|i| u16_at(bytes, at + i * 2).map(half_to_f32)).collect::<Result<_>>()?;
+    Ok(SpawnTables {
+        first_vertex: u32s(GEO_SPAWN_VERTICES)?,
+        area,
+        first_triangle: u32s(GEO_SPAWN_TRIANGLES)?,
+    })
 }
 
 fn read_geometry(
@@ -1459,6 +1608,7 @@ fn read_geometry(
             material,
             group_id: bytes.get(r + 0x1E).map(|&b| b as i8).unwrap_or(-1),
             anatomy_id: i16_at(bytes, r + 0x22)?,
+            field_18: u16_at(bytes, r + 0x18)?,
             geoset_id: u16_at(bytes, r + 0x1E)?,
             flags: bytes.get(r + 0x38).copied().unwrap_or(0),
             uv_animations: [
@@ -1486,6 +1636,7 @@ fn read_geometry(
             material: None,
             group_id: -1,
             anatomy_id: 0,
+            field_18: 0xFFFF,
             geoset_id: 0xFFFF,
             flags: 0,
             uv_animations: [0xFFFF; 4],
@@ -1651,6 +1802,8 @@ mod tests {
             gates,
             channel_values: values,
             glow_colour: None,
+            channel_tracks: Default::default(),
+            glow_colour_track: Vec::new(),
             extra_values: [None; 4],
             uv_mode: 3,
         }
@@ -1705,6 +1858,33 @@ mod tests {
     }
     fn write_f32(b: &mut [u8], at: usize, v: f32) {
         b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn spawn_tables_are_read_from_the_geometry_record() {
+        let nested = HEADER_SIZE + align_up_16(GEOMETRY_RECORD_SIZE);
+        let mut buf = vec![0u8; nested + 64];
+        write_u32(&mut buf, SLOT_GEOMETRY, 1);
+        write_i64(&mut buf, SLOT_GEOMETRY + 8, 0);
+        let g = HEADER_SIZE;
+        // Two submeshes: vertices 0, 40, 90; triangles 0, 2, 3 with running areas 0, 0.25, 0.5, 1.
+        for (slot, count, at) in [(GEO_SPAWN_VERTICES, 3, 0), (GEO_SPAWN_AREAS, 4, 16), (GEO_SPAWN_TRIANGLES, 3, 32)] {
+            write_u32(&mut buf, g + slot, count);
+            write_i64(&mut buf, g + slot + 8, at);
+        }
+        for (i, v) in [0u32, 40, 90].into_iter().enumerate() {
+            write_u32(&mut buf, nested + i * 4, v);
+        }
+        for (i, h) in [0x0000u16, 0x3400, 0x3800, 0x3C00].into_iter().enumerate() {
+            write_u16(&mut buf, nested + 16 + i * 2, h);
+        }
+        for (i, t) in [0u32, 2, 3].into_iter().enumerate() {
+            write_u32(&mut buf, nested + 32 + i * 4, t);
+        }
+        let t = read_spawn_tables(&buf).unwrap();
+        assert_eq!(t.first_vertex, [0, 40, 90]);
+        assert_eq!(t.area, [0.0, 0.25, 0.5, 1.0]);
+        assert_eq!(t.first_triangle, [0, 2, 3]);
     }
 
     #[test]

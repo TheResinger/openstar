@@ -1,5 +1,6 @@
 //! The effect models spells hold at the units' attachment points (`VisualEffect` type 5,
-//! `spec/rules/spell-animation.md` §5), played for their particles. [`crate::cast_anim`] says what to play
+//! `spec/rules/spell-animation.md` §5), played for their particles and their own meshes, each submesh coloured and
+//! faded by its render state (§5.1). [`crate::cast_anim`] says what to play
 //! ([`EffectCommand`]); the models load on a worker thread, and each frame every effect follows its unit's point as
 //! the scene last posed it ([`crate::scene::Scene::unit_attachment`]).
 //!
@@ -11,7 +12,11 @@
 //!   a duration of 0 it plays once;
 //! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
 //!
-//! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s.
+//! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s. With a
+//! `modelItemSlot` its point is the one of the item model the unit holds in that slot, on the side
+//! `modelItemCostumeSide` names (`FUN_14071ccd0`), and that model is the one its trail shape (12) follows ([`trail`]);
+//! without that item model it plays nothing. The mesh shapes (10, 11) of such an effect spawn nothing, as the item
+//! models' meshes are not handed over.
 //!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
 //! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20 and the
@@ -26,8 +31,8 @@ use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
-use crate::particles::{FxModel, FxSims, Layer};
-use crate::scene::{EventDelay, ParticleDraw};
+use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
+use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
 const SEQ_STAND: u16 = 150;
@@ -263,32 +268,44 @@ struct Run {
     layers: Vec<Layer>,
     scale: f32,
     tint: [f32; 4],
+    /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
+    world: Mat4,
+    skin: Vec<Mat4>,
+    /// The render state its own build on: its unit's at the point it is held at ([`FxUnits::state`]).
+    root: StateValue,
 }
 
 impl Run {
     fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
         let life = Life::new(play, &*fx);
         let sims = fx.sims(seed);
-        Run { layers: life.layers(), fx, sims, life, scale: 1.0, tint: tint(play.tint) }
+        let layers = life.layers();
+        let (world, skin, root) = (Mat4::IDENTITY, Vec::new(), StateValue::DEFAULT);
+        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world, skin, root }
     }
 
     fn end(&mut self) -> bool {
         self.life.end(&*self.fx)
     }
 
-    /// Advance by `dt_ms` with the model at `world`. `false`: the effect is gone.
-    fn advance(&mut self, dt_ms: f32, world: Mat4) -> bool {
+    /// Advance by `dt_ms` with the model at `world` and the model it is attached to posed as `parent`, with its
+    /// weapon-trail points `trail`. `false`: the effect is gone.
+    fn advance(&mut self, dt_ms: f32, world: Mat4, parent: Option<&UnitMesh>, trail: Option<&Trail>) -> bool {
         if self.life.advance(dt_ms, &*self.fx).is_none() {
             return false;
         }
         self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world);
+        let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail);
+        self.world = world;
         true
     }
 }
 
 struct Effect {
+    /// Which play it is, unique for the session.
+    id: u64,
     cast: u32,
     play: ModelPlay,
     seed: u64,
@@ -315,7 +332,10 @@ impl SpellEffects {
         let (loaded_tx, loaded) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("spell-fx".into()).spawn(move || {
             for path in request_rx {
-                let fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
+                let mut fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
+                if let Some(fx) = &mut fx {
+                    fx.decode_mesh_textures(fs.clone());
+                }
                 if loaded_tx.send((path, fx.map(Arc::new))).is_err() {
                     break;
                 }
@@ -348,7 +368,8 @@ impl SpellEffects {
                     }
                     self.plays += 1;
                     let seed = (u64::from(seed) << 32) ^ self.plays.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    self.effects.push(Effect { cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
+                    let id = self.plays;
+                    self.effects.push(Effect { id, cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
                 }
                 // Only those kept until their cast ends are linked to it (`cast + 0x218`, `FUN_14053ff40`).
                 EffectCommand::Stop { cast } => self.effects.retain_mut(|e| {
@@ -361,8 +382,9 @@ impl SpellEffects {
         }
     }
 
-    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles to draw.
-    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> Vec<ParticleDraw> {
+    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles and
+    /// meshes to draw.
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
         while let Ok((path, fx)) = self.loaded.try_recv() {
             self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
         }
@@ -370,10 +392,19 @@ impl SpellEffects {
         let models = &self.models;
         self.effects.retain_mut(|e| {
             let world = place(units, &e.play);
+            let root = units.state(e.play.unit, e.play.attachment, (e.play.item_slot, e.play.item_side));
+            let root = root.unwrap_or(StateValue::DEFAULT);
+            // The unit's mesh and the trail points of the model the effect is on, for the emitters that spawn on them.
+            let parent = |fx: &FxModel| {
+                (fx.wants_parent() && e.play.item_slot == 0).then(|| units.mesh(e.play.unit)).flatten()
+            };
+            let trail_of = |fx: &FxModel| fx.wants_trail().then(|| trail(units, &e.play));
             if let Some(run) = &mut e.run {
                 // The unit is gone, and its effects with it.
                 let Some(world) = world else { return false };
-                return run.advance(dt_ms, world);
+                let (parent, trail) = (parent(&run.fx), trail_of(&run.fx));
+                run.root = root;
+                return run.advance(dt_ms, world, parent.as_ref(), trail.as_ref());
             }
             e.wait_ms -= dt_ms;
             if e.wait_ms > 0.0 {
@@ -382,7 +413,9 @@ impl SpellEffects {
             match (models.get(&e.play.path), world) {
                 (Some(Slot::Ready(fx)), Some(world)) => {
                     let mut run = Run::new(fx.clone(), &e.play, e.seed);
-                    let alive = run.advance(0.0, world);
+                    run.root = root;
+                    let (parent, trail) = (parent(fx), trail_of(fx));
+                    let alive = run.advance(0.0, world, parent.as_ref(), trail.as_ref());
                     e.run = Some(run);
                     alive
                 }
@@ -393,8 +426,20 @@ impl SpellEffects {
                 }
             }
         });
-        let runs = self.effects.iter().filter_map(|e| e.run.as_ref());
-        runs.flat_map(|r| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect()
+        let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
+        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
+        let meshes = runs()
+            .filter(|(_, r)| r.fx.has_mesh() && !r.skin.is_empty())
+            .map(|(e, r)| EffectMeshDraw {
+                id: e.id,
+                path: e.play.path.clone(),
+                fx: r.fx.clone(),
+                world: r.world,
+                skin: r.skin.clone(),
+                states: r.fx.submesh_states(&r.layers, r.tint, r.root),
+            })
+            .collect();
+        (particles, meshes)
     }
 }
 
@@ -410,14 +455,31 @@ fn tint(argb: u32) -> [f32; 4] {
 
 /// What the effects ask of the units, as the scene last posed them.
 pub trait FxUnits {
-    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space; `None` for a unit not drawn or a model
-    /// without that point.
-    fn attachment(&self, unit: u32, id: u16) -> Option<Mat4>;
+    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space, or with an `item` slot (`ItemSlot`) and side
+    /// of the item model it holds there; `None` for a unit not drawn, without that item model, or a model without
+    /// that point.
+    fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<Mat4>;
     /// Where `unit` stands (unit `+0x1230`).
     fn position(&self, unit: u32) -> Option<Vec3>;
     /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
     /// (`FUN_14071cfe0`; [`crate::entities::Entities::reach`]).
     fn reach(&self, unit: u32) -> f32;
+    /// `unit`'s model's mesh as last posed, for the emitters that spawn on the mesh of the model they are attached to;
+    /// `None` for a unit not drawn.
+    fn mesh(&self, unit: u32) -> Option<UnitMesh>;
+    /// The render state of `unit`'s model at attachment point `id`'s bone, which an effect held there builds its own
+    /// on (`FUN_140305b60`, [`StateValue::DEFAULT`]), or with an `item` slot and side, of the item model held there;
+    /// `None` for a unit not drawn or a point it lacks.
+    fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<StateValue>;
+}
+
+/// A unit's model's mesh as the scene last posed it ([`MeshPose`]).
+pub struct UnitMesh {
+    pub mesh: Arc<SpawnMesh>,
+    /// The skinning matrices, to the model's space.
+    pub skin: Vec<Mat4>,
+    /// The model's place in the world.
+    pub world: Mat4,
 }
 
 /// The effect model's place in the world (`FUN_14071cfe0`), `None` while its unit's point is not there.
@@ -431,8 +493,14 @@ pub trait FxUnits {
 /// frame is scaled by the unit's size about the point. The offset is then added in the point's frame, so along its
 /// axes and by the unit's size, or with [`ModelPlay::offset_local`] along the model's own turned and scaled axes.
 fn place(units: &impl FxUnits, play: &ModelPlay) -> Option<Mat4> {
-    let point = units.attachment(play.unit, play.attachment)?;
+    let point = units.attachment(play.unit, play.attachment, (play.item_slot, play.item_side))?;
     Some(place_at(point, frame(units, play, point), play))
+}
+
+/// The weapon-trail points of the model `play` is on, in the world (§6.2 of `spec/rules/particles.md`).
+fn trail(units: &impl FxUnits, play: &ModelPlay) -> Trail {
+    let at = |id| units.attachment(play.unit, id, (play.item_slot, play.item_side)).map(|m| m.w_axis.truncate());
+    Trail { points: TRAIL_POINTS.map(at), center: at(TRAIL_CENTER) }
 }
 
 /// The world frame [`place`] puts the model in instead of its point, `None` to keep the point.
@@ -442,7 +510,7 @@ fn frame(units: &impl FxUnits, play: &ModelPlay, point: Mat4) -> Option<Mat4> {
         // Stage flag 0x400 (record `[0x3a]`) with the cast's target (`cast + 0x158`).
         Attach::Point => facing(at, units.position(play.target).filter(|_| play.face_target && play.target != 0)?),
         Attach::Toward | Attach::Away => {
-            let other = units.attachment(play.other, play.other_attachment).filter(|_| play.other != 0)?;
+            let other = units.attachment(play.other, play.other_attachment, (0, 0)).filter(|_| play.other != 0)?;
             let other = other.w_axis.truncate();
             let step = (at - other).normalize_or_zero() * units.reach(play.unit);
             let at = if play.attach == Attach::Toward { at - step } else { at + step };
@@ -624,6 +692,8 @@ mod tests {
             unit: 1,
             path: "fx.m3".into(),
             attachment: 180,
+            item_slot: 0,
+            item_side: 0,
             sequence: 0,
             delay_ms: 0,
             event: 0,
@@ -648,7 +718,7 @@ mod tests {
     struct Two;
 
     impl FxUnits for Two {
-        fn attachment(&self, unit: u32, id: u16) -> Option<Mat4> {
+        fn attachment(&self, unit: u32, id: u16, _: (u16, u8)) -> Option<Mat4> {
             match (unit, id) {
                 (1, 180) => Some(Mat4::from_scale_rotation_translation(
                     Vec3::splat(3.0),
@@ -665,6 +735,12 @@ mod tests {
         fn reach(&self, _: u32) -> f32 {
             2.0
         }
+        fn mesh(&self, _: u32) -> Option<UnitMesh> {
+            None
+        }
+        fn state(&self, _: u32, _: u16, _: (u16, u8)) -> Option<StateValue> {
+            None
+        }
     }
 
     fn at(m: Mat4) -> Vec3 {
@@ -677,7 +753,7 @@ mod tests {
 
     #[test]
     fn an_effect_drops_the_units_size_unless_asked() {
-        let point = Two.attachment(1, 180).unwrap();
+        let point = Two.attachment(1, 180, (0, 0)).unwrap();
         let placed = place_at(point, None, &play(None));
         assert!((placed.x_axis.truncate().length() - 2.0).abs() < 1e-5);
         assert!((placed.w_axis.truncate() - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);

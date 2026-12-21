@@ -1,7 +1,7 @@
 ---
 title: Spell Animations (VisualEffect types 0 and 5 on casters and targets)
 status: derived
-date: 2026-12-18
+date: 2026-12-21
 client_functions:
   - FUN_140540c10
   - FUN_140541130
@@ -46,6 +46,20 @@ client_functions:
   - FUN_140306300
   - FUN_140310730
   - FUN_140327420
+  - FUN_140300fd0
+  - FUN_1403068b0
+  - FUN_140306730
+  - FUN_1403069d0
+  - FUN_140310f70
+  - FUN_1403283c0
+  - FUN_140300dd0
+  - FUN_140305b60
+  - FUN_1402f22e0
+  - FUN_1402fb4e0
+  - FUN_1402fb7e0
+  - FUN_14031bca0
+  - FUN_1401e6bf0
+  - FUN_1402f6c40
 ---
 
 # Spell animations
@@ -144,7 +158,7 @@ The record is filled from the merged visual that `FUN_1405620a0` builds once per
 | `+0xa4..0xac` | `modelRotationX/Y/Z` × π / 180 | its turn at the point, radians |
 | `+0xb0..0xbc` | `Spell4Visual.modelOffsetX/Y/Z`, 0 | its offset |
 | `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
-| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | |
+| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | the item model the point is on (the parent, below) |
 | `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
 | `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags & 0x80`, `& 0x400` | an attach mode's model faces the other point; mode 0 faces the cast's target |
 | `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | the attach mode: toward, away from the other unit |
@@ -174,6 +188,36 @@ its axes at the unit's size, or with `[0xd]` through the model's matrix, so alon
 **PROVISIONAL**: the rotations are applied X, Y, Z; the unit's size at `+0x12c4` is taken to be its model's. Not
 applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
 187), which reads the unit's weapon item.
+
+**The parent** (`FUN_14071ccd0`, the effect object's vtable `+0x90`; record `+0xd4` / `+0xd8` are object `+0x234` /
+`+0x238`, the point `+0xdc` is `+0x23c`). The unit is looked up from object `+0x230` (vtable `+0x80`). `[code]`
+
+- Without an item slot the parent is the unit's model, `unit + 0x16e8` (`unit + 0x3698` for a unit of type `0x12`,
+  `unit + 0x80`).
+- With one it is the unit's costume (`unit + 0xcc0`, a `0xc80`-byte object made by `FUN_1401df340`, vtable
+  `0x140b60160`, filled by `FUN_1404674c0` from the unit's items and its display's) asked through vtable `+0x70`
+  (`FUN_1401e04a0`) for `(slot, side)`: the item object at costume `+0x148 + 8·slot` (slot ≤ `0x47`), then for side 0
+  its model `+0x30`, else `+0x48`; for side 1 `+0x38`, else `+0x50`; any other side none. `FUN_1401e6bf0` loads
+  those: `+0x30` from `ItemDisplay.objectModel` and, when `objectModelL` is set, `+0x38` from `objectModel` again (the
+  right and left hands); `+0x48` / `+0x50` from the display record's `+0x40` / `+0x48` paths when the owner's
+  `+0xb34` is set `[unproven]` meaning.
+
+`FUN_14071cd50` then attaches the effect's instance at point `+0x23c` of that parent (parent vtable `+0x380`), which
+is the instance's `+0x4C0` that the particles' parent shapes read (`particles.md` §6). With no parent, or a parent
+without the point (vtable `+0x350`), it logs and stops the effect (vtable `+0x50`, `FUN_14071c8d0`): an item-slot
+effect on a unit that holds no such item plays nothing.
+
+`[data]` Of the 5's: 962 rows name slot 20 (the weapon; 137 of them side 1, the left hand), 22 slot 7, 4 slot 31, 2
+slot 5, and slots 26, 30, 43 and 64 one each; side 1 also appears on 1394 rows of all types, most without a slot. The
+`WEAPONTRAIL` points 27..31 sit on the weapon models (`WPN_Sword2H_Osun_000.m3` carries 27, 28, 29, 31, 43, 44 and
+205) and on no body.
+
+In Openstar a held weapon's point stands where its bone's skinning matrix at rest takes the origin: the `WEAPONTRAIL`
+bones have no tracks, and their inverse bind matrices put them on the blade (point 27 at the tip, z = −2.13, where the
+mesh ends), their bind matrices on the far side of the pommel (**PROVISIONAL**). The player, the humanoids and the
+creature models hold their items' object models; a creature model holds only those, as its costume builds no skin
+(`spec/rules/creature-presentation.md` §2.2), so an item-slot effect on a creature with no held item plays nothing, as in
+the client. Unit type `0x12`'s other model is not drawn.
 
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable
@@ -224,6 +268,134 @@ that fades in over the old one, which wraps or holds under it until covered. So 
 fresh copy of its sequence at each end, over that sequence's own blend time; the new layer starts at the tick the end
 is handled, and the time past the end is not carried.
 
+### 5.1 The model's own mesh and its render states
+
+2341 of the 4190 effect models the type 5 rows name have triangles of their own (1274 of them particles as well).
+`[data]` The model is drawn like any other: its submeshes skinned by its bones, posed from every layer as above, with their
+materials (`Generic_Heal_Aura_7M`'s eight submeshes are all additive, blend 3). What an effect adds is the render states
+that fade and colour each submesh. `[code]`
+
+**Header slot `0x0F0`** holds `0xB8`-byte records. A submesh's `+0x18` and a bone's `+0x06` each index one. Each frame,
+the instance's update (`FUN_140300fd0`) evaluates them in order into the instance's states at `+0x1f0`, `0x60` bytes
+(24 floats) each, each record over its parent's state. A record's `+0x02` names the parent; one past the records means
+the instance's own state at `+0x190`. That state is the instance's colour `+0xe0` times the frame's parameters, with
+opacity `[8]` = parameter 8 × instance `+0xc8`. The record's tracks have the bones' layout (count, key times, values;
+`0x18` bytes each), and a track with no keys passes on the parent's value:
+
+| Record | Values | State |
+|---|---|---|
+| `+0x00` | `u16` flags | bit 4 keeps the submesh out of geoset-limited spawning (`particles.md` §6.1) |
+| `+0x02` | `u16` parent | |
+| `+0x08` | `u32` colour (`FUN_1403068b0`) | `[0..4]` = it × the parent's |
+| `+0x20` | `u32` colour | `[4..8]` = it + the parent's |
+| `+0x38` | byte / 255 (`FUN_140306730`) | `[8]`, the opacity, = it × the parent's; skipped when the parent's is 0 |
+| `+0x50` | byte / 255 | `[9]` = `a + b − ab` over the parent's `b` |
+| — | | `[10]`, `[11]` copied from the parent |
+| `+0x68` | byte / 255 | `[12]` = `a + b − ab`; skipped when the parent's is ≥ 1 |
+| `+0x80` | byte, stepped (`FUN_1403069d0`) | `[13]` (`u16`), shown = it ≠ 0 and the parent's shown |
+| `+0x98` | `u32` colour | `[16..20]`: its RGB × its alpha, with alpha 1, plus the parent's × (1 − that) |
+| `+0xB0` | `f32` | `[20]` = the larger of it and the parent's |
+
+The colours' bytes are B, G, R, A over 255. A colour track with a single key is read with its alpha forced to 255.
+Tracks with several keys are blended over the instance's playing sequences as the bones are. When the instance has a
+tint of its own (`+0x110` set: the effect's `particleDiffuseColor`), its colour (`+0x100`) replaces `[0..4]` outright.
+
+**The draw** (`FUN_140310f70`, the draw-list build) gives each submesh the state its `+0x18` names. It leaves the
+submesh out when the state is hidden (`[13]` 0), or when both `[8]` and `[9]` are 0. A submesh whose material blend is
+2, or whose state has bit 0 at `+0x36`, goes to a separate list. The draw item keeps the state (item `+0x38`), and
+`FUN_1403283c0` hands it to the shaders in two places. `[code]`
+
+**Per instance** (the vertex shader's `cb2`, which `FUN_1403283c0` maps once per batch of instances): each instance
+gets one row `([8], [11], [14], [15])` read from its item's state (`+0x20`, `+0x2c`, `+0x38`, `+0x3c`), then its
+three world-matrix rows. `ModelVS` passes that row on unchanged as `TEXCOORD5` (`o6`, e.g. variant 0).
+
+**Per draw** (the pixel shader's `cb2`, `0xB0` bytes, by register):
+
+| `cb2` | From | Read by `ModelPS` |
+|---|---|---|
+| `[0]` | the blend's neutral colour; `.w` 1 below blend 3, else 0 | output `neutral + max(alpha, .w) · (rgb − neutral)` |
+| `[1].x` | alpha floor: blend 0 1 when `[8]` ≥ 254/255 (and not the instance flag), else 0; blend 1 1; others 0 | `alpha = sat(max(layer opacity · vertex alpha, .x) · v6.x)` |
+| `[1].y` | alpha test: blend 0 0 when `[8]` ≥ 254/255, else 1/255; blend 1 0.5; others 1/255 | discard when layer opacity · vertex alpha < it |
+| `[1].z` | `[9]` | the distortion pass (key group `0x7E00`): its strength, `sat(max(…) · .z)` |
+| `[1].w` | `[10]` | deferred passes: multiplies the gloss channel written to the G-buffer (`o1.w`) |
+| `[2].x` | material flag bit 15 clear | how much fog the forward pass applies |
+| `[3]` | the added colour `[4..8]`, zeroed for blends 3 to 6 | added to the emissive colour |
+| `[4]`, `[5]` | globals (`+0x30`, `+0x40`), zeroed for blends 3 to 6 | the emissive colour pulled towards its luminance |
+| `[6]`, `[7]` | globals (`+0x10`, `+0x20`) × the colour `[0..4]`; 1 for blends 5 and 6 | `.xyz` lerped by the shader channel, multiplies diffuse and emissive; `.w` never read |
+| `[8]` | a colour, only with the instance flag (`local_3a4` 1) | `0x3600` group only |
+| `[9]` | `[16..19] / [19]`, with `[19]` | rim: `f = (1 − sat(N.z)^[10].x) · .w`; diffuse × `(1 − f)`, emissive lerped to `.xyz` by `f` |
+| `[10].x` | `[20]` + 1e-5 | the rim's exponent |
+
+`N.z` is the view-space normal's z, so the rim is a fresnel edge. From the instance row, `v6.x` (the opacity `[8]`)
+multiplies the alpha in every forward variant. The deferred `0x2400` variants write `v6.y` (`[11]`) to the G-buffer
+(`o2.z`) and read `v6.zw` (`[14]`, `[15]`) as coordinates into `t9`. `[code]` `ModelPS.ps_4_0.sho`, disassembled with
+`D3DDisassemble`: forward family 0 (key `0x9D80`), deferred `0x2400` and distortion `0x7E00`. A scan of every variant:
+the 6504 forward ones (keys `0x9000..0xD800`) read `cb2[0..7]`, `[9]` and `[10]` and `v6.x` only, never `[1].zw`,
+`[6].w`, `[7].w` or `[8]`; the 8871 others read `[1].z` (426), `[1].w`, `[8]` (1626) and `v6.yzw`.
+
+So in the forward pass, the one the effect models' blends draw in:
+- the colour's RGB multiplies the lit colour;
+- its alpha is never read. The effect models' colour keys carry 0 there; `Shout_360_Dust_BLU`, a shockwave that shows
+  in the game, has 0 on every key;
+- the opacity `[8]` multiplies the alpha. The additive blends scale their colour by it, `cb2[0].w` being 0;
+- `[9]` is the distortion strength, which is why the draw keeps a submesh with no opacity but some distortion.
+
+Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `layered`, the state's block in set 3):
+- the colour's RGB multiplies diffuse and emissive, the opacity the alpha. The alpha multiplies the layer opacity
+  before the floor, not after, which differs only for a blend 0 or 1 floor;
+- the added colour joins the emissive after that, zeroed for blends 3 to 6;
+- the rim pulls the emissive towards its colour by `f` and scales the diffuse by `1 − f`, on the normal's z against
+  the camera's view axis. The emissive's pull towards its luminance (`cb2[4]`, `cb2[5]`) is left out: its colours
+  are globals, zeroed for blends 3 to 6.
+
+**PROVISIONAL**, not applied yet:
+- the distortion pass and the deferred values;
+- an item model without sequence 150 plays its first sequence, standing in for the play's default entry (lookup
+  `+0x1c`, `FUN_1402f6c40`); the replay at its end wraps instead of fading in over the held last frame;
+- a record whose parent comes after it reads the instance's state, not the previous frame's value.
+
+`[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
+submesh that is not additive (`Ice_Slab_01_BLU`'s crystals among them). Most records hold the rim track's authoring
+default, white at alpha 0, so no rim. Only `Explosion_MeteorStrike_01` has a rim strength: white at 255 on records 2
+and 4. Record 2 takes exponent 1 from its parent, a fresnel edge on the falling meteor; record 4's exponent is 0, so
+its rim covers only the faces turned away.
+
+**The frame parameters.** `[code]` Three callers hand `FUN_140300fd0` its parameters:
+- `FUN_140300dd0`, for a model of its own (and one flagged at `+0x4c8`), passes the static block `DAT_140dc0cf0`,
+  filled once: colour `[0..3]` = 1, add `[4..7]` = (0, 0, 0, 1), `[8]` = 1, `[9]` = 0, `[10]` = 1, `[11]` = 1,
+  `[12]` = 0, shown (`+0x34` = 1), `[15]` = 0, rim `[16..19]` = 0, exponent `[20]` = 0. The instance's constructor
+  (`FUN_1402f22e0`) sets `+0xc8` = 1, `+0xcc` = 0, `+0xd0` = `+0xd4` = 1, colour `+0xe0` = 1, add `+0xf0` = 0 and no
+  tint (`+0x110` = 0). So a standalone effect starts with no distortion, no rim and exponent 0.
+- `FUN_140305b60`, for a model attached to another (parent `+0x4c0`): attached without a point (`FUN_1402fb7e0`
+  clears `+0x4b0` / `+0x4b8`) it passes the parent's own state `+0x190`; attached at a point (`FUN_1402fb4e0` keeps
+  the point's id at `+0x4b0` and its record at `+0x4b8`) it passes the parent's evaluated state of that point's bone,
+  the record named by the bone's `+0x06`. An effect held on a unit thus fades, tints, hides and rims with that bone.
+  With the constructor's values the instance's state is then that bone state as it stands (`[9]` = 0 ⊕ p = p, add
+  = p + 0). Applied: the scene evaluates the unit model's records with its playing sequences and passes the point's
+  bone's state as the effect's root. An item model held by the body is itself attached at a point, so an effect at one of its points
+  builds on the item's state on that point's bone, and the item's on the body's state at the point it hangs from.
+  The item plays its own sequence for that state: `FUN_1401e6bf0`, after loading each of the costume item's models
+  (`+0x30`, `+0x38`, `+0x48`, `+0x50`, `+0x58`), plays `Default_Stand` (150) on it through vtable `+0x248`
+  (`FUN_1402f80c0`) on channel 0 at speed 1 from the current time, with flag `0x80`, so that with no callback set the
+  instance replays it at each end. The play's sequence lookup (`FUN_1402f6c40`) finds the id in the model's sorted
+  table, else takes the table's default entry, and picks among the variants of one id by time of day and weight.
+  Each unit's costume loads its own item models, so each plays from when that unit took them. A unit
+  drawn with a figure or a creature's held set shared with others keeps its own start time here, when its pose took
+  them.
+
+`[data]` Of the 395 `WPN_` weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant
+rim, colour (0, 101, 255) at full strength with exponent 0.25, on points 16, 44 and 205.
+- `FUN_14031bca0`, for models a particle emitter spawns, passes the emitter's own state.
+
+`[data]` The unit models' bone states are mostly pass-through: `Human_M` has 25 records and `Aurin_F` 24, with only
+visibility and `[12]` tracks. Of 735 models under `Art/Creature` and `Art/Character`, five carry a rim strength on a
+bone's state (`Pet_Moodie` exponent 0.5, `Pet_Hand` 0, `Pet_Yeti` 1, `Osun_F` 0.5, `WindElemental` 0.2), seven more
+only an exponent of 1 (`Grund` and six pets), and none a distortion.
+
+`[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
+opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc
+under them fades to full by 1467 ms and holds until its death.
+
 ## 6. Checked
 
 - `[code]` the functions above; `[table]` the columns, build 16042.
@@ -242,6 +414,9 @@ is handled, and the time past the end is not carried.
   carry a blend time (150 ms in most), 602 none. Among the rows that last, 860 pairs loop with a blend (the old
   layer wraps under the new one at each end) and 1387 hold with one (the new one fades in over a held last frame).
   Of 262 birth paths, 261 have neither the birth nor the death looping.
+- Own meshes (§5.1): offline, on a Human male (`OPENSTAR_FAKE_CHARACTERS=1:0`), `OPENSTAR_WORLD_CAST=6447` and
+  `OPENSTAR_WORLD_FX` with `Generic_Heal_Aura_7M.m3`: the aura's swirls draw yellow around the player and fade with
+  their opacity tracks. Not compared against the real client.
 
 Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

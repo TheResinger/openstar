@@ -107,6 +107,9 @@ mod slot {
 /// drawn with its own textures.
 pub struct Piece {
     pub slot: u16,
+    /// Which of the slot's item models it is (the costume's item `+0x30` / `+0x38`): 0 the right hand's, 1 the
+    /// left's (`FUN_1401e04a0`, `FUN_1401e6bf0`).
+    pub side: u8,
     pub model: Model,
     pub anchor: Option<u16>,
 }
@@ -212,7 +215,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, model, anchor: None });
+                pieces.push(Piece { slot: slot_id, side: 0, model, anchor: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -243,15 +246,24 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
     }
     // The weapon's object models gate their own geosets, so they join after.
     if let Some(v) = visuals.iter().find(|v| v.slot == WEAPON_PRIMARY) {
-        pieces.extend(weapon_pieces(fs, itd, v.display));
+        pieces.extend(object_pieces(fs, itd, v.slot, v.display));
     }
 
     Some(Costume { body, skin, armor, pieces })
 }
 
+/// The item models a creature model holds: the object models of `visuals` (a creature's costume, `FUN_1401e6bf0`,
+/// loads `objectModel` for an item in any slot). A display that names no race builds no skin of its own (costume
+/// `+0xb34` stays clear in `FUN_1401df8f0`), so its items' skinned models and atlas maps are not loaded: only their
+/// object models show.
+pub fn held_pieces(fs: &FileSystem, visuals: &[Visual]) -> Vec<Piece> {
+    let Some(itd) = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl") else { return Vec::new() };
+    visuals.iter().flat_map(|v| object_pieces(fs, &itd, v.slot, v.display)).collect()
+}
+
 // --- weapons -----------------------------------------------------------------
 
-/// The primary weapon's object models, as the costume loads them
+/// An item's object models in `slot`, as the costume loads them
 /// (`FUN_1401e6bf0`): `objectModel` for the right hand and, when `objectModelL`
 /// is set, the same `objectModel` again for the left (the client loads the
 /// right path into both instances). `objectTexture0/1` replace the model
@@ -261,7 +273,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
 /// they stay at their bind pose (**PROVISIONAL**: nothing of the weapons'
 /// animation is drawn yet). The `skinnedModel` weapons (per-race claws) are
 /// loaded as ordinary pieces above.
-fn weapon_pieces(fs: &FileSystem, itd: &Tbl, display: u32) -> Vec<Piece> {
+fn object_pieces(fs: &FileSystem, itd: &Tbl, slot: u16, display: u32) -> Vec<Piece> {
     let Some(rec) = itd.record_for_id(display) else { return Vec::new() };
     let get = |name: &str| -> Option<String> {
         let v = itd.get_string(rec, itd.field_index(name)?);
@@ -283,12 +295,12 @@ fn weapon_pieces(fs: &FileSystem, itd: &Tbl, display: u32) -> Vec<Piece> {
     apply_geoset_gating(&mut model, &keys, "weapon");
 
     let (right, left) = sheathed_attachments(weapon_class(uint("item2TypeId")));
-    log::info!("costume weapon: model {path} at attachments {right}/{left}");
+    log::info!("costume slot {slot}: object model {path} at attachments {right}/{left}");
     let mut pieces = Vec::new();
     if get("objectModelL").is_some() {
-        pieces.push(Piece { slot: WEAPON_PRIMARY, model: model.clone(), anchor: Some(left) });
+        pieces.push(Piece { slot, side: 1, model: model.clone(), anchor: Some(left) });
     }
-    pieces.push(Piece { slot: WEAPON_PRIMARY, model, anchor: Some(right) });
+    pieces.push(Piece { slot, side: 0, model, anchor: Some(right) });
     pieces
 }
 
