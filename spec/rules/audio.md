@@ -619,5 +619,42 @@ deep), in deep water (6). A row plays when `((~ctx & 2 | ctx & 5) & (flags ^ 2))
 `Play_GlobalAggro`), on the source's emitter when the listener is the player's own unit (`FUN_1403dc950`); 0x0879
 UnitAware `soundEventIdAware` likewise, for any unit (`FUN_1403dc300`) `[code]`. Neither is culled.
 
-Not done: the beams' start/stop pairs and impacts (`FUN_14061a840`), `SoundCombatLoop` (§7.5), voices and the
-`Race.soundEventId*HealthStart` / `Stop` low-health loops.
+### 8.7 Missiles and beams (`CSpellMissile`)
+
+A spell's missiles are its `Spell4.spell4ClientMissileId00..05` rows of `Spell4ClientMissile.tbl`
+([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §3). 89 rows have sounds, 61 spells launch one `[table]`.
+
+**Launching** (`FUN_140546060`, `FUN_1405458e0`, `FUN_140545760`, `FUN_140545d40`) `[code]`. A row of `castStage` 1 is
+launched when the cast starts (0x07FF), of 0 when it goes off (0x07F4), `clientDelay` ms later. Only `missileType` 1 to 3
+are launched, and only when `phaseFlags` is `0xFFFFFFFF` or has the bit of the cast's phase. It flies from the caster
+(`originUnitEnum` 0) or the cast's target (1); by `targetFlags`, 1 to the caster, 2 to the cast's target, 4 to each unit
+the cast hit but the origin, the cast's target when flag 2 went there, and the caster (unless bit 0x20000000 of the
+spell's runtime data at `+0x10c`, which is no table column, not traced). Row flags: 0x800 launches only when the local
+player is at one of its ends; 0x1000 (from places the cast holds) and 0x400 (at the ground) are other paths, not
+followed. Types 1 and 3 get flag 8.
+
+`FUN_1406008c0` copies the row into the missile (at `+0x2d0`), remapping the flags (`+0x380`): row flag 0x10000 becomes
+0x400, 0x40 becomes 8. The sounds land at `+0x40c` loop start, `+0x410` loop stop, `+0x414` death, `+0x418` birth.
+
+**Its sounds** `[code]`. The missile has an emitter of its own (`+0x658`, made by the sound manager, `DAT_140c65848`
+`+0x28`).
+
+- **Loop**: when the missile is made (`FUN_14061a840`), `soundEventIdLoopStart` is posted on it as a pair with
+  `soundEventIdLoopStop` (`+0x20`, the handle at `+0x660`); when the missile ends (`FUN_140622b70`) the pair is stopped.
+- **Birth**: posted on the emitter on its first update after its launch (`FUN_14061b900`, `+0x2c8` set once), not culled.
+- **Death**: where it hits (`FUN_14061b900`): on the emitter of the unit hit (`unit + 0x1588`) when it lands on the
+  target's bone, else on its own emitter moved to where it is.
+- Each update the emitter goes where the missile model is; with only a beam, to the point of the beam (from its start
+  to its tip) nearest the listener (`DAT_140c65848 +0x68`, its `+0x20`), each time an end moves.
+
+**Its life** `[code]`. A missile with a beam (`beamPath`, or types 1 and 3) gets a timer of `duration` ms unless it is
+0 or -1, from when it is made, or from its launch with flag 0x400 (row 0x10000); it ends then, or at 0x07FE if bound to
+its cast (row flag 8, `FUN_1406008c0` from `FUN_14053e1b0`). Other missiles end at their impact. A beam with no speed
+and no acceleration gets 5 m/s² (`FUN_14061a840`).
+
+Ours flies a straight line at `speedMps` growing by `accMpss`, between points 1 m above the two units' feet, and ends a
+beam with no timer when its cast ends: **PROVISIONAL**. The trajectories, the model attachments and the speeds of
+missiles timed to the cast (row flag 0x40) are not followed. Ours keeps an ended missile's emitter 5 s for what it still
+plays.
+
+Not done: `SoundCombatLoop` (§7.5), voices and the `Race.soundEventId*HealthStart` / `Stop` low-health loops.

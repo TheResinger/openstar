@@ -66,6 +66,8 @@ const DAYTIME: std::ops::RangeInclusive<f32> = 20_000.0..=75_600.0;
 const UI: u64 = 3;
 /// The units' game objects are this and their id.
 const UNITS: u64 = 1 << 32;
+/// The missiles' game objects are this and their number (`unit_sound.rs`).
+const MISSILES: u64 = 2 << 32;
 /// How long what plays on a unit that is gone fades out. **PROVISIONAL**: the client releases the unit's emitter;
 /// what that does to its sounds is not traced. 500 ms is what the client's visual effects fade over when the world
 /// goes (`FUN_1407199a0`).
@@ -359,7 +361,9 @@ impl Sound {
     pub fn play_units(&mut self, audio: UnitAudio) {
         let places: HashMap<u32, Heard> =
             audio.places.iter().map(|&(unit, at)| (unit, audio.listener.place(at))).collect();
-        self.system.set_places(places.iter().map(|(&unit, &place)| (UNITS | unit as u64, place)).collect());
+        let missiles = audio.missiles.iter().map(|&(missile, at)| (MISSILES | missile as u64, audio.listener.place(at)));
+        let units = places.iter().map(|(&unit, &place)| (UNITS | unit as u64, place));
+        self.system.set_places(units.chain(missiles).collect());
         for command in audio.commands {
             match command {
                 UnitSoundCommand::Switch { unit, switch } => {
@@ -386,6 +390,11 @@ impl Sound {
                     events.post(event, UNITS | unit as u64);
                 }
                 UnitSoundCommand::Gone { unit } => self.system.forget(UNITS | unit as u64, GONE_FADE_MS),
+                UnitSoundCommand::MissilePost { missile, event } => {
+                    let mut events = Events { system: &self.system, table: self.events.as_ref() };
+                    events.post(event, MISSILES | missile as u64);
+                }
+                UnitSoundCommand::MissileGone { missile } => self.system.forget(MISSILES | missile as u64, GONE_FADE_MS),
             }
         }
     }

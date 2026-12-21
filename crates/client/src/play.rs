@@ -849,7 +849,7 @@ impl WorldSession {
                     cast_anim::CastSound::Play(f) => {
                         f.event.as_ref().map_or(0.0, |delay| scene.event_time(delay, player, f.seed))
                     }
-                    cast_anim::CastSound::Stop { .. } => 0.0,
+                    cast_anim::CastSound::Stop { .. } | cast_anim::CastSound::Missile { .. } => 0.0,
                 };
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
@@ -918,7 +918,6 @@ impl WorldSession {
             let (race, sex) = state.map_or((1, 0), |s| (s.race, s.sex));
             UnitLook { creature: creatures.get(&unit).copied().unwrap_or(0), race, sex, weapon, chest }
         };
-        self.sounds.tick(&here, look);
         let camera = self.camera();
         let listener = openstar_audio::Listener {
             camera: camera.eye.to_array(),
@@ -926,8 +925,10 @@ impl WorldSession {
             top: camera.up.to_array(),
             unit: player.map(|_| self.position.to_array()),
         };
+        self.sounds.tick(&here, listener.camera, look);
         let places = here.iter().map(|h| (h.unit, h.at)).collect();
-        self.audio = Some(UnitAudio { listener, places, commands: self.sounds.take() });
+        let missiles = self.sounds.missile_places();
+        self.audio = Some(UnitAudio { listener, places, missiles, commands: self.sounds.take() });
     }
 
     /// The `materialType` of the ground at `at`, the heaviest of its layers but those of none; `None` off the

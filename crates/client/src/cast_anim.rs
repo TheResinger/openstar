@@ -17,6 +17,7 @@ use glam::Vec3;
 use openstar_lua::openstar_rules::spell_visual::{
     self, BonePriorities, HitTarget, Plays, SequencePlay, SequenceRemap, SoundPlay, SpellVisualTables, SpellVisuals, VisualCast,
 };
+use openstar_lua::openstar_rules::spell_missile::{Launch, MissileCast, SpellMissiles};
 use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
 use openstar_lua::Units;
 use openstar_protocol::wire::AnyMessage;
@@ -32,6 +33,7 @@ const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl
 const SPELL4_VISUAL: &str = "ClientData://DB/Spell4Visual.tbl";
 const SPELL4_VISUAL_GROUP: &str = "ClientData://DB/Spell4VisualGroup.tbl";
 const VISUAL_EFFECT: &str = "ClientData://DB/VisualEffect.tbl";
+const CLIENT_MISSILE: &str = "ClientData://DB/Spell4ClientMissile.tbl";
 const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
 const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
 
@@ -45,6 +47,8 @@ struct Tables {
     visuals: SpellVisuals,
     remap: SequenceRemap,
     bones: BonePriorities,
+    /// The missiles that make a sound.
+    missiles: SpellMissiles,
     /// The demo's spell.
     demo: Option<(u32, SpellCast)>,
 }
@@ -56,6 +60,7 @@ impl Tables {
         let (visual_group, visual, effect) =
             (table(fs, SPELL4_VISUAL_GROUP)?, table(fs, SPELL4_VISUAL)?, table(fs, VISUAL_EFFECT)?);
         let (by_weapon, priorities) = (table(fs, SEQUENCE_BY_WEAPON)?, table(fs, BONE_PRIORITY)?);
+        let client_missile = table(fs, CLIENT_MISSILE)?;
         let read = || -> Result<Tables, openstar_lua::openstar_rules::Error> {
             let demo = match (demo, table(fs, SPELL4_TARGET_MECHANICS)) {
                 (Some(id), Some(mechanics)) => {
@@ -70,11 +75,13 @@ impl Tables {
                 })?,
                 remap: SequenceRemap::from_tbl(&by_weapon)?,
                 bones: BonePriorities::from_tbl(&priorities)?,
+                missiles: SpellMissiles::from_tbls(&spell4, &client_missile)?,
                 demo,
             })
         };
         let tables = read().map_err(|e| log::warn!("spell animations: {e}")).ok()?;
-        log::info!("spell animations: {} spells play a sequence or a sound, read in {:.1?}", tables.visuals.len(), started.elapsed());
+        log::info!("spell animations: {} spells play a sequence or a sound, {} launch a missile that sounds, read in {:.1?}",
+            tables.visuals.len(), tables.missiles.len(), started.elapsed());
         Some(tables)
     }
 }
@@ -101,6 +108,8 @@ struct Live {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CastSound {
     Play(Box<FittedSound>),
+    /// A missile it launches ([`crate::unit_sound`] flies it).
+    Missile { cast: u32, launch: Launch },
     /// Ends what it plays until it is stopped.
     Stop { cast: u32 },
 }
@@ -219,6 +228,7 @@ impl CastAnimations {
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} sequences, {} sounds", cast.spell4_id, cast.caster,
             cast.target, plays.sequences.len(), plays.sounds.len());
         self.play(casting_id, &live, plays, stage);
+        self.launch(casting_id, &live, true, None, &[], stage);
     }
 
     fn go(&mut self, casting_id: u32, phase: u8, targets: &[HitTarget], stage: &dyn Stage) {
@@ -234,6 +244,26 @@ impl CastAnimations {
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} sequences, {} sounds", live.cast.executions, targets.len(),
             plays.sequences.len(), plays.sounds.len());
         self.play(casting_id, &live, plays, stage);
+        let hit: Vec<u32> = targets.iter().map(|t| t.unit).collect();
+        self.launch(casting_id, &live, false, Some(phase), &hit, stage);
+    }
+
+    /// The missiles the cast launches as it starts or goes off (`FUN_140546060`).
+    fn launch(&mut self, casting_id: u32, live: &Live, at_start: bool, phase: Option<u8>, hit: &[u32], stage: &dyn Stage) {
+        let Some(t) = &self.tables else { return };
+        let cast = MissileCast {
+            spell4_id: live.cast.spell4_id,
+            caster: live.cast.caster,
+            target: live.cast.target,
+            phase,
+            hit,
+            player: stage.player(),
+            hits_caster: false,
+        };
+        for launch in t.missiles.launches(&cast, at_start) {
+            log::debug!("cast {casting_id}: missile {} from {} to {}", launch.missile.id, launch.from, launch.to);
+            self.sounds.push(CastSound::Missile { cast: casting_id, launch });
+        }
     }
 
     fn play(&mut self, casting_id: u32, live: &Live, plays: Plays, stage: &dyn Stage) {
