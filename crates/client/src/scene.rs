@@ -1082,6 +1082,8 @@ pub struct Scene {
     /// The model effects' particles' pass, and what it draws this frame.
     particle_pass: Option<particle_pass::ParticlePass>,
     particle_draws: Vec<ParticleDraw>,
+    /// The shown character's skinning matrices last posed, for its attachment points.
+    character_skin: Vec<Mat4>,
 }
 
 /// A prop or actor model uploaded once and drawn at every placement.
@@ -1609,6 +1611,7 @@ impl Scene {
             telegraphs: None,
             particle_pass: None,
             particle_draws: Vec::new(),
+            character_skin: Vec::new(),
         })
     }
 
@@ -1995,6 +1998,7 @@ impl Scene {
             };
             if let Some(body_skin) = body_skin {
                 write_character_pose(c, &body_skin, self.slot);
+                self.character_skin = body_skin;
             }
         }
     }
@@ -3037,6 +3041,9 @@ struct Animator {
     actions: actions::Actions,
     /// Compose the hierarchy from whole matrices, as the creature models are ([`backdrop::prop_pose`]).
     full_matrices: bool,
+    /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
+    /// ([`attachment_anchor`]).
+    points: HashMap<u16, (usize, Mat4)>,
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -3170,7 +3177,18 @@ impl Animator {
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,
+            points: model
+                .attachments
+                .iter()
+                .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
+                .collect(),
         })
+    }
+
+    /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed.
+    fn point(&self, skin: &[Mat4], id: u16) -> Option<Mat4> {
+        let &(bone, offset) = self.points.get(&id)?;
+        Some(*skin.get(bone)? * offset)
     }
 
     /// The sequence playing (the newest layer).
@@ -4624,6 +4642,7 @@ mod tests {
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,
+            points: HashMap::new(),
         }
     }
 

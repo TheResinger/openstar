@@ -1,8 +1,9 @@
 //! The animations a spell plays on its caster and targets (`spec/rules/spell-animation.md`).
 //!
 //! `Spell4.spell4VisualGroupId` names a `Spell4VisualGroup`, whose `Spell4Visual` rows say when (a stage of the
-//! cast) and on whom (`targetTypeFlags`) each `VisualEffect` plays. Only the effects of `visualType` 0, a model
-//! sequence played on the unit itself, are kept here: models, beams, sounds and the other types are not.
+//! cast) and on whom (`targetTypeFlags`) each `VisualEffect` plays. The effects of `visualType` 0, a model sequence
+//! played on the unit itself, and 5, an effect model held at one of the unit's attachment points
+//! (§5), are kept here: beams, sounds and the other types are not.
 //!
 //! - [`SpellVisuals::start`]: 0x07FF SpellStart / 0x07FD SpellStartOwn (`FUN_140540c10`).
 //! - [`SpellVisuals::go`]: 0x07F4 SpellGo (`FUN_140541130`).
@@ -15,6 +16,7 @@
 //! the finish stages (3 and 6) and 0x0818's added targets play nothing.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use openstar_tables::format::Tbl;
 
@@ -46,6 +48,13 @@ const STAGE_GO_CRITICAL: u32 = 4;
 pub const SEQ_WOUND_R2L: u16 = 1472;
 pub const SEQ_WOUND_L2R: u16 = 1473;
 
+/// `VisualEffect.visualType`: a sequence on the unit, an effect model on one of its attachment points.
+const TYPE_SEQUENCE: u32 = 0;
+const TYPE_MODEL: u32 = 5;
+/// `VisualEffect.flags`: the effect model takes the size of the unit it is attached to (`FUN_14054e9f0`, record
+/// `[0xe]`; `FUN_14071cfe0`).
+const EFFECT_UNIT_SCALE: u32 = 0x10;
+
 /// A `VisualEffect` row of type 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct SequenceEffect {
@@ -57,8 +66,37 @@ struct SequenceEffect {
     flags: u32,
 }
 
+/// A `VisualEffect` row of type 5 (`FUN_140543630` → `FUN_140578460` → `FUN_140576bf0`).
+#[derive(Debug, Clone, PartialEq)]
+struct ModelEffect {
+    start_delay_ms: u32,
+    duration_ms: i32,
+    path: Arc<str>,
+    attachment: u16,
+    /// `modelSequenceIdTarget00`, 0 for none.
+    sequence: u16,
+    scale: f32,
+    rotation: [f32; 3],
+    flags: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Effect {
+    Sequence(SequenceEffect),
+    Model(ModelEffect),
+}
+
+impl Effect {
+    fn start_delay_ms(&self) -> u32 {
+        match self {
+            Effect::Sequence(e) => e.start_delay_ms,
+            Effect::Model(e) => e.start_delay_ms,
+        }
+    }
+}
+
 /// A `Spell4Visual` row with such an effect.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct VisualRow {
     on: u32,
     stage: u32,
@@ -67,7 +105,7 @@ struct VisualRow {
     event: u32,
     pre_delay_ms: u32,
     phases: u32,
-    effect: SequenceEffect,
+    effect: Effect,
 }
 
 /// One sequence effect to play on a unit.
@@ -90,6 +128,37 @@ pub struct SequencePlay {
     pub remap: bool,
     /// Whether the birth plays fast enough to fit in the cast's duration.
     pub fit_cast: bool,
+}
+
+/// One effect model to hold at a unit's attachment point (`FUN_140576bf0`, spec §5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelPlay {
+    pub unit: u32,
+    /// `modelAssetPath`, as the table writes it.
+    pub path: Arc<str>,
+    /// `modelAttachmentId`: the `ModelAttachment` id of the unit's point.
+    pub attachment: u16,
+    /// `modelSequenceIdTarget00`: the model's sequence, 0 for its birth and death (1334 and 165) when it carries
+    /// both, else `Default_Stand` (150) (`FUN_14071c4e0`).
+    pub sequence: u16,
+    pub delay_ms: u32,
+    /// As [`SequencePlay::event`].
+    pub event: u32,
+    /// How long it plays: `Some(0)` its sequence once, `None` until its cast ends.
+    pub duration_ms: Option<u32>,
+    /// `modelScale`.
+    pub scale: f32,
+    /// `modelRotationX/Y/Z`, degrees (**PROVISIONAL** unit: the data's values are 90 and the like).
+    pub rotation: [f32; 3],
+    /// Whether it takes the unit's size ([`EFFECT_UNIT_SCALE`]).
+    pub unit_scale: bool,
+}
+
+/// What a cast plays on one unit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisualPlay {
+    Sequence(SequencePlay),
+    Model(ModelPlay),
 }
 
 /// A cast as its visuals see it.
@@ -115,7 +184,7 @@ pub struct HitTarget {
 
 #[derive(Debug, Clone, Default)]
 struct VisualGroup {
-    primary: Option<SequenceEffect>,
+    primary: Option<Effect>,
     rows: Vec<VisualRow>,
 }
 
@@ -128,12 +197,12 @@ pub struct SpellVisualTables<'a> {
     pub effect: &'a Tbl,
 }
 
-/// Every spell's sequence effects, by `Spell4` id.
+/// Every spell's sequence and model effects, by `Spell4` id.
 #[derive(Debug, Clone, Default)]
 pub struct SpellVisuals {
     groups: HashMap<u32, VisualGroup>,
     /// `Spell4` id → (group, `modelSequencePriorityCaster`, `modelSequencePriorityTarget`), for the spells whose
-    /// group plays a sequence.
+    /// group plays a sequence or a model.
     spells: HashMap<u32, (u32, u32, u32)>,
 }
 
@@ -153,18 +222,38 @@ impl SpellVisuals {
             column(e, "modelSequenceIdTarget01")?,
             column(e, "modelSequenceIdTarget02")?,
         ];
-        let effects: HashMap<u32, SequenceEffect> = (0..e.row_count)
-            .filter(|&r| e.u32(r, kind) == 0 && e.u32(r, prerequisite) == 0)
-            .map(|r| {
-                let effect = SequenceEffect {
-                    start_delay_ms: e.u32(r, delay),
-                    duration_ms: e.u32(r, duration) as i32,
-                    sequences: targets.map(|c| e.u32(r, c) as u16),
-                    flags: e.u32(r, flags),
+        let (path, attachment, scale) =
+            (column(e, "modelAssetPath")?, column(e, "modelAttachmentId")?, column(e, "modelScale")?);
+        let rotation = [column(e, "modelRotationX")?, column(e, "modelRotationY")?, column(e, "modelRotationZ")?];
+        let effects: HashMap<u32, Effect> = (0..e.row_count)
+            .filter(|&r| e.u32(r, prerequisite) == 0)
+            .filter_map(|r| {
+                let effect = match e.u32(r, kind) {
+                    TYPE_SEQUENCE => Effect::Sequence(SequenceEffect {
+                        start_delay_ms: e.u32(r, delay),
+                        duration_ms: e.u32(r, duration) as i32,
+                        sequences: targets.map(|c| e.u32(r, c) as u16),
+                        flags: e.u32(r, flags),
+                    }),
+                    TYPE_MODEL => Effect::Model(ModelEffect {
+                        start_delay_ms: e.u32(r, delay),
+                        duration_ms: e.u32(r, duration) as i32,
+                        path: e.str(r, path).into(),
+                        attachment: e.u32(r, attachment) as u16,
+                        sequence: e.u32(r, targets[0]) as u16,
+                        scale: e.f32(r, scale),
+                        rotation: rotation.map(|c| e.f32(r, c)),
+                        flags: e.u32(r, flags),
+                    }),
+                    _ => return None,
                 };
-                (e.u32(r, id), effect)
+                Some((e.u32(r, id), effect))
             })
-            .filter(|(_, effect)| effect.sequences != [0; 3])
+            .filter(|(_, effect)| match effect {
+                Effect::Sequence(s) => s.sequences != [0; 3],
+                // `FUN_14071c0b0` gives up on a model with no path.
+                Effect::Model(m) => !m.path.is_empty(),
+            })
             .collect();
 
         let v = t.visual;
@@ -184,7 +273,7 @@ impl SpellVisuals {
                     event: v.u32(r, event),
                     pre_delay_ms: v.u32(r, pre_delay),
                     phases: v.u32(r, phases),
-                    effect: *effects.get(&v.u32(r, effect))?,
+                    effect: effects.get(&v.u32(r, effect))?.clone(),
                 };
                 Some((v.u32(r, id), row))
             })
@@ -197,8 +286,8 @@ impl SpellVisuals {
         let groups: HashMap<u32, VisualGroup> = (0..g.row_count)
             .map(|r| {
                 let group = VisualGroup {
-                    primary: effects.get(&g.u32(r, primary)).copied(),
-                    rows: visuals.iter().filter_map(|&c| rows.get(&g.u32(r, c)).copied()).collect(),
+                    primary: effects.get(&g.u32(r, primary)).cloned(),
+                    rows: visuals.iter().filter_map(|&c| rows.get(&g.u32(r, c)).cloned()).collect(),
                 };
                 (g.u32(r, id), group)
             })
@@ -226,7 +315,7 @@ impl SpellVisuals {
         Ok(SpellVisuals { groups, spells })
     }
 
-    /// How many spells play a sequence.
+    /// How many spells play a sequence or a model.
     pub fn len(&self) -> usize {
         self.spells.len()
     }
@@ -242,11 +331,43 @@ impl SpellVisuals {
     /// The caster's sequence whose events time the cast's other visuals: the last of the primary effect's
     /// (`cast + 0x58`).
     pub fn event_sequence(&self, spell4_id: u32) -> Option<u16> {
-        self.group(spell4_id)?.primary?.sequences.into_iter().rev().find(|&id| id != 0)
+        let Some(Effect::Sequence(primary)) = &self.group(spell4_id)?.primary else { return None };
+        primary.sequences.into_iter().rev().find(|&id| id != 0)
     }
 
-    /// The play of `effect` on `unit` (`FUN_140543630`, type 0).
-    fn play(&self, cast: &VisualCast, effect: &SequenceEffect, unit: u32, stage: u32, row: Option<&VisualRow>) -> SequencePlay {
+    /// The play of `effect` on `unit` (`FUN_140543630`).
+    fn play(&self, cast: &VisualCast, effect: &Effect, unit: u32, stage: u32, row: Option<&VisualRow>) -> VisualPlay {
+        let delay_ms = effect.start_delay_ms() + row.map_or(0, |r| r.pre_delay_ms);
+        let event = row.map_or(0, |r| r.event);
+        match effect {
+            Effect::Sequence(e) => VisualPlay::Sequence(self.sequence_play(cast, e, unit, stage, delay_ms, event)),
+            // Type 5 (`FUN_14054e950`): the duration is normalised by `FUN_140719ef0`, -1 or the persistent flag
+            // keeping it until its cast ends.
+            Effect::Model(e) => VisualPlay::Model(ModelPlay {
+                unit,
+                path: e.path.clone(),
+                attachment: e.attachment,
+                sequence: e.sequence,
+                delay_ms,
+                event,
+                duration_ms: (e.flags & EFFECT_PERSISTENT == 0 && e.duration_ms != -1).then_some(e.duration_ms as u32),
+                scale: e.scale,
+                rotation: e.rotation,
+                unit_scale: e.flags & EFFECT_UNIT_SCALE != 0,
+            }),
+        }
+    }
+
+    /// A type 0 effect's play.
+    fn sequence_play(
+        &self,
+        cast: &VisualCast,
+        effect: &SequenceEffect,
+        unit: u32,
+        stage: u32,
+        delay_ms: u32,
+        event: u32,
+    ) -> SequencePlay {
         let on_caster = unit == cast.caster;
         let (_, caster_priority, target_priority) = self.spells.get(&cast.spell4_id).copied().unwrap_or_default();
         let priority = if on_caster { caster_priority } else { target_priority };
@@ -255,8 +376,8 @@ impl SpellVisuals {
         SequencePlay {
             unit,
             sequences: effect.sequences,
-            delay_ms: effect.start_delay_ms + row.map_or(0, |r| r.pre_delay_ms),
-            event: row.map_or(0, |r| r.event),
+            delay_ms,
+            event,
             duration_ms: (effect.flags & EFFECT_PERSISTENT == 0 && effect.duration_ms != -1)
                 .then_some(effect.duration_ms as u32),
             // The client also asks the packet's `unknown_48` or local control of the caster; every caster's own
@@ -271,7 +392,7 @@ impl SpellVisuals {
 
     /// What a cast plays when it starts (`FUN_140540c10`): the primary effect on the caster, then the stage 1 rows
     /// on the caster and on the cast's target, which is the caster for a self spell.
-    pub fn start(&self, spell: &SpellCast, cast: &VisualCast) -> Vec<SequencePlay> {
+    pub fn start(&self, spell: &SpellCast, cast: &VisualCast) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast.spell4_id) else { return Vec::new() };
         let mut plays = Vec::new();
         if let Some(effect) = &group.primary {
@@ -298,7 +419,7 @@ impl SpellVisuals {
     /// on each target hit, the critical ones on a critical hit.
     /// The caster's and the cast's target's rows are the critical ones when that target was hit critically
     /// (`0x14053edad`). A channel's last pulse, which ends it, plays nothing.
-    pub fn go(&self, spell: &SpellCast, cast: &VisualCast, phase: u8, targets: &[HitTarget]) -> Vec<SequencePlay> {
+    pub fn go(&self, spell: &SpellCast, cast: &VisualCast, phase: u8, targets: &[HitTarget]) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast.spell4_id) else { return Vec::new() };
         let multiphase = spell.cast_method == method::MULTIPHASE;
         let pulses = spell.pulses();
@@ -479,31 +600,67 @@ mod tests {
     use super::*;
 
     fn tbl(name: &str, columns: &[&str], rows: &[&[u32]]) -> Tbl {
+        let columns: Vec<(&str, ColType)> = columns.iter().map(|&n| (n, ColType::U32)).collect();
+        let rows: Vec<Vec<Cell>> = rows.iter().map(|r| r.iter().map(|&v| Cell::W(v)).collect()).collect();
+        typed_tbl(name, &columns, &rows)
+    }
+
+    fn typed_tbl(name: &str, columns: &[(&str, ColType)], rows: &[Vec<Cell>]) -> Tbl {
+        // Laid out as `Model::to_bytes` places the columns, 8-byte ones aligned.
+        let mut size = 0;
+        for (_, ty) in columns {
+            size += ty.size() + if ty.size() == 8 && size % 8 != 0 { 4 } else { 0 };
+        }
         let model = Model {
             name: name.into(),
-            columns: columns.iter().map(|n| (n.to_string(), ColType::U32, 0)).collect(),
-            record_size: columns.len() * 4,
-            cells: rows.iter().flat_map(|r| r.iter().map(|&v| Cell::W(v))).collect(),
+            columns: columns.iter().map(|&(n, ty)| (n.to_string(), ty, 0)).collect(),
+            record_size: size.next_multiple_of(8),
+            cells: rows.iter().flatten().cloned().collect(),
         };
         Tbl::parse(model.to_bytes()).unwrap()
     }
 
+    /// The sequence plays of `plays`.
+    fn sequences(plays: &[VisualPlay]) -> Vec<SequencePlay> {
+        plays.iter().filter_map(|p| if let VisualPlay::Sequence(p) = p { Some(*p) } else { None }).collect()
+    }
+
     /// Spell 1: a looped cast (primary), a swing on the caster when it goes, a wound on each target as the swing
-    /// lands, and a harder one on a critical hit.
+    /// lands, and a harder one on a critical hit; and a shield model on its target from the start.
     fn visuals() -> SpellVisuals {
-        let effect = tbl(
+        let mut columns: Vec<(&str, ColType)> = [
+            "ID", "visualType", "startDelay", "duration", "modelSequenceIdTarget00", "modelSequenceIdTarget01",
+            "modelSequenceIdTarget02", "flags", "prerequisiteId", "modelAttachmentId",
+        ]
+        .iter()
+        .map(|&n| (n, ColType::U32))
+        .collect();
+        columns.push(("modelAssetPath", ColType::Str));
+        columns.extend(["modelScale", "modelRotationX", "modelRotationY", "modelRotationZ"].map(|n| (n, ColType::F32)));
+        let row = |v: [u32; 10], path: &str, scale: f32, rotation: [f32; 3]| {
+            let mut cells: Vec<Cell> = v.iter().map(|&v| Cell::W(v)).collect();
+            cells.push(Cell::S(path.into()));
+            cells.extend([scale, rotation[0], rotation[1], rotation[2]].map(|f| Cell::W(f.to_bits())));
+            cells
+        };
+        let sequence = |v: [u32; 9]| {
+            let mut all = [0; 10];
+            all[..9].copy_from_slice(&v);
+            row(all, "", 0.0, [0.0; 3])
+        };
+        let effect = typed_tbl(
             "VisualEffect",
+            &columns,
             &[
-                "ID", "visualType", "startDelay", "duration", "modelSequenceIdTarget00", "modelSequenceIdTarget01",
-                "modelSequenceIdTarget02", "flags", "prerequisiteId",
-            ],
-            &[
-                &[10, 0, 0, 0, 100, 101, 102, 4, 0],
-                &[11, 0, 50, 0, 110, 0, 0, 0, 0],
-                &[12, 0, 0, 0, 1472, 0, 0, 0, 0],
-                &[13, 0, 0, 0, 1473, 0, 0, 0x1000, 0],
-                &[14, 7, 0, 0, 0, 0, 0, 0, 0],
-                &[15, 0, 0, 0, 115, 0, 0, 0, 9],
+                sequence([10, 0, 0, 0, 100, 101, 102, 4, 0]),
+                sequence([11, 0, 50, 0, 110, 0, 0, 0, 0]),
+                sequence([12, 0, 0, 0, 1472, 0, 0, 0, 0]),
+                sequence([13, 0, 0, 0, 1473, 0, 0, 0x1000, 0]),
+                sequence([14, 7, 0, 0, 0, 0, 0, 0, 0]),
+                sequence([15, 0, 0, 0, 115, 0, 0, 0, 9]),
+                row([16, 5, 0, 0, 150, 0, 0, 0x14, 0, 180], r"Art\FX\Shield.m3", 1.2, [90.0, 0.0, 0.0]),
+                // A model with no path plays nothing.
+                row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180], "", 1.0, [0.0; 3]),
             ],
         );
         let visual = tbl(
@@ -519,10 +676,12 @@ mod tests {
                 &[23, 1, 2, 0, 14, 0, 0, 1, 0],
                 &[24, 1, 1, 0, 15, 0, 0, 1, 0],
                 &[25, 1, 2, 0x4000, 11, 0, 0, 2, 0],
+                &[26, 2, 1, 0, 16, 0, 30, 1, 0],
+                &[27, 2, 1, 0, 17, 0, 0, 1, 0],
             ],
         );
         let mut columns = vec!["ID".to_string(), "visualEffectIdPrimaryCaster".to_string()];
-        columns.extend((0..6).map(|i| format!("spell4VisualIdVisual{i:02}")));
+        columns.extend((0..8).map(|i| format!("spell4VisualIdVisual{i:02}")));
         let names: Vec<&str> = columns.iter().map(String::as_str).collect();
         SpellVisuals::from_tbls(SpellVisualTables {
             spell4: &tbl(
@@ -535,7 +694,7 @@ mod tests {
                 &["ID", "modelSequencePriorityCaster", "modelSequencePriorityTarget"],
                 &[&[5, 2, 0]],
             ),
-            visual_group: &tbl("Spell4VisualGroup", &names, &[&[30, 10, 20, 21, 22, 23, 24, 25]]),
+            visual_group: &tbl("Spell4VisualGroup", &names, &[&[30, 10, 20, 21, 22, 23, 24, 25, 26, 27]]),
             visual: &visual,
             effect: &effect,
         })
@@ -559,7 +718,8 @@ mod tests {
     fn a_cast_starts_with_its_primary_effect() {
         let v = visuals();
         assert_eq!(v.len(), 1);
-        let plays = v.start(&AT_ENEMY, &CAST);
+        let all = v.start(&AT_ENEMY, &CAST);
+        let plays = sequences(&all);
         // The stage 1 row's effect has a prerequisite and is left out.
         assert_eq!(plays.len(), 1);
         let p = plays[0];
@@ -568,6 +728,21 @@ mod tests {
         assert_eq!(p.priority, 15);
         assert_eq!(v.event_sequence(1), Some(102));
         assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }).is_empty());
+        // The shield goes on the target and stays until the cast ends, the unit's size and all.
+        let models: Vec<&ModelPlay> = all.iter().filter_map(|p| if let VisualPlay::Model(m) = p { Some(m) } else { None }).collect();
+        let shield = ModelPlay {
+            unit: 8,
+            path: r"Art\FX\Shield.m3".into(),
+            attachment: 180,
+            sequence: 150,
+            delay_ms: 30,
+            event: 0,
+            duration_ms: None,
+            scale: 1.2,
+            rotation: [90.0, 0.0, 0.0],
+            unit_scale: true,
+        };
+        assert_eq!(models, [&shield]);
     }
 
     #[test]
@@ -575,7 +750,7 @@ mod tests {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
         let skipped = HitTarget { unit: 11, flags: 0, hit_kind: 0 };
-        let plays = v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped]);
+        let plays = sequences(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped]));
         let seen: Vec<_> = plays.iter().map(|p| (p.unit, p.sequences[0], p.event, p.delay_ms, p.remap)).collect();
         assert_eq!(seen, [(7, 110, 0, 75, true), (9, 1472, 2, 0, true), (10, 1473, 2, 0, false)]);
         assert_eq!(plays[1].duration_ms, Some(0));

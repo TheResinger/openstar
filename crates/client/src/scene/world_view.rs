@@ -221,6 +221,19 @@ struct UnitPose {
     death: Vec<u16>,
     /// Whether it was dead when last posed; `None` before the first time (`unit + 0x134c`).
     was_dead: Option<bool>,
+    /// The body's skinning matrices last posed, for its attachment points.
+    skin: Vec<Mat4>,
+}
+
+/// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
+fn event_ms(w: &WorldView, character: Option<&Character>, e: &EventDelay, seed: u16, player: Option<u32>) -> Option<f32> {
+    let anim = if Some(e.unit) == player {
+        character?.animator.as_ref()?
+    } else {
+        let key = &w.poses.get(&e.unit)?.key;
+        w.characters.get(key).and_then(|c| c.animator.as_ref()).or_else(|| w.creatures.get(key))?
+    };
+    anim.event_time(&e.sequences, e.event, seed)
 }
 
 /// `Default_Stand`, the idle the world's costumed figures loop.
@@ -255,6 +268,7 @@ fn new_pose(
         one_shot: None,
         death: Vec::new(),
         was_dead: None,
+        skin: Vec::new(),
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -507,6 +521,26 @@ impl Scene {
         w.units = units;
     }
 
+    /// When `e`'s event falls in its unit's animation, ms, `player` being the shown character; `None` for a unit not
+    /// drawn or an animation without it.
+    pub fn event_delay_ms(&self, e: &EventDelay, seed: u16, player: Option<u32>) -> Option<f32> {
+        event_ms(self.world.as_ref()?, self.character.as_ref(), e, seed, player)
+    }
+
+    /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`
+    /// is the shown character. `None` for a unit not drawn or a model without that point.
+    pub fn unit_attachment(&self, unit: u32, player: Option<u32>, id: u16) -> Option<Mat4> {
+        let w = self.world.as_ref()?;
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return Some(w.player? * anim.point(&self.character_skin, id)?);
+        }
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+        Some(pose.world * anim.point(&pose.skin, id)?)
+    }
+
     /// Hand over `ModelBonePriority.tbl` once it is read; until then no unit lies dead.
     pub fn set_world_bones(&mut self, table: &BonePriorities) {
         if let Some(w) = self.world.as_mut().filter(|w| w.bones.is_none()) {
@@ -533,15 +567,7 @@ impl Scene {
                 }
                 ActionCommand::Play(play) => play,
             };
-            let event_ms = play.event.as_ref().and_then(|e| {
-                let anim = if Some(e.unit) == player {
-                    character.as_ref()?.animator.as_ref()?
-                } else {
-                    let key = &w.poses.get(&e.unit)?.key;
-                    w.characters.get(key).and_then(|c| c.animator.as_ref()).or_else(|| w.creatures.get(key))?
-                };
-                anim.event_time(&e.sequences, e.event, play.seed)
-            });
+            let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));
             let event_ms = event_ms.unwrap_or(0.0);
             if Some(play.unit) == player {
                 if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
@@ -979,6 +1005,7 @@ impl WorldView {
                     write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
                 }
             }
+            pose.skin = body_skin;
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);

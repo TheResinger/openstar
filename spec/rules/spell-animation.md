@@ -1,5 +1,5 @@
 ---
-title: Spell Animations (VisualEffect type 0 on casters and targets)
+title: Spell Animations (VisualEffect types 0 and 5 on casters and targets)
 status: derived
 date: 2026-12-18
 client_functions:
@@ -22,13 +22,24 @@ client_functions:
   - FUN_1402f6c40
   - FUN_1402f6fd0
   - FUN_14030dbb0
+  - FUN_14054e950
+  - FUN_14054e9f0
+  - FUN_140578460
+  - FUN_140576bf0
+  - FUN_14071c0b0
+  - FUN_140719ef0
+  - FUN_14071cd50
+  - FUN_14071cfe0
+  - FUN_14071c4e0
+  - FUN_14071c730
+  - FUN_14071c2e0
 ---
 
 # Spell animations
 
 How a cast makes units play model sequences. The tables' lookup tree is in
 [spell-visuals-and-beams.md](spell-visuals-and-beams.md) §2.1; this covers `VisualEffect.visualType` 0, a sequence
-played on the unit itself.
+played on the unit itself, and 5, an effect model held at one of the unit's attachment points (§5).
 
 ## 1. The tables
 
@@ -96,7 +107,49 @@ priority down, each group covering its share of what is left (`FUN_1402f02e0`). 
 40 from the spine up) leaves the legs to a run (30) and takes the whole figure from a stand (10).
 **PROVISIONAL**: equal sequences on different channels are taken to cover as much as the fullest channel.
 
-## 5. Checked
+## 5. Effect models on a unit (type 5)
+
+`FUN_140543630` hands a type 5 effect to `FUN_14054e950`, which fills a 0x100-byte record from the merged visual
+(`FUN_14054eb60`, `FUN_14054e9f0`), and `FUN_140578460(…, 5, unit, record)` attaches it to the unit. Until the unit's
+model is loaded (`unit + 0x16e8`) the record waits in the unit's queue (`unit + 0x5b8`); then `FUN_140576bf0` makes the
+effect object (0x260 bytes, vtable `0x140b741a0`). The rows, targets, delays and events are chosen as for type 0 (§2,
+§3). `[code]`
+
+The record (`[table]` columns of `VisualEffect.tbl`):
+
+| Record | From | Use |
+|---|---|---|
+| `[0]` | `startDelay` with the row's `preDelayTimeMs` (`FUN_140542e70`) | delay |
+| `[1]`, `[3]` | `duration`; `flags & 0x4` or `duration == -1` | how long; kept until the cast ends (`FUN_140719ef0` keeps the two in step) |
+| `+0x98` | `modelAssetPath` | the model; none, no effect (`FUN_14071c0b0`) |
+| `+0xa0..0xac` | `modelScale`, `modelRotationX/Y/Z` | the model's size and turn at the point |
+| `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
+| `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
+| `[0xe]` | `flags & 0x10` | the effect takes the unit's size |
+| `+0xec` | `stageFlags & 0x20` → 1, `& 0x40` → 2 | an attach mode `[unproven]` meaning |
+| `+0xf8` | `particleDiffuseColor` | the particles' tint, bytes / 255 (vtable `+0x470`) |
+| `+0xb0..0xbc` | the merged visual's `+0x70..0x7c` | an offset from the point `[unproven]` source column |
+
+**Placement** (`FUN_14071cd50`, `FUN_14071cfe0`): the unit's model must have the attachment point, or the effect is
+dropped. The local matrix is the scale (times `obj + 0x240` when that is not 0, `[unproven]`), the three rotations and
+the offset. Without flag 0x10 the attachment matrix's scale is divided out, so the effect keeps its own size on any
+unit. **PROVISIONAL**: the rotations are degrees (the data has 90 and the like; the unit conversion was not read) and
+are applied X, Y, Z.
+
+**Life** (`FUN_14071c4e0` start, `FUN_14071c730` at each sequence's end, `LAB_14071ca00` the timer, `FUN_14071c2e0`
+the end):
+
+- When `modelSequenceIdTarget00` is 0 and the model carries both 1334 and 165, the effect plays 1334 (a birth) first,
+  then its sequence, and 165 (a death) at its end; otherwise only its sequence (`obj + 0xec`).
+- While it lasts (`obj + 0x140`), its sequence starts again each time it ends. A timed effect lasts its `duration`
+  from the start; one whose duration is gone within the birth, or is 0, does not last: it plays its sequence once.
+- At its end, by its timer or its cast's end, the model is released at once, its particles with it. With a birth it
+  plays its death first, and is released when the death ends. The cast's end (`FUN_14053ff40`, the list at
+  `cast + 0x218`) ends only the effects kept until it.
+
+`[unproven]`: the end of a sequence that loops is taken to come at each pass, as the replay implies.
+
+## 6. Checked
 
 - `[code]` the functions above; `[table]` the columns, build 16042.
 - Offline (`OPENSTAR_WORLD_CAST=39116`): the cast, its loop, its release and the return to standing, and the cast over
@@ -105,4 +158,8 @@ priority down, each group covering its share of what is left (`FUN_1402f02e0`). 
   cast with a bar (55311: 878, 879, 881), the wounds they take (1472, 1473) and their deaths (165).
 - Not checked against a capture of the real client.
 
-Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`).
+- Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
+  burst plays at the player for its 1900 ms.
+
+Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
+`spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

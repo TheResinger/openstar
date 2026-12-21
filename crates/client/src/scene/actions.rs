@@ -483,6 +483,7 @@ mod tests {
             priorities: HashMap::new(),
             actions: Actions::default(),
             full_matrices: false,
+            points: HashMap::new(),
         }
     }
 

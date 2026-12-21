@@ -447,36 +447,26 @@ pub struct Look {
     pub blend: u32,
 }
 
-/// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
-/// over and over, with a second's pause between, so that its emitters' switches turn on again each time.
-pub struct FxInstance {
+/// An effect model loaded for its particles: the model and the textures its emitters use, decoded. Shared by every
+/// play of it.
+pub struct FxModel {
     model: openstar_vfs::m3::Model,
-    sims: Vec<(usize, EmitterSim)>,
-    /// The model's textures, decoded, by index; `None` where one does not load.
+    /// The model's textures, decoded, by index; `None` where one is not used or does not load.
     textures: Vec<Option<(String, std::sync::Arc<openstar_vfs::tex::Texture>)>>,
-    /// The first sequence's window of the animation timeline, ms.
-    window: (u32, u32),
-    /// How far into the loop, ms.
-    clock_ms: f32,
-    time_ms: u32,
-    /// The length of the model matrix's first row (§9.2 step 3).
-    scale: f32,
 }
 
-/// The pause between an [`FxInstance`]'s loops, ms.
-const FX_PAUSE_MS: u32 = 1000;
+/// One play's emitters.
+pub type FxSims = Vec<(usize, EmitterSim)>;
 
-impl FxInstance {
-    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxInstance> {
+impl FxModel {
+    /// Read and decode the model at `path` (a game path, qualified or not). Heavy: off the render thread.
+    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxModel> {
         let model = openstar_vfs::m3::Model::parse(&fs.read(&crate::scene::qualify_path(path))?)?;
-        let sims: Vec<(usize, EmitterSim)> = model
+        let used: std::collections::HashSet<usize> = model
             .effects
             .iter()
-            .enumerate()
-            .filter_map(|(i, fx)| EmitterSim::new(fx, 0x9E37_79B9_7F4A_7C15 ^ i as u64).map(|s| (i, s)))
+            .filter_map(|fx| fx.emitter.as_ref().filter(|e| e.kind == 0).map(|e| e.texture as usize))
             .collect();
-        let used: std::collections::HashSet<usize> =
-            sims.iter().filter_map(|&(i, _)| model.effects[i].emitter.as_ref().map(|e| e.texture as usize)).collect();
         let textures = model
             .textures
             .iter()
@@ -498,9 +488,84 @@ impl FxInstance {
                 }
             })
             .collect();
-        let window = model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)));
-        log::info!("particles: {path}: {} of {} effects simulated", sims.len(), model.effects.len());
-        Ok(FxInstance { model, sims, textures, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0 })
+        Ok(FxModel { model, textures })
+    }
+
+    /// Fresh emitters for one play, drawn from `seed`.
+    pub fn sims(&self, seed: u64) -> FxSims {
+        let effects = self.model.effects.iter().enumerate();
+        effects.filter_map(|(i, fx)| EmitterSim::new(fx, seed ^ (i as u64).wrapping_mul(0x9E37_79B9))
+            .map(|s| (i, s))).collect()
+    }
+
+    /// Sequence `id`'s window of the animation timeline, ms, if the model carries it.
+    pub fn window(&self, id: u16) -> Option<(u32, u32)> {
+        let a = self.model.animations.iter().find(|a| a.sequence_id == id)?;
+        Some((a.start_ms, a.end_ms.max(a.start_ms + 1)))
+    }
+
+    /// The first sequence's window, or two seconds from 0 for a model with none.
+    pub fn first_window(&self) -> (u32, u32) {
+        self.model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)))
+    }
+
+    /// Advance `sims` by `dt_ms` to model time `time_ms`, with the model placed at `world`.
+    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, time_ms: u32, world: Mat4) {
+        let bones = crate::scene::world_transforms(&self.model.bones, Some(time_ms as f32));
+        for (i, sim) in sims.iter_mut() {
+            let effect = &self.model.effects[*i];
+            let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
+            let frame = Frame {
+                bone: world * bone,
+                dt_ms: dt_ms.max(0.0).round() as u32,
+                time_ms,
+                model_motion: Vec3::ZERO,
+                model_speed: 0.0,
+            };
+            sim.update(effect, &frame);
+        }
+    }
+
+    /// The emitters of `sims` to draw at model time `time_ms`; `scale` is the length of the model matrix's first row
+    /// (§9.2 step 3).
+    pub fn draws(&self, sims: &FxSims, time_ms: u32, scale: f32) -> Vec<crate::scene::ParticleDraw> {
+        sims.iter()
+            .filter(|(_, sim)| !sim.particles().is_empty())
+            .filter_map(|(i, sim)| {
+                let effect = &self.model.effects[*i];
+                let look = sim.look(effect, time_ms)?;
+                let texture =
+                    effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
+                let particles = sim.particles().to_vec();
+                Some(crate::scene::ParticleDraw { look, scale, particles, texture })
+            })
+            .collect()
+    }
+}
+
+/// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
+/// over and over, with a second's pause between, so that its emitters' switches turn on again each time.
+pub struct FxInstance {
+    fx: FxModel,
+    sims: FxSims,
+    /// The first sequence's window of the animation timeline, ms.
+    window: (u32, u32),
+    /// How far into the loop, ms.
+    clock_ms: f32,
+    time_ms: u32,
+    scale: f32,
+}
+
+/// The pause between an [`FxInstance`]'s loops, ms.
+const FX_PAUSE_MS: u32 = 1000;
+
+impl FxInstance {
+    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxInstance> {
+        let fx = FxModel::load(fs, path)?;
+        let sims = fx.sims(0x9E37_79B9_7F4A_7C15);
+        let window = fx.first_window();
+        log::info!("particles: {path}: {} of {} effects simulated", sims.len(), fx.model.effects.len());
+        Ok(FxInstance { fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0 })
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
@@ -512,35 +577,12 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        let bones = crate::scene::world_transforms(&self.model.bones, Some(self.time_ms as f32));
-        for (i, sim) in &mut self.sims {
-            let effect = &self.model.effects[*i];
-            let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
-            let frame = Frame {
-                bone: world * bone,
-                dt_ms: dt_ms.round() as u32,
-                time_ms: self.time_ms,
-                model_motion: Vec3::ZERO,
-                model_speed: 0.0,
-            };
-            sim.update(effect, &frame);
-        }
+        self.fx.advance(&mut self.sims, dt_ms, self.time_ms, world);
     }
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
-        self.sims
-            .iter()
-            .filter(|(_, sim)| !sim.particles().is_empty())
-            .filter_map(|(i, sim)| {
-                let effect = &self.model.effects[*i];
-                let look = sim.look(effect, self.time_ms)?;
-                let texture =
-                    effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
-                let particles = sim.particles().to_vec();
-                Some(crate::scene::ParticleDraw { look, scale: self.scale, particles, texture })
-            })
-            .collect()
+        self.fx.draws(&self.sims, self.time_ms, self.scale)
     }
 }
 
@@ -849,7 +891,7 @@ impl Rng {
 /// (default 2 s) in 33 ms frames, from the start of its first sequence, and print each live count and box every
 /// quarter second.
 pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::Result<()> {
-    let model = openstar_vfs::m3::Model::parse(&fs.read(path)?)?;
+    let model = openstar_vfs::m3::Model::parse(&fs.read(&crate::scene::qualify_path(path))?)?;
     println!("{path}: {} effects", model.effects.len());
     let mut sims: Vec<(usize, EmitterSim)> = Vec::new();
     for (i, fx) in model.effects.iter().enumerate() {
@@ -885,6 +927,8 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             sims.push((i, sim));
         }
     }
+    let sequences: Vec<(u16, u32, u32)> = model.animations.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms)).collect();
+    println!("  sequences (id, start, end ms): {sequences:?}");
     let start = model.animations.first().map_or(0, |a| a.start_ms);
     println!("  sequence from {start} ms");
     let dt = 33u32;

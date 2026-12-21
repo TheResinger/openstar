@@ -382,6 +382,8 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The effect models those spells hold at the units' attachment points.
+    spell_fx: crate::spell_fx::SpellEffects,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
@@ -529,6 +531,7 @@ impl WorldSession {
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -677,6 +680,7 @@ impl WorldSession {
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
+                self.spell_fx.clear();
                 self.telegraphs.clear();
             }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
@@ -843,10 +847,16 @@ impl WorldSession {
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
-            if let Some((fx, height)) = self.fx.as_mut().filter(|_| !self.loading) {
-                let at = self.position + Vec3::Y * *height;
-                fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
-                scene.set_particles(fx.draws());
+            let effects = self.casts.take_effects();
+            self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
+            if !self.loading {
+                let mut particles = self.spell_fx.tick(dt, |unit, id| scene.unit_attachment(unit, player, id));
+                if let Some((fx, height)) = self.fx.as_mut() {
+                    let at = self.position + Vec3::Y * *height;
+                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                    particles.extend(fx.draws());
+                }
+                scene.set_particles(particles);
             }
         }
         if self.loading {

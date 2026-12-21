@@ -32,6 +32,7 @@ mod post;
 mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
+mod spell_fx;
 mod ui_render;
 mod unit_track;
 mod units;
