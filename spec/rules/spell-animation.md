@@ -379,6 +379,9 @@ its rim covers only the faces turned away.
   (`FUN_1402f80c0`) on channel 0 at speed 1 from the current time, with flag `0x80`, so that with no callback set the
   instance replays it at each end. The play's sequence lookup (`FUN_1402f6c40`) finds the id in the model's sorted
   table, else takes the table's default entry, and picks among the variants of one id by time of day and weight.
+  Each unit's costume loads its own item models, so each plays from when that unit took them. A unit
+  drawn with a figure or a creature's held set shared with others keeps its own start time here, when its pose took
+  them.
 
 `[data]` Of the 395 `WPN_` weapon models, only `WPN_HeavyGun_Love_000` has anything on its points' bones: a constant
 rim, colour (0, 101, 255) at full strength with exponent 0.25, on points 16, 44 and 205.

@@ -3265,16 +3265,18 @@ impl Animator {
 
     /// [`Animator::point_state`] for point `id` of the item model held in `ItemSlot` `item` on `side`: the item's
     /// state on that point's bone, built on the body's state at the point the item hangs from ([`HeldState`]).
+    /// `since_ms` is when the unit took its items, for a unit drawn with a shared figure; `None` for the figure's own.
     fn held_point_state(
         &self,
         layers: &[Layer],
         (item, side): (u16, u8),
         id: u16,
         now_ms: f32,
+        since_ms: Option<f32>,
     ) -> Option<crate::particles::StateValue> {
         let held = self.held_states.get(&(item, side, id))?;
         let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
-        held.state(root, now_ms)
+        held.state(root, now_ms, since_ms)
     }
 
     /// Render state `index` of the model with `layers` playing at scene time `now_ms`, `None` past the records.
@@ -3738,28 +3740,34 @@ pub(crate) struct ItemPlay {
 const ITEM_SEQUENCE: u16 = 150;
 
 impl ItemPlay {
-    /// What a model with sequences `anims` plays from scene time `since_ms`, `None` for one without any.
+    /// What a model with sequences `anims` plays from scene time `since_ms` (when the items were taken: a figure's
+    /// own, or each unit's, [`HeldState::state`]), `None` for one without any.
     fn new(anims: &[openstar_vfs::m3::Animation], since_ms: f32) -> Option<ItemPlay> {
         let a = anims.iter().find(|a| a.sequence_id == ITEM_SEQUENCE).or_else(|| anims.first())?;
         Some(ItemPlay { start_ms: a.start_ms, length_ms: a.end_ms.saturating_sub(a.start_ms), since_ms })
     }
 
-    /// The model time at scene time `now_ms`: the sequence replays from its start at each end.
-    fn time(&self, now_ms: f32) -> u32 {
-        let t = (now_ms - self.since_ms).max(0.0) as u32;
+    /// The model time at scene time `now_ms` for items taken at `since_ms`: the sequence replays from its start at
+    /// each end.
+    fn time(&self, now_ms: f32, since_ms: f32) -> u32 {
+        let t = (now_ms - since_ms).max(0.0) as u32;
         self.start_ms + if self.length_ms > 0 { t % self.length_ms } else { 0 }
     }
 }
 
 impl HeldState {
     /// The state at scene time `now_ms` with the item model built on `root`, its body's state at
-    /// [`HeldState::anchor`]; `None` past the records.
+    /// [`HeldState::anchor`]; `None` past the records. Each unit's item models play from when it took them
+    /// (`FUN_1401e6bf0` runs per unit's costume): `since_ms` for a unit drawn with a set shared by several, `None`
+    /// for the time the set was taken.
     pub(crate) fn state(
         &self,
         root: crate::particles::StateValue,
         now_ms: f32,
+        since_ms: Option<f32>,
     ) -> Option<crate::particles::StateValue> {
-        let at = crate::particles::At { main: self.play.map_or(0, |p| p.time(now_ms)), layers: &[] };
+        let time = |p: ItemPlay| p.time(now_ms, since_ms.unwrap_or(p.since_ms));
+        let at = crate::particles::At { main: self.play.map_or(0, time), layers: &[] };
         crate::particles::render_states(&self.records, at, None, root).get(usize::from(self.index)).copied()
     }
 }
@@ -4860,19 +4868,22 @@ mod tests {
         let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
         let held = HeldState { records, index: 1, anchor: 7, play: None };
         let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
-        let s = held.state(body, 0.0).expect("a record");
+        let s = held.state(body, 0.0, None).expect("a record");
         assert_eq!(s.opacity, 0.5);
         assert_eq!((s.rim, s.rim_power), (glam::Vec4::new(0.0, 101.0 / 255.0, 1.0, 1.0), 0.25));
-        assert!(HeldState { index: 2, ..held }.state(body, 0.0).is_none());
+        assert!(HeldState { index: 2, ..held }.state(body, 0.0, None).is_none());
     }
 
     #[test]
     fn an_item_model_plays_its_stand_from_when_it_is_taken_and_replays_it() {
         let seq = |sequence_id, start_ms, end_ms| Animation { sequence_id, start_ms, end_ms, ..Default::default() };
         let play = ItemPlay::new(&[seq(5, 0, 100), seq(150, 1000, 1500)], 2000.0).expect("a sequence");
-        assert_eq!((play.time(1000.0), play.time(2200.0), play.time(2700.0)), (1000, 1200, 1200));
+        let time = |now_ms| play.time(now_ms, play.since_ms);
+        assert_eq!((time(1000.0), time(2200.0), time(2700.0)), (1000, 1200, 1200));
+        // A unit that took the same items later plays them from then.
+        assert_eq!(play.time(2700.0, 2600.0), 1100);
         // Without 150, the first sequence.
-        assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0)), Some(350));
+        assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0, 0.0)), Some(350));
         assert_eq!(ItemPlay::new(&[], 0.0), None);
     }
 

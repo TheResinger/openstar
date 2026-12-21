@@ -285,6 +285,9 @@ struct UnitPose {
     skin: Vec<Mat4>,
     /// The held set ([`HeldSet`]) a creature's `pieces` pose, `None` for none.
     held: Option<String>,
+    /// The scene time, ms, the unit took the item models it holds (its held set, or its figure's items), from which
+    /// they play their sequence ([`HeldState::state`]): each unit's own, though the models are shared.
+    held_since_ms: f32,
 }
 
 /// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
@@ -332,6 +335,7 @@ fn new_pose(
         was_dead: None,
         skin: Vec::new(),
         held: None,
+        held_since_ms: 0.0,
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -534,6 +538,7 @@ impl Scene {
     /// `transitions` is `ModelSequenceTransition.tbl` (from, to → transition), read once per world.
     pub fn set_world_units(&mut self, units: Vec<UnitDraw>, transitions: &HashMap<(u16, u16), u16>) {
         let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let Some(w) = &mut self.world else { return };
         if w.transitions.is_empty() && !transitions.is_empty() {
             w.transitions = transitions.clone();
@@ -589,7 +594,9 @@ impl Scene {
                     continue;
                 };
                 match pose {
-                    Ok(pose) => {
+                    Ok(mut pose) => {
+                        // A new pose takes its items now: a new unit, a new figure or a new held set.
+                        pose.held_since_ms = now_ms;
                         w.poses.insert(u.unit, pose);
                     }
                     Err(e) => {
@@ -654,9 +661,9 @@ impl Scene {
     ) -> Option<crate::particles::StateValue> {
         let w = self.world.as_ref()?;
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        let (anim, layers) = if Some(unit) == player {
+        let (anim, layers, since_ms) = if Some(unit) == player {
             let anim = self.character.as_ref()?.animator.as_ref()?;
-            (anim, &anim.layers)
+            (anim, &anim.layers, None)
         } else {
             let pose = w.poses.get(&unit)?;
             let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
@@ -665,13 +672,14 @@ impl Scene {
                 let anim = w.creatures.get(&pose.key)?;
                 let held = w.held.get(pose.held.as_ref()?)?.states.get(&(item.0, item.1, id))?;
                 let root = anim.point_state(&pose.state.layers, held.anchor, now_ms);
-                return held.state(root.unwrap_or(crate::particles::StateValue::DEFAULT), now_ms);
+                let root = root.unwrap_or(crate::particles::StateValue::DEFAULT);
+                return held.state(root, now_ms, Some(pose.held_since_ms));
             }
-            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers)
+            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers, Some(pose.held_since_ms))
         };
         match item.0 {
             0 => anim.point_state(layers, id, now_ms),
-            _ => anim.held_point_state(layers, item, id, now_ms),
+            _ => anim.held_point_state(layers, item, id, now_ms, since_ms),
         }
     }
 
