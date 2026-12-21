@@ -294,24 +294,49 @@ tint of its own (`+0x110` set: the effect's `particleDiffuseColor`), its colour 
 
 **The draw** (`FUN_140310f70`, the draw-list build) gives each submesh the state its `+0x18` names. It leaves the
 submesh out when the state is hidden (`[13]` 0), or when both `[8]` and `[9]` are 0. A submesh whose material blend is
-2, or whose state has bit 0 at `+0x36`, goes to a separate list. The per-draw constants (`FUN_1403283c0`, `0xB0`
-bytes) carry:
-- the colour `[0..4]` times two global colours (rows 6 and 7);
-- the added colour `[4..8]`, zeroed for blends 3 to 6;
-- `[9]` and `[10]`;
-- `[16..19]` over `[19]`, with `[19]`;
-- `[20]` + 1e-5;
-- for blend 0, an alpha test from `[8]` against 254/255.
+2, or whose state has bit 0 at `+0x36`, goes to a separate list. The draw item keeps the state (item `+0x38`), and
+`FUN_1403283c0` hands it to the shaders in two places. `[code]`
 
-`[unproven]` How the pixel shader (`ModelPS`) uses these constants is not traced.
+**Per instance** (the vertex shader's `cb2`, which `FUN_1403283c0` maps once per batch of instances): each instance
+gets one row `([8], [11], [14], [15])` read from its item's state (`+0x20`, `+0x2c`, `+0x38`, `+0x3c`), then its
+three world-matrix rows. `ModelVS` passes that row on unchanged as `TEXCOORD5` (`o6`, e.g. variant 0).
 
-Openstar applies the parts it reads, **PROVISIONAL**:
-- the colour's RGB multiplies the material's colour, and the opacity `[8]` its alpha;
-- the colour's alpha is left out. The colour keys of the effect models carry 0 there: `Shout_360_Dust_BLU`, a
-  shockwave that shows in the game, has 0 on every key;
+**Per draw** (the pixel shader's `cb2`, `0xB0` bytes, by register):
+
+| `cb2` | From | Read by `ModelPS` |
+|---|---|---|
+| `[0]` | the blend's neutral colour; `.w` 1 below blend 3, else 0 | output `neutral + max(alpha, .w) · (rgb − neutral)` |
+| `[1].x` | alpha floor: blend 0 1 when `[8]` ≥ 254/255 (and not the instance flag), else 0; blend 1 1; others 0 | `alpha = sat(max(layer opacity · vertex alpha, .x) · v6.x)` |
+| `[1].y` | alpha test: blend 0 0 when `[8]` ≥ 254/255, else 1/255; blend 1 0.5; others 1/255 | discard when layer opacity · vertex alpha < it |
+| `[1].z` | `[9]` | the distortion pass (key group `0x7E00`): its strength, `sat(max(…) · .z)` |
+| `[1].w` | `[10]` | deferred passes: multiplies the gloss channel written to the G-buffer (`o1.w`) |
+| `[2].x` | material flag bit 15 clear | how much fog the forward pass applies |
+| `[3]` | the added colour `[4..8]`, zeroed for blends 3 to 6 | added to the emissive colour |
+| `[4]`, `[5]` | globals (`+0x30`, `+0x40`), zeroed for blends 3 to 6 | the emissive colour pulled towards its luminance |
+| `[6]`, `[7]` | globals (`+0x10`, `+0x20`) × the colour `[0..4]`; 1 for blends 5 and 6 | `.xyz` lerped by the shader channel, multiplies diffuse and emissive; `.w` never read |
+| `[8]` | a colour, only with the instance flag (`local_3a4` 1) | `0x3600` group only |
+| `[9]` | `[16..19] / [19]`, with `[19]` | rim: `f = (1 − sat(N.z)^[10].x) · .w`; diffuse × `(1 − f)`, emissive lerped to `.xyz` by `f` |
+| `[10].x` | `[20]` + 1e-5 | the rim's exponent |
+
+`N.z` is the view-space normal's z, so the rim is a fresnel edge. From the instance row, `v6.x` (the opacity `[8]`)
+multiplies the alpha in every forward variant. The deferred `0x2400` variants write `v6.y` (`[11]`) to the G-buffer
+(`o2.z`) and read `v6.zw` (`[14]`, `[15]`) as coordinates into `t9`. `[code]` `ModelPS.ps_4_0.sho`, disassembled with
+`D3DDisassemble`: forward family 0 (key `0x9D80`), deferred `0x2400` and distortion `0x7E00`. A scan of every variant:
+the 6504 forward ones (keys `0x9000..0xD800`) read `cb2[0..7]`, `[9]` and `[10]` and `v6.x` only, never `[1].zw`,
+`[6].w`, `[7].w` or `[8]`; the 8871 others read `[1].z` (426), `[1].w`, `[8]` (1626) and `v6.yzw`.
+
+So in the forward pass, the one the effect models' blends draw in:
+- the colour's RGB multiplies the lit colour;
+- its alpha is never read. The effect models' colour keys carry 0 there; `Shout_360_Dust_BLU`, a shockwave that shows
+  in the game, has 0 on every key;
+- the opacity `[8]` multiplies the alpha. The additive blends scale their colour by it, `cb2[0].w` being 0;
+- `[9]` is the distortion strength, which is why the draw keeps a submesh with no opacity but some distortion.
+
+Openstar applies the colour's RGB and the opacity through the draw's tint: its alpha multiplies the layer opacity
+before the floor, not after, which differs only for a blend 0 or 1 floor. **PROVISIONAL**, not applied yet:
+- the added colour, the rim, the distortion pass and the deferred values;
 - `[9]` starts at 0;
-- a record whose parent comes after it reads the instance's state, not the previous frame's value;
-- the added colour, `[12]`, `[16..20]` and `[20]` are not applied.
+- a record whose parent comes after it reads the instance's state, not the previous frame's value.
 
 `[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc

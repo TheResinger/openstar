@@ -1105,15 +1105,16 @@ impl FxInstance {
 }
 
 /// A model instance's render state as evaluated for a frame (`FUN_140300fd0`, the instance's `+0x1f0` states, `0x60`
-/// bytes each), the parts the draw reads so far. The rest (the added colour `[4..8]`, `[12]`, the colour `[16..20]`
-/// and `[20]`) feed the shader's other constants (`FUN_1403283c0`), not applied yet.
+/// bytes each), the parts the draw reads so far. The rest feed `ModelPS`'s other constants (`FUN_1403283c0`,
+/// `spec/rules/spell-animation.md` §5.1): the added colour `[4..8]`, the rim colour `[16..20]` and its exponent
+/// `[20]`, and the deferred passes' `[10]`, `[11]`, `[14]`, `[15]`; not applied yet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StateValue {
     /// `[0..4]`: the colour, R, G, B, A.
     pub colour: glam::Vec4,
     /// `[8]`: the opacity.
     pub opacity: f32,
-    /// `[9]`.
+    /// `[9]`: the distortion pass's strength (`ModelPS` `cb2[1].z`).
     pub value_9: f32,
     /// `[13]` (`u16`): whether it is shown.
     pub visible: bool,
@@ -1126,10 +1127,11 @@ impl StateValue {
     pub const DEFAULT: StateValue = StateValue { colour: glam::Vec4::ONE, opacity: 1.0, value_9: 0.0, visible: true };
 
     /// The tint a submesh taking this state is drawn with, `None` when it is not drawn: `FUN_140310f70` leaves out a
-    /// submesh whose state is hidden or has both `[8]` and `[9]` zero. **PROVISIONAL**: the colour's R, G, B multiply
-    /// the material's and the opacity its alpha; `FUN_1403283c0` passes the colour to the pixel shader's constants and
-    /// `[8]` to its alpha test, but the shader's use of them is not traced. The colour's alpha is left out: the effect
-    /// models' colour keys carry 0 there (`Shout_360_Dust_BLU`'s on every key, a shockwave that shows in the game).
+    /// submesh whose state is hidden or has both `[8]` and `[9]` zero. In the forward `ModelPS` the colour's R, G, B
+    /// multiply the lit colour (`cb2[6]` / `cb2[7]`, their `.w` never read) and the opacity the alpha (the instance
+    /// row the vertex shader passes as `v6.x`); the tint does both. Its alpha multiplies the layer opacity before
+    /// the client's alpha floor rather than after, which differs only for blends 0 and 1. The distortion `[9]` is
+    /// drawn by a pass not built yet.
     pub fn tint(&self) -> Option<[f32; 4]> {
         if !self.visible || (self.opacity == 0.0 && self.value_9 == 0.0) {
             return None;
