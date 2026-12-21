@@ -102,6 +102,12 @@ pub(super) struct WorldView {
     poses: HashMap<u32, UnitPose>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
+    /// The spell effect models' own meshes, by model path: their index in `meshes` (`None`: failed).
+    effect_models: HashMap<Arc<str>, Option<usize>>,
+    /// Each playing effect's pose of its model's mesh, by play id ([`EffectMeshDraw::id`]).
+    effect_poses: HashMap<u64, EffectPose>,
+    /// Poses of effects gone, freed once no frame in flight can still read them: frames left, pose.
+    retired_effects: Vec<(usize, EffectPose)>,
     /// Terrain and sky meshes replaced or gone, freed once no frame in flight can still draw them: frames left,
     /// mesh. Counted down by [`WorldView::free_retired_meshes`] each frame, so dropping a tile or changing the sky
     /// never waits for the GPU.
@@ -195,6 +201,40 @@ pub struct UnitDraw {
     pub death: Vec<u16>,
     /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
     pub held: Option<String>,
+}
+
+/// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
+pub struct EffectMeshDraw {
+    /// Which play it is, the same each frame it lasts.
+    pub id: u64,
+    /// The model's path, the key its mesh is uploaded under once.
+    pub path: Arc<str>,
+    pub fx: Arc<crate::particles::FxModel>,
+    /// Where the model stands.
+    pub world: Mat4,
+    /// Its bones' skinning matrices, blended across its playing sequences as its particles' bones are.
+    pub skin: Vec<Mat4>,
+    /// Each submesh's tint from its render state, `None` for one not drawn
+    /// ([`crate::particles::FxModel::submesh_tints`]).
+    pub tints: Vec<Option<[f32; 4]>>,
+}
+
+/// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
+struct EffectPose {
+    /// The mesh's index in `WorldView::meshes`.
+    mesh: usize,
+    pool: vk::DescriptorPool,
+    skin: SkinCopy,
+    world: Mat4,
+    matrices: Vec<Mat4>,
+    tints: Vec<Option<[f32; 4]>>,
+}
+
+impl EffectPose {
+    fn destroy(mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        free_buffer(device, allocator, &mut self.skin.buffer);
+        unsafe { device.destroy_descriptor_pool(self.pool, None) };
+    }
 }
 
 /// The item models a creature model holds (`crate::costume::held_pieces`), shared by every unit of its display that
@@ -397,6 +437,9 @@ impl Scene {
             held: HashMap::new(),
             poses: HashMap::new(),
             retired: Vec::new(),
+            effect_models: HashMap::new(),
+            effect_poses: HashMap::new(),
+            retired_effects: Vec::new(),
             retired_meshes: Vec::new(),
             transitions: HashMap::new(),
             bones: None,
@@ -433,6 +476,9 @@ impl Scene {
         }
         for pose in w.poses.into_values().chain(w.retired.into_iter().map(|(_, p)| p)) {
             destroy_pose(device, allocator, pose);
+        }
+        for pose in w.effect_poses.into_values().chain(w.retired_effects.into_iter().map(|(_, p)| p)) {
+            pose.destroy(device, allocator);
         }
         let lighting = w.lighting.get_mut().unwrap();
         for buf in [&mut lighting.buffer, &mut lighting.tables] {
@@ -794,6 +840,96 @@ impl Scene {
         }
     }
 
+    /// Draw the spell effect models' own meshes `draws` this frame: each model's mesh is uploaded the first time one
+    /// plays (its textures were decoded on the effects' loader thread), and each play poses it with a skin buffer of
+    /// its own, freed once the play is gone and no frame in flight reads it.
+    pub fn set_effect_meshes(&mut self, draws: Vec<EffectMeshDraw>) {
+        for d in &draws {
+            if self.world.as_ref().is_none_or(|w| w.effect_models.contains_key(&d.path)) {
+                continue;
+            }
+            let index = self.upload_effect_model(d);
+            if let Some(w) = &mut self.world {
+                w.effect_models.insert(d.path.clone(), index);
+            }
+        }
+        let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
+        let Some(w) = &mut self.world else { return };
+        for (left, pose) in std::mem::take(&mut w.retired_effects) {
+            if left <= 1 {
+                pose.destroy(device, allocator);
+            } else {
+                w.retired_effects.push((left - 1, pose));
+            }
+        }
+        let mut seen = HashSet::new();
+        for d in draws {
+            let Some(&Some(mesh)) = w.effect_models.get(&d.path) else { continue };
+            seen.insert(d.id);
+            let pose = match w.effect_poses.entry(d.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let made = create_descriptor_pool(device, 1).and_then(|pool| {
+                        match make_skin_set(device, allocator, pool, layout, &d.skin) {
+                            Ok((buffer, set, stride)) => Ok((pool, SkinCopy { buffer, set, stride })),
+                            Err(e) => {
+                                unsafe { device.destroy_descriptor_pool(pool, None) };
+                                Err(e)
+                            }
+                        }
+                    });
+                    match made {
+                        Ok((pool, skin)) => {
+                            let (world, matrices, tints) = (d.world, Vec::new(), Vec::new());
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, tints })
+                        }
+                        Err(e) => {
+                            log::warn!("world: effect {}: {e}", d.path);
+                            continue;
+                        }
+                    }
+                }
+            };
+            pose.world = d.world;
+            pose.matrices = d.skin;
+            pose.tints = d.tints;
+        }
+        let gone: Vec<u64> = w.effect_poses.keys().copied().filter(|id| !seen.contains(id)).collect();
+        for id in gone {
+            let pose = w.effect_poses.remove(&id).expect("listed");
+            w.retired_effects.push((FRAMES_IN_FLIGHT + 1, pose));
+        }
+    }
+
+    /// Upload an effect model's own mesh, skinned, with its textures as decoded on the loader thread; its index in
+    /// the world's meshes, `None` when it fails.
+    fn upload_effect_model(&mut self, d: &EffectMeshDraw) -> Option<usize> {
+        let model = d.fx.model();
+        let textures = d.fx.mesh_textures()?;
+        let pool = self.world_pool(sets_needed(model))?;
+        let shared = self.shared_sets();
+        let mesh = build_mesh(
+            &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
+            Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&d.skin), None,
+            LayeredMaterials::All, self.world.as_ref().map(|w| &w.textures),
+        );
+        let w = self.world.as_mut()?;
+        match mesh {
+            Ok(mesh) => {
+                let min = Vec3::from_array(model.aabb_min);
+                let max = Vec3::from_array(model.aabb_max);
+                let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
+                w.meshes.push(PropMesh { mesh, animator: None, center, radius });
+                log::debug!("world: effect model {} uploaded", d.path);
+                Some(w.meshes.len() - 1)
+            }
+            Err(e) => {
+                log::warn!("world: effect model {}: {e}", d.path);
+                None
+            }
+        }
+    }
+
     /// Upload the item models `pieces` a creature of model key `model` holds, as the set every unit placed with held
     /// key `key` poses (see [`Scene::set_world_units`]). Each is held at its attachment point of the creature's model;
     /// one the model lacks is left out, as a figure's is. Returns `false` while the creature's model is not uploaded
@@ -1043,6 +1179,13 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
         }
+        // The spell effect models' own meshes, each from its play's pose, each submesh tinted by its render state.
+        // **PROVISIONAL**: not culled, and with no back-face culling, as for props.
+        let mut tints = Vec::new();
+        for pose in self.effect_poses.values() {
+            tints.push((items.len(), pose.tints.as_slice()));
+            items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+        }
         let lighting_set = {
             let mut lighting = self.lighting.lock().unwrap();
             let worlds: Vec<Mat4> = items
@@ -1053,7 +1196,7 @@ impl WorldView {
             let offset = lighting.write(&self.light, &worlds, slot);
             (lighting.set, offset)
         };
-        Frame { camera, items, ground, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
+        Frame { camera, items, ground, tints, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).
@@ -1140,6 +1283,9 @@ impl WorldView {
                 }
             }
             pose.skin = body_skin;
+        }
+        for pose in self.effect_poses.values_mut() {
+            write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);
@@ -1268,6 +1414,7 @@ impl Scene {
                 glow: [0.0; 2],
                 uv_scale: 1.0,
                 two_sided: false,
+                submesh: 0,
                 material_set: sets[combos.iter().position(|c| *c == cell.layers).unwrap_or(0)],
                 layered: false,
             })

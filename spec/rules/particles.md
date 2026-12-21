@@ -342,8 +342,8 @@ the 2274 `+0x90` equals the last of `+0x98`, and `+0xA8` holds one more than the
   vertex count (submesh `+0x0C`; 9, 11; into `+0x3F0`, the total at `+0x3EC`) when all hold:
   - its geoset (submesh `+0x1E`) is in the header's geoset table (slot `0x200`) and that entry's key (its low `u16`)
     is not 0;
-  - its submesh `+0x18` indexes a record of header slot `0x0F0` (`0xB8` bytes, `[unproven]` what they are) whose
-    first byte does not have bit 4;
+  - its submesh `+0x18` indexes a record of header slot `0x0F0` (`0xB8` bytes, the render states of
+    [spell-animation.md](spell-animation.md) §5.1) whose first byte does not have bit 4;
   - the key is one of the emitter's four keys (a key of 0 in the list matches nothing, as no kept key is 0).
 
   The table ends with the total; a total of 0 clears the end pointer (`+0x408` / `+0x3F8`) so that nothing spawns.

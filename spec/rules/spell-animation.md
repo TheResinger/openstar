@@ -1,7 +1,7 @@
 ---
 title: Spell Animations (VisualEffect types 0 and 5 on casters and targets)
 status: derived
-date: 2026-12-18
+date: 2026-12-21
 client_functions:
   - FUN_140540c10
   - FUN_140541130
@@ -46,6 +46,12 @@ client_functions:
   - FUN_140306300
   - FUN_140310730
   - FUN_140327420
+  - FUN_140300fd0
+  - FUN_1403068b0
+  - FUN_140306730
+  - FUN_1403069d0
+  - FUN_140310f70
+  - FUN_1403283c0
 ---
 
 # Spell animations
@@ -254,6 +260,63 @@ that fades in over the old one, which wraps or holds under it until covered. So 
 fresh copy of its sequence at each end, over that sequence's own blend time; the new layer starts at the tick the end
 is handled, and the time past the end is not carried.
 
+### 5.1 The model's own mesh and its render states
+
+2341 of the 4190 effect models the type 5 rows name have triangles of their own (1274 of them particles as well).
+`[data]` The model is drawn like any other: its submeshes skinned by its bones, posed from every layer as above, with their
+materials (`Generic_Heal_Aura_7M`'s eight submeshes are all additive, blend 3). What an effect adds is the render states
+that fade and colour each submesh. `[code]`
+
+**Header slot `0x0F0`** holds `0xB8`-byte records. A submesh's `+0x18` and a bone's `+0x06` each index one. Each frame,
+the instance's update (`FUN_140300fd0`) evaluates them in order into the instance's states at `+0x1f0`, `0x60` bytes
+(24 floats) each, each record over its parent's state. A record's `+0x02` names the parent; one past the records means
+the instance's own state at `+0x190`. That state is the instance's colour `+0xe0` times the frame's parameters, with
+opacity `[8]` = parameter 8 × instance `+0xc8`. The record's tracks have the bones' layout (count, key times, values;
+`0x18` bytes each), and a track with no keys passes on the parent's value:
+
+| Record | Values | State |
+|---|---|---|
+| `+0x00` | `u16` flags | bit 4 keeps the submesh out of geoset-limited spawning (`particles.md` §6.1) |
+| `+0x02` | `u16` parent | |
+| `+0x08` | `u32` colour (`FUN_1403068b0`) | `[0..4]` = it × the parent's |
+| `+0x20` | `u32` colour | `[4..8]` = it + the parent's |
+| `+0x38` | byte / 255 (`FUN_140306730`) | `[8]`, the opacity, = it × the parent's; skipped when the parent's is 0 |
+| `+0x50` | byte / 255 | `[9]` = `a + b − ab` over the parent's `b` |
+| — | | `[10]`, `[11]` copied from the parent |
+| `+0x68` | byte / 255 | `[12]` = `a + b − ab`; skipped when the parent's is ≥ 1 |
+| `+0x80` | byte, stepped (`FUN_1403069d0`) | `[13]` (`u16`), shown = it ≠ 0 and the parent's shown |
+| `+0x98` | `u32` colour | `[16..20]`: its RGB × its alpha, with alpha 1, plus the parent's × (1 − that) |
+| `+0xB0` | `f32` | `[20]` = the larger of it and the parent's |
+
+The colours' bytes are B, G, R, A over 255. A colour track with a single key is read with its alpha forced to 255.
+Tracks with several keys are blended over the instance's playing sequences as the bones are. When the instance has a
+tint of its own (`+0x110` set: the effect's `particleDiffuseColor`), its colour (`+0x100`) replaces `[0..4]` outright.
+
+**The draw** (`FUN_140310f70`, the draw-list build) gives each submesh the state its `+0x18` names. It leaves the
+submesh out when the state is hidden (`[13]` 0), or when both `[8]` and `[9]` are 0. A submesh whose material blend is
+2, or whose state has bit 0 at `+0x36`, goes to a separate list. The per-draw constants (`FUN_1403283c0`, `0xB0`
+bytes) carry:
+- the colour `[0..4]` times two global colours (rows 6 and 7);
+- the added colour `[4..8]`, zeroed for blends 3 to 6;
+- `[9]` and `[10]`;
+- `[16..19]` over `[19]`, with `[19]`;
+- `[20]` + 1e-5;
+- for blend 0, an alpha test from `[8]` against 254/255.
+
+`[unproven]` How the pixel shader (`ModelPS`) uses these constants is not traced.
+
+Openstar applies the parts it reads, **PROVISIONAL**:
+- the colour's RGB multiplies the material's colour, and the opacity `[8]` its alpha;
+- the colour's alpha is left out. The colour keys of the effect models carry 0 there: `Shout_360_Dust_BLU`, a
+  shockwave that shows in the game, has 0 on every key;
+- `[9]` starts at 0;
+- a record whose parent comes after it reads the instance's state, not the previous frame's value;
+- the added colour, `[12]`, `[16..20]` and `[20]` are not applied.
+
+`[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
+opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc
+under them fades to full by 1467 ms and holds until its death.
+
 ## 6. Checked
 
 - `[code]` the functions above; `[table]` the columns, build 16042.
@@ -272,6 +335,9 @@ is handled, and the time past the end is not carried.
   carry a blend time (150 ms in most), 602 none. Among the rows that last, 860 pairs loop with a blend (the old
   layer wraps under the new one at each end) and 1387 hold with one (the new one fades in over a held last frame).
   Of 262 birth paths, 261 have neither the birth nor the death looping.
+- Own meshes (§5.1): offline, on a Human male (`OPENSTAR_FAKE_CHARACTERS=1:0`), `OPENSTAR_WORLD_CAST=6447` and
+  `OPENSTAR_WORLD_FX` with `Generic_Heal_Aura_7M.m3`: the aura's swirls draw yellow around the player and fade with
+  their opacity tracks. Not compared against the real client.
 
 Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

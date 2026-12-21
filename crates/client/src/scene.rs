@@ -44,7 +44,7 @@ mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
-pub use world_view::{terrain_vertices, PickShape, TerrainVertices, UnitDraw};
+pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
 const SHADER_WGSL: &str = include_str!("scene.wgsl");
@@ -364,6 +364,9 @@ struct DrawCall {
     material_set: vk::DescriptorSet,
     /// Drawn by the layered path, which takes the camera in its push constants.
     layered: bool,
+    /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh tint
+    /// ([`Frame::tints`]) is looked up by.
+    submesh: u32,
 }
 
 /// The sky dome (`SkyVS`/`SkyPS`): a camera-centred cube whose fragments
@@ -410,6 +413,7 @@ fn build_dome_mesh(
         glow: [0.0; 2],
         uv_scale: 1.0,
         two_sided: true,
+        submesh: 0,
         material_set: shared.legacy_material_set,
         layered: false,
     };
@@ -2085,8 +2089,11 @@ impl Scene {
                     if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
                         continue;
                     }
+                    let tints = frame.tints.iter().find(|t| t.0 == item).map(|t| t.1);
                     let item = item as u32;
-                    self.draw_mesh(cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin);
+                    self.draw_mesh(
+                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, tints,
+                    );
                 }
                 mark(match blend {
                     Blend::Opaque => "gpu opaque",
@@ -2215,6 +2222,7 @@ impl Scene {
             camera,
             items,
             ground: 0..0,
+            tints: Vec::new(),
             skies: &self.skies[screen],
             lighting_set,
             near: backdrop::CAMERA_NEAR,
@@ -2242,6 +2250,7 @@ impl Scene {
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
                     cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item, None,
+                    None,
                 );
             }
         }
@@ -2265,6 +2274,8 @@ impl Scene {
         item: u32,
         // Skinning matrices to bind in place of the mesh's own (a unit's pose of a shared figure).
         skin: Option<SkinBinding>,
+        // Per-submesh tints ([`Frame::tints`]).
+        tints: Option<&[Option<[f32; 4]>]>,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2313,6 +2324,10 @@ impl Scene {
             self.pipelines.for_blend(sky, blend),
         );
         for d in draws {
+            if let Some(tints) = tints {
+                let Some(Some(t)) = tints.get(d.submesh as usize) else { continue };
+                push.tint = (mesh.tint * Vec4::from_array(*t)).to_array();
+            }
             if d.layered {
                 // The layered path has no use for params/glow; they carry the
                 // camera instead.
@@ -2373,6 +2388,9 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
+    /// Per-submesh tints of some items, by item: `None` leaves a submesh undrawn, else its colour multiplies the
+    /// mesh's tint (the spell effect models' render states, `EffectMeshDraw::tints`).
+    tints: Vec<(usize, &'a [Option<[f32; 4]>])>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2641,7 +2659,7 @@ fn build_mesh(
     // (blend group, index in it, layer views, offset into `uniforms`).
     let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; 8], usize)> = Vec::new();
 
-    for sm in model.submeshes.iter() {
+    for (submesh, sm) in model.submeshes.iter().enumerate() {
         if sm.index_count == 0 {
             continue;
         }
@@ -2697,6 +2715,7 @@ fn build_mesh(
                 glow: [0.0; 2],
                 uv_scale: 1.0,
                 two_sided: m.is_two_sided(),
+                submesh: submesh as u32,
                 material_set: shared.legacy_material_set,
                 layered: true,
             };
@@ -2777,6 +2796,7 @@ fn build_mesh(
                 .and_then(|m| m.layers.first())
                 .map_or(1.0, |l| uv_mode_scale(l.uv_mode)),
             two_sided: material.is_some_and(|m| m.is_two_sided()),
+            submesh: submesh as u32,
             material_set: shared.legacy_material_set,
             layered: false,
         };

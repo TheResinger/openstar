@@ -1,5 +1,6 @@
 //! The effect models spells hold at the units' attachment points (`VisualEffect` type 5,
-//! `spec/rules/spell-animation.md` §5), played for their particles. [`crate::cast_anim`] says what to play
+//! `spec/rules/spell-animation.md` §5), played for their particles and their own meshes, each submesh coloured and
+//! faded by its render state (§5.1). [`crate::cast_anim`] says what to play
 //! ([`EffectCommand`]); the models load on a worker thread, and each frame every effect follows its unit's point as
 //! the scene last posed it ([`crate::scene::Scene::unit_attachment`]).
 //!
@@ -31,7 +32,7 @@ use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
 use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, Trail, TRAIL_CENTER, TRAIL_POINTS};
-use crate::scene::{EventDelay, ParticleDraw};
+use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
 const SEQ_STAND: u16 = 150;
@@ -267,13 +268,17 @@ struct Run {
     layers: Vec<Layer>,
     scale: f32,
     tint: [f32; 4],
+    /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
+    world: Mat4,
+    skin: Vec<Mat4>,
 }
 
 impl Run {
     fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
         let life = Life::new(play, &*fx);
         let sims = fx.sims(seed);
-        Run { layers: life.layers(), fx, sims, life, scale: 1.0, tint: tint(play.tint) }
+        let layers = life.layers();
+        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world: Mat4::IDENTITY, skin: Vec::new() }
     }
 
     fn end(&mut self) -> bool {
@@ -289,12 +294,15 @@ impl Run {
         self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
         let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
-        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail);
+        self.world = world;
         true
     }
 }
 
 struct Effect {
+    /// Which play it is, unique for the session.
+    id: u64,
     cast: u32,
     play: ModelPlay,
     seed: u64,
@@ -321,7 +329,10 @@ impl SpellEffects {
         let (loaded_tx, loaded) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("spell-fx".into()).spawn(move || {
             for path in request_rx {
-                let fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
+                let mut fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
+                if let Some(fx) = &mut fx {
+                    fx.decode_mesh_textures(fs.clone());
+                }
                 if loaded_tx.send((path, fx.map(Arc::new))).is_err() {
                     break;
                 }
@@ -354,7 +365,8 @@ impl SpellEffects {
                     }
                     self.plays += 1;
                     let seed = (u64::from(seed) << 32) ^ self.plays.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    self.effects.push(Effect { cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
+                    let id = self.plays;
+                    self.effects.push(Effect { id, cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
                 }
                 // Only those kept until their cast ends are linked to it (`cast + 0x218`, `FUN_14053ff40`).
                 EffectCommand::Stop { cast } => self.effects.retain_mut(|e| {
@@ -367,8 +379,9 @@ impl SpellEffects {
         }
     }
 
-    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles to draw.
-    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> Vec<ParticleDraw> {
+    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles and
+    /// meshes to draw.
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
         while let Ok((path, fx)) = self.loaded.try_recv() {
             self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
         }
@@ -406,8 +419,20 @@ impl SpellEffects {
                 }
             }
         });
-        let runs = self.effects.iter().filter_map(|e| e.run.as_ref());
-        runs.flat_map(|r| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect()
+        let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
+        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
+        let meshes = runs()
+            .filter(|(_, r)| r.fx.has_mesh() && !r.skin.is_empty())
+            .map(|(e, r)| EffectMeshDraw {
+                id: e.id,
+                path: e.play.path.clone(),
+                fx: r.fx.clone(),
+                world: r.world,
+                skin: r.skin.clone(),
+                tints: r.fx.submesh_tints(&r.layers, r.tint),
+            })
+            .collect();
+        (particles, meshes)
     }
 }
 

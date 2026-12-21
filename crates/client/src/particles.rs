@@ -859,6 +859,8 @@ pub struct FxModel {
     mesh: Option<SpawnMesh>,
     /// The bones' inverse bind matrices, which make their posed matrices skinning ones.
     inverse_bind: Vec<Mat4>,
+    /// The textures of the model's own mesh, decoded, when it has one to draw ([`FxModel::decode_mesh_textures`]).
+    mesh_textures: Option<crate::world::DecodedTextures>,
 }
 
 /// One play's emitters.
@@ -897,7 +899,44 @@ impl FxModel {
         let on_mesh = model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| (8..=11).contains(&e.shape)));
         let mesh = if on_mesh { SpawnMesh::new(&model) } else { None };
         let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
-        Ok(FxModel { model, textures, mesh, inverse_bind })
+        Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None })
+    }
+
+    /// The model.
+    pub fn model(&self) -> &openstar_vfs::m3::Model {
+        &self.model
+    }
+
+    /// Whether the model has triangles of its own to draw, besides its particles.
+    pub fn has_mesh(&self) -> bool {
+        self.model.submeshes.iter().any(|s| s.index_count >= 3)
+    }
+
+    /// Decode the textures of the model's own mesh, when it has one. Heavy: off the render thread.
+    pub fn decode_mesh_textures(&mut self, fs: std::sync::Arc<openstar_vfs::FileSystem>) {
+        if self.has_mesh() {
+            self.mesh_textures = Some(crate::world::DecodedTextures::decode_all(fs, std::slice::from_ref(&self.model)));
+        }
+    }
+
+    /// The textures of the model's own mesh, `None` before [`FxModel::decode_mesh_textures`] or without a mesh.
+    pub fn mesh_textures(&self) -> Option<&crate::world::DecodedTextures> {
+        self.mesh_textures.as_ref()
+    }
+
+    /// Each submesh's tint with the instance's sequences at `layers` (oldest first, the main one last), from the
+    /// render state it takes ([`render_states`]): `None` for one not drawn, else its colour with its opacity in alpha.
+    /// `tint` is the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own.
+    pub fn submesh_tints(&self, layers: &[Layer], tint: [f32; 4]) -> Vec<Option<[f32; 4]>> {
+        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
+        let states = render_states(&self.model.render_states, At { main, layers }, tint);
+        let default = StateValue::DEFAULT;
+        self.model
+            .submeshes
+            .iter()
+            .map(|s| states.get(usize::from(s.field_18)).unwrap_or(&default).tint())
+            .collect()
     }
 
     /// Whether an emitter spawns on the mesh of the model the effect is attached to (shapes 10 and 11).
@@ -941,7 +980,8 @@ impl FxModel {
     /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
     /// the model placed at `world`. The bones, which carry the emitters, are posed from every layer as a unit's are.
     /// `parent` is the posed mesh of the model the effect is attached to, for the shapes that spawn on it, and `trail`
-    /// that model's weapon-trail points.
+    /// that model's weapon-trail points. Returns the bones' skinning matrices when the model has a mesh (to draw or
+    /// to spawn on), else none.
     #[allow(clippy::too_many_arguments)]
     pub fn advance(
         &self,
@@ -951,13 +991,13 @@ impl FxModel {
         world: Mat4,
         parent: Option<MeshPose>,
         trail: Option<&Trail>,
-    ) {
-        let Some(&(time_ms, _)) = layers.last() else { return };
+    ) -> Vec<Mat4> {
+        let Some(&(time_ms, _)) = layers.last() else { return Vec::new() };
         let poses = layers.iter().map(|&(t, w)| (t as f32, w));
         let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
-        let skin: Vec<Mat4> = match self.mesh {
-            Some(_) => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
-            None => Vec::new(),
+        let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
+            true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
+            false => Vec::new(),
         };
         let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
         for (i, sim) in sims.iter_mut() {
@@ -976,6 +1016,7 @@ impl FxModel {
             };
             sim.update(effect, &frame);
         }
+        skin
     }
 
     /// The emitters of `sims` to draw, with the instance's playing sequences at `layers` (their model times and
@@ -1003,7 +1044,8 @@ impl FxModel {
 /// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
 /// over and over, with a second's pause between, so that its emitters' switches turn on again each time.
 pub struct FxInstance {
-    fx: FxModel,
+    path: std::sync::Arc<str>,
+    fx: std::sync::Arc<FxModel>,
     sims: FxSims,
     /// The first sequence's window of the animation timeline, ms.
     window: (u32, u32),
@@ -1011,18 +1053,24 @@ pub struct FxInstance {
     clock_ms: f32,
     time_ms: u32,
     scale: f32,
+    /// Where it stands and its bones' skinning matrices, for its own mesh.
+    world: Mat4,
+    skin: Vec<Mat4>,
 }
 
 /// The pause between an [`FxInstance`]'s loops, ms.
 const FX_PAUSE_MS: u32 = 1000;
 
 impl FxInstance {
-    pub fn load(fs: &openstar_vfs::FileSystem, path: &str) -> anyhow::Result<FxInstance> {
-        let fx = FxModel::load(fs, path)?;
+    pub fn load(fs: &std::sync::Arc<openstar_vfs::FileSystem>, path: &str) -> anyhow::Result<FxInstance> {
+        let mut fx = FxModel::load(fs, path)?;
+        fx.decode_mesh_textures(fs.clone());
         let sims = fx.sims(0x9E37_79B9_7F4A_7C15);
         let window = fx.first_window();
         log::info!("particles: {path}: {} of {} effects simulated", sims.len(), fx.model.effects.len());
-        Ok(FxInstance { fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0 })
+        let (world, skin) = (Mat4::IDENTITY, Vec::new());
+        let (path, fx) = (path.into(), fx.into());
+        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0, world, skin })
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
@@ -1034,13 +1082,119 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None, None);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None, None);
+        self.world = world;
+    }
+
+    /// This frame's mesh of the model to draw, `None` for a model without one.
+    pub fn mesh_draw(&self) -> Option<crate::scene::EffectMeshDraw> {
+        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw {
+            id: u64::MAX,
+            path: self.path.clone(),
+            fx: self.fx.clone(),
+            world: self.world,
+            skin: self.skin.clone(),
+            tints: self.fx.submesh_tints(&[(self.time_ms, 1.0)], crate::scene::NO_TINT),
+        })
     }
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
         self.fx.draws(&self.sims, &[(self.time_ms, 1.0)], self.scale, crate::scene::NO_TINT)
     }
+}
+
+/// A model instance's render state as evaluated for a frame (`FUN_140300fd0`, the instance's `+0x1f0` states, `0x60`
+/// bytes each), the parts the draw reads so far. The rest (the added colour `[4..8]`, `[12]`, the colour `[16..20]`
+/// and `[20]`) feed the shader's other constants (`FUN_1403283c0`), not applied yet.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StateValue {
+    /// `[0..4]`: the colour, R, G, B, A.
+    pub colour: glam::Vec4,
+    /// `[8]`: the opacity.
+    pub opacity: f32,
+    /// `[9]`.
+    pub value_9: f32,
+    /// `[13]` (`u16`): whether it is shown.
+    pub visible: bool,
+}
+
+impl StateValue {
+    /// The instance's own state the records without a parent build on (instance `+0x190`): its colour and frame
+    /// parameters, white, opaque and shown for an effect. **PROVISIONAL**: `[9]` comes from the instance's `+0xcc`
+    /// and the frame's parameters, not traced to their values; 0 here.
+    pub const DEFAULT: StateValue = StateValue { colour: glam::Vec4::ONE, opacity: 1.0, value_9: 0.0, visible: true };
+
+    /// The tint a submesh taking this state is drawn with, `None` when it is not drawn: `FUN_140310f70` leaves out a
+    /// submesh whose state is hidden or has both `[8]` and `[9]` zero. **PROVISIONAL**: the colour's R, G, B multiply
+    /// the material's and the opacity its alpha; `FUN_1403283c0` passes the colour to the pixel shader's constants and
+    /// `[8]` to its alpha test, but the shader's use of them is not traced. The colour's alpha is left out: the effect
+    /// models' colour keys carry 0 there (`Shout_360_Dust_BLU`'s on every key, a shockwave that shows in the game).
+    pub fn tint(&self) -> Option<[f32; 4]> {
+        if !self.visible || (self.opacity == 0.0 && self.value_9 == 0.0) {
+            return None;
+        }
+        let c = self.colour;
+        Some([c.x, c.y, c.z, self.opacity])
+    }
+}
+
+/// Evaluate a model's render states with the instance's sequences `at` (`FUN_140300fd0`), each over its parent's (or
+/// over [`StateValue::DEFAULT`] when its parent is one past the records, the instance's own):
+/// - the colour track (`+0x08`) multiplies the parent's colour, unless the instance has a tint, whose colour replaces
+///   it (`instance + 0x110` set, the colour at `+0x100`);
+/// - the opacity track (`+0x38`) multiplies the parent's opacity, unless that is already 0;
+/// - the `+0x50` track `a` makes `[9]` `a + b − ab` over the parent's `b`;
+/// - the visibility track (`+0x80`, stepped) hides it when 0, and it is hidden with its parent.
+///
+/// A record without a track takes its parent's value. The client evaluates the records in order, so one whose parent
+/// comes after it reads that parent's value from the frame before; this reads [`StateValue::DEFAULT`] instead.
+pub fn render_states(records: &[openstar_vfs::m3::RenderState], at: At, tint: Option<glam::Vec4>) -> Vec<StateValue> {
+    let mut out: Vec<StateValue> = Vec::with_capacity(records.len());
+    for r in records {
+        let parent = out.get(usize::from(r.parent)).copied().unwrap_or(StateValue::DEFAULT);
+        let colour = match tint {
+            Some(t) => t,
+            None if r.colour.is_empty() => parent.colour,
+            None => colour_at(&r.colour, at) * parent.colour,
+        };
+        let opacity = match r.scalar_38.is_empty() || parent.opacity == 0.0 {
+            true => parent.opacity,
+            false => byte_at(&r.scalar_38, at) * parent.opacity,
+        };
+        let value_9 = match r.scalar_50.is_empty() {
+            true => parent.value_9,
+            false => {
+                let a = byte_at(&r.scalar_50, at);
+                a + parent.value_9 - a * parent.value_9
+            }
+        };
+        let visible = match r.visible.is_empty() || !parent.visible {
+            true => parent.visible,
+            false => sample_u8(&r.visible, at.main) != 0,
+        };
+        out.push(StateValue { colour, opacity, value_9, visible });
+    }
+    out
+}
+
+/// A render state's colour track (`FUN_1403068b0`): packed `u32`s whose bytes are B, G, R, A over 255, linear between
+/// keys and blended over the sequences as the half-float tracks are ([`At::blend`]). A single key is read with its
+/// alpha forced to 255.
+fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
+    let rgba = |[b, g, r, a]: [u8; 4]| glam::Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0;
+    if let [(_, v)] = track {
+        return rgba(*v).truncate().extend(1.0);
+    }
+    let keys: Vec<(u32, glam::Vec4)> = track.iter().map(|&(t, v)| (t, rgba(v))).collect();
+    at.blend(|t| sample(&keys, t, glam::Vec4::ZERO, |a, b, k| a.lerp(b, k)), |a, b, k| a.lerp(b, k))
+}
+
+/// A render state's byte track (`FUN_140306730`): bytes over 255, linear between keys and blended over the sequences
+/// as the half-float tracks are ([`At::blend`]).
+fn byte_at(track: &[(u32, u8)], at: At) -> f32 {
+    let keys: Vec<(u32, f32)> = track.iter().map(|&(t, v)| (t, f32::from(v) / 255.0)).collect();
+    at.blend(|t| sample(&keys, t, 0.0, lerp), lerp)
 }
 
 /// The values the frame's spawns and steps read, sampled from the emitter's tracks (`FUN_1403146b0`).
@@ -1541,6 +1695,55 @@ mod tests {
         c.positions[0] = vec![(100, 0.0), (300, 1.0)];
         assert_eq!(curve_points(&c, at(&layers), Values::Half, 0.0), [(1.0, 2.0)]);
         assert_eq!(curve_points(&c, at(&layers), Values::Byte, 0.0), [(1.0, 3.0)]);
+    }
+
+    fn state(parent: u16) -> openstar_vfs::m3::RenderState {
+        openstar_vfs::m3::RenderState { parent, ..Default::default() }
+    }
+
+    #[test]
+    fn render_states_build_on_their_parents() {
+        // 0 is the instance's own child; 1 fades over 0 and takes a colour; 2 is hidden from 100 ms.
+        let mut fade = state(0);
+        fade.colour = vec![(0, [0, 128, 255, 0])];
+        fade.scalar_38 = vec![(0, 0), (100, 255)];
+        let mut hidden = state(1);
+        hidden.visible = vec![(0, 1), (100, 0)];
+        let records = [state(u16::MAX), fade, hidden];
+        let s = render_states(&records, at(&[(50, 1.0)]), None);
+        assert_eq!(s[0], StateValue::DEFAULT);
+        // B, G, R bytes; the single key's alpha is read as 255.
+        assert_eq!(s[1].colour, glam::Vec4::new(1.0, 128.0 / 255.0, 0.0, 1.0));
+        assert!((s[1].opacity - 127.5 / 255.0).abs() < 1e-6);
+        assert_eq!((s[2].colour, s[2].opacity, s[2].visible), (s[1].colour, s[1].opacity, true));
+        assert!(!render_states(&records, at(&[(100, 1.0)]), None)[2].visible);
+        // The instance's tint replaces the colour tracks.
+        let tint = glam::Vec4::new(0.5, 0.5, 0.5, 1.0);
+        assert_eq!(render_states(&records, at(&[(50, 1.0)]), Some(tint))[1].colour, tint);
+    }
+
+    #[test]
+    fn a_faded_out_state_stays_out_and_its_submeshes_are_not_drawn() {
+        let mut out = state(u16::MAX);
+        out.scalar_38 = vec![(0, 0)];
+        let mut back = state(0);
+        back.scalar_38 = vec![(0, 255)];
+        let s = render_states(&[out, back], at(&[(0, 1.0)]), None);
+        assert_eq!((s[0].opacity, s[1].opacity), (0.0, 0.0));
+        assert_eq!(s[1].tint(), None);
+        let hidden = StateValue { visible: false, ..StateValue::DEFAULT };
+        assert_eq!(hidden.tint(), None);
+        // Alpha is the opacity alone, not the colour's.
+        let c = StateValue { colour: glam::Vec4::new(1.0, 0.5, 0.0, 0.0), opacity: 0.25, ..StateValue::DEFAULT };
+        assert_eq!(c.tint(), Some([1.0, 0.5, 0.0, 0.25]));
+    }
+
+    #[test]
+    fn render_state_tracks_blend_over_the_sequences() {
+        let mut fade = state(u16::MAX);
+        fade.scalar_38 = vec![(0, 0), (1000, 255)];
+        let s = render_states(&[fade], at(&[(0, 1.0), (1000, 0.25)]), None);
+        assert!((s[0].opacity - 0.25).abs() < 1e-6);
     }
 
     #[test]

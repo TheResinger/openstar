@@ -393,9 +393,9 @@ pub struct WorldSession {
     fx: Option<(crate::particles::FxInstance, f32)>,
 }
 
-/// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects over and over at the player, that
-/// high above its feet (1.5 m by default), to capture them.
-fn world_fx(fs: &FileSystem) -> Option<(crate::particles::FxInstance, f32)> {
+/// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
+/// player, that high above its feet (1.5 m by default), to capture them.
+fn world_fx(fs: &Arc<FileSystem>) -> Option<(crate::particles::FxInstance, f32)> {
     let value = std::env::var("OPENSTAR_WORLD_FX").ok()?;
     let mut words = value.split_whitespace();
     let path = words.next()?;
@@ -874,13 +874,15 @@ impl WorldSession {
             let effects = self.casts.take_effects();
             self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
             if !self.loading {
-                let mut particles = self.spell_fx.tick(dt, &FxStage { stage: &stage, scene });
+                let (mut particles, mut meshes) = self.spell_fx.tick(dt, &FxStage { stage: &stage, scene });
                 if let Some((fx, height)) = self.fx.as_mut() {
                     let at = self.position + Vec3::Y * *height;
                     fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
                     particles.extend(fx.draws());
+                    meshes.extend(fx.mesh_draw());
                 }
                 scene.set_particles(particles);
+                scene.set_effect_meshes(meshes);
             }
         }
         if self.loading {
