@@ -96,9 +96,9 @@
 //! again 800 ms after a refusal. It returns the state, or the current one when nothing changed. If that is the
 //! state asked for and the text is not empty, presence 1 makes it the away message and presence 2 the busy message
 //! (`FUN_1405de2e0`): a text `IsTextValid` rejects as type 7 fires `FriendshipResult(nil, InvalidAutoResponse)`
-//! (37) and changes nothing, else the defaults are applied again and 0x03B7 goes out. **PROVISIONAL:** the system
-//! chat lines for presence 1 and 2 (texts 0x86e37 / 0x86e39, channel 2, `FUN_140003890`) are only logged, there
-//! being no chat log; presence 0's auto-away timer (`FUN_1405df430`, `+0x348`) is not built; a throttle refusal
+//! (37) and changes nothing, else the defaults are applied again and 0x03B7 goes out. Going away or busy posts text
+//! 0x86e37 / 0x86e39 on the system channel (2, `FUN_140003890`, no sender). **PROVISIONAL:** presence 0's auto-away
+//! timer (`FUN_1405df430`, `+0x348`) is not built; a throttle refusal
 //! of 0x03A7 also fires `FriendshipResult(nil, ThrottledRequest)` (it is `FUN_1405df7c0`'s) and the retry runs on
 //! the first clock step past 800 ms; nothing seen in `FUN_1405df720` updates `+0x290` after a send, so it is left
 //! as 0x03A6 gave it; `GetPersonalStatus` reads its away and busy keys at `+0x2b8` / `+0x2d8`, taken to be the
@@ -890,6 +890,8 @@ pub const DEFAULT_AWAY_TEXT: u32 = 0x86e3e;
 pub const DEFAULT_BUSY_TEXT: u32 = 0x86e40;
 /// `LocalizedText` of the system chat line for going away (`FUN_1405df560`, presence 1).
 pub const AWAY_CHAT_TEXT: u32 = 0x86e37;
+/// `ChatChannel_System`, where the presence lines go.
+const SYSTEM_CHANNEL: u32 = 2;
 /// `LocalizedText` of the system chat line for going busy (`FUN_1405df560`, presence 2).
 pub const BUSY_CHAT_TEXT: u32 = 0x86e39;
 /// Every text id above, for the loader to resolve into `Units::ui_texts`.
@@ -1013,8 +1015,7 @@ impl Units {
         }
         self.friendships.borrow_mut().personal.presence = state;
         self.fire("FriendshipAccountPersonalStatusUpdate", vec![]);
-        // PROVISIONAL: the client posts these to the system chat channel (2) through FUN_140003890; there is no
-        // chat log to post to yet, so the line is only logged.
+        // FUN_140003890 on the system channel (2), with no sender.
         let line = match state {
             PRESENCE_AWAY => Some(AWAY_CHAT_TEXT),
             PRESENCE_BUSY => Some(BUSY_CHAT_TEXT),
@@ -1022,7 +1023,7 @@ impl Units {
         };
         if let Some(id) = line {
             let text = self.ui_texts.get(&id).cloned().unwrap_or_default();
-            log::info!(target: "lua", "system chat: {text} (text {id:#x})");
+            self.system_line(SYSTEM_CHANNEL, 0, text.encode_utf16().collect(), String::new());
         }
         // PROVISIONAL: presence 0 starts the auto-away timer (FUN_1405df430, `+0x348`, from a console variable)
         // and the others stop it; that timer is not built.

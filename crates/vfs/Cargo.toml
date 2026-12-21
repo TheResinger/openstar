@@ -8,7 +8,9 @@ license.workspace = true
 thiserror.workspace = true
 log.workspace = true
 flate2.workspace = true
-lzma-rs.workspace = true
+lzma-rust2.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true
+# The tests compress their LZMA fixtures.
+lzma-rust2 = { workspace = true, features = ["encoder"] }

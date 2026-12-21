@@ -102,6 +102,8 @@ pub struct GfxContext {
     ui: Option<UiRenderer>,
     egui: Option<Renderer>,
     allocator: Option<Arc<Mutex<Allocator>>>,
+    /// Per-pass GPU times for OPENSTAR_FRAME_PROFILE (`None` otherwise).
+    gpu_timer: Option<crate::frame_profile::GpuTimer>,
 }
 
 impl GfxContext {
@@ -210,6 +212,12 @@ impl GfxContext {
             };
         }
         let render_finished = create_semaphores(&device, images.len())?;
+        let gpu_timer = {
+            let period = unsafe { instance.get_physical_device_properties(physical_device) }.limits.timestamp_period;
+            let families = unsafe { instance.get_physical_device_queue_family_properties(physical_device) };
+            let bits = families.get(queue_family_index as usize).map_or(0, |f| f.timestamp_valid_bits);
+            crate::frame_profile::GpuTimer::new(&device, period, bits, FRAMES_IN_FLIGHT)
+        };
 
         // ---- Allocator + egui renderer -------------------------------
         let allocator = Allocator::new(&AllocatorCreateDesc {
@@ -280,6 +288,7 @@ impl GfxContext {
             ui: None,
             egui: Some(egui),
             allocator: Some(allocator),
+            gpu_timer,
         })
     }
 
@@ -369,8 +378,9 @@ impl GfxContext {
     }
 
     /// The scene once the last submitted frame has finished on the GPU, for
-    /// changes that free or replace what it may be drawing (world tiles leaving,
-    /// a new sky, entering or leaving a world).
+    /// changes that free or replace what it may be drawing at once (entering or
+    /// leaving a world). World tiles leaving and a new sky need no wait: the
+    /// scene retires their meshes until no frame in flight draws them.
     pub fn scene_idle(&mut self) -> Option<&mut Scene> {
         self.scene_idle_if(|_| true)
     }
@@ -389,6 +399,8 @@ impl GfxContext {
     /// resources can be freed. Just the in-flight fences `render` waits on
     /// anyway (waiting does not reset them, so `render`'s own waits still pass).
     fn wait_frame_idle(&self) {
+        let _s = crate::frame_profile::span("gpu idle wait");
+        crate::scene::wait_uploads(&self.device, self.queue);
         unsafe {
             let _ = self.device.wait_for_fences(&self.in_flight, true, u64::MAX);
         }
@@ -532,6 +544,9 @@ impl GfxContext {
                 let _t = crate::frame_profile::span("  fence wait");
                 self.device.wait_for_fences(&[fence], true, u64::MAX)?;
             }
+            if let Some(t) = self.gpu_timer.as_mut() {
+                t.collect(&self.device, slot);
+            }
             if self.swapchain_stale {
                 self.swapchain_stale = false;
                 self.recreate_swapchain(window)?;
@@ -595,6 +610,17 @@ impl GfxContext {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
+            // Marks the end of a GPU part of the frame for the profile.
+            let gpu_timer = std::cell::RefCell::new(self.gpu_timer.take());
+            if let Some(t) = gpu_timer.borrow_mut().as_mut() {
+                t.begin(&self.device, cb, slot);
+            }
+            let device = self.device.clone();
+            let gpu_mark = |label: &'static str| {
+                if let Some(t) = gpu_timer.borrow_mut().as_mut() {
+                    t.mark(&device, cb, slot, label);
+                }
+            };
 
             let image = self.images[image_index as usize];
             let view = self.image_views[image_index as usize];
@@ -634,6 +660,7 @@ impl GfxContext {
                 let frame = scene.frame(target);
                 // The sky environment cube the scene's lighting reflects.
                 scene.draw_env(cb, &frame);
+                gpu_mark("gpu env cube");
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
@@ -661,18 +688,21 @@ impl GfxContext {
                         .color_attachments(&color_attachment)
                         .depth_attachment(&depth_attachment);
                     self.device.cmd_begin_rendering(cb, &rendering_info);
-                    scene.draw(cb, target, &frame, part);
+                    scene.draw(cb, target, &frame, part, &gpu_mark);
                     self.device.cmd_end_rendering(cb);
                 };
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
                 if scene.has_telegraphs() {
                     // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
+                    gpu_mark("gpu scene ground");
                     scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
+                    gpu_mark("gpu telegraphs");
                     draw(Part::Rest, Load::LOAD, Store::DONT_CARE);
                 } else {
                     draw(Part::All, Load::CLEAR, Store::DONT_CARE);
                 }
+                gpu_mark("gpu scene");
 
                 // Bloom and the colour grade write the frame.
                 // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
@@ -682,6 +712,7 @@ impl GfxContext {
                     (scene.post_process(), self.graphics.gamma)
                 };
                 post.run(cb, &settings, gamma, view, extent);
+                gpu_mark("gpu post");
             }
 
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
@@ -713,6 +744,8 @@ impl GfxContext {
                 .cmd_draw(cb, extent, pixels_per_point, primitives)
                 .map_err(|e| anyhow!("egui cmd_draw: {e}"))?;
             self.device.cmd_end_rendering(cb);
+            gpu_mark("gpu ui");
+            self.gpu_timer = gpu_timer.into_inner();
 
             let held = self.capture_hold || self.capture_hold_ui;
             if !held {
@@ -779,6 +812,8 @@ impl GfxContext {
                 .wait_dst_stage_mask(&wait_stages)
                 .command_buffers(&cbs)
                 .signal_semaphores(&signal_sems);
+            // The textures uploaded since the last frame, ahead of the frame that may draw them.
+            crate::scene::submit_uploads(&self.device, self.queue)?;
             self.device.queue_submit(self.queue, &[submit], fence)?;
             self.slot = (slot + 1) % FRAMES_IN_FLIGHT;
 
@@ -841,6 +876,7 @@ impl Drop for GfxContext {
     fn drop(&mut self) {
         unsafe {
             let _ = self.device.device_wait_idle();
+            crate::scene::shutdown_uploads(&self.device);
             // Release GPU memory owners BEFORE destroying the device: the scene
             // and egui renderer return their allocations to the allocator, then
             // the allocator frees device memory.
@@ -850,6 +886,9 @@ impl Drop for GfxContext {
             drop(self.egui.take());
             self.destroy_depth();
             drop(self.allocator.take());
+            if let Some(t) = self.gpu_timer.take() {
+                t.destroy(&self.device);
+            }
             self.destroy_swapchain();
             for i in 0..FRAMES_IN_FLIGHT {
                 self.device.destroy_semaphore(self.image_available[i], None);

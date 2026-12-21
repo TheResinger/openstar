@@ -303,6 +303,7 @@ impl ApiModule for Apollo {
                     _ => return Ok(()),
                 };
                 host(lua).cvars.borrow_mut().set(&name, v);
+                sync_units(lua);
                 Ok(())
             })?,
         )?;
@@ -310,6 +311,7 @@ impl ApiModule for Apollo {
             "ResetConsoleVariable",
             lua.create_function(|lua, name: String| {
                 host(lua).cvars.borrow_mut().reset(&name);
+                sync_units(lua);
                 Ok(())
             })?,
         )?;
@@ -756,4 +758,12 @@ pub(crate) fn format_number(n: f64, digits: u8, group: bool) -> String {
         out.push_str(f);
     }
     out
+}
+
+/// Copies the console variables the attached units read ([`crate::Units::sync_console_variables`]) after a script
+/// changed one.
+fn sync_units(lua: &Lua) {
+    if let Some(units) = crate::unit::units(lua) {
+        units.sync_console_variables(&host(lua).cvars.borrow());
+    }
 }

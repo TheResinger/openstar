@@ -40,7 +40,9 @@ toml = "0.8"
 
 # --- archive/VFS decompression ---
 flate2 = "1"
-lzma-rs = "0.3"
+# The archives' raw LZMA blocks (pure Rust). Without the default xz, lzip and encoder parts; `optimization` is its
+# fast decode path. About 1.6x lzma-rs on the archives' tables, models and textures, byte for byte the same output.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
 
 # --- auth crypto (STS / SRP6) ---
 sha2 = "0.10"
@@ -73,7 +75,7 @@ cpal = "0.18"     # the sound device (WASAPI on Windows, ALSA on Linux)
 lewton = { version = "0.10", default-features = false }   # pure-Rust Vorbis; openstar-audio rebuilds standard packets for it
 
 # Debug builds: optimise dependencies and the asset crate. Character loading is
-# dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rs),
+# dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rust2),
 # which run ~10x slower at opt-level 0 (8.8 s vs 0.75 s per costume). Our own
 # client/net code stays unoptimised for fast rebuilds and good debugging.
 [profile.dev.package."*"]

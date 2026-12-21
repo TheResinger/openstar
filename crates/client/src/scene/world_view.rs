@@ -28,6 +28,32 @@ const WORLD_POOL_SETS: u32 = 2048;
 /// Terrain's vertex colour: neutral (the shader doubles RGB, so 128 is 1.0).
 const TERRAIN_COLOUR: [u8; 4] = [128, 128, 128, 255];
 
+/// A terrain mesh's vertices as its vertex buffer holds them, built on the streamer's thread ([`terrain_vertices`]).
+pub struct TerrainVertices(Vec<GpuVertex>);
+
+/// Lay out `terrain`'s vertices for the scene's vertex buffer.
+pub fn terrain_vertices(terrain: &world::TerrainMesh) -> TerrainVertices {
+    TerrainVertices(
+        terrain
+            .vertices
+            .iter()
+            .map(|v| GpuVertex {
+                position: v.position,
+                normal: v.normal,
+                uv: v.uv,
+                bone_indices: [0; 4],
+                bone_weights: [1.0, 0.0, 0.0, 0.0],
+                colour: TERRAIN_COLOUR,
+                blend_weights: [255; 4],
+                // World X/Z: the layers tile by world distance.
+                uv1: [v.position[0], v.position[2]],
+                tangent: [0.0; 3],
+                bitangent: [0.0; 3],
+            })
+            .collect(),
+    )
+}
+
 /// The world's GPU state.
 pub(super) struct WorldView {
     pub(super) def: WorldDef,
@@ -75,6 +101,10 @@ pub(super) struct WorldView {
     events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
+    /// Terrain and sky meshes replaced or gone, freed once no frame in flight can still draw them: frames left,
+    /// mesh. Counted down by [`WorldView::free_retired_meshes`] each frame, so dropping a tile or changing the sky
+    /// never waits for the GPU.
+    retired_meshes: Vec<(usize, Mesh)>,
     /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
     transitions: HashMap<(u16, u16), u16>,
     /// `ModelBonePriority.tbl`, once read.
@@ -336,6 +366,7 @@ impl Scene {
             updated_ms: 0.0,
             events: Vec::new(),
             retired: Vec::new(),
+            retired_meshes: Vec::new(),
             transitions: HashMap::new(),
             bones: None,
         });
@@ -347,7 +378,8 @@ impl Scene {
         let Some(mut w) = self.world.take() else { return };
         self.telegraphs = None;
         let (device, allocator) = (&self.device, &self.allocator);
-        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()) {
+        let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
+        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired) {
             mesh.destroy(device, allocator);
         }
         for pm in &mut w.meshes {
@@ -559,8 +591,8 @@ impl Scene {
         };
         if let Some(mesh) = terrain {
             w.terrain_bounds.insert(tile.id, terrain_bounds(tile));
-            if let Some(mut old) = w.terrain.insert(tile.id, mesh) {
-                old.destroy(&self.device, &self.allocator);
+            if let Some(old) = w.terrain.insert(tile.id, mesh) {
+                w.retired_meshes.push((FRAMES_IN_FLIGHT + 1, old));
             }
         }
         w.placements = None;
@@ -581,8 +613,8 @@ impl Scene {
     /// The GPU must be idle.
     pub fn world_remove_tile(&mut self, id: TileId) {
         let Some(w) = &mut self.world else { return };
-        if let Some(mut mesh) = w.terrain.remove(&id) {
-            mesh.destroy(&self.device, &self.allocator);
+        if let Some(mesh) = w.terrain.remove(&id) {
+            w.retired_meshes.push((FRAMES_IN_FLIGHT + 1, mesh));
         }
         w.terrain_bounds.remove(&id);
         w.placements = None;
@@ -596,6 +628,11 @@ impl Scene {
     /// `None` for a figure or a model not uploaded.
     pub fn world_unit_shape(&self, key: &str) -> Option<std::sync::Arc<PickShape>> {
         self.world.as_ref()?.model_shapes.get(key).cloned()
+    }
+
+    /// Whether the world holds the texture under `key` ([`world::texture_key`]) uploaded; it keeps it until it leaves.
+    pub fn world_has_texture(&self, key: &str) -> bool {
+        self.world.as_ref().is_some_and(|w| w.textures.borrow().by_path.contains_key(key))
     }
 
     /// Upload a streamed prop model (its textures were decoded on the
@@ -674,13 +711,14 @@ impl Scene {
         }
     }
 
-    /// Show `WorldSky` `sky_id` (a no-op if it is already shown). The GPU
-    /// must be idle when it changes.
-    pub fn world_set_sky(&mut self, sky_id: u32, fs: &FileSystem) {
+    /// Show the `WorldSky` read in `sky` (a no-op if it is already shown). The old sky's meshes are retired, so
+    /// no wait for the GPU is needed.
+    pub fn world_set_sky(&mut self, sky: &crate::world::PreparedSky) {
+        let sky_id = sky.id;
         if self.world.as_ref().is_none_or(|w| w.sky_id == Some(sky_id)) {
             return;
         }
-        let Some(path) = backdrop::sky_path(fs, sky_id) else {
+        let Some(path) = sky.path.clone() else {
             log::warn!("world: WorldSky {sky_id} not found");
             if let Some(w) = &mut self.world {
                 w.sky_id = Some(sky_id);
@@ -692,17 +730,14 @@ impl Scene {
         let (device, allocator, queue, command_pool) = (&self.device, &self.allocator, self.queue, self.command_pool);
         let upload = |m: &Model, r: Mat4, t: Vec4, b: bool, pose: Option<&[Mat4]>| {
             build_mesh(
-                device, allocator, queue, command_pool, pool, &shared, m, Some(fs as &dyn TextureSource), b, r, t,
+                device, allocator, queue, command_pool, pool, &shared, m, Some(sky as &dyn TextureSource), b, r, t,
                 pose, None, LayeredMaterials::All, None,
             )
         };
-        let loaded = load_sky_meshes(fs, &path, &upload);
+        let loaded = load_sky_meshes(&|p| sky.read(p), &path, &upload);
         let dome = build_dome_mesh(device, allocator, &shared);
         let Some(w) = &mut self.world else { return };
-        for mesh in &mut w.sky {
-            mesh.destroy(device, allocator);
-        }
-        w.sky.clear();
+        w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         w.sky_animators.clear();
         w.sky_id = Some(sky_id);
         match loaded {
@@ -774,6 +809,18 @@ fn sets_needed(model: &Model) -> u32 {
 }
 
 impl WorldView {
+    /// Free the retired meshes no frame in flight draws any more. Call once per frame, after the renderer has
+    /// waited on the frame's slot.
+    pub(super) fn free_retired_meshes(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        for (left, mut mesh) in std::mem::take(&mut self.retired_meshes) {
+            if left <= 1 {
+                mesh.destroy(device, allocator);
+            } else {
+                self.retired_meshes.push((left - 1, mesh));
+            }
+        }
+    }
+
     /// Set 3, for rewriting its texture sampler.
     pub(super) fn lighting_set(&self) -> vk::DescriptorSet {
         self.lighting.lock().unwrap().set
@@ -1027,23 +1074,6 @@ impl Scene {
         let (device, allocator) = (&self.device, &self.allocator);
         let w = self.world.as_ref().ok_or_else(|| anyhow!("no world"))?;
 
-        let vertices: Vec<GpuVertex> = terrain
-            .vertices
-            .iter()
-            .map(|v| GpuVertex {
-                position: v.position,
-                normal: v.normal,
-                uv: v.uv,
-                bone_indices: [0; 4],
-                bone_weights: [1.0, 0.0, 0.0, 0.0],
-                colour: TERRAIN_COLOUR,
-                blend_weights: [255; 4],
-                // World X/Z: the layers tile by world distance.
-                uv1: [v.position[0], v.position[2]],
-                tangent: [0.0; 3],
-                bitangent: [0.0; 3],
-            })
-            .collect();
         let side = world::TILE_MAP_SIDE as u32;
         let upload = |rgba: &[u8], name: &str| {
             GpuImage::upload_rgba(device, allocator, self.queue, self.command_pool, side, side, rgba, name)
@@ -1081,11 +1111,12 @@ impl Scene {
             })
             .collect::<Result<_>>()?;
 
-        let vertex_buffer = upload_buffer(
-            device, allocator, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
+        let vertex_buffer = device_buffer(
+            device, allocator, self.command_pool, bytemuck_cast(&tile.gpu_vertices.0),
+            vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
         )?;
-        let index_buffer = upload_buffer(
-            device, allocator, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
+        let index_buffer = device_buffer(
+            device, allocator, self.command_pool, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
             "world.terrain.indices",
         )?;
         let draws = terrain

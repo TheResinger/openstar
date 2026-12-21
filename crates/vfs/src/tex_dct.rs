@@ -94,15 +94,36 @@ const CHROMA_AC_VALUES: [u8; 162] = [
 
 // --- Huffman decode table -----------------------------------------------------
 
+/// Bits a [`Huff`] decodes in one table lookup.
+const LOOKUP_BITS: u32 = 9;
+
 struct Huff {
     min_code: [i32; 17],
     max_code: [i32; 18],
     val_ptr: [usize; 17],
     values: &'static [u8],
+    /// For each `LOOKUP_BITS`-bit prefix, the code's length and value when the code is that short (length 0:
+    /// longer, decode bit by bit).
+    lookup: [(u8, u8); 1 << LOOKUP_BITS],
 }
 
 impl Huff {
     fn new(bits: &[u8; 16], values: &'static [u8]) -> Huff {
+        let mut huff = Huff::canonical(bits, values);
+        // Each prefix's entry is what the bit-by-bit decode makes of it, so the two always agree.
+        for prefix in 0..1u32 << LOOKUP_BITS {
+            let bytes = (prefix << (16 - LOOKUP_BITS)).to_be_bytes();
+            let mut r = BitReader::new(&bytes[2..], 0, 2);
+            let value = huff.decode_slow(&mut r);
+            let used = r.consumed();
+            if used <= LOOKUP_BITS {
+                huff.lookup[prefix as usize] = (used as u8, value);
+            }
+        }
+        huff
+    }
+
+    fn canonical(bits: &[u8; 16], values: &'static [u8]) -> Huff {
         let mut min_code = [0i32; 17];
         let mut max_code = [0i32; 18];
         let mut val_ptr = [0usize; 17];
@@ -122,10 +143,21 @@ impl Huff {
             max_code,
             val_ptr,
             values,
+            lookup: [(0, 0); 1 << LOOKUP_BITS],
         }
     }
 
     fn decode(&self, r: &mut BitReader) -> u8 {
+        let (len, value) = self.lookup[r.peek(LOOKUP_BITS) as usize];
+        if len != 0 {
+            r.consume(u32::from(len));
+            return value;
+        }
+        self.decode_slow(r)
+    }
+
+    /// One code read a bit at a time: the canonical decode the lookup table is built from.
+    fn decode_slow(&self, r: &mut BitReader) -> u8 {
         let mut code = r.bit();
         for len in 1..=16usize {
             if self.max_code[len] >= 0 && code <= self.max_code[len] {
@@ -138,11 +170,16 @@ impl Huff {
     }
 }
 
+/// MSB-first bits of `data[start..start + length]`, then zero bits for ever past the end.
 struct BitReader<'a> {
     data: &'a [u8],
+    /// The next byte to load into `acc`.
     pos: usize,
     end: usize,
-    bit: u32,
+    /// Bits loaded and not consumed, from the top bit down.
+    acc: u64,
+    /// How many of `acc`'s top bits are loaded.
+    n: u32,
 }
 
 impl<'a> BitReader<'a> {
@@ -151,28 +188,50 @@ impl<'a> BitReader<'a> {
             data,
             pos: start,
             end: (start + length).min(data.len()),
-            bit: 0,
+            acc: 0,
+            n: 0,
         }
     }
 
-    fn bit(&mut self) -> i32 {
-        if self.pos >= self.end {
-            return 0;
-        }
-        let v = ((self.data[self.pos] >> (7 - self.bit)) & 1) as i32;
-        self.bit += 1;
-        if self.bit == 8 {
-            self.bit = 0;
+    fn refill(&mut self) {
+        while self.n <= 56 {
+            let byte = if self.pos < self.end { self.data[self.pos] } else { 0 };
             self.pos += 1;
+            self.acc |= u64::from(byte) << (56 - self.n);
+            self.n += 8;
         }
+    }
+
+    /// The next `k` bits (1..=32) without consuming them.
+    fn peek(&mut self, k: u32) -> u32 {
+        if self.n < k {
+            self.refill();
+        }
+        (self.acc >> (64 - k)) as u32
+    }
+
+    fn consume(&mut self, k: u32) {
+        self.acc <<= k;
+        self.n -= k;
+    }
+
+    /// Bits consumed since the start (for [`Huff::new`]; the reader must start at offset 0).
+    fn consumed(&self) -> u32 {
+        self.pos as u32 * 8 - self.n
+    }
+
+    fn bit(&mut self) -> i32 {
+        let v = self.peek(1) as i32;
+        self.consume(1);
         v
     }
 
     fn bits(&mut self, n: u32) -> i32 {
-        let mut v = 0i32;
-        for _ in 0..n {
-            v = (v << 1) | self.bit();
+        if n == 0 {
+            return 0;
         }
+        let v = self.peek(n) as i32;
+        self.consume(n);
         v
     }
 }
@@ -206,26 +265,52 @@ fn cos_table() -> [f32; 64] {
     t
 }
 
+/// The 8×8 inverse DCT, as two passes of sums: each output adds `c * cos` over the coefficients `c` in order.
+/// The eight outputs of a row are summed side by side (the same terms in the same order for each, so the same
+/// result, but vectorised), and zero coefficients are left out: they add an exact zero.
 fn idct(block: &[f32; 64], cos: &[f32; 64], out: &mut [f32; 64]) {
     let mut tmp = [0.0f32; 64];
+    // Columns u with a non-zero coefficient (an all-zero column's `tmp` entries stay zero).
+    let mut columns = 0u8;
     for u in 0..8 {
-        for x in 0..8 {
-            let mut s = 0.0f32;
-            for v in 0..8 {
-                let cv = if v == 0 { 0.707_106_77 } else { 1.0 };
-                s += cv * block[v * 8 + u] * cos[v * 8 + x];
+        let mut s = [0.0f32; 8];
+        let mut any = false;
+        for v in 0..8 {
+            let b = block[v * 8 + u];
+            if b == 0.0 {
+                continue;
             }
-            tmp[x * 8 + u] = s * 0.5;
+            any = true;
+            let cv = if v == 0 { 0.707_106_77 } else { 1.0 };
+            let c = cv * b;
+            let row: &[f32; 8] = cos[v * 8..v * 8 + 8].try_into().unwrap();
+            for x in 0..8 {
+                s[x] += c * row[x];
+            }
+        }
+        if !any {
+            continue;
+        }
+        columns |= 1 << u;
+        for x in 0..8 {
+            tmp[x * 8 + u] = s[x] * 0.5;
         }
     }
     for y in 0..8 {
-        for x in 0..8 {
-            let mut s = 0.0f32;
-            for u in 0..8 {
-                let cu = if u == 0 { 0.707_106_77 } else { 1.0 };
-                s += cu * tmp[y * 8 + u] * cos[u * 8 + x];
+        let mut s = [0.0f32; 8];
+        for u in 0..8 {
+            if columns & (1 << u) == 0 {
+                continue;
             }
-            out[y * 8 + x] = s * 0.5;
+            let cu = if u == 0 { 0.707_106_77 } else { 1.0 };
+            let c = cu * tmp[y * 8 + u];
+            let row: &[f32; 8] = cos[u * 8..u * 8 + 8].try_into().unwrap();
+            for x in 0..8 {
+                s[x] += c * row[x];
+            }
+        }
+        for x in 0..8 {
+            out[y * 8 + x] = s[x] * 0.5;
         }
     }
 }
@@ -262,10 +347,16 @@ pub fn decode_level(
         quant[c] = scale_quant(quant_base[c], quality[c]);
     }
 
-    let luma_dc = Huff::new(&LUMA_DC_BITS, &LUMA_DC_VALUES);
-    let luma_ac = Huff::new(&LUMA_AC_BITS, &LUMA_AC_VALUES);
-    let chroma_dc = Huff::new(&CHROMA_DC_BITS, &CHROMA_DC_VALUES);
-    let chroma_ac = Huff::new(&CHROMA_AC_BITS, &CHROMA_AC_VALUES);
+    // The four fixed tables, built once.
+    static TABLES: std::sync::OnceLock<[Huff; 4]> = std::sync::OnceLock::new();
+    let [luma_dc, luma_ac, chroma_dc, chroma_ac] = TABLES.get_or_init(|| {
+        [
+            Huff::new(&LUMA_DC_BITS, &LUMA_DC_VALUES),
+            Huff::new(&LUMA_AC_BITS, &LUMA_AC_VALUES),
+            Huff::new(&CHROMA_DC_BITS, &CHROMA_DC_VALUES),
+            Huff::new(&CHROMA_AC_BITS, &CHROMA_AC_VALUES),
+        ]
+    });
 
     let cos = cos_table();
     let mut reader = BitReader::new(data, offset, length);
@@ -352,62 +443,44 @@ pub fn decode_level(
 
                     idct(&coef, &cos, &mut pixels);
 
-                    let bx = (b % bw) * 8;
-                    let by = (b / bw) * 8;
-                    let sx = mcu_size / (bw * 8);
-                    let sy = mcu_size / (bh * 8);
-
-                    for y in 0..8 {
-                        for x in 0..8 {
-                            let v = pixels[y * 8 + x];
-                            let lx = bx + x;
-                            let ly = by + y;
-
-                            if comp == 0 || comp == 3 {
-                                let px = mx * mcu_size + lx * sx;
-                                let py = my * mcu_size + ly * sy;
-                                let lvl = (v + 128.0).clamp(0.0, 255.0);
-                                for ry in 0..sy {
-                                    for rx in 0..sx {
-                                        let tx = px + rx;
-                                        let ty = py + ry;
-                                        if tx >= width || ty >= height {
-                                            continue;
-                                        }
-                                        if comp == 0 {
-                                            plane_y[ty * width + tx] = lvl;
-                                        } else {
-                                            plane_a[ty * width + tx] = lvl;
-                                        }
-                                    }
-                                }
-                            } else {
-                                let plane_w = cw;
-                                let step_x = if mode_zero { 1 } else { sx };
-                                let step_y = if mode_zero { 1 } else { sy };
-                                let px = mx * (if mode_zero { 8 } else { mcu_size }) + lx * step_x;
-                                let py = my * (if mode_zero { 8 } else { mcu_size }) + ly * step_y;
-                                let cval = if mode_zero {
-                                    v
-                                } else if y_co_cg {
-                                    v.clamp(-256.0, 255.0)
-                                } else {
-                                    (v + 128.0).clamp(0.0, 255.0) - 128.0
-                                };
-                                for ry in 0..step_y {
-                                    for rx in 0..step_x {
-                                        let tx = px + rx;
-                                        let ty = py + ry;
-                                        if tx >= plane_w || ty >= chh {
-                                            continue;
-                                        }
-                                        if comp == 1 {
-                                            plane_co[ty * plane_w + tx] = cval;
-                                        } else {
-                                            plane_cg[ty * plane_w + tx] = cval;
-                                        }
-                                    }
-                                }
+                    // Each block covers 8×8 texels of its plane, one texel per sample: Y and A blocks tile a
+                    // 16×16 MCU 2×2 in mode 0, and a chroma block is its plane's 8×8 there (the plane is
+                    // subsampled); in modes 1 and 2 every block is the 8×8 MCU.
+                    let full_res = comp == 0 || comp == 3 || !mode_zero;
+                    debug_assert!(
+                        if full_res { mcu_size == bw * 8 && mcu_size == bh * 8 } else { bw == 1 && bh == 1 },
+                        "a block is one texel per sample"
+                    );
+                    let ox = mx * if full_res { mcu_size } else { 8 } + (b % bw) * 8;
+                    let oy = my * if full_res { mcu_size } else { 8 } + (b / bw) * 8;
+                    let (plane, pw, ph) = match comp {
+                        0 => (&mut plane_y, width, height),
+                        3 => (&mut plane_a, width, height),
+                        1 => (&mut plane_co, cw, chh),
+                        _ => (&mut plane_cg, cw, chh),
+                    };
+                    let xs = pw.saturating_sub(ox).min(8);
+                    let level = |v: f32| (v + 128.0).clamp(0.0, 255.0);
+                    let chroma = |v: f32| {
+                        if mode_zero {
+                            v
+                        } else if y_co_cg {
+                            v.clamp(-256.0, 255.0)
+                        } else {
+                            (v + 128.0).clamp(0.0, 255.0) - 128.0
+                        }
+                    };
+                    let ys = if xs == 0 { 0 } else { ph.saturating_sub(oy).min(8) };
+                    for y in 0..ys {
+                        let dst = &mut plane[(oy + y) * pw + ox..][..xs];
+                        let src = &pixels[y * 8..y * 8 + xs];
+                        if comp == 0 || comp == 3 {
+                            for (d, &v) in dst.iter_mut().zip(src) {
+                                *d = level(v);
+                            }
+                        } else {
+                            for (d, &v) in dst.iter_mut().zip(src) {
+                                *d = chroma(v);
                             }
                         }
                     }
@@ -417,33 +490,51 @@ pub fn decode_level(
     }
 
     let mut out = vec![0u8; width * height * 4];
+    let byte = |v: f32| v.clamp(0.0, 255.0) as u8;
     for y in 0..height {
         let cy = if mode_zero { y >> 1 } else { y };
-        for x in 0..width {
-            let ci = cy * cw + if mode_zero { x >> 1 } else { x };
-            let yv = plane_y[y * width + x];
-            let co = plane_co[ci];
-            let cg = plane_cg[ci];
-            let o = (y * width + x) * 4;
-
-            if y_co_cg {
-                let t = yv - (cg * 0.5).floor();
-                let g = t + cg;
-                let bl = t - (co * 0.5).floor();
-                let r = bl + co;
-                out[o] = r.clamp(0.0, 255.0) as u8;
-                out[o + 1] = g.clamp(0.0, 255.0) as u8;
-                out[o + 2] = bl.clamp(0.0, 255.0) as u8;
-                out[o + 3] = plane_a[y * width + x].clamp(0.0, 255.0) as u8;
-            } else {
-                out[o] = plane_a[y * width + x].clamp(0.0, 255.0) as u8;
-                out[o + 1] = (co + 128.0).clamp(0.0, 255.0) as u8;
-                out[o + 2] = (cg + 128.0).clamp(0.0, 255.0) as u8;
-                out[o + 3] = yv.clamp(0.0, 255.0) as u8;
+        let row_y = &plane_y[y * width..][..width];
+        let row_a = &plane_a[y * width..][..width];
+        let row_co = &plane_co[cy * cw..][..cw];
+        let row_cg = &plane_cg[cy * cw..][..cw];
+        let row_out = out[y * width * 4..][..width * 4].as_chunks_mut::<4>().0;
+        // One loop per layout, without branches inside, so each vectorises.
+        let ycocg = |o: &mut [u8; 4], yv: f32, co: f32, cg: f32, a: f32| {
+            let t = yv - floor(cg * 0.5);
+            let g = t + cg;
+            let bl = t - floor(co * 0.5);
+            let r = bl + co;
+            *o = [byte(r), byte(g), byte(bl), byte(a)];
+        };
+        match (y_co_cg, mode_zero) {
+            (true, true) => {
+                for (x, o) in row_out.iter_mut().enumerate() {
+                    ycocg(o, row_y[x], row_co[x >> 1], row_cg[x >> 1], row_a[x]);
+                }
+            }
+            (true, false) => {
+                for (x, o) in row_out.iter_mut().enumerate() {
+                    ycocg(o, row_y[x], row_co[x], row_cg[x], row_a[x]);
+                }
+            }
+            (false, _) => {
+                for (x, o) in row_out.iter_mut().enumerate() {
+                    *o = [byte(row_a[x]), byte(row_co[x] + 128.0), byte(row_cg[x] + 128.0), byte(row_y[x])];
+                }
             }
         }
     }
     out
+}
+
+/// `x.floor()` for finite `x`, without the library call `f32::floor` is on targets without SSE4.1 (it would not
+/// vectorise): truncate, then step down when that rounded up. From 2²³ up every `f32` is a whole number already.
+fn floor(x: f32) -> f32 {
+    if x.abs() >= 8_388_608.0 {
+        return x;
+    }
+    let t = x as i32 as f32;
+    if t > x { t - 1.0 } else { t }
 }
 
 #[cfg(test)]
@@ -458,6 +549,53 @@ mod tests {
         let mut r = BitReader::new(&data, 0, 4);
         // The shortest luma DC code (length 2, value 0) is "00".
         assert_eq!(h.decode(&mut r), 0);
+    }
+
+    #[test]
+    fn table_lookup_decodes_as_bit_by_bit() {
+        // Every table, over a pseudo-random stream: the lookup path and the canonical decode read the same symbols
+        // and leave the reader at the same bit.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let data: Vec<u8> = (0..4096)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        for (bits, values) in [
+            (&LUMA_DC_BITS, &LUMA_DC_VALUES[..]),
+            (&LUMA_AC_BITS, &LUMA_AC_VALUES[..]),
+            (&CHROMA_DC_BITS, &CHROMA_DC_VALUES[..]),
+            (&CHROMA_AC_BITS, &CHROMA_AC_VALUES[..]),
+        ] {
+            let values: &'static [u8] = Box::leak(values.to_vec().into_boxed_slice());
+            let h = Huff::new(bits, values);
+            let (mut fast, mut slow) = (BitReader::new(&data, 0, data.len()), BitReader::new(&data, 0, data.len()));
+            for _ in 0..8000 {
+                assert_eq!(h.decode(&mut fast), h.decode_slow(&mut slow));
+                assert_eq!(fast.consumed(), slow.consumed());
+            }
+        }
+    }
+
+    #[test]
+    fn decodes_coded_blocks_in_every_pixel_mode() {
+        // No constant channel, so every block goes through the entropy decode, the IDCT and the plane writes,
+        // including mode 0's subsampled chroma; an odd size leaves partial blocks at the edges.
+        let data: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        for mode in 0..3 {
+            let out = decode_level(&data, 0, data.len(), 37, 21, mode, [50; 4], [false; 4], [0; 4]);
+            assert_eq!(out.len(), 37 * 21 * 4, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn floor_matches_std() {
+        for x in [-300.75f32, -2.5, -2.0, -0.5, -0.0, 0.0, 0.25, 1.0, 1.5, 127.99, 8_388_607.5, -8_388_608.0, 3.0e9] {
+            assert_eq!(floor(x), x.floor(), "{x}");
+        }
     }
 
     #[test]

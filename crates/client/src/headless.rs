@@ -221,7 +221,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     handle.select_character(ch.id);
 
     let units = Rc::new(crate::units::load(fs.as_deref()));
-    units.set_wall_clock(Rc::new(crate::wall_clock::SystemClock));
+    units.set_wall_clock(std::sync::Arc::new(crate::wall_clock::SystemClock));
     for m in &pregame {
         units.apply_pregame(m);
     }
@@ -493,19 +493,6 @@ impl Session {
                     self.positions.insert(c.unit_id, p);
                 }
             }
-            NetEvent::Chat(c) => {
-                let text = c.text.text.to_string_lossy();
-                let from = c.sender_name.to_string_lossy();
-                if let Some(p) = parse_where(&text) {
-                    self.last_where = Some(p);
-                    self.where_sent = None;
-                }
-                if from.is_empty() {
-                    println!("[chat {}] {}", c.channel.r#type, text);
-                } else {
-                    println!("[chat {}] {}: {}", c.channel.r#type, from, text);
-                }
-            }
             NetEvent::Message(m) => {
                 match &*m {
                     AnyMessage::RegisterWorldUnit(r) => {
@@ -515,6 +502,20 @@ impl Session {
                     }
                     AnyMessage::UnitDestroy(d) => {
                         self.positions.remove(&d.unit_id);
+                    }
+                    // 0x01C8: printed, and the `!where` reply (System channel) read.
+                    AnyMessage::ChatMessage(c) => {
+                        let text = c.text.text.to_string_lossy();
+                        let from = c.sender_name.to_string_lossy();
+                        if let Some(p) = parse_where(&text) {
+                            self.last_where = Some(p);
+                            self.where_sent = None;
+                        }
+                        if from.is_empty() {
+                            println!("[chat {}] {}", c.channel.r#type, text);
+                        } else {
+                            println!("[chat {}] {}: {}", c.channel.r#type, from, text);
+                        }
                     }
                     _ => {}
                 }
@@ -618,6 +619,8 @@ impl Session {
             }
             if let Some(ui) = ui_slot.as_mut() {
                 let dt = last_frame.elapsed().as_secs_f64();
+                // The tree's clock: its opacity fades, sprite animation and double clicks.
+                ui.tree.borrow_mut().advance(dt);
                 ui.runtime.update(dt);
                 ui.runtime.dispatch_ui_events();
                 if let Some(options) = &ui.options {
@@ -1415,7 +1418,7 @@ fn load_ingame_ui(
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info));
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::new(crate::units::items(Some(fs))));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();

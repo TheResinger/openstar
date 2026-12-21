@@ -121,6 +121,10 @@ pub struct ConsoleVars {
 /// (User) and flags 0.
 pub const EXCLUSIVE_DISPLAY_MODE: &str = "video.exclusiveDisplayMode";
 
+/// `chat.filter` (`FUN_14093fcb0`, `DAT_140c45f50`): the profanity filter over every received line (default on).
+/// ChatLog's option sets it and each channel's own flag together.
+pub const CHAT_FILTER: &str = "chat.filter";
+
 /// `video.windowPos`: the window's position, `(x, y)`.
 pub const WINDOW_POS: &str = "video.windowPos";
 

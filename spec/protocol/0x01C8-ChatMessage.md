@@ -28,7 +28,7 @@ Delivers an inbound chat line on a channel (Say, Yell, Zone, Party, Guild, Whisp
 | 4 | struct | ChatCharacterIdentity | `sender` | sender `(realm_id, character_id)` (`+0x20..+0x2F`, `FUN_1400852f0`); dropped silently when ignored (`world + 0x68E8`, `entry + 0xD0 == 1`), or on channel `34` (`AccountWhisper`) when `is_self == 0` and not an account friend (`FUN_1405e2090`); `{0, 0}` for system lines `[code]` |
 | 5 | str | wstring | `sender_name` | Lua `strSender` (`+0x30`, `0x140af8870`) `[code]` |
 | 6 | str | wstring | `sender_realm` | Lua `strRealmName` (`+0x38`, `0x140af8850`) `[code]` |
-| 7 | 3 | bits | `presence_state` | Lua `nPresenceState` (`+0x40`, `0x140af87b8`, `FriendshipLib.AccountPresenceState_*`; emitted when nonzero) `[code]` |
+| 7 | 3 | bits | `presence_state` | Lua `nPresenceState` (`+0x40`, `0x140af87b8`, `FriendshipLib.AccountPresenceState_*`; always emitted: `FUN_1404045c0` writes it with `FUN_1400f06f0` unconditionally) `[code]` |
 | 8 | struct | ChatText | `text` | body text, `ChatFormat` ranges, `bCrossFaction`, and unused `message_id` (`+0x48..+0x67`, `FUN_140086410`) `[code]` |
 | 9 | 32 | u32 | `unit_id` | speaker unit ID (`+0x68`, `0` = none; populates `unitSource` when known and enables `bShowChatBubble` when `ChatChannel.flags & 0x10` and `is_auto_response == 0`) `[code]` |
 | 10 | 8 | u8 | `premium_tier` | Lua `nPremiumTier` (`+0x6C`, `FUN_14006be30`) `[code]` |
@@ -40,6 +40,9 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 ## Behaviour
 
 - Fires Apollo event `ChatMessage(channel, tMessage)` (`"HT"`) with `{bAutoResponse, bGM, bSelf, strSender, strRealmName, nPresenceState, arMessageSegments, unitSource, bShowChatBubble, bCrossFaction, nReportId, nPremiumTier}` unless `channel` is missing or has `ChatChannel.flags & 0x100` (`Support`) `[code]`.
+- `nReportId` is written only when it is nonzero; every other key always is, `unitSource` only for a unit the client knows (`FUN_1403d90d0`) `[code]`.
+- Before posting, `FUN_140402f20` drops the line when the sender identity has both halves set and the friendship manager's entry for it (`world + 0x68e8` hash) has type `1` (Ignore); and drops an `AccountWhisper` (`34`) line with `is_self == 0` when no account friend lists that character (`FUN_1405e2090`). `bShowChatBubble` is set when the channel's row has flag `0x10`, `unit_id` names a unit the client knows and `is_auto_response == 0` `[code]`.
+- `FUN_140405ac0` (report ring, `mgr + 0xd8..+0xf0`, `0x30`-byte slots): raises the counter at `mgr + 0xe0` by one, writes it, the sender identity, name, text and the system time into slot `counter % size`, and returns the counter, which is `nReportId` (first id `1`) `[code]`.
 - When profanity filtering is enabled, `FUN_140402f20` appends `ChatFormat` type `7` ranges over matched words, replacing characters with `#`; `FUN_140408850` splits `arMessageSegments` and garbles `#`-masked `Alien` (type `1`) ranges with PRNG `FUN_1401ae310` `[code]`.
 
 ## Evidence

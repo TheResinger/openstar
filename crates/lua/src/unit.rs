@@ -226,6 +226,16 @@ impl CombatUnit for UnitState {
     }
 }
 
+// The client builds the store from the game's tables on a loading thread and hands it to the main thread, so it
+// must stay `Send` (no `Rc` inside: shared parts are `Arc`).
+const _: () = {
+    fn assert_send<T: Send>() {}
+    #[allow(dead_code)]
+    fn units_are_send() {
+        assert_send::<Units>();
+    }
+};
+
 /// The units addons can reach, by id, and the `GameFormula.tbl` rows the stat methods read.
 pub struct Units {
     formulas: Formulas,
@@ -551,7 +561,7 @@ pub struct Units {
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
     /// The host's wall clock, for what the store times by it (`crate::wall_clock`).
-    pub(crate) wall_clock: RefCell<Option<std::rc::Rc<dyn crate::wall_clock::WallClock>>>,
+    pub(crate) wall_clock: RefCell<Option<std::sync::Arc<dyn crate::wall_clock::WallClock + Send + Sync>>>,
     /// The pet customization records (`world + 0x7e88`) by pet type and id (`crate::collectibles`).
     pub(crate) pet_customizations: RefCell<crate::collectibles::PetCustomizations>,
     /// `PetFlair.tbl` by `ID` (`FUN_140224d00`, `crate::collectibles`).
@@ -1605,6 +1615,19 @@ impl UserData for LuaUnit {
                 Some(crate::host::CVar::Number(n)) => Some(*n),
                 _ => None,
             })
+        });
+        // FUN_140658ec0: for a unit the client knows, argument 2 is an `XmlDoc` (`FUN_1404760f0`) or else a string
+        // (`luaL_checkstring`, `FUN_140475ef0`) for the unit's speech bubble; returns nothing. **PROVISIONAL:** the
+        // bubble is not drawn yet, so the text goes nowhere.
+        m.add_method("AddTextBubble", |lua, this, bubble: Value| {
+            if !units(lua).is_some_and(|u| u.get(this.0).is_some()) {
+                return Ok(());
+            }
+            let is_doc = matches!(&bubble, Value::UserData(ud) if ud.is::<crate::window::XmlDoc>());
+            if !is_doc {
+                crate::chat::check_string(lua, bubble, 2, "AddTextBubble")?;
+            }
+            Ok(())
         });
         m.add_method("GetBasicStats", |lua, this, ()| match units(lua) {
             Some(u) => basic_stats(lua, &u, this.0),

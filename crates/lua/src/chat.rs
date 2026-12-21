@@ -12,8 +12,8 @@
 //! value `SetData` stores.
 //!
 //! The manager's setup (`FUN_140404ee0`) builds one channel with unique id 0 for each `ChatChannel.tbl` row with
-//! flag 0x8 and without flag 0x80. Joinable channels (flag 0x80) come from 0x01BC (`FUN_1404039f0`), and the guild,
-//! society and war party ones from `FUN_140403e90`: neither is built here yet, nor the zone renames of 0x01DA.
+//! flag 0x8 and without flag 0x80. Joinable channels (flag 0x80) come from 0x01BC (`FUN_1404039f0`, `crate::chat_inbound`),
+//! and the guild, society and war party ones from `FUN_140403e90`, which is not built here yet.
 //!
 //! `GetChannels` (`FUN_140730890`) lists them in that order, without those whose row has flag 0x100 (`Support`),
 //! as `Game.ChatChannel` handles (`FUN_140433380`) that hold (type, unique id) and look the channel up on each
@@ -33,8 +33,8 @@
 //! ## Posting
 //!
 //! `PostOnChannel` (`FUN_140730980`) and `ChatChannel:Post` (`FUN_140692df0`) queue `ChatMessage` through the
-//! manager's message path (see [`post_on_channel`]); messages from the server do not reach it yet. The text goes
-//! through the input parse and is cut into segments (`crate::chat_text`).
+//! manager's message path ([`Units::fire_chat_line`], see [`post_on_channel`]); the server's lines come through it too
+//! (`crate::chat_inbound`). The text goes through the input parse and is cut into segments (`crate::chat_text`).
 //!
 //! ## Slash commands
 //!
@@ -70,7 +70,8 @@
 //! ChatWhisperSend with the rest; on any other channel it sends 0x01C3 ChatSend. Nothing is sent for an empty line.
 //! The text goes through the input parse; when that stopped early `ChatResult(channel,
 //! ChatChannelResult_TruncatedText)` is queued first. Each line takes the lowest free slot (1 and up) of the pending
-//! table (`+0xf8`, `FUN_140405cb0`) as its `message_id`; a slot is freed by the server's reply or after 30 s.
+//! table (`+0xf8`, `FUN_140405cb0`) as its `message_id`, and the slot keeps the line until the server's reply (0x01C2
+//! shows it, 0x01D3 / 0x01D9 drop it; `crate::chat_inbound`) or for 30 s.
 //!
 //! `JoinChannel(strName[, strPassword[, nOptions]])` (`FUN_140730c30`) sends 0x01BA for a custom channel (type 18,
 //! `spec/protocol/0x01BA-ChatChannelJoinRequest.md`).
@@ -78,8 +79,7 @@
 //! **PROVISIONAL / not built**: the other ~170 slash commands the client registers (`FUN_140581xxx`,
 //! `FUN_14063axxx`, `FUN_1405ddfxx`, `FUN_1404b49xx` and the chat manager's own `/chjoin` etc.), so `GetCommands`,
 //! `SplitInput` and `Command` know only the emote and channel commands and the Lua ones; running an emote command
-//! (0x037E, `FUN_140405e90`); account whispers (channel 34, which resolve an account friend first); the replies that
-//! free a pending slot (0x01C2, 0x01D3, 0x01D9), so slots are only freed by their timeout; the sort order of
+//! (0x037E, `FUN_140405e90`); account whispers (channel 34, which resolve an account friend first); the sort order of
 //! `GetCommands` (`LAB_140731a00`), taken as case-insensitive; whether the manager's command hash compares names
 //! case-insensitively, as the command map does (taken so), and whether a later channel's command or abbreviation
 //! replaces an earlier one there (taken so); the random value of an alien range (`FUN_1401ae6xx`), here a fixed
@@ -118,54 +118,147 @@ pub struct ChatChannelRow {
 /// Row flag 0x8: the manager's setup builds the channel.
 const BUILT_AT_SETUP: u32 = 0x8;
 /// Row flag 0x80: a joinable channel, built when the server joins the player to it.
-const JOINABLE: u32 = 0x80;
+pub(crate) const JOINABLE: u32 = 0x80;
 /// Row flag 0x100: left out of `GetChannels`.
-const NOT_LISTED: u32 = 0x100;
+pub(crate) const NOT_LISTED: u32 = 0x100;
 /// Row flag 0x4: one the player can send on (`FUN_140401cb0`).
 const SENDABLE: u32 = 0x4;
 
 /// `ChatChannel_Party`, `_Custom` and `_Instance`.
 const PARTY: u32 = 7;
-const CUSTOM: u32 = 0x12;
+pub(crate) const CUSTOM: u32 = 0x12;
 const INSTANCE: u32 = 0x20;
 /// The guild, society and war party types, whose `CanSend` asks the guild's rank permissions (`FUN_1405845f0`).
 const GUILD_TYPES: [u32; 6] = [0xf, 0x10, 0x11, 0x1d, 0x1e, 0x2f];
 
-/// One channel.
+/// One channel (`FUN_140401690`): the row's texts are copied onto it, and a joinable channel's commands are the row's
+/// with its number filled in (`FUN_140407600`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Channel {
     /// Index into the rows.
-    row: usize,
+    pub(crate) row: usize,
     /// `+0x10`.
     pub unique_id: u64,
     /// `+0x00`: bit 0 owner, 1 moderator, 2 muted.
     pub member_flags: u32,
     /// `+0x04` bit 0.
     pub profanity: bool,
+    /// `+0x18`: the row's name, or a custom channel's own (0x01BC).
+    pub name: String,
+    /// `+0x78`, `+0x98`: the command and abbreviation.
+    pub command: String,
+    pub abbreviation: String,
+    /// `+0xb8` / `+0xd8`.
+    pub alternates: [String; 2],
+    /// `+0x38` / `+0x58`.
+    pub universal: [String; 2],
+    /// `+0xf8`: the chat zone's name, for a zone-scoped channel (row flag 0x400).
+    pub zone_name: String,
+    /// The members and their flags from 0x01C0 (`FUN_140401b70`).
+    pub members: Vec<(String, u32)>,
+}
+
+impl Channel {
+    pub(crate) fn new(row: usize, r: &ChatChannelRow, unique_id: u64) -> Channel {
+        Channel {
+            row,
+            unique_id,
+            member_flags: 0,
+            profanity: false,
+            name: r.name.clone(),
+            command: r.command.clone(),
+            abbreviation: r.abbreviation.clone(),
+            alternates: r.alternates.clone(),
+            universal: r.universal.clone(),
+            zone_name: String::new(),
+            members: Vec::new(),
+        }
+    }
+}
+
+/// `FUN_140407b90`: a command template with channel number `n`. The template goes through the text formatter with
+/// the number as `$1`; when that changes nothing the number is appended (`%u`). Number 0 formats with no argument.
+pub(crate) fn numbered(template: &str, n: u32) -> String {
+    if template.is_empty() {
+        return String::new();
+    }
+    let plain = crate::weasel::format(template, &[], None);
+    if n == 0 {
+        return plain;
+    }
+    let with = crate::weasel::format(template, &[crate::weasel::Arg::number(f64::from(n))], None);
+    if with == plain { format!("{plain}{n}") } else { with }
+}
+
+/// `FUN_140407600`'s names for number `n`: the command, abbreviation and two alternates (row `+0x24..+0x30`), then the
+/// two universal commands (`+0x10` / `+0x18`).
+pub(crate) fn numbered_commands(row: &ChatChannelRow, n: u32) -> [String; 6] {
+    [&row.command, &row.abbreviation, &row.alternates[0], &row.alternates[1], &row.universal[0], &row.universal[1]]
+        .map(|t| numbered(t, n))
+}
+
+/// A line sent and not yet answered (`+0xf8`): 0x01C2 shows it, 0x01D3 and 0x01D9 drop it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    /// The client clock it was sent at.
+    pub sent_at: u32,
+    /// The channel it went to: `(6, 0)` or `(34, 0)` for a whisper (`FUN_140403400`).
+    pub kind: u32,
+    pub unique_id: u64,
+    /// The text and formats sent.
+    pub text: Vec<u16>,
+    pub formats: Vec<crate::chat_text::Format>,
 }
 
 /// The chat manager's channels.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ChatChannels {
-    rows: Vec<ChatChannelRow>,
-    channels: Vec<Channel>,
+    pub(crate) rows: Vec<ChatChannelRow>,
+    pub(crate) channels: Vec<Channel>,
     /// Each `Emotes.tbl` row's `universalCommand00/01`, in row order.
     emote_universal: Vec<[String; 2]>,
     /// Text 0x65, the command a line without `/` runs (`FUN_14011b780`).
     say_command: String,
-    /// `+0xf8`: the pending lines by `message_id` (slot 0 unused), with the clock they were sent at.
-    pending: Vec<Option<u32>>,
+    /// `+0xf8`: the pending lines by `message_id` (slot 0 unused).
+    pub(crate) pending: Vec<Option<Pending>>,
     /// The state of the alien ranges' seeds.
     seed: u32,
+    /// `+0xc8`: the chat zone (`WorldZone.tbl` id) from 0x01DA.
+    pub(crate) zone: u32,
+    /// `+0xe0`: the last report id given to a received line (`FUN_140405ac0`).
+    pub(crate) last_report_id: u32,
+    /// `LocalizedText` by id, for the server's system lines (0x01C6 / 0x01CA).
+    pub(crate) text: Option<crate::communicator::TextLookup>,
+    /// The word filter (`DAT_140c65890`, `crate::word_filter`) received lines go through.
+    pub(crate) word_filter: Option<std::sync::Arc<crate::word_filter::WordFilter>>,
+    /// `chat.filter` (`FUN_140402f20`), as the console variables hold it: copied when a runtime attaches the units and
+    /// whenever a script sets or resets a variable ([`Units::sync_console_variables`]).
+    pub(crate) filter_cvar: bool,
+}
+
+impl std::fmt::Debug for ChatChannels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatChannels")
+            .field("channels", &self.channels)
+            .field("pending", &self.pending)
+            .field("zone", &self.zone)
+            .field("last_report_id", &self.last_report_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChatChannels {
-    fn row(&self, c: &Channel) -> &ChatChannelRow {
+    pub(crate) fn row(&self, c: &Channel) -> &ChatChannelRow {
         &self.rows[c.row]
     }
 
-    fn find(&self, kind: u32, unique_id: u64) -> Option<usize> {
+    pub(crate) fn find(&self, kind: u32, unique_id: u64) -> Option<usize> {
         self.channels.iter().position(|c| self.rows[c.row].id == kind && c.unique_id == unique_id)
+    }
+
+    /// The `ChatChannel.tbl` row of type `kind` (`FUN_1401f20e0`).
+    pub(crate) fn row_index(&self, kind: u32) -> Option<usize> {
+        self.rows.iter().position(|r| r.id == kind)
     }
 }
 
@@ -178,7 +271,7 @@ impl Units {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| r.flags & BUILT_AT_SETUP != 0 && r.flags & JOINABLE == 0)
-                .map(|(row, _)| Channel { row, unique_id: 0, member_flags: 0, profanity: false })
+                .map(|(row, r)| Channel::new(row, r, 0))
                 .collect();
             channels.sort_by_key(|c| (rows[c.row].id, c.unique_id));
             channels.dedup_by_key(|c| (rows[c.row].id, c.unique_id));
@@ -199,6 +292,24 @@ impl Units {
     pub fn with_say_command(self, command: String) -> Units {
         self.chat.borrow_mut().say_command = command;
         self
+    }
+
+    /// `LocalizedText` by id, for the system lines the server names by text id (0x01C6, 0x01CA).
+    pub fn with_chat_text_opt(self, text: Option<crate::communicator::TextLookup>) -> Units {
+        self.chat.borrow_mut().text = text;
+        self
+    }
+
+    /// The word filter received lines go through when the profanity filter is on (`crate::word_filter`).
+    pub fn with_word_filter(self, filter: crate::word_filter::WordFilter) -> Units {
+        self.chat.borrow_mut().word_filter = Some(std::sync::Arc::new(filter));
+        self
+    }
+
+    /// Copies the console variables the chat manager reads (`chat.filter`) out of `cvars`.
+    pub fn sync_console_variables(&self, cvars: &crate::cvars::ConsoleVars) {
+        let on = matches!(cvars.get(crate::cvars::CHAT_FILTER), Some(crate::CVar::Bool(true)));
+        self.chat.borrow_mut().filter_cvar = on;
     }
 
     /// `FUN_140401cb0`: whether the player can send on a channel.
@@ -286,17 +397,15 @@ impl UserData for LuaChatChannel {
             with_channel(lua, &this, |_, cc, c| Ok(unique_id_string(cc.row(c).id, c.unique_id)))
         });
         // FUN_140691910 / FUN_1406919c0 / FUN_140691a70.
-        m.add_function("GetName", |lua, this: Value| with_channel(lua, &this, |_, cc, c| Ok(cc.row(c).name.clone())));
-        m.add_function("GetCommand", |lua, this: Value| {
-            with_channel(lua, &this, |_, cc, c| Ok(cc.row(c).command.clone()))
-        });
+        m.add_function("GetName", |lua, this: Value| with_channel(lua, &this, |_, _, c| Ok(c.name.clone())));
+        m.add_function("GetCommand", |lua, this: Value| with_channel(lua, &this, |_, _, c| Ok(c.command.clone())));
         m.add_function("GetAbbreviation", |lua, this: Value| {
-            with_channel(lua, &this, |_, cc, c| Ok(cc.row(c).abbreviation.clone()))
+            with_channel(lua, &this, |_, _, c| Ok(c.abbreviation.clone()))
         });
         // FUN_140691b20: alternate 0 or 1; nothing for any other index.
         m.add_function("GetAlternate", |lua, (this, i): (Value, i64)| {
-            let alt = with_channel(lua, &this, |_, cc, c| {
-                Ok(usize::try_from(i).ok().and_then(|i| cc.row(c).alternates.get(i).cloned()))
+            let alt = with_channel(lua, &this, |_, _, c| {
+                Ok(usize::try_from(i).ok().and_then(|i| c.alternates.get(i).cloned()))
             })?;
             match alt.flatten() {
                 Some(s) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(s)?)])),
@@ -411,8 +520,8 @@ fn emotes(lua: &Lua) -> mlua::Result<Table> {
 /// `(4, 0)`).
 const SAY: u32 = 4;
 /// `ChatChannel_Whisper` and `_AccountWhisper`.
-const WHISPER: u32 = 6;
-const ACCOUNT_WHISPER: u32 = 34;
+pub(crate) const WHISPER: u32 = 6;
+pub(crate) const ACCOUNT_WHISPER: u32 = 34;
 /// `ChatSystemLib.ChatChannelResult_TruncatedText`.
 const TRUNCATED_TEXT: i64 = 19;
 /// A pending line's slot is freed after this long (`FUN_140405cb0`).
@@ -467,11 +576,11 @@ impl Units {
         for c in &cc.channels {
             let row = cc.row(c);
             let target = SlashTarget::Channel { kind: row.id, unique_id: c.unique_id };
-            for name in [&row.command, &row.abbreviation].into_iter().filter(|n| !n.is_empty()) {
+            for name in [&c.command, &c.abbreviation].into_iter().filter(|n| !n.is_empty()) {
                 out.register(name, target);
                 out.channels.insert(fold(name), (row.id, c.unique_id));
             }
-            for name in row.universal.iter().chain(&row.alternates).filter(|n| !n.is_empty()) {
+            for name in c.universal.iter().chain(&c.alternates).filter(|n| !n.is_empty()) {
                 if !out.channels.contains_key(&fold(name)) {
                     out.register(name, target);
                     out.channels.insert(fold(name), (row.id, c.unique_id));
@@ -481,13 +590,13 @@ impl Units {
         out
     }
 
-    /// `FUN_140405cb0`: the lowest free pending slot (1 and up), taken for a line sent now. Slots older than 30 s
-    /// are free again.
-    fn take_pending_slot(&self) -> u16 {
+    /// `FUN_140405cb0`: the lowest free pending slot (1 and up), taken for a line sent now on `(kind, unique_id)`.
+    /// Slots older than 30 s are free again.
+    fn take_pending_slot(&self, kind: u32, unique_id: u64, parsed: &Parsed) -> u16 {
         let now = self.clock();
         let mut cc = self.chat.borrow_mut();
         for s in cc.pending.iter_mut() {
-            if s.is_some_and(|t| now.wrapping_sub(t) >= PENDING_MS) {
+            if s.as_ref().is_some_and(|p| now.wrapping_sub(p.sent_at) >= PENDING_MS) {
                 *s = None;
             }
         }
@@ -501,8 +610,20 @@ impl Units {
                 cc.pending.len() - 1
             }
         };
-        cc.pending[slot] = Some(now);
+        cc.pending[slot] = Some(Pending {
+            sent_at: now,
+            kind,
+            unique_id,
+            text: parsed.text.clone(),
+            formats: parsed.formats.clone(),
+        });
         slot as u16
+    }
+
+    /// `FUN_140405e00`: frees slot `message_id` and returns the line it held; 0 and unknown slots hold nothing.
+    pub(crate) fn free_pending(&self, message_id: u16) -> Option<Pending> {
+        let mut cc = self.chat.borrow_mut();
+        cc.pending.get_mut(usize::from(message_id)).filter(|_| message_id != 0).and_then(Option::take)
     }
 
     /// The alien range seeds. **PROVISIONAL**: the client takes a random number; this is a fixed sequence.
@@ -537,7 +658,7 @@ fn chat_text_out(parsed: &Parsed, message_id: u16) -> openstar_wire::ChatTextOut
 }
 
 /// A parsed format as the wire carries it (`FUN_140085af0`); each body keeps the bits its field has.
-fn wire_format(f: &crate::chat_text::Format) -> openstar_wire::ChatFormat {
+pub(crate) fn wire_format(f: &crate::chat_text::Format) -> openstar_wire::ChatFormat {
     use crate::chat_text as t;
     use openstar_wire::{
         ChatFormatArticleId, ChatFormatBody as B, ChatFormatFlag, ChatFormatItemGuid, ChatFormatItemId,
@@ -582,7 +703,7 @@ pub(crate) fn channel_send(lua: &Lua, kind: u32, unique_id: u64, text: &str) {
         let (name, realm, message) = whisper_target(text);
         let parsed = u.parse_chat(kind, &message);
         truncated(&parsed);
-        let message_id = u.take_pending_slot();
+        let message_id = u.take_pending_slot(WHISPER, 0, &parsed);
         u.push_request(ClientRequest::ChatWhisperSend(openstar_wire::ChatWhisperSend {
             target_name: openstar_wire::WString::from(name.as_str()),
             target_realm: openstar_wire::WString::from(realm.as_str()),
@@ -593,7 +714,7 @@ pub(crate) fn channel_send(lua: &Lua, kind: u32, unique_id: u64, text: &str) {
     }
     let parsed = u.parse_chat(kind, text);
     truncated(&parsed);
-    let message_id = u.take_pending_slot();
+    let message_id = u.take_pending_slot(kind, unique_id, &parsed);
     u.push_request(ClientRequest::ChatSend(openstar_wire::ChatSend {
         channel: openstar_wire::ChatChannelId { r#type: kind as u16, id: unique_id },
         text: chat_text_out(&parsed, message_id),
@@ -787,53 +908,107 @@ fn post_args(lua: &Lua, kind: u32, unique_id: u64, args: MultiValue, name: &str)
     Ok(())
 }
 
-/// `FUN_1404045c0` for a local line on an existing channel: queues `ChatMessage(channel, tMessage)` unless the
-/// channel's row has flag 0x100. `tMessage` (field names from the stock `ChatLog`'s `OnChatMessage`):
-/// `bAutoResponse`, `bGM`, `bSelf` false, `strSender`, `strRealmName` `""` (the caller passes a null realm, which the
-/// narrowing `FUN_14018f0e0` turns into an empty string: `ChatLog` calls `strRealmName:len()` on every line),
-/// `nPresenceState` 0, `arMessageSegments` (`{ bAlien, bRolePlay, bProfanity, strText }` each, `FUN_140408850` /
-/// `FUN_140409860`), `unitSource`, `bShowChatBubble`, `bCrossFaction` false and `nPremiumTier` (the unit's, `unit +
-/// 0x1b2`, else 0); no `nReportId`. The client also writes the line to the chat log file when one is open, and
-/// passes type 0x13 lines to a UI object at `manager + 0xd0`: neither is modelled.
+/// A local line on an existing channel ([`Units::fire_chat_line`]): the text through the input parse, `bSelf`,
+/// `bGM` and `bCrossFaction` false, no realm, presence or report id, and the unit's premium tier (`unit + 0x1b2`,
+/// else 0).
 fn post(lua: &Lua, kind: u32, unique_id: u64, line: &PostLine) {
     let Some(u) = units(lua) else { return };
-    let flags = {
-        let cc = u.chat.borrow();
-        let Some(i) = cc.find(kind, unique_id) else { return };
-        cc.row(&cc.channels[i]).flags
-    };
-    if flags & NOT_LISTED != 0 {
-        return;
-    }
     let parsed = u.parse_chat(kind, &line.text);
-    let segs = segments(&parsed.text, &parsed.formats)
-        .into_iter()
-        .map(|s| {
-            EventArg::Table(vec![
-                ("bAlien", EventArg::Bool(s.alien)),
-                ("bRolePlay", EventArg::Bool(s.role_play)),
-                ("bProfanity", EventArg::Bool(s.profanity)),
-                ("strText", EventArg::Str(s.text)),
-            ])
-        })
-        .collect();
     let premium = line.unit.and_then(|id| u.get(id).map(|s| s.premium_tier)).unwrap_or(0);
-    let mut fields = vec![
-        ("bAutoResponse", EventArg::Bool(false)),
-        ("bGM", EventArg::Bool(false)),
-        ("bSelf", EventArg::Bool(false)),
-        ("strSender", EventArg::Str(line.sender.clone())),
-        ("strRealmName", EventArg::Str(String::new())),
-        ("nPresenceState", EventArg::Int(0)),
-        ("arMessageSegments", EventArg::List(segs)),
-    ];
-    fields.extend(line.unit.map(|id| ("unitSource", EventArg::Unit(id))));
-    fields.extend([
-        ("bShowChatBubble", EventArg::Bool(line.bubble)),
-        ("bCrossFaction", EventArg::Bool(false)),
-        ("nPremiumTier", EventArg::Int(premium.into())),
-    ]);
-    u.fire("ChatMessage", vec![EventArg::ChatChannel(kind, unique_id), EventArg::Table(fields)]);
+    u.fire_chat_line(&ChatLine {
+        kind,
+        unique_id,
+        unit: line.unit.unwrap_or(0),
+        sender: line.sender.clone(),
+        text: parsed.text,
+        formats: parsed.formats,
+        bubble: line.bubble,
+        premium_tier: premium,
+        ..ChatLine::default()
+    });
+}
+
+/// What `FUN_1404045c0` puts in a `ChatMessage` event.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ChatLine {
+    pub kind: u32,
+    pub unique_id: u64,
+    /// The speaker's unit id, 0 for none: `unitSource` when the client knows it.
+    pub unit: u32,
+    pub sender: String,
+    pub realm: String,
+    pub presence: u32,
+    pub text: Vec<u16>,
+    pub formats: Vec<crate::chat_text::Format>,
+    pub is_self: bool,
+    pub gm: bool,
+    pub auto_response: bool,
+    pub bubble: bool,
+    pub cross_faction: bool,
+    /// `nReportId`, left out when 0.
+    pub report_id: u32,
+    pub premium_tier: u8,
+}
+
+impl Units {
+    /// `FUN_1404045c0`: queues `ChatMessage(channel, tMessage)` when the channel exists and its row has no flag
+    /// 0x100. `tMessage` (`FUN_1404045c0`'s key order): `bAutoResponse`, `bGM`, `bSelf`, `strSender`, `strRealmName`
+    /// (a null realm narrows to `""`: `ChatLog` calls `strRealmName:len()` on every line), `nPresenceState`,
+    /// `arMessageSegments` (`{ bAlien, bRolePlay, bProfanity, strText }` each, `FUN_140408850` / `FUN_140409860`),
+    /// `unitSource` for a unit the client knows, `bShowChatBubble`, `bCrossFaction`, `nReportId` when not 0, and
+    /// `nPremiumTier`. The client also writes the line to the chat log file when one is open, and passes type 0x13
+    /// lines to a UI object at `manager + 0xd0`: neither is modelled.
+    pub(crate) fn fire_chat_line(&self, line: &ChatLine) {
+        let flags = {
+            let cc = self.chat.borrow();
+            let Some(i) = cc.find(line.kind, line.unique_id) else {
+                log::debug!(
+                    target: "lua::chat",
+                    "line on channel ({}, {}) the manager does not have, dropped: {:?}",
+                    line.kind,
+                    line.unique_id,
+                    line.text
+                );
+                return;
+            };
+            cc.row(&cc.channels[i]).flags
+        };
+        if flags & NOT_LISTED != 0 {
+            return;
+        }
+        let segs = segments(&line.text, &line.formats)
+            .into_iter()
+            .map(|s| {
+                EventArg::Table(vec![
+                    ("bAlien", EventArg::Bool(s.alien)),
+                    ("bRolePlay", EventArg::Bool(s.role_play)),
+                    ("bProfanity", EventArg::Bool(s.profanity)),
+                    ("strText", EventArg::Str(s.text)),
+                ])
+            })
+            .collect();
+        let mut fields = vec![
+            ("bAutoResponse", EventArg::Bool(line.auto_response)),
+            ("bGM", EventArg::Bool(line.gm)),
+            ("bSelf", EventArg::Bool(line.is_self)),
+            ("strSender", EventArg::Str(line.sender.clone())),
+            ("strRealmName", EventArg::Str(line.realm.clone())),
+            ("nPresenceState", EventArg::Int(line.presence.into())),
+            ("arMessageSegments", EventArg::List(segs)),
+        ];
+        if line.unit != 0 && self.get(line.unit).is_some() {
+            fields.push(("unitSource", EventArg::Unit(line.unit)));
+        }
+        fields.extend([
+            ("bShowChatBubble", EventArg::Bool(line.bubble)),
+            ("bCrossFaction", EventArg::Bool(line.cross_faction)),
+        ]);
+        if line.report_id != 0 {
+            fields.push(("nReportId", EventArg::Int(line.report_id.into())));
+        }
+        fields.push(("nPremiumTier", EventArg::Int(line.premium_tier.into())));
+        self.fire("ChatMessage", vec![EventArg::ChatChannel(line.kind, line.unique_id), EventArg::Table(fields)]);
+    }
 }
 
 /// `ChatSystemLib.PostOnChannel(eType, strText[, strSender[, unitSource[, nShowBubble]]])` (`FUN_140730980`): puts a

@@ -21,6 +21,13 @@ The chain from a physical key to an input action follows the client and uses the
    - the wheel, as buttons 5 and 6, which cannot be held.
 
    A press an in-game window used goes no further. A release always does, so whatever went down comes up.
+   With no window focused, the character Enter or the main keyboard's `/` types goes to a shown edit box with
+   `DefaultTarget` (the chat's input): it takes the focus, and the `/` is typed into it
+   (`WindowTree::default_target_key`, from the edit box's handler at `0x140112f98`). Typing in it then keeps the
+   keys from the bindings.
+   A left press on a `Moveable` window drags it, and one on a `Sizable` window's corner or edge handle sizes it.
+   A window with `RequireMetaKeyToMove`, like the chat, moves only while Ctrl is held: Ctrl is the window manager's
+   move key (`0x1400e2fde`). The window module is [window_move.rs](../crates/ui/src/window_move.rs).
 5. **Actions with an effect:**
    - The action bar keys 49–96 press the slot's shortcut in the current action set
      ([action_bar.rs](../crates/lua/src/action_bar.rs)). It sends 0x04DB AbilityButton on the press and the release,

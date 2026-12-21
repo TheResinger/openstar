@@ -20,7 +20,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 
 use glam::Vec3;
@@ -44,8 +44,11 @@ pub const LOAD_RADIUS: f32 = 640.0;
 /// moves along it.
 pub const UNLOAD_MARGIN: f32 = 256.0;
 
-/// Background threads reading tiles and models.
-const WORKERS: usize = 3;
+/// Background threads reading tiles and models: half the machine's threads, at least 3 and at most 8. Decoding the
+/// props' textures is most of a world's load, and spreads across them.
+fn workers() -> usize {
+    thread::available_parallelism().map_or(3, |n| n.get() / 2).clamp(3, 8)
+}
 
 /// A tile's grid coordinates `(x, z)`, `0..128` each.
 pub type TileId = (u8, u8);
@@ -100,7 +103,8 @@ impl WorldDef {
     }
 }
 
-/// The terrain's `WorldZone.tbl` id under a moving point, for a session that streams no tiles (headless).
+/// The terrain's `WorldZone.tbl` id under a moving point, for a session that streams no tiles (headless), or
+/// before the tile under the player has streamed in.
 /// It keeps the tile last read and loads the next one only when the point crosses into it. The client
 /// reads the zone the same way, from the cell under the unit (`openstar_lua::zone`, `Area::zone_at`).
 pub struct ZoneProbe {
@@ -344,6 +348,8 @@ pub struct LoadedTile {
     /// has no file for this tile (open sea, outside the map).
     pub area: Arc<Area>,
     pub terrain: TerrainMesh,
+    /// `terrain`'s vertices laid out for the scene, off the render thread.
+    pub gpu_vertices: crate::scene::TerrainVertices,
     pub maps: TileMaps,
     /// The ground layers its cells name, decoded (shared across tiles).
     pub layers: Vec<Arc<GroundLayer>>,
@@ -474,13 +480,17 @@ pub enum Loaded {
 /// decoded ahead.
 pub struct DecodedTextures {
     fs: Arc<FileSystem>,
-    by_path: HashMap<String, Texture>,
+    by_path: HashMap<String, Arc<Texture>>,
 }
 
 impl DecodedTextures {
     /// Decode every texture `model` names, plus the flat normal map empty
     /// layers use (`scene::BLANK_NORMAL`).
-    fn decode(fs: Arc<FileSystem>, model: &Model) -> DecodedTextures {
+    ///
+    /// Each texture is decoded once per world: those the scene already holds are skipped (it keeps a world's
+    /// uploads until it leaves, [`Streamer::mark_uploaded`]), and one that another model on its way carries is
+    /// shared.
+    fn decode(fs: Arc<FileSystem>, shared: &Shared, model: &Model) -> DecodedTextures {
         let mut by_path = HashMap::new();
         let paths = model
             .textures
@@ -492,21 +502,114 @@ impl DecodedTextures {
             if by_path.contains_key(&key) {
                 continue;
             }
+            {
+                let share = shared.textures.lock().unwrap();
+                if share.uploaded.contains(&key) {
+                    continue;
+                }
+                if let Some(tex) = share.in_flight.get(&key).and_then(Weak::upgrade) {
+                    by_path.insert(key, tex);
+                    continue;
+                }
+            }
             // Failures are left to the fallback, which logs them on use.
             if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
                 openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
             }) {
+                let tex = Arc::new(tex);
+                let mut share = shared.textures.lock().unwrap();
+                share.in_flight.retain(|_, t| t.strong_count() > 0);
+                share.in_flight.insert(key.clone(), Arc::downgrade(&tex));
                 by_path.insert(key, tex);
+            }
+        }
+        DecodedTextures { fs, by_path }
+    }
+
+    /// The keys ([`texture_key`]) of the textures decoded.
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.by_path.keys()
+    }
+
+    /// Decode every texture `models` name, plus the flat normal map, sharing nothing with the streamer: for
+    /// meshes that do not keep their textures in the world's cache, such as the sky's.
+    fn decode_all(fs: Arc<FileSystem>, models: &[Model]) -> DecodedTextures {
+        let mut by_path = HashMap::new();
+        let paths = models
+            .iter()
+            .flat_map(|m| m.textures.iter().map(|t| t.path.as_str()))
+            .chain(std::iter::once(r"Art\Dev\BLANK_Normal.tex"));
+        for path in paths.filter(|p| !p.is_empty()) {
+            let key = texture_key(path);
+            if by_path.contains_key(&key) {
+                continue;
+            }
+            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
+                openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
+            }) {
+                by_path.insert(key, Arc::new(tex));
             }
         }
         DecodedTextures { fs, by_path }
     }
 }
 
+/// A `WorldSky` read and its textures decoded off the render thread ([`PreparedSky::load`]): the `.sky`, the
+/// models it names and their textures, which the scene uploads without touching the archives. Anything not
+/// read ahead falls back to the archives.
+pub struct PreparedSky {
+    pub id: u32,
+    /// The `.sky`'s path from `WorldSky.tbl`; `None` when the row is missing.
+    pub path: Option<String>,
+    files: HashMap<String, Vec<u8>>,
+    textures: DecodedTextures,
+}
+
+impl PreparedSky {
+    pub fn load(fs: Arc<FileSystem>, id: u32) -> PreparedSky {
+        let path = backdrop::sky_path(&fs, id);
+        let mut files = HashMap::new();
+        let mut models = Vec::new();
+        if let Some(bytes) = path.as_deref().and_then(|p| fs.read(p).ok()) {
+            if let Ok(sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+                for sm in &sky.models {
+                    let qualified = crate::scene::qualify_path(&sm.path);
+                    if files.contains_key(&qualified) {
+                        continue;
+                    }
+                    if let Ok(b) = fs.read(&qualified) {
+                        if let Ok(m) = Model::parse(&b) {
+                            models.push(m);
+                        }
+                        files.insert(qualified, b);
+                    }
+                }
+            }
+            files.insert(path.clone().unwrap_or_default(), bytes);
+        }
+        let textures = DecodedTextures::decode_all(fs, &models);
+        PreparedSky { id, path, files, textures }
+    }
+
+    /// A file by its qualified path, read ahead or from the archives.
+    pub fn read(&self, path: &str) -> anyhow::Result<Cow<'_, [u8]>> {
+        match self.files.get(path) {
+            Some(b) => Ok(Cow::Borrowed(b)),
+            None => Ok(Cow::Owned(self.textures.fs.read(path)?)),
+        }
+    }
+}
+
+impl TextureSource for PreparedSky {
+    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
+        self.textures.texture(path)
+    }
+}
+
 impl TextureSource for DecodedTextures {
     fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
         match self.by_path.get(&texture_key(path)) {
-            Some(tex) => Ok(Cow::Borrowed(tex)),
+            Some(tex) => Ok(Cow::Borrowed(&**tex)),
             None => self.fs.as_ref().texture(path),
         }
     }
@@ -554,6 +657,16 @@ struct Shared {
     /// `WorldLayer.tbl`, and the ground layers decoded so far.
     layer_rows: HashMap<u32, LayerRow>,
     layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
+    textures: Mutex<TextureShare>,
+}
+
+/// Which textures the workers need not decode again.
+#[derive(Default)]
+struct TextureShare {
+    /// Keys ([`texture_key`]) the scene holds uploaded for this world.
+    uploaded: HashSet<String>,
+    /// Decoded textures that delivered models, not yet uploaded, still carry.
+    in_flight: HashMap<String, Weak<Texture>>,
 }
 
 /// Reads tiles and prop models on background threads. Dropping it stops the
@@ -577,9 +690,10 @@ impl Streamer {
             seen_models: Mutex::new(HashSet::new()),
             layer_rows: load_layer_rows(&fs),
             layers: Mutex::new(HashMap::new()),
+            textures: Mutex::new(TextureShare::default()),
         });
         let (tx, rx) = mpsc::channel();
-        let workers = (0..WORKERS)
+        let workers = (0..workers())
             .map(|i| {
                 let (fs, shared, tx, map) = (fs.clone(), shared.clone(), tx.clone(), map_asset.clone());
                 thread::Builder::new()
@@ -630,6 +744,16 @@ impl Streamer {
         }
         self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, path, mesh_keys: Some(mesh_keys) });
         self.shared.wake.notify_all();
+    }
+
+    /// Note texture keys ([`texture_key`]) the scene now holds uploaded, which no model will need decoded again in
+    /// this world. Call before the model that carried them is dropped.
+    pub fn mark_uploaded(&self, keys: impl IntoIterator<Item = String>) {
+        let mut share = self.shared.textures.lock().unwrap();
+        for key in keys {
+            share.in_flight.remove(&key);
+            share.uploaded.insert(key);
+        }
     }
 
     /// Whether `tile` is requested (loaded or on its way).
@@ -705,7 +829,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     shared.queue.lock().unwrap().models.extend(jobs);
                     shared.wake.notify_all();
                 }
-                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, maps, layers })
+                let gpu_vertices = crate::scene::terrain_vertices(&terrain);
+                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, gpu_vertices, maps, layers })
             }
             Job::Model(ModelJob { key, path, mesh_keys }) => {
                 let start = std::time::Instant::now();
@@ -715,7 +840,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 }
                 let read = start.elapsed();
                 let textures = match &model {
-                    Some(m) => DecodedTextures::decode(fs.clone(), m),
+                    Some(m) => DecodedTextures::decode(fs.clone(), &shared, m),
                     None => DecodedTextures { fs: fs.clone(), by_path: HashMap::new() },
                 };
                 log::debug!(

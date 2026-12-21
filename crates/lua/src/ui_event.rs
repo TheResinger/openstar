@@ -251,9 +251,14 @@ impl Units {
             match e {
                 CombatEvent::CastRefused { spell4_id, reason, .. } => self.cast_failed(*spell4_id, *reason),
                 CombatEvent::Damage { spell4_id, effect_id, caster, target, reflected, damage, .. } => {
-                    // 0x07F6 goes through FUN_14053f3f0, which gives the clone effect type 8.
-                    let kind = if *reflected { 8 } else { self.effect_timings.get(*effect_id).effect_type };
+                    // 0x07F6 goes through FUN_14053f3f0, which gives the clone effect type 8 and makes no
+                    // combat-log entry (0x0247 kind 5 logs a reflect).
+                    let effect = self.effect_timings.get(*effect_id);
+                    let kind = if *reflected { 8 } else { effect.effect_type };
                     self.damage_or_healing(*spell4_id, kind, *caster, *target, damage);
+                    if !*reflected {
+                        self.log_effect(*spell4_id, kind, *caster, *target, damage, effect.tick_ms > 0);
+                    }
                 }
                 CombatEvent::Missed { spell4_id, caster, target, .. } => {
                     // FUN_1404296f0: needs the local player and the cast; the miss type is always 0. PROVISIONAL:

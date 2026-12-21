@@ -264,6 +264,7 @@ impl Units {
             AnyMessage::CancelPendingWorldRemoval0687(_) | AnyMessage::CancelPendingWorldRemoval0688(_) => {
                 self.cancel_world_removal()
             }
+            other if self.apply_chat(other) => {}
             other if self.apply_account_inventory(other, true) => {}
             other if self.apply_entitlement(other, true) => {}
             other if self.apply_unlocks(other) => {}

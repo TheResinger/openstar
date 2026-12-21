@@ -89,7 +89,7 @@ pub(crate) fn generate(fs: Arc<FileSystem>, out: &Path) -> anyhow::Result<()> {
     let files: Rc<dyn UiFiles> = Rc::new(crate::lua_host::VfsFiles(Arc::clone(&fs)));
     runtime.attach_ui(tree, Rc::new(RefCell::new(res)), files);
     let units = Rc::new(crate::units::load(Some(&*fs)));
-    crate::ingame_ui::register_ingame_libs(&mut runtime, &fs, units, Rc::new(GameInfo::default()));
+    crate::ingame_ui::register_ingame_libs(&mut runtime, &fs, units, Rc::new(GameInfo::default()), Rc::new(crate::units::items(Some(&fs))));
     let libs = openstar_lua::catalog::libs();
     for def in libs {
         // A preloaded library makes its natives when first required; the others are globals already.

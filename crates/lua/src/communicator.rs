@@ -208,8 +208,11 @@ pub struct CommunicatorData {
     /// `CQuest + 0x88`: each quest's receivers (`Creature2` ids).
     pub receivers: HashMap<u32, Vec<u32>>,
     /// `LocalizedText` by id, for the 0x073A texts; `None` leaves them empty.
-    pub text: Option<Rc<dyn Fn(u32) -> Option<String>>>,
+    pub text: Option<TextLookup>,
 }
+
+/// `LocalizedText` by id, shared between the stores that read it (and with the thread that loads them).
+pub type TextLookup = std::sync::Arc<dyn Fn(u32) -> Option<String> + Send + Sync>;
 
 impl CommunicatorData {
     /// The data for these rows and quest contacts, with the two indexes built.
@@ -236,7 +239,7 @@ impl CommunicatorData {
     }
 
     /// The same data reading 0x073A's texts through `text`.
-    pub fn with_text(mut self, text: Rc<dyn Fn(u32) -> Option<String>>) -> CommunicatorData {
+    pub fn with_text(mut self, text: TextLookup) -> CommunicatorData {
         self.text = Some(text);
         self
     }

@@ -23,11 +23,14 @@ pub struct Arg {
     pub float: f32,
     pub sex: usize,
     pub faction: u32,
+    /// A `{ strLiteral = ... }` table (`FUN_14050d3a0` -> `FUN_1404ddb40`): its name is inserted as it is, neither
+    /// formatted nor stripped of its `{...}` notes (`FUN_1400b8980`, slot 1 of the argument's vtable).
+    pub literal: bool,
 }
 
 impl Default for Arg {
     fn default() -> Arg {
-        Arg { key: None, name: None, props: Vec::new(), count: 1, float: 0.0, sex: SEX_NONE, faction: 0 }
+        Arg { key: None, name: None, props: Vec::new(), count: 1, float: 0.0, sex: SEX_NONE, faction: 0, literal: false }
     }
 }
 
@@ -147,6 +150,11 @@ impl Out {
             article.chars().chain([' ']).for_each(|c| self.push(c));
         }
         bare.chars().for_each(|c| self.push(c));
+    }
+
+    /// Inserts a literal argument's text as it is (`FUN_1400b8980`'s path for an argument whose slot 1 says 0).
+    fn insert_literal(&mut self, s: &str) {
+        s.chars().for_each(|c| self.push(c));
     }
 }
 
@@ -349,7 +357,11 @@ impl Formatter<'_> {
             self.numeric = true;
             return self.code(s, i);
         }
-        let name = name.map(|n| self.nested_notes(&n)).unwrap_or_default();
+        let literal = self.current.is_some_and(|a| self.args[a].literal);
+        let name = match name {
+            Some(n) if literal => n,
+            n => n.map(|n| self.nested_notes(&n)).unwrap_or_default(),
+        };
         let arg = self.current.map(|a| &self.args[a]);
         let count = arg.map_or(0, |a| a.count);
         // The pronouns: male, female, neither, and for a count of 2 or more.
@@ -386,7 +398,11 @@ impl Formatter<'_> {
             'a' => pronoun(["his", "her", "its", "their"]),
             _ => return 0,
         };
-        self.out.insert(&text);
+        if literal && matches!(s[i].to_ascii_lowercase(), 'n') {
+            self.out.insert_literal(&text);
+        } else {
+            self.out.insert(&text);
+        }
         used
     }
 
@@ -468,6 +484,11 @@ pub fn lua_args(lua: &Lua, values: &[Value]) -> mlua::Result<Vec<Arg>> {
             Value::Integer(n) => Arg::number(*n as f64),
             Value::Number(n) => Arg::number(*n),
             Value::String(s) => Arg::text(s.to_string_lossy()),
+            // FUN_14050d3a0 reads `strLiteral` first; a table with one is a literal and nothing else of it counts.
+            Value::Table(t) if t.contains_key("strLiteral")? => {
+                let text = lua.coerce_string(t.get::<Value>("strLiteral")?)?.map(|s| s.to_string_lossy());
+                Arg { name: text, literal: true, ..Arg::default() }
+            }
             Value::Table(t) => {
                 let mut a = Arg::default();
                 for pair in t.pairs::<Value, Value>() {
@@ -568,6 +589,16 @@ mod tests {
         assert_eq!(format("$1# $1m", &[counted("Penny", 1)], None), "Penny Pennies");
         assert_eq!(format("$i$1n, $i$2n", &[Arg::text("apple"), Arg::text("bear")], None), "an apple, a bear");
         assert_eq!(format("$1t", &[Arg::number(3_723_000.0)], None), "01:02:03");
+    }
+
+    #[test]
+    fn literals_go_in_as_they_are() {
+        // CombatLog.lua builds its line templates this way, then formats them with the real names.
+        let lit = |s: &str| Arg { literal: true, ..Arg::text(s) };
+        let template =
+            format("$1n uses $2n on $3n", &[lit("$1n"), lit("<T Font=\"x\">$2n</T>"), lit("$3n{i:the}")], None);
+        assert_eq!(template, "$1n uses <T Font=\"x\">$2n</T> on $3n{i:the}");
+        assert_eq!(format("$1n uses $2n", &[Arg::text("Tess"), Arg::text("Zap")], None), "Tess uses Zap");
     }
 
     #[test]

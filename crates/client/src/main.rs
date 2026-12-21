@@ -194,6 +194,8 @@ struct App {
     /// The session's units and `GameLib` state the in-game UI reads, from the
     /// login on (or an offline world's start).
     game: Option<ingame_ui::GameState>,
+    /// The next session's game tables, loading on their own thread from startup (and again once a session ends).
+    tables_load: ingame_ui::GameTablesLoad,
     /// The window's keys and buttons as the input manager sees them.
     world_input: world_input::WorldInput,
     /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
@@ -214,6 +216,8 @@ impl App {
     fn new(cfg: ServerConfig, fs: FileSystem) -> Self {
         let mut login = LoginState::new();
         let vfs = Some(Arc::new(fs));
+        // First: the game tables take a few seconds, read while the PreGame screens start and the player logs in.
+        let tables_load = ingame_ui::GameTablesLoad::new(vfs.clone());
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
         let mut lua = LuaHost::new(vfs.clone(), |line| login.push_log(line));
         if login.characters.is_empty() {
@@ -240,6 +244,7 @@ impl App {
             sound,
             world: None,
             game: None,
+            tables_load,
             world_input: world_input::WorldInput::new(),
             auto_login: None,
             auto_enter: None,
@@ -269,7 +274,7 @@ impl App {
                     let yaw = rest.first().copied().unwrap_or(0.0);
                     app.start_world(id as u32, [x, y, z], yaw, true);
                     // No server: the in-game UI starts with the world, with no player unit.
-                    let game = ingame_ui::GameState::new(app.vfs.as_ref());
+                    let game = ingame_ui::GameState::new(app.vfs.as_ref(), app.tables_load.take());
                     game.info.world_id.set(id as u32);
                     game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
@@ -326,14 +331,15 @@ impl App {
     /// Load the in-game addons over the session's game state.
     fn start_ingame_ui(&mut self) {
         let Some(game) = &self.game else { return };
-        let (units, info) = (Rc::clone(&game.units), Rc::clone(&game.info));
+        let (units, info, items) = (Rc::clone(&game.units), Rc::clone(&game.info), Rc::clone(&game.items));
         let login = &mut self.login;
-        self.lua.enter_world(units, info, |line| login.push_log(line));
+        self.lua.enter_world(units, info, items, |line| login.push_log(line));
     }
 
     /// Leave the world for the PreGame screens.
     fn leave_world(&mut self) {
         self.game = None;
+        self.tables_load.prepare();
         if self.world.take().is_some() {
             if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
                 scene.leave_world();
@@ -448,7 +454,8 @@ impl App {
             let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
-                game.tick(session.position());
+                // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
+                game.tick(session.position(), session.player_zone());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
                 if let Some(window) = self.window.as_ref() {
                     let size = window.inner_size();
@@ -640,7 +647,7 @@ impl App {
             PreGameAction::Login { account, password } => {
                 // A new attempt replaces any previous connection.
                 self.net = None;
-                let game = ingame_ui::GameState::new(self.vfs.as_ref());
+                let game = ingame_ui::GameState::new(self.vfs.as_ref(), self.tables_load.take());
                 *game.info.account_name.borrow_mut() = account.clone();
                 self.game = Some(game);
                 self.login
@@ -653,6 +660,7 @@ impl App {
             PreGameAction::ExitToLogin => {
                 self.net = None; // Drop disconnects + joins the thread.
                 self.game = None;
+                self.tables_load.prepare();
                 self.login.status = Status::Idle;
                 self.login.characters.clear();
                 self.login.selected = None;
@@ -692,6 +700,10 @@ impl App {
                 // FUN_140538fd0 loads the in-game addons once the player is in the world.
                 if s == Status::InWorld && self.lua.screen() != Screen::InGame {
                     self.start_ingame_ui();
+                }
+                // A login tried again takes a new store: have one ready.
+                if matches!(s, Status::Failed(_)) {
+                    self.tables_load.prepare();
                 }
                 if matches!(s, Status::Failed(_)) && self.world.is_some() {
                     self.leave_world();
@@ -743,8 +755,7 @@ impl App {
             NetEvent::PlayerUnit(_)
             | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
-            | NetEvent::EntityCommand(_)
-            | NetEvent::Chat(_) => {}
+            | NetEvent::EntityCommand(_) => {}
             // Taken by the game state above.
             NetEvent::Message(_) => {}
         }
@@ -948,7 +959,7 @@ fn mount_data(data: &DataConfig) -> anyhow::Result<FileSystem> {
 }
 
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).format_timestamp_millis().init();
 
     let cfg = ServerConfig::load_or_default(CONFIG_PATH);
     let data_cfg = DataConfig::load(CONFIG_PATH)?;
