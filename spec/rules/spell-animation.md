@@ -236,6 +236,12 @@ is handled, and the time past the end is not carried.
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
   burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
   along the point's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
+- `[data]` Sequence ends, over every `VisualEffect` type 5 row's model under `Art\FX` that carries particle effects
+  (2606 models; 3823 of the 3999 distinct type 5 paths parse, 176 are missing): of the (model, sequence) pairs the
+  rows play, 1030 play a sequence with the loop flag and 2240 one without (90 name one the model lacks), and 2668
+  carry a blend time (150 ms in most), 602 none. Among the rows that last, 860 pairs loop with a blend (the old
+  layer wraps under the new one at each end) and 1387 hold with one (the new one fades in over a held last frame).
+  Of 262 birth paths, 261 have neither the birth nor the death looping.
 
 Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).
