@@ -40,6 +40,12 @@ client_functions:
   - FUN_1401afc20
   - FUN_14047a940
   - FUN_1402f80c0
+  - FUN_1402f1780
+  - FUN_1402f1f50
+  - FUN_140305fc0
+  - FUN_140306300
+  - FUN_140310730
+  - FUN_140327420
 ---
 
 # Spell animations
@@ -181,7 +187,8 @@ the end):
 
 - When `modelSequenceIdTarget00` is 0 and the model carries both 1334 and 165, the effect plays 1334 (a birth) first,
   then its sequence, and 165 (a death) at its end; otherwise only its sequence (`obj + 0xec`).
-- While it lasts (`obj + 0x140`), its sequence starts again each time it ends. A timed effect lasts its `duration`
+- While it lasts (`obj + 0x140`), its sequence is played again, with a new seed, each time it ends (below). A timed
+  effect lasts its `duration`
   from the start; one whose duration is gone within the birth, or is 0, does not last: it plays its sequence once.
 - At its end, by its timer or its cast's end, the model is released at once, its particles with it. With a birth it
   plays its death first, and is released when the death ends. The cast's end (`FUN_14053ff40`, the list at
@@ -190,14 +197,32 @@ the end):
 Each sequence is played through the model instance's play (vtable `+0x248` of `0x140b63970`, set at `0x1402f22ea`:
 `FUN_1402f80c0`) on channel 0, with speed 1.0, the effect's seed and no blend of its own. A sequence other than the one
 on top fades in over the ones before it over its own M3 blend time; the layers under one fully in are dropped, and past
-four the one with the least share goes (the same rules as a unit's, `docs/WORLD_LOADING.md`). The one on top played
-again with the same parameters returns at once: a replay adds no layer. So an effect blends only from its birth to its
-sequence and into its death. Its particles' animated tracks sample every layer (`spec/rules/particles.md` §4), and
-its bones, which carry the emitters, are posed from every layer as a unit's are (local poses stacked oldest first, each
-newer one blended in by its weight, before the hierarchy: `docs/WORLD_LOADING.md`).
+four the one with the least share goes (the same rules as a unit's, `docs/WORLD_LOADING.md`). Its particles' animated
+tracks sample every layer (`spec/rules/particles.md` §4), and its bones, which carry the emitters, are posed from every
+layer as a unit's are (local poses stacked oldest first, each newer one blended in by its weight, before the
+hierarchy: `docs/WORLD_LOADING.md`).
 
-`[unproven]`: the end of a sequence that loops is taken to come at each pass, as the replay implies, and restarts it;
-the layers under the top are held at their end.
+**A sequence's end.** The play sets the layer's end time (`+0x34`) to its start plus `(length − offset) / speed`; a
+sequence of no length ends when its blend ends (`+0x3c`), and one played at speed 0 (flag 0x10) never ends. The end
+comes once per layer:
+
+- each tick the instance's timer (`FUN_140306300` puts it in the manager's heap at `+0x208`, the manager's tick
+  `FUN_140310730` pops it) runs `FUN_140305fc0`, which for each channel's top layer whose end has come and not been
+  told (`+0x2c` 0) queues an end event (vtable `0x140b644c8`) and sets `+0x2c`;
+- the event (`FUN_140327420`) calls the instance's callback (`+0x3b0`, its user data `+0x3b8`, set through vtable
+  `+0x288` at `0x1402f93c0`) with the channel, the layer's parameters, reason 0 and the end time. With no callback,
+  and the parameters' flag 0x80, the instance plays the sequence again itself with a new seed. The play calls the
+  same callback with reason 1 when a new sequence takes the top from one whose end has not come;
+- the effect's callback (`LAB_14071c460`) acts on reason 0 only, through `FUN_14071c730` (above). Its death's
+  (`LAB_14071c480`) releases the model.
+
+The layer is not removed at its end. Its time (`FUN_1402f1780`) is `offset + (now − start) × speed`; past the
+sequence's length it wraps when the M3 sequence loops (flag bit 0 at record `+0x02`), and otherwise holds the last
+frame. The play's early return for the sequence already on top (same sequence and parameters `[4]`, `[6]`) applies
+only while that layer's end has not come (`+0x2c` 0): played again after its end, the same sequence gets a new layer
+that fades in over the old one, which wraps or holds under it until covered. So a lasting effect cross-fades into a
+fresh copy of its sequence at each end, over that sequence's own blend time; the new layer starts at the tick the end
+is handled, and the time past the end is not carried.
 
 ## 6. Checked
 

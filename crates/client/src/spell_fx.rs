@@ -6,7 +6,8 @@
 //! An effect's life (`FUN_14071c4e0`, `FUN_14071c730`, `FUN_14071c2e0`):
 //! - it plays its sequence (`modelSequenceIdTarget00`, else `Default_Stand`), or, when the table names none and the
 //!   model carries both, its birth (1334) and then the sequence;
-//! - while it lasts (until its cast ends, or for its `duration`), the sequence starts again each time it ends; with
+//! - while it lasts (until its cast ends, or for its `duration`), each time the sequence ends it is played again
+//!   with a new seed, a new layer fading in over the last, which loops or holds its end until it is covered; with
 //!   a duration of 0 it plays once;
 //! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
 //!
@@ -52,12 +53,15 @@ enum Phase {
     Death,
 }
 
-/// The windows (ms) of a model's sequences by id, the window played for one it lacks, and how long each fades in.
+/// The windows (ms) of a model's sequences by id, the window played for one it lacks, how long each fades in and
+/// whether it loops.
 trait Windows {
     fn window(&self, id: u16) -> Option<(u32, u32)>;
     fn fallback(&self) -> (u32, u32);
     /// Sequence `id`'s own blend time, ms (the M3 sequence's `blend_ms`, 0 for one the model lacks).
     fn blend_ms(&self, id: u16) -> u32;
+    /// Whether sequence `id` loops (the M3 sequence's flag bit 0, `Animation::loops`).
+    fn loops(&self, id: u16) -> bool;
 }
 
 impl Windows for FxModel {
@@ -70,6 +74,9 @@ impl Windows for FxModel {
     fn blend_ms(&self, id: u16) -> u32 {
         FxModel::blend_ms(self, id)
     }
+    fn loops(&self, id: u16) -> bool {
+        FxModel::loops(self, id)
+    }
 }
 
 /// One of the instance's playing sequences (a layer of `FUN_1402f80c0`).
@@ -78,27 +85,43 @@ struct Playing {
     id: u16,
     /// Its window of the timeline, ms.
     window: (u32, u32),
+    /// Whether its time wraps past its end; otherwise it holds its last frame.
+    loops: bool,
     /// How far into it, ms.
     clock_ms: f32,
     /// How long since it started fading in, ms.
     age_ms: f32,
     /// How long it fades in over the ones before it, ms.
     blend_ms: f32,
+    /// Whether its end has come (the layer's `+0x2c`, set once by `FUN_140305fc0`).
+    ended: bool,
 }
 
 impl Playing {
     fn new(id: u16, m: &dyn Windows) -> Playing {
         let window = m.window(id).unwrap_or_else(|| m.fallback());
-        Playing { id, window, clock_ms: 0.0, age_ms: 0.0, blend_ms: m.blend_ms(id) as f32 }
+        let blend_ms = m.blend_ms(id) as f32;
+        Playing { id, window, loops: m.loops(id), clock_ms: 0.0, age_ms: 0.0, blend_ms, ended: false }
     }
 
-    fn length(&self) -> f32 {
-        (self.window.1 - self.window.0) as f32
+    fn length(&self) -> u32 {
+        self.window.1 - self.window.0
     }
 
-    /// Its model time, ms.
+    /// How far into it its end comes, ms: its length, or for a sequence of none the end of its blend (the layer's
+    /// `+0x34`, `FUN_1402f80c0`; the effect plays at speed 1 from its start).
+    fn end_ms(&self) -> f32 {
+        match self.length() {
+            0 => self.blend_ms,
+            n => n as f32,
+        }
+    }
+
+    /// Its model time, ms: past its end a looping sequence wraps and any other holds its last frame
+    /// (`FUN_1402f1780`). The layer plays on either way.
     fn time(&self) -> u32 {
-        self.window.0 + (self.clock_ms.max(0.0) as u32).min(self.window.1 - self.window.0)
+        let (t, n) = (self.clock_ms.max(0.0) as u32, self.length());
+        self.window.0 + if self.loops && n > 0 && t > n { t % n } else { t.min(n) }
     }
 
     /// Its weight, rising linearly from 0 to 1 over its blend (`FUN_1402f1780`; the effect plays at speed 1, so the
@@ -143,14 +166,13 @@ impl Life {
         self.playing.last_mut().expect("an effect always plays a sequence")
     }
 
-    /// Play sequence `id` (the instance's vtable `+0x248`, `FUN_1402f80c0`, with no blend of the effect's own). The
-    /// one already on top starts again without a new layer (the play returns at once, and **PROVISIONAL**: here it
-    /// restarts); another fades in over the ones before it over its own blend time, and past four layers the one
-    /// with the least share goes.
+    /// Play sequence `id` (the instance's vtable `+0x248`, `FUN_1402f80c0`, with no blend or flags of the effect's
+    /// own). The one on top whose end has not come plays on: the play returns at once. Otherwise a new layer
+    /// fades in over the ones before it over the sequence's own blend time (a replay after the end as well), and
+    /// past four layers the one with the least share goes.
     fn start(&mut self, id: u16, phase: Phase, m: &dyn Windows) {
         self.phase = phase;
-        if self.top().id == id {
-            self.top().clock_ms = 0.0;
+        if self.top().id == id && !self.top().ended {
             return;
         }
         self.playing.push(Playing::new(id, m));
@@ -210,19 +232,19 @@ impl Life {
                 return None;
             }
         }
-        // The ones under the top run on, held at their end **PROVISIONAL**.
+        // Every layer runs on, the ones under the top as well, looping or held at their end.
         for p in &mut self.playing {
             p.age_ms += dt_ms;
             p.clock_ms += dt_ms;
         }
-        let over = self.top().clock_ms - self.top().length();
-        if over >= 0.0 {
+        // The top one's end comes once (`FUN_140305fc0` queues it, `FUN_140327420` calls the effect's callback,
+        // `LAB_14071c460`); what plays next starts from the tick it comes on, the time past the end not carried.
+        let top = self.top();
+        if !top.ended && top.clock_ms >= top.end_ms() {
+            top.ended = true;
             if !self.sequence_ended(m) {
                 return None;
             }
-            // The time past the end runs on in the next sequence.
-            let top = self.top();
-            top.clock_ms = over.min(top.length());
         }
         // What a fully faded in layer covers is gone (`FUN_1402f1720`).
         if let Some(i) = self.playing.iter().rposition(|p| p.weight() >= 1.0) {
@@ -473,6 +495,8 @@ mod tests {
         birth: bool,
         /// Every sequence's blend time, ms.
         blend: u32,
+        /// Whether sequence 150 loops.
+        loops: bool,
     }
 
     impl Windows for Model {
@@ -490,11 +514,14 @@ mod tests {
         fn blend_ms(&self, _: u16) -> u32 {
             self.blend
         }
+        fn loops(&self, id: u16) -> bool {
+            self.loops && id == SEQ_STAND
+        }
     }
 
     #[test]
     fn a_once_effect_plays_its_sequence_once() {
-        let m = Model { birth: false, blend: 0 };
+        let m = Model { birth: false, blend: 0, loops: false };
         let mut life = Life::new(&play(Some(0)), &m);
         assert_eq!(life.advance(500.0, &m), Some(1500));
         assert_eq!(life.advance(1600.0, &m), None);
@@ -502,41 +529,69 @@ mod tests {
 
     #[test]
     fn a_timed_effect_repeats_until_its_time() {
-        let m = Model { birth: false, blend: 0 };
+        let m = Model { birth: false, blend: 0, loops: false };
         let mut life = Life::new(&play(Some(5000)), &m);
-        assert_eq!(life.advance(2500.0, &m), Some(1500));
-        assert_eq!(life.advance(2000.0, &m), Some(1500));
+        // Each replay starts from the tick its end comes on.
+        assert_eq!(life.advance(2500.0, &m), Some(1000));
+        assert_eq!(life.advance(2000.0, &m), Some(1000));
         assert_eq!(life.advance(600.0, &m), None);
     }
 
     #[test]
     fn a_new_sequence_fades_in_over_the_one_before() {
-        let m = Model { birth: true, blend: 200 };
+        let m = Model { birth: true, blend: 200, loops: false };
         let mut life = Life::new(&play(None), &m);
         assert_eq!(life.advance(100.0, &m), Some(5100));
         assert_eq!(life.layers(), [(5100, 0.5)]);
-        // The birth ends 100 ms into the sequence, which starts fading in over it, held at its end.
-        assert_eq!(life.advance(500.0, &m), Some(1100));
-        assert_eq!(life.layers(), [(5500, 1.0), (1100, 0.0)]);
-        assert_eq!(life.advance(100.0, &m), Some(1200));
-        assert_eq!(life.layers(), [(5500, 1.0), (1200, 0.5)]);
+        // The birth's end comes, and the sequence starts fading in over it, held at its end.
+        assert_eq!(life.advance(500.0, &m), Some(1000));
+        assert_eq!(life.layers(), [(5500, 1.0), (1000, 0.0)]);
+        assert_eq!(life.advance(100.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(5500, 1.0), (1100, 0.5)]);
         // Fully in, it is all that is left.
-        assert_eq!(life.advance(100.0, &m), Some(1300));
-        assert_eq!(life.layers(), [(1300, 1.0)]);
-        // Its replays add no layer.
-        assert_eq!(life.advance(1800.0, &m), Some(1100));
-        assert_eq!(life.layers(), [(1100, 1.0)]);
+        assert_eq!(life.advance(100.0, &m), Some(1200));
+        assert_eq!(life.layers(), [(1200, 1.0)]);
+        // Played again at its end, a new layer fades in over it as well.
+        assert_eq!(life.advance(1800.0, &m), Some(1000));
+        assert_eq!(life.layers(), [(3000, 1.0), (1000, 0.0)]);
+        assert_eq!(life.advance(200.0, &m), Some(1200));
+        assert_eq!(life.layers(), [(1200, 1.0)]);
         // The death fades in over it.
         assert!(life.end(&m));
         assert_eq!(life.advance(50.0, &m), Some(6050));
-        assert_eq!(life.layers(), [(1150, 1.0), (6050, 0.25)]);
+        assert_eq!(life.layers(), [(1250, 1.0), (6050, 0.25)]);
+    }
+
+    #[test]
+    fn a_sequence_on_top_plays_on_until_its_end() {
+        let m = Model { birth: false, blend: 200, loops: true };
+        let mut life = Life::new(&play(None), &m);
+        assert_eq!(life.advance(1000.0, &m), Some(2000));
+        // Played again before its end: nothing changes.
+        life.start(SEQ_STAND, Phase::Main, &m);
+        assert_eq!(life.layers(), [(2000, 1.0)]);
+        // At its end the replay fades in over it, and a looping one wraps under it.
+        assert_eq!(life.advance(1000.0, &m), Some(1000));
+        assert_eq!(life.advance(100.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(1100, 1.0), (1100, 0.5)]);
+        // A sequence of no length ends when it has faded in.
+        let none = Playing { window: (10, 10), ..life.playing[1].clone() };
+        assert_eq!((none.end_ms(), none.time()), (200.0, 10));
     }
 
     #[test]
     fn past_four_sequences_the_weakest_share_goes() {
-        let m = Model { birth: false, blend: 100 };
+        let m = Model { birth: false, blend: 100, loops: false };
         let mut life = Life::new(&play(None), &m);
-        let layer = |id, age_ms| Playing { id, window: (0, 100), clock_ms: 0.0, age_ms, blend_ms: 100.0 };
+        let layer = |id, age_ms| Playing {
+            id,
+            window: (0, 100),
+            loops: false,
+            clock_ms: 0.0,
+            age_ms,
+            blend_ms: 100.0,
+            ended: false,
+        };
         // Weights 1, 0.2, 0.5 and 0.9: shares 0.04, 0.01, 0.05 and 0.9 from the oldest.
         life.playing = vec![layer(10, 100.0), layer(11, 20.0), layer(12, 50.0), layer(13, 90.0)];
         life.start(14, Phase::Main, &m);
@@ -549,12 +604,12 @@ mod tests {
 
     #[test]
     fn a_kept_effect_is_born_and_dies_with_its_cast() {
-        let m = Model { birth: true, blend: 0 };
+        let m = Model { birth: true, blend: 0, loops: false };
         let mut life = Life::new(&play(None), &m);
         assert_eq!(life.advance(100.0, &m), Some(5100));
         // The birth gives way to the sequence, again and again.
-        assert_eq!(life.advance(500.0, &m), Some(1100));
-        assert_eq!(life.advance(2100.0, &m), Some(1200));
+        assert_eq!(life.advance(500.0, &m), Some(1000));
+        assert_eq!(life.advance(2100.0, &m), Some(1000));
         assert!(life.end(&m));
         assert_eq!(life.advance(100.0, &m), Some(6100));
         assert_eq!(life.advance(500.0, &m), None);

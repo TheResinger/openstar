@@ -505,7 +505,12 @@ impl FxModel {
     /// Sequence `id`'s window of the animation timeline, ms, if the model carries it.
     pub fn window(&self, id: u16) -> Option<(u32, u32)> {
         let a = self.model.animations.iter().find(|a| a.sequence_id == id)?;
-        Some((a.start_ms, a.end_ms.max(a.start_ms + 1)))
+        Some((a.start_ms, a.end_ms.max(a.start_ms)))
+    }
+
+    /// Whether sequence `id` loops (`Animation::loops`), `false` if the model lacks it.
+    pub fn loops(&self, id: u16) -> bool {
+        self.model.animations.iter().find(|a| a.sequence_id == id).is_some_and(|a| a.loops())
     }
 
     /// Sequence `id`'s own blend time, ms (`Animation::blend_ms`), 0 if the model lacks it.
