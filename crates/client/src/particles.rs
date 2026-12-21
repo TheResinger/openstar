@@ -9,11 +9,12 @@
 //! particle array (`0x1C` bytes each), which is also the vertex shader's instance stream.
 //!
 //! The mesh shapes (8..11) spawn on a [`SpawnMesh`] as posed this frame ([`MeshPose`]): the effect model's own or the
-//! unit it is attached to.
+//! unit it is attached to. The attachment path (12) spawns along the weapon-trail points of the model the effect is
+//! attached to ([`Trail`]).
 //!
-//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), the attachment-path shape (12),
-//! force fields (header slot `0x308`), the world's wind, the ground snap, the LOD and particle quality scale on the
-//! spawn rate, the base acceleration (object `+0x70`) and the depth sort, which needs the camera.
+//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), force fields (header slot
+//! `0x308`), the world's wind, the ground snap, the LOD and particle quality scale on the spawn rate, the base
+//! acceleration (object `+0x70`) and the depth sort, which needs the camera.
 
 use std::f32::consts::TAU;
 
@@ -39,6 +40,51 @@ const SHAPE_FLAG_STEPPED: u16 = 0x1;
 const SHAPE_FLAG_BOX: u16 = 0x2;
 /// `+0x0A`: a mesh shape spawns only on the submeshes of `geoset_keys` (§6.1).
 const SHAPE_FLAG_GEOSETS: u16 = 0x4;
+/// The shape that spawns along the parent's weapon-trail points (§6.2).
+const SHAPE_TRAIL: u16 = 12;
+
+/// The `ModelAttachment` points shape 12 runs through, in order (`DAT_140af1508`): `WEAPONTRAIL_1..4`.
+pub const TRAIL_POINTS: [u16; 4] = [27, 28, 29, 30];
+/// `WEAPONTRAIL_CENTER`: the point its particles move out from.
+pub const TRAIL_CENTER: u16 = 31;
+
+/// The weapon-trail points of the model an effect is attached to, in the world, as posed this frame: those of
+/// [`TRAIL_POINTS`] and [`TRAIL_CENTER`] the model carries (the parent's vtable `+0x350` / `+0x358`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Trail {
+    pub points: [Option<Vec3>; 4],
+    pub center: Option<Vec3>,
+}
+
+/// Shape 12's path, as the emitter's update builds it when its parent changes (`FUN_140314d80`): the trail points up
+/// to the first the parent lacks, as they stood then (object `+0x20`, count `+0x18`), and the running length to each
+/// over the whole (`+0x3DC`; 0 for the first).
+#[derive(Debug, Clone, PartialEq)]
+struct TrailPath {
+    points: Vec<Vec3>,
+    lengths: Vec<f32>,
+}
+
+impl TrailPath {
+    /// `None` when the parent has not even the first point: the client then leaves its path as it was.
+    fn new(trail: &Trail) -> Option<TrailPath> {
+        let points: Vec<Vec3> = trail.points.iter().map_while(|p| *p).collect();
+        if points.is_empty() {
+            return None;
+        }
+        let mut total = 0.0;
+        let mut lengths = vec![0.0];
+        for w in points.windows(2) {
+            total += (w[1] - w[0]).length();
+            lengths.push(total);
+        }
+        // A path of no length divides by zero as the client's does: its lengths are NaN and nothing spawns on it.
+        for l in &mut lengths {
+            *l /= total;
+        }
+        Some(TrailPath { points, lengths })
+    }
+}
 
 /// One particle, laid out as the client's (`0x1C` bytes, the vertex shader's instance stream: `POSITION`, `NORMAL`,
 /// `TEXCOORD0`).
@@ -93,6 +139,8 @@ pub struct Frame<'a> {
     /// The mesh of the model the effect is attached to (instance `+0x4C0`), for shapes 10 and 11; they use the own
     /// mesh without one.
     pub parent: Option<MeshPose<'a>>,
+    /// The weapon-trail points of the model the effect is attached to, for shape 12; `None` without that model.
+    pub trail: Option<&'a Trail>,
 }
 
 /// A model's mesh as the mesh spawn shapes read it (`FUN_14032da00`, §6): its vertices, their skin, its triangles and
@@ -344,6 +392,8 @@ pub struct EmitterSim {
     /// The geoset-limited tables (shape flag 4) and the mesh they were built for, by address: the client builds them
     /// when the emitter is made and again when its model is attached or detached (`FUN_14032f130`).
     limited: Option<(usize, Limited)>,
+    /// Shape 12's path, and how many points it was built from (§6.2).
+    trail: Option<TrailPath>,
 }
 
 impl EmitterSim {
@@ -369,6 +419,7 @@ impl EmitterSim {
             variations,
             rng,
             limited: None,
+            trail: None,
         })
     }
 
@@ -481,6 +532,15 @@ impl EmitterSim {
             }
         }
 
+        // The client rebuilds the path when the parent model changes. **PROVISIONAL**: a host passes no model identity,
+        // so ours is rebuilt when the number of points the parent carries changes.
+        if let Some(trail) = frame.trail.filter(|_| emitter.shape == SHAPE_TRAIL) {
+            let count = trail.points.iter().take_while(|p| p.is_some()).count();
+            if self.trail.as_ref().is_none_or(|t| t.points.len() != count) {
+                self.trail = TrailPath::new(trail).or(self.trail.take());
+            }
+        }
+
         let on = sample_u8(&effect.enabled, frame.time_ms) != 0;
         if on {
             self.spawn(emitter, &p, &ctx, frame, origin, rotation, dt);
@@ -539,8 +599,8 @@ impl EmitterSim {
 
         for i in 0..count {
             let Some((position, outward)) = self.shape_position(e, p, &batch, frame, i, count) else { continue };
-            // The mesh shapes' particles are not spread along the path.
-            let position = if (8..=11).contains(&e.shape) {
+            // The mesh and trail shapes' particles are not spread along the path.
+            let position = if (8..=SHAPE_TRAIL).contains(&e.shape) {
                 position
             } else {
                 position + smear * (count - i - 1) as f32
@@ -574,6 +634,9 @@ impl EmitterSim {
     ) -> Option<(Vec3, Vec3)> {
         if (8..=11).contains(&e.shape) {
             return self.mesh_position(e, p, frame);
+        }
+        if e.shape == SHAPE_TRAIL {
+            return self.trail_position(frame);
         }
         let local = self.local_position(e, p, batch, i, count)?;
         Some((frame.bone.transform_point3(local), local.normalize_or_zero()))
@@ -609,6 +672,35 @@ impl EmitterSim {
         Some((at, to_bone.transform_vector3(pose.world.transform_vector3(normal)).normalize_or_zero()))
     }
 
+    /// Shape 12 (§6.2): a point drawn along the parent's trail path, at the same share of its length on the live
+    /// points, and the direction from the parent's trail centre (else the path's first point as built) to it in the
+    /// bone's frame. Needs a parent and a path of two points at least.
+    fn trail_position(&mut self, frame: &Frame) -> Option<(Vec3, Vec3)> {
+        let trail = frame.trail?;
+        let path = self.trail.as_ref().filter(|t| t.points.len() >= 2)?;
+        let r = self.rng.range(0.0, 1.0);
+        let l = &path.lengths;
+        // The first segment whose end reaches r, else the last; with NaN lengths the first.
+        let mut i = 0;
+        while i < l.len() - 2 && l[i + 1] <= r && r != l[i + 1] {
+            i += 1;
+        }
+        let span = l[i + 1] - l[i];
+        let at = if span == 0.0 {
+            path.points[i]
+        } else {
+            // The live points; a point the parent no longer carries reads as the origin (**PROVISIONAL**).
+            let (a, b) = (trail.points[i].unwrap_or(Vec3::ZERO), trail.points[i + 1].unwrap_or(Vec3::ZERO));
+            a.lerp(b, (r - l[i]) / span)
+        };
+        // The client's NaN would reach the particle; ours spawns nothing instead.
+        if !at.is_finite() {
+            return None;
+        }
+        let from = trail.center.unwrap_or(path.points[0]);
+        Some((at, frame.bone.inverse().transform_vector3(at - from).normalize_or_zero()))
+    }
+
     /// Shapes 0..6: the position in the bone's frame.
     fn local_position(&mut self, e: &Emitter, p: &Params, batch: &Batch, i: u32, count: u32) -> Option<Vec3> {
         let stepped = e.shape_flags & SHAPE_FLAG_STEPPED != 0;
@@ -638,7 +730,6 @@ impl EmitterSim {
                 }
                 d.normalize() * self.rng.range(s[0], s[1])
             }
-            // 12 spawns along the parent's attachment points: not built yet.
             _ => return None,
         })
     }
@@ -814,6 +905,11 @@ impl FxModel {
         self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| matches!(e.shape, 10 | 11)))
     }
 
+    /// Whether an emitter spawns along the weapon-trail points of the model the effect is attached to (shape 12).
+    pub fn wants_trail(&self) -> bool {
+        self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| e.shape == SHAPE_TRAIL))
+    }
+
     /// Fresh emitters for one play, drawn from `seed`.
     pub fn sims(&self, seed: u64) -> FxSims {
         let effects = self.model.effects.iter().enumerate();
@@ -844,8 +940,18 @@ impl FxModel {
 
     /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
     /// the model placed at `world`. The bones, which carry the emitters, are posed from every layer as a unit's are.
-    /// `parent` is the posed mesh of the model the effect is attached to, for the shapes that spawn on it.
-    pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4, parent: Option<MeshPose>) {
+    /// `parent` is the posed mesh of the model the effect is attached to, for the shapes that spawn on it, and `trail`
+    /// that model's weapon-trail points.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance(
+        &self,
+        sims: &mut FxSims,
+        dt_ms: f32,
+        layers: &[Layer],
+        world: Mat4,
+        parent: Option<MeshPose>,
+        trail: Option<&Trail>,
+    ) {
         let Some(&(time_ms, _)) = layers.last() else { return };
         let poses = layers.iter().map(|&(t, w)| (t as f32, w));
         let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
@@ -866,6 +972,7 @@ impl FxModel {
                 model_speed: 0.0,
                 own,
                 parent,
+                trail,
             };
             sim.update(effect, &frame);
         }
@@ -927,7 +1034,7 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None);
+        self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None, None);
     }
 
     /// This frame's emitters to draw.
@@ -1373,6 +1480,7 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             model_speed: 0.0,
             own,
             parent: None,
+            trail: None,
         };
         for (i, sim) in &mut sims {
             sim.update(&model.effects[*i], &frame);
@@ -1502,6 +1610,7 @@ mod tests {
             model_speed: 0.0,
             own: None,
             parent: None,
+            trail: None,
         }
     }
 
@@ -1658,6 +1767,49 @@ mod tests {
         sim.update(&fx, &f);
         assert!(!sim.particles().is_empty() && sim.particles().len() < 40);
         assert!(sim.particles().iter().all(|q| q.position[2] == 0.0 && q.position[0] >= 5.0));
+    }
+
+    #[test]
+    fn a_trail_path_runs_to_the_first_missing_point_over_its_whole_length() {
+        let x = |v: f32| Some(Vec3::new(v, 0.0, 0.0));
+        let path = TrailPath::new(&Trail { points: [x(0.0), x(1.0), x(4.0), None], center: None }).unwrap();
+        assert_eq!(path.points.len(), 3);
+        assert_eq!(path.lengths, [0.0, 0.25, 1.0]);
+        // A gap ends the path, even with later points.
+        let path = TrailPath::new(&Trail { points: [x(0.0), None, x(4.0), x(5.0)], center: None }).unwrap();
+        assert_eq!(path.points.len(), 1);
+        assert!(TrailPath::new(&Trail::default()).is_none());
+    }
+
+    #[test]
+    fn a_trail_shape_spawns_along_the_live_points() {
+        let x = |v: f32| Some(Vec3::new(v, 0.0, 0.0));
+        let mut e = fountain(30, 100, 5000);
+        e.shape = SHAPE_TRAIL;
+        let fx = effect(e);
+
+        // No parent, or a parent with a single point: nothing.
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        sim.update(&fx, &frame(100, 100));
+        let one = Trail { points: [x(0.0), None, None, None], center: None };
+        sim.update(&fx, &Frame { trail: Some(&one), ..frame(200, 100) });
+        assert!(sim.particles().is_empty());
+
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        let built = Trail { points: [x(0.0), x(1.0), x(3.0), None], center: x(1.5) };
+        sim.update(&fx, &Frame { trail: Some(&built), ..frame(100, 100) });
+        assert_eq!(sim.particles().len(), 30);
+        assert!(sim.particles().iter().all(|q| q.position[1] == 0.0 && (0.0..=3.0).contains(&q.position[0])));
+
+        // The same points moved up: the path keeps its lengths and the particles follow the points.
+        let up = |v: f32| Some(Vec3::new(v, 2.0, 0.0));
+        let moved = Trail { points: [up(0.0), up(1.0), up(3.0), None], center: up(1.5) };
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        sim.update(&fx, &Frame { trail: Some(&built), ..frame(100, 0) });
+        sim.update(&fx, &Frame { trail: Some(&moved), ..frame(200, 100) });
+        assert_eq!(sim.trail.as_ref().unwrap().points[2], Vec3::new(3.0, 0.0, 0.0));
+        assert!(!sim.particles().is_empty());
+        assert!(sim.particles().iter().all(|q| q.position[1] == 2.0));
     }
 
     #[test]

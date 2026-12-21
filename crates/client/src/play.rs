@@ -434,8 +434,8 @@ struct FxStage<'a> {
 }
 
 impl crate::spell_fx::FxUnits for FxStage<'_> {
-    fn attachment(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
-        self.scene.unit_attachment(unit, self.stage.player, id)
+    fn attachment(&self, unit: u32, id: u16, item: u16) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id, item)
     }
     fn position(&self, unit: u32) -> Option<Vec3> {
         cast_anim::Stage::place(self.stage, unit).map(|(at, _)| at)

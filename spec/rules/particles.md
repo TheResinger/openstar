@@ -369,10 +369,37 @@ the 2274 `+0x90` equals the last of `+0x98`, and `+0xA8` holds one more than the
 
 ### 6.2 The attachment path (12)
 
-Needs a parent and object `+0x18 ≥ 2`. `r = rand()` is found in the running lengths at object `+0x3DC`; the point is
-the parent's attachment points `DAT_140af1508[i]` and `[i + 1]` (parent vtable `+0x358`) mixed by where `r` falls
-between them, or object `+0x20[i]` when the two lengths are equal. The parent's attachment `0x1F` (vtable `+0x350`,
-`+0x358`), else object `+0x20`, is then taken off. Not built in Openstar.
+The path runs through the `ModelAttachment` points `DAT_140af1508` = `[27, 28, 29, 30]` (`WEAPONTRAIL_1..4`) of the
+parent, the model the effect is attached to (instance `+0x4C0`); 31 (`WEAPONTRAIL_CENTER`) is its centre.
+
+**The path** (`FUN_140314d80`, built when the shape is 12 and the parent differs from the one cached at object
+`+0x10`): for each id in order, stop at the first the parent lacks (vtable `+0x350`); store its position (vtable
+`+0x358`, fourth argument 0) in the array at object `+0x20` (`0x40` bytes, four `vec4`s), and the running length
+`L += |pᵢ − pᵢ₋₁|` at `+0x3DC + 4i` (0 for the first). The count goes to `+0x18`. With none, it returns without caching
+the parent; otherwise every length is divided by the total (a total of 0 makes them NaN) and the parent is cached.
+
+**A spawn** (`FUN_14032da00`) needs object `+0x18 ≥ 2` and a parent:
+
+1. `r = rand()` (generator vtable `+0x38`).
+2. The segment `i` is the first in `0..count−2` whose end reaches `r` (`r ≤ L[i+1]`), else `count − 2`; with NaN
+   lengths the first.
+3. With `L[i+1] − L[i] = 0` the point is the stored `+0x20[i]` (0 without the array); otherwise the parent's points
+   `ids[i]` and `ids[i+1]` as they are now (vtable `+0x358`) mixed by `(r − L[i]) / (L[i+1] − L[i])`.
+4. The radial direction is the point less the parent's point 31 (vtable `+0x350` / `+0x358`), or less the stored
+   `+0x20[0]` when the parent lacks it.
+
+The position then goes through the frame argument as the mesh shapes' does, the direction is the radial one of §7.1,
+and the frame's spawns are not spread along the bone's path.
+
+**Data.** 23 emitters in 7 models use the shape: `Sword_Charge_01/02/03_ORA.m3` (4 each), `GroundStab_CastAction02` and
+`OGE_31.m3` (3), and three test models. Their `VisualEffect` rows name `modelItemSlot` 20 with point 31 (or 27), so the
+parent is the weapon (`spell-animation.md` §5): the weapon models carry the points (`WPN_Sword2H_Osun_000.m3` has 27,
+28, 29 and 31, no 30, so its path has three points, tip, edge and guard), the bodies none.
+
+**In Openstar** (`crates/client/src/particles.rs`, `TrailPath`). The host passes the parent's points in the world each
+frame (`Trail`). **PROVISIONAL**: the points are taken as world positions, as the parent mesh is; with no model
+identity to compare, the path is rebuilt when the number of points the parent carries changes; a point whose NaN the
+client would pass on spawns nothing.
 
 ## 7. Simulation (the CPU emitter)
 

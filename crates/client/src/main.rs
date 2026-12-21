@@ -132,7 +132,17 @@ fn network_status_text(status: &Status) -> Option<String> {
 }
 
 /// A sample roster for iterating the character-select screen offline (dev only).
+/// `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses each of them in that gear (`20:8133`: a two-handed sword).
 fn sample_characters() -> Vec<Character> {
+    let gear: Vec<openstar_protocol::pregame::ItemVisual> = std::env::var("OPENSTAR_FAKE_GEAR")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|v| {
+            let (slot, display) = v.trim().split_once(':')?;
+            let (slot, display_id) = (slot.parse().ok()?, display.parse().ok()?);
+            Some(openstar_protocol::pregame::ItemVisual { slot, display_id, colour_set_id: 0, dye_data: 0 })
+        })
+        .collect();
     let make = |id, name: &str, sex, race, class, level, locked, rename| Character {
         id,
         name: name.to_string(),
@@ -142,7 +152,7 @@ fn sample_characters() -> Vec<Character> {
         faction: 166,
         level,
         appearance: Vec::new(),
-        gear: Vec::new(),
+        gear: gear.clone(),
         world_id: 870,
         world_zone_id: 0,
         realm_id: 1,

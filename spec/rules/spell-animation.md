@@ -144,7 +144,7 @@ The record is filled from the merged visual that `FUN_1405620a0` builds once per
 | `+0xa4..0xac` | `modelRotationX/Y/Z` × π / 180 | its turn at the point, radians |
 | `+0xb0..0xbc` | `Spell4Visual.modelOffsetX/Y/Z`, 0 | its offset |
 | `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
-| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | |
+| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | the item model the point is on (below) |
 | `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
 | `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags & 0x80`, `& 0x400` | an attach mode's model faces the other point; mode 0 faces the cast's target |
 | `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | the attach mode: toward, away from the other unit |
@@ -174,6 +174,16 @@ its axes at the unit's size, or with `[0xd]` through the model's matrix, so alon
 **PROVISIONAL**: the rotations are applied X, Y, Z; the unit's size at `+0x12c4` is taken to be its model's. Not
 applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
 187), which reads the unit's weapon item.
+
+**Item slot.** `modelItemSlot` names the `ItemSlot` of an item model the unit holds; the type 5 rows use only 20, the
+weapon, with the `WEAPONTRAIL` points 27..31. Those points sit on the weapon models (`WPN_Sword2H_Osun_000.m3` carries
+27, 28, 29, 31, 43, 44 and 205) and on no body, so the point, and the parent the effect's particles follow (the
+attachment path, `particles.md` §6.2), is the weapon's. **PROVISIONAL**: read from the data, not yet from the code
+that picks the parent (`FUN_14071cd50`'s vtable `+0x90`); which hand `modelItemCostumeSide` picks is not traced. In
+Openstar a held weapon's point stands where its bone's skinning matrix at rest takes the origin: the `WEAPONTRAIL`
+bones have no tracks, and their inverse bind matrices put them on the blade (point 27 at the tip, z = −2.13, where
+the mesh ends), their bind matrices on the far side of the pommel. A creature holding no item in the slot keeps its
+own model's point.
 
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable

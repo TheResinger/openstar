@@ -1705,7 +1705,7 @@ impl Scene {
     ) -> Result<Character> {
         let model = &costume.body;
 
-        let animator = if is_skinned(model) {
+        let mut animator = if is_skinned(model) {
             Animator::new(model)
         } else {
             None
@@ -1768,6 +1768,9 @@ impl Scene {
                 // Its own textures: an object model is not painted from the atlases.
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
+                if let Some(a) = animator.as_mut() {
+                    a.hold(piece.slot, pm, anchor);
+                }
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
                 continue;
             }
@@ -3044,6 +3047,10 @@ struct Animator {
     /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
     /// ([`attachment_anchor`]).
     points: HashMap<u16, (usize, Mat4)>,
+    /// The attachment points of the item models the body holds (a weapon), by `ItemSlot` and `ModelAttachment` id:
+    /// the body bone that holds the item and the point's offset from it. Of two (a weapon in each hand) the right
+    /// hand's (**PROVISIONAL**: which one `modelItemCostumeSide` picks is not traced).
+    held: HashMap<(u16, u16), (usize, Mat4)>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
 }
@@ -3184,6 +3191,7 @@ impl Animator {
                 .iter()
                 .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
                 .collect(),
+            held: HashMap::new(),
             spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
         })
     }
@@ -3194,10 +3202,29 @@ impl Animator {
         Some(crate::spell_fx::UnitMesh { mesh, skin: skin.to_vec(), world })
     }
 
-    /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed.
-    fn point(&self, skin: &[Mat4], id: u16) -> Option<Mat4> {
-        let &(bone, offset) = self.points.get(&id)?;
+    /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed. With an `item` slot
+    /// the point of the item model held in it, or the model's own when it holds none there: a creature's weapon is
+    /// part of its model (**PROVISIONAL**).
+    fn point(&self, skin: &[Mat4], id: u16, item: u16) -> Option<Mat4> {
+        let held = (item != 0).then(|| self.held.get(&(item, id))).flatten();
+        let &(bone, offset) = held.or_else(|| self.points.get(&id))?;
         Some(*skin.get(bone)? * offset)
+    }
+
+    /// Take the attachment points of `piece`, an item model held at the body's bone `bone` with offset `offset`
+    /// ([`attachment_anchor`]). Its bones stay at their rest pose, as the piece is drawn. A point stands where its
+    /// bone's skinning matrix at rest (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no
+    /// inverse bind: the weapons' `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place
+    /// them along the blade, tip to guard, as the mesh runs (**PROVISIONAL**: read from the data, e.g.
+    /// `WPN_Sword2H_Osun_000.m3`, where the blade runs to z = −2.13 and point 27's inverse bind stands at −2.13).
+    fn hold(&mut self, slot: u16, piece: &Model, (bone, offset): (usize, Mat4)) {
+        let rest = world_transforms(&piece.bones, None);
+        for a in &piece.attachments {
+            let Some(b) = piece.bones.get(a.bone) else { continue };
+            let inverse = Mat4::from_cols_array(&b.inverse_bind);
+            let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
+            self.held.insert((slot, a.id), (bone, offset * at));
+        }
     }
 
     /// The sequence playing (the newest layer).
@@ -4668,6 +4695,7 @@ mod tests {
             actions: actions::Actions::default(),
             full_matrices: false,
             points: HashMap::new(),
+            held: HashMap::new(),
             spawn: None,
         }
     }
