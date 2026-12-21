@@ -28,6 +28,12 @@ client_functions:
   - FUN_140318300
   - FUN_140318540
   - FUN_1401c9800
+  - FUN_140315e90
+  - FUN_1403135b0
+  - FUN_140313a00
+  - FUN_140315e40
+  - FUN_140318930
+  - FUN_140318a40
 ---
 
 # M3 Particle Emitters and Ribbons
@@ -35,14 +41,17 @@ client_functions:
 Spell, impact and missile effects (`Art\FX\Model\...\*.m3`, the models `VisualEffect.modelAssetPath` and
 `Spell4ClientMissile` name, see [spell-visuals-and-beams.md](spell-visuals-and-beams.md)) carry their particles inside
 the `.m3`. This spec covers where they are in the file, how their fields are laid out, and how the client's CPU emitter
-spawns and moves its particles. How it draws them is still to be traced (§9).
+spawns, moves and draws its particles.
 
 ## 1. Shaders
 
 `FUN_1402eb270` (the M3 renderer's set-up) loads, next to `ModelVS` / `ModelPS`:
 
-- `Shaders\ParticleGPUVS.sho` (vertex) and `shaders\ParticlePS.sho` (pixel): particles. The name says the vertex
-  shader places the particles on the GPU (expanding each into a quad). **PROVISIONAL**: not yet disassembled.
+- `Shaders\ParticleGPUVS.sho` (vertex) and `shaders\ParticlePS.sho` (pixel): particles (§9). Each `.sho` names the
+  per-profile archives (`ParticleGPUVS.vs_4_0.sho`, 608 variants behind 2700 keys; `ParticlePS.ps_4_0.sho`, 2640
+  variants behind 5760 keys). They are STGT v3 archives like `ModelPS` (`ARCHITECTURE.md`): a `u64` variant count at
+  `+0x08`, the key count at `+0x18` and the `u32` key → variant map at `+0x20` (`+0x50`), and `(u64 size, u64 offset)`
+  per variant from `+0x50`, relative to the first `DXBC`.
 - `shaders\RibbonVS.sho` / `shaders\RibbonPS.sho`: ribbons (trails).
 
 ## 2. Where they are in the file
@@ -70,7 +79,11 @@ The model instance (`FUN_1402f39e0`) builds one object per effect record, kept i
 | `+0x02` | `u16` | `[unproven]`; `0xFFFF` in the samples (the renderer's default record sets it too) |
 | `+0x04` | `u32` | **type**: 0 = particle emitter (§4), 1 = ribbon (a `0x6B0`-byte object, constructor `FUN_14031ce90`) |
 | `+0x08` | `u32` | `[unproven]` mode; 2 turns on the wind (`+0x30`) and the ground snap (`+0x28`), and makes the follow term (`+0x7C`) relative (§7.3) |
-| `+0x1C` | `u32` | 0 = depth-sort the particles each frame (object `+0x430 = (rec+0x1C == 0)`) |
+| `+0x14` | `u32` | non-zero: the particles are **fogged** (pixel shader key, §9.3) |
+| `+0x18` | `u16` | **lighting**: 0 = unlit; 1 = lit per vertex by the scene's SH ambient and sun (§9.2); 2 `[unproven]` |
+| `+0x1C` | `u32` | **blend mode** (§9.3): 0 = alpha blend, depth-sorted each frame (object `+0x430 = (rec+0x1C == 0)`); 1 = multiply; 2 = additive; 3 = 2× multiply |
+| `+0x20` | `u32` | depth state: non-zero passes 1, zero 7 to the device (`[unproven]` meaning) |
+| `+0x24` | `u32` | passed to the device (vtable `+0x198`), `[unproven]` |
 | `+0x28` | `u32` | with `+0x08 == 2`: the emitter's origin is moved to the ground height under it (the world's height query, `FUN_140314d80`). **PROVISIONAL** |
 | `+0x30` | `f32` | **wind** influence: with `+0x08 == 2` (or emitter kind 2), the world's wind at the particle × this × dt is added to its velocity |
 | `+0x38` | track, `u16` values | `[unproven]` |
@@ -78,6 +91,7 @@ The model instance (`FUN_1402f39e0`) builds one object per effect record, kept i
 | `+0x68` | `u16` | **force mask**: bit *i* makes the particles feel force field *i* of slot `0x308` (§7.2) |
 | `+0x6C` | `u32` | non-zero: the particles **inherit the model's motion** (§7.3), with `+0x70` (`f32`, rate) and `+0x74` / `+0x78` (`f32`, the share kept at birth and at death) |
 | `+0x7C` | `u32` | non-zero: the particles **follow the emitter**, by a share from `+0x80` (birth) to `+0x84` (death), clamped at 0 |
+| `+0x88` | `f32` | **soft-particle distance**: a pixel fades out over this depth in front of the scene behind it (samples 0.1..1) |
 | `+0x90` | `i64` | offset of the **particle emitter** block (`0xED0` bytes, §5), or `-1` for none |
 | `+0x98` | `i64` | offset of the **ribbon** block (`0x4B0` bytes, `FUN_14030c3d0`), or `-1` for none |
 
@@ -107,17 +121,41 @@ current values (`FUN_1403146b0`) before it spawns.
 | Offset | Type | Meaning |
 |---|---|---|
 | `+0x00` | `u8` | **kind**: 0 = CPU emitter (`0x590`-byte object, constructor `FUN_140312ff0`); 1 = a second implementation (`0x5A0` bytes, `FUN_140319e40`), probably the GPU one `[unproven]`; 2 = CPU emitter of **environment particles** (§7.4) |
+| `+0x01` | `u8` | **quad orientation** (§9.2): 0 = facing the camera; 1 = flat in the world's horizontal plane; 2 = upright, turning about the vertical; 3 and 4 = in the emitter's plane `[unproven]` exact frames |
 | `+0x08` | `u16` | **spawn shape** (§6) |
 | `+0x0A` | `u16` | flags: 1 = spread a burst evenly over the shape (lines and discs) instead of at random; 2 = mesh spawning tests a bounding box; 4 = mesh spawning is limited to the geosets in `+0x0C..+0x18` |
 | `+0x0C..+0x18` | 4 × `u32` | geoset keys for flag 4 |
 | `+0x08..+0x5F` | | the shape's parameter sub-block (`FUN_14030ba20`), optional offsets (`-1` = none) at `+0x28`, `+0x30`, `+0x38`, `+0x40`, `+0x48`, `+0x50`, `+0x58`; each shape reads its own (§6) |
+| `+0x290`, `+0x7E0`, `+0x7F0..+0x7F8`, `+0x800` | `f32` | pixel shader constants (§9.3) used by variants not traced |
+| `+0x804` | `u16` | **rotation**: 0 = spin about the view axis only; 1, 2 = rotate about all three axes (§9.2) |
+| `+0x808..+0x84C` | 9 × (`f32` min, `f32` max) | **rotation ranges** (§9.1): angle, speed, acceleration for the Z axis (`+0x808`, `+0x810`, `+0x818`), X (`+0x820`, `+0x828`, `+0x830`) and Y (`+0x838`, `+0x840`, `+0x848`). Samples: angle `0..2π`, speed `±0.87` rad/s |
 | `+0x850` | `u32` | **kill axes**: bits 1, 2, 4 = X, Y, Z (§7.3) |
 | `+0x854` | `f32` | the kill axes' tolerance |
-| `+0x97C`, `+0x980`, `+0x982` | | read by `FUN_14032f8b0`, probably the texture sheet's frames `[unproven]` |
-| `+0x998` | `u32` | 2 = the five curve groups from `+0x99C` are used (§5.2) |
+| `+0x858` | `u8` | **pulse**: 1 = the size, 2 = the opacity follows a triangle wave between `+0x864` and `+0x868` (`f32`), period `randi(+0x85C, +0x860)` ms per particle |
+| `+0x978` | `u16` | **texture** (t0): index into the model's textures (instance `+0x420`, `0x18` each; header `+0x1C0` the count); out of range = none |
+| `+0x97C` | `f32` | `[unproven]` (sample `π/2`); read with `+0x980` / `+0x982` by `FUN_14032f8b0` |
+| `+0x980`, `+0x982` | `u16` | **flip U / V**: 1 = at random per particle; another non-zero value = always (pixel constant `−1`) |
+| `+0x984` | `u16` | **texture blend** (§9.3): 0 = none; 1 = blend from t0 to t1 over life through a dissolve map (t2); 2 = dissolve the alpha by t2 |
+| `+0x988` / `+0x98C` | `f32` | the blend's life range (age `0..1`) |
+| `+0x990` | `f32` | the blend's sharpness |
+| `+0x994`, `+0x996`, `+0x99A` | `u16` | textures t1, t2 and t4 (`0xFFFF` = none) |
+| `+0x998` | `u16` | 2 = the curve groups from `+0x99C` and `+0xD78` are read (§5.2); also part of both shader keys |
+| `+0xE70` / `+0xE74` | `u32` | **texture sheet**: first frame, `randi` per particle |
+| `+0xE78` | `u32` | ms per frame (at least 1) |
+| `+0xE7C` / `+0xE80` | `f32` | a frame's size in UV (samples `0.25 × 0.25`; `1 × 1` = no sheet) |
+| `+0xE84` | `u32` | log2 of the sheet's columns |
+| `+0xE8C` | `u32` | frame count |
 | `+0xEA4` / `+0xEA8`, `+0xEAC` / `+0xEB0` | `u32` | kind 2's re-spawn interval ranges (§7.4) |
 | `+0xEB8` | `u32` count, `+0xEC0` `i64` offset of that many `u16` | `[unproven]` |
-| `+0xEC8` | `u32` | flags: 1 = particles fly at the **target point**; 2 = the target point is the track `+0x278` (otherwise the emitter's origin); 8 and `0x80` turn on the curve groups at `+0x6E8` and `+0x86C` |
+| `+0xEC8` | `u32` | flags, below |
+
+`+0xEC8` flags: `0x1` particles fly at the **target point**; `0x2` the target point is the track `+0x278` (otherwise the
+emitter's origin); `0x4` lit particles take a spherical normal from the target point (otherwise one facing the
+camera), and a pixel shader key; `0x8` the pivot curve `+0x6E8` is used; `0x10` / `0x20` / `0x40` give the Z / X / Y
+rotation a random sign per particle; `0x80` **velocity-aligned** quads, with `0x200` and `0x400` choosing among four
+kinds (`FUN_140315e40`); `0x100` `[unproven]` (velocity variants); `0x800` the **texture sheet animates**; `0x1000` it
+loops (otherwise it holds the last frame); `0x2000..0x10000` random bits copied to the particle variations
+(`FUN_1403135b0`), `[unproven]` use.
 
 ### 5.1 Scalar tracks
 
@@ -153,13 +191,14 @@ frame. A curve is evaluated piecewise linearly over the points it has (`FUN_1403
 
 | Count | Values | Positions | Meaning |
 |---|---|---|---|
-| `+0x294` | `+0x298`, 2 × 5 × `u32` (stride `0x78`) | `+0x388` | **colour**: packed `0xAARRGGBB`-style, each byte `/ 255`, alpha forced to `0xFF` (`FUN_140318300`). Two sets, `[unproven]` why (two colours to pick between?) |
-| `+0x400` | `+0x408`, `u8` | `+0x480` | probably **opacity** `[unproven]` |
+| `+0x294` | `+0x298`, 2 × 5 × `u32` (stride `0x78`) | `+0x388` | **colour**: packed, each byte `/ 255`, alpha forced to `0xFF` (`FUN_140318300`). Two curves: each particle draws a random mix between them (§9.2) |
+| `+0x400` | `+0x408`, `u8` | `+0x480` | **opacity** |
 | `+0x4F8` | `+0x500`, `f16` | `+0x578` | **size** multiplier (the bounds use max(this) × max size) |
 | `+0x5F0` | `+0x5F8`, `f16` | `+0x670` | **speed** multiplier (§7.3) |
-| `+0x6E8` | `+0x6F0`, `f32` | `+0x768` | `[unproven]`; only with `+0xEC8 & 8` |
-| `+0x86C` | `+0x870`, `f16` | `+0x8E8` | `[unproven]`; only with `+0xEC8 & 0x80` |
-| `+0x99C`, `+0xA90`, `+0xB88`, `+0xC80`, `+0xD78` | `+0x9A0`, `+0xA98`, `+0xB90`, `+0xC88`, `+0xD80`, `f16` | `+0xA18`, `+0xB10`, `+0xC08`, `+0xD00`, `+0xDF8` | `[unproven]`; only with `+0x998 == 2` |
+| `+0x6E8` | `+0x6F0`, 2 × `f32` | `+0x768` | the quad's **pivot** in UV (`FUN_140318a40`); `(0.5, 0.5)`, the centre, without `+0xEC8 & 8` |
+| `+0x86C` | `+0x870`, `f16` | `+0x8E8` | the **stretch** of velocity-aligned quads (`+0xEC8 & 0x80`) |
+| `+0xD78` | `+0xD80`, `f16` | `+0xDF8` | sent to the vertex shader (`.w` beside the pivot), `[unproven]` use; read with `+0x998 == 2` |
+| `+0x99C`, `+0xA90`, `+0xB88`, `+0xC80` | `+0x9A0`, `+0xA98`, `+0xB90`, `+0xC88`, `f16` | `+0xA18`, `+0xB10`, `+0xC08`, `+0xD00` | `[unproven]`; read with `+0x998 == 2` |
 
 The emitter's bounding radius is `max(size curve) × max size` (`+0x248`).
 
@@ -196,11 +235,11 @@ matrix then takes it to world space.
 |---|---|---|
 | `+0x00` | 3 × `f32` | position (world) |
 | `+0x0C` | 3 × `f16` | velocity (`FUN_1401c9800` packs it) |
-| `+0x12` | | `[unproven]` |
+| `+0x12` | `f16` | padding of the velocity's fourth half (the vertex stream reads `+0x0C` as four halves) |
 | `+0x14` | `i16` | remaining life, ms |
 | `+0x16` | `i16` | total life, ms (`randi(lifetime)`) |
 | `+0x18` | `i16` | size × 255 (`min(rand(size min, size max), 127)`) |
-| `+0x1A` | `u16` | spawn counter (the emitter's running count) |
+| `+0x1A` | `u16` | spawn counter (the emitter's running count); `counter mod 32` picks the particle's **variation** (§9.1) |
 
 4. **Velocity at birth** (`FUN_14032da00`). `cone(v, a, b)` (`FUN_14032ca60`) tilts `v` by a random angle `rand(a, b)`
    and turns it by a random angle around `v` (`rand(0, 2π)`), keeping its length.
@@ -257,12 +296,94 @@ the camera. The emitter re-spawns its position at random on an interval (`randi(
 
 The CPU emitter's vtable (`0x140b64260`): slot 3 `FUN_1403133c0` sizes the particle array
 (`min(max particles, mean lifetime × mean burst / mean interval × 1.05, 1024)`); slot 6 the update (§7.1); slot 7
-`FUN_140315e90`, probably the draw (§9).
+the draw `FUN_140315e90` (§9).
 
-## 9. Not yet traced
+## 9. Drawing (`FUN_140315e90`)
 
-- The draw: `FUN_140315e90`, `ParticleGPUVS` / `ParticlePS` (per-vertex format, billboarding, texture sheet from
-  `FUN_14032f8b0`, blending, how the colour, opacity and size curves are applied).
+The CPU only moves the particles; the vertex shader builds each quad and evaluates the life curves. Nothing is drawn
+when there are no particles or the instance's opacity (`+0x20` / `+0x24` of the draw's parameters) is 0.
+
+- **Vertex streams.** Stream 0 is the particle array itself, one instance each (`0x1C` bytes, in depth order when
+  sorted): `POSITION` = the 3 × `f32` position, `NORMAL` = the 4 × `f16` at `+0x0C` (the velocity), `TEXCOORD0` =
+  4 × `i16` at `+0x14` (remaining life, total life, size × 255, spawn counter). Stream 1 is a shared buffer of 12-byte
+  vertices (renderer `+0x8B8`), `TEXCOORD1` = the quad corner's UV. One instanced draw: 4 vertices × particle count.
+- **Vertex shader key**: `((((A × 5 + V) × 2 + [+0x858 ≠ 0]) × 3 + +0x804) × 5 + +0x01) × 2 + [+0xEC8 & 0x800]`, with
+  `A = +0x998 × 3 + rec+0x18` and `V` the velocity kind (`FUN_140315e40`: 0 without `0x80`, else 1..4).
+- **Pixel shader key**: `rec+0x1C + 4 × (F + 2 × (P + 2 × (W + 2 × K)))`, with `F` = fog (`rec+0x14` and the scene
+  allows it), `P` a pass bit, `W` the water-depth bit, and
+  `K = 5 × (3 × ([+0xEC8 & 4] + 2 × (3 × [pass flags & 0x224] + +0x998)) + rec+0x18) + +0x984`.
+- **Textures**: t0 `+0x978`, t1 `+0x994`, t2 `+0x996`, t4 `+0x99A`; t11 the scene depth, t5 the fog colour (blend
+  mode 0), t6 the water depth.
+
+### 9.1 Per-particle variations
+
+The emitter keeps 32 random **variations** (`FUN_1403135b0`, built once; `FUN_140313a00` packs each into 4 vec4 of
+the vertex constants at `+0x2B0`). A particle uses variation `counter mod 32`.
+
+| Row | x | y | z | w |
+|---|---|---|---|---|
+| 0 | X angle `rand(+0x820, +0x824)` | Y angle `rand(+0x838, +0x83C)` | Z angle `rand(+0x808, +0x80C)` | colour mix `rand(0, 1)` |
+| 1 | X speed `rand(+0x828, +0x82C)` | Y speed `rand(+0x840, +0x844)` | Z speed `rand(+0x810, +0x814)` | first sheet frame `randi(+0xE70, +0xE74)` |
+| 2 | X acceleration `rand(+0x830, +0x834)` | Y acceleration `rand(+0x848, +0x84C)` | Z acceleration `rand(+0x818, +0x81C)` | pulse period `randi(+0x85C, +0x860)` ms |
+| 3 | U flip sign | V flip sign | `[unproven]` | `[unproven]` |
+
+The signs of the three axes' sets are flipped at random with `+0xEC8 & 0x10` (Z), `0x20` (X) and `0x40` (Y).
+
+### 9.2 Vertex shader (`ParticleGPUVS`, base variant)
+
+With `t` = the age in seconds and `a = (total − remaining) / total`:
+
+1. **Curves**: `a` (clamped to `0.999`) indexes the 10 samples the CPU baked at ages `0, 1/9, …, 1`
+   (`DAT_140af1490`), linearly between neighbours. They are opacity and size (from `+0x400`, `+0x4F8`), the speed
+   curve (`+0x5F0`, the CPU's), stretch (`+0x86C`), pivot (`+0x6E8`), the `+0xD78` value, the four `+0x998` curves,
+   and the two colour curves (vertex constants `+0xAB0` onward, 16 bytes a sample).
+2. **Rotation**: `angle = angle0 + speed × t + ½ × acceleration × t²` (Z only, or all three axes with `+0x804`).
+3. **Quad**: the particle's position goes to view space. The corner is offset by
+   `(pivot − corner UV) × scale × size × size curve` along the rotated axes. `scale` is the length of the
+   model matrix's first row. The axes depend on the orientation (`+0x01`): the view plane, the world's XZ plane, or
+   the emitter's frame. With velocity alignment the quad lies along the particle's velocity, stretched by the stretch
+   curve × speed.
+4. **Colour**: `lerp(colour A(a), colour B(a), colour mix)`; **alpha**: `opacity(a) × the effect's opacity`
+   (object `+0x418`, `+0x20`).
+5. **Pulse** (`+0x858`): `p = 1 − |2 × frac(age ms / period) − 1|`, `lerp(+0x864, +0x868, p)` multiplies the size (1) or
+   the alpha (2).
+6. **UV**: the corner UV goes through the emitter's UV transform (object `+0x440` / `+0x450`). It is flipped about 0.5
+   by the variation's signs and multiplied by the frame size (`+0xE7C`, `+0xE80`). With an animated sheet (`0x800`),
+   `frame = floor(age ms / +0xE78) + first frame`. That frame wraps by the frame count (with `0x1000`) or holds at the
+   last. Its column is `frame mod 2^+0xE84` and its row `floor(frame / 2^+0xE84)`, added before the frame-size scale.
+7. **Lighting** (`rec+0x18 = 1`): colour × (SH ambient (9 coefficients) + sun × `saturate(n · sun direction)`). The
+   normal is the unit vector from the target point to the vertex with `+0xEC8 & 4`, otherwise the view axis.
+
+### 9.3 Pixel shader (`ParticlePS`, base variants)
+
+`c = t0(uv) × vertex colour`. When the instance has a tint (instance `+0x100`, used when `+0x10C ≠ 0`), the tint
+times the effect's fade (object `+0x60`) multiplies `c.rgb`. With the tint's `w` set, `c.rgb` becomes the tint × the
+luminance `0.21 R + 0.72 G + 0.07 B`.
+
+- **Near fade**: `alpha ×= saturate(−z × k0 + k1)`, `(k0, k1) = (1, 0)` for normal emitters (gone within 1 unit of
+  the camera) and `(−1/3, 10/3)` for kind 2 (environment particles fade out from 7 to 10 units away).
+- **Soft particles**: `alpha ×= saturate((scene depth − particle depth) / rec+0x88)`.
+- **Fog** (with `F`): the distance and height fog factor `f` takes the colour toward what the blend mode leaves
+  unchanged, so fogged particles vanish:
+
+| `rec+0x1C` | Output `rgb` | Blend (read from the math, **PROVISIONAL**) |
+|---|---|---|
+| 0 | `lerp(c, fog colour (t5), f)`, alpha out | alpha blend, sorted |
+| 1 | `1 + a × (lerp(c, 1, f) − 1)` | multiply |
+| 2 | `c × (1 − f)`, alpha out | additive (`src × alpha + dst`) |
+| 3 | `0.5 + a × (lerp(c, 0.5, f) − 0.5)` | 2× multiply |
+
+- **Texture blend** (`+0x984`): `k = saturate((a − +0x988) / (+0x98C − +0x988) / t2)`, sharpened as
+  `saturate((k − 0.5) × +0x990 + 0.5)`. Mode 1 takes `lerp(t0, t1, k)` (dissolve map `t2.r`); mode 2 takes
+  `alpha × (1 − k)` (map `t2.a`).
+
+## 10. Not yet traced
+
+- The device's blend, depth and other state values behind `rec+0x1C`, `rec+0x20`, `rec+0x24` (vtable `+0x1D0`,
+  `+0x190`, `+0x198`).
+- The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the fog and
+  SH blocks (`FUN_140262d50`, `FUN_140262750`), the `0x100` flag and velocity kinds 2..4, lighting mode 2, the
+  `+0x998` curves, `+0xD78`, `+0x97C`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
 - Emitter kind 1 (`FUN_140319e40`).
 - The ribbon block (`0x4B0`) and `RibbonVS` / `RibbonPS`.
