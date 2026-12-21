@@ -10,18 +10,19 @@
 //!   a duration of 0 it plays once;
 //! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
 //!
-//! Its particles are tinted by `particleDiffuseColor` ([`tint`]).
+//! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s.
 //!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
-//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the attach modes (`stageFlags` 0x20 / 0x40), the
-//! turn of `VisualEffect.flags` 0x20 and the effect's fade are not applied; the rotation's order is X, Y, Z.
+//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20, the
+//! weapon points' offset (attachments 84, 85 and 187) and the effect's fade (the particle object's `+0x60`, whose
+//! writer was not found) are not applied; the rotation's order is X, Y, Z.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
-use openstar_lua::openstar_rules::spell_visual::ModelPlay;
+use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
@@ -257,17 +258,15 @@ impl SpellEffects {
         }
     }
 
-    /// Advance every effect by `dt` seconds and return their particles to draw. `attachment` is a unit's
-    /// attachment point in world space.
-    pub fn tick(&mut self, dt: f32, attachment: impl Fn(u32, u16) -> Option<Mat4>) -> Vec<ParticleDraw> {
+    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles to draw.
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> Vec<ParticleDraw> {
         while let Ok((path, fx)) = self.loaded.try_recv() {
             self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
         }
         let dt_ms = (dt * 1000.0).max(0.0);
         let models = &self.models;
         self.effects.retain_mut(|e| {
-            let point = attachment(e.play.unit, e.play.attachment);
-            let world = point.map(|p| place(p, &e.play));
+            let world = place(units, &e.play);
             if let Some(run) = &mut e.run {
                 // The unit is gone, and its effects with it.
                 let Some(world) = world else { return false };
@@ -303,22 +302,80 @@ fn tint(argb: u32) -> [f32; 4] {
     [r, g, b, a].map(|c| f32::from(c) / 255.0)
 }
 
-/// The effect model's placement at attachment point `point` (`FUN_14071cfe0`): turned by the effect's rotation and
-/// sized by its scale, and by the unit's size only with [`ModelPlay::unit_scale`]; then moved by the offset, along
-/// the world's axes or, with [`ModelPlay::offset_local`], along the placed model's own (turned and scaled).
-fn place(point: Mat4, play: &ModelPlay) -> Mat4 {
-    let point = if play.unit_scale {
-        point
-    } else {
-        let (_, rotation, translation) = point.to_scale_rotation_translation();
-        Mat4::from_rotation_translation(rotation, translation)
-    };
+/// What the effects ask of the units, as the scene last posed them.
+pub trait FxUnits {
+    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space; `None` for a unit not drawn or a model
+    /// without that point.
+    fn attachment(&self, unit: u32, id: u16) -> Option<Mat4>;
+    /// Where `unit` stands (unit `+0x1230`).
+    fn position(&self, unit: u32) -> Option<Vec3>;
+    /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
+    /// (`FUN_14071cfe0`; [`crate::entities::Entities::reach`]).
+    fn reach(&self, unit: u32) -> f32;
+}
+
+/// The effect model's place in the world (`FUN_14071cfe0`), `None` while its unit's point is not there.
+///
+/// The client sets the model's matrix relative to the attachment point. By default it is the point itself, turned
+/// by the effect's rotation and sized by its scale. With [`ModelPlay::face_target`] it stands at the point's
+/// position facing the cast's target instead, and with an attach mode at the point's position moved by the unit's
+/// reach toward or away from the other unit's point, facing that point with [`ModelPlay::aim`]; such a frame is
+/// built in the world and brought into the point's by its inverse (`FUN_1401afc20`). Without
+/// [`ModelPlay::unit_scale`] the point's scale is divided out, so the model keeps its own size; with it, a world
+/// frame is scaled by the unit's size about the point. The offset is then added in the point's frame, so along its
+/// axes and by the unit's size, or with [`ModelPlay::offset_local`] along the model's own turned and scaled axes.
+fn place(units: &impl FxUnits, play: &ModelPlay) -> Option<Mat4> {
+    let point = units.attachment(play.unit, play.attachment)?;
+    Some(place_at(point, frame(units, play, point), play))
+}
+
+/// The world frame [`place`] puts the model in instead of its point, `None` to keep the point.
+fn frame(units: &impl FxUnits, play: &ModelPlay, point: Mat4) -> Option<Mat4> {
+    let at = point.w_axis.truncate();
+    match play.attach {
+        // Stage flag 0x400 (record `[0x3a]`) with the cast's target (`cast + 0x158`).
+        Attach::Point => facing(at, units.position(play.target).filter(|_| play.face_target && play.target != 0)?),
+        Attach::Toward | Attach::Away => {
+            let other = units.attachment(play.other, play.other_attachment).filter(|_| play.other != 0)?;
+            let other = other.w_axis.truncate();
+            let step = (at - other).normalize_or_zero() * units.reach(play.unit);
+            let at = if play.attach == Attach::Toward { at - step } else { at + step };
+            let aimed = facing(at, other).filter(|_| play.aim);
+            Some(aimed.unwrap_or_else(|| Mat4::from_translation(at)))
+        }
+    }
+}
+
+/// A frame at `at` with its +Z toward `toward` and its +X level, `None` when `toward` is straight above or below.
+fn facing(at: Vec3, toward: Vec3) -> Option<Mat4> {
+    let d = toward - at;
+    if d.x.abs() <= 1e-5 && d.z.abs() <= 1e-5 {
+        return None;
+    }
+    let z = d.normalize();
+    let x = Vec3::Y.cross(z).normalize();
+    let y = z.cross(x);
+    Some(Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), at.extend(1.0)))
+}
+
+/// [`place`] at attachment point `point`, in `frame` when there is one.
+fn place_at(point: Mat4, frame: Option<Mat4>, play: &ModelPlay) -> Mat4 {
     let [x, y, z] = play.rotation.map(f32::to_radians);
     let rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
     let scale = if play.scale > 0.0 { play.scale } else { 1.0 };
-    let mut world = point * Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, Vec3::ZERO);
+    let own = Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, Vec3::ZERO);
+    let size = point.x_axis.truncate().length();
+    let mut world = match frame {
+        None if play.unit_scale || size <= 0.0 => point * own,
+        None => point * Mat4::from_scale(Vec3::splat(1.0 / size)) * own,
+        Some(frame) if play.unit_scale => {
+            let at = point.w_axis.truncate();
+            Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_translation(-at) * frame * own
+        }
+        Some(frame) => frame * own,
+    };
     let offset = Vec3::from(play.offset);
-    let offset = if play.offset_local { world.transform_vector3(offset) } else { offset };
+    let offset = if play.offset_local { world.transform_vector3(offset) } else { point.transform_vector3(offset) };
     world.w_axis += offset.extend(0.0);
     world
 }
@@ -394,30 +451,109 @@ mod tests {
             unit_scale: false,
             offset: [0.0; 3],
             offset_local: false,
+            attach: Attach::Point,
+            aim: false,
+            face_target: false,
+            other: 0,
+            other_attachment: 0,
+            target: 0,
             tint: 0,
         }
     }
 
+    /// Unit 1 with point 180 at (1, 2, 3) at size 3, unit 2 standing at (1, 0, 10) with point 5 a metre up, and a
+    /// reach of 2.
+    struct Two;
+
+    impl FxUnits for Two {
+        fn attachment(&self, unit: u32, id: u16) -> Option<Mat4> {
+            match (unit, id) {
+                (1, 180) => Some(Mat4::from_scale_rotation_translation(
+                    Vec3::splat(3.0),
+                    Quat::IDENTITY,
+                    Vec3::new(1.0, 2.0, 3.0),
+                )),
+                (2, 5) => Some(Mat4::from_translation(Vec3::new(1.0, 1.0, 10.0))),
+                _ => None,
+            }
+        }
+        fn position(&self, unit: u32) -> Option<Vec3> {
+            (unit == 2).then_some(Vec3::new(1.0, 0.0, 10.0))
+        }
+        fn reach(&self, _: u32) -> f32 {
+            2.0
+        }
+    }
+
+    fn at(m: Mat4) -> Vec3 {
+        m.w_axis.truncate()
+    }
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-4
+    }
+
     #[test]
     fn an_effect_drops_the_units_size_unless_asked() {
-        let point = Mat4::from_scale_rotation_translation(Vec3::splat(3.0), Quat::IDENTITY, Vec3::new(1.0, 2.0, 3.0));
-        let placed = place(point, &play(None));
+        let point = Two.attachment(1, 180).unwrap();
+        let placed = place_at(point, None, &play(None));
         assert!((placed.x_axis.truncate().length() - 2.0).abs() < 1e-5);
         assert!((placed.w_axis.truncate() - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
         // Turned 90° about Y: its +x points along −z.
         assert!((placed.x_axis.truncate().normalize() - Vec3::NEG_Z).length() < 1e-5);
-        let kept = place(point, &ModelPlay { unit_scale: true, ..play(None) });
+        let kept = place_at(point, None, &ModelPlay { unit_scale: true, ..play(None) });
         assert!((kept.x_axis.truncate().length() - 6.0).abs() < 1e-4);
     }
 
     #[test]
-    fn the_offset_is_along_the_world_or_the_models_axes() {
-        let point = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
-        let world = place(point, &ModelPlay { offset: [1.0, 0.0, 0.0], ..play(None) });
-        assert!((world.w_axis.truncate() - Vec3::new(2.0, 2.0, 3.0)).length() < 1e-5);
-        // Along the model's +x, turned to −z and scaled by 2.
-        let local = place(point, &ModelPlay { offset: [1.0, 0.0, 0.0], offset_local: true, ..play(None) });
-        assert!((local.w_axis.truncate() - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-5);
+    fn the_offset_is_along_the_point_or_the_models_axes() {
+        // Along the point's +x, at its size of 3.
+        let world = place(&Two, &ModelPlay { offset: [1.0, 0.0, 0.0], ..play(None) }).unwrap();
+        assert!(close(at(world), Vec3::new(4.0, 2.0, 3.0)));
+        // Along the model's +x, turned to −z and scaled by 2, the unit's size divided out.
+        let local = place(&Two, &ModelPlay { offset: [1.0, 0.0, 0.0], offset_local: true, ..play(None) }).unwrap();
+        assert!(close(at(local), Vec3::new(1.0, 2.0, 1.0)));
+    }
+
+    #[test]
+    fn an_attach_mode_stands_off_toward_or_away_from_the_other_point() {
+        let mode = |attach, aim| ModelPlay {
+            attach,
+            aim,
+            other: 2,
+            other_attachment: 5,
+            rotation: [0.0; 3],
+            scale: 1.0,
+            ..play(None)
+        };
+        // From (1, 2, 3) toward (1, 1, 10), 2 along the way.
+        let dir = (Vec3::new(1.0, 1.0, 10.0) - Vec3::new(1.0, 2.0, 3.0)).normalize();
+        let toward = place(&Two, &mode(Attach::Toward, false)).unwrap();
+        assert!(close(at(toward), Vec3::new(1.0, 2.0, 3.0) + dir * 2.0));
+        // Not turned with the point, nor sized by it.
+        assert!(close(toward.x_axis.truncate(), Vec3::X));
+        let away = place(&Two, &mode(Attach::Away, true)).unwrap();
+        assert!(close(at(away), Vec3::new(1.0, 2.0, 3.0) - dir * 2.0));
+        // Aimed: its +Z at the other point, its +X level.
+        let to_other = (Vec3::new(1.0, 1.0, 10.0) - at(away)).normalize();
+        assert!(close(away.z_axis.truncate(), to_other));
+        assert!(away.x_axis.y.abs() < 1e-5);
+        // Without the other unit's point, it stays at its own.
+        let lost = place(&Two, &ModelPlay { other_attachment: 6, ..mode(Attach::Toward, false) }).unwrap();
+        assert!(close(at(lost), Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    #[test]
+    fn a_turn_to_the_target_faces_where_it_stands() {
+        let play = ModelPlay { face_target: true, target: 2, rotation: [0.0; 3], scale: 1.0, ..play(None) };
+        let placed = place(&Two, &play).unwrap();
+        let d = Vec3::new(1.0, 0.0, 10.0) - Vec3::new(1.0, 2.0, 3.0);
+        assert!(close(placed.z_axis.truncate(), d.normalize()));
+        assert!(close(at(placed), Vec3::new(1.0, 2.0, 3.0)));
+        // With the unit's size, scaled by it about the point.
+        let sized = place(&Two, &ModelPlay { unit_scale: true, ..play }).unwrap();
+        assert!((sized.z_axis.truncate().length() - 3.0).abs() < 1e-4);
+        assert!(close(at(sized), Vec3::new(1.0, 2.0, 3.0)));
     }
 
     #[test]

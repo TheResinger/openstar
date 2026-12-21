@@ -425,7 +425,8 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
 ### 9.3 Pixel shader (`ParticlePS`, base variants)
 
 `c = t0(uv) × vertex colour`. The draw (`FUN_140315e90`) sets constant `cb0[20]` to the instance's tint (instance
-`+0x100..0x10C`) when its `w` (`+0x10C`) is not 0, else to (1, 1, 1, 0), times the effect's fade (object `+0x60`).
+`+0x100..0x10C`) when its `w` (`+0x10C`) is not 0, else to (1, 1, 1, 0), times the effect's fade (object `+0x60`, zeroed by
+the base constructor `FUN_14032f450`; its writer `[unproven]`, not found: not applied).
 With `cb0[20].w ≠ 0`, `c.rgb` becomes the luminance `0.21 R + 0.72 G + 0.07 B` × `cb0[20].rgb`; else `c.rgb` is
 multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes its tint from
 `VisualEffect.particleDiffuseColor` (`spec/rules/spell-animation.md` §5).

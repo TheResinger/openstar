@@ -427,6 +427,26 @@ impl cast_anim::Stage for WorldStage<'_> {
     }
 }
 
+/// The units as the spell effects see them: their points as the scene last posed them.
+struct FxStage<'a> {
+    stage: &'a WorldStage<'a>,
+    scene: &'a crate::scene::Scene,
+}
+
+impl crate::spell_fx::FxUnits for FxStage<'_> {
+    fn attachment(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id)
+    }
+    fn position(&self, unit: u32) -> Option<Vec3> {
+        cast_anim::Stage::place(self.stage, unit).map(|(at, _)| at)
+    }
+    fn reach(&self, unit: u32) -> f32 {
+        // The player's figure is drawn from its race, at its own size.
+        let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
+        other.unwrap_or(crate::telegraph::HIT_RADIUS)
+    }
+}
+
 /// The session as [`CastAnimations`] sees it.
 struct WorldStage<'a> {
     entities: &'a Entities,
@@ -850,7 +870,7 @@ impl WorldSession {
             let effects = self.casts.take_effects();
             self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
             if !self.loading {
-                let mut particles = self.spell_fx.tick(dt, |unit, id| scene.unit_attachment(unit, player, id));
+                let mut particles = self.spell_fx.tick(dt, &FxStage { stage: &stage, scene });
                 if let Some((fx, height)) = self.fx.as_mut() {
                     let at = self.position + Vec3::Y * *height;
                     fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));

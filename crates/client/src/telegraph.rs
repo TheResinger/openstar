@@ -37,7 +37,7 @@ const TELEGRAPH_DAMAGE: &str = "ClientData://DB/TelegraphDamage.tbl";
 const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 
 /// `Race.tbl` `hitRadius`, the same for every race.
-const HIT_RADIUS: f32 = 1.2;
+pub const HIT_RADIUS: f32 = 1.2;
 /// `Units::disposition`'s friendly, and the unit kinds that are players (a player and its ghost).
 const FRIENDLY: u32 = 2;
 const PLAYER_KINDS: [u32; 2] = [20, 23];

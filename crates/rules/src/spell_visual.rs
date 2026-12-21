@@ -38,9 +38,17 @@ const STAGE_ONLY_CRITICAL: u32 = 0x2;
 const STAGE_ALWAYS_ON_TARGET: u32 = 0x200;
 /// `Spell4Visual.stageFlags`: only for the local player's casts.
 const STAGE_LOCAL_ONLY: u32 = 0x4000;
-/// `Spell4Visual.stageFlags`: an effect model's offset is along the model's own axes, not the world's
+/// `Spell4Visual.stageFlags`: an effect model's offset is along the model's own axes, not the attachment point's
 /// (`FUN_14054eb60`, record `[0xd]`; `FUN_14071cfe0`).
 const STAGE_OFFSET_LOCAL: u32 = 0x2000;
+/// `Spell4Visual.stageFlags`: an effect model's attach modes (record `+0xec`, `FUN_140543630`): stood off its point
+/// toward the other unit's point (0x20, which wins) or away from it (0x40).
+const STAGE_ATTACH_TOWARD: u32 = 0x20;
+const STAGE_ATTACH_AWAY: u32 = 0x40;
+/// `Spell4Visual.stageFlags`: with an attach mode, the model turns to face the other unit's point (record `[0x39]`).
+const STAGE_AIM: u32 = 0x80;
+/// `Spell4Visual.stageFlags`: without one, the model turns to face the cast's target (record `[0x3a]`).
+const STAGE_FACE_TARGET: u32 = 0x400;
 
 /// The stages of a cast, as `FUN_140542e20` counts them.
 const STAGE_START: u32 = 1;
@@ -54,9 +62,9 @@ pub const SEQ_WOUND_L2R: u16 = 1473;
 /// `VisualEffect.visualType`: a sequence on the unit, an effect model on one of its attachment points.
 const TYPE_SEQUENCE: u32 = 0;
 const TYPE_MODEL: u32 = 5;
-/// `VisualEffect.flags`: the effect model takes the size of the unit it is attached to (`FUN_14054e9f0`, record
-/// `[0xe]`; `FUN_14071cfe0`).
-const EFFECT_UNIT_SCALE: u32 = 0x10;
+/// `VisualEffect.flags`: the effect model keeps its own size whatever the size of the unit it is attached to; without
+/// it, it takes the unit's (`FUN_14054eb60`, record `[0xe]`; `FUN_14071cfe0`).
+const EFFECT_OWN_SIZE: u32 = 0x10;
 
 /// A `VisualEffect` row of type 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -113,6 +121,8 @@ struct VisualRow {
     /// `modelOffsetX/Y/Z` and `modelScale`, for an effect model (`FUN_1405620a0`).
     offset: [f32; 3],
     scale: f32,
+    /// `modelAttachmentIdCaster`: the other unit's point an attach mode works from.
+    other_attachment: u16,
     effect: Effect,
 }
 
@@ -158,16 +168,41 @@ pub struct ModelPlay {
     pub scale: f32,
     /// `modelRotationX/Y/Z`, degrees: `FUN_1405620a0` turns them into radians.
     pub rotation: [f32; 3],
-    /// Whether it takes the unit's size ([`EFFECT_UNIT_SCALE`]).
+    /// Whether it takes the unit's size: without [`EFFECT_OWN_SIZE`].
     pub unit_scale: bool,
     /// The `Spell4Visual` row's `modelOffsetX/Y/Z`, added to the model's place.
     pub offset: [f32; 3],
     /// Whether [`offset`](Self::offset) is along the model's own turned and scaled axes ([`STAGE_OFFSET_LOCAL`])
-    /// rather than the world's.
+    /// rather than the attachment point's.
     pub offset_local: bool,
+    /// How the model stands at its point (`stageFlags` 0x20 / 0x40).
+    pub attach: Attach,
+    /// With an attach mode, whether it faces the other unit's point ([`STAGE_AIM`]); without one, whether it faces
+    /// the cast's target ([`STAGE_FACE_TARGET`]).
+    pub aim: bool,
+    pub face_target: bool,
+    /// The other unit (`FUN_140543630`'s seventh argument): the caster, for what plays on a target; 0 for what
+    /// plays on the caster.
+    pub other: u32,
+    /// `modelAttachmentIdCaster`: the other unit's point.
+    pub other_attachment: u16,
+    /// The cast's target (`cast + 0x158`).
+    pub target: u32,
     /// `particleDiffuseColor`, `0xAARRGGBB`: with a zero alpha byte the particles keep their colours, else they
     /// are drawn grey and tinted (`FUN_14071cc50`; spec `particles.md` §9.3).
     pub tint: u32,
+}
+
+/// How an effect model stands at its unit's point (`FUN_14071cfe0`, record `+0xec`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Attach {
+    /// At the point, turned with it.
+    #[default]
+    Point,
+    /// At the point's position, moved by the unit's reach toward the other unit's point (1) or away from it (2), and
+    /// not turned with the point.
+    Toward,
+    Away,
 }
 
 /// What a cast plays on one unit.
@@ -283,6 +318,7 @@ impl SpellVisuals {
         let prerequisite = column(v, "prerequisiteId")?;
         let offset = [column(v, "modelOffsetX")?, column(v, "modelOffsetY")?, column(v, "modelOffsetZ")?];
         let scale = column(v, "modelScale")?;
+        let other_attachment = column(v, "modelAttachmentIdCaster")?;
         let rows: HashMap<u32, VisualRow> = (0..v.row_count)
             .filter(|&r| v.u32(r, prerequisite) == 0)
             .filter_map(|r| {
@@ -295,6 +331,7 @@ impl SpellVisuals {
                     phases: v.u32(r, phases),
                     offset: offset.map(|c| v.f32(r, c)),
                     scale: v.f32(r, scale),
+                    other_attachment: v.u32(r, other_attachment) as u16,
                     effect: effects.get(&v.u32(r, effect))?.clone(),
                 };
                 Some((v.u32(r, id), row))
@@ -357,10 +394,19 @@ impl SpellVisuals {
         primary.sequences.into_iter().rev().find(|&id| id != 0)
     }
 
-    /// The play of `effect` on `unit` (`FUN_140543630`).
-    fn play(&self, cast: &VisualCast, effect: &Effect, unit: u32, stage: u32, row: Option<&VisualRow>) -> VisualPlay {
+    /// The play of `effect` on `unit` (`FUN_140543630`); `other` is the other unit an effect model's attach mode
+    /// works from.
+    fn play(
+        &self,
+        cast: &VisualCast,
+        effect: &Effect,
+        (unit, other): (u32, u32),
+        stage: u32,
+        row: Option<&VisualRow>,
+    ) -> VisualPlay {
         let delay_ms = effect.start_delay_ms() + row.map_or(0, |r| r.pre_delay_ms);
         let event = row.map_or(0, |r| r.event);
+        let flags = row.map_or(0, |r| r.stage_flags);
         match effect {
             Effect::Sequence(e) => VisualPlay::Sequence(self.sequence_play(cast, e, unit, stage, delay_ms, event)),
             // Type 5 (`FUN_14054e950`): the duration is normalised by `FUN_140719ef0`, -1 or the persistent flag
@@ -377,9 +423,21 @@ impl SpellVisuals {
                 duration_ms: (e.flags & EFFECT_PERSISTENT == 0 && e.duration_ms != -1).then_some(e.duration_ms as u32),
                 scale: e.scale * row.map_or(1.0, |r| r.scale),
                 rotation: e.rotation,
-                unit_scale: e.flags & EFFECT_UNIT_SCALE != 0,
+                unit_scale: e.flags & EFFECT_OWN_SIZE == 0,
                 offset: row.map_or([0.0; 3], |r| r.offset),
-                offset_local: row.is_some_and(|r| r.stage_flags & STAGE_OFFSET_LOCAL != 0),
+                offset_local: flags & STAGE_OFFSET_LOCAL != 0,
+                attach: if flags & STAGE_ATTACH_TOWARD != 0 {
+                    Attach::Toward
+                } else if flags & STAGE_ATTACH_AWAY != 0 {
+                    Attach::Away
+                } else {
+                    Attach::Point
+                },
+                aim: flags & STAGE_AIM != 0,
+                face_target: flags & STAGE_FACE_TARGET != 0,
+                other,
+                other_attachment: row.map_or(0, |r| r.other_attachment),
+                target: cast.target,
                 tint: e.tint,
             }),
         }
@@ -423,13 +481,14 @@ impl SpellVisuals {
         let Some(group) = self.group(cast.spell4_id) else { return Vec::new() };
         let mut plays = Vec::new();
         if let Some(effect) = &group.primary {
-            plays.push(self.play(cast, effect, cast.caster, STAGE_START, None));
+            plays.push(self.play(cast, effect, (cast.caster, 0), STAGE_START, None));
         }
         let target = if spell.is_self() { cast.caster } else { cast.target };
         for row in group.rows.iter().filter(|r| r.stage == STAGE_START && r.shown(cast)) {
-            for (bit, unit) in [(1, cast.caster), (2, target)] {
+            // What plays on the target works from the caster (`FUN_140540c10`).
+            for (bit, unit, other) in [(1, cast.caster, 0), (2, target, cast.caster)] {
                 if row.on & bit != 0 && unit != 0 {
-                    plays.push(self.play(cast, &row.effect, unit, STAGE_START, Some(row)));
+                    plays.push(self.play(cast, &row.effect, (unit, other), STAGE_START, Some(row)));
                 }
             }
         }
@@ -469,7 +528,7 @@ impl SpellVisuals {
         let mut plays = Vec::new();
         for row in rows.iter().filter(|r| in_stage(r, stage)) {
             if row.on & 1 != 0 {
-                plays.push(self.play(cast, &row.effect, cast.caster, stage, Some(row)));
+                plays.push(self.play(cast, &row.effect, (cast.caster, 0), stage, Some(row)));
             }
             if row.on & 2 != 0 {
                 let unit = if spell.is_self() {
@@ -480,14 +539,14 @@ impl SpellVisuals {
                     0
                 };
                 if unit != 0 {
-                    plays.push(self.play(cast, &row.effect, unit, stage, Some(row)));
+                    plays.push(self.play(cast, &row.effect, (unit, cast.caster), stage, Some(row)));
                 }
             }
         }
         for t in targets.iter().filter(|t| t.flags & 4 != 0) {
             let stage = stage_of(t.hit_kind == 1);
             for row in rows.iter().filter(|r| r.on & 4 != 0 && in_stage(r, stage)) {
-                plays.push(self.play(cast, &row.effect, t.unit, stage, Some(row)));
+                plays.push(self.play(cast, &row.effect, (t.unit, cast.caster), stage, Some(row)));
             }
         }
         plays
@@ -692,18 +751,22 @@ mod tests {
         );
         let mut columns: Vec<(&str, ColType)> = [
             "ID", "targetTypeFlags", "stageType", "stageFlags", "visualEffectId", "modelEventIdDelay",
-            "preDelayTimeMs", "phaseFlags", "prerequisiteId",
+            "preDelayTimeMs", "phaseFlags", "prerequisiteId", "modelAttachmentIdCaster",
         ]
         .iter()
         .map(|&n| (n, ColType::U32))
         .collect();
         columns.extend(["modelOffsetX", "modelOffsetY", "modelOffsetZ", "modelScale"].map(|n| (n, ColType::F32)));
-        let row = |v: [u32; 9], offset: [f32; 3], scale: f32| {
+        let row = |v: [u32; 10], offset: [f32; 3], scale: f32| {
             let mut cells: Vec<Cell> = v.iter().map(|&v| Cell::W(v)).collect();
             cells.extend([offset[0], offset[1], offset[2], scale].map(|f| Cell::W(f.to_bits())));
             cells
         };
-        let plain = |v: [u32; 9]| row(v, [0.0; 3], 1.0);
+        let plain = |v: [u32; 9]| {
+            let mut all = [0; 10];
+            all[..9].copy_from_slice(&v);
+            row(all, [0.0; 3], 1.0)
+        };
         let visual = typed_tbl(
             "Spell4Visual",
             &columns,
@@ -714,7 +777,7 @@ mod tests {
                 plain([23, 1, 2, 0, 14, 0, 0, 1, 0]),
                 plain([24, 1, 1, 0, 15, 0, 0, 1, 0]),
                 plain([25, 1, 2, 0x4000, 11, 0, 0, 2, 0]),
-                row([26, 2, 1, 0x2000, 16, 0, 30, 1, 0], [0.0, 0.5, 0.0], 2.0),
+                row([26, 2, 1, 0x20A0, 16, 0, 30, 1, 0, 2], [0.0, 0.5, 0.0], 2.0),
                 plain([27, 2, 1, 0, 17, 0, 0, 1, 0]),
             ],
         );
@@ -766,8 +829,8 @@ mod tests {
         assert_eq!(p.priority, 15);
         assert_eq!(v.event_sequence(1), Some(102));
         assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }).is_empty());
-        // The shield goes on the target and stays until the cast ends, the unit's size and all, at both rows'
-        // scales and the visual row's offset along its own axes.
+        // The shield goes on the target and stays until the cast ends, at its own size and both rows' scales, the
+        // visual row's offset along its own axes, stood off toward the caster's point 2 and facing it.
         let models: Vec<&ModelPlay> = all.iter().filter_map(|p| if let VisualPlay::Model(m) = p { Some(m) } else { None }).collect();
         let shield = ModelPlay {
             unit: 8,
@@ -779,9 +842,15 @@ mod tests {
             duration_ms: None,
             scale: 2.4,
             rotation: [90.0, 0.0, 0.0],
-            unit_scale: true,
+            unit_scale: false,
             offset: [0.0, 0.5, 0.0],
             offset_local: true,
+            attach: Attach::Toward,
+            aim: true,
+            face_target: false,
+            other: 7,
+            other_attachment: 2,
+            target: 8,
             tint: 0xFF00_FF00,
         };
         assert_eq!(models, [&shield]);

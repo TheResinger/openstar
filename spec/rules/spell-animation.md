@@ -37,6 +37,8 @@ client_functions:
   - FUN_14071c4e0
   - FUN_14071c730
   - FUN_14071c2e0
+  - FUN_1401afc20
+  - FUN_14047a940
 ---
 
 # Spell animations
@@ -128,7 +130,7 @@ The record is filled from the merged visual that `FUN_1405620a0` builds once per
 | `[0]` | `startDelay` with `Spell4Visual.modelEventIdDelay` (`FUN_140542e70`); how `preDelayTimeMs` enters `[unproven]` | delay |
 | `[1]`, `[3]` | `duration`; `flags & 0x4` or `duration == -1` | how long; kept until the cast ends (`FUN_140719ef0` keeps the two in step) |
 | `[0xd]` | `Spell4Visual.stageFlags & 0x2000` (`FUN_14054eb60`) | the offset is along the model's own axes |
-| `[0xe]` | `flags & 0x10` | the effect takes the unit's size |
+| `[0xe]` | `flags & 0x10` | the effect keeps its own size (below) |
 | `[0xf]` | `flags & 0x20` | a further turn about one axis `[unproven]` meaning |
 | `+0x98` | `modelAssetPath` | the model; none, no effect (`FUN_14071c0b0`) |
 | `+0xa0` | `modelScale` × `Spell4Visual.modelScale` | the model's size at the point |
@@ -137,17 +139,37 @@ The record is filled from the merged visual that `FUN_1405620a0` builds once per
 | `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
 | `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | |
 | `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
-| `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags` bits 7 and 10 | |
-| `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | an attach mode `[unproven]` meaning |
-| `+0xf8` | `Spell4Visual.modelAttachmentIdCaster` | |
+| `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags & 0x80`, `& 0x400` | an attach mode's model faces the other point; mode 0 faces the cast's target |
+| `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | the attach mode: toward, away from the other unit |
+| `+0xf0`, `+0xf4` | the other unit (`FUN_140543630`'s 7th argument: 0 on the caster, the caster on a target); the cast's target (`cast + 0x158`) | |
+| `+0xf8` | `Spell4Visual.modelAttachmentIdCaster` | the other unit's point |
 | `+0xfc` | `particleDiffuseColor` | the instance's tint (below) |
 
 **Placement** (`FUN_14071cd50`, `FUN_14071cfe0`): the unit's model must have the attachment point, or the effect is
-dropped. The matrix is the scale (times `obj + 0x240` when that is not 0, `[unproven]` source) and the three rotations,
-at the point. Without flag 0x10 the attachment matrix's scale is divided out, so the effect keeps its own size on any
-unit. The offset is then added to the matrix's translation: as it is (along the world's axes), or with `[0xd]` through
-the matrix's three axes, so along the model's turned and scaled own. **PROVISIONAL**: the rotations are applied X, Y,
-Z.
+dropped. The model's matrix is set relative to the point's (A). It starts as a frame F, then takes the scale (times
+`obj + 0x240` when that is not 0, `[unproven]` source) and the three rotations, then the offset. F is:
+
+- by default the point itself;
+- with mode 0, `0x400` and a target unit standing (`unit + 0x1230`) apart from the point's position P in x or z by more
+  than 1e-5: a world frame at P with +Z = normalize(target − P), +X = normalize(up × Z), +Y = Z × X;
+- with mode 1 or 2, the other unit's model having point `+0xf8` at Q: a world frame at T = P ∓ n·D, n =
+  normalize(P − Q) (− toward, mode 1; + away, mode 2), facing Q as above with `0x80` (when T and Q differ in x or z),
+  else unturned. D is the unit's hit radius R times its size (`unit + 0x12c4`): R is `Creature2DisplayInfo.hitRadius`
+  times the model's scale (`FUN_14047a940`) for a unit with a display (`unit + 0xd08`), else `Race.hitRadius`.
+  Without the other unit or its point, F is the point.
+
+A world frame is brought into the point's by A's inverse (`FUN_1401afc20`, a full 4×4 inverse). The point's scale s
+then decides the size: by default (flag 0x10 clear) the model takes the unit's size, the point's own scale on the
+point, and a world frame is scaled by s about P; with flag 0x10 the point's scale is divided out and a world frame is
+left as it is, so the effect keeps its own size on any unit. The offset is added last, in the point's frame, so along
+its axes at the unit's size, or with `[0xd]` through the model's matrix, so along its turned and scaled own axes.
+
+**PROVISIONAL**: the rotations are applied X, Y, Z; the unit's size at `+0x12c4` is taken to be its model's. Not
+applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
+187), which reads the unit's weapon item.
+
+**Fade**: the particle draw multiplies the tint by the particle object's `+0x60` (`spec/rules/particles.md` §9.3),
+which its base constructor (`FUN_14032f450`) zeroes; what writes it, and so how an effect fades, was not found.
 
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable
@@ -178,7 +200,7 @@ the end):
 
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
   burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
-  along the world's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
+  along the point's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
 
 Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

@@ -108,6 +108,8 @@ pub struct DisplayTables {
     pub item_types: HashMap<u32, u32>,
     /// `Creature2DisplayInfo` `walkLand` / `runLand` by id.
     pub land_speeds: HashMap<u32, (f32, f32)>,
+    /// `Creature2DisplayInfo.hitRadius` by id.
+    pub hit_radii: HashMap<u32, f32>,
 }
 
 /// One unit to draw this frame.
@@ -139,6 +141,9 @@ impl DisplayTables {
             let rig = crate::units::columns(&t, DISPLAY_INFO, ["raceId", "sex"]);
             if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkLand", "runLand"]) {
                 out.land_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
+            }
+            if let Some([id, radius]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "hitRadius"]) {
+                out.hit_radii = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, radius))).collect();
             }
             if let Some([id, path, scale]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "assetPath", "scale"]) {
                 for r in 0..t.row_count {
@@ -232,6 +237,22 @@ impl DisplayTables {
         }
         let scale = display.map_or(1.0, |d| d.scale) * self.creature_scales.get(&e.creature_id).copied().unwrap_or(1.0);
         Some((Appearance { race, sex, visuals: slots.into_values().collect() }, scale))
+    }
+
+    /// How far an attach mode stands a spell effect off a unit of `creature_id` with `display_id` (`FUN_14071cfe0`):
+    /// the display's `hitRadius` at the unit's size (`FUN_14047a940`), times the unit's size again (unit `+0x12c4`),
+    /// or the race's hit radius times its size for a unit with no display.
+    ///
+    /// **PROVISIONAL**: the unit's own size at `+0x12c4` is taken to be its model's, with no size a command or a
+    /// spell set.
+    pub fn reach(&self, creature_id: u32, display_id: u32) -> f32 {
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        let display = self.displays.get(&display_id).map(|d| d.scale).or(self.humanoids.get(&display_id).map(|d| d.scale));
+        let size = creature * display.unwrap_or(1.0);
+        match self.hit_radii.get(&display_id) {
+            Some(&radius) if display.is_some() => radius * size * size,
+            _ => crate::telegraph::HIT_RADIUS * size,
+        }
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -601,6 +622,13 @@ impl Entities {
         Some((e.position?, e.yaw))
     }
 
+    /// How far an attach mode stands a spell effect off `unit` ([`DisplayTables::reach`]), `None` for a unit not
+    /// known or before the tables are read.
+    pub fn reach(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
+    }
+
     /// Picks up the display tables once they are read; true when they just arrived.
     pub fn poll_tables(&mut self) -> bool {
         let Some(rx) = &self.pending_tables else { return false };
@@ -839,7 +867,17 @@ mod tests {
             land_speeds: HashMap::from([(21312, (3.0, 10.0))]),
             // A pistol.
             item_types: HashMap::from([(9000, 0x2d)]),
+            hit_radii: HashMap::from([(21312, 0.8)]),
         }
+    }
+
+    #[test]
+    fn the_reach_is_the_hit_radius_at_the_units_size_twice() {
+        let t = tables();
+        // 0.8 at 1.5 × 2.
+        assert!((t.reach(500, 21312) - 0.8 * 9.0).abs() < 1e-5);
+        // No display: the race's radius at the creature's size.
+        assert!((t.reach(500, 1) - 1.2 * 1.5).abs() < 1e-5);
     }
 
     fn register(unit_id: u32, display: u32, at: [f32; 3]) -> NetEvent {
