@@ -1,5 +1,5 @@
 ---
-title: Spell Animations (VisualEffect type 0 on casters and targets)
+title: Spell Animations (VisualEffect types 0 and 5 on casters and targets)
 status: derived
 date: 2026-12-18
 client_functions:
@@ -22,13 +22,37 @@ client_functions:
   - FUN_1402f6c40
   - FUN_1402f6fd0
   - FUN_14030dbb0
+  - FUN_14054e950
+  - FUN_14054e9f0
+  - FUN_140578460
+  - FUN_140576bf0
+  - FUN_14071c0b0
+  - FUN_140719ef0
+  - FUN_1405620a0
+  - FUN_14054eb60
+  - FUN_14055e180
+  - FUN_14071cc50
+  - FUN_14071cd50
+  - FUN_14071cfe0
+  - FUN_14071c4e0
+  - FUN_14071c730
+  - FUN_14071c2e0
+  - FUN_1401afc20
+  - FUN_14047a940
+  - FUN_1402f80c0
+  - FUN_1402f1780
+  - FUN_1402f1f50
+  - FUN_140305fc0
+  - FUN_140306300
+  - FUN_140310730
+  - FUN_140327420
 ---
 
 # Spell animations
 
 How a cast makes units play model sequences. The tables' lookup tree is in
 [spell-visuals-and-beams.md](spell-visuals-and-beams.md) §2.1; this covers `VisualEffect.visualType` 0, a sequence
-played on the unit itself.
+played on the unit itself, and 5, an effect model held at one of the unit's attachment points (§5).
 
 ## 1. The tables
 
@@ -96,7 +120,111 @@ priority down, each group covering its share of what is left (`FUN_1402f02e0`). 
 40 from the spine up) leaves the legs to a run (30) and takes the whole figure from a stand (10).
 **PROVISIONAL**: equal sequences on different channels are taken to cover as much as the fullest channel.
 
-## 5. Checked
+## 5. Effect models on a unit (type 5)
+
+`FUN_140543630` hands a type 5 effect to `FUN_14054e950`, which fills a 0x100-byte record from the merged visual
+(`FUN_14054eb60`, `FUN_14054e9f0`), and `FUN_140578460(…, 5, unit, record)` attaches it to the unit. Until the unit's
+model is loaded (`unit + 0x16e8`) the record waits in the unit's queue (`unit + 0x5b8`); then `FUN_140576bf0` makes the
+effect object (0x260 bytes, vtable `0x140b741a0`). The rows, targets, delays and events are chosen as for type 0 (§2,
+§3). `[code]`
+
+The record is filled from the merged visual that `FUN_1405620a0` builds once per `Spell4Visual` row and its
+`VisualEffect` row (kept in a hash at the spell manager's `+0x778`, `FUN_14055e180`). `[table]` columns of
+`VisualEffect.tbl` unless named `Spell4Visual`:
+
+| Record | From | Use |
+|---|---|---|
+| `[0]` | `startDelay` with `Spell4Visual.modelEventIdDelay` (`FUN_140542e70`); how `preDelayTimeMs` enters `[unproven]` | delay |
+| `[1]`, `[3]` | `duration`; `flags & 0x4` or `duration == -1` | how long; kept until the cast ends (`FUN_140719ef0` keeps the two in step) |
+| `[0xd]` | `Spell4Visual.stageFlags & 0x2000` (`FUN_14054eb60`) | the offset is along the model's own axes |
+| `[0xe]` | `flags & 0x10` | the effect keeps its own size (below) |
+| `[0xf]` | `flags & 0x20` | a further turn about one axis `[unproven]` meaning |
+| `+0x98` | `modelAssetPath` | the model; none, no effect (`FUN_14071c0b0`) |
+| `+0xa0` | `modelScale` × `Spell4Visual.modelScale` | the model's size at the point |
+| `+0xa4..0xac` | `modelRotationX/Y/Z` × π / 180 | its turn at the point, radians |
+| `+0xb0..0xbc` | `Spell4Visual.modelOffsetX/Y/Z`, 0 | its offset |
+| `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
+| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | |
+| `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
+| `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags & 0x80`, `& 0x400` | an attach mode's model faces the other point; mode 0 faces the cast's target |
+| `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | the attach mode: toward, away from the other unit |
+| `+0xf0`, `+0xf4` | the other unit (`FUN_140543630`'s 7th argument: 0 on the caster, the caster on a target); the cast's target (`cast + 0x158`) | |
+| `+0xf8` | `Spell4Visual.modelAttachmentIdCaster` | the other unit's point |
+| `+0xfc` | `particleDiffuseColor` | the instance's tint (below) |
+
+**Placement** (`FUN_14071cd50`, `FUN_14071cfe0`): the unit's model must have the attachment point, or the effect is
+dropped. The model's matrix is set relative to the point's (A). It starts as a frame F, then takes the scale (times
+`obj + 0x240` when that is not 0, `[unproven]` source) and the three rotations, then the offset. F is:
+
+- by default the point itself;
+- with mode 0, `0x400` and a target unit standing (`unit + 0x1230`) apart from the point's position P in x or z by more
+  than 1e-5: a world frame at P with +Z = normalize(target − P), +X = normalize(up × Z), +Y = Z × X;
+- with mode 1 or 2, the other unit's model having point `+0xf8` at Q: a world frame at T = P ∓ n·D, n =
+  normalize(P − Q) (− toward, mode 1; + away, mode 2), facing Q as above with `0x80` (when T and Q differ in x or z),
+  else unturned. D is the unit's hit radius R times its size (`unit + 0x12c4`): R is `Creature2DisplayInfo.hitRadius`
+  times the model's scale (`FUN_14047a940`) for a unit with a display (`unit + 0xd08`), else `Race.hitRadius`.
+  Without the other unit or its point, F is the point.
+
+A world frame is brought into the point's by A's inverse (`FUN_1401afc20`, a full 4×4 inverse). The point's scale s
+then decides the size: by default (flag 0x10 clear) the model takes the unit's size, the point's own scale on the
+point, and a world frame is scaled by s about P; with flag 0x10 the point's scale is divided out and a world frame is
+left as it is, so the effect keeps its own size on any unit. The offset is added last, in the point's frame, so along
+its axes at the unit's size, or with `[0xd]` through the model's matrix, so along its turned and scaled own axes.
+
+**PROVISIONAL**: the rotations are applied X, Y, Z; the unit's size at `+0x12c4` is taken to be its model's. Not
+applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
+187), which reads the unit's weapon item.
+
+**Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
+`particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable
+`+0x470`, which `[unproven]` writes the instance's `+0x100..0x10C`). The particle draw uses it only when its A is not 0
+(`spec/rules/particles.md` §9.3): a colour with a zero alpha byte (`0x00FFFFFF`, 14 type 5 rows, and every row
+with no colour, 0) tints nothing. The draw multiplies it by each particle effect's own intensity, a track of the model
+(`particles.md` §3 `+0x38`), not by anything of the spell's: no spell-side fade was found.
+
+**Life** (`FUN_14071c4e0` start, `FUN_14071c730` at each sequence's end, `LAB_14071ca00` the timer, `FUN_14071c2e0`
+the end):
+
+- When `modelSequenceIdTarget00` is 0 and the model carries both 1334 and 165, the effect plays 1334 (a birth) first,
+  then its sequence, and 165 (a death) at its end; otherwise only its sequence (`obj + 0xec`).
+- While it lasts (`obj + 0x140`), its sequence is played again, with a new seed, each time it ends (below). A timed
+  effect lasts its `duration`
+  from the start; one whose duration is gone within the birth, or is 0, does not last: it plays its sequence once.
+- At its end, by its timer or its cast's end, the model is released at once, its particles with it. With a birth it
+  plays its death first, and is released when the death ends. The cast's end (`FUN_14053ff40`, the list at
+  `cast + 0x218`) ends only the effects kept until it.
+
+Each sequence is played through the model instance's play (vtable `+0x248` of `0x140b63970`, set at `0x1402f22ea`:
+`FUN_1402f80c0`) on channel 0, with speed 1.0, the effect's seed and no blend of its own. A sequence other than the one
+on top fades in over the ones before it over its own M3 blend time; the layers under one fully in are dropped, and past
+four the one with the least share goes (the same rules as a unit's, `docs/WORLD_LOADING.md`). Its particles' animated
+tracks sample every layer (`spec/rules/particles.md` §4), and its bones, which carry the emitters, are posed from every
+layer as a unit's are (local poses stacked oldest first, each newer one blended in by its weight, before the
+hierarchy: `docs/WORLD_LOADING.md`).
+
+**A sequence's end.** The play sets the layer's end time (`+0x34`) to its start plus `(length − offset) / speed`; a
+sequence of no length ends when its blend ends (`+0x3c`), and one played at speed 0 (flag 0x10) never ends. The end
+comes once per layer:
+
+- each tick the instance's timer (`FUN_140306300` puts it in the manager's heap at `+0x208`, the manager's tick
+  `FUN_140310730` pops it) runs `FUN_140305fc0`, which for each channel's top layer whose end has come and not been
+  told (`+0x2c` 0) queues an end event (vtable `0x140b644c8`) and sets `+0x2c`;
+- the event (`FUN_140327420`) calls the instance's callback (`+0x3b0`, its user data `+0x3b8`, set through vtable
+  `+0x288` at `0x1402f93c0`) with the channel, the layer's parameters, reason 0 and the end time. With no callback,
+  and the parameters' flag 0x80, the instance plays the sequence again itself with a new seed. The play calls the
+  same callback with reason 1 when a new sequence takes the top from one whose end has not come;
+- the effect's callback (`LAB_14071c460`) acts on reason 0 only, through `FUN_14071c730` (above). Its death's
+  (`LAB_14071c480`) releases the model.
+
+The layer is not removed at its end. Its time (`FUN_1402f1780`) is `offset + (now − start) × speed`; past the
+sequence's length it wraps when the M3 sequence loops (flag bit 0 at record `+0x02`), and otherwise holds the last
+frame. The play's early return for the sequence already on top (same sequence and parameters `[4]`, `[6]`) applies
+only while that layer's end has not come (`+0x2c` 0): played again after its end, the same sequence gets a new layer
+that fades in over the old one, which wraps or holds under it until covered. So a lasting effect cross-fades into a
+fresh copy of its sequence at each end, over that sequence's own blend time; the new layer starts at the tick the end
+is handled, and the time past the end is not carried.
+
+## 6. Checked
 
 - `[code]` the functions above; `[table]` the columns, build 16042.
 - Offline (`OPENSTAR_WORLD_CAST=39116`): the cast, its loop, its release and the return to standing, and the cast over
@@ -105,4 +233,15 @@ priority down, each group covering its share of what is left (`FUN_1402f02e0`). 
   cast with a bar (55311: 878, 879, 881), the wounds they take (1472, 1473) and their deaths (165).
 - Not checked against a capture of the real client.
 
-Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`).
+- Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
+  burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
+  along the point's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
+- `[data]` Sequence ends, over every `VisualEffect` type 5 row's model under `Art\FX` that carries particle effects
+  (2606 models; 3823 of the 3999 distinct type 5 paths parse, 176 are missing): of the (model, sequence) pairs the
+  rows play, 1030 play a sequence with the loop flag and 2240 one without (90 name one the model lacks), and 2668
+  carry a blend time (150 ms in most), 602 none. Among the rows that last, 860 pairs loop with a blend (the old
+  layer wraps under the new one at each end) and 1387 hold with one (the new one fades in over a held last frame).
+  Of 262 birth paths, 261 have neither the birth nor the death looping.
+
+Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
+`spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

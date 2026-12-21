@@ -2,7 +2,7 @@
 //! SpellStartOwn play what the spell does when its cast starts, 0x07F4 SpellGo when it goes off, and 0x07F9, 0x07FA
 //! and 0x07FE end what the cast kept going. [`openstar_rules::spell_visual`] picks the sequences from the tables,
 //! here they are fitted to each unit (its weapon, the attacker's side), and [`crate::scene::Scene::play_actions`]
-//! plays them.
+//! plays them. The effect models it holds at the units' attachment points go to [`crate::spell_fx`].
 //!
 //! `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over in an offline world.
 //!
@@ -15,7 +15,8 @@ use std::time::Instant;
 
 use glam::Vec3;
 use openstar_lua::openstar_rules::spell_visual::{
-    self, BonePriorities, HitTarget, SequencePlay, SequenceRemap, SpellVisualTables, SpellVisuals, VisualCast,
+    self, BonePriorities, HitTarget, ModelPlay, SequencePlay, SequenceRemap, SpellVisualTables, SpellVisuals,
+    VisualCast, VisualPlay,
 };
 use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
 use openstar_lua::Units;
@@ -74,7 +75,7 @@ impl Tables {
             })
         };
         let tables = read().map_err(|e| log::warn!("spell animations: {e}")).ok()?;
-        log::info!("spell animations: {} spells play a sequence, read in {:.1?}", tables.visuals.len(), started.elapsed());
+        log::info!("spell animations: {} spells play a sequence or a model, read in {:.1?}", tables.visuals.len(), started.elapsed());
         Some(tables)
     }
 }
@@ -111,12 +112,27 @@ pub enum DemoStep {
     Go,
 }
 
+/// What a cast does with an effect model ([`crate::spell_fx`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectCommand {
+    Play {
+        cast: u32,
+        play: ModelPlay,
+        /// The caster's animation event that adds to the delay.
+        event: Option<EventDelay>,
+        seed: u16,
+    },
+    /// The cast ended: its effects that last until then end (`FUN_14053ff40`).
+    Stop { cast: u32 },
+}
+
 /// The casts in progress, and what they have to play.
 pub struct CastAnimations {
     tables: Option<Tables>,
     pending: Option<Receiver<Option<Tables>>>,
     casts: HashMap<u32, Live>,
     commands: Vec<ActionCommand>,
+    effects: Vec<EffectCommand>,
     demo: Demo,
 }
 
@@ -138,6 +154,7 @@ impl CastAnimations {
             pending: Some(rx),
             casts: HashMap::new(),
             commands: Vec::new(),
+            effects: Vec::new(),
             demo: Demo { going: false, at: Instant::now(), step: None },
         }
     }
@@ -146,6 +163,7 @@ impl CastAnimations {
     pub fn clear(&mut self) {
         self.casts.clear();
         self.commands.clear();
+        self.effects.clear();
     }
 
     /// Take a spell message, once `units` has applied it.
@@ -194,9 +212,9 @@ impl CastAnimations {
         self.casts.insert(casting_id, live);
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.start(&spell, &cast);
-        log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} sequences", cast.spell4_id, cast.caster,
+        log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
-        self.commands.extend(plays.iter().map(|p| t.fit(casting_id, &live, p, stage)));
+        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects);
     }
 
     fn go(&mut self, casting_id: u32, phase: u8, targets: &[HitTarget], stage: &dyn Stage) {
@@ -208,8 +226,8 @@ impl CastAnimations {
         }
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
-        log::debug!("cast {casting_id}: goes ({}), {} targets, {} sequences", live.cast.executions, targets.len(), plays.len());
-        self.commands.extend(plays.iter().map(|p| t.fit(casting_id, &live, p, stage)));
+        log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
+        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects);
     }
 
     fn unit_changed(&mut self, unit: u32, units: &Units) {
@@ -224,7 +242,13 @@ impl CastAnimations {
     fn finish(&mut self, casting_id: u32) {
         if self.casts.remove(&casting_id).is_some() {
             self.commands.push(ActionCommand::Stop { cast: casting_id });
+            self.effects.push(EffectCommand::Stop { cast: casting_id });
         }
+    }
+
+    /// What the casts did with effect models since the last call.
+    pub fn take_effects(&mut self) -> Vec<EffectCommand> {
+        std::mem::take(&mut self.effects)
     }
 
     /// What to play this frame, with the bone priorities it needs; `None` until the tables are read.
@@ -268,6 +292,37 @@ impl CastAnimations {
 }
 
 impl Tables {
+    /// Send each of `plays`: a sequence to the units' animations, a model to the effects.
+    fn dispatch(
+        &self,
+        casting_id: u32,
+        live: &Live,
+        plays: Vec<VisualPlay>,
+        stage: &dyn Stage,
+        commands: &mut Vec<ActionCommand>,
+        effects: &mut Vec<EffectCommand>,
+    ) {
+        for play in plays {
+            match play {
+                VisualPlay::Sequence(p) => commands.push(self.fit(casting_id, live, &p, stage)),
+                VisualPlay::Model(play) => {
+                    let event = self.event_delay(live, play.event, stage);
+                    effects.push(EffectCommand::Play { cast: casting_id, play, event, seed: live.seed });
+                }
+            }
+        }
+    }
+
+    /// The caster's animation event `event` (0: none) that a play waits for.
+    fn event_delay(&self, live: &Live, event: u32, stage: &dyn Stage) -> Option<EventDelay> {
+        let caster = live.cast.caster;
+        self.visuals.event_sequence(live.cast.spell4_id).filter(|_| event != 0).map(|id| EventDelay {
+            unit: caster,
+            event,
+            sequences: sequence_chain(stage.fallbacks(), self.remap.resolve(id, stage.weapon_class(caster))),
+        })
+    }
+
     /// `play` as its unit plays it: the wound for the attacker's side, the weapon's sequences, and their fallbacks
     /// (`FUN_14071acb0`).
     fn fit(&self, casting_id: u32, live: &Live, play: &SequencePlay, stage: &dyn Stage) -> ActionCommand {
@@ -276,12 +331,7 @@ impl Tables {
             let id = if play.remap { self.remap.resolve(wound_for(id, play.unit, live.cast.caster, stage), weapon) } else { id };
             if id == 0 { Vec::new() } else { sequence_chain(stage.fallbacks(), id) }
         });
-        let caster = live.cast.caster;
-        let event = self.visuals.event_sequence(live.cast.spell4_id).filter(|_| play.event != 0).map(|id| EventDelay {
-            unit: caster,
-            event: play.event,
-            sequences: sequence_chain(stage.fallbacks(), self.remap.resolve(id, stage.weapon_class(caster))),
-        });
+        let event = self.event_delay(live, play.event, stage);
         ActionCommand::Play(ActionPlay {
             unit: play.unit,
             cast: casting_id,

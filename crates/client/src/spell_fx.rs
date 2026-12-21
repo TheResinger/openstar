@@ -1,0 +1,749 @@
+//! The effect models spells hold at the units' attachment points (`VisualEffect` type 5,
+//! `spec/rules/spell-animation.md` §5), played for their particles. [`crate::cast_anim`] says what to play
+//! ([`EffectCommand`]); the models load on a worker thread, and each frame every effect follows its unit's point as
+//! the scene last posed it ([`crate::scene::Scene::unit_attachment`]).
+//!
+//! An effect's life (`FUN_14071c4e0`, `FUN_14071c730`, `FUN_14071c2e0`):
+//! - it plays its sequence (`modelSequenceIdTarget00`, else `Default_Stand`), or, when the table names none and the
+//!   model carries both, its birth (1334) and then the sequence;
+//! - while it lasts (until its cast ends, or for its `duration`), each time the sequence ends it is played again
+//!   with a new seed, a new layer fading in over the last, which loops or holds its end until it is covered; with
+//!   a duration of 0 it plays once;
+//! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
+//!
+//! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s.
+//!
+//! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
+//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20 and the
+//! weapon points' offset (attachments 84, 85 and 187) are not applied; the rotation's order is X, Y, Z.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+
+use glam::{EulerRot, Mat4, Quat, Vec3};
+use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
+use openstar_vfs::FileSystem;
+
+use crate::cast_anim::EffectCommand;
+use crate::particles::{FxModel, FxSims, Layer};
+use crate::scene::{EventDelay, ParticleDraw};
+
+/// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
+const SEQ_STAND: u16 = 150;
+/// The birth and death an effect model plays around its sequence when it carries both (`FUN_14071c4e0`).
+const SEQ_BIRTH: u16 = 1334;
+const SEQ_DEATH: u16 = 165;
+/// How long an effect waits for its unit to be drawn, ms (**PROVISIONAL**).
+const MAX_WAIT_MS: f32 = 10_000.0;
+/// How many sequences an instance blends at once: its play function drops the weakest past four (`FUN_1402f80c0`).
+const MAX_LAYERS: usize = 4;
+
+enum Slot {
+    Loading,
+    Ready(Arc<FxModel>),
+    Failed,
+}
+
+/// Where an effect is in its birth, sequence and death (`obj + 0x148`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Birth,
+    Main,
+    Death,
+}
+
+/// The windows (ms) of a model's sequences by id, the window played for one it lacks, how long each fades in and
+/// whether it loops.
+trait Windows {
+    fn window(&self, id: u16) -> Option<(u32, u32)>;
+    fn fallback(&self) -> (u32, u32);
+    /// Sequence `id`'s own blend time, ms (the M3 sequence's `blend_ms`, 0 for one the model lacks).
+    fn blend_ms(&self, id: u16) -> u32;
+    /// Whether sequence `id` loops (the M3 sequence's flag bit 0, `Animation::loops`).
+    fn loops(&self, id: u16) -> bool;
+}
+
+impl Windows for FxModel {
+    fn window(&self, id: u16) -> Option<(u32, u32)> {
+        FxModel::window(self, id)
+    }
+    fn fallback(&self) -> (u32, u32) {
+        self.first_window()
+    }
+    fn blend_ms(&self, id: u16) -> u32 {
+        FxModel::blend_ms(self, id)
+    }
+    fn loops(&self, id: u16) -> bool {
+        FxModel::loops(self, id)
+    }
+}
+
+/// One of the instance's playing sequences (a layer of `FUN_1402f80c0`).
+#[derive(Debug, Clone, PartialEq)]
+struct Playing {
+    id: u16,
+    /// Its window of the timeline, ms.
+    window: (u32, u32),
+    /// Whether its time wraps past its end; otherwise it holds its last frame.
+    loops: bool,
+    /// How far into it, ms.
+    clock_ms: f32,
+    /// How long since it started fading in, ms.
+    age_ms: f32,
+    /// How long it fades in over the ones before it, ms.
+    blend_ms: f32,
+    /// Whether its end has come (the layer's `+0x2c`, set once by `FUN_140305fc0`).
+    ended: bool,
+}
+
+impl Playing {
+    fn new(id: u16, m: &dyn Windows) -> Playing {
+        let window = m.window(id).unwrap_or_else(|| m.fallback());
+        let blend_ms = m.blend_ms(id) as f32;
+        Playing { id, window, loops: m.loops(id), clock_ms: 0.0, age_ms: 0.0, blend_ms, ended: false }
+    }
+
+    fn length(&self) -> u32 {
+        self.window.1 - self.window.0
+    }
+
+    /// How far into it its end comes, ms: its length, or for a sequence of none the end of its blend (the layer's
+    /// `+0x34`, `FUN_1402f80c0`; the effect plays at speed 1 from its start).
+    fn end_ms(&self) -> f32 {
+        match self.length() {
+            0 => self.blend_ms,
+            n => n as f32,
+        }
+    }
+
+    /// Its model time, ms: past its end a looping sequence wraps and any other holds its last frame
+    /// (`FUN_1402f1780`). The layer plays on either way.
+    fn time(&self) -> u32 {
+        let (t, n) = (self.clock_ms.max(0.0) as u32, self.length());
+        self.window.0 + if self.loops && n > 0 && t > n { t % n } else { t.min(n) }
+    }
+
+    /// Its weight, rising linearly from 0 to 1 over its blend (`FUN_1402f1780`; the effect plays at speed 1, so the
+    /// blend is not shortened).
+    fn weight(&self) -> f32 {
+        if self.blend_ms <= 0.0 { 1.0 } else { (self.age_ms / self.blend_ms).clamp(0.0, 1.0) }
+    }
+}
+
+/// Where a started effect is in its sequences.
+#[derive(Debug, Clone, PartialEq)]
+struct Life {
+    /// The sequence it repeats.
+    sequence: u16,
+    /// Whether it plays a birth and a death.
+    birth: bool,
+    phase: Phase,
+    /// The instance's playing sequences, the oldest first; the last is the one the effect plays.
+    playing: Vec<Playing>,
+    /// Whether the sequence starts again when it ends (`obj + 0x140`).
+    keep: bool,
+    /// Time left until a timed effect ends, ms.
+    timer_ms: Option<f32>,
+}
+
+impl Life {
+    fn new(play: &ModelPlay, m: &dyn Windows) -> Life {
+        let sequence = if play.sequence != 0 { play.sequence } else { SEQ_STAND };
+        let birth = play.sequence == 0 && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
+        let birth_ms = if birth { m.window(SEQ_BIRTH).map_or(0, |(a, b)| b - a) } else { 0 };
+        // The timer is set for the time past the birth; an effect with none past it keeps nothing.
+        let (keep, timer_ms) = match play.duration_ms {
+            None => (true, None),
+            Some(d) if i64::from(d) - i64::from(birth_ms) >= 1 => (true, Some(d as f32)),
+            Some(_) => (false, None),
+        };
+        let (phase, first) = if birth { (Phase::Birth, SEQ_BIRTH) } else { (Phase::Main, sequence) };
+        Life { sequence, birth, phase, playing: vec![Playing::new(first, m)], keep, timer_ms }
+    }
+
+    fn top(&mut self) -> &mut Playing {
+        self.playing.last_mut().expect("an effect always plays a sequence")
+    }
+
+    /// Play sequence `id` (the instance's vtable `+0x248`, `FUN_1402f80c0`, with no blend or flags of the effect's
+    /// own). The one on top whose end has not come plays on: the play returns at once. Otherwise a new layer
+    /// fades in over the ones before it over the sequence's own blend time (a replay after the end as well), and
+    /// past four layers the one with the least share goes.
+    fn start(&mut self, id: u16, phase: Phase, m: &dyn Windows) {
+        self.phase = phase;
+        if self.top().id == id && !self.top().ended {
+            return;
+        }
+        self.playing.push(Playing::new(id, m));
+        if self.playing.len() > MAX_LAYERS {
+            // Shares from the newest down, the new one left out; the oldest goes on a tie.
+            let mut left = 1.0;
+            let mut weakest = (f32::INFINITY, 0);
+            for (i, p) in self.playing.iter().enumerate().rev().skip(1) {
+                let share = p.weight() * left;
+                if share <= weakest.0 {
+                    weakest = (share, i);
+                }
+                left *= 1.0 - p.weight();
+            }
+            self.playing.remove(weakest.1);
+        }
+    }
+
+    /// The playing sequences' times and weights for the model's tracks, the oldest first.
+    fn layers(&self) -> Vec<Layer> {
+        self.playing.iter().map(|p| (p.time(), p.weight())).collect()
+    }
+
+    /// The playing sequence ended (`FUN_14071c730`). `false`: the effect is gone.
+    fn sequence_ended(&mut self, m: &dyn Windows) -> bool {
+        if self.keep {
+            self.start(self.sequence, Phase::Main, m);
+            return true;
+        }
+        match (self.birth, self.phase) {
+            (true, Phase::Birth) => self.start(self.sequence, Phase::Main, m),
+            (true, Phase::Main) => self.start(SEQ_DEATH, Phase::Death, m),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The effect is ended (its timer, `LAB_14071ca00`, or its cast, `FUN_14071c2e0`): on to its death if it has
+    /// one. `false`: it is gone.
+    fn end(&mut self, m: &dyn Windows) -> bool {
+        self.keep = false;
+        self.timer_ms = None;
+        if !self.birth {
+            return false;
+        }
+        if self.phase != Phase::Death {
+            self.start(SEQ_DEATH, Phase::Death, m);
+        }
+        true
+    }
+
+    /// Advance by `dt_ms`; the model time to sample, or `None` when the effect is gone.
+    fn advance(&mut self, dt_ms: f32, m: &dyn Windows) -> Option<u32> {
+        if let Some(t) = &mut self.timer_ms {
+            *t -= dt_ms;
+            if *t <= 0.0 && !self.end(m) {
+                return None;
+            }
+        }
+        // Every layer runs on, the ones under the top as well, looping or held at their end.
+        for p in &mut self.playing {
+            p.age_ms += dt_ms;
+            p.clock_ms += dt_ms;
+        }
+        // The top one's end comes once (`FUN_140305fc0` queues it, `FUN_140327420` calls the effect's callback,
+        // `LAB_14071c460`); what plays next starts from the tick it comes on, the time past the end not carried.
+        let top = self.top();
+        if !top.ended && top.clock_ms >= top.end_ms() {
+            top.ended = true;
+            if !self.sequence_ended(m) {
+                return None;
+            }
+        }
+        // What a fully faded in layer covers is gone (`FUN_1402f1720`).
+        if let Some(i) = self.playing.iter().rposition(|p| p.weight() >= 1.0) {
+            self.playing.drain(..i);
+        }
+        Some(self.playing.last()?.time())
+    }
+}
+
+/// A started effect.
+struct Run {
+    fx: Arc<FxModel>,
+    sims: FxSims,
+    life: Life,
+    /// The playing sequences' times and weights.
+    layers: Vec<Layer>,
+    scale: f32,
+    tint: [f32; 4],
+}
+
+impl Run {
+    fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
+        let life = Life::new(play, &*fx);
+        let sims = fx.sims(seed);
+        Run { layers: life.layers(), fx, sims, life, scale: 1.0, tint: tint(play.tint) }
+    }
+
+    fn end(&mut self) -> bool {
+        self.life.end(&*self.fx)
+    }
+
+    /// Advance by `dt_ms` with the model at `world`. `false`: the effect is gone.
+    fn advance(&mut self, dt_ms: f32, world: Mat4) -> bool {
+        if self.life.advance(dt_ms, &*self.fx).is_none() {
+            return false;
+        }
+        self.layers = self.life.layers();
+        self.scale = world.row(0).truncate().length();
+        self.fx.advance(&mut self.sims, dt_ms, &self.layers, world);
+        true
+    }
+}
+
+struct Effect {
+    cast: u32,
+    play: ModelPlay,
+    seed: u64,
+    /// Time left before it starts, ms.
+    wait_ms: f32,
+    /// How long it has waited past its delay for its model and unit, ms.
+    waited_ms: f32,
+    run: Option<Run>,
+}
+
+/// The effect models playing on the units.
+pub struct SpellEffects {
+    models: HashMap<Arc<str>, Slot>,
+    requests: Option<Sender<Arc<str>>>,
+    loaded: Receiver<(Arc<str>, Option<Arc<FxModel>>)>,
+    effects: Vec<Effect>,
+    plays: u64,
+}
+
+impl SpellEffects {
+    /// Start the worker thread the models load on.
+    pub fn new(fs: Arc<FileSystem>) -> SpellEffects {
+        let (request_tx, request_rx) = mpsc::channel::<Arc<str>>();
+        let (loaded_tx, loaded) = mpsc::channel();
+        let spawned = std::thread::Builder::new().name("spell-fx".into()).spawn(move || {
+            for path in request_rx {
+                let fx = FxModel::load(&fs, &path).map_err(|e| log::warn!("spell effect {path}: {e:#}")).ok();
+                if loaded_tx.send((path, fx.map(Arc::new))).is_err() {
+                    break;
+                }
+            }
+        });
+        let requests = match spawned {
+            Ok(_) => Some(request_tx),
+            Err(e) => {
+                log::warn!("spell effects: no loader thread: {e}");
+                None
+            }
+        };
+        SpellEffects { models: HashMap::new(), requests, loaded, effects: Vec::new(), plays: 0 }
+    }
+
+    /// Forget every effect (a world change); the models stay loaded.
+    pub fn clear(&mut self) {
+        self.effects.clear();
+    }
+
+    /// Take what the casts did; `event_ms` is when a caster's animation event falls, ms.
+    pub fn apply(&mut self, commands: Vec<EffectCommand>, event_ms: impl Fn(&EventDelay, u16) -> Option<f32>) {
+        for command in commands {
+            match command {
+                EffectCommand::Play { cast, play, event, seed } => {
+                    let delay = play.delay_ms as f32 + event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
+                    if !self.models.contains_key(&play.path) {
+                        let sent = self.requests.as_ref().is_some_and(|r| r.send(play.path.clone()).is_ok());
+                        self.models.insert(play.path.clone(), if sent { Slot::Loading } else { Slot::Failed });
+                    }
+                    self.plays += 1;
+                    let seed = (u64::from(seed) << 32) ^ self.plays.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                    self.effects.push(Effect { cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
+                }
+                // Only those kept until their cast ends are linked to it (`cast + 0x218`, `FUN_14053ff40`).
+                EffectCommand::Stop { cast } => self.effects.retain_mut(|e| {
+                    if e.cast != cast || e.play.duration_ms.is_some() {
+                        return true;
+                    }
+                    e.run.as_mut().is_some_and(Run::end)
+                }),
+            }
+        }
+    }
+
+    /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles to draw.
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> Vec<ParticleDraw> {
+        while let Ok((path, fx)) = self.loaded.try_recv() {
+            self.models.insert(path, fx.map_or(Slot::Failed, Slot::Ready));
+        }
+        let dt_ms = (dt * 1000.0).max(0.0);
+        let models = &self.models;
+        self.effects.retain_mut(|e| {
+            let world = place(units, &e.play);
+            if let Some(run) = &mut e.run {
+                // The unit is gone, and its effects with it.
+                let Some(world) = world else { return false };
+                return run.advance(dt_ms, world);
+            }
+            e.wait_ms -= dt_ms;
+            if e.wait_ms > 0.0 {
+                return true;
+            }
+            match (models.get(&e.play.path), world) {
+                (Some(Slot::Ready(fx)), Some(world)) => {
+                    let mut run = Run::new(fx.clone(), &e.play, e.seed);
+                    let alive = run.advance(0.0, world);
+                    e.run = Some(run);
+                    alive
+                }
+                (Some(Slot::Failed) | None, _) => false,
+                _ => {
+                    e.waited_ms += dt_ms;
+                    e.waited_ms < MAX_WAIT_MS
+                }
+            }
+        });
+        let runs = self.effects.iter().filter_map(|e| e.run.as_ref());
+        runs.flat_map(|r| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect()
+    }
+}
+
+/// `particleDiffuseColor`'s `0xAARRGGBB` as the instance's tint (R, G, B, A) / 255 (`FUN_14071cc50`). The particle
+/// draw uses it only with a non-zero alpha, and (1, 1, 1, 0) otherwise (`FUN_140315e90`, spec `particles.md` §9.3).
+fn tint(argb: u32) -> [f32; 4] {
+    let [b, g, r, a] = argb.to_le_bytes();
+    if a == 0 {
+        return crate::scene::NO_TINT;
+    }
+    [r, g, b, a].map(|c| f32::from(c) / 255.0)
+}
+
+/// What the effects ask of the units, as the scene last posed them.
+pub trait FxUnits {
+    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space; `None` for a unit not drawn or a model
+    /// without that point.
+    fn attachment(&self, unit: u32, id: u16) -> Option<Mat4>;
+    /// Where `unit` stands (unit `+0x1230`).
+    fn position(&self, unit: u32) -> Option<Vec3>;
+    /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
+    /// (`FUN_14071cfe0`; [`crate::entities::Entities::reach`]).
+    fn reach(&self, unit: u32) -> f32;
+}
+
+/// The effect model's place in the world (`FUN_14071cfe0`), `None` while its unit's point is not there.
+///
+/// The client sets the model's matrix relative to the attachment point. By default it is the point itself, turned
+/// by the effect's rotation and sized by its scale. With [`ModelPlay::face_target`] it stands at the point's
+/// position facing the cast's target instead, and with an attach mode at the point's position moved by the unit's
+/// reach toward or away from the other unit's point, facing that point with [`ModelPlay::aim`]; such a frame is
+/// built in the world and brought into the point's by its inverse (`FUN_1401afc20`). Without
+/// [`ModelPlay::unit_scale`] the point's scale is divided out, so the model keeps its own size; with it, a world
+/// frame is scaled by the unit's size about the point. The offset is then added in the point's frame, so along its
+/// axes and by the unit's size, or with [`ModelPlay::offset_local`] along the model's own turned and scaled axes.
+fn place(units: &impl FxUnits, play: &ModelPlay) -> Option<Mat4> {
+    let point = units.attachment(play.unit, play.attachment)?;
+    Some(place_at(point, frame(units, play, point), play))
+}
+
+/// The world frame [`place`] puts the model in instead of its point, `None` to keep the point.
+fn frame(units: &impl FxUnits, play: &ModelPlay, point: Mat4) -> Option<Mat4> {
+    let at = point.w_axis.truncate();
+    match play.attach {
+        // Stage flag 0x400 (record `[0x3a]`) with the cast's target (`cast + 0x158`).
+        Attach::Point => facing(at, units.position(play.target).filter(|_| play.face_target && play.target != 0)?),
+        Attach::Toward | Attach::Away => {
+            let other = units.attachment(play.other, play.other_attachment).filter(|_| play.other != 0)?;
+            let other = other.w_axis.truncate();
+            let step = (at - other).normalize_or_zero() * units.reach(play.unit);
+            let at = if play.attach == Attach::Toward { at - step } else { at + step };
+            let aimed = facing(at, other).filter(|_| play.aim);
+            Some(aimed.unwrap_or_else(|| Mat4::from_translation(at)))
+        }
+    }
+}
+
+/// A frame at `at` with its +Z toward `toward` and its +X level, `None` when `toward` is straight above or below.
+fn facing(at: Vec3, toward: Vec3) -> Option<Mat4> {
+    let d = toward - at;
+    if d.x.abs() <= 1e-5 && d.z.abs() <= 1e-5 {
+        return None;
+    }
+    let z = d.normalize();
+    let x = Vec3::Y.cross(z).normalize();
+    let y = z.cross(x);
+    Some(Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), at.extend(1.0)))
+}
+
+/// [`place`] at attachment point `point`, in `frame` when there is one.
+fn place_at(point: Mat4, frame: Option<Mat4>, play: &ModelPlay) -> Mat4 {
+    let [x, y, z] = play.rotation.map(f32::to_radians);
+    let rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
+    let scale = if play.scale > 0.0 { play.scale } else { 1.0 };
+    let own = Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, Vec3::ZERO);
+    let size = point.x_axis.truncate().length();
+    let mut world = match frame {
+        None if play.unit_scale || size <= 0.0 => point * own,
+        None => point * Mat4::from_scale(Vec3::splat(1.0 / size)) * own,
+        Some(frame) if play.unit_scale => {
+            let at = point.w_axis.truncate();
+            Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(size)) * Mat4::from_translation(-at) * frame * own
+        }
+        Some(frame) => frame * own,
+    };
+    let offset = Vec3::from(play.offset);
+    let offset = if play.offset_local { world.transform_vector3(offset) } else { point.transform_vector3(offset) };
+    world.w_axis += offset.extend(0.0);
+    world
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model with a two-second sequence 150, and a birth and death of half a second when `birth`.
+    struct Model {
+        birth: bool,
+        /// Every sequence's blend time, ms.
+        blend: u32,
+        /// Whether sequence 150 loops.
+        loops: bool,
+    }
+
+    impl Windows for Model {
+        fn window(&self, id: u16) -> Option<(u32, u32)> {
+            match id {
+                SEQ_STAND => Some((1000, 3000)),
+                SEQ_BIRTH if self.birth => Some((5000, 5500)),
+                SEQ_DEATH if self.birth => Some((6000, 6500)),
+                _ => None,
+            }
+        }
+        fn fallback(&self) -> (u32, u32) {
+            (0, 100)
+        }
+        fn blend_ms(&self, _: u16) -> u32 {
+            self.blend
+        }
+        fn loops(&self, id: u16) -> bool {
+            self.loops && id == SEQ_STAND
+        }
+    }
+
+    #[test]
+    fn a_once_effect_plays_its_sequence_once() {
+        let m = Model { birth: false, blend: 0, loops: false };
+        let mut life = Life::new(&play(Some(0)), &m);
+        assert_eq!(life.advance(500.0, &m), Some(1500));
+        assert_eq!(life.advance(1600.0, &m), None);
+    }
+
+    #[test]
+    fn a_timed_effect_repeats_until_its_time() {
+        let m = Model { birth: false, blend: 0, loops: false };
+        let mut life = Life::new(&play(Some(5000)), &m);
+        // Each replay starts from the tick its end comes on.
+        assert_eq!(life.advance(2500.0, &m), Some(1000));
+        assert_eq!(life.advance(2000.0, &m), Some(1000));
+        assert_eq!(life.advance(600.0, &m), None);
+    }
+
+    #[test]
+    fn a_new_sequence_fades_in_over_the_one_before() {
+        let m = Model { birth: true, blend: 200, loops: false };
+        let mut life = Life::new(&play(None), &m);
+        assert_eq!(life.advance(100.0, &m), Some(5100));
+        assert_eq!(life.layers(), [(5100, 0.5)]);
+        // The birth's end comes, and the sequence starts fading in over it, held at its end.
+        assert_eq!(life.advance(500.0, &m), Some(1000));
+        assert_eq!(life.layers(), [(5500, 1.0), (1000, 0.0)]);
+        assert_eq!(life.advance(100.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(5500, 1.0), (1100, 0.5)]);
+        // Fully in, it is all that is left.
+        assert_eq!(life.advance(100.0, &m), Some(1200));
+        assert_eq!(life.layers(), [(1200, 1.0)]);
+        // Played again at its end, a new layer fades in over it as well.
+        assert_eq!(life.advance(1800.0, &m), Some(1000));
+        assert_eq!(life.layers(), [(3000, 1.0), (1000, 0.0)]);
+        assert_eq!(life.advance(200.0, &m), Some(1200));
+        assert_eq!(life.layers(), [(1200, 1.0)]);
+        // The death fades in over it.
+        assert!(life.end(&m));
+        assert_eq!(life.advance(50.0, &m), Some(6050));
+        assert_eq!(life.layers(), [(1250, 1.0), (6050, 0.25)]);
+    }
+
+    #[test]
+    fn a_sequence_on_top_plays_on_until_its_end() {
+        let m = Model { birth: false, blend: 200, loops: true };
+        let mut life = Life::new(&play(None), &m);
+        assert_eq!(life.advance(1000.0, &m), Some(2000));
+        // Played again before its end: nothing changes.
+        life.start(SEQ_STAND, Phase::Main, &m);
+        assert_eq!(life.layers(), [(2000, 1.0)]);
+        // At its end the replay fades in over it, and a looping one wraps under it.
+        assert_eq!(life.advance(1000.0, &m), Some(1000));
+        assert_eq!(life.advance(100.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(1100, 1.0), (1100, 0.5)]);
+        // A sequence of no length ends when it has faded in.
+        let none = Playing { window: (10, 10), ..life.playing[1].clone() };
+        assert_eq!((none.end_ms(), none.time()), (200.0, 10));
+    }
+
+    #[test]
+    fn past_four_sequences_the_weakest_share_goes() {
+        let m = Model { birth: false, blend: 100, loops: false };
+        let mut life = Life::new(&play(None), &m);
+        let layer = |id, age_ms| Playing {
+            id,
+            window: (0, 100),
+            loops: false,
+            clock_ms: 0.0,
+            age_ms,
+            blend_ms: 100.0,
+            ended: false,
+        };
+        // Weights 1, 0.2, 0.5 and 0.9: shares 0.04, 0.01, 0.05 and 0.9 from the oldest.
+        life.playing = vec![layer(10, 100.0), layer(11, 20.0), layer(12, 50.0), layer(13, 90.0)];
+        life.start(14, Phase::Main, &m);
+        assert_eq!(life.playing.iter().map(|p| p.id).collect::<Vec<_>>(), [10, 12, 13, 14]);
+        // On a tie the oldest goes.
+        life.playing.iter_mut().for_each(|p| p.age_ms = 0.0);
+        life.start(15, Phase::Main, &m);
+        assert_eq!(life.playing.iter().map(|p| p.id).collect::<Vec<_>>(), [12, 13, 14, 15]);
+    }
+
+    #[test]
+    fn a_kept_effect_is_born_and_dies_with_its_cast() {
+        let m = Model { birth: true, blend: 0, loops: false };
+        let mut life = Life::new(&play(None), &m);
+        assert_eq!(life.advance(100.0, &m), Some(5100));
+        // The birth gives way to the sequence, again and again.
+        assert_eq!(life.advance(500.0, &m), Some(1000));
+        assert_eq!(life.advance(2100.0, &m), Some(1000));
+        assert!(life.end(&m));
+        assert_eq!(life.advance(100.0, &m), Some(6100));
+        assert_eq!(life.advance(500.0, &m), None);
+        // A sequence the table names is played without a birth.
+        let named = Life::new(&ModelPlay { sequence: SEQ_STAND, ..play(None) }, &m);
+        assert!(!named.birth);
+        assert!(!named.clone().end(&m));
+    }
+
+    fn play(duration_ms: Option<u32>) -> ModelPlay {
+        ModelPlay {
+            unit: 1,
+            path: "fx.m3".into(),
+            attachment: 180,
+            sequence: 0,
+            delay_ms: 0,
+            event: 0,
+            duration_ms,
+            scale: 2.0,
+            rotation: [0.0, 90.0, 0.0],
+            unit_scale: false,
+            offset: [0.0; 3],
+            offset_local: false,
+            attach: Attach::Point,
+            aim: false,
+            face_target: false,
+            other: 0,
+            other_attachment: 0,
+            target: 0,
+            tint: 0,
+        }
+    }
+
+    /// Unit 1 with point 180 at (1, 2, 3) at size 3, unit 2 standing at (1, 0, 10) with point 5 a metre up, and a
+    /// reach of 2.
+    struct Two;
+
+    impl FxUnits for Two {
+        fn attachment(&self, unit: u32, id: u16) -> Option<Mat4> {
+            match (unit, id) {
+                (1, 180) => Some(Mat4::from_scale_rotation_translation(
+                    Vec3::splat(3.0),
+                    Quat::IDENTITY,
+                    Vec3::new(1.0, 2.0, 3.0),
+                )),
+                (2, 5) => Some(Mat4::from_translation(Vec3::new(1.0, 1.0, 10.0))),
+                _ => None,
+            }
+        }
+        fn position(&self, unit: u32) -> Option<Vec3> {
+            (unit == 2).then_some(Vec3::new(1.0, 0.0, 10.0))
+        }
+        fn reach(&self, _: u32) -> f32 {
+            2.0
+        }
+    }
+
+    fn at(m: Mat4) -> Vec3 {
+        m.w_axis.truncate()
+    }
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn an_effect_drops_the_units_size_unless_asked() {
+        let point = Two.attachment(1, 180).unwrap();
+        let placed = place_at(point, None, &play(None));
+        assert!((placed.x_axis.truncate().length() - 2.0).abs() < 1e-5);
+        assert!((placed.w_axis.truncate() - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+        // Turned 90° about Y: its +x points along −z.
+        assert!((placed.x_axis.truncate().normalize() - Vec3::NEG_Z).length() < 1e-5);
+        let kept = place_at(point, None, &ModelPlay { unit_scale: true, ..play(None) });
+        assert!((kept.x_axis.truncate().length() - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_offset_is_along_the_point_or_the_models_axes() {
+        // Along the point's +x, at its size of 3.
+        let world = place(&Two, &ModelPlay { offset: [1.0, 0.0, 0.0], ..play(None) }).unwrap();
+        assert!(close(at(world), Vec3::new(4.0, 2.0, 3.0)));
+        // Along the model's +x, turned to −z and scaled by 2, the unit's size divided out.
+        let local = place(&Two, &ModelPlay { offset: [1.0, 0.0, 0.0], offset_local: true, ..play(None) }).unwrap();
+        assert!(close(at(local), Vec3::new(1.0, 2.0, 1.0)));
+    }
+
+    #[test]
+    fn an_attach_mode_stands_off_toward_or_away_from_the_other_point() {
+        let mode = |attach, aim| ModelPlay {
+            attach,
+            aim,
+            other: 2,
+            other_attachment: 5,
+            rotation: [0.0; 3],
+            scale: 1.0,
+            ..play(None)
+        };
+        // From (1, 2, 3) toward (1, 1, 10), 2 along the way.
+        let dir = (Vec3::new(1.0, 1.0, 10.0) - Vec3::new(1.0, 2.0, 3.0)).normalize();
+        let toward = place(&Two, &mode(Attach::Toward, false)).unwrap();
+        assert!(close(at(toward), Vec3::new(1.0, 2.0, 3.0) + dir * 2.0));
+        // Not turned with the point, nor sized by it.
+        assert!(close(toward.x_axis.truncate(), Vec3::X));
+        let away = place(&Two, &mode(Attach::Away, true)).unwrap();
+        assert!(close(at(away), Vec3::new(1.0, 2.0, 3.0) - dir * 2.0));
+        // Aimed: its +Z at the other point, its +X level.
+        let to_other = (Vec3::new(1.0, 1.0, 10.0) - at(away)).normalize();
+        assert!(close(away.z_axis.truncate(), to_other));
+        assert!(away.x_axis.y.abs() < 1e-5);
+        // Without the other unit's point, it stays at its own.
+        let lost = place(&Two, &ModelPlay { other_attachment: 6, ..mode(Attach::Toward, false) }).unwrap();
+        assert!(close(at(lost), Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    #[test]
+    fn a_turn_to_the_target_faces_where_it_stands() {
+        let play = ModelPlay { face_target: true, target: 2, rotation: [0.0; 3], scale: 1.0, ..play(None) };
+        let placed = place(&Two, &play).unwrap();
+        let d = Vec3::new(1.0, 0.0, 10.0) - Vec3::new(1.0, 2.0, 3.0);
+        assert!(close(placed.z_axis.truncate(), d.normalize()));
+        assert!(close(at(placed), Vec3::new(1.0, 2.0, 3.0)));
+        // With the unit's size, scaled by it about the point.
+        let sized = place(&Two, &ModelPlay { unit_scale: true, ..play }).unwrap();
+        assert!((sized.z_axis.truncate().length() - 3.0).abs() < 1e-4);
+        assert!(close(at(sized), Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    #[test]
+    fn the_tint_is_argb() {
+        assert_eq!(tint(0xFF80_0000), [128.0 / 255.0, 0.0, 0.0, 1.0]);
+        assert_eq!(tint(0x00FF_FFFF), [1.0, 1.0, 1.0, 0.0]);
+        // No colour: the particles keep theirs, not black.
+        assert_eq!(tint(0), [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(tint(0x0012_3456), [1.0, 1.0, 1.0, 0.0]);
+    }
+}

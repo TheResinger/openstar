@@ -382,6 +382,8 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The effect models those spells hold at the units' attachment points.
+    spell_fx: crate::spell_fx::SpellEffects,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
@@ -422,6 +424,26 @@ impl cast_anim::Stage for WorldStage<'_> {
     }
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
+    }
+}
+
+/// The units as the spell effects see them: their points as the scene last posed them.
+struct FxStage<'a> {
+    stage: &'a WorldStage<'a>,
+    scene: &'a crate::scene::Scene,
+}
+
+impl crate::spell_fx::FxUnits for FxStage<'_> {
+    fn attachment(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id)
+    }
+    fn position(&self, unit: u32) -> Option<Vec3> {
+        cast_anim::Stage::place(self.stage, unit).map(|(at, _)| at)
+    }
+    fn reach(&self, unit: u32) -> f32 {
+        // The player's figure is drawn from its race, at its own size.
+        let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
+        other.unwrap_or(crate::telegraph::HIT_RADIUS)
     }
 }
 
@@ -529,6 +551,7 @@ impl WorldSession {
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -677,6 +700,7 @@ impl WorldSession {
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
+                self.spell_fx.clear();
                 self.telegraphs.clear();
             }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
@@ -843,10 +867,16 @@ impl WorldSession {
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
-            if let Some((fx, height)) = self.fx.as_mut().filter(|_| !self.loading) {
-                let at = self.position + Vec3::Y * *height;
-                fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
-                scene.set_particles(fx.draws());
+            let effects = self.casts.take_effects();
+            self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
+            if !self.loading {
+                let mut particles = self.spell_fx.tick(dt, &FxStage { stage: &stage, scene });
+                if let Some((fx, height)) = self.fx.as_mut() {
+                    let at = self.position + Vec3::Y * *height;
+                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                    particles.extend(fx.draws());
+                }
+                scene.set_particles(particles);
             }
         }
         if self.loading {

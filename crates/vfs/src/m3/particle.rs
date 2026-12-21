@@ -55,8 +55,9 @@ pub struct Effect {
     pub ground_snap: u32,
     /// `+0x30`: how much the world's wind pushes the particles.
     pub wind: f32,
-    /// `+0x38`, a `u16` track, `[unproven]`.
-    pub track_38: Track<u16>,
+    /// `+0x38`: the effect's intensity, half floats, which multiplies the particles' colour (the particle object's
+    /// `+0x60`, `FUN_140313c20`).
+    pub intensity: Track<u16>,
     /// `+0x50`: spawning runs while this is non-zero.
     pub enabled: Track<u8>,
     /// `+0x68`: bit *i* makes the particles feel force field *i*.
@@ -267,7 +268,7 @@ fn read_effect(b: &[u8], r: usize, nested: usize) -> Result<Effect> {
         field_24: u32_at(b, r + 0x24)?,
         ground_snap: u32_at(b, r + 0x28)?,
         wind: f32_at(b, r + 0x30)?,
-        track_38: u16_track(b, nested, r + 0x38)?,
+        intensity: u16_track(b, nested, r + 0x38)?,
         enabled: track(b, nested, r + 0x50, 1, |v| v[0])?,
         force_mask: u16_at(b, r + 0x68)?,
         inherit_motion: u32_at(b, r + 0x6C)? != 0,
