@@ -168,13 +168,12 @@ its axes at the unit's size, or with `[0xd]` through the model's matrix, so alon
 applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
 187), which reads the unit's weapon item.
 
-**Fade**: the particle draw multiplies the tint by the particle object's `+0x60` (`spec/rules/particles.md` §9.3),
-which its base constructor (`FUN_14032f450`) zeroes; what writes it, and so how an effect fades, was not found.
-
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable
 `+0x470`, which `[unproven]` writes the instance's `+0x100..0x10C`). The particle draw uses it only when its A is not 0
-(`spec/rules/particles.md` §9.3): a colour with a zero alpha byte (`0x00FFFFFF`, 14 type 5 rows) tints nothing.
+(`spec/rules/particles.md` §9.3): a colour with a zero alpha byte (`0x00FFFFFF`, 14 type 5 rows, and every row
+with no colour, 0) tints nothing. The draw multiplies it by each particle effect's own intensity, a track of the model
+(`particles.md` §3 `+0x38`), not by anything of the spell's: no spell-side fade was found.
 
 **Life** (`FUN_14071c4e0` start, `FUN_14071c730` at each sequence's end, `LAB_14071ca00` the timer, `FUN_14071c2e0`
 the end):

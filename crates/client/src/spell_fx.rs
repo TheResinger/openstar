@@ -13,9 +13,8 @@
 //! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s.
 //!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
-//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20, the
-//! weapon points' offset (attachments 84, 85 and 187) and the effect's fade (the particle object's `+0x60`, whose
-//! writer was not found) are not applied; the rotation's order is X, Y, Z.
+//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20 and the
+//! weapon points' offset (attachments 84, 85 and 187) are not applied; the rotation's order is X, Y, Z.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -295,10 +294,13 @@ impl SpellEffects {
     }
 }
 
-/// `particleDiffuseColor`'s `0xAARRGGBB` as the instance's tint (R, G, B, A) / 255 (`FUN_14071cc50`), which the
-/// particle shader uses only with a non-zero alpha (spec `particles.md` §9.3).
+/// `particleDiffuseColor`'s `0xAARRGGBB` as the instance's tint (R, G, B, A) / 255 (`FUN_14071cc50`). The particle
+/// draw uses it only with a non-zero alpha, and (1, 1, 1, 0) otherwise (`FUN_140315e90`, spec `particles.md` §9.3).
 fn tint(argb: u32) -> [f32; 4] {
     let [b, g, r, a] = argb.to_le_bytes();
+    if a == 0 {
+        return crate::scene::NO_TINT;
+    }
     [r, g, b, a].map(|c| f32::from(c) / 255.0)
 }
 
@@ -560,5 +562,8 @@ mod tests {
     fn the_tint_is_argb() {
         assert_eq!(tint(0xFF80_0000), [128.0 / 255.0, 0.0, 0.0, 1.0]);
         assert_eq!(tint(0x00FF_FFFF), [1.0, 1.0, 1.0, 0.0]);
+        // No colour: the particles keep theirs, not black.
+        assert_eq!(tint(0), [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(tint(0x0012_3456), [1.0, 1.0, 1.0, 0.0]);
     }
 }

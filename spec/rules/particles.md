@@ -44,6 +44,8 @@ client_functions:
   - FUN_1401b2ce0
   - FUN_140318b80
   - FUN_1403091c0
+  - FUN_140317ec0
+  - FUN_1401c9770
   - FUN_140319720
   - FUN_14030a400
   - FUN_140319a60
@@ -100,7 +102,7 @@ The model instance (`FUN_1402f39e0`) builds one object per effect record, kept i
 | `+0x24` | `u32` | passed to the device (vtable `+0x198`), `[unproven]` |
 | `+0x28` | `u32` | with `+0x08 == 2`: the emitter's origin is moved to the ground height under it (the world's height query, `FUN_140314d80`). **PROVISIONAL** |
 | `+0x30` | `f32` | **wind** influence: with `+0x08 == 2` (or emitter kind 2), the world's wind at the particle × this × dt is added to its velocity |
-| `+0x38` | track, `u16` values | `[unproven]` |
+| `+0x38` | track, `f16` values | the effect's **intensity**: the update binds it to the emitter object's `+0x60` (`FUN_140313c20` → `FUN_140317ec0`), which multiplies the tint at the draw (§9.3). Without keys it is 0 |
 | `+0x50` | track, `u8` values | the emitter's **on** switch: spawning runs while it is non-zero (`FUN_140318540`) |
 | `+0x68` | `u16` | **force mask**: bit *i* makes the particles feel force field *i* of slot `0x308` (§7.2) |
 | `+0x6C` | `u32` | non-zero: the particles **inherit the model's motion** (§7.3), with `+0x70` (`f32`, rate) and `+0x74` / `+0x78` (`f32`, the share kept at birth and at death) |
@@ -126,7 +128,8 @@ the code that reads it gives the type:
 | `FUN_14030ebf0` | 6 bytes | 3 × `f16` |
 | `FUN_14030eb00` | 12 bytes | 3 × `f32` |
 
-A track with one key is a constant. One with more keys gets an animator object that the instance evaluates each frame
+A track is bound to its slot in the emitter object by `FUN_140317ec0` (for `f16` values): no keys writes 0, one key
+writes that constant, and more keys make an animator object (vtable `0x140b64230`) that the instance evaluates each frame
 (`FUN_14032fe20`) at the model's animation time, writing the value into the emitter object; the emitter reads the
 current values (`FUN_1403146b0`) before it spawns.
 
@@ -425,8 +428,8 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
 ### 9.3 Pixel shader (`ParticlePS`, base variants)
 
 `c = t0(uv) × vertex colour`. The draw (`FUN_140315e90`) sets constant `cb0[20]` to the instance's tint (instance
-`+0x100..0x10C`) when its `w` (`+0x10C`) is not 0, else to (1, 1, 1, 0), times the effect's fade (object `+0x60`, zeroed by
-the base constructor `FUN_14032f450`; its writer `[unproven]`, not found: not applied).
+`+0x100..0x10C`) when its `w` (`+0x10C`) is not 0, else to (1, 1, 1, 0), times the effect's intensity (object `+0x60`, the
+record's `+0x38` track, §3; all four parts, so a 0 draws black and an additive effect not at all).
 With `cb0[20].w ≠ 0`, `c.rgb` becomes the luminance `0.21 R + 0.72 G + 0.07 B` × `cb0[20].rgb`; else `c.rgb` is
 multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes its tint from
 `VisualEffect.particleDiffuseColor` (`spec/rules/spell-animation.md` §5).
@@ -447,6 +450,14 @@ multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes i
 - **Texture blend** (`+0x984`): `k = saturate((a − +0x988) / (+0x98C − +0x988) / t2)`, sharpened as
   `saturate((k − 0.5) × +0x990 + 0.5)`. Mode 1 takes `lerp(t0, t1, k)` (dissolve map `t2.r`); mode 2 takes
   `alpha × (1 − k)` (map `t2.a`).
+
+### 9.4 Checked against the client
+
+Frida on the unmodified client (build 16042, in the world, casting): at `FUN_140315e90`'s entry the object's `+0x60`
+read 1.0 in most draws, else 2.0, 0.75, 1.2, 1.25, 1.75, 0.6, and values moving between 2.0 and 3.5; hardware write
+watchpoints on `+0x60` of new objects (after `FUN_14032f450`) caught `FUN_140317ec0` writing the constants and
+`FUN_140318b80` / `FUN_1403091c0` the moving ones, bound from `FUN_140313c20`. The models' `+0x38` tracks hold the same
+values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 1.0 → 2.0 pulse; none without keys).
 
 ## 10. Not yet traced
 

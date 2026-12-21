@@ -527,7 +527,8 @@ impl FxModel {
     }
 
     /// The emitters of `sims` to draw at model time `time_ms`; `scale` is the length of the model matrix's first row
-    /// (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]).
+    /// (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's intensity
+    /// multiplies ([`intensity`]).
     pub fn draws(&self, sims: &FxSims, time_ms: u32, scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
         sims.iter()
             .filter(|(_, sim)| !sim.particles().is_empty())
@@ -537,6 +538,7 @@ impl FxModel {
                 let texture =
                     effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
                 let particles = sim.particles().to_vec();
+                let tint = tint.map(|c| c * intensity(effect, time_ms));
                 Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
             })
             .collect()
@@ -780,6 +782,22 @@ fn sample<T: Copy>(track: &[(u32, T)], time: u32, zero: T, mix: impl Fn(T, T, f3
     }
 }
 
+/// The effect's intensity at `time` (§3, record `+0x38`): the particle object's `+0x60`, which the draw multiplies
+/// the tint by (`FUN_140315e90`), all four parts. The update binds it to the track (`FUN_140313c20` →
+/// `FUN_140317ec0`): 0 without keys, the key's half float with one, else sampled linearly between them each frame
+/// (`FUN_140318b80`, `FUN_1403091c0`). Only the main sequence's sample is taken: the client blends those of up to
+/// four playing sequences by their weights.
+pub fn intensity(effect: &Effect, time: u32) -> f32 {
+    let track = &effect.intensity;
+    let half = |i: usize| f16_to_f32(track[i].1);
+    match track.partition_point(|&(k, _)| k <= time) {
+        _ if track.is_empty() => 0.0,
+        0 => half(0),
+        i if i == track.len() => half(i - 1),
+        i => lerp(half(i - 1), half(i), (time - track[i - 1].0) as f32 / (track[i].0 - track[i - 1].0) as f32),
+    }
+}
+
 fn sample_f32(track: &Track<f32>, time: u32) -> f32 {
     sample(track, time, 0.0, lerp)
 }
@@ -912,6 +930,8 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             "    on {:?} burst {:?} interval {:?} lifetime {:?} max {:?}",
             fx.enabled, e.burst, e.interval, e.lifetime, e.max_particles
         );
+        let intensity: Vec<(u32, f32)> = fx.intensity.iter().map(|&(k, v)| (k, f16_to_f32(v))).collect();
+        println!("    intensity {intensity:?}");
         let texture = model.textures.get(e.texture as usize).map_or("none", |t| t.path.as_str());
         let colours: Vec<Vec<String>> = e
             .colour
@@ -962,6 +982,19 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_intensity_is_the_half_float_track_sampled_linearly() {
+        let mut fx = effect(Emitter::default());
+        assert_eq!(intensity(&fx, 100), 0.0);
+        // 1.0 and 2.0 as half floats.
+        fx.intensity = vec![(0, 0x3C00)];
+        assert_eq!(intensity(&fx, 500), 1.0);
+        fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
+        assert_eq!(intensity(&fx, 0), 1.0);
+        assert!((intensity(&fx, 200) - 1.5).abs() < 1e-6);
+        assert_eq!(intensity(&fx, 900), 2.0);
+    }
+
     fn effect(emitter: Emitter) -> Effect {
         Effect {
             bone: 0,
@@ -975,7 +1008,7 @@ mod tests {
             field_24: 0,
             ground_snap: 0,
             wind: 0.0,
-            track_38: Vec::new(),
+            intensity: Vec::new(),
             enabled: vec![(0, 1)],
             force_mask: 0,
             inherit_motion: false,
