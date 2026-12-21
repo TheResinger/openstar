@@ -527,8 +527,8 @@ impl FxModel {
     }
 
     /// The emitters of `sims` to draw at model time `time_ms`; `scale` is the length of the model matrix's first row
-    /// (§9.2 step 3).
-    pub fn draws(&self, sims: &FxSims, time_ms: u32, scale: f32) -> Vec<crate::scene::ParticleDraw> {
+    /// (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]).
+    pub fn draws(&self, sims: &FxSims, time_ms: u32, scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
         sims.iter()
             .filter(|(_, sim)| !sim.particles().is_empty())
             .filter_map(|(i, sim)| {
@@ -537,7 +537,7 @@ impl FxModel {
                 let texture =
                     effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
                 let particles = sim.particles().to_vec();
-                Some(crate::scene::ParticleDraw { look, scale, particles, texture })
+                Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
             })
             .collect()
     }
@@ -582,7 +582,7 @@ impl FxInstance {
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
-        self.fx.draws(&self.sims, self.time_ms, self.scale)
+        self.fx.draws(&self.sims, self.time_ms, self.scale, crate::scene::NO_TINT)
     }
 }
 

@@ -10,9 +10,11 @@
 //!   a duration of 0 it plays once;
 //! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
 //!
+//! Its particles are tinted by `particleDiffuseColor` ([`tint`]).
+//!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
-//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the record's offset (`+0xb0..0xbc`), its attach
-//! modes (`stageFlags` 0x20 / 0x40) and `particleDiffuseColor` are not applied; the rotation's order is X, Y, Z.
+//! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the attach modes (`stageFlags` 0x20 / 0x40), the
+//! turn of `VisualEffect.flags` 0x20 and the effect's fade are not applied; the rotation's order is X, Y, Z.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -158,13 +160,14 @@ struct Run {
     life: Life,
     time_ms: u32,
     scale: f32,
+    tint: [f32; 4],
 }
 
 impl Run {
     fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
         let life = Life::new(play, &*fx);
         let sims = fx.sims(seed);
-        Run { time_ms: life.window.0, fx, sims, life, scale: 1.0 }
+        Run { time_ms: life.window.0, fx, sims, life, scale: 1.0, tint: tint(play.tint) }
     }
 
     fn end(&mut self) -> bool {
@@ -289,12 +292,20 @@ impl SpellEffects {
             }
         });
         let runs = self.effects.iter().filter_map(|e| e.run.as_ref());
-        runs.flat_map(|r| r.fx.draws(&r.sims, r.time_ms, r.scale)).collect()
+        runs.flat_map(|r| r.fx.draws(&r.sims, r.time_ms, r.scale, r.tint)).collect()
     }
 }
 
+/// `particleDiffuseColor`'s `0xAARRGGBB` as the instance's tint (R, G, B, A) / 255 (`FUN_14071cc50`), which the
+/// particle shader uses only with a non-zero alpha (spec `particles.md` §9.3).
+fn tint(argb: u32) -> [f32; 4] {
+    let [b, g, r, a] = argb.to_le_bytes();
+    [r, g, b, a].map(|c| f32::from(c) / 255.0)
+}
+
 /// The effect model's placement at attachment point `point` (`FUN_14071cfe0`): turned by the effect's rotation and
-/// sized by its scale, and by the unit's size only with [`ModelPlay::unit_scale`].
+/// sized by its scale, and by the unit's size only with [`ModelPlay::unit_scale`]; then moved by the offset, along
+/// the world's axes or, with [`ModelPlay::offset_local`], along the placed model's own (turned and scaled).
 fn place(point: Mat4, play: &ModelPlay) -> Mat4 {
     let point = if play.unit_scale {
         point
@@ -305,7 +316,11 @@ fn place(point: Mat4, play: &ModelPlay) -> Mat4 {
     let [x, y, z] = play.rotation.map(f32::to_radians);
     let rotation = Quat::from_euler(EulerRot::XYZ, x, y, z);
     let scale = if play.scale > 0.0 { play.scale } else { 1.0 };
-    point * Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, Vec3::ZERO)
+    let mut world = point * Mat4::from_scale_rotation_translation(Vec3::splat(scale), rotation, Vec3::ZERO);
+    let offset = Vec3::from(play.offset);
+    let offset = if play.offset_local { world.transform_vector3(offset) } else { offset };
+    world.w_axis += offset.extend(0.0);
+    world
 }
 
 #[cfg(test)]
@@ -377,6 +392,9 @@ mod tests {
             scale: 2.0,
             rotation: [0.0, 90.0, 0.0],
             unit_scale: false,
+            offset: [0.0; 3],
+            offset_local: false,
+            tint: 0,
         }
     }
 
@@ -390,5 +408,21 @@ mod tests {
         assert!((placed.x_axis.truncate().normalize() - Vec3::NEG_Z).length() < 1e-5);
         let kept = place(point, &ModelPlay { unit_scale: true, ..play(None) });
         assert!((kept.x_axis.truncate().length() - 6.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn the_offset_is_along_the_world_or_the_models_axes() {
+        let point = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let world = place(point, &ModelPlay { offset: [1.0, 0.0, 0.0], ..play(None) });
+        assert!((world.w_axis.truncate() - Vec3::new(2.0, 2.0, 3.0)).length() < 1e-5);
+        // Along the model's +x, turned to −z and scaled by 2.
+        let local = place(point, &ModelPlay { offset: [1.0, 0.0, 0.0], offset_local: true, ..play(None) });
+        assert!((local.w_axis.truncate() - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn the_tint_is_argb() {
+        assert_eq!(tint(0xFF80_0000), [128.0 / 255.0, 0.0, 0.0, 1.0]);
+        assert_eq!(tint(0x00FF_FFFF), [1.0, 1.0, 1.0, 0.0]);
     }
 }

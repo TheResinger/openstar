@@ -39,6 +39,8 @@ struct Emitter {
     sheet2: vec4<f32>,
     // Pulse mode, its low and high, the blend mode.
     pulse: vec4<f32>,
+    // The model instance's tint, (1, 1, 1, 0) for none.
+    tint: vec4<f32>,
 };
 
 struct Params {
@@ -213,6 +215,13 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let e = push.emitter;
     var c = textureSample(t0, linear_sampler, in.uv) * in.colour;
+    // The instance's tint: with its w set the colour turns grey and takes the tint's, else it is multiplied by it.
+    let tint = params.emitters[e].tint;
+    if tint.w != 0.0 {
+        c = vec4<f32>(dot(c.rgb, vec3<f32>(0.21, 0.72, 0.07)) * tint.rgb, c.a);
+    } else {
+        c = vec4<f32>(c.rgb * tint.rgb, c.a);
+    }
     // Gone within a unit of the camera.
     c.a = c.a * saturate(in.depth);
     // Soft particles: fade out over rec+0x88 in front of what is behind.

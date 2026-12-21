@@ -424,9 +424,11 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
 
 ### 9.3 Pixel shader (`ParticlePS`, base variants)
 
-`c = t0(uv) × vertex colour`. When the instance has a tint (instance `+0x100`, used when `+0x10C ≠ 0`), the tint
-times the effect's fade (object `+0x60`) multiplies `c.rgb`. With the tint's `w` set, `c.rgb` becomes the tint × the
-luminance `0.21 R + 0.72 G + 0.07 B`.
+`c = t0(uv) × vertex colour`. The draw (`FUN_140315e90`) sets constant `cb0[20]` to the instance's tint (instance
+`+0x100..0x10C`) when its `w` (`+0x10C`) is not 0, else to (1, 1, 1, 0), times the effect's fade (object `+0x60`).
+With `cb0[20].w ≠ 0`, `c.rgb` becomes the luminance `0.21 R + 0.72 G + 0.07 B` × `cb0[20].rgb`; else `c.rgb` is
+multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes its tint from
+`VisualEffect.particleDiffuseColor` (`spec/rules/spell-animation.md` §5).
 
 - **Near fade**: `alpha ×= saturate(−z × k0 + k1)`, `(k0, k1) = (1, 0)` for normal emitters (gone within 1 unit of
   the camera) and `(−1/3, 10/3)` for kind 2 (environment particles fade out from 7 to 10 units away).

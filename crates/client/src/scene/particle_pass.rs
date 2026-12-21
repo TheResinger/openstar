@@ -28,10 +28,16 @@ pub struct ParticleDraw {
     pub look: Look,
     /// The length of the model matrix's first row, which sizes the quads.
     pub scale: f32,
+    /// The model instance's tint (R, G, B, A), [`NO_TINT`] for none: with `A` non-zero the particles are drawn grey
+    /// and coloured by it (instance `+0x100..0x10C`, `FUN_140315e90`; spec `particles.md` §9.3).
+    pub tint: [f32; 4],
     pub particles: Vec<Particle>,
     /// The texture (t0), by its qualified path, decoded; white without one.
     pub texture: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
 }
+
+/// The constant the draw uses for an instance with no tint (`FUN_140315e90`).
+pub const NO_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.0];
 
 /// `particle.wgsl` `Sample`.
 #[repr(C)]
@@ -62,6 +68,7 @@ struct GpuEmitter {
     sheet: [f32; 4],
     sheet2: [f32; 4],
     pulse: [f32; 4],
+    tint: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -86,7 +93,7 @@ const PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>() + MAX_EMITTERS * std
 const PARTICLES_SIZE: usize = MAX_PARTICLES * std::mem::size_of::<Particle>();
 
 impl GpuEmitter {
-    fn new(look: &Look, scale: f32) -> GpuEmitter {
+    fn new(look: &Look, scale: f32, tint: [f32; 4]) -> GpuEmitter {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let samples = std::array::from_fn(|i| {
             let [r0, g0, b0] = look.colour[0][i];
@@ -116,6 +123,7 @@ impl GpuEmitter {
             sheet: [look.frame_size[0], look.frame_size[1], look.frame_ms as f32, look.frames as f32],
             sheet2: [look.columns as f32, flag(look.sheet_animates), flag(look.sheet_loops), scale],
             pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
+            tint,
         }
     }
 }
@@ -414,7 +422,7 @@ impl Scene {
             }
             particles.extend(these);
             ranges.push((emitters.len() as u32, first as u32, (particles.len() - first) as u32, draw));
-            emitters.push(GpuEmitter::new(&draw.look, draw.scale));
+            emitters.push(GpuEmitter::new(&draw.look, draw.scale, draw.tint));
         }
         pass.write(self.slot, &params, &emitters, &particles);
 

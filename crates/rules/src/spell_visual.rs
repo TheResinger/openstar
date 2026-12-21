@@ -38,6 +38,9 @@ const STAGE_ONLY_CRITICAL: u32 = 0x2;
 const STAGE_ALWAYS_ON_TARGET: u32 = 0x200;
 /// `Spell4Visual.stageFlags`: only for the local player's casts.
 const STAGE_LOCAL_ONLY: u32 = 0x4000;
+/// `Spell4Visual.stageFlags`: an effect model's offset is along the model's own axes, not the world's
+/// (`FUN_14054eb60`, record `[0xd]`; `FUN_14071cfe0`).
+const STAGE_OFFSET_LOCAL: u32 = 0x2000;
 
 /// The stages of a cast, as `FUN_140542e20` counts them.
 const STAGE_START: u32 = 1;
@@ -77,6 +80,8 @@ struct ModelEffect {
     sequence: u16,
     scale: f32,
     rotation: [f32; 3],
+    /// `particleDiffuseColor`, `0xAARRGGBB`.
+    tint: u32,
     flags: u32,
 }
 
@@ -105,6 +110,9 @@ struct VisualRow {
     event: u32,
     pre_delay_ms: u32,
     phases: u32,
+    /// `modelOffsetX/Y/Z` and `modelScale`, for an effect model (`FUN_1405620a0`).
+    offset: [f32; 3],
+    scale: f32,
     effect: Effect,
 }
 
@@ -146,12 +154,20 @@ pub struct ModelPlay {
     pub event: u32,
     /// How long it plays: `Some(0)` its sequence once, `None` until its cast ends.
     pub duration_ms: Option<u32>,
-    /// `modelScale`.
+    /// The `VisualEffect` row's `modelScale` times the `Spell4Visual` row's (`FUN_1405620a0`).
     pub scale: f32,
-    /// `modelRotationX/Y/Z`, degrees (**PROVISIONAL** unit: the data's values are 90 and the like).
+    /// `modelRotationX/Y/Z`, degrees: `FUN_1405620a0` turns them into radians.
     pub rotation: [f32; 3],
     /// Whether it takes the unit's size ([`EFFECT_UNIT_SCALE`]).
     pub unit_scale: bool,
+    /// The `Spell4Visual` row's `modelOffsetX/Y/Z`, added to the model's place.
+    pub offset: [f32; 3],
+    /// Whether [`offset`](Self::offset) is along the model's own turned and scaled axes ([`STAGE_OFFSET_LOCAL`])
+    /// rather than the world's.
+    pub offset_local: bool,
+    /// `particleDiffuseColor`, `0xAARRGGBB`: with a zero alpha byte the particles keep their colours, else they
+    /// are drawn grey and tinted (`FUN_14071cc50`; spec `particles.md` §9.3).
+    pub tint: u32,
 }
 
 /// What a cast plays on one unit.
@@ -225,6 +241,7 @@ impl SpellVisuals {
         let (path, attachment, scale) =
             (column(e, "modelAssetPath")?, column(e, "modelAttachmentId")?, column(e, "modelScale")?);
         let rotation = [column(e, "modelRotationX")?, column(e, "modelRotationY")?, column(e, "modelRotationZ")?];
+        let tint = column(e, "particleDiffuseColor")?;
         let effects: HashMap<u32, Effect> = (0..e.row_count)
             .filter(|&r| e.u32(r, prerequisite) == 0)
             .filter_map(|r| {
@@ -243,6 +260,7 @@ impl SpellVisuals {
                         sequence: e.u32(r, targets[0]) as u16,
                         scale: e.f32(r, scale),
                         rotation: rotation.map(|c| e.f32(r, c)),
+                        tint: e.u32(r, tint),
                         flags: e.u32(r, flags),
                     }),
                     _ => return None,
@@ -263,6 +281,8 @@ impl SpellVisuals {
         let (effect, event) = (column(v, "visualEffectId")?, column(v, "modelEventIdDelay")?);
         let (pre_delay, phases) = (column(v, "preDelayTimeMs")?, column(v, "phaseFlags")?);
         let prerequisite = column(v, "prerequisiteId")?;
+        let offset = [column(v, "modelOffsetX")?, column(v, "modelOffsetY")?, column(v, "modelOffsetZ")?];
+        let scale = column(v, "modelScale")?;
         let rows: HashMap<u32, VisualRow> = (0..v.row_count)
             .filter(|&r| v.u32(r, prerequisite) == 0)
             .filter_map(|r| {
@@ -273,6 +293,8 @@ impl SpellVisuals {
                     event: v.u32(r, event),
                     pre_delay_ms: v.u32(r, pre_delay),
                     phases: v.u32(r, phases),
+                    offset: offset.map(|c| v.f32(r, c)),
+                    scale: v.f32(r, scale),
                     effect: effects.get(&v.u32(r, effect))?.clone(),
                 };
                 Some((v.u32(r, id), row))
@@ -343,6 +365,8 @@ impl SpellVisuals {
             Effect::Sequence(e) => VisualPlay::Sequence(self.sequence_play(cast, e, unit, stage, delay_ms, event)),
             // Type 5 (`FUN_14054e950`): the duration is normalised by `FUN_140719ef0`, -1 or the persistent flag
             // keeping it until its cast ends.
+            // The merged visual (`FUN_1405620a0`) multiplies the two scales and takes the offset from the
+            // `Spell4Visual` row; the primary effect has none.
             Effect::Model(e) => VisualPlay::Model(ModelPlay {
                 unit,
                 path: e.path.clone(),
@@ -351,9 +375,12 @@ impl SpellVisuals {
                 delay_ms,
                 event,
                 duration_ms: (e.flags & EFFECT_PERSISTENT == 0 && e.duration_ms != -1).then_some(e.duration_ms as u32),
-                scale: e.scale,
+                scale: e.scale * row.map_or(1.0, |r| r.scale),
                 rotation: e.rotation,
                 unit_scale: e.flags & EFFECT_UNIT_SCALE != 0,
+                offset: row.map_or([0.0; 3], |r| r.offset),
+                offset_local: row.is_some_and(|r| r.stage_flags & STAGE_OFFSET_LOCAL != 0),
+                tint: e.tint,
             }),
         }
     }
@@ -630,21 +657,21 @@ mod tests {
     fn visuals() -> SpellVisuals {
         let mut columns: Vec<(&str, ColType)> = [
             "ID", "visualType", "startDelay", "duration", "modelSequenceIdTarget00", "modelSequenceIdTarget01",
-            "modelSequenceIdTarget02", "flags", "prerequisiteId", "modelAttachmentId",
+            "modelSequenceIdTarget02", "flags", "prerequisiteId", "modelAttachmentId", "particleDiffuseColor",
         ]
         .iter()
         .map(|&n| (n, ColType::U32))
         .collect();
         columns.push(("modelAssetPath", ColType::Str));
         columns.extend(["modelScale", "modelRotationX", "modelRotationY", "modelRotationZ"].map(|n| (n, ColType::F32)));
-        let row = |v: [u32; 10], path: &str, scale: f32, rotation: [f32; 3]| {
+        let row = |v: [u32; 11], path: &str, scale: f32, rotation: [f32; 3]| {
             let mut cells: Vec<Cell> = v.iter().map(|&v| Cell::W(v)).collect();
             cells.push(Cell::S(path.into()));
             cells.extend([scale, rotation[0], rotation[1], rotation[2]].map(|f| Cell::W(f.to_bits())));
             cells
         };
         let sequence = |v: [u32; 9]| {
-            let mut all = [0; 10];
+            let mut all = [0; 11];
             all[..9].copy_from_slice(&v);
             row(all, "", 0.0, [0.0; 3])
         };
@@ -658,26 +685,37 @@ mod tests {
                 sequence([13, 0, 0, 0, 1473, 0, 0, 0x1000, 0]),
                 sequence([14, 7, 0, 0, 0, 0, 0, 0, 0]),
                 sequence([15, 0, 0, 0, 115, 0, 0, 0, 9]),
-                row([16, 5, 0, 0, 150, 0, 0, 0x14, 0, 180], r"Art\FX\Shield.m3", 1.2, [90.0, 0.0, 0.0]),
+                row([16, 5, 0, 0, 150, 0, 0, 0x14, 0, 180, 0xFF00_FF00], r"Art\FX\Shield.m3", 1.2, [90.0, 0.0, 0.0]),
                 // A model with no path plays nothing.
-                row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180], "", 1.0, [0.0; 3]),
+                row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180, 0], "", 1.0, [0.0; 3]),
             ],
         );
-        let visual = tbl(
+        let mut columns: Vec<(&str, ColType)> = [
+            "ID", "targetTypeFlags", "stageType", "stageFlags", "visualEffectId", "modelEventIdDelay",
+            "preDelayTimeMs", "phaseFlags", "prerequisiteId",
+        ]
+        .iter()
+        .map(|&n| (n, ColType::U32))
+        .collect();
+        columns.extend(["modelOffsetX", "modelOffsetY", "modelOffsetZ", "modelScale"].map(|n| (n, ColType::F32)));
+        let row = |v: [u32; 9], offset: [f32; 3], scale: f32| {
+            let mut cells: Vec<Cell> = v.iter().map(|&v| Cell::W(v)).collect();
+            cells.extend([offset[0], offset[1], offset[2], scale].map(|f| Cell::W(f.to_bits())));
+            cells
+        };
+        let plain = |v: [u32; 9]| row(v, [0.0; 3], 1.0);
+        let visual = typed_tbl(
             "Spell4Visual",
+            &columns,
             &[
-                "ID", "targetTypeFlags", "stageType", "stageFlags", "visualEffectId", "modelEventIdDelay",
-                "preDelayTimeMs", "phaseFlags", "prerequisiteId",
-            ],
-            &[
-                &[20, 1, 2, 0, 11, 0, 25, 1, 0],
-                &[21, 4, 2, 1, 12, 2, 0, 1, 0],
-                &[22, 4, 2, 2, 13, 2, 0, 1, 0],
-                &[23, 1, 2, 0, 14, 0, 0, 1, 0],
-                &[24, 1, 1, 0, 15, 0, 0, 1, 0],
-                &[25, 1, 2, 0x4000, 11, 0, 0, 2, 0],
-                &[26, 2, 1, 0, 16, 0, 30, 1, 0],
-                &[27, 2, 1, 0, 17, 0, 0, 1, 0],
+                plain([20, 1, 2, 0, 11, 0, 25, 1, 0]),
+                plain([21, 4, 2, 1, 12, 2, 0, 1, 0]),
+                plain([22, 4, 2, 2, 13, 2, 0, 1, 0]),
+                plain([23, 1, 2, 0, 14, 0, 0, 1, 0]),
+                plain([24, 1, 1, 0, 15, 0, 0, 1, 0]),
+                plain([25, 1, 2, 0x4000, 11, 0, 0, 2, 0]),
+                row([26, 2, 1, 0x2000, 16, 0, 30, 1, 0], [0.0, 0.5, 0.0], 2.0),
+                plain([27, 2, 1, 0, 17, 0, 0, 1, 0]),
             ],
         );
         let mut columns = vec!["ID".to_string(), "visualEffectIdPrimaryCaster".to_string()];
@@ -728,7 +766,8 @@ mod tests {
         assert_eq!(p.priority, 15);
         assert_eq!(v.event_sequence(1), Some(102));
         assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }).is_empty());
-        // The shield goes on the target and stays until the cast ends, the unit's size and all.
+        // The shield goes on the target and stays until the cast ends, the unit's size and all, at both rows'
+        // scales and the visual row's offset along its own axes.
         let models: Vec<&ModelPlay> = all.iter().filter_map(|p| if let VisualPlay::Model(m) = p { Some(m) } else { None }).collect();
         let shield = ModelPlay {
             unit: 8,
@@ -738,9 +777,12 @@ mod tests {
             delay_ms: 30,
             event: 0,
             duration_ms: None,
-            scale: 1.2,
+            scale: 2.4,
             rotation: [90.0, 0.0, 0.0],
             unit_scale: true,
+            offset: [0.0, 0.5, 0.0],
+            offset_local: true,
+            tint: 0xFF00_FF00,
         };
         assert_eq!(models, [&shield]);
     }

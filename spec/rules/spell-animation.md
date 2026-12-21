@@ -28,6 +28,10 @@ client_functions:
   - FUN_140576bf0
   - FUN_14071c0b0
   - FUN_140719ef0
+  - FUN_1405620a0
+  - FUN_14054eb60
+  - FUN_14055e180
+  - FUN_14071cc50
   - FUN_14071cd50
   - FUN_14071cfe0
   - FUN_14071c4e0
@@ -115,26 +119,40 @@ model is loaded (`unit + 0x16e8`) the record waits in the unit's queue (`unit + 
 effect object (0x260 bytes, vtable `0x140b741a0`). The rows, targets, delays and events are chosen as for type 0 (§2,
 §3). `[code]`
 
-The record (`[table]` columns of `VisualEffect.tbl`):
+The record is filled from the merged visual that `FUN_1405620a0` builds once per `Spell4Visual` row and its
+`VisualEffect` row (kept in a hash at the spell manager's `+0x778`, `FUN_14055e180`). `[table]` columns of
+`VisualEffect.tbl` unless named `Spell4Visual`:
 
 | Record | From | Use |
 |---|---|---|
-| `[0]` | `startDelay` with the row's `preDelayTimeMs` (`FUN_140542e70`) | delay |
+| `[0]` | `startDelay` with `Spell4Visual.modelEventIdDelay` (`FUN_140542e70`); how `preDelayTimeMs` enters `[unproven]` | delay |
 | `[1]`, `[3]` | `duration`; `flags & 0x4` or `duration == -1` | how long; kept until the cast ends (`FUN_140719ef0` keeps the two in step) |
-| `+0x98` | `modelAssetPath` | the model; none, no effect (`FUN_14071c0b0`) |
-| `+0xa0..0xac` | `modelScale`, `modelRotationX/Y/Z` | the model's size and turn at the point |
-| `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
-| `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
+| `[0xd]` | `Spell4Visual.stageFlags & 0x2000` (`FUN_14054eb60`) | the offset is along the model's own axes |
 | `[0xe]` | `flags & 0x10` | the effect takes the unit's size |
-| `+0xec` | `stageFlags & 0x20` → 1, `& 0x40` → 2 | an attach mode `[unproven]` meaning |
-| `+0xf8` | `particleDiffuseColor` | the particles' tint, bytes / 255 (vtable `+0x470`) |
-| `+0xb0..0xbc` | the merged visual's `+0x70..0x7c` | an offset from the point `[unproven]` source column |
+| `[0xf]` | `flags & 0x20` | a further turn about one axis `[unproven]` meaning |
+| `+0x98` | `modelAssetPath` | the model; none, no effect (`FUN_14071c0b0`) |
+| `+0xa0` | `modelScale` × `Spell4Visual.modelScale` | the model's size at the point |
+| `+0xa4..0xac` | `modelRotationX/Y/Z` × π / 180 | its turn at the point, radians |
+| `+0xb0..0xbc` | `Spell4Visual.modelOffsetX/Y/Z`, 0 | its offset |
+| `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
+| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | |
+| `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
+| `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags` bits 7 and 10 | |
+| `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | an attach mode `[unproven]` meaning |
+| `+0xf8` | `Spell4Visual.modelAttachmentIdCaster` | |
+| `+0xfc` | `particleDiffuseColor` | the instance's tint (below) |
 
 **Placement** (`FUN_14071cd50`, `FUN_14071cfe0`): the unit's model must have the attachment point, or the effect is
-dropped. The local matrix is the scale (times `obj + 0x240` when that is not 0, `[unproven]`), the three rotations and
-the offset. Without flag 0x10 the attachment matrix's scale is divided out, so the effect keeps its own size on any
-unit. **PROVISIONAL**: the rotations are degrees (the data has 90 and the like; the unit conversion was not read) and
-are applied X, Y, Z.
+dropped. The matrix is the scale (times `obj + 0x240` when that is not 0, `[unproven]` source) and the three rotations,
+at the point. Without flag 0x10 the attachment matrix's scale is divided out, so the effect keeps its own size on any
+unit. The offset is then added to the matrix's translation: as it is (along the world's axes), or with `[0xd]` through
+the matrix's three axes, so along the model's turned and scaled own. **PROVISIONAL**: the rotations are applied X, Y,
+Z.
+
+**Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
+`particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable
+`+0x470`, which `[unproven]` writes the instance's `+0x100..0x10C`). The particle draw uses it only when its A is not 0
+(`spec/rules/particles.md` §9.3): a colour with a zero alpha byte (`0x00FFFFFF`, 14 type 5 rows) tints nothing.
 
 **Life** (`FUN_14071c4e0` start, `FUN_14071c730` at each sequence's end, `LAB_14071ca00` the timer, `FUN_14071c2e0`
 the end):
@@ -159,7 +177,8 @@ the end):
 - Not checked against a capture of the real client.
 
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
-  burst plays at the player for its 1900 ms.
+  burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
+  along the world's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
 
 Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).
