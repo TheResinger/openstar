@@ -22,6 +22,11 @@ client_functions:
   - FUN_140313c20
   - FUN_140314d80
   - FUN_14032da00
+  - FUN_14032f130
+  - FUN_14032f6f0
+  - FUN_1402fb4e0
+  - FUN_1402fb7e0
+  - FUN_1402fbb00
   - FUN_14032ca60
   - FUN_1403174a0
   - FUN_140318840
@@ -324,11 +329,30 @@ the 2274 `+0x90` equals the last of `+0x98`, and `+0xA8` holds one more than the
   Otherwise its matrix is the sum of its bones' skinning matrices (instance
   `+0x338`, through the submesh's bone map) by their weights `/ 255`, stopping at the first zero weight; it moves the
   position and turns the normal.
-- **Flag 4** limits the draws to the submeshes of the geosets at `+0x0C..+0x18`, from the emitter's own tables (object
-  `+0x3EC` count and `+0x3F0` running vertices; `+0x400` running area per submesh, `+0x408`). The surface draw then
-  picks the submesh in `+0x400`, nothing spawning when its share is below `1e-5`, and rescales `r` into the submesh's
-  running areas, from its second triangle's: `area[first + 1] + (area[end] − area[first + 1]) × (r − c[k − 1]) /
-  (c[k] − c[k − 1])`, rounded to `f16`. `[unproven]` how the tables are built.
+- **Flag 4** limits the draws to the submeshes of the geosets at `+0x0C..+0x18`, from the emitter's own tables (below).
+  The surface draw is `r = rand(0, c[n])` (the table's total, not 1) and picks the submesh in `c` (object `+0x400`) by
+  the same search, nothing spawning when its share `c[k] − c[k − 1]` is below `1e-5`; it then moves `r` into the
+  submesh's running areas from its second triangle's, `area[first + 1] + (area[end] − area[first + 1]) × (r − c[k −
+  1]) / (c[k] − c[k − 1])`, rounding the product and then the sum to `f16`, and searches `first + 1 .. end`. The vertex
+  draw is `randi(0, total − 1)` over the kept vertices (object `+0x3EC`), placed by their running counts (`+0x3F0`).
+  With a total of 0 nothing spawns.
+- **The limited tables** (`FUN_14032f130`, the emitter's vtable slot 15, `+0x78`, of the CPU emitter's vtable at
+  `0x140B64260`): the shape's model is found as above, and for each submesh, in order, the table takes the running
+  total so far, then adds the submesh's area share `area[first[i + 1]] − area[first[i]]` (8, 10; into `+0x400`) or its
+  vertex count (submesh `+0x0C`; 9, 11; into `+0x3F0`, the total at `+0x3EC`) when all hold:
+  - its geoset (submesh `+0x1E`) is in the header's geoset table (slot `0x200`) and that entry's key (its low `u16`)
+    is not 0;
+  - its submesh `+0x18` indexes a record of header slot `0x0F0` (`0xB8` bytes, `[unproven]` what they are) whose
+    first byte does not have bit 4;
+  - the key is one of the emitter's four keys (a key of 0 in the list matches nothing, as no kept key is 0).
+
+  The table ends with the total; a total of 0 clears the end pointer (`+0x408` / `+0x3F8`) so that nothing spawns.
+  The emitter's set-up (`FUN_14032f6f0`) builds them with argument 0, for every mesh shape. Attaching the model to a
+  parent (`FUN_1402fb4e0` at an attachment point, `FUN_1402fb7e0` without one) and detaching it (`FUN_1402fbb00`)
+  rebuild them with argument 1, which only shapes 10 and 11 act on. Which geosets are shown does not enter into it.
+  `[data]` Of the 370 emitters with flag 4, 263 find submeshes with their key on their own model; 10 of shape 8 or 9
+  find none, nor do 97 of shape 10 or 11 (their parent's mesh decides). No submesh with a matching key in the scanned
+  models is removed by the `0x0F0` bit.
 - The point is in the model's space. The update's third argument (the `r8` of the emitter's slot 6 call in
   `FUN_140300fd0`, the inverse of the effect bone's matrix there) takes it to the emitter's frame, the space the
   particles live in. **PROVISIONAL**: a parent's mesh goes through the same matrix, so the attached model's space

@@ -75,6 +75,9 @@ pub struct Model {
     pub effects: Vec<Effect>,
     /// The tables the emitters' mesh spawn shapes pick from (geometry record `+0x98..+0xC0`, `particles.md` §6).
     pub spawn: SpawnTables,
+    /// The first `u32` of each `0xB8`-byte record of header slot `0x0F0`, which [`Submesh::field_18`] indexes. Bit 4
+    /// keeps a submesh out of geoset-limited particle spawning (`FUN_14032f130`); `[unproven]` what the records are.
+    pub flags_0f0: Vec<u32>,
 }
 
 /// The geometry record's tables for spawning particles on the mesh (`FUN_14032da00`, `spec/rules/particles.md` §6).
@@ -334,6 +337,8 @@ pub struct Submesh {
     /// into [`Model::texture_animations`], or `0xFFFF` for none
     /// (`FUN_1403283c0` reads it for each of the material's layers).
     pub uv_animations: [u16; 4],
+    /// Record `+0x18`: an index into header slot `0x0F0`'s records ([`Model::flags_0f0`]), `[unproven]` meaning.
+    pub field_18: u16,
     /// Per-layer texture-coordinate set (record `+0x28`, four `u16`s):
     /// 1 = the first set, 2 = the second, 3 = the default (the first). See
     /// [`Submesh::layer_uses_uv1`].
@@ -581,6 +586,9 @@ const SLOT_BONES: usize = 0x180;
 /// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
+/// `0xB8`-byte records each submesh's `+0x18` indexes ([`Model::flags_0f0`]).
+const SLOT_0F0: usize = 0x0F0;
+const RECORD_0F0_SIZE: usize = 0xB8;
 const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
 const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
@@ -770,6 +778,10 @@ impl Model {
             // Not needed to draw the mesh: a bad table is dropped.
             effects: particle::read_effects(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: particle effects unreadable: {e}");
+                Vec::new()
+            }),
+            flags_0f0: read_flags_0f0(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: header slot 0x0F0 unreadable: {e}");
                 Vec::new()
             }),
             spawn: if geometry_count == 0 {
@@ -1325,6 +1337,12 @@ fn read_quat_track(bytes: &[u8], nested: usize, desc: usize) -> Result<Vec<(u32,
     Ok(out)
 }
 
+/// The first `u32` of each of header slot `0x0F0`'s records ([`Model::flags_0f0`]).
+fn read_flags_0f0(bytes: &[u8]) -> Result<Vec<u32>> {
+    let (n, at) = resolve_array(bytes, SLOT_0F0, HEADER_SIZE, RECORD_0F0_SIZE)?;
+    (0..n).map(|i| u32_at(bytes, at + i * RECORD_0F0_SIZE)).collect()
+}
+
 /// The first geometry record's mesh spawn tables ([`SpawnTables`]).
 fn read_spawn_tables(bytes: &[u8]) -> Result<SpawnTables> {
     let (count, geometry) = resolve_array(bytes, SLOT_GEOMETRY, HEADER_SIZE, GEOMETRY_RECORD_SIZE)?;
@@ -1502,6 +1520,7 @@ fn read_geometry(
             material,
             group_id: bytes.get(r + 0x1E).map(|&b| b as i8).unwrap_or(-1),
             anatomy_id: i16_at(bytes, r + 0x22)?,
+            field_18: u16_at(bytes, r + 0x18)?,
             geoset_id: u16_at(bytes, r + 0x1E)?,
             flags: bytes.get(r + 0x38).copied().unwrap_or(0),
             uv_animations: [
@@ -1529,6 +1548,7 @@ fn read_geometry(
             material: None,
             group_id: -1,
             anatomy_id: 0,
+            field_18: 0xFFFF,
             geoset_id: 0xFFFF,
             flags: 0,
             uv_animations: [0xFFFF; 4],

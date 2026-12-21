@@ -12,9 +12,8 @@
 //! unit it is attached to.
 //!
 //! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), the attachment-path shape (12),
-//! mesh spawning limited to geosets (shape flag 4), force fields (header slot `0x308`), the world's wind, the ground
-//! snap, the LOD and particle quality scale on the spawn rate, the base acceleration (object `+0x70`) and the depth
-//! sort, which needs the camera.
+//! force fields (header slot `0x308`), the world's wind, the ground snap, the LOD and particle quality scale on the
+//! spawn rate, the base acceleration (object `+0x70`) and the depth sort, which needs the camera.
 
 use std::f32::consts::TAU;
 
@@ -38,7 +37,7 @@ const FLAG_TARGET_TRACK: u32 = 0x2;
 const SHAPE_FLAG_STEPPED: u16 = 0x1;
 /// `+0x0A`: a mesh shape keeps only the particles inside the shape's box (§6).
 const SHAPE_FLAG_BOX: u16 = 0x2;
-/// `+0x0A`: a mesh shape spawns only on the submeshes of `geoset_keys` (§6, not built).
+/// `+0x0A`: a mesh shape spawns only on the submeshes of `geoset_keys` (§6.1).
 const SHAPE_FLAG_GEOSETS: u16 = 0x4;
 
 /// One particle, laid out as the client's (`0x1C` bytes, the vertex shader's instance stream: `POSITION`, `NORMAL`,
@@ -109,7 +108,19 @@ pub struct SpawnMesh {
     indices: Vec<u32>,
     /// Per submesh, its first index and first vertex.
     submeshes: Vec<(u32, u32)>,
+    /// Per submesh, its vertex count and the geoset key a geoset-limited shape matches it by: `None` when it has no
+    /// geoset with a key, or its header slot `0x0F0` record is missing or has bit 4 (`FUN_14032f130`).
+    limits: Vec<(u32, Option<u16>)>,
     tables: openstar_vfs::m3::SpawnTables,
+}
+
+/// An emitter's tables for spawning only on the submeshes of its geosets (shape flag 4, `FUN_14032f130`): per
+/// submesh, the area (object `+0x400`) and the vertices (object `+0x3F0`) of the kept ones before it, then their
+/// totals.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Limited {
+    area: Vec<f32>,
+    vertices: Vec<u32>,
 }
 
 impl SpawnMesh {
@@ -129,8 +140,55 @@ impl SpawnMesh {
             weights: v.iter().map(|v| if skinned { v.bone_weights } else { [0.0; 4] }).collect(),
             indices: model.indices.clone(),
             submeshes: model.submeshes.iter().map(|s| (s.start_index, s.start_vertex)).collect(),
+            limits: model.submeshes.iter().map(|s| (s.vertex_count, limit_key(model, s))).collect(),
             tables: t.clone(),
         })
+    }
+
+    /// The tables of an emitter limited to the geosets with `keys` (`FUN_14032f130`). A submesh is kept when its key
+    /// is one of them; its area is its share of the running areas.
+    fn limited(&self, keys: &[u32; 4]) -> Limited {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(0.0);
+        let (mut a, mut v) = (0.0f32, 0u32);
+        let mut out = Limited::default();
+        for (s, &(count, key)) in self.limits.iter().enumerate() {
+            out.area.push(a);
+            out.vertices.push(v);
+            if key.is_some_and(|k| keys.contains(&u32::from(k))) {
+                a += area(t.first_triangle[s + 1] as usize) - area(t.first_triangle[s] as usize);
+                v += count;
+            }
+        }
+        out.area.push(a);
+        out.vertices.push(v);
+        out
+    }
+
+    /// The submesh and its triangle (from 0) a draw `r` in `[0, total)` lands on with `limited`'s areas, `None` when
+    /// the submesh's share is below `1e-5`. The draw is moved into the submesh's running areas, from its second
+    /// triangle's, and rounded to a half float twice as the client's is.
+    fn limited_triangle_at(&self, limited: &Limited, r: f32) -> Option<(usize, usize)> {
+        let t = &self.tables;
+        let area = |i: usize| t.area.get(i).copied().unwrap_or(f32::MAX);
+        let c = &limited.area;
+        let k = first_failing(1, self.submeshes.len(), |k| c[k] <= r);
+        let share = c[k] - c[k - 1];
+        if share < 1e-5 {
+            return None;
+        }
+        let (start, end) = (t.first_triangle[k - 1] as usize, t.first_triangle[k] as usize);
+        let from = area(start + 1);
+        let half = |v: f32| f16_to_f32(f32_to_f16(v));
+        let r = half(half((area(end) - from) * ((r - c[k - 1]) / share)) + from);
+        Some((k - 1, first_failing(start + 1, end, |j| area(j) <= r) - start - 1))
+    }
+
+    /// The vertex a draw `v` of `limited`'s vertices takes, as [`SpawnMesh::vertex_for`] over its counts.
+    fn limited_vertex_for(&self, limited: &Limited, v: u32) -> Option<usize> {
+        let c = &limited.vertices;
+        let k = first_failing(1, self.submeshes.len(), |k| c[k] <= v);
+        usize::try_from(i64::from(self.submeshes[k - 1].1) - i64::from(c[k - 1]) + i64::from(v)).ok()
     }
 
     /// The submesh and its triangle (from 0) a draw `r` in `[0, 1)` lands on: the last submesh whose first running
@@ -151,6 +209,14 @@ impl SpawnMesh {
         let k = first_failing(1, self.submeshes.len(), |k| t.first_vertex[k] <= v);
         usize::try_from(i64::from(self.submeshes[k - 1].1) - i64::from(t.first_vertex[k - 1]) + i64::from(v)).ok()
     }
+}
+
+/// The geoset key submesh `s` is matched by in geoset-limited spawning (`FUN_14032f130`): its geoset's key (the low
+/// half of its `geoset_lut` entry) when that is not 0 and its header slot `0x0F0` record exists without bit 4.
+fn limit_key(model: &openstar_vfs::m3::Model, s: &openstar_vfs::m3::Submesh) -> Option<u16> {
+    let key = model.geoset_lut.get(usize::from(s.geoset_id)).map(|&e| e as u16).filter(|&k| k != 0)?;
+    let flags = model.flags_0f0.get(usize::from(s.field_18))?;
+    (flags & 4 == 0).then_some(key)
 }
 
 /// A [`SpawnMesh`] as posed this frame: `skin` holds the skinning matrices its vertices' bones index (to the model's
@@ -191,11 +257,26 @@ impl MeshPose<'_> {
     /// Shapes 8 and 10: a point on a triangle picked by area. A draw in `[0, 1)` finds the submesh, then the triangle
     /// in it, by the running areas; two more weigh its corners `(a, b, 1 − a − b)`, not folded back into the triangle.
     fn surface(&self, rng: &mut Rng) -> Option<(Vec3, Vec3)> {
-        let mesh = self.mesh;
-        if mesh.tables.area.is_empty() {
+        if self.mesh.tables.area.is_empty() {
             return None;
         }
-        let (submesh, triangle) = mesh.triangle_at(rng.range(0.0, 1.0));
+        let (submesh, triangle) = self.mesh.triangle_at(rng.range(0.0, 1.0));
+        self.on_triangle(rng, submesh, triangle)
+    }
+
+    /// Shapes 8 and 10 limited to geosets: as [`MeshPose::surface`], the draw in `[0, total)` over `limited`'s areas.
+    fn limited_surface(&self, rng: &mut Rng, limited: &Limited) -> Option<(Vec3, Vec3)> {
+        let total = *limited.area.last()?;
+        if total == 0.0 {
+            return None;
+        }
+        let (submesh, triangle) = self.mesh.limited_triangle_at(limited, rng.range(0.0, total))?;
+        self.on_triangle(rng, submesh, triangle)
+    }
+
+    /// A point on `submesh`'s `triangle`, its corners weighed by two draws.
+    fn on_triangle(&self, rng: &mut Rng, submesh: usize, triangle: usize) -> Option<(Vec3, Vec3)> {
+        let mesh = self.mesh;
         let (first_index, first_vertex) = mesh.submeshes[submesh];
         let base = triangle * 3 + first_index as usize;
         let mut corners = [(Vec3::ZERO, Vec3::ZERO); 3];
@@ -218,6 +299,15 @@ impl MeshPose<'_> {
             return None;
         }
         self.vertex_at(self.mesh.vertex_for(rng.randi(0, total - 1))?)
+    }
+
+    /// Shapes 9 and 11 limited to geosets: a vertex drawn from `limited`'s.
+    fn limited_vertex(&self, rng: &mut Rng, limited: &Limited) -> Option<(Vec3, Vec3)> {
+        let total = *limited.vertices.last()?;
+        if total == 0 {
+            return None;
+        }
+        self.vertex_at(self.mesh.limited_vertex_for(limited, rng.randi(0, total - 1))?)
     }
 }
 
@@ -251,6 +341,9 @@ pub struct EmitterSim {
     /// The 32 random variations the particles pick from by `counter mod 32` (§9.1).
     variations: [Variation; VARIATIONS],
     rng: Rng,
+    /// The geoset-limited tables (shape flag 4) and the mesh they were built for, by address: the client builds them
+    /// when the emitter is made and again when its model is attached or detached (`FUN_14032f130`).
+    limited: Option<(usize, Limited)>,
 }
 
 impl EmitterSim {
@@ -275,6 +368,7 @@ impl EmitterSim {
             bounds: None,
             variations,
             rng,
+            limited: None,
         })
     }
 
@@ -489,12 +583,20 @@ impl EmitterSim {
     /// the bone's frame. With shape flag 2 a point outside the box the shape's six values bound in the bone's frame
     /// (`[p0, p1) × [p2, p3) × [p4, p5)`) spawns nothing.
     fn mesh_position(&mut self, e: &Emitter, p: &Params, frame: &Frame) -> Option<(Vec3, Vec3)> {
-        // PROVISIONAL: the submeshes a geoset-limited shape keeps (object +0x3EC..+0x408) are not traced.
-        if e.shape_flags & SHAPE_FLAG_GEOSETS != 0 {
-            return None;
-        }
         let pose = if e.shape >= 10 { frame.parent.or(frame.own) } else { frame.own }?;
-        let (at, normal) = if e.shape.is_multiple_of(2) { pose.surface(&mut self.rng) } else { pose.vertex(&mut self.rng) }?;
+        let surface = e.shape.is_multiple_of(2);
+        let (at, normal) = if e.shape_flags & SHAPE_FLAG_GEOSETS != 0 {
+            let id = std::ptr::from_ref(pose.mesh) as usize;
+            if self.limited.as_ref().is_none_or(|(at, _)| *at != id) {
+                self.limited = Some((id, pose.mesh.limited(&e.geoset_keys)));
+            }
+            let (_, limited) = self.limited.as_ref()?;
+            if surface { pose.limited_surface(&mut self.rng, limited) } else { pose.limited_vertex(&mut self.rng, limited) }
+        } else if surface {
+            pose.surface(&mut self.rng)
+        } else {
+            pose.vertex(&mut self.rng)
+        }?;
         let at = pose.world.transform_point3(at);
         let to_bone = frame.bone.inverse();
         if e.shape_flags & SHAPE_FLAG_BOX != 0 {
@@ -1217,10 +1319,12 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             continue;
         };
         println!(
-            "  effect {i}: bone {} kind {} shape {} blend {} flags {:#x}{}",
+            "  effect {i}: bone {} kind {} shape {} (flags {:#x}, geosets {:?}) blend {} flags {:#x}{}",
             fx.bone,
             e.kind,
             e.shape,
+            e.shape_flags,
+            e.geoset_keys,
             fx.blend,
             e.flags,
             if e.kind == 0 { "" } else { " (not simulated)" }
@@ -1420,6 +1524,7 @@ mod tests {
             weights: vec![[0.0; 4]; 8],
             indices: vec![0, 1, 2, 0, 1, 2],
             submeshes: vec![(0, 0), (3, 5)],
+            limits: vec![(5, Some(61)), (3, Some(62))],
             tables: openstar_vfs::m3::SpawnTables {
                 first_vertex: vec![0, 5, 8],
                 area: vec![0.0, 0.25, 1.0],
@@ -1453,6 +1558,42 @@ mod tests {
         assert_eq!(mesh.vertex_for(2), Some(2));
         assert_eq!(mesh.vertex_for(3), Some(5));
         assert_eq!(mesh.vertex_for(5), Some(7));
+    }
+
+    #[test]
+    fn geoset_limited_tables_keep_the_submeshes_with_the_emitters_keys() {
+        let mut mesh = two_triangles();
+        let only_second = mesh.limited(&[62, 0, 0, 0]);
+        assert_eq!(only_second, Limited { area: vec![0.0, 0.0, 0.75], vertices: vec![0, 0, 3] });
+        assert_eq!(mesh.limited(&[61, 62, 0, 0]), Limited { area: vec![0.0, 0.25, 1.0], vertices: vec![0, 5, 8] });
+        // A submesh with no key is never kept, even for a key of 0.
+        mesh.limits[0].1 = None;
+        assert_eq!(mesh.limited(&[0; 4]).vertices, [0, 0, 0]);
+
+        // Any draw lands on the second submesh; a vertex draw starts at its first vertex.
+        assert_eq!(mesh.limited_triangle_at(&only_second, 0.0), Some((1, 0)));
+        assert_eq!(mesh.limited_triangle_at(&only_second, 0.7), Some((1, 0)));
+        assert_eq!(mesh.limited_vertex_for(&only_second, 0), Some(5));
+        assert_eq!(mesh.limited_vertex_for(&only_second, 2), Some(7));
+        // A draw past a submesh with no share spawns nothing.
+        let only_first = Limited { area: vec![0.0, 0.25, 0.25], vertices: vec![0, 5, 5] };
+        assert_eq!(mesh.limited_triangle_at(&only_first, 0.3), None);
+    }
+
+    #[test]
+    fn a_geoset_limited_shape_spawns_only_on_its_geosets() {
+        let mesh = two_triangles();
+        let mut e = fountain(40, 100, 5000);
+        e.shape = 9;
+        e.shape_flags = SHAPE_FLAG_GEOSETS;
+        e.geoset_keys = [62, 0, 0, 0];
+        let fx = effect(e);
+        let mut sim = EmitterSim::new(&fx, 9).unwrap();
+        let mut f = frame(100, 100);
+        f.own = Some(MeshPose { mesh: &mesh, skin: &[], world: Mat4::IDENTITY });
+        sim.update(&fx, &f);
+        assert_eq!(sim.particles().len(), 40);
+        assert!(sim.particles().iter().all(|q| q.position[0] >= 5.0));
     }
 
     #[test]
