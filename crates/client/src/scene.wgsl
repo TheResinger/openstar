@@ -464,6 +464,24 @@ fn layered(in: VsOut) -> vec4<f32> {
     // The camera comes in the push constants in model space: eye in
     // params.xyz, view axis in glow.xyz (params.w is the item index above).
     let to_eye = pc.params.xyz - in.model_pos;
+    // A spell effect submesh's render state (glow.w > 0: one more than its block's index in set 3, `scene.rs`
+    // `effect_state_block`), as the forward `ModelPS` applies it (`spec/rules/spell-animation.md` §5.1): the state's
+    // colour multiplies diffuse and emissive before the added colour (cb2[3]) joins the emissive; then the rim
+    // (cb2[9], cb2[10].x), f = (1 − sat(N.z)^power) · strength on the view-space normal's z, pulls the emissive
+    // towards its colour and takes f off the diffuse. The tint then leaves the colour alone.
+    var tint_rgb = pc.tint.rgb;
+    if (pc.glow.w > 0.5) {
+        let state = lighting.worlds[u32(pc.glow.w + 0.5) - 1u];
+        diffuse *= tint_rgb;
+        emissive = emissive * tint_rgb + state[0].xyz;
+        tint_rgb = vec3<f32>(1.0);
+        let axis = normalize((world * vec4<f32>(pc.glow.xyz, 0.0)).xyz);
+        let nz = clamp(dot(world_normal, -axis), 0.0, 1.0);
+        // exp2(log2(·)) as the shader's log / exp: 0 when N.z is 0.
+        let f = (1.0 - exp2(log2(nz) * state[2].x)) * state[1].w;
+        emissive = mix(emissive, state[1].xyz, f);
+        diffuse *= 1.0 - f;
+    }
     // Sky models (light_dir.w = 1) are drawn unlit: full-bright diffuse.
     // **PROVISIONAL**: which lighting the client gives sky models is not yet
     // traced; the old single-texture path drew them full-bright too.
@@ -487,7 +505,7 @@ fn layered(in: VsOut) -> vec4<f32> {
     } else {
         rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
-    rgb *= pc.tint.rgb;
+    rgb *= tint_rgb;
 
     // The fades scale only the output alpha (ModelPS).
     let facing = abs(dot(normalize(to_eye), normalize(in.normal)));

@@ -332,11 +332,24 @@ So in the forward pass, the one the effect models' blends draw in:
 - the opacity `[8]` multiplies the alpha. The additive blends scale their colour by it, `cb2[0].w` being 0;
 - `[9]` is the distortion strength, which is why the draw keeps a submesh with no opacity but some distortion.
 
-Openstar applies the colour's RGB and the opacity through the draw's tint: its alpha multiplies the layer opacity
-before the floor, not after, which differs only for a blend 0 or 1 floor. **PROVISIONAL**, not applied yet:
-- the added colour, the rim, the distortion pass and the deferred values;
-- `[9]` starts at 0;
+Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `layered`, the state's block in set 3):
+- the colour's RGB multiplies diffuse and emissive, the opacity the alpha. The alpha multiplies the layer opacity
+  before the floor, not after, which differs only for a blend 0 or 1 floor;
+- the added colour joins the emissive after that, zeroed for blends 3 to 6;
+- the rim pulls the emissive towards its colour by `f` and scales the diffuse by `1 − f`, on the normal's z against
+  the camera's view axis. The emissive's pull towards its luminance (`cb2[4]`, `cb2[5]`) is left out: its colours
+  are globals, zeroed for blends 3 to 6.
+
+**PROVISIONAL**, not applied yet:
+- the distortion pass and the deferred values;
+- `[9]` and the rim start at 0 (the frame's parameters 9 and 16..20 are not traced);
 - a record whose parent comes after it reads the instance's state, not the previous frame's value.
+
+`[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
+submesh that is not additive (`Ice_Slab_01_BLU`'s crystals among them). Most records hold the rim track's authoring
+default, white at alpha 0, so no rim. Only `Explosion_MeteorStrike_01` has a rim strength: white at 255 on records 2
+and 4. Record 2 takes exponent 1 from its parent, a fresnel edge on the falling meteor; record 4's exponent is 0, so
+its rim covers only the faces turned away.
 
 `[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc

@@ -429,7 +429,7 @@ impl SpellEffects {
                 fx: r.fx.clone(),
                 world: r.world,
                 skin: r.skin.clone(),
-                tints: r.fx.submesh_tints(&r.layers, r.tint),
+                states: r.fx.submesh_states(&r.layers, r.tint),
             })
             .collect();
         (particles, meshes)

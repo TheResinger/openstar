@@ -364,8 +364,8 @@ struct DrawCall {
     material_set: vk::DescriptorSet,
     /// Drawn by the layered path, which takes the camera in its push constants.
     layered: bool,
-    /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh tint
-    /// ([`Frame::tints`]) is looked up by.
+    /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh draw
+    /// ([`Frame::submeshes`]) is looked up by.
     submesh: u32,
 }
 
@@ -2089,10 +2089,10 @@ impl Scene {
                     if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
                         continue;
                     }
-                    let tints = frame.tints.iter().find(|t| t.0 == item).map(|t| t.1);
+                    let submeshes = frame.submeshes.iter().find(|t| t.0 == item).map(|t| t.1.as_slice());
                     let item = item as u32;
                     self.draw_mesh(
-                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, tints,
+                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes,
                     );
                 }
                 mark(match blend {
@@ -2222,7 +2222,7 @@ impl Scene {
             camera,
             items,
             ground: 0..0,
-            tints: Vec::new(),
+            submeshes: Vec::new(),
             skies: &self.skies[screen],
             lighting_set,
             near: backdrop::CAMERA_NEAR,
@@ -2274,8 +2274,8 @@ impl Scene {
         item: u32,
         // Skinning matrices to bind in place of the mesh's own (a unit's pose of a shared figure).
         skin: Option<SkinBinding>,
-        // Per-submesh tints ([`Frame::tints`]).
-        tints: Option<&[Option<[f32; 4]>]>,
+        // Per-submesh draws ([`Frame::submeshes`]).
+        submeshes: Option<&[Option<SubmeshDraw>]>,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2324,16 +2324,18 @@ impl Scene {
             self.pipelines.for_blend(sky, blend),
         );
         for d in draws {
-            if let Some(tints) = tints {
-                let Some(Some(t)) = tints.get(d.submesh as usize) else { continue };
-                push.tint = (mesh.tint * Vec4::from_array(*t)).to_array();
+            let mut state = 0;
+            if let Some(submeshes) = submeshes {
+                let Some(Some(s)) = submeshes.get(d.submesh as usize) else { continue };
+                push.tint = (mesh.tint * Vec4::from_array(s.tint)).to_array();
+                state = s.state;
             }
             if d.layered {
                 // The layered path has no use for params/glow; they carry the
-                // camera instead.
+                // camera instead, and glow.w the submesh's render state.
                 let (eye, forward) = camera.unwrap_or((Vec3::ZERO, Vec3::ZERO));
                 push.params = [eye.x, eye.y, eye.z, item as f32];
-                push.glow = [forward.x, forward.y, forward.z, 0.0];
+                push.glow = [forward.x, forward.y, forward.z, state as f32];
             } else {
                 push.params = d.params;
                 let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
@@ -2380,6 +2382,28 @@ pub enum Part {
     Rest,
 }
 
+/// How one submesh of an item is drawn ([`Frame::submeshes`]).
+#[derive(Debug, Clone, Copy)]
+struct SubmeshDraw {
+    /// Multiplies the mesh's tint.
+    tint: [f32; 4],
+    /// One more than the index in set 3's `worlds` of its render state's block ([`effect_state_block`]), 0 for
+    /// none. The layered draw takes it in `glow.w`.
+    state: u32,
+}
+
+/// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
+/// added colour, the rim's colour and strength, and the rim's exponent, as the columns of one matrix.
+fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
+    let [r, g, b] = s.add;
+    Mat4::from_cols(
+        Vec4::new(r, g, b, 0.0),
+        Vec4::from_array(s.rim),
+        Vec4::new(s.rim_power, 0.0, 0.0, 0.0),
+        Vec4::ZERO,
+    )
+}
+
 /// What [`Scene::frame`] sets up for one frame's draws.
 pub struct Frame<'a> {
     camera: CameraPose,
@@ -2388,9 +2412,9 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
-    /// Per-submesh tints of some items, by item: `None` leaves a submesh undrawn, else its colour multiplies the
-    /// mesh's tint (the spell effect models' render states, `EffectMeshDraw::tints`).
-    tints: Vec<(usize, &'a [Option<[f32; 4]>])>,
+    /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
+    /// `None` leaves a submesh undrawn.
+    submeshes: Vec<(usize, Vec<Option<SubmeshDraw>>)>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).

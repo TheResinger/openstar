@@ -924,10 +924,10 @@ impl FxModel {
         self.mesh_textures.as_ref()
     }
 
-    /// Each submesh's tint with the instance's sequences at `layers` (oldest first, the main one last), from the
-    /// render state it takes ([`render_states`]): `None` for one not drawn, else its colour with its opacity in alpha.
-    /// `tint` is the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own.
-    pub fn submesh_tints(&self, layers: &[Layer], tint: [f32; 4]) -> Vec<Option<[f32; 4]>> {
+    /// What each submesh is drawn with, with the instance's sequences at `layers` (oldest first, the main one last),
+    /// from the render state it takes ([`render_states`], [`StateValue::draw`]): `None` for one not drawn. `tint` is
+    /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own.
+    pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4]) -> Vec<Option<EffectSubmesh>> {
         let Some(&(main, _)) = layers.last() else { return Vec::new() };
         let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
         let states = render_states(&self.model.render_states, At { main, layers }, tint);
@@ -935,7 +935,10 @@ impl FxModel {
         self.model
             .submeshes
             .iter()
-            .map(|s| states.get(usize::from(s.field_18)).unwrap_or(&default).tint())
+            .map(|s| {
+                let blend = s.material.and_then(|m| self.model.materials.get(m)).map_or(0, |m| m.blend);
+                states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)
+            })
             .collect()
     }
 
@@ -1094,7 +1097,7 @@ impl FxInstance {
             fx: self.fx.clone(),
             world: self.world,
             skin: self.skin.clone(),
-            tints: self.fx.submesh_tints(&[(self.time_ms, 1.0)], crate::scene::NO_TINT),
+            states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT),
         })
     }
 
@@ -1105,26 +1108,54 @@ impl FxInstance {
 }
 
 /// A model instance's render state as evaluated for a frame (`FUN_140300fd0`, the instance's `+0x1f0` states, `0x60`
-/// bytes each), the parts the draw reads so far. The rest feed `ModelPS`'s other constants (`FUN_1403283c0`,
-/// `spec/rules/spell-animation.md` §5.1): the added colour `[4..8]`, the rim colour `[16..20]` and its exponent
-/// `[20]`, and the deferred passes' `[10]`, `[11]`, `[14]`, `[15]`; not applied yet.
+/// bytes each), the parts the forward pass reads (`FUN_1403283c0`, `spec/rules/spell-animation.md` §5.1). The
+/// deferred passes' `[10]`, `[11]`, `[14]`, `[15]` and `[12]` are not kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StateValue {
     /// `[0..4]`: the colour, R, G, B, A.
     pub colour: glam::Vec4,
+    /// `[4..8]`: the added colour.
+    pub add: glam::Vec4,
     /// `[8]`: the opacity.
     pub opacity: f32,
     /// `[9]`: the distortion pass's strength (`ModelPS` `cb2[1].z`).
     pub value_9: f32,
     /// `[13]` (`u16`): whether it is shown.
     pub visible: bool,
+    /// `[16..20]`: the rim colour, premultiplied by its strength, and the strength.
+    pub rim: glam::Vec4,
+    /// `[20]`: the rim's exponent.
+    pub rim_power: f32,
+}
+
+/// What a submesh of an effect model is drawn with from its render state ([`StateValue::draw`]): the forward
+/// `ModelPS`'s per-draw values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectSubmesh {
+    /// The colour's R, G, B and the opacity, which multiply the lit colour and the alpha.
+    pub tint: [f32; 4],
+    /// Added to the emissive colour (`cb2[3]`).
+    pub add: [f32; 3],
+    /// The rim's colour and strength (`cb2[9]`).
+    pub rim: [f32; 4],
+    /// The rim's exponent (`cb2[10].x`).
+    pub rim_power: f32,
 }
 
 impl StateValue {
     /// The instance's own state the records without a parent build on (instance `+0x190`): its colour and frame
     /// parameters, white, opaque and shown for an effect. **PROVISIONAL**: `[9]` comes from the instance's `+0xcc`
     /// and the frame's parameters, not traced to their values; 0 here.
-    pub const DEFAULT: StateValue = StateValue { colour: glam::Vec4::ONE, opacity: 1.0, value_9: 0.0, visible: true };
+    /// The rim and its exponent start at 0 too (the frame's parameters 16..20, **PROVISIONAL** likewise).
+    pub const DEFAULT: StateValue = StateValue {
+        colour: glam::Vec4::ONE,
+        add: glam::Vec4::ZERO,
+        opacity: 1.0,
+        value_9: 0.0,
+        visible: true,
+        rim: glam::Vec4::ZERO,
+        rim_power: 0.0,
+    };
 
     /// The tint a submesh taking this state is drawn with, `None` when it is not drawn: `FUN_140310f70` leaves out a
     /// submesh whose state is hidden or has both `[8]` and `[9]` zero. In the forward `ModelPS` the colour's R, G, B
@@ -1138,6 +1169,17 @@ impl StateValue {
         }
         let c = self.colour;
         Some([c.x, c.y, c.z, self.opacity])
+    }
+
+    /// What a submesh whose material has blend `blend` is drawn with ([`StateValue::tint`] for whether it is): the
+    /// per-draw constants `FUN_1403283c0` builds from the state. The added colour is zeroed for blends 3 to 6; the
+    /// rim colour is unpremultiplied, `[16..19] / ([19] + 1e-5)`, and its exponent is `[20] + 1e-5`.
+    pub fn draw(&self, blend: u32) -> Option<EffectSubmesh> {
+        let tint = self.tint()?;
+        let add = if (3..=6).contains(&blend) { [0.0; 3] } else { self.add.truncate().to_array() };
+        let strength = self.rim.w;
+        let rim = (self.rim.truncate() / (strength + 1e-5)).extend(strength).to_array();
+        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5 })
     }
 }
 
@@ -1171,11 +1213,24 @@ pub fn render_states(records: &[openstar_vfs::m3::RenderState], at: At, tint: Op
                 a + parent.value_9 - a * parent.value_9
             }
         };
+        let add = match r.add.is_empty() {
+            true => parent.add,
+            false => colour_at(&r.add, at) + parent.add,
+        };
+        // Over the parent's by its alpha, premultiplied (`FUN_140306b90`: a single key keeps its alpha).
+        let rim = match r.colour_98.is_empty() {
+            true => parent.rim,
+            false => {
+                let v = colour_with_alpha_at(&r.colour_98, at);
+                (v.truncate() * v.w).extend(v.w) + parent.rim * (1.0 - v.w)
+            }
+        };
+        let rim_power = r.value_b0.max(parent.rim_power);
         let visible = match r.visible.is_empty() || !parent.visible {
             true => parent.visible,
             false => sample_u8(&r.visible, at.main) != 0,
         };
-        out.push(StateValue { colour, opacity, value_9, visible });
+        out.push(StateValue { colour, add, opacity, value_9, visible, rim, rim_power });
     }
     out
 }
@@ -1184,11 +1239,21 @@ pub fn render_states(records: &[openstar_vfs::m3::RenderState], at: At, tint: Op
 /// keys and blended over the sequences as the half-float tracks are ([`At::blend`]). A single key is read with its
 /// alpha forced to 255.
 fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
-    let rgba = |[b, g, r, a]: [u8; 4]| glam::Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0;
-    if let [(_, v)] = track {
-        return rgba(*v).truncate().extend(1.0);
+    match track {
+        [(_, v)] => bgra(*v).truncate().extend(1.0),
+        _ => colour_with_alpha_at(track, at),
     }
-    let keys: Vec<(u32, glam::Vec4)> = track.iter().map(|&(t, v)| (t, rgba(v))).collect();
+}
+
+/// Packed `u32` colour bytes B, G, R, A as R, G, B, A over 255.
+fn bgra([b, g, r, a]: [u8; 4]) -> glam::Vec4 {
+    glam::Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0
+}
+
+/// A render state's colour track read as [`colour_at`] reads it, but with a single key's alpha kept, as the rim
+/// colour's (`+0x98`, `FUN_140306b90`) is.
+fn colour_with_alpha_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
+    let keys: Vec<(u32, glam::Vec4)> = track.iter().map(|&(t, v)| (t, bgra(v))).collect();
     at.blend(|t| sample(&keys, t, glam::Vec4::ZERO, |a, b, k| a.lerp(b, k)), |a, b, k| a.lerp(b, k))
 }
 
@@ -1738,6 +1803,31 @@ mod tests {
         // Alpha is the opacity alone, not the colour's.
         let c = StateValue { colour: glam::Vec4::new(1.0, 0.5, 0.0, 0.0), opacity: 0.25, ..StateValue::DEFAULT };
         assert_eq!(c.tint(), Some([1.0, 0.5, 0.0, 0.25]));
+    }
+
+    #[test]
+    fn the_added_colour_adds_up_and_the_rim_lies_over_its_parent_by_its_alpha() {
+        let mut base = state(u16::MAX);
+        base.add = vec![(0, [0, 0, 51, 0])];
+        base.colour_98 = vec![(0, [0, 0, 255, 255])];
+        base.value_b0 = 2.0;
+        let mut over = state(0);
+        over.add = vec![(0, [51, 0, 0, 0])];
+        // Blue at half strength: a single key keeps its alpha.
+        over.colour_98 = vec![(0, [255, 0, 0, 128])];
+        over.value_b0 = 1.0;
+        let s = render_states(&[base, over], at(&[(0, 1.0)]), None);
+        assert_eq!(s[1].add, glam::Vec4::new(0.2, 0.0, 0.2, 2.0));
+        let k = 128.0 / 255.0;
+        assert!((s[1].rim - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-6);
+        assert_eq!(s[1].rim_power, 2.0);
+
+        // Drawn: the rim unpremultiplied, the added colour dropped for the additive blends.
+        let d = s[1].draw(2).unwrap();
+        assert_eq!(d.add, [0.2, 0.0, 0.2]);
+        assert!((glam::Vec4::from_array(d.rim) - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-4);
+        assert_eq!(d.rim_power, 2.0 + 1e-5);
+        assert_eq!(s[1].draw(3).unwrap().add, [0.0; 3]);
     }
 
     #[test]

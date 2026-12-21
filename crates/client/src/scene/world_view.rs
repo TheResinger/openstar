@@ -214,9 +214,9 @@ pub struct EffectMeshDraw {
     pub world: Mat4,
     /// Its bones' skinning matrices, blended across its playing sequences as its particles' bones are.
     pub skin: Vec<Mat4>,
-    /// Each submesh's tint from its render state, `None` for one not drawn
-    /// ([`crate::particles::FxModel::submesh_tints`]).
-    pub tints: Vec<Option<[f32; 4]>>,
+    /// What each submesh is drawn with from its render state, `None` for one not drawn
+    /// ([`crate::particles::FxModel::submesh_states`]).
+    pub states: Vec<Option<crate::particles::EffectSubmesh>>,
 }
 
 /// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
@@ -227,7 +227,7 @@ struct EffectPose {
     skin: SkinCopy,
     world: Mat4,
     matrices: Vec<Mat4>,
-    tints: Vec<Option<[f32; 4]>>,
+    states: Vec<Option<crate::particles::EffectSubmesh>>,
 }
 
 impl EffectPose {
@@ -880,8 +880,8 @@ impl Scene {
                     });
                     match made {
                         Ok((pool, skin)) => {
-                            let (world, matrices, tints) = (d.world, Vec::new(), Vec::new());
-                            e.insert(EffectPose { mesh, pool, skin, world, matrices, tints })
+                            let (world, matrices, states) = (d.world, Vec::new(), Vec::new());
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states })
                         }
                         Err(e) => {
                             log::warn!("world: effect {}: {e}", d.path);
@@ -892,7 +892,7 @@ impl Scene {
             };
             pose.world = d.world;
             pose.matrices = d.skin;
-            pose.tints = d.tints;
+            pose.states = d.states;
         }
         let gone: Vec<u64> = w.effect_poses.keys().copied().filter(|id| !seen.contains(id)).collect();
         for id in gone {
@@ -1179,24 +1179,43 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
         }
-        // The spell effect models' own meshes, each from its play's pose, each submesh tinted by its render state.
-        // **PROVISIONAL**: not culled, and with no back-face culling, as for props.
-        let mut tints = Vec::new();
+        // The spell effect models' own meshes, each from its play's pose, each submesh drawn with its render state,
+        // whose block goes into set 3 after the skies' matrices. **PROVISIONAL**: not culled, and with no back-face
+        // culling, as for props.
+        let mut effect_items = Vec::new();
         for pose in self.effect_poses.values() {
-            tints.push((items.len(), pose.tints.as_slice()));
+            effect_items.push((items.len(), &pose.states));
             items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
         }
-        let lighting_set = {
+        let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
-            let worlds: Vec<Mat4> = items
+            let mut worlds: Vec<Mat4> = items
                 .iter()
                 .map(|&(_, world, _, _)| world)
                 .chain(self.sky.iter().map(|m| m.rotation))
                 .collect();
+            let capacity = lighting.capacity;
+            let submeshes = effect_items
+                .into_iter()
+                .map(|(item, states)| {
+                    let draws = states.iter().map(|s| {
+                        let s = s.as_ref()?;
+                        // A block past the buffer's room is left out (state 0: no added colour, no rim).
+                        let state = if worlds.len() < capacity {
+                            worlds.push(effect_state_block(s));
+                            worlds.len() as u32
+                        } else {
+                            0
+                        };
+                        Some(SubmeshDraw { tint: s.tint, state })
+                    });
+                    (item, draws.collect())
+                })
+                .collect();
             let offset = lighting.write(&self.light, &worlds, slot);
-            (lighting.set, offset)
+            ((lighting.set, offset), submeshes)
         };
-        Frame { camera, items, ground, tints, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
+        Frame { camera, items, ground, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
     /// Advance animated props and sky models (see [`Scene::update`]).
