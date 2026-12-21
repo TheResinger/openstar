@@ -1880,16 +1880,19 @@ impl Scene {
     /// Play the first of `ids` (`ModelSequence.tbl` ids, in preference order)
     /// the shown character carries; a no-op when it already plays it.
     /// Returns the sequence played, `None` without a character or a match.
-    /// `lead_in` and `blend_ms`: see `Animator::play`.
+    /// `lead_in` and `blend_ms`: see `Animator::play`. `class`: the legs' bone priority class (`locomotion_class`).
     pub fn play_character_sequence(
         &mut self,
         ids: &[u16],
         transitions: &HashMap<(u16, u16), u16>,
         lead_in: Option<u16>,
         blend_ms: Option<f32>,
+        class: u32,
     ) -> Option<u16> {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        self.character.as_mut()?.animator.as_mut()?.play(ids, now_ms, transitions, lead_in, blend_ms)
+        let anim = self.character.as_mut()?.animator.as_mut()?;
+        anim.legs_class = Some(class);
+        anim.play(ids, now_ms, transitions, lead_in, blend_ms)
     }
 
     /// The shown character dies with the first of `ids` it carries, or lies dead at once (see `Animator::die`).
@@ -3080,6 +3083,8 @@ struct Animator {
     /// (a `ModelSequenceTransition.tbl` transition or a start sequence),
     /// ends, and the blend it was asked for.
     queued: Option<(u16, Option<f32>)>,
+    /// The bone priority class of the legs' target, when its sequence does not tell it (a weapon's own run).
+    legs_class: Option<u32>,
     /// The model's events, on the sequences' timeline.
     events: Vec<openstar_vfs::m3::ModelEvent>,
     /// Each bone's priority by sequence class, for the classes an action has needed.
@@ -3111,6 +3116,7 @@ struct Animator {
 struct AnimState {
     layers: Vec<Layer>,
     queued: Option<(u16, Option<f32>)>,
+    legs_class: Option<u32>,
     actions: actions::Actions,
 }
 
@@ -3233,6 +3239,7 @@ impl Animator {
             // The idle loops whatever its flags say, as it always has here.
             layers: vec![Layer { clip: Clip::new(idle, 0.0, true), since: 0.0, blend_ms: 0.0 }],
             queued: None,
+            legs_class: None,
             events: model.events.clone(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
@@ -3409,7 +3416,8 @@ impl Animator {
     /// fading in over `blend_ms` or else its own blend time.
     fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
         if let Some(a) = self.sequence(id) {
-            let clip = Clip::new(a, now_ms, a.loops());
+            let mut clip = Clip::new(a, now_ms, a.loops());
+            clip.class = self.legs_class;
             let blend = blend_ms.unwrap_or(a.blend_ms as f32);
             self.push(clip, blend, now_ms);
         }
@@ -3451,7 +3459,12 @@ impl Animator {
 
     /// A copy of what the animator is playing, for another figure sharing its model to start from.
     fn state(&self) -> AnimState {
-        AnimState { layers: self.layers.clone(), queued: self.queued, actions: actions::Actions::default() }
+        AnimState {
+            layers: self.layers.clone(),
+            queued: self.queued,
+            legs_class: self.legs_class,
+            actions: actions::Actions::default(),
+        }
     }
 
     /// Trade what the animator is playing for `state`: a unit drawn with a shared figure plays its own
@@ -3459,6 +3472,7 @@ impl Animator {
     fn swap_state(&mut self, state: &mut AnimState) {
         std::mem::swap(&mut self.layers, &mut state.layers);
         std::mem::swap(&mut self.queued, &mut state.queued);
+        std::mem::swap(&mut self.legs_class, &mut state.legs_class);
         std::mem::swap(&mut self.actions, &mut state.actions);
     }
 
@@ -4920,6 +4934,7 @@ mod tests {
             layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
             sequences,
             queued: None,
+            legs_class: None,
             events: Vec::new(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),

@@ -319,6 +319,8 @@ When `unit + 0x1344` is `0x24`, `0x25`, or `0x26`, `FUN_14046ecc0(unit)` (`0x140
    - `gear == 4`: **`7669` (`Default_Run_Combat` -> fallback `152` `Default_Run`)**
    - `gear == 5`: **`7670` (`Default_Sprint_Combat` -> fallback `282` `Default_Sprint` -> `152` `Default_Run`)** `[code][table]`.
 
+> **Sheath bits 4 and 0x10** are held clear by the actions on channels 4 and 5 and set again 2000 ms after the channel empties, so a player stays ready for 2 s after a cast: [spell-animation.md](spell-animation.md) §4.1 `[code]`. `unit + 0x1354` is set while the unit twists toward its target (`FUN_14046cdc0`, `0x14046da8f`) `[code]`.
+
 > **Note on Creature Sheath Bits (`unit + 0x142c`) `[code][table]`:** `CUnit::CUnit` (`FUN_140454380` line `438`) writes `*(u64 *)(unit + 0x1428) = 0x3e`, setting `unit + 0x1428 = 0x3e` and **`unit + 0x142c = 0`**, unless `0x0262.entries_88` includes stat ID `15` (`0x0f`) with non-zero value (`*(u32 *)(unit + 0x1428) = *(u32 *)(unit + 0x142c) = 0x3f`) or weapon sheath updates (`FUN_140470650`). For unarmed monster models, both branches resolve identically because `7671 -> 153` (`Default_Walk`) and `7669 -> 152` (`Default_Run`) via `ModelSequence.FallBackID`. For **armed humanoid NPCs** (whose weapon item maps `7671`/`7669` via `ModelSequenceByWeapon.tbl` rows `141`/`143` to `1H_Walk_Combat` `7611` / `1H_Run_Combat` `7609` with weapons drawn), send `entries_88` stat ID `15 = 1` in `0x0262` when the NPC should patrol with weapons sheathed (`153` / `152` -> `1H_Walk` `685` / `1H_Run` `679`), and toggle `0x089A` (`in_combat = 1`) when entering combat `[code][table]`.
 
 ### 5.3 Stride-Synchronized Playback Speed Scaling (`.m3` `piVar11[7]`) `[code]`
