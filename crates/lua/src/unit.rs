@@ -650,6 +650,8 @@ pub enum ClientRequest {
     ChatSend(openstar_wire::ChatSend),
     /// 0x01D4, the same on the Whisper channel (`FUN_140401e40`; `chat`).
     ChatWhisperSend(openstar_wire::ChatWhisperSend),
+    /// 0x03E0, from the `/c` and `/cc` slash commands (`FUN_14063fb10`; `chat`).
+    ServerConsoleCommand(openstar_wire::ServerConsoleCommand),
     /// 0x01BA, from `ChatSystemLib.JoinChannel` (`FUN_140730c30`; `chat`).
     ChatChannelJoin(openstar_wire::ChatChannelJoinRequest),
     /// 0x03ED, from `MarketplaceLib.RequestOwnedItemAuctions` (`FUN_1407607f0`).
