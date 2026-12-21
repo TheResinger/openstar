@@ -3210,20 +3210,9 @@ impl Animator {
         Some(*skin.get(bone)? * offset)
     }
 
-    /// Take the attachment points of `piece`, an item model held at the body's bone `bone` with offset `offset`
-    /// ([`attachment_anchor`]). Its bones stay at their rest pose, as the piece is drawn. A point stands where its
-    /// bone's skinning matrix at rest (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no
-    /// inverse bind: the weapons' `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place
-    /// them along the blade, tip to guard, as the mesh runs (**PROVISIONAL**: read from the data, e.g.
-    /// `WPN_Sword2H_Osun_000.m3`, where the blade runs to z = −2.13 and point 27's inverse bind stands at −2.13).
-    fn hold(&mut self, (slot, side): (u16, u8), piece: &Model, (bone, offset): (usize, Mat4)) {
-        let rest = world_transforms(&piece.bones, None);
-        for a in &piece.attachments {
-            let Some(b) = piece.bones.get(a.bone) else { continue };
-            let inverse = Mat4::from_cols_array(&b.inverse_bind);
-            let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
-            self.held.insert((slot, side, a.id), (bone, offset * at));
-        }
+    /// Take the attachment points of `piece`, an item model held at `anchor` ([`held_points`]).
+    fn hold(&mut self, item: (u16, u8), piece: &Model, anchor: (usize, Mat4)) {
+        held_points(&mut self.held, item, piece, anchor);
     }
 
     /// The sequence playing (the newest layer).
@@ -3610,6 +3599,28 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))
+}
+
+/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` on `side` held at the body's bone `bone`
+/// with offset `offset` ([`attachment_anchor`]), in `held` by slot, side and `ModelAttachment` id. Its bones stay at
+/// their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
+/// (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no inverse bind: the weapons'
+/// `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place them along the blade, tip to guard,
+/// as the mesh runs (**PROVISIONAL**: read from the data, e.g. `WPN_Sword2H_Osun_000.m3`, where the blade runs to
+/// z = −2.13 and point 27's inverse bind stands at −2.13).
+fn held_points(
+    held: &mut HashMap<(u16, u8, u16), (usize, Mat4)>,
+    (slot, side): (u16, u8),
+    piece: &Model,
+    (bone, offset): (usize, Mat4),
+) {
+    let rest = world_transforms(&piece.bones, None);
+    for a in &piece.attachments {
+        let Some(b) = piece.bones.get(a.bone) else { continue };
+        let inverse = Mat4::from_cols_array(&b.inverse_bind);
+        let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
+        held.insert((slot, side, a.id), (bone, offset * at));
+    }
 }
 
 /// The skinning matrices of a rigid piece held at `anchor`: every one of its

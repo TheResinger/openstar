@@ -200,9 +200,10 @@ slot 5, and slots 26, 30, 43 and 64 one each; side 1 also appears on 1394 rows o
 
 In Openstar a held weapon's point stands where its bone's skinning matrix at rest takes the origin: the `WEAPONTRAIL`
 bones have no tracks, and their inverse bind matrices put them on the blade (point 27 at the tip, z = −2.13, where the
-mesh ends), their bind matrices on the far side of the pommel (**PROVISIONAL**). Only the player's and the humanoids'
-weapons are held: a creature's display items, which the client also puts in its costume, are not, so item-slot effects
-on creatures play nothing yet; nor does unit type `0x12`'s other model.
+mesh ends), their bind matrices on the far side of the pommel (**PROVISIONAL**). The player, the humanoids and the
+creature models hold their items' object models; a creature model holds only those, as its costume builds no skin
+(`spec/rules/creature-presentation.md` §2.2), so an item-slot effect on a creature with no held item plays nothing, as in
+the client. Unit type `0x12`'s other model is not drawn.
 
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable

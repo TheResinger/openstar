@@ -313,8 +313,8 @@ pub struct WorldSession {
     /// Models read and waiting for their upload, and how many were uploaded.
     models: VecDeque<LoadedModel>,
     models_uploaded: usize,
-    /// Humanoid units' assembled figures waiting for upload, by appearance key.
-    figures: VecDeque<(String, crate::costume::Costume)>,
+    /// Humanoid units' assembled figures and creature units' held items waiting for upload, by key.
+    figures: VecDeque<(String, entities::Assembled)>,
     /// The tiles that must arrive before the loading screen goes.
     spawn_tiles: Vec<TileId>,
     loading: bool,
@@ -813,6 +813,7 @@ impl WorldSession {
                     replay: p.one_shot.is_some_and(|(_, replay)| replay),
                     blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
                     death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
+                    held: p.held,
                 });
                 scene.set_world_units(units.collect(), &self.transitions);
             }
@@ -967,7 +968,7 @@ impl WorldSession {
         for (key, path, mesh_keys) in self.entities.models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
-        // The humanoid units' figures, assembled once per appearance.
+        // The humanoid units' figures, assembled once per appearance, and the creature units' held items.
         self.figures.extend(self.entities.poll_costumes());
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
         while start.elapsed() < budget {
@@ -983,15 +984,25 @@ impl WorldSession {
             log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
             self.models_uploaded += 1;
         }
+        // Held items wait for their creature's model, which places them.
+        let mut waiting = Vec::new();
         while start.elapsed() < budget {
-            let Some((key, costume)) = self.figures.pop_front() else { break };
+            let Some((key, assembled)) = self.figures.pop_front() else { break };
             let t = Instant::now();
-            if let Some(scene) = gfx.scene_mut() {
-                let _s = crate::frame_profile::span("stream: figure upload");
-                scene.world_add_character(key.clone(), &costume, &self.fs);
+            let Some(scene) = gfx.scene_mut() else { continue };
+            let _s = crate::frame_profile::span("stream: figure upload");
+            match assembled {
+                entities::Assembled::Figure(costume) => scene.world_add_character(key.clone(), &costume, &self.fs),
+                entities::Assembled::Held { model, pieces } => {
+                    if !scene.world_add_held(key.clone(), &model, &pieces, &self.fs) {
+                        waiting.push((key, entities::Assembled::Held { model, pieces }));
+                        continue;
+                    }
+                }
             }
             log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
         }
+        self.figures.extend(waiting);
         // The sky of the cell the player stands in.
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)

@@ -10,6 +10,7 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
+use crate::costume::Piece;
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
@@ -94,6 +95,9 @@ pub(super) struct WorldView {
     characters: HashMap<String, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<String, Animator>,
+    /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
+    /// display holding the same items shares one set's meshes.
+    held: HashMap<String, HeldSet>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
@@ -189,6 +193,20 @@ pub struct UnitDraw {
     pub blend_ms: Option<f32>,
     /// A dead unit's death, the first the model carries: it plays instead and its last frame stays. Empty: alive.
     pub death: Vec<u16>,
+    /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
+    pub held: Option<String>,
+}
+
+/// The item models a creature model holds (`crate::costume::held_pieces`), shared by every unit of its display that
+/// holds the same items: each unit poses them from its own body.
+struct HeldSet {
+    /// The pieces, each held at a point of the creature's model.
+    attachments: Vec<Attachment>,
+    /// Their attachment points by `ItemSlot`, side and `ModelAttachment` id: the creature's bone that holds the item
+    /// and the point's offset from it ([`held_points`]).
+    points: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// The pool their sets come from, freed with them.
+    pool: vk::DescriptorPool,
 }
 
 /// A skin buffer of a unit's own, and its set 1.
@@ -223,6 +241,8 @@ struct UnitPose {
     was_dead: Option<bool>,
     /// The body's skinning matrices last posed, for its attachment points.
     skin: Vec<Mat4>,
+    /// The held set ([`HeldSet`]) a creature's `pieces` pose, `None` for none.
+    held: Option<String>,
 }
 
 /// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
@@ -269,6 +289,7 @@ fn new_pose(
         death: Vec::new(),
         was_dead: None,
         skin: Vec::new(),
+        held: None,
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -373,6 +394,7 @@ impl Scene {
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
+            held: HashMap::new(),
             poses: HashMap::new(),
             retired: Vec::new(),
             retired_meshes: Vec::new(),
@@ -402,6 +424,12 @@ impl Scene {
         }
         for (_, mut c) in w.characters.drain() {
             destroy_character(device, allocator, &mut c);
+        }
+        for (_, mut h) in w.held.drain() {
+            for att in &mut h.attachments {
+                att.mesh.destroy(device, allocator);
+            }
+            unsafe { device.destroy_descriptor_pool(h.pool, None) };
         }
         for pose in w.poses.into_values().chain(w.retired.into_iter().map(|(_, p)| p)) {
             destroy_pose(device, allocator, pose);
@@ -473,8 +501,16 @@ impl Scene {
         let mut seen = HashSet::new();
         for u in &units {
             seen.insert(u.unit);
-            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key) {
+            // A creature's pose holds the pieces of its held set once that is uploaded; a new set keeps what the unit
+            // was playing.
+            let held = u.held.clone().filter(|k| w.held.contains_key(k));
+            let mut carried = None;
+            let creature = w.creatures.contains_key(&u.key);
+            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key || (creature && p.held != held)) {
                 let old = w.poses.remove(&u.unit).expect("checked");
+                if old.key == u.key {
+                    carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
+                }
                 w.retired.push((FRAMES_IN_FLIGHT + 1, old));
             }
             if !w.poses.contains_key(&u.unit) {
@@ -489,7 +525,18 @@ impl Scene {
                         .collect();
                     new_pose(device, allocator, layout, &u.key, anim, body, &pieces)
                 } else if let Some(anim) = w.creatures.get(&u.key) {
-                    new_pose(device, allocator, layout, &u.key, anim, Some(anim.bones.len()), &[])
+                    let attachments = held.as_ref().and_then(|k| w.held.get(k)).map_or(&[][..], |h| &h.attachments);
+                    let pieces: Vec<Option<usize>> = attachments
+                        .iter()
+                        .map(|att| att.mesh.skin_buffer.is_some().then_some(att.driver.len()))
+                        .collect();
+                    new_pose(device, allocator, layout, &u.key, anim, Some(anim.bones.len()), &pieces).map(|mut p| {
+                        p.held = held;
+                        if let Some((state, was_dead, skin)) = carried {
+                            (p.state, p.was_dead, p.skin) = (state, was_dead, skin);
+                        }
+                        p
+                    })
                 } else {
                     continue;
                 };
@@ -538,6 +585,11 @@ impl Scene {
         }
         let pose = w.poses.get(&unit)?;
         let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        if figure.is_none() && item.0 != 0 {
+            // A creature's held item.
+            let &(bone, offset) = w.held.get(pose.held.as_ref()?)?.points.get(&(item.0, item.1, id))?;
+            return Some(pose.world * *pose.skin.get(bone)? * offset);
+        }
         let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
         Some(pose.world * anim.point(&pose.skin, id, item)?)
     }
@@ -742,6 +794,63 @@ impl Scene {
         }
     }
 
+    /// Upload the item models `pieces` a creature of model key `model` holds, as the set every unit placed with held
+    /// key `key` poses (see [`Scene::set_world_units`]). Each is held at its attachment point of the creature's model;
+    /// one the model lacks is left out, as a figure's is. Returns `false` while the creature's model is not uploaded
+    /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
+    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &FileSystem) -> bool {
+        let Some(w) = &self.world else { return true };
+        if w.held.contains_key(&key) {
+            return true;
+        }
+        let Some(anim) = w.creatures.get(model) else {
+            if w.models.contains_key(model) {
+                log::debug!("world: held items {key}: model {model} has no skeleton to hold them");
+                return true;
+            }
+            return false;
+        };
+        let pool = match create_descriptor_pool(&self.device, 64) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("world: held items {key}: {e}");
+                return true;
+            }
+        };
+        let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
+        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), pool };
+        for piece in pieces {
+            let Some(id) = piece.anchor else { continue };
+            let Some(&anchor) = anim.points.get(&id) else {
+                log::debug!("world: held items {key} (slot {}): {model} has no attachment {id}", piece.slot);
+                continue;
+            };
+            let bones = piece.model.bones.len().max(1);
+            let init = anchored_skin(anchor, bones, &body_skin0);
+            match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
+                Ok(mesh) => {
+                    held_points(&mut set.points, (piece.slot, piece.side), &piece.model, anchor);
+                    let driver = vec![None; bones];
+                    set.attachments.push(Attachment { mesh, slot: piece.slot, driver, anchor: Some(anchor) });
+                }
+                Err(e) => log::warn!("world: held items {key} (slot {}): {e}", piece.slot),
+            }
+        }
+        log::debug!("world: held items {key} on {model}: {} pieces", set.attachments.len());
+        match &mut self.world {
+            Some(w) => {
+                w.held.insert(key, set);
+            }
+            None => {
+                for att in &mut set.attachments {
+                    att.mesh.destroy(&self.device, &self.allocator);
+                }
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+            }
+        }
+        true
+    }
+
     /// Show the `WorldSky` read in `sky` (a no-op if it is already shown). The old sky's meshes are retired, so
     /// no wait for the GPU is needed.
     pub fn world_set_sky(&mut self, sky: &crate::world::PreparedSky) {
@@ -907,6 +1016,13 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
+            // The items it holds, culled with it, from its own pose only.
+            let Some(pose) = pose else { continue };
+            let Some(held) = pose.held.as_ref().and_then(|k| self.held.get(k)) else { continue };
+            for (att, piece) in held.attachments.iter().zip(&pose.pieces) {
+                let Some(piece) = piece else { continue };
+                items.push((&att.mesh, u.world, vk::CullModeFlags::BACK, Some(piece.binding())));
+            }
         }
         // The humanoid units' figures, drawn like the player's.
         for u in &self.units {
@@ -982,7 +1098,10 @@ impl WorldView {
         for pose in self.poses.values_mut() {
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
-                None => (self.creatures.get_mut(&pose.key), &[][..]),
+                None => {
+                    let held = pose.held.as_ref().and_then(|k| self.held.get(k));
+                    (self.creatures.get_mut(&pose.key), held.map_or(&[][..], |h| h.attachments.as_slice()))
+                }
             };
             let Some(anim) = anim else { continue };
             anim.swap_state(&mut pose.state);
