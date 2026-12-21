@@ -39,6 +39,7 @@ client_functions:
   - FUN_14071c2e0
   - FUN_1401afc20
   - FUN_14047a940
+  - FUN_1402f80c0
 ---
 
 # Spell animations
@@ -186,7 +187,15 @@ the end):
   plays its death first, and is released when the death ends. The cast's end (`FUN_14053ff40`, the list at
   `cast + 0x218`) ends only the effects kept until it.
 
-`[unproven]`: the end of a sequence that loops is taken to come at each pass, as the replay implies.
+Each sequence is played through the model instance's play (vtable `+0x248` of `0x140b63970`, set at `0x1402f22ea`:
+`FUN_1402f80c0`) on channel 0, with speed 1.0, the effect's seed and no blend of its own. A sequence other than the one
+on top fades in over the ones before it over its own M3 blend time; the layers under one fully in are dropped, and past
+four the one with the least share goes (the same rules as a unit's, `docs/WORLD_LOADING.md`). The one on top played
+again with the same parameters returns at once: a replay adds no layer. So an effect blends only from its birth to its
+sequence and into its death. Its particles' animated tracks sample every layer (`spec/rules/particles.md` §4).
+
+`[unproven]`: the end of a sequence that loops is taken to come at each pass, as the replay implies, and restarts it;
+the layers under the top are held at their end.
 
 ## 6. Checked
 

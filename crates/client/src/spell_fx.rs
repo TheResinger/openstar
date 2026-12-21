@@ -25,7 +25,7 @@ use openstar_lua::openstar_rules::spell_visual::{Attach, ModelPlay};
 use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
-use crate::particles::{FxModel, FxSims};
+use crate::particles::{FxModel, FxSims, Layer};
 use crate::scene::{EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
@@ -35,6 +35,8 @@ const SEQ_BIRTH: u16 = 1334;
 const SEQ_DEATH: u16 = 165;
 /// How long an effect waits for its unit to be drawn, ms (**PROVISIONAL**).
 const MAX_WAIT_MS: f32 = 10_000.0;
+/// How many sequences an instance blends at once: its play function drops the weakest past four (`FUN_1402f80c0`).
+const MAX_LAYERS: usize = 4;
 
 enum Slot {
     Loading,
@@ -50,10 +52,12 @@ enum Phase {
     Death,
 }
 
-/// The windows (ms) of a model's sequences by id, and the window played for one it lacks.
+/// The windows (ms) of a model's sequences by id, the window played for one it lacks, and how long each fades in.
 trait Windows {
     fn window(&self, id: u16) -> Option<(u32, u32)>;
     fn fallback(&self) -> (u32, u32);
+    /// Sequence `id`'s own blend time, ms (the M3 sequence's `blend_ms`, 0 for one the model lacks).
+    fn blend_ms(&self, id: u16) -> u32;
 }
 
 impl Windows for FxModel {
@@ -62,6 +66,45 @@ impl Windows for FxModel {
     }
     fn fallback(&self) -> (u32, u32) {
         self.first_window()
+    }
+    fn blend_ms(&self, id: u16) -> u32 {
+        FxModel::blend_ms(self, id)
+    }
+}
+
+/// One of the instance's playing sequences (a layer of `FUN_1402f80c0`).
+#[derive(Debug, Clone, PartialEq)]
+struct Playing {
+    id: u16,
+    /// Its window of the timeline, ms.
+    window: (u32, u32),
+    /// How far into it, ms.
+    clock_ms: f32,
+    /// How long since it started fading in, ms.
+    age_ms: f32,
+    /// How long it fades in over the ones before it, ms.
+    blend_ms: f32,
+}
+
+impl Playing {
+    fn new(id: u16, m: &dyn Windows) -> Playing {
+        let window = m.window(id).unwrap_or_else(|| m.fallback());
+        Playing { id, window, clock_ms: 0.0, age_ms: 0.0, blend_ms: m.blend_ms(id) as f32 }
+    }
+
+    fn length(&self) -> f32 {
+        (self.window.1 - self.window.0) as f32
+    }
+
+    /// Its model time, ms.
+    fn time(&self) -> u32 {
+        self.window.0 + (self.clock_ms.max(0.0) as u32).min(self.window.1 - self.window.0)
+    }
+
+    /// Its weight, rising linearly from 0 to 1 over its blend (`FUN_1402f1780`; the effect plays at speed 1, so the
+    /// blend is not shortened).
+    fn weight(&self) -> f32 {
+        if self.blend_ms <= 0.0 { 1.0 } else { (self.age_ms / self.blend_ms).clamp(0.0, 1.0) }
     }
 }
 
@@ -73,9 +116,8 @@ struct Life {
     /// Whether it plays a birth and a death.
     birth: bool,
     phase: Phase,
-    /// The playing sequence's window, ms.
-    window: (u32, u32),
-    clock_ms: f32,
+    /// The instance's playing sequences, the oldest first; the last is the one the effect plays.
+    playing: Vec<Playing>,
     /// Whether the sequence starts again when it ends (`obj + 0x140`).
     keep: bool,
     /// Time left until a timed effect ends, ms.
@@ -94,14 +136,42 @@ impl Life {
             Some(_) => (false, None),
         };
         let (phase, first) = if birth { (Phase::Birth, SEQ_BIRTH) } else { (Phase::Main, sequence) };
-        let window = m.window(first).unwrap_or_else(|| m.fallback());
-        Life { sequence, birth, phase, window, clock_ms: 0.0, keep, timer_ms }
+        Life { sequence, birth, phase, playing: vec![Playing::new(first, m)], keep, timer_ms }
     }
 
+    fn top(&mut self) -> &mut Playing {
+        self.playing.last_mut().expect("an effect always plays a sequence")
+    }
+
+    /// Play sequence `id` (the instance's vtable `+0x248`, `FUN_1402f80c0`, with no blend of the effect's own). The
+    /// one already on top starts again without a new layer (the play returns at once, and **PROVISIONAL**: here it
+    /// restarts); another fades in over the ones before it over its own blend time, and past four layers the one
+    /// with the least share goes.
     fn start(&mut self, id: u16, phase: Phase, m: &dyn Windows) {
-        self.window = m.window(id).unwrap_or_else(|| m.fallback());
         self.phase = phase;
-        self.clock_ms = 0.0;
+        if self.top().id == id {
+            self.top().clock_ms = 0.0;
+            return;
+        }
+        self.playing.push(Playing::new(id, m));
+        if self.playing.len() > MAX_LAYERS {
+            // Shares from the newest down, the new one left out; the oldest goes on a tie.
+            let mut left = 1.0;
+            let mut weakest = (f32::INFINITY, 0);
+            for (i, p) in self.playing.iter().enumerate().rev().skip(1) {
+                let share = p.weight() * left;
+                if share <= weakest.0 {
+                    weakest = (share, i);
+                }
+                left *= 1.0 - p.weight();
+            }
+            self.playing.remove(weakest.1);
+        }
+    }
+
+    /// The playing sequences' times and weights for the model's tracks, the oldest first.
+    fn layers(&self) -> Vec<Layer> {
+        self.playing.iter().map(|p| (p.time(), p.weight())).collect()
     }
 
     /// The playing sequence ended (`FUN_14071c730`). `false`: the effect is gone.
@@ -140,16 +210,25 @@ impl Life {
                 return None;
             }
         }
-        self.clock_ms += dt_ms;
-        let over = self.clock_ms - (self.window.1 - self.window.0) as f32;
+        // The ones under the top run on, held at their end **PROVISIONAL**.
+        for p in &mut self.playing {
+            p.age_ms += dt_ms;
+            p.clock_ms += dt_ms;
+        }
+        let over = self.top().clock_ms - self.top().length();
         if over >= 0.0 {
             if !self.sequence_ended(m) {
                 return None;
             }
             // The time past the end runs on in the next sequence.
-            self.clock_ms = over.min((self.window.1 - self.window.0) as f32);
+            let top = self.top();
+            top.clock_ms = over.min(top.length());
         }
-        Some(self.window.0 + (self.clock_ms as u32).min(self.window.1 - self.window.0))
+        // What a fully faded in layer covers is gone (`FUN_1402f1720`).
+        if let Some(i) = self.playing.iter().rposition(|p| p.weight() >= 1.0) {
+            self.playing.drain(..i);
+        }
+        Some(self.playing.last()?.time())
     }
 }
 
@@ -158,7 +237,8 @@ struct Run {
     fx: Arc<FxModel>,
     sims: FxSims,
     life: Life,
-    time_ms: u32,
+    /// The playing sequences' times and weights.
+    layers: Vec<Layer>,
     scale: f32,
     tint: [f32; 4],
 }
@@ -167,7 +247,7 @@ impl Run {
     fn new(fx: Arc<FxModel>, play: &ModelPlay, seed: u64) -> Run {
         let life = Life::new(play, &*fx);
         let sims = fx.sims(seed);
-        Run { time_ms: life.window.0, fx, sims, life, scale: 1.0, tint: tint(play.tint) }
+        Run { layers: life.layers(), fx, sims, life, scale: 1.0, tint: tint(play.tint) }
     }
 
     fn end(&mut self) -> bool {
@@ -177,7 +257,7 @@ impl Run {
     /// Advance by `dt_ms` with the model at `world`. `false`: the effect is gone.
     fn advance(&mut self, dt_ms: f32, world: Mat4) -> bool {
         let Some(time_ms) = self.life.advance(dt_ms, &*self.fx) else { return false };
-        self.time_ms = time_ms;
+        self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
         self.fx.advance(&mut self.sims, dt_ms, time_ms, world);
         true
@@ -290,7 +370,7 @@ impl SpellEffects {
             }
         });
         let runs = self.effects.iter().filter_map(|e| e.run.as_ref());
-        runs.flat_map(|r| r.fx.draws(&r.sims, r.time_ms, r.scale, r.tint)).collect()
+        runs.flat_map(|r| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect()
     }
 }
 
@@ -389,6 +469,8 @@ mod tests {
     /// A model with a two-second sequence 150, and a birth and death of half a second when `birth`.
     struct Model {
         birth: bool,
+        /// Every sequence's blend time, ms.
+        blend: u32,
     }
 
     impl Windows for Model {
@@ -403,11 +485,14 @@ mod tests {
         fn fallback(&self) -> (u32, u32) {
             (0, 100)
         }
+        fn blend_ms(&self, _: u16) -> u32 {
+            self.blend
+        }
     }
 
     #[test]
     fn a_once_effect_plays_its_sequence_once() {
-        let m = Model { birth: false };
+        let m = Model { birth: false, blend: 0 };
         let mut life = Life::new(&play(Some(0)), &m);
         assert_eq!(life.advance(500.0, &m), Some(1500));
         assert_eq!(life.advance(1600.0, &m), None);
@@ -415,7 +500,7 @@ mod tests {
 
     #[test]
     fn a_timed_effect_repeats_until_its_time() {
-        let m = Model { birth: false };
+        let m = Model { birth: false, blend: 0 };
         let mut life = Life::new(&play(Some(5000)), &m);
         assert_eq!(life.advance(2500.0, &m), Some(1500));
         assert_eq!(life.advance(2000.0, &m), Some(1500));
@@ -423,8 +508,46 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sequence_fades_in_over_the_one_before() {
+        let m = Model { birth: true, blend: 200 };
+        let mut life = Life::new(&play(None), &m);
+        assert_eq!(life.advance(100.0, &m), Some(5100));
+        assert_eq!(life.layers(), [(5100, 0.5)]);
+        // The birth ends 100 ms into the sequence, which starts fading in over it, held at its end.
+        assert_eq!(life.advance(500.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(5500, 1.0), (1100, 0.0)]);
+        assert_eq!(life.advance(100.0, &m), Some(1200));
+        assert_eq!(life.layers(), [(5500, 1.0), (1200, 0.5)]);
+        // Fully in, it is all that is left.
+        assert_eq!(life.advance(100.0, &m), Some(1300));
+        assert_eq!(life.layers(), [(1300, 1.0)]);
+        // Its replays add no layer.
+        assert_eq!(life.advance(1800.0, &m), Some(1100));
+        assert_eq!(life.layers(), [(1100, 1.0)]);
+        // The death fades in over it.
+        assert!(life.end(&m));
+        assert_eq!(life.advance(50.0, &m), Some(6050));
+        assert_eq!(life.layers(), [(1150, 1.0), (6050, 0.25)]);
+    }
+
+    #[test]
+    fn past_four_sequences_the_weakest_share_goes() {
+        let m = Model { birth: false, blend: 100 };
+        let mut life = Life::new(&play(None), &m);
+        let layer = |id, age_ms| Playing { id, window: (0, 100), clock_ms: 0.0, age_ms, blend_ms: 100.0 };
+        // Weights 1, 0.2, 0.5 and 0.9: shares 0.04, 0.01, 0.05 and 0.9 from the oldest.
+        life.playing = vec![layer(10, 100.0), layer(11, 20.0), layer(12, 50.0), layer(13, 90.0)];
+        life.start(14, Phase::Main, &m);
+        assert_eq!(life.playing.iter().map(|p| p.id).collect::<Vec<_>>(), [10, 12, 13, 14]);
+        // On a tie the oldest goes.
+        life.playing.iter_mut().for_each(|p| p.age_ms = 0.0);
+        life.start(15, Phase::Main, &m);
+        assert_eq!(life.playing.iter().map(|p| p.id).collect::<Vec<_>>(), [12, 13, 14, 15]);
+    }
+
+    #[test]
     fn a_kept_effect_is_born_and_dies_with_its_cast() {
-        let m = Model { birth: true };
+        let m = Model { birth: true, blend: 0 };
         let mut life = Life::new(&play(None), &m);
         assert_eq!(life.advance(100.0, &m), Some(5100));
         // The birth gives way to the sequence, again and again.

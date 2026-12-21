@@ -504,6 +504,11 @@ impl FxModel {
         Some((a.start_ms, a.end_ms.max(a.start_ms + 1)))
     }
 
+    /// Sequence `id`'s own blend time, ms (`Animation::blend_ms`), 0 if the model lacks it.
+    pub fn blend_ms(&self, id: u16) -> u32 {
+        self.model.animations.iter().find(|a| a.sequence_id == id).map_or(0, |a| u32::from(a.blend_ms))
+    }
+
     /// The first sequence's window, or two seconds from 0 for a model with none.
     pub fn first_window(&self) -> (u32, u32) {
         self.model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)))
@@ -526,10 +531,12 @@ impl FxModel {
         }
     }
 
-    /// The emitters of `sims` to draw at model time `time_ms`; `scale` is the length of the model matrix's first row
-    /// (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's intensity
-    /// multiplies ([`intensity`]).
-    pub fn draws(&self, sims: &FxSims, time_ms: u32, scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
+    /// The emitters of `sims` to draw, with the instance's playing sequences at `layers` (their model times and
+    /// weights, oldest first, the main one last: [`intensity`]); `scale` is the length of the model matrix's first
+    /// row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's
+    /// intensity multiplies.
+    pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
+        let Some(&(time_ms, _)) = layers.last() else { return Vec::new() };
         sims.iter()
             .filter(|(_, sim)| !sim.particles().is_empty())
             .filter_map(|(i, sim)| {
@@ -538,7 +545,7 @@ impl FxModel {
                 let texture =
                     effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
                 let particles = sim.particles().to_vec();
-                let tint = tint.map(|c| c * intensity(effect, time_ms));
+                let tint = tint.map(|c| c * intensity(effect, layers));
                 Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
             })
             .collect()
@@ -584,7 +591,7 @@ impl FxInstance {
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
-        self.fx.draws(&self.sims, self.time_ms, self.scale, crate::scene::NO_TINT)
+        self.fx.draws(&self.sims, &[(self.time_ms, 1.0)], self.scale, crate::scene::NO_TINT)
     }
 }
 
@@ -782,13 +789,30 @@ fn sample<T: Copy>(track: &[(u32, T)], time: u32, zero: T, mix: impl Fn(T, T, f3
     }
 }
 
-/// The effect's intensity at `time` (§3, record `+0x38`): the particle object's `+0x60`, which the draw multiplies
-/// the tint by (`FUN_140315e90`), all four parts. The update binds it to the track (`FUN_140313c20` →
-/// `FUN_140317ec0`): 0 without keys, the key's half float with one, else sampled linearly between them each frame
-/// (`FUN_140318b80`, `FUN_1403091c0`). Only the main sequence's sample is taken: the client blends those of up to
-/// four playing sequences by their weights.
-pub fn intensity(effect: &Effect, time: u32) -> f32 {
+/// One of a model instance's playing sequences: its model time, ms, and its weight over the ones before it.
+pub type Layer = (u32, f32);
+
+/// The effect's intensity with the instance's sequences at `layers` (§3, record `+0x38`): the particle object's
+/// `+0x60`, which the draw multiplies the tint by (`FUN_140315e90`), all four parts. The update binds it to the track
+/// (`FUN_140313c20` → `FUN_140317ec0`): 0 without keys, the key's half float with one, else an animator that each
+/// frame samples it at every playing sequence's time, the oldest first, and mixes each newer one's sample `s` in by
+/// that sequence's weight `w`: `v = s + (v − s)(1 − w)` (`FUN_140318b80`; the oldest's weight is not read).
+pub fn intensity(effect: &Effect, layers: &[Layer]) -> f32 {
     let track = &effect.intensity;
+    if track.len() == 1 {
+        return f16_to_f32(track[0].1);
+    }
+    let mut out = None;
+    for &(time, w) in layers {
+        let s = sample_half(track, time);
+        out = Some(out.map_or(s, |v| s + (v - s) * (1.0 - w)));
+    }
+    out.unwrap_or(0.0)
+}
+
+/// A half-float track's value at `time` (`FUN_1403091c0`): linear between the keys around it, the first or last
+/// key's outside them, 0 without keys.
+fn sample_half(track: &Track<u16>, time: u32) -> f32 {
     let half = |i: usize| f16_to_f32(track[i].1);
     match track.partition_point(|&(k, _)| k <= time) {
         _ if track.is_empty() => 0.0,
@@ -947,8 +971,9 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             sims.push((i, sim));
         }
     }
-    let sequences: Vec<(u16, u32, u32)> = model.animations.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms)).collect();
-    println!("  sequences (id, start, end ms): {sequences:?}");
+    let sequences: Vec<(u16, u32, u32, u16)> =
+        model.animations.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms, a.blend_ms)).collect();
+    println!("  sequences (id, start, end, blend ms): {sequences:?}");
     let start = model.animations.first().map_or(0, |a| a.start_ms);
     println!("  sequence from {start} ms");
     let dt = 33u32;
@@ -985,14 +1010,30 @@ mod tests {
     #[test]
     fn the_intensity_is_the_half_float_track_sampled_linearly() {
         let mut fx = effect(Emitter::default());
-        assert_eq!(intensity(&fx, 100), 0.0);
+        assert_eq!(intensity(&fx, &[(100, 1.0)]), 0.0);
         // 1.0 and 2.0 as half floats.
         fx.intensity = vec![(0, 0x3C00)];
-        assert_eq!(intensity(&fx, 500), 1.0);
+        assert_eq!(intensity(&fx, &[(500, 1.0)]), 1.0);
         fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
-        assert_eq!(intensity(&fx, 0), 1.0);
-        assert!((intensity(&fx, 200) - 1.5).abs() < 1e-6);
-        assert_eq!(intensity(&fx, 900), 2.0);
+        assert_eq!(intensity(&fx, &[(0, 1.0)]), 1.0);
+        assert!((intensity(&fx, &[(200, 1.0)]) - 1.5).abs() < 1e-6);
+        assert_eq!(intensity(&fx, &[(900, 1.0)]), 2.0);
+    }
+
+    #[test]
+    fn the_intensity_mixes_each_newer_sequence_in_by_its_weight() {
+        let mut fx = effect(Emitter::default());
+        // 1.0 up to 100 ms, 2.0 from 300 ms.
+        fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
+        // The old sequence at 1.0, the new one a quarter in at 2.0.
+        assert!((intensity(&fx, &[(0, 1.0), (900, 0.25)]) - 1.25).abs() < 1e-6);
+        // Fully in, the old one no longer counts; the oldest's weight is not read.
+        assert_eq!(intensity(&fx, &[(0, 0.0), (900, 1.0)]), 2.0);
+        // Three: 2.0 under 1.0 at a half, then 2.0 at a half again.
+        assert!((intensity(&fx, &[(900, 1.0), (0, 0.5), (900, 0.5)]) - 1.75).abs() < 1e-6);
+        // A constant ignores the sequences.
+        fx.intensity = vec![(0, 0x4000)];
+        assert_eq!(intensity(&fx, &[(0, 1.0), (900, 0.5)]), 2.0);
     }
 
     fn effect(emitter: Emitter) -> Effect {
