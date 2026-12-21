@@ -12,9 +12,10 @@
 //! - at its end it is gone with its particles, or plays its death (165) first when it played a birth.
 //!
 //! Its particles are tinted by `particleDiffuseColor` ([`tint`]). Where it stands is [`place`]'s. With a
-//! `modelItemSlot` its point is the one of the item model the unit holds in that slot (the weapon), and that model is
-//! the one its trail shape (12) follows ([`trail`]); the mesh shapes (10, 11) of such an effect spawn nothing, as the
-//! item models' meshes are not handed over (**PROVISIONAL**).
+//! `modelItemSlot` its point is the one of the item model the unit holds in that slot, on the side
+//! `modelItemCostumeSide` names (`FUN_14071ccd0`), and that model is the one its trail shape (12) follows ([`trail`]);
+//! without that item model it plays nothing. The mesh shapes (10, 11) of such an effect spawn nothing, as the item
+//! models' meshes are not handed over.
 //!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
 //! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20 and the
@@ -422,9 +423,10 @@ fn tint(argb: u32) -> [f32; 4] {
 
 /// What the effects ask of the units, as the scene last posed them.
 pub trait FxUnits {
-    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space, or with an `item` slot (`ItemSlot`) of the
-    /// item model it holds there; `None` for a unit not drawn or a model without that point.
-    fn attachment(&self, unit: u32, id: u16, item: u16) -> Option<Mat4>;
+    /// Attachment point `id` (`ModelAttachment`) of `unit` in world space, or with an `item` slot (`ItemSlot`) and side
+    /// of the item model it holds there; `None` for a unit not drawn, without that item model, or a model without
+    /// that point.
+    fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<Mat4>;
     /// Where `unit` stands (unit `+0x1230`).
     fn position(&self, unit: u32) -> Option<Vec3>;
     /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
@@ -455,13 +457,13 @@ pub struct UnitMesh {
 /// frame is scaled by the unit's size about the point. The offset is then added in the point's frame, so along its
 /// axes and by the unit's size, or with [`ModelPlay::offset_local`] along the model's own turned and scaled axes.
 fn place(units: &impl FxUnits, play: &ModelPlay) -> Option<Mat4> {
-    let point = units.attachment(play.unit, play.attachment, play.item_slot)?;
+    let point = units.attachment(play.unit, play.attachment, (play.item_slot, play.item_side))?;
     Some(place_at(point, frame(units, play, point), play))
 }
 
 /// The weapon-trail points of the model `play` is on, in the world (§6.2 of `spec/rules/particles.md`).
 fn trail(units: &impl FxUnits, play: &ModelPlay) -> Trail {
-    let at = |id| units.attachment(play.unit, id, play.item_slot).map(|m| m.w_axis.truncate());
+    let at = |id| units.attachment(play.unit, id, (play.item_slot, play.item_side)).map(|m| m.w_axis.truncate());
     Trail { points: TRAIL_POINTS.map(at), center: at(TRAIL_CENTER) }
 }
 
@@ -472,7 +474,7 @@ fn frame(units: &impl FxUnits, play: &ModelPlay, point: Mat4) -> Option<Mat4> {
         // Stage flag 0x400 (record `[0x3a]`) with the cast's target (`cast + 0x158`).
         Attach::Point => facing(at, units.position(play.target).filter(|_| play.face_target && play.target != 0)?),
         Attach::Toward | Attach::Away => {
-            let other = units.attachment(play.other, play.other_attachment, 0).filter(|_| play.other != 0)?;
+            let other = units.attachment(play.other, play.other_attachment, (0, 0)).filter(|_| play.other != 0)?;
             let other = other.w_axis.truncate();
             let step = (at - other).normalize_or_zero() * units.reach(play.unit);
             let at = if play.attach == Attach::Toward { at - step } else { at + step };
@@ -655,6 +657,7 @@ mod tests {
             path: "fx.m3".into(),
             attachment: 180,
             item_slot: 0,
+            item_side: 0,
             sequence: 0,
             delay_ms: 0,
             event: 0,
@@ -679,7 +682,7 @@ mod tests {
     struct Two;
 
     impl FxUnits for Two {
-        fn attachment(&self, unit: u32, id: u16, _: u16) -> Option<Mat4> {
+        fn attachment(&self, unit: u32, id: u16, _: (u16, u8)) -> Option<Mat4> {
             match (unit, id) {
                 (1, 180) => Some(Mat4::from_scale_rotation_translation(
                     Vec3::splat(3.0),
@@ -711,7 +714,7 @@ mod tests {
 
     #[test]
     fn an_effect_drops_the_units_size_unless_asked() {
-        let point = Two.attachment(1, 180, 0).unwrap();
+        let point = Two.attachment(1, 180, (0, 0)).unwrap();
         let placed = place_at(point, None, &play(None));
         assert!((placed.x_axis.truncate().length() - 2.0).abs() < 1e-5);
         assert!((placed.w_axis.truncate() - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);

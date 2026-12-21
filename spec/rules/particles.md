@@ -393,7 +393,7 @@ and the frame's spawns are not spread along the bone's path.
 
 **Data.** 23 emitters in 7 models use the shape: `Sword_Charge_01/02/03_ORA.m3` (4 each), `GroundStab_CastAction02` and
 `OGE_31.m3` (3), and three test models. Their `VisualEffect` rows name `modelItemSlot` 20 with point 31 (or 27), so the
-parent is the weapon (`spell-animation.md` §5): the weapon models carry the points (`WPN_Sword2H_Osun_000.m3` has 27,
+parent is the weapon (`FUN_14071ccd0`, `spell-animation.md` §5): the weapon models carry the points (`WPN_Sword2H_Osun_000.m3` has 27,
 28, 29 and 31, no 30, so its path has three points, tip, edge and guard), the bodies none.
 
 **In Openstar** (`crates/client/src/particles.rs`, `TrailPath`). The host passes the parent's points in the world each

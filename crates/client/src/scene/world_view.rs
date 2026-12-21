@@ -528,9 +528,9 @@ impl Scene {
     }
 
     /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`
-    /// is the shown character. With an `item` slot (`ItemSlot`), the point of the item model the figure holds there
-    /// ([`Animator::point`]). `None` for a unit not drawn or a model without that point.
-    pub fn unit_attachment(&self, unit: u32, player: Option<u32>, id: u16, item: u16) -> Option<Mat4> {
+    /// is the shown character. With an `item` slot (`ItemSlot`) and side, the point of the item model the figure
+    /// holds there ([`Animator::point`]). `None` for a unit not drawn or a model without that point.
+    pub fn unit_attachment(&self, unit: u32, player: Option<u32>, id: u16, item: (u16, u8)) -> Option<Mat4> {
         let w = self.world.as_ref()?;
         if Some(unit) == player {
             let anim = self.character.as_ref()?.animator.as_ref()?;

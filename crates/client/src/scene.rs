@@ -1769,7 +1769,7 @@ impl Scene {
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
-                    a.hold(piece.slot, pm, anchor);
+                    a.hold((piece.slot, piece.side), pm, anchor);
                 }
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
                 continue;
@@ -3047,10 +3047,10 @@ struct Animator {
     /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
     /// ([`attachment_anchor`]).
     points: HashMap<u16, (usize, Mat4)>,
-    /// The attachment points of the item models the body holds (a weapon), by `ItemSlot` and `ModelAttachment` id:
-    /// the body bone that holds the item and the point's offset from it. Of two (a weapon in each hand) the right
-    /// hand's (**PROVISIONAL**: which one `modelItemCostumeSide` picks is not traced).
-    held: HashMap<(u16, u16), (usize, Mat4)>,
+    /// The attachment points of the item models the body holds (a weapon), by `ItemSlot`, side (0 the right hand's
+    /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
+    /// it.
+    held: HashMap<(u16, u8, u16), (usize, Mat4)>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
 }
@@ -3203,11 +3203,10 @@ impl Animator {
     }
 
     /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed. With an `item` slot
-    /// the point of the item model held in it, or the model's own when it holds none there: a creature's weapon is
-    /// part of its model (**PROVISIONAL**).
-    fn point(&self, skin: &[Mat4], id: u16, item: u16) -> Option<Mat4> {
-        let held = (item != 0).then(|| self.held.get(&(item, id))).flatten();
-        let &(bone, offset) = held.or_else(|| self.points.get(&id))?;
+    /// and `side`, the point of the item model held there, `None` without one (the costume's vtable `+0x70`,
+    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent).
+    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8)) -> Option<Mat4> {
+        let &(bone, offset) = if item == 0 { self.points.get(&id) } else { self.held.get(&(item, side, id)) }?;
         Some(*skin.get(bone)? * offset)
     }
 
@@ -3217,13 +3216,13 @@ impl Animator {
     /// inverse bind: the weapons' `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place
     /// them along the blade, tip to guard, as the mesh runs (**PROVISIONAL**: read from the data, e.g.
     /// `WPN_Sword2H_Osun_000.m3`, where the blade runs to z = −2.13 and point 27's inverse bind stands at −2.13).
-    fn hold(&mut self, slot: u16, piece: &Model, (bone, offset): (usize, Mat4)) {
+    fn hold(&mut self, (slot, side): (u16, u8), piece: &Model, (bone, offset): (usize, Mat4)) {
         let rest = world_transforms(&piece.bones, None);
         for a in &piece.attachments {
             let Some(b) = piece.bones.get(a.bone) else { continue };
             let inverse = Mat4::from_cols_array(&b.inverse_bind);
             let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
-            self.held.insert((slot, a.id), (bone, offset * at));
+            self.held.insert((slot, side, a.id), (bone, offset * at));
         }
     }
 
@@ -4698,6 +4697,19 @@ mod tests {
             held: HashMap::new(),
             spawn: None,
         }
+    }
+
+    #[test]
+    fn an_item_slot_point_comes_from_the_item_model_held_on_that_side() {
+        let mut a = animator();
+        a.points.insert(31, (0, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))));
+        a.held.insert((20, 0, 31), (0, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0))));
+        let skin = [Mat4::IDENTITY];
+        let at = |item| a.point(&skin, 31, item).map(|m| m.w_axis.truncate());
+        assert_eq!(at((0, 0)), Some(Vec3::new(0.0, 1.0, 0.0)));
+        assert_eq!(at((20, 0)), Some(Vec3::new(2.0, 0.0, 0.0)));
+        // No left-hand item: no point, rather than the body's.
+        assert_eq!(at((20, 1)), None);
     }
 
     fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {

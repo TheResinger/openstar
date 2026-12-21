@@ -144,7 +144,7 @@ The record is filled from the merged visual that `FUN_1405620a0` builds once per
 | `+0xa4..0xac` | `modelRotationX/Y/Z` × π / 180 | its turn at the point, radians |
 | `+0xb0..0xbc` | `Spell4Visual.modelOffsetX/Y/Z`, 0 | its offset |
 | `+0xc0` | `modelSequenceIdTarget00` | its sequence, `obj + 0xf4` (150 when 0) |
-| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | the item model the point is on (below) |
+| `+0xd4`, `+0xd8` | `modelItemSlot`, `modelItemCostumeSide` | the item model the point is on (the parent, below) |
 | `+0xdc` | `modelAttachmentId` | the unit's `ModelAttachment` point |
 | `+0xe4`, `+0xe8` | `Spell4Visual.stageFlags & 0x80`, `& 0x400` | an attach mode's model faces the other point; mode 0 faces the cast's target |
 | `+0xec` | `Spell4Visual.stageFlags & 0x20` → 1, `& 0x40` → 2 | the attach mode: toward, away from the other unit |
@@ -175,15 +175,34 @@ its axes at the unit's size, or with `[0xd]` through the model's matrix, so alon
 applied: flag `[0xf]`'s turn (its angle is not traced), and the extra offset of the weapon points (attachments 84, 85,
 187), which reads the unit's weapon item.
 
-**Item slot.** `modelItemSlot` names the `ItemSlot` of an item model the unit holds; the type 5 rows use only 20, the
-weapon, with the `WEAPONTRAIL` points 27..31. Those points sit on the weapon models (`WPN_Sword2H_Osun_000.m3` carries
-27, 28, 29, 31, 43, 44 and 205) and on no body, so the point, and the parent the effect's particles follow (the
-attachment path, `particles.md` §6.2), is the weapon's. **PROVISIONAL**: read from the data, not yet from the code
-that picks the parent (`FUN_14071cd50`'s vtable `+0x90`); which hand `modelItemCostumeSide` picks is not traced. In
-Openstar a held weapon's point stands where its bone's skinning matrix at rest takes the origin: the `WEAPONTRAIL`
-bones have no tracks, and their inverse bind matrices put them on the blade (point 27 at the tip, z = −2.13, where
-the mesh ends), their bind matrices on the far side of the pommel. A creature holding no item in the slot keeps its
-own model's point.
+**The parent** (`FUN_14071ccd0`, the effect object's vtable `+0x90`; record `+0xd4` / `+0xd8` are object `+0x234` /
+`+0x238`, the point `+0xdc` is `+0x23c`). The unit is looked up from object `+0x230` (vtable `+0x80`). `[code]`
+
+- Without an item slot the parent is the unit's model, `unit + 0x16e8` (`unit + 0x3698` for a unit of type `0x12`,
+  `unit + 0x80`).
+- With one it is the unit's costume (`unit + 0xcc0`, a `0xc80`-byte object made by `FUN_1401df340`, vtable
+  `0x140b60160`, filled by `FUN_1404674c0` from the unit's items and its display's) asked through vtable `+0x70`
+  (`FUN_1401e04a0`) for `(slot, side)`: the item object at costume `+0x148 + 8·slot` (slot ≤ `0x47`), then for side 0
+  its model `+0x30`, else `+0x48`; for side 1 `+0x38`, else `+0x50`; any other side none. `FUN_1401e6bf0` loads
+  those: `+0x30` from `ItemDisplay.objectModel` and, when `objectModelL` is set, `+0x38` from `objectModel` again (the
+  right and left hands); `+0x48` / `+0x50` from the display record's `+0x40` / `+0x48` paths when the owner's
+  `+0xb34` is set `[unproven]` meaning.
+
+`FUN_14071cd50` then attaches the effect's instance at point `+0x23c` of that parent (parent vtable `+0x380`), which
+is the instance's `+0x4C0` that the particles' parent shapes read (`particles.md` §6). With no parent, or a parent
+without the point (vtable `+0x350`), it logs and stops the effect (vtable `+0x50`, `FUN_14071c8d0`): an item-slot
+effect on a unit that holds no such item plays nothing.
+
+`[data]` Of the 5's: 962 rows name slot 20 (the weapon; 137 of them side 1, the left hand), 22 slot 7, 4 slot 31, 2
+slot 5, and slots 26, 30, 43 and 64 one each; side 1 also appears on 1394 rows of all types, most without a slot. The
+`WEAPONTRAIL` points 27..31 sit on the weapon models (`WPN_Sword2H_Osun_000.m3` carries 27, 28, 29, 31, 43, 44 and
+205) and on no body.
+
+In Openstar a held weapon's point stands where its bone's skinning matrix at rest takes the origin: the `WEAPONTRAIL`
+bones have no tracks, and their inverse bind matrices put them on the blade (point 27 at the tip, z = −2.13, where the
+mesh ends), their bind matrices on the far side of the pommel (**PROVISIONAL**). Only the player's and the humanoids'
+weapons are held: a creature's display items, which the client also puts in its costume, are not, so item-slot effects
+on creatures play nothing yet; nor does unit type `0x12`'s other model.
 
 **Tint** (`FUN_14071cc50`, vtable `+0x60`, called by `FUN_140576bf0` and again by `FUN_14071cd50` after attaching):
 `particleDiffuseColor` is `0xAARRGGBB`, unpacked to (R, G, B, A) / 255 and handed to the model instance (its vtable

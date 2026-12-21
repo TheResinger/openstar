@@ -107,6 +107,9 @@ mod slot {
 /// drawn with its own textures.
 pub struct Piece {
     pub slot: u16,
+    /// Which of the slot's item models it is (the costume's item `+0x30` / `+0x38`): 0 the right hand's, 1 the
+    /// left's (`FUN_1401e04a0`, `FUN_1401e6bf0`).
+    pub side: u8,
     pub model: Model,
     pub anchor: Option<u16>,
 }
@@ -212,7 +215,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, model, anchor: None });
+                pieces.push(Piece { slot: slot_id, side: 0, model, anchor: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -286,9 +289,9 @@ fn weapon_pieces(fs: &FileSystem, itd: &Tbl, display: u32) -> Vec<Piece> {
     log::info!("costume weapon: model {path} at attachments {right}/{left}");
     let mut pieces = Vec::new();
     if get("objectModelL").is_some() {
-        pieces.push(Piece { slot: WEAPON_PRIMARY, model: model.clone(), anchor: Some(left) });
+        pieces.push(Piece { slot: WEAPON_PRIMARY, side: 1, model: model.clone(), anchor: Some(left) });
     }
-    pieces.push(Piece { slot: WEAPON_PRIMARY, model, anchor: Some(right) });
+    pieces.push(Piece { slot: WEAPON_PRIMARY, side: 0, model, anchor: Some(right) });
     pieces
 }
 
