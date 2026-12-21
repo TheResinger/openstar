@@ -198,13 +198,30 @@ fn skip_states(r: &mut Reader) -> Option<()> {
     Some(())
 }
 
-/// The effects on a node or a bus (`FUN_1408500f0`), not used yet.
-fn skip_effects(r: &mut Reader) -> Option<()> {
-    let effects = usize::from(r.u8()?);
-    if effects != 0 {
-        r.bytes(1 + effects * 7)?;
+/// An effect in one of a node's or a bus's slots (`FUN_1408500f0`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct EffectSlot {
+    pub index: u8,
+    /// The effect object (type 18 or 19), 0 for none.
+    pub effect: u32,
+    /// Whether the effect was rendered into the media, and so is not run.
+    pub rendered: bool,
+}
+
+/// The effects on a node or a bus (`FUN_1408500f0`): `u8` count; with any, `u8` bypass bits, then each `u8` slot,
+/// `u32` effect, `u8` shared, `u8` rendered.
+fn effects(r: &mut Reader) -> Option<Vec<EffectSlot>> {
+    let count = r.u8()?;
+    if count == 0 {
+        return Some(Vec::new());
     }
-    Some(())
+    r.u8()?; // bypass bits
+    (0..count)
+        .map(|_| {
+            let (index, effect, _shared, rendered) = (r.u8()?, r.u32()?, r.u8()?, r.flag()?);
+            Some(EffectSlot { index, effect, rendered })
+        })
+        .collect()
 }
 
 /// How a sound is placed (`FUN_140850410`).
@@ -259,12 +276,27 @@ pub struct Node {
     /// `None` for its parent's.
     pub positioning: Option<Positioning>,
     pub curves: Vec<ParameterCurve>,
+    /// Its own effects, and whether they replace its parent's.
+    pub effects: Vec<EffectSlot>,
+    pub replace_effects: bool,
+    /// The auxiliary sends (`FUN_140850010`).
+    pub aux: AuxSends,
+}
+
+/// Where a node sends to auxiliary buses (`FUN_140850010`): three flags, then `u8` has buses and, if set, four `u32`
+/// buses (each 0 for none).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct AuxSends {
+    pub override_game: bool,
+    pub use_game: bool,
+    pub override_user: bool,
+    pub user: [u32; 4],
 }
 
 impl Node {
     fn parse(r: &mut Reader) -> Option<Node> {
-        r.u8()?; // whether its effects replace the parent's
-        skip_effects(r)?;
+        let replace_effects = r.flag()?;
+        let effects = effects(r)?;
         let (bus, parent) = (r.u32()?, r.u32()?);
         r.bytes(2)?;
         let properties = Properties::parse(r)?;
@@ -291,14 +323,16 @@ impl Node {
                 }
             }
         }
-        // Auxiliary sends (FUN_140850010), voice limits (FUN_14084f950).
-        r.bytes(3)?;
+        let mut aux = AuxSends { override_game: r.flag()?, use_game: r.flag()?, override_user: r.flag()?, user: [0; 4] };
         if r.flag()? {
-            r.bytes(16)?;
+            for bus in &mut aux.user {
+                *bus = r.u32()?;
+            }
         }
-        r.bytes(13)?;
+        r.bytes(13)?; // voice limits (FUN_14084f950)
         skip_states(r)?;
-        Some(Node { bus, parent, properties, ranges, positioning, curves: parameter_curves(r)? })
+        let curves = parameter_curves(r)?;
+        Some(Node { bus, parent, properties, ranges, positioning, curves, effects, replace_effects, aux })
     }
 }
 
@@ -636,10 +670,10 @@ fn bus(r: &mut Reader) -> Option<Object> {
     r.bytes(13)?;
     r.bytes(8)?; // ducking recovery time and limit
     r.list(|r| r.bytes(18).map(|_| ()))?;
-    skip_effects(r)?;
+    let effects = effects(r)?;
     let curves = parameter_curves(r)?;
     skip_states(r)?;
-    Some(Object::Bus(Node { bus, properties, curves, ..Node::default() }))
+    Some(Object::Bus(Node { bus, properties, curves, effects, ..Node::default() }))
 }
 
 fn track(r: &mut Reader) -> Option<Object> {

@@ -187,7 +187,9 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
 
 ### 3.1 The node every playable object has (`FUN_1408546e0`)
 
-1. Effects (`FUN_1408500f0`): `u8` replace the parent's, `u8` count; with any, `u8` bypass bits and 7 bytes each.
+1. Effects (`FUN_1408500f0`): `u8` replace the parent's, `u8` count; with any, `u8` bypass bits, then each `u8` slot,
+   `u32` effect object (type 18 or 19), `u8` shared, `u8` rendered (a rendered one is not run). A bus has no "replace"
+   byte.
 2. `u32` bus (0: the parent's), `u32` parent, 2 bytes of priority flags.
 3. Properties (`FUN_1408502f0`): `u8` count, that many `u8` IDs, then that many 32-bit values. Then the same with
    **two** values each, the random range the property is offset by (`FUN_140850240`).
@@ -195,7 +197,8 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
    with 3D `u32` kind (`kind & 3 == 1`: heard from where its game object is), `u32` attenuation (§3.4), `u8` from
    the object's direction (spatialised); then one byte when `kind & 3 == 1`, else 10 bytes, a list of 16-byte path points, and a
    list of paths (8 + 8 bytes).
-5. Auxiliary sends (`FUN_140850010`): 3 bytes, `u8` has sends, then 16 bytes if set. Voice limits
+5. Auxiliary sends (`FUN_140850010`): `u8` override the game's sends, `u8` use the game's sends, `u8` override the
+   user sends, `u8` has user sends, then if set four `u32` auxiliary buses (`FUN_14084ff60`, 0 for none). Voice limits
    (`FUN_14084f950`): 13 bytes.
 6. States (`FUN_140853c70`): list of `u32` group, `u8`, `u16` count, 8 bytes each.
 7. Parameter curves (`FUN_140854560`): `u16` count of: `u32` parameter, `u32` property, `u32` curve ID, `u8` scaling,
@@ -376,8 +379,23 @@ The **low-pass** value `v` (0..100) is a cutoff of `7000 + (30 − v) · 433.333
 `c = 1 / tan(π · min(f / rate, 0.45))`, `b0 = 1 / (1 + √2 c + c²)`, `b1 = 2 b0`, `b2 = b0`, `a1 = 2 (1 − c²) b0`,
 `a2 = (1 − √2 c + c²) b0`; at 0.1 or less it is left out `[code]`.
 
-Not done: effects, auxiliary sends (reverb), ducking, voice limits and priorities, cones, and (but for music, §3.3)
-switching what plays when a switch changes.
+### 6.2 Effects and auxiliary sends `[table]`
+
+Counted over all 140 banks (`crates/audio/examples/survey_fx.rs`):
+
+- **No node has user auxiliary sends.** 505 take the game's (the environments of §7.3), 5 override them.
+- The two auxiliary buses (type 20, in `Init`) are the two `SoundEnvironment.tbl` rows: 29 is 1249806341
+  (0x4a7e8805), 30 is 1249000899 (0x4a723dc3). Neither has an effect, so what is sent to them is heard unchanged.
+- The game's sends come only from the zone kits (`soundEnvironmentId00` / `01`, the one reader of
+  `SoundEnvironment.tbl` in the executable's strings). All 1427 kits have `environmentDry` 1 and only kits 59 and 102 name
+  an environment, 17 and 27, which the table does not have. So **the client plays no reverb from the zones**.
+- Effects are plug-ins (`u32` after the effect's ID: plug-in in the high 16 bits, company in bits 4..15, type 3 in the
+  low four). Inserts in use: 0x69 on 2 buses, 14 sounds and 7 other nodes; 0x6c and 0x6e (company 0x100) on one bus
+  each, 0x6e on one more node; 0x74 on 19 sounds; 0x7e on one node; the two reverbs, 0x73 and 0x76, on one node each
+  (objects 10203051 and 636713675 of bank 3252780248). None of their processing is traced.
+
+Not done: effects, ducking, voice limits and priorities, cones, and (but for music, §3.3) switching what plays when a
+switch changes.
 
 ## 7. What the client plays
 
@@ -441,7 +459,7 @@ names the kit back, it is the kit of the nearest zone above that one which has o
 **Merging** (`FUN_1400ba9f0`) `[code]`. Each field is that of the highest layer whose kit has it set, else 0 (the dry
 level 1).
 
-Ours has layers 0 and 5 and not the environments: **PROVISIONAL**.
+Ours has layers 0 and 5 and not the environments, which the data leaves silent (§6.2): **PROVISIONAL** for the layers.
 
 ### 7.4 Music (`FUN_1400bb6b0`)
 
