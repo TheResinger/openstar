@@ -16,6 +16,11 @@ client_functions:
   - FUN_1401db470
   - FUN_1401e0b40
   - FUN_14046c8e0
+  - FUN_140472190
+  - FUN_140470b80
+  - FUN_140471230
+  - FUN_140482370
+  - FUN_14046e720
   - FUN_14046cdc0
   - FUN_1402eb270
   - FUN_1402f02e0
@@ -133,6 +138,32 @@ Each sequence playing has a class, a `ModelBonePriority.BoneSetID`:
 priority down, each group covering its share of what is left (`FUN_1402f02e0`). So an upper body cast (class 3: 20,
 40 from the spine up) leaves the legs to a run (30) and takes the whole figure from a stand (10).
 **PROVISIONAL**: equal sequences on different channels are taken to cover as much as the fullest channel.
+
+### 4.1 The ready stance after an action
+
+An action keeps its unit ready to fight for 2 s after it ends. `[code]` unless marked.
+
+- The unit has a mask of reasons to keep its weapon sheathed: the wanted one at `+0x142c`, the applied one at
+  `+0x1428` (0x3f: sheathed). Channel 4 owns bit 4 and channel 5 bit 0x10; combat owns bit 2 (`FUN_14045c500`).
+- **Playing a sequence** on channel 4 or 5 (`FUN_14046c8e0`) calls `FUN_140470b80` (bit 4) or `FUN_140471230` (bit
+  0x10) with `draw = ~flag & 1` and `now = flag & 8`, `flag` being `ModelSequence.flag` of the sequence found
+  (`row + 0x14`, copied to the runtime record's `+8` by `FUN_14030dbb0`). Drawing stops the channel's timer and
+  clears the bit. Not drawing sets it (with bit 1) when `now`, else starts the timer.
+- **When the channel empties** (`FUN_140472190`, the model's sequence-end callback, and `FUN_14046c8e0` with sequence
+  0) its timer starts: 2000 ms (`0x7d0`), unit `+0x1398` for channel 4 and `+0x13e0` for channel 5. Its callback
+  (`0x140470d80`, `0x140471430`) sets the bit.
+- **The legs** read the wanted mask: `FUN_140482370` is true in combat (`+0x2ac`), while the unit twists toward its
+  target (`+0x1354`, recomputed by each `FUN_14046cdc0`), or with bit 4 or 0x10 clear. A player (kind 20) then stands
+  in 151 `Default_Ready` instead of 150; other units stand in it only in combat or twisting (`FUN_14046e720`). Moving,
+  every unit takes the combat sequences (`locomotion.md` §5.2). Both go through `ModelSequenceByWeapon`; 151 has no
+  `FallBackID`.
+- `[table]` Of the 7287 sequences 590 have a flag: 1 on the plain movement and many `Default_` actions (190), 9 on 118,
+  17 on 246. The Esper casts (1355, 1370, 1375) and 151 have none, so they draw.
+- The weapon models themselves move with the applied mask (150 ms after it leaves 0x3f, timers `+0x1430` / `+0x1478`),
+  and the sheathe and unsheathe sequences 6708..6710 play. Openstar does neither yet: a weapon stays on the back.
+
+**PROVISIONAL** in Openstar: a unit starts with both bits set (the client starts with them clear unless 0x0262's stat 15
+is set, which is not kept), the hold counts only for players, and `+0x1354` is not modelled.
 
 ## 5. Effect models on a unit (type 5)
 
@@ -403,7 +434,11 @@ under them fades to full by 1467 ms and holds until its death.
   a run. Against the test server: a Stalker's Shred and two more abilities, each with its claw sequence.
 - Two creatures (Mystwing Shredders) in a fight on the test server: their attack (spell 5649, sequence 1515), their
   cast with a bar (55311: 878, 879, 881), the wounds they take (1472, 1473) and their deaths (165).
-- Not checked against a capture of the real client.
+- The ready stance (§4.1) against a recording of the real client: a Human male Esper with a psyblade casting
+  Telekinetic Strike (32893, 1.25 s) with no target, on the same test server. The real client leaves the stance 4.3 to
+  4.5 s after the cast starts, Openstar after 4.38 and 4.30 s (two casts). The stance in combat, moving in it and other
+  units' were not compared.
+- The rest is not checked against a capture of the real client.
 
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
   burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
@@ -418,5 +453,5 @@ under them fades to full by 1467 ms and holds until its death.
   `OPENSTAR_WORLD_FX` with `Generic_Heal_Aura_7M.m3`: the aura's swirls draw yellow around the player and fade with
   their opacity tracks. Not compared against the real client.
 
-Implemented in `openstar-rules` (`spell_visual`), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
+Implemented in `openstar-rules` (`spell_visual`, and `locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

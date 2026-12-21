@@ -37,6 +37,7 @@ const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl
 const SPELL4_VISUAL: &str = "ClientData://DB/Spell4Visual.tbl";
 const SPELL4_VISUAL_GROUP: &str = "ClientData://DB/Spell4VisualGroup.tbl";
 const VISUAL_EFFECT: &str = "ClientData://DB/VisualEffect.tbl";
+const MODEL_SEQUENCE: &str = "ClientData://DB/ModelSequence.tbl";
 const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
 const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
 const CLIENT_MISSILE: &str = "ClientData://DB/Spell4ClientMissile.tbl";
@@ -51,6 +52,8 @@ struct Tables {
     visuals: SpellVisuals,
     remap: SequenceRemap,
     bones: BonePriorities,
+    /// `ModelSequence.flag` by id, where not 0.
+    flags: HashMap<u16, u32>,
     /// The missiles the spells launch.
     missiles: SpellMissiles,
     /// The demo's spell.
@@ -78,11 +81,18 @@ impl Tables {
                 })?,
                 remap: SequenceRemap::from_tbl(&by_weapon)?,
                 bones: BonePriorities::from_tbl(&priorities)?,
+                flags: HashMap::new(),
                 missiles: SpellMissiles::default(),
                 demo,
             })
         };
         let mut tables = read().map_err(|e| log::warn!("spell animations: {e}")).ok()?;
+        if let Some(t) = table(fs, MODEL_SEQUENCE) {
+            if let Some([id, flag]) = crate::units::columns(&t, MODEL_SEQUENCE, ["ID", "flag"]) {
+                let rows = (0..t.row_count).map(|r| (t.u32(r, id) as u16, t.u32(r, flag)));
+                tables.flags = rows.filter(|&(_, flag)| flag != 0).collect();
+            }
+        }
         tables.missiles = table(fs, CLIENT_MISSILE)
             .and_then(|rows| SpellMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missiles: {e}")).ok())
             .unwrap_or_default();
@@ -164,9 +174,19 @@ impl CastAnimations {
         if let Err(e) = spawned {
             log::warn!("spell animations: cannot read the tables: {e}");
         }
+        CastAnimations::waiting(Some(rx))
+    }
+
+    /// No casts, and no tables that will arrive.
+    #[cfg(test)]
+    pub fn without_tables() -> CastAnimations {
+        CastAnimations::waiting(None)
+    }
+
+    fn waiting(pending: Option<Receiver<Option<Tables>>>) -> CastAnimations {
         CastAnimations {
             tables: None,
-            pending: Some(rx),
+            pending,
             casts: HashMap::new(),
             commands: Vec::new(),
             effects: Vec::new(),
@@ -266,6 +286,11 @@ impl CastAnimations {
             self.effects.push(EffectCommand::Stop { cast: casting_id });
             self.missiles.push(MissileCommand::End { cast: casting_id });
         }
+    }
+
+    /// `sequence` as a unit holding a weapon of class `weapon` plays it; as it is until the tables are read.
+    pub fn by_weapon(&self, sequence: u16, weapon: u32) -> u16 {
+        self.tables.as_ref().map_or(sequence, |t| t.remap.resolve(sequence, weapon))
     }
 
     /// What the casts did with effect models since the last call.
@@ -392,6 +417,7 @@ impl Tables {
             if id == 0 { Vec::new() } else { sequence_chain(stage.fallbacks(), id) }
         });
         let event = self.event_delay(live, play.event, stage);
+        let flags = sequences.iter().flatten().filter_map(|id| Some((*id, *self.flags.get(id)?))).collect();
         ActionCommand::Play(ActionPlay {
             unit: play.unit,
             cast: casting_id,
@@ -404,6 +430,7 @@ impl Tables {
             force: play.own_channel && Some(play.unit) != stage.player(),
             priority: play.priority,
             seed: live.seed,
+            flags,
         })
     }
 }

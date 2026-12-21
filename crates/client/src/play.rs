@@ -52,6 +52,9 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::UnitDraw;
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
+use openstar_lua::openstar_rules::locomotion::{ready_one_shot, ready_sequence};
+use openstar_lua::openstar_rules::spell_visual::locomotion_class;
+use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -284,6 +287,41 @@ pub(crate) fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16>
         chain.push(next);
     }
     chain
+}
+
+/// Whether `unit`'s legs are ready to fight: in combat, or while `held`, its actions keep the weapon drawn
+/// (`FUN_140482370`; for the stand only a player's do, `FUN_14046e720`).
+///
+/// **PROVISIONAL**: `held` counts for players alone, moving as well: whether a creature is registered sheathed
+/// (0x0262 stat 15) is not kept. A unit twisting toward its target (`+0x1354`) is ready too in the client, not here.
+fn ready(units: Option<&openstar_lua::Units>, unit: u32, held: bool) -> bool {
+    units.and_then(|u| u.get(unit).map(|u| u.in_combat || (held && u.kind == PLAYER))).unwrap_or(false)
+}
+
+/// How a unit's legs play a motion's sequences.
+struct Legs<'a> {
+    ready: bool,
+    weapon: u32,
+    casts: &'a CastAnimations,
+    fallbacks: &'a HashMap<u16, u16>,
+}
+
+impl Legs<'_> {
+    /// What to play for `id`, best first: ready, its combat sequence as the weapon has it, before `id` itself.
+    fn chain(&self, id: u16) -> Vec<u16> {
+        let plain = sequence_chain(self.fallbacks, id);
+        if !self.ready {
+            return plain;
+        }
+        let mut chain = sequence_chain(self.fallbacks, self.casts.by_weapon(ready_sequence(id), self.weapon));
+        chain.extend(plain);
+        chain
+    }
+
+    /// The same for a one-shot, empty for one a ready unit skips.
+    fn one_shot(&self, id: u16) -> Vec<u16> {
+        if self.ready && ready_one_shot(id).is_none() { Vec::new() } else { self.chain(id) }
+    }
 }
 
 /// What a unit whose death is `id` may play, in order: its chain, then `Default_Death`'s (`0x14046ce8e`).
@@ -806,23 +844,34 @@ impl WorldSession {
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             scene.set_world_player(self.position, self.yaw);
+            let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
-                let units = self.entities.placements().into_iter().map(|p| UnitDraw {
-                    unit: p.unit,
-                    key: p.key,
-                    world: p.world,
-                    sequences: p.sequences.iter().flat_map(|&id| sequence_chain(&self.fallbacks, id)).collect(),
-                    one_shot: p.one_shot.map(|(id, _)| sequence_chain(&self.fallbacks, id)).unwrap_or_default(),
-                    replay: p.one_shot.is_some_and(|(_, replay)| replay),
-                    blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
-                    death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
-                    held: p.held,
+                let draws = self.entities.placements().into_iter().map(|p| {
+                    let legs = Legs {
+                        ready: ready(units, p.unit, scene.unit_ready(p.unit, player)),
+                        weapon: self.entities.weapon_class(p.unit),
+                        casts: &self.casts,
+                        fallbacks: &self.fallbacks,
+                    };
+                    UnitDraw {
+                        unit: p.unit,
+                        key: p.key,
+                        world: p.world,
+                        sequences: p.sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
+                        legs_class: p.sequences.first().map_or(1, |&id| locomotion_class(id)),
+                        one_shot: p.one_shot.map(|(id, _)| legs.one_shot(id)).unwrap_or_default(),
+                        replay: p.one_shot.is_some_and(|(_, replay)| replay),
+                        blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
+                        death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
+                        held: p.held,
+                    }
                 });
-                scene.set_world_units(units.collect(), &self.transitions);
+                let draws = draws.collect();
+                scene.set_world_units(draws, &self.transitions);
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
@@ -830,7 +879,13 @@ impl WorldSession {
                     log::info!("world: the player's figure has no strafe sequences; it turns and runs sideways");
                 }
             }
-            let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
+            let legs = Legs {
+                ready: player.is_some_and(|p| scene.unit_ready(p, player) || ready(units, p, false)),
+                weapon: player.map_or(0, |p| self.entities.weapon_class(p)),
+                casts: &self.casts,
+                fallbacks: &self.fallbacks,
+            };
+            let chain = legs.chain(self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
             // starts with Default_JumpStart and lands with Default_JumpLand,
@@ -845,10 +900,19 @@ impl WorldSession {
                 (Motion::Jump, Motion::Run) => Some(SEQ_JUMP_LAND_RUN),
                 _ => None,
             };
-            let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
+            let lead_in = match lead_in {
+                Some(id) if legs.ready => {
+                    legs.one_shot(id).into_iter().find(|&id| scene.character_has_sequence(id) == Some(true))
+                }
+                plain => plain,
+            };
+            // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
+            // trade places over their own.
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand).then_some(self.stand_blend_ms).flatten();
             let death = self.entities.player_death();
             if death.is_none() {
-                scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+                let class = locomotion_class(self.motion.sequence());
+                scene.play_character_sequence(&chain, &self.transitions, lead_in, blend, class);
                 self.was_dead = Some(false);
             }
             // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
@@ -857,7 +921,6 @@ impl WorldSession {
                 let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
                 scene.replay_character_lead_in(&start, &chain);
             }
-            let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             let stage = WorldStage {
                 entities: &self.entities,
                 player,
@@ -1344,6 +1407,20 @@ fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_unit_falls_back_to_the_plain_sequences() {
+        let casts = CastAnimations::without_tables();
+        let fallbacks = HashMap::from([(7669, 152), (153, 152)]);
+        let legs = |ready| Legs { ready, weapon: 9, casts: &casts, fallbacks: &fallbacks };
+        assert_eq!(legs(false).chain(SEQ_STAND), [150]);
+        assert_eq!(legs(true).chain(SEQ_STAND), [151, 150]);
+        assert_eq!(legs(true).chain(SEQ_RUN), [7669, 152, 152]);
+        // No start into a run from the ready stance, and a combat landing.
+        assert!(legs(true).one_shot(SEQ_RUN_START).is_empty());
+        assert_eq!(legs(false).one_shot(SEQ_RUN_START), [1589]);
+        assert_eq!(legs(true).one_shot(SEQ_JUMP_LAND), [160, 159]);
+    }
 
     #[test]
     fn speeds_follow_the_gear() {

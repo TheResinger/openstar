@@ -370,8 +370,8 @@ inside a Thrasher Fern.
 - **Movement.** Pitch and roll, and motion between commands (a unit jumps to
   each new position).
 - **Offsets.** The hover and fly offsets.
-- **Animation.** The combat idle and the drawn weapon (a weapon stays sheathed
-  while its unit casts), and the swim, hover, fly and seated sequences.
+- **Animation.** The drawn weapon (a weapon stays sheathed
+  in combat and while its unit casts), and the swim, hover, fly and seated sequences.
 - **Culling and fade.** Back-face culling of creature models, a fixed culling
   sphere for figures, and the AOI fade.
 - **Underwear.** The rule that drops the underwear under chest and legs gear.
@@ -387,7 +387,10 @@ carries 150 `Default_Stand`, 152 `Default_Run`, 153 `Default_Walk` and 154
 standing, 152 moving forward, 154 moving backward (facing away from the
 camera) and 7544/7545 `Default_StrafeLeft`/`Right` moving sideways (the Aurin
 female body has them; a body without them turns and runs). A model lacking a
-sequence follows the row's `FallBackID` chain (153 → 152). Checked offline
+sequence follows the row's `FallBackID` chain (153 → 152). In combat, and for
+2 s after a cast, it plays the combat ones instead: 151 `Default_Ready`
+standing, 7669..7673 moving and landing, each through
+`ModelSequenceByWeapon.tbl` (`spec/rules/spell-animation.md` §4.1). Checked offline
 with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
 150 → 154 holding S+D, 150 → 7545 holding D).
 
@@ -406,7 +409,7 @@ Blending (`scene.rs`, `Animator`):
   112-byte M3 animation record (`Animation::blend_ms`), unless the caller
   gives one. Every playable race's 150, 152, 154 and 7544 carry 150 ms. Back
   to 150 `Default_Stand` the client passes `GameFormula.tbl` row 270
-  `dataint0` (250 ms), and so do we. The client also shortens a blend by
+  `dataint0` (250 ms) when the figure comes to a stop, and so do we. The client also shortens a blend by
   playback speed (× min(1, 1/|speed|)); ours always play at speed 1.
 - Starting to run from standing plays 1589 `Default_Run_Start` once
   (movement state 0x25, `FUN_14046cdc0` / `FUN_14046ecc0`); walk and

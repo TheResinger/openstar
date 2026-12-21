@@ -133,8 +133,8 @@ pub struct UnitPlacement {
     /// A one-shot to play first, raised by the change of motion this frame, and whether it plays again over the
     /// loop already playing.
     pub one_shot: Option<(u16, bool)>,
-    /// Back to standing: the stand blends in over `GameFormula` 270's time.
-    pub standing: bool,
+    /// Just come to a stand: the stand blends in over `GameFormula` 270's time.
+    pub stopped: bool,
     /// The sequence the unit died with, while it lies dead: played in place of the others.
     pub death: Option<u16>,
     /// The key of the item models a creature holds ([`held_key`]), `None` for none (and for a figure, which holds
@@ -362,6 +362,8 @@ struct Entity {
     /// What its legs are doing, and the one-shot the last change of it raised (for one frame).
     motion: Motion,
     one_shot: Option<(u16, bool)>,
+    /// Whether it came to a stand this frame.
+    stopped: bool,
     /// The last `SetMode` (unit `+0x1088`): 0 land, 1 swim, 2 hover, 3 fly.
     mode: u32,
     /// The sequence it died with, `None` while it stands.
@@ -757,7 +759,7 @@ impl Entities {
                     world,
                     sequences: e.motion.sequences(),
                     one_shot: e.one_shot,
-                    standing: e.motion == Motion::Idle,
+                    stopped: e.stopped,
                     death: e.death,
                     held,
                 })
@@ -916,6 +918,7 @@ impl Entity {
     /// Move on to `next`, noting the one-shot the change plays for this frame.
     fn set_motion(&mut self, next: Motion) {
         self.one_shot = None;
+        self.stopped = next == Motion::Idle && next != self.motion;
         if next != self.motion {
             let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);

@@ -191,6 +191,8 @@ pub struct UnitDraw {
     pub key: String,
     pub world: Mat4,
     pub sequences: Vec<u16>,
+    /// The bone priority class of `sequences` (`locomotion_class` of the motion's own).
+    pub legs_class: u32,
     /// A one-shot to play before them, the first the model carries (empty: none), and whether it plays again
     /// over the loop already playing (a double jump's start).
     pub one_shot: Vec<u16>,
@@ -608,6 +610,7 @@ impl Scene {
             if let Some(pose) = w.poses.get_mut(&u.unit) {
                 pose.world = u.world;
                 pose.sequences.clone_from(&u.sequences);
+                pose.state.legs_class = Some(u.legs_class);
                 pose.blend_ms = u.blend_ms;
                 pose.death.clone_from(&u.death);
                 if !u.one_shot.is_empty() {
@@ -627,6 +630,16 @@ impl Scene {
     /// drawn or an animation without it.
     pub fn event_delay_ms(&self, e: &EventDelay, seed: u16, player: Option<u32>) -> Option<f32> {
         event_ms(self.world.as_ref()?, self.character.as_ref(), e, seed, player)
+    }
+
+    /// Whether an action holds `unit` ready to fight, or did until just now (its sheath bits, `FUN_140482370`);
+    /// `player` is the shown character.
+    pub fn unit_ready(&self, unit: u32, player: Option<u32>) -> bool {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if Some(unit) == player {
+            return self.character.as_ref().and_then(|c| c.animator.as_ref()).is_some_and(|a| a.actions.ready(now_ms));
+        }
+        self.world.as_ref().and_then(|w| w.poses.get(&unit)).is_some_and(|p| p.state.actions.ready(now_ms))
     }
 
     /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`

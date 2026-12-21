@@ -653,7 +653,9 @@ pub fn locomotion_class(sequence: u16) -> u32 {
     match sequence {
         SEQ_RUN | SEQ_WALK | SEQ_WALK_BACKWARDS | SEQ_SPRINT | SEQ_JUMP_START | SEQ_JUMP_LOOP
         | SEQ_DOUBLE_JUMP_START | SEQ_JUMP_LAND_RUN | SEQ_JUMP_LAND_SPRINT | SEQ_JUMP_LAND_BACKWARDS
-        | SEQ_WALK_START | SEQ_RUN_START | SEQ_SPRINT_START | SEQ_STRAFE_LEFT | SEQ_STRAFE_RIGHT => 2,
+        | SEQ_WALK_START | SEQ_RUN_START | SEQ_SPRINT_START | SEQ_STRAFE_LEFT | SEQ_STRAFE_RIGHT | SEQ_RUN_COMBAT
+        | SEQ_SPRINT_COMBAT | SEQ_WALK_COMBAT | SEQ_WALK_BACKWARDS_COMBAT | SEQ_JUMP_LAND_RUN_COMBAT
+        | SEQ_JUMP_LAND_BACKWARDS_COMBAT => 2,
         _ => 1,
     }
 }
@@ -938,5 +940,6 @@ mod tests {
         assert_eq!(p.for_skeleton(99, bones), [0; 4]);
         assert_eq!((action_class(1, true), action_class(0, true), action_class(9, false)), (3, 9, 13));
         assert_eq!((locomotion_class(150), locomotion_class(152)), (1, 2));
+        assert_eq!((locomotion_class(151), locomotion_class(7669)), (1, 2));
     }
 }
