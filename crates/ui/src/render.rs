@@ -80,6 +80,9 @@ impl WindowTree {
 
         // 1. Template.
         draw_template(w, res, opacity, t, &own_clip, out);
+        if w.tabs.is_some() {
+            self.draw_tabs(id, w, res, opacity, t, &own_clip, out);
+        }
         // 2. Window sprite.
         if w.draw_sprite && !w.sprite.is_empty() {
             draw_sprite(res, &w.sprite, w.client, w.bg_color, bg_alpha, t, None, &own_clip, out);
@@ -169,7 +172,8 @@ impl WindowTree {
             self.draw_edit(id, w, e, res, text_rect, text_color, opacity, &own_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, text_rect, w.flags, opacity, &own_clip, out);
-        } else if !w.text.is_empty() {
+        } else if !w.text.is_empty() && w.tabs.is_none() {
+            // A tab window's text is its tab's label.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
@@ -302,6 +306,37 @@ impl WindowTree {
             let (x, y) = origin.unwrap_or((rect.left, rect.top + (rect.height() - line_h) / 2.0));
             let caret = Rect::new(x + cx, y, x + cx + 1.0, y + line_h);
             out.fill(caret, color.with_alpha(color.a * opacity).to_array(), &clip);
+        }
+    }
+
+    /// A tab window's tabs ([`crate::tab`], `FUN_140178e80`): each one's sprite, then each one's label, the
+    /// group member's text.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tabs(
+        &self,
+        id: WindowId,
+        w: &Window,
+        res: &mut UiResources,
+        opacity: f32,
+        t: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let Some((_, rects)) = self.tab_rects(id) else { return };
+        let group = self.tab_group(id).unwrap_or_default();
+        let alpha = opacity * w.nc_opacity;
+        for (&m, r) in group.iter().zip(&rects) {
+            let sprite = if m == id { crate::tab::SELECTED_SPRITE } else { crate::tab::UNSELECTED_SPRITE };
+            draw_sprite(res, sprite, *r, Color::WHITE, alpha, t, None, clip, out);
+        }
+        let margins = w.tabs.as_ref().map_or([0.0; 4], |d| d.text_margins);
+        let font = res.fonts.table.resolve(&w.font);
+        for (&m, r) in group.iter().zip(&rects) {
+            let Some(text) = self.get(m).map(|mw| mw.text.as_str()).filter(|s| !s.is_empty()) else { continue };
+            let color = if m == id { w.text_color } else { crate::tab::UNSELECTED_TEXT };
+            let style = TextStyle { font: font.clone(), color };
+            let tr = r.inset(margins[0], margins[1], margins[2], margins[3]);
+            draw_text(res, &[(text, &style)], tr, w.flags, alpha, clip, out);
         }
     }
 
@@ -795,7 +830,8 @@ mod tests {
         res.sprites
             .load_sheet(
                 "Other",
-                r#"<Sprites><Sprite Name="Edge"><Frame Texture="edge.tga" x0="0" x1="0" x2="4" x3="4" x4="4" x5="4" y0="0" y1="0" y2="4" y3="4" y4="4" y5="4"/></Sprite></Sprites>"#,
+                r#"<Sprites><Sprite Name="Edge"><Frame Texture="edge.tga" x0="0" x1="0" x2="4" x3="4" x4="4" x5="4" y0="0" y1="0" y2="4" y3="4" y4="4" y5="4"/></Sprite>
+                <Sprite Name="Base"><Frame Texture="other.tga" x0="0" x1="0" x2="4" x3="4" x4="4" x5="4" y0="0" y1="0" y2="4" y3="4" y4="4" y5="4"/></Sprite></Sprites>"#,
                 &colors,
             )
             .unwrap();
@@ -811,8 +847,9 @@ mod tests {
             .unwrap();
         let fill = res.sprites.get("S:Fill").unwrap();
         assert!(fill.frames.is_empty() && !fill.cycle);
-        // The self-reference is dropped when the sheet loads; the missing one when drawn.
-        assert_eq!(fill.layers, ["Missing", "Base", "Edge"]);
+        // The self-reference is dropped when the sheet loads; the missing one when drawn. A layer is the composite's
+        // own sheet's first ("Base", which the sheet loaded before also names), else any sheet's ("Edge").
+        assert_eq!(fill.layers, ["S:Missing", "S:Base", "S:Edge"]);
         assert_eq!(res.sprites.cell_size("S:Fill"), Some((10.0, 20.0)));
         assert_eq!(res.sprites.cell_size("Loop"), None);
 

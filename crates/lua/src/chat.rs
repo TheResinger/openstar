@@ -944,7 +944,16 @@ impl Units {
     pub(crate) fn fire_chat_line(&self, line: &ChatLine) {
         let flags = {
             let cc = self.chat.borrow();
-            let Some(i) = cc.find(line.kind, line.unique_id) else { return };
+            let Some(i) = cc.find(line.kind, line.unique_id) else {
+                log::debug!(
+                    target: "lua::chat",
+                    "line on channel ({}, {}) the manager does not have, dropped: {:?}",
+                    line.kind,
+                    line.unique_id,
+                    line.text
+                );
+                return;
+            };
             cc.row(&cc.channels[i]).flags
         };
         if flags & NOT_LISTED != 0 {

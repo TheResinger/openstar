@@ -30,9 +30,11 @@ pub mod render;
 pub mod resources;
 pub mod slider;
 pub mod sprite;
+pub mod tab;
 pub mod template;
 pub mod tooltip;
 pub mod tree;
+pub mod window_move;
 
 pub use color::{Color, ColorTable};
 pub use drag::{DragAction, DragDrop, DragResult};

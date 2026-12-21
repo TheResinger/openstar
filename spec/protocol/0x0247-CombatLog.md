@@ -8,7 +8,7 @@ client_functions:
   handler: FUN_1403c3190 (switch on the tag; one emitter per tag, FUN_14060b510 .. FUN_140610e70)
   filters: FUN_1403c2ee0 (client option gate), FUN_14060b170 (is a player involved)
 status: derived
-date: 2026-11-19
+date: 2026-12-20
 ---
 
 # 0x0247 CombatLog (S2C)
@@ -138,6 +138,22 @@ caster) is the local player's own unit.
 - **Floaters.** Kinds 6, 13 and 15 fire a second event (`FloaterMultiHit`, `FloaterMultiHeal`, `FloaterTransference`)
   with the same table when either `caster_unit_id` or `target_unit_id` equals the local player's unit ID (`*(u32 *)(*(u64 *)(world + 0x78) + 8)`, verified in `FUN_14060cbd0`, `FUN_14060df10`, and `FUN_14060e4e0`) `[code]`. FloatText also shows kind 1 (`CombatLogCCState`, unless `bRemoved` or `bHideFloater`) and
   kind 18 (`CombatLogImmunity`).
+- **The entries the client makes itself.** Ordinary damage and heals reach the combat log without this message:
+  the spell-effect handlers `FUN_1405d79f0` (damage) and `FUN_1405d8350` (heals) call `FUN_140563a00` with the same
+  record they give `FUN_140563930` (the floater), and it runs `FUN_140563dc0` after the effect's delay. That builds the
+  event object a kind would (vtables `0x140b6f970` damage, `0x140b6f880` heal): kind 12 (`CombatLogHeal`) for effect
+  types 10 and 118, kind 4 (`CombatLogDamageShields`) for 138, else kind 3 (`CombatLogDamage`). It always copies the
+  spell and the combat result, so the kind 3 header quirk below does not touch these. `nDamageAmount` is
+  `adjusted_damage - overkill_amount` (kind 3) or `adjusted_damage` (kind 4); `bTargetVulnerable` comes from the target
+  (unit+0x368 / +0x378 non-zero, `0x1405d7e92`) and `bPeriodic` from a field of the effect's row (`[row + 0x24] > 0`,
+  `0x1405d7e6b`) `[code]`. Then `FUN_14060b2b0`: a player involved (`FUN_14060b170`), the gate on the caster plus the
+  spell's descriptor bit 31 at +0x108 clear (`FUN_14060b250`), then `FUN_14060afe0` for the caster's player and for
+  the target's player (each the unit, or its owner, of kind 0x14 / 0x17; the target's only when it is another player
+  and not in the caster's group). `FUN_14060afe0` fires the event (vtable +0x18) when that player is the local player,
+  or is in the local player's group (unit+0x18a0), after the gate for that unit `[code]`. A multi-hit component
+  (`DamageDescription.components[0]`) adds `CombatLogMultiHit` / `MultiHitShields` / `MultiHeal` or a
+  `CombatLogDeflect` with `bMultiHit` (`_STRUCTS.md`). Checked live 2026-12-20: the test server sends 0x0247 for
+  deflects but never kind 3, so these entries are the only damage and heal lines its combat log gets.
 - **What this message does not drive.** FloatText's ordinary damage and heal numbers come from the Apollo event
   `DamageOrHealingDone`. Its emitter `FUN_140429630` is a listener on world+0x6CB8 / +0x6CC0 that
   `FUN_140563ad0` calls, and that is reached primarily via `FUN_140563930` from `CSpellEffect` damage (`FUN_1405d79f0` for

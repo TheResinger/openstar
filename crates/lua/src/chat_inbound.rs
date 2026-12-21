@@ -1,5 +1,5 @@
 //! What the server tells the chat manager (`crate::chat`): received lines, the echo of the player's own, results,
-//! system lines and the joinable channels (`spec/protocol/0x01B5`..`0x01DA`).
+//! system lines, the realm's broadcasts and the joinable channels (`spec/protocol/0x01B5`..`0x01DA`, `0x03E1`, `0x075F`).
 //!
 //! ## Lines
 //!
@@ -19,6 +19,9 @@
 //!   AccountWhisper channel.
 //! - 0x01CA ChatSystemText and 0x01C6 ChatSystemTextId post a line through `FUN_140003890`: no unit, the sender's
 //!   `LocalizedText`, the text as it is (no input parse, no formats); an empty text posts nothing.
+//! - 0x03E1 RealmBroadcast and 0x075F RealmFirstAchievementAnnounce post on the Realm channel (25) the same way, with
+//!   no sender (`Units::realm_broadcast`, `Units::realm_first`). The client posts nothing on the Command channel
+//!   (1) itself: its lines come from the addons (`PostOnChannel`) or from 0x01C8.
 //!
 //! ## Joinable channels
 //!
@@ -51,6 +54,8 @@ use crate::incident_report::ChatReportLine;
 use crate::ui_event::EventArg;
 use crate::unit::Units;
 
+/// `ChatChannel_Realm`, where the realm's broadcasts go.
+const REALM: u32 = 25;
 /// Row flag 0x10: lines on the channel can show a chat bubble.
 const BUBBLE: u32 = 0x10;
 /// Row flag 0x400: the channel is named after the chat zone.
@@ -114,6 +119,8 @@ impl Units {
                     self.system_line(u32::from(m.channel.r#type), m.channel.id, text, sender);
                 }
             }
+            AnyMessage::RealmBroadcast(m) => self.realm_broadcast(m),
+            AnyMessage::RealmFirstAchievementAnnounce(m) => self.realm_first(m),
             AnyMessage::ChatChannelJoined(m) => self.chat_joined(m),
             AnyMessage::ChatChannelLeft(m) => self.chat_left(m),
             AnyMessage::ChatZoneChanged(m) => self.chat_zone_changed(u32::from(m.zone_id)),
@@ -165,6 +172,49 @@ impl Units {
             _ => return false,
         }
         true
+    }
+
+    /// 0x03E1 RealmBroadcast in the world (`0x1403ec722`): tier 0 fires `RealmBroadcastTierHigh(text)`, tier 1
+    /// `RealmBroadcastTierMedium(text)`, then every tier's text goes on the Realm channel (25) with no sender.
+    fn realm_broadcast(&self, m: &openstar_wire::RealmBroadcast) {
+        let event = match m.tier {
+            0 => Some("RealmBroadcastTierHigh"),
+            1 => Some("RealmBroadcastTierMedium"),
+            _ => None,
+        };
+        if let Some(event) = event {
+            self.fire(event, vec![EventArg::Str(m.text.to_string_lossy())]);
+        }
+        self.system_line(REALM, 0, m.text.0.clone(), String::new());
+    }
+
+    /// 0x075F RealmFirstAchievementAnnounce (`FUN_1403f38b0`): for an `Achievement.tbl` row, text 0x8361e (0x8361f for
+    /// a guild) formatted with the achiever's name as a literal (text 0x6c, "Unknown", when it is empty) and the row's
+    /// title (`+0x14`) goes on the Realm channel (25) with no sender, then `RealmFirstAchievementAnnounce(
+    /// nAchievementId, bGuild, strName, strMessage)` fires. An unknown row does nothing.
+    fn realm_first(&self, m: &openstar_wire::RealmFirstAchievementAnnounce) {
+        let id = u32::from(m.achievement_id);
+        let title_id = {
+            let a = self.achievements.borrow();
+            let Some(row) = a.rows.get(&id) else { return };
+            row.texts[0]
+        };
+        let title = self.achievements.borrow().texts.get(&title_id).cloned().unwrap_or_else(|| self.chat_text(title_id));
+        let mut name = m.achiever_name.to_string_lossy();
+        if name.is_empty() {
+            name = self.chat_text(0x6c);
+        }
+        let template = self.chat_text(if m.is_guild { 0x8361f } else { 0x8361e });
+        let args = [
+            crate::weasel::Arg { name: Some(name.clone()), literal: true, ..Default::default() },
+            crate::weasel::Arg { name: Some(title), ..Default::default() },
+        ];
+        let text = crate::weasel::format(&template, &args, None);
+        self.system_line(REALM, 0, text.encode_utf16().collect(), String::new());
+        self.fire(
+            "RealmFirstAchievementAnnounce",
+            vec![EventArg::Int(id.into()), EventArg::Bool(m.is_guild), EventArg::Str(name), EventArg::Str(text)],
+        );
     }
 
     /// The row flags of the channel `c` names, `None` when the manager has no such channel.

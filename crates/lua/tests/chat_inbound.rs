@@ -9,7 +9,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CharacterFriendEntry, ChatChannelId, ChatChannelJoined, ChatChannelLeft, ChatCharacterIdentity,
     ChatMessage, ChatMessageAccepted, ChatResult, ChatSystemTextId, ChatText, ChatWhisperFailed, ChatZoneChanged,
-    FriendshipSnapshot, ItemCharacterIdentity,
+    FriendshipSnapshot, ItemCharacterIdentity, RealmBroadcast, RealmFirstAchievementAnnounce,
 };
 use openstar_lua::ui_event::EventArg;
 use openstar_lua::{ChatSystemLib, ClientRequest, LuaRuntime, Units};
@@ -34,10 +34,14 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         row(6, 0xc, "Whisper", "whisper", "w"),
         row(9, 0x68c, "Zone", "zone", "z"),
         row(18, 0x84, "", "", "$1c"),
+        row(25, 0x8, "Realm", "", ""),
     ];
     let texts: openstar_lua::communicator::TextLookup = Arc::new(|id| match id {
         100 => Some("Server".to_string()),
         200 => Some("Welcome".to_string()),
+        0x6c => Some("Unknown".to_string()),
+        0x8361e => Some("$1n has earned: $2n!".to_string()),
+        0x8361f => Some("Guild $1n has earned: $2n!".to_string()),
         _ => None,
     });
     let mut zones = std::collections::HashMap::new();
@@ -46,7 +50,9 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         Units::new(Formulas::from_rows([]))
             .with_chat_channels(rows)
             .with_chat_text_opt(Some(texts))
-            .with_world_zones(zones),
+            .with_world_zones(zones)
+            .with_achievements([(7, openstar_lua::AchievementRow { texts: [300, 0, 0], ..Default::default() })])
+            .with_achievement_texts([(300, "Big {Hunter}".to_string())].into()),
     );
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
@@ -211,7 +217,7 @@ fn joined_channels_are_listed_numbered_and_left() {
     assert_eq!(names, ["ChatZoneChange", "ChatJoin", "ChatJoin", "ChatJoin"]);
     assert_eq!(ev[0].args, vec![EventArg::Str("Thayd".into())]);
     // Zone keeps its plain commands; each custom channel takes the lowest free number for `$1c`.
-    let show = "local s = '' for _, c in ipairs(ChatSystemLib.GetChannels()) do if c:GetType() >= 9 then \
+    let show = "local s = '' for _, c in ipairs(ChatSystemLib.GetChannels()) do if c:GetType() >= 9 and c:GetType() <= 18 then \
         s = s .. string.format('%d %s [%s] %s|', c:GetType(), c:GetName(), c:GetCommand(), tostring(c:IsOwner())) \
         end end return s";
     assert_eq!(eval(&rt, show), r#"MultiValue([String("9 Zone [zone] false|18 Lounge [] true|18 Den [] true|")])"#);
@@ -228,4 +234,57 @@ fn joined_channels_are_listed_numbered_and_left() {
     // A setup channel (no flag 0x80) is not left.
     units.apply(&AnyMessage::ChatChannelLeft(ChatChannelLeft { channel: channel(4, 0), reason: 0 }));
     assert!(units.drain_ui_events().is_empty());
+}
+
+#[test]
+fn realm_broadcasts_go_on_the_realm_channel() {
+    let (_rt, units) = runtime();
+    for tier in [0, 1, 2] {
+        assert!(units.apply(&AnyMessage::RealmBroadcast(RealmBroadcast { tier, text: "Restart soon".into() })));
+    }
+    let ev = units.drain_ui_events();
+    let names: Vec<&str> = ev.iter().map(|e| e.name).collect();
+    assert_eq!(
+        names,
+        ["RealmBroadcastTierHigh", "ChatMessage", "RealmBroadcastTierMedium", "ChatMessage", "ChatMessage"]
+    );
+    assert_eq!(ev[0].args, [EventArg::Str("Restart soon".into())]);
+    assert_eq!(ev[1].args[0], EventArg::ChatChannel(25, 0));
+    assert_eq!(ev[1].args[1].get("strSender"), Some(&EventArg::Str(String::new())));
+    assert_eq!(segments_text(&ev[1].args[1]), "Restart soon");
+}
+
+#[test]
+fn a_realm_first_is_announced_on_the_realm_channel() {
+    let (_rt, units) = runtime();
+    let announce = |id, is_guild, name: &str| {
+        AnyMessage::RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce {
+            achievement_id: id,
+            is_guild,
+            achiever_name: name.into(),
+        })
+    };
+    // The name goes in as it is; the title is formatted.
+    assert!(units.apply(&announce(7, false, "Mira {x}")));
+    assert!(units.apply(&announce(7, true, "")));
+    // A row the client does not have: nothing.
+    assert!(units.apply(&announce(8, false, "Mira")));
+    let ev = units.drain_ui_events();
+    let names: Vec<&str> = ev.iter().map(|e| e.name).collect();
+    assert_eq!(
+        names,
+        ["ChatMessage", "RealmFirstAchievementAnnounce", "ChatMessage", "RealmFirstAchievementAnnounce"]
+    );
+    assert_eq!(ev[0].args[0], EventArg::ChatChannel(25, 0));
+    assert_eq!(segments_text(&ev[0].args[1]), "Mira {x} has earned: Big !");
+    assert_eq!(
+        ev[1].args,
+        [
+            EventArg::Int(7),
+            EventArg::Bool(false),
+            EventArg::Str("Mira {x}".into()),
+            EventArg::Str("Mira {x} has earned: Big !".into()),
+        ]
+    );
+    assert_eq!(segments_text(&ev[2].args[1]), "Guild Unknown has earned: Big !");
 }

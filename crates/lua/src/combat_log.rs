@@ -405,6 +405,95 @@ impl Units {
         }
     }
 
+    /// The combat-log entry the client makes itself for a damage or heal effect (`FUN_1405d79f0` / `FUN_1405d8350`
+    /// -> `FUN_140563a00` -> `FUN_140563dc0`): kind 12 (`CombatLogHeal`) for effects 10 and 118, kind 4
+    /// (`CombatLogDamageShields`) for 138, else kind 3 (`CombatLogDamage`). Unlike 0x0247's kind 3 it always
+    /// carries the spell and the combat result. `FUN_14060b2b0` then needs a player involved (`FUN_14060b170`) and
+    /// the gate on the caster (`FUN_14060b250`), and fires it (`FUN_14060afe0`) for the caster's or the target's
+    /// player when that is the local player or in the local player's group.
+    ///
+    /// **PROVISIONAL**: `bTargetVulnerable` comes from state on the target the client keeps (unit + 0x368 /
+    /// 0x378), not kept here, so it is always false; `bPeriodic` comes from a field of the effect's row (`+ 0x24 >
+    /// 0`, `0x1405d7e6b`), taken to be a non-zero `Spell4Effects.tickTime`; the client fires after the effect's
+    /// delay, and skips spells whose descriptor has bit 31 at + 0x108 (`FUN_14060b250`); the multi-hit component (`DamageDescription.components[0]`: `CombatLogMultiHit`, `CombatLogMultiHeal`, or
+    /// `CombatLogDeflect` with `bMultiHit`) is not built.
+    pub(crate) fn log_effect(
+        &self,
+        spell4_id: u32,
+        effect_type: u32,
+        caster: u32,
+        target: u32,
+        d: &openstar_wire::DamageDescription,
+        periodic: bool,
+    ) {
+        let heal = matches!(effect_type, 10 | 118);
+        if !heal && !matches!(effect_type, 8 | 12 | 33 | 138) {
+            return;
+        }
+        let kind = if heal { 12 } else if effect_type == 138 { 4 } else { 3 };
+        let header = CombatLogSpellHeader {
+            caster_unit_id: caster,
+            target_unit_id: target,
+            spell_id: spell4_id,
+            combat_result: d.combat_result,
+        };
+        if !self.involved(&header) || !self.log_gate(kind, caster) {
+            return;
+        }
+        let ours = |unit: u32| self.log_side(unit);
+        if !ours(caster) && !ours(target) {
+            return;
+        }
+        let effect = u8::try_from(effect_type).unwrap_or(0);
+        if heal {
+            let b = CombatLogHeal {
+                heal: d.adjusted_damage,
+                overheal: d.overkill_amount,
+                absorption: d.absorbed_amount,
+                effect_type: effect,
+                header,
+            };
+            if let Some(t) = self.heal_table(&b, b.absorption) {
+                self.fire("CombatLogHeal", vec![EventArg::Table(t)]);
+            }
+            return;
+        }
+        // FUN_1405d79f0 zeroes the health damage of effect 138 before it builds the record.
+        let adjusted = if effect_type == 138 { 0 } else { d.adjusted_damage };
+        let b = CombatLogDamage {
+            // Kind 3 reports the damage done to health, without the overkill; kind 4 the amount as is.
+            damage: if kind == 3 { adjusted.saturating_sub(d.overkill_amount) } else { adjusted },
+            raw_damage: d.raw_damage,
+            shield: d.shield_absorbed_amount,
+            absorption: d.absorbed_amount,
+            overkill: d.overkill_amount,
+            glance: d.glance_amount,
+            target_vulnerable: false,
+            target_killed: d.killed_target,
+            periodic,
+            damage_type: d.damage_type,
+            effect_type: effect,
+            header,
+        };
+        let name = if kind == 3 { "CombatLogDamage" } else { "CombatLogDamageShields" };
+        self.log_damage(name, &b, spell4_id, d.combat_result.into(), true);
+    }
+
+    /// `FUN_14060afe0`'s test for one side of an entry: the unit is a player (the client also takes a player that
+    /// owns it) and is the local player or in the local player's group (`unit + 0x18a0`, not 0).
+    fn log_side(&self, unit: u32) -> bool {
+        let Some(player) = self.player() else { return false };
+        if unit == player {
+            return true;
+        }
+        if !self.player_kind(unit) {
+            return false;
+        }
+        let group = |id: u32| self.get(id).map_or(0, |u| u.group_id);
+        let g = group(player);
+        g != 0 && group(unit) == g
+    }
+
     /// FUN_14060dd20 / FUN_14060df10; none for result 0.
     fn heal_table(&self, b: &CombatLogHeal, absorption: u32) -> Option<Fields> {
         let h = &b.header;

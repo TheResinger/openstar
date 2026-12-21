@@ -107,6 +107,8 @@ pub struct EditData {
     pub prompt_font: String,
     pub read_only: bool,
     pub multi_line: bool,
+    /// `DefaultTarget`: Enter or `/` with no window focused focuses this box ([`WindowTree::default_target_key`]).
+    pub default_target: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -211,6 +213,14 @@ pub struct Window {
     pub template_bg: bool,
     pub flags: TextFlags,
     pub ignore_mouse: bool,
+    /// `Moveable`, `Sizable` and `RequireMetaKeyToMove` ([`crate::window_move`]).
+    pub moveable: bool,
+    pub sizable: bool,
+    pub require_meta_key_to_move: bool,
+    /// The sizing handles that are on, one bit each (`+0x1f`, [`crate::window_move`]).
+    pub sizing_handles: u8,
+    /// The template's own rects for some sizing handles, as anchor points and offsets in the window (`+0x138`).
+    pub sizing_rects: [Option<([f32; 4], [f32; 4])>; 8],
     pub no_clip: bool,
     pub escapable: bool,
     pub opacity: f32,
@@ -236,6 +246,8 @@ pub struct Window {
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
+    /// A `TabWindow`'s tab group and tab text margins ([`crate::tab`]).
+    pub tabs: Option<crate::tab::TabData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
     pub ml_source: String,
@@ -314,6 +326,11 @@ impl Window {
             template_bg: false,
             flags: TextFlags::default(),
             ignore_mouse: false,
+            moveable: false,
+            sizable: false,
+            require_meta_key_to_move: false,
+            sizing_handles: 0xff,
+            sizing_rects: [None; 8],
             no_clip: false,
             escapable: false,
             opacity: 1.0,
@@ -330,6 +347,7 @@ impl Window {
             shortcut_icon: String::new(),
             ability_id: 0,
             edit: None,
+            tabs: None,
             ml: None,
             ml_source: String::new(),
             progress: None,
@@ -346,7 +364,7 @@ impl Window {
             hscroll: 0.0,
             content: (0.0, 0.0),
             sizing_min: (0.0, 0.0),
-            sizing_max: (0.0, 0.0),
+            sizing_max: (crate::window_move::SIZING_MAX, crate::window_move::SIZING_MAX),
             styles: HashSet::new(),
             attrs: Arc::default(),
             transition: None,
@@ -357,6 +375,9 @@ impl Window {
     pub fn has_flag(&self, name: &str) -> bool {
         match name {
             "IgnoreMouse" => self.ignore_mouse,
+            "Moveable" => self.moveable,
+            "Sizable" => self.sizable,
+            "RequireMetaKeyToMove" => self.require_meta_key_to_move,
             "Escapable" => self.escapable,
             "NoClip" => self.no_clip,
             "Picture" => self.draw_sprite,
@@ -461,6 +482,12 @@ pub struct WindowTree {
     pub(crate) drag_query_sent: bool,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
+    /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
+    pub(crate) tab_held: Option<WindowId>,
+    /// The window the mouse is moving (the manager's capture `+0xb48`, [`crate::window_move`]).
+    pub(crate) moving: Option<crate::window_move::WindowMove>,
+    /// The modifier keys held (`mgr+0xb3c`): Shift 1, Ctrl 2, Alt 4.
+    pub(crate) meta_keys: u32,
     /// Lay every window out on the next layout (screen size, explicit marks).
     dirty_all: bool,
     /// Windows changed since the last layout: each one's subtree is laid out
@@ -520,6 +547,9 @@ impl WindowTree {
             drag_actions: Vec::new(),
             drag_query_sent: false,
             tip: Default::default(),
+            tab_held: None,
+            moving: None,
+            meta_keys: 0,
             dirty_all: true,
             moved: Vec::new(),
             dirty: Vec::new(),
@@ -1055,19 +1085,15 @@ impl WindowTree {
         list.push(id);
     }
 
-    /// Move `id` to the front of its sibling list (drawn first, underneath).
-    pub fn send_to_bottom(&mut self, id: WindowId) {
-        let Some(w) = self.get(id) else { return };
-        let (parent, stratum) = (w.parent, w.stratum);
-        let list = match parent {
-            Some(p) => match self.get_mut(p) {
-                Some(pw) => &mut pw.children,
-                None => return,
-            },
-            None => &mut self.strata[stratum].roots,
-        };
-        list.retain(|c| *c != id);
-        list.insert(0, id);
+    /// `Window:SendChildToBottom(child)`: a child of `parent` moves to the end of its children, so an
+    /// `ArrangeChildrenVert` from the top puts it at the bottom (the chat log adds each line so). `FUN_1400c7e00`
+    /// relinks it at the tail of the parent's child list (`+0x230`) and, when the call's second argument is true, of
+    /// a second list (`+0x240`). **PROVISIONAL**: which of the two orders drawing and which arranging is not traced;
+    /// this tree keeps one order for both.
+    pub fn send_child_to_bottom(&mut self, parent: WindowId, child: WindowId) {
+        if self.get(child).is_some_and(|w| w.parent == Some(parent)) {
+            self.bring_to_top(child);
+        }
     }
 
     // --- layout ---
@@ -1241,12 +1267,16 @@ impl WindowTree {
         }
         let margins = if w.border { res.template_margins(&w.template) } else { [0.0; 4] };
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
+        let tab_frame = w.tabs.as_ref().map(|_| crate::tab::tab_frame(w, res));
         let children = w.children.clone();
         let child_scroll = (w.hscroll, w.vscroll);
         self.slots[id.index as usize].layout_pass = self.layout_pass;
         let w = self.slot_mut(id);
         w.rect = rect;
         w.client = client;
+        if let (Some(t), Some(f)) = (w.tabs.as_mut(), tab_frame) {
+            t.frame = f;
+        }
 
         let mut extent: (f32, f32) = (0.0, 0.0);
         for c in self.layout_order(Some(id), &children) {
@@ -1507,11 +1537,22 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     // FUN_1400f6b10 sets a flag only from an attribute that is there, so a window without `Picture` draws no sprite.
     w.draw_sprite = flag("Picture");
     w.sprite_start = time;
+    // The template's adornments with a `ResizeHandle` stand for those handles, the last one winning (0x1400c7323).
+    if let Some(t) = res.templates.get(&template) {
+        for ad in &t.adornments {
+            if let Some(i) = ad.resize_handle {
+                w.sizing_rects[i] = Some((ad.points, ad.offsets));
+            }
+        }
+    }
     w.template = template;
     w.border = flag("Border");
     w.template_bg = flag("UseTemplateBG");
     w.flags = TextFlags::from_attrs(&flag);
     w.ignore_mouse = flag("IgnoreMouse");
+    w.moveable = flag("Moveable");
+    w.sizable = flag("Sizable");
+    w.require_meta_key_to_move = flag("RequireMetaKeyToMove");
     w.no_clip = flag("NoClip");
     w.escapable = flag("Escapable");
     w.vscroll_enabled = flag("VScroll");
@@ -1573,10 +1614,12 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 prompt_font: a("PromptFont").unwrap_or("").to_owned(),
                 read_only: flag("ReadOnly"),
                 multi_line: flag("MultiLine"),
+                default_target: flag("DefaultTarget"),
                 cursor: w.text.chars().count(),
                 anchor: w.text.chars().count(),
             });
         }
+        "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();
             w.ml = Some(crate::aml::parse(&w.text));
@@ -1876,6 +1919,19 @@ mod tests {
         assert!(!tree.is_visible(m));
         assert!(tree.is_ancestor(c, m));
         assert_eq!(tree.root_of(m), c);
+    }
+
+    #[test]
+    fn send_child_to_bottom_moves_it_last() {
+        let mut tree = WindowTree::default();
+        let list = tree.insert(Window::new("Window", "List"), Parent::Default);
+        let kids: Vec<_> = (0..3).map(|_| tree.insert(Window::new("Window", "Item"), Parent::Window(list))).collect();
+        let other = tree.insert(Window::new("Window", "Other"), Parent::Default);
+        tree.send_child_to_bottom(list, kids[0]);
+        assert_eq!(tree.get(list).unwrap().children, [kids[1], kids[2], kids[0]]);
+        // Not its child: nothing moves.
+        tree.send_child_to_bottom(other, kids[1]);
+        assert_eq!(tree.get(list).unwrap().children, [kids[1], kids[2], kids[0]]);
     }
 
     #[test]

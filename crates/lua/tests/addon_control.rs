@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_ui::{UiEvent, UiFiles, UiResources, WindowTree};
 use openstar_lua::{AddonStatus, KeyMods, LuaRuntime, PreGameLib, ProfilerConfig};
 
 struct Files;
@@ -19,7 +19,9 @@ impl UiFiles for Files {
     }
 }
 
-const FORMS: &str = r#"<Forms><Form Class="Window" Name="Main"/></Forms>"#;
+const FORMS: &str = r#"<Forms><Form Class="Window" Name="Main">
+    <Event Name="WindowMove" Function="OnMissing"/><Event Name="WindowSizeChanged" Function="OnBad"/>
+</Form></Forms>"#;
 const TOC: &str = r#"<Addon Name="Bag" Version="1"><Script Name="bag.lua"/></Addon>"#;
 const SCRIPT: &str = r#"
 Bag = {}
@@ -32,6 +34,7 @@ function Bag:OnLoad()
 end
 function Bag:OnPing() Pings = (Pings or 0) + 1 end
 function Bag:OnBoom() error("boom") end
+Bag.OnBad = 5
 Apollo.RegisterAddon(Bag)
 "#;
 
@@ -133,4 +136,20 @@ fn meta_keys_and_dpf() {
     assert_eq!(meta(&rt), 2);
     let none: Option<i64> = rt.lua().load(r#"return Apollo.DPF("a", 1, nil, {})"#).eval().unwrap();
     assert_eq!(none, None);
+}
+
+#[test]
+fn a_form_event_naming_a_function_the_addon_lacks_is_not_an_error() {
+    let (rt, tree, id) = runtime();
+    let main = tree.borrow().roots()[0];
+    let queue = |name: &str| {
+        tree.borrow_mut().queue(UiEvent { name: name.into(), target: main, args: Vec::new() });
+        rt.dispatch_ui_events();
+    };
+    // FUN_1400f3040: no field of that name is "not handled" (ChatLog's `OnWindowMove`).
+    queue("WindowMove");
+    assert_eq!(rt.addons()[id].errors.len(), 0);
+    // A field that is not a function is still called, which fails.
+    queue("WindowSizeChanged");
+    assert_eq!(rt.addons()[id].errors.len(), 1);
 }

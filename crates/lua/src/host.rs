@@ -642,7 +642,7 @@ fn tick_object(t: &mut ObjectTimer, dt: f64) -> u32 {
 /// no target, the global) is nil and the global of that name is not a function. A field holding any other
 /// non-function value is still called, which raises the error. **PROVISIONAL**: when the field is nil but a global
 /// function of that name exists the client calls that instead; Openstar still reports the missing field then.
-fn handler_missing(lua: &Lua, target: Option<&Table>, function: &str) -> bool {
+pub(crate) fn handler_missing(lua: &Lua, target: Option<&Table>, function: &str) -> bool {
     if let Some(t) = target {
         if !matches!(t.get::<Value>(function), Ok(Value::Nil)) {
             return false;
