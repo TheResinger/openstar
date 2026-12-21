@@ -58,6 +58,9 @@ pub struct Adornment {
     /// The [`WINDOW_FLAGS`] the window must have for it to be drawn (`+0x08`). **PROVISIONAL**: the flags it must
     /// not have (`+0x10`, FUN_1400f6670) are not read.
     pub flags: Vec<&'static str>,
+    /// `ResizeHandle` (`+0x88`, `0x14010bc65`): the sizing handle (0..8) this adornment's rect stands for
+    /// ([`crate::window_move`]); `None` for a value outside 0..=7 or none.
+    pub resize_handle: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -168,12 +171,24 @@ fn parse_adornment(node: &roxmltree::Node) -> Adornment {
         points: ["L", "T", "R", "B"].map(|e| num(format!("{e}AnchorPoint"))),
         offsets: ["L", "T", "R", "B"].map(|e| num(format!("{e}AnchorOffset"))),
         flags: WINDOW_FLAGS.into_iter().filter(|f| node.attribute(*f).is_some_and(|v| v.trim() == "1")).collect(),
+        resize_handle: node.attribute("ResizeHandle").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&i| i <= 7),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_adornment_can_stand_for_a_sizing_handle() {
+        let mut t = Templates::default();
+        t.load_xml(r#"<WindowTemplates><WindowTemplate Name="C">
+            <Adornment LAnchorPoint="1" LAnchorOffset="-15" TAnchorPoint="1" TAnchorOffset="-15" RAnchorPoint="1" BAnchorPoint="1" ResizeHandle="5"/>
+            <Adornment ResizeHandle="8"/><Adornment ResizeHandle="-1"/><Adornment/>
+        </WindowTemplate></WindowTemplates>"#).unwrap();
+        let h: Vec<_> = t.get("C").unwrap().adornments.iter().map(|a| a.resize_handle).collect();
+        assert_eq!(h, [Some(5), None, None, None]);
+    }
 
     #[test]
     fn parses_holo_input_box() {

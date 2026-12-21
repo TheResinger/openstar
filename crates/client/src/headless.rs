@@ -493,19 +493,6 @@ impl Session {
                     self.positions.insert(c.unit_id, p);
                 }
             }
-            NetEvent::Chat(c) => {
-                let text = c.text.text.to_string_lossy();
-                let from = c.sender_name.to_string_lossy();
-                if let Some(p) = parse_where(&text) {
-                    self.last_where = Some(p);
-                    self.where_sent = None;
-                }
-                if from.is_empty() {
-                    println!("[chat {}] {}", c.channel.r#type, text);
-                } else {
-                    println!("[chat {}] {}: {}", c.channel.r#type, from, text);
-                }
-            }
             NetEvent::Message(m) => {
                 match &*m {
                     AnyMessage::RegisterWorldUnit(r) => {
@@ -515,6 +502,20 @@ impl Session {
                     }
                     AnyMessage::UnitDestroy(d) => {
                         self.positions.remove(&d.unit_id);
+                    }
+                    // 0x01C8: printed, and the `!where` reply (System channel) read.
+                    AnyMessage::ChatMessage(c) => {
+                        let text = c.text.text.to_string_lossy();
+                        let from = c.sender_name.to_string_lossy();
+                        if let Some(p) = parse_where(&text) {
+                            self.last_where = Some(p);
+                            self.where_sent = None;
+                        }
+                        if from.is_empty() {
+                            println!("[chat {}] {}", c.channel.r#type, text);
+                        } else {
+                            println!("[chat {}] {}: {}", c.channel.r#type, from, text);
+                        }
                     }
                     _ => {}
                 }
@@ -618,6 +619,8 @@ impl Session {
             }
             if let Some(ui) = ui_slot.as_mut() {
                 let dt = last_frame.elapsed().as_secs_f64();
+                // The tree's clock: its opacity fades, sprite animation and double clicks.
+                ui.tree.borrow_mut().advance(dt);
                 ui.runtime.update(dt);
                 ui.runtime.dispatch_ui_events();
                 if let Some(options) = &ui.options {

@@ -221,6 +221,43 @@ fn damage_and_healing_numbers_for_the_player() {
     assert!(units.drain_ui_events().iter().all(|e| e.name != "DamageOrHealingDone"));
 }
 
+/// FUN_140563dc0: a damage or heal effect makes its own combat-log entry, spell and result included.
+#[test]
+fn damage_and_heal_effects_write_the_combat_log() {
+    let units = store();
+    for m in cast_hitting(7, BOLT, BOLT_EFFECT, MOB, PLAYER, 1) {
+        units.apply(&m);
+    }
+    let ev: Vec<_> = units.drain_ui_events().into_iter().filter(|e| e.name.starts_with("CombatLog")).collect();
+    assert_eq!(names(&ev), ["CombatLogDamage"]);
+    let t = table(&ev[0]);
+    assert_eq!(t.get("unitCaster"), Some(&EventArg::Unit(MOB)));
+    assert_eq!(t.get("unitTarget"), Some(&EventArg::Unit(PLAYER)));
+    assert_eq!(t.get("eCombatResult"), Some(&EventArg::Int(1)));
+    assert_eq!(t.get("splCallingSpell"), Some(&EventArg::Spell(BOLT)));
+    assert_eq!(t.get("nDamageAmount"), Some(&EventArg::Int(300)));
+    assert_eq!(t.get("nShield"), Some(&EventArg::Int(20)));
+    assert_eq!(t.get("nAbsorption"), Some(&EventArg::Int(10)));
+    assert_eq!(t.get("eEffectType"), Some(&EventArg::Int(8)));
+
+    // A heal effect writes `CombatLogHeal`.
+    for m in cast_hitting(8, MEND, MEND_EFFECT, PLAYER, PLAYER, 2) {
+        units.apply(&m);
+    }
+    let ev: Vec<_> = units.drain_ui_events().into_iter().filter(|e| e.name.starts_with("CombatLog")).collect();
+    assert_eq!(names(&ev), ["CombatLogHeal"]);
+    assert_eq!(table(&ev[0]).get("nHealAmount"), Some(&EventArg::Int(300)));
+
+    // Between two creatures, or avoided: nothing.
+    for m in cast_hitting(9, BOLT, BOLT_EFFECT, MOB, OTHER_MOB, 2)
+        .into_iter()
+        .chain(cast_hitting(10, BOLT, BOLT_EFFECT, MOB, PLAYER, 0))
+    {
+        units.apply(&m);
+    }
+    assert!(units.drain_ui_events().iter().all(|e| !e.name.starts_with("CombatLog")));
+}
+
 #[test]
 fn a_refused_cast_fires_spell_cast_failed_unless_the_reason_is_quiet() {
     let units = store();

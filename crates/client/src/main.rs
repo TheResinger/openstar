@@ -734,8 +734,7 @@ impl App {
             NetEvent::PlayerUnit(_)
             | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
-            | NetEvent::EntityCommand(_)
-            | NetEvent::Chat(_) => {}
+            | NetEvent::EntityCommand(_) => {}
             // Taken by the game state above.
             NetEvent::Message(_) => {}
         }

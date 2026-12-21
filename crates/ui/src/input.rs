@@ -136,10 +136,15 @@ impl WindowTree {
             }
         }
         self.slider_drag();
+        // A window moving gets no `MouseMove` (FUN_1400d23b0).
+        let moved = self.move_window(x, y);
+        if !moved {
+            self.drag_tab(x, y);
+        }
         if let Some(h) = hit {
             self.grid_hover(h);
         }
-        if let Some(h) = hit.filter(|h| self.handles(*h, "MouseMove")) {
+        if let Some(h) = hit.filter(|h| !moved && self.handles(*h, "MouseMove")) {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
         }
@@ -176,6 +181,17 @@ impl WindowTree {
                     }
                 }
             }
+            // A left press on a tab window's strip switches tabs (FUN_140179b80, `crate::tab`).
+            if enabled && button == MouseButton::Left && self.get(target).is_some_and(|w| w.tabs.is_some()) {
+                let (mx, my) = self.mouse;
+                if self.press_tab(target, mx, my) {
+                    return true;
+                }
+            }
+            // A left press that starts moving or sizing the window is not its `MouseButtonDown` (`crate::window_move`).
+            if enabled && button == MouseButton::Left && self.press_move(target) {
+                return true;
+            }
             self.pressed = Some((target, button as u8));
             if enabled {
                 self.slider_press(target, button);
@@ -197,6 +213,14 @@ impl WindowTree {
             }
             true
         } else {
+            // The release ends a tab's hold (0x140179cc3) or a window's move (`FUN_1400ca410`); the press was the
+            // tab's or the move's, so the release is too.
+            if button == MouseButton::Left {
+                let held = self.tab_held.take().is_some() | self.moving.take().is_some();
+                if held && self.pressed.is_none() {
+                    return true;
+                }
+            }
             let Some((target, pb)) = self.pressed.take() else {
                 return false;
             };
@@ -621,6 +645,34 @@ impl WindowTree {
         false
     }
 
+    /// A typed Enter or `/` with no window focused, which a shown `DefaultTarget` edit box takes: it gets the focus,
+    /// and a `/` is typed into it. `code` is the key's scan code as [`window_key_down`](Self::window_key_down) has it.
+    /// Returns whether a box took the key, which is then the UI's.
+    ///
+    /// The edit box's message handler (vtable slot 25, `0x140112a60`, at `0x140112f98`) takes a `WM_CHAR` of `0x0d`
+    /// whose scan code is Enter (`0x1c`, or the keypad's `0x11c`), or any `WM_CHAR` whose scan code is `0x35` (the
+    /// main keyboard's `/`, not the keypad's `0x135`), when the window manager has no focus (`ui + 0xb40` null) and
+    /// the box has `DefaultTarget` (its form flag bit 2, `+0x298`; the flag names at `0x140a1c350`, read by
+    /// `0x140114180`): `FUN_1400e8c50` focuses it, and for the `/` `FUN_14010f120` inserts `0x2f`.
+    ///
+    /// **PROVISIONAL**: which box takes it when several are shown follows the order the window manager offers the
+    /// message to its windows, not traced; the topmost first is assumed.
+    pub fn default_target_key(&mut self, code: u32) -> bool {
+        let slash = code == 0x35;
+        if !(slash || code == 0x1c || code == 0x11c) || self.focus.is_some_and(|f| self.contains(f)) {
+            return false;
+        }
+        let target = self.roots_topmost_first().into_iter().flat_map(|r| self.descendants(r)).find(|&id| {
+            self.get(id).and_then(|w| w.edit.as_ref()).is_some_and(|e| e.default_target) && self.is_visible(id)
+        });
+        let Some(id) = target else { return false };
+        self.set_focus(Some(id));
+        if slash {
+            self.text_input("/");
+        }
+        true
+    }
+
     /// Whether an edit box has the keyboard focus (the client's `ui + 0xd38`).
     pub fn edit_focused(&self) -> bool {
         self.focus.filter(|f| self.contains(*f)).is_some_and(|f| self.get(f).is_some_and(|w| w.edit.is_some()))
@@ -888,6 +940,33 @@ mod tests {
         click(&mut tree, 700.0, 590.0);
         assert_eq!(tree.focus(), None);
         assert!(!tree.text_input("z"));
+    }
+
+    #[test]
+    fn enter_or_slash_with_no_focus_goes_to_the_default_target() {
+        let (mut tree, root, _) = setup();
+        let (go, edit) = (tree.find_child(root, "Go").unwrap(), tree.find_child(root, "Name").unwrap());
+        // Not a DefaultTarget box: nothing takes it.
+        assert!(!tree.default_target_key(0x1c));
+        tree.get_mut(edit).unwrap().edit.as_mut().unwrap().default_target = true;
+        // Other keys, or a focused window, keep it from the box.
+        assert!(!tree.default_target_key(0x21));
+        tree.set_focus(Some(go));
+        assert!(!tree.default_target_key(0x1c));
+        tree.set_focus(None);
+        tree.take_events();
+        // Enter focuses the box and types nothing.
+        assert!(tree.default_target_key(0x1c));
+        assert_eq!(tree.focus(), Some(edit));
+        assert_eq!(tree.get(edit).unwrap().text, "");
+        // `/` focuses it and types the slash.
+        tree.set_focus(None);
+        assert!(tree.default_target_key(0x35));
+        assert_eq!((tree.focus(), tree.get(edit).unwrap().text.as_str()), (Some(edit), "/"));
+        // A hidden box takes nothing.
+        tree.set_focus(None);
+        tree.get_mut(edit).unwrap().shown = false;
+        assert!(!tree.default_target_key(0x1c));
     }
 
     #[test]

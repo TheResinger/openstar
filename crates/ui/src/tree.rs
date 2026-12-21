@@ -107,6 +107,8 @@ pub struct EditData {
     pub prompt_font: String,
     pub read_only: bool,
     pub multi_line: bool,
+    /// `DefaultTarget`: Enter or `/` with no window focused focuses this box ([`WindowTree::default_target_key`]).
+    pub default_target: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -211,11 +213,25 @@ pub struct Window {
     pub template_bg: bool,
     pub flags: TextFlags,
     pub ignore_mouse: bool,
+    /// `Moveable`, `Sizable` and `RequireMetaKeyToMove` ([`crate::window_move`]).
+    pub moveable: bool,
+    pub sizable: bool,
+    pub require_meta_key_to_move: bool,
+    /// The sizing handles that are on, one bit each (`+0x1f`, [`crate::window_move`]).
+    pub sizing_handles: u8,
+    /// The template's own rects for some sizing handles, as anchor points and offsets in the window (`+0x138`).
+    pub sizing_rects: [Option<([f32; 4], [f32; 4])>; 8],
     pub no_clip: bool,
     pub escapable: bool,
     pub opacity: f32,
     pub bg_opacity: f32,
     pub nc_opacity: f32,
+    /// The animated opacities behind the three above, once one has been set or faded ([`crate::fade`]); the
+    /// fields above are their values at the tree's time.
+    pub fade: Option<Box<crate::fade::WindowFade>>,
+    /// `AutoFade`, `AutoFadeNC`, `AutoFadeBG` and `UseParentOpacity` ([`crate::fade`]'s bits), kept in step with
+    /// the window's flags by [`Window::refresh_auto_fade`].
+    pub auto_fade: u8,
     pub rotation: f32,
     pub scale: f32,
     /// The window's tooltip ([`crate::tooltip`]).
@@ -236,6 +252,8 @@ pub struct Window {
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
+    /// A `TabWindow`'s tab group and tab text margins ([`crate::tab`]).
+    pub tabs: Option<crate::tab::TabData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
     pub ml_source: String,
@@ -314,11 +332,18 @@ impl Window {
             template_bg: false,
             flags: TextFlags::default(),
             ignore_mouse: false,
+            moveable: false,
+            sizable: false,
+            require_meta_key_to_move: false,
+            sizing_handles: 0xff,
+            sizing_rects: [None; 8],
             no_clip: false,
             escapable: false,
             opacity: 1.0,
             bg_opacity: 1.0,
             nc_opacity: 1.0,
+            fade: None,
+            auto_fade: 0,
             rotation: 0.0,
             scale: 1.0,
             tooltip: Default::default(),
@@ -330,6 +355,7 @@ impl Window {
             shortcut_icon: String::new(),
             ability_id: 0,
             edit: None,
+            tabs: None,
             ml: None,
             ml_source: String::new(),
             progress: None,
@@ -346,7 +372,7 @@ impl Window {
             hscroll: 0.0,
             content: (0.0, 0.0),
             sizing_min: (0.0, 0.0),
-            sizing_max: (0.0, 0.0),
+            sizing_max: (crate::window_move::SIZING_MAX, crate::window_move::SIZING_MAX),
             styles: HashSet::new(),
             attrs: Arc::default(),
             transition: None,
@@ -357,6 +383,9 @@ impl Window {
     pub fn has_flag(&self, name: &str) -> bool {
         match name {
             "IgnoreMouse" => self.ignore_mouse,
+            "Moveable" => self.moveable,
+            "Sizable" => self.sizable,
+            "RequireMetaKeyToMove" => self.require_meta_key_to_move,
             "Escapable" => self.escapable,
             "NoClip" => self.no_clip,
             "Picture" => self.draw_sprite,
@@ -370,6 +399,45 @@ impl Window {
 
     pub fn parent(&self) -> Option<WindowId> {
         self.parent
+    }
+
+    /// Read the auto-fade flags again after a style change ([`crate::fade`]).
+    pub fn refresh_auto_fade(&mut self) {
+        use crate::fade::*;
+        let mut bits = 0;
+        for (name, bit) in [
+            ("AutoFade", AUTO_FADE),
+            ("AutoFadeNC", AUTO_FADE_NC),
+            ("AutoFadeBG", AUTO_FADE_BG),
+            ("UseParentOpacity", USE_PARENT_OPACITY),
+        ] {
+            if self.has_flag(name) {
+                bits |= bit;
+            }
+        }
+        self.auto_fade = bits;
+    }
+
+    /// The fade object, built from the current values the first time (`FUN_1400c5690`).
+    fn fade_mut(&mut self) -> &mut crate::fade::WindowFade {
+        use crate::fade::{FadeChannel, WindowFade};
+        let (o, bg, nc) = (self.opacity, self.bg_opacity, self.nc_opacity);
+        self.fade.get_or_insert_with(|| {
+            Box::new(WindowFade {
+                background: FadeChannel::new(bg),
+                frame: FadeChannel::new(nc),
+                window: FadeChannel::new(o),
+            })
+        })
+    }
+
+    /// Bring the three opacity fields to the fade object's values at `now`.
+    fn sync_fade(&mut self, now: f64) {
+        if let Some(f) = &self.fade {
+            self.opacity = f.window.value(now);
+            self.bg_opacity = f.background.value(now);
+            self.nc_opacity = f.frame.value(now);
+        }
     }
 
     pub fn children(&self) -> &[WindowId] {
@@ -461,6 +529,12 @@ pub struct WindowTree {
     pub(crate) drag_query_sent: bool,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
+    /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
+    pub(crate) tab_held: Option<WindowId>,
+    /// The window the mouse is moving (the manager's capture `+0xb48`, [`crate::window_move`]).
+    pub(crate) moving: Option<crate::window_move::WindowMove>,
+    /// The modifier keys held (`mgr+0xb3c`): Shift 1, Ctrl 2, Alt 4.
+    pub(crate) meta_keys: u32,
     /// Lay every window out on the next layout (screen size, explicit marks).
     dirty_all: bool,
     /// Windows changed since the last layout: each one's subtree is laid out
@@ -520,6 +594,9 @@ impl WindowTree {
             drag_actions: Vec::new(),
             drag_query_sent: false,
             tip: Default::default(),
+            tab_held: None,
+            moving: None,
+            meta_keys: 0,
             dirty_all: true,
             moved: Vec::new(),
             dirty: Vec::new(),
@@ -573,6 +650,82 @@ impl WindowTree {
         for id in moved {
             self.mark(id);
         }
+        self.update_fades();
+    }
+
+    /// Move one of `id`'s opacities toward `target` at `|rate|` per second, or jump for 0 (`FUN_1400ca960`,
+    /// `FUN_1400caa30`, `FUN_1400cab00`; [`crate::fade`]). The fade object is built only for a target other than 1
+    /// or a moving rate.
+    pub fn set_opacity(&mut self, id: WindowId, which: crate::fade::Opacity, target: f32, rate: f32) {
+        let now = self.time;
+        let Some(w) = self.get_mut_unlaid(id) else { return };
+        if w.fade.is_none() && target == 1.0 && rate == 0.0 {
+            return;
+        }
+        w.fade_mut().channel_mut(which).set(now, target, rate);
+        w.sync_fade(now);
+    }
+
+    /// The auto-fade styles and `UseParentOpacity`, then every fade's values at the tree's time (`FUN_1400c88f0`;
+    /// [`crate::fade`]).
+    fn update_fades(&mut self) {
+        use crate::fade::*;
+        let now = self.time;
+        let (mx, my) = self.mouse;
+        let mut auto = Vec::new();
+        for (index, slot) in self.slots.iter().enumerate() {
+            let Some(w) = slot.window.as_ref() else { continue };
+            if w.auto_fade != 0 {
+                auto.push(WindowId { index: index as u32, generation: slot.generation });
+            }
+        }
+        // Parents before children, so a `UseParentOpacity` child copies its parent's value of this frame.
+        auto.sort_by_key(|id| self.depth(*id));
+        for id in auto {
+            if !self.is_visible(id) {
+                continue;
+            }
+            let inside = self.mouse_inside(id, mx, my);
+            let parent = self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p)).and_then(|p| p.fade.as_deref().copied());
+            let Some(w) = self.get_mut_unlaid(id) else { continue };
+            let bits = w.auto_fade;
+            let (target, bg_target, rate) =
+                if inside { (1.0, 1.0, FADE_IN_RATE) } else { (0.0, 0.0, FADE_OUT_RATE) };
+            if bits & AUTO_FADE != 0 {
+                w.fade_mut().window.set(now, target, rate);
+            }
+            if bits & AUTO_FADE_NC != 0 {
+                w.fade_mut().frame.set(now, target, rate);
+            }
+            if bits & AUTO_FADE_BG != 0 {
+                w.fade_mut().background.set(now, bg_target, rate);
+            }
+            if let Some(p) = parent.filter(|_| bits & USE_PARENT_OPACITY != 0) {
+                let f = w.fade_mut();
+                f.background.hold(now, p.background.value(now));
+                f.frame.hold(now, p.frame.value(now));
+            }
+        }
+        for slot in self.slots.iter_mut() {
+            if let Some(w) = slot.window.as_mut() {
+                w.sync_fade(now);
+            }
+        }
+    }
+
+    /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and inside its parent
+    /// unless it is `NoClip`.
+    fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
+        loop {
+            let Some(w) = self.get(id) else { return false };
+            if !w.rect.contains(x, y) {
+                return false;
+            }
+            match w.parent {
+                Some(p) if !w.no_clip => id = p,
+                _ => return true,
+            }
+        }
     }
 
     /// Start moving `id`'s anchors to `to` over `duration` seconds.
@@ -611,6 +764,12 @@ impl WindowTree {
     pub fn get(&self, id: WindowId) -> Option<&Window> {
         let s = self.slots.get(id.index as usize)?;
         (s.generation == id.generation).then_some(s.window.as_ref()).flatten()
+    }
+
+    /// Mutable access for what layout does not read (opacity).
+    fn get_mut_unlaid(&mut self, id: WindowId) -> Option<&mut Window> {
+        let s = self.slots.get_mut(id.index as usize)?;
+        (s.generation == id.generation).then_some(s.window.as_mut()).flatten()
     }
 
     /// Mutable access; queues the window for the next layout.
@@ -1055,19 +1214,15 @@ impl WindowTree {
         list.push(id);
     }
 
-    /// Move `id` to the front of its sibling list (drawn first, underneath).
-    pub fn send_to_bottom(&mut self, id: WindowId) {
-        let Some(w) = self.get(id) else { return };
-        let (parent, stratum) = (w.parent, w.stratum);
-        let list = match parent {
-            Some(p) => match self.get_mut(p) {
-                Some(pw) => &mut pw.children,
-                None => return,
-            },
-            None => &mut self.strata[stratum].roots,
-        };
-        list.retain(|c| *c != id);
-        list.insert(0, id);
+    /// `Window:SendChildToBottom(child)`: a child of `parent` moves to the end of its children, so an
+    /// `ArrangeChildrenVert` from the top puts it at the bottom (the chat log adds each line so). `FUN_1400c7e00`
+    /// relinks it at the tail of the parent's child list (`+0x230`) and, when the call's second argument is true, of
+    /// a second list (`+0x240`). **PROVISIONAL**: which of the two orders drawing and which arranging is not traced;
+    /// this tree keeps one order for both.
+    pub fn send_child_to_bottom(&mut self, parent: WindowId, child: WindowId) {
+        if self.get(child).is_some_and(|w| w.parent == Some(parent)) {
+            self.bring_to_top(child);
+        }
     }
 
     // --- layout ---
@@ -1241,12 +1396,16 @@ impl WindowTree {
         }
         let margins = if w.border { res.template_margins(&w.template) } else { [0.0; 4] };
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
+        let tab_frame = w.tabs.as_ref().map(|_| crate::tab::tab_frame(w, res));
         let children = w.children.clone();
         let child_scroll = (w.hscroll, w.vscroll);
         self.slots[id.index as usize].layout_pass = self.layout_pass;
         let w = self.slot_mut(id);
         w.rect = rect;
         w.client = client;
+        if let (Some(t), Some(f)) = (w.tabs.as_mut(), tab_frame) {
+            t.frame = f;
+        }
 
         let mut extent: (f32, f32) = (0.0, 0.0);
         for c in self.layout_order(Some(id), &children) {
@@ -1507,11 +1666,22 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     // FUN_1400f6b10 sets a flag only from an attribute that is there, so a window without `Picture` draws no sprite.
     w.draw_sprite = flag("Picture");
     w.sprite_start = time;
+    // The template's adornments with a `ResizeHandle` stand for those handles, the last one winning (0x1400c7323).
+    if let Some(t) = res.templates.get(&template) {
+        for ad in &t.adornments {
+            if let Some(i) = ad.resize_handle {
+                w.sizing_rects[i] = Some((ad.points, ad.offsets));
+            }
+        }
+    }
     w.template = template;
     w.border = flag("Border");
     w.template_bg = flag("UseTemplateBG");
     w.flags = TextFlags::from_attrs(&flag);
     w.ignore_mouse = flag("IgnoreMouse");
+    w.moveable = flag("Moveable");
+    w.sizable = flag("Sizable");
+    w.require_meta_key_to_move = flag("RequireMetaKeyToMove");
     w.no_clip = flag("NoClip");
     w.escapable = flag("Escapable");
     w.vscroll_enabled = flag("VScroll");
@@ -1573,10 +1743,12 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 prompt_font: a("PromptFont").unwrap_or("").to_owned(),
                 read_only: flag("ReadOnly"),
                 multi_line: flag("MultiLine"),
+                default_target: flag("DefaultTarget"),
                 cursor: w.text.chars().count(),
                 anchor: w.text.chars().count(),
             });
         }
+        "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();
             w.ml = Some(crate::aml::parse(&w.text));
@@ -1735,6 +1907,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         };
         w.add_pixie(pixie);
     }
+    w.refresh_auto_fade();
     w
 }
 
@@ -1876,6 +2049,19 @@ mod tests {
         assert!(!tree.is_visible(m));
         assert!(tree.is_ancestor(c, m));
         assert_eq!(tree.root_of(m), c);
+    }
+
+    #[test]
+    fn send_child_to_bottom_moves_it_last() {
+        let mut tree = WindowTree::default();
+        let list = tree.insert(Window::new("Window", "List"), Parent::Default);
+        let kids: Vec<_> = (0..3).map(|_| tree.insert(Window::new("Window", "Item"), Parent::Window(list))).collect();
+        let other = tree.insert(Window::new("Window", "Other"), Parent::Default);
+        tree.send_child_to_bottom(list, kids[0]);
+        assert_eq!(tree.get(list).unwrap().children, [kids[1], kids[2], kids[0]]);
+        // Not its child: nothing moves.
+        tree.send_child_to_bottom(other, kids[1]);
+        assert_eq!(tree.get(list).unwrap().children, [kids[1], kids[2], kids[0]]);
     }
 
     #[test]

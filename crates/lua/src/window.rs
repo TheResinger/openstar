@@ -38,6 +38,7 @@ use mlua::{
 };
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::tree::{Pixie, TextFlags};
+use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
     WindowTree,
@@ -474,6 +475,9 @@ fn plain_paragraphs(text: &str) -> Vec<Paragraph> {
 fn apply_style(w: &mut Window, name: &str, on: bool) {
     match name {
         "IgnoreMouse" => w.ignore_mouse = on,
+        "Moveable" => w.moveable = on,
+        "Sizable" => w.sizable = on,
+        "RequireMetaKeyToMove" => w.require_meta_key_to_move = on,
         "Escapable" => w.escapable = on,
         "NoClip" => w.no_clip = on,
         "Picture" => w.draw_sprite = on,
@@ -490,6 +494,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
     } else {
         w.styles.remove(name);
     }
+    w.refresh_auto_fade();
 }
 
 fn style_on(w: &Window, name: &str) -> bool {
@@ -958,6 +963,32 @@ fn subclass_handler(lua: &Lua, id: WindowId, event: &str) -> mlua::Result<Option
     }))
 }
 
+/// Runs the queued `XmlDoc:RegisterCallback` callbacks (and those they queue in turn); returns how many ran.
+///
+/// The client's RegisterCallback (FUN_14012f270) asks the document whether it has loaded (FUN_14012a290) and, if
+/// it has, queues the callbacks as a job (FUN_140195960 with FUN_14012a180). Ours load synchronously, so the job
+/// is already due when the addons finish loading. **PROVISIONAL**: that the job runs before the world messages
+/// that arrived during the load are handed to the addons. The real client's chat shows ChatLog's
+/// "Joined player channel" lines at login, which it posts from a `ChatJoin` handler registered in its
+/// `OnDocumentReady`, so the handler must be in place by then.
+pub fn run_doc_callbacks(lua: &Lua) -> mlua::Result<usize> {
+    let ui = ui(lua)?;
+    let h = host(lua);
+    let none = MultiValue::new();
+    let mut calls = 0;
+    for _ in 0..8 {
+        let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
+        if callbacks.is_empty() {
+            break;
+        }
+        for (table, function, addon) in callbacks {
+            h.invoke(lua, addon, &function, Some(&table), &function, &none);
+            calls += 1;
+        }
+    }
+    Ok(calls)
+}
+
 /// Deliver queued window events and `OnDocLoaded` callbacks. Handlers may
 /// queue more; those run too, up to a few rounds. Returns the number of
 /// handler calls.
@@ -1214,6 +1245,11 @@ fn deliver(lua: &Lua, target: WindowId, name: &str, extra: Vec<Value>) -> mlua::
     let Some((table, addon)) = ui.handlers.borrow().get(key as usize - 1).cloned() else {
         return Ok((calls, None));
     };
+    // Window events go through the same call as the Apollo events (FUN_1400d4070 -> FUN_1400c85f0 ->
+    // FUN_1400f3040): a form naming a function its addon does not have (ChatLog's `OnWindowMove`) is not handled.
+    if crate::host::handler_missing(lua, Some(&table), &function) {
+        return Ok((calls, None));
+    }
     let mut args = vec![wnd_value(lua, handler_wnd)?, wnd_value(lua, target)?];
     args.extend(extra);
     let label = format!("{name}:{function}");
@@ -1713,6 +1749,7 @@ impl UserData for Wnd {
         add_zone_map_methods(m);
         add_matrix_methods(m);
         add_ability_methods(m);
+        add_tab_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -1778,9 +1815,9 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         }
         Ok(())
     });
-    m.add_method("SendChildToBottom", |lua, _, child: Value| {
+    m.add_method("SendChildToBottom", |lua, this, child: Value| {
         if let Some(c) = wnd_arg(&child) {
-            with_tree(lua, |t, _| t.send_to_bottom(c))?;
+            with_tree(lua, |t, _| t.send_child_to_bottom(this.0, c))?;
         }
         Ok(())
     });
@@ -1997,6 +2034,7 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetFont", |lua, this, font: String| write(lua, this.0, |w| w.font = font));
 
     // --- colours, opacity, sprites ---
+    // The opacities animate ([`openstar_ui::fade`]): a script's change moves at its rate, 1 per second without one.
     m.add_method("GetBGColor", |lua, this, ()| match read(lua, this.0, |w| w.bg_color)? {
         Some(c) => color_value(lua, c),
         None => Ok(Value::Nil),
@@ -2009,16 +2047,19 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
         })
     });
-    m.add_method("SetOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Window, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetOpacity", |lua, this, ()| read(lua, this.0, |w| w.opacity));
-    m.add_method("SetBGOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.bg_opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetBGOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Background, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetBGOpacity", |lua, this, ()| read(lua, this.0, |w| w.bg_opacity));
-    m.add_method("SetNCOpacity", |lua, this, (o, _rate): (f32, Option<f32>)| {
-        write(lua, this.0, |w| w.nc_opacity = o.clamp(0.0, 1.0))
+    m.add_method("SetNCOpacity", |lua, this, (o, rate): (Option<f32>, Option<f32>)| {
+        let rate = openstar_ui::fade::script_rate(rate);
+        with_tree(lua, |t, _| t.set_opacity(this.0, Opacity::Frame, o.unwrap_or(1.0).clamp(0.0, 1.0), rate))
     });
     m.add_method("GetNCOpacity", |lua, this, ()| read(lua, this.0, |w| w.nc_opacity));
     m.add_method("SetSprite", |lua, this, sprite: Option<String>| {
@@ -2203,7 +2244,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let (x, y) = read(lua, this.0, |w| w.sizing_max)?.unwrap_or_default();
         Ok((x, y))
     });
-    stub(m, "Window", "SetCanResize");
+    // FUN_1400dfa90: turns sizing handle `nHandle` (1..8, `openstar_ui::window_move`) on, or off for a nil or false
+    // `bCan`; another handle number does nothing.
+    m.add_method("SetCanResize", |lua, this, (handle, can): (i64, Value)| {
+        if !(1..=8).contains(&handle) {
+            return Ok(());
+        }
+        let bit = 1u8 << (handle - 1);
+        let on = !matches!(can, Value::Nil | Value::Boolean(false));
+        write(lua, this.0, |w| if on { w.sizing_handles |= bit } else { w.sizing_handles &= !bit })
+    });
 
     // --- arranging and scrolling ---
     for (name, kind) in [
@@ -2597,14 +2647,54 @@ fn ability_text(
     Ok(ability_spell(&u, id).and_then(|s| u.spells.get(s)).map_or(String::new(), |s| f(&u, s)))
 }
 
+/// The `TabWindow` natives (table at `0x140c583d0`, [`openstar_ui::tab`]). Each does nothing, and returns nothing,
+/// on a window that is not a tab window (`+0x1b0` bit 12).
+fn add_tab_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // `0x14017ad90`: the third argument selects the new tab unless it is nil, missing or false.
+    m.add_method("AttachTab", |lua, this, (other, select): (Value, Value)| {
+        let select = !matches!(select, Value::Nil | Value::Boolean(false));
+        if let Some(o) = wnd_arg(&other) {
+            with_tree(lua, |t, _| t.attach_tab(this.0, o, select))?;
+        }
+        Ok(())
+    });
+    m.add_method("Detach", |lua, this, ()| with_tree(lua, |t, _| t.detach_tab(this.0)));
+    m.add_method("IsAttached", |lua, this, ()| {
+        Ok(ui(lua)?.tree.borrow().tab_group(this.0).map(|g| !g.is_empty()))
+    });
+    m.add_method("IsAttachedToTab", |lua, this, other: Value| {
+        let Some(o) = wnd_arg(&other) else { return Ok(None) };
+        Ok(ui(lua)?.tree.borrow().is_attached_to_tab(this.0, o))
+    });
+    // PROVISIONAL: the lock only keeps its flag; it would stop the tabs being dragged, which is not modelled.
+    m.add_method("Lock", |lua, this, lock: Option<bool>| {
+        write(lua, this.0, |w| {
+            if let Some(t) = w.tabs.as_mut() {
+                t.locked = lock.unwrap_or(false);
+            }
+        })
+    });
+    m.add_method("IsLocked", |lua, this, ()| Ok(read(lua, this.0, |w| w.tabs.as_ref().map(|t| t.locked))?.flatten()));
+}
+
 fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("ClearText", |lua, this, ()| write(lua, this.0, |w| set_text(w, String::new())));
-    m.add_method("SetSel", |lua, this, (start, end): (usize, Option<usize>)| {
+    // `0x140114cd0` reads both as integers defaulting to -1 and `FUN_140111750` clamps them: a negative start is 0,
+    // the end is compared unsigned (so -1, or none, is the text's end) and is at least the start; the caret goes to
+    // the end and the selection's anchor to the start. `SetSel(n, -1)` puts the caret at `n`, `SetSel(-1)` selects all.
+    m.add_method("SetSel", |lua, this, (start, end): (Option<i64>, Option<i64>)| {
         write(lua, this.0, |w| {
-            let n = w.text.chars().count();
+            let n = w.text.chars().count() as u64;
+            let (start, end) = (start.unwrap_or(-1), end.unwrap_or(-1) as u64);
+            let (start, end) = if start < 0 {
+                (0, end.min(n))
+            } else {
+                let start = (start as u64).min(n);
+                (start, if end < start { start } else { end.min(n) })
+            };
             if let Some(e) = &mut w.edit {
-                e.anchor = start.min(n);
-                e.cursor = end.unwrap_or(start).min(n);
+                e.anchor = start as usize;
+                e.cursor = end as usize;
             }
         })
     });
@@ -3817,6 +3907,18 @@ mod tests {
             &rt,
             "return H.text == 'hi' and H.handler == 'Main' and H.control == 'Name'"
         ));
+        // SetSel's -1s: the caret at the end (ChatLog's OnWindowGainedFocus), everything, and an end before the start.
+        assert!(eval_bool(
+            &rt,
+            r#"local e = W:FindChild("Name")
+            e:SetSel(e:GetText():len(), -1)
+            local a, b = e:GetSel()
+            e:SetSel(-1)
+            local c, d = e:GetSel()
+            e:SetSel(1, 0)
+            local f, g = e:GetSel()
+            return a == 2 and b == 2 and c == 0 and d == 2 and f == 1 and g == 1"#
+        ));
     }
 
     #[test]
@@ -3885,6 +3987,33 @@ mod tests {
             &rt,
             "return W:GetLocation():ToTable().nOffsets[4] == 50 and W:GetTransLocation():ToTable().nOffsets[3] == 100"
         ));
+    }
+
+    #[test]
+    fn document_callbacks_run_before_the_queued_world_events() {
+        use openstar_wire::{AnyMessage, ChatChannelId, ChatChannelJoined};
+        let (mut rt, _tree) = runtime();
+        let row = crate::chat::ChatChannelRow { id: 9, flags: 0x68c, name: "Zone".into(), ..Default::default() };
+        let units = Rc::new(crate::Units::new(openstar_rules::Formulas::from_rows([])).with_chat_channels(vec![row]));
+        rt.attach_units(Rc::clone(&units));
+        // As ChatLog does: the `ChatJoin` handler is registered once the document is ready.
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            A = { joins = 0 }
+            function A:OnDocumentReady() Apollo.RegisterEventHandler("ChatJoin", "OnChatJoin", self) end
+            function A:OnChatJoin(channel) self.joins = self.joins + 1 end
+            A.xml = XmlDoc.CreateFromFile("UI/Test/Test.xml")
+            A.xml:RegisterCallback("OnDocumentReady", A)
+            "#,
+        )
+        .unwrap();
+        // The channel was joined while the addons loaded.
+        let joined = ChatChannelJoined { channel: ChatChannelId { r#type: 9, id: 1 }, ..Default::default() };
+        units.apply(&AnyMessage::ChatChannelJoined(joined));
+        assert_eq!(rt.fire_unit_events(), 1);
+        assert!(eval_bool(&rt, "return A.joins == 1"));
     }
 
     #[test]

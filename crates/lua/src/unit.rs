@@ -1616,6 +1616,19 @@ impl UserData for LuaUnit {
                 _ => None,
             })
         });
+        // FUN_140658ec0: for a unit the client knows, argument 2 is an `XmlDoc` (`FUN_1404760f0`) or else a string
+        // (`luaL_checkstring`, `FUN_140475ef0`) for the unit's speech bubble; returns nothing. **PROVISIONAL:** the
+        // bubble is not drawn yet, so the text goes nowhere.
+        m.add_method("AddTextBubble", |lua, this, bubble: Value| {
+            if !units(lua).is_some_and(|u| u.get(this.0).is_some()) {
+                return Ok(());
+            }
+            let is_doc = matches!(&bubble, Value::UserData(ud) if ud.is::<crate::window::XmlDoc>());
+            if !is_doc {
+                crate::chat::check_string(lua, bubble, 2, "AddTextBubble")?;
+            }
+            Ok(())
+        });
         m.add_method("GetBasicStats", |lua, this, ()| match units(lua) {
             Some(u) => basic_stats(lua, &u, this.0),
             None => Ok(Value::Nil),

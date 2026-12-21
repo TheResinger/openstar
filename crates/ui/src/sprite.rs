@@ -207,8 +207,12 @@ pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect, hollow: bool) -> Vec<(Rect, 
 /// All loaded sheets.
 #[derive(Debug, Default)]
 pub struct SpriteLibrary {
-    /// Lower-case sheet name → lower-case sprite name → sprite.
-    sheets: HashMap<String, HashMap<String, Arc<Sprite>>>,
+    /// Lower-case sheet name → its index in `order`.
+    sheets: HashMap<String, usize>,
+    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded: a bare name is
+    /// looked up in this order, the first sheet that has it winning (FUN_140106d70 walks the sheet list so for a
+    /// composite's layers).
+    order: Vec<HashMap<String, Arc<Sprite>>>,
 }
 
 impl SpriteLibrary {
@@ -216,12 +220,22 @@ impl SpriteLibrary {
         Self::default()
     }
 
+    /// Sheet `sheet`'s sprites, a new sheet added after the others.
+    fn sheet_mut(&mut self, sheet: &str) -> &mut HashMap<String, Arc<Sprite>> {
+        let next = self.order.len();
+        let i = *self.sheets.entry(sheet.to_ascii_lowercase()).or_insert(next);
+        if i == next {
+            self.order.push(HashMap::new());
+        }
+        &mut self.order[i]
+    }
+
     pub fn sheet_count(&self) -> usize {
         self.sheets.len()
     }
 
     pub fn sprite_count(&self) -> usize {
-        self.sheets.values().map(HashMap::len).sum()
+        self.order.iter().map(HashMap::len).sum()
     }
 
     /// Parse a `<Sprites>` file as sheet `sheet`. Returns the number of
@@ -235,7 +249,7 @@ impl SpriteLibrary {
         colors: &ColorTable,
     ) -> Result<LoadedSheet, roxmltree::Error> {
         let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
-        let map = self.sheets.entry(sheet.to_ascii_lowercase()).or_default();
+        let map = self.sheet_mut(sheet);
         let mut loaded = LoadedSheet::default();
         // The buttons' states, added last so that a sprite the sheet names itself wins (PROVISIONAL).
         let mut states: Vec<Sprite> = Vec::new();
@@ -277,7 +291,12 @@ impl SpriteLibrary {
                         .filter(|c| c.has_tag_name("Layer"))
                         .filter_map(|l| l.attribute("Name"))
                         .filter(|l| !l.is_empty() && *l != name)
-                        .map(str::to_owned)
+                        // PROVISIONAL: a layer is looked up in the composite's own sheet first, then in every sheet
+                        // in load order (`get` falls back to the bare name). `CRB_ChatLogSprites` and the older
+                        // `ChatLogSprites`, which the archive lists first, both name `sprChatTabUnselectedOverlay`;
+                        // the old one is opaque black, which the client's unselected chat tab is not. How the
+                        // client orders the sheet list FUN_140106d70 walks is not confirmed.
+                        .map(|l| if l.contains(':') { l.to_owned() } else { format!("{sheet}:{l}") })
                         .collect();
                     // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
                     // does not carry it into the sprite it builds.
@@ -360,7 +379,7 @@ impl SpriteLibrary {
     /// files count (the client also globs `*.bmp` and `*.tga` for sheets in
     /// the user's Addons folder). Returns the number of sprites added.
     pub fn add_folder<'a>(&mut self, sheet: &str, folder: &Folder, files: impl IntoIterator<Item = &'a str>) -> usize {
-        let map = self.sheets.entry(sheet.to_ascii_lowercase()).or_default();
+        let map = self.sheet_mut(sheet);
         let (w, h) = (folder.width as f32, folder.height as f32);
         let mut n = 0;
         for file in files {
@@ -404,8 +423,8 @@ impl SpriteLibrary {
     /// Look up `"Sheet:Name"`; when that sprite is not found, the part after
     /// the first `:` as a bare name (FUN_140108e80: WindowTemplates.xml names
     /// `Basekit3:btnHolo_Check`, and no `Basekit3` sheet exists). A bare name
-    /// is searched in every sheet (**PROVISIONAL**: which sheet wins when two
-    /// share a name is unknown).
+    /// is searched in every sheet in load order, the first that has it
+    /// winning (**PROVISIONAL**: the client's sheet order is not confirmed).
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
         if full.is_empty() {
@@ -413,13 +432,13 @@ impl SpriteLibrary {
         }
         let bare = |name: &str| {
             let key = name.to_ascii_lowercase();
-            self.sheets.values().find_map(|m| m.get(&key).cloned())
+            self.order.iter().find_map(|m| m.get(&key).cloned())
         };
         match full.split_once(':') {
             Some((sheet, name)) => self
                 .sheets
                 .get(&sheet.to_ascii_lowercase())
-                .and_then(|m| m.get(&name.to_ascii_lowercase()).cloned())
+                .and_then(|&i| self.order[i].get(&name.to_ascii_lowercase()).cloned())
                 .or_else(|| bare(name)),
             None => bare(full),
         }

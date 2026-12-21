@@ -34,6 +34,8 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 ## Behaviour
 
 - Ignored unless the `ChatChannel.tbl` row (`FUN_1401f20e0`) has flag `0x80` `[code][table]`.
+- The number (`FUN_140407990`): the requested `unknown_20` when nonzero and it fits; then, except for Society (`17`, whose saved preference `DAT_140c7b310` is tried instead) and Custom (`18`), no number; then the lowest of `1..99` that fits. A number fits (`FUN_140407600`) when none of the six names it gives is already a slash command (`FUN_1400ec6c0`) or a Lua slash command (`FUN_1400ec7d0`); the names are the row's command, abbreviation and two alternates (`+0x24..+0x30`) and two universal commands (`+0x10` / `+0x18`), each through `FUN_140407b90`: the text formatter with the number as argument `$1`, and when that changes nothing, the text with the number appended (`%u`, `DAT_140af1064`); number `0` formats with no argument. The six names replace the channel's (`+0x78`, `+0x98`, `+0xb8`, `+0xd8`, `+0x38`, `+0x58`) `[code]`.
+- `name` goes to the channel's display name (`+0x18`, what `GetName` reads, `FUN_140691910`) for Custom; the zone name of a flag-`0x400` channel goes to `+0xf8` instead, so `GetName` keeps the row's name `[code]`.
 - If `(type, id)` is not yet in the sorted channel array (`FUN_140407590`), constructs the channel object (`FUN_140401690`), assigns its `/1..99` shortcut number (`FUN_140407990`), and fires Apollo event `ChatJoin(channel)` (`"H"`) `[code]`.
 
 ## Evidence

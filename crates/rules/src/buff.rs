@@ -128,6 +128,8 @@ pub struct EffectTiming {
     /// `Spell4Effects.effectType` (`Spell.CodeEnumSpellEffectType`): which effect class handles it, e.g. 8 / 12 /
     /// 33 / 138 damage and 10 / 118 heals (`spell-effects.md`).
     pub effect_type: u32,
+    /// `Spell4Effects.tickTime` in ms: how often a periodic effect ticks, 0 for one that does not.
+    pub tick_ms: u32,
 }
 
 impl EffectTiming {
@@ -147,7 +149,7 @@ impl EffectTimings {
     /// From a parsed `Spell4Effects.tbl`.
     pub fn from_tbl(tbl: &Tbl) -> Result<EffectTimings, Error> {
         let (id, duration, flags) = (column(tbl, "ID")?, column(tbl, "durationTime")?, column(tbl, "flags")?);
-        let kind = column(tbl, "effectType")?;
+        let (kind, tick) = (column(tbl, "effectType")?, column(tbl, "tickTime")?);
         Ok(EffectTimings {
             effects: (0..tbl.row_count)
                 .map(|r| {
@@ -155,6 +157,7 @@ impl EffectTimings {
                         duration_ms: tbl.u32(r, duration),
                         flags: tbl.u32(r, flags),
                         effect_type: tbl.u32(r, kind),
+                        tick_ms: tbl.u32(r, tick),
                     };
                     (tbl.u32(r, id), t)
                 })

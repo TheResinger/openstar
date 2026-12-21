@@ -1,7 +1,7 @@
 ---
 title: Text Formatter ("Weasel" strings)
 status: derived
-date: 2026-12-18
+date: 2026-12-20
 client_functions:
   - FUN_1400b7d60
   - FUN_1400c12b0
@@ -57,6 +57,7 @@ key and named properties. From Lua (`FUN_1400407f0`, `FUN_14050d3a0`):
 | number | count and float, no name |
 | string | the name |
 | table | `name`, `count`, `sex` (`"male"` / `"female"`), `key`, and any other string as a property |
+| table with `strLiteral` | in game only (`FUN_14050d3a0`; the pre-game `FUN_1400407f0` does not read it): a literal argument (`FUN_1404ddb40`, vtable `0x140b69170`) named by that string, and nothing else of the table counts. Its slot 1 says 0, where an ordinary argument's (`0x140b69300`) says 1, and `FUN_1400b8980` then inserts its text as it is: not formatted again and with its `{...}` notes kept. `CombatLog.lua` builds its line templates this way (`{ strLiteral = '$1n' }`) |
 | object | its name |
 | nil, boolean | none: it takes no position |
 
@@ -90,7 +91,7 @@ The letters (`FUN_1400c1980`; case does not matter):
 A plural (`FUN_1400c2830`) is the name's `{p:...}` note; else a name that ends in s stays, y becomes `ies`, and any
 other gets an `s`. An insertion drops the `{...}` notes (`FUN_1400b8980`): `Vital.tbl` 12 is
 `Suit Power{p:Suit Power}` and shows as "35 Suit Power". Inserted names and tokens are formatted themselves, seven
-levels deep at most.
+levels deep at most, except a literal argument's (section 1).
 
 ## 3. Choices: `$?x/a/b/c;` (`FUN_1400b86f0`)
 

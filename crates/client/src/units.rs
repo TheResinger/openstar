@@ -153,6 +153,7 @@ const TUTORIAL: &str = "ClientData://DB/Tutorial.tbl";
 const TUTORIAL_PAGE: &str = "ClientData://DB/TutorialPage.tbl";
 const EMOTES: &str = "ClientData://DB/Emotes.tbl";
 const CHAT_CHANNEL: &str = "ClientData://DB/ChatChannel.tbl";
+const WORD_FILTER: &str = "ClientData://DB/WordFilter.tbl";
 const REWARD_PROPERTY: &str = "ClientData://DB/RewardProperty.tbl";
 const REWARD_PROPERTY_PREMIUM_MODIFIER: &str = "ClientData://DB/RewardPropertyPremiumModifier.tbl";
 const REWARD_TRACK: &str = "ClientData://DB/RewardTrack.tbl";
@@ -286,6 +287,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut emote_universal = Vec::new();
     let mut say_command = String::new();
     let mut chat_channels = Vec::new();
+    let mut word_filter = openstar_lua::word_filter::WordFilter::default();
+    let mut chat_text: Option<openstar_lua::communicator::TextLookup> = None;
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
     let mut quest_hubs = HashMap::new();
@@ -350,6 +353,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
                 emote_universal = emote_universal_commands(fs);
+                word_filter = word_filter_rows(fs);
                 say_command = text(0x65);
                 chat_channels = chat_channel_rows(fs, &text);
                 quest_categories = quest_category_rows(fs, &text);
@@ -424,6 +428,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 // dialog reads its quest and creature texts through it too.
                 let lookup: openstar_lua::communicator::TextLookup = std::sync::Arc::new(move |id| lang.get(id));
                 communicator = communicator.with_text(std::sync::Arc::clone(&lookup));
+                // The server's system lines name any `LocalizedText` id too (0x01C6 / 0x01CA).
+                chat_text = Some(std::sync::Arc::clone(&lookup));
                 dialog.text = Some(lookup);
             }
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
@@ -553,8 +559,10 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_titles(titles.0, titles.1)
             .with_emotes(emotes)
             .with_chat_channels(chat_channels)
+            .with_word_filter(word_filter)
             .with_emote_universal_commands(emote_universal)
             .with_say_command(say_command)
+            .with_chat_text_opt(chat_text)
             .with_quest_data(
                 fs.map(|fs| openstar_lua::quest_log::QuestData {
                     categories: quest_categories,
@@ -1765,6 +1773,27 @@ fn emote_commands(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<String> 
 
 /// `Emotes.tbl`'s `universalCommand00/01` strings in row order, which the chat manager's setup (`FUN_1404050c0`)
 /// registers as slash commands with the row's command. A column the table does not have reads as empty.
+/// `WordFilter.tbl`'s English rows as the client's word filter loads them (`FUN_1403e0b60`,
+/// `openstar_lua::word_filter`).
+fn word_filter_rows(fs: &FileSystem) -> openstar_lua::word_filter::WordFilter {
+    use openstar_lua::word_filter::{WordFilter, WordFilterRow, ENGLISH};
+    let Some(t) = table(fs, WORD_FILTER) else { return WordFilter::default() };
+    let Some([word, class, language, kind]) =
+        columns(&t, WORD_FILTER, ["filter", "userTextFilterClassEnum", "languageId", "wordFilterTypeEnum"])
+    else {
+        return WordFilter::default();
+    };
+    let rows: Vec<WordFilterRow> = (0..t.row_count)
+        .map(|r| WordFilterRow {
+            word: t.str(r, word),
+            class: t.u32(r, class),
+            language: t.u32(r, language),
+            kind: t.u32(r, kind),
+        })
+        .collect();
+    WordFilter::from_rows(&rows, ENGLISH)
+}
+
 fn emote_universal_commands(fs: &FileSystem) -> Vec<[String; 2]> {
     let Some(t) = table(fs, EMOTES) else { return Vec::new() };
     let cols = ["universalCommand00", "universalCommand01"].map(|c| t.column_index(c));

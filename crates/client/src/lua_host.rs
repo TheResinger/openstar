@@ -783,6 +783,8 @@ impl LuaHost {
 /// Feed a window event to `tree`, with `keys` the modifiers held. Returns true if a window took it.
 fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_name: &dyn Fn(u32) -> String) -> bool {
     let modifiers = u32::from(keys.shift) | u32::from(keys.control) << 1 | u32::from(keys.alt) << 2;
+    // The manager reads the modifiers on each mouse message (FUN_1400e6960).
+    tree.set_meta_keys(modifiers);
     match event {
         WindowEvent::CursorMoved { position, .. } => {
             tree.mouse_move(position.x as f32, position.y as f32);
@@ -830,6 +832,11 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
             };
             if let Some(code) = code {
                 used |= tree.window_key_down(&key_name(code), code, modifiers);
+                // The character an Enter or `/` types, with nothing focused, goes to the `DefaultTarget` edit box
+                // (the chat's input), which takes the focus and the `/`.
+                if event.text.is_some() && tree.default_target_key(code) {
+                    return true;
+                }
             }
             if let Some(text) = &event.text {
                 let printable: String = text.chars().filter(|c| !c.is_control()).collect();
