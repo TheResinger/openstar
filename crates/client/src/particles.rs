@@ -519,10 +519,11 @@ impl FxModel {
     }
 
     /// Advance `sims` by `dt_ms` with the instance's sequences at `layers` (oldest first, the main one last), with
-    /// the model placed at `world`. The bones follow the main sequence alone.
+    /// the model placed at `world`. The bones, which carry the emitters, are posed from every layer as a unit's are.
     pub fn advance(&self, sims: &mut FxSims, dt_ms: f32, layers: &[Layer], world: Mat4) {
         let Some(&(time_ms, _)) = layers.last() else { return };
-        let bones = crate::scene::world_transforms(&self.model.bones, Some(time_ms as f32));
+        let poses = layers.iter().map(|&(t, w)| (t as f32, w));
+        let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
             let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);

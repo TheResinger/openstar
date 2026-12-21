@@ -3360,17 +3360,8 @@ impl Animator {
         if let Some(locals) = self.mixed_pose(elapsed_ms) {
             return self.skin(&self.compose(&locals));
         }
-        let mut layers = self.layers.iter();
-        let first = layers.next().expect("an animator always has a layer");
-        let mut locals = local_pose(&self.bones, Some(first.clip.track_time(elapsed_ms)));
-        for layer in layers {
-            let w = layer.weight(elapsed_ms);
-            if w <= 0.0 {
-                continue;
-            }
-            let pose = local_pose(&self.bones, Some(layer.clip.track_time(elapsed_ms)));
-            locals = if w >= 1.0 { pose } else { blend_pose(&locals, &pose, w) };
-        }
+        let layers = self.layers.iter().map(|l| (l.clip.track_time(elapsed_ms), l.weight(elapsed_ms)));
+        let locals = stacked_pose(&self.bones, layers).expect("an animator always has a layer");
         self.skin(&self.compose(&locals))
     }
 
@@ -3622,6 +3613,31 @@ fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
 /// samples the tracks at `t`; `None` uses each track's first key (the rest pose).
 pub(crate) fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
     compose_pose(bones, &local_pose(bones, time))
+}
+
+/// Each bone's world transform with several sequences playing: `layers` are their track times and weights, the
+/// oldest first ([`stacked_pose`]). The rest pose without layers.
+pub(crate) fn blended_world_transforms(bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>) -> Vec<Mat4> {
+    match stacked_pose(bones, layers) {
+        Some(locals) => compose_pose(bones, &locals),
+        None => world_transforms(bones, None),
+    }
+}
+
+/// The local poses of layers `(track time, weight)` stacked oldest first, each newer one blended in by its weight
+/// (`FUN_1402f1f50`; the oldest's weight is not read), before the hierarchy. `None` without layers.
+fn stacked_pose(bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>) -> Option<Vec<LocalTransform>> {
+    let mut layers = layers.into_iter();
+    let (first, _) = layers.next()?;
+    let mut locals = local_pose(bones, Some(first));
+    for (time, w) in layers {
+        if w <= 0.0 {
+            continue;
+        }
+        let pose = local_pose(bones, Some(time));
+        locals = if w >= 1.0 { pose } else { blend_pose(&locals, &pose, w) };
+    }
+    Some(locals)
 }
 
 /// One bone's local scale, rotation and translation (before its parent's).
@@ -4665,6 +4681,20 @@ mod tests {
         assert!(mid.rotation.angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_4)) < 1e-4);
         let end = blend_pose(&[a], &[b], 1.0)[0];
         assert!(end.rotation.angle_between(b.rotation) < 1e-4);
+    }
+
+    #[test]
+    fn stacked_layers_blend_each_newer_one_in_by_its_weight() {
+        let bones = animator().bones;
+        let x = |layers: &[(f32, f32)]| blended_world_transforms(&bones, layers.iter().copied())[0].w_axis.x;
+        // The idle (0) under the run (10) a quarter in, then the sit (30) half in over both.
+        assert!((x(&[(500.0, 1.0), (1500.0, 0.25)]) - 2.5).abs() < 1e-4);
+        assert!((x(&[(500.0, 1.0), (1500.0, 0.25), (4500.0, 0.5)]) - 16.25).abs() < 1e-4);
+        // The oldest's weight is not read, and a layer fully in hides the ones under it.
+        assert_eq!(x(&[(1500.0, 0.0)]), 10.0);
+        assert_eq!(x(&[(500.0, 1.0), (4500.0, 1.0)]), 30.0);
+        // No layers: the rest pose.
+        assert_eq!(x(&[]), 0.0);
     }
 
     #[test]

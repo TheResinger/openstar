@@ -192,7 +192,9 @@ Each sequence is played through the model instance's play (vtable `+0x248` of `0
 on top fades in over the ones before it over its own M3 blend time; the layers under one fully in are dropped, and past
 four the one with the least share goes (the same rules as a unit's, `docs/WORLD_LOADING.md`). The one on top played
 again with the same parameters returns at once: a replay adds no layer. So an effect blends only from its birth to its
-sequence and into its death. Its particles' animated tracks sample every layer (`spec/rules/particles.md` §4).
+sequence and into its death. Its particles' animated tracks sample every layer (`spec/rules/particles.md` §4), and
+its bones, which carry the emitters, are posed from every layer as a unit's are (local poses stacked oldest first, each
+newer one blended in by its weight, before the hierarchy: `docs/WORLD_LOADING.md`).
 
 `[unproven]`: the end of a sequence that loops is taken to come at each pass, as the replay implies, and restarts it;
 the layers under the top are held at their end.
