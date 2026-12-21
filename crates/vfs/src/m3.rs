@@ -18,6 +18,8 @@ use std::convert::TryInto;
 
 mod collision;
 pub use collision::{CollisionMesh, CollisionNode, CollisionTree};
+mod particle;
+pub use particle::{Curve, Effect, Emitter, ShapeParams, Track, NO_TEXTURE};
 
 /// A decoded M3 model: one shared vertex/index buffer carved into submeshes,
 /// each pointing at a material, each material pointing at textures by path.
@@ -69,6 +71,8 @@ pub struct Model {
     /// The collision meshes' bounds (header `0x4B0` / `0x4C0`, model space).
     pub collision_min: [f32; 3],
     pub collision_max: [f32; 3],
+    /// The particle emitters and ribbons (header slot `0x2F8`, `spec/rules/particles.md`).
+    pub effects: Vec<Effect>,
 }
 
 /// One texture-coordinate animation (header slot `0x1E0`, 152-byte records).
@@ -745,6 +749,11 @@ impl Model {
             collision,
             collision_min,
             collision_max,
+            // Not needed to draw the mesh: a bad table is dropped.
+            effects: particle::read_effects(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: particle effects unreadable: {e}");
+                Vec::new()
+            }),
         })
     }
 

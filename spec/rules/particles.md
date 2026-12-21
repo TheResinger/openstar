@@ -34,6 +34,14 @@ client_functions:
   - FUN_140315e40
   - FUN_140318930
   - FUN_140318a40
+  - FUN_14030ef10
+  - FUN_14030b3e0
+  - FUN_14030b4a0
+  - FUN_14030b5c0
+  - FUN_14030b740
+  - FUN_14030b7c0
+  - FUN_140318430
+  - FUN_1401b2ce0
 ---
 
 # M3 Particle Emitters and Ribbons
@@ -125,7 +133,7 @@ current values (`FUN_1403146b0`) before it spawns.
 | `+0x08` | `u16` | **spawn shape** (§6) |
 | `+0x0A` | `u16` | flags: 1 = spread a burst evenly over the shape (lines and discs) instead of at random; 2 = mesh spawning tests a bounding box; 4 = mesh spawning is limited to the geosets in `+0x0C..+0x18` |
 | `+0x0C..+0x18` | 4 × `u32` | geoset keys for flag 4 |
-| `+0x08..+0x5F` | | the shape's parameter sub-block (`FUN_14030ba20`), optional offsets (`-1` = none) at `+0x28`, `+0x30`, `+0x38`, `+0x40`, `+0x48`, `+0x50`, `+0x58`; each shape reads its own (§6) |
+| `+0x20..+0x67` | `i64` × 9 | the shape's parameter sub-blocks (`FUN_14030ba20`, below); each shape reads its own (§6) |
 | `+0x290`, `+0x7E0`, `+0x7F0..+0x7F8`, `+0x800` | `f32` | pixel shader constants (§9.3) used by variants not traced |
 | `+0x804` | `u16` | **rotation**: 0 = spin about the view axis only; 1, 2 = rotate about all three axes (§9.2) |
 | `+0x808..+0x84C` | 9 × (`f32` min, `f32` max) | **rotation ranges** (§9.1): angle, speed, acceleration for the Z axis (`+0x808`, `+0x810`, `+0x818`), X (`+0x820`, `+0x828`, `+0x830`) and Y (`+0x838`, `+0x840`, `+0x848`). Samples: angle `0..2π`, speed `±0.87` rad/s |
@@ -148,6 +156,27 @@ current values (`FUN_1403146b0`) before it spawns.
 | `+0xEA4` / `+0xEA8`, `+0xEAC` / `+0xEB0` | `u32` | kind 2's re-spawn interval ranges (§7.4) |
 | `+0xEB8` | `u32` count, `+0xEC0` `i64` offset of that many `u16` | `[unproven]` |
 | `+0xEC8` | `u32` | flags, below |
+
+The shape's sub-blocks are optional offsets (`-1` = none), measured like the block's tracks from `block + 0xED0`.
+Each sub-block's own tracks are measured from its end, rounded up to 16 bytes. Every track in them has 2-byte values,
+read as `f16`.
+
+| Offset | Size | Contents | Read by |
+|---|---|---|---|
+| `+0x20` | 1 | one byte, `[unproven]` | |
+| `+0x28` | `0x18` | one track (`FUN_14030ef10`) | shape 1 |
+| `+0x30` | `0x10` | `u32` count, `i64` offset of that many 12-byte elements `[unproven]` | none in the data |
+| `+0x38` | `0x30` | 2 tracks (`FUN_14030b3e0`) | shape 3 |
+| `+0x40` | `0x48` | 3 tracks (`FUN_14030b4a0`) | shape 4 |
+| `+0x48` | `0x60` | 4 tracks (`FUN_14030b5c0`) | shape 5 |
+| `+0x50` | `0x30` | 2 tracks (`FUN_14030b3e0`) | shape 6 |
+| `+0x58` | `0x40` | `u32` count and `i64` offset of 12-byte elements, then 2 tracks (`FUN_14030b740`) `[unproven]` | none in the data |
+| `+0x60` | `0x90` | 6 tracks (`FUN_14030b7c0`) | shapes 8..11 |
+
+The "read by" column is from the data `[data]`: across the 40,945 effects in the 5,004 shipped models that have any,
+each emitter fills only its shape's sub-block (shape 0 and 12 none). Shapes 0, 1, 3, 4, 5, 6, 8, 9, 10, 11 and 12 occur;
+2 and 7 do not. 2,571 effects are ribbons (record type 1, a ribbon block and no emitter); of the emitters, 37,379 are
+kind 0, 881 kind 1 and 114 kind 2.
 
 `+0xEC8` flags: `0x1` particles fly at the **target point**; `0x2` the target point is the track `+0x278` (otherwise the
 emitter's origin); `0x4` lit particles take a spherical normal from the target point (otherwise one facing the
@@ -179,7 +208,7 @@ particle.
 | `+0x230` / `+0x248` | `f16` | `+0x350` / `+0x360` | **size**, min / max (one draw per particle) |
 | `+0x260` | `u32` | `+0x260` | **maximum live particles** (capped at 1024) |
 | `+0x278` | 3×`f32` | `+0x370` | target point, in the emitter's frame (flag `+0xEC8 & 2`) |
-| `+0x960` | | `+0x488` | `[unproven]` |
+| `+0x960` | 2 bytes | `+0x488` | `[unproven]` |
 
 ### 5.2 Curves over a particle's life
 
@@ -195,7 +224,7 @@ frame. A curve is evaluated piecewise linearly over the points it has (`FUN_1403
 | `+0x400` | `+0x408`, `u8` | `+0x480` | **opacity** |
 | `+0x4F8` | `+0x500`, `f16` | `+0x578` | **size** multiplier (the bounds use max(this) × max size) |
 | `+0x5F0` | `+0x5F8`, `f16` | `+0x670` | **speed** multiplier (§7.3) |
-| `+0x6E8` | `+0x6F0`, 2 × `f32` | `+0x768` | the quad's **pivot** in UV (`FUN_140318a40`); `(0.5, 0.5)`, the centre, without `+0xEC8 & 8` |
+| `+0x6E8` | `+0x6F0`, 2 × `f16` (`FUN_140318430` widens them with `FUN_1401b2ce0`) | `+0x768` | the quad's **pivot** in UV (`FUN_140318a40`); `(0.5, 0.5)`, the centre, without `+0xEC8 & 8` |
 | `+0x86C` | `+0x870`, `f16` | `+0x8E8` | the **stretch** of velocity-aligned quads (`+0xEC8 & 0x80`) |
 | `+0xD78` | `+0xD80`, `f16` | `+0xDF8` | sent to the vertex shader (`.w` beside the pivot), `[unproven]` use; read with `+0x998 == 2` |
 | `+0x99C`, `+0xA90`, `+0xB88`, `+0xC80` | `+0x9A0`, `+0xA98`, `+0xB90`, `+0xC88`, `f16` | `+0xA18`, `+0xB10`, `+0xC08`, `+0xD00` | `[unproven]`; read with `+0x998 == 2` |

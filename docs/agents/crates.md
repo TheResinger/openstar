@@ -13,7 +13,7 @@ TCP connections: STS auth (`sts`, port 6600), and the realm (23115) and world co
 
 ## `openstar-vfs` (`crates/vfs`)
 
-Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers).
+Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation, collision, and the particle effects: emitter blocks, their tracks, life curves and spawn shapes, in `m3/particle.rs`), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers).
 
 ## `openstar-ui` (`crates/ui`)
 
