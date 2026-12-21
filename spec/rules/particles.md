@@ -43,6 +43,12 @@ client_functions:
   - FUN_140318430
   - FUN_1401b2ce0
   - FUN_140318b80
+  - FUN_140318f60
+  - FUN_140319530
+  - FUN_1403180d0
+  - FUN_1403181e0
+  - FUN_140319150
+  - FUN_140307830
   - FUN_1403091c0
   - FUN_140317ec0
   - FUN_1401c9770
@@ -143,8 +149,8 @@ state `+0x08`, `+0x20`, `+0x38`, `+0x50`, the main one last):
   `FUN_140318b80`): the intensity (§3), the scalar tracks of §5.1, the spawn shapes' parameters (§6) and the curves'
   `f16` point values (§5.2); three (`FUN_1403180d0`, `0x140b64220` → `FUN_140318f60`): the emit direction, extra
   velocity and acceleration; two (`FUN_140318430`, `0x140b64248` → `FUN_140319530`): the pivot curve's points. The
-  three- and two-part ones mix each part the same way. The target point (`+0x278`, three `f32`, `FUN_1403181e0`) has
-  an animator not traced `[unproven]`.
+  three- and two-part ones mix each part the same way. The target point (`+0x278`, three `f32`, `FUN_1403181e0`,
+  `0x140b64218` → `FUN_140319150`, sampler `FUN_140307830`: linear, the end keys held) blends the same way.
 - **Integer tracks** (`u8`: `FUN_140319720` / `FUN_14030a400`; `u32`: `FUN_140319a60` / `FUN_140319d10`): **stepped**,
   the value of the last key at or before the time (the first key's before it), and only the main sequence's sample is
   kept: the burst, interval, lifetime and maximum (§5.1), the on switch (§3 `+0x50`), and the curves' `u8` positions,

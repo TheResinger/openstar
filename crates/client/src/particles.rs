@@ -624,8 +624,8 @@ struct Params {
 }
 
 impl Params {
-    /// The half-float tracks blended over the sequences `at`, the integer ones and the target point (three `f32`s,
-    /// whose animator is not traced) at the main one's time.
+    /// The half-float tracks and the target point (three `f32`s, `FUN_140319150`) blended over the sequences `at`,
+    /// the integer ones at the main one's time.
     fn sample(e: &Emitter, at: At) -> Params {
         let t = at.main;
         let f = |track: &Track<f32>| at.f32(track);
@@ -661,7 +661,7 @@ impl Params {
             radial_cone: pair(&e.radial_cone),
             radial_speed: f(&e.radial_speed),
             size: pair(&e.size),
-            target: Vec3::from(sample_vec3(&e.target, t)),
+            target: v3(&e.target),
             shape,
         }
     }
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn half_float_tracks_blend_over_the_sequences_and_integer_ones_keep_the_main() {
+    fn float_tracks_blend_over_the_sequences_and_integer_ones_keep_the_main() {
         let mut e = Emitter::default();
         e.speed = vec![(100, 1.0), (300, 3.0)];
         e.direction = vec![(100, [0.0, 1.0, 0.0]), (300, [1.0, 0.0, 0.0])];
@@ -1083,7 +1083,7 @@ mod tests {
         assert_eq!(p.speed, 2.0);
         assert_eq!(p.direction, Vec3::new(0.5, 0.5, 0.0));
         assert_eq!(p.burst[0], 5);
-        assert_eq!(p.target, Vec3::new(4.0, 0.0, 0.0));
+        assert_eq!(p.target, Vec3::new(2.0, 0.0, 0.0));
         // A curve's half-float values blend; its byte positions, and the byte opacity's values, do not.
         let mut c = Curve { points: 1, ..Curve::default() };
         c.values[0] = vec![(100, 1.0), (300, 3.0)];
