@@ -1144,9 +1144,10 @@ pub struct EffectSubmesh {
 
 impl StateValue {
     /// The instance's own state the records without a parent build on (instance `+0x190`): its colour and frame
-    /// parameters, white, opaque and shown for an effect. **PROVISIONAL**: `[9]` comes from the instance's `+0xcc`
-    /// and the frame's parameters, not traced to their values; 0 here.
-    /// The rim and its exponent start at 0 too (the frame's parameters 16..20, **PROVISIONAL** likewise).
+    /// parameters, white, opaque and shown for an effect. A model of its own takes the frame parameters of the static
+    /// block `DAT_140dc0cf0` (`FUN_140300dd0`: `[9]`, the rim and its exponent 0) over the constructor's instance
+    /// values (`FUN_1402f22e0`: `+0xcc` 0, `+0xc8` 1, colour 1, add 0), which is this. A model held at an attachment
+    /// point takes its parent's state on that point's bone instead (bone `+0x06`, `FUN_140305b60`): not applied here.
     pub const DEFAULT: StateValue = StateValue {
         colour: glam::Vec4::ONE,
         add: glam::Vec4::ZERO,

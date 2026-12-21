@@ -520,6 +520,7 @@ mod tests {
             name_hash: 0,
             parent,
             flags: 0,
+            render_state: 0,
             scale: Vec::new(),
             scale_divisor: Vec::new(),
             translation: Vec::new(),

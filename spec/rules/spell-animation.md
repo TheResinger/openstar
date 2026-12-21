@@ -52,6 +52,12 @@ client_functions:
   - FUN_1403069d0
   - FUN_140310f70
   - FUN_1403283c0
+  - FUN_140300dd0
+  - FUN_140305b60
+  - FUN_1402f22e0
+  - FUN_1402fb4e0
+  - FUN_1402fb7e0
+  - FUN_14031bca0
 ---
 
 # Spell animations
@@ -342,7 +348,8 @@ Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `la
 
 **PROVISIONAL**, not applied yet:
 - the distortion pass and the deferred values;
-- `[9]` and the rim start at 0 (the frame's parameters 9 and 16..20 are not traced);
+- an effect held at an attachment point does not take its parent's bone state (below): it starts from the
+  standalone defaults;
 - a record whose parent comes after it reads the instance's state, not the previous frame's value.
 
 `[data]` Of the 2343 effect models with a mesh among those the type 5 rows name, 238 carry an added colour on a
@@ -350,6 +357,23 @@ submesh that is not additive (`Ice_Slab_01_BLU`'s crystals among them). Most rec
 default, white at alpha 0, so no rim. Only `Explosion_MeteorStrike_01` has a rim strength: white at 255 on records 2
 and 4. Record 2 takes exponent 1 from its parent, a fresnel edge on the falling meteor; record 4's exponent is 0, so
 its rim covers only the faces turned away.
+
+**The frame parameters.** `[code]` Three callers hand `FUN_140300fd0` its parameters:
+- `FUN_140300dd0`, for a model of its own (and one flagged at `+0x4c8`), passes the static block `DAT_140dc0cf0`,
+  filled once: colour `[0..3]` = 1, add `[4..7]` = (0, 0, 0, 1), `[8]` = 1, `[9]` = 0, `[10]` = 1, `[11]` = 1,
+  `[12]` = 0, shown (`+0x34` = 1), `[15]` = 0, rim `[16..19]` = 0, exponent `[20]` = 0. The instance's constructor
+  (`FUN_1402f22e0`) sets `+0xc8` = 1, `+0xcc` = 0, `+0xd0` = `+0xd4` = 1, colour `+0xe0` = 1, add `+0xf0` = 0 and no
+  tint (`+0x110` = 0). So a standalone effect starts with no distortion, no rim and exponent 0.
+- `FUN_140305b60`, for a model attached to another (parent `+0x4c0`): attached without a point (`FUN_1402fb7e0`
+  clears `+0x4b0` / `+0x4b8`) it passes the parent's own state `+0x190`; attached at a point (`FUN_1402fb4e0` keeps
+  the point's id at `+0x4b0` and its record at `+0x4b8`) it passes the parent's evaluated state of that point's bone,
+  the record named by the bone's `+0x06`. An effect held on a unit thus fades, tints, hides and rims with that bone.
+- `FUN_14031bca0`, for models a particle emitter spawns, passes the emitter's own state.
+
+`[data]` The unit models' bone states are mostly pass-through: `Human_M` has 25 records and `Aurin_F` 24, with only
+visibility and `[12]` tracks. Of 735 models under `Art/Creature` and `Art/Character`, five carry a rim strength on a
+bone's state (`Pet_Moodie` exponent 0.5, `Pet_Hand` 0, `Pet_Yeti` 1, `Osun_F` 0.5, `WindElemental` 0.2), seven more
+only an exponent of 1 (`Grund` and six pets), and none a distortion.
 
 `[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc

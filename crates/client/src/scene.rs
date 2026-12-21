@@ -4718,6 +4718,7 @@ mod tests {
             name_hash: 0,
             parent: None,
             flags: 0,
+            render_state: 0,
             scale: Vec::new(),
             scale_divisor: Vec::new(),
             translation: [(0, 0.0), (999, 0.0), (1000, 10.0), (2000, 10.0), (3000, 20.0), (3500, 20.0), (4000, 30.0), (5000, 30.0)]

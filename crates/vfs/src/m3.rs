@@ -177,6 +177,9 @@ pub struct Bone {
     pub parent: Option<usize>,
     /// Bone behaviour flags (billboard / inheritance; see the M3 bone flags).
     pub flags: u16,
+    /// Record `+0x06`: the render state ([`Model::render_states`]) it takes. A model attached at an attachment point
+    /// on this bone builds its own states over that one (`FUN_140305b60`, `spec/rules/spell-animation.md` §5.1).
+    pub render_state: u16,
     /// Scale keyframes `(time_ms, [x, y, z])`, in key-time order (empty = unit).
     pub scale: Vec<(u32, [f32; 3])>,
     /// Scale-divisor keyframes `(time_ms, [x, y, z])`: the scale is divided by
@@ -655,6 +658,7 @@ const ANIMATION_RECORD_SIZE: usize = 112;
 const BONE_ID: usize = 0x00;
 const BONE_FLAGS: usize = 0x02;
 const BONE_PARENT: usize = 0x04;
+const BONE_RENDER_STATE: usize = 0x06;
 const BONE_NAME_HASH: usize = 0x08;
 const BONE_SCALE_TRACK: usize = 0x10;
 const BONE_SCALE_DIVISOR_TRACK: usize = 0x40;
@@ -1149,6 +1153,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
             name_hash: u32_at(bytes, r + BONE_NAME_HASH)?,
             parent,
             flags,
+            render_state: u16_at(bytes, r + BONE_RENDER_STATE)?,
             scale,
             scale_divisor,
             translation,

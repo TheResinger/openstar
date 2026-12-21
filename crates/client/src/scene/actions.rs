@@ -454,7 +454,7 @@ mod tests {
         let keys = [(0, 0.0), (1000, 0.0), (1001, 10.0), (2000, 10.0), (2001, 20.0), (2500, 20.0), (2501, 30.0),
             (3000, 30.0), (3001, 40.0), (3200, 40.0), (3201, 50.0), (3600, 50.0)];
         let bone = |id, parent| Bone {
-            id, parent, name_hash: 0, flags: 0, scale: Vec::new(), scale_divisor: Vec::new(),
+            id, parent, name_hash: 0, flags: 0, render_state: 0, scale: Vec::new(), scale_divisor: Vec::new(),
             translation: keys.map(|(t, x)| (t, [x, 0.0, 0.0])).to_vec(),
             rotation: Vec::new(),
             bind: Mat4::IDENTITY.to_cols_array(),
