@@ -26,6 +26,7 @@ mod loader;
 mod lua_host;
 mod natives_todo;
 mod options_ui;
+mod particles;
 mod play;
 mod post;
 mod renderer;
@@ -998,6 +999,14 @@ fn main() -> anyhow::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
         let arg = |k: usize, default: u32| args.get(i + k).and_then(|s| s.parse().ok()).unwrap_or(default);
         return dump_backdrop(&data_cfg, arg(1, 1), arg(2, 0), arg(3, 167));
+    }
+    // Dev tool: `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at the origin and prints
+    // their live counts and boxes (`particles.rs`), offline.
+    if let Some(i) = args.iter().position(|a| a == "--dump-particles") {
+        let Some(path) = args.get(i + 1) else { anyhow::bail!("usage: --dump-particles <m3 path> [<seconds>]") };
+        let seconds = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(2.0);
+        let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
+        return particles::dump(&fs, path, seconds);
     }
     // Dev tool: `--gen-natives-todo <out.md>` writes the library natives roadmap (`natives_todo.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--gen-natives-todo") {

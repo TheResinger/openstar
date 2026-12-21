@@ -42,6 +42,12 @@ client_functions:
   - FUN_14030b7c0
   - FUN_140318430
   - FUN_1401b2ce0
+  - FUN_140318b80
+  - FUN_1403091c0
+  - FUN_140319720
+  - FUN_14030a400
+  - FUN_140319a60
+  - FUN_140319d10
 ---
 
 # M3 Particle Emitters and Ribbons
@@ -123,6 +129,19 @@ the code that reads it gives the type:
 A track with one key is a constant. One with more keys gets an animator object that the instance evaluates each frame
 (`FUN_14032fe20`) at the model's animation time, writing the value into the emitter object; the emitter reads the
 current values (`FUN_1403146b0`) before it spawns.
+
+The animators sample a track at the times of the instance's playing sequences (up to four, the instance's animation
+state `+0x08`, `+0x20`, `+0x38`, `+0x50`, the main one last):
+
+- **Half-float tracks** (`FUN_140318b80`, sampler `FUN_1403091c0`): linear between the two keys around the time; the
+  first key's value before the first key, the last key's after the last; 0 without keys. Each further sequence's sample
+  is mixed in by that sequence's weight (`+0x0C`, `+0x24`, `+0x3C`): `v = s + (v − s) × (1 − w)`.
+- **Integer tracks** (`u8`: `FUN_140319720` / `FUN_14030a400`; `u32`: `FUN_140319a60` / `FUN_140319d10`): **stepped**,
+  the value of the last key at or before the time (the first key's before it), and only the main sequence's sample is
+  kept. The `u16` tracks' sampler is not traced `[unproven]`.
+
+The tracks of a model's effects are keyed on its sequences' windows of the animation timeline: the samples' switches
+are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 
 ## 5. Particle emitter block (`0xED0` bytes, `FUN_14030bcc0`)
 
@@ -216,7 +235,9 @@ The rest of the block is curves of up to **five points**. Each starts with a `u1
 value tracks, then five `u8` position tracks (`0` = birth, `255` = death; samples `0, 128, 255, …`). Each point's value
 and position is itself a track, so a curve can change over the emitter's timeline. `FUN_140313c20` reads them each
 frame. A curve is evaluated piecewise linearly over the points it has (`FUN_140318840`), at the particle's age
-`(total life − remaining) / total life`; past the last point it holds the last value.
+`(total life − remaining) / total life`. Before the second point it follows the first segment and from the last point on
+the last segment, extended (not held); a segment whose two positions are equal gives its later point's value at the
+end and its earlier one elsewhere. One point is a constant.
 
 | Count | Values | Positions | Meaning |
 |---|---|---|---|
@@ -239,15 +260,19 @@ matrix then takes it to world space.
 | Shape | Parameters | Position |
 |---|---|---|
 | 0 | | the origin |
-| 1 | `+0x28`: length `p0` | on the X axis, `rand(0, p0)` (or stepped evenly, flag 1) |
-| 3 | `+0x38`: `p0`, `p1` | in the XZ rectangle `p0 × p1` |
-| 4 | `+0x40`: `p0`, `p1`, `p2` | in the box `p0 × p1 × p2` |
-| 5 | `+0x48`: 4 tracks | on the XZ disc: radius `rand(r0, r1)`, angle `rand(a0, a1)`, `(cos a · r, 0, sin a · r)` (stepped evenly with flag 1) |
+| 1 | `+0x28`: length `p0` | on the X axis, `rand(−p0/2, p0/2)`; stepped (flag 1), particle *i* of *n* at `j − p0/2 + i·p0/n` |
+| 3 | `+0x38`: `p0`, `p1` | in the XZ rectangle `p0 × p1` centred on the origin |
+| 4 | `+0x40`: `p0`, `p1`, `p2` | in the box `p0 × p1 × p2` centred on the origin |
+| 5 | `+0x48`: `r0`, `r1`, `a0`, `a1` | on the XZ disc: radius `rand(r0, r1)`, angle `rand(a0, a1)`, `(cos a · r, 0, sin a · r)`; stepped, one radius for the burst and angle `a0 + j + (a1 − a0)·i/n` |
 | 6 | `+0x50` | in a sphere: a random direction (each component `rand(−1, 1)`, drawn again until non-zero, normalised) × `rand(p0, p1)` |
 | 8, 10 | `+0x60` | on the surface of the own (8) or parent (10) model's mesh, triangles weighted by area |
 | 9, 11 | `+0x60` | at the own (9) or parent (11) model's vertices |
 | 12 | | along the path through the parent's attachment points (the list at `DAT_140af1508`) |
 | 2, 7, other | | nothing spawns |
+
+A stepped burst (flag 1) draws its jitter `j` once for the burst (object `+0x3D4` / `+0x3D8`, `FUN_140314d80`): shape 1
+`j = rand(0, p0/n)`; shape 5 the radius `rand(r0, r1)` and `j = rand(0, (a1 − a0)/n)`. Kind 2 then replaces the
+position with three random draws `[unproven]` ranges.
 
 ## 7. Simulation (the CPU emitter)
 
@@ -255,15 +280,25 @@ matrix then takes it to world space.
 
 `dt` is the frame time in ms, clamped to 100.
 
-1. While the `+0x50` switch is on, an accumulator gains `dt / randi(interval)`, scaled by the LOD and the particle
-   quality setting (tables at `DAT_140c42510..DAT_140c42610`, `[unproven]` values).
-2. Each whole unit spawns `randi(burst)` particles, so that live particles stay at most `min(max particles, 1024)`.
+First the live particles are stepped (§7.3), from the last; one whose life is then below 1 is replaced by the last.
+Then, when the `+0x50` switch is on:
+
+1. If it was off last frame, the accumulator (object `+0x420`) is raised to at least 1, so a switch turning on spawns
+   at once. A switch with one key is set when the object is made and never counts as turning on.
+2. The interval is drawn, `randi(interval)`; when that is below 1 it is 1, otherwise the client draws it again. The
+   accumulator gains `dt / interval`, scaled by the LOD and the particle quality setting (tables at
+   `DAT_140c42510..DAT_140c42610`, `[unproven]` values).
+3. Its whole part `w` is taken off, and `randi(burst) × w` particles spawn, cut so that live particles stay at most
+   `min(max particles, 1024)`. A spawn budget at object `+0x178` (`-1` = none) stops the burst when it runs out
+   `[unproven]` source.
+4. The spawns are spread along the path the bone moved since the last frame: particle *i* of *n* is placed
+   `(previous origin − origin) / n × (n − i − 1)` back from where the shape puts it.
 3. A particle (`0x1C` bytes, the object's array at `+0x460`):
 
 | Offset | Type | Contents |
 |---|---|---|
 | `+0x00` | 3 × `f32` | position (world) |
-| `+0x0C` | 3 × `f16` | velocity (`FUN_1401c9800` packs it) |
+| `+0x0C` | 3 × `f16` | velocity (`FUN_1401c9800` packs it at birth and again every step, so it keeps only half precision) |
 | `+0x12` | `f16` | padding of the velocity's fourth half (the vertex stream reads `+0x0C` as four halves) |
 | `+0x14` | `i16` | remaining life, ms |
 | `+0x16` | `i16` | total life, ms (`randi(lifetime)`) |
@@ -314,6 +349,10 @@ With `t = dt / 1000` and `age` as in §5.2:
    (`old × new ≤ 0`, as the code reads; `[unproven]` why against 0 rather than the target) or is within `+0x854` of the
    target point's; when it has arrived on every axis on, its life is set to 0.
 7. `remaining life −= dt`. A particle at 0 or below is removed (the last particle takes its slot).
+
+The arrived-axis count of step 6 is compared with the emitter's vtable `+0x80` `[unproven]`, presumably the number of
+kill axes on. The follow term's emitter motion is the object's `+0x120`; with mode 2 the object's `+0xC0` is taken off
+it `[unproven]` both.
 
 ### 7.4 Environment particles (kind 2)
 
