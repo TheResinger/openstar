@@ -104,15 +104,16 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 ## Not done yet
 
-- **Interacting with the world.** Clicking a unit only targets it: talking to
-  NPCs, opening objects and looting from the world are not built. Nor are
-  mounting, sitting, dodging and dashing
+- **Interacting with the world**, in part. A click or the Interact key talks to
+  NPCs, opens their windows, uses objects and asks for loot, but only from close
+  by: the character does not walk to a unit out of reach. Settler and Soldier
+  builds, mounting, dodging and dashing are not built
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
 - **In-game UI.** The addons load and draw, but much of the state behind them
   only fills in as the server sends it, and some natives are partial.
 - **Character create, delete and rename**, and realm selection.
-- **Most gameplay requests.** 80 of the 386 client→server messages are
-  implemented, and 4 in part
+- **Most gameplay requests.** 101 of the 386 client→server messages are
+  implemented, and 5 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound in the world.** Music, zone ambience, the UI's sounds, the units' spells,
   steps and battle cries play. Voices, reverb and water do not yet.

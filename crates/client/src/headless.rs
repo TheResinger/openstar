@@ -172,6 +172,8 @@ commands:
   approach [<m>]        walk to within <m> metres (default 3) of our target
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
+  interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
+                        ...); list what the units nearby offer; end the open interaction
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
@@ -857,6 +859,30 @@ impl Session {
                     None => println!("no target, or its position is unknown; see `target`"),
                 }
             }
+            "interact" => match rest {
+                "" => {
+                    println!("interact target: {}", self.fmt_target(self.units.interact_target()));
+                    self.units.interact(true);
+                    self.print_interaction();
+                }
+                "list" => self.print_activations(),
+                "end" => {
+                    let (unit, _) = self.units.interaction();
+                    if unit != 0 {
+                        self.units.end_interaction();
+                    }
+                    self.print_interaction();
+                }
+                s => match parse_unit_id(s) {
+                    Some(id) => {
+                        let row = self.units.primary_activation(id);
+                        let done = self.units.act_on(id);
+                        println!("{} {:?}: {}", row.id, row.name, if done { "done" } else { "refused" });
+                        self.print_interaction();
+                    }
+                    None => println!("usage: interact [<id>|list|end]"),
+                },
+            },
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
@@ -1184,6 +1210,28 @@ impl Session {
             .collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
         near
+    }
+
+    /// The player's open interaction.
+    fn print_interaction(&self) {
+        match self.units.interaction() {
+            (0, _) => println!("no interaction"),
+            (unit, kind) => println!("interaction {kind:#04x} with {}", self.fmt_target(unit)),
+        }
+    }
+
+    /// The units that offer something, nearest first, with their activation rows.
+    fn print_activations(&self) {
+        let mut near: Vec<_> = self.positions.iter().map(|(&id, &at)| (id, dist(at, self.position))).collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (id, distance) in near {
+            let rows = self.units.activation_rows(id);
+            if rows.is_empty() {
+                continue;
+            }
+            let rows: Vec<String> = rows.iter().map(|r| format!("{} {}", r.id, r.name)).collect();
+            println!("  {distance:6.1} m  {}: {}", self.fmt_target(id), rows.join(", "));
+        }
     }
 
     /// `units near`: the nearest units with health.

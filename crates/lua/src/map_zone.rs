@@ -468,6 +468,14 @@ impl Units {
         self.unit_positions.borrow().get(&unit).copied()
     }
 
+    /// The other units within `range` metres of `at`, with where they are.
+    pub(crate) fn positions_near(&self, at: [f32; 3], range: f32) -> Vec<(u32, [f32; 3])> {
+        let player = self.player();
+        let near = |p: &[f32; 3]| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f32>() <= range * range;
+        let all = self.unit_positions.borrow();
+        all.iter().filter(|(&u, p)| Some(u) != player && near(p)).map(|(&u, &p)| (u, p)).collect()
+    }
+
     /// Whether `hex` of `zone` is explored (slot `0x88`), with the bitmap the server sent.
     pub(crate) fn hex_explored(&self, zone: &MapZoneRow, hex: (i32, i32)) -> bool {
         let known = self.zone_exploration.borrow();

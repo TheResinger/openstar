@@ -58,6 +58,19 @@ DONE = {
     0x082F,  # SummonVanityPet
     0x0830,  # ReportBug (GameLib.ReportBug)
     0x0105,  # GalacticArchiveSetViewed
+    0x0103,  # GalacticArchiveUnlockRequest (acting on a unit with an archive article)
+    0x07EA,  # SetInteraction (interacting with a service or talk unit, and ending it)
+    0x0097,  # ActivateTarget (interacting with a unit that has an activation spell)
+    0x0098,  # ActivateUnit (binding at a transmat terminal)
+    0x00B3,  # ActivateUnitNoSpell
+    0x00E3,  # DefaultAttack (HeldKeyReport)
+    0x00E4,  # TargetPlayerResurrectCast (interacting with a dead friendly player)
+    0x014E,  # CorpseLootInteractRequest (chairs)
+    0x014F,  # LootRequest (interacting with a corpse, collectible or drop)
+    0x01B0,  # VehicleBoardRequest
+    0x00FF,  # TaxiTravel (Unit:PurchaseFlightPath / TakeShuttle)
+    0x00D7,  # ConvertResource (Unit:ConvertResource)
+    0x0356,  # DialogOpened
     0x0364,  # QuestTrack
     0x035A,  # QuestAbandon (Quest:Abandon, QuestLib.AbandonAllPvPQuests)
     0x00B6,  # BankQuickMoveRequest (BagWindow right click)

@@ -285,6 +285,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut housing_tables = openstar_lua::housing::HousingTables::default();
     let mut hazards = Vec::new();
     let mut unit_tooltips = openstar_lua::unit_tooltip::UnitTooltipTables::default();
+    let mut activations = openstar_lua::activation::ActivationTables::default();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
     let mut generic_unlocks = openstar_lua::generic_unlock::GenericUnlocks::default();
@@ -384,6 +385,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 crafting = Some(crafting_tables(fs, &text));
                 reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
+                activations = activation_tables(fs, creature2.as_ref(), &text);
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
@@ -560,6 +562,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_housing_tables(housing_tables)
             .with_target_markers(fs.map(target_markers).unwrap_or_default())
             .with_pvp_rating_floors(pvp_rating_floors)
+    });
+    let units = stage(units, move |u| {
+        u.with_activation_tables(activations).with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -849,12 +854,13 @@ fn city_direction_rows(
 ) -> HashMap<u32, openstar_lua::world_state::CityDirectionRow> {
     const CITY_DIRECTION: &str = "ClientData://DB/CityDirection.tbl";
     let Some(t) = table(fs, CITY_DIRECTION) else { return HashMap::new() };
-    let cols = ["ID", "localizedTextIdName", "worldZoneId"];
-    let Some([id, name, zone]) = columns(&t, CITY_DIRECTION, cols) else { return HashMap::new() };
+    let cols = ["ID", "cityDirectionTypeEnum", "localizedTextIdName", "worldZoneId"];
+    let Some([id, kind, name, zone]) = columns(&t, CITY_DIRECTION, cols) else { return HashMap::new() };
     let Some(locs) = numbered_columns::<4>(&t, CITY_DIRECTION, "worldLocation2Id") else { return HashMap::new() };
     (0..t.row_count)
         .map(|r| {
             let row = openstar_lua::world_state::CityDirectionRow {
+                kind: t.u32(r, kind),
                 name: text(t.u32(r, name)),
                 zone: t.u32(r, zone),
                 locations: locs.map(|c| t.u32(r, c)),
@@ -2051,8 +2057,9 @@ fn archive_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua
             "localizedTextIdTitle",
             "worldZoneId",
             "characterTitleIdReward",
+            "archiveArticleFlags",
         ];
-        if let (Some([id, creature, icon, title, zone, reward]), Some(entries), Some(texts), Some(cats)) = (
+        if let (Some([id, creature, icon, title, zone, reward, flags]), Some(entries), Some(texts), Some(cats)) = (
             columns(&t, ARCHIVE_ARTICLE, cols),
             columns(&t, ARCHIVE_ARTICLE, entry_names.each_ref().map(String::as_str)),
             columns(&t, ARCHIVE_ARTICLE, text_names.each_ref().map(String::as_str)),
@@ -2069,6 +2076,7 @@ fn archive_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua
                         categories: cats.map(|c| t.u32(r, c)),
                         world_zone: t.u32(r, zone),
                         title_reward: t.u32(r, reward),
+                        flags: t.u32(r, flags),
                     };
                     (t.u32(r, id), row)
                 })
@@ -2251,6 +2259,95 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
     out.runes = rune_tables(fs, text);
     out.runes.index_schematics(all_rows);
     out
+}
+
+/// What the units' activation rows (`openstar_lua::activation`) read of `Creature2.tbl`, `BindPoint.tbl`,
+/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts.
+fn activation_tables(
+    fs: &FileSystem,
+    creature2: Option<&Tbl>,
+    text: &dyn Fn(u32) -> String,
+) -> openstar_lua::activation::ActivationTables {
+    use openstar_lua::activation::{ActivationTables, CreatureActivation, Harvest, PROMPT_TEXTS};
+    let mut out = ActivationTables::default();
+    let pairs = |path: &str, value: &str| -> HashMap<u32, u32> {
+        table(fs, path)
+            .and_then(|t| {
+                let [id, value] = columns(&t, path, ["ID", value])?;
+                Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, value))).collect())
+            })
+            .unwrap_or_default()
+    };
+    out.bind_point_factions = pairs(BIND_POINT, "bindPointFactionEnum");
+    let harvest_tiers = pairs(TRADESKILL_HARVESTING_INFO, "tradeSkillTierId");
+    let harvest_prerequisites = pairs(TRADESKILL_HARVESTING_INFO, "prerequisiteId");
+    let tier_skills = pairs(TRADESKILL_TIER, "tradeSkillId");
+    let seats = ["numberPilots", "numberPassengers", "numberGunners"].map(|column| pairs(UNIT_VEHICLE, column));
+
+    let Some(t) = creature2 else { return out };
+    let cols = [
+        "ID", "activationFlags", "localizedTextIdActivateSpellText", "trainerClassIdMask", "tradeSkillIdTrainer",
+        "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
+        "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
+        "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
+        "tradeskillHarvestingInfoId", "unitVehicleId",
+    ];
+    let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
+        columns(t, CREATURE2, cols),
+        numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
+        numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
+        numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        let [
+            id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
+            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
+            greeting, archive_article, harvest, vehicle,
+        ] = c.map(|col| t.u32(r, col));
+        let row = CreatureActivation {
+            flags,
+            spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
+            prompt,
+            trainer_classes,
+            tradeskill_trainer,
+            tradeskill_station,
+            quest_anim: (quest, objective),
+            anim_prerequisite: anim_preq,
+            bind_point,
+            conversion_group,
+            taxi_node,
+            experimentation,
+            datacube,
+            datacube_volume,
+            instance_portal,
+            talks: gossip != 0 || greeting != 0,
+            archive_article,
+            key_items: keys.map(|col| t.u32(r, col)),
+            harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
+                tradeskill: tier_skills.get(tier).copied().unwrap_or(0),
+                prerequisite: harvest_prerequisites.get(&harvest).copied().unwrap_or(0),
+            }),
+            seats: seats.iter().map(|m| m.get(&vehicle).copied().unwrap_or(0)).sum(),
+        };
+        if row != CreatureActivation::default() {
+            out.creatures.insert(id, row);
+        }
+    }
+    let used: std::collections::HashSet<u32> =
+        out.creatures.values().map(|c| c.prompt).chain(PROMPT_TEXTS.iter().map(|t| t.1)).filter(|&id| id != 0).collect();
+    out.prompts = used.into_iter().map(|id| (id, text(id))).collect();
+    out
+}
+
+/// `TaxiRoute.tbl`'s legs: `ID`, `taxiNodeIdSource`, `taxiNodeIdDestination`.
+fn taxi_routes(fs: &FileSystem) -> Vec<(u32, u32, u32)> {
+    const PATH: &str = "ClientData://DB/TaxiRoute.tbl";
+    let Some(t) = table(fs, PATH) else { return Vec::new() };
+    let cols = ["ID", "taxiNodeIdSource", "taxiNodeIdDestination"];
+    let Some([id, from, to]) = columns(&t, PATH, cols) else { return Vec::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, from), t.u32(r, to))).collect()
 }
 
 /// The instance portals and the harvestables among the creatures (`openstar_lua::unit_tooltip`).

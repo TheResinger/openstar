@@ -23,9 +23,9 @@ does the same without a window, and also tracks the units around the player
 and their combat and casts abilities. The in-game Lua addons run in both and
 draw in the window, with the keys and buttons dispatched through the input
 map's bindings; every library native the stock addons call is built, some in
-part (`docs/LUA_NATIVES_TODO.md`). The window client also targets units, casts
-from the action bar and draws spell animations and telegraphs. Not built yet:
-interacting with units, voices and reverb (music, ambience, the UI's sounds and the units' spells and steps play), character create/delete and
+part (`docs/LUA_NATIVES_TODO.md`). The window client also targets units and interacts
+with them, casts from the action bar and draws spell animations and
+telegraphs. Not built yet: voices and reverb (music, ambience, the UI's sounds and the units' spells and steps play), character create/delete and
 most other gameplay.
 `README.md` has the user-facing summary.
 

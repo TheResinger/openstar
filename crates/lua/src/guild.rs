@@ -40,6 +40,7 @@ use openstar_wire::{
     GuildStandardPartGroup,
 };
 
+use crate::activation::rows;
 use crate::module::ApiModule;
 use crate::money::Money;
 use crate::ui_event::EventArg;
@@ -577,8 +578,7 @@ fn standard(t: &Table, parts: &std::collections::HashSet<u32>) -> mlua::Result<G
 /// type's text ([`CREATE_RANK_TEXTS`]). The sixth argument is the alternate-cost flag when a boolean and the
 /// standard when a table. `FUN_140584490` then fires `GuildResult(nil, strName, 0, 3)` for an empty name, else
 /// sends 0x0481. Its registrar is the player's interaction unit (`world + 0x6640`) when the interaction
-/// (`world + 0x6644`) is `0x46` for a guild, `0x47` for a war party or `0x54` for a community, else 0.
-/// **PROVISIONAL:** no interaction is tracked yet, so the registrar is always 0.
+/// (`world + 0x6644`) is `0x46` for a guild or `0x47` for a war party, else 0.
 fn create(lua: &Lua, args: mlua::MultiValue) -> mlua::Result<()> {
     let args: Vec<Value> = args.into_iter().collect();
     let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Nil);
@@ -609,9 +609,13 @@ fn create(lua: &Lua, args: mlua::MultiValue) -> mlua::Result<()> {
         );
         return Ok(());
     }
+    let registrar_unit_id = match (kind as u32, u.interaction()) {
+        (TYPE_GUILD, (unit, rows::GUILD_REGISTRAR)) | (TYPE_WAR_PARTY, (unit, rows::WAR_PARTY_REGISTRAR)) => unit,
+        _ => 0,
+    };
     let [master, council, member] = ranks;
     u.push_request(ClientRequest::GuildCreate(GuildCreate {
-        registrar_unit_id: 0,
+        registrar_unit_id,
         charter: GuildCharterData {
             guild_type: kind as u8,
             name: name.as_str().into(),

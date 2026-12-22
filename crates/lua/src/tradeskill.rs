@@ -548,6 +548,29 @@ pub(crate) fn add_satchel_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m: &
     m.add_method("GetSupplySatchelItems", |lua, this, args: MultiValue| {
         supply_satchel_items(lua, this.0, args.front())
     });
+    // FUN_14065efc0: `{ { eTradeskillId } }`, the tradeskill `Creature2.tradeSkillIdTrainer` names, or for -1 every
+    // one that is neither a hobby nor learned by itself, in id order (`spec/rules/tradeskills.md` §1.3).
+    m.add_method("GetTrainerTradeskills", |lua, this, ()| {
+        const EVERY: u32 = u32::MAX;
+        const HOBBY_OR_AUTO_LEARN: u32 = 0x11;
+        let list = lua.create_table()?;
+        let Some(u) = crate::unit::units(lua) else { return Ok(list) };
+        let mut taught: Vec<u32> = match u.creature_activation(this.0).tradeskill_trainer {
+            0 => Vec::new(),
+            EVERY => {
+                let all = &u.tradeskill_tables().tradeskills;
+                all.iter().filter(|(_, d)| d.flags & HOBBY_OR_AUTO_LEARN == 0).map(|(&id, _)| id).collect()
+            }
+            id => vec![id],
+        };
+        taught.sort_unstable();
+        for id in taught {
+            let t = lua.create_table()?;
+            t.set("eTradeskillId", id)?;
+            list.raw_push(t)?;
+        }
+        Ok(list)
+    });
 }
 
 /// `FUN_14065d2f0`: the local player's materials of at least `min_count` (1 without one), a list per category under

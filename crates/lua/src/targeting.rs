@@ -7,14 +7,15 @@
 //! it lists the units in range with their camera-space positions and lets [`pick_tab_target`] choose, after
 //! [`Units::tab_candidate`] has checked what the store knows about each.
 //!
-//! **PROVISIONAL / not modelled:** the activation table (`unit + 0x1908`, spec/rules/creature-presentation.md
-//! §3.5), so every unit's activation is `None` (0x65): `MouseOverInteractive` never sets, and the game commands
-//! MouseInteract and HostileInteract run (1 DefaultAttack, 3 ActivateTarget) and Interact (action 12) are left to
-//! the host; the mount redirect (a target of kind 7 becomes its rider's unit, `FUN_14045b6b0`); the target flag
-//! `unit + 0x28 & 0x4000` that refuses a target and `unit + 0x24 & 1`; the visibility test `FUN_140466b90`; the
-//! placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; the target sounds 0x27 and
-//! 0x5c (`FUN_140051af0`); and the range at which a target drops when `player.stickyTargeting` is off (`world + 0x6404` / `+0x6408`, GameFormula
-//! 1009, `FUN_14055bac0`).
+//! What a unit offers (`unit + 0x1908`, which sets `MouseOverInteractive`) is [`crate::activation`]; Interact (action 12)
+//! and the game commands MouseInteract and HostileInteract run (1 DefaultAttack, 3 ActivateTarget) are
+//! [`crate::interaction`].
+//!
+//! **PROVISIONAL / not modelled:** the mount redirect (a target of kind 7 becomes its rider's unit, `FUN_14045b6b0`);
+//! the target flag `unit + 0x28 & 0x4000` that refuses a target and `unit + 0x24 & 1`; the visibility test
+//! `FUN_140466b90`; the placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; the
+//! target sounds 0x27 and 0x5c (`FUN_140051af0`); and the range at which a target drops when `player.stickyTargeting`
+//! is off (`world + 0x6404` / `+0x6408`, GameFormula 1009, `FUN_14055bac0`).
 
 use openstar_wire::TargetUnitChanged;
 
@@ -50,9 +51,6 @@ const KIND_NON_PLAYER: u32 = 0;
 const KIND_PLAYER: u32 = 20;
 const KIND_24: u32 = 24;
 const KIND_GHOST: u32 = 23;
-const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
-/// `Creature2.uiFlags` 0x80: the conditional interactability gate (`FUN_14046c6a0`).
-const UI_FLAG_CONDITIONAL_INTERACT: u32 = 0x80;
 
 const HOSTILE: u32 = 0;
 const NEUTRAL: u32 = 1;
@@ -238,10 +236,9 @@ impl Units {
     /// active or its quest anim state passed (`unit + 0x1900 == 2`), and a `DestructibleDoor` (kind 30) out of
     /// posture 3: the torches, crates and bushes the server registers as units.
     ///
-    /// **PROVISIONAL**: the activation slots and the quest anim state are not modelled (module docs), so every
-    /// 0x80 unit is held back; the word is `Creature2.uiFlags`, without 0x0889's updates. The filter's stealth
-    /// test (`unit + 0x54 >= 2` with `GameFormula` row 771 0 needs the unit to be visible to the player) is not
-    /// made.
+    /// **PROVISIONAL**: the slots and the quest anim state are as far as [`crate::activation`] has them; the word is
+    /// `Creature2.uiFlags`, without 0x0889's updates. The filter's stealth test (`unit + 0x54 >= 2` with
+    /// `GameFormula` row 771 0 needs the unit to be visible to the player) is not made.
     pub fn pickable(&self, unit: u32) -> bool {
         let Some(u) = self.get(unit) else { return false };
         if unit == 0 || Some(unit) == self.player() {
@@ -252,10 +249,7 @@ impl Units {
         if ui_flags.is_none() && !matches!(u.kind, KIND_PLAYER | KIND_GHOST) {
             return true;
         }
-        if ui_flags.unwrap_or(0) & UI_FLAG_CONDITIONAL_INTERACT != 0 {
-            return false;
-        }
-        !(u.kind == KIND_DESTRUCTIBLE_DOOR && u.posture != 3)
+        !self.held_back(unit)
     }
 
     /// `FUN_1404d7600`: the context bits the bindings are looked up with this frame (`world + 0x75d0`, handed to
@@ -289,8 +283,8 @@ impl Units {
         }
         let over = self.mouse_over();
         if over != 0 {
-            // The unit's activation (`unit + 0x1908`): 0x65, None, for every unit here (module docs).
-            let interactive = false;
+            // `unit + 0x1908` is not 0x65, None.
+            let interactive = self.primary_activation(over).id != crate::activation::NONE;
             if interactive {
                 bits |= CONTEXT_MOUSE_OVER_INTERACTIVE;
             }

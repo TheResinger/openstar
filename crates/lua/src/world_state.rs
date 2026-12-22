@@ -225,6 +225,8 @@ impl Default for WorldState {
 /// `CityDirection.tbl`, as `MarkCityDirection` reads it (`FUN_1401f2da0`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CityDirectionRow {
+    /// `cityDirectionTypeEnum` (`+0x04`).
+    pub kind: u32,
     /// `localizedTextIdName` (`+0x08`), resolved.
     pub name: String,
     /// `worldZoneId` (`+0x0c`).
@@ -241,6 +243,24 @@ impl Units {
     pub fn with_city_directions(mut self, rows: HashMap<u32, CityDirectionRow>) -> Units {
         self.city_directions = rows;
         self
+    }
+
+    /// `CityDirectionsList`'s argument, `{ { strName, eType, idDestination } }`: the directions
+    /// [`Units::mark_city_direction`] would mark in this zone, by id. **PROVISIONAL**: the filter and the order are
+    /// taken from there.
+    pub(crate) fn city_direction_list(&self) -> Vec<EventArg> {
+        let zone = self.zone_state().current;
+        let mut rows: Vec<_> = self.city_directions.iter().filter(|(_, r)| self.is_zone_in_zone(zone, r.zone)).collect();
+        rows.sort_unstable_by_key(|(&id, _)| id);
+        rows.into_iter()
+            .map(|(&id, r)| {
+                EventArg::Table(vec![
+                    ("strName", EventArg::Str(r.name.clone())),
+                    ("eType", EventArg::Int(r.kind.into())),
+                    ("idDestination", EventArg::Int(id.into())),
+                ])
+            })
+            .collect()
     }
 
     /// `FUN_1403a9f00` (module docs): marks city direction `id`, true when it was marked.

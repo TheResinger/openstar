@@ -1154,6 +1154,10 @@ impl UserData for LuaItem {
         m.add_function("GetName", |lua, this: Value| {
             Ok(with_def(lua, &this, String::new(), |d, i| crate::weasel::plain_name(d.text(i.name_text))))
         });
+        // 0x14041cc50, PROVISIONAL (not read): the auction browse tree's filter, whatever the item is bound to.
+        m.add_function("IsAuctionable", |lua, this: Value| {
+            Ok(with_def(lua, &this, false, |_, i| crate::marketplace::auctionable(i)))
+        });
         m.add_function("GetIcon", |lua, this: Value| Ok(with_def(lua, &this, String::new(), |_, i| i.icon.clone())));
         m.add_function("GetItemType", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.item_type))));
         m.add_function("GetItemTypeName", |lua, this: Value| {
@@ -1469,6 +1473,21 @@ pub(crate) fn add_inventory_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m:
             let e = lua.create_table()?;
             e.set("itemInBag", LuaItem::Instance(i.guid))?;
             list.raw_push(e)?;
+        }
+        Ok(list)
+    });
+    // PROVISIONAL (not read): the local player's inventory items the auction house takes.
+    m.add_method("GetAuctionableItems", |lua, this, ()| {
+        let list = lua.create_table()?;
+        let Some(u) = units(lua) else { return Ok(list) };
+        if u.player() != Some(this.0) || u.get(this.0).is_none() {
+            return Ok(list);
+        }
+        let data = data(lua);
+        for i in u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION) {
+            if data.items.get(&i.item_id).is_some_and(crate::marketplace::auctionable) {
+                list.raw_push(LuaItem::Instance(i.guid))?;
+            }
         }
         Ok(list)
     });

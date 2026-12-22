@@ -42,6 +42,8 @@ use crate::unit::{units, LuaUnit, Units};
 
 /// `Item.CodeEnumLootItemType.StaticItem`: the drop is an `Item2` row.
 const STATIC_ITEM: u32 = 0;
+/// `Item.CodeEnumLootItemType.Cash`: an amount of money.
+const CASH: u32 = 2;
 
 /// One drop (the manager entry `FUN_1405fe2f0` builds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +142,25 @@ impl Units {
             (loot.master.remove(&loot_id).is_some(), loot.rolls.remove(&loot_id))
         };
         self.loot_updates(rolls, master);
+    }
+
+    /// Whether the loot unit `unit` is a drop the player may take: `can_loot`, no money (which the vacuum takes) and
+    /// not being rolled for (row 64 of [`crate::activation`]).
+    pub(crate) fn loot_takeable(&self, unit: u32) -> bool {
+        let loot = self.loot.borrow();
+        loot.drops.get(&unit).is_some_and(|d| d.can_loot && d.kind != CASH) && !loot.rolls.contains(&unit)
+    }
+
+    /// The unit that dropped `unit` (`FUN_14039cff0`), if it is a known drop.
+    pub(crate) fn loot_owner(&self, unit: u32) -> Option<u32> {
+        self.loot.borrow().drops.get(&unit).map(|d| d.owner)
+    }
+
+    /// Whether a drop of `unit` is being rolled for (`FUN_140396750`, PROVISIONAL: read only as "the loot manager
+    /// holds the unit back").
+    pub(crate) fn loot_is_rolled(&self, unit: u32) -> bool {
+        let loot = self.loot.borrow();
+        loot.rolls.iter().any(|id| *id == unit || loot.drops.get(id).is_some_and(|d| d.owner == unit))
     }
 
     /// The local player's character identity (`unit + 0x1a0`, `+0x1a8`).

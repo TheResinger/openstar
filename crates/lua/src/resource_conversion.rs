@@ -18,17 +18,29 @@
 //! **`nAvailableCount`** (`FUN_1404ab2b0`) for type 4: the player's currency `sourceId` (world `+0x15f0`, ids
 //! 1..=14) less its remainder by `sourceCount`, as an int, 0 unless positive. Types below 2 count an item and type 3
 //! an account currency; the list never shows them.
+//!
+//! **`Unit:GetResourceConversions()`** and **`Unit:ConvertResource(idConversion, nCount)`** (`FUN_14065eec0`): the
+//! conversions of the unit's creature's `resourceConversionGroupId`, and 0x00D7 for one of them
+//! (`spec/protocol/0x00D7-ConvertResource.md`). **PROVISIONAL**: the first native was not read; its keys are the ones
+//! `ResourceConversion.lua` reads, with `idTtarget` as it spells it.
 
 use std::collections::BTreeMap;
 
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, UserDataMethods};
 
 use crate::money::Money;
-use crate::unit::{units, Units};
+use crate::item::LuaItem;
+use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// The `GameFormula.tbl` row naming the Primal Matrix's conversion groups (`FUN_1406ecd40`).
 const MATRIX_GROUPS_FORMULA: u32 = 0x955;
 
+/// `resourceConversionTypeEnum`: an item into an item, an item into reputation, an account currency into reputation.
+const TYPE_ITEM_TO_ITEM: u32 = 0;
+const TYPE_ITEM_TO_REP: u32 = 1;
+const TYPE_ACCOUNT_CURRENCY_TO_REP: u32 = 3;
+/// The containers a conversion takes its items from: the inventory and the supply satchel ([`Units::item_count`]).
+const SOURCE_CONTAINERS: u32 = 0x2;
 /// `resourceConversionTypeEnum` of a currency-to-currency conversion.
 const TYPE_CURRENCY: u32 = 4;
 
@@ -100,16 +112,70 @@ impl Units {
         self
     }
 
-    /// `FUN_1404ab2b0` for a currency conversion: the player's `sourceId` currency less its remainder by
-    /// `sourceCount`, 0 unless positive.
+    /// `FUN_1404ab2b0`: what the player has of the source less its remainder by `sourceCount`, 0 unless positive.
     fn available_count(&self, r: &ResourceConversionRow) -> i32 {
-        if r.kind != TYPE_CURRENCY {
-            return 0;
-        }
-        let held = if (1..=14).contains(&r.source_id) { self.wallet().currency(r.source_id as i32) as i64 } else { 0 };
+        let held = match r.kind {
+            TYPE_ITEM_TO_ITEM | TYPE_ITEM_TO_REP => i64::from(self.item_count(SOURCE_CONTAINERS, r.source_id)),
+            TYPE_ACCOUNT_CURRENCY_TO_REP => self.wallet().account_currency(r.source_id as i32) as i64,
+            TYPE_CURRENCY if (1..=14).contains(&r.source_id) => self.wallet().currency(r.source_id as i32) as i64,
+            _ => 0,
+        };
         let n = held - held % i64::from(r.source_count.max(1));
         if n > 0 { n as i32 } else { 0 }
     }
+}
+
+/// The conversion NPCs' `Unit` methods (module docs).
+pub(crate) fn add_conversion_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
+    m.add_method("GetResourceConversions", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let group = u.creature_activation(this.0).conversion_group;
+        if group == 0 {
+            return Ok(None);
+        }
+        let data = crate::money::currency_data(lua);
+        let list = lua.create_table()?;
+        for r in u.resource_conversions.group(group) {
+            let t = lua.create_table()?;
+            t.set("idConversion", r.id)?;
+            t.set("eType", r.kind)?;
+            t.set("nSourceCount", r.source_count)?;
+            t.set("nTargetCount", r.target_count)?;
+            t.set("nAvailableCount", u.available_count(r))?;
+            if matches!(r.kind, TYPE_ITEM_TO_ITEM | TYPE_ITEM_TO_REP) {
+                t.set("itemSource", LuaItem::Data(r.source_id))?;
+            }
+            if r.kind == TYPE_ACCOUNT_CURRENCY_TO_REP {
+                let row = data.account_currencies.get(&r.source_id);
+                t.set("accountCurrencySprite", row.map_or("", |c| c.icon.as_str()))?;
+                let text = row.and_then(|c| data.texts.get(&c.text_id));
+                t.set("accountCurrencyTooltip", text.map_or("", String::as_str))?;
+            }
+            if r.kind == TYPE_ITEM_TO_ITEM {
+                t.set("itemTarget", LuaItem::Data(r.target_id))?;
+            } else {
+                t.set("idTtarget", r.target_id)?;
+                t.set("strName", u.quest_data.factions.get(&r.target_id).map_or("", |f| f.name.as_str()))?;
+            }
+            list.raw_push(t)?;
+        }
+        Ok(Some(list))
+    });
+    // FUN_1404ab040 for the item conversions, FUN_1404ab3b0 for the rest.
+    m.add_method("ConvertResource", |lua, this, (id, count): (Option<f64>, Option<f64>)| {
+        let Some(u) = units(lua) else { return Ok(()) };
+        let (id, count) = (id.unwrap_or(0.0) as i64 as u32, count.unwrap_or(0.0) as i64 as u32);
+        let group = u.creature_activation(this.0).conversion_group;
+        let Some(r) = u.resource_conversions.group(group).find(|r| group != 0 && r.id == id) else { return Ok(()) };
+        if count == 0 || i64::from(count) > i64::from(u.available_count(r)) {
+            return Ok(());
+        }
+        let of_item = matches!(r.kind, TYPE_ITEM_TO_ITEM | TYPE_ITEM_TO_REP);
+        let item = u.items().into_iter().find(|i| of_item && i.item_id == r.source_id);
+        let m = openstar_wire::ConvertResource { conversion_id: id as _, count, item_guid: item.map_or(0, |i| i.guid) };
+        u.push_request(ClientRequest::ConvertResource(m));
+        Ok(())
+    });
 }
 
 /// `MatrixWindow:GetResourceConversions` (`FUN_1406ecd40`).

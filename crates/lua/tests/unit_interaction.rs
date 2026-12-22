@@ -1,0 +1,568 @@
+//! Interacting with units: the activation rows, the interact target, what acting on a unit sends and the windows it
+//! opens (`spec/rules/interaction.md`, `openstar_lua::activation`, `openstar_lua::interaction`).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use openstar_lua::activation::{ActivationTables, CreatureActivation, Harvest, ACTIVATION_TABLE, NONE};
+use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_INTERACTIVE, CONTEXT_NO_SOFT_TARGET};
+use openstar_lua::openstar_rules::Formulas;
+use openstar_lua::openstar_wire::*;
+use openstar_lua::path_episode::{PathData, WorldLocation};
+use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
+use openstar_lua::taxi::TaxiNodeRow;
+use openstar_lua::ui_event::EventArg;
+use openstar_lua::{ClientRequest, DialogSysLib, GameInfo, GameLib, LuaRuntime, UnitState, Units};
+
+const PLAYER: u32 = 1;
+const NPC: u32 = 2;
+
+fn creature(f: impl FnOnce(&mut CreatureActivation)) -> CreatureActivation {
+    let mut c = CreatureActivation::default();
+    f(&mut c);
+    c
+}
+
+/// A store with the player at the origin looking north (-z) and `NPC` of the creature row `c`, 2 m ahead.
+fn store(c: CreatureActivation) -> Units {
+    let prompts = HashMap::from([(166604, "Talk to $n".to_string()), (7, "Poke $n".to_string())]);
+    let tables = ActivationTables { creatures: HashMap::from([(10, c)]), prompts, ..Default::default() };
+    let u = Units::new(Formulas::from_rows([])).with_activation_tables(tables);
+    u.insert(PLAYER, UnitState { kind: 20, ..Default::default() });
+    u.insert(NPC, UnitState { creature_id: 10, name: "Bob".into(), ..Default::default() });
+    u.set_player(Some(PLAYER));
+    place(&u, [0.0, 0.0, -2.0]);
+    u
+}
+
+fn place(u: &Units, npc: [f32; 3]) {
+    u.set_player_position([0.0; 3]);
+    u.set_player_yaw(0.0);
+    u.set_unit_positions([(NPC, npc)].into_iter());
+}
+
+/// The events queued, each with its arguments.
+fn events(u: &Units) -> Vec<String> {
+    u.drain_ui_events()
+        .into_iter()
+        .map(|e| {
+            let args: Vec<String> = e.args.iter().map(|a| format!("{a:?}")).collect();
+            format!("{}({})", e.name, args.join(", "))
+        })
+        .collect()
+}
+
+fn names(u: &Units) -> Vec<&'static str> {
+    u.drain_ui_events().into_iter().map(|e| e.name).collect()
+}
+
+fn rows(u: &Units) -> Vec<u32> {
+    u.activation_rows(NPC).iter().map(|r| r.id).collect()
+}
+
+fn set_interaction(unit_id: u32, interaction_type: u8) -> ClientRequest {
+    ClientRequest::SetInteraction(SetInteraction { unit_id, interaction_type })
+}
+
+fn target(target_unit_id: u32) -> ClientRequest {
+    ClientRequest::Target(TargetUnitChanged { target_unit_id })
+}
+
+#[test]
+fn the_table_is_in_id_order() {
+    for (i, row) in ACTIVATION_TABLE.iter().enumerate() {
+        assert_eq!(row.id as usize, i);
+    }
+    let vendor = &ACTIVATION_TABLE[0x31];
+    assert_eq!((vendor.name, vendor.cursor, vendor.reach()), ("Vendor", "Vendor", 6.0));
+    // A row with no range reaches 5 m.
+    assert_eq!(ACTIVATION_TABLE[4].reach(), 5.0);
+}
+
+#[test]
+fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
+    let u = store(creature(|c| {
+        c.flags = 0x1 | 0x800_0000;
+        c.talks = true;
+        c.tradeskill_station = 1;
+    }));
+    assert_eq!(rows(&u), [0x25, 0x2C, 0x42, 0x55]);
+    assert_eq!(u.primary_activation(NPC).name, "TalkTo");
+    // activationFlags 0x800 takes TalkTo away.
+    let quiet = store(creature(|c| {
+        c.flags = 0x801;
+        c.talks = true;
+    }));
+    assert_eq!(rows(&quiet), [0x42]);
+    // The player and a unit that offers nothing.
+    assert_eq!(u.primary_activation(PLAYER).id, NONE);
+    assert_eq!(store(CreatureActivation::default()).primary_activation(NPC).id, NONE);
+}
+
+#[test]
+fn a_changed_row_fires_unit_activation_type_changed_once() {
+    let u = store(creature(|c| c.talks = true));
+    u.set_clock(1);
+    events(&u);
+    u.update(NPC, |n| n.dead = true);
+    u.activations_changed();
+    u.set_clock(2);
+    assert!(events(&u).contains(&"UnitActivationTypeChanged(Unit(2))".to_string()));
+    u.activations_changed();
+    u.set_clock(3);
+    assert_eq!(names(&u), [""; 0]);
+}
+
+#[test]
+fn a_vendor_registers_with_its_flag() {
+    let u = store(CreatureActivation::default());
+    let register = |flags, prerequisite| {
+        u.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: 5,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature { creature_record_id: 10, quest_objective_index: -1 }),
+            unit_flags_80: flags,
+            variant_e8: RegisterUnitVariantE8::Tag1(RegisterUnitVariantE8Tag1 { vendor_prerequisite: prerequisite }),
+            entries_88: vec![RegisterUnitEntries88 {
+                stat: 0,
+                body: RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 }),
+            }],
+            ..Default::default()
+        }));
+        u.primary_activation(5).id
+    };
+    assert_eq!(register(0x4, 0), 0x31);
+    assert_eq!(register(0, 0), NONE);
+}
+
+#[test]
+fn the_mouse_over_unit_is_interactive() {
+    let u = store(creature(|c| c.flags = 1));
+    u.set_mouse_over(NPC);
+    let context = u.input_context(PlayerMotion::default(), false);
+    assert_eq!(context, CONTEXT_NO_SOFT_TARGET | CONTEXT_MOUSE_OVER_INTERACTIVE);
+    // One that offers nothing counts as hostile when neutral.
+    let plain = store(CreatureActivation::default());
+    plain.set_mouse_over(NPC);
+    let context = plain.input_context(PlayerMotion::default(), false);
+    assert_eq!(context, CONTEXT_NO_SOFT_TARGET | CONTEXT_MOUSE_OVER_HOSTILE);
+}
+
+#[test]
+fn the_interact_target_follows_the_cones_the_mouse_and_the_target() {
+    let u = store(creature(|c| c.talks = true));
+    u.set_clock(1);
+    assert_eq!(u.interact_target(), NPC);
+    assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Talk to Bob\"))"]);
+    // Unchanged: nothing more is said.
+    u.set_clock(2);
+    assert_eq!(names(&u), [""; 0]);
+    // 19 m straight ahead is in the narrow cone; to the side it is not, and the wide one reaches 5 m.
+    place(&u, [0.0, 0.0, -19.0]);
+    u.set_clock(3);
+    assert_eq!(u.interact_target(), NPC);
+    place(&u, [12.0, 0.0, -14.0]);
+    u.set_clock(4);
+    assert_eq!(u.interact_target(), 0);
+    assert_eq!(events(&u), ["InteractiveUnitChanged(Nil, Str(\"\"))"]);
+    place(&u, [3.0, 0.0, -3.0]);
+    u.set_clock(5);
+    assert_eq!(u.interact_target(), NPC);
+    // Behind the player only the mouse finds it, in the row's reach (6 m), or the target anywhere.
+    place(&u, [0.0, 0.0, 4.0]);
+    u.set_clock(6);
+    assert_eq!(u.interact_target(), 0);
+    u.set_mouse_over(NPC);
+    u.set_clock(7);
+    assert_eq!(u.interact_target(), NPC);
+    place(&u, [0.0, 0.0, 7.0]);
+    u.set_clock(8);
+    assert_eq!(u.interact_target(), 0);
+    u.target_unit(NPC);
+    u.set_clock(9);
+    assert_eq!(u.interact_target(), NPC);
+}
+
+#[test]
+fn a_creature_brings_its_own_prompt() {
+    let u = store(creature(|c| {
+        c.talks = true;
+        c.prompt = 7;
+    }));
+    u.set_clock(1);
+    assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Poke Bob\"))"]);
+}
+
+#[test]
+fn interact_opens_a_service() {
+    // Each row's open event, with the arguments its window gets.
+    let cases: &[(CreatureActivation, u8, &str)] = &[
+        (creature(|c| c.flags = 0x1), 0x42, "ShowBank()"),
+        (creature(|c| c.flags = 0x1000_0000), 0x43, "ShowRealmBank()"),
+        (creature(|c| c.flags = 0x1000), 0x45, "ShowDye()"),
+        (creature(|c| c.flags = 0x100), 0x46, "GuildRegistrarOpen()"),
+        (creature(|c| c.flags = 0x8000), 0x48, "GuildBankerOpen()"),
+        (creature(|c| c.flags = 0x8_0000), 0x49, "WarPartyBankerOpen()"),
+        (creature(|c| c.flags = 0x2_0000), 0x4B, "ToggleMarketplaceWindow()"),
+        (creature(|c| c.flags = 0x4_0000), 0x4C, "ToggleAuctionWindow()"),
+        (creature(|c| c.flags = 0x40_0000), 0x4F, "TradeskillEngravingStationOpen()"),
+        (creature(|c| c.flags = 0x10_0000), 0x50, "HousingMannequinOpen()"),
+        (creature(|c| c.flags = 0x80_0000), 0x51, "CityDirectionsList(List([]))"),
+        (creature(|c| c.flags = 0x200_0000), 0x52, "ToggleCREDDExchangeWindow()"),
+        (creature(|c| c.flags = 0x400_0000), 0x54, "CommunityRegistrarOpen()"),
+        (creature(|c| c.flags = 0x800_0000), 0x55, "ContractBoardOpen()"),
+        (creature(|c| c.flags = 0x4000_0000), 0x57, "MasterCraftsmanOpen()"),
+        (creature(|c| c.trainer_classes = 1), 0x2A, "ToggleAbilitiesWindow()"),
+        (creature(|c| c.tradeskill_trainer = 1), 0x2B, "InvokeTradeskillTrainerWindow(Unit(2))"),
+        (creature(|c| c.tradeskill_station = 1), 0x2C, "InvokeCraftingWindow()"),
+    ];
+    for &(c, kind, event) in cases {
+        let u = store(c);
+        u.set_clock(1);
+        events(&u);
+        u.interact(true);
+        assert_eq!(u.drain_requests(), [target(NPC), set_interaction(NPC, kind)], "{kind:#x}");
+        assert_eq!(events(&u).last().unwrap(), event);
+        assert_eq!(u.interaction(), (NPC, kind.into()));
+        // Again with it open: nothing is sent.
+        u.interact(true);
+        assert_eq!(u.drain_requests(), []);
+    }
+}
+
+#[test]
+fn a_mailbox_opens_again_while_open() {
+    let u = store(CreatureActivation::default());
+    u.update(NPC, |n| n.kind = 12);
+    u.activations_changed();
+    u.interact(true);
+    assert_eq!(names(&u).last(), Some(&"MailBoxActivate"));
+    u.interact(true);
+    assert_eq!(names(&u), ["MailBoxDeactivate", "MailBoxActivate"]);
+}
+
+#[test]
+fn the_key_going_up_only_targets() {
+    let u = store(creature(|c| c.flags = 1));
+    u.interact(false);
+    assert_eq!(u.drain_requests(), [target(NPC)]);
+}
+
+#[test]
+fn out_of_reach_or_dead_nothing_happens() {
+    let u = store(creature(|c| c.flags = 1));
+    place(&u, [0.0, 0.0, -15.0]);
+    assert!(!u.act_on(NPC));
+    place(&u, [0.0, 0.0, -2.0]);
+    u.update(PLAYER, |p| p.dead = true);
+    assert!(!u.act_on(NPC));
+    assert_eq!(u.drain_requests(), []);
+}
+
+#[test]
+fn opening_another_window_closes_the_first() {
+    let u = store(creature(|c| c.flags = 0x1));
+    assert!(u.act_on(NPC));
+    u.insert(3, UnitState { kind: 12, ..Default::default() });
+    u.set_unit_positions([(NPC, [0.0, 0.0, -2.0]), (3, [1.0, 0.0, 0.0])].into_iter());
+    events(&u);
+    u.drain_requests();
+    assert!(u.act_on(3));
+    assert_eq!(names(&u), ["HideBank", "MailBoxActivate"]);
+    assert_eq!(u.drain_requests(), [set_interaction(3, 0x44)]);
+}
+
+#[test]
+fn the_server_closes_an_interaction_without_an_answer() {
+    let u = store(creature(|c| c.flags = 0x1));
+    u.act_on(NPC);
+    events(&u);
+    u.drain_requests();
+    assert!(u.apply(&AnyMessage::InteractionClose(InteractionClose { unit_id: 9 })));
+    assert_eq!(u.interaction(), (NPC, 0x42));
+    assert!(u.apply(&AnyMessage::InteractionClose(InteractionClose { unit_id: NPC })));
+    assert_eq!(u.interaction(), (0, 0x65));
+    assert_eq!(names(&u), ["HideBank"]);
+    assert_eq!(u.drain_requests(), []);
+}
+
+#[test]
+fn walking_away_ends_the_interaction() {
+    let u = store(creature(|c| c.flags = 0x1));
+    u.set_clock(1);
+    u.act_on(NPC);
+    events(&u);
+    u.drain_requests();
+    let reach = u.primary_activation(NPC).reach();
+    place(&u, [0.0, 0.0, -(reach + 2.9)]);
+    u.set_clock(2);
+    assert_eq!(u.interaction(), (NPC, 0x42));
+    place(&u, [0.0, 0.0, -(reach + 3.1)]);
+    u.set_clock(3);
+    assert_eq!(names(&u), ["HideBank"]);
+    assert_eq!(u.drain_requests(), [set_interaction(0, 0x65)]);
+}
+
+#[test]
+fn spells_are_cast_on_the_unit() {
+    let u = store(creature(|c| c.spells[0] = (555, 0)));
+    assert_eq!(u.primary_activation(NPC).name, "Spell");
+    assert!(u.act_on(NPC));
+    let requests = u.drain_requests();
+    assert_eq!(requests[0], target(NPC));
+    let ClientRequest::ActivateTarget(m) = &requests[1] else { panic!("{requests:?}") };
+    assert_eq!(m.target_unit_id, NPC);
+    assert_ne!(m.client_cast_id, 0);
+    // The next cast has another id.
+    u.act_on(NPC);
+    let ClientRequest::ActivateTarget(next) = &u.drain_requests()[0] else { panic!() };
+    assert_ne!(next.client_cast_id, m.client_cast_id);
+}
+
+#[test]
+fn a_row_without_a_spell_activates_the_unit() {
+    // A datacube's row is a spell row; this creature has no spell.
+    let u = store(creature(|c| c.datacube = 4));
+    assert_eq!(u.primary_activation(NPC).name, "Datacube");
+    assert!(u.act_on(NPC));
+    assert_eq!(u.drain_requests(), [ClientRequest::ActivateUnitNoSpell(ActivateUnitNoSpell { unit_id: NPC })]);
+}
+
+#[test]
+fn collectibles_and_corpses_are_looted() {
+    let u = store(CreatureActivation::default());
+    for (kind, name) in [(8, "Collect"), (1, "Loot")] {
+        u.update(NPC, |n| n.kind = kind);
+        u.activations_changed();
+        assert_eq!(u.primary_activation(NPC).name, name);
+        assert!(u.act_on(NPC));
+        let loot = LootRequest { owner_unit_id: NPC, loot_unit_id: NPC, confirmed: false };
+        assert_eq!(u.drain_requests(), [ClientRequest::Loot(loot)]);
+    }
+}
+
+#[test]
+fn chairs_vehicles_and_the_dead() {
+    let chair = store(creature(|c| c.flags = 0x20_0000));
+    assert!(!chair.act_on(NPC));
+    // A chair is reached from close by.
+    place(&chair, [0.0, 0.0, -0.05]);
+    assert!(chair.act_on(NPC));
+    let sit = CorpseLootInteractRequest { unit_id: NPC, flag: false };
+    assert_eq!(chair.drain_requests(), [ClientRequest::CorpseLootInteract(sit)]);
+
+    let vehicle = store(creature(|c| c.seats = 2));
+    vehicle.update(NPC, |n| n.kind = openstar_lua::vehicle::KIND_VEHICLE);
+    vehicle.activations_changed();
+    assert!(vehicle.act_on(NPC));
+    let board = VehicleBoardRequest { vehicle_unit_id: NPC, seat_type: 3, seat_index: 0 };
+    assert_eq!(vehicle.drain_requests(), [ClientRequest::BoardVehicle(board)]);
+}
+
+#[test]
+fn a_charter_names_the_registrar_it_is_filed_with() {
+    let units = Rc::new(store(creature(|c| c.flags = 0x100)));
+    units.act_on(NPC);
+    units.drain_requests();
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(openstar_lua::GuildLib).unwrap();
+    rt.eval("t", "local g = require 'GuildLib' g.Create('Order', 1) g.Create('Band', 3)").unwrap();
+    let registrars: Vec<u32> = units
+        .drain_requests()
+        .into_iter()
+        .map(|r| match r {
+            ClientRequest::GuildCreate(m) => m.registrar_unit_id,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(registrars, [NPC, 0]);
+}
+
+#[test]
+fn a_farming_node_is_attacked() {
+    let u = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 20, prerequisite: 0 })));
+    assert_eq!(u.primary_activation(NPC).name, "TradeskillNode");
+    assert!(u.act_on(NPC));
+    assert_eq!(u.drain_requests(), [target(NPC), ClientRequest::DefaultAttack(HeldKeyReport { held: false })]);
+    // Without a tool equipped a mining node gives nothing.
+    let ore = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 13, prerequisite: 0 })));
+    assert!(!ore.act_on(NPC));
+    assert_eq!(ore.drain_requests(), [target(NPC)]);
+}
+
+#[test]
+fn an_archive_article_is_asked_for_once_unlocked_by_the_unit() {
+    use openstar_lua::galactic_archive::{ArchiveTables, ArticleRow};
+    let archive = ArchiveTables { articles: [(12, ArticleRow::default())].into_iter().collect(), ..Default::default() };
+    let u = store(creature(|c| {
+        c.flags = 1;
+        c.archive_article = 12;
+    }))
+    .with_archive_tables(archive);
+    u.act_on(NPC);
+    let ask = ClientRequest::ArchiveUnlock(GalacticArchiveUnlockRequest { article_id: 12 });
+    assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x42), ask]);
+    u.apply(&AnyMessage::GalacticArchiveArticleUpdate(GalacticArchiveArticleUpdate {
+        article_id: 12,
+        unlock_mask: 0x8000_0000,
+        ..Default::default()
+    }));
+    u.act_on(NPC);
+    assert_eq!(u.drain_requests(), []);
+}
+
+#[test]
+fn the_clicks_game_commands() {
+    let u = store(creature(|c| c.flags = 1));
+    u.target_unit(NPC);
+    u.drain_requests();
+    u.run_game_command(GAME_COMMAND_ACTIVATE_TARGET);
+    assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x42)]);
+    u.run_game_command(GAME_COMMAND_DEFAULT_ATTACK);
+    assert_eq!(u.drain_requests(), [ClientRequest::DefaultAttack(HeldKeyReport { held: false })]);
+    u.update(NPC, |n| n.dead = true);
+    u.run_game_command(GAME_COMMAND_DEFAULT_ATTACK);
+    assert_eq!(u.drain_requests(), []);
+}
+
+/// Creature 10 stands at taxi node 1; 1 -> 2 -> 3 are legs, and 1 -> 4 is a shuttle's.
+fn taxi_runtime(taxi_node: u32, flags: u32) -> (LuaRuntime, Rc<Units>) {
+    let node = |id: u32, kind: u32| TaxiNodeRow {
+        id,
+        name: format!("Node {id}"),
+        flags,
+        flight_path_type: kind,
+        world_location: id,
+        content_tier: id,
+        ..Default::default()
+    };
+    let location = |x: f32| WorldLocation { world: 51, position: [x, 0.0, 0.0], ..Default::default() };
+    let paths = PathData { world_locations: (1..=5).map(|i| (i, location(i as f32))).collect(), ..Default::default() };
+    let tables = ActivationTables {
+        creatures: HashMap::from([(10, creature(|c| c.taxi_node = taxi_node))]),
+        ..Default::default()
+    };
+    let scale = openstar_lua::openstar_rules::FormulaRow { floats: [100.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+    let u = Units::new(Formulas::from_rows([(952, scale)]))
+        .with_activation_tables(tables)
+        .with_path_data(paths)
+        .with_taxi_nodes([node(1, 0), node(2, 0), node(3, 0), node(4, 1), node(5, 1)])
+        .with_taxi_routes([(11, 1, 2), (12, 2, 3), (13, 4, 5)]);
+    u.insert(PLAYER, UnitState { kind: 20, ..Default::default() });
+    u.insert(NPC, UnitState { creature_id: 10, ..Default::default() });
+    u.set_player(Some(PLAYER));
+    place(&u, [0.0, 0.0, -2.0]);
+    let units = Rc::new(u);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(51);
+    rt.register(GameLib::new(info)).unwrap();
+    (rt, units)
+}
+
+fn eval(rt: &LuaRuntime, code: &str) -> String {
+    let values = rt.eval("t", &format!("local GameLib = require('GameLib') {code}")).unwrap();
+    values.iter().map(|v| v.to_string().unwrap()).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn a_taxi_kiosk() {
+    let (rt, u) = taxi_runtime(1, 0);
+    assert_eq!(u.primary_activation(NPC).name, "FlightPathNew");
+    u.apply(&AnyMessage::TaxiNodeList(TaxiNodeList { taxi_node_ids: vec![1, 2] }));
+    assert_eq!(u.primary_activation(NPC).name, "FlightPath");
+    events(&u);
+    u.act_on(NPC);
+    assert_eq!(events(&u), ["InvokeTaxiWindow(Unit(2), Bool(false))"]);
+    u.drain_requests();
+    let list = "local s = '' for _, n in ipairs(GameLib.GetUnitById(2):GetFlightPaths()) do \
+                s = s .. n.idNode .. (n.bUnlocked and 'u' or '-') .. (n.bOrigin and 'o ' or ' ') end return s";
+    assert_eq!(eval(&rt, list), "1uo 2u 3- 4- 5- ");
+    // Over node 2: 100 * 2^2 + 100 * 3^2.
+    let route = "local p = GameLib.GetUnitById(2):GetFlightPathToPoint(3) \
+                 return table.concat(p.tRoute, ','), p.tPriceInfo.monPrice1:GetAmount()";
+    assert_eq!(eval(&rt, route), "1,2,3 1300");
+    assert_eq!(eval(&rt, "return GameLib.GetUnitById(2):GetFlightPathToPoint(4)"), "nil");
+    // Node 3 is not unlocked.
+    eval(&rt, "GameLib.GetUnitById(2):PurchaseFlightPath(3)");
+    assert_eq!(u.drain_requests(), []);
+    u.apply(&AnyMessage::TaxiNodeUnlocked(TaxiNodeUnlocked { taxi_node_id: 3 }));
+    eval(&rt, "GameLib.GetUnitById(2):PurchaseFlightPath(3)");
+    assert_eq!(u.drain_requests(), [ClientRequest::TaxiTravel(TaxiTravel { taxi_route_ids: vec![11, 12] })]);
+}
+
+#[test]
+fn a_shuttle_and_a_settler_taxi() {
+    let (rt, u) = taxi_runtime(4, 0);
+    u.act_on(NPC);
+    assert_eq!(events(&u).last().unwrap(), "InvokeShuttlePrompt(Unit(2))");
+    assert_eq!(eval(&rt, "return GameLib.GetUnitById(2):GetTransferDestination()"), "Node 5");
+    u.drain_requests();
+    eval(&rt, "GameLib.GetUnitById(2):TakeShuttle()");
+    assert_eq!(u.drain_requests(), [ClientRequest::TaxiTravel(TaxiTravel { taxi_route_ids: vec![13] })]);
+    let (_rt, u) = taxi_runtime(1, 4);
+    u.act_on(NPC);
+    assert_eq!(events(&u).last().unwrap(), "InvokeTaxiWindow(Unit(2), Bool(true))");
+}
+
+#[test]
+fn the_natives_read_the_rows_and_the_interact_target() {
+    let u = Rc::new(store(creature(|c| {
+        c.talks = true;
+        c.flags = 1;
+    })));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&u));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    assert_eq!(eval(&rt, "return GameLib.GetInteractiveUnit()"), "nil");
+    u.set_clock(1);
+    assert_eq!(eval(&rt, "return GameLib.GetInteractiveUnit() == GameLib.GetUnitById(2)"), "true");
+    let state = "local t = GameLib.GetUnitById(2):GetActivationState() return t.TalkTo ~= nil, t.Bank ~= nil, t.Vendor";
+    assert_eq!(eval(&rt, state), "true true nil");
+}
+
+#[test]
+fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
+    let u = Rc::new(store(creature(|c| c.talks = true)));
+    u.update(NPC, |n| n.vendor = Some(0));
+    u.activations_changed();
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&u));
+    rt.register(DialogSysLib).unwrap();
+    assert!(u.act_on(NPC));
+    assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x25)]);
+    assert_eq!(events(&u), [""; 0]);
+    u.apply(&AnyMessage::DialogStart(DialogStart { unit_id: NPC, ..Default::default() }));
+    assert_eq!(u.drain_requests(), [ClientRequest::DialogOpened(DialogOpened {})]);
+    assert_eq!(names(&u), ["Dialog_ShowState"]);
+    let topics = u.dialog_list(1);
+    assert_eq!(topics.iter().map(|r| r.kind).collect::<Vec<_>>(), [0, 9]);
+    u.dialog_select(topics[0].unique_id);
+    assert_eq!(names(&u), ["Dialog_ResponseText", "Dialog_Close"]);
+    assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x31)]);
+    assert_eq!((u.dialog_npc(), u.interaction()), (0, (NPC, 0x31)));
+}
+
+#[test]
+fn ending_the_dialog_ends_its_interaction() {
+    let u = store(creature(|c| c.talks = true));
+    u.act_on(NPC);
+    u.drain_requests();
+    // An NPC with nothing to say closes at once.
+    u.apply(&AnyMessage::DialogStart(DialogStart { unit_id: NPC, ..Default::default() }));
+    assert_eq!(u.drain_requests(), [set_interaction(0, 0x65)]);
+    assert_eq!(names(&u), ["Dialog_Close"]);
+    assert_eq!(u.interaction(), (0, 0x65));
+}
+
+#[test]
+fn a_unit_event_argument_is_nil_for_no_unit() {
+    let u = store(creature(|c| c.talks = true));
+    u.set_clock(1);
+    u.drain_ui_events();
+    u.remove(NPC);
+    u.set_clock(2);
+    let last = u.drain_ui_events().into_iter().rfind(|e| e.name == "InteractiveUnitChanged").unwrap();
+    assert_eq!(last.args, [EventArg::Nil, EventArg::Str(String::new())]);
+}
