@@ -445,11 +445,32 @@ impl cast_anim::Stage for WorldStage<'_> {
     fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
         if Some(unit) == self.player { Some(self.place) } else { self.entities.place(unit) }
     }
+    fn ground_normal(&self, at: Vec3) -> Vec3 {
+        terrain_normal(self.areas, at.x, at.z)
+    }
     fn player(&self) -> Option<u32> {
         self.player
     }
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
+    }
+}
+
+/// Terrain height under world `(x, z)` from the loaded tiles.
+fn terrain_height(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Option<f32> {
+    let tile = area::tile_at(x, z)?;
+    areas.get(&tile)?.height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
+}
+
+/// The terrain's normal under world `(x, z)`, from the heights half a metre to each side; straight up where a
+/// height is missing. **PROVISIONAL**: the client keeps the normal its ground query found under the unit (unit
+/// `+0x1740`), which may be a prop's; this is the terrain's alone.
+fn terrain_normal(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Vec3 {
+    const STEP: f32 = 0.5;
+    let h = |dx: f32, dz: f32| terrain_height(areas, x + dx, z + dz);
+    match (h(-STEP, 0.0), h(STEP, 0.0), h(0.0, -STEP), h(0.0, STEP)) {
+        (Some(w), Some(e), Some(n), Some(s)) => Vec3::new(w - e, 2.0 * STEP, n - s).normalize_or(Vec3::Y),
+        _ => Vec3::Y,
     }
 }
 
@@ -485,6 +506,7 @@ struct WorldStage<'a> {
     player: Option<u32>,
     place: (Vec3, f32),
     fallbacks: &'a HashMap<u16, u16>,
+    areas: &'a HashMap<TileId, Arc<Area>>,
 }
 
 impl WorldSession {
@@ -716,10 +738,7 @@ impl WorldSession {
 
     /// Terrain height under world `(x, z)` from the loaded tiles.
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
-        let tile = area::tile_at(x, z)?;
-        self.areas
-            .get(&tile)?
-            .height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
+        terrain_height(&self.areas, x, z)
     }
 
     /// Take a message for the units' animations, once `units` has applied it: the cast it starts and whether a unit
@@ -731,6 +750,7 @@ impl WorldSession {
             player: self.unit,
             place: (self.position, self.yaw),
             fallbacks: &self.fallbacks,
+            areas: &self.areas,
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
@@ -933,6 +953,7 @@ impl WorldSession {
                 player,
                 place: (self.position, self.yaw),
                 fallbacks: &self.fallbacks,
+                areas: &self.areas,
             };
             if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
                 scene.set_world_bones(bones);
