@@ -137,6 +137,7 @@ impl WindowTree {
             return;
         }
         self.slider_drag();
+        self.costume_drag();
         // A window moving gets no `MouseMove` (FUN_1400d23b0).
         let moved = self.move_window(x, y);
         if !moved {
@@ -220,6 +221,7 @@ impl WindowTree {
                 self.slider_press(target, button);
                 self.grid_press(target, b, double);
                 self.bag_press(target, button);
+                self.costume_press(target, button);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -527,6 +529,9 @@ impl WindowTree {
             args.push(EventArg::Num(notches as f64));
             args.push(EventArg::Int(modifiers as i64));
             self.push_event("MouseWheel", h, args);
+            if self.costume_wheel(h, notches) {
+                return true;
+            }
         }
         self.scroll_wheel(notches) || self.hover.is_some()
     }

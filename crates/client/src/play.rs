@@ -643,6 +643,11 @@ impl WorldSession {
         self.offline
     }
 
+    /// The units around the player and what they and it look like.
+    pub fn entities(&self) -> &Entities {
+        &self.entities
+    }
+
     /// Where the player stands.
     pub fn position(&self) -> [f32; 3] {
         self.position.to_array()

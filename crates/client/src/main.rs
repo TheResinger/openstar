@@ -30,6 +30,7 @@ mod store_ui;
 mod particles;
 mod play;
 mod post;
+mod preview;
 mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
@@ -201,6 +202,8 @@ struct App {
     displayed_character: Option<u64>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
+    /// The models of the in-game UI's costume windows.
+    previews: Option<preview::Previews>,
     /// The sound system, unless it is turned off.
     sound: Option<sound::Sound>,
     /// The world we are in, once the server sent `ServerChangeWorld`. While
@@ -244,6 +247,13 @@ impl App {
             lua.enter_character_select(&roster, |line| login.push_log(line));
         }
         let sound = vfs.as_ref().and_then(|fs| sound::Sound::start(fs, lua.cvars()));
+        let previews = vfs.clone().and_then(|fs| match preview::Previews::new(fs) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::warn!(target: "ui", "no costume windows: {e}");
+                None
+            }
+        });
         let server_picker = server_picker::ServerPicker::new(&cfg); // TEMP(server-picker)
         let mut app = App {
             cfg,
@@ -258,6 +268,7 @@ impl App {
             costumes,
             displayed_character: None,
             lua,
+            previews,
             sound,
             world: None,
             game: None,
@@ -601,7 +612,15 @@ impl App {
                 }
             }
         }
-        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() > 0);
+        if let (Some(previews), Some(session), Some(scene)) = (&mut self.previews, &self.world, gfx.scene_mut()) {
+            let _t = frame_profile::span("costume windows");
+            let draws = self.lua.with_draw_data(|list, _| list.previews.clone());
+            for (id, generation) in previews.sync(&draws, session.entities(), scene) {
+                self.lua.model_loaded(id, generation);
+            }
+        }
+        let previews = self.previews.as_ref().map_or(0, preview::Previews::pending);
+        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() + previews > 0);
 
         // egui: debug overlays only.
         let egui_span = frame_profile::span("egui");

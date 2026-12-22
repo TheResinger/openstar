@@ -147,6 +147,9 @@ impl WindowTree {
         if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
             draw_sprite(res, &w.shortcut_icon, w.client, Color::WHITE, opacity, t, None, &own_clip, out);
         }
+        if let Some(c) = &w.costume {
+            self.draw_costume(id, w, c, res, opacity, &own_clip, out);
+        }
         // 4. Pixies.
         for p in &w.pixies {
             out.raise(1);
@@ -222,6 +225,48 @@ impl WindowTree {
             self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
         out.set_depth(outer_depth);
+    }
+
+    /// A costume window's model (`FUN_1404f6590`): its texture, as big as the client rect, white at the window's
+    /// opacity (`FUN_1404ff5b0`). **PROVISIONAL**: `Mask` is a sprite or a texture whose alpha multiplies the
+    /// picture's; `Overlay` is not drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_costume(
+        &self,
+        id: WindowId,
+        w: &Window,
+        c: &crate::costume::CostumeData,
+        res: &UiResources,
+        opacity: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let (width, height) = (w.client.width().round(), w.client.height().round());
+        if c.look.source == crate::costume::CostumeSource::None || width < 1.0 || height < 1.0 {
+            return;
+        }
+        let mask = res.sprites.get(&c.mask).filter(|_| !c.mask.is_empty());
+        let mask = mask.as_ref().and_then(|s| s.frames.first()).map(|f| crate::draw::PreviewMask {
+            texture: f.texture.clone(),
+            src: Rect::new(f.x[0], f.y[0], f.x[5], f.y[5]),
+        });
+        let id = crate::costume::PreviewId { tree: self.id(), window: id };
+        out.push_clipped(
+            Quad {
+                dst: w.client,
+                src: Rect::new(0.0, 0.0, width, height),
+                tile: None,
+                tex: TexRef::Preview { id, mask },
+                color: [1.0, 1.0, 1.0, opacity],
+            },
+            clip,
+        );
+        out.previews.push(crate::costume::PreviewDraw {
+            id,
+            width: width as u32,
+            height: height as u32,
+            costume: c.clone(),
+        });
     }
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).

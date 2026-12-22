@@ -37,7 +37,7 @@
 //!   dead from the start (`spec/rules/creature-presentation.md` §5.1).
 //!
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
-//! `modelTextureId00..05`) and skin FX; the skin and skinned items of a creature display that names a race (cinematic
+//! `modelTextureId00..05`), which only the costume windows' models have ([`crate::preview`]), and skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
 //! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
@@ -55,7 +55,9 @@ use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::locomotion::{self, Motion};
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
-use openstar_protocol::wire::{AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody};
+use openstar_protocol::wire::{
+    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody, RegisterWorldUnit,
+};
 use openstar_vfs::FileSystem;
 
 use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
@@ -65,10 +67,14 @@ use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 const BODY_TURN_RATE: f32 = 4.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
+use crate::preview::Look;
+use openstar_lua::openstar_ui::{CostumeItem, CostumeLook, CostumeSource};
 
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
 const DISPLAY_INFO: &str = "ClientData://DB/Creature2DisplayInfo.tbl";
 const OUTFIT_INFO: &str = "ClientData://DB/Creature2OutfitInfo.tbl";
+const DISPLAY_GROUPS: &str = "ClientData://DB/Creature2DisplayGroupEntry.tbl";
+const OUTFIT_GROUPS: &str = "ClientData://DB/Creature2OutfitGroupEntry.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 
@@ -86,6 +92,9 @@ pub struct DisplayModel {
     pub mesh_keys: Vec<u16>,
     /// `itemDisplayId00..19` up to the first 0.
     pub items: Vec<u32>,
+    /// The textures the row puts in the model's substitution slots: `modelTextureId00..05` with
+    /// `assetTexture00..05`.
+    pub textures: Vec<(u16, String)>,
 }
 
 /// A `Creature2DisplayInfo` row with no model: a humanoid's race, sex and item displays.
@@ -119,6 +128,11 @@ pub struct DisplayTables {
     pub land_speeds: HashMap<u32, (f32, f32)>,
     /// `Creature2DisplayInfo.hitRadius` by id.
     pub hit_radii: HashMap<u32, f32>,
+    /// `Creature2` id → the `(Creature2DisplayInfo, Creature2OutfitInfo)` ids its display and outfit groups name
+    /// first, for a creature shown by its id alone ([`Entities::look`]).
+    pub creature_looks: HashMap<u32, (u32, u32)>,
+    /// `Creature2.creature2DisplayInfoIdPortraitOverride` by id, where not 0.
+    pub portraits: HashMap<u32, u32>,
 }
 
 /// One unit to draw this frame.
@@ -150,6 +164,11 @@ impl DisplayTables {
         if let Some(t) = crate::units::table(fs, DISPLAY_INFO) {
             let mesh: Vec<usize> = (0..16).filter_map(|i| t.column_index(&format!("modelMeshId{i:02}"))).collect();
             let items: Vec<usize> = (0..20).filter_map(|i| t.column_index(&format!("itemDisplayId{i:02}"))).collect();
+            let textures: Vec<(usize, usize)> = (0..6)
+                .filter_map(|i| {
+                    Some((t.column_index(&format!("modelTextureId{i:02}"))?, t.column_index(&format!("assetTexture{i:02}"))?))
+                })
+                .collect();
             let rig = crate::units::columns(&t, DISPLAY_INFO, ["raceId", "sex"]);
             if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkLand", "runLand"]) {
                 out.land_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
@@ -172,7 +191,13 @@ impl DisplayTables {
                         continue;
                     }
                     let mesh_keys = mesh.iter().map(|&c| t.u32(r, c) as u16).filter(|&k| k != 0).collect();
-                    let model = DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys, items: display_items() };
+                    let textures = textures
+                        .iter()
+                        .map(|&(slot, path)| (t.u32(r, slot) as u16, t.str(r, path)))
+                        .filter(|(slot, path)| *slot != 0 && !path.is_empty())
+                        .collect();
+                    let model =
+                        DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys, items: display_items(), textures };
                     out.displays.insert(t.u32(r, id), model);
                 }
             }
@@ -180,6 +205,19 @@ impl DisplayTables {
         if let Some(t) = crate::units::table(fs, CREATURE2) {
             if let Some([id, scale]) = crate::units::columns(&t, CREATURE2, ["ID", "modelScale"]) {
                 out.creature_scales = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, scale))).collect();
+            }
+            let displays = first_of_groups(fs, DISPLAY_GROUPS, "creature2DisplayGroupId", "creature2DisplayInfoId");
+            let outfits = first_of_groups(fs, OUTFIT_GROUPS, "creature2OutfitGroupId", "creature2OutfitInfoId");
+            let columns = ["ID", "creature2DisplayGroupId", "creature2OutfitGroupId", "creature2DisplayInfoIdPortraitOverride"];
+            if let Some([id, display, outfit, portrait]) = crate::units::columns(&t, CREATURE2, columns) {
+                out.creature_looks = (0..t.row_count)
+                    .filter_map(|r| {
+                        let outfit = outfits.get(&t.u32(r, outfit)).copied().unwrap_or(0);
+                        Some((t.u32(r, id), (*displays.get(&t.u32(r, display))?, outfit)))
+                    })
+                    .collect();
+                out.portraits =
+                    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, portrait))).filter(|&(_, d)| d != 0).collect();
             }
         }
         if let Some(t) = crate::units::table(fs, OUTFIT_INFO) {
@@ -299,6 +337,19 @@ impl DisplayTables {
         let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
         Some((display, creature * display.scale))
     }
+}
+
+/// The first row's `value` of each `group` in a table of weighted group entries. **PROVISIONAL**: the client draws one
+/// by weight (`FUN_1404846c0`); most groups have one.
+fn first_of_groups(fs: &FileSystem, path: &str, group: &str, value: &str) -> HashMap<u32, u32> {
+    let mut out = HashMap::new();
+    let Some(t) = crate::units::table(fs, path) else { return out };
+    if let Some([group, value]) = crate::units::columns(&t, path, [group, value]) {
+        for r in 0..t.row_count {
+            out.entry(t.u32(r, group)).or_insert(t.u32(r, value));
+        }
+    }
+    out
 }
 
 /// What every display model key starts with.
@@ -438,8 +489,8 @@ impl CostumeWorker {
 /// The units to draw, kept in step with the server's messages.
 pub struct Entities {
     player: Option<u32>,
-    /// The displays the player wears by item slot (the player is drawn by the world session).
-    player_items: HashMap<u16, u32>,
+    /// What the player looks like (it is drawn by the world session, from the character list).
+    player_look: Entity,
     /// The sequence the player died with, `None` while alive.
     player_death: Option<u16>,
     units: HashMap<u32, Entity>,
@@ -465,7 +516,7 @@ impl Entities {
         }
         Entities {
             player: None,
-            player_items: HashMap::new(),
+            player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
             tables: None,
@@ -481,7 +532,7 @@ impl Entities {
     pub fn with_tables(tables: DisplayTables) -> Entities {
         Entities {
             player: None,
-            player_items: HashMap::new(),
+            player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
             tables: Some(tables),
@@ -532,8 +583,8 @@ impl Entities {
             NetEvent::PlayerUnit(u) => {
                 self.player = Some(*u);
                 if let Some(e) = self.units.remove(u) {
-                    self.player_items = e.visuals.values().map(|v| (v.slot, v.display)).collect();
                     self.player_death = e.death;
+                    self.player_look = e;
                 }
             }
             NetEvent::EntityCommand(c) => {
@@ -570,31 +621,10 @@ impl Entities {
     fn on_message(&mut self, m: &AnyMessage) {
         match m {
             AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) == self.player => {
-                self.player_items.clear();
-                self.dress_player(r.entries_b8.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
-            }
-            AnyMessage::UnitModelUpdate(u) if Some(u.unit_id) == self.player => {
-                self.player_items.clear();
-                self.dress_player(u.visuals.iter().map(|v| (v.unknown_0 as u16, v.unknown_4 as u32)));
-            }
-            AnyMessage::UnitItemVisuals(u) if Some(u.unit_id) == self.player => {
-                self.dress_player(u.visuals.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
+                self.player_look = Entity::registered(r);
             }
             AnyMessage::RegisterWorldUnit(r) => {
-                let (race, sex) = match &r.kind_body_08 {
-                    RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex),
-                    _ => (0, 0),
-                };
-                let mut e = Entity {
-                    kind: r.kind_body_08.tag(),
-                    creature_id: registered_creature_id(&r.kind_body_08),
-                    display_id: r.field_118,
-                    outfit_id: r.field_11c as u32,
-                    race,
-                    sex,
-                    ..Default::default()
-                };
-                e.set_visuals(&r.entries_b8);
+                let mut e = Entity::registered(r);
                 // `FUN_1404586e0`: the spawn's server time seeds the clock, the spawn's commands are applied, and
                 // `unit_flags_80 & 2` then empties the clock, so the first 0x0638 starts it afresh.
                 let now = self.now_ms();
@@ -608,7 +638,7 @@ impl Entities {
                 self.units.insert(r.unit_id, e);
             }
             AnyMessage::UnitModelUpdate(u) => {
-                if let Some(e) = self.units.get_mut(&u.unit_id) {
+                if let Some(e) = self.dressed(u.unit_id) {
                     e.display_id = u.display_info_id;
                     e.outfit_id = u.outfit_info_id as u32;
                     e.race = u.race_id;
@@ -626,7 +656,7 @@ impl Entities {
                 }
             }
             AnyMessage::UnitItemVisuals(u) => {
-                if let Some(e) = self.units.get_mut(&u.unit_id) {
+                if let Some(e) = self.dressed(u.unit_id) {
                     for v in &u.visuals {
                         e.put_visual(v);
                     }
@@ -641,15 +671,56 @@ impl Entities {
         }
     }
 
-    /// Put the player's (slot, display) visuals on.
-    fn dress_player(&mut self, visuals: impl Iterator<Item = (u16, u32)>) {
-        self.player_items.extend(visuals);
+    /// The unit whose model or gear a message changes, the player too.
+    fn dressed(&mut self, unit: u32) -> Option<&mut Entity> {
+        if Some(unit) == self.player { Some(&mut self.player_look) } else { self.units.get_mut(&unit) }
+    }
+
+    /// The model a costume window with `costume` shows ([`crate::preview`]): its unit's or creature's, with the
+    /// window's own items over what it wears. `None` for a unit not here, a creature with no display, or before the
+    /// tables are read.
+    ///
+    /// **PROVISIONAL**: an item put on over the same display keeps the colours the unit wears it in.
+    pub fn look(&self, costume: &CostumeLook) -> Option<Look> {
+        let tables = self.tables.as_ref()?;
+        let mut e = match costume.source {
+            CostumeSource::None => return None,
+            CostumeSource::Unit(unit) => {
+                let mut e = if Some(unit) == self.player { &self.player_look } else { self.units.get(&unit)? }.clone();
+                // The portrait costume `FUN_1404670b0` builds in place of the unit's own.
+                if let Some(&display_id) = tables.portraits.get(&e.creature_id) {
+                    e = Entity { creature_id: e.creature_id, display_id, ..Entity::default() };
+                }
+                e
+            }
+            CostumeSource::Creature(creature_id) => {
+                let &(display_id, outfit_id) = tables.creature_looks.get(&creature_id)?;
+                Entity { creature_id, display_id, outfit_id, ..Entity::default() }
+            }
+            CostumeSource::Figure { race, sex } => Entity { race, sex, ..Entity::default() },
+        };
+        for (&slot, item) in &costume.items {
+            let CostumeItem { display, dye } = item.unwrap_or_default();
+            let worn = e.visuals.get(&slot).filter(|v| v.display == display).copied();
+            let (color_set, dye) = worn.map_or((0, dye), |v| (v.color_set, if dye == 0 { v.dye } else { dye }));
+            e.visuals.insert(slot, Visual { slot, display, color_set, dye });
+        }
+        if let Some(display) = tables.displays.get(&e.display_id) {
+            let visuals = tables.held(&e).map(|(_, v)| v).unwrap_or_default();
+            return Some(Look::Creature {
+                path: display.path.clone(),
+                mesh_keys: display.mesh_keys.clone(),
+                textures: display.textures.clone(),
+                visuals,
+            });
+        }
+        tables.appearance(&e).map(|(appearance, _)| Look::Figure(appearance))
     }
 
     /// The displays `unit` wears in `slots`, 0 for none.
     pub fn worn<const N: usize>(&self, unit: u32, slots: [u16; N]) -> [u32; N] {
         if Some(unit) == self.player {
-            return slots.map(|slot| self.player_items.get(&slot).copied().unwrap_or(0));
+            return slots.map(|slot| self.player_look.visuals.get(&slot).map_or(0, |v| v.display));
         }
         let (Some(tables), Some(e)) = (&self.tables, self.units.get(&unit)) else { return [0; N] };
         let dressed = tables.appearance(e).map(|(a, _)| a.visuals).unwrap_or_default();
@@ -833,6 +904,25 @@ impl Entities {
 }
 
 impl Entity {
+    /// A registered unit's kind, model and gear.
+    fn registered(r: &RegisterWorldUnit) -> Entity {
+        let (race, sex) = match &r.kind_body_08 {
+            RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex),
+            _ => (0, 0),
+        };
+        let mut e = Entity {
+            kind: r.kind_body_08.tag(),
+            creature_id: registered_creature_id(&r.kind_body_08),
+            display_id: r.field_118,
+            outfit_id: r.field_11c as u32,
+            race,
+            sex,
+            ..Default::default()
+        };
+        e.set_visuals(&r.entries_b8);
+        e
+    }
+
     /// Whether the unit wears a display (creature or humanoid).
     fn drawn(&self) -> bool {
         self.display_id != 0 && !UNDRAWN_KINDS.contains(&self.kind)
@@ -961,7 +1051,8 @@ mod tests {
         // A skin item (no object model) and a sword.
         let items = vec![5205, 9100];
         let path = "Art\\Creature\\Dagun\\Dagun.m3".into();
-        let display = DisplayModel { path, scale: 2.0, mesh_keys: vec![74], items };
+        let textures = vec![(1, "Dagun_Blue.tex".to_string())];
+        let display = DisplayModel { path, scale: 2.0, mesh_keys: vec![74], items, textures };
         DisplayTables {
             displays: HashMap::from([(21312, display)]),
             creature_scales: HashMap::from([(500, 1.5)]),
@@ -979,6 +1070,8 @@ mod tests {
             item_types: HashMap::from([(9000, 0x2d)]),
             hit_radii: HashMap::from([(21312, 0.8)]),
             objects: HashSet::from([9000, 9100]),
+            creature_looks: HashMap::from([(500, (21312, 0)), (501, (32799, 8991))]),
+            portraits: HashMap::from([(502, 32799)]),
         }
     }
 
@@ -1192,6 +1285,57 @@ mod tests {
         assert_eq!(send(AnyMessage::UnitDeathState(revived)), Some(None));
         // Registered with no health it is a corpse.
         assert_eq!(send(spawn(0)), Some(Some(621)));
+    }
+
+    #[test]
+    fn a_costume_window_shows_the_players_gear_with_its_own_items_over_it() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&NetEvent::PlayerUnit(7));
+        e.on_net_event(&register(7, 0, [0.0; 3]));
+        e.player_look.race = 16;
+        let wear = |value_0, value_1, value_2, value_3| RegisterUnitEntriesB8 { value_0, value_1, value_2, value_3 };
+        let visuals = vec![wear(24, 5205, 0, 0), wear(1, 3073, 40, 9), wear(20, 9000, 0, 0)];
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id: 7, visuals }))));
+        let look = |items: &[(u16, Option<CostumeItem>)]| {
+            let costume = CostumeLook { source: CostumeSource::Unit(7), items: items.iter().copied().collect() };
+            match e.look(&costume) {
+                Some(Look::Figure(a)) => {
+                    assert_eq!((a.race, a.sex), (16, 0));
+                    a.visuals.iter().map(|v| (v.slot, v.display, v.color_set, v.dye)).collect::<Vec<_>>()
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(look(&[]), [(1, 3073, 40, 9), (20, 9000, 0, 0), (24, 5205, 0, 0)]);
+        // The window's own item, the same one dyed anew, and a slot emptied.
+        assert!(look(&[(5, Some(CostumeItem { display: 3080, dye: 3 }))]).contains(&(5, 3080, 0, 3)));
+        assert!(look(&[(1, Some(CostumeItem { display: 3073, dye: 0 }))]).contains(&(1, 3073, 40, 9)));
+        assert!(look(&[(1, Some(CostumeItem { display: 3073, dye: 5 }))]).contains(&(1, 3073, 40, 5)));
+        assert!(!look(&[(20, None)]).iter().any(|v| v.0 == 20 && v.1 != 0));
+    }
+
+    #[test]
+    fn a_costume_window_shows_a_creature_by_its_id() {
+        let mut e = Entities::with_tables(tables());
+        let look = |e: &Entities, source| e.look(&CostumeLook { source, ..CostumeLook::default() });
+        let Some(Look::Creature { path, mesh_keys, textures, visuals }) = look(&e, CostumeSource::Creature(500)) else {
+            panic!("a model")
+        };
+        assert_eq!((path.as_str(), mesh_keys), ("Art\\Creature\\Dagun\\Dagun.m3", vec![74]));
+        assert_eq!(textures, [(1, "Dagun_Blue.tex".to_string())]);
+        assert_eq!(visuals.iter().map(|v| (v.slot, v.display)).collect::<Vec<_>>(), [(20, 9100)]);
+        // A humanoid is a figure in its display's and outfit's items.
+        let Some(Look::Figure(a)) = look(&e, CostumeSource::Creature(501)) else { panic!("a figure") };
+        assert_eq!(a.race, 16);
+        assert!(a.visuals.iter().any(|v| (v.slot, v.display) == (1, 3073)));
+        assert_eq!(look(&e, CostumeSource::Creature(777)), None);
+        assert_eq!(look(&e, CostumeSource::Unit(8)), None);
+        assert_eq!(look(&e, CostumeSource::None), None);
+        // A unit whose creature has a portrait costume shows that.
+        e.on_net_event(&register(8, 21312, [0.0; 3]));
+        assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Creature { .. })));
+        e.units.get_mut(&8).unwrap().creature_id = 502;
+        assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Figure(_))));
     }
 
     #[test]

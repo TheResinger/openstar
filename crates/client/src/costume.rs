@@ -263,6 +263,13 @@ pub fn held_pieces(fs: &FileSystem, visuals: &[Visual]) -> Vec<Piece> {
 
 // --- weapons -----------------------------------------------------------------
 
+/// Puts `texture` in place of the model's textures in substitution slot `slot`.
+pub(crate) fn substitute_texture(model: &mut Model, slot: u16, texture: &str) {
+    for t in model.textures.iter_mut().filter(|t| t.slot == Some(slot)) {
+        t.path = texture.to_string();
+    }
+}
+
 /// An item's object models in `slot`, as the costume loads them
 /// (`FUN_1401e6bf0`): `objectModel` for the right hand and, when `objectModelL`
 /// is set, the same `objectModel` again for the left (the client loads the
@@ -285,10 +292,7 @@ fn object_pieces(fs: &FileSystem, itd: &Tbl, slot: u16, display: u32) -> Vec<Pie
     let Some(mut model) = load_model(fs, &path) else { return Vec::new() };
     for (texture, slot) in [("objectTexture0", "modelTextureIdObject00"), ("objectTexture1", "modelTextureIdObject01")] {
         let Some(texture) = get(texture) else { continue };
-        let slot = uint(slot) as u16;
-        for t in model.textures.iter_mut().filter(|t| t.slot == Some(slot)) {
-            t.path = texture.clone();
-        }
+        substitute_texture(&mut model, uint(slot) as u16, &texture);
     }
     let mut keys = vec![0x3d];
     keys.extend((0..4).map(|i| uint(&format!("modelMeshId0{i}"))).filter(|&k| k != 0 && k < 0xca).map(|k| k as u16));
@@ -1240,7 +1244,7 @@ fn read_tbl(fs: &FileSystem, path: &str) -> Option<Tbl> {
     Tbl::parse(&bytes).ok()
 }
 
-fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {
+pub fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {
     match fs.read(path).map(|b| Model::parse(&b)) {
         Ok(Ok(model)) => Some(model),
         Ok(Err(e)) => {

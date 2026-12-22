@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use crate::costume::{PreviewDraw, PreviewId};
 use crate::geom::Rect;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +17,16 @@ pub enum TexRef {
     Glyphs,
     /// A `.tex` by archive path (`UI/Assets/Textures/Foo.tex`).
     Texture(Arc<str>),
+    /// The picture the client renders of a costume window's model ([`crate::costume`]), as big as the window and with
+    /// premultiplied colour, cut out by `mask`'s alpha.
+    Preview { id: PreviewId, mask: Option<PreviewMask> },
+}
+
+/// What cuts a [`TexRef::Preview`] out: the alpha of the texels of `src` in `texture`, stretched over the window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewMask {
+    pub texture: Arc<str>,
+    pub src: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +57,8 @@ pub struct Depth {
 #[derive(Debug, Clone, Default)]
 pub struct DrawList {
     pub quads: Vec<Quad>,
+    /// The costume windows drawn, whose pictures [`TexRef::Preview`] names.
+    pub previews: Vec<PreviewDraw>,
     /// The depth of each of the quads added since the last [`sort`](Self::sort), the last ones in `quads`.
     keys: Vec<Depth>,
     current: Depth,
@@ -56,6 +69,7 @@ pub struct DrawList {
 impl DrawList {
     pub fn clear(&mut self) {
         self.quads.clear();
+        self.previews.clear();
         self.keys.clear();
         (self.current, self.layers) = (Depth::default(), 0);
     }

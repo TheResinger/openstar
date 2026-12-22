@@ -22,7 +22,7 @@
 //! the mouse queued, with the handlers' return values deciding whether the
 //! drag ends (`DragDropClear`, then the Apollo event `DragDropSysEnd`).
 //!
-//! Methods of the other window classes (`CostumeWindow`, `ComboBox`, ...) are
+//! Methods of the other window classes (`ComboBox`, the rest of `CostumeWindow`, ...) are
 //! not modelled yet: calling one logs once and returns nil
 //! ([`WINDOW_CLASS_METHODS`]). Behaviour not confirmed by decompilation is
 //! marked **PROVISIONAL**.
@@ -1831,6 +1831,7 @@ impl UserData for Wnd {
         add_ability_methods(m);
         add_tab_methods(m);
         crate::bag_window::add_bag_methods(m);
+        crate::costume_window::add_costume_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
