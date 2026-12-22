@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 101 implemented, 5 partial, 280 to do (of 386 client → server opcodes; 336 have a spec file).
+**Coverage:** 106 implemented, 5 partial, 275 to do (of 386 client → server opcodes; 336 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -109,25 +109,25 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0805` | SpellInteractionResult | `C2S` | `derived` | [`0x0805-SpellInteractionResult.md`](../spec/protocol/0x0805-SpellInteractionResult.md) |
 | [ ] | `0x094F` | SpellCastWithServiceToken | `C2S` | `derived` | [`0x094F-SpellCastWithServiceToken.md`](../spec/protocol/0x094F-SpellCastWithServiceToken.md) |
 
-## Items, inventory, vendors and loot  (17/52 done)
+## Items, inventory, vendors and loot  (22/52 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [ ] | `0x0094` | CancelItemAuction | `C2S` | `derived` | [`0x0094-CancelItemAuction.md`](../spec/protocol/0x0094-CancelItemAuction.md) |
 | [x] | `0x00B5` | LootMasterAssign | `C2S` | `derived` | [`0x00B5-LootMasterAssign.md`](../spec/protocol/0x00B5-LootMasterAssign.md) |
 | [x] | `0x00B6` | BankQuickMoveRequest | `C2S` | `derived` | [`0x00B6-BankQuickMoveRequest.md`](../spec/protocol/0x00B6-BankQuickMoveRequest.md) |
-| [ ] | `0x00BB` | VendorBuyback | `C2S` | `verified` | [`0x00BB-VendorBuyback.md`](../spec/protocol/0x00BB-VendorBuyback.md) |
-| [ ] | `0x00BE` | VendorBuy | `C2S` | `verified` | [`0x00BE-VendorBuy.md`](../spec/protocol/0x00BE-VendorBuy.md) |
+| [x] | `0x00BB` | VendorBuyback | `C2S` | `verified` | [`0x00BB-VendorBuyback.md`](../spec/protocol/0x00BB-VendorBuyback.md) |
+| [x] | `0x00BE` | VendorBuy | `C2S` | `verified` | [`0x00BE-VendorBuy.md`](../spec/protocol/0x00BE-VendorBuy.md) |
 | [x] | `0x00D7` | ConvertResource | `C2S` | `verified` | [`0x00D7-ConvertResource.md`](../spec/protocol/0x00D7-ConvertResource.md) |
 | [x] | `0x012A` | ItemToSupplySatchel | `C2S` | `verified` | [`0x012A-ItemToSupplySatchel.md`](../spec/protocol/0x012A-ItemToSupplySatchel.md) |
 | [x] | `0x0149` | ItemDeleteRequest | `C2S` | `verified` | [`0x0149-ItemDeleteRequest.md`](../spec/protocol/0x0149-ItemDeleteRequest.md) |
-| [ ] | `0x014C` | VendorRepair | `C2S` | `derived` | [`0x014C-VendorRepair.md`](../spec/protocol/0x014C-VendorRepair.md) |
+| [x] | `0x014C` | VendorRepair | `C2S` | `derived` | [`0x014C-VendorRepair.md`](../spec/protocol/0x014C-VendorRepair.md) |
 | [x] | `0x014E` | CorpseLootInteractRequest | `C2S` | `derived` | [`0x014E-CorpseLootInteractRequest.md`](../spec/protocol/0x014E-CorpseLootInteractRequest.md) |
 | [x] | `0x014F` | LootRequest | `C2S` | `verified` | [`0x014F-LootRequest.md`](../spec/protocol/0x014F-LootRequest.md) |
 | [x] | `0x015D` | LootRollChoice | `C2S` | `verified` | [`0x015D-LootRollChoice.md`](../spec/protocol/0x015D-LootRollChoice.md) |
 | [x] | `0x015E` | ItemSalvageRequest | `C2S` | `verified` | [`0x015E-ItemSalvageRequest.md`](../spec/protocol/0x015E-ItemSalvageRequest.md) |
-| [ ] | `0x0166` | VendorSell | `C2S` | `verified` | [`0x0166-VendorSell.md`](../spec/protocol/0x0166-VendorSell.md) |
-| [ ] | `0x0167` | VendorSellJunk | `C2S` | `verified` | [`0x0167-VendorSellJunk.md`](../spec/protocol/0x0167-VendorSellJunk.md) |
+| [x] | `0x0166` | VendorSell | `C2S` | `verified` | [`0x0166-VendorSell.md`](../spec/protocol/0x0166-VendorSell.md) |
+| [x] | `0x0167` | VendorSellJunk | `C2S` | `verified` | [`0x0167-VendorSellJunk.md`](../spec/protocol/0x0167-VendorSellJunk.md) |
 | [x] | `0x017D` | ItemSplitRequest | `C2S` | `verified` | [`0x017D-ItemSplitRequest.md`](../spec/protocol/0x017D-ItemSplitRequest.md) |
 | [x] | `0x0182` | ItemMoveRequest | `C2S` | `verified` | [`0x0182-ItemMoveRequest.md`](../spec/protocol/0x0182-ItemMoveRequest.md) |
 | [ ] | `0x0184` | ItemFromSupplySatchel | `C2S` | `verified` | [`0x0184-ItemFromSupplySatchel.md`](../spec/protocol/0x0184-ItemFromSupplySatchel.md) |

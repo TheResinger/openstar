@@ -142,7 +142,7 @@ taken as 0x06BC PathInitialization's, whose case starts at about `0x1403ecc9b`, 
 
 | Event | Format | Fired from |
 |-------|--------|------------|
-| `InvokeVendorWindow` | `U` | 0x090B VendorItems *(by address)*, with `VendorItemsUpdated` (no args) beside it |
+| `InvokeVendorWindow` | `U` | 0x090B VendorItems (`FUN_1403db9a0`) with `open_window`, for the player's interaction; `VendorItemsUpdated` (no args) after it, and for each later 0x090B |
 | `ShowBank`, `MailBoxActivate` | no args | `FUN_1403a71f0`, the interaction change (0x0237 InteractionClose, 0x07EA SetInteraction) |
 | `CloseVendorWindow` | no args | `FUN_140426ac0`, which then ends interaction 0x31 through `FUN_1403a71f0` |
 | `ChannelUpdate_Loot` | `iT` | `FUN_140427fa0`, called by `FUN_1403b8060`, 0x0199, 0x00DD LootCurrencyNotice and 0x08A6 LootItemNotice *(by address)*, `FUN_140610a50`, `FUN_140659b00` |
@@ -154,3 +154,11 @@ taken as 0x06BC PathInitialization's, whose case starts at about `0x1403ecc9b`, 
 | `CanVacuumChange` | `b` | `0x1403e86c8`, not read |
 
 The tables these pass were not read: take their keys from the stock addon that reads them.
+
+The Vendor addon takes the vendor from `InvokeVendorWindow(unit)` and then asks the unit for its lists. The entries of
+`Unit:GetVendorItems`, `GetBuybackItems` and `GetRepairableItems` have the same keys, as the addon reads them [lua]:
+`idUnique` (0x090B's index, the buyback id), `idLocation` (repairs), `eType` (`Item.CodeEnumLootItemType`), `idItem`,
+`strName`, `strIcon`, `itemData` or `splData`, `nStackSize`, `nStockCount` (0 for no limit), `idGroup`, `idPrereq`,
+`bMeetsPreq`, `bIsSpecial`, `bFutureStock` and `tPriceInfo`: for each of two prices, `nAmount1`, `monPrice1` and one of
+`eCurrencyType1` (with `eAltType1`), `itemExchange1` or `eAccountCurrencyType1`. `GetVendorGroups` gives
+`{ idGroup, strName }`.

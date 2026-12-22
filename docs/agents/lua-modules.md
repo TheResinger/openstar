@@ -17,6 +17,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `ingame`: the in-game globals.
 - `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1).
 - `interaction`: the unit the Interact key acts on (`InteractiveUnitChanged`, `GameLib.GetInteractiveUnit`), acting on it (0x07EA, 0x0097, 0x0098, 0x00B3, 0x00E3, 0x00E4, 0x014E, 0x014F, 0x01B0, 0x0943, 0x0103), the player's interaction (world `+0x6640` / `+0x6644`) with its open and close events and 0x0237, and the 25 `Event_Cancel*` globals (`spec/rules/interaction.md`, `spec/rules/interaction-windows.md`).
+- `vendor`: the vendor window: 0x090B's stock and categories, the buyback list, `Unit:GetVendorItems` and its siblings, the items' prices, and the buy, buyback, sell, sell-junk and repair requests (0x00BE, 0x00BB, 0x0166, 0x0167, 0x014C).
 - `options`: the Options screen's environment, its 35 globals and the `OptionsScreen` enums over the in-game addon manager (`AddonManager`, `OptionsLink`, `OptionsRequest`; the console variables are one `ConsoleVariables` store the runtimes share).
 - `profiler`: per-addon time/memory/watchdog, mirrors `GetAddonInfo`.
 - `saved_data`: the addons' saved data files: `OnSave` / `OnRestore` levels, the `AddonSaveData` paths and the XML format.

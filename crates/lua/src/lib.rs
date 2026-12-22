@@ -67,6 +67,7 @@ pub mod user_text;
 pub mod spell_tokens;
 pub mod weasel;
 pub mod vehicle;
+pub mod vendor;
 pub mod tooltip;
 pub mod housing;
 pub mod collectibles;

@@ -36,6 +36,9 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
     if let Some(f) = crate::interaction::cancel_global(lua, name)? {
         return Ok(Some(f));
     }
+    if let Some(f) = crate::vendor::global(lua, name)? {
+        return Ok(Some(f));
+    }
     let f = match name {
         // FUN_14042e320: `FUN_1400e9d50(host, L)`, the dispatcher PreGame's `Event_FireGenericEvent` also uses:
         // the event named by argument 1, to every handler, with the other arguments unchanged.

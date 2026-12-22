@@ -313,8 +313,8 @@ pub struct Units {
     pub(crate) in_world: Cell<bool>,
     /// The level-up `PlayerLevelChange` waits to announce: the level and when it was reached (`crate::xp`).
     pub(crate) level_change: Cell<Option<(u32, u32)>>,
-    /// The buyback entries' ids (`world + 0x6330`, `crate::item`).
-    pub(crate) buyback: RefCell<Vec<u32>>,
+    /// The vendors' stock and the buyback entries (`crate::vendor`).
+    pub(crate) vending: RefCell<crate::vendor::Vending>,
     /// The `cmbtlog.disable*` bits (`world + 0x7ba8`).
     pub(crate) combat_log_filter: Cell<u32>,
     /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
@@ -964,6 +964,12 @@ pub enum ClientRequest {
     ConvertResource(openstar_wire::ConvertResource),
     /// 0x01B0, boarding a vehicle (`FUN_14039e260`).
     BoardVehicle(openstar_wire::VehicleBoardRequest),
+    /// 0x00BE, 0x00BB, 0x0166, 0x0167 and 0x014C, the vendor window's requests ([`crate::vendor`]).
+    VendorBuy(openstar_wire::VendorBuy),
+    VendorBuyback(openstar_wire::VendorBuyback),
+    VendorSell(openstar_wire::VendorSell),
+    VendorSellJunk(openstar_wire::VendorSellJunk),
+    VendorRepair(openstar_wire::VendorRepair),
 }
 
 impl Units {
@@ -1010,7 +1016,7 @@ impl Units {
             changed_reward_properties: RefCell::default(),
             in_world: Cell::new(false),
             level_change: Cell::new(None),
-            buyback: RefCell::default(),
+            vending: RefCell::default(),
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
@@ -1345,6 +1351,7 @@ impl Units {
         self.casts.borrow_mut().clear();
         self.buffs.borrow_mut().clear();
         self.pending.borrow_mut().clear();
+        self.vending.borrow_mut().stock.clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();
@@ -1379,6 +1386,7 @@ impl Units {
         self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
+        self.vending.borrow_mut().stock.remove(&id);
         self.activations_changed();
     }
 
@@ -1725,6 +1733,7 @@ impl UserData for LuaUnit {
         crate::unit_tooltip::add_methods(m);
         crate::taxi::add_taxi_methods(m);
         crate::resource_conversion::add_conversion_methods(m);
+        crate::vendor::add_unit_methods(m);
         crate::world_window::add_overhead_anchor(m);
         // 0x140651c90: where the unit is (`unit + 0x11e0`), nil for one the client does not know. PROVISIONAL: a plain
         // table; the addons read `x`, `y` and `z`.

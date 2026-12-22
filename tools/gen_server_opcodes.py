@@ -68,6 +68,11 @@ DONE = {
     0x014E,  # CorpseLootInteractRequest (chairs)
     0x014F,  # LootRequest (interacting with a corpse, collectible or drop)
     0x01B0,  # VehicleBoardRequest
+    0x00BE,  # VendorBuy
+    0x00BB,  # VendorBuyback
+    0x0166,  # VendorSell
+    0x0167,  # VendorSellJunk
+    0x014C,  # VendorRepair
     0x00FF,  # TaxiTravel (Unit:PurchaseFlightPath / TakeShuttle)
     0x00D7,  # ConvertResource (Unit:ConvertResource)
     0x0356,  # DialogOpened

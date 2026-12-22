@@ -138,6 +138,7 @@ impl Units {
             AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
             AnyMessage::InteractionClose(m) => self.interaction_closed(m.unit_id),
+            AnyMessage::VendorItems(m) => self.vendor_items(m),
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),

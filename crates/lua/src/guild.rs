@@ -30,14 +30,14 @@
 //! `self_members`, 0x0493's `self_member`; `FUN_140580d70` copies `rank_index` to `+0x304`), the player's rank and
 //! reserved community plot, for the community natives in `HousingLib`.
 //!
-//! **PROVISIONAL / not built:** the roster, the rank names, bank, perks, event log and the other guild messages (they decode
+//! **PROVISIONAL / not built:** the roster, the bank's tabs, perks, event log and the other guild messages (they decode
 //! but are not applied), the guild chat channels `FUN_14057b840` joins, and every method not listed in
 //! `GUILD_NOT_BUILT`'s complement.
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    AnyMessage, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildMemberEntry, GuildStandard,
-    GuildStandardPartGroup,
+    AnyMessage, GuildBankWithdrawLimits, GuildCharterData, GuildCreate, GuildInfo, GuildInviteRespond, GuildMemberEntry,
+    GuildRankData, GuildStandard, GuildStandardPartGroup,
 };
 
 use crate::activation::rows;
@@ -72,6 +72,13 @@ pub struct Guild {
     /// The own roster entry's `community_reserved_plot_index` (`member + 0x50`), `u32::MAX` for none.
     /// **PROVISIONAL**: kept from the own member entry the list messages carry, as the roster is not built.
     pub my_reserved_plot: u32,
+    /// `+0x18 + rank * 0x28`: the ten ranks (`GuildRankData`); one with no name is not in use.
+    pub ranks: Vec<GuildRankData>,
+    /// `+0x1f0`: the bank's credits.
+    pub bank_money: u64,
+    /// `+0x260` / `+0x268`: the credits the player took from the bank and spent of it on repairs today.
+    pub withdrawn_today: u64,
+    pub repairs_today: u64,
 }
 
 impl Guild {
@@ -80,8 +87,33 @@ impl Guild {
         self.rank_permissions.get(self.my_rank as usize).is_some_and(|p| p & (1 << bit) != 0)
     }
 
-    fn from_info(info: &GuildInfo, me: Option<&GuildMemberEntry>, is_nameplate: bool) -> Guild {
+    fn set_ranks(&mut self, ranks: &[GuildRankData; 10]) {
+        self.rank_permissions = std::array::from_fn(|i| ranks[i].permissions);
+        self.ranks = ranks.to_vec();
+    }
+
+    fn set_withdrawn(&mut self, limits: &GuildBankWithdrawLimits) {
+        self.withdrawn_today = limits.money_withdrawn_today;
+        self.repairs_today = limits.repair_money_used_today;
+    }
+
+    /// `FUN_14069c760`: what is left today of the player's rank's repair allowance.
+    pub fn repair_allowance_left(&self) -> i64 {
+        let limit = self.ranks.get(self.my_rank as usize).map_or(0, |r| r.bank_repair_limit);
+        clamped(limit).saturating_sub(clamped(self.repairs_today))
+    }
+
+    fn from_info(
+        info: &GuildInfo,
+        me: Option<&GuildMemberEntry>,
+        limits: Option<&GuildBankWithdrawLimits>,
+        is_nameplate: bool,
+    ) -> Guild {
         Guild {
+            ranks: info.ranks.to_vec(),
+            bank_money: info.bank_money,
+            withdrawn_today: limits.map_or(0, |l| l.money_withdrawn_today),
+            repairs_today: limits.map_or(0, |l| l.repair_money_used_today),
             rank_permissions: std::array::from_fn(|i| info.ranks[i].permissions),
             my_rank: me.map_or(0, |m| m.rank_index),
             my_reserved_plot: me.map_or(u32::MAX, |m| m.community_reserved_plot_index),
@@ -97,9 +129,16 @@ impl Guild {
     }
 }
 
+/// A bank amount as a `Game.Money`'s; the unlimited `u64::MAX` is `i64::MAX` (**PROVISIONAL**).
+fn clamped(amount: u64) -> i64 {
+    i64::try_from(amount).unwrap_or(i64::MAX)
+}
+
 /// A `GuildPermission.tbl` row, as `GuildLib.GetPermissions` reads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GuildPermission {
+    /// `ID`: the bit of a rank's permission mask it is.
+    pub id: u32,
     /// `luaVariable` (`+0x10`).
     pub lua_variable: String,
     /// `localizedTextIdName` (`+0x04`) as text, "" without one.
@@ -225,6 +264,24 @@ impl Units {
         }
     }
 
+    /// The bank's credits of a guild of the list; false if it is not in it.
+    pub(crate) fn set_guild_money(&self, id: u64, credits: u64) -> bool {
+        let mut guilds = self.guilds.borrow_mut();
+        let Ok(at) = guilds.search(id) else { return false };
+        guilds.list[at].bank_money = credits;
+        true
+    }
+
+    /// Changes a guild of the list, if it is in it, and fires `event(guild)`.
+    fn guild_updated(&self, id: u64, event: &'static str, f: impl FnOnce(&mut Guild)) {
+        {
+            let mut guilds = self.guilds.borrow_mut();
+            let Ok(at) = guilds.search(id) else { return };
+            f(&mut guilds.list[at]);
+        }
+        self.fire(event, vec![EventArg::Guild(id)]);
+    }
+
     /// Applies the guild list messages; returns whether `msg` was one.
     pub(crate) fn apply_guild(&self, msg: &AnyMessage) -> bool {
         match msg {
@@ -237,7 +294,7 @@ impl Units {
                     for (i, info) in m.guilds.iter().enumerate() {
                         let nameplate = u32::try_from(i).is_ok_and(|i| i == m.nameplate_index);
                         let was = g.get(info.guild_id).is_some();
-                        g.upsert(Guild::from_info(info, m.self_members.get(i), nameplate));
+                        g.upsert(Guild::from_info(info, m.self_members.get(i), m.withdraw_limits.get(i), nameplate));
                         if !was && !added.contains(&info.guild_id) {
                             added.push(info.guild_id);
                         }
@@ -253,13 +310,21 @@ impl Units {
             }
             AnyMessage::GuildJoined(m) => {
                 let id = m.info.guild_id;
-                self.guilds.borrow_mut().upsert(Guild::from_info(&m.info, Some(&m.self_member), m.is_nameplate));
+                let guild = Guild::from_info(&m.info, Some(&m.self_member), Some(&m.withdraw_limits), m.is_nameplate);
+                self.guilds.borrow_mut().upsert(guild);
                 self.fire("GuildChange", vec![]);
                 self.motd_events(&[id]);
             }
             AnyMessage::GuildLeft(m) => {
                 self.guilds.borrow_mut().remove(m.guild.guild_id);
                 self.fire("GuildChange", vec![]);
+            }
+            // FUN_14057d880, FUN_14057c830: the player's bank use today, and the ranks.
+            AnyMessage::GuildBankWithdrawUpdate(m) => {
+                self.guild_updated(m.guild.guild_id, "GuildBankWithdraw", |g| g.set_withdrawn(&m.withdraw_limits));
+            }
+            AnyMessage::GuildRanksUpdate(m) => {
+                self.guild_updated(m.guild.guild_id, "GuildRankChange", |g| g.set_ranks(&m.ranks));
             }
             // FUN_140583a20: the event passes the string at +0x08 (the guild's name) before the one at +0x00.
             AnyMessage::GuildInviteNotify(m) => {
@@ -316,6 +381,34 @@ impl UserData for LuaGuild {
         m.add_function("GetOnlineMemberCount", |lua, this: Value| {
             Ok(with_guild(lua, &this, |g| g.online_member_count))
         });
+        // FUN_1406984d0: 1-based.
+        m.add_function("GetMyRank", |lua, this: Value| Ok(with_guild(lua, &this, |g| g.my_rank + 1)));
+        m.add_function("GetRanks", |lua, this: Value| ranks(lua, &this));
+        // FUN_140698b80, FUN_140698c80, FUN_140698d80, FUN_140698e80.
+        type Amount = fn(&Guild) -> i64;
+        let mut bank = |name: &str, amount: Amount| {
+            m.add_function(name, move |lua, this: Value| {
+                Ok(with_guild(lua, &this, |g| Money::credits(amount(g))))
+            });
+        };
+        bank("GetMoney", |g| clamped(g.bank_money));
+        bank("GetBankMoneyWithdrawnToday", |g| clamped(g.withdrawn_today));
+        bank("GetBankMoneyRepairToday", |g| clamped(g.repairs_today));
+        bank("GetBankMoneyRepairRemaining", Guild::repair_allowance_left);
+        // FUN_14069c6d0 / FUN_14069c760 (`crate::vendor`).
+        let payer = |lua: &Lua, this: &Value| with_guild(lua, this, |g| (g.id, g.repair_allowance_left()));
+        m.add_function("RepairItemVendor", move |lua, (this, location): (Value, Option<f64>)| {
+            if let Some(guild) = payer(lua, &this) {
+                crate::vendor::repair(lua, Some(location.unwrap_or(0.0) as i64 as i32), Some(guild));
+            }
+            Ok(())
+        });
+        m.add_function("RepairAllItemsVendor", move |lua, this: Value| {
+            if let Some(guild) = payer(lua, &this) {
+                crate::vendor::repair(lua, None, Some(guild));
+            }
+            Ok(())
+        });
         for &(name, addr) in GUILD_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Guild:{name} is not implemented (client FUN_{addr:x})")))
@@ -340,12 +433,10 @@ const GUILD_NOT_BUILT: &[(&str, u64)] = &[
     ("Vote", 0x140697270),
     ("Nominate", 0x140697300),
     ("Disband", 0x140697390),
-    ("GetRanks", 0x1406973d0),
     ("GetFlags", 0x140698310),
     ("SetFlags", 0x14069c540),
     ("GetChannel", 0x140698440),
     ("RequestMembers", 0x140698610),
-    ("GetMyRank", 0x1406984d0),
     ("SetAsNameplate", 0x140698550),
     ("GetStandard", 0x140698750),
     ("SetStandard", 0x140698880),
@@ -365,10 +456,6 @@ const GUILD_NOT_BUILT: &[(&str, u64)] = &[
     ("GetBossTokens", 0x140699ae0),
     ("UseBossToken", 0x140699d40),
     ("IsArenaTeam", 0x140699dd0),
-    ("GetMoney", 0x140698b80),
-    ("GetBankMoneyWithdrawnToday", 0x140698c80),
-    ("GetBankMoneyRepairToday", 0x140698d80),
-    ("GetBankMoneyRepairRemaining", 0x140698e80),
     ("GetBankTabItemWithdrawnToday", 0x140698f50),
     ("DepositMoney", 0x14069a980),
     ("WithdrawMoney", 0x14069aa30),
@@ -391,8 +478,6 @@ const GUILD_NOT_BUILT: &[(&str, u64)] = &[
     ("GetInfoMessage", 0x14069b840),
     ("SetInfoMessage", 0x14069b740),
     ("SetMemberNoteSelf", 0x14069b8f0),
-    ("RepairItemVendor", 0x14069c6d0),
-    ("RepairAllItemsVendor", 0x14069c760),
     ("GetCreationDate", 0x14069b980),
     ("RequestEventLogList", 0x14069ba10),
     ("GetEventLogs", 0x14069ba90),
@@ -411,6 +496,29 @@ const GUILD_NOT_BUILT: &[(&str, u64)] = &[
     ("SetMyRecruitmentAvailability", 0x14069d250),
     ("GetMyRecruitmentAvailability", 0x14069d350),
 ];
+
+/// `Guild:GetRanks` (`FUN_1406973d0`): the ten ranks, numbered from 1, each with whether it is in use (`bValid`), its
+/// name, its permissions under the rows' `luaVariable`s and its daily bank limits. **PROVISIONAL**: a permission's bit
+/// is its row's `ID`, as the community natives use them, and the bank tabs' permissions are not given.
+fn ranks(lua: &Lua, this: &Value) -> mlua::Result<Option<Table>> {
+    let Some((u, id)) = units(lua).zip(guild_of(this)) else { return Ok(None) };
+    let guilds = u.guilds();
+    let Some(guild) = guilds.get(id.0) else { return Ok(None) };
+    let out = lua.create_table()?;
+    for rank in &guild.ranks {
+        let name = rank.name.to_string_lossy();
+        let t = lua.create_table()?;
+        t.set("bValid", !name.is_empty())?;
+        t.set("strName", name)?;
+        for p in &guilds.tables.permissions {
+            t.set(p.lua_variable.as_str(), rank.permissions.checked_shr(p.id).unwrap_or(0) & 1 != 0)?;
+        }
+        t.set("monBankWithdrawLimit", Money::credits(clamped(rank.bank_money_limit)))?;
+        t.set("monBankRepairLimit", Money::credits(clamped(rank.bank_repair_limit)))?;
+        out.raw_push(t)?;
+    }
+    Ok(Some(out))
+}
 
 /// `GuildLib.GetGuilds` (`FUN_14075c0d0`): a `Game.Guild` per guild, in the list's order.
 fn get_guilds(lua: &Lua) -> mlua::Result<Table> {

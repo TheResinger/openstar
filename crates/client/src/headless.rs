@@ -174,6 +174,8 @@ commands:
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
                         ...); list what the units nearby offer; end the open interaction
+  vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
+                        (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
@@ -883,6 +885,19 @@ impl Session {
                     None => println!("usage: interact [<id>|list|end]"),
                 },
             },
+            "vendor" => {
+                let n = |i: usize| args.get(i).and_then(|a| a.parse::<u32>().ok());
+                match (args.first().copied(), n(1), n(2)) {
+                    (None, ..) => self.print_vendor(),
+                    (Some("buy"), Some(id), count) => self.units.buy_from_vendor(id, count.unwrap_or(1)),
+                    (Some("sell"), Some(location), Some(slot)) => {
+                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1));
+                    }
+                    (Some("junk"), ..) => self.units.sell_junk(),
+                    (Some("back"), Some(id), _) => self.units.buy_back(id),
+                    _ => println!("usage: vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]"),
+                }
+            }
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
@@ -1210,6 +1225,26 @@ impl Session {
             .collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
         near
+    }
+
+    /// The open vendor's stock, and what can be bought back.
+    fn print_vendor(&self) {
+        let Some(vendor) = self.units.open_vendor() else {
+            println!("no vendor is open; see `interact`");
+            return;
+        };
+        let stock = self.units.vendor_stock(vendor);
+        println!("{}: buys x{}, sells x{}", self.fmt_target(vendor), stock.buy_multiplier, stock.sell_multiplier);
+        for i in &stock.items {
+            let costs: Vec<String> = i.costs.iter().filter(|c| c.kind != 0).map(|c| format!("{c:?}")).collect();
+            println!(
+                "  {}: type {} id {} group {} stock {} {}",
+                i.index, i.item_type, i.item_id, i.group_id, i.stock_count, costs.join(" ")
+            );
+        }
+        for b in self.units.buyback() {
+            println!("  back {}: item {} x{} for {}", b.buyback_id, b.item_id, b.quantity, b.price1_amount);
+        }
     }
 
     /// The player's open interaction.

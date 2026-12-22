@@ -1401,11 +1401,12 @@ fn bug_category_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<ope
 fn guild_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::guild::GuildTables {
     let mut out = openstar_lua::guild::GuildTables::default();
     let names =
-        ["luaVariable", "localizedTextIdName", "localizedTextIdDescription", "guildTypeEnumFlags", "displayIndex"];
+        ["ID", "luaVariable", "localizedTextIdName", "localizedTextIdDescription", "guildTypeEnumFlags", "displayIndex"];
     if let Some(t) = table(fs, GUILD_PERMISSION) {
-        if let Some([lua, name, desc, flags, index]) = columns(&t, GUILD_PERMISSION, names) {
+        if let Some([id, lua, name, desc, flags, index]) = columns(&t, GUILD_PERMISSION, names) {
             out.permissions = (0..t.row_count)
                 .map(|r| openstar_lua::guild::GuildPermission {
+                    id: t.u32(r, id),
                     lua_variable: t.str(r, lua),
                     name: text(t.u32(r, name)),
                     description: text(t.u32(r, desc)),
@@ -4460,6 +4461,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "currencyAmount1",
         "itemSourceId",
         "itemColorSetId",
+        "buyFromVendorStackCount",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     let sources = item_display_sources(fs);
@@ -4518,6 +4520,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             tooltip_text: t.u32(r, c[34]),
             buy_currency: [t.u32(r, c[35]), t.u32(r, c[36])],
             buy_amount: [t.u32(r, c[37]), t.u32(r, c[38])],
+            buy_stack: t.u32(r, c[41]),
         })
         .collect()
 }

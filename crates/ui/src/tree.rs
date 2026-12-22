@@ -304,6 +304,7 @@ pub struct Window {
     pub cash: Option<CashData>,
     pub grid: Option<GridData>,
     pub slider: Option<SliderData>,
+    pub spinner: Option<crate::spinner::SpinnerData>,
     /// A `BagWindow`'s cells ([`crate::bag`]).
     pub bag: Option<crate::bag::BagData>,
     /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
@@ -428,6 +429,7 @@ impl Window {
             matrix: None,
             costume: None,
             slider: None,
+            spinner: None,
             pixies: Vec::new(),
             next_pixie: 1,
             events: Vec::new(),
@@ -2000,6 +2002,18 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             }
             s.set_value(a("InitialValue").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0));
             w.slider = Some(s);
+        }
+        "Spinner" => {
+            let skin = res.templates.get(a("Template").unwrap_or("")).map(|t| &t.vscroll);
+            let sprite = |s: Option<&String>| s.cloned().unwrap_or_default();
+            let limit = |k: &str, default| a(k).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
+            let mut s = crate::spinner::SpinnerData {
+                up: sprite(skin.and_then(|s| s.dec.as_ref())),
+                down: sprite(skin.and_then(|s| s.inc.as_ref())),
+                ..Default::default()
+            };
+            s.set_min_max(limit("Min", 0.0), limit("Max", 100.0));
+            w.spinner = Some(s);
         }
         _ => {}
     }

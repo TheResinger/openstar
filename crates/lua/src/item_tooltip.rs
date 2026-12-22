@@ -25,8 +25,8 @@ use openstar_rules::item::{
 
 use crate::buff::LuaSpell;
 use crate::item::{
-    data, def_of, durability, instance_of, item_id_of, item_of, repair_cost, with_def, ItemData, ItemDef,
-    ItemInstance, ItemLevels, LuaItem, RuneLayout, DURABILITY_FORMULA, EQUIPPED_LOCATION, SLOT_NAMES,
+    data, def_of, durability, instance_of, item_id_of, item_of, with_def, ItemData, ItemDef,
+    ItemInstance, ItemLevels, LuaItem, RuneLayout, EQUIPPED_LOCATION, SLOT_NAMES,
 };
 use crate::money::{currency_type, Money};
 use crate::runecrafting::{property_bonus, set_info, SetPower};
@@ -329,27 +329,14 @@ fn binding(lua: &Lua, side: &Side) -> mlua::Result<Table> {
 fn cost(lua: &Lua, u: &Units, side: &Side) -> mlua::Result<Table> {
     let (def, f) = (side.def(), u.formulas());
     let t = lua.create_table()?;
-    let base_value = def.base_value(f);
     let buy = lua.create_table()?;
-    if def.buy_currency == [0, 0] {
-        buy.raw_push(Money::credits(i64::from(base_value)))?;
-    } else {
-        for (&currency, &amount) in def.buy_currency.iter().zip(&def.buy_amount).filter(|&(_, &amount)| amount != 0) {
-            let money = if def.flags & 0x200 != 0 {
-                Money { alt_type: currency as i32, ..Money::new(currency_type::GROUP_CURRENCY) }
-            } else {
-                Money::new(currency as i32)
-            };
-            buy.raw_push(Money { amount: i64::from(amount), ..money })?;
-        }
+    for price in def.buy_prices(f).into_iter().filter(|p| p.amount != 0) {
+        buy.raw_push(price)?;
     }
     if buy.raw_len() != 0 {
         t.set("arMonBuy", buy)?;
     }
-    let repair = side.instance.map_or(0, |i| {
-        let max = def.max_durability(side.data.durability_bonus);
-        repair_cost(max, i.durability, base_value, f.float(DURABILITY_FORMULA, 3, 0.0)) as i64
-    });
+    let repair = side.instance.map_or(0, |i| crate::repair::cost(u, &side.data, def, &i) as i64);
     let (currency, amount) = def.sell_price(f);
     if amount != 0 && side.instance.is_none_or(|i| can_sell(def, &i)) {
         let mut amount = amount as i64;
@@ -367,7 +354,7 @@ fn cost(lua: &Lua, u: &Units, side: &Side) -> mlua::Result<Table> {
 }
 
 /// `FUN_1403d6a10`: an instance cannot be sold with flag 0x20, from containers 2 and 3, or while it is an equipped bag.
-fn can_sell(def: &ItemDef, i: &ItemInstance) -> bool {
+pub(crate) fn can_sell(def: &ItemDef, i: &ItemInstance) -> bool {
     let equipped_bag = def.kind_flags & 0x100 != 0 && i.location == EQUIPPED_LOCATION;
     i.flags & 0x20 == 0 && !matches!(i.location, 2 | 3) && !equipped_bag
 }

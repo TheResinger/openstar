@@ -192,6 +192,23 @@ impl WindowTree {
         if let Some(s) = &w.slider {
             self.draw_slider(id, w, s, res, bg_alpha, t, &client_clip, out);
         }
+        if let Some(s) = &w.spinner {
+            let arrows = s.arrow_rects(res, w.client);
+            s.arrows.set(Some(arrows));
+            let enabled = self.enabled_in_tree(id);
+            for (rect, (sprite, up)) in arrows.into_iter().zip([(&s.up, true), (&s.down, false)]) {
+                let over = self.hover == Some(id) && rect.contains(self.mouse.0, self.mouse.1);
+                let state = match (enabled, s.held == Some(up), over) {
+                    (false, ..) => ButtonState::Disabled,
+                    (true, true, true) => ButtonState::PressedFlyby,
+                    (true, true, false) => ButtonState::Pressed,
+                    (true, false, true) => ButtonState::Flyby,
+                    (true, false, false) => ButtonState::Normal,
+                };
+                draw_sprite(res, sprite, rect, Color::WHITE, bg_alpha, t, Some(state), &client_clip, out);
+            }
+            text_rect.right -= arrows[0].width();
+        }
         if let Some(g) = &w.grid {
             draw_grid(w, g, res, opacity, t, &client_clip, out);
         }
@@ -216,11 +233,13 @@ impl WindowTree {
             (text_flags.vcenter, text_flags.bottom) = (false, false);
         }
         let scrolled = text_rect.translate(-w.scroll_offset().0, -w.scroll_offset().1);
+        let number = w.spinner.as_ref().map(|s| s.text());
+        let text = number.as_ref().unwrap_or(&w.text);
         if let Some(e) = &w.edit {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, scrolled, opacity, &client_clip, out);
-        } else if !w.text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
+        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
             // A tab window's text is its tab's label, and FUN_14052bd40 draws none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
@@ -230,7 +249,7 @@ impl WindowTree {
                 let (x, y) = w.text_margin;
                 text_rect = text_rect.inset(x, y, x, y);
             }
-            draw_text(res, &[(&w.text, &style)], text_rect, w.flags, opacity, &client_clip, out);
+            draw_text(res, &[(text, &style)], text_rect, w.flags, opacity, &client_clip, out);
         }
 
         // 6. Children.

@@ -123,6 +123,21 @@ impl Units {
         let n = held - held % i64::from(r.source_count.max(1));
         if n > 0 { n as i32 } else { 0 }
     }
+
+    /// `FUN_1404ab040` for an item sold to a conversion NPC: 0x00D7 for `count` of it, by the conversion of the NPC's
+    /// group that takes the item.
+    pub(crate) fn convert_item(&self, unit: u32, item: &crate::item::ItemInstance, count: u32) {
+        let group = self.creature_activation(unit).conversion_group;
+        let takes = |r: &&ResourceConversionRow| {
+            matches!(r.kind, TYPE_ITEM_TO_ITEM | TYPE_ITEM_TO_REP) && r.source_id == item.item_id
+        };
+        let Some(r) = self.resource_conversions.group(group).find(takes) else { return };
+        if count == 0 || i64::from(count) > i64::from(self.available_count(r)) {
+            return;
+        }
+        let m = openstar_wire::ConvertResource { conversion_id: r.id as _, count, item_guid: item.guid };
+        self.push_request(ClientRequest::ConvertResource(m));
+    }
 }
 
 /// The conversion NPCs' `Unit` methods (module docs).

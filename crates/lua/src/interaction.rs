@@ -231,7 +231,7 @@ impl Units {
     }
 
     /// The metres between the player and `unit`, when the host knows where both are.
-    fn distance_to(&self, unit: u32) -> Option<f32> {
+    pub(crate) fn distance_to(&self, unit: u32) -> Option<f32> {
         let (a, b) = (self.unit_position(self.player()?)?, self.unit_position(unit)?);
         Some((0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum::<f32>().sqrt())
     }
