@@ -219,6 +219,9 @@ impl Window {
         let (h, v, page, line) = if let Some(g) = &self.grid {
             let (gw, gh) = g.extent(self.client);
             (over(gw as i32, cw), over(gh as i32, ch), (cw, ch), (g.row_height as i32).max(1))
+        } else if let Some(b) = &self.bag {
+            // A bag's range is its rows' (`FUN_1400cad80`). PROVISIONAL: the line step is the windows' own.
+            (over(extent.width() as i32, cw), over(b.content_height(self.client) as i32, ch), (cw, ch), LINE)
         } else if scrolls_text(self) {
             let edit = self.edit.is_some();
             let (tw, th) = self.text_size;

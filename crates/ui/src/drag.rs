@@ -29,11 +29,12 @@
 //!   size; the cursor sprites by result are named but not drawn.
 
 use crate::draw::DrawList;
+use crate::font::TextStyle;
 use crate::geom::Rect;
 use crate::input::MouseButton;
-use crate::render::draw_sprite;
+use crate::render::{draw_sprite, draw_text};
 use crate::resources::UiResources;
-use crate::tree::{EventArg, WindowId, WindowTree};
+use crate::tree::{EventArg, TextFlags, WindowId, WindowTree};
 use crate::Color;
 
 /// `Apollo.DragDropQueryResult`.
@@ -129,7 +130,17 @@ impl WindowTree {
             result: DragResult::Invalid,
             queried: None,
         });
+        // A bag's empty cells take the mouse only during a drag.
+        self.update_hover();
         true
+    }
+
+    /// Give the drag in progress another integer and text (a split stack's count, `FUN_1406d4370`).
+    pub fn set_drag_data(&mut self, data: i64, text: &str) {
+        if let Some(d) = self.drag.as_mut() {
+            d.data = data;
+            d.text = text.to_owned();
+        }
     }
 
     /// The drag in progress.
@@ -243,13 +254,23 @@ impl WindowTree {
         self.push_event("QueryBeginDragDrop", w, vec![EventArg::Int(x as i64), EventArg::Int(y as i64)]);
     }
 
-    /// Draw the dragged sprite at the mouse.
-    pub(crate) fn draw_drag(&self, res: &UiResources, out: &mut DrawList) {
+    /// Draw the dragged sprite at the mouse, and its text at its bottom right (`mgr + 0xd90`, flags 10 at `+0xd98`)
+    /// in the source's font.
+    pub(crate) fn draw_drag(&self, res: &mut UiResources, out: &mut DrawList) {
         let Some(d) = self.drag.as_ref().filter(|d| !d.sprite.is_empty()) else { return };
-        let size = self.get(d.source).map(|w| (w.rect.width(), w.rect.height())).unwrap_or((32.0, 32.0));
+        let source = self.get(d.source);
+        let size = self
+            .bag_cell_size(d.source)
+            .or(source.map(|w| (w.rect.width(), w.rect.height())))
+            .unwrap_or((32.0, 32.0));
         let (x, y) = self.mouse;
         let dst = Rect::new(x - size.0 / 2.0, y - size.1 / 2.0, x + size.0 / 2.0, y + size.1 / 2.0);
         draw_sprite(res, &d.sprite, dst, Color::WHITE, 1.0, self.time as f32, None, &self.screen, out);
+        if !d.text.is_empty() {
+            let font = res.fonts.table.resolve(source.map_or("Default", |w| &w.font));
+            let flags = TextFlags { right: true, bottom: true, ..TextFlags::default() };
+            draw_text(res, &[(&d.text, &TextStyle { font, color: Color::WHITE })], dst, flags, 1.0, &self.screen, out);
+        }
     }
 }
 

@@ -272,7 +272,7 @@ impl Units {
     }
 
     /// The controlled unit's target, 0 for none.
-    fn current_target(&self) -> u32 {
+    pub(crate) fn current_target(&self) -> u32 {
         self.controlled_unit().and_then(|c| self.get(c).map(|u| u.target)).unwrap_or(0)
     }
 }

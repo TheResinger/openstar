@@ -197,7 +197,7 @@ In Drop 6 (1.7.8), bank bag slots are unlocked through the in-game Storefront ra
 
 ### 5.4 Stack splitting (C2S `0x017D`)
 
-- Shift-clicking an item with `stack_count >= 2` in Inventory, Bank, or Shared Realm Bank fires `SplitItemStack(item)` (`FUN_1406d34c0`). `InventoryBag.lua:804-832` opens the split picker and calls `StartSplitStack`, starting a `"DDSplitItem"` drag.
+- Shift-clicking an item with `stack_count >= 2` in Inventory, Bank, or Shared Realm Bank fires `SplitItemStack(item)` (`FUN_1406d34c0`). `InventoryBag.lua:804-832` opens the split picker and calls `StartSplitStack`, starting a `"DDItemSplitStack"` drag.
 - Dropping onto an empty cell (`cell_state == 1`) or same-`Item2` stackable cell (`cell_state == 2`) in Inventory (`1`), Bank (`2`), or Shared Realm Bank (`10`) calls `FUN_1403c0b20` -> **C2S [0x017D ItemSplitRequest](0x017D-ItemSplitRequest.md)** `{u64 item_guid, ItemLocation destination, u32 count}` (except when `count == full_stack` onto an empty cell, where `FUN_1406d50f0` sends `0x0182` instead). Starts the `0x309` pending lock.
 
 ### 5.5 Server response & `0x309` pending-cooldown rules

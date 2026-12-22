@@ -219,7 +219,8 @@ a vendor's unique id. Each side (`FUN_14066e6d0`) has:
 | `tUnique` | `bindFlags & 3` | `bUnique` with `nCount`, `bEquipped` |
 | `tCost` (`FUN_14066fb50`) | always | `arMonBuy`, `arMonSell` (credits less the repairs; none from containers 2 and 3, an equipped bag or instance flag 0x20), an instance's `monRepair` |
 | `tDurability` | it has any | `{ nMax, [nCurrent] }` |
-| `bSalvagable`, `bAutoSalvage` | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
+| `bSalvagable` (`FUN_1403d67d0`) | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
+| `bAutoSalvage` (`FUN_1403ad020`) | not `flags & 0x100`, a `SalvageException` row with `flags & 1`, and with `flags & 2` the player at the item's required level | |
 | `bCanCostumeUnlock`, `bCostumeUnlocked` | `ItemSlot` 1..6 or 0x14 | |
 | `bDestroyOnLogout`, `bDestroyOnZone`, `nExpirationTimeSeconds` | `flags & 0x40`, `0x80`; an expiry | |
 
@@ -254,6 +255,8 @@ picked, the return timer, disabled runes, `arTradeskillReqs`, `tCatalyst`, `strM
 | `GetCostumeUnlockInfo` | `0x14041c210` | `{ bCanUnlock, bUnlocked, bCanUseInCostume, [strCanUseFailReason], [monUnlockCost] }`; nil with no item (also takes an `Item2` id). `bCanUnlock`: `ItemSlot` 1..6 or 20. `bUnlocked`: in the Holo-Wardrobe's list for that slot (`FUN_1403b91d0`). `bCanUseInCostume`: `FUN_14041f750` returns 0; when it returns `0x90` (prerequisite), `strCanUseFailReason` is `Prerequisite + 0x38`'s text. `monUnlockCost` (instances only): credits, the instance's effective level times `GameFormula[1204].dataint0` (75 without the row) |
 | `IsAccountTradeable` | `0x140419cb0` | an instance with flag 0x40 or `flags & 0x40000` |
 | `IsSalvagedLootSoulbound` | `0x1404181e0` | `flags & 0x2000`; nil |
+| `CanSalvage`, `CanAutoSalvage` | `0x140419c20`, `0x140419d40` | as `bSalvagable` and `bAutoSalvage` above; false |
+| `PlayEquipSound` | `0x14041a130` | plays the record's sound at `+0x1e4` (`soundEventIdEquip`); nothing |
 | `DoesSalvageRequireKey` | `0x140418350` | a `SalvageException` row with `flags & 4` |
 
 ### 7.3 `Money:AppendToTooltip(xml)` (`0x1405018b0`), `AddToTooltip(xml, prefix, color, font, align)` (`0x140501380`)

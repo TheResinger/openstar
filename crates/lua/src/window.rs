@@ -82,6 +82,10 @@ pub struct UiHost {
     tooltip_cash: RefCell<HashMap<WindowId, [openstar_ui::tree::CashSlot; 2]>>,
     /// What `SetActionData` gave each `ActionConfirmButton` (`+0x5b8` / `+0x5c0`, [`crate::confirm`]).
     pub(crate) action_data: RefCell<HashMap<WindowId, crate::confirm::ActionData>>,
+    /// Each BagWindow's comparer and sorting ([`crate::bag_window`]).
+    pub(crate) bags: RefCell<HashMap<WindowId, crate::bag_window::BagState>>,
+    /// The item (its guid) each BagWindow last made a tooltip for.
+    pub(crate) tooltip_items: RefCell<HashMap<WindowId, u64>>,
 }
 
 impl UiHost {
@@ -107,6 +111,8 @@ impl UiHost {
             tooltip_cells: RefCell::default(),
             tooltip_cash: RefCell::default(),
             action_data: RefCell::default(),
+            bags: RefCell::default(),
+            tooltip_items: RefCell::default(),
         }
     }
 
@@ -125,6 +131,8 @@ impl UiHost {
         self.tooltip_cells.borrow_mut().retain(|k, _| !gone.contains(k));
         self.tooltip_cash.borrow_mut().retain(|k, _| !gone.contains(k));
         self.action_data.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.bags.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.tooltip_items.borrow_mut().retain(|k, _| !gone.contains(k));
     }
 
     /// Whether a `BuffContainerWindow` shows `unit`, which lets that unit's buff events through
@@ -297,20 +305,20 @@ pub(crate) fn add_world_tooltip_natives(lua: &Lua, t: &Table) -> mlua::Result<()
     Ok(())
 }
 
-fn wnd_arg(v: &Value) -> Option<WindowId> {
+pub(crate) fn wnd_arg(v: &Value) -> Option<WindowId> {
     match v {
         Value::UserData(ud) => ud.borrow::<Wnd>().ok().map(|w| w.0),
         _ => None,
     }
 }
 
-fn read<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&Window) -> R) -> mlua::Result<Option<R>> {
+pub(crate) fn read<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&Window) -> R) -> mlua::Result<Option<R>> {
     let ui = ui(lua)?;
     let t = ui.tree.borrow();
     Ok(t.get(id).map(f))
 }
 
-fn write(lua: &Lua, id: WindowId, f: impl FnOnce(&mut Window)) -> mlua::Result<()> {
+pub(crate) fn write(lua: &Lua, id: WindowId, f: impl FnOnce(&mut Window)) -> mlua::Result<()> {
     let ui = ui(lua)?;
     let mut t = ui.tree.borrow_mut();
     if let Some(w) = t.get_mut(id) {
@@ -320,7 +328,7 @@ fn write(lua: &Lua, id: WindowId, f: impl FnOnce(&mut Window)) -> mlua::Result<(
 }
 
 /// Lay the tree out, then read `id`.
-fn laid_out<R>(
+pub(crate) fn laid_out<R>(
     lua: &Lua,
     id: WindowId,
     f: impl FnOnce(&WindowTree, &Window) -> R,
@@ -1018,6 +1026,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     let h = host(lua);
     let mut calls = 0;
     for _ in 0..8 {
+        calls += crate::bag_window::run_actions(lua)?;
         calls += drag_update(lua)?;
         calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
@@ -1094,6 +1103,7 @@ mod generate {
     pub const DEFAULT: i64 = 0;
     pub const GRID: i64 = 1;
     pub const ITEM_DATA: i64 = 2;
+    pub const ITEM_INSTANCE: i64 = 3;
     pub const SPELL: i64 = 4;
     pub const GAME_COMMAND: i64 = 5;
     pub const UNIT_OR_PROP: i64 = 7;
@@ -1107,10 +1117,11 @@ mod generate {
 /// - an AbilityItemWindow's spell, also when it has a tooltip (`FUN_1406da6a0`), and nothing without an ability;
 /// - a grid's row and column from 0 when the mouse enters another cell (`FUN_1401625a0`); over the header its
 ///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
-/// - a CashWindow's two amounts, once for each (`FUN_140505e40`).
+/// - a CashWindow's two amounts, once for each (`FUN_140505e40`);
+/// - a BagWindow's item when the mouse enters its cell (`FUN_1406d31c0`); off the items its tooltips go.
 ///
 /// **PROVISIONAL**: an item shortcut's and a pet command's tooltips, and those of the window classes
-/// that are not modelled (bags, buffs), are not built.
+/// that are not modelled (buffs), are not built.
 fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
     enum Kind {
         Plain,
@@ -1118,6 +1129,7 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         Ability(u32),
         Grid(Option<(i64, i64)>),
         Cash([openstar_ui::tree::CashSlot; 2]),
+        Bag(Option<u64>),
     }
     let ui = ui(lua)?;
     let (kind, has, (x, y)) = {
@@ -1134,6 +1146,8 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
             }
         } else if let Some(c) = &w.cash {
             Kind::Cash(c.slots)
+        } else if w.bag.is_some() {
+            Kind::Bag(t.bag_cell(id).and_then(|c| c.item.as_ref()).map(|i| i.guid))
         } else {
             Kind::Plain
         };
@@ -1199,6 +1213,17 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
                 }
             }
         }
+        Kind::Bag(None) => {
+            crate::bag_window::clear_tooltips(lua, id);
+            return Ok(0);
+        }
+        Kind::Bag(Some(guid)) => {
+            if ui.tooltip_items.borrow_mut().insert(id, guid) == Some(guid) {
+                return Ok(0);
+            }
+            let item = lua.create_userdata(crate::item::LuaItem::Instance(guid))?;
+            vec![Value::Integer(generate::ITEM_INSTANCE), Value::UserData(item)]
+        }
         Kind::Cash(slots) => {
             if ui.tooltip_cash.borrow_mut().insert(id, slots) == Some(slots) {
                 return Ok(0);
@@ -1236,7 +1261,12 @@ fn world_tooltip_update(lua: &Lua) -> mlua::Result<usize> {
 /// Deliver window event `name` on `target` with `extra` after `wndHandler, wndControl`: the target's subclass
 /// handler, then the form handler of the first window from the target up that binds it. Returns the number of
 /// handler calls and what the form handler returned.
-fn deliver(lua: &Lua, target: WindowId, name: &str, extra: Vec<Value>) -> mlua::Result<(usize, Option<MultiValue>)> {
+pub(crate) fn deliver(
+    lua: &Lua,
+    target: WindowId,
+    name: &str,
+    extra: Vec<Value>,
+) -> mlua::Result<(usize, Option<MultiValue>)> {
     let ui = ui(lua)?;
     let h = host(lua);
     let mut calls = 0;
@@ -1299,7 +1329,7 @@ fn slider_changing_done(lua: &Lua, ev: &openstar_ui::UiEvent, out: Option<MultiV
 // --- drag and drop (`openstar_ui::drag`) ---
 
 /// A string argument as the client reads it (`lua_tolstring`): a string or a number, else "".
-fn string_arg(v: Option<&Value>) -> String {
+pub(crate) fn string_arg(v: Option<&Value>) -> String {
     match v {
         Some(Value::String(s)) => s.to_string_lossy(),
         Some(Value::Integer(n)) => n.to_string(),
@@ -1322,11 +1352,24 @@ fn begin_drag(lua: &Lua, args: MultiValue, click_stick: bool) -> mlua::Result<()
     // lua_tointeger: a table (MountCustomization passes its data table) is 0.
     let data = args.get(3).map_or(0, |v| crate::costume::to_integer(lua, v));
     let text = string_arg(args.get(4));
+    start_drag(lua, source, &kind, &sprite, data, &text, click_stick)
+}
+
+/// `FUN_1400e9500` / `FUN_1400e9780`: ends any current drag and starts one out of `source`.
+pub(crate) fn start_drag(
+    lua: &Lua,
+    source: WindowId,
+    kind: &str,
+    sprite: &str,
+    data: i64,
+    text: &str,
+    click_stick: bool,
+) -> mlua::Result<()> {
     end_drag(lua)?;
-    if !ui(lua)?.tree.borrow_mut().begin_drag(source, &kind, &sprite, data, &text, click_stick) {
+    if !ui(lua)?.tree.borrow_mut().begin_drag(source, kind, sprite, data, text, click_stick) {
         return Ok(());
     }
-    let sys = vec![wnd_value(lua, source)?, Value::String(lua.create_string(&kind)?), Value::Integer(data)];
+    let sys = vec![wnd_value(lua, source)?, Value::String(lua.create_string(kind)?), Value::Integer(data)];
     host(lua).fire(lua, "DragDropSysBegin", &MultiValue::from_vec(sys));
     Ok(())
 }
@@ -1337,13 +1380,13 @@ fn drag_args(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Result<Vec<Value>> {
 }
 
 /// Whether a handler's first return value is true.
-fn returned_true(out: &Option<MultiValue>) -> bool {
+pub(crate) fn returned_true(out: &Option<MultiValue>) -> bool {
     out.as_ref().and_then(|m| m.front()).is_some_and(|v| !matches!(v, Value::Nil | Value::Boolean(false)))
 }
 
 /// `FUN_1400e9a00`: the source's `DragDropClear(strType, iData)`, then the state cleared and
 /// `DragDropSysEnd(strType, iData)` fired. Nothing without a drag.
-fn end_drag(lua: &Lua) -> mlua::Result<usize> {
+pub(crate) fn end_drag(lua: &Lua) -> mlua::Result<usize> {
     let Some(d) = ui(lua)?.tree.borrow().drag().cloned() else { return Ok(0) };
     let (calls, _) = deliver(lua, d.source, "DragDropClear", drag_args(lua, &d)?)?;
     ui(lua)?.tree.borrow_mut().end_drag();
@@ -1352,7 +1395,7 @@ fn end_drag(lua: &Lua) -> mlua::Result<usize> {
 }
 
 /// `FUN_1400e9b10`: the source's `DragDropEnd(strType, iData)`; unless it returns true, the drag ends.
-fn drag_end_or_keep(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Result<usize> {
+pub(crate) fn drag_end_or_keep(lua: &Lua, d: &openstar_ui::DragDrop) -> mlua::Result<usize> {
     let (calls, out) = deliver(lua, d.source, "DragDropEnd", drag_args(lua, d)?)?;
     Ok(calls + if returned_true(&out) { 0 } else { end_drag(lua)? })
 }
@@ -1382,6 +1425,8 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
                 Some(Value::Number(f)) => DragResult::from_i64(*f as i64),
                 _ => None,
             };
+            // A BagWindow answers for itself (FUN_1406d48c0).
+            let returned = returned.or_else(|| crate::bag_window::query(lua, id, &d));
             returned.unwrap_or(if ignore_mouse { DragResult::PassOn } else { DragResult::Ignore })
         } else {
             DragResult::Ignore
@@ -1405,6 +1450,9 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
                 extra.extend(drag_args(lua, &d)?);
                 let (n, out) = deliver(lua, target, "DragDrop", extra)?;
                 calls += n;
+                if d.result != DragResult::Invalid && !returned_true(&out) {
+                    crate::bag_window::drop_on(lua, target, &d)?;
+                }
                 if !returned_true(&out) {
                     calls += drag_end_or_keep(lua, &d)?;
                 }
@@ -1771,6 +1819,7 @@ impl UserData for Wnd {
         add_matrix_methods(m);
         add_ability_methods(m);
         add_tab_methods(m);
+        crate::bag_window::add_bag_methods(m);
 
         m.add_meta_method(MetaMethod::Eq, |_, this, other: Value| {
             Ok(wnd_arg(&other) == Some(this.0))
@@ -2780,8 +2829,8 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     // `FUN_140526610`, the `ActionConfirmButton`'s action (`crate::confirm`).
-    m.add_method("SetActionData", |lua, this, (kind, data): (f64, Value)| {
-        crate::confirm::set_action_data(lua, this.0, kind as i64, data)
+    m.add_method("SetActionData", |lua, this, (kind, data, more): (f64, Value, Value)| {
+        crate::confirm::set_action_data(lua, this.0, kind as i64, data, more)
     });
     m.add_method("SetDoc", |lua, this, doc: Value| {
         let text = match &doc {

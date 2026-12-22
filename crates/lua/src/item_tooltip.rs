@@ -285,7 +285,7 @@ fn base(lua: &Lua, u: &Units, t: &Table, side: &Side) -> mlua::Result<()> {
     }
     if salvagable(u, d, def, levels) {
         t.set("bSalvagable", true)?;
-        t.set("bAutoSalvage", false)?;
+        t.set("bAutoSalvage", auto_salvage(u, d, def))?;
     }
     if COSTUME_SLOTS.contains(&def.item_slot) {
         t.set("bCanCostumeUnlock", true)?;
@@ -379,6 +379,18 @@ fn salvagable(u: &Units, d: &ItemData, def: &ItemDef, levels: &ItemLevels) -> bo
     def.flags & 0x100 == 0
         && (listed || d.salvage_exceptions.contains_key(&def.id))
         && u.player_level() >= u.formulas().int(SALVAGE_LEVEL_FORMULA, 0, 0)
+}
+
+/// [`salvagable`] for an item, `FUN_1403d67d0` as 0x015E and `CanSalvage` ask it.
+pub(crate) fn can_salvage(u: &Units, d: &ItemData, def: &ItemDef) -> bool {
+    salvagable(u, d, def, &d.levels(def, &RuneLayout::default(), u.formulas()))
+}
+
+/// `FUN_1403ad020`: whether using the item salvages it: not with `flags & 0x100`, and only with a
+/// `SalvageException` row of flag 1, which with flag 2 also wants the item's required level.
+pub(crate) fn auto_salvage(u: &Units, d: &ItemData, def: &ItemDef) -> bool {
+    let flags = d.salvage_exceptions.get(&def.id).copied().unwrap_or(0);
+    def.flags & 0x100 == 0 && flags & 1 != 0 && (flags & 2 == 0 || u.player_level() >= def.required_level)
 }
 
 /// `FUN_1406701f0`.
@@ -636,6 +648,15 @@ fn unlocks(lua: &Lua, u: &Units, t: &Table, side: &Side) -> mlua::Result<()> {
 
 /// The `Game.ItemData` methods; they take self as a plain value, as the `Item` library has them too.
 pub(crate) fn add_methods<M: UserDataMethods<LuaItem>>(m: &mut M) {
+    // FUN_140419c20 and FUN_140419d40, false for no item.
+    m.add_function("CanSalvage", |lua, this: Value| {
+        let (Some(u), Some((d, id))) = (units(lua), def_of(lua, &this)) else { return Ok(false) };
+        Ok(can_salvage(&u, &d, &d.items[&id]))
+    });
+    m.add_function("CanAutoSalvage", |lua, this: Value| {
+        let (Some(u), Some((d, id))) = (units(lua), def_of(lua, &this)) else { return Ok(false) };
+        Ok(auto_salvage(&u, &d, &d.items[&id]))
+    });
     // FUN_140417de0 -> FUN_14066dd50: always a table, empty when the source names no item.
     m.add_function("GetDetailedInfo", |lua, args: MultiValue| {
         let t = lua.create_table()?;

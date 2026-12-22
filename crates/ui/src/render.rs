@@ -10,7 +10,7 @@
 //! 3. a button's `Base` AutoButton skin in its current state, or an
 //!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]);
 //! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
-//!    grid's header and rows;
+//!    grid's header and rows, or a bag's cells ([`crate::bag`]);
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
 //!
@@ -166,6 +166,9 @@ impl WindowTree {
         }
         if let Some(g) = &w.grid {
             draw_grid(w, g, res, opacity, t, &client_clip, out);
+        }
+        if let Some(b) = &w.bag {
+            self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
 
         // 5. Text.

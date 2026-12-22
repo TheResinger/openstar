@@ -167,6 +167,10 @@ impl Units {
             AnyMessage::ItemAdd(m) => {
                 a.add(m.item.location.location, m.item.location.slot, m.item.item_id);
                 self.add_item_record(&m.item);
+                // FUN_1403b8380 adds it as new, 0x025E's are not (PROVISIONAL, its flag argument is not traced).
+                if m.item.location.location != crate::item::ABILITY_LOCATION {
+                    self.new_items.borrow_mut().insert(m.item.item_guid);
+                }
             }
             // FUN_1403b7e80: the location is not checked.
             AnyMessage::AbilityItemRemove(m) => {

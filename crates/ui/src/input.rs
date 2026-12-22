@@ -58,7 +58,7 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            if let Some(hit) = self.find_under(id, x, y, true, &|id, w| (!w.ignore_mouse).then_some(id)) {
+            if let Some(hit) = self.find_under(id, x, y, true, &|id, w| (!w.ignore_mouse || self.bag_takes_mouse(w, x, y)).then_some(id)) {
                 return Some(hit);
             }
         }
@@ -129,18 +129,7 @@ impl WindowTree {
     pub fn mouse_move(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
         self.tip.mouse_moved();
-        let hit = self.hit_test(x, y);
-        if hit != self.hover {
-            if let Some(old) = self.hover.filter(|o| self.contains(*o)) {
-                let args = self.xy_args(old);
-                self.push_event("MouseExit", old, args);
-            }
-            self.hover = hit;
-            if let Some(new) = hit {
-                let args = self.xy_args(new);
-                self.push_event("MouseEnter", new, args);
-            }
-        }
+        let hit = self.update_hover();
         self.scroll_hover = self.scroll_bar_at(x, y);
         // A held scroll bar takes the move.
         if self.scroll_drag() {
@@ -160,6 +149,24 @@ impl WindowTree {
             self.push_event("MouseMove", h, args);
         }
         self.query_begin_drag();
+        self.bag_drag();
+    }
+
+    /// The window under the mouse, telling the old one and the new one when it changed.
+    pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
+        let hit = self.hit_test(self.mouse.0, self.mouse.1);
+        if hit != self.hover {
+            if let Some(old) = self.hover.filter(|o| self.contains(*o)) {
+                let args = self.xy_args(old);
+                self.push_event("MouseExit", old, args);
+            }
+            self.hover = hit;
+            if let Some(new) = hit {
+                let args = self.xy_args(new);
+                self.push_event("MouseEnter", new, args);
+            }
+        }
+        hit
     }
 
     /// A mouse button went down or up at the current position. Returns true if
@@ -211,6 +218,7 @@ impl WindowTree {
             if enabled {
                 self.slider_press(target, button);
                 self.grid_press(target, b, double);
+                self.bag_press(target, button);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -236,6 +244,7 @@ impl WindowTree {
                     return true;
                 }
             }
+            self.bag_release(button);
             let Some((target, pb)) = self.pressed.take() else {
                 return false;
             };
@@ -509,6 +518,9 @@ impl WindowTree {
     /// Shift (1), Ctrl (2) and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
     pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
         if let Some(h) = self.hover {
+            if self.bag_wheel(h, notches, modifiers) {
+                return true;
+            }
             let mut args = self.xy_args(h);
             args.push(EventArg::Num(notches as f64));
             args.push(EventArg::Int(modifiers as i64));
