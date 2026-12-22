@@ -13,6 +13,7 @@
 //! row with flag 0x8 (`+0x0c`). **PROVISIONAL**: the two events fire only for ids with a `PublicEvent.tbl` row.
 //!
 //! `PublicEvent:IsActive` reads the joined events; `GetObjectives` and `GetMapRegions` serve the events not joined (see each).
+//! `GetEventType` reads the row's type for any event, `HasLiveStats` whether a joined one is a PvP event.
 //!
 //! The votes (`DAT_140c65980 + 0x30`) are a list in arrival order; the front one is the active vote the UI shows.
 //! 0x06F1 PublicEventVoteStart (`FUN_1405f5170`) and 0x06FE PublicEventVoteSync (`FUN_1405f54c0`) append one unless
@@ -56,6 +57,8 @@ pub struct PublicEventTables {
     pub events: std::collections::HashMap<u32, bool>,
     /// `PublicEvent.tbl` `worldLocation2Id` (`row + 0x14`) by id, for the rows that have one.
     pub locations: std::collections::HashMap<u32, u32>,
+    /// `PublicEvent.tbl` `publicEventTypeEnum` (`row + 0x18`) by id.
+    pub types: std::collections::HashMap<u32, u32>,
     /// `PublicEventVote.tbl` rows by id.
     pub votes: std::collections::HashMap<u32, VoteRow>,
 }
@@ -254,6 +257,11 @@ fn event_of(v: &Value) -> Option<LuaPublicEvent> {
     ud.borrow::<LuaPublicEvent>().ok().map(|e| *e)
 }
 
+/// `FUN_1405f82a0`: Warplot, the battlegrounds (`2..=6`) and Arena (`10`).
+fn is_pvp_event_type(event_type: u32) -> bool {
+    matches!(event_type, 2..=6 | 10)
+}
+
 impl UserData for LuaPublicEvent {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // 0x140687820. **PROVISIONAL**: equal when both name the same event.
@@ -305,6 +313,20 @@ impl UserData for LuaPublicEvent {
             crate::path_episode::push_map_regions(lua, &u, &t, locations)?;
             Ok(t)
         });
+        // FUN_14068b750: the row's `publicEventTypeEnum` (the manager's event, vtable `+0x28` `0x1405f6df0`), nil
+        // without a player or a row. The manager holds an event per row (`FUN_140498a40`), so one the player has
+        // not joined has its type too.
+        m.add_function("GetEventType", |lua, this: Value| {
+            let (Some(e), Some(u)) = (event_of(&this), units(lua)) else { return Ok(None) };
+            Ok(u.player().and_then(|_| u.public_event_tables.types.get(&e.0).copied()))
+        });
+        // FUN_14068b140: false without a player or for an event not active (vtable `+0x68`, see `IsActive`), else
+        // whether its type is a PvP one (vtable `+0x98`, `FUN_1405f82a0`).
+        m.add_function("HasLiveStats", |lua, this: Value| {
+            let (Some(e), Some(u)) = (event_of(&this), units(lua)) else { return Ok(false) };
+            let active = u.player().is_some() && u.public_events().contains_key(&e.0);
+            Ok(active && u.public_event_tables.types.get(&e.0).is_some_and(|&t| is_pvp_event_type(t)))
+        });
         for &(name, addr) in PUBLIC_EVENT_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("PublicEvent:{name} is not implemented (client FUN_{addr:x})")))
@@ -328,11 +350,9 @@ const PUBLIC_EVENT_NOT_BUILT: &[(&str, u64)] = &[
     ("ShowHintArrow", 0x14068ad40),
     ("GetTrackedUnits", 0x14068adb0),
     ("GetLiveStats", 0x14068afb0),
-    ("HasLiveStats", 0x14068b140),
     ("GetMyStats", 0x14068b1f0),
     ("GetStatsToDisplay", 0x14068b410),
     ("GetTrackedSpawns", 0x14068b570),
-    ("GetEventType", 0x14068b750),
     ("GetParentEvent", 0x14068b800),
     ("GetRewardType", 0x14068b8d0),
     ("GetRewardThreshold", 0x14068b990),

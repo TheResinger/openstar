@@ -1851,7 +1851,7 @@ fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::Stati
 
 /// `PublicEvent.tbl`'s ids (`DAT_140c65988 + 0x10`), each with whether its `liveEventIdLifetime` is a
 /// `LiveEvent.tbl` row with flag 0x8, which `GetActivePublicEventList` (`FUN_140762360`) leaves out, and their
-/// `worldLocation2Id` for `PublicEvent:GetMapRegions`.
+/// `worldLocation2Id` for `PublicEvent:GetMapRegions` and `publicEventTypeEnum` for `PublicEvent:GetEventType`.
 fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEventTables {
     let mut out = openstar_lua::public_event::PublicEventTables::default();
     let flagged: std::collections::HashSet<u32> = table(fs, LIVE_EVENT)
@@ -1861,12 +1861,12 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
         })
         .unwrap_or_default();
     let Some(t) = table(fs, PUBLIC_EVENT) else { return out };
-    let Some([id, live, loc]) = columns(&t, PUBLIC_EVENT, ["ID", "liveEventIdLifetime", "worldLocation2Id"]) else {
-        return out;
-    };
+    let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum"];
+    let Some([id, live, loc, kind]) = columns(&t, PUBLIC_EVENT, names) else { return out };
     out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged.contains(&t.u32(r, live)))).collect();
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
+    out.types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
     out
 }
 
