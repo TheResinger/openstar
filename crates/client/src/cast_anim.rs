@@ -108,6 +108,10 @@ pub trait Stage {
     fn weapon_class(&self, unit: u32) -> u32;
     /// Where a unit stands and its facing.
     fn place(&self, unit: u32) -> Option<(Vec3, f32)>;
+    /// The normal of the ground under `at` (a unit's `+0x1740`); straight up where there is none.
+    fn ground_normal(&self, _at: Vec3) -> Vec3 {
+        Vec3::Y
+    }
     fn player(&self) -> Option<u32>;
     /// `ModelSequence.FallBackID` by id.
     fn fallbacks(&self) -> &HashMap<u16, u16>;
@@ -386,7 +390,10 @@ impl Tables {
         let ahead = self.missiles.ahead(spell4_id);
         let anchor = |end: End| match end {
             End::Unit(u) => Some(Anchor::Unit(u)),
-            End::Ahead(u) => stage.place(u).map(|(at, yaw)| Anchor::Point(at + Vec3::new(-yaw.sin(), 0.0, -yaw.cos()) * ahead)),
+            End::Ahead(u) => stage.place(u).map(|(at, yaw)| {
+                let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+                Anchor::Along(at + forward * ahead, along_ground(stage.ground_normal(at), yaw))
+            }),
         };
         for row in rows {
             for route in missile::routes(&row, &cast, |u| stage.place(u).is_some()) {
@@ -435,6 +442,15 @@ impl Tables {
     }
 }
 
+/// The direction a flag-0x400 missile flies in from a unit facing `yaw` on ground with `normal` (`FUN_14061a840`,
+/// missile `+0x1e0`): the normal crossed with the unit's right, so forward along the slope it stands on. Level
+/// ground gives the facing itself.
+fn along_ground(normal: Vec3, yaw: f32) -> Vec3 {
+    let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
+    let right = Vec3::new(yaw.cos(), 0.0, -yaw.sin());
+    normal.cross(right).normalize_or(forward)
+}
+
 /// The directional wound `unit` takes from `attacker`; any other sequence as it is.
 fn wound_for(sequence: u16, unit: u32, attacker: u32, stage: &dyn Stage) -> u16 {
     if !matches!(sequence, spell_visual::SEQ_WOUND_L2R | spell_visual::SEQ_WOUND_R2L) {
@@ -454,6 +470,19 @@ mod tests {
     struct Two {
         attacker: Vec3,
         fallbacks: HashMap<u16, u16>,
+    }
+
+    #[test]
+    fn a_direction_missile_follows_the_slope() {
+        // Level ground: the facing (yaw 0 faces -z).
+        assert!((along_ground(Vec3::Y, 0.0) - Vec3::NEG_Z).length() < 1e-6);
+        assert!((along_ground(Vec3::Y, std::f32::consts::FRAC_PI_2) - Vec3::NEG_X).length() < 1e-6);
+        // Ground rising 1 in 1 toward -z: the missile climbs at 45 degrees.
+        let up = along_ground(Vec3::new(0.0, 1.0, 1.0).normalize(), 0.0);
+        assert!((up - Vec3::new(0.0, 1.0, -1.0).normalize()).length() < 1e-6);
+        // The same slope faced sideways: no climb.
+        let side = along_ground(Vec3::new(0.0, 1.0, 1.0).normalize(), std::f32::consts::FRAC_PI_2);
+        assert!((side - Vec3::NEG_X).length() < 1e-6);
     }
 
     impl Stage for Two {

@@ -30,8 +30,12 @@ const ID_BASE: u64 = 1 << 62;
 pub enum Anchor {
     /// A unit, at its attachment point (`modelAttachmentIdCaster` / `...Target`), else where it stands.
     Unit(u32),
-    /// A fixed point (flag 0x400's point ahead of a unit).
+    /// A fixed point.
     Point(Vec3),
+    /// Flag 0x400's point ahead of a unit, and the direction the missile flies in: along the ground the unit
+    /// stands on (`FUN_14061a840`). The missile flies from where it starts in that direction, as far as the point
+    /// is from there (`FUN_140621c30`).
+    Along(Vec3, Vec3),
 }
 
 /// What a cast does with its missiles.
@@ -388,7 +392,7 @@ impl Missile {
     /// Where one end is: a unit's point `attachment` (on the item model of `item`), else where it stands.
     fn end(units: &impl FxUnits, anchor: Anchor, attachment: u16, item: (u16, u8)) -> Option<Vec3> {
         match anchor {
-            Anchor::Point(p) => Some(p),
+            Anchor::Point(p) | Anchor::Along(p, _) => Some(p),
             Anchor::Unit(u) => {
                 let point = units.attachment(u, attachment, item).map(|m| m.w_axis.truncate());
                 point.or_else(|| units.position(u))
@@ -404,6 +408,10 @@ impl Missile {
             Anchor::Unit(u) if self.row.flags & (flags::NEAR_SIDE | flags::FAR_SIDE) != 0 => units.reach(u),
             _ => 0.0,
         };
+        if let Anchor::Along(_, along) = self.to {
+            self.target = self.start + along * (target - self.start).length();
+            return;
+        }
         let dir = (target - self.start).normalize_or_zero();
         self.target = match self.row.flags {
             f if f & flags::NEAR_SIDE != 0 => target - dir * reach,
@@ -748,7 +756,7 @@ impl Missile {
 fn units_point(units: &impl FxUnits, anchor: Anchor, id: u16) -> Option<Mat4> {
     match anchor {
         Anchor::Unit(u) => units.attachment(u, id, (0, 0)),
-        Anchor::Point(_) => None,
+        Anchor::Point(_) | Anchor::Along(..) => None,
     }
 }
 

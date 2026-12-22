@@ -480,7 +480,7 @@ otherwise the two are swapped. The delay is `clientDelay + delay_offset_ms`.
 | `0x80` | `0x10` | aim at the near side of the target: `target -= dir × radius` |
 | `0x100` | `0x20` | aim at the far side: `target += dir × radius` |
 | `0x200` | `0x40` | **[unproven]** |
-| `0x400` | `0x80` | fly along a direction (the facing point of §6.2); under its birth anchor the projectile is first turned about its X axis by the angle at `+0x200` (**[unproven]** source) |
+| `0x400` | `0x80` | fly along a direction, the slope of the ground under the origin unit (§6.4.1), as far as the facing point of §6.2 is from the start; under its birth anchor the projectile is first turned about its X axis by the angle at `+0x200`, which init computes with that direction (`FUN_1408fd190`, **[unproven]** arguments) |
 | `0x800` | — | only for the local player's own missiles (§6.2) |
 | `0x1000` | — | one per telegraph (§6.2) |
 | `0x2000` | — | `birthDuration` = the cast time (`cast+0x50`) |
@@ -510,6 +510,22 @@ allocates the 0x670-byte `CSpellMissile` (`FUN_140619900`, init `FUN_14061a840`)
 - The start runs at once when the delay is 0, otherwise from a timer. The `duration` timer (`FUN_140623150`) is set here
   unless flag `0x400`, `duration ∈ {0, −1}`, or (type != 3 and no beam); with flag `0x400` it is set at the start
   instead, under the same conditions.
+
+#### 6.4.1 The direction of a flag-`0x80` missile `[code]`
+
+At init, a missile with flag `0x80` (row `0x400`) takes its direction (`+0x1e0`) from its origin unit, or without
+one from its target unit: `dir = normalize(N × R)`, with `N` the normal of the ground the unit stands on (unit
+`+0x1740`, also copied to missile `+0x210`) and `R` the unit's right vector (`FUN_1405b4520`; the target unit's is
+read from `+0x11b0` and the result negated). On level ground that is the unit's facing; on a slope it points up or
+down the slope, so the missile flies parallel to the ground the caster stands on.
+
+While it has no target unit, the target update (`FUN_140621c30`) aims it at
+`origin + dir × |point − origin|`: `origin` is where it starts (`+0x310`, the origin attachment at init and again at
+flight start) and `point` the facing point of §6.2 (`+0x320`). The direction is not taken again after init, and
+nothing in the flight (`FUN_14061b900`) asks for the ground's height: the path is a straight line.
+
+Reported from play in the real client on 2026-12-21 (*Telekinetic Strike* on a hillside: the swords follow the
+slope); not captured. **PROVISIONAL** in Openstar: `N` is the terrain's normal under the unit, not a prop's.
 
 ### 6.5 Start (`FUN_140622e60` -> `FUN_14061fdb0`) `[code]`
 
@@ -546,7 +562,7 @@ then the anchor's attachment 67 world point; without a death anchor it is the ta
   `pos += normalize(aim − pos) × step`.
 - **Target update** (`FUN_140621c30`, also on SpellGo): a target unit's model point at `modelAttachmentIdTarget`,
   else its position; flags `0x10` / `0x20` move it by the unit's radius toward / away from the origin. No target
-  unit: a fixed point (or one on a telegraph's owner).
+  unit: with flag `0x80` the point along its direction (§6.4.1), else a fixed point (or one on a telegraph's owner).
 - **Scale:** `scale` during birth; in flight `endScale − remaining × scale per metre`, moving only toward `endScale`.
 - **Arc:** `H = |origin − aim| × parabolaHeightScale` at flight start. With `H > 0` and no trajectory anchor,
   `t' = clamp(t / (|target − origin| / speed), 0, 1)` and the projectile is raised by `(1 − (1 − 2t')²) × H`.
