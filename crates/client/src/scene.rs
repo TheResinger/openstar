@@ -3472,8 +3472,8 @@ impl Animator {
             return None;
         }
         let shares: Vec<crate::particles::Layer> =
-            layers.iter().map(|l| (l.clip.track_time(now_ms) as u32, l.weight(now_ms))).collect();
-        let main = shares.last()?.0;
+            layers.iter().map(|l| (l.clip.track_time(now_ms), l.weight(now_ms))).collect();
+        let main = shares.last()?.0 as u32;
         let at = crate::particles::At { main, layers: &shares };
         let states = crate::particles::render_states(
             &self.render_states,

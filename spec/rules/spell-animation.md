@@ -333,6 +333,10 @@ that fades in over the old one, which wraps or holds under it until covered. So 
 fresh copy of its sequence at each end, over that sequence's own blend time; the new layer starts at the tick the end
 is handled, and the time past the end is not carried.
 
+Openstar poses the bones at the layer's fractional time and samples every other track at its whole millisecond: at
+100 m/s a cut to the millisecond moves a model by up to 11 cm a frame, uneven steps the eye catches. **PROVISIONAL**:
+whether `FUN_1402f1780` itself gives whole milliseconds is not checked.
+
 ### 5.1 The model's own mesh and its render states
 
 2341 of the 4190 effect models the type 5 rows name have triangles of their own (1274 of them particles as well).
