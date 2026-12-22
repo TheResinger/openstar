@@ -59,8 +59,8 @@ created. `FUN_14045a950(player, unit)` compares the two units' owners (a unit of
 
 | Event | Format | Fired from | When |
 |-------|--------|------------|------|
-| `ShowResurrectDialog` | `T` | `FUN_140425850`, called by `FUN_1403c1080` (0x01B3 PlayerControlState) | the message's dead branch, after it stores the timers at `world + 0x1b48..0x1b78` |
-| `UpdateResurrectDialog` | `T` | `FUN_140425910`, 0x01AB ResurrectOptions | on the message |
+| `ShowResurrectDialog` | `T` | `FUN_140425850`, called by `FUN_1403c1080` (0x01B3 PlayerControlState) at `0x1403c1310` | on every 0x01B3: the dead branch stores the timers at `world + 0x1b48..0x1b78` first, and the alive branch (`0x1403c12c3`) falls through to the same call, which is how the dialog closes on a revive |
+| `UpdateResurrectDialog` | `T` | `FUN_140425910`, 0x01AB ResurrectOptions | only while the player's unit is dead; the message is ignored with no player unit (`0x1403ee11c`) |
 
 Both pass the table `GameLib.GetPlayerDeathState` returns (`FUN_14050e830`). `ForceResurrect` and `ScriptResurrect`
 are never fired: `spec/rules/death-and-resurrection.md` shows the names are only string tokens. The condition
