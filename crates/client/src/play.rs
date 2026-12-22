@@ -1679,6 +1679,7 @@ const GROUND_FRICTION: f32 = 1.191_753_6;
 /// over half a second. **PROVISIONAL**: level ground (on a slope the move is laid along the ground and gravity
 /// pulls along it too, left to the mover), and stepped in 4 ms pieces where the client's own sub-steps
 /// (`FUN_1407ba850`, up to 64 a frame) were not read.
+#[cfg(test)]
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
     slope_velocity(v, target, Vec3::Y, dt)
 }

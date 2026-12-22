@@ -353,7 +353,16 @@ impl Mover {
     /// `dt` seconds. The caller holds it while the ground under it is not
     /// loaded, or it falls through.
     pub fn advance(&self, body: &mut Body, wanted: Vec3, dt: f32, world: &impl TriangleSource) {
-        let wanted = Vec3::new(wanted.x, 0.0, wanted.z);
+        let across = Vec3::new(wanted.x, 0.0, wanted.z);
+        // On the ground the move goes along it (`FUN_1407b8e80` lays the move along the ground): swept level into
+        // rising ground it would slide up it and lose `1 - cos²` of its way across, more of it the more frames
+        // a second.
+        let g = body.ground;
+        let wanted = if body.grounded && g.y > 1e-3 {
+            Vec3::new(across.x, -(g.x * across.x + g.z * across.z) / g.y, across.z)
+        } else {
+            across
+        };
         let fall = (body.fall_speed - GRAVITY * dt).max(-TERMINAL_SPEED);
         let drop = (-fall * dt).max(self.step);
         // One gather for the whole move, as the client caches its triangles.
@@ -376,7 +385,7 @@ impl Mover {
             if slid < 0.99 {
                 if let Some(stepped) = self.try_step(&space, start, wanted_e, slid) {
                     at = stepped;
-                } else if let Some(n) = blocked.filter(|n| self.runs_up(body, wanted, dt, *n)) {
+                } else if let Some(n) = blocked.filter(|n| self.runs_up(body, across, dt, *n)) {
                     // Ran into ground too steep to hold it: the controller does not stop it there, the ground
                     // under it is now that face and it slides (`FUN_1407ba940`), up it for as long as its speed
                     // lasts against the pull and with the kinetic friction on its side ([`Mover::slide`]).
@@ -1100,6 +1109,29 @@ mod tests {
         let mut stopped = above;
         slide_for(&mover, &world(40.0), &mut stopped, 120);
         assert!(stopped.position.x > 0.0 && stopped.grounded && !stopped.sliding, "{stopped:?}");
+    }
+
+    #[test]
+    fn a_walk_up_a_slope_covers_its_way_at_any_frame_rate() {
+        // 40° up along +x: the horizontal move asked for is the horizontal move made, at 30 or 144 frames a second.
+        let k = 40f32.to_radians().tan();
+        let (a, b) = (Vec3::new(-50.0, -50.0 * k, -50.0), Vec3::new(50.0, 50.0 * k, -50.0));
+        let (c, d) = (Vec3::new(50.0, 50.0 * k, 50.0), Vec3::new(-50.0, -50.0 * k, 50.0));
+        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let mover = Mover::new(0.4, 1.8);
+        for fps in [30.0f32, 144.0] {
+            let mut body = Body { position: Vec3::new(0.0, 0.3, 0.0), ..Default::default() };
+            for _ in 0..(fps as usize) {
+                mover.advance(&mut body, Vec3::ZERO, 1.0 / fps, &world);
+            }
+            assert!(body.grounded, "{body:?}");
+            let from = body.position.x;
+            for _ in 0..(fps as usize) {
+                mover.advance(&mut body, Vec3::new(6.0 / fps, 0.0, 0.0), 1.0 / fps, &world);
+            }
+            let went = body.position.x - from;
+            assert!((went - 6.0).abs() < 0.3, "{fps} fps: went {went} of 6");
+        }
     }
 
     #[test]
