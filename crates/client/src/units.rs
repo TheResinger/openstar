@@ -327,7 +327,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 cast_results = cast_result_rows(fs, &text);
                 vitals = vital_names(fs, &text);
                 class_vitals = openstar_lua::class_vital_names(&class_resources(fs), &vitals, &text);
-                level_up_unlocks = level_up_unlock_rows(fs, &text);
+                level_up_unlocks = level_up_unlock_rows(fs, &text, &spells);
                 level_up_unlock_types = level_up_unlock_type_rows(fs, &text);
                 world_zones = world_zone_rows(fs, &text);
                 city_directions = city_direction_rows(fs, &text);
@@ -524,6 +524,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     });
     let units = stage(units, move |u| {
         u.with_xp_levels(fs.map(xp_levels).unwrap_or_default())
+            .with_level_ability_points(fs.map(level_ability_points).unwrap_or_default())
             .with_key_bindings(key_bindings)
             .with_map_zones(map_zones)
             .with_path_levels(fs.map(path_levels).unwrap_or_default())
@@ -1123,6 +1124,13 @@ fn class_innates(fs: &FileSystem) -> HashMap<u32, openstar_lua::innate::ClassInn
             (t.u32(r, c[0]), innate.with_mechanic(t.u32(r, c[10])))
         })
         .collect()
+}
+
+/// `XpPerLevel.abilityPointsPerLevel` by `ID`, for prerequisite type 224 (`FUN_14049efc0`).
+fn level_ability_points(fs: &FileSystem) -> HashMap<u32, u32> {
+    let Some(t) = table(fs, XP_PER_LEVEL) else { return HashMap::new() };
+    let Some([id, points]) = columns(&t, XP_PER_LEVEL, ["ID", "abilityPointsPerLevel"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, points))).collect()
 }
 
 /// `ActionSlotPrereq.tbl`'s `(slotIndex, prerequisiteIdUnlock)` rows, for `ActionSetLib.IsSlotUnlocked`. The client
@@ -2845,9 +2853,13 @@ fn daily_login_rewards(fs: &FileSystem) -> Vec<openstar_lua::daily_login::DailyL
         .collect()
 }
 
-/// `LevelUpUnlock.tbl` by `ID`, with the type's header (`LevelUpUnlockType.localizedTextId`) and the description as
-/// text.
-fn level_up_unlock_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, openstar_lua::level_up::LevelUpUnlockRow> {
+/// The level-up unlocks by id: `LevelUpUnlock.tbl`, with the type's header (`LevelUpUnlockType.localizedTextId`) and
+/// the description as text, then the class abilities of `SpellLevel.tbl` whose spell is known (`FUN_1404af8c0`).
+fn level_up_unlock_rows(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+    spells: &SpellCasts,
+) -> HashMap<u32, openstar_lua::level_up::LevelUpUnlockRow> {
     let (Some(t), Some(types)) = (table(fs, LEVEL_UP_UNLOCK), table(fs, LEVEL_UP_UNLOCK_TYPE)) else { return HashMap::new() };
     let Some([tid, tname]) = columns(&types, LEVEL_UP_UNLOCK_TYPE, ["ID", "localizedTextId"]) else { return HashMap::new() };
     let headers: HashMap<u32, String> = (0..types.row_count).map(|r| (types.u32(r, tid), text(types.u32(r, tname)))).collect();
@@ -2879,8 +2891,40 @@ fn level_up_unlock_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMa
                 icon: t.str(r, icon),
                 prerequisite: t.u32(r, prereq),
                 value: t.u32(r, value),
+                class: None,
             };
             (row.id, row)
+        })
+        .chain(class_ability_unlocks(fs, text, spells, &headers))
+        .collect()
+}
+
+/// The unlocks the client builds from `SpellLevel.tbl` (`FUN_1404b38e0`).
+fn class_ability_unlocks(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+    spells: &SpellCasts,
+    headers: &HashMap<u32, String>,
+) -> Vec<(u32, openstar_lua::level_up::LevelUpUnlockRow)> {
+    use openstar_lua::level_up::{SpellUnlock, CLASS_ABILITY_TYPE};
+    let Some(t) = table(fs, SPELL_LEVEL) else { return Vec::new() };
+    let names = ["ID", "classId", "characterLevel", "prerequisiteId", "spell4Id"];
+    let Some([id, class, level, prereq, spell]) = columns(&t, SPELL_LEVEL, names) else { return Vec::new() };
+    let header = headers.get(&CLASS_ABILITY_TYPE).map_or("", String::as_str);
+    (0..t.row_count)
+        .filter_map(|r| {
+            let spell4 = t.u32(r, spell);
+            let info = spells.get(spell4)?;
+            let unlock = SpellUnlock {
+                id: t.u32(r, id),
+                class: t.u32(r, class),
+                level: t.u32(r, level),
+                prerequisite: t.u32(r, prereq),
+                spell4,
+                name: text(info.name_text_id),
+                icon: spells.icon(spell4).to_string(),
+            };
+            unlock.unlock(header).map(|row| (row.id, row))
         })
         .collect()
 }

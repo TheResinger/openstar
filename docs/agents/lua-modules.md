@@ -91,7 +91,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `item`: The `Item` library and `Game.ItemData` class; the local player's items, `Unit:GetInventoryItems` / `GetEquippedItems`, the containers' active slots, `GameLib.GetTotalInventorySlots` and `GameLib.DoAnyItemsBeginQuest`.
 - `keybinding`: The input map's key bindings, `GameLib.GetKeyBinding`, the current keyset and the server's keysets from 0x056F laid over the base map, with their 0x0570 / 0x0571 requests, the rebinds saved and sent back as 0x056F, `IsKeyBindable`, `GetInputActionCategories` and `PauseGameActionInput`.
 - `leaderboard`: The PvP leaderboards from 0x057A, their 0x0799 requests and `LeaderboardLib.GetLeaderboard` / `GetNextUpdate`.
-- `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks` and the viewed set.
+- `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks`, the class abilities of `SpellLevel.tbl` among them, and the viewed set.
 - `live_event`: `LiveEventsLib.GetBonusLiveEventList`, empty until live events are specified.
 - `loot`: The loot drops, roll set and master-loot map from 0x07F2 / 0x08A2 / 0x08A3, `GameLib.GetLootRolls`, `GameLib.CanVacuum`, `GameLib.IsNeedRollAllowed`, `GameLib.GetMasterLoot`, the roll choices of `RollOnLoot` / `PassOnLoot` and `AssignMasterLoot`'s 0x00B5.
 - `macros`: The player's macros, `MacrosLib.GetMacrosList` / `GetMacro`, `CreateMacro`, `SetMacroData`, `DeleteMacro`, `DoMacro` through the chat commands and `GetMacroIconList` over the `IconSprites` skill folders.
@@ -105,7 +105,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
-- `prerequisite`: `Prerequisite.tbl` and the level, own-level, base-faction and nested prerequisite checks.
+- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
 - `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.

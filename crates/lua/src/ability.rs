@@ -69,7 +69,7 @@ pub(crate) struct Abilities {
     /// `world + 0xAA8`: tier per spec, by `Spell4Base` id.
     book: HashMap<u32, [u8; SPECS]>,
     /// The current spec (`world + 0x6DEC`, set by 0x0175 SpecChanged).
-    spec: u8,
+    pub(crate) spec: u8,
     /// `world + 0xAC0`: the four action sets' shortcuts (`shortcut_type`, `object_id`) by (set, slot), from 0x019D
     /// ActionSet. An absent slot is empty.
     action_sets: HashMap<(u8, u8), (u8, u32)>,
