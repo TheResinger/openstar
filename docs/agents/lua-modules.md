@@ -37,6 +37,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns, how hard the fight is for the music (`combat_difficulty`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
+- `ui_throttle`: the UI manager's throttled events (`UpdateInventory`, `PlayerCurrencyChanged`, `AccountCurrencyChanged`, `MoneyTradeLimitChanged`, `Group_Updated`, `PersonaUpdateCharacterStats`, `UpdateRewardProperties`), asked for with `Units::request_event` and fired by `Units::set_clock`.
 - `death`: the local player's death state, its `ShowResurrectDialog` / `UpdateResurrectDialog` events and its resurrect requests.
 - `gamelib`: `GameLib` over that store, and a drag's item location, `DragDropDataToItemLocation` / `ItemLocationToDragDropData`.
 

@@ -2,7 +2,8 @@
 //! (`spec/protocol/0x092C-RewardProperties.md`), and `GameLib.GetOmnibitsBonusInfo` (`FUN_1407087c0`), which reads
 //! one of them.
 //!
-//! 0x092C upserts each entry by `(property_id, object_id)` and never removes one. `FUN_1403ac060` reads a property
+//! 0x092C upserts each entry by `(property_id, object_id)` and never removes one, then `UpdateRewardProperties(tChanged)`
+//! goes out throttled (`FUN_1404297c0`, `crate::ui_throttle`) with `{ eRewardProperty, nObjectId }` for each. `FUN_1403ac060` reads a property
 //! as a float: the stored value when its `value_type` is 0 or 2, else (and when absent) 1.0.
 //!
 //! The static per-tier properties (`AccountItemLib.GetStaticRewardPropertyForTier`'s source, `DAT_140c658c8`) are
@@ -54,8 +55,7 @@
 //! reference.
 //!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns in `tModifiers` (always empty; the client lists
-//! `{ eOwnerType, nOwnerId, nValue }` per modifier), the deferred `UpdateRewardProperties(tChanged)` event
-//! (`FUN_1404297c0`) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
+//! `{ eOwnerType, nOwnerId, nValue }` per modifier) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
 //! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
 //! it is 0 here.
 
@@ -64,6 +64,7 @@ use std::collections::{BTreeMap, HashMap};
 use mlua::{Lua, Table};
 use openstar_wire::{AnyMessage, RewardProperties, RewardPropertyModifier};
 
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// `RewardProperty.tbl` 13, `BankSlots`: the bank bag slots bought (`GameLib.GetNumBankBagSlots`).
@@ -216,7 +217,8 @@ impl Units {
 }
 
 impl Units {
-    /// 0x092C (`FUN_1403ab820`): upserts every entry.
+    /// 0x092C (`FUN_1403ab820`): upserts every entry, and `FUN_1404297c0` puts each key in the set the throttled
+    /// `UpdateRewardProperties` lists.
     fn reward_properties_update(&self, m: &RewardProperties) {
         let mut props = self.reward_properties.borrow_mut();
         let mut modifiers = self.reward_modifiers.borrow_mut();
@@ -224,7 +226,23 @@ impl Units {
             let key = (u32::from(e.property_id), e.object_id);
             props.insert(key, (e.value_type, e.value));
             modifiers.insert(key, e.modifiers.clone());
+            self.changed_reward_properties.borrow_mut().insert(key);
         }
+        // PROVISIONAL: a message without entries is taken to ask for nothing.
+        if !m.entries.is_empty() {
+            self.request_event(crate::ui_throttle::Throttled::UpdateRewardProperties);
+        }
+    }
+
+    /// `UpdateRewardProperties`' argument (`0x140429c52`): `{ eRewardProperty, nObjectId }` for each property that
+    /// changed since the last one, in key order; empties the set.
+    pub(crate) fn changed_reward_properties(&self) -> Vec<EventArg> {
+        let changed = std::mem::take(&mut *self.changed_reward_properties.borrow_mut());
+        let int = |v: u32| EventArg::Int(v.into());
+        changed
+            .into_iter()
+            .map(|(property, object)| EventArg::Table(vec![("eRewardProperty", int(property)), ("nObjectId", int(object))]))
+            .collect()
     }
 
     /// A stored property's modifier list (`FUN_1403abb90`'s node `+0x10` / `+0x18`); empty when not stored.

@@ -927,6 +927,10 @@ impl WorldSession {
             };
             if due {
                 net.send(&move_speed_option(self.settings.move_speed));
+                // Only the change fires the event, not the answer to 0x00F1 (`FUN_1403b67e0`).
+                if let (MoveSpeedSent::Sent(_), Some(units)) = (self.move_speed_sent, units) {
+                    units.move_speed_changed(self.settings.move_speed);
+                }
                 self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
             }
         }

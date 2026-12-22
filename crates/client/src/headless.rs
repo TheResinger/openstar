@@ -414,6 +414,7 @@ impl Session {
                 Ok(NetEvent::Status(Status::InWorld)) => {
                     // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
                     self.units.communicator_world_ready();
+                    self.units.entered_world();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -437,6 +438,7 @@ impl Session {
             NetEvent::Status(Status::InWorld) => {
                 // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
                 self.units.communicator_world_ready();
+                self.units.entered_world();
             }
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
@@ -455,19 +457,18 @@ impl Session {
                 );
                 self.world_id = cw.world_id;
                 self.info.world_id.set(cw.world_id);
-                self.units.set_current_world(cw.world_id);
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
                 self.target = None;
                 // A new world registers its units afresh.
-                self.units.clear();
+                self.units.change_world(cw.world_id);
                 self.positions.clear();
                 self.cast_target = 0;
             }
             NetEvent::PlayerUnit(u) => {
                 self.unit = Some(u);
-                self.units.set_player(Some(u));
+                self.units.assign_player(u);
             }
             NetEvent::InstanceSettings(s) => {
                 self.units.world_settings(&s);

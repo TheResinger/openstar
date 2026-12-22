@@ -591,17 +591,17 @@ impl GameState {
             NetEvent::RealmId(id) => self.info.realm_id.set(*id),
             NetEvent::ChangeWorld(cw) => {
                 self.info.world_id.set(cw.world_id);
-                self.units.set_current_world(cw.world_id);
                 // A new world registers its units afresh.
-                self.units.clear();
+                self.units.change_world(cw.world_id);
             }
             NetEvent::Status(Status::InWorld) => {
                 self.info.loaded.set(true);
                 // FUN_14043aff0 runs from the world-ready check (FUN_1403e8000). PROVISIONAL: the net thread sends
                 // 0x00F2 as soon as 0x00AD arrives, before the player and quest log; 0x0061 is taken instead.
                 self.units.communicator_world_ready();
+                self.units.entered_world();
             }
-            NetEvent::PlayerUnit(u) => self.units.set_player(Some(*u)),
+            NetEvent::PlayerUnit(u) => self.units.assign_player(*u),
             NetEvent::InstanceSettings(s) => self.units.world_settings(s),
             NetEvent::Message(m) if self.pregame => {
                 self.units.apply_pregame(m);

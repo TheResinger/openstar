@@ -669,7 +669,9 @@ impl LuaHost {
             }
             drop(tree);
             if resized && self.screen != Screen::None {
-                self.fire("ApplicationWindowSizeChanged", ());
+                if let Some(rt) = &self.runtime {
+                    fire_resized(rt, width, height);
+                }
             }
         }
         if let Some(rt) = &self.runtime {
@@ -1095,4 +1097,36 @@ enum ScreenAddons<'a> {
     Folders(&'a [String]),
     /// The in-game set, as the addon manager picks it for this session ([`crate::ingame_ui::add_ingame_addons`]).
     InGame(&'a GameInfo),
+}
+
+/// The window has a new size: `ApplicationWindowSizeChanged()` and `ResolutionChanged(nWidth, nHeight)`
+/// (`0x140539568`, `0x14053ac4a`). **PROVISIONAL**: which of the two comes first.
+fn fire_resized(rt: &LuaRuntime, width: f32, height: f32) {
+    let fired = rt
+        .fire_event("ApplicationWindowSizeChanged", ())
+        .and_then(|_| rt.fire_event("ResolutionChanged", (width as i32, height as i32)));
+    if let Err(e) = fired {
+        log::warn!(target: "lua", "window size events: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resize_says_the_new_size() {
+        let rt = LuaRuntime::new().unwrap();
+        rt.eval(
+            "t",
+            "Log = {} Obj = {} function Obj:OnApp() Log[#Log + 1] = 'app' end \
+             function Obj:OnResolution(w, h) Log[#Log + 1] = w .. 'x' .. h end \
+             Apollo.RegisterEventHandler('ApplicationWindowSizeChanged', 'OnApp', Obj) \
+             Apollo.RegisterEventHandler('ResolutionChanged', 'OnResolution', Obj)",
+        )
+        .unwrap();
+        fire_resized(&rt, 1920.0, 1080.0);
+        let log = format!("{:?}", rt.eval("t", "return table.concat(Log, ' ')").unwrap());
+        assert!(log.contains("app 1920x1080"), "{log}");
+    }
 }

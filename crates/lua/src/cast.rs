@@ -13,7 +13,11 @@ use openstar_rules::cast::BarOnGo;
 use openstar_rules::{EffectTimings, SpellCast};
 use openstar_wire::{AnyMessage, DamageDescription, SpellEffectBody, SpellTargetInfo};
 
+use crate::ui_event::EventArg;
 use crate::unit::Units;
+
+/// The `GameFormula` rows whose `dataint0..3` are the sprint spells.
+const SPRINT_FORMULAS: [u32; 2] = [415, 1227];
 
 /// `cast + 0x150`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +199,7 @@ impl Units {
                 let removed = self.casts.borrow_mut().remove(&m.casting_id);
                 if let Some(cast) = removed {
                     self.clear_bar(cast.caster, m.casting_id);
+                    self.sprint_state(&cast, false);
                     self.detach_nodes(m.casting_id, cast.targets);
                 }
             }
@@ -348,7 +353,20 @@ impl Units {
             target: cast.target,
             shows_bar,
         });
+        self.sprint_state(&cast, true);
         self.casts.borrow_mut().insert(cast.casting_id, cast);
+    }
+
+    /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or is removed
+    /// (`FUN_140561ad0`). **PROVISIONAL**: which spells count was not read; the ones `GameFormula` rows
+    /// [`SPRINT_FORMULAS`] name are taken.
+    fn sprint_state(&self, cast: &Cast, on: bool) {
+        let f = self.formulas();
+        let sprint = cast.spell4_id != 0
+            && SPRINT_FORMULAS.iter().any(|&row| (0..4).any(|col| f.int(row, col, 0) == cast.spell4_id));
+        if sprint && Some(cast.caster) == self.player() {
+            self.fire("SprintStateUpdated", vec![EventArg::Bool(on)]);
+        }
     }
 
     /// FUN_14053e5a0.

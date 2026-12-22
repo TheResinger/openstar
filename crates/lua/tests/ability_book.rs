@@ -37,6 +37,7 @@ fn runtime(player: bool) -> (LuaRuntime, Rc<Units>) {
             .map(|(spell4_base_id, tier)| AbilityBookEntry { spell4_base_id, tier, spec_index: 4 })
             .collect(),
     }));
+    units.drain_ui_events();
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(AbilityBookLib).unwrap();

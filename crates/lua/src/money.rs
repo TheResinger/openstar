@@ -24,6 +24,7 @@ use openstar_wire::AnyMessage;
 
 use crate::item::{self, LuaItem};
 use crate::module::ApiModule;
+use crate::ui_throttle::Throttled;
 use crate::unit::{units, Units};
 
 /// `Money.CodeEnumCurrencyType`.
@@ -333,9 +334,15 @@ impl Units {
             // cooldown (`world + 0x1b58`), 30 the cash-trade allowance (`world + 0x1670`). The rest feed systems not
             // modelled here.
             AnyMessage::PlayerCounterUpdate(m) => match m.r#type {
-                t @ 0..=13 => self.wallet.borrow_mut().currencies[usize::from(t) + 1] = m.value,
+                t @ 0..=13 => {
+                    self.wallet.borrow_mut().currencies[usize::from(t) + 1] = m.value;
+                    self.request_event(Throttled::PlayerCurrencyChanged);
+                }
                 29 => self.set_wake_here_cooldown(m.value as u32),
-                30 => self.set_trade_limit(m.value),
+                30 => {
+                    self.set_trade_limit(m.value);
+                    self.request_event(Throttled::MoneyTradeLimitChanged);
+                }
                 _ => {}
             },
             // FUN_140005600: slots 4..18 are zeroed, then each entry in that range is set.
@@ -349,14 +356,21 @@ impl Units {
                 }
             }
             // FUN_140005730: `AccountCurrencyChanged` fires in the in-game and the store's environment when the amount
-            // changed. PROVISIONAL: the client fires it from a timer it starts here, which joins several changes.
+            // changed, from the timer it starts here (`crate::ui_throttle`), which joins several changes.
             AnyMessage::AccountCurrencyUpdate(m) => {
                 if (4..19).contains(&m.currency_type) {
                     let slot = usize::from(m.currency_type);
                     let before = std::mem::replace(&mut self.wallet.borrow_mut().account[slot], m.total);
                     if before != m.total {
-                        self.fire("AccountCurrencyChanged", vec![]);
+                        self.request_event(Throttled::AccountCurrencyChanged);
                     }
+                }
+            }
+            // 0x048D (`FUN_14057cce0`) requests it for a guild the client knows. PROVISIONAL: the guild's influence,
+            // bank money and war coins, and their own events, are not kept (`crate::guild`).
+            AnyMessage::GuildCurrencyAndInfluenceUpdate(m) => {
+                if self.guilds.borrow().get(m.guild.guild_id).is_some() {
+                    self.request_event(Throttled::PlayerCurrencyChanged);
                 }
             }
             other => return self.apply_items(other),

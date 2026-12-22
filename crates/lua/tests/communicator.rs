@@ -431,7 +431,7 @@ fn auto_scans_on_quest_zone_and_level() {
     let units = world(rows);
     // Nothing is scanned before scanning is enabled (DAT_140c7cd60).
     set_state(&units, PLAIN, 1);
-    assert!(events(&units).is_empty());
+    assert!(events(&units).iter().all(|(n, _)| n == "QuestStateChanged"));
     units.communicator_world_ready();
     drop(units.drain_ui_events());
     set_state(&units, PLAIN, 0);
