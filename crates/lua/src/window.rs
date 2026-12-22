@@ -37,7 +37,8 @@ use mlua::{
     UserDataMethods, Value, Variadic,
 };
 use openstar_ui::aml::{self, Paragraph, Run};
-use openstar_ui::tree::{Pixie, TextFlags};
+use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
+use openstar_ui::tree::{CashCoin, Pixie, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
@@ -3282,28 +3283,47 @@ fn with_cash<R>(
     }
 }
 
-/// `FUN_140506750`'s width of one amount: its denominations, largest first, each shown (with `skip_zero`) only
-/// when it has some, the smallest also when nothing else was; each takes 2 + its count's text width + the
-/// 16-pixel coin (`DAT_140c46108`). **PROVISIONAL**: the text width is the measured width rounded up plus one
-/// (the client measures a rect and takes right - left + 1).
-fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
-    const ICON_WIDTH: i64 = 16;
+/// The coins of one amount: its denominations, largest first, each shown (with `skip_zero`) only when it has some,
+/// the smallest also when nothing else was (`FUN_140506750`).
+fn cash_coins(lua: &Lua, money: &crate::money::Money, skip_zero: bool) -> Vec<CashCoin> {
     let data = currency_data(lua);
     let denoms = money.denominations(&data);
     let counts = money.split(&denoms);
-    let ui = ui(lua)?;
-    let mut res = ui.res.borrow_mut();
-    let mut width = 0;
-    let mut shown = false;
-    for (d, &n) in denoms.iter().zip(&counts).rev() {
-        if skip_zero && n == 0 && !(d.rate == 1 && !shown) {
+    let mut coins: Vec<CashCoin> = Vec::new();
+    for (d, &count) in denoms.iter().zip(&counts).rev() {
+        if skip_zero && count == 0 && !(d.rate == 1 && coins.is_empty()) {
             continue;
         }
-        shown = true;
-        let text = res.fonts.measure(&n.to_string(), font).0;
-        width += 2 + text.ceil() as i64 + 1 + ICON_WIDTH;
+        coins.push(CashCoin { count, sprite: d.sprite.clone() });
     }
-    Ok(width)
+    coins
+}
+
+/// `FUN_140506750`'s width of one amount: each coin takes 2 + its count's text width + the 16-pixel coin.
+fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
+    let coins = cash_coins(lua, money, skip_zero);
+    let ui = ui(lua)?;
+    let mut res = ui.res.borrow_mut();
+    Ok(coins.iter().map(|c| (COIN_GAP + cash_count_width(&mut res, c.count, font) + COIN_SIZE) as i64).sum())
+}
+
+/// Makes a CashWindow's coins again after its amounts or currency changed: the first amount's, and the second's when
+/// it has one.
+fn refresh_cash_coins(lua: &Lua, id: WindowId) -> mlua::Result<()> {
+    let Some(cash) = read(lua, id, |w| w.cash.clone())?.flatten() else { return Ok(()) };
+    let coins: [Vec<CashCoin>; 2] = std::array::from_fn(|i| {
+        let slot = &cash.slots[i];
+        if i > 0 && slot.amount == 0 {
+            return Vec::new();
+        }
+        cash_coins(lua, &slot_money(slot, slot.amount), cash.skip_zeroes)
+    });
+    write(lua, id, |w| {
+        if let Some(c) = &mut w.cash {
+            c.coins = coins;
+        }
+    })?;
+    Ok(())
 }
 
 /// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
@@ -3669,7 +3689,7 @@ fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlu
 
 /// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
 /// (`FUN_140506ea0`). Amounts change at once: the count-up animation (`+0x430` timer, `+0x448` shown amount) is
-/// not modelled, nor are the coins drawn. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
+/// not modelled. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
 fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     use crate::money::{currency_type, Money};
 
@@ -3707,7 +3727,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             };
             c.slots[0].amount = amount.min(c.slots[0].limit);
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_1405075a0.
     m.add_method("GetAmount", |lua, this, args: Variadic<Value>| {
@@ -3742,6 +3762,10 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 c.slots[i].amount = c.slots[0].amount.min(limit);
             }
         })?;
+        // PROVISIONAL: a window nothing has been set on stays empty.
+        if read(lua, this.0, |w| w.cash.as_ref().is_some_and(|c| !c.coins[0].is_empty()))?.unwrap_or(false) {
+            refresh_cash_coins(lua, this.0)?;
+        }
         Ok(())
     });
     // FUN_140507850.
@@ -3764,7 +3788,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             set_currency(&mut c.slots[0], &m);
             c.slots[1].amount = 0;
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_1405070d0: the currency becomes the item (group currency 15 with its id); the second amount clears.
     m.add_method("SetExchangeItem", |lua, this, v: Option<Value>| {
@@ -3774,7 +3798,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             set_currency(&mut c.slots[0], &m);
             c.slots[1].amount = 0;
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_140508000: the width of slot 0, and of slot 1 when it has an amount, each followed by a spacer unless
     // flag 0x298 bit 0 is set (then only the first is counted). PROVISIONAL: that bit is never set (the form

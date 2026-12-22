@@ -158,6 +158,13 @@ impl Default for CashSlot {
     }
 }
 
+/// One denomination a `CashWindow` shows: its count and the coin's sprite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashCoin {
+    pub count: u64,
+    pub sprite: String,
+}
+
 /// A `CashWindow`'s amounts and display flags.
 #[derive(Debug, Clone, Default)]
 pub struct CashData {
@@ -165,6 +172,9 @@ pub struct CashData {
     /// `wnd + 0x298` bit 1: denominations with none are left out. **PROVISIONAL**: taken from the form's
     /// `SkipZeroes` (or `SkipZeros`) attribute.
     pub skip_zeroes: bool,
+    /// Each amount's coins as they are drawn, left to right (largest first), filled by the host that knows the
+    /// currencies (`openstar-lua`). Empty until the amount or its currency is set, and so is what is drawn.
+    pub coins: [Vec<CashCoin>; 2],
 }
 
 pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
@@ -1786,6 +1796,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             w.cash = Some(CashData {
                 slots: Default::default(),
                 skip_zeroes: flag("SkipZeroes") || flag("SkipZeros"),
+                coins: Default::default(),
             });
         }
         "GridWindow" => {
