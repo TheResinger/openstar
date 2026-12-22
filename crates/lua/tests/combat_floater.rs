@@ -113,6 +113,38 @@ fn show_text_floater_frames_and_numbers() {
 }
 
 #[test]
+fn damage_has_its_options_after_the_shields_part() {
+    let (rt, floaters) = runtime();
+    // As FloatText:OnDamageOrHealing calls it.
+    rt.eval(
+        "t",
+        "require 'CombatFloater' local c = CombatFloater \
+         c.ShowTextFloater(u, 120, 30, { eLocation = 14 }) c.ShowTextFloater(u, 120, nil, { eLocation = 14 }) \
+         c.ShowTextFloater(u, 'text', nil, { eLocation = 14 })",
+    )
+    .unwrap();
+    let shown = floaters.drain_text();
+    let read: Vec<_> = shown.iter().map(|f| (f.text.as_str(), f.location)).collect();
+    assert_eq!(read, [("120 (30)", 14), ("120", 14), ("text", 9)]);
+}
+
+#[test]
+fn hiding_a_unit_takes_back_what_was_asked_before() {
+    let (rt, floaters) = runtime();
+    rt.eval(
+        "t",
+        "require 'CombatFloater' local c = CombatFloater \
+         c.ShowTextFloater(u, 'before', {}) c.HideTextFloater(u) c.ShowTextFloater(u, 'after', {})",
+    )
+    .unwrap();
+    assert_eq!(floaters.drain_text().iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["after"]);
+    assert_eq!(floaters.drain_hides(), [7]);
+    rt.eval("t", "CombatFloater.ShowTextFloater(u, 'x', {}) CombatFloater.HideTextFloater(u)").unwrap();
+    floaters.discard();
+    assert!(floaters.drain_text().is_empty() && floaters.drain_hides().is_empty());
+}
+
+#[test]
 fn particles_and_hides() {
     let (rt, floaters) = runtime();
     rt.eval(

@@ -6,6 +6,7 @@
 
 use openstar_rules::creature::effective_level;
 use openstar_rules::death::{death_sequence, is_mortal, UI_FLAG_LIES_DEAD};
+use openstar_rules::unit::prop::RESOURCE_MAX;
 use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
 use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterWorldUnit};
@@ -37,6 +38,7 @@ impl Units {
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            AnyMessage::UnitStealth(m) => self.unit_stealth(m.unit_id, m.stealthed),
             AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
             AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
             AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
@@ -52,6 +54,9 @@ impl Units {
                         u.prop_bases.insert(p.property.into(), p.base_value);
                     }
                 });
+                if Some(m.unit_id) == self.player() {
+                    self.request_event(crate::ui_throttle::Throttled::PersonaUpdateCharacterStats);
+                }
             }
             // FUN_1403da270: not for the local player, whose health comes in 0x092F.
             AnyMessage::UnitHealth(m) => {
@@ -77,10 +82,10 @@ impl Units {
             // Both go to FUN_1403d9a60, the integer one with 0.0 as the float and the float one with 0 as the
             // integer, so a stat sent in the wrong message sets its slot to zero there too.
             AnyMessage::UnitStatInteger(m) => {
-                self.update(m.unit_id, |u| set_stat(u, m.stat, m.value, 0.0));
+                self.stat_changed(m.unit_id, m.stat, m.value, 0.0);
             }
             AnyMessage::UnitStatFloat(m) => {
-                self.update(m.unit_id, |u| set_stat(u, m.stat, 0, m.value));
+                self.stat_changed(m.unit_id, m.stat, 0, m.value);
             }
             // World dispatcher case 0x1403ed56a: stats past 26 are ignored.
             AnyMessage::UnitStatMax(m) => {
@@ -185,9 +190,11 @@ impl Units {
                 // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
                 self.dialog_quest_changed();
             }
-            // FUN_1405fb830 -> FUN_14043b4e0. PROVISIONAL: the objective counters and completion bits
-            // (`FUN_1406115a0`) are not kept (`crate::quest_log`); only the communicator scan runs.
-            AnyMessage::QuestObjectiveProgress(m) => self.communicator_quest_changed(u32::from(m.quest_id)),
+            // FUN_1405fb830: the counter, then FUN_14043b4e0.
+            AnyMessage::QuestObjectiveProgress(m) => {
+                self.quest_objective_progress(m);
+                self.communicator_quest_changed(u32::from(m.quest_id));
+            }
             AnyMessage::CommunicatorMessage(m) => self.communicator_message(m),
             AnyMessage::CommunicatorText(m) => self.communicator_text(m),
             AnyMessage::ContextSpellShortcut(m) => self.context_spell_shortcut(m),
@@ -252,6 +259,7 @@ impl Units {
             // 0x0171 (dispatcher 0x1403ef129): `world + 0x674c` / `+ 0x6750`.
             AnyMessage::PlayerPhaseMasks(m) => self.phase_masks.set((m.player_phase_mask, m.visible_phase_mask)),
             AnyMessage::WorldSettings(m) => self.world_settings(m),
+            AnyMessage::LeaveWorld(m) => self.leave_world(m),
             AnyMessage::ServerTimeOfDay(m) => self.server_time_of_day(m),
             AnyMessage::PlayerPrimeLevels(m) => self.set_prime_levels(m),
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
@@ -276,7 +284,9 @@ impl Units {
 
     /// 0x0262 (`FUN_1403d9760` -> `FUN_140456960`): the server's stats first (`FUN_140458140`), then the unit's
     /// base properties (`FUN_1404584b0`: synthesized from its `Creature2` row at its effective level, or the
-    /// defaults), then the server's property overrides. A unit already known under the id is replaced.
+    /// defaults), then the server's property overrides, and `UnitCreated` at the end (`FUN_140456880`, `0x140457f6e`).
+    /// A unit already known under the id is replaced without the event, where the client drops the message
+    /// (`FUN_1403d9760`).
     fn register(&self, m: &RegisterWorldUnit) {
         let mut u = UnitState::with_props(UnitProperties::zeroed());
         u.kind = m.kind_body_08.tag();
@@ -305,16 +315,47 @@ impl Units {
                 u.prop_bases.insert(p.property.into(), p.base);
             }
         }
+        let known = self.get(m.unit_id).is_some();
         self.leave_cluster(m.unit_id);
         self.insert(m.unit_id, u);
         // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
         if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
             self.set_cluster(m.unit_id, t.value_0);
         }
+        if !known {
+            self.unit_created(m.unit_id);
+        }
     }
 }
 
 impl Units {
+    /// `FUN_1403d9a60`: sets a stat of 0x0938 / 0x0935 and fires what the client fires for its own player:
+    /// `SprintEnergyUpdated` (stat 2) and `DashEnergyUpdated` (stat 9) with the amount and its maximum, and
+    /// `UI_EffectiveLevelChanged` with the scaled level (all in `FUN_140429cb0`), and `PlayerLevelChange`
+    /// ([`Units::level_changed`]).
+    fn stat_changed(&self, id: u32, s: u8, int: u32, float: f32) {
+        let mut old_level = 0;
+        let known = self.update(id, |u| {
+            old_level = u.level;
+            set_stat(u, s, int, float);
+        });
+        if !known || Some(id) != self.player() {
+            return;
+        }
+        let energy = |i: usize| {
+            let (now, max) =
+                self.get(id).map_or((0.0, 0.0), |u| (u.resources[i], u.props.get(RESOURCE_MAX[i])));
+            vec![EventArg::Int(i64::from(now as i32)), EventArg::Int(i64::from(max as i32))]
+        };
+        match s {
+            2 => self.fire("SprintEnergyUpdated", energy(0)),
+            9 => self.fire("DashEnergyUpdated", energy(7)),
+            stat::SCALED_LEVEL => self.fire("UI_EffectiveLevelChanged", vec![EventArg::Int(int.into())]),
+            stat::LEVEL => self.level_changed(old_level, int),
+            _ => {}
+        }
+    }
+
     /// The sequence unit `id` died with and lies in (`unit + 0x1348`), in locomotion `mode`; `None` while it stands.
     pub fn death_pose(&self, id: u32, mode: u32) -> Option<u16> {
         let u = self.get(id)?;

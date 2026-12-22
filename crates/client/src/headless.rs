@@ -414,6 +414,7 @@ impl Session {
                 Ok(NetEvent::Status(Status::InWorld)) => {
                     // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
                     self.units.communicator_world_ready();
+                    self.units.entered_world();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -437,6 +438,7 @@ impl Session {
             NetEvent::Status(Status::InWorld) => {
                 // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
                 self.units.communicator_world_ready();
+                self.units.entered_world();
             }
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
@@ -455,19 +457,18 @@ impl Session {
                 );
                 self.world_id = cw.world_id;
                 self.info.world_id.set(cw.world_id);
-                self.units.set_current_world(cw.world_id);
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
                 self.target = None;
                 // A new world registers its units afresh.
-                self.units.clear();
+                self.units.change_world(cw.world_id);
                 self.positions.clear();
                 self.cast_target = 0;
             }
             NetEvent::PlayerUnit(u) => {
                 self.unit = Some(u);
-                self.units.set_player(Some(u));
+                self.units.assign_player(u);
             }
             NetEvent::InstanceSettings(s) => {
                 self.units.world_settings(&s);
@@ -509,6 +510,9 @@ impl Session {
                     }
                     AnyMessage::UnitDestroy(d) => {
                         self.positions.remove(&d.unit_id);
+                    }
+                    AnyMessage::UnitDestroyedByEvent(d) => {
+                        self.positions.remove(&d.info.removed_unit_id);
                     }
                     // 0x01C8: printed, and the `!where` reply (System channel) read.
                     AnyMessage::ChatMessage(c) => {
@@ -606,6 +610,10 @@ impl Session {
                     for r in ui.sound.drain() {
                         log::debug!("sound {r:?}");
                     }
+                    for f in ui.floaters.drain_text() {
+                        log::debug!("floater on unit {}: {}", f.unit, f.text);
+                    }
+                    ui.floaters.discard();
                 }
                 None => drop(self.units.drain_ui_events()),
             }
@@ -1432,6 +1440,8 @@ struct IngameUi {
     units: Rc<Units>,
     /// `Sound`'s requests, logged as they come: headless plays no sound.
     sound: openstar_lua::SoundLib,
+    /// `CombatFloater`'s requests, logged and dropped: headless draws none.
+    floaters: Rc<openstar_lua::combat_floater::Floaters>,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,
     /// The session the addons' saved data belongs to.
@@ -1460,7 +1470,7 @@ fn load_ingame_ui(
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
     let items = Rc::new(crate::units::items(Some(fs)));
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
+    let libs = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
@@ -1487,7 +1497,8 @@ fn load_ingame_ui(
         cvars,
         fs: Arc::clone(fs),
         units,
-        sound,
+        sound: libs.sound,
+        floaters: libs.floaters,
         tree,
         load_time: t.elapsed(),
         info,
@@ -1510,6 +1521,8 @@ impl IngameUi {
         drop(store);
         drop(runtime);
         let ui = load_ingame_ui(&fs, units, info, res, cvars, options)?;
+        // The new addons know none of the units (`0x14053957f`, `spec/rules/ui-lifecycle.md` §1.1).
+        ui.units.announce_units();
         ui.print_report(false);
         Some(ui)
     }

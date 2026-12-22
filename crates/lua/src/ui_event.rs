@@ -13,7 +13,12 @@
 //! - `ApplyCCState` / `RemoveCCState` (`FUN_14045d440` / `FUN_14045d9c0`), `TargetThreatListUpdated`
 //!   (`FUN_14042e1f0`), `UnitEnteredCombat` / `EnteredCombat` (`FUN_14042e120`), `CasterResurrectedPlayer`
 //!   (0x015B, `0x1403ef871`);
-//! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`).
+//! - `ShowResurrectDialog` (`FUN_140425850`, 0x01B3, dying and coming back) / `UpdateResurrectDialog`
+//!   (`FUN_140425910`, 0x01AB while the player is dead; both [`crate::death`]);
+//! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`);
+//! - what `spec/rules/ui-events.md` lists for items, stats, levels, abilities, quests and world entry, each in the
+//!   module that keeps the state, and the UI manager's throttled events (`crate::ui_throttle`);
+//! - `UnitCreated` / `UnitDestroyed` ([`crate::unit_presence`]).
 
 use std::collections::HashMap;
 
@@ -21,8 +26,10 @@ use mlua::{IntoLua, Lua, MultiValue, Value};
 
 use crate::buff::{Buff, LuaSpell};
 use crate::cast::CombatEvent;
+use crate::death::DeathState;
 use crate::item::LuaItem;
 use crate::unit::{LuaUnit, Units};
+use crate::unit_presence::Departed;
 
 /// One argument of a [`UiEvent`], or one value of a table argument.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +47,8 @@ pub enum EventArg {
     Item(u32),
     /// A `Game.ItemData` over one of the local player's items (its guid).
     ItemInstance(u64),
+    /// The durability in points of an `Item2` row's item with this fraction of it left (`crate::item::durability`).
+    ItemDurability(u32, f32),
     /// A `Game.Guild` (guild id).
     Guild(u64),
     /// A `Game.RewardTrack` (`RewardTrack.tbl` id).
@@ -62,6 +71,8 @@ pub enum EventArg {
     PathMission(u32),
     /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
     SoldierEvent(u32),
+    /// The `tDeathState` table (`FUN_14050e830`), over the state as it was when queued.
+    DeathState(DeathState),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -90,6 +101,13 @@ impl EventArg {
             EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
             EventArg::ItemInstance(guid) => Value::UserData(lua.create_userdata(LuaItem::Instance(guid))?),
+            EventArg::ItemDurability(id, fraction) => {
+                let d = crate::item::data(lua);
+                let points = d.items.get(&id).map_or(0, |i| {
+                    crate::item::durability(i.max_durability(d.durability_bonus), fraction)
+                });
+                points.into_lua(lua)?
+            }
             EventArg::Guild(id) => Value::UserData(lua.create_userdata(crate::guild::LuaGuild(id))?),
             EventArg::RewardTrack(id) => Value::UserData(lua.create_userdata(crate::reward_track::LuaRewardTrack(id))?),
             EventArg::ArchiveArticle(id) => {
@@ -109,6 +127,7 @@ impl EventArg {
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
             }
+            EventArg::DeathState(d) => Value::Table(crate::gamelib::death_state_table(lua, &d)?),
             EventArg::CommodityOrder(o) => crate::commodity_order::order_value(lua, *o)?,
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;
@@ -152,16 +171,28 @@ pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R 
             break;
         }
         for e in tail {
-            let name = e.name;
-            match e.lua_args(lua) {
-                Ok(args) => {
-                    crate::host::host(lua).fire(lua, name, &args);
-                }
-                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
-            }
+            fire(lua, units, e);
         }
     }
     out
+}
+
+/// Fires one event; returns whether its arguments could be built. The unit an event says is gone is there again while
+/// its handlers run, as the client fires before it lets the unit go.
+pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
+    let name = event.name;
+    let held = event.departed.take().map(|d| units.swap_departed(*d));
+    let args = event.lua_args(lua);
+    match &args {
+        Ok(args) => {
+            crate::host::host(lua).fire(lua, name, args);
+        }
+        Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
+    }
+    if let Some(before) = held {
+        units.swap_departed(before);
+    }
+    args.is_ok()
 }
 
 /// One Apollo event to fire, with its arguments.
@@ -172,11 +203,13 @@ pub struct UiEvent {
     /// For a buff event of a unit outside the player's group: it fires only while a `BuffContainerWindow` shows
     /// this unit (`FUN_1405bbc70`'s map at `+0x30`, filled by `SetUnit`, `FUN_1405bac80`).
     pub buff_window_unit: Option<u32>,
+    /// For `UnitDestroyed`: the unit as it was, which its handlers still read ([`fire`]).
+    pub(crate) departed: Option<Box<Departed>>,
 }
 
 impl UiEvent {
     pub fn new(name: &'static str, args: Vec<EventArg>) -> UiEvent {
-        UiEvent { name, args, buff_window_unit: None }
+        UiEvent { name, args, buff_window_unit: None, departed: None }
     }
 
     /// The arguments as Lua values.
@@ -379,7 +412,7 @@ impl Units {
             _ => false,
         };
         let args = vec![EventArg::Unit(unit), EventArg::Table(self.buff_fields(b))];
-        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit) });
+        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit), departed: None });
     }
 }
 

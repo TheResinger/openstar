@@ -957,8 +957,11 @@ pub(crate) fn emit_layout(
             )
         };
         if g.outline {
+            // Three of the copies lie over each other along an edge: together they are as opaque as the text, so that
+            // fading text does not fade to black. **PROVISIONAL**: how the client fades an outline is not read.
+            let each = 1.0 - (1.0 - a.clamp(0.0, 1.0)).cbrt();
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                quad(dx, dy, [0.0, 0.0, 0.0, a]);
+                quad(dx, dy, [0.0, 0.0, 0.0, each]);
             }
         } else if g.shadow {
             quad(1.0, 1.0, [0.0, 0.0, 0.0, a * 0.8]);

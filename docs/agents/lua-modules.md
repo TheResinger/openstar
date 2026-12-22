@@ -36,8 +36,11 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit`, `unit_stats`: the `Unit` class and the `Units` store, with `Unit:GetBasicStats` in `unit`.
 - `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns, how hard the fight is for the music (`combat_difficulty`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
+- `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
+- `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
-- `death`: the local player's death state and its resurrect requests.
+- `ui_throttle`: the UI manager's throttled events (`UpdateInventory`, `PlayerCurrencyChanged`, `AccountCurrencyChanged`, `MoneyTradeLimitChanged`, `Group_Updated`, `PersonaUpdateCharacterStats`, `UpdateRewardProperties`), asked for with `Units::request_event` and fired by `Units::set_clock`.
+- `death`: the local player's death state, its `ShowResurrectDialog` / `UpdateResurrectDialog` events and its resurrect requests.
 - `gamelib`: `GameLib` over that store, and a drag's item location, `DragDropDataToItemLocation` / `ItemLocationToDragDropData`.
 
 ## Game state and libraries
@@ -60,9 +63,11 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `cluster`: The unit clusters from 0x0262 and `Unit:GetClusterUnits`.
 - `collectibles`: `CollectiblesLib.GetMountList` over the tag-5 spells and the Ability Book, `GetVanityPetList` and `HasPurchasedAllStorePets` over the tag-10 ones, `PetCustomizationLib.CanCustomize`, `GetUnlockedPetFlairByType` and `GetCustomization`, the unlocked pet flair from 0x012E / 0x068D / 0x023B, and the `Game.PetCustomization` and `Game.PetFlair` objects with the 0x07ED flair requests.
 - `combat_floater`: The `CombatFloater` library and the floater requests it queues.
+- `floater`: The text floaters being shown (`FloaterLayer`): their life, key frames, motion, collision and place on the
+  screen, written into the UI's draw list. The host gives it the world through `FloaterStage`.
 - `commodity_order`: The `Game.CommodityOrder` object, its tax and count cap, the owned orders from 0x064C and the 0x0093 cancel request.
 - `communicator`: The communicator's messages from 0x0757 and `CommunicatorLib`, with the triggers that offer them by zone, level, reputation and quests.
-- `confirm`: The `ActionConfirmButton`'s `SetActionData` and click, so far the `SaveKeyBinding`, `DeleteItem`, `SalvageItem` and `EquipItem` types.
+- `confirm`: The `ActionConfirmButton`'s `SetActionData` and click, so far the `SaveKeyBinding`, `DeleteItem`, `SalvageItem`, `EquipItem` and `WakeHereService` types.
 - `content_finder`: `ContentFinderLib.GetSuggestedContent`'s PvE and PvP suggestions over `MatchingGameMap.tbl` / `MatchingGameType.tbl` and its suggested quest from the episodes, the `Game.MatchMakingEntry` object with `GetInfo`, and `MatchMakingEntry.is`.
 - `contracts`: `ContractsLib`'s contract limit from reward property 37, its per-type contract lists and the contract-board check.
 - `costume`: `CostumesLib`'s active slot, slot count and maximum, `SetCostumeIndex` with its 0x0256 request and cooldown, and the Holo-Wardrobe's unlocked items from 0x025A / 0x0259 / 0x0258.

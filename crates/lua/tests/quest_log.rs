@@ -33,10 +33,10 @@ fn data() -> QuestData {
     d.quests.insert(105, quest(&[], 0));
     d.quests.insert(106, QuestRow { repeat_period: 1, ..quest(&[], 0) });
     d.quests.insert(107, quest(&[900, 903], 0));
-    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
-    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0 });
-    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0 });
-    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0 });
+    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0, count: 1, ..Default::default() });
+    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0, count: 1, ..Default::default() });
+    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0, count: 3, ..Default::default() });
+    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0, count: 1, ..Default::default() });
     d.episodes = [1, 5, 6, 7].into_iter().collect();
     d.episode_quests = vec![
         link(5, 101, 2, 0),
@@ -730,8 +730,8 @@ fn virtual_items_come_from_the_active_quests_pushes_and_token_objectives() {
     let mut q401 = quest(&[], 0);
     q401.virtual_items = [token(72, 1, 0x40), (0, 0, 0), (0, 0, 0), (0, 0, 0)];
     d.quests.insert(401, q401);
-    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
-    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77 });
+    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0, count: 1, ..Default::default() });
+    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77, count: 5, ..Default::default() });
     let (mut rt, units) = runtime_with(d);
     let mut items = ItemData::from_rows(&[], HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
     items.types.insert(5, ItemKindRow { text_id: 500, ..ItemKindRow::default() });
@@ -1137,4 +1137,219 @@ fn an_items_name_drops_its_plural_note() {
     let (rt, _) = reporting_for_duty();
     rt.lua().globals().set("Hands", openstar_lua::LuaItem::Data(500)).unwrap();
     assert_eq!(eval(&rt, "return Hands:GetName()"), ["String(\"Outrider's Hand Warmers\")"]);
+}
+
+/// A quest's rows for the objective and map natives: a runtime with its handle as `Q` (quest 200) and `T` (201).
+fn quest_200(row: QuestRow, objectives: &[QuestObjectiveRow]) -> QuestData {
+    let mut d = data();
+    let ids: Vec<u32> = (0..objectives.len() as u32).map(|i| 920 + i).collect();
+    d.objectives.extend(ids.iter().copied().zip(objectives.iter().copied()));
+    d.quests.insert(200, QuestRow { objectives: quest(&ids, 0).objectives, ..row });
+    d
+}
+
+fn handles(rt: &LuaRuntime) {
+    rt.lua().globals().set("Q", openstar_lua::LuaQuest(200)).unwrap();
+    rt.lua().globals().set("T", openstar_lua::LuaQuest(201)).unwrap();
+}
+
+/// `Q:GetVisibleObjectiveData()` as `index completed/needed`, with `r` for a required objective and `!` for the
+/// turn-in.
+fn visible(rt: &LuaRuntime) -> String {
+    let code = "local out = {} for i, o in ipairs(Q:GetVisibleObjectiveData()) do \
+                assert(type(o.strDescription) == 'string') \
+                out[i] = o.nIndex .. ' ' .. o.nCompleted .. '/' .. o.nNeeded .. (o.bIsRequired and 'r' or '') .. \
+                (o.bIsReward and '!' or '') end return table.concat(out, ', ')";
+    rt.lua().load(code).eval().unwrap()
+}
+
+fn counted(state: u8, flags: u32, counts: &[u32]) -> QuestInitActive {
+    QuestInitActive { objective_counts: counts.to_vec(), ..active(200, state, flags) }
+}
+
+#[test]
+fn a_quest_is_timed_by_its_time_limit() {
+    let mut d = quest_200(QuestRow { max_time: 60_000, ..QuestRow::default() }, &[]);
+    d.quests.insert(201, QuestRow::default());
+    let (rt, _units) = runtime_with(d);
+    handles(&rt);
+    assert_eq!(
+        eval(&rt, "return Q:IsQuestTimed(), T:IsQuestTimed(), Q.IsQuestTimed(1)"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(false)"]
+    );
+}
+
+#[test]
+fn a_quests_colored_difficulty_is_its_level_differential_row() {
+    use openstar_lua::quest_log::LevelDifferentialRow;
+    use openstar_lua::UnitState;
+
+    let mut d = quest_200(QuestRow { con_level: 7, ..QuestRow::default() }, &[]);
+    d.level_differentials = vec![
+        LevelDifferentialRow { id: 4, value: -1, quest_xp: 0.5 },
+        LevelDifferentialRow { id: 5, value: 0, quest_xp: 1.0 },
+        LevelDifferentialRow { id: 6, value: 2, quest_xp: 1.25 },
+    ];
+    let (rt, units) = runtime_with(d);
+    handles(&rt);
+    let get = "return Q:GetColoredDifficulty(), Q.GetColoredDifficulty(1)";
+    assert_eq!(eval(&rt, get), ["Nil", "Nil"]);
+    units.insert(1, UnitState { level: 7, ..UnitState::default() });
+    units.set_player(Some(1));
+    assert_eq!(eval(&rt, get), ["Integer(5)", "Nil"]);
+    units.update(1, |u| u.level = 1);
+    assert_eq!(eval(&rt, get), ["Integer(6)", "Nil"]);
+    // The scaled level counts before the level.
+    units.update(1, |u| u.scaled_level = 8);
+    assert_eq!(eval(&rt, get), ["Integer(4)", "Nil"]);
+}
+
+#[test]
+fn visible_objectives_are_counted_by_their_type() {
+    let o = |kind, flags, count| QuestObjectiveRow { kind, flags, count, ..Default::default() };
+    // A single talk, a kill counted in thousandths, the same shown as a count (0x400), a kill with its own count
+    // (0x200), an optional checklist of three shown as a count, and a collect of four.
+    let objs = [o(3, 0, 1), o(2, 0, 8), o(2, 0x400, 8), o(2, 0x200, 8), o(10, 0x420, 3), o(4, 0, 4)];
+    let (rt, units) = runtime_with(quest_200(QuestRow::default(), &objs));
+    handles(&rt);
+    // Not active: nothing done.
+    assert_eq!(visible(&rt), "0 0/1r, 1 0/100r, 2 0/100r, 3 0/100r, 4 0/3, 5 0/100r, 6 0/0!");
+    init(&units, &[], &[], vec![counted(1, 0, &[1, 375, 375, 2, 0b101, 3])]);
+    assert_eq!(visible(&rt), "0 1/1r, 1 37/100r, 2 37/100r, 3 25/100r, 4 2/3, 5 75/100r, 6 0/0!");
+    // Completed: listed, with no counts left.
+    init(&units, &[(200, false)], &[], vec![]);
+    assert_eq!(visible(&rt), "0 0/1r, 1 0/100r, 2 0/100r, 3 0/100r, 4 0/3, 5 0/100r, 6 0/0!");
+    assert_eq!(eval(&rt, "return Q.GetVisibleObjectiveData(1)"), ["Integer(0)"]);
+}
+
+#[test]
+fn objectives_show_in_turn_and_the_turn_in_after_them() {
+    let o = |flags| QuestObjectiveRow { kind: 3, flags, count: 1, ..Default::default() };
+    // The second waits for the first (0x3), the third is hidden (0x8).
+    let objs = [o(0), o(3), o(8)];
+    let (rt, units) = runtime_with(quest_200(QuestRow::default(), &objs));
+    handles(&rt);
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    assert_eq!(visible(&rt), "0 0/1r");
+    init(&units, &[], &[], vec![counted(1, 0x4, &[1])]);
+    assert_eq!(visible(&rt), "0 1/1r, 1 0/1r, 3 0/0!");
+    // Quest2.flags 0x2 lists no turn-in; a quest without objectives has only that.
+    let (rt, units) = runtime_with(quest_200(QuestRow { flags: 0x2, ..QuestRow::default() }, &objs));
+    handles(&rt);
+    init(&units, &[], &[], vec![counted(1, 0x4, &[1])]);
+    assert_eq!(visible(&rt), "0 1/1r, 1 0/1r");
+    let (rt, _units) = runtime_with(quest_200(QuestRow::default(), &[]));
+    handles(&rt);
+    assert_eq!(visible(&rt), "0 0/0!");
+}
+
+#[test]
+fn an_objective_without_a_text_is_described_by_its_type() {
+    use openstar_lua::quest::{OBJECTIVE_TEXTS, TALK_TO_TEXT};
+    use openstar_lua::UnitState;
+    use std::collections::HashMap;
+
+    let o = |kind, data, count| QuestObjectiveRow { kind, data, count, ..Default::default() };
+    let objs = [o(2, 11063, 1), o(3, 11061, 1), o(12, 11061, 1), o(8, 30, 5), o(38, 1, 1)];
+    let mut d = quest_200(QuestRow::default(), &objs);
+    d.objective_texts.insert(921, "Ask $(creature=11061), $(target.name)".into());
+    d.target_group_names.insert(30, "Yeti".into());
+    d.texts.insert(200, QuestText { completion_override: "Return to $(creature=11063)".into(), ..QuestText::default() });
+    let [kill, collect, use_, visit] = OBJECTIVE_TEXTS;
+    let texts = [
+        (kill, "Kill $^$1# "),
+        (collect, "Collect $^$1# "),
+        (use_, "Use $^$1n"),
+        (visit, "Visit $^$1n"),
+        (TALK_TO_TEXT, "Talk to $^$1n"),
+    ];
+    let names = HashMap::from([(11061, "Commander Durek".to_owned()), (11063, "Deadeye Brightland".to_owned())]);
+    let units = Units::new(Formulas::from_rows([]))
+        .with_quest_data(d)
+        .with_creature_names(names)
+        .with_ui_texts(texts.into_iter().map(|(id, t)| (id, t.to_owned())).collect());
+    let units = Rc::new(units);
+    units.insert(1, UnitState { name: "Tess".into(), ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    handles(&rt);
+    let texts: Vec<String> = rt
+        .lua()
+        .load("local t = {} for i, o in ipairs(Q:GetVisibleObjectiveData()) do t[i] = o.strDescription end return t")
+        .eval()
+        .unwrap();
+    // `#` is the plural for the objective's count; type 38 has no text of its own.
+    let expected = [
+        "Kill Deadeye Brightland ",
+        "Ask Commander Durek, Tess",
+        "Use Commander Durek",
+        "Kill Yetis ",
+        "",
+        "Return to Deadeye Brightland",
+    ];
+    assert_eq!(texts, expected);
+}
+
+/// Locations 501..=506 in world 7 (zone 22) one hex apart, 507 in world 8; `Regions()` gives each region's column.
+fn mapped(d: QuestData) -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    use openstar_lua::{GameInfo, GameLib};
+    let mut paths = PathData::default();
+    for id in 501..=507 {
+        // The centre of hex (683 + 2n, 591): column 48 m apart, half-rows of 27.7 m.
+        let (x, z) = ((683 + 2 * (id - 501)) as f32 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
+        let world = if id == 507 { 8 } else { 7 };
+        paths.world_locations.insert(id, WorldLocation { radius: 1.0, position: [x, 5.0, z], world, zone: 22, phases: 1 });
+    }
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(paths));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    let info = Rc::new(GameInfo::default());
+    info.world_id.set(7);
+    rt.register(GameLib::new(info)).unwrap();
+    handles(&rt);
+    rt.eval(
+        "t",
+        "function Regions() local t = {} for i, r in ipairs(Q:GetMapRegions()) do \
+         assert(#r.tRegions == 1 and r.tRegions[1].y == 591 and Vector3.Is(r.tIndicator) and r.tIndicator.y == 5) \
+         assert(r.nWorldZoneId == 22 and r.nWorldId == 7) \
+         t[i] = 501 + (r.tRegions[1].x - 683) / 2 end return table.concat(t, ' ') end",
+    )
+    .unwrap();
+    (rt, units)
+}
+
+fn regions(rt: &LuaRuntime) -> String {
+    rt.lua().load("return Regions()").eval().unwrap()
+}
+
+#[test]
+fn a_quests_map_regions_are_its_open_objectives_locations() {
+    let o = |flags, locations| QuestObjectiveRow { kind: 3, flags, count: 1, locations, ..Default::default() };
+    // 507 is in another world. The second objective waits for the first; the third is hidden but still marked.
+    let objs = [o(0, [501, 507, 0, 502]), o(3, [503, 0, 0, 0]), o(8, [504, 0, 0, 0])];
+    let row = QuestRow { receiver_location: 505, ..QuestRow::default() };
+    let (rt, units) = mapped(quest_200(row, &objs));
+    // Not active: none.
+    assert_eq!(regions(&rt), "");
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    assert_eq!(regions(&rt), "501 502 504");
+    init(&units, &[], &[], vec![counted(1, 0x4, &[1])]);
+    assert_eq!(regions(&rt), "503 504");
+    assert_eq!(eval(&rt, "return type(Q.GetMapRegions(1)), #Q.GetMapRegions(1)"), ["String(\"table\")", "Integer(0)"]);
+}
+
+#[test]
+fn an_achieved_quests_map_regions_are_where_it_is_turned_in() {
+    let objs = [QuestObjectiveRow { kind: 3, count: 1, locations: [501, 0, 0, 0], ..Default::default() }];
+    // The second alternative's prerequisite has no row, so it is not met.
+    let row = QuestRow { receiver_location: 505, alt_receivers: [(506, 0), (504, 99), (0, 0)], ..QuestRow::default() };
+    let (rt, units) = mapped(quest_200(row, &objs));
+    init(&units, &[], &[], vec![counted(2, 0x4, &[1])]);
+    assert_eq!(regions(&rt), "505 506");
+    // Quest2.flags 0x2: the turn-in does not show.
+    let (rt, units) = mapped(quest_200(QuestRow { flags: 0x2, ..row }, &objs));
+    init(&units, &[], &[], vec![counted(2, 0x4, &[1])]);
+    assert_eq!(regions(&rt), "");
 }

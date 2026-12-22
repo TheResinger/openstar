@@ -37,6 +37,7 @@ fn runtime(player: bool) -> (LuaRuntime, Rc<Units>) {
             .map(|(spell4_base_id, tier)| AbilityBookEntry { spell4_base_id, tier, spec_index: 4 })
             .collect(),
     }));
+    units.drain_ui_events();
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(AbilityBookLib).unwrap();
@@ -164,6 +165,8 @@ fn respec_runtime(level: u32) -> (LuaRuntime, Rc<Units>) {
     units.set_player(Some(1));
     units.update(1, |u| u.level = level);
     units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10, 11, 12, 13] }));
+    // The registration's `UnitCreated`.
+    units.drain_ui_events();
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(AbilityBookLib).unwrap();
@@ -291,6 +294,7 @@ fn set_current_spec_sends_0x0174_or_refuses() {
     use openstar_lua::openstar_wire::RegisterWorldUnit;
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
     units.update(1, |u| u.in_combat = true);
+    units.drain_ui_events();
     ask(&rt, "A.SetCurrentSpec(3)");
     assert!(units.drain_requests().is_empty());
     assert_eq!(spec_events(&units), ["SpecChanged [Int(3), Int(3)]"]);

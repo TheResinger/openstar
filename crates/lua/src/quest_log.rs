@@ -50,15 +50,15 @@
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
 //!
-//! **PROVISIONAL**: 0x035C does not fire `QuestStateChanged` here (`FUN_1404261e0`, which pushes the quest object,
-//! is not built), nor play sounds or floaters; 0x0361's objective progress (`FUN_1406115a0`, which recomputes the
-//! completion bits) and the communicator's callback map (`mgr + 0x48`) are not kept. Periodic quest groups
+//! 0x035C fires `QuestStateChanged`; 0x0361 keeps an objective's counter and completion bit and fires
+//! `QuestObjectiveUpdated`. **PROVISIONAL**: neither plays its sounds or floaters, and the communicator's callback map
+//! (`mgr + 0x48`) is not kept. Periodic quest groups
 //! (`FUN_14048a0f0`, `FUN_14048a1f0`) are not tracked. The episode lists of the states other than 2 are not kept.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ContextSpellShortcut, QuestInit, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveProgress, QuestState};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -100,6 +100,12 @@ pub struct QuestRow {
     pub content_finder_type: u32,
     /// `groupSize` (`+0x1bc`).
     pub group_size: u32,
+    /// `maxTimeAllowedMS` (`+0x120`), 0 for a quest without a time limit.
+    pub max_time: u32,
+    /// `WorldLocation2IdReceiver` (`+0xe8`): where it is turned in, 0 for none.
+    pub receiver_location: u32,
+    /// `worldLocation2IdAltReceiver00..02` (`+0xec`), each with its `prerequisiteIdAltReceiver00..02` (`+0xf8`).
+    pub alt_receivers: [(u32, u32); 3],
 }
 
 /// The `Quest2.tbl` columns `FUN_140552550`'s checks read ([`Units::quest_accept_check`], `quests.md` §1.3). The
@@ -207,6 +213,36 @@ pub struct QuestObjectiveRow {
     pub flags: u32,
     /// `data` (`+0x0c`): for type 32, the `VirtualItem` it counts.
     pub data: u32,
+    /// `count`: how many it needs.
+    pub count: u32,
+    /// `worldLocationsIdIndicator00..03` (`+0x18`): the `WorldLocation2` rows the map marks for it, 0 for none.
+    pub locations: [u32; 4],
+}
+
+impl QuestObjectiveRow {
+    /// Whether the server counts it in thousandths: one of the kill types (the mask `0x400000018104`) without flag
+    /// 0x200.
+    fn scaled(&self) -> bool {
+        matches!(self.kind, 2 | 8 | 15 | 16 | 46) && self.flags & 0x200 == 0
+    }
+
+    /// `FUN_140551840`: the count that completes it, 100 for the types that count a percentage.
+    pub(crate) fn needed(&self) -> u32 {
+        if self.scaled() && self.count > 1 { 100 } else { self.count }
+    }
+}
+
+/// What `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`) says of an objective.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisibleObjective {
+    /// Its slot from 0; the number of objectives for the turn-in.
+    pub index: u32,
+    pub needed: u32,
+    pub completed: u32,
+    /// The turn-in, which follows the objectives.
+    pub is_reward: bool,
+    /// Not optional (flag 0x20); false for the turn-in.
+    pub is_required: bool,
 }
 
 /// An `EpisodeQuest.tbl` row.
@@ -262,6 +298,10 @@ pub struct QuestData {
     pub episode_quests: Vec<EpisodeQuestRow>,
     /// `Quest2.tbl` texts by ID.
     pub texts: HashMap<u32, QuestText>,
+    /// `QuestObjective.tbl` `localizedTextIdFull` (`+0x14`) as text by ID, without the empty ones.
+    pub objective_texts: HashMap<u32, String>,
+    /// `TargetGroup.tbl` `localizedTextIdDisplayString` (`+0x04`) as text by ID, without the empty ones.
+    pub target_group_names: HashMap<u32, String>,
     /// `Episode.tbl` texts by ID.
     pub episode_texts: HashMap<u32, EpisodeText>,
     /// Text `0xb8529` ("[PvP] "), the prefix `Quest:GetTitle` gives a PvP quest.
@@ -299,6 +339,10 @@ const FACTION_EXILE: u32 = 167;
 
 /// `Quest2.flags` 0x80000: a contract.
 const QUEST_CONTRACT: u32 = 0x8_0000;
+/// `Quest2.flags` 0x2: its turn-in is not listed after its objectives.
+const QUEST_NO_TURN_IN_ROW: u32 = 0x2;
+/// `QuestObjective.flags` 0x400: shown as a count, not as a percentage.
+const OBJECTIVE_AS_COUNT: u32 = 0x400;
 /// `QuestObjective.flags` 0x20: optional.
 const OBJECTIVE_OPTIONAL: u32 = 0x20;
 /// `QuestObjective.type` 31: the slot a dynamic objective replaces (`FUN_14054f290`).
@@ -519,6 +563,21 @@ fn objective_reachable(objs: &[Option<QuestObjectiveRow>], idx: usize, strict: b
     true
 }
 
+/// Whether `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`) lists slot `idx`, as `FUN_140550f70(quest, idx, 1)` says:
+/// an objective that is [`objective_reachable`], strictly; for the slot past them, the turn-in, a quest without
+/// `Quest2.flags` 0x2 whose every objective with a type and without flag 0x8 is.
+fn objective_visible(quest: &QuestRow, objs: &[Option<QuestObjectiveRow>], idx: usize, done: &dyn Fn(usize) -> bool) -> bool {
+    if idx < objs.len() {
+        return objective_reachable(objs, idx, true, done);
+    }
+    idx == objs.len()
+        && quest.flags & QUEST_NO_TURN_IN_ROW == 0
+        && (0..idx).all(|j| match objs[j] {
+            Some(o) if o.kind != 0 && o.flags & 8 == 0 => objective_reachable(objs, j, true, done),
+            _ => true,
+        })
+}
+
 /// [`objectives`] by `QuestObjective` ID.
 fn objective_ids(data: &QuestData, log: &QuestLog, quest: u32, row: &QuestRow) -> Vec<Option<u32>> {
     let mut out: Vec<Option<u32>> =
@@ -713,6 +772,119 @@ impl Units {
         let Some(row) = data.quests.get(&quest) else { return false };
         let count = objectives(data, &log, quest, row).len();
         objective_done(&log, quest_state(data, &log, quest), quest, idx, count)
+    }
+
+    /// `FUN_1405517a0`: whether the objective's counter is a bit mask: types 10, 13, 14 and 18, and 27 and 28 whose
+    /// `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` 1 or 2.
+    fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
+        match o.kind {
+            10 | 13 | 14 | 18 => true,
+            27 | 28 => matches!(self.path_data.soldier_activate.get(&o.data), Some(1 | 2)),
+            _ => false,
+        }
+    }
+
+    /// `FUN_1405515c0`: how much of the objective `counter` is: the set bits of a checklist's, and for a kill
+    /// objective counted in thousandths that share of [`QuestObjectiveRow::needed`] (a counter of 1 as it is).
+    fn objective_progress(&self, o: &QuestObjectiveRow, counter: u32) -> u32 {
+        let value = if self.is_checklist(o) { counter.count_ones() } else { counter };
+        if value > 1 && o.scaled() { (o.needed() as f32 * value as f32 * 0.001) as u32 } else { value }
+    }
+
+    /// `FUN_140551630`: the same as a percentage. **PROVISIONAL**: the count of the objectives that are not in
+    /// thousandths comes from `FUN_1406113b0`, which was not read; taken as [`Units::objective_progress`].
+    fn objective_percent(&self, o: &QuestObjectiveRow, counter: u32) -> u32 {
+        if o.scaled() && o.count > 1 {
+            return (counter as f32 * 0.1) as u32;
+        }
+        match o.needed() {
+            0 => 100,
+            needed => (self.objective_progress(o, counter) as f32 * (100.0 / needed as f32)) as u32,
+        }
+    }
+
+    /// `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`): the quest's objectives the player can see, and its turn-in
+    /// once every one of them shows ([`objective_visible`]).
+    ///
+    /// An objective that needs more than one, without flag 0x400, is given as a percentage: 100 needed and
+    /// [`Units::objective_percent`] of it done. Any other has its own count and [`Units::objective_progress`], and
+    /// the turn-in 0 of 0. Nothing is done of a quest that is not active, a completed one included.
+    pub fn quest_visible_objectives(&self, quest: u32) -> Vec<VisibleObjective> {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let Some(row) = data.quests.get(&quest) else { return Vec::new() };
+        let objs = objectives(data, &log, quest, row);
+        let state = quest_state(data, &log, quest);
+        let done = |idx: usize| objective_done(&log, state, quest, idx, objs.len());
+        let entry = log.active.get(&quest);
+        (0..=objs.len())
+            .filter(|&idx| objective_visible(row, &objs, idx, &done))
+            .map(|idx| {
+                let (index, is_reward) = (idx as u32, idx == objs.len());
+                let Some(o) = objs.get(idx).copied().flatten() else {
+                    return VisibleObjective { index, needed: 0, completed: 0, is_reward, is_required: false };
+                };
+                let percent = o.count > 1 && o.flags & OBJECTIVE_AS_COUNT == 0;
+                let counter = entry.map(|e| e.objective_counts.get(idx).copied().unwrap_or(0));
+                let completed = counter.map_or(0, |c| {
+                    if percent { self.objective_percent(&o, c) } else { self.objective_progress(&o, c) }
+                });
+                VisibleObjective {
+                    index,
+                    needed: if percent { 100 } else { o.needed() },
+                    completed,
+                    is_reward,
+                    is_required: o.flags & OBJECTIVE_OPTIONAL == 0,
+                }
+            })
+            .collect()
+    }
+
+    /// The quest's objective in slot `idx` ([`objectives`]), with its `QuestObjective` ID.
+    pub(crate) fn quest_objective(&self, quest: u32, idx: u32) -> Option<(u32, QuestObjectiveRow)> {
+        let data = &self.quest_data;
+        let ids = objective_ids(data, &self.quest_log.borrow(), quest, data.quests.get(&quest)?);
+        let id = ids.get(idx as usize).copied().flatten()?;
+        Some((id, *data.objectives.get(&id)?))
+    }
+
+    /// The `WorldLocation2` rows in `world` that `Quest:GetMapRegions` (`FUN_140669350`) marks, in order.
+    ///
+    /// For an active quest, the four `worldLocationsIdIndicator` of each objective that is not complete
+    /// (`FUN_1405510d0`) and is open (`FUN_140553790`); one hidden by flag 0x8 counts too. For an Achieved quest
+    /// whose turn-in shows ([`objective_visible`]), then where it is turned in (`FUN_14054f5e0`): the receiver's
+    /// location, and each alternative one that has no prerequisite or whose prerequisite the player meets. All only
+    /// when [`Units::location_in_world`]. **PROVISIONAL**: a prerequisite with a condition not built is not met.
+    pub fn quest_map_locations(&self, quest: u32, world: u32) -> Vec<u32> {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let Some(row) = data.quests.get(&quest) else { return Vec::new() };
+        let objs = objectives(data, &log, quest, row);
+        let state = quest_state(data, &log, quest);
+        let done = |idx: usize| objective_done(&log, state, quest, idx, objs.len());
+        let mut out = Vec::new();
+        if log.active.contains_key(&quest) {
+            for (idx, o) in objs.iter().enumerate() {
+                if let Some(o) = o.filter(|_| !done(idx) && objective_open(&objs, idx, &done)) {
+                    out.extend(o.locations);
+                }
+            }
+        }
+        if state == 2 && objective_visible(row, &objs, objs.len(), &done) {
+            let met = |id: u32| id == 0 || self.check_prerequisite(self.player().unwrap_or(0), id) == Some(true);
+            out.push(row.receiver_location);
+            out.extend(row.alt_receivers.iter().filter(|&&(_, prerequisite)| met(prerequisite)).map(|&(l, _)| l));
+        }
+        out.retain(|&l| self.location_in_world(world, l));
+        out
+    }
+
+    /// The con colour of something of level `con` to the player: [`Units::level_differential`] of the player's level
+    /// (`unit + 0x3c`, else `+0x38`); `None` without a player.
+    pub(crate) fn colored_difficulty(&self, con: u32) -> Option<u32> {
+        let player = self.player().and_then(|p| self.get(p))?;
+        let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
+        Some(self.level_differential(level, con))
     }
 
     /// `FUN_140552f50`: whether the quest has an active entry (`mgr + 0x08`).
@@ -933,18 +1105,39 @@ impl Units {
     }
 
     /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
-    /// PROVISIONAL: the owner refresh events (`AddSpellShortcut`, `QuestStateChanged`, ...) are not fired, as this
-    /// module fires none of the quest events.
+    /// Then the owner is refreshed: `QuestStateChanged` for a quest, `QuestObjectiveUpdated` for an objective.
+    /// PROVISIONAL: `AddSpellShortcut` / `RemoveSpellShortcut` and a path mission's `PlayerPathMissionUpdate` are not
+    /// fired.
     pub(crate) fn context_spell_shortcut(&self, m: &ContextSpellShortcut) {
         let entry = ContextSpell { spell: m.spell4_id, owner_type: m.owner_type, owner_id: m.owner_id };
-        let spells = &mut self.quest_log.borrow_mut().context_spells;
-        if m.add {
-            if !spells.contains(&entry) {
-                spells.push(entry);
+        {
+            let spells = &mut self.quest_log.borrow_mut().context_spells;
+            if m.add {
+                if !spells.contains(&entry) {
+                    spells.push(entry);
+                }
+            } else {
+                spells.retain(|s| *s != entry);
             }
-        } else {
-            spells.retain(|s| *s != entry);
         }
+        match m.owner_type {
+            1 => self.fire_quest_state(m.owner_id),
+            2 => {
+                if let Some((quest, index)) = self.active_objective(m.owner_id) {
+                    self.fire_quest_event("QuestObjectiveUpdated", quest, index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The active quest with objective `id`, and the objective's index in it.
+    fn active_objective(&self, id: u32) -> Option<(u32, u32)> {
+        let log = self.quest_log.borrow();
+        log.active.keys().find_map(|&quest| {
+            let ids = objective_ids(&self.quest_data, &log, quest, self.quest_data.quests.get(&quest)?);
+            Some((quest, ids.iter().position(|&o| o == Some(id))? as u32))
+        })
     }
 
     /// The spell of the first shortcut the owner has (`FUN_1403ba420`), 0 for none.
@@ -987,6 +1180,47 @@ impl Units {
         }
         self.give_task_episode(id);
         self.set_quest_state(id, m.state, m.dynamic_objective_id);
+        self.fire_quest_state(id);
+    }
+
+    /// `QuestStateChanged(queQuest, eState, bFromPath)` (`FUN_1404261e0`, `"Qib"`). **PROVISIONAL**: the last argument
+    /// is taken to be `QuestTrackedChanged`'s, and a contract's `ContractStateChanged` is not fired, as there is no
+    /// contract object.
+    fn fire_quest_state(&self, quest: u32) {
+        let state = self.quest_state(quest);
+        self.fire_quest_event("QuestStateChanged", quest, state);
+    }
+
+    fn fire_quest_event(&self, name: &'static str, quest: u32, value: u32) {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return };
+        if row.flags & QUEST_CONTRACT == 0 {
+            let args = vec![EventArg::Quest(quest), EventArg::Int(value.into()), EventArg::Bool(row.gates.path < 4)];
+            self.fire(name, args);
+        }
+    }
+
+    /// 0x0361 (`FUN_1405fb830` -> `FUN_1406115a0`): an active quest's objective counter and its completion bit, then
+    /// `QuestObjectiveUpdated(queQuest, nObjective, bFromPath)` (`FUN_140426240`, `"Qib"`; the last argument and the
+    /// contracts as [`Units::fire_quest_state`]). **PROVISIONAL**: the floater and the sounds are not played, and an
+    /// index past the quest's objectives is ignored.
+    pub(crate) fn quest_objective_progress(&self, m: &QuestObjectiveProgress) {
+        let quest = u32::from(m.quest_id);
+        let index = m.objective_index as usize;
+        {
+            let mut log = self.quest_log.borrow_mut();
+            let Some(row) = self.quest_data.quests.get(&quest) else { return };
+            let objective = objectives(&self.quest_data, &log, quest, row).get(index).copied();
+            let (Some(objective), Some(entry)) = (objective, log.active.get_mut(&quest)) else { return };
+            let Some(slot) = entry.objective_counts.get_mut(index) else { return };
+            *slot = m.count;
+            let bit = 1 << (index + 2);
+            if objective.is_some_and(|o| self.objective_progress(&o, m.count) >= o.needed()) {
+                entry.flags |= bit;
+            } else {
+                entry.flags &= !bit;
+            }
+        }
+        self.fire_quest_event("QuestObjectiveUpdated", quest, m.objective_index);
     }
 
     /// `QuestLib.GetTrackedEpisodes`'s list (`FUN_14074a270`, before its distance sort): the active episodes, in
@@ -1562,10 +1796,7 @@ impl UserData for LuaEpisode {
         // (`unit + 0x3c`, else `+0x38`) against the con level; nil without a player.
         m.add_function("GetColoredDifficulty", |lua, this: Value| {
             let Some(id) = episode_of(&this) else { return Ok(None) };
-            let Some(u) = units(lua) else { return Ok(None) };
-            let Some(player) = u.player().and_then(|p| u.get(p)) else { return Ok(None) };
-            let level = if player.scaled_level != 0 { player.scaled_level } else { player.level };
-            Ok(Some(u.level_differential(level, u.episode_con_level(id))))
+            Ok(units(lua).and_then(|u| u.colored_difficulty(u.episode_con_level(id))))
         });
         // FUN_14072ed60: the hub for the player's faction (vtable `+0x80`) when `QuestHub.tbl` has it, else nil.
         m.add_function("GetHub", |lua, this: Value| {

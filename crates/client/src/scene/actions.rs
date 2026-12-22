@@ -534,6 +534,7 @@ mod tests {
             actions: Actions::default(),
             full_matrices: false,
             points: HashMap::new(),
+            billboards: HashMap::new(),
             held: HashMap::new(),
             held_states: HashMap::new(),
             spawn: None,

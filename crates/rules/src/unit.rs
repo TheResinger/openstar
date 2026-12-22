@@ -152,7 +152,7 @@ pub trait CombatUnit {
 
 /// A unit's property values, starting from `UnitProperty2.defaultValue` as the client does for units without a
 /// `Creature2` row (`FUN_1404584b0`), then overwritten by what the server sends.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UnitProperties {
     values: Vec<f32>,
 }

@@ -731,6 +731,10 @@ impl Entities {
                     }
                 }
             }
+            // 0x08A5 removes the loot it names (`FUN_1403db050` -> `FUN_1403d9590`).
+            AnyMessage::UnitDestroyedByEvent(d) => {
+                self.units.remove(&d.info.removed_unit_id);
+            }
             AnyMessage::UnitDestroy(d) => {
                 if self.units.remove(&d.unit_id).is_some_and(|e| e.death.is_some()) {
                     log::debug!("unit {}: its corpse is gone", d.unit_id);

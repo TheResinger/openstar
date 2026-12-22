@@ -10,10 +10,13 @@
 //! The level progress (`FUN_1403c6d80`) finds the level the XP reaches in `XpPerLevel.tbl` (`FUN_140029820`) and
 //! fires `UI_XPChanged(xp, levelStart, toNext, restXp)`.
 
-use openstar_wire::AnyMessage;
+use openstar_wire::{AnyMessage, PlayerLevelUpBroadcastRequest};
 
 use crate::ui_event::EventArg;
-use crate::unit::Units;
+use crate::unit::{ClientRequest, Units};
+
+/// How long after a level-up `PlayerLevelChange` fires (`FUN_14045edd0`).
+const LEVEL_UP_DELAY_MS: u32 = 2000;
 
 /// `GameFormula` row whose `dataint0` is the level cap (`0x91`, 1 without the row).
 const LEVEL_CAP_FORMULA: u32 = 145;
@@ -182,6 +185,36 @@ impl Units {
             other => return self.apply_reward_properties(other),
         }
         true
+    }
+
+    /// The local player's level changed (0x0938 stat 10, `FUN_14045edd0`): a decrease announces it at once, an
+    /// increase [`LEVEL_UP_DELAY_MS`] later. **PROVISIONAL**: a further change while that runs replaces it.
+    pub(crate) fn level_changed(&self, old: u32, level: u32) {
+        if level > old {
+            self.level_change.set(Some((level, self.clock())));
+        } else if level < old {
+            self.level_change.set(None);
+            self.announce_level(level);
+        }
+    }
+
+    /// Announces the level-up whose delay has passed.
+    pub(crate) fn expire_level_change(&self) {
+        if let Some((level, since)) = self.level_change.get() {
+            if self.clock().wrapping_sub(since) >= LEVEL_UP_DELAY_MS {
+                self.level_change.set(None);
+                self.announce_level(level);
+            }
+        }
+    }
+
+    /// `PlayerLevelChange(nLevel, nAttributePoints, nAbilityPoints)` with the level's `XpPerLevel.tbl` row, and the
+    /// 0x07A5 PlayerLevelUpBroadcastRequest the client queues after it. **PROVISIONAL**: `attributePointsPerLevel`,
+    /// 0 in every row, is not loaded.
+    fn announce_level(&self, level: u32) {
+        let points = self.xp.borrow().ability_points.get(&level).copied().unwrap_or(0);
+        self.fire("PlayerLevelChange", vec![EventArg::Int(level.into()), EventArg::Int(0), EventArg::Int(points.into())]);
+        self.push_request(ClientRequest::PlayerLevelUpBroadcast(PlayerLevelUpBroadcastRequest { level }));
     }
 
     /// `GetRestXpKillCreaturePool` (`FUN_14050cbf0`): the rest pool times `1 / b + 1`, `b` being

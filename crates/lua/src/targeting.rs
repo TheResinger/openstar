@@ -13,8 +13,7 @@
 //! the host; the mount redirect (a target of kind 7 becomes its rider's unit, `FUN_14045b6b0`); the target flag
 //! `unit + 0x28 & 0x4000` that refuses a target and `unit + 0x24 & 1`; the visibility test `FUN_140466b90`; the
 //! placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; the target sounds 0x27 and
-//! 0x5c (`FUN_140051af0`); the `UnitCreated` / `UnitDestroyed` events for far units (`unit + 0x54 > 1`); and the
-//! range at which a target drops when `player.stickyTargeting` is off (`world + 0x6404` / `+0x6408`, GameFormula
+//! 0x5c (`FUN_140051af0`); and the range at which a target drops when `player.stickyTargeting` is off (`world + 0x6404` / `+0x6408`, GameFormula
 //! 1009, `FUN_14055bac0`).
 
 use openstar_wire::TargetUnitChanged;
@@ -194,15 +193,19 @@ pub enum ClickOutcome {
 impl Units {
     /// The world's `SetTarget` (`FUN_14055b0e0`): nothing without a player or when `target` is already the target;
     /// else the threat list is emptied, the target (`unit + 0x108`) set, 0x0185 TargetUnitChanged sent and Apollo's
-    /// `TargetUnitChanged` fired with the new target. Returns whether it changed.
+    /// `TargetUnitChanged` fired with the new target, after what the change does to units in stealth
+    /// ([`crate::unit_presence`]). Returns whether it changed.
     pub fn target_unit(&self, target: u32) -> bool {
         let Some(player) = self.player() else { return false };
         if self.get(player).is_none_or(|p| p.target == target) {
             return false;
         }
         log::debug!(target: "targeting", "target {target}");
+        let old = self.player_target();
         self.set_player_target(target);
         self.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: target }));
+        // PROVISIONAL: their order against `TargetUnitChanged` was not read.
+        self.target_presence(old, target);
         let arg = self.unit_arg(target);
         self.fire("TargetUnitChanged", vec![arg]);
         true
@@ -238,7 +241,7 @@ impl Units {
     /// **PROVISIONAL**: the activation slots and the quest anim state are not modelled (module docs), so every
     /// 0x80 unit is held back; the word is `Creature2.uiFlags`, without 0x0889's updates. The filter's stealth
     /// test (`unit + 0x54 >= 2` with `GameFormula` row 771 0 needs the unit to be visible to the player) is not
-    /// made: no unit is stealthed here.
+    /// made.
     pub fn pickable(&self, unit: u32) -> bool {
         let Some(u) = self.get(unit) else { return false };
         if unit == 0 || Some(unit) == self.player() {

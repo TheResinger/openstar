@@ -372,8 +372,8 @@ impl Units {
     /// 0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854, 0x0853 and 0x0199, else the next message handler.
     pub(crate) fn apply_tradeskill(&self, msg: &AnyMessage) -> bool {
         match msg {
-            // FUN_1403c0d70: a material row below 512 takes the new count. PROVISIONAL: the `ChannelUpdate_Loot`
-            // it raises on a rise and the inventory signal are not fired.
+            // FUN_1403c0d70: a material row below 512 takes the new count, and `UpdateInventory` is asked for.
+            // PROVISIONAL: the `ChannelUpdate_Loot` it raises on a rise is not fired.
             AnyMessage::SupplySatchelCount(m) => {
                 let id = usize::from(m.material_id);
                 let known = self.tradeskill_tables().materials.iter().any(|&(row, _)| row as usize == id);
@@ -383,6 +383,7 @@ impl Units {
                         pr.satchel.resize(512, 0);
                     }
                     pr.satchel[id] = m.count;
+                    self.request_event(crate::ui_throttle::Throttled::UpdateInventory);
                 }
                 true
             }

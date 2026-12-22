@@ -54,6 +54,7 @@ const PATH_EPISODE: &str = "ClientData://DB/PathEpisode.tbl";
 const PATH_MISSION: &str = "ClientData://DB/PathMission.tbl";
 const QUEST2: &str = "ClientData://DB/Quest2.tbl";
 const QUEST_OBJECTIVE: &str = "ClientData://DB/QuestObjective.tbl";
+const TARGET_GROUP: &str = "ClientData://DB/TargetGroup.tbl";
 const QUEST2_REWARD: &str = "ClientData://DB/Quest2Reward.tbl";
 const ITEM_IMBUEMENT: &str = "ClientData://DB/ItemImbuement.tbl";
 const QUEST2_DIFFICULTY: &str = "ClientData://DB/Quest2Difficulty.tbl";
@@ -297,6 +298,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut chat_text: Option<openstar_lua::communicator::TextLookup> = None;
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
+    let mut objective_texts = HashMap::new();
+    let mut target_group_names = HashMap::new();
     let mut quest_hubs = HashMap::new();
     let mut episode_texts = HashMap::new();
     let mut quest_pvp_prefix = String::new();
@@ -369,6 +372,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 chat_channels = chat_channel_rows(fs, &text);
                 quest_categories = quest_category_rows(fs, &text);
                 quest_texts = quest_text_rows(fs, &text);
+                objective_texts = text_column(fs, QUEST_OBJECTIVE, "localizedTextIdFull", &text);
+                target_group_names = text_column(fs, TARGET_GROUP, "localizedTextIdDisplayString", &text);
                 episode_texts = episode_text_rows(fs, &text);
                 quest_pvp_prefix = text(openstar_lua::quest_log::QUEST_PVP_PREFIX_TEXT);
                 reward_factions = reward_faction_rows(fs, &text);
@@ -400,7 +405,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 }
                 let name_texts = class_names.values().chain(race_names.values()).flat_map(|c| [c.name, c.female]);
                 let others = [openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
-                for id in name_texts.chain(others).chain(openstar_lua::quest::PATH_TEXTS).filter(|&id| id != 0) {
+                let quest_ids = openstar_lua::quest::PATH_TEXTS.into_iter().chain(openstar_lua::quest::OBJECTIVE_TEXTS);
+                for id in name_texts.chain(others).chain(quest_ids).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
                 let unknown_command = openstar_lua::chat::UNKNOWN_COMMAND_TEXT;
@@ -584,6 +590,8 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 fs.map(|fs| openstar_lua::quest_log::QuestData {
                     categories: quest_categories,
                     texts: quest_texts,
+                    objective_texts,
+                    target_group_names,
                     episode_texts,
                     hubs: quest_hubs,
                     pvp_prefix: quest_pvp_prefix,
@@ -3781,6 +3789,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             ];
             let gates = columns(&t, QUEST2, gates);
             let suggested = columns(&t, QUEST2, ["questContentFinderTypeEnum", "groupSize"]);
+            let turn_in = columns(&t, QUEST2, ["maxTimeAllowedMS", "WorldLocation2IdReceiver"]);
             for r in 0..t.row_count {
                 let row = QuestRow {
                     flags: t.u32(r, flags),
@@ -3801,6 +3810,12 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     }),
                     content_finder_type: suggested.map_or(0, |[c, _]| t.u32(r, c)),
                     group_size: suggested.map_or(0, |[_, c]| t.u32(r, c)),
+                    max_time: turn_in.map_or(0, |[c, _]| t.u32(r, c)),
+                    receiver_location: turn_in.map_or(0, |[_, c]| t.u32(r, c)),
+                    alt_receivers: std::array::from_fn(|i| {
+                        let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
+                        (col("worldLocation2IdAltReceiver"), col("prerequisiteIdAltReceiver"))
+                    }),
                     virtual_items: std::array::from_fn(|i| {
                         let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
                         (col("virtualItemIdPushed"), col("virtualItemPushedCount"), col("virtualItemPushedObjectiveFlagsEnum"))
@@ -3859,9 +3874,16 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
-        if let Some([id, kind, flags, object]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data"]) {
+        let indicators = ["00", "01", "02", "03"].map(|n| t.column_index(&format!("worldLocationsIdIndicator{n}")));
+        if let Some([id, kind, flags, object, count]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data", "count"]) {
             for r in 0..t.row_count {
-                let row = QuestObjectiveRow { kind: t.u32(r, kind), flags: t.u32(r, flags), data: t.u32(r, object) };
+                let row = QuestObjectiveRow {
+                    kind: t.u32(r, kind),
+                    flags: t.u32(r, flags),
+                    data: t.u32(r, object),
+                    count: t.u32(r, count),
+                    locations: indicators.map(|c| c.map_or(0, |c| t.u32(r, c))),
+                };
                 data.objectives.insert(t.u32(r, id), row);
             }
         }
@@ -3932,6 +3954,17 @@ fn quest_category_rows(
             let row = openstar_lua::quest_log::QuestCategoryRow { title: text(t.u32(r, title)), kind: t.u32(r, kind) };
             (t.u32(r, id), row)
         })
+        .collect()
+}
+
+/// The texts a table's `column` names, by `ID`, without the empty ones.
+fn text_column(fs: &FileSystem, path: &str, column: &str, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
+    let Some(t) = table(fs, path) else { return HashMap::new() };
+    let Some([id, column]) = columns(&t, path, ["ID", column]) else { return HashMap::new() };
+    (0..t.row_count)
+        .filter(|&r| t.u32(r, column) != 0)
+        .map(|r| (t.u32(r, id), text(t.u32(r, column))))
+        .filter(|(_, s)| !s.is_empty())
         .collect()
 }
 

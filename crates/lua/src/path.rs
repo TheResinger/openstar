@@ -271,7 +271,8 @@ impl Units {
     }
 
     /// 0x06BC (`FUN_14056e070`): a new manager, each path's level computed from its XP, then `PlayerPathRefresh`.
-    /// The old manager's episodes move to the new one; there are none yet.
+    /// The old manager's episodes move to the new one; there are none yet. Then `SetPlayerPath` (`0x1403eccc3`).
+    /// **PROVISIONAL**: the dispatcher's case that fires it is taken to be this one's, which starts just before it.
     pub(crate) fn path_initialized(&self, m: &PathInitialization) {
         let active = u32::from(m.active_path);
         let mut level = [0; 4];
@@ -291,6 +292,7 @@ impl Units {
             last_change: self.utc_now().map(|now| filetime_plus_days(now, m.last_change_days)),
         });
         self.fire("PlayerPathRefresh", Vec::new());
+        self.fire("SetPlayerPath", Vec::new());
     }
 
     /// The path swap cooldown left in seconds (`FUN_140527540`): GameFormula 2366 `dataint0` (`0x93e`) less the

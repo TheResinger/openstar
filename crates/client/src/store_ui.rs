@@ -46,7 +46,7 @@ impl StoreUi {
         let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
         runtime.attach_ui(Rc::clone(&tree), res, files);
         store_ui::mark(&runtime);
-        let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), info, items);
+        let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), info, items).sound;
         if let Err(e) = store_ui::install_globals(&runtime) {
             log_line(format!("store: {e}"));
         }

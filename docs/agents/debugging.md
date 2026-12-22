@@ -64,7 +64,9 @@ The renderer can be checked without anyone looking at the screen:
   character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
-  An offline world also runs the in-game addons, with no player unit.
+  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
+  name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
+  floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in

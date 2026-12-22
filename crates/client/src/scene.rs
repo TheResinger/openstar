@@ -1197,7 +1197,7 @@ impl PropAnimator {
 fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up: Vec3) {
     let inverse_world = world.inverse();
     for (m, bone) in skin.iter_mut().zip(bones) {
-        if bone.flags & 0x81 == 0 {
+        if !is_billboard(bone) {
             continue;
         }
         let s = world * *m;
@@ -3121,6 +3121,8 @@ struct Animator {
     /// The model's attachment points (`ModelAttachment` id): the skinned bone each follows and its offset from it
     /// ([`attachment_anchor`]).
     points: HashMap<u16, (usize, Mat4)>,
+    /// The ones that hang from a billboard bone.
+    billboards: HashMap<u16, Billboard>,
     /// The attachment points of the item models the body holds (a weapon), by `ItemSlot`, side (0 the right hand's
     /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
     /// it.
@@ -3288,6 +3290,11 @@ impl Animator {
                 .attachments
                 .iter()
                 .filter_map(|a| Some((a.id, attachment_anchor(&model.bones, a.bone)?)))
+                .collect(),
+            billboards: model
+                .attachments
+                .iter()
+                .filter_map(|a| Some((a.id, Billboard::of(&model.bones, a.bone)?)))
                 .collect(),
             held: HashMap::new(),
             held_states: HashMap::new(),
@@ -3787,6 +3794,46 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))
+}
+
+/// Whether [`billboard_bones`] turns `bone`.
+fn is_billboard(bone: &Bone) -> bool {
+    bone.flags & 0x81 != 0
+}
+
+/// An attachment point on a billboard bone. `CHESTCTR_BB` (14) is one on 145 of the 158 character and creature models
+/// that have it: it stands out (0.5 m on a playable body, 3 m on a scrab) along the z of a bone in the chest with flag
+/// `0x80`, so that it always lies between the chest and the camera. The poses do not carry the turn to the points
+/// ([`billboard_bones`] turns the flagged bones alone).
+struct Billboard {
+    /// The billboard bone, and the skinned bone it follows with its offset from it.
+    bone: Bone,
+    anchor: (usize, Mat4),
+    /// The point in the bone's frame, at rest.
+    offset: Vec3,
+}
+
+impl Billboard {
+    fn of(bones: &[Bone], point: usize) -> Option<Billboard> {
+        let (skinned, _) = attachment_anchor(bones, point)?;
+        let mut parents = std::iter::successors(bones[point].parent, |&i| bones[i].parent);
+        // Past the skinned bone the turn is in its pose, if anywhere.
+        let bone = parents.find(|&i| i == skinned || is_billboard(&bones[i])).filter(|&i| is_billboard(&bones[i]))?;
+        let rest = world_transforms(bones, None);
+        let bind = || Mat4::from_cols_array(&bones[bone].inverse_bind).inverse();
+        Some(Billboard {
+            bone: bones[bone].clone(),
+            anchor: if bone == skinned { (bone, bind()) } else { attachment_anchor(bones, bone)? },
+            offset: (rest[bone].inverse() * rest[point]).w_axis.truncate(),
+        })
+    }
+
+    /// The point in the world, for a model at `world` posed with `skin`, seen from `eye` with screen-up `up`.
+    fn point(&self, skin: &[Mat4], world: Mat4, eye: Vec3, up: Vec3) -> Option<Vec3> {
+        let mut turned = [*skin.get(self.anchor.0)? * self.anchor.1];
+        billboard_bones(&mut turned, std::slice::from_ref(&self.bone), world, eye, up);
+        Some((world * turned[0]).transform_point3(self.offset))
+    }
 }
 
 /// The render state an effect held at a point of an item model builds on (`FUN_140305b60` for the effect, and again
@@ -5010,6 +5057,7 @@ mod tests {
             actions: actions::Actions::default(),
             full_matrices: false,
             points: HashMap::new(),
+            billboards: HashMap::new(),
             held: HashMap::new(),
             held_states: HashMap::new(),
             spawn: None,
@@ -5029,6 +5077,31 @@ mod tests {
         assert_eq!(at((20, 0)), Some(Vec3::new(2.0, 0.0, 0.0)));
         // No left-hand item: no point, rather than the body's.
         assert_eq!(at((20, 1)), None);
+    }
+
+    #[test]
+    fn a_point_on_a_billboard_bone_stays_toward_the_camera() {
+        // A skinned bone at the origin, a billboard two metres up, and the point half a metre along its z.
+        let mut bones = vec![animator().bones[0].clone(), animator().bones[0].clone(), animator().bones[0].clone()];
+        for (b, at) in bones.iter_mut().zip([[0.0; 3], [0.0, 2.0, 0.0], [0.0, 0.0, 0.5]]) {
+            (b.parent, b.flags, b.translation) = (None, 0, vec![(0, at)]);
+        }
+        bones[0].inverse_bind = Mat4::IDENTITY.to_cols_array();
+        (bones[1].inverse_bind, bones[1].parent, bones[1].flags) = ([0.0; 16], Some(0), 0x80);
+        (bones[2].inverse_bind, bones[2].parent) = ([0.0; 16], Some(1));
+        let b = Billboard::of(&bones, 2).expect("a billboard");
+        assert!(Billboard::of(&bones, 1).is_none());
+        // The same with the billboard skinned too, as in the game's models.
+        bones[1].inverse_bind = Mat4::IDENTITY.to_cols_array();
+        let skinned = Billboard::of(&bones, 2).expect("a billboard");
+        let skin = [Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0))];
+        let world = Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0)) * Mat4::from_rotation_y(1.0);
+        for (eye, at) in [(Vec3::new(10.0, 2.0, 9.0), [10.0, 2.0, 0.5]), (Vec3::new(0.0, 2.0, 0.0), [9.5, 2.0, 0.0])] {
+            for b in [&b, &skinned] {
+                let point = b.point(&skin, world, eye, Vec3::Y).unwrap();
+                assert!((point - Vec3::from_array(at)).length() < 1e-4, "{point}");
+            }
+        }
     }
 
     fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {

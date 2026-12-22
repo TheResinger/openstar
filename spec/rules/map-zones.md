@@ -132,7 +132,8 @@ z = (-32768 - 55.425625 / 2) + 55.425625 * hexY  (+ 55.425625 / 2 for an odd hex
 
 `PathMission:GetMapRegions` (`FUN_14067cfd0`) calls it with a `WorldLocation2.tbl` row's position (`+0xc`) and
 `radius` (`+0x4`) and returns each non-empty set as `tHexes` (`Vector2(hexX, hexY)` in set order) with the
-position as `tIndicator`.
+position as `tIndicator`. `Quest:GetMapRegions` (`FUN_140669350`) does the same with the set as `tRegions`, adding the
+row's `worldZoneId` and `worldId` ([quests.md](quests.md) §4.3).
 
 ## 3. The search (`FUN_140448be0`)
 

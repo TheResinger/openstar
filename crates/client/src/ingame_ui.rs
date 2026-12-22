@@ -84,15 +84,23 @@ pub(crate) fn stock_addon_folders(fs: &FileSystem) -> Vec<String> {
     found
 }
 
+/// What the host drains of the libraries [`register_ingame_libs`] registers.
+pub(crate) struct IngameLibs {
+    /// The sounds to play.
+    pub sound: openstar_lua::SoundLib,
+    /// The floaters to show.
+    pub floaters: Rc<openstar_lua::combat_floater::Floaters>,
+}
+
 /// Registers the in-game libraries on `runtime` (whose UI is attached already) with `units` and `GameLib` attached,
-/// so the addons' `OnLoad` already sees the player. Returns the `Sound` library, whose play requests the host drains.
+/// so the addons' `OnLoad` already sees the player. Returns the libraries whose requests the host drains.
 pub(crate) fn register_ingame_libs(
     runtime: &mut LuaRuntime,
     fs: &Arc<FileSystem>,
     units: Rc<Units>,
     info: Rc<GameInfo>,
     items: Rc<openstar_lua::ItemData>,
-) -> openstar_lua::SoundLib {
+) -> IngameLibs {
     runtime.attach_units(units);
     if let Err(e) = runtime.register(UnitLib) {
         log::warn!("Unit unavailable: {e}");
@@ -100,8 +108,9 @@ pub(crate) fn register_ingame_libs(
     if let Err(e) = runtime.register(SpellLib) {
         log::warn!("Spell unavailable: {e}");
     }
-    // Nothing draws floaters yet, so their queue is left undrained.
-    if let Err(e) = runtime.register(CombatFloaterLib::new()) {
+    let floater_lib = CombatFloaterLib::new();
+    let floaters = floater_lib.floaters();
+    if let Err(e) = runtime.register(floater_lib) {
         log::warn!("CombatFloater unavailable: {e}");
     }
     if let Err(e) = runtime.register(DialogSysLib) {
@@ -292,7 +301,7 @@ pub(crate) fn register_ingame_libs(
         Ok(added) => log::info!("{} more Lua libraries from the catalogue", added.len()),
         Err(e) => log::warn!("catalogue libraries unavailable: {e}"),
     }
-    sound
+    IngameLibs { sound, floaters }
 }
 
 /// Adds every in-game addon folder to `runtime` and runs the scripts of those that load (not `OnLoad` yet: the caller
@@ -591,17 +600,17 @@ impl GameState {
             NetEvent::RealmId(id) => self.info.realm_id.set(*id),
             NetEvent::ChangeWorld(cw) => {
                 self.info.world_id.set(cw.world_id);
-                self.units.set_current_world(cw.world_id);
                 // A new world registers its units afresh.
-                self.units.clear();
+                self.units.change_world(cw.world_id);
             }
             NetEvent::Status(Status::InWorld) => {
                 self.info.loaded.set(true);
                 // FUN_14043aff0 runs from the world-ready check (FUN_1403e8000). PROVISIONAL: the net thread sends
                 // 0x00F2 as soon as 0x00AD arrives, before the player and quest log; 0x0061 is taken instead.
                 self.units.communicator_world_ready();
+                self.units.entered_world();
             }
-            NetEvent::PlayerUnit(u) => self.units.set_player(Some(*u)),
+            NetEvent::PlayerUnit(u) => self.units.assign_player(*u),
             NetEvent::InstanceSettings(s) => self.units.world_settings(s),
             NetEvent::Message(m) if self.pregame => {
                 self.units.apply_pregame(m);

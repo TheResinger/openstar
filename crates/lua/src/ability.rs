@@ -165,14 +165,12 @@ impl Units {
                     a.add(r.location.location, r.location.slot, r.item_id);
                     self.add_item_record(r);
                 }
+                // `spec/rules/ui-lifecycle.md`: its only source.
+                self.fire("CharacterCreated", Vec::new());
             }
             AnyMessage::ItemAdd(m) => {
                 a.add(m.item.location.location, m.item.location.slot, m.item.item_id);
-                self.add_item_record(&m.item);
-                // FUN_1403b8380 adds it as new, 0x025E's are not (PROVISIONAL, its flag argument is not traced).
-                if m.item.location.location != crate::item::ABILITY_LOCATION {
-                    self.new_items.borrow_mut().insert(m.item.item_guid);
-                }
+                self.item_added(&m.item, m.reason);
             }
             // FUN_1403b7e80: the location is not checked.
             AnyMessage::AbilityItemRemove(m) => {
@@ -185,6 +183,13 @@ impl Units {
                 for e in &m.entries {
                     a.set_tier(e.spell4_base_id, e.spec_index, e.tier);
                 }
+                self.fire("AbilityBookChange", Vec::new());
+            }
+            // FUN_1403cd9e0: the staged points and AMPs. PROVISIONAL: its combat-log record 0x1f is not kept.
+            AnyMessage::ActionSetCacheClear(_) => {
+                a.staged_points = None;
+                a.pending_amps.clear();
+                self.fire("AbilityBookChange", Vec::new());
             }
             AnyMessage::AbilityUpdate(m) => {
                 if m.known {
@@ -198,6 +203,7 @@ impl Units {
                 } else {
                     a.set_tier(m.spell4_base_id, m.spec_index, 0);
                 }
+                self.fire("AbilityBookChange", Vec::new());
             }
             // FUN_1403cd930, on result 0 (Ok).
             AnyMessage::SpecChanged(m) if m.result == 0 => a.spec = m.spec_index,
@@ -227,6 +233,7 @@ impl Units {
                     a.staged_points = Some(moved.clamp(0, i64::from(m.total_points)) as u32);
                 }
                 a.points = (m.available_points, m.total_points);
+                self.fire("AbilityBookChange", Vec::new());
             }
             AnyMessage::AmpPowerUpdate(m) => a.amp_bonus = m.power_bonus,
             // FUN_1403d1c60: replaces the spec's list and clears the pending additions.

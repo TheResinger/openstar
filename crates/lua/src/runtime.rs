@@ -785,6 +785,7 @@ impl LuaRuntime {
             log::warn!("document callbacks: {e}");
         }
         let windows = crate::window::ui(&self.lua).ok();
+        let Some(units) = self.units() else { return 0 };
         let mut fired = 0;
         for e in events {
             if let Some(unit) = e.buff_window_unit {
@@ -792,14 +793,7 @@ impl LuaRuntime {
                     continue;
                 }
             }
-            let name = e.name;
-            match e.lua_args(&self.lua) {
-                Ok(args) => {
-                    self.host.fire(&self.lua, name, &args);
-                    fired += 1;
-                }
-                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
-            }
+            fired += usize::from(crate::ui_event::fire(&self.lua, &units, e));
         }
         fired
     }
