@@ -6,10 +6,15 @@
 //! missiles it launches ([`openstar_rules::missile`]) to [`crate::spell_missile`].
 //! The effects' sounds go with them ([`CastSound`]), which [`crate::unit_sound`] plays; the missiles sound as they fly.
 //!
-//! `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over in an offline world.
+//! The crowd-control states of the units show their effects the same way ([`CastAnimations::sync_cc`],
+//! [`openstar_rules::cc_visual`]).
+//!
+//! In an offline world `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over, and
+//! `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that state on them, as that spell effect shows it.
 //!
 //! [`openstar_rules::spell_visual`]: openstar_lua::openstar_rules::spell_visual
 //! [`openstar_rules::missile`]: openstar_lua::openstar_rules::missile
+//! [`openstar_rules::cc_visual`]: openstar_lua::openstar_rules::cc_visual
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
@@ -22,7 +27,7 @@ use openstar_lua::openstar_rules::spell_visual::{
     VisualCast, VisualPlay,
 };
 use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, SpellMissiles};
-use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
+use openstar_lua::openstar_rules::{CcVisuals, SpellCast, SpellCasts};
 use openstar_lua::Units;
 use openstar_protocol::wire::AnyMessage;
 use openstar_vfs::FileSystem;
@@ -41,6 +46,8 @@ const VISUAL_EFFECT: &str = "ClientData://DB/VisualEffect.tbl";
 const MODEL_SEQUENCE: &str = "ClientData://DB/ModelSequence.tbl";
 const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
 const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
+const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
+const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const CLIENT_MISSILE: &str = "ClientData://DB/Spell4ClientMissile.tbl";
 
 /// The demo cast's id, and how long it rests between casts.
@@ -57,6 +64,8 @@ struct Tables {
     flags: HashMap<u16, u32>,
     /// The missiles the spells launch.
     missiles: SpellMissiles,
+    /// The effects of the crowd-control states.
+    cc: CcVisuals,
     /// The demo's spell.
     demo: Option<(u32, SpellCast)>,
 }
@@ -84,6 +93,7 @@ impl Tables {
                 bones: BonePriorities::from_tbl(&priorities)?,
                 flags: HashMap::new(),
                 missiles: SpellMissiles::default(),
+                cc: CcVisuals::default(),
                 demo,
             })
         };
@@ -97,6 +107,12 @@ impl Tables {
         tables.missiles = table(fs, CLIENT_MISSILE)
             .and_then(|rows| SpellMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missiles: {e}")).ok())
             .unwrap_or_default();
+        if let (Some(states), Some(effects)) = (table(fs, CC_STATES), table(fs, SPELL4_EFFECTS)) {
+            match CcVisuals::from_tbls(&states, &effects) {
+                Ok(cc) => tables.cc = cc,
+                Err(e) => log::warn!("crowd-control effects: {e}"),
+            }
+        }
         log::info!("spell animations: {} spells play a sequence, a model or a sound, {} launch missiles, read in {:.1?}",
             tables.visuals.len(), tables.missiles.len(), started.elapsed());
         Some(tables)
@@ -172,7 +188,23 @@ pub enum EffectCommand {
     },
     /// The cast ended: its effects that last until then end (`FUN_14053ff40`).
     Stop { cast: u32 },
+    /// All it plays ends, what has a duration of its own too: a crowd-control state is over.
+    End { cast: u32 },
 }
+
+/// One cause of a crowd-control state on a unit and what it plays (the record `FUN_14045d440` adds, whose `+0x30..`
+/// hold the effects).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CcPlay {
+    unit: u32,
+    state: u8,
+    instance_id: u32,
+    /// What its commands name in place of a cast.
+    key: u32,
+}
+
+/// The keys of the crowd-control states count down from here; the server's cast ids are taken never to come near.
+const FIRST_CC_KEY: u32 = DEMO_CAST - 1;
 
 /// The casts in progress, and what they have to play.
 pub struct CastAnimations {
@@ -184,6 +216,11 @@ pub struct CastAnimations {
     effects: Vec<EffectCommand>,
     missiles: Vec<MissileCommand>,
     demo: Demo,
+    /// The crowd-control states showing, and the next one's key.
+    cc: Vec<CcPlay>,
+    next_cc_key: u32,
+    /// `OPENSTAR_WORLD_CC`: the state held on the offline player and the spell effect it shows as, until it plays.
+    held_cc: Option<(u8, u32)>,
 }
 
 impl CastAnimations {
@@ -199,7 +236,17 @@ impl CastAnimations {
         if let Err(e) = spawned {
             log::warn!("spell animations: cannot read the tables: {e}");
         }
-        CastAnimations::waiting(Some(rx))
+        let held_cc = std::env::var("OPENSTAR_WORLD_CC").ok().filter(|_| offline).and_then(|s| {
+            let mut words = s.split_whitespace();
+            let state = words.next().and_then(|w| w.parse().ok());
+            let effect = words.next().map_or(Some(0), |w| w.parse().ok());
+            let held = state.zip(effect);
+            if held.is_none() {
+                log::warn!("OPENSTAR_WORLD_CC={s}: expected <CCStates id> [<Spell4Effects id>]");
+            }
+            held
+        });
+        CastAnimations { held_cc, ..CastAnimations::waiting(Some(rx)) }
     }
 
     /// No casts, and no tables that will arrive.
@@ -218,6 +265,9 @@ impl CastAnimations {
             effects: Vec::new(),
             missiles: Vec::new(),
             demo: Demo { going: false, at: Instant::now(), step: None },
+            cc: Vec::new(),
+            next_cc_key: FIRST_CC_KEY,
+            held_cc: None,
         }
     }
 
@@ -228,6 +278,7 @@ impl CastAnimations {
         self.sounds.clear();
         self.effects.clear();
         self.missiles.clear();
+        self.cc.clear();
     }
 
     /// Take a spell message, once `units` has applied it.
@@ -251,6 +302,73 @@ impl CastAnimations {
             AnyMessage::UnitDeathState(d) => self.unit_changed(d.unit_id, units),
             AnyMessage::UnitDestroy(d) => self.finish_all_of(d.unit_id),
             _ => {}
+        }
+        // A crowd-control state starts with its message or its effect, whichever comes last, and ends with its
+        // message or its unit.
+        match m {
+            AnyMessage::SpellGo(g) => g.targets.iter().for_each(|t| self.sync_cc(t.unit_id, units, stage)),
+            AnyMessage::SpellTargetAdded(t) => self.sync_cc(t.target.unit_id, units, stage),
+            AnyMessage::UnitCCStateSet(s) => self.sync_cc(s.unit_id, units, stage),
+            AnyMessage::UnitCCStateRemove(r) => self.sync_cc(r.unit_id, units, stage),
+            AnyMessage::RegisterWorldUnit(r) => self.sync_cc(r.unit_id, units, stage),
+            AnyMessage::UnitDestroy(d) => self.sync_cc(d.unit_id, units, stage),
+            _ => {}
+        }
+    }
+
+    /// Show the crowd-control states `unit` is in: the effects of each cause that is new start, those of each that is
+    /// gone end (`FUN_14045d440`; 0x0880).
+    ///
+    /// **PROVISIONAL**: how the client ends a cause's effects was not read (`FUN_14045d9c0`, and the record's
+    /// destructor); they end as a cast's do, and those with a duration of their own with them, the record holding
+    /// them all.
+    fn sync_cc(&mut self, unit: u32, units: &Units, stage: &dyn Stage) {
+        let now = units.get(unit).map(|u| u.cc.clone()).unwrap_or_default();
+        let is = |p: &CcPlay, state, instance_id| p.unit == unit && (p.state, p.instance_id) == (state, instance_id);
+        let (commands, effects, sounds) = (&mut self.commands, &mut self.effects, &mut self.sounds);
+        self.cc.retain(|p| {
+            let keep = p.unit != unit || now.iter().any(|e| is(p, e.state, e.instance_id));
+            if !keep {
+                commands.push(ActionCommand::End { cast: p.key });
+                sounds.push(CastSound::Stop { cast: p.key });
+                effects.push(EffectCommand::End { cast: p.key });
+            }
+            keep
+        });
+        for e in now {
+            if self.cc.iter().any(|p| is(p, e.state, e.instance_id)) {
+                continue;
+            }
+            // The effect names the `Spell4Effects` row whose data bits replace the state's effects.
+            let effect_id = units.cast(e.casting_id).and_then(|c| {
+                let on_unit = c.targets.iter().filter(|t| t.unit == unit).flat_map(|t| &t.effects);
+                on_unit.into_iter().find(|x| x.instance_id == e.instance_id).map(|x| x.effect_id)
+            });
+            self.start_cc(unit, e.state, e.instance_id, effect_id.unwrap_or(0), stage);
+        }
+    }
+
+    fn start_cc(&mut self, unit: u32, state: u8, instance_id: u32, spell4_effect_id: u32, stage: &dyn Stage) {
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        self.cc.push(CcPlay { unit, state, instance_id, key });
+        let Some(t) = &self.tables else { return };
+        let controlled = Some(unit) == stage.player();
+        let ids: Vec<u32> = t.cc.effects(state, spell4_effect_id).collect();
+        let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled)).collect();
+        log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts visual effects {ids:?}, \
+            {} plays", plays.len());
+        // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
+        let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
+        let live = Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1 };
+        t.dispatch(key, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
+    }
+
+    /// Start `OPENSTAR_WORLD_CC`'s state once the tables are read; `stage` has the player's figure drawn.
+    pub fn hold_demo_cc(&mut self, stage: &dyn Stage) {
+        let Some(player) = stage.player().filter(|_| self.tables.is_some()) else { return };
+        if let Some((state, effect)) = self.held_cc.take() {
+            self.start_cc(player, state, 0, effect, stage);
         }
     }
 
@@ -553,6 +671,57 @@ mod tests {
         let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::new() };
         assert_eq!(wound_for(1472, 1, 9, &stage), 1472);
         assert_eq!(wound_for(110, 1, 2, &stage), 110);
+    }
+
+    /// Both a creature and the player's own unit: a stun by two casts, whose effects land before and after their
+    /// messages, then each cause's end.
+    #[test]
+    fn a_state_plays_until_its_cause_is_gone() {
+        use openstar_lua::openstar_rules::Formulas;
+        use openstar_lua::UnitState;
+        use openstar_protocol::wire::{
+            SpellEffectInfo, SpellGo, SpellStart, SpellTargetInfo, UnitCCStateRemove, UnitCCStateSet, UnitDestroy,
+        };
+        for unit in [1, 2] {
+            let units = Units::new(Formulas::default());
+            units.insert(unit, UnitState::default());
+            units.set_player(Some(1));
+            let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::new() };
+            let mut casts = CastAnimations::without_tables();
+            casts.tables = Some(Tables::default());
+            let mut take = |m: AnyMessage| {
+                units.apply(&m);
+                casts.on_message(&m, &units, &stage);
+                let ended = |c: &EffectCommand| matches!(c, EffectCommand::End { .. });
+                let ends: Vec<_> = casts.take_effects().into_iter().filter(ended).collect();
+                (casts.cc.iter().map(|p| (p.instance_id, p.key)).collect::<Vec<_>>(), ends)
+            };
+            let start = |casting_id| {
+                AnyMessage::SpellStart(SpellStart { casting_id, caster_unit_id: 3, target_unit_id: unit, ..Default::default() })
+            };
+            let go = |casting_id, effect_instance_id| {
+                let effects = vec![SpellEffectInfo { effect_instance_id, ..Default::default() }];
+                let targets = vec![SpellTargetInfo { unit_id: unit, effects, ..Default::default() }];
+                AnyMessage::SpellGo(SpellGo { casting_id, targets, ..Default::default() })
+            };
+            let set = |effect_instance_id| {
+                AnyMessage::UnitCCStateSet(UnitCCStateSet { unit_id: unit, cc_state: 0, effect_instance_id })
+            };
+            let (first, second) = ((70, FIRST_CC_KEY), (71, FIRST_CC_KEY - 1));
+            take(start(5));
+            assert_eq!(take(go(5, 70)), (vec![], vec![]));
+            assert_eq!(take(set(70)), (vec![first], vec![]));
+            // The message first: nothing until the effect lands.
+            assert_eq!(take(set(71)), (vec![first], vec![]));
+            take(start(6));
+            assert_eq!(take(go(6, 71)), (vec![first, second], vec![]));
+            // One cause goes and the other plays on.
+            let gone = UnitCCStateRemove { unit_id: unit, effect_instance_id: 70, ..Default::default() };
+            let end = |(_, cast)| vec![EffectCommand::End { cast }];
+            assert_eq!(take(AnyMessage::UnitCCStateRemove(gone)), (vec![second], end(first)));
+            let gone = UnitDestroy { unit_id: unit, ..Default::default() };
+            assert_eq!(take(AnyMessage::UnitDestroy(gone)), (vec![], end(second)));
+        }
     }
 
     #[test]

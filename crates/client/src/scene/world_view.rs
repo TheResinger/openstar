@@ -793,6 +793,15 @@ impl Scene {
                     }
                     continue;
                 }
+                ActionCommand::End { cast } => {
+                    for pose in w.poses.values_mut() {
+                        pose.state.actions.end_all(*cast);
+                    }
+                    if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
+                        anim.actions.end_all(*cast);
+                    }
+                    continue;
+                }
                 ActionCommand::Play(play) => play,
             };
             let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));

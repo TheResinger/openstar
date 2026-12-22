@@ -414,6 +414,9 @@ impl SpellEffects {
                     }
                     e.run.as_mut().is_some_and(Run::end)
                 }),
+                EffectCommand::End { cast } => {
+                    self.effects.retain_mut(|e| e.cast != cast || e.run.as_mut().is_some_and(Run::end));
+                }
             }
         }
     }
