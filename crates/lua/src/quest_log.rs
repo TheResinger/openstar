@@ -227,7 +227,7 @@ impl QuestObjectiveRow {
     }
 
     /// `FUN_140551840`: the count that completes it, 100 for the types that count a percentage.
-    fn needed(&self) -> u32 {
+    pub(crate) fn needed(&self) -> u32 {
         if self.scaled() && self.count > 1 { 100 } else { self.count }
     }
 }

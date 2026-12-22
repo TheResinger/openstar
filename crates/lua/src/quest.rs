@@ -337,6 +337,42 @@ impl UserData for LuaQuest {
         });
         m.add_function("GetVisibleObjectiveData", |lua, this: Value| visible_objective_data(lua, &this));
         m.add_function("GetMapRegions", |lua, this: Value| map_regions(lua, &this));
+        // FUN_1406691b0: whether objective `idx` (from 0) shows a progress bar: it needs two or more
+        // (`FUN_140551840`) and does not have flag 0x400. False for the turn-in and anything out of range.
+        m.add_function("DisplayObjectiveProgressBar", |lua, (this, idx): (Value, Option<f64>)| {
+            let (Some(q), Some(u), Some(idx)) = (quest_of(&this), units(lua), idx.filter(|i| *i >= 0.0)) else {
+                return Ok(false);
+            };
+            Ok(u.quest_objective(q, idx as u32).is_some_and(|(_, o)| o.needed() >= 2 && o.flags & 0x400 == 0))
+        });
+        // FUN_1406689f0: objective `idx`'s text through `FUN_140551d40` with its short switch set; "" out of range.
+        // PROVISIONAL: what the switch changes was not read, so this is the full description.
+        m.add_function("GetObjectiveShortDescription", |lua, (this, idx): (Value, Option<f64>)| {
+            let (Some(q), Some(u), Some(idx)) = (quest_of(&this), units(lua), idx.filter(|i| *i >= 0.0)) else {
+                return Ok(String::new());
+            };
+            if u.quest_objective(q, idx as u32).is_none() {
+                return Ok(String::new());
+            }
+            let o = crate::quest_log::VisibleObjective {
+                index: idx as u32,
+                needed: 0,
+                completed: 0,
+                is_reward: false,
+                is_required: true,
+            };
+            Ok(objective_text(lua, q, &o))
+        });
+        // FUN_140667f70: whether objective `idx` has a timer (the objective's `+0x28`). FUN_140668040 /
+        // FUN_140667f00: the milliseconds left of an objective's or the quest's timer (`FUN_1405536c0`,
+        // `FUN_140553630`). PROVISIONAL: the timers are not kept, so no objective is timed and nothing is left.
+        m.add_function("IsObjectiveTimed", |_, _: mlua::MultiValue| Ok(false));
+        m.add_function("GetObjectiveTimeRemaining", |_, _: mlua::MultiValue| Ok(0));
+        m.add_function("GetQuestTimeRemaining", |_, _: mlua::MultiValue| Ok(0));
+        // FUN_14066a040: the distance from the player to the quest's location in this world, and the largest float
+        // when there is none. PROVISIONAL: the location (`FUN_140553bd0`, `FUN_14054f710`) was not read, so always
+        // the latter.
+        m.add_function("GetDistance", |_, _: mlua::MultiValue| Ok(f32::MAX as f64));
         // FUN_140665b70: `preq_level`.
         m.add_method("GetMinLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.min_level)));
         // FUN_1406682f0 / FUN_140668360: `type` and `quest2SubTypeId`.
@@ -627,7 +663,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("IsSelectedInLog", 0x140665170),
     ("GetObjectiveCount", 0x140665270),
     ("GetObjectiveDescription", 0x140668890),
-    ("GetObjectiveShortDescription", 0x1406689f0),
     ("GetObjectiveNeeded", 0x1406687a0),
     ("GetObjectiveCompleted", 0x140665900),
     ("ObjectiveIsReward", 0x1406659f0),
@@ -639,20 +674,15 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("SetSelectedInLog", 0x1406681b0),
     ("IsPathQuest", 0x140668200),
     ("GetPathQuestType", 0x140668270),
-    ("GetQuestTimeRemaining", 0x140667f00),
-    ("IsObjectiveTimed", 0x140667f70),
-    ("GetObjectiveTimeRemaining", 0x140668040),
     ("GetObjectiveMaxTime", 0x1406680f0),
     ("AcceptShare", 0x1406683d0),
     ("RejectShare", 0x140668420),
     ("Share", 0x140668520),
     ("GetTradeskillSchematicsRequired", 0x140669050),
-    ("DisplayObjectiveProgressBar", 0x1406691b0),
     ("GetChatLinkString", 0x140669290),
     ("GetZoneId", 0x140669e30),
     ("IsOnlyAdvanceInPvp", 0x140669ef0),
     ("IgnoreProximityFilter", 0x140669f90),
-    ("GetDistance", 0x14066a040),
 ];
 
 /// `Quest`.
