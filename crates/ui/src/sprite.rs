@@ -61,6 +61,10 @@ pub struct Frame {
     pub y: [f32; 6],
     /// `Stretchy="1"`: the pieces are scaled into their places; otherwise they repeat ([`piece_source`]).
     pub stretchy: bool,
+    /// `FlipX="1"`: turned over about the horizontal axis, top to bottom ([`flipped`](Frame::flipped)).
+    pub flip_x: bool,
+    /// `FlipY="1"`: mirrored left to right.
+    pub flip_y: bool,
     pub hotspot: (f32, f32),
     /// Seconds.
     pub duration: f32,
@@ -69,6 +73,22 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The piece `d` of a frame drawn into `dst`, with its source `src`, as the frame's flips place it: over the
+    /// other side of `dst`, the source rect's edges swapped (`FUN_140100010`, frame `+0x39` for the rows and `+0x3a`
+    /// for the columns). Which attribute is which is read off the `PrimalMatrix` sheet, the only one that has them: its
+    /// `Connector_SectorTopRight_Active` is the lower right one's picture with `FlipX`, the lower left one's `FlipY`.
+    pub fn flipped(&self, mut d: Rect, mut src: Rect, dst: Rect) -> (Rect, Rect) {
+        if self.flip_x {
+            (d.top, d.bottom) = (dst.top + dst.bottom - d.bottom, dst.top + dst.bottom - d.top);
+            (src.top, src.bottom) = (src.bottom, src.top);
+        }
+        if self.flip_y {
+            (d.left, d.right) = (dst.left + dst.right - d.right, dst.left + dst.right - d.left);
+            (src.left, src.right) = (src.right, src.left);
+        }
+        (d, src)
+    }
+
     /// The frame's colour at a progress of 0 to 1: `(end - start) * progress + start` per channel, which the client
     /// multiplies the tint by (`FUN_140100010`, frame `+0x58` and `+0x5c`).
     pub fn color_at(&self, progress: f32) -> Color {
@@ -255,14 +275,18 @@ pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rec
     (src, repeats.then_some(piece))
 }
 
+/// The one name whose own sheet's sprite is not what the client shows: the forms write the first for the dark glass over
+/// the Primal Matrix, and the real client draws the second, the first being an opaque teal. **PROVISIONAL**: an exception
+/// taken from a capture; the rule behind it is in what fills the client's sprite map, which is not read.
+const SHOWN_AS: (&str, &str) = ("chatlogsprites:sprchatbackground", "crb_chatlogsprites:sprchatbackground");
+
 /// All loaded sheets.
 #[derive(Debug, Default)]
 pub struct SpriteLibrary {
     /// Lower-case sheet name → its index in `order`.
     sheets: HashMap<String, usize>,
-    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded: a bare name is
-    /// looked up in this order, the first sheet that has it winning (FUN_140106d70 walks the sheet list so for a
-    /// composite's layers).
+    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded; the last one that
+    /// has a bare name wins ([`get`](Self::get)).
     order: Vec<HashMap<String, Arc<Sprite>>>,
 }
 
@@ -342,11 +366,11 @@ impl SpriteLibrary {
                         .filter(|c| c.has_tag_name("Layer"))
                         .filter_map(|l| l.attribute("Name"))
                         .filter(|l| !l.is_empty() && *l != name)
-                        // PROVISIONAL: a layer is looked up in the composite's own sheet first, then in every sheet
-                        // in load order (`get` falls back to the bare name). `CRB_ChatLogSprites` and the older
-                        // `ChatLogSprites`, which the archive lists first, both name `sprChatTabUnselectedOverlay`;
-                        // the old one is opaque black, which the client's unselected chat tab is not. How the
-                        // client orders the sheet list FUN_140106d70 walks is not confirmed.
+                        // PROVISIONAL: a layer is looked up in the composite's own sheet first, then in every sheet.
+                        // `CRB_ChatLogSprites` and the older `ChatLogSprites` both name
+                        // `sprChatTabUnselectedOverlay`; the old one is opaque black, which the client's unselected
+                        // chat tab is not. How the client orders the sheet list FUN_140106d70 walks is not
+                        // confirmed.
                         .map(|l| if l.contains(':') { l.to_owned() } else { format!("{sheet}:{l}") })
                         .collect();
                     // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
@@ -382,9 +406,11 @@ impl SpriteLibrary {
                     composite(name.to_owned(), layers(STATE_NAMES[0]), true)
                 }
                 "AutoButton" => {
-                    // PROVISIONAL: no sheet gives a button `Stretchy`, and the buttons are taken as stretching
-                    // (FUN_1401054f0 is not read for it).
-                    let Some(frame) = parse_frame(&node, colors).map(|f| Frame { stretchy: true, ..f }) else {
+                    // PROVISIONAL: the buttons are taken as stretching, although FUN_140104fd0 reads `Stretchy` for
+                    // them and takes them not to without it. It reads both flips from `FlipX`.
+                    let Some(frame) =
+                        parse_frame(&node, colors).map(|f| Frame { stretchy: true, flip_y: f.flip_x, ..f })
+                    else {
                         continue;
                     };
                     let sprite = Sprite {
@@ -452,6 +478,8 @@ impl SpriteLibrary {
                     x: [0.0, 0.0, w, w, w, w],
                     y: [0.0, 0.0, h, h, h, h],
                     stretchy: true,
+                    flip_x: false,
+                    flip_y: false,
                     hotspot: folder.hotspot,
                     duration: 1.0,
                     start_color: Color::WHITE,
@@ -473,28 +501,28 @@ impl SpriteLibrary {
         n
     }
 
-    /// Look up `"Sheet:Name"`; when that sprite is not found, the part after
-    /// the first `:` as a bare name (FUN_140108e80: WindowTemplates.xml names
-    /// `Basekit3:btnHolo_Check`, and no `Basekit3` sheet exists). A bare name
-    /// is searched in every sheet in load order, the first that has it
-    /// winning (**PROVISIONAL**: the client's sheet order is not confirmed).
+    /// The sprite `"Sheet:Name"`; when there is none, or for a name with no sheet, the part after the first `:` as a
+    /// bare name, as FUN_140108e80 looks a name up (`WindowTemplates.xml` names `Basekit3:btnHolo_Check`, and no
+    /// `Basekit3` sheet exists).
+    ///
+    /// **PROVISIONAL** (what fills the client's map is not read): of the sheets that have a bare name the last one
+    /// loaded wins, and [`SHOWN_AS`] is the one name known to be another sheet's sprite.
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
-        if full.is_empty() {
-            return None;
+        let mut key = full.to_ascii_lowercase();
+        if key == SHOWN_AS.0 && self.sheets.contains_key("crb_chatlogsprites") {
+            key = SHOWN_AS.1.to_owned();
         }
-        let bare = |name: &str| {
-            let key = name.to_ascii_lowercase();
-            self.order.iter().find_map(|m| m.get(&key).cloned())
+        let bare = match key.split_once(':') {
+            Some((sheet, name)) => {
+                if let Some(s) = self.sheets.get(sheet).and_then(|&i| self.order[i].get(name)) {
+                    return Some(s.clone());
+                }
+                name
+            }
+            None => &key,
         };
-        match full.split_once(':') {
-            Some((sheet, name)) => self
-                .sheets
-                .get(&sheet.to_ascii_lowercase())
-                .and_then(|&i| self.order[i].get(&name.to_ascii_lowercase()).cloned())
-                .or_else(|| bare(name)),
-            None => bare(full),
-        }
+        self.order.iter().rev().find_map(|m| m.get(bare).cloned())
     }
 
     /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
@@ -602,6 +630,8 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
         y: coord('y'),
         // Absent on every frame that tiles: the sheets only ever write "1".
         stretchy: node.attribute("Stretchy").is_some_and(|v| v.trim() == "1"),
+        flip_x: node.attribute("FlipX").is_some_and(|v| v.trim() == "1"),
+        flip_y: node.attribute("FlipY").is_some_and(|v| v.trim() == "1"),
         hotspot: (num("HotspotX", 0.0), num("HotspotY", 0.0)),
         duration: num("Duration", 1.0),
         start_color: color("StartColor"),
@@ -647,6 +677,43 @@ mod tests {
         // An unknown sheet falls back to the bare name (FUN_140108e80).
         assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
         assert!(lib.get("PreGame:NoSuchSprite").is_none());
+    }
+
+    #[test]
+    fn a_name_s_own_sheet_comes_first_and_then_the_last_that_has_it() {
+        let mut lib = SpriteLibrary::new();
+        let frame = |texture: &str| {
+            format!(r#"<Frame Texture="{texture}" x0="0" x1="4" x2="4" x3="4" x4="4" x5="4" y0="0" y1="4" y2="4" y3="4" y4="4" y5="4"/>"#)
+        };
+        let sheet = |texture: &str| {
+            let f = frame(texture);
+            format!(r#"<Sprites><Sprite Name="Back">{f}</Sprite><Sprite Name="sprChatBackground">{f}</Sprite></Sprites>"#)
+        };
+        let (old, new) = (sheet("old.tex"), sheet("new.tex"));
+        lib.load_sheet("ChatLogSprites", &old, &ColorTable::default()).unwrap();
+        lib.load_sheet("CRB_ChatLogSprites", &new, &ColorTable::default()).unwrap();
+        let texture = |name: &str| lib.first_frame(name).unwrap().texture.to_string();
+        assert_eq!(texture("ChatLogSprites:Back"), "old.tex");
+        assert_eq!(texture("CRB_ChatLogSprites:Back"), "new.tex");
+        assert_eq!(texture("Back"), "new.tex");
+        assert_eq!(texture("NoSuchSheet:Back"), "new.tex");
+        assert_eq!(texture("ChatLogSprites:sprChatBackground"), "new.tex", "what the real client shows");
+    }
+
+    #[test]
+    fn flipped_frames_swap_their_pieces_and_edges() {
+        let mut lib = SpriteLibrary::new();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Down"><Frame Texture="a.tex" x0="0" x1="4" x2="10" x3="10" x4="10" x5="10" y0="0" y1="6" y2="6" y3="6" y4="6" y5="6" Stretchy="1" FlipX="1"/></Sprite>
+            <Sprite Name="Left"><Frame Texture="a.tex" x0="0" x1="4" x2="10" x3="10" x4="10" x5="10" y0="0" y1="6" y2="6" y3="6" y4="6" y5="6" Stretchy="1" FlipY="1"/></Sprite>
+        </Sprites>"#;
+        lib.load_sheet("S", sheet, &ColorTable::default()).unwrap();
+        let dst = Rect::new(100.0, 0.0, 120.0, 12.0);
+        let (d, src) = (Rect::new(100.0, 0.0, 104.0, 6.0), Rect::new(0.0, 0.0, 4.0, 6.0));
+        let down = lib.first_frame("S:Down").unwrap().flipped(d, src, dst);
+        assert_eq!(down, (Rect::new(100.0, 6.0, 104.0, 12.0), Rect::new(0.0, 6.0, 4.0, 0.0)));
+        let left = lib.first_frame("S:Left").unwrap().flipped(d, src, dst);
+        assert_eq!(left, (Rect::new(116.0, 0.0, 120.0, 6.0), Rect::new(4.0, 0.0, 0.0, 6.0)));
     }
 
     #[test]

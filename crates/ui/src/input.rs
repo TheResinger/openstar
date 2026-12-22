@@ -58,7 +58,11 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            let takes = |id, w: &crate::tree::Window| (!w.ignore_mouse || self.bag_takes_mouse(w, x, y)).then_some(id);
+            // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
+            // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
+            let takes = |id, w: &crate::tree::Window| {
+                (!w.ignore_mouse || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
+            };
             if let Some(hit) = self.find_under(id, x, y, true, &takes) {
                 return Some(hit);
             }
@@ -139,13 +143,16 @@ impl WindowTree {
         self.slider_drag();
         // A window moving gets no `MouseMove` (FUN_1400d23b0).
         let moved = self.move_window(x, y);
+        // Nor does a matrix window whose view is dragged (`crate::matrix`).
+        let dragged = self.pressed.is_some_and(|(p, _)| self.matrix_move(p))
+            || hit.filter(|h| self.pressed.is_none_or(|p| p.0 != *h)).is_some_and(|h| self.matrix_move(h));
         if !moved {
             self.drag_tab(x, y);
         }
         if let Some(h) = hit {
             self.grid_hover(h);
         }
-        if let Some(h) = hit.filter(|h| !moved && self.handles(*h, "MouseMove")) {
+        if let Some(h) = hit.filter(|h| !moved && !dragged && self.handles(*h, "MouseMove")) {
             let args = self.xy_args(h);
             self.push_event("MouseMove", h, args);
         }
@@ -220,6 +227,7 @@ impl WindowTree {
                 self.slider_press(target, button);
                 self.grid_press(target, b, double);
                 self.bag_press(target, button);
+                self.matrix_press(target, button);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -253,6 +261,7 @@ impl WindowTree {
                 sl.grab = None;
                 sl.held = None;
             }
+            self.matrix_release(target, button);
             if pb != button as u8 || !self.contains(target) {
                 return false;
             }
@@ -521,6 +530,9 @@ impl WindowTree {
     pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
         if let Some(h) = self.hover {
             if self.bag_wheel(h, notches, modifiers) {
+                return true;
+            }
+            if self.matrix_wheel(h, notches) {
                 return true;
             }
             let mut args = self.xy_args(h);

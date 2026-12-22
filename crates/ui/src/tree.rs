@@ -299,6 +299,8 @@ pub struct Window {
     pub slider: Option<SliderData>,
     /// A `BagWindow`'s cells ([`crate::bag`]).
     pub bag: Option<crate::bag::BagData>,
+    /// A `MatrixWindow`'s graph ([`crate::matrix`]).
+    pub matrix: Option<Box<crate::matrix::MatrixData>>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -410,6 +412,7 @@ impl Window {
             cash: None,
             grid: None,
             bag: None,
+            matrix: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -697,6 +700,9 @@ impl WindowTree {
         let mut moved = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(w) = slot.window.as_mut() else { continue };
+            if let Some(m) = w.matrix.as_mut() {
+                m.advance(now, dt);
+            }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
                 1.0
@@ -1824,6 +1830,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             });
         }
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
+        "MatrixWindow" => w.matrix = Some(Box::default()),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();

@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_ui::{MatrixData, MouseButton, UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_wire::{
-    AnyMessage, PrimalMatrixStateUpdate, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
+    AnyMessage, PlayerCounterUpdate, PrimalMatrixStateUpdate, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
 use openstar_lua::primal_matrix::{visual_type, MatrixNodeRow, MatrixRewardSlot, PrimalMatrixTables};
 use openstar_lua::reward_property::StaticRewardTables;
@@ -182,6 +182,9 @@ fn saved_ranks_complete_nodes_and_unlock_their_neighbours() {
     units.apply(&ranks(&[1, 2], &[1, 2]));
     assert_eq!(units.primal_matrix_rank(2), 2);
     assert_eq!(eval(&rt, counts), "MultiValue([Integer(3), Integer(0), Integer(6)])");
+    // The window's own ranks follow with `Revert`, which the stock addon calls on `PrimalMatrixUpdated`.
+    assert_eq!(eval(&rt, "return W:FindChild('Matrix'):GetStarterNode().nAllocations"), "MultiValue([Integer(0)])");
+    rt.exec("Test", "r.lua", b"W:FindChild('Matrix'):Revert()").unwrap();
     assert_eq!(
         eval(
             &rt,
@@ -192,6 +195,155 @@ fn saved_ranks_complete_nodes_and_unlock_their_neighbours() {
     // An unknown id stops the update there.
     units.apply(&ranks(&[3, 99, 2], &[1, 1, 0]));
     assert_eq!((units.primal_matrix_rank(3), units.primal_matrix_rank(2)), (1, 2));
+}
+
+/// A sector at (0, 1) with its whole ring (ids 1 to 6 clockwise from the top) and a bridge (8) on its upper left node.
+fn sector_tables() -> PrimalMatrixTables {
+    let ring = [(0, 0), (1, 0), (1, 1), (0, 2), (-1, 2), (-1, 1)];
+    let mut nodes: Vec<MatrixNodeRow> =
+        ring.into_iter().zip(1..).map(|(at, id)| node(id, at, u32::from(id == 1), 1, [5000, 0, 0, 0], 10)).collect();
+    nodes.push(MatrixNodeRow { id: 7, position: (0, 1), kind: 1, ..Default::default() });
+    nodes.push(MatrixNodeRow { kind: 2, ..node(8, (-2, 1), 0, 1, [0, 0, 0, 5000], 11) });
+    let none = slot(0, 0, 0.0);
+    let rewards = HashMap::from([(10, [slot(5, 7, 1.5), none, none, none]), (11, [slot(3, 0, 1.0), none, none, none])]);
+    PrimalMatrixTables::new(nodes, rewards)
+}
+
+/// Window `M`'s graph.
+fn matrix(rt: &LuaRuntime) -> MatrixData {
+    let ui = rt.ui().unwrap();
+    let tree = ui.tree.borrow();
+    let id = tree.shown_matrices()[0];
+    tree.get(id).unwrap().matrix.as_deref().unwrap().clone()
+}
+
+#[test]
+fn the_graph_joins_bridges_to_rings_and_rings_round_sectors() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
+    add_player(&units, 1);
+    let rt = runtime(&units);
+    rt.update(0.0);
+    let m = matrix(&rt);
+    assert_eq!(m.nodes[6].hex, (-2, 1));
+    assert_eq!(m.nodes[6].icon, "IconSprites:Icon_ItemMisc_PrimalMatrix_AMP");
+    assert_eq!(m.nodes[0].icon, "", "a stat's node has only its button");
+    // The bridge touches only the upper left node, and is further left.
+    let own: Vec<_> = m.links.iter().filter(|l| l.path.is_none()).map(|l| (l.from, l.to, l.lit)).collect();
+    assert_eq!(own, [(6, 5, false)]);
+    assert_eq!((m.sectors.len(), m.sectors[0].hex, m.sectors[0].state), (1, (0, 1), 1), "the starter unlocks it");
+    let mut ends: Vec<_> = m.links.iter().filter_map(|l| Some((l.path?.1, l.from, l.to))).collect();
+    ends.sort();
+    assert_eq!(ends, [(0, 0, 1), (1, 1, 2), (2, 3, 2), (3, 4, 3), (4, 5, 4), (5, 5, 0)]);
+    // Paths and links light up between ranked nodes.
+    units.apply(&ranks(&[1, 2, 6, 8], &[1, 1, 1, 1]));
+    rt.exec("Test", "r.lua", b"W:FindChild('Matrix'):Revert()").unwrap();
+    let m = matrix(&rt);
+    let mut lit: Vec<_> = m.links.iter().filter(|l| l.lit).map(|l| l.path.map(|p| p.1)).collect();
+    lit.sort();
+    assert_eq!(lit, [None, Some(0), Some(5)]);
+    units.apply(&ranks(&[3, 4, 5], &[1, 1, 1]));
+    rt.exec("Test", "r.lua", b"W:FindChild('Matrix'):Revert()").unwrap();
+    assert_eq!(matrix(&rt).sectors[0].state, 2);
+}
+
+/// The player holds 5000 red essence: enough for one rank on the ring.
+#[test]
+fn a_click_allocates_and_tells_the_addon() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
+    add_player(&units, 1);
+    units.apply(&AnyMessage::PlayerCounterUpdate(PlayerCounterUpdate {
+        r#type: 10,
+        value: 5000,
+        ..Default::default()
+    }));
+    let rt = runtime(&units);
+    rt.exec(
+        "Test",
+        "u.lua",
+        br#"M, Log = W:FindChild('Matrix'), {}
+            H = {}
+            for _, name in ipairs({ "NodeAllocationChanged", "CantAffordNodeAllocation", "NodeDeallocationPrevented" }) do
+                H[name] = function(_, _, _, ...) table.insert(Log, table.concat({ name, ... }, " ")) end
+                M:AddEventHandler(name, name, H)
+            end
+            function State()
+                local log = table.concat(Log, "; ") Log = {}
+                local n = M:GetNodeAtHexCoord(0, 0)
+                return log, M:HasPendingChanges(), M:GetTotalPendingCosts().nRed, M:GetPendingAllocationCount(), n.eState
+            end"#,
+    )
+    .unwrap();
+    rt.exec("Test", "z.lua", b"M:GetWidth()").unwrap();
+    rt.update(0.0);
+    let click = |button| {
+        {
+            let ui = rt.ui().unwrap();
+            let mut tree = ui.tree.borrow_mut();
+            tree.mouse_move(100.0, 100.0);
+            tree.mouse_button(button, true);
+            tree.mouse_button(button, false);
+        }
+        rt.dispatch_ui_events();
+        eval(&rt, "return State()")
+    };
+    let state = |log: &str, pending: bool, red: u32, ranks: u32, state: u32| {
+        format!("MultiValue([String({log:?}), Boolean({pending}), Integer({red}), Integer({ranks}), Integer({state})])")
+    };
+    assert_eq!(click(MouseButton::Left), state("NodeAllocationChanged 1 0 1", true, 5000, 1, 3));
+    assert_eq!(click(MouseButton::Left), state("", true, 5000, 1, 3), "at its highest rank");
+    // Its neighbour costs as much again.
+    rt.exec("Test", "p.lua", b"M:SetPan(4, 45)").unwrap();
+    assert_eq!(click(MouseButton::Left), state("CantAffordNodeAllocation 2", true, 5000, 1, 3));
+    rt.exec("Test", "p.lua", b"M:SetPan(100, 100)").unwrap();
+    assert_eq!(click(MouseButton::Right), state("NodeAllocationChanged 1 1 0", false, 0, 0, 1));
+    click(MouseButton::Left);
+    rt.exec("Test", "r.lua", b"M:Revert()").unwrap();
+    assert_eq!(eval(&rt, "return State()"), state("", false, 0, 0, 1));
+}
+
+#[test]
+fn the_view_is_the_scripts_to_set() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
+    let rt = runtime(&units);
+    let view = "M = W:FindChild('Matrix') local p = M:GetPan() return M:GetZoom(), p.nX, p.nY";
+    assert_eq!(eval(&rt, view), "MultiValue([Integer(1), Integer(100), Integer(100)])");
+    rt.exec("Test", "v.lua", b"M:SetZoom(0.75) M:SetPan(20, 30)").unwrap();
+    assert_eq!(eval(&rt, view), "MultiValue([Number(0.75), Integer(20), Integer(30)])");
+    rt.exec("Test", "v.lua", b"M:ResetZoom()").unwrap();
+    assert_eq!(eval(&rt, view), "MultiValue([Integer(1), Integer(20), Integer(30)])");
+    let bad = rt.eval("t", "return pcall(M.SetNodeButtonTemplate, M, 6, 0, 'x')").unwrap();
+    assert!(format!("{bad:?}").contains("Invalid node type"), "{bad:?}");
+}
+
+#[test]
+fn a_shown_window_gets_the_graph_and_finds_the_node_under_a_point() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
+    add_player(&units, 1);
+    let rt = runtime(&units);
+    rt.exec(
+        "Test",
+        "u.lua",
+        br#"M = W:FindChild('Matrix')
+            M:SetNodeButtonTemplate(3, 1, "Node_Purple_Unlocked")
+            M:HighlightRewardNodes(3, 0)
+            function At(x, y)
+                local h = M:GetMousePointToHexCoord(x, y)
+                local n = M:GetNodeAtHexCoord(h.nX, h.nY)
+                return h.nX, h.nY, n and n.id
+            end"#,
+    )
+    .unwrap();
+    // The window is 200 by 200, its middle hex (0, 0), the starter.
+    assert_eq!(eval(&rt, "M:GetWidth() return At(100, 100)"), "MultiValue([Integer(0), Integer(0), Integer(1)])");
+    assert_eq!(eval(&rt, "return At(196, 155)"), "MultiValue([Integer(1), Integer(0), Integer(2)])");
+    assert_eq!(eval(&rt, "return At(100, 10)"), "MultiValue([Integer(0), Integer(-1), Nil])");
+    rt.update(0.0);
+    let m = matrix(&rt);
+    assert_eq!((m.nodes.len(), m.links.len(), m.sectors.len()), (7, 7, 1));
+    assert_eq!(m.buttons[3][1], "Node_Purple_Unlocked");
+    assert_eq!(m.highlighted, [6]);
+    rt.exec("Test", "v.lua", b"M:UnhighlightRewardNodes()").unwrap();
+    assert!(matrix(&rt).highlighted.is_empty());
 }
 
 #[test]
@@ -228,6 +380,7 @@ fn a_node_s_rewards_follow_the_player_s_class() {
     );
     add_player(&units, 1);
     units.apply(&ranks(&[1, 2], &[1, 1]));
+    rt.exec("Test", "r.lua", b"W:FindChild('Matrix'):Revert()").unwrap();
     assert_eq!(
         eval(
             &rt,

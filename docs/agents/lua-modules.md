@@ -108,7 +108,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
 - `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, combat, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
-- `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
+- `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`; the nodes and sectors it fills each matrix window with, and the windows' `Revert`, `GetZoom` / `SetZoom` / `ResetZoom`, `GetPan` / `SetPan`, `GetTotalPendingCosts`, `HasPendingChanges`, `SetNodeButtonTemplate`, `GetMousePointToHexCoord`, `GetNodeAtHexCoord`, `HighlightRewardNodes` and `AttachWindowToNode`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
