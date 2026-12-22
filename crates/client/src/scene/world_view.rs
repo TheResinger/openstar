@@ -1367,7 +1367,7 @@ impl WorldView {
                         } else {
                             0
                         };
-                        Some(SubmeshDraw { tint: s.tint, state })
+                        Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && super::fades(s) })
                     });
                     (item, draws.collect())
                 })

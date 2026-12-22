@@ -2333,7 +2333,12 @@ impl Scene {
             Blend::Additive => &mesh.additive_draws,
             Blend::Modulate => &mesh.modulate_draws,
         };
-        if draws.is_empty() {
+        // An effect's opaque and cut-out submeshes are blended while their render state fades them.
+        let fading = |d: &DrawCall| d.layered && submeshes.is_some_and(|s| matches!(s.get(d.submesh as usize), Some(Some(s)) if s.fades));
+        let faded = if blend == Blend::Alpha && submeshes.is_some() { &mesh.opaque_draws[..] } else { &[] };
+        let draws = draws.iter().filter(|d| blend != Blend::Opaque || !fading(d)).chain(faded.iter().filter(|d| fading(d)));
+        let mut draws = draws.peekable();
+        if draws.peek().is_none() {
             return;
         }
         let device = &self.device;
@@ -2445,16 +2450,25 @@ struct SubmeshDraw {
     /// One more than the index in set 3's `worlds` of its render state's block ([`effect_state_block`]), 0 for
     /// none. The layered draw takes it in `glow.w`.
     state: u32,
+    /// Its state's opacity makes it translucent whatever its material's blend ([`fades`]).
+    fades: bool,
+}
+
+/// Whether a render state's opacity makes an opaque submesh translucent (`FUN_140328ba4`: below 254/255 the draw's
+/// alpha floor goes).
+fn fades(s: &crate::particles::EffectSubmesh) -> bool {
+    s.tint[3] < 254.0 / 255.0
 }
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
-/// added colour, the rim's colour and strength, and the rim's exponent, as the columns of one matrix.
+/// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
+/// matrix.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, 0.0, 0.0, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, 0.0, 0.0),
         Vec4::ZERO,
     )
 }
@@ -5057,6 +5071,18 @@ mod tests {
         // Without 150, the first sequence.
         assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0, 0.0)), Some(350));
         assert_eq!(ItemPlay::new(&[], 0.0), None);
+    }
+
+    #[test]
+    fn a_submesh_fades_below_full_opacity() {
+        let at = |opacity| crate::particles::EffectSubmesh {
+            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0,
+        };
+        assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
+        assert!(fades(&at(253.0 / 255.0)));
+        // The shader reads it beside the rim's exponent.
+        assert_eq!(effect_state_block(&at(0.5)).z_axis, Vec4::new(2.0, 1.0, 0.0, 0.0));
+        assert_eq!(effect_state_block(&at(1.0)).z_axis, Vec4::new(2.0, 0.0, 0.0, 0.0));
     }
 
     fn animator() -> Animator {

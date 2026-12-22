@@ -405,8 +405,9 @@ So in the forward pass, the one the effect models' blends draw in:
 - `[9]` is the distortion strength, which is why the draw keeps a submesh with no opacity but some distortion.
 
 Openstar applies the forward pass's parts to the effect meshes (`scene.wgsl` `layered`, the state's block in set 3):
-- the colour's RGB multiplies diffuse and emissive, the opacity the alpha. The alpha multiplies the layer opacity
-  before the floor, not after, which differs only for a blend 0 or 1 floor;
+- the colour's RGB multiplies diffuse and emissive, the opacity the alpha, after the alpha test and the floor;
+- below 254/255 opacity a blend 0 or 1 submesh is drawn alpha-blended, with blend 0's floor 0 and its test 1/255.
+  **PROVISIONAL**: it is drawn with the blend 2 submeshes and writes no depth; the client's list for it was not traced;
 - the added colour joins the emissive after that, zeroed for blends 3 to 6;
 - the rim pulls the emissive towards its colour by `f` and scales the diffuse by `1 − f`, on the normal's z against
   the camera's view axis. The emissive's pull towards its luminance (`cb2[4]`, `cb2[5]`) is left out: its colours

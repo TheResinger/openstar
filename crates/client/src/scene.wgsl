@@ -447,10 +447,26 @@ fn layered(in: VsOut) -> vec4<f32> {
 
     // The push tint is the sky model's time-of-day tint (white for props).
     let alpha = opacity * in.colour.a * pc.tint.a;
-    if (alpha < mat.info.z) {
+    var tested = alpha;
+    var a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
+    var cutoff = mat.info.z;
+    // An effect submesh (glow.w, below) fades as the forward `ModelPS` does it: its alpha test and floor come before
+    // the render state's opacity, and once that is below 254/255 an opaque material (no cutoff) loses its floor and
+    // tests against 1/255 (cb2[1], `spec/rules/spell-animation.md` §5.1). `draw_mesh` blends it from then on.
+    var fades = false;
+    if (pc.glow.w > 0.5) {
+        fades = lighting.items[u32(pc.glow.w + 0.5) - 1u].world[2].y > 0.5 && mat.info.y < 0.5;
+        var least = mat.info.w;
+        if (fades && cutoff <= 0.0) {
+            least = 0.0;
+            cutoff = 1.0 / 255.0;
+        }
+        tested = opacity * in.colour.a;
+        a = clamp(max(tested, least) * pc.tint.a, 0.0, 1.0);
+    }
+    if (tested < cutoff) {
         discard;
     }
-    let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
     // Diffuse is lit by the sky SH on the normal brought to world space. An
     // empty sky gives no diffuse light at all; only emissive shows.
     let item = u32(pc.params.w + 0.5);
@@ -526,7 +542,7 @@ fn layered(in: VsOut) -> vec4<f32> {
     let fade = clamp(depth * mat.fades.x + mat.fades.y, 0.0, 1.0)
              * clamp(facing * mat.fades.z + mat.fades.w, 0.0, 1.0);
     let mode = i32(mat.info.y + 0.5);
-    if (mode == 1) {
+    if (mode == 1 || fades) {
         return vec4<f32>(rgb * a * fade, a * fade);
     }
     if (mode == 2) {
