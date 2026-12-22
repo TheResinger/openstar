@@ -5,6 +5,9 @@
 //! the whole frame's time from one `RedrawRequested` to the next. Without the
 //! variable every call is a cheap no-op. Phases are timed on the main thread
 //! only; nested spans each count their own full time.
+//!
+//! `OPENSTAR_FRAME_SLOW_MS=<ms>` also logs every frame that took longer than that, with the phases that took
+//! 1 ms or more of it, to find what a hitch was made of.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -21,6 +24,10 @@ struct Profile {
     last_frame: Option<Instant>,
     frame: Phase,
     phases: Vec<Phase>,
+    /// A frame longer than this is logged by itself, with this frame's own phase times.
+    slow: Option<Duration>,
+    current: Vec<(&'static str, Duration)>,
+    frame_no: u64,
 }
 
 thread_local! {
@@ -35,6 +42,13 @@ thread_local! {
                 last_frame: None,
                 frame: Phase { name: "frame", total: Duration::ZERO, max: Duration::ZERO },
                 phases: Vec::new(),
+                slow: std::env::var("OPENSTAR_FRAME_SLOW_MS")
+                    .ok()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|&ms| ms > 0.0)
+                    .map(|ms| Duration::from_secs_f64(ms / 1000.0)),
+                current: Vec::new(),
+                frame_no: 0,
             }),
     );
 }
@@ -57,6 +71,12 @@ pub fn record(name: &'static str, took: Duration) {
             };
             phase.total += took;
             phase.max = phase.max.max(took);
+            if p.slow.is_some() {
+                match p.current.iter_mut().find(|(n, _)| *n == name) {
+                    Some((_, d)) => *d += took,
+                    None => p.current.push((name, took)),
+                }
+            }
         }
     });
 }
@@ -175,7 +195,19 @@ pub fn frame_start() {
             p.frame.total += took;
             p.frame.max = p.frame.max.max(took);
             p.frames += 1;
+            p.frame_no += 1;
+            if p.slow.is_some_and(|slow| took > slow) {
+                let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+                let parts: Vec<String> = p
+                    .current
+                    .iter()
+                    .filter(|(_, d)| d.as_micros() >= 1000)
+                    .map(|(n, d)| format!("{} {:.1}", n.trim(), ms(*d)))
+                    .collect();
+                log::info!(target: "perf", "slow frame {}: {:.1} ms: {}", p.frame_no, ms(took), parts.join(", "));
+            }
         }
+        p.current.clear();
         if p.frames < p.every {
             return;
         }

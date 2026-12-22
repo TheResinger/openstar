@@ -40,6 +40,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
   average and worst time (world tick, Lua, egui, and the renderer's fence
   wait, scene update, recording, submit) every N frames.
+  `OPENSTAR_FRAME_SLOW_MS=<ms>` with it also logs each frame longer than that, with the phases that took 1 ms or
+  more of it (`slow frame <n>: ...`), to see what a hitch was made of.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
   heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.
