@@ -1241,6 +1241,12 @@ impl Units {
         std::mem::take(&mut *self.events.borrow_mut())
     }
 
+    /// Whether `Spell4Effects` row `effect_id` damages a unit's health: effect types 8, 12 and 33, the damage
+    /// types of [`Units::log_effect`] but 138, which damages shields alone.
+    pub fn effect_damages(&self, effect_id: u32) -> bool {
+        matches!(self.effect_timings.get(effect_id).effect_type, 8 | 12 | 33)
+    }
+
     /// Cast `casting_id`, if it is in flight.
     pub fn cast(&self, casting_id: u32) -> Option<Ref<'_, Cast>> {
         Ref::filter_map(self.casts.borrow(), |m| m.get(&casting_id)).ok()

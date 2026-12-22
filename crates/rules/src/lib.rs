@@ -14,6 +14,8 @@
 //! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
 //!   buff bar lists it.
 //! - [`death`]: `spec/rules/creature-presentation.md` §5.1: which units die and the sequence of a death.
+//! - [`highlight`]: `spec/rules/unit-highlight.md` §4: the flash on a unit that is hit and the pulse on one that can
+//!   be used.
 //! - [`item`]: `spec/rules/item-data.md` §6: an item's stats from its level, stat and budget rows and slot.
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
@@ -34,6 +36,7 @@ pub mod creature;
 pub mod death;
 pub mod faction;
 pub mod formula;
+pub mod highlight;
 pub mod item;
 pub mod locomotion;
 pub mod missile;

@@ -70,6 +70,8 @@ The renderer can be checked without anyone looking at the screen:
   digits, casting from the action bar (with a server).
   `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and mesh at the player over and over
   (`height` metres above its feet, 1.5 by default), to capture them.
+  `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
+  player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
   name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.

@@ -21,6 +21,7 @@ mod env_map;
 mod frame_profile;
 mod graphics;
 mod headless;
+mod highlight;
 mod ingame_ui;
 mod loader;
 mod lua_host;
