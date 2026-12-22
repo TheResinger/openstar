@@ -14,7 +14,8 @@
 //! a state per quest category (`Quest2.questCategoryId`, 1 for none), and its own state is the highest category
 //! state below 3, or 3 when every category is complete. The manager keeps a list per episode state; an episode
 //! whose state changes moves to the end of its new state's list and `EpisodeStateChanged` fires. The active list
-//! (state 2, `mgr + 0x38`) is what `GetTrackedEpisodes` walks.
+//! (state 2, `mgr + 0x38`) is what `GetTrackedEpisodes` walks. 0x025E CharacterInitialize computes every episode
+//! first (`FUN_140724100`), so one the character has not touched reads 0, not complete.
 //!
 //! Quest categories (`QuestCategory.tbl`, the manager's list at `mgr + 0x58` and map at `mgr + 0x68`): at startup
 //! each `EpisodeQuest` row whose quest exists adds its episode once to the category of its quest
@@ -841,6 +842,18 @@ impl Units {
             }
         }
         self.recompute_quest_episodes(quest);
+    }
+
+    /// `FUN_140724100`, which 0x025E CharacterInitialize (`FUN_1403b5f80`) runs: empties the state 1..3 lists and
+    /// recomputes every episode, listing none again. An episode with a required quest the character has not started
+    /// reads 0 afterwards, not the 3 of one that was never computed.
+    pub(crate) fn rebuild_episodes(&self) {
+        let mut log = self.quest_log.borrow_mut();
+        log.state_lists.iter_mut().skip(1).for_each(Vec::clear);
+        let episodes: Vec<u32> = log.episode_quests.keys().copied().collect();
+        for episode in episodes {
+            recompute_episode(&self.quest_data, &mut log, episode);
+        }
     }
 
     /// `FUN_140553410`: for each of the quest's episodes in ID order, `FUN_140724340` recomputes it and, when its

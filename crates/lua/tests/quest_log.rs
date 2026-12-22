@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive, QuestState,
+    AnyMessage, CharacterInitialize, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive, QuestState,
 };
 use openstar_lua::quest_log::{EpisodeQuestRow, EpisodeText, QuestCategoryRow, QuestData, QuestObjectiveRow, QuestRow, QuestText};
 use openstar_lua::{EpisodeLib, LuaRuntime, QuestLogLib, Units};
@@ -105,6 +105,19 @@ fn init(units: &Units, completed: &[(u16, bool)], inactive: &[(u16, u8)], act: V
 
 fn state(units: &Units, quest_id: u16, state: u32) {
     units.apply(&AnyMessage::QuestState(QuestState { quest_id, state, dynamic_objective_id: 0 }));
+}
+
+#[test]
+fn character_initialize_computes_every_episode() {
+    let (rt, units) = runtime();
+    // Never computed: no category states, which reads complete.
+    assert_eq!(units.episode_state(5), 3);
+    units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize::default()));
+    // Required quests not started: 0.
+    assert_eq!([units.episode_state(5), units.episode_state(6)], [0, 0]);
+    init(&units, &[(101, false)], &[], vec![active(100, 1, 0x2), active(102, 2, 0x2)]);
+    assert_eq!([units.episode_state(5), units.episode_state(6)], [2, 2]);
+    assert_eq!(log(&rt), "5:0>2 6:0>2 init");
 }
 
 #[test]
