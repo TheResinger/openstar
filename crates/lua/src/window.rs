@@ -3822,7 +3822,12 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             ui(lua)?.warn_once(&format!("{class}:GetDisplayWidth"));
             return Ok(None);
         };
-        let spacer = ui(lua)?.res.borrow_mut().fonts.measure(" ", &font).0 as i64 + 1;
+        let spacer = {
+            let ui = ui(lua)?;
+            let mut res = ui.res.borrow_mut();
+            let def = res.fonts.table.resolve(&font);
+            res.fonts.space_width(&def) as i64 + 1
+        };
         let mut width = 0;
         for (i, slot) in cash.slots.iter().enumerate() {
             if i > 0 && slot.amount == 0 {

@@ -158,6 +158,10 @@ pub(crate) fn load_ui_resources(fs: &Arc<FileSystem>, log_line: &mut dyn FnMut(S
     let files = VfsFiles(Arc::clone(fs));
     let font_fs = Arc::clone(fs);
     let mut res = UiResources::load(&files, move |file| {
+        if file == openstar_lua::openstar_ui::font::COURIER_FILE {
+            let windows = std::env::var_os("WINDIR")?;
+            return std::fs::read(std::path::Path::new(&windows).join("Fonts").join(file)).ok();
+        }
         read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
     });
     match load_strings(fs) {

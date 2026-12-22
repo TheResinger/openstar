@@ -222,6 +222,8 @@ pub struct Window {
     pub text: String,
     pub font: String,
     pub text_color: Color,
+    /// `WindowTextXMargin` and `WindowTextYMargin`: a plain window's text's inset on each side.
+    pub text_margin: (f32, f32),
     pub bg_color: Color,
     pub sprite: String,
     pub draw_sprite: bool,
@@ -363,6 +365,7 @@ impl Window {
             text: String::new(),
             font: "Default".into(),
             text_color: Color::WHITE,
+            text_margin: (0.0, 0.0),
             bg_color: Color::WHITE,
             sprite: String::new(),
             draw_sprite: false,
@@ -1724,6 +1727,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     };
     w.font = a("Font").filter(|f| !f.is_empty()).unwrap_or("Default").to_owned();
     w.text_color = color("TextColor").unwrap_or(Color::WHITE);
+    w.text_margin = (num("WindowTextXMargin"), num("WindowTextYMargin"));
     w.bg_color = color("BGColor").unwrap_or(Color::WHITE);
     w.sprite = a("Sprite").unwrap_or("").to_owned();
     // FUN_1400f6b10 sets a flag only from an attribute that is there, so a window without `Picture` draws no sprite.
