@@ -280,6 +280,8 @@ pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rec
 pub struct SpriteLibrary {
     /// Lower-case sheet name → its index in `order`.
     sheets: HashMap<String, usize>,
+    /// The `CRB_` sheets' indices by their lower-case name without the `CRB_` ([`get`](Self::get)).
+    crb_sheets: HashMap<String, usize>,
     /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded: a bare name is
     /// looked up in this order, the first sheet that has it winning (FUN_140106d70 walks the sheet list so for a
     /// composite's layers).
@@ -294,7 +296,11 @@ impl SpriteLibrary {
     /// Sheet `sheet`'s sprites, a new sheet added after the others.
     fn sheet_mut(&mut self, sheet: &str) -> &mut HashMap<String, Arc<Sprite>> {
         let next = self.order.len();
-        let i = *self.sheets.entry(sheet.to_ascii_lowercase()).or_insert(next);
+        let key = sheet.to_ascii_lowercase();
+        if let Some(plain) = key.strip_prefix("crb_") {
+            self.crb_sheets.entry(plain.to_owned()).or_insert(next);
+        }
+        let i = *self.sheets.entry(key).or_insert(next);
         if i == next {
             self.order.push(HashMap::new());
         }
@@ -500,6 +506,12 @@ impl SpriteLibrary {
     /// `Basekit3:btnHolo_Check`, and no `Basekit3` sheet exists). A bare name
     /// is searched in every sheet in load order, the first that has it
     /// winning (**PROVISIONAL**: the client's sheet order is not confirmed).
+    ///
+    /// A sprite both `Sheet` and `CRB_Sheet` have is the `CRB_` sheet's. The stock data has one such pair,
+    /// `ChatLogSprites` and `CRB_ChatLogSprites`, with nine names in common: the forms write
+    /// `ChatLogSprites:sprChatBackground` for the dark glass over the Primal Matrix, and the real client draws the
+    /// `CRB_` sheet's (15, 19, 19 at its edges), where the older sheet's is an opaque teal. **PROVISIONAL**: how
+    /// `FUN_140108e80` comes to the newer sheet is not read.
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
         if full.is_empty() {
@@ -510,11 +522,11 @@ impl SpriteLibrary {
             self.order.iter().find_map(|m| m.get(&key).cloned())
         };
         match full.split_once(':') {
-            Some((sheet, name)) => self
-                .sheets
-                .get(&sheet.to_ascii_lowercase())
-                .and_then(|&i| self.order[i].get(&name.to_ascii_lowercase()).cloned())
-                .or_else(|| bare(name)),
+            Some((sheet, name)) => {
+                let (sheet, key) = (sheet.to_ascii_lowercase(), name.to_ascii_lowercase());
+                let within = |sheets: &HashMap<String, usize>| self.order[*sheets.get(&sheet)?].get(&key).cloned();
+                within(&self.crb_sheets).or_else(|| within(&self.sheets)).or_else(|| bare(name))
+            }
             None => bare(full),
         }
     }
@@ -671,6 +683,26 @@ mod tests {
         // An unknown sheet falls back to the bare name (FUN_140108e80).
         assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
         assert!(lib.get("PreGame:NoSuchSprite").is_none());
+    }
+
+    #[test]
+    fn a_crb_sheet_s_sprite_stands_for_its_older_twin_s() {
+        let mut lib = SpriteLibrary::new();
+        let frame = |texture: &str| {
+            format!(r#"<Frame Texture="{texture}" x0="0" x1="4" x2="4" x3="4" x4="4" x5="4" y0="0" y1="4" y2="4" y3="4" y4="4" y5="4"/>"#)
+        };
+        let old = format!(
+            r#"<Sprites><Sprite Name="Back">{}</Sprite><Sprite Name="Blue">{}</Sprite></Sprites>"#,
+            frame("old.tex"),
+            frame("blue.tex")
+        );
+        let new = format!(r#"<Sprites><Sprite Name="Back">{}</Sprite></Sprites>"#, frame("new.tex"));
+        lib.load_sheet("ChatLogSprites", &old, &ColorTable::default()).unwrap();
+        lib.load_sheet("CRB_ChatLogSprites", &new, &ColorTable::default()).unwrap();
+        let texture = |name: &str| lib.first_frame(name).unwrap().texture.to_string();
+        assert_eq!(texture("ChatLogSprites:Back"), "new.tex");
+        assert_eq!(texture("CRB_ChatLogSprites:Back"), "new.tex");
+        assert_eq!(texture("ChatLogSprites:Blue"), "blue.tex", "only the older sheet has it");
     }
 
     #[test]

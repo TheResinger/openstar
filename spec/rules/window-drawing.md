@@ -134,3 +134,7 @@ far they are raised. All three show in the real client `[capture]`:
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.
 - `NewWindowDepth` has values above 1 in 23 places, taken as set.
+- A sprite named `Sheet:Name` that both the sheets `Sheet` and `CRB_Sheet` have is taken from `CRB_Sheet`. The stock
+  data has one such pair, `ChatLogSprites` and `CRB_ChatLogSprites`, with nine names in common. The Primal Matrix's
+  overlays name `ChatLogSprites:sprChatBackground`, and the real client shows the `CRB_` sheet's dark glass there and not
+  the older sheet's opaque teal `[capture]`. How `FUN_140108e80` finds it is not read.
