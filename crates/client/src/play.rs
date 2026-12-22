@@ -383,6 +383,8 @@ pub struct WorldSession {
     replay_jump_start: bool,
     /// The figure's horizontal velocity: brought to the move on the ground, carried and steered in the air.
     velocity: Vec3,
+    /// The velocity of a slide down ground too steep to stand on, along that ground; `None` when not sliding.
+    slide: Option<Vec3>,
     /// The velocity the move steers toward (controller state `+0x50`, sent as `SetMove`), whether a move key is
     /// held, and how long the figure has been off the ground (state `+0x8c`).
     move_target: Vec3,
@@ -600,7 +602,7 @@ impl WorldSession {
             areas: HashMap::new(),
             collision: CollisionWorld::default(),
             mover: Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT),
-            body: Body { position, fall_speed: 0.0, grounded: true },
+            body: Body { position, grounded: true, ..Default::default() },
             models: VecDeque::new(),
             models_uploaded: 0,
             figures: VecDeque::new(),
@@ -647,6 +649,7 @@ impl WorldSession {
             double_jumped: false,
             replay_jump_start: false,
             velocity: Vec3::ZERO,
+            slide: None,
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
@@ -899,7 +902,7 @@ impl WorldSession {
                 if let Some(p) = last_position(&c.commands) {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
-                    self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
+                    self.body = Body { position: self.position, grounded: true, ..Default::default() };
                     self.sent = None;
                     self.snap_next = true;
                 }
@@ -1446,8 +1449,11 @@ impl WorldSession {
         // rise as well.
         let was_grounded = self.body.grounded;
         let target = dir * speed;
-        if was_grounded {
-            self.velocity = ground_velocity(self.velocity, target, dt);
+        let sliding = self.body.sliding;
+        if sliding {
+            // The slide has its own velocity; it starts from what the figure had, laid along the ground.
+        } else if was_grounded {
+            self.velocity = slope_velocity(self.velocity, target, self.body.ground, dt);
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
             self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
@@ -1455,10 +1461,38 @@ impl WorldSession {
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
             let before = self.body.position;
-            self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+            if sliding {
+                // It starts with the velocity the figure had along the ground it came off, less what points into
+                // the face; from a fall, with the fall's.
+                let (n, g) = (self.body.slope, self.body.ground);
+                let rise = if g.y > 1e-3 { -(g.x * self.velocity.x + g.z * self.velocity.z) / g.y } else { 0.0 };
+                let had = self.velocity + Vec3::Y * (rise + self.body.fall_speed);
+                let mut slide = self.slide.unwrap_or(had - n * had.dot(n));
+                self.mover.slide(&mut self.body, &mut slide, target, dt, &triangles);
+                // Where the slide ends the figure walks or falls on with the speed it had.
+                self.velocity = Vec3::new(slide.x, 0.0, slide.z);
+                self.slide = self.body.sliding.then_some(slide);
+            } else {
+                self.slide = None;
+                self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+            }
+            log::trace!(target: "move", "walk at {:.2?} v {:.2?} ground {:.2?} grounded {} sliding {}", self.body.position, self.velocity, self.body.ground, self.body.grounded, self.body.sliding);
+            if sliding != self.body.sliding || sliding {
+                log::debug!(
+                    target: "move",
+                    "slide {} -> {} at {:.2?} slope {:.2?} speed {:.2} velocity {:.2?} grounded {}",
+                    sliding,
+                    self.body.sliding,
+                    self.body.position,
+                    self.body.slope,
+                    self.slide.map_or(0.0, |v| v.length()),
+                    self.velocity,
+                    self.body.grounded
+                );
+            }
             self.position = self.body.position;
             // A wall the figure meets takes the speed it stops.
-            if dt > 0.0 {
+            if dt > 0.0 && !sliding && !self.body.sliding {
                 let moved = (self.body.position - before) / dt;
                 for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
                     if v.abs() > m.abs() {
@@ -1630,13 +1664,49 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
     (4.0 * h / airtime, airtime)
 }
 
-/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded): the
-/// controller asks for `(target - v) * 10` (`DAT_140c54a08`), so the velocity closes 63% of the gap in a tenth of
-/// a second and 95% in three, a stop as quickly; the client has no other ramp (`spec/rules/key-bindings.md` §6.7).
-/// **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover, and the friction
-/// terms (`+0x110` / `+0x114`) are not applied.
+/// The ground's static friction (controller `+0x110`): the tangent of `FUN_1403a25c0`'s 50 degrees
+/// (`0x140c44760`), times `min(1, prop[110])` and one over the normalised gravity, both taken as 1. The sliding
+/// one (`+0x114`, the lesser of it and tan 45 degrees) takes over on a slope too steep to hold: the mover's part
+/// (`collision::Mover`).
+const GROUND_FRICTION: f32 = 1.191_753_6;
+
+/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded,
+/// `spec/rules/key-bindings.md` §6.7). The controller asks for `(target - v) * 10` (`DAT_140c54a08`), but the
+/// ground only gives so much grip: what that asks beyond the drag's own pull (`-0.25 v`) is cut to the friction
+/// times the acceleration into the ground, `tan 50° * 32` = 38 m/s² on the level. So a small change closes 63% of
+/// its gap in a tenth of a second, while a start, a stop or a swap of strafes is a steady 38 m/s² for most of
+/// its way: 12 m/s takes a third of a second to reach or to lose, and swapping sides at that speed slides for
+/// over half a second. **PROVISIONAL**: level ground (on a slope the move is laid along the ground and gravity
+/// pulls along it too, left to the mover), and stepped in 4 ms pieces where the client's own sub-steps
+/// (`FUN_1407ba850`, up to 64 a frame) were not read.
+#[cfg(test)]
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
-    v + (target - v) * (GROUND_RATE * dt).min(1.0)
+    slope_velocity(v, target, Vec3::Y, dt)
+}
+
+/// [`ground_velocity`] on ground with the normal `n`. The controller works along the ground: the move is laid
+/// along it at its full speed (`FUN_1407b8e80`), gravity pulls along it as well as into it, and the grip is the
+/// friction times the push into the ground only, `tan 50° g cos`. So uphill the figure gains speed more slowly the
+/// steeper the ground (nothing at 50°), downhill faster, and what it covers across the map shrinks with the
+/// slope. `v` and the result are the horizontal part of the velocity along the ground.
+fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
+    const STEP: f32 = 0.004;
+    let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };
+    // The vector along the ground over a horizontal one, and the part of any vector along the ground.
+    let lift = |h: Vec3| Vec3::new(h.x, -(n.x * h.x + n.z * h.z) / n.y, h.z);
+    let along = |a: Vec3| a - n * a.dot(n);
+    let wanted = lift(Vec3::new(target.x, 0.0, target.z)).normalize_or_zero() * target.length();
+    let gravity = Vec3::NEG_Y * GRAVITY;
+    let grip = GROUND_FRICTION * (gravity - along(gravity)).length();
+    let (mut u, mut left) = (lift(Vec3::new(v.x, 0.0, v.z)), dt.max(0.0));
+    while left > 0.0 {
+        let h = left.min(STEP);
+        let pull = along(gravity) - AIR_DRAG * u;
+        let asked = (wanted - u) * GROUND_RATE;
+        u += (pull + (asked - pull).clamp_length_max(grip)) * h;
+        left -= h;
+    }
+    Vec3::new(u.x, 0.0, u.z)
 }
 
 /// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
@@ -1890,19 +1960,64 @@ mod tests {
         for _ in 0..6 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        // A tenth of a second in: about 63% of the way (`1 - 1/e`; a little more in whole frames), not there.
-        assert!(v.z < -8.0 * 0.63 && v.z > -8.0 * 0.70, "{v}");
-        // Three tenths in: 95%. A stop ramps down the same way.
+        // A tenth of a second in the grip still limits it: 38 m/s² gives 3.8 m/s, not the 63% of a free ease.
+        assert!((v.z + 3.8).abs() < 0.15, "{v}");
+        // Three tenths in it is nearly there, easing in over the last of the gap.
         for _ in 0..12 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        assert!(v.z < -8.0 * 0.95 && v.z > -8.0, "{v}");
+        assert!(v.z < -8.0 * 0.90 && v.z > -8.0, "{v}");
+        // A stop loses speed at the same steady rate.
+        let mut v = target;
         for _ in 0..6 {
             v = ground_velocity(v, Vec3::ZERO, 1.0 / 60.0);
         }
-        assert!(v.z < -8.0 * 0.30 && v.z > -8.0 * 0.37, "{v}");
-        // A long frame does not overshoot.
-        assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
+        assert!((v.z + 8.0 - 3.8).abs() < 0.25, "{v}");
+        // A small correction is not limited: 63% of the gap in a tenth of a second.
+        let mut v = Vec3::new(0.0, 0.0, -7.0);
+        for _ in 0..6 {
+            v = ground_velocity(v, target, 1.0 / 60.0);
+        }
+        assert!(v.z < -7.6 && v.z > -7.7, "{v}");
+    }
+
+    #[test]
+    fn a_slope_gives_less_grip_uphill_and_none_at_fifty_degrees() {
+        let up = |degrees: f32, seconds: f32| {
+            // Ground rising along +x at `degrees`: its normal leans back toward -x.
+            let (s, c) = degrees.to_radians().sin_cos();
+            let (n, mut v) = (Vec3::new(-s, c, 0.0), Vec3::ZERO);
+            for _ in 0..(seconds * 60.0) as u32 {
+                v = slope_velocity(v, Vec3::new(12.0, 0.0, 0.0), n, 1.0 / 60.0);
+            }
+            v.x
+        };
+        // Level: the full run. 30 degrees: it gets to the run along the ground, 12 cos 30 across the map, more
+        // slowly. 45 degrees: 4 m/s² of grip left over the pull. 50 degrees: none.
+        assert!(up(0.0, 1.0) > 11.8);
+        assert!((up(30.0, 2.0) - 12.0 * 0.866).abs() < 0.3, "{}", up(30.0, 2.0));
+        assert!(up(30.0, 0.25) < up(0.0, 0.25) * 0.6);
+        let slow = up(45.0, 1.0);
+        assert!(slow > 2.0 && slow < 3.6, "{slow}");
+        assert!(up(50.0, 1.0).abs() < 0.2, "{}", up(50.0, 1.0));
+    }
+
+    #[test]
+    fn swapping_strafes_at_a_sprint_slides() {
+        // Strafing left at 12 m/s, then right: the figure is still going left a quarter of a second later, and
+        // the result does not depend on the frame rate.
+        let (left, right) = (Vec3::new(-12.0, 0.0, 0.0), Vec3::new(12.0, 0.0, 0.0));
+        let run = |fps: f32, seconds: f32| {
+            let mut v = left;
+            for _ in 0..(seconds * fps).round() as u32 {
+                v = ground_velocity(v, right, 1.0 / fps);
+            }
+            v.x
+        };
+        assert!(run(60.0, 0.25) < -2.0, "{}", run(60.0, 0.25));
+        assert!(run(60.0, 0.6) > 9.0 && run(60.0, 0.6) < 12.0, "{}", run(60.0, 0.6));
+        assert!(run(60.0, 1.0) > 11.8);
+        assert!((run(60.0, 0.5) - run(144.0, 0.5)).abs() < 0.2);
     }
 
     #[test]

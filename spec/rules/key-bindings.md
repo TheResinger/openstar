@@ -462,10 +462,32 @@ flags into a move `[code]`:
   without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well.
 - **On the ground** (`FUN_1407ba940`, decompiled lines `403..545`) the move (`+0x70`) is laid along the ground
   (`FUN_1407b89b0`, or the slide `FUN_1407b8e80` gives it against a slope) and the acceleration is
-  `(that − v) * DAT_140c54a08` (10); the rest of the acceleration, laid along the ground, is cut by a share of
-  what the ground takes of it (`+0x110` / `+0x114`, **PROVISIONAL**: read as friction). There is no
-  other ramp and no separate braking: the velocity closes 63% of the gap to the move in 0.1 s and 95% in 0.3 s,
-  starting, stopping and changing direction alike. `FUN_1407ba850` steps it in up to 64 sub-steps a frame
+  `D = (that − v) * DAT_140c54a08` (10). The ground's grip limits it. With `A` the acceleration the function
+  had so far (the drag `(target − v) * k` toward the parameters' target velocity, 0 on land, with `k` 0.25, plus
+  gravity), `T = P(A) − P(D)` along the ground and `N` the part of `A − P(D)` into it, the result is
+  `D + N + T * max(|T| − μ |N|, 0) / |T|`: along the ground the acceleration is the drag's plus what `D` asks
+  beyond it, cut to `μ |N|` `[code]`. `μ` is `+0x110` while holding and `+0x114` once sliding (`+0xb4`, set when
+  the pull along the ground alone exceeds `+0x110 * |N|`). `FUN_1403a25c0` fills both (`0x1403a5395..0x1403a5403`):
+  `+0x110 = tan(50°)` (`0x140c44760`) and `+0x114 = min(+0x110, tan(45°))` (`0x140c447c0`), each times
+  `min(c, prop[110])` (`c` 1, or `0x140c44820`'s value when unit `+0x1778` has bit 7) and one over the
+  normalised gravity (`[rsp + 0x40]`, 1 at gravity 32) `[code]`. On the level `|N|` is gravity, so the grip is
+  `1.19 * 32` = 38 m/s²: a change of under 3.8 m/s closes 63% of its gap in 0.1 s, a larger one is a steady
+  38 m/s² for most of its way. Reaching or losing a 12 m/s run takes a third of a second, and swapping strafes
+  at that speed slides for over half a second. There is no other ramp and no separate braking.
+  **Steep ground.** The same test decides what holds: with `P(A)` the pull along the ground and `N` the push
+  into it, the shape starts to slide when `|P(A)| > +0x110 * |N|`, which for gravity alone is ground steeper than
+  50°, and once sliding (`+0xb4`) it goes on while `|P(A)| > +0x114 * |N|`, steeper than 45° `[code]`. So a slide
+  that begins on a 55° face carries on across 47° ground that a walker could stand on. While it slides the
+  friction is the kinetic one, so along the slope it gathers `g (sin − cos)`: 11.7 m/s² on 60°, against 27.7
+  with no friction. The friction still points toward the wanted velocity, so the keys steer a slide but cannot
+  hold it. Running into such a face does not stop the shape: the face becomes its ground and what speed it has
+  along it carries it up, losing `g (sin − cos)` a second with the keys held (7.8 m/s² on 55°), so a run crests a
+  short steep bank that a walk from its foot cannot. On ground that holds, the same rule leaves less grip uphill
+  (`tan 50° g cos − g sin`, nothing at 50°) and more downhill, and the move is laid along the ground at its full
+  speed, so the figure covers less of the map on a slope. `+0xb4` is cleared off the ground. `FUN_1407ba0d0` (the step up, which also refuses a step that would
+  land on ground that slides) and the first block of the ground branch (the vector at `+0x80`) were not worked
+  through.
+  `FUN_1407ba850` steps it in up to 64 sub-steps a frame
   (`FUN_1407bb5f0`, not read). The directions' weights (`+0x78fc..+0x7908`) are not ramped in `FUN_1403a25c0`.
   The player's own shown position is the raw one: the easing of `FUN_140783690` is skipped for the controlled
   unit (`+0xd54`, [`locomotion.md`](locomotion.md) §1.1) `[code]`.
