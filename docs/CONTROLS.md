@@ -39,8 +39,8 @@ The chain from a physical key to an input action follows the client and uses the
      [play.rs](../crates/client/src/play.rs). The movement follows the client's update (`FUN_1403a25c0`, §6.7):
      - the player walks at 3 m/s and runs at 8 m/s, or 4 m/s backwards;
      - ToggleAutoRun (40) runs forward until MoveForward or MoveBackward goes down;
-     - ToggleWalk (39) steps `player.moveSpeed` from run to walk to sprint, as game command 6 does (sprint runs, as
-       the sprint spell is not cast yet). The value is reported to the server (0x063B) after each 0x00F1 and when
+     - ToggleWalk (39) steps `player.moveSpeed` from run to walk to sprint, as game command 6 does (sprinting is the
+       server's spell, below). The value is reported to the server (0x063B) after each 0x00F1 and when
        it changes. That report is what the out-of-combat sprint hangs on: told the default 2, the test server
        casts a spell on the player that raises the Move Speed Multiplier to 1.5 (seen 2026-12-22), so a run is
        12 m/s, as it is for a real client's character. SprintModifier (33) held while moving in combat, or with `player.moveSpeed` 1 out of it, tells the server the
@@ -52,7 +52,9 @@ The chain from a physical key to an input action follows the client and uses the
      - A second Jump within 1.35 air times of the first jumps again, once: a quarter of the speed still rising plus
        the launch, or the launch alone when falling. The figure plays `Default_DoubleJump_Start` (5472).
      - Moving, the figure faces the camera's direction, on the ground and in the air, as the client's unit does.
-     - On the ground the speed reaches the move within about a tenth of a second. In the air the figure keeps its
+     - On the ground the move follows the client's controller (`FUN_1407ba940`): the friction limits how fast the
+       speed changes, so a 12 m/s run takes about a third of a second to reach or lose. Ground steeper than 50° slides,
+       and a run carries up a short bank. In the air the figure keeps its
        velocity: the move steers it and ramps it up, and a light drag (0.25 /s) slows it.
    - Escape (7) follows `FUN_1404d8a90` ([escape.rs](../crates/lua/src/escape.rs), spec §6.8). A focused edit box
      keeps the key. Otherwise every shown escapable window closes, cancelling an open trade. Failing that, the

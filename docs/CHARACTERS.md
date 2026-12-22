@@ -243,9 +243,6 @@ bind pose (sequence 150 is not played) and are never drawn in hand yet.
 - **Normal atlas is built but not sampled.** `SkinAtlas.normal` (slot 2) is
   composited, but the scene shader is a single-texture Lambert lit from vertex
   normals; wire a second binding when it gains normal mapping.
-- **Submesh gating (`modelMeshId00..03` / `anatomy_id`).** We draw ALL base-body
-  submeshes (36 for Human M); the variant groups overlap but read acceptably.
-  `m3::Submesh::anatomy_id` is the `ModelMesh` id to gate on — not yet applied.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
 

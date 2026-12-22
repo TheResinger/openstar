@@ -336,8 +336,8 @@ All of it is listed in `docs/lua_api_catalogue.md`.
    libraries (FUN_1405271c0, FUN_1405379e0) and `AccountItemLib`'s extra enums
    are not built. With the client's console variables (`cvars.rs`, below)
    Options.lua loads and opens without errors. **Not yet**: the exit manager
-   (camp, exit), the store and Fortunes; nothing acts on the video, sound and
-   control settings it changes. Its pages stack their panels with named
+   (camp, exit) and Fortunes. `docs/OPTIONS_SETTINGS.md` says which of the
+   settings it changes act on the game. Its pages stack their panels with named
    anchors (`openstar-ui` `tree.rs`, `parse_anchor_point`), as most stock forms
    do.
 

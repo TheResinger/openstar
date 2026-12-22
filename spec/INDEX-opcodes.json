@@ -1,24 +1,24 @@
 {
   "summary": {
-    "generated_at": "2026-12-13",
+    "generated_at": "2026-12-22",
     "total_opcodes": 1135,
     "registry_opcodes": 1132,
-    "reversed_total": 954,
-    "reversed_pct": 84.0,
+    "reversed_total": 970,
+    "reversed_pct": 85.5,
     "status_counts": {
-      "unreversed": 181,
-      "derived": 689,
+      "unreversed": 165,
+      "derived": 705,
       "verified": 260,
       "partial": 1,
       "complete": 4
     },
-    "zero_unknown_fields": 860,
-    "with_unknown_fields": 94,
-    "unreversed_total": 181,
-    "unreversed_with_world_or_lua_leads": 83,
-    "unreversed_other": 98,
+    "zero_unknown_fields": 873,
+    "with_unknown_fields": 97,
+    "unreversed_total": 165,
+    "unreversed_with_world_or_lua_leads": 70,
+    "unreversed_other": 95,
     "topic_docs_count": 20,
-    "rules_docs_count": 33,
+    "rules_docs_count": 60,
     "lua_bindings": {
       "total_bindings": 3492,
       "distinct_names": 2898,
@@ -11821,10 +11821,10 @@
     {
       "opcode": 1081,
       "opcode_hex": "0x0439",
-      "spec_name": "",
+      "spec_name": "GroupMentorAreaDialogClosed",
       "direction": "C2S",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 24,
       "size_fn": "FUN_140083310",
@@ -11837,11 +11837,11 @@
       "lua_bindings": [
         "CloseMentoringAOIDialog(1)"
       ],
-      "spec_file": "",
+      "spec_file": "protocol/0x0439-GroupMentorAreaDialogClosed.md",
       "topic_docs": [
         "protocol/_GROUPS.md"
       ],
-      "provenance_next_step": "Decompile write=FUN_140083320, size=FUN_140083310; caller FUN_1406052d0 (Lua: CloseMentoringAOIDialog(1))"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1082,
@@ -12233,11 +12233,11 @@
     {
       "opcode": 1116,
       "opcode_hex": "0x045C",
-      "spec_name": "",
+      "spec_name": "GroupSetMemberOrder",
       "direction": "C2S",
-      "spec_status": "unreversed",
-      "date": "",
-      "unknown_fields": 0,
+      "spec_status": "derived",
+      "date": "2026-12-16",
+      "unknown_fields": 1,
       "struct_size": 32,
       "size_fn": "FUN_140083180",
       "write_fn": "FUN_140083190",
@@ -12249,11 +12249,11 @@
       "lua_bindings": [
         "SetOrder(1)"
       ],
-      "spec_file": "",
+      "spec_file": "protocol/0x045C-GroupSetMemberOrder.md",
       "topic_docs": [
         "protocol/_GROUPS.md"
       ],
-      "provenance_next_step": "Decompile write=FUN_140083190, size=FUN_140083180; caller FUN_140601f00 (Lua: SetOrder(1))"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1118,
@@ -12378,10 +12378,10 @@
     {
       "opcode": 1123,
       "opcode_hex": "0x0463",
-      "spec_name": "",
+      "spec_name": "GroupSwapMemberOrder",
       "direction": "C2S",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-16",
       "unknown_fields": 0,
       "struct_size": 40,
       "size_fn": "FUN_140083090",
@@ -12394,11 +12394,11 @@
       "lua_bindings": [
         "SwapOrder(1)"
       ],
-      "spec_file": "",
+      "spec_file": "protocol/0x0463-GroupSwapMemberOrder.md",
       "topic_docs": [
         "protocol/_GROUPS.md"
       ],
-      "provenance_next_step": "Decompile write=FUN_1400830a0, size=FUN_140083090; caller FUN_140601df0 (Lua: SwapOrder(1))"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1126,
@@ -28509,6 +28509,503 @@
         2247,
         2362
       ]
+    },
+    {
+      "file": "rules/camera.md",
+      "title": "The Player's Camera in the World",
+      "status": "derived",
+      "lines": 131,
+      "client_functions_count": 14,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/generic-unlocks.md",
+      "title": "Generic Unlocks",
+      "status": "derived",
+      "lines": 111,
+      "client_functions_count": 19,
+      "tables": [
+        "GenericUnlockEntry.tbl",
+        "GenericUnlockSet.tbl",
+        "Item2.tbl"
+      ],
+      "opcodes": [
+        1024,
+        2433,
+        2434,
+        2435,
+        2436,
+        2437
+      ]
+    },
+    {
+      "file": "rules/interaction.md",
+      "title": "Interacting with units: the activation table, the interact target and what an activation sends",
+      "status": "derived",
+      "lines": 256,
+      "client_functions_count": 40,
+      "tables": [],
+      "opcodes": [
+        151,
+        152,
+        179,
+        228,
+        259,
+        335,
+        855,
+        1327,
+        2026,
+        2315
+      ]
+    },
+    {
+      "file": "rules/particles.md",
+      "title": "M3 Particle Emitters and Ribbons (file layout)",
+      "status": "partial",
+      "lines": 602,
+      "client_functions_count": 69,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/prerequisites.md",
+      "title": "The Prerequisite Checker and the Level-Up Unlocks That Ask It",
+      "status": "partial",
+      "lines": 108,
+      "client_functions_count": 21,
+      "tables": [
+        "Prerequisite.tbl",
+        "PrerequisiteType.tbl",
+        "LevelUpUnlock.tbl",
+        "SpellLevel.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/store-ui.md",
+      "title": "The In-Game Store's UI Environment",
+      "status": "partial",
+      "lines": 108,
+      "client_functions_count": 19,
+      "tables": [],
+      "opcodes": [
+        2406,
+        2407,
+        2440
+      ]
+    },
+    {
+      "file": "rules/ui-events.md",
+      "title": "Apollo events the client fires for units, items, money, death and loot",
+      "status": "derived",
+      "lines": 156,
+      "client_functions_count": 46,
+      "tables": [],
+      "opcodes": [
+        97,
+        173,
+        178,
+        186,
+        188,
+        189,
+        221,
+        273,
+        284,
+        328,
+        361,
+        374,
+        379,
+        382,
+        383,
+        409,
+        411,
+        416,
+        423,
+        427,
+        428,
+        435,
+        567,
+        606,
+        610,
+        853,
+        860,
+        865,
+        1044,
+        1122,
+        1126,
+        1127,
+        1128,
+        1165,
+        1236,
+        1384,
+        1385,
+        1387,
+        1428,
+        1595,
+        1724,
+        1957,
+        2026,
+        2199,
+        2210,
+        2211,
+        2213,
+        2214,
+        2293,
+        2315,
+        2329,
+        2348,
+        2360,
+        2362
+      ]
+    },
+    {
+      "file": "rules/unit-highlight.md",
+      "title": "The unit under the mouse: the selection model, the outline switch and the models' highlight colours",
+      "status": "partial",
+      "lines": 102,
+      "client_functions_count": 17,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/weather.md",
+      "title": "Weather: the sky files' particulate models",
+      "status": "derived",
+      "lines": 49,
+      "client_functions_count": 3,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/window-fade.md",
+      "title": "Window Opacity Fades and the Auto-Fade Styles",
+      "status": "derived",
+      "lines": 102,
+      "client_functions_count": 15,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/word-filter.md",
+      "title": "Word Filter and the Chat Profanity Filter",
+      "status": "derived",
+      "lines": 99,
+      "client_functions_count": 10,
+      "tables": [
+        "WordFilter.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/action-bar-button.md",
+      "title": "The ActionBarButton's Paint (icon, key and count)",
+      "status": "derived",
+      "lines": 131,
+      "client_functions_count": 13,
+      "tables": [
+        "InputAction.tbl",
+        "Prerequisite.tbl",
+        "PrerequisiteType.tbl",
+        "Spell4.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/audio.md",
+      "title": "Audio (sound banks, media, events, mixing, positions, volumes, the zones' music and ambience, and the units' sounds)",
+      "status": "verified",
+      "lines": 663,
+      "client_functions_count": 117,
+      "tables": [
+        "SoundEvent.tbl",
+        "SoundContext.tbl",
+        "SoundUIContext.tbl",
+        "SoundParameter.tbl",
+        "SoundZoneKit.tbl",
+        "SoundMusicSet.tbl",
+        "SoundStates.tbl",
+        "WorldZone.tbl",
+        "SoundSwitch.tbl",
+        "SoundImpactEvents.tbl",
+        "ModelEventVisualJoin.tbl",
+        "VisualEffect.tbl",
+        "Spell4Visual.tbl",
+        "Creature2.tbl",
+        "UnitRace.tbl",
+        "Race.tbl",
+        "ItemDisplay.tbl",
+        "WorldLayer.tbl",
+        "SoundEnvironment.tbl",
+        "LevelDifferentialAttribute.tbl",
+        "SoundCombatLoop.tbl",
+        "ModelEvent.tbl",
+        "Spell4ClientMissile.tbl"
+      ],
+      "opcodes": [
+        261,
+        2036,
+        2046,
+        2047,
+        2117,
+        2166,
+        2169
+      ]
+    },
+    {
+      "file": "rules/bag-window.md",
+      "title": "The Bag Window (slots, sorting, clicks, drags and item use)",
+      "status": "derived",
+      "lines": 208,
+      "client_functions_count": 39,
+      "tables": [],
+      "opcodes": [
+        182,
+        273,
+        298,
+        329,
+        350,
+        381,
+        386,
+        388,
+        606,
+        1024,
+        1255,
+        1384,
+        1385,
+        2371
+      ]
+    },
+    {
+      "file": "rules/costume-window.md",
+      "title": "The Costume Window (3D models inside windows)",
+      "status": "partial",
+      "lines": 247,
+      "client_functions_count": 49,
+      "tables": [
+        "Creature2.tbl",
+        "Creature2DisplayGroupEntry.tbl",
+        "Creature2DisplayInfo.tbl",
+        "Creature2OutfitGroupEntry.tbl",
+        "DyeColorRamp.tbl",
+        "Item2Type.tbl",
+        "ItemColorSet.tbl",
+        "ItemDisplay.tbl",
+        "ItemSlot.tbl",
+        "ModelAttachment.tbl",
+        "ModelCamera.tbl",
+        "ModelSequence.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/interaction-windows.md",
+      "title": "Interaction Windows and the Event_Cancel* Globals",
+      "status": "derived",
+      "lines": 81,
+      "client_functions_count": 8,
+      "tables": [],
+      "opcodes": [
+        2026
+      ]
+    },
+    {
+      "file": "rules/item-data.md",
+      "title": "The Item library, Game.ItemData and the item record",
+      "status": "derived",
+      "lines": 282,
+      "client_functions_count": 65,
+      "tables": [
+        "Item2.tbl"
+      ],
+      "opcodes": [
+        202,
+        273,
+        328,
+        383,
+        423,
+        606,
+        1385
+      ]
+    },
+    {
+      "file": "rules/key-bindings.md",
+      "title": "Key Bindings and GetKeyBinding",
+      "status": "derived",
+      "lines": 697,
+      "client_functions_count": 138,
+      "tables": [
+        "InputAction.tbl",
+        "InputActionCategory.tbl"
+      ],
+      "opcodes": [
+        154,
+        382,
+        389,
+        399,
+        606,
+        1243,
+        1391,
+        1392,
+        1393,
+        1591,
+        2049,
+        2362
+      ]
+    },
+    {
+      "file": "rules/map-zones.md",
+      "title": "Map Zones, GetCurrentZoneMap, GetZoneMap, Exploration and IsInLocation",
+      "status": "derived",
+      "lines": 239,
+      "client_functions_count": 33,
+      "tables": [
+        "MapZone.tbl",
+        "MapContinent.tbl",
+        "MapZoneHex.tbl",
+        "MapZoneWorldJoin.tbl",
+        "World.tbl",
+        "WorldZone.tbl",
+        "WorldLocation2.tbl"
+      ],
+      "opcodes": [
+        436
+      ]
+    },
+    {
+      "file": "rules/matrix-window.md",
+      "title": "The Matrix Window (the Primal Matrix's hex graph)",
+      "status": "derived",
+      "lines": 267,
+      "client_functions_count": 44,
+      "tables": [
+        "PrimalMatrixNode.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/spell-animation.md",
+      "title": "Spell Animations (VisualEffect types 0 and 5 on casters and targets)",
+      "status": "derived",
+      "lines": 459,
+      "client_functions_count": 69,
+      "tables": [
+        "ModelSequenceByWeapon.tbl",
+        "ModelSequenceByMode.tbl",
+        "VisualEffect.tbl"
+      ],
+      "opcodes": [
+        610,
+        2036,
+        2041,
+        2042,
+        2045,
+        2046,
+        2047
+      ]
+    },
+    {
+      "file": "rules/spell-tooltips.md",
+      "title": "Spell Tooltip Getters (Game.Spell)",
+      "status": "derived",
+      "lines": 302,
+      "client_functions_count": 57,
+      "tables": [
+        "Spell4.tbl",
+        "Spell4Base.tbl",
+        "Spell4TargetMechanics.tbl",
+        "Spell4Thresholds.tbl",
+        "SpellLevel.tbl",
+        "Spell4ServiceTokenCost.tbl",
+        "SpellPhase.tbl"
+      ],
+      "opcodes": [
+        432,
+        2047,
+        2324
+      ]
+    },
+    {
+      "file": "rules/text-formatter.md",
+      "title": "Text Formatter (\"Weasel\" strings)",
+      "status": "derived",
+      "lines": 253,
+      "client_functions_count": 51,
+      "tables": [
+        "Spell4.tbl",
+        "Spell4Base.tbl",
+        "Spell4Effects.tbl",
+        "Spell4AoeTargetConstraints.tbl",
+        "Spell4StackGroup.tbl",
+        "SpellPhase.tbl",
+        "Spell4Thresholds.tbl",
+        "Spell4Modification.tbl",
+        "Spell4EffectModification.tbl",
+        "CCStateAdditionalData.tbl",
+        "GameFormula.tbl",
+        "Quest2.tbl",
+        "Episode.tbl",
+        "Creature2.tbl",
+        "Item2.tbl",
+        "TradeskillSchematic2.tbl",
+        "Achievement.tbl",
+        "Race.tbl",
+        "Class.tbl",
+        "Vital.tbl"
+      ],
+      "opcodes": []
+    },
+    {
+      "file": "rules/text-layout.md",
+      "title": "Text Layout (glyph advances, line breaks and placement)",
+      "status": "derived",
+      "lines": 127,
+      "client_functions_count": 11,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/ui-controls.md",
+      "title": "UI Controls (which button is checked, and the colours of labels, prompts, rows and markup)",
+      "status": "partial",
+      "lines": 78,
+      "client_functions_count": 5,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/ui-tooltips.md",
+      "title": "UI Tooltips (which window's shows, when, where and how it is drawn)",
+      "status": "derived",
+      "lines": 179,
+      "client_functions_count": 48,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/window-drawing.md",
+      "title": "Drawing Windows (sprite pieces, clipping and depth)",
+      "status": "derived",
+      "lines": 166,
+      "client_functions_count": 16,
+      "tables": [],
+      "opcodes": []
+    },
+    {
+      "file": "rules/zone-map-window.md",
+      "title": "The Zone Map Window (what it draws, in which order and from what)",
+      "status": "partial",
+      "lines": 295,
+      "client_functions_count": 46,
+      "tables": [
+        "MapZone.tbl",
+        "MapContinent.tbl",
+        "MapZoneHex.tbl",
+        "MapZonePOI.tbl",
+        "MapZoneSprite.tbl",
+        "MapZoneLevelBand.tbl"
+      ],
+      "opcodes": []
     }
   ],
   "topic_docs": [

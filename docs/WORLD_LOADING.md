@@ -275,7 +275,7 @@ OPENSTAR_CAPTURE=world.ppm openstar
 ```
 
 Checked offline on world 990 (2026-12-13): 11 tiles, 4 230 props, 355 models;
-the props stand on the terrain. Not yet run against the live server.
+the props stand on the terrain. Since run against the test server ("Other units" below).
 
 What is ours, not the client's (**PROVISIONAL**):
 
@@ -290,7 +290,7 @@ What is ours, not the client's (**PROVISIONAL**):
 - The player's figure turns by yaw + π (the model faces +z; checked on
   screen) and collides with the terrain and the props' collision meshes
   (below, "What we build"). Other units are drawn as "Other units" below
-  says; players and humanoid NPCs are not yet.
+  says.
 - Movement sequences (below) blend as the client's do, but play at their
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
@@ -302,8 +302,8 @@ What is ours, not the client's (**PROVISIONAL**):
   world gets what no window took. **PROVISIONAL**: one `DefaultStratum`
   stratum, and the UI stays loaded across world changes.
 - Prop models stay uploaded for the world's life (tiles and placements are
-  freed as they go out of range). Loading is slow (about a minute on a slow
-  laptop), mostly texture decoding, repeated for textures several models share.
+  freed as they go out of range). Each texture is decoded once per world, on up
+  to 8 threads; world 990 loads offline in about 4.5 s (2026-12-20).
 - The models' textures are uploaded once each and shared (`TextureCache` in
   `scene.rs`), as RGBA8 with one level. A copy per model ran out of device
   memory in world 22 (at −3189, −913, −704; 2026-12-20, 12 GiB card):
@@ -361,13 +361,14 @@ inside a Thrasher Fern.
 
 - **Displays.** The display's texture overrides (`assetTexture00..05`) and
   skin FX.
-- **Creature item visuals.** The item displays of creature (non-humanoid)
-  displays.
-- **Weapons and held items.** `Creature2.itemIdDisplayItemRight` and every
-  other weapon or held item: attached models are not built.
+- **Creature item visuals.** Creature displays hold their items' object models;
+  the skin and skinned items of a creature display that names a race are left out.
+- **Weapons and held items.** `Creature2.itemIdDisplayItemRight` and the items'
+  attached models (`attachedModel`).
 - **Bodies.** The player bone sliders.
-- **Movement.** Pitch and roll, and motion between commands (a unit jumps to
-  each new position).
+- **Movement.** Pitch and roll. Units move between commands and along
+  `SetPositionPath` paths (`unit_track.rs`); curved and looping paths are walked
+  as straight one-shot ones, and splines and velocities are not played.
 - **Offsets.** The hover and fly offsets.
 - **Animation.** The drawn weapon (a weapon stays sheathed
   in combat and while its unit casts), and the swim, hover, fly and seated sequences.
@@ -432,8 +433,9 @@ Blending (`scene.rs`, `Animator`):
 A spell plays its sequences on its caster and targets (`spec/rules/spell-animation.md`):
 `cast_anim.rs` turns the spell messages into plays, fitted to each unit's weapon,
 and `scene/actions.rs` plays them over the legs' sequences, bone by bone. Every
-unit, creature or humanoid, has its own pose. The models, beams and sounds of a
-spell are not drawn.
+unit, creature or humanoid, has its own pose. The spell's effect models and their
+particles (`spell_fx.rs`, `particles.rs`), its missiles (`spell_missile.rs`) and its
+sounds (`unit_sound.rs`) play too. Beams and revolvers are not drawn.
 
 `OPENSTAR_WORLD_CAST=<Spell4 id>` casts a spell on the player over and over in an
 offline world (39116, Healing Torrent, has a cast loop and a release), and the log
@@ -692,22 +694,22 @@ props' "has collision" answer.
 
 ## Next steps
 
-1. Run the windowed client in the world against the server. So far the
-   world was checked offline (`OPENSTAR_WORLD`), and the movement messages
-   through the headless client.
-2. Finish the other units ("Other units"): humanoid NPCs and players through
-   the costume route, texture overrides, outfits and
-   movement between commands.
+1. Interact with units: the activation table, the Interact key and what each
+   activation sends (`spec/rules/interaction.md`).
+2. Finish the other units ("Other units"): texture overrides, attached models,
+   the drawn weapon, and the swim, hover, fly and seated sequences.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
-   day from 0x0845 (`Units::time_of_day`).
+   day from 0x0845 (`Units::time_of_day`), sun shadows, fog, and the sky files'
+   weather (`spec/rules/weather.md`).
 5. The loading screen's 3D model (`screenModelPath`) and the client's
    progress and tip textures.
-6. Collision: trace the unit side (the player's box, gravity, the
-   +0x110 / +0x114 slope limits, what the mover is told each frame), hide
+6. Collision: the parts of the ground controller not read yet (the step-up's
+   refusal of ground that slides, the vector at `+0x80`, the factors on the
+   friction), hide
    collision trees with their geosets, and collide with other units.
    The figure keeps its run sequence while
    held against a wall.

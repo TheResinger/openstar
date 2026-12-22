@@ -128,25 +128,23 @@ login planet) to the expected ringed sphere. Each `Vertex` also carries its skin
 scale/translation/rotation tracks, and bind / **inverse-bind** matrices (4×4,
 column-major: translation at linear `[12,13,14]`) plus bind position. A posed
 skinning matrix is `bone_world(pose) · inverse_bind`; in bind pose that is the
-identity, so a character renders undeformed without any skinning. This is the
-data the forthcoming GPU vertex skinning (for 3D character preview) needs;
+identity, so a character renders undeformed without any skinning. The scene's
+GPU vertex skinning uses this data;
 validated against `Mount_Creature_Horse.m3` (83 bones, 48 438/48 438 verts
 skinned). The `vfs_ls` example's `m3:` preview prints a skeleton/skin summary.
 
-At startup the client mounts `data_path` (default: `Patch` next to the exe) and
-decodes the login art: the WildStar **logo** (`UI_Login_Logo.tex`) and the
-holographic **login frame panel** (`TexPieces/UI_CRB_Login_0_0.tex`, the real
-`UI_Login_Frame` sprite). The credential form is laid over the frame panel, with
-the logo near the top. If no data folder is present it falls back to a plain
-panel and still runs. (`.tex` pieces named `<atlas>_<x>_<y>` are atlas *pages*;
-full sprite-rect composition — e.g. the button states in `UI_CRB_Login_474_0` —
-is a later step.)
+At startup the client mounts `data_path` (default: `Patch` next to the exe), and
+exits with an error if no archives mount there. The login form is the game's own:
+the PreGame `Login` addon and the client's `LoginWindow` form
+(`UI/ClientLoginForms.xml`), run by `lua_host.rs`. `.tex` pieces named
+`<atlas>_<x>_<y>` are atlas *pages*, which `openstar-ui`'s sprites put together.
 
 **The 3D login scene** (`crates/client/src/scene.rs`) renders behind the UI: the
 real-time Nexus planet, the same scene the shipped client shows at login
 (`SetMap(1559)` + an animated camera). It is the first slice of the world
-renderer. Vulkan 1.3 dynamic rendering composes it with egui — a depth-tested
-colour+depth pass draws the planet, then egui loads the same colour image on top.
+renderer. Vulkan 1.3 dynamic rendering composes it with the UI: a depth-tested
+colour+depth pass draws the planet, then the UI's draw list (`ui_render.rs`) and egui's
+dev overlays load the same colour image on top.
 The model comes from `vfs::m3`; its submeshes are grouped by material blend into
 three pipelines — opaque base (writes depth), then alpha (clouds) and additive
 (city lights, atmosphere glow) shells (depth-tested, no depth write). Behind it,

@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 868 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 869 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (210/241 built)
+### GameLib  (211/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|

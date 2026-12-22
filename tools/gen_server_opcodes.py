@@ -111,6 +111,82 @@ DONE = {
     0x05F3,  # QueuePartyForMatch (MatchMakingLib.QueueAsGroup)
     0x05F8,  # QueueRandomMatch (MatchMakingLib.Queue)
     0x05F9,  # QueueRandomPartyMatch (MatchMakingLib.QueueAsGroup)
+    # Built by openstar-lua as a ClientRequest and sent by the client's send_request:
+    0x00B1,  # RequestActionSetChanges
+    0x00C5,  # ChallengeActionRequest
+    0x00F0,  # ScanBotDismiss
+    0x0122,  # MailMarkRead
+    0x0125,  # MailTakeAll
+    0x0151,  # RespecAmps
+    0x015F,  # ScanBotAction
+    0x0180,  # ScanBotSummon
+    0x018F,  # P2PTradeCancel
+    0x0191,  # P2PTradeDeclineInvite
+    0x01BA,  # ChatChannelJoinRequest
+    0x01D4,  # ChatWhisperSend
+    0x0255,  # CostumeSaveRequest
+    0x0256,  # SetActiveCostumeIndex
+    0x0269,  # RequestCREDDExchangeInfo
+    0x0356,  # DialogOpened
+    0x035B,  # QuestAccept
+    0x035D,  # QuestComplete
+    0x0360,  # QuestMentioned
+    0x0365,  # QuestRetry
+    0x03A1,  # FriendshipAccountInviteRespond
+    0x03A7,  # FriendshipSetAccountPresenceState
+    0x03AC,  # FriendshipSetPublicNote
+    0x03AF,  # FriendshipAccountRemove
+    0x03B7,  # FriendshipSetAutoResponseMessages
+    0x03BD,  # FriendshipInvitesMarkSeen
+    0x03E0,  # ServerConsoleCommand
+    0x03E6,  # RequestCommodityInfo
+    0x03EC,  # RequestOwnedCommodityOrders
+    0x03ED,  # RequestOwnedItemAuctions
+    0x0406,  # GroupSetFlags
+    0x0408,  # GroupSetMemberFlags
+    0x0411,  # GroupGotoInstance
+    0x0412,  # GroupSetInstanceDifficulty
+    0x041A,  # GroupInviteResponse
+    0x0422,  # GroupJoinRequest
+    0x0428,  # GroupKick
+    0x042B,  # GroupLeave
+    0x0432,  # GroupSetTargetMarker
+    0x0439,  # GroupMentorAreaDialogClosed
+    0x043B,  # GroupCancelMentoring
+    0x043E,  # GroupAcceptMentoring
+    0x0446,  # GroupPromote
+    0x044A,  # GroupReadyCheckStart
+    0x0453,  # GroupRequestResponse
+    0x045C,  # GroupSetMemberOrder
+    0x0463,  # GroupSwapMemberOrder
+    0x0512,  # InviteHousingNeighbor
+    0x0518,  # SetNeighborPermission
+    0x0538,  # SetCommunityPrivacy
+    0x05B2,  # MatchingRoleCheckResponse
+    0x05B4,  # LeaveAllQueues
+    0x05D1,  # MatchVoteKickInitiate
+    0x05D3,  # MatchVoteSurrenderInitiate
+    0x05D5,  # LookForMatchReplacements
+    0x05DA,  # LeaveGame
+    0x0602,  # StopLookingForMatchReplacements
+    0x0606,  # TransferIntoMatch
+    0x0617,  # MatchCastVoteKick
+    0x0624,  # MatchCastVoteSurrender
+    0x068C,  # ScanBotName
+    0x06EE,  # PublicEventCastVote
+    0x078E,  # SetCharacterTitle
+    0x078F,  # ClaimDailyLoginRewards
+    0x079E,  # ClaimPremiumLockboxKey
+    0x07DC,  # RequestItemAuctions
+    0x07ED,  # PetSetFlairInSlot
+    0x0801,  # CancelCast
+    0x082D,  # StorefrontCatalogRequest
+    0x082E,  # StorefrontHistoryRequest
+    0x0831,  # SupportStuck
+    0x084E,  # TradeskillPickTalent
+    0x0857,  # TradeskillLearn
+    0x0858,  # TradeskillResetTalents
+    0x085B,  # RuneInstall
 }
 PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
@@ -118,6 +194,7 @@ PARTIAL = {
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
     0x0943,  # ItemUseRequest: from a bag, without the ground reticle and world-target modes
     0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
+    0x03BF,  # FriendshipGetLocationsRequest: character friends only, no account friends
 }
 
 # Topic groups, first match wins: (title, regex on the spec name).
