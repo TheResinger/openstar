@@ -688,7 +688,10 @@ impl LuaHost {
             let mut tree = self.tree.borrow_mut();
             let resized = tree.screen().width() != width || tree.screen().height() != height;
             tree.set_screen_size(width, height);
-            tree.advance(dt);
+            {
+                let _t = crate::frame_profile::span("  lua: tree advance");
+                tree.advance(dt);
+            }
             if let Some(((x, y), last)) = self.held_mouse.as_mut().filter(|_| self.screen == Screen::InGame) {
                 if last.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0) {
                     tree.mouse_move(*x, *y);
@@ -710,8 +713,14 @@ impl LuaHost {
             if let Some(world) = world {
                 rt.place_world_windows(world, Placing::All);
             }
-            rt.update(dt);
-            rt.dispatch_ui_events();
+            {
+                let _t = crate::frame_profile::span("  lua: update");
+                rt.update(dt);
+            }
+            {
+                let _t = crate::frame_profile::span("  lua: ui events");
+                rt.dispatch_ui_events();
+            }
             // The ones the handlers and timers above bound, before their first frame is drawn.
             if let Some(world) = world {
                 rt.place_world_windows(world, Placing::New);
@@ -755,8 +764,12 @@ impl LuaHost {
         }
         let mut res = self.res.borrow_mut();
         let mut tree = self.tree.borrow_mut();
-        tree.layout(&res);
+        {
+            let _t = crate::frame_profile::span("  lua: layout");
+            tree.layout(&res);
+        }
         self.draw.clear();
+        let _draw_span = crate::frame_profile::span("  lua: draw list");
         let screen = (width, height);
         let floating = match (&self.floater_queue, stage) {
             (Some(queue), Some(stage)) => {
