@@ -96,6 +96,7 @@ const MAP_CONTINENT: &str = "ClientData://DB/MapContinent.tbl";
 const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
 const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
+const ITEM_DISPLAY_SOURCE: &str = "ClientData://DB/ItemDisplaySourceEntry.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
 const TRADESKILL_HARVESTING_INFO: &str = "ClientData://DB/TradeskillHarvestingInfo.tbl";
@@ -4050,6 +4051,32 @@ fn kind_rows(fs: &FileSystem, path: &str) -> HashMap<u32, ItemKindRow> {
         .collect()
 }
 
+/// An `ItemDisplaySourceEntry.tbl` row: the display and icon of the items of its source and type in a level range.
+struct DisplaySource {
+    min_level: u32,
+    max_level: u32,
+    display: u32,
+    icon: String,
+}
+
+/// `ItemDisplaySourceEntry.tbl` by `(itemSourceId, item2TypeId)`, in table order.
+fn item_display_sources(fs: &FileSystem) -> HashMap<(u32, u32), Vec<DisplaySource>> {
+    let mut out: HashMap<(u32, u32), Vec<DisplaySource>> = HashMap::new();
+    let Some(t) = table(fs, ITEM_DISPLAY_SOURCE) else { return out };
+    let names = ["itemSourceId", "item2TypeId", "itemMinLevel", "itemMaxLevel", "itemDisplayId", "icon"];
+    let Some([source, kind, min, max, display, icon]) = columns(&t, ITEM_DISPLAY_SOURCE, names) else { return out };
+    for r in 0..t.row_count {
+        let entry = DisplaySource {
+            min_level: t.u32(r, min),
+            max_level: t.u32(r, max),
+            display: t.u32(r, display),
+            icon: t.str(r, icon),
+        };
+        out.entry((t.u32(r, source), t.u32(r, kind))).or_default().push(entry);
+    }
+    out
+}
+
 /// `Item2.tbl`'s rows.
 fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
     let Some(t) = table(fs, ITEM2) else { return Vec::new() };
@@ -4093,8 +4120,22 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "currencyTypeId1",
         "currencyAmount0",
         "currencyAmount1",
+        "itemSourceId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
+    let sources = item_display_sources(fs);
+    // `FUN_140444130`: the first `ItemDisplaySourceEntry` row of the item's `itemSourceId` (not 0) and type whose
+    // level range holds its `powerLevel`; none with `flags` 0x4000. It gives the display of a row without an
+    // `itemDisplayId` (`FUN_1404445d0`) and the icon of one without a `buttonIcon` (`FUN_140444f60`).
+    let source_entry = |r| {
+        let source = t.u32(r, c[39]);
+        if source == 0 || t.u32(r, c[10]) & 0x4000 != 0 {
+            return None;
+        }
+        let level = t.u32(r, c[5]);
+        let entries = sources.get(&(source, t.u32(r, c[4])))?;
+        entries.iter().find(|e| (e.min_level..=e.max_level).contains(&level))
+    };
     (0..t.row_count)
         .map(|r| Item2Row {
             id: t.u32(r, c[0]),
@@ -4110,14 +4151,19 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
             flags: t.u32(r, c[10]),
             bind_flags: t.u32(r, c[11]),
             name_text: t.u32(r, c[12]),
-            icon: t.str(r, c[13]),
+            icon: Some(t.str(r, c[13]))
+                .filter(|icon| !icon.is_empty())
+                .unwrap_or_else(|| source_entry(r).map_or_else(String::new, |e| e.icon.clone())),
             quest_activation: t.u32(r, c[14]),
             class_required: t.u32(r, c[15]),
             race_required: t.u32(r, c[16]),
             faction_required: t.u32(r, c[17]),
             prerequisite: t.u32(r, c[18]),
             required_item_level: t.u32(r, c[19]),
-            item_display: t.u32(r, c[20]),
+            item_display: match t.u32(r, c[20]) {
+                0 => source_entry(r).map_or(0, |e| e.display),
+                display => display,
+            },
             rune_instance: t.u32(r, c[21]),
             special: t.u32(r, c[22]),
             expiration_minutes: t.u32(r, c[23]),

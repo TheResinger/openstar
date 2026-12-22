@@ -102,7 +102,9 @@ pub struct Item2Row {
     pub faction_required: u32,
     /// `prerequisiteId`.
     pub prerequisite: u32,
-    /// `itemDisplayId`.
+    /// `itemDisplayId`, or when that is 0 the display of the item's `itemSourceId` entry (`FUN_1404445d0`,
+    /// `FUN_140444130`); the host resolves it. **PROVISIONAL**: an item with `flags` 0x4000 and no display of its
+    /// own, which the client can take from its template item, keeps 0.
     pub item_display: u32,
     /// `itemRuneInstanceId`: the `ItemRuneInstance.tbl` row (record `+0x170`).
     pub rune_instance: u32,
@@ -204,8 +206,8 @@ pub struct ItemDef {
     pub prerequisite: u32,
     /// `+0x19c`: the category's `itemProficiencyId`.
     pub proficiency: u32,
-    /// `+0x184`: the `ItemDisplay` row `Costume:GetCostOfChanges` reads the dye channels of (`FUN_14073faf0`).
-    /// **PROVISIONAL**: taken as `Item2.itemDisplayId`.
+    /// `+0x184`: the `ItemDisplay` row `Costume:GetCostOfChanges` (`FUN_14073faf0`) and `GetAvailableDyeChannel`
+    /// read the dye channels of. [`Item2Row::item_display`].
     pub item_display: u32,
     /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
     /// multiplied (1 for a missing row).
@@ -422,6 +424,9 @@ impl ItemDef {
 pub const SELL_PRICE_FORMULA: u32 = 1026;
 /// The family whose items never sell to a vendor (`FUN_14040d160`).
 const UNSELLABLE_FAMILY: u32 = 24;
+
+/// `GameFormula` row whose `dataint0` is the Holo-Wardrobe's unlock price per item level (`FUN_14041c210`).
+const COSTUME_UNLOCK_COST_FORMULA: u32 = 1204;
 
 /// `FUN_1403b54a0`: the cost to repair an item with `max` durability and `fraction` of it left, `GameFormula` 559
 /// `datafloat03` (`factor`) of its base value for each part of the maximum lost; 0 when it lacks none.
@@ -1042,6 +1047,43 @@ impl UserData for LuaItem {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
         });
         crate::item_tooltip::add_methods(m);
+        // FUN_14041c210: what the Holo-Wardrobe makes of the item; nil for no item. `bCanUnlock` is a costume slot
+        // (1..6 and 20), `bCanUseInCostume` `FUN_14041f750` ([`crate::costume::wardrobe_error`]), with the
+        // prerequisite's failure text when that fails it. Only an instance has `monUnlockCost`: its effective level
+        // (PROVISIONAL, the item level, as in `GetEffectiveLevel`) times `GameFormula` 1204 `dataint0`.
+        m.add_function("GetCostumeUnlockInfo", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some((d, id)) = def_of(lua, &this) else { return Ok(None) };
+            let def = &d.items[&id];
+            let error = crate::costume::wardrobe_error(&u, &d, def);
+            let t = lua.create_table()?;
+            t.set("bCanUnlock", matches!(def.item_slot, 1..=6 | 20))?;
+            t.set("bUnlocked", u.costume_item_unlocked(id))?;
+            t.set("bCanUseInCostume", error == 0)?;
+            if error == 0x90 {
+                t.set("strCanUseFailReason", u.prerequisite_failure_text(def.prerequisite))?;
+            }
+            if instance_of(lua, &this).is_some() {
+                let per_level = u.formulas().int(COSTUME_UNLOCK_COST_FORMULA, 0, 75);
+                let cost = i64::from(def.power_level) * i64::from(per_level);
+                t.set("monUnlockCost", crate::money::Money::credits(cost))?;
+            }
+            Ok(Some(t))
+        });
+        // FUN_140418d80: the dye channels the item's `ItemDisplay` row (record `+0x184`) has, its
+        // `dyeChannelFlags` bits 0..2; nil for no item or no row.
+        m.add_function("GetAvailableDyeChannel", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let channels = &u.costume_tables.display_dye_channels;
+            let Some(flags) = with_def(lua, &this, None, |_, i| channels.get(&i.item_display).copied()) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            for (bit, name) in ["bDyeChannel1", "bDyeChannel2", "bDyeChannel3"].into_iter().enumerate() {
+                t.set(name, flags >> bit & 1 != 0)?;
+            }
+            Ok(Some(t))
+        });
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
