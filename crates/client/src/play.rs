@@ -431,7 +431,7 @@ pub struct WorldSession {
     casts: CastAnimations,
     /// The colours added to the units' models: the flash of a unit that is hit.
     highlights: Highlights,
-    /// The effect models those spells hold at the units' attachment points.
+    /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
@@ -545,6 +545,17 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
         // The player's figure is drawn from its race, at its own size.
         let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
         other.unwrap_or(crate::telegraph::HIT_RADIUS)
+    }
+    fn size(&self, unit: u32) -> f32 {
+        let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.size(unit)).flatten();
+        other.unwrap_or(1.0)
+    }
+    fn frame(&self, unit: u32) -> Option<glam::Mat4> {
+        let (at, yaw) = cast_anim::Stage::place(self.stage, unit)?;
+        Some(glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(yaw), at))
+    }
+    fn ground_normal(&self, at: Vec3) -> Vec3 {
+        cast_anim::Stage::ground_normal(self.stage, at)
     }
     fn mesh(&self, unit: u32) -> Option<crate::spell_fx::UnitMesh> {
         self.scene.unit_mesh(unit, self.stage.player)

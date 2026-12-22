@@ -1138,6 +1138,12 @@ impl FxModel {
         self.model.animations.iter().find(|a| a.sequence_id == id).map_or(0, |a| u32::from(a.blend_ms))
     }
 
+    /// How the model stands on sloping ground while it plays sequence `id` (`Animation::ground_align`), 0 if the model
+    /// lacks it.
+    pub fn ground_align(&self, id: u16) -> u16 {
+        self.model.animations.iter().find(|a| a.sequence_id == id).map_or(0, |a| a.ground_align)
+    }
+
     /// The first sequence's window, or two seconds from 0 for a model with none.
     pub fn first_window(&self) -> (u32, u32) {
         self.model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)))

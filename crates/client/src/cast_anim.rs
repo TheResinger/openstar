@@ -2,7 +2,8 @@
 //! SpellStartOwn play what the spell does when its cast starts, 0x07F4 SpellGo when it goes off, and 0x07F9, 0x07FA
 //! and 0x07FE end what the cast kept going. [`openstar_rules::spell_visual`] picks the sequences from the tables,
 //! here they are fitted to each unit (its weapon, the attacker's side), and [`crate::scene::Scene::play_actions`]
-//! plays them. The effect models it holds at the units' attachment points go to [`crate::spell_fx`], and the
+//! plays them. The effect models it holds at the units' attachment points or puts in the world go to
+//! [`crate::spell_fx`], and the
 //! missiles it launches ([`openstar_rules::missile`]) to [`crate::spell_missile`].
 //! The effects' sounds go with them ([`CastSound`]), which [`crate::unit_sound`] plays; the missiles sound as they fly.
 //!
@@ -21,19 +22,21 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use openstar_lua::openstar_rules::spell_visual::{
     self, BonePriorities, HitTarget, ModelPlay, SequencePlay, SequenceRemap, SoundPlay, SpellVisualTables, SpellVisuals,
-    VisualCast, VisualPlay,
+    VisualCast, VisualPlay, WorldAt, WorldModelPlay,
 };
 use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, SpellMissiles};
 use openstar_lua::openstar_rules::{CcVisuals, SpellCast, SpellCasts};
 use openstar_lua::Units;
+use openstar_protocol::wire::generated::structs::SpellPositionA;
 use openstar_protocol::wire::AnyMessage;
 use openstar_vfs::FileSystem;
 
 use crate::play::sequence_chain;
 use crate::scene::{ActionCommand, ActionPlay, EventDelay};
+use crate::spell_fx::{facing, WorldPlace};
 use crate::spell_missile::{Anchor, MissileCommand};
 use crate::units::table;
 
@@ -141,7 +144,28 @@ struct Live {
     seed: u16,
     /// The cast's phase (`cast + 0x1b0`): the last `0x07F4.phase`, −1 before any.
     phase: i32,
+    /// Where it started and its yaw (`cast + 0x160`, `+ 0x170`).
+    at: Vec3,
+    yaw: f32,
 }
+
+/// Where a cast recorded one of its units (`SpellPositionA`, `cast + 0x350`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Recorded {
+    at: Vec3,
+    yaw: f32,
+    /// The unit that position is relative to (`+0x18`), 0 for none.
+    platform: u32,
+}
+
+impl From<&SpellPositionA> for Recorded {
+    fn from(p: &SpellPositionA) -> Recorded {
+        Recorded { at: Vec3::new(p.position.x, p.position.y, p.position.z), yaw: p.yaw, platform: p.unknown_18 }
+    }
+}
+
+/// The places the casts in progress recorded, by casting id and unit.
+type Places = HashMap<(u32, u32), Recorded>;
 
 /// What a cast does to the sounds of its units.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +210,14 @@ pub enum EffectCommand {
         event: Option<EventDelay>,
         seed: u16,
     },
+    /// Put a model in the world (`VisualEffect` type 6).
+    Place {
+        cast: u32,
+        play: ModelPlay,
+        place: WorldPlace,
+        event: Option<EventDelay>,
+        seed: u16,
+    },
     /// The cast ended: its effects that last until then end (`FUN_14053ff40`).
     Stop { cast: u32 },
     /// All it plays ends, what has a duration of its own too: a crowd-control state is over.
@@ -211,6 +243,7 @@ pub struct CastAnimations {
     tables: Option<Tables>,
     pending: Option<Receiver<Option<Tables>>>,
     casts: HashMap<u32, Live>,
+    places: Places,
     commands: Vec<ActionCommand>,
     sounds: Vec<CastSound>,
     effects: Vec<EffectCommand>,
@@ -260,6 +293,7 @@ impl CastAnimations {
             tables: None,
             pending,
             casts: HashMap::new(),
+            places: Places::new(),
             commands: Vec::new(),
             sounds: Vec::new(),
             effects: Vec::new(),
@@ -274,6 +308,7 @@ impl CastAnimations {
     /// Forget every cast (a world change).
     pub fn clear(&mut self) {
         self.casts.clear();
+        self.places.clear();
         self.commands.clear();
         self.sounds.clear();
         self.effects.clear();
@@ -284,14 +319,17 @@ impl CastAnimations {
     /// Take a spell message, once `units` has applied it.
     pub fn on_message(&mut self, m: &AnyMessage, units: &Units, stage: &dyn Stage) {
         match m {
-            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, units, stage),
-            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, units, stage),
+            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, &s.positions_a, units, stage),
+            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, &s.positions_a, units, stage),
             AnyMessage::SpellGo(g) => {
                 let targets: Vec<HitTarget> = g
                     .targets
                     .iter()
                     .map(|t| HitTarget { unit: t.unit_id, flags: t.flags, hit_kind: t.hit_kind })
                     .collect();
+                if self.casts.contains_key(&g.casting_id) {
+                    self.places.extend(g.positions_a.iter().map(|p| ((g.casting_id, p.unit_id), p.into())));
+                }
                 self.go(g.casting_id, g.phase, &targets, stage);
             }
             AnyMessage::SpellFinish(f) => self.finish(f.casting_id),
@@ -360,8 +398,9 @@ impl CastAnimations {
             {} plays", plays.len());
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
-        let live = Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1 };
-        t.dispatch(key, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
+        let live =
+            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0 };
+        t.dispatch(key, &live, plays, &self.places, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
     }
 
     /// Start `OPENSTAR_WORLD_CC`'s state once the tables are read; `stage` has the player's figure drawn.
@@ -372,7 +411,7 @@ impl CastAnimations {
         }
     }
 
-    fn server_start(&mut self, casting_id: u32, units: &Units, stage: &dyn Stage) {
+    fn server_start(&mut self, casting_id: u32, places: &[SpellPositionA], units: &Units, stage: &dyn Stage) {
         let Some(cast) = units.cast(casting_id) else { return };
         let visual = VisualCast {
             spell4_id: cast.spell4_id,
@@ -382,21 +421,33 @@ impl CastAnimations {
             local: Some(cast.caster) == stage.player(),
         };
         let Some(spell) = units.spells().get(cast.spell4_id).copied() else { return };
-        self.start(casting_id, visual, spell, stage);
+        let at = (Vec3::from_array(cast.position), cast.yaw);
+        let places = places.iter().map(|p| (p.unit_id, p.into())).collect();
+        self.start(casting_id, visual, spell, (at, places), stage);
     }
 
-    fn start(&mut self, casting_id: u32, cast: VisualCast, spell: SpellCast, stage: &dyn Stage) {
+    /// Start a cast from the place and yaw it was cast at, with the units' places it recorded.
+    fn start(
+        &mut self,
+        casting_id: u32,
+        cast: VisualCast,
+        spell: SpellCast,
+        ((at, yaw), places): ((Vec3, f32), Vec<(u32, Recorded)>),
+        stage: &dyn Stage,
+    ) {
         // A cast id used again: the old cast's effects end (`FUN_140540c10`).
         self.finish(casting_id);
         // The client draws the seed at random for each cast; the id, stirred, does as well.
         let seed = (casting_id.wrapping_mul(0x9e37_79b9) >> 16) as u16;
-        let live = Live { cast, spell, seed, phase: -1 };
+        let live = Live { cast, spell, seed, phase: -1, at, yaw };
         self.casts.insert(casting_id, live);
+        self.places.extend(places.into_iter().map(|(unit, p)| ((casting_id, unit), p)));
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.start(&spell, &cast);
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
-        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
+        let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
+        t.dispatch(casting_id, &live, plays, &self.places, stage, out);
         t.launch(casting_id, &live, CastStage::Start, &[], stage, &mut self.missiles);
     }
 
@@ -412,7 +463,8 @@ impl CastAnimations {
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
-        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
+        let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
+        t.dispatch(casting_id, &live, plays, &self.places, stage, out);
         let units: Vec<u32> = targets.iter().map(|t| t.unit).collect();
         t.launch(casting_id, &live, CastStage::Go, &units, stage, &mut self.missiles);
     }
@@ -432,6 +484,7 @@ impl CastAnimations {
 
     fn finish(&mut self, casting_id: u32) {
         if self.casts.remove(&casting_id).is_some() {
+            self.places.retain(|(cast, _), _| *cast != casting_id);
             self.commands.push(ActionCommand::Stop { cast: casting_id });
             self.sounds.push(CastSound::Stop { cast: casting_id });
             self.effects.push(EffectCommand::Stop { cast: casting_id });
@@ -490,7 +543,9 @@ impl CastAnimations {
             DEMO_REST_MS
         } else {
             let cast = VisualCast { spell4_id, caster: player, target: player, executions: 0, local: true };
-            self.start(DEMO_CAST, cast, spell, stage);
+            let at = stage.place(player).unwrap_or_default();
+            let place = Recorded { at: at.0, yaw: at.1, platform: 0 };
+            self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)]), stage);
             self.demo.step = Some(DemoStep::Start(spell4_id, spell));
             spell.duration_ms()
         };
@@ -506,6 +561,7 @@ impl Tables {
         casting_id: u32,
         live: &Live,
         plays: Vec<VisualPlay>,
+        places: &Places,
         stage: &dyn Stage,
         (commands, effects, sounds): (&mut Vec<ActionCommand>, &mut Vec<EffectCommand>, &mut Vec<CastSound>),
     ) {
@@ -520,6 +576,12 @@ impl Tables {
                 VisualPlay::Model(play) => {
                     let event = self.event_delay(live, play.event, stage);
                     effects.push(EffectCommand::Play { cast: casting_id, play, event, seed: live.seed });
+                }
+                VisualPlay::World(WorldModelPlay { model: play, at }) => {
+                    let recorded = places.get(&(casting_id, play.unit)).copied();
+                    let Some(place) = world_place(live, &play, at, recorded, stage) else { continue };
+                    let event = self.event_delay(live, play.event, stage);
+                    effects.push(EffectCommand::Place { cast: casting_id, play, place, event, seed: live.seed });
                 }
             }
         }
@@ -596,6 +658,30 @@ impl Tables {
             flags,
         })
     }
+}
+
+/// Where a world model is put, as the cast has it when it plays (`FUN_140543630`, case 6): at the cast's position, or at
+/// the one it recorded for the unit (`recorded`; `None` without one), turned to the other unit or else to the cast's
+/// target when its row says so. For a model at its unit's point this is what stands in for the point.
+///
+/// **PROVISIONAL**: the yaws, the client's angle being lost in the decompiled code (spec §6.1).
+fn world_place(
+    live: &Live,
+    play: &ModelPlay,
+    at: WorldAt,
+    recorded: Option<Recorded>,
+    stage: &dyn Stage,
+) -> Option<WorldPlace> {
+    let here = Recorded { at: live.at, yaw: live.yaw, platform: 0 };
+    let p = match at {
+        WorldAt::Point | WorldAt::Cast => here,
+        WorldAt::CastAsUnit => Recorded { yaw: stage.place(play.unit).map_or(live.yaw, |(_, yaw)| yaw), ..here },
+        WorldAt::Recorded => recorded?,
+    };
+    let toward = if play.aim { play.other } else if play.face_target { play.target } else { 0 };
+    let turned = stage.place(toward).filter(|_| toward != 0).and_then(|(to, _)| facing(p.at, to));
+    let frame = turned.unwrap_or_else(|| Mat4::from_translation(p.at) * Mat4::from_rotation_y(p.yaw));
+    Some(WorldPlace { anchored: at == WorldAt::Point, frame, platform: p.platform })
 }
 
 /// The direction a flag-0x400 missile flies in from a unit facing `yaw` on ground with `normal` (`FUN_14061a840`,
@@ -725,10 +811,49 @@ mod tests {
     }
 
     #[test]
+    fn a_world_model_is_put_where_its_cast_says() {
+        let t = Tables::default();
+        // Unit 1 stands at the origin facing −z, unit 2 at (0, 0, 9).
+        let stage = Two { attacker: Vec3::new(0.0, 0.0, 9.0), fallbacks: HashMap::new() };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let live = Live {
+            cast: VisualCast { caster: 2, target: 1, ..Default::default() }, spell: SpellCast::default(), seed: 7,
+            phase: 0, at: Vec3::new(4.0, 0.0, 9.0), yaw: quarter,
+        };
+        let recorded = Recorded { at: Vec3::new(1.0, 2.0, 3.0), yaw: 0.0, platform: 5 };
+        let put = |at, aim, places: &Places| {
+            let model = ModelPlay { aim, ..crate::spell_fx::tests::play(None) };
+            let model = ModelPlay { unit: 1, other: 2, target: 1, ..model };
+            let (mut commands, mut effects, mut sounds) = (Vec::new(), Vec::new(), Vec::new());
+            let plays = vec![VisualPlay::World(WorldModelPlay { model, at })];
+            t.dispatch(9, &live, plays, places, &stage, (&mut commands, &mut effects, &mut sounds));
+            effects.pop().map(|e| if let EffectCommand::Place { place, .. } = e { place } else { panic!() })
+        };
+        let near = |p: &WorldPlace, at: Vec3, z: Vec3| {
+            (p.frame.w_axis.truncate() - at).length() < 1e-5 && (p.frame.z_axis.truncate() - z).length() < 1e-5
+        };
+        let none = Places::new();
+        // At the cast's position by its yaw, or as the unit stands.
+        let cast = put(WorldAt::Cast, false, &none).unwrap();
+        assert!(near(&cast, live.at, Vec3::X) && !cast.anchored);
+        assert!(near(&put(WorldAt::CastAsUnit, false, &none).unwrap(), live.at, Vec3::Z));
+        // Turned to the other unit.
+        assert!(near(&put(WorldAt::Cast, true, &none).unwrap(), live.at, Vec3::NEG_X));
+        assert!(put(WorldAt::Point, false, &none).unwrap().anchored);
+        // Where the cast recorded the unit, or nowhere.
+        assert_eq!(put(WorldAt::Recorded, false, &none), None);
+        let kept = put(WorldAt::Recorded, false, &Places::from([((9, 1), recorded)])).unwrap();
+        assert!(near(&kept, recorded.at, Vec3::Z) && kept.platform == 5);
+    }
+
+    #[test]
     fn a_play_is_fitted_to_its_unit() {
         let t = Tables::default();
         let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::from([(110, 111), (111, 150)]) };
-        let live = Live { cast: VisualCast { caster: 2, ..Default::default() }, spell: SpellCast::default(), seed: 7, phase: -1 };
+        let live = Live {
+            cast: VisualCast { caster: 2, ..Default::default() }, spell: SpellCast::default(), seed: 7, phase: -1,
+            at: Vec3::ZERO, yaw: 0.0,
+        };
         let play = |unit| SequencePlay {
             unit, sequences: [110, 0, 0], delay_ms: 40, event: 0, duration_ms: Some(0), own_channel: true, priority: 3,
             remap: true, fit_cast: false,

@@ -204,6 +204,10 @@ pub struct Bone {
 pub struct Animation {
     pub sequence_id: u16,
     pub flags: u16,
+    /// How the model stands on sloping ground while it plays (`u16` at 0x04, the client's `groundAlignMode`,
+    /// `spec/rules/launch-pads-and-model-poses.md` §3.2): 0 and 1 upright, 2 tilted along its facing, 3 square to the
+    /// ground.
+    pub ground_align: u16,
     /// Which part of the body the sequence moves (`u16` at 0x06, the runtime record's `+0x10` from `FUN_14030dbb0`):
     /// played as an action it picks the bone priority class (`FUN_14046c8e0`, 0 the whole body, 1 the upper body).
     pub region: u16,
@@ -1031,6 +1035,7 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         animations.push(Animation {
             sequence_id: u16_at(bytes, r)?,
             flags: u16_at(bytes, r + 2)?,
+            ground_align: u16_at(bytes, r + 4)?,
             region: u16_at(bytes, r + 6)?,
             weight: u16_at(bytes, r + 8)?,
             blend_ms: u16_at(bytes, r + 0x0A)?,

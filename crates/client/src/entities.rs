@@ -324,11 +324,10 @@ impl DisplayTables {
     /// **PROVISIONAL**: the unit's own size at `+0x12c4` is taken to be its model's, with no size a command or a
     /// spell set.
     pub fn reach(&self, creature_id: u32, display_id: u32) -> f32 {
-        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
-        let display = self.displays.get(&display_id).map(|d| d.scale).or(self.humanoids.get(&display_id).map(|d| d.scale));
-        let size = creature * display.unwrap_or(1.0);
+        let size = self.size(creature_id, display_id);
+        let drawn = self.displays.contains_key(&display_id) || self.humanoids.contains_key(&display_id);
         match self.hit_radii.get(&display_id) {
-            Some(&radius) if display.is_some() => radius * size * size,
+            Some(&radius) if drawn => radius * size * size,
             _ => crate::telegraph::HIT_RADIUS * size,
         }
     }
@@ -342,6 +341,14 @@ impl DisplayTables {
         let pick = pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
         let outfit_id = self.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
         Some((display_id, outfit_id))
+    }
+
+    /// The size of a unit of `creature_id` with `display_id` (unit `+0x12c4`), as [`reach`](Self::reach) takes it.
+    pub fn size(&self, creature_id: u32, display_id: u32) -> f32 {
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        let humanoid = || self.humanoids.get(&display_id).map(|d| d.scale);
+        let display = self.displays.get(&display_id).map(|d| d.scale).or_else(humanoid);
+        creature * display.unwrap_or(1.0)
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -886,6 +893,12 @@ impl Entities {
     /// Whether the display tables are read.
     pub fn has_tables(&self) -> bool {
         self.tables.is_some()
+    }
+
+    /// `unit`'s size ([`DisplayTables::size`]), `None` as for [`reach`](Self::reach).
+    pub fn size(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.size(e.creature_id, e.display_id))
     }
 
     /// Picks up the display tables once they are read; true when they just arrived.
