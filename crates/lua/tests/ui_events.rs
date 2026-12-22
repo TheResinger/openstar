@@ -84,7 +84,10 @@ fn add(guid: u64, item_id: u32, location: u16, slot: u32, stack: u32, reason: u8
 fn an_added_item_says_what_and_why() {
     let units = store();
     let gained = vec![EventArg::Item(POTION), int(5), int(15), EventArg::ItemInstance(7)];
-    assert_eq!(fired(&units, add(7, POTION, 1, 0, 5, 15)), [("ItemAdded", gained)]);
+    // Reason 15 is loot, which the loot channel tells of too.
+    let told = vec![("itemNew", EventArg::ItemInstance(7)), ("nCount", int(5))];
+    let loot = ("ChannelUpdate_Loot", vec![int(1), EventArg::Table(told)]);
+    assert_eq!(fired(&units, add(7, POTION, 1, 0, 5, 15)), [("ItemAdded", gained), loot]);
     // Many items in one interval, one refresh.
     units.apply(&add(8, POTION, 1, 1, 1, 15));
     // Reason 49 is silent but still refreshes; so is the item a new one replaces.
@@ -181,7 +184,9 @@ fn moving_items_refreshes_the_bags_and_the_character() {
 fn a_supply_satchel_count_refreshes_the_bags() {
     let tradeskill = TradeskillTables { materials: vec![(3, 1)], ..Default::default() };
     let units = Units::new(Formulas::from_rows([])).with_crafting_tables(CraftingTables { tradeskill, ..Default::default() });
-    assert_eq!(fired(&units, AnyMessage::SupplySatchelCount(SupplySatchelCount { material_id: 3, count: 4 })), []);
+    let gained = EventArg::Table(vec![("itemNew", EventArg::Item(1)), ("nCount", int(4))]);
+    let four = AnyMessage::SupplySatchelCount(SupplySatchelCount { material_id: 3, count: 4 });
+    assert_eq!(fired(&units, four), [("ChannelUpdate_Loot", vec![int(1), gained])]);
     assert_eq!(throttled(&units), ["UpdateInventory"]);
 }
 

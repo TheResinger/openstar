@@ -55,7 +55,8 @@ The renderer can be checked without anyone looking at the screen:
   enters the world with no window, loads the in-game addons and takes movement
   commands (`help`); `--verify` walks and checks the server followed via the
   server's `!where` command (exit code 1 on failure). Credentials can come from
-  `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`.
+  `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
+  the units nearby, the open vendor's stock and the drops the server told of.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it

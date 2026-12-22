@@ -465,7 +465,7 @@ impl Units {
         if self.player() == Some(unit) {
             return Some(self.player_position.get());
         }
-        self.unit_positions.borrow().get(&unit).copied()
+        self.unit_positions.borrow().get(&unit).copied().or_else(|| self.loot_position(unit))
     }
 
     /// The other units within `range` metres of `at`, with where they are.
@@ -473,7 +473,8 @@ impl Units {
         let player = self.player();
         let near = |p: &[f32; 3]| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f32>() <= range * range;
         let all = self.unit_positions.borrow();
-        all.iter().filter(|(&u, p)| Some(u) != player && near(p)).map(|(&u, &p)| (u, p)).collect()
+        let loot = self.loot_positions().into_iter().filter(|(u, _)| !all.contains_key(u));
+        all.iter().map(|(&u, &p)| (u, p)).chain(loot).filter(|(u, p)| Some(*u) != player && near(p)).collect()
     }
 
     /// Whether `hex` of `zone` is explored (slot `0x88`), with the bitmap the server sent.

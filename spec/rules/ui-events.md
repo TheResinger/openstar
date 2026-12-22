@@ -151,9 +151,25 @@ taken as 0x06BC PathInitialization's, whose case starts at about `0x1403ecc9b`, 
 | `LootRoll` | `T` | 0x08A3 LootRollResult *(by address)* |
 | `LootRollWon`, `LootRollAllPassed`, `LootAssigned` | `T` | `0x1403db706`, after 0x08A3's handler *(by address)* |
 | `LootBindcheck` | `T` | `FUN_140430e00`, 0x011C LootBindCheck |
-| `CanVacuumChange` | `b` | `0x1403e86c8`, not read |
+| `CanVacuumChange` | `b` | `0x1403e86c8`, in the world update `FUN_1403e85d0`, when the flag `world + 0x66e0` changes (what sets it is **PROVISIONAL**, see `crates/lua/src/loot.rs`) |
+| `ChannelUpdate_Crafting` | `iT` | `0x140428260`, called by `FUN_1403b8060` for an item gained with reason 17 |
 
-The tables these pass were not read: take their keys from the stock addon that reads them.
+The tables these pass were not read; these keys are the ones the stock addons read (ChatLog, LootConfirm,
+LootNotificationWindow, MasterLoot, NeedVsGreed) [lua]:
+
+| Event | Table |
+|-------|-------|
+| `ChannelUpdate_Loot` 1 (`Item`) | `itemNew`, `nCount`, and `unitLooter` for what another player got |
+| `ChannelUpdate_Loot` 2 (`Currency`) | `monNew`, `monSignatureBonus`, `monEssenceBonus` |
+| `ChannelUpdate_Loot` 3 (`ItemDestroy`) | `itemDestroyed` |
+| `ChannelUpdate_Crafting` 1 (`Item`) | `itemNew` (**PROVISIONAL**: `nCount` is passed too) |
+| `LootTakenBy` | `nLootId`, `itemLoot`, `unitLooter` |
+| `LootBindcheck` | `nLootId`, `itemDrop` |
+| `LootRollSelected` | `nLootId`, `strPlayer`, `itemLoot`, `bNeed` |
+| `LootRollPassed`, `LootAssigned` | `nLootId`, `strPlayer`, `itemLoot` |
+| `LootRoll` | `nLootId`, `strPlayer`, `itemLoot`, `bNeed`, `nRoll` |
+| `LootRollWon` | `nLootId`, `strPlayer`, `itemLoot`, `bNeed` |
+| `LootRollAllPassed` | `nLootId`, `itemLoot` |
 
 The Vendor addon takes the vendor from `InvokeVendorWindow(unit)` and then asks the unit for its lists. The entries of
 `Unit:GetVendorItems`, `GetBuybackItems` and `GetRepairableItems` have the same keys, as the addon reads them [lua]:

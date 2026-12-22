@@ -67,6 +67,8 @@ The chain from a physical key to an input action follows the client and uses the
      client's order (depth bands, then left to right), and F1–F5 the player and the party. The previous-target,
      nearest-target and Assist actions work too but have no key in the base map. Every change goes through the client's `SetTarget`: 0x0185 to the server and
      `TargetUnitChanged` to the addons.
+   - VacuumLoot (34) asks for the loot around the player (0x01AD) while there is some to vacuum
+     ([loot.rs](../crates/lua/src/loot.rs)).
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
@@ -85,7 +87,7 @@ today, but nothing acts on them:
 | 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
-| 34 VacuumLoot, 35 PathAction, 48 CastObjectiveAbility | loot, the path ability, the objective ability | the matching requests |
+| 35 PathAction, 48 CastObjectiveAbility | the path ability, the objective ability | the matching requests |
 | 168 ChatReply, 169 ChatReWhisper (on release) | reply and re-whisper in chat | the chat input |
 
 The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do

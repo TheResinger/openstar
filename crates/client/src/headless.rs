@@ -176,6 +176,8 @@ commands:
                         ...); list what the units nearby offer; end the open interaction
   vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
                         (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
+  loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
+                        rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
@@ -898,6 +900,17 @@ impl Session {
                     _ => println!("usage: vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]"),
                 }
             }
+            "loot" => match (args.first().copied(), args.get(1).and_then(|a| parse_unit_id(a))) {
+                (None, _) => self.print_loot(),
+                (Some("vacuum"), _) if !self.units.vacuum_loot() => println!("no loot to vacuum"),
+                (Some("vacuum"), _) => {}
+                (Some("take"), Some(id)) => {
+                    if !self.units.request_loot(id, args.get(2) == Some(&"yes")) {
+                        println!("no drop {id}");
+                    }
+                }
+                _ => println!("usage: loot [take <id> [yes]|vacuum]"),
+            },
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
@@ -1244,6 +1257,19 @@ impl Session {
         }
         for b in self.units.buyback() {
             println!("  back {}: item {} x{} for {}", b.buyback_id, b.item_id, b.quantity, b.price1_amount);
+        }
+    }
+
+    /// The drops the server told of.
+    fn print_loot(&self) {
+        println!("can vacuum: {}", self.units.can_vacuum());
+        for (id, d, rolled) in self.units.loot_drops() {
+            let state = match (rolled, d.can_loot) {
+                (true, _) => "being rolled for",
+                (false, true) => "free to take",
+                (false, false) => "not ours",
+            };
+            println!("  {id}: type {} id {} x{} from {}, {state}", d.kind, d.static_id, d.count, self.fmt_target(d.owner));
         }
     }
 

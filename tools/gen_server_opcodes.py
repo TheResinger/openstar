@@ -67,6 +67,7 @@ DONE = {
     0x00E4,  # TargetPlayerResurrectCast (interacting with a dead friendly player)
     0x014E,  # CorpseLootInteractRequest (chairs)
     0x014F,  # LootRequest (interacting with a corpse, collectible or drop)
+    0x01AD,  # LootVacuumRequest
     0x01B0,  # VehicleBoardRequest
     0x00BE,  # VendorBuy
     0x00BB,  # VendorBuyback

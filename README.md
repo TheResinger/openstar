@@ -113,7 +113,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **In-game UI.** The addons load and draw, but much of the state behind them
   only fills in as the server sends it, and some natives are partial.
 - **Character create, delete and rename**, and realm selection.
-- **Most gameplay requests.** 106 of the 386 client→server messages are
+- **Most gameplay requests.** 107 of the 386 client→server messages are
   implemented, and 5 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound in the world.** Music, zone ambience, the UI's sounds, the units' spells,

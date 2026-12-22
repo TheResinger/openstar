@@ -231,7 +231,7 @@ impl Units {
     }
 
     /// The metres between the player and `unit`, when the host knows where both are.
-    pub(crate) fn distance_to(&self, unit: u32) -> Option<f32> {
+    pub fn distance_to(&self, unit: u32) -> Option<f32> {
         let (a, b) = (self.unit_position(self.player()?)?, self.unit_position(unit)?);
         Some((0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum::<f32>().sqrt())
     }
@@ -367,6 +367,9 @@ impl Units {
             }
             crate::targeting::GAME_COMMAND_ACTIVATE_TARGET => {
                 self.act_on(target);
+            }
+            crate::loot::GAME_COMMAND_VACUUM => {
+                self.vacuum_loot();
             }
             _ => log::debug!(target: "interaction", "game command {command} is not built"),
         }
@@ -506,7 +509,7 @@ impl Units {
     }
 
     /// `FUN_14039cff0`: 0x014F for the drop or corpse `unit`; a loot unit's owner is its drop's.
-    pub(crate) fn request_loot(&self, unit: u32, confirmed: bool) -> bool {
+    pub fn request_loot(&self, unit: u32, confirmed: bool) -> bool {
         let is_drop = self.get(unit).is_none_or(|u| u.kind == KIND_PINATA_LOOT);
         let owner = if is_drop { self.loot_owner(unit) } else { Some(unit) };
         let Some(owner_unit_id) = owner else { return false };

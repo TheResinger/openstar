@@ -398,6 +398,8 @@ pub struct Units {
     pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
     pub(crate) loot: RefCell<crate::loot::LootManager>,
+    /// `world + 0x66e0`: there is loot to vacuum (`loot`).
+    pub(crate) can_vacuum: Cell<bool>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The customer survey manager (`customer_survey`).
@@ -970,6 +972,8 @@ pub enum ClientRequest {
     VendorSell(openstar_wire::VendorSell),
     VendorSellJunk(openstar_wire::VendorSellJunk),
     VendorRepair(openstar_wire::VendorRepair),
+    /// 0x01AD: take the loot around ([`Units::vacuum_loot`]).
+    LootVacuum(openstar_wire::LootVacuumRequest),
 }
 
 impl Units {
@@ -1058,6 +1062,7 @@ impl Units {
             duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
             pets: RefCell::default(),
             loot: RefCell::default(),
+            can_vacuum: Cell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
@@ -1276,6 +1281,7 @@ impl Units {
         self.fire_throttled();
         self.communicator_tick();
         self.update_interaction();
+        self.update_vacuum();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
@@ -1352,6 +1358,7 @@ impl Units {
         self.buffs.borrow_mut().clear();
         self.pending.borrow_mut().clear();
         self.vending.borrow_mut().stock.clear();
+        self.loot.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();

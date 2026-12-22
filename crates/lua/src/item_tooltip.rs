@@ -675,6 +675,25 @@ pub(crate) fn add_methods<M: UserDataMethods<LuaItem>>(m: &mut M) {
         let Some((u, id)) = units(lua).zip(item_id_of(lua, &this)) else { return Ok(0) };
         Ok(if u.material_of(id) == 0 { 0 } else { u.reward_property_int(SATCHEL_STACK_PROPERTY, 0) })
     });
+    // 0x140419fb0, PROVISIONAL (not read): a crafting material the satchel holds some of.
+    m.add_function("CanTakeFromSupplySatchel", |lua, this: Value| {
+        let Some((u, id)) = units(lua).zip(item_id_of(lua, &this)) else { return Ok(false) };
+        let material = u.material_of(id);
+        Ok(material != 0 && u.satchel_count(material) > 0)
+    });
+    // 0x140419ac0, PROVISIONAL (not read): the quest the item begins (`Item2.quest2IdActivation`), if there is one.
+    m.add_function("GetGivenQuest", |lua, this: Value| {
+        let quest = with_def(lua, &this, 0, |_, i| i.quest_activation);
+        let known = quest != 0 && units(lua).is_some_and(|u| u.quest_known(quest));
+        Ok(known.then_some(crate::quest::LuaQuest(quest)))
+    });
+    // 0x14041d060, PROVISIONAL (not read): the link's name in brackets, as the chat log shows a link's segment. The
+    // client's string is a link the chat turns back into the item; ours is only text.
+    m.add_function("GetChatLinkString", |lua, this: Value| {
+        Ok(with_def(lua, &this, String::new(), |d, i| {
+            format!("[{}]", crate::weasel::plain_name(d.text(i.name_text)))
+        }))
+    });
     // 0x14041cad0: nil for anything but one of the player's items. PROVISIONAL: the trade checks it makes were not
     // traced; an item is taken to be tradeable while it is neither bound nor marked as not for trade.
     m.add_function("IsAlwaysTradeable", |lua, this: Value| {

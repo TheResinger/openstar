@@ -927,8 +927,8 @@ impl Units {
     /// 0x0111 (`FUN_1403b8380`): the new item, then `ItemAdded(itemData, nCount, eReason, itemInstance)`
     /// (`FUN_1403b8060`, `"oiiO"`) unless the reason is [`SILENT_REASON`], and `UpdateInventory`. An ability record
     /// is not an item and fires `AbilityBookChange` instead. What the new item replaces goes without an event.
-    /// **PROVISIONAL**: the fourth argument is taken to be the instance (no stock handler reads it), and the
-    /// `ChannelUpdate_Loot` / `ChannelUpdate_Crafting` some reasons add are not fired.
+    /// **PROVISIONAL**: the fourth argument is taken to be the instance (no stock handler reads it). Some
+    /// reasons add `ChannelUpdate_Loot` or `ChannelUpdate_Crafting` ([`crate::loot`]).
     pub(crate) fn item_added(&self, r: &ItemRecord, reason: u8) {
         self.add_item_record(r);
         if r.location.location == ABILITY_LOCATION {
@@ -952,6 +952,7 @@ impl Units {
                 EventArg::ItemInstance(guid),
             ];
             self.fire("ItemAdded", args);
+            self.tell_item_gained(EventArg::ItemInstance(guid), count, reason);
         }
     }
 

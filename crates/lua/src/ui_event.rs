@@ -45,6 +45,8 @@ pub enum EventArg {
     Spell(u32),
     /// A `Game.ItemData` (`Item2` id).
     Item(u32),
+    /// A `Game.ItemData` (`Item2` id) with a stack count.
+    ItemStack(u32, u32),
     /// A `Game.ItemData` over one of the local player's items (its guid).
     ItemInstance(u64),
     /// The durability in points of an `Item2` row's item with this fraction of it left (`crate::item::durability`).
@@ -79,6 +81,8 @@ pub enum EventArg {
     List(Vec<EventArg>),
     /// A `Game.CommodityOrder` over its own copy of the record.
     CommodityOrder(Box<openstar_wire::CommodityOrderRecord>),
+    /// A `Game.Money`.
+    Money(crate::money::Money),
 }
 
 impl EventArg {
@@ -99,6 +103,7 @@ impl EventArg {
             EventArg::Str(s) => s.into_lua(lua)?,
             EventArg::Unit(id) => Value::UserData(lua.create_userdata(LuaUnit(id))?),
             EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
+            EventArg::ItemStack(id, count) => Value::UserData(lua.create_userdata(LuaItem::Stack(id, count))?),
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
             EventArg::ItemInstance(guid) => Value::UserData(lua.create_userdata(LuaItem::Instance(guid))?),
             EventArg::ItemDurability(id, fraction) => {
@@ -138,6 +143,7 @@ impl EventArg {
                 }
                 Value::Table(t)
             }
+            EventArg::Money(m) => Value::UserData(lua.create_userdata(m)?),
             EventArg::List(items) => {
                 let t = lua.create_table()?;
                 for (i, v) in items.into_iter().enumerate() {
