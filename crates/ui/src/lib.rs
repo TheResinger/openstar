@@ -12,7 +12,7 @@
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
-//!   [`grid`]: the Grid class;
+//!   [`grid`]: the Grid class; [`scroll`]: scroll bars;
 //!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
@@ -29,6 +29,7 @@ pub mod grid;
 pub mod input;
 pub mod render;
 pub mod resources;
+pub mod scroll;
 pub mod slider;
 pub mod sprite;
 pub mod tab;

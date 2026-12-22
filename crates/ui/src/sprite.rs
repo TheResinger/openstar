@@ -450,6 +450,20 @@ impl SpriteLibrary {
         self.first_frame(name).map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0]))
     }
 
+    /// The size of `name`'s largest frame, or of its layers' for a composite (`FUN_140101470`): the natural size of a
+    /// scroll bar's button.
+    pub fn largest_cell(&self, name: &str) -> Option<(f32, f32)> {
+        self.largest_cell_at(name, 0)
+    }
+
+    fn largest_cell_at(&self, name: &str, depth: usize) -> Option<(f32, f32)> {
+        let s = self.get(name)?;
+        let frames = s.frames.iter().map(|f| (f.x[5] - f.x[0], f.y[5] - f.y[0]));
+        let layers = s.layers.iter().filter(|_| depth < MAX_LAYER_DEPTH);
+        let layers = layers.filter_map(|l| self.largest_cell_at(l, depth + 1));
+        frames.chain(layers).reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+    }
+
     /// `name`'s first frame; for a composite, its first layer's that has one.
     pub fn first_frame(&self, name: &str) -> Option<Frame> {
         self.first_frame_at(name, 0)

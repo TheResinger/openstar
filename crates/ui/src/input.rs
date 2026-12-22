@@ -28,8 +28,6 @@ use crate::tree::{EventArg, UiEvent, WindowId, WindowTree};
 
 /// Seconds between two clicks on one window that count as a double click.
 const DOUBLE_CLICK: f64 = 0.4;
-/// Pixels scrolled per wheel notch.
-const WHEEL_STEP: f32 = 30.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
@@ -60,7 +58,7 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            if let Some(hit) = self.hit_window(id, x, y, true) {
+            if let Some(hit) = self.find_under(id, x, y, true, &|id, w| (!w.ignore_mouse).then_some(id)) {
                 return Some(hit);
             }
         }
@@ -78,21 +76,29 @@ impl WindowTree {
         out
     }
 
-    /// FUN_1400d0f30: the mouse is inside a window when it is inside its rect
-    /// and inside its parent, unless the window is NoClip; children are
-    /// tried, topmost first, whether or not the parent has the mouse.
-    fn hit_window(&self, id: WindowId, x: f32, y: f32, parent_inside: bool) -> Option<WindowId> {
+    /// What `f` finds in the shown windows with the mouse, `id` and what is in it, the topmost first. FUN_1400d0f30:
+    /// the mouse is inside a window when it is inside its rect and inside its parent's client rect (`+0x1c` bit
+    /// 0x40), unless the window is NoClip; children are tried whether or not the parent has the mouse.
+    pub(crate) fn find_under<T>(
+        &self,
+        id: WindowId,
+        x: f32,
+        y: f32,
+        parent_inside: bool,
+        f: &dyn Fn(WindowId, &crate::tree::Window) -> Option<T>,
+    ) -> Option<T> {
         let w = self.get(id)?;
         if !w.shown {
             return None;
         }
         let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
+        let in_client = inside && w.client.contains(x, y);
         for &c in w.children().iter().rev() {
-            if let Some(hit) = self.hit_window(c, x, y, inside) {
+            if let Some(hit) = self.find_under(c, x, y, in_client, f) {
                 return Some(hit);
             }
         }
-        (inside && !w.ignore_mouse).then_some(id)
+        if inside { f(id, w) } else { None }
     }
 
     fn local(&self, id: WindowId) -> (f32, f32) {
@@ -135,6 +141,11 @@ impl WindowTree {
                 self.push_event("MouseEnter", new, args);
             }
         }
+        self.scroll_hover = self.scroll_bar_at(x, y);
+        // A held scroll bar takes the move.
+        if self.scroll_drag() {
+            return;
+        }
         self.slider_drag();
         // A window moving gets no `MouseMove` (FUN_1400d23b0).
         let moved = self.move_window(x, y);
@@ -156,6 +167,10 @@ impl WindowTree {
     pub fn mouse_button(&mut self, button: MouseButton, down: bool) -> bool {
         if let Some(consumed) = self.drag_mouse_button(button, down) {
             return consumed;
+        }
+        // A scroll bar's press is not the window's (`FUN_1400d2120`), nor its release.
+        if self.scroll_mouse_button(button, down) {
+            return true;
         }
         let b = button as i64;
         if down {
@@ -327,7 +342,7 @@ impl WindowTree {
     pub fn grid_hit(&self, id: WindowId) -> Option<(Option<usize>, usize)> {
         let w = self.get(id)?;
         let g = w.grid.as_ref()?;
-        g.hit(self.mouse.0, self.mouse.1, w.client, (w.hscroll, w.vscroll))
+        g.hit(self.mouse.0, self.mouse.1, w.client, w.scroll_offset())
     }
 
     /// A mouse move over grid `id` (FUN_140163280): over a cell, with
@@ -490,26 +505,16 @@ impl WindowTree {
         }
     }
 
-    /// Mouse wheel: scroll the nearest scrollable window under the mouse. `modifiers` are the Shift (1), Ctrl (2)
-    /// and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
+    /// Mouse wheel: scroll the nearest scrollable window under the mouse ([`crate::scroll`]). `modifiers` are the
+    /// Shift (1), Ctrl (2) and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
     pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
-        let Some(h) = self.hover else { return false };
-        let mut args = self.xy_args(h);
-        args.push(EventArg::Num(notches as f64));
-        args.push(EventArg::Int(modifiers as i64));
-        self.push_event("MouseWheel", h, args);
-        let mut cur = Some(h);
-        while let Some(c) = cur {
-            let Some(w) = self.get(c) else { break };
-            if w.vscroll_enabled {
-                let max = (w.content.1 - w.client.height()).max(0.0);
-                let v = (w.vscroll - notches * WHEEL_STEP).clamp(0.0, max);
-                self.get_mut(c).unwrap().vscroll = v;
-                break;
-            }
-            cur = w.parent();
+        if let Some(h) = self.hover {
+            let mut args = self.xy_args(h);
+            args.push(EventArg::Num(notches as f64));
+            args.push(EventArg::Int(modifiers as i64));
+            self.push_event("MouseWheel", h, args);
         }
-        true
+        self.scroll_wheel(notches) || self.hover.is_some()
     }
 
     /// Typed text for the focused edit box.
@@ -536,6 +541,7 @@ impl WindowTree {
         }
         e.cursor = at;
         e.anchor = at;
+        e.reveal_caret = true;
         let text: String = chars.into_iter().collect();
         if text != w.text {
             w.text = text.clone();
@@ -556,6 +562,7 @@ impl WindowTree {
         let w = self.get_mut(id).unwrap();
         let text = w.text.clone();
         let e = w.edit.as_mut().unwrap();
+        e.reveal_caret = true;
         let n = text.chars().count();
         let mut changed: Option<String> = None;
         let mut event: Option<(&str, Vec<EventArg>)> = None;

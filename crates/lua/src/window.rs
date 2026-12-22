@@ -332,6 +332,27 @@ fn laid_out<R>(
     Ok(t.get(id).map(|w| f(t, w)))
 }
 
+/// A scroll bar's range, over what the window holds now: 0 without the bar's flag.
+fn scroll_range(lua: &Lua, id: WindowId, vertical: bool) -> mlua::Result<Option<i32>> {
+    with_tree(lua, |t, ui| {
+        t.layout(&ui.res.borrow());
+        t.measure_scrolled_text(id, &mut ui.res.borrow_mut());
+        t.get(id).map(|w| match vertical {
+            true if w.vscroll_enabled => w.vbar.range,
+            false if w.hscroll_enabled => w.hbar.range,
+            _ => 0,
+        })
+    })
+}
+
+/// `Set(V|H)ScrollPos`: kept within the range (`FUN_1400deb70`).
+fn set_scroll_pos(lua: &Lua, id: WindowId, vertical: bool, pos: f32) -> mlua::Result<()> {
+    scroll_range(lua, id, vertical)?;
+    with_tree(lua, |t, _| {
+        t.scroll_to(id, vertical, pos as i32);
+    })
+}
+
 fn with_tree<R>(lua: &Lua, f: impl FnOnce(&mut WindowTree, &UiHost) -> R) -> mlua::Result<R> {
     let ui = ui(lua)?;
     let mut t = ui.tree.borrow_mut();
@@ -2283,19 +2304,11 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(())
     });
     m.add_method("GetVScrollPos", |lua, this, ()| read(lua, this.0, |w| w.vscroll));
-    m.add_method("SetVScrollPos", |lua, this, v: f32| {
-        write(lua, this.0, |w| w.vscroll = v.max(0.0))
-    });
-    m.add_method("GetVScrollRange", |lua, this, ()| {
-        laid_out(lua, this.0, |_, w| (w.content.1 - w.client.height()).max(0.0))
-    });
+    m.add_method("SetVScrollPos", |lua, this, v: f32| set_scroll_pos(lua, this.0, true, v));
+    m.add_method("GetVScrollRange", |lua, this, ()| scroll_range(lua, this.0, true));
     m.add_method("GetHScrollPos", |lua, this, ()| read(lua, this.0, |w| w.hscroll));
-    m.add_method("SetHScrollPos", |lua, this, v: f32| {
-        write(lua, this.0, |w| w.hscroll = v.max(0.0))
-    });
-    m.add_method("GetHScrollRange", |lua, this, ()| {
-        laid_out(lua, this.0, |_, w| (w.content.0 - w.client.width()).max(0.0))
-    });
+    m.add_method("SetHScrollPos", |lua, this, v: f32| set_scroll_pos(lua, this.0, false, v));
+    m.add_method("GetHScrollRange", |lua, this, ()| scroll_range(lua, this.0, false));
     stub(m, "Window", "SetVScrollInfo");
     stub(m, "Window", "SetHScrollInfo");
 
