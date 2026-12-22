@@ -1,12 +1,12 @@
 //! The effect models spells hold at the units' attachment points (`VisualEffect` type 5,
-//! `spec/rules/spell-animation.md` §5), played for their particles and their own meshes, each submesh coloured and
-//! faded by its render state (§5.1). [`crate::cast_anim`] says what to play
-//! ([`EffectCommand`]); the models load on a worker thread, and each frame every effect follows its unit's point as
-//! the scene last posed it ([`crate::scene::Scene::unit_attachment`]).
+//! `spec/rules/spell-animation.md` §5) or put in the world (type 6, §6), played for their particles and their own
+//! meshes, each submesh coloured and faded by its render state (§5.1). [`crate::cast_anim`] says what to play
+//! ([`EffectCommand`]); the models load on a worker thread, and each frame every effect on a unit follows its unit's
+//! point as the scene last posed it ([`crate::scene::Scene::unit_attachment`]).
 //!
 //! An effect's life (`FUN_14071c4e0`, `FUN_14071c730`, `FUN_14071c2e0`):
-//! - it plays its sequence (`modelSequenceIdTarget00`, else `Default_Stand`), or, when the table names none and the
-//!   model carries both, its birth (1334) and then the sequence;
+//! - it plays its sequence (`modelSequenceIdTarget00`, else `Default_Stand`), or, when the model carries both a birth
+//!   (1334) and a death and `VisualEffect.flags` 0x40 is clear, its birth and then the sequence;
 //! - while it lasts (until its cast ends, or for its `duration`), each time the sequence ends it is played again
 //!   with a new seed, a new layer fading in over the last, which loops or holds its end until it is covered; with
 //!   a duration of 0 it plays once;
@@ -17,6 +17,10 @@
 //! `modelItemCostumeSide` names (`FUN_14071ccd0`), and that model is the one its trail shape (12) follows ([`trail`]);
 //! without that item model it plays nothing. The mesh shapes (10, 11) of such an effect spawn nothing, as the item
 //! models' meshes are not handed over.
+//!
+//! A model put in the world ([`WorldPlace`], [`place_world`]) is placed when it starts and stays there whatever its
+//! unit does, but for one on a platform, which moves with it. It stands on the slope of the ground as its sequence asks
+//! ([`on_slope`]).
 //!
 //! **PROVISIONAL**: an effect whose unit is not drawn yet waits for it (the client queues it on the unit until its
 //! model loads, `FUN_140578460`), here for at most [`MAX_WAIT_MS`]; the turn of `VisualEffect.flags` 0x20 and the
@@ -216,7 +220,7 @@ struct Life {
 impl Life {
     fn new(play: &ModelPlay, m: &dyn Windows) -> Life {
         let sequence = if play.sequence != 0 { play.sequence } else { SEQ_STAND };
-        let birth = play.sequence == 0 && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
+        let birth = play.birth && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
         let birth_ms = if birth { m.window(SEQ_BIRTH).map_or(0, |(a, b)| b - a) } else { 0 };
         // The timer is set for the time past the birth; an effect with none past it keeps nothing.
         let (keep, timer_ms) = match play.duration_ms {
@@ -375,9 +379,52 @@ struct Effect {
     /// How long it has waited past its delay for its model and unit, ms.
     waited_ms: f32,
     run: Option<Run>,
+    /// Where it stands, for one put in the world.
+    world: Option<World>,
 }
 
-/// The effect models playing on the units.
+/// Where a world model is put (`FUN_140543630`, case 6; the record's `[0x34]`, `[0x38..0x47]` and `[0x58]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldPlace {
+    /// Whether it is put at its unit's attachment point, [`frame`](Self::frame) then standing in for a unit that has
+    /// gone.
+    pub anchored: bool,
+    /// The turn and place it is put at.
+    pub frame: Mat4,
+    /// The unit that place is relative to, 0 for the world.
+    pub platform: u32,
+}
+
+/// A world model's place, and what became of it.
+struct World {
+    place: WorldPlace,
+    /// Whether its unit has had the point (`obj + 0x2c8`): without it, it never starts.
+    found: bool,
+    /// Where it was put when it started.
+    placed: Option<Mat4>,
+}
+
+impl World {
+    /// Where it stands before the slope of the ground, `None` while its unit's point is not there.
+    fn place(&mut self, units: &impl FxUnits, play: &ModelPlay) -> Option<Mat4> {
+        if self.placed.is_some() && self.place.platform == 0 {
+            return self.placed;
+        }
+        self.found |= !self.place.anchored || units.attachment(play.unit, play.attachment, (0, 0)).is_some();
+        self.found.then(|| place_world(units, play, &self.place))
+    }
+
+    /// Stands it on the ground's slope as sequence `id` of `fx` asks, unless it is put already (`FUN_14071f500`).
+    fn settle(&mut self, at: Mat4, fx: &FxModel, id: u16, units: &impl FxUnits) -> Mat4 {
+        if let Some(placed) = self.placed.filter(|_| self.place.platform == 0) {
+            return placed;
+        }
+        let at = on_slope(at, fx.ground_align(id), |at| units.ground_normal(at));
+        *self.placed.insert(at)
+    }
+}
+
+/// The effect models playing on the units and in the world.
 pub struct SpellEffects {
     loader: FxLoader,
     effects: Vec<Effect>,
@@ -395,17 +442,26 @@ impl SpellEffects {
         self.effects.clear();
     }
 
+    /// Start an effect once its delay and `event_ms`, the time of the event it waits for, are over.
+    fn add(&mut self, cast: u32, play: ModelPlay, event_ms: f32, seed: u16, world: Option<World>) {
+        self.loader.request(&play.path);
+        self.plays += 1;
+        let (id, wait_ms) = (self.plays, play.delay_ms as f32 + event_ms);
+        let seed = (u64::from(seed) << 32) ^ id.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.effects.push(Effect { id, cast, play, seed, wait_ms, waited_ms: 0.0, run: None, world });
+    }
+
     /// Take what the casts did; `event_ms` is when a caster's animation event falls, ms.
     pub fn apply(&mut self, commands: Vec<EffectCommand>, event_ms: impl Fn(&EventDelay, u16) -> Option<f32>) {
         for command in commands {
             match command {
                 EffectCommand::Play { cast, play, event, seed } => {
-                    let delay = play.delay_ms as f32 + event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
-                    self.loader.request(&play.path);
-                    self.plays += 1;
-                    let seed = (u64::from(seed) << 32) ^ self.plays.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    let id = self.plays;
-                    self.effects.push(Effect { id, cast, play, seed, wait_ms: delay, waited_ms: 0.0, run: None });
+                    let event_ms = event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
+                    self.add(cast, play, event_ms, seed, None);
+                }
+                EffectCommand::Place { cast, play, place, event, seed } => {
+                    let event_ms = event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
+                    self.add(cast, play, event_ms, seed, Some(World { place, found: false, placed: None }));
                 }
                 // Only those kept until their cast ends are linked to it (`cast + 0x218`, `FUN_14053ff40`).
                 EffectCommand::Stop { cast } => self.effects.retain_mut(|e| {
@@ -425,18 +481,27 @@ impl SpellEffects {
         let dt_ms = (dt * 1000.0).max(0.0);
         let loader = &self.loader;
         self.effects.retain_mut(|e| {
-            let world = place(units, &e.play);
-            let root = units.state(e.play.unit, e.play.attachment, (e.play.item_slot, e.play.item_side));
-            let root = root.unwrap_or(StateValue::DEFAULT);
+            let world = match &mut e.world {
+                Some(w) => w.place(units, &e.play),
+                None => place(units, &e.play),
+            };
+            // One in the world is attached to nothing: no parent, and the states of a model of its own.
+            let held = e.world.is_none();
+            let root = held.then(|| units.state(e.play.unit, e.play.attachment, (e.play.item_slot, e.play.item_side)));
+            let root = root.flatten().unwrap_or(StateValue::DEFAULT);
             // The unit's mesh and the trail points of the model the effect is on, for the emitters that spawn on them.
             let parent = |fx: &FxModel| {
-                (fx.wants_parent() && e.play.item_slot == 0).then(|| units.mesh(e.play.unit)).flatten()
+                (held && fx.wants_parent() && e.play.item_slot == 0).then(|| units.mesh(e.play.unit)).flatten()
             };
-            let trail_of = |fx: &FxModel| fx.wants_trail().then(|| trail(units, &e.play));
+            let trail_of = |fx: &FxModel| (held && fx.wants_trail()).then(|| trail(units, &e.play));
             if let Some(run) = &mut e.run {
                 // The unit is gone, and its effects with it.
                 let Some(world) = world else { return false };
                 let (parent, trail) = (parent(&run.fx), trail_of(&run.fx));
+                let world = match &mut e.world {
+                    Some(w) => w.settle(world, &run.fx, run.life.top().id, units),
+                    None => world,
+                };
                 run.root = root;
                 return run.advance(dt_ms, world, parent.as_ref(), trail.as_ref());
             }
@@ -449,6 +514,10 @@ impl SpellEffects {
                     let mut run = Run::new(fx.clone(), &e.play, e.seed);
                     run.root = root;
                     let (parent, trail) = (parent(fx), trail_of(fx));
+                    let world = match &mut e.world {
+                        Some(w) => w.settle(world, fx, run.life.top().id, units),
+                        None => world,
+                    };
                     let alive = run.advance(0.0, world, parent.as_ref(), trail.as_ref());
                     e.run = Some(run);
                     alive
@@ -498,6 +567,18 @@ pub trait FxUnits {
     /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size
     /// (`FUN_14071cfe0`; [`crate::entities::Entities::reach`]).
     fn reach(&self, unit: u32) -> f32;
+    /// `unit`'s size (unit `+0x12c4`).
+    fn size(&self, _unit: u32) -> f32 {
+        1.0
+    }
+    /// The turn and place of `unit` in the world (unit `+0x11b0`), which a place on a platform is relative to.
+    fn frame(&self, _unit: u32) -> Option<Mat4> {
+        None
+    }
+    /// The normal of the ground under `at`, straight up where there is none.
+    fn ground_normal(&self, _at: Vec3) -> Vec3 {
+        Vec3::Y
+    }
     /// `unit`'s model's mesh as last posed, for the emitters that spawn on the mesh of the model they are attached to;
     /// `None` for a unit not drawn.
     fn mesh(&self, unit: u32) -> Option<UnitMesh>;
@@ -588,8 +669,92 @@ fn place_at(point: Mat4, frame: Option<Mat4>, play: &ModelPlay) -> Mat4 {
     world
 }
 
+/// A world model's place in the world (`FUN_14071e3f0`), its slope aside.
+///
+/// It starts as its unit's attachment point, turned with [`ModelPlay::aim`] to face the other unit's point, or where the
+/// other unit stands when its model lacks that point; or as [`WorldPlace::frame`], whose position alone a platform
+/// carries. It is then sized by the other unit's size, scaled and turned; without [`ModelPlay::unit_scale`] the size it
+/// had before its own scale is divided out. The offset is along its own turned axes, at their size with
+/// [`ModelPlay::offset_local`] and in metres without. At a unit's point an attach mode last moves it by the unit's reach
+/// toward or away from the other unit's point.
+///
+/// **PROVISIONAL**: which rotation is about which axis (spec §6.2); `VisualEffect.flags` 0x20's turn, which one row on a
+/// telegraph asks for, is not applied.
+fn place_world(units: &impl FxUnits, play: &ModelPlay, place: &WorldPlace) -> Mat4 {
+    let point = units.attachment(play.unit, play.attachment, (0, 0)).filter(|_| place.anchored);
+    let other = units.position(play.other).filter(|_| play.other != 0);
+    let other_point = || {
+        let point = units.attachment(play.other, play.other_attachment, (0, 0)).filter(|_| play.other != 0);
+        point.map(|m| m.w_axis.truncate())
+    };
+    let mut size = 1.0;
+    let mut world = match point {
+        Some(point) => {
+            size = point.x_axis.truncate().length();
+            let toward = other.filter(|_| play.aim).map(|at| other_point().unwrap_or(at));
+            let aimed = toward.and_then(|to| facing(point.w_axis.truncate(), to));
+            aimed.map_or(point, |m| m * Mat4::from_scale(Vec3::splat(size)))
+        }
+        None => {
+            let mut frame = place.frame;
+            if let Some(platform) = units.frame(place.platform).filter(|_| place.platform != 0) {
+                frame.w_axis = platform * frame.w_axis;
+            }
+            frame
+        }
+    };
+    if other.is_some() {
+        let other_size = units.size(play.other);
+        world *= Mat4::from_scale(Vec3::splat(other_size));
+        size = world.x_axis.truncate().length();
+    }
+    let own_size = if play.unit_scale || size <= 0.0 { 1.0 } else { 1.0 / size };
+    let [x, y, z] = play.rotation.map(f32::to_radians);
+    // Z first, then X, then Y.
+    world *= Mat4::from_scale_rotation_translation(
+        Vec3::splat(play.scale * own_size),
+        Quat::from_euler(EulerRot::YXZ, y, x, z),
+        Vec3::ZERO,
+    );
+    let unit = if play.offset_local { 1.0 } else { world.x_axis.truncate().length_recip() };
+    if unit.is_finite() {
+        world.w_axis += (world.transform_vector3(Vec3::from(play.offset)) * unit).extend(0.0);
+    }
+    if let (true, Attach::Toward | Attach::Away, Some(from)) = (place.anchored, play.attach, other_point()) {
+        let unit_size = units.size(play.unit);
+        let reach = units.reach(play.unit) / if play.unit_scale || unit_size <= 0.0 { 1.0 } else { unit_size };
+        let step = (world.w_axis.truncate() - from).normalize_or_zero() * reach;
+        world.w_axis += if play.attach == Attach::Toward { -step } else { step }.extend(0.0);
+    }
+    world
+}
+
+/// `world` stood on the slope of the ground under it as its sequence's `ground_align` asks (`FUN_14071f500`): 2 keeps
+/// its side axis and tilts the rest, 3 stands it square on the ground, its facing kept as near as it goes. Any other
+/// leaves it upright.
+fn on_slope(world: Mat4, ground_align: u16, normal: impl Fn(Vec3) -> Vec3) -> Mat4 {
+    if !matches!(ground_align, 2 | 3) {
+        return world;
+    }
+    let n = normal(world.w_axis.truncate());
+    let [x, y, z] = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate());
+    let (side, up) = if ground_align == 2 {
+        let side = x.normalize_or_zero();
+        (side, (n - n.dot(side) * side).normalize_or_zero())
+    } else {
+        (n.cross(z).normalize_or_zero(), n)
+    };
+    let ahead = side.cross(up);
+    Mat4::from_cols(
+        (side * x.length()).extend(0.0),
+        (up * y.length()).extend(0.0),
+        (ahead * z.length()).extend(0.0),
+        world.w_axis,
+    )
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A model with a two-second sequence 150, and a birth and death of half a second when `birth`.
@@ -715,13 +880,14 @@ mod tests {
         assert!(life.end(&m));
         assert_eq!(life.advance(100.0, &m), Some(6100));
         assert_eq!(life.advance(500.0, &m), None);
-        // A sequence the table names is played without a birth.
-        let named = Life::new(&ModelPlay { sequence: SEQ_STAND, ..play(None) }, &m);
-        assert!(!named.birth);
-        assert!(!named.clone().end(&m));
+        // So does a sequence the table names, unless its flags say not to.
+        assert!(Life::new(&ModelPlay { sequence: SEQ_STAND, ..play(None) }, &m).birth);
+        let mut plain = Life::new(&ModelPlay { birth: false, ..play(None) }, &m);
+        assert_eq!(plain.advance(100.0, &m), Some(1100));
+        assert!(!plain.end(&m));
     }
 
-    fn play(duration_ms: Option<u32>) -> ModelPlay {
+    pub(crate) fn play(duration_ms: Option<u32>) -> ModelPlay {
         ModelPlay {
             unit: 1,
             path: "fx.m3".into(),
@@ -729,6 +895,7 @@ mod tests {
             item_slot: 0,
             item_side: 0,
             sequence: 0,
+            birth: true,
             delay_ms: 0,
             event: 0,
             duration_ms,
@@ -768,6 +935,13 @@ mod tests {
         }
         fn reach(&self, _: u32) -> f32 {
             2.0
+        }
+        fn size(&self, unit: u32) -> f32 {
+            if unit == 2 { 4.0 } else { 2.0 }
+        }
+        fn frame(&self, unit: u32) -> Option<Mat4> {
+            let turned = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+            (unit == 5).then(|| Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0)) * turned)
         }
         fn mesh(&self, _: u32) -> Option<UnitMesh> {
             None
@@ -846,6 +1020,115 @@ mod tests {
         let sized = place(&Two, &ModelPlay { unit_scale: true, ..play }).unwrap();
         assert!((sized.z_axis.truncate().length() - 3.0).abs() < 1e-4);
         assert!(close(at(sized), Vec3::new(1.0, 2.0, 3.0)));
+    }
+
+    /// Put at (7, 8, 9), or with `anchored` at the unit's point.
+    fn put(anchored: bool, platform: u32) -> WorldPlace {
+        WorldPlace { anchored, frame: Mat4::from_translation(Vec3::new(7.0, 8.0, 9.0)), platform }
+    }
+
+    #[test]
+    fn a_world_model_takes_its_size_from_the_point_and_the_other_unit() {
+        let plain = ModelPlay { rotation: [0.0; 3], ..play(None) };
+        let size = |m: Mat4| m.x_axis.truncate().length();
+        // Its own size of 2, whatever the point's.
+        let own = place_world(&Two, &plain, &put(true, 0));
+        assert!(close(at(own), Vec3::new(1.0, 2.0, 3.0)) && (size(own) - 2.0).abs() < 1e-5);
+        let own = place_world(&Two, &ModelPlay { other: 2, ..plain.clone() }, &put(true, 0));
+        assert!((size(own) - 2.0).abs() < 1e-5);
+        // Otherwise the point's 3 and the other unit's 4 come in.
+        let sized = ModelPlay { unit_scale: true, ..plain.clone() };
+        assert!((size(place_world(&Two, &sized, &put(true, 0))) - 6.0).abs() < 1e-4);
+        let sized = ModelPlay { other: 2, ..sized };
+        assert!((size(place_world(&Two, &sized, &put(true, 0))) - 24.0).abs() < 1e-3);
+        let there = place_world(&Two, &sized, &put(false, 0));
+        assert!(close(at(there), Vec3::new(7.0, 8.0, 9.0)) && (size(there) - 8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_world_model_turns_about_z_then_x_then_y() {
+        let turned = ModelPlay { rotation: [90.0, 90.0, 0.0], scale: 1.0, ..play(None) };
+        let m = place_world(&Two, &turned, &put(false, 0));
+        // +y goes to +z about X, then to +x about Y.
+        assert!(close(m.y_axis.truncate(), Vec3::X));
+        assert!(close(m.x_axis.truncate(), Vec3::NEG_Z));
+        // The offset is along those axes, in metres unless it is the model's own.
+        let offset = ModelPlay { offset: [0.0, 3.0, 0.0], scale: 2.0, ..turned };
+        assert!(close(at(place_world(&Two, &offset, &put(false, 0))), Vec3::new(10.0, 8.0, 9.0)));
+        let local = ModelPlay { offset_local: true, ..offset };
+        assert!(close(at(place_world(&Two, &local, &put(false, 0))), Vec3::new(13.0, 8.0, 9.0)));
+    }
+
+    #[test]
+    fn a_world_model_faces_and_stands_off_the_other_unit() {
+        let aimed = ModelPlay { aim: true, other: 2, other_attachment: 5, rotation: [0.0; 3], ..play(None) };
+        let p = Vec3::new(1.0, 2.0, 3.0);
+        let z = place_world(&Two, &aimed, &put(true, 0)).z_axis.truncate().normalize();
+        assert!(close(z, (Vec3::new(1.0, 1.0, 10.0) - p).normalize()));
+        // A model without that point is faced where it stands.
+        let z = place_world(&Two, &ModelPlay { other_attachment: 6, ..aimed.clone() }, &put(true, 0)).z_axis;
+        assert!(close(z.truncate().normalize(), (Vec3::new(1.0, 0.0, 10.0) - p).normalize()));
+        // The reach of 2 has the unit's size of 2 in it, left out of a model of its own size.
+        let dir = (p - Vec3::new(1.0, 1.0, 10.0)).normalize();
+        let toward = ModelPlay { attach: Attach::Toward, ..aimed };
+        assert!(close(at(place_world(&Two, &toward, &put(true, 0))), p - dir));
+        let away = ModelPlay { attach: Attach::Away, unit_scale: true, ..toward };
+        assert!(close(at(place_world(&Two, &away, &put(true, 0))), p + dir * 2.0));
+    }
+
+    #[test]
+    fn a_world_model_stays_where_it_was_put() {
+        /// [`Two`] with unit 1's point at `.0`.
+        struct Moved(Option<Vec3>);
+        impl FxUnits for Moved {
+            fn attachment(&self, unit: u32, _: u16, _: (u16, u8)) -> Option<Mat4> {
+                self.0.filter(|_| unit == 1).map(Mat4::from_translation)
+            }
+            fn position(&self, _: u32) -> Option<Vec3> {
+                None
+            }
+            fn reach(&self, _: u32) -> f32 {
+                0.0
+            }
+            fn mesh(&self, _: u32) -> Option<UnitMesh> {
+                None
+            }
+            fn state(&self, _: u32, _: u16, _: (u16, u8)) -> Option<StateValue> {
+                None
+            }
+        }
+        let play = play(None);
+        let new = |anchored, platform| World { place: put(anchored, platform), found: false, placed: None };
+        // Without the point it waits; once it had it, a unit gone leaves the cast's place.
+        let mut w = new(true, 0);
+        assert!(w.place(&Moved(None), &play).is_none());
+        let start = w.place(&Moved(Some(Vec3::X)), &play).unwrap();
+        assert!(close(at(start), Vec3::X));
+        assert!(close(at(w.place(&Moved(None), &play).unwrap()), Vec3::new(7.0, 8.0, 9.0)));
+        // Started, it follows nothing.
+        w.placed = Some(start);
+        assert!(close(at(w.place(&Moved(Some(Vec3::Z)), &play).unwrap()), Vec3::X));
+        // A platform carries it, turned a quarter: (7, 8, 9) is at (109, 8, −7).
+        let mut w = new(false, 5);
+        w.placed = Some(start);
+        assert!(close(at(w.place(&Two, &play).unwrap()), Vec3::new(109.0, 8.0, -7.0)));
+    }
+
+    #[test]
+    fn a_world_model_stands_on_the_slope() {
+        // Ground rising 1 in 1 toward −z.
+        let n = Vec3::new(0.0, 1.0, 1.0).normalize();
+        let world = Mat4::from_rotation_y(0.5) * Mat4::from_scale(Vec3::splat(2.0));
+        assert_eq!(on_slope(world, 1, |_| n), world);
+        let square = on_slope(world, 3, |_| n);
+        assert!(close(square.y_axis.truncate(), n * 2.0));
+        assert!(square.z_axis.truncate().dot(world.z_axis.truncate()) > 0.0);
+        let tilted = on_slope(world, 2, |_| n);
+        assert!(close(tilted.x_axis.truncate(), world.x_axis.truncate()));
+        assert!(tilted.y_axis.truncate().dot(n) > world.y_axis.truncate().dot(n));
+        for m in [square, tilted] {
+            assert!((m.determinant() - 8.0).abs() < 1e-3);
+        }
     }
 
     #[test]

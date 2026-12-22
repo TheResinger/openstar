@@ -322,13 +322,20 @@ impl DisplayTables {
     /// **PROVISIONAL**: the unit's own size at `+0x12c4` is taken to be its model's, with no size a command or a
     /// spell set.
     pub fn reach(&self, creature_id: u32, display_id: u32) -> f32 {
-        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
-        let display = self.displays.get(&display_id).map(|d| d.scale).or(self.humanoids.get(&display_id).map(|d| d.scale));
-        let size = creature * display.unwrap_or(1.0);
+        let size = self.size(creature_id, display_id);
+        let drawn = self.displays.contains_key(&display_id) || self.humanoids.contains_key(&display_id);
         match self.hit_radii.get(&display_id) {
-            Some(&radius) if display.is_some() => radius * size * size,
+            Some(&radius) if drawn => radius * size * size,
             _ => crate::telegraph::HIT_RADIUS * size,
         }
+    }
+
+    /// The size of a unit of `creature_id` with `display_id` (unit `+0x12c4`), as [`reach`](Self::reach) takes it.
+    pub fn size(&self, creature_id: u32, display_id: u32) -> f32 {
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        let humanoid = || self.humanoids.get(&display_id).map(|d| d.scale);
+        let display = self.displays.get(&display_id).map(|d| d.scale).or_else(humanoid);
+        creature * display.unwrap_or(1.0)
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -854,6 +861,12 @@ impl Entities {
     pub fn reach(&self, unit: u32) -> Option<f32> {
         let e = self.units.get(&unit)?;
         Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
+    }
+
+    /// `unit`'s size ([`DisplayTables::size`]), `None` as for [`reach`](Self::reach).
+    pub fn size(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.size(e.creature_id, e.display_id))
     }
 
     /// Picks up the display tables once they are read; true when they just arrived.

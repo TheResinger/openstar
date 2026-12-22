@@ -1,7 +1,7 @@
 ---
-title: Spell Animations (VisualEffect types 0 and 5 on casters and targets)
+title: Spell Animations (VisualEffect types 0, 5 and 6: sequences and models on units and in the world)
 status: derived
-date: 2026-12-21
+date: 2026-12-22
 client_functions:
   - FUN_140540c10
   - FUN_140541130
@@ -65,6 +65,13 @@ client_functions:
   - FUN_14031bca0
   - FUN_1401e6bf0
   - FUN_1402f6c40
+  - FUN_140576e50
+  - FUN_14071e3a0
+  - FUN_14071e3f0
+  - FUN_14071f2b0
+  - FUN_14071f450
+  - FUN_14071f500
+  - FUN_1405767d0
 ---
 
 # Spell animations
@@ -73,7 +80,8 @@ The same rows play the effects' sounds, of every `visualType`: `spec/rules/audio
 
 How a cast makes units play model sequences. The tables' lookup tree is in
 [spell-visuals-and-beams.md](spell-visuals-and-beams.md) §2.1; this covers `VisualEffect.visualType` 0, a sequence
-played on the unit itself, and 5, an effect model held at one of the unit's attachment points (§5).
+played on the unit itself, 5, an effect model held at one of the unit's attachment points (§5), and 6, one put in the
+world (§6).
 
 ## 1. The tables
 
@@ -262,8 +270,9 @@ with no colour, 0) tints nothing. The draw multiplies it by each particle effect
 **Life** (`FUN_14071c4e0` start, `FUN_14071c730` at each sequence's end, `LAB_14071ca00` the timer, `FUN_14071c2e0`
 the end):
 
-- When `modelSequenceIdTarget00` is 0 and the model carries both 1334 and 165, the effect plays 1334 (a birth) first,
-  then its sequence, and 165 (a death) at its end; otherwise only its sequence (`obj + 0xec`).
+- When the model carries both 1334 and 165 and `VisualEffect.flags & 0x40` is clear (record `[0x10]`), the effect plays
+  1334 (a birth) first, then its sequence, and 165 (a death) at its end; otherwise only its sequence (`obj + 0xec`).
+  Whether the row names a sequence does not count: 261 rows of type 5 and 82 of type 6 name one and have a birth `[data]`.
 - While it lasts (`obj + 0x140`), its sequence is played again, with a new seed, each time it ends (below). A timed
   effect lasts its `duration`
   from the start; one whose duration is gone within the birth, or is 0, does not last: it plays its sequence once.
@@ -429,7 +438,110 @@ only an exponent of 1 (`Grund` and six pets), and none a distortion.
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc
 under them fades to full by 1467 ms and holds until its death.
 
-## 6. Checked
+## 6. Effect models in the world (type 6)
+
+`FUN_140543630`'s case 6 fills a 400-byte record from the same merged visual as type 5 (§5) and `FUN_140578460(…, 6,
+unit, record)` makes the effect (`FUN_140576e50`: a 0x300-byte object, the record at `+0x160`), waiting on the unit's
+queue while its model loads, as type 5 does. The model is not attached to anything: it is put at a place when it starts
+and stays there. `[code]` unless told otherwise.
+
+The record holds the model, scale, rotation, offset, sequence, duration and tint of §5, no item slot (11 rows name slot
+20 for nothing `[data]`), and, by dword:
+
+| Record | Use |
+|---|---|
+| `[0x34]` | anchored: put at an attachment point of the unit `[0x58]` |
+| `[0x38..0x43]`, `[0x44..0x46]` | a turn (three rows) and a position in the world |
+| `[0x58]`, `[0x59]` | the unit and its `modelAttachmentId`; not anchored, the unit the position is relative to, or 0 |
+| `[0x5a]` | set once the unit has had the point |
+| `[0x5b]`, `[0x5c]` | `Spell4Visual.stageFlags & 0x80`, `& 0x400`; the placement reads only the first |
+| `[0x5d]`, `[0x60]` | the other unit (§5) and its point, `modelAttachmentIdCaster` |
+| `[0x5e]` | the cast's target |
+| `[0x5f]` | the attach mode of §5, set only when anchored |
+
+### 6.1 Where it is put
+
+The dispatcher's second argument says what the row is played on: 0 the caster, 1 the cast's target, 2 a unit hit, 3 the
+cast's position, 4 a telegraph. **PROVISIONAL**: read from how `FUN_140543630` uses it, its callers' part not being
+traced. In this order:
+
+1. On a telegraph (4): at the position passed in, relative to the platform unit passed with it (the 10th argument);
+   without a position, nothing.
+2. At the cast's position (3): there (`cast + 0x160`), relative to nothing.
+3. With `stageFlags & 0x200`: at the position the cast recorded for the unit (`cast + 0x350`, the message's
+   `SpellPositionA`), relative to that entry's platform (its `+0x18`). A unit with no entry gets nothing.
+4. On the cast's target (1) of a spell whose `Spell4TargetMechanics.targetType` is 4, 7 or 8 (cast at a place): at the
+   cast's position, turned as the unit stands (`unit + 0x11b0`) when there is one. It needs no unit.
+5. Otherwise anchored to the unit's point.
+
+The turn is about Y, by the yaw that goes with the position. With `0x80` the turn faces the other unit instead, else with
+`0x400` the cast's target: +Z toward where that unit stands (`unit + 0x11e0`), +X = up × Z, +Y = Z × X, when the two are
+more than 1e-5 apart in x or z. An anchored effect also gets a turn and position, the cast's, but they stand in for the
+point only (below), so `0x400` does nothing for it.
+
+**PROVISIONAL**: the angle handed to the sine and cosine is lost in the decompiled code, and is taken to be the cast's
+yaw (`cast + 0x170`), the entry's or the one passed in; whether the rows at `unit + 0x11b0` hold the unit's size too is
+not traced, and they are taken as a turn alone.
+
+### 6.2 The placement (`FUN_14071e3f0`)
+
+1. Anchored, and the unit's model has the point: the point's matrix in the world, the unit's size in it. With `0x80` and
+   the other unit there it faces that unit's point, or where that unit stands if its model lacks the point, as above,
+   keeping its size. Not anchored: the record's turn and position, the position (only) carried by the matrix of the unit
+   `[0x58]`.
+2. When the other unit exists, the turn is scaled by the **other** unit's size (`+0x12c4`). The size s is the length of
+   the first row now.
+3. The scale, then the rotations about Z, then X, then Y, in the model's own axes.
+4. With `VisualEffect.flags & 0x10` it is divided by s, so that the effect is `modelScale` in size, as in §5.
+5. The offset, along the axes the model now has: at their size with `stageFlags & 0x2000`, in metres without.
+6. With an attach mode and the other unit's model having its point at Q: moved by normalize(P − Q) times the unit's reach
+   D (§5), toward Q (mode 1) or away (2). D leaves the unit's size out with flag 0x10. It is not turned again.
+
+An anchored effect whose unit has no such point is dropped when it is due (`FUN_14071f2b0`): it plays nothing. One whose
+unit had the point when it was made (the placement runs once then) and has gone since plays where the cast was.
+
+**On a slope** (`FUN_14071f500`): the sequence's `groundAlignMode` (the M3 record's `u16` at `0x04`,
+[launch-pads-and-model-poses.md](launch-pads-and-model-poses.md) §3.2) tilts it on the normal N of the ground looked for
+from 0.5 above it, straight up when there is none. 2 keeps its X and makes Y the part of N square to it; 3 makes Y = N and
+X = N × Z. Either way Z = X × Y, and each axis keeps its length. 0 and 1 leave it upright.
+
+**PROVISIONAL**: which rotation is about which axis, the angles being lost (`modelRotationX/Y/Z` are taken by name); and
+flag 0x20, a further turn about the world's Y whose angle is lost too, not applied (one row, `Spell4Visual` 49792, on a
+telegraph `[data]`).
+
+### 6.3 Its life
+
+`FUN_14071f450` runs each frame. It waits for the delay and the model, then `FUN_14071f2b0` places the model, starts it as
+§5's life tells, stands it on the slope and tints it. After that only one that is not anchored and has a unit `[0x58]` is
+placed again, so that it goes with a platform; nothing else moves it, whatever its unit does. It ends as in §5. Its render
+states are those of a model of its own (§5.1), with no parent for its particles.
+
+Each frame an opacity is also set (vtable `+0x58`, `FUN_14071e3a0`) from `FUN_1403f9c60`, for type 5 too: **PROVISIONAL**,
+not traced and not applied.
+
+### 6.4 The data
+
+`[data]` 4714 rows are of type 6. `modelAttachmentId` 9, `BASE` in `ModelAttachment.tbl`, is the point of 2944 of them:
+the ground under the unit. Of the 1403 creature displays with a model under `Art\Creature` or `Art\Character`, 44 lack
+it (sigils, swarms, invisible helpers), as do half of the other displays, mostly props. 618 rows name no point (0). By
+`targetTypeFlags`, their `Spell4Visual` rows are on telegraphs (2784), the caster (2024), the target (1927), units hit
+(1475) and the cast's position (404).
+
+Crush (`Spell4` 32812) shows nothing of its own: its proxy 42297, which the server casts as a spell of its own at the
+target, has the hand (`VisualEffect` 5749), a wave on the ground (7287) and the broken rock (7334), all on the target's
+point 9, with flag 0x10. The hand stays upright (mode 1), the other two lie on the slope (3).
+
+**Not implemented**: the rows on telegraphs, which wait for how `FUN_140540c10` and `FUN_140541130` place them; the bones
+that follow the ground (bone flags `0x2100`, launch-pads-and-model-poses.md §3.3), which the three models of Crush have.
+**PROVISIONAL**: the rows at the cast's position are played at the release (stage 2), working from the caster.
+
+### 6.5 Type 2
+
+Not a model: `FUN_1405767d0` makes it only for the unit the player controls, the vehicle it rides, or, when `data04` is
+set, a player between `data03` and `data04` metres away; it holds `modelSequenceIdTarget00` as an id, `data00..04` and a
+priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
+
+## 7. Checked
 
 - `[code]` the functions above; `[table]` the columns, build 16042.
 - Offline (`OPENSTAR_WORLD_CAST=39116`): the cast, its loop, its release and the return to standing, and the cast over
@@ -445,6 +557,10 @@ under them fades to full by 1467 ms and holds until its death.
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
   burst plays at the player for its 1900 ms. Tint and offset: 75496 (three models in red and orange tints, offsets
   along the point's axes, scales 8 and 1.5) and 81647 (an orange ring 1.4 below the point) draw tinted and moved.
+- Type 6: offline (`OPENSTAR_WORLD_CAST=42297`, a Human male as caster and target): the hand comes down as a fist, opens
+  on the ground at the figure's feet with the rock standing up around it on the slope, and rises again. Against the test
+  server: Crush cast at a Dagun Scavenger 12 m away brings 42297 as a cast of its own at the target, and the hand and the
+  rock play there. Not compared with the real client; the other branches of §6.1 are only unit-tested.
 - `[data]` Sequence ends, over every `VisualEffect` type 5 row's model under `Art\FX` that carries particle effects
   (2606 models; 3823 of the 3999 distinct type 5 paths parse, 176 are missing): of the (model, sequence) pairs the
   rows play, 1030 play a sequence with the loop flag and 2240 one without (90 name one the model lacks), and 2668
@@ -456,4 +572,4 @@ under them fades to full by 1467 ms and holds until its death.
   their opacity tracks. Not compared against the real client.
 
 Implemented in `openstar-rules` (`spell_visual`, and `locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
-`spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).
+`spell_fx.rs` for types 5 and 6, with `particles.rs` for the effect models' particles).

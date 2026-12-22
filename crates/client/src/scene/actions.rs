@@ -511,7 +511,7 @@ mod tests {
             bind_position: [0.0; 3],
         };
         let seq = |sequence_id, flags, region, start_ms, end_ms| Animation {
-            sequence_id, flags, region, weight: 100, blend_ms: 0, start_ms, end_ms,
+            sequence_id, flags, region, weight: 100, blend_ms: 0, start_ms, end_ms, ..Default::default()
         };
         let sequences = vec![
             seq(150, 1, 0, 0, 1000),

@@ -166,6 +166,7 @@ mod tests {
         };
         let seq = |sequence_id, start_ms| Animation {
             sequence_id, flags: 0, region: 0, weight: 100, blend_ms: 0, start_ms, end_ms: start_ms + 1000,
+            ..Default::default()
         };
         let state = RenderState {
             parent: 2,
