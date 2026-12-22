@@ -53,9 +53,33 @@ In the world's draw (around `0x1403e9c95`), before the scene is drawn, the marke
 The model is the unit's own (`unit + 0x16f0`, else `+0x16f8`), or its carrier's (`FUN_14047b6d0`) when
 `FUN_14047be40` or `FUN_14047bf00` says the unit rides something.
 
-**Not reversed**: what the model does with the switch, the pass that draws the outline, its width, and where its
-colour comes from (§2 is a guess). The scene renderer's shaders (`FUN_140253a90`) include `StencilVS` / `StencilPS`
-and `FillPS`; whether the outline uses them was not read.
+### 3.1 What the switch does `[code]`
+
+The class of a unit's model was read from the running client (vtable `0x140b65d10`; the selection model's is
+`0x140b63970`, the model instance class).
+
+- `FUN_14038d2c0(unitModel, on)` (slot `0xf8`) stores the flag at `+0xc4` and passes it to the model instance it
+  wraps (`+0x20`) through that instance's slot `0x110`.
+- `FUN_1402f63a0(instance, on)` stores it at `instance + 0x698`, on a root instance only (no parent at `+0x4c0`),
+  and hands it down to every attached model (`FUN_1402f63f0`: first child `+0x4d0`, next `+0x4e0`). So a unit's
+  weapons and attachments are marked with it. Slot `0x118` (`0x1402f6450`) reads it back.
+- The model draw (around `0x140328ba4`) sorts and batches its draws by this flag (`FUN_140327690`,
+  `FUN_140327e10`), and for a marked instance sets the stencil reference's bit `0x40` under the mask `0x78`
+  (`device vtable + 0x108(ref, 0x78)`). A marked model therefore writes stencil bit `0x40` wherever it is drawn.
+
+### 3.2 The colour `[code]`
+
+`FUN_1402f7980(selectionModel, out, 0x3c)` (slot `0x200`) is what the world's draw calls each frame. It maps the
+id 60 through the model's id table (`def + 0x198`, `def + 400` entries) to one of the model's 0x160-byte blocks
+(`def + 0x188`), takes the u16 at that block's `+6` as an index into the instance's array of 0x60-byte animated
+values (`instance + 0x1f0`), and returns four floats from it (the first three and the one at `+0x20`): a colour
+with its alpha, white when the id is not found. Since `Selection.m3` plays a different sequence per disposition
+(§2), this value changes with it.
+
+**Not reversed**: the pass that reads stencil bit `0x40` and draws the outline in that colour, and its width. The
+scene renderer's projected-volume draw (`FUN_14025b9c0`, with `StencilVS` / `StencilPS`) uses the same bit `0x40`
+as its working bit, so the two interact, but how was not worked out. **PROVISIONAL** until that pass is read: that
+the colour of §3.2 is the outline's.
 
 ## 4. The models' highlight colours (`0x1404599xx`, in the unit's frame update)
 
