@@ -1560,6 +1560,10 @@ fn world_action(
         game.units.action_bar_key(slot, ev.down, bar, now_ms);
     }
     match ev.action {
+        openstar_lua::action_bar::INNATE_ACTION => {
+            let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+            game.units.innate_key(ev.down, bar, now_ms);
+        }
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
         openstar_lua::loot::ACTION_VACUUM_LOOT if ev.down => {
             game.units.vacuum_loot();

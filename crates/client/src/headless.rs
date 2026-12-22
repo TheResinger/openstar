@@ -179,6 +179,7 @@ commands:
   loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
                         rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
+  innate                press and release the class innate ability's key (CastInnateAbility)
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
@@ -921,6 +922,13 @@ impl Session {
                 }
                 None => println!("usage: bar <slot 0..47>"),
             },
+            "innate" => {
+                let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
+                let now = bar_clock();
+                self.units.innate_key(true, bar, now);
+                self.units.innate_key(false, bar, now);
+                println!("pressed the innate ability's key");
+            }
             "cast" | "press" => {
                 let index = args.first().and_then(|a| a.parse::<u16>().ok());
                 let target = match args.get(1) {

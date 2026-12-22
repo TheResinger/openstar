@@ -6,6 +6,9 @@
 //!   spec's action set entry as `FUN_1403c1ea0` filters it ([`crate::action_set`]: slots 0..=7 only class abilities,
 //!   8..=11 only others), and calls its activate (vtable `+0x40`) with `down`. On the press it then activates it with 2
 //!   (`FUN_1404da870`): at once with `spell.holdToContinueCasting` on, else from a timer (`DAT_140c65904`).
+//! - **Innate key** (`FUN_1404da2e0(world, down)`, input action 123): the same calls on the innate built-in
+//!   (`DAT_140c89d90`, [`crate::gc_bar::INNATE`]), whose activate reaches the ability shortcut's for the `Spell4Base`
+//!   id its refresh bound (`+0x118`).
 //! - **Activate** (`FUN_1405c9900(shortcut, state)`, the ability shortcut's): finds the ability with the shortcut's
 //!   `Spell4Base` id in the ability list and its spell at the current tier, then by `state`:
 //!   - 2, the press: [press](Units::press_ability) (`FUN_1403bd3d0`) after the cast check `FUN_14039a040`;
@@ -31,6 +34,8 @@
 //! - The press-hold and charge-release path (cast methods 2 and 7 with hold-to-continue off or a tagged spell:
 //!   `FUN_1403bdb90`, behind `spell.useButtonDownForAbilities`) and the stand-up queue (`controlled + 0x1cc`) are not
 //!   built: such a press sends nothing.
+//! - The innate key first runs `FUN_1403bdac0(world)`, which empties a list at `world + 0x6358` and may stop a
+//!   timer (`+0x1628`). What they hold is not read; neither is modelled.
 //! - The target is the controlled unit's target; the client's `FUN_14055bdc0` (which may pick one for the spell) is
 //!   not traced.
 
@@ -42,9 +47,9 @@ use crate::unit::{ClientRequest, Units};
 
 /// `InputAction.tbl` 49..=96: the action bar slots 0..=47.
 pub const FIRST_SLOT_ACTION: u32 = 49;
-/// `InputAction.tbl` 33, SprintModifier, and 123, CastInnateAbility.
+/// `InputAction.tbl` 33, SprintModifier, and 123, CastInnateAbility ([`Units::innate_key`]).
 const SPRINT_ACTION: u32 = 33;
-const INNATE_ACTION: u32 = 123;
+pub const INNATE_ACTION: u32 = 123;
 /// `InputAction.tbl` 197, Mount, and 198, UsePotion.
 const MOUNT_ACTION: u32 = 197;
 const POTION_ACTION: u32 = 198;
@@ -69,11 +74,20 @@ const TARGET_TYPE_RETICLE: u32 = 4;
 /// The spell tags `FUN_1403d8c10` looks for.
 const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
 
+/// A shortcut a key activates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Shortcut {
+    /// A slot of the current action set.
+    Slot(u8),
+    /// One of the world's built-in shortcuts ([`crate::gc_bar`]).
+    Builtin(usize),
+}
+
 /// The action bar's input state.
 #[derive(Debug, Default)]
 pub(crate) struct ActionBarInput {
-    /// Each slot shortcut's last activate state (`shortcut + 0x110`).
-    states: HashMap<u8, u8>,
+    /// Each shortcut's last activate state (`shortcut + 0x110`).
+    states: HashMap<Shortcut, u8>,
     /// `world + 0x6368`: the `Spell4Base` ids of the abilities pressed and not yet released.
     held: Vec<u32>,
     /// `world + 0x6d28`: each ability's debounce state and when its timer fires (ms).
@@ -167,6 +181,15 @@ impl Units {
         }
     }
 
+    /// `FUN_1404da2e0`: the innate key (input action 123) went down or up at `now` (ms).
+    pub fn innate_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
+        self.activate_innate(u8::from(down), settings, now);
+        if down {
+            // At once or from the timer at `world + 0x14f0` (taken as at once).
+            self.activate_innate(2, settings, now);
+        }
+    }
+
     /// The debounce timers that fired by `now` (`FUN_1403a1840`): their records go, and a press held back is
     /// pressed again with hold-to-continue on.
     pub fn action_bar_tick(&self, settings: ActionBarSettings, now: u64) {
@@ -193,14 +216,31 @@ impl Units {
                 self.action_set_slot(self.spec(), slot));
             return;
         };
+        self.activate_shortcut(Shortcut::Slot(slot), base_id, state, settings, now);
+    }
+
+    /// The innate built-in activated with `state` (vtable `+0x40`, `0x14077e0b0`, which reaches `FUN_1405c9900`).
+    fn activate_innate(&self, state: u8, settings: ActionBarSettings, now: u64) {
+        // The built-in's refresh binds the spell; the client runs it each frame for the button that shows it.
+        self.refresh_innate_shortcut();
+        let spell4_id = self.gc_bar_spell(crate::gc_bar::INNATE);
+        let Some(base_id) = self.spells.get(spell4_id).map(|s| s.base_id).filter(|&id| id != 0) else {
+            log::debug!(target: "action_bar", "innate: no spell bound ({spell4_id})");
+            return;
+        };
+        self.activate_shortcut(Shortcut::Builtin(crate::gc_bar::INNATE), base_id, state, settings, now);
+    }
+
+    /// `FUN_1405c9900`: `shortcut`, whose ability is `base_id`, activated with `state`.
+    fn activate_shortcut(&self, shortcut: Shortcut, base_id: u32, state: u8, settings: ActionBarSettings, now: u64) {
         let Some((index, spell4_id)) = self.ability_by_base(base_id) else {
-            log::debug!(target: "action_bar", "slot {slot}: Spell4Base {base_id} is not in the ability list");
+            log::debug!(target: "action_bar", "{shortcut:?}: Spell4Base {base_id} is not in the ability list");
             return;
         };
         let Some(spell) = self.spells.get(spell4_id) else { return };
-        log::debug!(target: "action_bar", "slot {slot} state {state}: Spell4Base {base_id}, ability {index}");
+        log::debug!(target: "action_bar", "{shortcut:?} state {state}: Spell4Base {base_id}, ability {index}");
         let tagged = spell.tags.iter().any(|t| CAST_NOW_TAGS.contains(t));
-        let last = self.action_bar.borrow().states.get(&slot).copied().unwrap_or(0);
+        let last = self.action_bar.borrow().states.get(&shortcut).copied().unwrap_or(0);
         match state {
             2 => self.press_ability(base_id, settings, now),
             0 => {
@@ -212,7 +252,7 @@ impl Units {
             }
             _ => {}
         }
-        self.action_bar.borrow_mut().states.insert(slot, state);
+        self.action_bar.borrow_mut().states.insert(shortcut, state);
     }
 
     /// `FUN_1403bd3d0`: the ability with `base_id` pressed.

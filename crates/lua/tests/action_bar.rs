@@ -1,13 +1,15 @@
 //! The action bar keys (`openstar_lua::action_bar`): a slot's key presses its action set shortcut, which sends
 //! 0x04DB AbilityButton (or 0x009A CastAbilitySlot) for the slot's ability.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::action_bar::{slot_of_action, ActionBarSettings};
+use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
-    RegisterWorldUnit,
+    RegisterWorldUnit, StanceChanged,
 };
 use openstar_lua::{ClientRequest, Units};
 
@@ -18,6 +20,9 @@ const RETICLE_BASE: u32 = 600;
 const RETICLE: u32 = 6001;
 const TAGGED_BASE: u32 = 700;
 const TAGGED: u32 = 7001;
+/// A class whose innate is the strike, and one whose innate is the tagged spell.
+const STRIKER: u32 = 3;
+const TAGGER: u32 = 4;
 const HOLD: ActionBarSettings = ActionBarSettings { hold_to_continue: true };
 
 fn store(debounce_ms: Option<u32>) -> Rc<Units> {
@@ -40,7 +45,9 @@ fn store(debounce_ms: Option<u32>) -> Rc<Units> {
     let formulas = Formulas::from_rows(
         debounce_ms.map(|ms| (1138, FormulaRow { ints: [ms, 0, 0, 0, 0], ..Default::default() })),
     );
-    let units = Rc::new(Units::new(formulas).with_spells(spells));
+    let innate = |active| ClassInnate::from_row([active, 0, 0], [0; 3], [0; 3]);
+    let innates = HashMap::from([(STRIKER, innate(STRIKE)), (TAGGER, innate(TAGGED))]);
+    let units = Rc::new(Units::new(formulas).with_spells(spells).with_class_innates(innates));
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PLAYER, ..Default::default() }));
     units.set_player(Some(PLAYER));
     let record = |slot, item_id| CharacterInitializeItem {
@@ -143,4 +150,46 @@ fn without_hold_to_continue_the_release_casts() {
     assert!(sent(&units).is_empty());
     units.action_bar_key(0, false, off, 100);
     assert_eq!(sent(&units), [("009A", 3, true)]);
+}
+
+/// `store` with the player of `class` and its first innate selected (0x019F).
+fn innate_store(class: u32) -> Rc<Units> {
+    let units = store(None);
+    units.update(PLAYER, |u| u.class_id = class);
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    units
+}
+
+#[test]
+fn the_innate_key_presses_and_releases_the_innate_ability() {
+    let units = innate_store(STRIKER);
+    units.innate_key(true, HOLD, 0);
+    assert_eq!(sent(&units), [("04DB", 3, true)]);
+    units.innate_key(false, HOLD, 400);
+    assert_eq!(sent(&units), [("04DB", 3, false)]);
+}
+
+#[test]
+fn the_innate_key_casts_as_a_slot_does() {
+    // Without hold-to-continue the release casts.
+    let units = innate_store(STRIKER);
+    let off = ActionBarSettings { hold_to_continue: false };
+    units.innate_key(true, off, 0);
+    assert!(sent(&units).is_empty());
+    units.innate_key(false, off, 100);
+    assert_eq!(sent(&units), [("009A", 3, true)]);
+    // So does a tagged spell's.
+    let units = innate_store(TAGGER);
+    units.innate_key(true, HOLD, 0);
+    assert!(sent(&units).is_empty());
+    units.innate_key(false, HOLD, 100);
+    assert_eq!(sent(&units), [("009A", 5, true)]);
+}
+
+#[test]
+fn the_innate_key_does_nothing_without_an_innate() {
+    let units = store(None);
+    units.innate_key(true, HOLD, 0);
+    units.innate_key(false, HOLD, 100);
+    assert!(sent(&units).is_empty());
 }
