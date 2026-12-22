@@ -222,6 +222,12 @@ Tower</text>`. Any element takes the style attributes (`FUN_14013f0d0`, from `FU
 `Font`, then `Link`, which turns the colour to `ff8080f0` (`0x140c2c940`), then `TextColor`, which wins over the link's,
 then `Align`. The link step is skipped when the window's byte `+0x33a` is set `[unproven]`: what sets it was not read.
 
+The markup is read as XML: `FUN_14013f3c0` walks the nodes of a parsed document. Markup that leaves an element open
+draws nothing. `ChallengeLog.lua`'s `DrawTierInfo` passes `<P Font="CRB_InterfaceSmall" ... Align="Right">0%` with no
+`</P>` for a challenge with one tier, and the real client's row shows no progress there (Rootbrute Slayer, compared
+2026-12-21). **PROVISIONAL**: that the whole text is dropped rather than the open element alone; the parser was not
+read.
+
 A click on a link (`FUN_140431a00`) reads its kind: `Location:<WorldLocation2 id>` (`FUN_140426630`), `Schematic:<id>`
 (the event `WorkOrderLocate`) and `Archive:<title>`. The quest texts use `Location` and `Schematic`.
 

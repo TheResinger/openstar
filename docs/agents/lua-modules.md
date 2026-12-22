@@ -50,7 +50,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
 - `bug_report`: The bug report categories, `GameLib.GetErrorCategories` and `GameLib.ReportBug`'s 0x0830, and the support ticket categories of `PlayerTicket_GetErrorTypeList` / `PlayerTicket_GetSubtype`.
 - `callouts`: The quest and settler callout toggles.
-- `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points and the `Game.Challenges` object.
+- `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
 - `character_flags`: 0x00FE's character flags, the duel-request and guild holomark natives.
 - `character_title`: The player's titles from 0x018B / 0x018A / 0x0189, `CharacterTitle` and the `Game.CharacterTitle` object.
 - `chat`: The chat manager's channels from `ChatChannel.tbl`, the `Game.ChatChannel` class, `ChatSystemLib.GetChannels` / `GetEmotes` and the slash-command routine behind `ChatSystemLib.Command` and `Apollo.ParseInput`.

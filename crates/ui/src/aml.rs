@@ -10,6 +10,10 @@
 //! Parsed with a lenient tokenizer rather than an XML parser: addon strings
 //! contain bare `&`, mixed quotes (`TextColor='%s'`) and unknown tags, and some
 //! quest texts close a link with `< /text>` (PROVISIONAL: taken as `</text>`).
+//! Text that leaves an element open (`<P Align="Right">0%` with no `</P>`, as `ChallengeLog.lua`'s
+//! `DrawTierInfo` passes) draws nothing: the client walks a DOM an XML parser built (`FUN_14013f3c0`), and the real
+//! client shows nothing there. **PROVISIONAL**: that the whole text is dropped, not only the open element; the
+//! parser itself is not read. Closing tags in the wrong order are still taken.
 //! **PROVISIONAL**: inline images (`<T Image="..."/>`) are dropped.
 
 /// The colour of an element with a `Link` (the string at `0x140c2c940`).
@@ -47,7 +51,7 @@ struct Style {
     align: Align,
 }
 
-/// Parse AML into paragraphs. Text outside any `<P>` forms its own paragraphs.
+/// Parse AML into paragraphs. Text outside any `<P>` forms its own paragraphs; an element left open gives none.
 pub fn parse(src: &str) -> Vec<Paragraph> {
     let mut out: Vec<Paragraph> = vec![Paragraph::default()];
     let mut stack: Vec<(String, Style)> = vec![(String::new(), Style::default())];
@@ -141,6 +145,10 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
         let ch = src[i..].chars().next().unwrap();
         text.push(ch);
         i += ch.len_utf8();
+    }
+    if stack.len() > 1 {
+        log::debug!("markup leaves <{}> open, drawing nothing: {src}", stack.last().unwrap().0);
+        return vec![Paragraph::default()];
     }
     let style = stack.last().unwrap().1.clone();
     flush(&mut text, &mut out, &style);
@@ -267,6 +275,14 @@ mod tests {
         let p = parse("<text Link =\"Schematic:7\" TextColor=\"red\">A</text>, <text Link=\"location:1\">B< /text>, C");
         let runs: Vec<_> = p[0].runs.iter().map(|r| (r.text.as_str(), r.color.as_deref())).collect();
         assert_eq!(runs, [("A", Some("red")), (", ", None), ("B", Some(LINK_COLOR)), (", C", None)]);
+    }
+
+    #[test]
+    fn an_element_left_open_draws_nothing() {
+        // `ChallengeLog.lua`'s progress of a challenge with one tier.
+        assert_eq!(plain_text("<P Font=\"CRB_InterfaceSmall\" TextColor=\"UI_TextHoloBody\" Align=\"Right\">0%"), "");
+        assert_eq!(parse("<P>a</P><P>b"), [Paragraph::default()]);
+        assert_eq!(plain_text("<P>a<BR>b</P>"), "a\nb");
     }
 
     #[test]

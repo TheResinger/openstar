@@ -2717,7 +2717,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         })
         .unwrap_or_default();
     let Some(t) = table(fs, CHALLENGE) else { return out };
-    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive]) = columns(
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
         &t,
         CHALLENGE,
         [
@@ -2738,6 +2738,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             "worldLocation2IdIndicator",
             "questDirectionIdActive",
             "questDirectionIdInactive",
+            "rewardTrackId",
         ],
     ) else {
         return out;
@@ -2751,6 +2752,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         let def = ChallengeDef {
             kind: t.u32(r, kind),
             flags: t.u32(r, flags),
+            reward_track: t.u32(r, reward_track),
             completion_total: t.u32(r, completion) as i32,
             restriction_zone: t.u32(r, restriction),
             trigger_volume: t.u32(r, trigger),

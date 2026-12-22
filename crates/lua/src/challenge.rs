@@ -52,6 +52,7 @@ use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{AnyMessage, ChallengeActionRequest, ChallengeEntry};
 
 use crate::module::ApiModule;
+use crate::reward_track::LuaRewardTrack;
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
 
@@ -82,6 +83,8 @@ pub struct ChallengeDef {
     pub kind: u32,
     /// `+0x0c`: `challengeFlags`.
     pub flags: u32,
+    /// `+0x14`: `rewardTrackId`, 0 for none.
+    pub reward_track: u32,
     /// `+0x18`: `completionCount`, -1 for unlimited.
     pub completion_total: i32,
     /// `+0x1c`: `worldZoneIdRestriction`.
@@ -121,6 +124,8 @@ pub struct Challenges {
     display_tiers: BTreeMap<u32, u32>,
     /// The tier goals the first entry of an id copied over its definition's (`CChallengeDef + 0x2c..`).
     tier_goals: BTreeMap<u32, Vec<u32>>,
+    /// The reward track by `WorldZone.tbl` id (`mgr + 0x48`), see [`Challenges::zone_track`].
+    zone_tracks: BTreeMap<u32, u32>,
     /// By wire `challenge_type` (4 bits).
     active: [Option<u32>; 16],
     /// The challenge whose hint arrow `ShowHintArrow` last showed.
@@ -128,6 +133,17 @@ pub struct Challenges {
 }
 
 impl Challenges {
+    /// The `RewardTrack.tbl` id the manager's zone map (`mgr + 0x48`, a `map<u32, u32>`) names for a zone.
+    ///
+    /// **PROVISIONAL**: how the client fills the map. It is cleared with the entries when the world changes
+    /// (`FUN_14048d060`), and no insert through `DAT_140c65948` was found, but the real client's Challenge Log shows
+    /// track 16 for Northern Wilds, the `rewardTrackId` of every challenge of that zone. So an entry of 0x00C7 adds
+    /// its definition's zone and track here. In build 16042 a zone's challenges all name the same track, so which
+    /// of them writes last does not matter.
+    pub fn zone_track(&self, zone: u32) -> Option<u32> {
+        self.zone_tracks.get(&zone).copied()
+    }
+
     /// The live entry of challenge `id`.
     pub fn get(&self, id: u32) -> Option<&ChallengeEntry> {
         self.entries.get(&id)
@@ -207,6 +223,9 @@ impl Units {
                     counts.push((zone, false));
                 }
                 if let (true, Some(def)) = (first, self.challenge_tables.defs.get(&id)) {
+                    if def.zone != 0 && def.reward_track != 0 {
+                        c.zone_tracks.insert(def.zone, def.reward_track);
+                    }
                     if e.current_tier < 4 {
                         c.display_tiers.insert(id, e.current_tier);
                     }
@@ -444,6 +463,13 @@ impl UserData for LuaChallenge {
         });
         // FUN_140685cf0: the name's text, "" with no player.
         m.add_function("GetName", |lua, this: Value| Ok(definition(lua, &this).map_or(String::new(), |(_, d)| d.name)));
+        // 0x1406858d0. **PROVISIONAL**: the definition's `rewardTrackId` (`+0x14`) as a `Game.RewardTrack`, nil without
+        // a player, a definition or a track. The native itself is not read; `ChallengeLog.lua` compares the result
+        // with `GetRewardTrackByZone`'s and shows the track it returns.
+        m.add_function("GetRewardTrack", |lua, this: Value| {
+            let track = definition(lua, &this).map_or(0, |(_, d)| d.reward_track);
+            Ok((track != 0).then_some(LuaRewardTrack(track)))
+        });
         for &(name, addr) in CHALLENGE_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Challenges:{name} is not implemented (client FUN_{addr:x})")))
@@ -455,7 +481,6 @@ impl UserData for LuaChallenge {
 /// The `Game.Challenges` methods not built here.
 const CHALLENGE_NOT_BUILT: &[(&str, u64)] = &[
     ("GetLastRewardTier", 0x1406857d0),
-    ("GetRewardTrack", 0x1406858d0),
     ("IsFullyComplete", 0x140685be0),
     ("GetStartLocationRestrictionId", 0x140686240),
     ("NeedsHintArrow", 0x140686730),
@@ -499,7 +524,7 @@ impl ApiModule for ChallengesLib {
         let t = lua.create_table()?;
         crate::catalog::set_library_constants(lua, &t, "ChallengesLib")?;
         t.set("GetActiveChallengeList", lua.create_function(|lua, ()| active_challenge_list(lua))?)?;
-        t.set("GetRewardTrackByZone", lua.create_function(|_, zone: Value| reward_track_by_zone(&zone))?)?;
+        t.set("GetRewardTrackByZone", lua.create_function(|lua, zone: Value| Ok(reward_track_by_zone(lua, &zone)))?)?;
         t.set(
             "ActivateChallenge",
             lua.create_function(|lua, args: MultiValue| challenge_action(lua, args, ACTION_ACTIVATE, "ActivateChallenge"))?,
@@ -667,13 +692,16 @@ fn challenge_action(lua: &Lua, args: MultiValue, action: u8, native: &str) -> ml
 }
 
 /// `ChallengesLib.GetRewardTrackByZone(idZone)` (`FUN_140711010`): nil for zone 0, else the
-/// `Game.RewardTrack` the challenge manager's zone map (`mgr + 0x48`, a `map<u32, u32>`) names
-/// for the zone, nil when it names none. The map is cleared when the world changes
-/// (`FUN_14048d060`) and read only here; no reference to the manager (`DAT_140c65948`) in
-/// Build 16042 inserts into it, so every zone answers nil. **PROVISIONAL** until a writer turns up.
-fn reward_track_by_zone(zone: &Value) -> mlua::Result<Value> {
-    let _zone = crate::quest_log::number_arg(zone);
-    Ok(Value::Nil)
+/// `Game.RewardTrack` the challenge manager's zone map names for the zone ([`Challenges::zone_track`]), nil when it
+/// names none.
+fn reward_track_by_zone(lua: &Lua, zone: &Value) -> Option<LuaRewardTrack> {
+    let zone = crate::quest_log::number_arg(zone);
+    if zone == 0 {
+        return None;
+    }
+    let u = units(lua)?;
+    let track = u.challenges().zone_track(zone);
+    track.map(LuaRewardTrack)
 }
 
 /// `Challenges` (`FUN_1406850b6`): `is(value)`, whether `value` is a `Game.Challenges` (`FUN_140684d90`).
