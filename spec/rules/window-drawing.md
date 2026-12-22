@@ -9,6 +9,9 @@ client_functions:
   - FUN_1400d0a00
   - FUN_1400cf460
   - FUN_14010bca0
+  - FUN_140102760
+  - FUN_140104fd0
+  - FUN_140108e80
 ---
 
 # Drawing Windows (`WildStar64.exe` Build 16042)
@@ -39,7 +42,10 @@ The frame fields it reads:
 `FlipX` turns a frame over top to bottom and `FlipY` left to right `[data]`: only the `PrimalMatrix` sheet has them, on
 four pictures of a sector's ring. Of the four that share a texture cell, `Connector_SectorBottomRight_Active` has
 neither, `Connector_SectorTopRight_Active` has `FlipX`, `Connector_SectorBottomLeft_Active` `FlipY` and
-`Connector_SectorTopLeft_Active` both; `Connector_SectorWideLeft_Active` is the wide right one with `FlipY`. The frame parser that stores them is not read.
+`Connector_SectorTopLeft_Active` both; `Connector_SectorWideLeft_Active` is the wide right one with `FlipY`. The
+parser `FUN_140102760` and the writer `FUN_140101810` name the two bytes the same way `[code]`. An `AutoButton`'s parser,
+`FUN_140104fd0`, fills both of its flips from `FlipX`, though its writer `FUN_140105da0` writes the second as `FlipY`; no
+stock button has either.
 
 Openstar does not act on the rotation or the anchored rects yet (2 and 51 of the 8278 stock frames).
 
@@ -134,7 +140,8 @@ far they are raised. All three show in the real client `[capture]`:
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.
 - `NewWindowDepth` has values above 1 in 23 places, taken as set.
-- A sprite named `Sheet:Name` that both the sheets `Sheet` and `CRB_Sheet` have is taken from `CRB_Sheet`. The stock
-  data has one such pair, `ChatLogSprites` and `CRB_ChatLogSprites`, with nine names in common. The Primal Matrix's
-  overlays name `ChatLogSprites:sprChatBackground`, and the real client shows the `CRB_` sheet's dark glass there and not
-  the older sheet's opaque teal `[capture]`. How `FUN_140108e80` finds it is not read.
+- `FUN_140108e80` looks a sprite's name up in one map for all sheets, whole and then from after the first `:`; the sheet
+  has no other part in it `[code]`. What fills the map is not read: Openstar takes the names in it as bare, the last
+  sheet loaded winning. The Primal Matrix's overlays name `ChatLogSprites:sprChatBackground`, and the real client shows
+  `CRB_ChatLogSprites`' dark glass there and not `ChatLogSprites`' opaque teal `[capture]`. In the stock sheets 14 names
+  differ between two sheets.

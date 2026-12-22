@@ -280,11 +280,8 @@ pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rec
 pub struct SpriteLibrary {
     /// Lower-case sheet name → its index in `order`.
     sheets: HashMap<String, usize>,
-    /// The `CRB_` sheets' indices by their lower-case name without the `CRB_` ([`get`](Self::get)).
-    crb_sheets: HashMap<String, usize>,
-    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded: a bare name is
-    /// looked up in this order, the first sheet that has it winning (FUN_140106d70 walks the sheet list so for a
-    /// composite's layers).
+    /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded; the last one that
+    /// has a name wins ([`get`](Self::get)).
     order: Vec<HashMap<String, Arc<Sprite>>>,
 }
 
@@ -296,11 +293,7 @@ impl SpriteLibrary {
     /// Sheet `sheet`'s sprites, a new sheet added after the others.
     fn sheet_mut(&mut self, sheet: &str) -> &mut HashMap<String, Arc<Sprite>> {
         let next = self.order.len();
-        let key = sheet.to_ascii_lowercase();
-        if let Some(plain) = key.strip_prefix("crb_") {
-            self.crb_sheets.entry(plain.to_owned()).or_insert(next);
-        }
-        let i = *self.sheets.entry(key).or_insert(next);
+        let i = *self.sheets.entry(sheet.to_ascii_lowercase()).or_insert(next);
         if i == next {
             self.order.push(HashMap::new());
         }
@@ -360,20 +353,18 @@ impl SpriteLibrary {
                     }
                 }
                 // FUN_140106740: `Name`, `Cycle` (default 1) and each `<Layer Name>`, a layer naming the
-                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first
-                // sheet that has one winning; names not found are dropped.
+                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first of its
+                // list that has one winning; names not found are dropped. PROVISIONAL: that list is taken to run
+                // against our load order, as `get` has it: `CRB_ChatLogSprites` and the older `ChatLogSprites` both
+                // name `sprChatTabUnselectedOverlay`, the old one opaque black, which the client's unselected chat
+                // tab is not.
                 "Composite" => {
                     let layers: Vec<String> = node
                         .children()
                         .filter(|c| c.has_tag_name("Layer"))
                         .filter_map(|l| l.attribute("Name"))
                         .filter(|l| !l.is_empty() && *l != name)
-                        // PROVISIONAL: a layer is looked up in the composite's own sheet first, then in every sheet
-                        // in load order (`get` falls back to the bare name). `CRB_ChatLogSprites` and the older
-                        // `ChatLogSprites`, which the archive lists first, both name `sprChatTabUnselectedOverlay`;
-                        // the old one is opaque black, which the client's unselected chat tab is not. How the
-                        // client orders the sheet list FUN_140106d70 walks is not confirmed.
-                        .map(|l| if l.contains(':') { l.to_owned() } else { format!("{sheet}:{l}") })
+                        .map(str::to_owned)
                         .collect();
                     // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
                     // does not carry it into the sprite it builds.
@@ -408,9 +399,11 @@ impl SpriteLibrary {
                     composite(name.to_owned(), layers(STATE_NAMES[0]), true)
                 }
                 "AutoButton" => {
-                    // PROVISIONAL: no sheet gives a button `Stretchy`, and the buttons are taken as stretching
-                    // (FUN_1401054f0 is not read for it).
-                    let Some(frame) = parse_frame(&node, colors).map(|f| Frame { stretchy: true, ..f }) else {
+                    // PROVISIONAL: the buttons are taken as stretching, although FUN_140104fd0 reads `Stretchy` for
+                    // them and takes them not to without it. It reads both flips from `FlipX`.
+                    let Some(frame) =
+                        parse_frame(&node, colors).map(|f| Frame { stretchy: true, flip_y: f.flip_x, ..f })
+                    else {
                         continue;
                     };
                     let sprite = Sprite {
@@ -501,34 +494,18 @@ impl SpriteLibrary {
         n
     }
 
-    /// Look up `"Sheet:Name"`; when that sprite is not found, the part after
-    /// the first `:` as a bare name (FUN_140108e80: WindowTemplates.xml names
-    /// `Basekit3:btnHolo_Check`, and no `Basekit3` sheet exists). A bare name
-    /// is searched in every sheet in load order, the first that has it
-    /// winning (**PROVISIONAL**: the client's sheet order is not confirmed).
+    /// The sprite `"Sheet:Name"` or `"Name"`. FUN_140108e80 looks the whole string up in one map of all sheets'
+    /// sprites, then the part after the first `:`; the sheet has no other part in it.
     ///
-    /// A sprite both `Sheet` and `CRB_Sheet` have is the `CRB_` sheet's. The stock data has one such pair,
-    /// `ChatLogSprites` and `CRB_ChatLogSprites`, with nine names in common: the forms write
-    /// `ChatLogSprites:sprChatBackground` for the dark glass over the Primal Matrix, and the real client draws the
-    /// `CRB_` sheet's (15, 19, 19 at its edges), where the older sheet's is an opaque teal. **PROVISIONAL**: how
-    /// `FUN_140108e80` comes to the newer sheet is not read.
+    /// **PROVISIONAL** (what fills the map is not read): the names in it are bare, and of two sheets that have a name
+    /// the last one loaded wins. The client's own calls pass bare names; `WindowTemplates.xml` names
+    /// `Basekit3:btnHolo_Check` though there is no `Basekit3` sheet; and where the forms write
+    /// `ChatLogSprites:sprChatBackground`, which that sheet has as an opaque teal, the real client draws the dark glass
+    /// `CRB_ChatLogSprites` has under the name. 14 names of the stock sheets differ between two of them.
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
-        if full.is_empty() {
-            return None;
-        }
-        let bare = |name: &str| {
-            let key = name.to_ascii_lowercase();
-            self.order.iter().find_map(|m| m.get(&key).cloned())
-        };
-        match full.split_once(':') {
-            Some((sheet, name)) => {
-                let (sheet, key) = (sheet.to_ascii_lowercase(), name.to_ascii_lowercase());
-                let within = |sheets: &HashMap<String, usize>| self.order[*sheets.get(&sheet)?].get(&key).cloned();
-                within(&self.crb_sheets).or_else(|| within(&self.sheets)).or_else(|| bare(name))
-            }
-            None => bare(full),
-        }
+        let key = full.split_once(':').map_or(full, |(_, name)| name).to_ascii_lowercase();
+        self.order.iter().rev().find_map(|m| m.get(&key).cloned())
     }
 
     /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
@@ -680,13 +657,13 @@ mod tests {
         assert_eq!(&*s.frames[0].texture, "UI/Assets/Textures/UI_Login_Input_BG.tex");
         assert!(lib.get("PreGame:btnHolo_Blue_Med").unwrap().button.is_some());
         assert!(lib.get("btnHolo_Blue_Med").is_some());
-        // An unknown sheet falls back to the bare name (FUN_140108e80).
+        // The sheet does not matter (FUN_140108e80).
         assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
         assert!(lib.get("PreGame:NoSuchSprite").is_none());
     }
 
     #[test]
-    fn a_crb_sheet_s_sprite_stands_for_its_older_twin_s() {
+    fn of_two_sheets_with_a_name_the_last_one_wins() {
         let mut lib = SpriteLibrary::new();
         let frame = |texture: &str| {
             format!(r#"<Frame Texture="{texture}" x0="0" x1="4" x2="4" x3="4" x4="4" x5="4" y0="0" y1="4" y2="4" y3="4" y4="4" y5="4"/>"#)
