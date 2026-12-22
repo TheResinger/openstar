@@ -2078,6 +2078,32 @@ mod tests {
         assert!(tree.find_child(c, "Container").is_none());
     }
 
+    #[test]
+    fn a_world_anchor_carries_the_window_and_orders_its_stratum() {
+        let res = UiResources::empty();
+        let doc = FormDoc::parse(LOGIN).unwrap();
+        let mut tree = WindowTree::new(&["Hud"]);
+        tree.set_screen_size(1000.0, 800.0);
+        let ids: Vec<WindowId> = (0..3)
+            .map(|_| tree.create_form(&doc.form("Container").unwrap(), Parent::Default, None, &res))
+            .collect();
+        tree.layout(&res);
+        tree.set_world_anchor(ids[0], [300.0, 200.0, 0.2]);
+        tree.set_world_anchor(ids[1], [500.0, 100.0, 0.9]);
+        // The edges are the offsets from the point, and the children go along.
+        assert_eq!(tree.rect(ids[0], &res), Rect::new(310.0, 210.0, 710.0, 287.0));
+        let frame = tree.find_child(ids[0], "Frame").unwrap();
+        assert_eq!(tree.rect(frame, &res), Rect::new(312.0, 212.0, 708.0, 285.0));
+        // Hidden, it is placed when it is shown.
+        tree.get_mut(ids[0]).unwrap().shown = false;
+        tree.set_world_anchor(ids[0], [0.0, 0.0, 0.2]);
+        tree.get_mut(ids[0]).unwrap().shown = true;
+        assert_eq!(tree.rect(ids[0], &res), Rect::new(10.0, 10.0, 410.0, 87.0));
+        // Farthest first; the one that hangs from nothing is in front.
+        tree.sort_by_depth("Hud");
+        assert_eq!(tree.roots(), [ids[1], ids[0], ids[2]]);
+    }
+
     /// The Options screen's left column (OptionsForms.xml): `ConfigureList`
     /// starts at the bottom edge of `OptionsList`, which publishes it as the
     /// anchor `OptionsListBtm`. The dependent comes first in the form.

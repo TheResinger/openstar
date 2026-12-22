@@ -1585,10 +1585,12 @@ pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
+    // PROVISIONAL (`FUN_14011fc40` was not read): nil measures 0. Nameplates hands over a unit's affiliation unchecked,
+    // which is nil for a unit without one.
     t.set(
         "GetTextWidth",
-        lua.create_function(|lua, (font, text): (String, String)| {
-            Ok(ui(lua)?.res.borrow_mut().fonts.measure(&text, &font).0)
+        lua.create_function(|lua, (font, text): (String, Option<String>)| {
+            Ok(ui(lua)?.res.borrow_mut().fonts.measure(&text.unwrap_or_default(), &font).0)
         })?,
     )?;
     let exists = lua.create_function(|lua, name: String| {
