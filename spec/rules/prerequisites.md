@@ -51,6 +51,7 @@ marked "== / !=" below know only 1 and 2 instead: any other comparison fails.
 | 1 | inline | - | the unit's level (`+0x3c`, else `+0x38`) compares to `value`; no unit fails |
 | 3 | `+0x40` | `FUN_14049c560` | == / !=: the unit's class (`+0xdc`), or without a unit the local player's, is `value` |
 | 11 | inline | - | prerequisite `objectId` passes; comparison 2 negates it |
+| 28 | not read | not read | == / !=: the unit is in combat `[table]`: `PrerequisiteType.tbl` 28's error text is "You must be in combat"; every row with it first compares by 1 or 2, and `value` is taken as unread `[inferred]` |
 | 52 | `+0x478` | `FUN_14049fd50` | == / !=: the active path (`DAT_140c65970 + 0x08`) is `value`; the unit is not read, and without a path manager no path matches |
 | 177 | inline | - | the unit's own level (`+0x38`) compares to `value`; no unit fails |
 | 224 | `+0x3b8` | `FUN_14049efc0` | == / !=: `XpPerLevel[asked level].abilityPointsPerLevel` (`+0x0c`) is not 0; an unknown level fails with either |

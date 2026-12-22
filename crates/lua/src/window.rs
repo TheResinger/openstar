@@ -221,6 +221,9 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 /// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`); without one it is dropped. Nothing happens
 /// without a window system or for windows of other classes.
 ///
+/// The key its paint writes under the icon ([`crate::action_bar::button_action`]'s, named by
+/// [`crate::keybinding::KeyBindings::button_label`]) is read here too, so a rebind shows on the next frame.
+///
 /// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
 /// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
 /// on `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
@@ -245,8 +248,16 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar") {
             crate::gc_bar::refresh(lua, u, w.content_id);
         }
-        let icon = units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map(|s| s.icon);
-        let icon = icon.unwrap_or_default();
+        let shortcut = units.as_deref().and_then(|u| Some((u, u.button_shortcut(&w.content_type, w.content_id)?)));
+        w.shortcut_hotkey = shortcut
+            .as_ref()
+            .and_then(|(u, _)| {
+                u.key_bindings().button_label(crate::action_bar::button_action(&w.content_type, w.content_id)?)
+            })
+            .unwrap_or_default();
+        w.shortcut_unusable =
+            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell)));
+        let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;
             changed.push(id);
