@@ -1341,6 +1341,37 @@ impl Message for ActivateToggledSpell {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x017E Sprint (C2S).
+///
+/// Spec: `spec/protocol/0x017E-Sprint.md` (status derived).
+///
+/// Client functions: write `FUN_14007e610`; sender `FUN_1403980a0 (sprint starts), FUN_1403981c0 (sprint stops)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sprint {
+    /// `1` when the sprint starts, `0` when it stops (`+0x00`, written as `value != 0`)
+    pub sprinting: bool,
+}
+
+impl Wire for Sprint {
+    const MIN_BITS: usize = 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_bool(self.sprinting);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_sprinting = r.read_bool()?;
+        Ok(Self { sprinting: f_sprinting })
+    }
+}
+
+impl Message for Sprint {
+    const OPCODE: u16 = 0x017E;
+    const NAME: &'static str = "Sprint";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0183 UnitTaggedByMe (S2C).
 ///
 /// Spec: `spec/protocol/0x0183-UnitTaggedByMe.md` (status derived).

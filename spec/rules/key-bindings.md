@@ -486,7 +486,8 @@ flags into a move `[code]`:
   out of combat only when `player.moveSpeed` is 1, the spell of `GameFormula` 1227 (`0x4cb`). The row's
   `dataint0..3` are picked by `FUN_1403982a0`: 1 when `FUN_14047be40`, 2 when `FUN_14039e1a0`, 3 while the player
   rides a unit of kind 7, else 0. It then sends `0x017E` with 1 and sets `+0x6820`; stopping (`FUN_1403981c0`)
-  cancels that spell or sends `0x017E` with 0 `[code]`. Not built.
+  cancels that spell or sends `0x017E` with 0 `[code]` ([0x017E](../protocol/0x017E-Sprint.md)). Openstar
+  sends the two requests; the spell lookup, its cast check and the local start are not built.
 
 ### 6.8 Escape (`FUN_1404d8a90`)
 

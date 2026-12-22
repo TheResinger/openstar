@@ -708,6 +708,7 @@ pub enum AnyMessage {
     TogglePvpFlags(TogglePvpFlags),
     PlayAlertSound(PlayAlertSound),
     ActivateToggledSpell(ActivateToggledSpell),
+    Sprint(Sprint),
     UnitTaggedByMe(UnitTaggedByMe),
     ElderPointsGained(ElderPointsGained),
     VanityPetUnlocked(VanityPetUnlocked),
@@ -1669,6 +1670,7 @@ impl AnyMessage {
             TogglePvpFlags::OPCODE => Self::TogglePvpFlags(TogglePvpFlags::decode(&mut r)?),
             PlayAlertSound::OPCODE => Self::PlayAlertSound(PlayAlertSound::decode(&mut r)?),
             ActivateToggledSpell::OPCODE => Self::ActivateToggledSpell(ActivateToggledSpell::decode(&mut r)?),
+            Sprint::OPCODE => Self::Sprint(Sprint::decode(&mut r)?),
             UnitTaggedByMe::OPCODE => Self::UnitTaggedByMe(UnitTaggedByMe::decode(&mut r)?),
             ElderPointsGained::OPCODE => Self::ElderPointsGained(ElderPointsGained::decode(&mut r)?),
             VanityPetUnlocked::OPCODE => Self::VanityPetUnlocked(VanityPetUnlocked::decode(&mut r)?),
@@ -2631,6 +2633,7 @@ impl AnyMessage {
             Self::TogglePvpFlags(_) => TogglePvpFlags::OPCODE,
             Self::PlayAlertSound(_) => PlayAlertSound::OPCODE,
             Self::ActivateToggledSpell(_) => ActivateToggledSpell::OPCODE,
+            Self::Sprint(_) => Sprint::OPCODE,
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::OPCODE,
             Self::ElderPointsGained(_) => ElderPointsGained::OPCODE,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::OPCODE,
@@ -3590,6 +3593,7 @@ impl AnyMessage {
             Self::TogglePvpFlags(_) => TogglePvpFlags::NAME,
             Self::PlayAlertSound(_) => PlayAlertSound::NAME,
             Self::ActivateToggledSpell(_) => ActivateToggledSpell::NAME,
+            Self::Sprint(_) => Sprint::NAME,
             Self::UnitTaggedByMe(_) => UnitTaggedByMe::NAME,
             Self::ElderPointsGained(_) => ElderPointsGained::NAME,
             Self::VanityPetUnlocked(_) => VanityPetUnlocked::NAME,
@@ -4550,6 +4554,7 @@ impl AnyMessage {
             Self::TogglePvpFlags(m) => m.encode(&mut w)?,
             Self::PlayAlertSound(m) => m.encode(&mut w)?,
             Self::ActivateToggledSpell(m) => m.encode(&mut w)?,
+            Self::Sprint(m) => m.encode(&mut w)?,
             Self::UnitTaggedByMe(m) => m.encode(&mut w)?,
             Self::ElderPointsGained(m) => m.encode(&mut w)?,
             Self::VanityPetUnlocked(m) => m.encode(&mut w)?,
@@ -8995,6 +9000,12 @@ impl From<PlayAlertSound> for AnyMessage {
 impl From<ActivateToggledSpell> for AnyMessage {
     fn from(m: ActivateToggledSpell) -> Self {
         Self::ActivateToggledSpell(m)
+    }
+}
+
+impl From<Sprint> for AnyMessage {
+    fn from(m: Sprint) -> Self {
+        Self::Sprint(m)
     }
 }
 

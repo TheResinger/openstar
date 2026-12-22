@@ -417,6 +417,8 @@ pub struct WorldSession {
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
     move_speed_sent: MoveSpeedSent,
+    /// Whether the server was last told the player sprints (world `+0x6820`).
+    sprinting: bool,
     /// The other units the server registers, drawn with their creature models.
     entities: Entities,
     /// What the units' spells play on them.
@@ -634,6 +636,7 @@ impl WorldSession {
             ready: false,
             speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
+            sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
@@ -925,6 +928,19 @@ impl WorldSession {
             if due {
                 net.send(&move_speed_option(self.settings.move_speed));
                 self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
+            }
+        }
+        // The sprint key, each frame (`FUN_140398360`): wanted while moving with SprintModifier down.
+        if let Some(net) = net {
+            let key = input.as_ref().is_some_and(|i| i.is_action_down(openstar_lua::input_dispatch::ACTION_SPRINT_MODIFIER));
+            let in_combat = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.in_combat));
+            let wanted = self.control && self.move_input && key;
+            match sprint_step(self.sprinting, wanted, in_combat.unwrap_or(false), self.settings.move_speed) {
+                Some(on) => {
+                    net.send(&openstar_protocol::wire::Sprint { sprinting: on });
+                    self.sprinting = on;
+                }
+                None => {}
             }
         }
         let walk_span = crate::frame_profile::span("tick: walk");
@@ -1577,6 +1593,22 @@ fn double_jump_speed(vy: f32, launch: f32) -> f32 {
     vy.max((0.25 * vy).max(0.0) + launch)
 }
 
+/// `player.moveSpeed`'s middle value, with which the sprint key also works out of combat.
+const MOVE_SPEED_SPRINT_KEY: u32 = 1;
+
+/// The sprint key for one frame (`FUN_140398360`): the 0x017E to send, if any. A sprint starts when wanted, in
+/// combat or with `player.moveSpeed` 1 (`FUN_1403980a0`), and stops when no longer wanted (`FUN_1403981c0`).
+/// **PROVISIONAL**: the client first looks up and checks the sprint spell (`GameFormula` 415 in combat, 1227
+/// out of it) and starts it locally, and on stopping cancels its cast if the unit has one instead of sending 0;
+/// here the server is told and decides. Arena states 3 and 8 (`world + 0x7258`) count as combat there, not here.
+fn sprint_step(sprinting: bool, wanted: bool, in_combat: bool, move_speed: u32) -> Option<bool> {
+    match (sprinting, wanted) {
+        (false, true) if in_combat || move_speed == MOVE_SPEED_SPRINT_KEY => Some(true),
+        (true, false) => Some(false),
+        _ => None,
+    }
+}
+
 /// Whether the server has been told `player.moveSpeed` (0x063B) since the last 0x00F1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MoveSpeedSent {
@@ -1765,6 +1797,19 @@ mod tests {
         assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, true, 0.0, false, false), 0x100);
         assert_eq!(movement_state(true, run, run, false, 0.2, true, false), 0x46);
         assert_eq!(movement_state(false, Vec3::Y, Vec3::ZERO, false, 0.6, true, true), 0x84c);
+    }
+
+    #[test]
+    fn the_sprint_key_starts_in_combat_and_stops_when_let_go() {
+        // Out of combat at the default setting the key does nothing: the server already has the player sprint.
+        assert_eq!(sprint_step(false, true, false, MOVE_SPEED_RUN), None);
+        assert_eq!(sprint_step(false, true, true, MOVE_SPEED_RUN), Some(true));
+        assert_eq!(sprint_step(false, true, false, MOVE_SPEED_SPRINT_KEY), Some(true));
+        assert_eq!(sprint_step(true, true, true, MOVE_SPEED_RUN), None);
+        // Let go, or standing still: it stops, in combat or not.
+        assert_eq!(sprint_step(true, false, true, MOVE_SPEED_RUN), Some(false));
+        assert_eq!(sprint_step(true, false, false, MOVE_SPEED_RUN), Some(false));
+        assert_eq!(sprint_step(false, false, true, MOVE_SPEED_RUN), None);
     }
 
     #[test]

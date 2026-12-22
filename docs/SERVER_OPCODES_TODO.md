@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 86 implemented, 5 partial, 295 to do (of 386 client → server opcodes; 335 have a spec file).
+**Coverage:** 88 implemented, 5 partial, 293 to do (of 386 client → server opcodes; 336 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -46,7 +46,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x081D` | SplineKeepAliveQuery | `C2S` | `derived` | [`0x081D-SplineKeepAliveQuery.md`](../spec/protocol/0x081D-SplineKeepAliveQuery.md) |
 | [ ] | `0x0823` | SteamAuthSessionTicket | `C2S` | `derived` | [`0x0823-SteamAuthSessionTicket.md`](../spec/protocol/0x0823-SteamAuthSessionTicket.md) |
 
-## Movement and control  (2/13 done)
+## Movement and control  (4/15 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -56,11 +56,13 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x00FC` | BelowWorldReport | `C2S` | `derived` | [`0x00FC-BelowWorldReport.md`](../spec/protocol/0x00FC-BelowWorldReport.md) |
 | [ ] | `0x015C` | KnockdownBreak | `C2S` | `verified` | [`0x015C-KnockdownBreak.md`](../spec/protocol/0x015C-KnockdownBreak.md) |
 | [ ] | `0x0177` | SetWeaponSheathed | `C2S` | `derived` | [`0x0177-SetWeaponSheathed.md`](../spec/protocol/0x0177-SetWeaponSheathed.md) |
+| [x] | `0x017E` | Sprint | `C2S` | `derived` | [`0x017E-Sprint.md`](../spec/protocol/0x017E-Sprint.md) |
 | [ ] | `0x0356` | DialogOpened | `C2S` | `verified` | [`0x0356-DialogOpened.md`](../spec/protocol/0x0356-DialogOpened.md) |
 | [ ] | `0x037E` | Emote | `C2S` | `derived` | [`0x037E-Emote.md`](../spec/protocol/0x037E-Emote.md) |
 | [x] | `0x0635` | ControlAck | `C2S` | `verified` | [`0x0635-ControlAck.md`](../spec/protocol/0x0635-ControlAck.md) |
 | [x] | `0x0637` | ClientUnitCommands | `C2S` | `derived` | [`0x0637-ClientUnitCommands.md`](../spec/protocol/0x0637-ClientUnitCommands.md) |
 | [ ] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
+| [x] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 | [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [~] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
@@ -396,7 +398,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x01B0` | VehicleBoardRequest | `C2S` | `verified` | [`0x01B0-VehicleBoardRequest.md`](../spec/protocol/0x01B0-VehicleBoardRequest.md) |
 | [ ] | `0x068E` | PetSetStance | `C2S` | `derived` | [`0x068E-PetSetStance.md`](../spec/protocol/0x068E-PetSetStance.md) |
 
-## Client options, telemetry and debug  (2/11 done)
+## Client options, telemetry and debug  (2/10 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -410,9 +412,8 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03E0` | ServerConsoleCommand | `C2S` | `derived` | [`0x03E0-ServerConsoleCommand.md`](../spec/protocol/0x03E0-ServerConsoleCommand.md) |
 | [x] | `0x0570` | KeyBindingSetRequest | `C2S` | `derived` | [`0x0570-KeyBindingSetRequest.md`](../spec/protocol/0x0570-KeyBindingSetRequest.md) |
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](../spec/protocol/0x0571-SetCurrentInputKeySet.md) |
-| [x] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 
-## Not yet specified  (0/48 done)
+## Not yet specified  (0/47 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -429,7 +430,6 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x012D` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x0150` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x017C` | - | `C2S` | `unreversed` | - |
-| [ ] | `0x017E` | - | `C2S` | `unreversed` | - |
 | [ ] | `0x01B6` | - | `BOTH` | `unreversed` | [`_STRUCTS.md`](../spec/protocol/_STRUCTS.md) |
 | [ ] | `0x01B8` | - | `BOTH` | `unreversed` | [`_STRUCTS.md`](../spec/protocol/_STRUCTS.md) |
 | [ ] | `0x01C1` | - | `BOTH` | `unreversed` | [`_STRUCTS.md`](../spec/protocol/_STRUCTS.md) |

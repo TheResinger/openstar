@@ -924,6 +924,13 @@ impl Arb for ActivateToggledSpell {
     }
 }
 
+impl Arb for Sprint {
+    fn arb(g: &mut Gen) -> Self {
+        let f_sprinting = g.bool();
+        Self { sprinting: f_sprinting }
+    }
+}
+
 impl Arb for UnitTaggedByMe {
     fn arb(g: &mut Gen) -> Self {
         let f_unit_id = g.uint(32) as u32;
