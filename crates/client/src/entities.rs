@@ -837,6 +837,14 @@ impl Entities {
         })
     }
 
+    /// How far `e` is from the player, infinite while either's place is not known: what is nearest is loaded first.
+    fn distance(&self, e: &Entity) -> f32 {
+        match (self.player_at, e.position) {
+            (Some(player), Some(at)) => player.distance(at),
+            _ => f32::INFINITY,
+        }
+    }
+
     /// Where every unit but the player is, with its creature (0 for a player).
     pub fn positions(&self) -> impl Iterator<Item = (u32, Vec3, u32)> + '_ {
         self.units.iter().filter_map(|(&unit, e)| Some((unit, e.position?, e.creature_id)))
@@ -921,10 +929,13 @@ impl Entities {
     /// The display rows the drawn units use: `(key, path, mesh keys)`, one per display.
     pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
-        let mut ids: Vec<u32> = self.units.values().filter(|e| e.drawn()).map(|e| e.display_id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.into_iter()
+        let mut nearest: HashMap<u32, f32> = HashMap::new();
+        for e in self.units.values().filter(|e| e.drawn()) {
+            let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
+            *near = near.min(self.distance(e));
+        }
+        nearest_first(nearest)
+            .into_iter()
             .filter_map(|id| tables.displays.get(&id).map(|d| (model_key(id), d.path.clone(), d.mesh_keys.clone())))
             .collect()
     }
@@ -969,24 +980,34 @@ impl Entities {
     pub fn appearances(&self) -> Vec<(String, Appearance)> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut out: HashMap<String, Appearance> = HashMap::new();
+        let mut nearest: HashMap<String, f32> = HashMap::new();
         for e in self.units.values().filter(|e| !UNDRAWN_KINDS.contains(&e.kind)) {
             if let Some((appearance, _)) = tables.appearance(e) {
-                out.entry(costume_key(&appearance)).or_insert(appearance);
+                let key = costume_key(&appearance);
+                let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
+                *near = near.min(self.distance(e));
+                out.entry(key).or_insert(appearance);
             }
         }
-        out.into_iter().collect()
+        nearest_first(nearest).into_iter().filter_map(|key| out.remove(&key).map(|a| (key, a))).collect()
     }
 
     /// The item sets the creature units hold: each one's key, its creature's model key and its visuals.
     pub fn held_sets(&self) -> Vec<(String, String, Vec<Visual>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut out: HashMap<String, (String, Vec<Visual>)> = HashMap::new();
+        let mut nearest: HashMap<String, f32> = HashMap::new();
         for e in self.units.values().filter(|e| e.drawn()) {
             if let Some((key, visuals)) = tables.held(e) {
+                let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
+                *near = near.min(self.distance(e));
                 out.entry(key).or_insert_with(|| (model_key(e.display_id), visuals));
             }
         }
-        out.into_iter().map(|(key, (model, visuals))| (key, model, visuals)).collect()
+        nearest_first(nearest)
+            .into_iter()
+            .filter_map(|key| out.remove(&key).map(|(model, visuals)| (key, model, visuals)))
+            .collect()
     }
 
     /// Queue the figures of the humanoid units and the items of the creature units seen so far for assembly (each
@@ -1019,6 +1040,13 @@ impl Entities {
     pub fn len(&self) -> usize {
         self.units.len()
     }
+}
+
+/// The keys of `nearest` by their distance, the nearest first; ties by key, so the order is the same every run.
+fn nearest_first<K: Ord>(nearest: HashMap<K, f32>) -> Vec<K> {
+    let mut keys: Vec<(K, f32)> = nearest.into_iter().collect();
+    keys.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    keys.into_iter().map(|(k, _)| k).collect()
 }
 
 impl Entity {
@@ -1195,6 +1223,12 @@ mod tests {
     use openstar_protocol::wire::{
         RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy, UnitItemVisuals,
     };
+
+    #[test]
+    fn what_is_nearest_comes_first() {
+        let nearest = HashMap::from([(3u32, 40.0), (1, f32::INFINITY), (7, 2.5), (5, 40.0)]);
+        assert_eq!(nearest_first(nearest), vec![7, 3, 5, 1]);
+    }
 
     fn tables() -> DisplayTables {
         // A skin item (no object model) and a sword.

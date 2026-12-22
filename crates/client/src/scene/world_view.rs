@@ -106,6 +106,8 @@ pub(super) struct WorldView {
     poses: HashMap<u32, UnitPose>,
     /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
     updated_ms: f32,
+    /// The last frame's aspect ratio, for [`update`](Self::update) to tell which units are in view.
+    aspect: std::cell::Cell<f32>,
     events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
@@ -322,6 +324,9 @@ const SEQ_STAND: u16 = 150;
 /// model's own.
 const FIGURE_CENTRE_Y: f32 = 1.0;
 const FIGURE_RADIUS: f32 = 2.0;
+/// How much wider than its culling sphere a unit is still posed, so that what hangs on it (effect models, held
+/// items) and its first frame back in view are right.
+const POSE_MARGIN: f32 = 2.0;
 
 /// A pose of figure `key` for one unit, played by `anim`, with skin buffers of `body` bones and of each of `pieces`'
 /// (`None`: not skinned).
@@ -459,6 +464,7 @@ impl Scene {
             held: HashMap::new(),
             poses: HashMap::new(),
             updated_ms: 0.0,
+            aspect: std::cell::Cell::new(16.0 / 9.0),
             events: Vec::new(),
             retired: Vec::new(),
             effect_models: HashMap::new(),
@@ -1246,6 +1252,7 @@ impl WorldView {
     ) -> Frame<'a> {
         let camera = self.camera;
         let far = self.view_distance;
+        self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
@@ -1424,6 +1431,7 @@ impl WorldView {
                 unit_placement.entry(i).or_insert(u.world);
             }
         }
+        let span = crate::frame_profile::span("    update: models");
         for (i, pm) in self.meshes.iter_mut().enumerate() {
             pm.mesh.animate_textures(elapsed_ms, slot);
             let stride = pm.mesh.skin_stride;
@@ -1432,7 +1440,19 @@ impl WorldView {
                 write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
-        for c in self.characters.values_mut() {
+        drop(span);
+        let span = crate::frame_profile::span("    update: figures");
+        // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.
+        let shared: std::collections::HashSet<&str> = self
+            .units
+            .iter()
+            .filter(|u| !self.poses.get(&u.unit).is_some_and(|p| p.key == u.key && p.body.is_some()))
+            .map(|u| u.key.as_str())
+            .collect();
+        for (key, c) in &mut self.characters {
+            if !shared.contains(key.as_str()) {
+                continue;
+            }
             let Some(anim) = &mut c.animator else { continue };
             anim.advance(elapsed_ms);
             let body_skin = anim.pose(elapsed_ms);
@@ -1440,8 +1460,25 @@ impl WorldView {
         }
         // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
         // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
+        drop(span);
+        let span = crate::frame_profile::span("    update: units");
+        if crate::frame_profile::enabled() && (elapsed_ms as u64 / 5000) != (self.updated_ms as u64 / 5000) {
+            log::info!(target: "perf", "scene update: {} models, {} figures, {} creatures, {} unit poses, {} effect poses",
+                self.meshes.len(), self.characters.len(), self.creatures.len(), self.poses.len(), self.effect_poses.len());
+        }
         let from_ms = std::mem::replace(&mut self.updated_ms, elapsed_ms);
+        // A unit out of view keeps its animation going (its state, and the events its sounds come from) but is not
+        // posed: posing every unit the server told of cost about 20 ms a frame in a starting zone.
+        let far = self.view_distance;
+        let frustum = Frustum::new(view_projection(&self.camera, self.aspect.get(), WORLD_NEAR, far));
         for (&unit, pose) in &mut self.poses {
+            let scale = pose.world.x_axis.truncate().length();
+            let (centre, radius) = match self.models.get(&pose.key) {
+                Some(&Some(i)) => (pose.world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
+                _ => (pose.world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y), FIGURE_RADIUS * scale),
+            };
+            let radius = radius * POSE_MARGIN;
+            let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius);
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
                 None => {
@@ -1472,6 +1509,11 @@ impl WorldView {
                 pose.was_dead = Some(false);
             }
             anim.advance_hearing(from_ms, elapsed_ms, |event| self.events.push((unit, event)));
+            // The first pose is always made: the unit's attachment points are read from it.
+            if !in_view && !pose.skin.is_empty() {
+                anim.swap_state(&mut pose.state);
+                continue;
+            }
             let mut body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);
             if anim.full_matrices {
@@ -1487,9 +1529,12 @@ impl WorldView {
             }
             pose.skin = body_skin;
         }
+        drop(span);
+        let span = crate::frame_profile::span("    update: effects");
         for pose in self.effect_poses.values_mut() {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
+        drop(span);
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);
             let stride = mesh.skin_stride;
