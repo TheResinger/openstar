@@ -474,6 +474,15 @@ flags into a move `[code]`:
   `1.19 * 32` = 38 m/s²: a change of under 3.8 m/s closes 63% of its gap in 0.1 s, a larger one is a steady
   38 m/s² for most of its way. Reaching or losing a 12 m/s run takes a third of a second, and swapping strafes
   at that speed slides for over half a second. There is no other ramp and no separate braking.
+  **Steep ground.** The same test decides what holds: with `P(A)` the pull along the ground and `N` the push
+  into it, the shape starts to slide when `|P(A)| > +0x110 * |N|`, which for gravity alone is ground steeper than
+  50°, and once sliding (`+0xb4`) it goes on while `|P(A)| > +0x114 * |N|`, steeper than 45° `[code]`. So a slide
+  that begins on a 55° face carries on across 47° ground that a walker could stand on. While it slides the
+  friction is the kinetic one, so along the slope it gathers `g (sin − cos)`: 11.7 m/s² on 60°, against 27.7
+  with no friction. The friction still points toward the wanted velocity, so the keys steer a slide but cannot
+  hold it. `+0xb4` is cleared off the ground. `FUN_1407ba0d0` (the step up, which also refuses a step that would
+  land on ground that slides) and the first block of the ground branch (the vector at `+0x80`) were not worked
+  through.
   `FUN_1407ba850` steps it in up to 64 sub-steps a frame
   (`FUN_1407bb5f0`, not read). The directions' weights (`+0x78fc..+0x7908`) are not ramped in `FUN_1403a25c0`.
   The player's own shown position is the raw one: the easing of `FUN_140783690` is skipped for the controlled

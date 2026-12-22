@@ -600,7 +600,7 @@ impl WorldSession {
             areas: HashMap::new(),
             collision: CollisionWorld::default(),
             mover: Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT),
-            body: Body { position, fall_speed: 0.0, grounded: true },
+            body: Body { position, grounded: true, ..Default::default() },
             models: VecDeque::new(),
             models_uploaded: 0,
             figures: VecDeque::new(),
@@ -899,7 +899,7 @@ impl WorldSession {
                 if let Some(p) = last_position(&c.commands) {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
-                    self.body = Body { position: self.position, fall_speed: 0.0, grounded: true };
+                    self.body = Body { position: self.position, grounded: true, ..Default::default() };
                     self.sent = None;
                     self.snap_next = true;
                 }
@@ -1632,7 +1632,8 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
 
 /// The ground's static friction (controller `+0x110`): the tangent of `FUN_1403a25c0`'s 50 degrees
 /// (`0x140c44760`), times `min(1, prop[110])` and one over the normalised gravity, both taken as 1. The sliding
-/// one (`+0x114`, the lesser of it and tan 45 degrees) takes over on a slope too steep to hold, not modelled.
+/// one (`+0x114`, the lesser of it and tan 45 degrees) takes over on a slope too steep to hold: the mover's part
+/// (`collision::Mover`).
 const GROUND_FRICTION: f32 = 1.191_753_6;
 
 /// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded,
