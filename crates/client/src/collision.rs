@@ -292,6 +292,12 @@ const WALKABLE_COS: f32 = 0.6428;
 const SLIDING_COS: f32 = 0.70711;
 /// The kinetic friction itself (`tan 45°`): what holds a slide back.
 const KINETIC_FRICTION: f32 = 1.0;
+/// The steepest face a walk runs up as a slide rather than stops at as a wall (cosine of about 75°).
+/// **PROVISIONAL**: the controller has no such limit; it keeps a walk into a near-upright face from flickering
+/// between the two states here.
+const RUN_UP_COS: f32 = 0.25;
+/// The least speed up such a face (m/s, its rise) for the walk to go on up it. **PROVISIONAL**, as above.
+const RUN_UP_SPEED: f32 = 1.0;
 
 /// Whether ground with the normal's height `ny` holds the shape (`FUN_1407ba940`'s sliding test).
 fn holds(ny: f32, sliding: bool) -> bool {
@@ -329,6 +335,8 @@ pub struct Body {
     pub sliding: bool,
     /// The normal of the steep ground it slides on, zero with none.
     pub slope: Vec3,
+    /// The normal of the ground it stands on, zero when not known (taken as level).
+    pub ground: Vec3,
 }
 
 impl Mover {
@@ -361,13 +369,21 @@ impl Mover {
         // it if it gains as much (`FUN_1407ba940` passes the slide's share
         // of the wanted move as the step's threshold).
         let wanted_e = space.to_dir(wanted);
-        let (mut at, _) = space.slide(start, wanted_e, true);
+        let (mut at, blocked) = space.slide(start, wanted_e, true);
         let wanted_len = horizontal(wanted_e).length();
         if body.grounded && wanted_len > 1e-6 {
             let slid = horizontal(at - start).length() / wanted_len;
             if slid < 0.99 {
                 if let Some(stepped) = self.try_step(&space, start, wanted_e, slid) {
                     at = stepped;
+                } else if let Some(n) = blocked.filter(|n| self.runs_up(body, wanted, dt, *n)) {
+                    // Ran into ground too steep to hold it: the controller does not stop it there, the ground
+                    // under it is now that face and it slides (`FUN_1407ba940`), up it for as long as its speed
+                    // lasts against the pull and with the kinetic friction on its side ([`Mover::slide`]).
+                    (body.grounded, body.sliding, body.slope) = (false, true, n);
+                    body.fall_speed = 0.0;
+                    body.position = space.from(at) - Vec3::Y * self.radius.y;
+                    return;
                 }
             }
         }
@@ -379,11 +395,12 @@ impl Mover {
                 Some(n) => {
                     at = landed;
                     body.grounded = holds(n.y, false);
+                    body.ground = if body.grounded { n } else { Vec3::ZERO };
                     // Walked onto ground too steep to hold it: it slides from here.
                     (body.sliding, body.slope) = (!body.grounded, if body.grounded { Vec3::ZERO } else { n });
                 }
                 // Walked off an edge: start falling from here.
-                None => (body.grounded, body.sliding, body.slope) = (false, false, Vec3::ZERO),
+                None => (body.grounded, body.sliding, body.slope, body.ground) = (false, false, Vec3::ZERO, Vec3::ZERO),
             }
             body.fall_speed = 0.0;
         } else {
@@ -400,11 +417,12 @@ impl Mover {
             if let Some(n) = contact {
                 if holds(n.y, body.sliding) {
                     body.grounded = true;
+                    body.ground = n;
                     body.fall_speed = 0.0;
                     (body.sliding, body.slope) = (false, Vec3::ZERO);
                 } else if n.y > 0.0 {
                     // Ground, but too steep: from here it slides ([`Mover::slide`]).
-                    (body.sliding, body.slope) = (true, n);
+                    (body.sliding, body.slope, body.ground) = (true, n, Vec3::ZERO);
                 } else if n.y < -0.5 {
                     // A ceiling.
                     body.fall_speed = body.fall_speed.min(0.0);
@@ -418,6 +436,19 @@ impl Mover {
             }
         }
         body.position = space.from(at) - Vec3::Y * self.radius.y;
+    }
+
+    /// Whether a walk by `wanted` in `dt` that the face with the normal `n` stopped goes on up that face as a
+    /// slide: ground too steep to hold it, met with some speed up it. **PROVISIONAL**: the controller has neither
+    /// limit ([`RUN_UP_COS`], [`RUN_UP_SPEED`]); a walk leaning on such a face would otherwise change state every
+    /// frame here.
+    fn runs_up(&self, body: &Body, wanted: Vec3, dt: f32, n: Vec3) -> bool {
+        if dt <= 0.0 || n.y < RUN_UP_COS || n.y >= WALKABLE_COS || wanted.dot(n) >= 0.0 {
+            return false;
+        }
+        let g = if body.ground.y > 1e-3 { body.ground } else { Vec3::Y };
+        let had = Vec3::new(wanted.x, -(g.x * wanted.x + g.z * wanted.z) / g.y, wanted.z) / dt;
+        (had - n * had.dot(n)).y >= RUN_UP_SPEED
     }
 
     /// One step of a slide down ground too steep to hold the shape (`body.sliding`), with `velocity` the slide's
@@ -456,6 +487,7 @@ impl Mover {
                 *velocity -= m * velocity.dot(m);
                 if holds(m.y, true) {
                     (body.grounded, body.sliding, body.slope) = (true, false, Vec3::ZERO);
+                    body.ground = m;
                     body.fall_speed = 0.0;
                 } else {
                     body.slope = m;
@@ -945,21 +977,64 @@ mod tests {
         }
     }
 
+    /// Walk `body` at `speed` along +x for `frames` at 60 a second as the world session does: the walk's velocity
+    /// while it stands or falls, the slide's own while it slides. Returns the highest it got.
+    fn drive(mover: &Mover, world: &Tris, body: &mut Body, speed: f32, frames: usize) -> f32 {
+        let (dt, target) = (1.0 / 60.0, Vec3::new(speed, 0.0, 0.0));
+        let (mut velocity, mut slide, mut top) = (target, None::<Vec3>, body.position.y);
+        for _ in 0..frames {
+            if body.sliding {
+                let g = if body.ground.y > 1e-3 { body.ground } else { Vec3::Y };
+                let had = velocity + Vec3::Y * (body.fall_speed - (g.x * velocity.x + g.z * velocity.z) / g.y);
+                let mut v = slide.unwrap_or(had - body.slope * had.dot(body.slope));
+                mover.slide(body, &mut v, target, dt, world);
+                velocity = Vec3::new(v.x, 0.0, v.z);
+                slide = body.sliding.then_some(v);
+            } else {
+                slide = None;
+                if body.grounded {
+                    velocity = target;
+                }
+                mover.advance(body, velocity * dt, dt, world);
+            }
+            top = top.max(body.position.y);
+        }
+        top
+    }
+
+    /// Floor up to x = 1, a face of `degrees` rising `rise` from there, then floor again at that height.
+    fn bank(degrees: f32, rise: f32) -> Tris {
+        let run = rise / degrees.to_radians().tan();
+        let mut tris = floor(0.0, 50.0);
+        let (a, b) = (Vec3::new(1.0, 0.0, -50.0), Vec3::new(1.0 + run, rise, -50.0));
+        let (c, d) = (Vec3::new(1.0 + run, rise, 50.0), Vec3::new(1.0, 0.0, 50.0));
+        let (e, f) = (Vec3::new(60.0, rise, -50.0), Vec3::new(60.0, rise, 50.0));
+        tris.extend([[a, b, c], [a, c, d], [b, e, f], [b, f, c]]);
+        Tris(tris)
+    }
+
     #[test]
     fn does_not_climb_a_steep_slope() {
-        // Floor up to x = 1, then 60° up along +x.
-        let k = 60f32.to_radians().tan();
-        let mut tris = floor(0.0, 50.0);
-        let (a, b, c, d) = (Vec3::new(1.0, 0.0, -50.0), Vec3::new(30.0, 29.0 * k, -50.0), Vec3::new(30.0, 29.0 * k, 50.0), Vec3::new(1.0, 0.0, 50.0));
-        tris.extend([[a, b, c], [a, c, d]]);
-        let world = Tris(tris);
+        // A long 60° face: a walk at 7.5 m/s runs half a metre up it and slides back, again and again.
         let mover = Mover::new(0.4, 1.8);
         let mut body = standing(Vec3::ZERO);
-        for _ in 0..90 {
-            mover.advance(&mut body, Vec3::new(0.25, 0.0, 0.0), 1.0 / 30.0, &world);
-        }
-        assert!(body.position.y < 0.6, "climbed to {:?}", body.position);
-        assert!(body.grounded);
+        let top = drive(&mover, &bank(60.0, 50.0), &mut body, 7.5, 360);
+        assert!(top > 0.2 && top < 0.9, "climbed to {top}");
+        assert!(body.position.y < 0.9, "{body:?}");
+    }
+
+    #[test]
+    fn a_run_carries_it_up_a_short_steep_bank() {
+        // On 55° the pull beats the kinetic friction by 7.8 m/s², and running into the face keeps 57% of the
+        // speed along it: a sprint at 12 m/s has about 3 m of slope in it, a jog at 7 m/s about 1.
+        let mover = Mover::new(0.4, 1.8);
+        let world = bank(55.0, 1.8);
+        let mut sprint = standing(Vec3::ZERO);
+        drive(&mover, &world, &mut sprint, 12.0, 120);
+        assert!(sprint.grounded && sprint.position.y > 1.7, "{sprint:?}");
+        let mut jog = standing(Vec3::ZERO);
+        let top = drive(&mover, &world, &mut jog, 7.0, 120);
+        assert!(top < 1.5 && jog.position.y < 1.5, "a jog got to {top}: {jog:?}");
     }
 
     /// A slope of `degrees` down along +x through the origin.

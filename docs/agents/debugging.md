@@ -78,6 +78,8 @@ The renderer can be checked without anyone looking at the screen:
   `WildStar64.exe` music is decoded with, if not `Client64/` next to the `Patch` folder or in the working directory.
   `RUST_LOG=info,openstar_audio=debug,sound=debug` shows the zones' kits as they change, the events
   posted for them, the fight's combat and difficulty states, the UI sounds asked for and what the engine could not do. `OPENSTAR_WORLD` plays its zone's sound too.
+- `RUST_LOG=info,move=debug` logs the player's slides on steep ground (where each starts and ends, the face's
+  normal and the speed); `move=trace` also logs the walk's position, velocity and ground normal every frame.
 - `cargo run --release -p openstar-audio --example render_event -- <Patch dir> <event name or hash> [<seconds>] [<out.wav>] [<second>:<state event> ...]`
   plays an event of `SoundEvent.tbl`, or writes it to a WAV file (outside the repository) and prints its loudness.
   State events (`4:Set_State_Zone_Mood_02`) are posted on the way, to hear music change over.

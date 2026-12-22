@@ -1453,7 +1453,7 @@ impl WorldSession {
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
         } else if was_grounded {
-            self.velocity = ground_velocity(self.velocity, target, dt);
+            self.velocity = slope_velocity(self.velocity, target, self.body.ground, dt);
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
             self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
@@ -1462,8 +1462,11 @@ impl WorldSession {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
             let before = self.body.position;
             if sliding {
-                let n = self.body.slope;
-                let had = self.velocity + Vec3::Y * self.body.fall_speed;
+                // It starts with the velocity the figure had along the ground it came off, less what points into
+                // the face; from a fall, with the fall's.
+                let (n, g) = (self.body.slope, self.body.ground);
+                let rise = if g.y > 1e-3 { -(g.x * self.velocity.x + g.z * self.velocity.z) / g.y } else { 0.0 };
+                let had = self.velocity + Vec3::Y * (rise + self.body.fall_speed);
                 let mut slide = self.slide.unwrap_or(had - n * had.dot(n));
                 self.mover.slide(&mut self.body, &mut slide, target, dt, &triangles);
                 // Where the slide ends the figure walks or falls on with the speed it had.
@@ -1473,9 +1476,23 @@ impl WorldSession {
                 self.slide = None;
                 self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
             }
+            log::trace!(target: "move", "walk at {:.2?} v {:.2?} ground {:.2?} grounded {} sliding {}", self.body.position, self.velocity, self.body.ground, self.body.grounded, self.body.sliding);
+            if sliding != self.body.sliding || sliding {
+                log::debug!(
+                    target: "move",
+                    "slide {} -> {} at {:.2?} slope {:.2?} speed {:.2} velocity {:.2?} grounded {}",
+                    sliding,
+                    self.body.sliding,
+                    self.body.position,
+                    self.body.slope,
+                    self.slide.map_or(0.0, |v| v.length()),
+                    self.velocity,
+                    self.body.grounded
+                );
+            }
             self.position = self.body.position;
             // A wall the figure meets takes the speed it stops.
-            if dt > 0.0 && !sliding {
+            if dt > 0.0 && !sliding && !self.body.sliding {
                 let moved = (self.body.position - before) / dt;
                 for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
                     if v.abs() > m.abs() {
@@ -1663,17 +1680,32 @@ const GROUND_FRICTION: f32 = 1.191_753_6;
 /// pulls along it too, left to the mover), and stepped in 4 ms pieces where the client's own sub-steps
 /// (`FUN_1407ba850`, up to 64 a frame) were not read.
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    slope_velocity(v, target, Vec3::Y, dt)
+}
+
+/// [`ground_velocity`] on ground with the normal `n`. The controller works along the ground: the move is laid
+/// along it at its full speed (`FUN_1407b8e80`), gravity pulls along it as well as into it, and the grip is the
+/// friction times the push into the ground only, `tan 50° g cos`. So uphill the figure gains speed more slowly the
+/// steeper the ground (nothing at 50°), downhill faster, and what it covers across the map shrinks with the
+/// slope. `v` and the result are the horizontal part of the velocity along the ground.
+fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
     const STEP: f32 = 0.004;
-    let grip = GROUND_FRICTION * GRAVITY;
-    let (mut v, mut left) = (v, dt.max(0.0));
+    let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };
+    // The vector along the ground over a horizontal one, and the part of any vector along the ground.
+    let lift = |h: Vec3| Vec3::new(h.x, -(n.x * h.x + n.z * h.z) / n.y, h.z);
+    let along = |a: Vec3| a - n * a.dot(n);
+    let wanted = lift(Vec3::new(target.x, 0.0, target.z)).normalize_or_zero() * target.length();
+    let gravity = Vec3::NEG_Y * GRAVITY;
+    let grip = GROUND_FRICTION * (gravity - along(gravity)).length();
+    let (mut u, mut left) = (lift(Vec3::new(v.x, 0.0, v.z)), dt.max(0.0));
     while left > 0.0 {
         let h = left.min(STEP);
-        let drag = -AIR_DRAG * v;
-        let asked = (target - v) * GROUND_RATE;
-        v += (drag + (asked - drag).clamp_length_max(grip)) * h;
+        let pull = along(gravity) - AIR_DRAG * u;
+        let asked = (wanted - u) * GROUND_RATE;
+        u += (pull + (asked - pull).clamp_length_max(grip)) * h;
         left -= h;
     }
-    v
+    Vec3::new(u.x, 0.0, u.z)
 }
 
 /// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
@@ -1946,6 +1978,27 @@ mod tests {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
         assert!(v.z < -7.6 && v.z > -7.7, "{v}");
+    }
+
+    #[test]
+    fn a_slope_gives_less_grip_uphill_and_none_at_fifty_degrees() {
+        let up = |degrees: f32, seconds: f32| {
+            // Ground rising along +x at `degrees`: its normal leans back toward -x.
+            let (s, c) = degrees.to_radians().sin_cos();
+            let (n, mut v) = (Vec3::new(-s, c, 0.0), Vec3::ZERO);
+            for _ in 0..(seconds * 60.0) as u32 {
+                v = slope_velocity(v, Vec3::new(12.0, 0.0, 0.0), n, 1.0 / 60.0);
+            }
+            v.x
+        };
+        // Level: the full run. 30 degrees: it gets to the run along the ground, 12 cos 30 across the map, more
+        // slowly. 45 degrees: 4 m/s² of grip left over the pull. 50 degrees: none.
+        assert!(up(0.0, 1.0) > 11.8);
+        assert!((up(30.0, 2.0) - 12.0 * 0.866).abs() < 0.3, "{}", up(30.0, 2.0));
+        assert!(up(30.0, 0.25) < up(0.0, 0.25) * 0.6);
+        let slow = up(45.0, 1.0);
+        assert!(slow > 2.0 && slow < 3.6, "{slow}");
+        assert!(up(50.0, 1.0).abs() < 0.2, "{}", up(50.0, 1.0));
     }
 
     #[test]

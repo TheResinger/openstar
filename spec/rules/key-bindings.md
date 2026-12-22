@@ -480,7 +480,11 @@ flags into a move `[code]`:
   that begins on a 55° face carries on across 47° ground that a walker could stand on. While it slides the
   friction is the kinetic one, so along the slope it gathers `g (sin − cos)`: 11.7 m/s² on 60°, against 27.7
   with no friction. The friction still points toward the wanted velocity, so the keys steer a slide but cannot
-  hold it. `+0xb4` is cleared off the ground. `FUN_1407ba0d0` (the step up, which also refuses a step that would
+  hold it. Running into such a face does not stop the shape: the face becomes its ground and what speed it has
+  along it carries it up, losing `g (sin − cos)` a second with the keys held (7.8 m/s² on 55°), so a run crests a
+  short steep bank that a walk from its foot cannot. On ground that holds, the same rule leaves less grip uphill
+  (`tan 50° g cos − g sin`, nothing at 50°) and more downhill, and the move is laid along the ground at its full
+  speed, so the figure covers less of the map on a slope. `+0xb4` is cleared off the ground. `FUN_1407ba0d0` (the step up, which also refuses a step that would
   land on ground that slides) and the first block of the ground branch (the vector at `+0x80`) were not worked
   through.
   `FUN_1407ba850` steps it in up to 64 sub-steps a frame
