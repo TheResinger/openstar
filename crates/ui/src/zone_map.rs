@@ -90,6 +90,38 @@ pub struct MapPoint {
     pub label: String,
 }
 
+/// The half side of the box an object's text is centred in when the object has no size (`FUN_140773320`).
+const MARK_TEXT_BOX: f32 = 100.0;
+
+/// An object on the map, or a region's marker (`FUN_140773320`, `FUN_140773080`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MapMark {
+    pub at: (f32, f32),
+    pub sprite: String,
+    pub color: Color,
+    /// Half the side of the square the sprite is stretched over; without it the sprite keeps its size and lies over its
+    /// hotspot, or centred when that is (0, 0).
+    pub half: Option<f32>,
+    /// For one past the map's edge, how far its sprite is turned clockwise about its hotspot, in radians.
+    pub turn: Option<f32>,
+    pub text: String,
+}
+
+impl MapMark {
+    /// Where the mark goes, unturned, relative to the window as `at` is; nothing without a sprite.
+    pub fn rect(&self, res: &UiResources, t: f32) -> Option<Rect> {
+        let (x, y) = self.at;
+        if let (Some(h), None) = (self.half, self.turn) {
+            return Some(Rect::new(x - h, y - h, x + h, y + h));
+        }
+        let r = hotspot_rect(res, &self.sprite, self.at, t)?;
+        if self.turn.is_some() || (r.left, r.top) != (x, y) {
+            return Some(r);
+        }
+        Some(r.translate(r.width() * -0.5, r.height() * -0.5))
+    }
+}
+
 /// What a zone map draws, from the bottom up.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ZoneMapData {
@@ -97,6 +129,8 @@ pub struct ZoneMapData {
     pub picture: Option<(Arc<MapPicture>, Rect, Rect)>,
     /// In the Continent mode the continent's art, where it goes and the part of it in texels.
     pub continent: Option<(Arc<str>, Rect, Rect)>,
+    /// The regions' markers, then the objects.
+    pub marks: Vec<MapMark>,
     pub points: Vec<MapPoint>,
     /// `ShowLabels` (`+0x530`): the points' labels show without the mouse on them.
     pub show_labels: bool,
@@ -138,6 +172,9 @@ impl ZoneMapData {
         }
         out.raise(3);
         let at = |(x, y): (i32, i32)| (x as f32 + dx, y as f32 + dy);
+        for m in &self.marks {
+            self.draw_mark(w, m, res, opacity, t, clip, out);
+        }
         for p in &self.points {
             let icon = hotspot_rect(res, &p.sprite, at(p.at), t);
             if let Some(dst) = icon {
@@ -150,7 +187,34 @@ impl ZoneMapData {
         }
         if let Some((player, angle)) = self.arrow {
             out.raise(1);
-            draw_sprite_turned(res, &self.arrow_sprite, at(player), angle, opacity, t, clip, out);
+            draw_sprite_turned(res, &self.arrow_sprite, at(player), Color::WHITE, angle, opacity, t, clip, out);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_mark(
+        &self,
+        w: &Window,
+        m: &MapMark,
+        res: &mut UiResources,
+        opacity: f32,
+        t: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let (x, y) = (m.at.0 + w.rect.left, m.at.1 + w.rect.top);
+        if let Some(angle) = m.turn {
+            draw_sprite_turned(res, &m.sprite, (x, y), m.color, angle, opacity, t, clip, out);
+            return;
+        }
+        if let Some(dst) = m.rect(res, t) {
+            draw_sprite(res, &m.sprite, dst.translate(w.rect.left, w.rect.top), m.color, opacity, t, None, clip, out);
+        }
+        if !m.text.is_empty() {
+            let h = m.half.unwrap_or(MARK_TEXT_BOX);
+            let style = TextStyle { font: res.fonts.table.resolve(&w.font), color: Color::WHITE };
+            let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
+            draw_text(res, &[(&m.text, &style)], Rect::new(x - h, y - h, x + h, y + h), flags, opacity, clip, out);
         }
     }
 
@@ -225,6 +289,7 @@ fn draw_sprite_turned(
     res: &UiResources,
     name: &str,
     at: (f32, f32),
+    color: Color,
     angle: f32,
     opacity: f32,
     t: f32,
@@ -232,7 +297,7 @@ fn draw_sprite_turned(
     out: &mut DrawList,
 ) {
     if let Some(dst) = hotspot_rect(res, name, at, t) {
-        draw_turned(res, name, dst, Color::WHITE, opacity, t, at, angle, clip, out);
+        draw_turned(res, name, dst, color, opacity, t, at, angle, clip, out);
     }
 }
 
@@ -250,6 +315,24 @@ mod tests {
         assert_eq!(label_rect((5.0, 20.0), (80.0, 30.0), client), Rect::new(0.0, 50.0, 80.0, 80.0));
         // One wider than the map keeps its left edge in it.
         assert_eq!(label_rect((200.0, 100.0), (500.0, 30.0), client).left, 0.0);
+    }
+
+    #[test]
+    fn marks_go_by_their_size_their_hotspot_or_their_middle() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Pin"><Frame Texture="pin.tga" x5="20" y5="30" HotspotX="10" HotspotY="30" Stretchy="1"/></Sprite>
+            <Sprite Name="Dot"><Frame Texture="dot.tga" x5="20" y5="30" Stretchy="1"/></Sprite>
+        </Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let mark = |sprite: &str, half, turn| MapMark { at: (50.0, 60.0), sprite: sprite.into(), half, turn, ..Default::default() };
+        let rect = |m: MapMark| m.rect(&res, 0.0);
+        assert_eq!(rect(mark("Pin", None, None)), Some(Rect::new(40.0, 30.0, 60.0, 60.0)));
+        assert_eq!(rect(mark("Dot", None, None)), Some(Rect::new(40.0, 45.0, 60.0, 75.0)));
+        assert_eq!(rect(mark("Pin", Some(8.0), None)), Some(Rect::new(42.0, 52.0, 58.0, 68.0)));
+        // Turned at the edge, a mark keeps its hotspot whatever its size.
+        assert_eq!(rect(mark("Dot", Some(8.0), Some(1.0))), Some(Rect::new(50.0, 60.0, 70.0, 90.0)));
+        assert_eq!(rect(mark("", None, None)), None);
     }
 
     #[test]

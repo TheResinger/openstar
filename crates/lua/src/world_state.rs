@@ -70,7 +70,7 @@
 //!   closes ([`crate::store_ui`]). **PROVISIONAL:** no Fortunes manager exists here, so no screen opens.
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
-//!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
+//!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet` with the point.
 //! - `ShowNavPointHintArrow` (`FUN_140705590` -> `FUN_1403aa0a0`): with a controlled unit (world `+0x6490`) and the
 //!   nav point set, the arrow effect held at world `+0x7ef8` is replaced: the destination arrow
 //!   ([`DESTINATION_ARROW_MODEL`], on the controlled unit) when the player is within 10 units vertically and 5
@@ -618,7 +618,9 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
                 w.nav_point = (point, zone.unwrap_or(0.0) as u32);
                 w.nav_point_set = true;
             }
-            u.fire("NavPointSet", Vec::new());
+            // One table (catalogue, `0x140704e90`): the point, as the stock addons' `OnNavPointSet(tLoc)` takes it.
+            let at = ["x", "y", "z"].into_iter().zip(point.map(|v| EventArg::Float(v.into()))).collect();
+            u.fire("NavPointSet", vec![EventArg::Table(at)]);
             Ok(())
         })?,
     )?;

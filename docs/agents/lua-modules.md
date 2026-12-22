@@ -20,8 +20,9 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `profiler`: per-addon time/memory/watchdog, mirrors `GetAddonInfo`.
 - `saved_data`: the addons' saved data files: `OnSave` / `OnRestore` levels, the `AddonSaveData` paths and the XML format.
 - `stdlib`: the client's library set: no io/coroutine, trimmed os, bit32.
-- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts, their coins and display width and the Lua window subclasses forms name; the zone map's `CreateOverlayType`, display modes, pan and projection.
+- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts, their coins and display width and the Lua window subclasses forms name; the zone map's display modes, pan and projection.
 - `zone_map`: What a `ZoneMapWindow` shows each frame (`spec/rules/zone-map-window.md`): the zone's picture, points of interest and player, or the continent's art; its label and arrow setters, `GetZoneInfo`, `GetContinentInfo`, `GetAllSubZoneInfo`, `CanZoomZone` and `IsShowPlayerOn`.
+- `zone_map_marks`: What scripts put on a `ZoneMapWindow`: overlay types, objects, units and regions, and the natives that remove, show, hide, highlight and find them.
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 
 The `Apollo` (with `SetNavTextAnchor`'s anchor), `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib`

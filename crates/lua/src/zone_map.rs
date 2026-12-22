@@ -10,9 +10,10 @@ use openstar_ui::geom::Rect;
 use openstar_ui::zone_map::{HexState, MapPicture, MapPoint, MAP_SIZE};
 use openstar_ui::WindowId;
 
-use crate::map_zone::{hex_at, hex_corner, MapZoneRow};
+use crate::map_zone::{hex_at, hex_corner, zone_edges, MapZoneRow};
 use crate::unit::{units, Units};
 use crate::window::{self, ui, Wnd};
+use crate::zone_map_marks::Marks;
 
 /// What a zone map keeps besides its window's properties.
 #[derive(Default)]
@@ -22,6 +23,71 @@ pub(crate) struct MapState {
     player_off: bool,
     /// The player's position the map last followed (`+0x550`).
     followed: Option<(f32, f32)>,
+    pub(crate) marks: Marks,
+}
+
+/// The part of the world a map shows (`FUN_14052b1a0`): the rect it is drawn in, relative to the window, what lies in
+/// its middle and the world units a pixel spans.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) rect: [i32; 4],
+    pub(crate) centre: (f32, f32),
+    pub(crate) scale: f32,
+}
+
+impl Area {
+    /// Of `edges` (west, north, east, south) drawn over `rect`, with `scale` world units to a pixel.
+    fn over([west, north, east, south]: [f32; 4], rect: [i32; 4], scale: f32) -> Area {
+        Area { rect, centre: ((west + east) * 0.5, (north + south) * 0.5), scale }
+    }
+
+    /// The pixel of a world place over a continent (`FUN_14052ab00`), rounded half up.
+    fn pixel(&self, [west, north, ..]: [f32; 4], x: f32, z: f32) -> (i32, i32) {
+        let [l, t, ..] = self.rect;
+        (((x - west) / self.scale + 0.5) as i32 + l, ((z - north) / self.scale + 0.5) as i32 + t)
+    }
+
+    /// The world x and z under a pixel. **PROVISIONAL**: the client's way back over a continent is not read.
+    pub(crate) fn world_at(&self, px: i32, py: i32) -> (f32, f32) {
+        let [l, t, r, b] = self.rect;
+        let from = |p: i32, lo: i32, hi: i32, c: f32| c + (p as f32 - (lo + hi) as f32 * 0.5) * self.scale;
+        (from(px, l, r, self.centre.0), from(py, t, b, self.centre.1))
+    }
+}
+
+/// What a map shows: the area, and the zones whose objects and regions are on it.
+pub(crate) struct Shown {
+    pub(crate) area: Area,
+    pub(crate) zones: Vec<u32>,
+}
+
+/// `FUN_14052b1a0`: the loaded zone's area in the modes 1 to 3, its continent's in the Continent mode.
+pub(crate) fn shown_area(lua: &Lua, id: WindowId) -> mlua::Result<Option<Shown>> {
+    let Some((u, (row, client))) = units(lua).zip(window::zone_map_view(lua, id)?) else { return Ok(None) };
+    let mode = window::zone_map_int(lua, id, "zone_map_mode", 3)?;
+    if mode == 4 {
+        let zones = u.map_zones();
+        let Some(c) = zones.continent(row.continent).filter(|c| c.art().is_some()) else { return Ok(None) };
+        let rect = c.projected(window::fit_map(client, c.image_size, false));
+        let edges @ [west, _, east, _] = c.edges();
+        let area = Area::over(edges, rect, (east - west) / (rect[2] - rect[0]) as f32);
+        return Ok(Some(Shown { area, zones: zones.zones_of(c.id).collect() }));
+    }
+    if mode > 4 {
+        return Ok(None);
+    }
+    let rect @ [l, t, r, b] = window::zone_map_drawn_rect(&row, client, mode);
+    let edges @ [west, north, east, south] = zone_edges(&row);
+    let area = if mode == 3 {
+        let scale = if south - north <= east - west { (east - west) / (r - l) as f32 } else { (south - north) / (b - t) as f32 };
+        Area::over(edges, rect, scale)
+    } else {
+        let scale = window::zone_map_base_scale(&row) * if mode == 1 { 0.5 } else { 1.0 };
+        let pan = window::zone_map_pan(lua, id)?;
+        let middle = |from: f32, pan: f32, size: i32| from + scale * pan + size as f32 * scale * 0.5;
+        Area { rect, centre: (middle(west, pan.0, r - l), middle(north, pan.1, b - t)), scale }
+    };
+    Ok(Some(Shown { area, zones: vec![row.id] }))
 }
 
 /// The picture of a zone and what it was made from.
@@ -29,6 +95,8 @@ struct Picture {
     zone: u32,
     /// The exploration's version ([`crate::map_zone::ZoneExploration`]).
     explored: u32,
+    /// The overlay's version ([`Marks::version`]).
+    overlay: u32,
     picture: Arc<MapPicture>,
 }
 
@@ -45,7 +113,7 @@ pub(crate) fn update(lua: &Lua) {
 }
 
 /// Changes what map `id` keeps.
-fn with_state<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MapState) -> R) -> mlua::Result<R> {
+pub(crate) fn with_state<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MapState) -> R) -> mlua::Result<R> {
     Ok(f(ui(lua)?.zone_maps.borrow_mut().entry(id).or_default()))
 }
 
@@ -64,8 +132,18 @@ fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
     let mode = window::zone_map_int(lua, id, "zone_map_mode", 3)?;
     let view = window::zone_map_view(lua, id)?;
     let (mut picture, mut continent, mut points, mut arrow) = (None, None, Vec::new(), None);
+    let marks = match shown_area(lua, id)? {
+        Some(s) => with_state(lua, id, |m| m.marks.drawn(&s.area, |unit| u.unit_position(unit), |z| s.zones.contains(&z)))?,
+        None => Vec::new(),
+    };
     if let Some((row, client)) = &view {
         let rect = |[l, t, r, b]: [i32; 4]| Rect::new(l as f32, t as f32, r as f32, b as f32);
+        // FUN_14052bd40: the player shows with `+0x534` set, a player and a continent that holds the world.
+        let on = u.player().is_some() && u.map_zones().continent_holds(row.continent, world(lua));
+        let on = on && with_state(lua, id, |s| !s.player_off)?;
+        let [x, _, z] = u.player_position.get();
+        // The arrow turns by `2 pi` less the unit's facing (`+0x12c0`), which grows to the west from north.
+        let turn = -u.player_yaw.get();
         if mode == 4 {
             // FUN_1405286f0: the continent's art over the drawn rect.
             if let Some(c) = u.map_zones().continent(row.continent).filter(|c| c.art().is_some()) {
@@ -73,6 +151,9 @@ fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
                 let dst = window::fit_map(*client, (w, h), false);
                 let art = c.art().unwrap_or_default();
                 continent = Some((Arc::from(art), rect(dst), Rect::new(0.0, 0.0, w as f32, h as f32)));
+                if let Some(s) = shown_area(lua, id)?.filter(|_| on) {
+                    arrow = Some((s.area.pixel(c.edges(), x, z), turn));
+                }
             }
         } else if mode < 4 {
             let pan = window::zone_map_pan(lua, id)?;
@@ -84,18 +165,14 @@ fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
                 if mode < 3 { (px - pan.0 as i32, py - pan.1 as i32) } else { (px, py) }
             };
             points = shown_points(u, row, *client, to_window);
-            // FUN_14052bd40: with `+0x534` set, a player and a continent that holds the world.
-            let shown = u.player().is_some() && u.map_zones().continent_holds(row.continent, world(lua));
-            if shown && with_state(lua, id, |s| !s.player_off)? {
-                let [x, _, z] = u.player_position.get();
-                // The arrow turns by `2 pi` less the unit's facing (`+0x12c0`), which grows to the west from north.
-                arrow = Some((to_window(x, z), -u.player_yaw.get()));
+            if on {
+                arrow = Some((to_window(x, z), turn));
             }
         }
     }
     let host = ui(lua)?;
     if let Some(m) = host.tree.borrow_mut().get_mut(id).and_then(|w| w.zone_map.as_mut()) {
-        (m.picture, m.continent, m.points, m.arrow) = (picture, continent, points, arrow);
+        (m.picture, m.continent, m.points, m.arrow, m.marks) = (picture, continent, points, arrow, marks);
     }
     Ok(())
 }
@@ -118,18 +195,19 @@ fn source_rect(row: &MapZoneRow, dst: [i32; 4], mode: i64, pan: (f32, f32)) -> R
 fn zone_picture(lua: &Lua, u: &Units, id: WindowId, row: &MapZoneRow) -> mlua::Result<Arc<MapPicture>> {
     let explored = u.zone_exploration_version(row.id);
     with_state(lua, id, |s| {
-        if let Some(p) = s.picture.as_ref().filter(|p| p.zone == row.id && p.explored == explored) {
+        if let Some(p) = s.picture.as_ref().filter(|p| (p.zone, p.explored, p.overlay) == (row.id, explored, s.marks.version)) {
             return p.picture.clone();
         }
-        let picture = Arc::new(make_picture(u, row));
-        s.picture = Some(Picture { zone: row.id, explored, picture: picture.clone() });
+        let picture = Arc::new(make_picture(u, row, &s.marks));
+        s.picture = Some(Picture { zone: row.id, explored, overlay: s.marks.version, picture: picture.clone() });
         picture
     })
 }
 
-/// The art and the hexes of `row`: `FUN_14052d5c0` for the cells, the constants of `FUN_14052db00` for where the
-/// art lies in the world.
-fn make_picture(u: &Units, row: &MapZoneRow) -> MapPicture {
+/// The art and the hexes of `row`: `FUN_14052d5c0` and `FUN_14052d8a0` for the cells, the constants of
+/// `FUN_14052db00` for where the art lies in the world.
+fn make_picture(u: &Units, row: &MapZoneRow, marks: &Marks) -> MapPicture {
+    let overlay = marks.overlay_cells(row.id);
     let bounds @ [x0, y0, x1, y1] = row.bounds();
     let mut cells = Vec::with_capacity(((x1 - x0).max(0) * (y1 - y0).max(0)) as usize);
     for y in y0..y1 {
@@ -139,7 +217,7 @@ fn make_picture(u: &Units, row: &MapZoneRow) -> MapPicture {
                 _ if u.hex_explored(row, (x, y)) => HexState::Explored,
                 _ => HexState::Unexplored,
             };
-            cells.push([state as u8, MapPicture::NO_OVERLAY]);
+            cells.push([state as u8, overlay.get(&(x, y)).copied().unwrap_or(MapPicture::NO_OVERLAY)]);
         }
     }
     let scale = window::zone_map_base_scale(row);
@@ -152,7 +230,7 @@ fn make_picture(u: &Units, row: &MapZoneRow) -> MapPicture {
         scale,
         origin: [west - margin(w), north - margin(h)],
         cells,
-        overlay: Vec::new(),
+        overlay: marks.colors(),
     }
 }
 
@@ -176,7 +254,7 @@ fn shown_points(
 }
 
 /// The world the player is in.
-fn world(lua: &Lua) -> u32 {
+pub(crate) fn world(lua: &Lua) -> u32 {
     crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get())
 }
 

@@ -20,6 +20,16 @@ client_functions:
   - FUN_14052f4e0
   - FUN_14052fc40
   - FUN_140530160
+  - FUN_140531cb0
+  - FUN_140531fb0
+  - FUN_140532e50
+  - FUN_140533770
+  - FUN_140535130
+  - FUN_140535a60
+  - FUN_140770e90
+  - FUN_140770fc0
+  - FUN_1407711c0
+  - FUN_140772c80
   - FUN_140773080
   - FUN_140773320
   - FUN_140773a90
@@ -118,8 +128,8 @@ pan and is as large as the drawn rect, both halved in SuperPanning.
   (`+0x580`), `n` for a hex whose `MapZoneHex` `flags` have bit 0, else `n + 1` for one with neither bit 1 nor
   explored (slot `0x88`), else `n + 2`.
 - `FUN_14052d8a0` does the same for the overlay when it is dirty: every hex is cleared to `n + 2`, then `FUN_140772c80`
-  writes the regions' hexes over it. That function is not read, so which row a region's hex gets, and what highlighting it
-  does, is unknown.
+  writes the hexes of the regions that are both visible (`+0xd8`) and highlighted (`+0xdc`): a hex gets the lowest of
+  their types, whose row has the type's interior colour as the fill and its border colour as the edge.
 - The palette (`+0x598`) has `n + 3` rows. A quarter in from the left is a row's fill, three quarters in its edge
   colour.
 
@@ -173,13 +183,31 @@ So the bright line is the border of the zone, and the black one that between exp
 5. The points of interest (§7), not in the Continent mode.
 6. The level bands' labels, "%u - %u". `MapZoneLevelBand.tbl` is empty in build 16042 `[data]`.
 7. The player: with `+0x534` set and a continent that holds the current world (slot `0x40`), the sprite `+0x408` by its
-   hotspot at the pixel of `+0x520`, turned by `2 * pi - facing` (`DAT_140c46348`, unit `+0x12c0`), in white.
+   hotspot at the pixel of `+0x520`, turned by `2 * pi - facing` (`DAT_140c46348`, unit `+0x12c0`), in white. `[capture]` It is the stock addon's
+   `sprMap_PlayerArrow`: a small green arrow, a ring that pulses, and a white arrow that flashes over it.
 
 The control draws no text of its own: the form's `TextId="OK"` never shows.
 
 ## 6. Objects and regions `[code]`
 
-Objects are kept in groups; of each group only the first one not hidden (`+0x178`) is drawn, objects "above the overlay"
+The natives, with the names the stock addons give the arguments `[addons]`:
+
+| Native | Arguments |
+|--------|-----------|
+| `CreateOverlayType` (`FUN_140531cb0`) | `crBorder, crInterior, strSprite, strSpriteLit`; gives the new type's number, 6 for the first |
+| `SetOverlayTypeInfo` (`FUN_140531fb0`) | `eType` and the same four |
+| `AddObject` (`FUN_140532e50`) | `eType, tLoc, strName, tInfo, tOptions, bHidden, userData`; gives an id |
+| `AddUnit` (`FUN_140535130`) | `unit, eType, tInfo, tOptions, bHidden, userData`; gives an id |
+| `AddRegion` (`FUN_140533770`) | `eType, nWorldZoneId, tHexes, userData, tIndicator, strText`; gives an id, or nothing for a negative type or no hexes. Hexes outside the zone (`MapZoneHex.flags` bit 0) are dropped |
+| `SetObjectsVisibility` (`FUN_140535a60`) | `tTypes, tShowUserData, tHideUserData`: with the first list only the objects and regions of its types show, then those with the user data of the second list show and those with the third's hide |
+
+An object or region belongs to one map zone, the loaded one unless its user data, the unit or `nWorldZoneId` names
+another, and shows only while that zone, or its continent in the Continent mode, is on the map.
+
+`tInfo` has `strIcon`, `crObject`, and for the map's edge `strIconEdge` and `crEdge`. A region's marker is its type's
+sprite, at `tIndicator`; the lit one while the region is highlighted.
+
+Objects are kept in groups, all of a unit's in one; of each group only the first one not hidden (`+0x178`) is drawn, objects "above the overlay"
 (flag `0x20`) in a pass of their own. The flags at `+0x158`:
 
 | Bit | Meaning |
@@ -193,8 +221,25 @@ Objects are kept in groups; of each group only the first one not hidden (`+0x178
 Without a size bit the sprite is drawn at its hotspot, or centred when that is (0, 0). A region's marker needs one of the
 fixed sizes. The tint is `+0x90`, or `+0xa0` when `+0x150` is set. The text `+0x20` is centred in white.
 
-Not read: the natives that fill these (`AddObject`, `AddUnit`, `AddRegion`), where an object off the map goes
-(`FUN_1407711c0`, `FUN_140770fc0`), which sprite it then has (`FUN_140770e90`) and the three sizes.
+`FUN_1407711c0` puts an object on the map. With `(x, z)` its place from the middle of the drawn rect in pixels, and `w`
+and `h` half the rect's sides less 20: past `h` it is moved along its line from the middle to `|z| = h` when `|x|` is then
+within `w`, else past `w` to `|x| = w` when `|z|` is then within `h`. A moved object is off the map: it gets the edge
+sprite and colour (`FUN_140770e90`), in its own size over its hotspot and turned to point away from the middle.
+
+**PROVISIONAL**
+
+- The pseudocode of `FUN_1407711c0` uses `h` where `w` is meant in the second case, as if x were held to the height. Both
+  are followed as written; in a map wider than high such an object stops short of the side.
+- The two arguments of its angle are lost. The edge sprites point up from their hotspot, so they are turned from north
+  to the object.
+- `tInfo` and `tOptions` are read by functions not seen (`FUN_140770630`, `FUN_140770490`). A missing colour is taken as
+  white; no option is known for bit `0x40`.
+- A region's marker is 32 pixels square, starts visible and is not highlighted. `[capture]` The three Scientist missions'
+  icons are 32 pixels square at the missions' indicators, and their hexes are not lit.
+
+Not read, and built from their names and the stock addons' calls: `RemoveObject`, `RemoveUnit`, `RemoveAllObjects`,
+`RemoveAllRegions`, the `Remove`, `Show`, `Hide`, `Highlight` and `Unhighlight` natives `...ByType` and `...ByUserData`,
+`Get` / `SetObjectRadius`, `AddObjectByWorldLocId`, `GetObjectsAt` and `GetRegionsAt`.
 
 ## 7. Points of interest `[code]`
 
@@ -213,16 +258,15 @@ The zone's rows of `MapZonePOI.tbl` (slots `0x78`, `0x80`): `pos0` and `pos2` ar
 
 ## 8. Openstar
 
-Built: the art and the hexes in the modes 1 to 3, the continent's art, the points of interest and their labels, and the
-player.
+Built: the art and the hexes in the modes 1 to 3, the continent's art, the objects, units and regions of §6, the points of
+interest and their labels, and the player.
 
 **PROVISIONAL**
 
 - The player's zone of §1.2 is taken as `GetCurrentZoneMap`'s search, and a continent holds a world when one of its zones
   is joined to it. Whether the player is inside a building is not known, so those rules are not applied.
-- The arrow is not confirmed: the `[capture]` has a small yellow-green arrow in a cyan ring where the player may be, not
-  the white arrow of the stock addon's `sprMap_PlayerArrow`.
+- Which zone an object belongs to when its user data is a quest, a mission or an event (`FUN_14052b980`,
+  `FUN_14052bab0`) is taken as the loaded zone when it holds the place, else the zone found there.
 - The byte at `+0x548` is taken as set.
 
-Not built: objects, units and regions (§6), the sprites beside a continent, ghost mode, the player on a continent, and the
-map following the player in the panning modes (`FUN_14052e160`).
+Not built: the lines, the sprites beside a continent, ghost mode, and the map following the player in the panning modes (`FUN_14052e160`).

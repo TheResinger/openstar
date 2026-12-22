@@ -237,6 +237,8 @@ impl Drawn {
             name: "Alizar".into(),
             image: "East".into(),
             image_size: (1000, 500),
+            image_offset: (100, 0),
+            hex_lim: (15, 7),
             flags: 4,
             ..Default::default()
         }];
@@ -357,6 +359,140 @@ fn the_continent_mode_draws_the_continents_art() {
     // Twice as wide as high, letterboxed in the 200 x 200 window.
     assert_eq!([dst.left, dst.top, dst.right, dst.bottom], [0.0, 50.0, 200.0, 150.0]);
     assert_eq!((src.width(), src.height()), (1000.0, 500.0));
+    // Its hexes cover the art from 100 to 900, or the window from 20 to 180: 784 world units over 160 pixels. The player
+    // is 80 and 110.9 units from their corner.
+    assert_eq!(m.arrow, Some(((20 + 16, 50 + 23), -0.5)));
+    assert_eq!(
+        eval(&d.rt, "local p = M:GetWorldLocAtPoint(20, 100) return string.format('%.1f', p.x)"),
+        r#"MultiValue([String("-32800.0")])"#
+    );
+}
+
+/// The marks a frame draws: where, the sprite, half their side and whether they are at the edge.
+fn marks(d: &Drawn) -> Vec<((i32, i32), String, Option<f32>, bool)> {
+    let m = d.frame().marks;
+    m.into_iter().map(|m| ((m.at.0.round() as i32, m.at.1.round() as i32), m.sprite, m.half, m.turn.is_some())).collect()
+}
+
+/// A script's place table for the middle of a hex.
+fn place(hex: (i32, i32)) -> String {
+    let (x, z) = middle(hex);
+    format!("{{x = {x}, y = 0, z = {z}}}")
+}
+
+#[test]
+fn objects_show_by_type_and_user_data() {
+    let d = Drawn::new();
+    let (near, far) = (place((1, 1)), place((2, 2)));
+    d.rt.eval("t", &format!(
+        "T = M:CreateOverlayType() U = M:CreateOverlayType() \
+         A = M:AddObject(T, {near}, 'Near', {{strIcon = 'Pin'}}, {{bFixedSizeSmall = true}}, false, 'a') \
+         B = M:AddObject(U, {far}, 'Far', {{strIcon = 'Dot'}}, {{bFixedSizeLarge = true, bAboveOverlay = true}}, true, 'b')"
+    )).unwrap();
+    let only = |d: &Drawn| marks(d).into_iter().map(|m| (m.1, m.2)).collect::<Vec<_>>();
+    // It lies on the player, and the second is hidden.
+    let first = &marks(&d)[0];
+    let arrow = d.frame().arrow.unwrap().0;
+    assert!((first.0 .0 - arrow.0).abs() <= 1 && (first.0 .1 - arrow.1).abs() <= 1, "{first:?} {arrow:?}");
+    assert_eq!(only(&d), [("Pin".to_owned(), Some(8.0))]);
+    d.rt.eval("t", "M:ShowObjectsByType(U)").unwrap();
+    assert_eq!(only(&d).len(), 2);
+    let at = format!("M:GetObjectsAt({}, {})", first.0 .0, first.0 .1);
+    assert_eq!(
+        eval(&d.rt, &format!("local t = {at} return #t, t[1].eType == T, t[1].strName, t[1].userData, #M:GetObjectsAt(0, 0)")),
+        r#"MultiValue([Integer(1), Boolean(true), String("Near"), String("a"), Integer(0)])"#
+    );
+    d.rt.eval("t", "M:SetObjectsVisibility({U})").unwrap();
+    assert_eq!(only(&d), [("Dot".to_owned(), Some(16.0))]);
+    d.rt.eval("t", "M:SetObjectsVisibility({T}, {'b'}, {'a'})").unwrap();
+    assert_eq!(only(&d), [("Dot".to_owned(), Some(16.0))]);
+    // The same thing under another type stays.
+    d.rt.eval("t", "M:RemoveObjectsByUserData(T, 'b') M:RemoveObject(A)").unwrap();
+    assert_eq!(only(&d).len(), 1);
+    d.rt.eval("t", "M:RemoveObjectsByUserData(U, 'b')").unwrap();
+    assert!(only(&d).is_empty());
+    // Another zone's objects are not on this map.
+    d.rt.eval("t", &format!("M:SetZone(9) M:AddObject(T, {near}, '', {{strIcon = 'Pin'}}) M:SetZone(7)")).unwrap();
+    assert!(only(&d).is_empty());
+}
+
+#[test]
+fn objects_off_the_map_stay_at_its_edge_or_away() {
+    let d = Drawn::new();
+    let (x, z) = middle((1, 1));
+    let add = |options: &str, z: f32| {
+        d.rt.eval("t", &format!(
+            "M:RemoveAllObjects() M:AddObject(6, {{x = {x}, y = 0, z = {z}}}, '', {{strIcon = 'In', strIconEdge = 'Edge'}}, {options})"
+        )).unwrap();
+        d.frame().marks
+    };
+    // The 1708 x 2048 zone is drawn 200 high: 9000 units north is far past its upper edge, almost straight up.
+    let m = add("{bFixedSizeLarge = true}", z - 9000.0);
+    assert_eq!((m[0].sprite.as_str(), m[0].at.1, m[0].half), ("Edge", 20.0, None));
+    assert!(m[0].turn.unwrap().abs() < 0.02, "{m:?}");
+    let m = add("{}", z + 9000.0);
+    assert_eq!(m[0].at.1, 180.0);
+    assert!((m[0].turn.unwrap().abs() - std::f32::consts::PI).abs() < 0.02);
+    assert!(add("{bNeverShowOnEdge = true}", z - 9000.0).is_empty());
+    assert_eq!(add("{bOnlyShowOnEdge = true}", z - 9000.0).len(), 1);
+    assert!(add("{bOnlyShowOnEdge = true}", z).is_empty());
+    assert_eq!(add("{}", z)[0].sprite, "In");
+}
+
+#[test]
+fn units_carry_their_marks_with_them() {
+    let d = Drawn::new();
+    d.units.insert(5, Default::default());
+    let rt_unit = |hex| {
+        let (x, z) = middle(hex);
+        d.units.set_unit_positions([(5, [x, 0.0, z])].into_iter());
+        marks(&d)
+    };
+    rt_unit((1, 1));
+    d.rt.lua().globals().set("V", d.rt.unit(5).unwrap()).unwrap();
+    d.rt.eval("t", "M:AddUnit(V, 6, {strIcon = 'Second'}, {}, true) M:AddUnit(V, 6, {strIcon = 'Vendor'}, {}) \
+        M:AddUnit(V, 6, {strIcon = 'Bank'}, {})").unwrap();
+    // Only the first mark that is not hidden.
+    let (a, b) = (rt_unit((1, 1)), rt_unit((2, 2)));
+    assert_eq!((a.len(), &*a[0].1), (1, "Vendor"));
+    assert!(b[0].0 .0 > a[0].0 .0 && b[0].0 .1 > a[0].0 .1);
+    d.rt.eval("t", "M:RemoveUnit(V)").unwrap();
+    assert!(rt_unit((1, 1)).is_empty());
+}
+
+#[test]
+fn regions_mark_their_place_and_light_their_hexes() {
+    let d = Drawn::new();
+    let at = place((2, 1));
+    d.rt.eval("t", &format!(
+        "local c = {{r = 1, g = 0, b = 0, a = 1}} \
+         T = M:CreateOverlayType(c, {{r = 0, g = 1, b = 0, a = 0.5}}, 'Plain', 'Lit') \
+         R = M:AddRegion(T, 0, {{{{x = 0, y = 0}}, {{x = 1, y = 0}}, {{x = 2, y = 1}}}}, 'q', {at}, '3') \
+         N = select('#', M:AddRegion(T, 0, {{}}, 'none', {at}))"
+    )).unwrap();
+    let over = |d: &Drawn| d.frame().picture.unwrap().0.cells.iter().map(|c| c[1]).collect::<Vec<_>>();
+    let none = MapPicture::NO_OVERLAY;
+    let m = d.frame().marks;
+    assert_eq!((m.len(), m[0].sprite.as_str(), m[0].text.as_str(), m[0].half), (1, "Plain", "3", Some(16.0)));
+    assert!(over(&d).iter().all(|&c| c == none));
+    d.rt.eval("t", "M:HighlightRegionsByUserData('q')").unwrap();
+    assert_eq!(marks(&d)[0].1, "Lit");
+    // Not the hex outside the zone.
+    let lit = over(&d);
+    assert_eq!((lit[0], lit[1], lit[6], lit.iter().filter(|&&c| c == 6).count()), (none, 6, 6, 2));
+    let picture = d.frame().picture.unwrap().0;
+    assert_eq!((picture.overlay.len(), picture.overlay[6].edge.r, picture.overlay[6].fill.a), (7, 1.0, 0.5));
+    let (px, py) = marks(&d)[0].0;
+    assert_eq!(
+        eval(&d.rt, &format!("local t = M:GetRegionsAt({px}, {py}) return #t, t[1].userData, #M:GetRegionsAt({px}, 199)")),
+        r#"MultiValue([Integer(1), String("q"), Integer(0)])"#
+    );
+    d.rt.eval("t", "M:HideRegionsByType(T)").unwrap();
+    assert!(marks(&d).is_empty() && over(&d).iter().all(|&c| c == none));
+    d.rt.eval("t", "M:ShowRegionsByType(T) M:SetOverlayTypeInfo(T, nil, nil, 'New', 'New')").unwrap();
+    assert_eq!(marks(&d)[0].1, "New");
+    d.rt.eval("t", "M:RemoveRegionByUserData(T, 'q')").unwrap();
+    assert!(marks(&d).is_empty());
 }
 
 #[test]

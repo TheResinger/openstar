@@ -440,6 +440,8 @@ pub struct Units {
     pub(crate) player_position: Cell<[f32; 3]>,
     /// The way the player faces (`unit + 0x12c0`), in radians from north to the west ([`Units::set_player_yaw`]).
     pub(crate) player_yaw: Cell<f32>,
+    /// Where the units are (`unit + 0x11e0`), as the host last said ([`Units::set_unit_positions`]).
+    pub(crate) unit_positions: RefCell<HashMap<u32, [f32; 3]>>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
     pub(crate) ui_texts: HashMap<u32, String>,
     /// The local player's paths (`DAT_140c65970`), `None` before 0x06BC.
@@ -1026,6 +1028,7 @@ impl Units {
             map_zones: Default::default(),
             player_position: Cell::new([0.0; 3]),
             player_yaw: Cell::new(0.0),
+            unit_positions: RefCell::default(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
             scanbot_profiles: HashMap::new(),

@@ -1071,6 +1071,9 @@ impl WorldSession {
             let most = state.as_ref().map_or(0, |s| s.max_health());
             if most == 0 { -1.0 } else { (state.map_or(0, |s| s.health()) as f32 / most as f32).clamp(0.0, 1.0) }
         };
+        if let Some(u) = units {
+            u.set_unit_positions(self.entities.positions().map(|(unit, at, _)| (unit, at.to_array())));
+        }
         let others = self.entities.positions().map(|(unit, at, _)| (unit, at));
         let here: Vec<UnitHere> = player
             .map(|unit| (unit, self.position))

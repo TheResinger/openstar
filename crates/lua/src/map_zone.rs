@@ -152,6 +152,22 @@ impl MapContinentRow {
     pub fn art(&self) -> Option<String> {
         (!self.image.is_empty()).then(|| format!("UI/Maps/{}/UI_CRB_Revealed_0.tex", self.image))
     }
+
+    /// The world edges of its hexes, as [`zone_edges`] has a zone's.
+    pub(crate) fn edges(&self) -> [f32; 4] {
+        bounds_edges([self.hex_min.0, self.hex_min.1, self.hex_lim.0 + 1, self.hex_lim.1 + 1])
+    }
+
+    /// `FUN_140528300`: the part of `drawn`, the rect its art goes in, that its hexes cover. **PROVISIONAL**: their size
+    /// on the art (`FUN_140528400`) is not read; taken as leaving the offset free on the far sides too, which gives the
+    /// hexes' own aspect on all three continents with a map.
+    pub(crate) fn projected(&self, [l, t, r, b]: [i32; 4]) -> [i32; 4] {
+        let (w, h) = self.image_size;
+        let (sx, sy) = ((r - l) as f32 / w as f32, (b - t) as f32 / h as f32);
+        let (ox, oy) = self.image_offset;
+        let (left, top) = ((ox as f32 * sx) as i32 + l, (oy as f32 * sy) as i32 + t);
+        [left, top, ((w - 2 * ox) as f32 * sx) as i32 + left, ((h - 2 * oy) as f32 * sy) as i32 + top]
+    }
 }
 
 impl MapZoneRow {
@@ -234,6 +250,11 @@ impl MapZones {
 
     fn children(&self, parent: u32) -> impl Iterator<Item = &MapZoneRow> {
         self.rows().filter(move |z| z.parent == parent)
+    }
+
+    /// The zones of a continent.
+    pub(crate) fn zones_of(&self, continent: u32) -> impl Iterator<Item = u32> + '_ {
+        self.rows().filter(move |z| z.continent == continent).map(|z| z.id)
     }
 
     fn rows(&self) -> impl Iterator<Item = &MapZoneRow> {
@@ -397,7 +418,10 @@ pub fn hex_corner(x: i32, y: i32) -> (f32, f32) {
 /// `fWest`, `fNorth`, `fEast`, `fSouth` of a zone's bounds (`FUN_14044a3b0`): the corners of the first hex and of the
 /// last one, not the one past it, plus a cell (`spec/rules/map-zones.md` §4).
 pub fn zone_edges(zone: &MapZoneRow) -> [f32; 4] {
-    let [x0, y0, x1, y1] = zone.bounds();
+    bounds_edges(zone.bounds())
+}
+
+fn bounds_edges([x0, y0, x1, y1]: [i32; 4]) -> [f32; 4] {
     let (west, north) = hex_corner(x0, y0);
     let (ex, sz) = hex_corner(x1 - 1, y1 - 1);
     [west, north, ex + CELL_W, sz + CELL_H]
@@ -424,6 +448,21 @@ impl Units {
     /// growing to the west.
     pub fn set_player_yaw(&self, yaw: f32) {
         self.player_yaw.set(yaw);
+    }
+
+    /// Sets where the units but the player are, which the zone map's unit markers go by.
+    pub fn set_unit_positions(&self, units: impl Iterator<Item = (u32, [f32; 3])>) {
+        let mut all = self.unit_positions.borrow_mut();
+        all.clear();
+        all.extend(units);
+    }
+
+    /// Where `unit` is, when the host knows.
+    pub(crate) fn unit_position(&self, unit: u32) -> Option<[f32; 3]> {
+        if self.player() == Some(unit) {
+            return Some(self.player_position.get());
+        }
+        self.unit_positions.borrow().get(&unit).copied()
     }
 
     /// Whether `hex` of `zone` is explored (slot `0x88`), with the bitmap the server sent.

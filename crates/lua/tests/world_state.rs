@@ -128,7 +128,8 @@ fn setting_the_nav_point_needs_a_player() {
     units.set_player(Some(1));
     assert_eq!(eval(&rt, "return GameLib.CanSetNavPoint()"), "Boolean(true)");
     eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
-    assert_eq!(log(&rt), r#"String("NavPointSet")"#);
+    rt.eval("t", "Obj.OnNavPointSet = function(_, t) Log[1] = t.x + 10 * t.y + 100 * t.z end").unwrap();
+    assert_eq!(log(&rt), r#"String("321")"#);
     assert_eq!(eval(&rt, "return GameLib.IsNavPointSet()"), "Boolean(true)");
     assert_eq!(units.world_state().nav_point, ([1.0, 2.0, 3.0], 7));
     eval(&rt, "GameLib.ClearNavPoint()");

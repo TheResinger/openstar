@@ -3345,13 +3345,14 @@ fn refresh_cash_coins(lua: &Lua, id: WindowId) -> mlua::Result<()> {
 }
 
 /// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
-/// map behind the window with `FUN_14052e9b0`. Here are the overlay types, the display mode, the loaded zone and the
-/// projection; what the map draws and the natives about it are in [`crate::zone_map`].
+/// map behind the window with `FUN_14052e9b0`. Here are the display mode, the loaded zone and the projection; what the
+/// map draws and the natives about it are in [`crate::zone_map`] and [`crate::zone_map_marks`].
 ///
 /// The constructor (`FUN_140528bd0`) sets the display mode (`+0x4f0`) to 3 (Scaled), its minimum (`+0x4f4`) to 1
 /// and its maximum (`+0x4f8`) to 5, with no map zone (`+0x480`) and no continent (`+0x4a8`).
 fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     crate::zone_map::add_methods(m);
+    crate::zone_map_marks::add_methods(m);
     // FUN_140531000: the display mode; 3 when the window is not a zone map.
     m.add_method("GetDisplayMode", |lua, this, ()| {
         Ok(if is_zone_map(lua, this.0)? { zone_map_int(lua, this.0, "zone_map_mode", 3)? } else { 3 })
@@ -3470,33 +3471,21 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         t.set("y", hy)?;
         Ok(Value::Table(t))
     });
-    // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
-    // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. The type's colours and
-    // sprites (arguments 2..5) are not kept, as no objects or regions are drawn yet.
-    m.add_method("CreateOverlayType", |lua, this, _args: Variadic<Value>| {
-        let ui = ui(lua)?;
-        let is_map = ui.tree.borrow().get(this.0).is_some_and(|w| w.class == "ZoneMapWindow");
-        if !is_map {
-            return Ok(5);
-        }
-        let n = match get_prop(lua, this.0, "zone_map_overlay_types")? {
-            Value::Integer(n) => n,
-            _ => 5,
-        } + 1;
-        set_prop(lua, this.0, "zone_map_overlay_types", Value::Integer(n))?;
-        Ok(n)
-    });
 }
 
 /// FUN_14052af60: the world (x, z) under the point (`px`, `py`) of the zone map `id`, `None` when `id` is not a zone
-/// map (see `GetWorldLocAtPoint`). **PROVISIONAL**: over a continent, whose projection (`FUN_140528300`) is not built,
-/// and in the World mode, where the client reads a map size it never sets, it is the world's corner, the client's
-/// answer without a zone or continent. The stock addon asks at every move of the mouse, in every mode.
-fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Option<(f32, f32)>> {
+/// map (see `GetWorldLocAtPoint`). Over a continent it goes by the part of the art its hexes cover (`FUN_140528300`).
+/// **PROVISIONAL**: in the World mode, where the client reads a map size it never sets, it is the world's corner, the
+/// client's answer without a zone or continent. The stock addon asks at every move of the mouse, in every mode.
+pub(crate) fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Option<(f32, f32)>> {
     if !is_zone_map(lua, id)? {
         return Ok(None);
     }
     let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
+    if mode == 4 {
+        let area = crate::zone_map::shown_area(lua, id)?.map(|s| s.area);
+        return Ok(Some(area.map_or((-32768.0, -32768.0), |a| a.world_at(px, py))));
+    }
     Ok(Some(match zone_map_view(lua, id)?.filter(|_| mode < 4) {
         Some((row, client)) => zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py),
         None => (-32768.0, -32768.0),
@@ -3685,7 +3674,7 @@ fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 }
 
 /// Whether `id` is a zone map window (`FUN_14052e9b0`).
-fn is_zone_map(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
+pub(crate) fn is_zone_map(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
     Ok(ui(lua)?.tree.borrow().get(id).is_some_and(|w| w.class == "ZoneMapWindow"))
 }
 
