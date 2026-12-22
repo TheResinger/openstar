@@ -15,6 +15,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `catalog`: every other library's constants and native names, generated from the client (over `generated/lua_libs.rs`, `LuaRuntime::register_catalog`; natives not built raise errors naming them).
 - `host`: event/timer dispatch; `LuaError` and the error limit; `RequestReloadUI`'s flag, `LuaRuntime::take_reload_request`, which the hosts act on by rebuilding the in-game UI.
 - `ingame`: the in-game globals.
+- `interaction`: the player's interaction window (world `+0x6640` / `+0x6644`), its close events and 0x07EA close, and the 25 `Event_Cancel*` globals (`spec/rules/interaction-windows.md`).
 - `options`: the Options screen's environment, its 35 globals and the `OptionsScreen` enums over the in-game addon manager (`AddonManager`, `OptionsLink`, `OptionsRequest`; the console variables are one `ConsoleVariables` store the runtimes share).
 - `profiler`: per-addon time/memory/watchdog, mirrors `GetAddonInfo`.
 - `saved_data`: the addons' saved data files: `OnSave` / `OnRestore` levels, the `AddonSaveData` paths and the XML format.

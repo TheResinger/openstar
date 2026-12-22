@@ -32,6 +32,10 @@ fn some_or_nothing(v: Option<u32>) -> MultiValue {
 
 /// The globals implemented here.
 fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
+    // FUN_14042ef80..FUN_14042f440, the `Event_Cancel*` globals ([`crate::interaction`]).
+    if let Some(f) = crate::interaction::cancel_global(lua, name)? {
+        return Ok(Some(f));
+    }
     let f = match name {
         // FUN_14042e320: `FUN_1400e9d50(host, L)`, the dispatcher PreGame's `Event_FireGenericEvent` also uses:
         // the event named by argument 1, to every handler, with the other arguments unchanged.

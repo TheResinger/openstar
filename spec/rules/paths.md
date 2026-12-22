@@ -645,7 +645,7 @@ When creatures enter view, S2C [0x08B2-PathMessage08B2.md](../protocol/0x08B2-Pa
   - **Client-Side Mastermind Evaluation (`FUN_140619220`):** When the player submits 4 guesses via `PathMission:AttemptScientistExperimentation(4, tCode)` (`FUN_14067e670`):
     - Counts `exact` position+ID matches (`result = 2` `Correct`). **Only when `exact == 4`** does the client send C2S [0x066A-AttemptScientistExperiment.md](../protocol/0x066A-AttemptScientistExperiment.md) (`u32 pattern_ids[4]`) so the server completes the mission `[code][lua]`.
     - Otherwise (`exact < 4`), removes matched slots, counts remaining unordered ID matches as `partial` (`result = 1` `CorrectPattern`), increments `attemptsUsed` (locking the puzzle when `attemptsUsed >= numAttempts`), and fires `ScientistExperimentationResult(attemptsUsed, exact, partial)` **without** sending network traffic `[code][lua]`.
-    - Clicking Retry calls `RetryScientistExperimentation` (`FUN_1406195b0`), re-requesting interaction `0x1D` on the console unit so the server deals a fresh `0x0667` solution; closing calls `Event_CancelScientistExperimentation` (`FUN_14042f080`) `[code][lua]`.
+    - Clicking Retry calls `RetryScientistExperimentation` (`FUN_1406195b0`), re-requesting interaction `0x1D` on the console unit so the server deals a fresh `0x0667` solution; closing calls `Event_CancelExperimentation` (`FUN_14042f080`) `[code][lua]`.
 
 ### 4.4 Datacubes, Chronicles, Journals & Scientist `DatacubeDiscovery` (`24`) `[code][table][lua]`
 
