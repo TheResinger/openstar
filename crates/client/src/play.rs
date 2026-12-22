@@ -1630,13 +1630,32 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
     (4.0 * h / airtime, airtime)
 }
 
-/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded): the
-/// controller asks for `(target - v) * 10` (`DAT_140c54a08`), so the velocity closes 63% of the gap in a tenth of
-/// a second and 95% in three, a stop as quickly; the client has no other ramp (`spec/rules/key-bindings.md` §6.7).
-/// **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover, and the friction
-/// terms (`+0x110` / `+0x114`) are not applied.
+/// The ground's static friction (controller `+0x110`): the tangent of `FUN_1403a25c0`'s 50 degrees
+/// (`0x140c44760`), times `min(1, prop[110])` and one over the normalised gravity, both taken as 1. The sliding
+/// one (`+0x114`, the lesser of it and tan 45 degrees) takes over on a slope too steep to hold, not modelled.
+const GROUND_FRICTION: f32 = 1.191_753_6;
+
+/// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded,
+/// `spec/rules/key-bindings.md` §6.7). The controller asks for `(target - v) * 10` (`DAT_140c54a08`), but the
+/// ground only gives so much grip: what that asks beyond the drag's own pull (`-0.25 v`) is cut to the friction
+/// times the acceleration into the ground, `tan 50° * 32` = 38 m/s² on the level. So a small change closes 63% of
+/// its gap in a tenth of a second, while a start, a stop or a swap of strafes is a steady 38 m/s² for most of
+/// its way: 12 m/s takes a third of a second to reach or to lose, and swapping sides at that speed slides for
+/// over half a second. **PROVISIONAL**: level ground (on a slope the move is laid along the ground and gravity
+/// pulls along it too, left to the mover), and stepped in 4 ms pieces where the client's own sub-steps
+/// (`FUN_1407ba850`, up to 64 a frame) were not read.
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
-    v + (target - v) * (GROUND_RATE * dt).min(1.0)
+    const STEP: f32 = 0.004;
+    let grip = GROUND_FRICTION * GRAVITY;
+    let (mut v, mut left) = (v, dt.max(0.0));
+    while left > 0.0 {
+        let h = left.min(STEP);
+        let drag = -AIR_DRAG * v;
+        let asked = (target - v) * GROUND_RATE;
+        v += (drag + (asked - drag).clamp_length_max(grip)) * h;
+        left -= h;
+    }
+    v
 }
 
 /// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
@@ -1890,19 +1909,43 @@ mod tests {
         for _ in 0..6 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        // A tenth of a second in: about 63% of the way (`1 - 1/e`; a little more in whole frames), not there.
-        assert!(v.z < -8.0 * 0.63 && v.z > -8.0 * 0.70, "{v}");
-        // Three tenths in: 95%. A stop ramps down the same way.
+        // A tenth of a second in the grip still limits it: 38 m/s² gives 3.8 m/s, not the 63% of a free ease.
+        assert!((v.z + 3.8).abs() < 0.15, "{v}");
+        // Three tenths in it is nearly there, easing in over the last of the gap.
         for _ in 0..12 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        assert!(v.z < -8.0 * 0.95 && v.z > -8.0, "{v}");
+        assert!(v.z < -8.0 * 0.90 && v.z > -8.0, "{v}");
+        // A stop loses speed at the same steady rate.
+        let mut v = target;
         for _ in 0..6 {
             v = ground_velocity(v, Vec3::ZERO, 1.0 / 60.0);
         }
-        assert!(v.z < -8.0 * 0.30 && v.z > -8.0 * 0.37, "{v}");
-        // A long frame does not overshoot.
-        assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
+        assert!((v.z + 8.0 - 3.8).abs() < 0.25, "{v}");
+        // A small correction is not limited: 63% of the gap in a tenth of a second.
+        let mut v = Vec3::new(0.0, 0.0, -7.0);
+        for _ in 0..6 {
+            v = ground_velocity(v, target, 1.0 / 60.0);
+        }
+        assert!(v.z < -7.6 && v.z > -7.7, "{v}");
+    }
+
+    #[test]
+    fn swapping_strafes_at_a_sprint_slides() {
+        // Strafing left at 12 m/s, then right: the figure is still going left a quarter of a second later, and
+        // the result does not depend on the frame rate.
+        let (left, right) = (Vec3::new(-12.0, 0.0, 0.0), Vec3::new(12.0, 0.0, 0.0));
+        let run = |fps: f32, seconds: f32| {
+            let mut v = left;
+            for _ in 0..(seconds * fps).round() as u32 {
+                v = ground_velocity(v, right, 1.0 / fps);
+            }
+            v.x
+        };
+        assert!(run(60.0, 0.25) < -2.0, "{}", run(60.0, 0.25));
+        assert!(run(60.0, 0.6) > 9.0 && run(60.0, 0.6) < 12.0, "{}", run(60.0, 0.6));
+        assert!(run(60.0, 1.0) > 11.8);
+        assert!((run(60.0, 0.5) - run(144.0, 0.5)).abs() < 0.2);
     }
 
     #[test]
