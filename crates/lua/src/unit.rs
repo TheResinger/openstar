@@ -303,6 +303,8 @@ pub struct Units {
     pub(crate) throttle: RefCell<crate::ui_throttle::Throttle>,
     /// The reward properties 0x092C changed since the last `UpdateRewardProperties` (UI manager `+0x17b0`).
     pub(crate) changed_reward_properties: RefCell<std::collections::BTreeSet<(u32, u32)>>,
+    /// Whether 0x0061 WorldEntered came and the player has not logged out since (`crate::world_state`).
+    pub(crate) in_world: Cell<bool>,
     /// The level-up `PlayerLevelChange` waits to announce: the level and when it was reached (`crate::xp`).
     pub(crate) level_change: Cell<Option<(u32, u32)>>,
     /// The buyback entries' ids (`world + 0x6330`, `crate::item`).
@@ -966,6 +968,7 @@ impl Units {
             ui_events: RefCell::new(Vec::new()),
             throttle: RefCell::default(),
             changed_reward_properties: RefCell::default(),
+            in_world: Cell::new(false),
             level_change: Cell::new(None),
             buyback: RefCell::default(),
             combat_log_filter: Cell::new(0),
@@ -1271,6 +1274,12 @@ impl Units {
         // 0x019B gives the player's faction object the reputation callback and rebuilds the reputation list
         // (`FUN_1403cacd0`, `crate::reputation`).
         self.rebuild_reputations();
+    }
+
+    /// 0x019B AssignLocalPlayer (`FUN_1403b5ad0`): the player's unit, then `PlayerChanged`.
+    pub fn assign_player(&self, id: u32) {
+        self.set_player(Some(id));
+        self.fire("PlayerChanged", Vec::new());
     }
 
     /// How many units are known.

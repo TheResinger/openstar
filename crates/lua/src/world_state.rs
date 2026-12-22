@@ -111,7 +111,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
-    CloseInstanceSettings, InstanceSettingsDialog, LeavePendingRemovalInstance, PendingWorldRemovalWarning,
+    CloseInstanceSettings, InstanceSettingsDialog, LeavePendingRemovalInstance, LeaveWorld, PendingWorldRemovalWarning,
     PlayerPrimeLevels, ResetSingleInstance, SelectInstanceSettings, ServerTimeOfDay, WorldSettings,
 };
 
@@ -382,6 +382,42 @@ impl Units {
     /// A world change (0x00AD): the difficulty is `None` until the next 0x00F1.
     pub(crate) fn world_changed(&self) {
         self.world.borrow_mut().difficulty = DIFFICULTY_NONE;
+    }
+
+    /// 0x00AD WorldEntryPrepare for `World.tbl` row `world`: the old world's units and casts go. A player already in
+    /// a world changes it (`FUN_1403b6de0`), which also ends the removal warning and the trade and fires
+    /// `PendingWorldRemovalCancel`, `P2PCancelTrade(1)` and `ChangeWorld`; entering from the character screen is
+    /// another handler, which fires none of them.
+    pub fn change_world(&self, world: u32) {
+        self.set_current_world(world);
+        self.clear();
+        if self.in_world.get() {
+            self.cancel_world_removal();
+            *self.trade.borrow_mut() = None;
+            self.fire("P2PCancelTrade", vec![EventArg::Int(1)]);
+            self.fire("ChangeWorld", Vec::new());
+        }
+    }
+
+    /// 0x0061 WorldEntered (`FUN_1403c74d0`): `PlayerEnteredWorld`. **PROVISIONAL**: the `ZoneCompletionUpdated` it
+    /// also fires is left out, as its argument was not read.
+    pub fn entered_world(&self) {
+        self.in_world.set(true);
+        self.fire("PlayerEnteredWorld", Vec::new());
+    }
+
+    /// 0x0594 LeaveWorld (`FUN_1403b6a80`): back to the character screen, `LogOut`. The reasons that are a lost
+    /// connection show the error screen instead, without the event.
+    pub(crate) fn leave_world(&self, m: &LeaveWorld) {
+        self.in_world.set(false);
+        if m.to_character_select && !matches!(m.reason, 6 | 7 | 8 | 12 | 15 | 16 | 19 | 20) {
+            self.fire("LogOut", Vec::new());
+        }
+    }
+
+    /// `player.moveSpeed` changed in the world (`FUN_1404dafb0`): `PlayerMovementSpeedUpdate(eMoveSpeed)`.
+    pub fn move_speed_changed(&self, speed: u32) {
+        self.fire("PlayerMovementSpeedUpdate", vec![EventArg::Int(speed.into())]);
     }
 
     pub(crate) fn pending_world_removal(&self, m: &PendingWorldRemovalWarning) {

@@ -1,5 +1,5 @@
-//! The Apollo events the client fires when the player's items, money, stats, abilities and quests change
-//! (`spec/rules/ui-events.md`), each on its message with its arguments.
+//! The Apollo events the client fires when the player's items, money, stats, abilities and quests change and when it
+//! enters or changes world (`spec/rules/ui-events.md`), each on its message with its arguments.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -10,11 +10,11 @@ use openstar_lua::openstar_rules::unit::prop;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AbilityBook, AbilityPoints, AbilityUpdate, AccountCurrencyUpdate, ActionSetCacheClear, AnyMessage, BuybackItemAdded,
-    BuybackItemList, BuybackItemRemoved, CharacterIdentity, ContextSpellShortcut,
+    BuybackItemList, BuybackItemRemoved, CharacterIdentity, CharacterInitialize, ContextSpellShortcut,
     GroupInfo, GroupInstanceDifficultyChanged, GroupJoined, GroupMaxSizeChanged, GroupMember, GroupMemberPlace,
     GroupMemberPrimeLevels, GroupMemberStats, GuildCurrencyAndInfluenceUpdate, GuildIdentity, GuildInfo, GuildJoined,
-    ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount, ItemSwap,
-    PlayerCounterUpdate, PlayerLevelUpBroadcastRequest, QuestObjectiveProgress, QuestState,
+    ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount, ItemSwap, LeaveWorld,
+    PathInitialization, PlayerCounterUpdate, PlayerLevelUpBroadcastRequest, QuestObjectiveProgress, QuestState,
     RegisterWorldUnit, RewardProperties, RewardPropertyEntry, SpellFinish, SpellStart, SupplySatchelCount,
     UnitProperties, UnitPropertyValue, UnitStatFloat, UnitStatInteger, VendorBuybackItem,
 };
@@ -439,4 +439,51 @@ fn a_quest_spell_refreshes_its_quest() {
     assert_eq!(quest_fired(&units, spell(2, 902, true)), changed("QuestObjectiveUpdated", 100, 2, false));
     assert_eq!(quest_fired(&units, spell(2, 902, false)), changed("QuestObjectiveUpdated", 100, 2, false));
     assert_eq!(quest_fired(&units, spell(2, 999, true)), []);
+}
+
+#[test]
+fn entering_and_changing_world() {
+    let units = Units::new(Formulas::from_rows([]));
+    // From the character screen the first world is no change.
+    units.change_world(51);
+    assert_eq!(drain(&units), []);
+    let events = fired(&units, AnyMessage::CharacterInitialize(CharacterInitialize::default()));
+    assert_eq!(events.last(), Some(&("CharacterCreated", vec![])));
+    assert_eq!(events.iter().filter(|e| e.0 == "CharacterCreated").count(), 1);
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PLAYER, ..Default::default() }));
+    drain(&units);
+    units.assign_player(PLAYER);
+    assert_eq!(units.player(), Some(PLAYER));
+    let events = drain(&units);
+    assert_eq!(events.last(), Some(&("PlayerChanged", vec![])));
+    units.entered_world();
+    assert_eq!(drain(&units), [("PlayerEnteredWorld", vec![])]);
+    // A teleport: the old world's units go, the windows hear of it.
+    units.change_world(870);
+    assert!(units.get(PLAYER).is_none());
+    let teleport = [("PendingWorldRemovalCancel", vec![]), ("P2PCancelTrade", vec![int(1)]), ("ChangeWorld", vec![])];
+    assert_eq!(drain(&units), teleport);
+}
+
+#[test]
+fn logging_out_is_not_losing_the_connection() {
+    let units = store();
+    let leave = |to_character_select, reason| AnyMessage::LeaveWorld(LeaveWorld { to_character_select, reason });
+    units.entered_world();
+    drain(&units);
+    assert_eq!(fired(&units, leave(false, 0)), []);
+    assert_eq!(fired(&units, leave(true, 7)), []);
+    assert_eq!(fired(&units, leave(true, 0)), [("LogOut", vec![])]);
+    // The next world is entered from the character screen.
+    units.change_world(51);
+    assert_eq!(drain(&units), []);
+}
+
+#[test]
+fn the_move_speed_and_the_path() {
+    let units = store();
+    units.move_speed_changed(1);
+    assert_eq!(drain(&units), [("PlayerMovementSpeedUpdate", vec![int(1)])]);
+    let events = fired(&units, AnyMessage::PathInitialization(PathInitialization::default()));
+    assert_eq!(events, [("PlayerPathRefresh", vec![]), ("SetPlayerPath", vec![])]);
 }
