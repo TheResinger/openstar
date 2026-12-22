@@ -1905,7 +1905,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 horz_row_margin: int("HorzRowMargin", 0.0),
                 horz_cell_margin: int("HorzCellMargin", 0.0),
                 vert_row_margin: int("VertRowMargin", 0.0),
-                image_text_spacing: int("ImageTextSpacing", 0.0),
+                image_text_spacing: int("ImageTextSpacing", defaults.image_text_spacing),
                 ..defaults
             });
         }

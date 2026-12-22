@@ -166,7 +166,9 @@ impl Default for GridData {
             horz_row_margin: 0.0,
             horz_cell_margin: 0.0,
             vert_row_margin: 0.0,
-            image_text_spacing: 0.0,
+            // PROVISIONAL: measured on a capture of the client's Who window, whose header titles and sort arrow sit
+            // 2 further in and down than without it; the constructor is not read.
+            image_text_spacing: 2.0,
             pending: None,
         }
     }
@@ -314,6 +316,34 @@ impl GridData {
     }
 }
 
+/// The sprites a header draws by its sort column's title: ascending and descending (`0x140a36318` /
+/// `0x140a362e8`).
+pub const SORT_ARROWS: [&str; 2] = ["HoloArrowUpBtnNormal", "HoloArrowDownBtnNormal"];
+
+/// Where the sort arrow of `size` goes in a header cell's `rect` (its 4 by 2 inset), as FUN_140160a20 places it:
+/// at the right, vertically centred and `spacing` (`ImageTextSpacing`) lower; a larger one shrinks to fit,
+/// keeping its aspect. The column's title ends at its left.
+pub fn sort_arrow(rect: Rect, size: (f32, f32), spacing: f32) -> Option<Rect> {
+    let (aw, ah) = size;
+    let (w, h) = (rect.width(), rect.height());
+    if aw <= 0.0 || ah <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    if aw <= w && ah <= h {
+        let top = rect.top + spacing + ((h - ah) / 2.0).floor();
+        return Some(Rect::new(rect.right - aw, top, rect.right, top + ah));
+    }
+    // Integer ratios, as the client divides.
+    let inner = Rect::new(rect.left + spacing, rect.top + spacing, rect.right, rect.bottom - spacing);
+    if ((aw as i32) / (w as i32).max(1)) < ((ah as i32) / (h as i32).max(1)) {
+        Some(Rect::new(rect.right - (aw * h / ah).floor(), inner.top, rect.right, inner.bottom))
+    } else {
+        let scaled = (ah * w / aw).floor();
+        let top = inner.top + ((h - scaled) / 2.0).floor();
+        Some(Rect::new(inner.left, top, rect.right, top + scaled))
+    }
+}
+
 /// Fit an image of `size` in `rect` (FUN_140160560): inset by `spacing` at
 /// the left, top and bottom; an image that fits keeps its size, vertically
 /// centred at the left; a larger one shrinks to fit, keeping its aspect.
@@ -345,6 +375,16 @@ pub fn fit_image(rect: Rect, size: (f32, f32), spacing: f32) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sort_arrow_sits_at_the_right_of_the_header_cell() {
+        // Who's Name header: a 378 by 26 cell inset 4 by 2, and the 21 by 11 arrow.
+        let inner = Rect::new(4.0, 2.0, 374.0, 24.0);
+        assert_eq!(sort_arrow(inner, (21.0, 11.0), 0.0), Some(Rect::new(353.0, 7.0, 374.0, 18.0)));
+        // A column too narrow shrinks it, keeping its aspect.
+        let narrow = Rect::new(0.0, 0.0, 14.0, 22.0);
+        assert_eq!(sort_arrow(narrow, (21.0, 11.0), 0.0), Some(Rect::new(0.0, 7.0, 14.0, 14.0)));
+    }
 
     fn grid() -> GridData {
         let mut g = GridData {

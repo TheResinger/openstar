@@ -36,7 +36,7 @@ use crate::color::Color;
 use crate::draw::{DrawList, Quad, TexRef};
 use crate::font::{FontDef, Layout, TextStyle};
 use crate::geom::Rect;
-use crate::grid::{fit_image, GridData};
+use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
@@ -704,7 +704,14 @@ fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f
             let col = &g.columns[c];
             let style = TextStyle { font: font.clone(), color: col.text_color.unwrap_or(Color::WHITE) };
             let flags = TextFlags { vcenter: true, ..Default::default() };
-            let inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            let mut inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            if g.sort_column == Some(c) {
+                let name = SORT_ARROWS[usize::from(!g.sort_ascending)];
+                if let Some(arrow) = sort_arrow(inner, sprite_size(res, name), g.image_text_spacing) {
+                    draw_sprite(res, name, arrow, Color::WHITE, opacity, t, None, &header_clip, out);
+                    inner.right = arrow.left;
+                }
+            }
             grid_content(res, inner, &col.image, Color::WHITE, &col.title, &style, flags, g, opacity, t, &header_clip, out);
             c = next;
         }

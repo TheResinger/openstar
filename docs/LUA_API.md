@@ -978,7 +978,9 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   MultiSelect, FocusOnMouseOver, AutoSizeX, AutoSizeY and FocusOnClick
   (table at `0x140a32f40`); `CellBGBase` (a skin with the button states, or
   `WhiteFill` without one); `HeaderBG`; `HeaderFont`; `RowHeight`; `HeaderHeight`;
-  the margins; and the five `CellBG*Color` / `Text*Color` pairs (Normal,
+  the margins; `ImageTextSpacing` (2 when absent, **PROVISIONAL**: measured on
+  a capture of the client's Who window); and the five `CellBG*Color` /
+  `Text*Color` pairs (Normal,
   Selected, NormalFocus, SelectedFocus, Disabled). With a `CellBGBase` every
   colour starts white. Drawn as FUN_1401618e0 draws them. The header is fixed
   above the rows and scrolls only sideways. The rows are clipped below it.
@@ -994,8 +996,11 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   - the default row and header heights;
   - the colours without a `CellBGBase`;
   - the hit test (FUN_140161cd0 not read).
-  Not built: sorting, the header's sort arrows, `MultiSelect` clicks, cell
-  docs, and `AutoSize*`.
+  The header of the sort column (`SetSortColumn`) has
+  `HoloArrowUpBtnNormal` or `HoloArrowDownBtnNormal` (ascending or descending,
+  `0x140a36318` / `0x140a362e8`) at its right, and its title ends there
+  (FUN_140160a20). Not built: sorting, `MultiSelect` clicks, cell docs, and
+  `AutoSize*`.
 - Tooltips (`openstar_ui::tooltip`, `spec/rules/ui-tooltips.md`): a mouse move
   sends `GenerateTooltip` to the windows under the mouse, and the first with a
   tooltip shows it after `ui.TooltipDelay`, as text, an `XmlDoc` or a form with
