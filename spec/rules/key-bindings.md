@@ -459,8 +459,16 @@ flags into a move `[code]`:
   gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
   `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
   `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
-  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On
-  the ground the move is reached at `(m − v) * 10`.
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well.
+- **On the ground** (`FUN_1407ba940`, decompiled lines `403..545`) the move (`+0x70`) is laid along the ground
+  (`FUN_1407b89b0`, or the slide `FUN_1407b8e80` gives it against a slope) and the acceleration is
+  `(that − v) * DAT_140c54a08` (10); the rest of the acceleration, laid along the ground, is cut by a share of
+  what the ground takes of it (`+0x110` / `+0x114`, **PROVISIONAL**: read as friction). There is no
+  other ramp and no separate braking: the velocity closes 63% of the gap to the move in 0.1 s and 95% in 0.3 s,
+  starting, stopping and changing direction alike. `FUN_1407ba850` steps it in up to 64 sub-steps a frame
+  (`FUN_1407bb5f0`, not read). The directions' weights (`+0x78fc..+0x7908`) are not ramped in `FUN_1403a25c0`.
+  The player's own shown position is the raw one: the easing of `FUN_140783690` is skipped for the controlled
+  unit (`+0xd54`, [`locomotion.md`](locomotion.md) §1.1) `[code]`.
 - **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
   state 1 while the player rides a unit of kind 7.
 

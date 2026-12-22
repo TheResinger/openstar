@@ -410,6 +410,8 @@ pub struct WorldSession {
     /// How far the figure's body is turned from its facing toward its move (unit `+0x12c8`, positive to the left).
     /// Only drawn: the facing the server gets is `yaw`.
     body_turn: f32,
+    /// Whether the figure was ready to fight on the last frame (`FUN_140482370`): only then does it strafe.
+    ready: bool,
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
@@ -627,6 +629,7 @@ impl WorldSession {
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
             body_turn: 0.0,
+            ready: false,
             speed_scale: 1.0,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             sounds: UnitSounds::new(fs_for_tables.clone()),
@@ -913,6 +916,7 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
+                self.entities.set_ready(|unit| ready(units, unit, scene.unit_ready(unit, player)));
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|p| {
@@ -950,6 +954,7 @@ impl WorldSession {
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
+            self.ready = legs.ready;
             let chain = legs.chain(self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
@@ -1356,7 +1361,7 @@ impl WorldSession {
         self.move_target = target;
         self.move_input = moving;
         // The body turns toward the move, eased, while the facing stays (`FUN_1405b5070`, unit `+0x12c8`).
-        let (turn, motion) = ground_motion(ahead, side, walking, self.can_strafe != Some(false));
+        let (turn, motion) = ground_motion(ahead, side, walking, self.ready && self.can_strafe != Some(false));
         self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
         if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
             return Motion::Jump;
@@ -1466,15 +1471,15 @@ fn movement_state(
 
 /// How far the body turns from the facing (radians, positive to the left) and what the legs do on the ground, for a
 /// move of `ahead` (1 forward, −1 back) and `side` (1 right, −1 left) in the facing's frame (`FUN_1405b5070`,
-/// `spec/rules/locomotion.md` §5.2): a sideways move strafes with the body as it faces, or on a model with no strafe
-/// sequences turns the body a quarter and runs; a forward diagonal runs with the body turned 45° toward it, and a
-/// backward one walks backwards turned 45° the other way. The gear is read in the body's frame, so only a move
-/// behind it is a backward one.
-fn ground_motion(ahead: i32, side: i32, walking: bool, can_strafe: bool) -> (f32, Motion) {
+/// `spec/rules/locomotion.md` §5.2). `strafes` is a figure ready to fight whose model has the strafe sequences: its
+/// sideways move strafes with the body as it faces. Any other turns the body a quarter and runs. A forward diagonal
+/// runs with the body turned 45° toward it, and a backward one walks backwards turned 45° the other way. The gear
+/// is read in the body's frame, so only a move behind it is a backward one.
+fn ground_motion(ahead: i32, side: i32, walking: bool, strafes: bool) -> (f32, Motion) {
     if ahead == 0 && side == 0 {
         return (0.0, Motion::Stand);
     }
-    let (turn, strafe) = locomotion::body_turn(side as f32, ahead as f32, can_strafe);
+    let (turn, strafe) = locomotion::body_turn(side as f32, ahead as f32, strafes);
     let motion = match strafe {
         Some(true) => Motion::StrafeRight,
         Some(false) => Motion::StrafeLeft,
@@ -1508,8 +1513,10 @@ fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
 }
 
 /// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded): the
-/// controller asks for `(target - v) * 10`, so the move is reached within about a tenth of a second, and a stop
-/// as quickly. **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover.
+/// controller asks for `(target - v) * 10` (`DAT_140c54a08`), so the velocity closes 63% of the gap in a tenth of
+/// a second and 95% in three, a stop as quickly; the client has no other ramp (`spec/rules/key-bindings.md` §6.7).
+/// **PROVISIONAL**: the slope's share (the move projected on the ground) is left to the mover, and the friction
+/// terms (`+0x110` / `+0x114`) are not applied.
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
     v + (target - v) * (GROUND_RATE * dt).min(1.0)
 }
@@ -1518,7 +1525,7 @@ fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
 /// along each world axis the drag pulls it toward rest and the move adds twice its own speed per second, less as
 /// `v` nears it (`2 m clamp(1 - v/m, 0, 1)`), so a jump keeps its run-up and a move from a standing jump ramps up
 /// over about half a second. **PROVISIONAL**: the controller's drag toward the falling direction
-/// (`+0x11c`, the control value over unit `+0xb64`) and the ground's own ramp (`(m - v) * 10`) are not modelled.
+/// (`+0x11c`, the control value over unit `+0xb64`) is not modelled.
 fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
     let axis = |v: f32, m: f32| {
         let steer = if m.abs() > 1e-5 { 2.0 * m * (1.0 - v / m).clamp(0.0, 1.0) } else { 0.0 };
@@ -1589,7 +1596,7 @@ mod tests {
         check(0, 0, true, 0.0, Motion::Stand);
         check(1, 0, true, 0.0, Motion::Run);
         check(-1, 0, true, 0.0, Motion::Backward);
-        // Sideways strafes with the body as it faces; a model with no strafes turns a quarter and runs.
+        // Ready to fight, sideways strafes with the body as it faces; sheathed, the body turns a quarter and runs.
         check(0, -1, true, 0.0, Motion::StrafeLeft);
         check(0, 1, true, 0.0, Motion::StrafeRight);
         check(0, -1, false, FRAC_PI_2, Motion::Run);
@@ -1604,21 +1611,24 @@ mod tests {
 
     #[test]
     fn the_body_turn_eases_in_and_back_out() {
-        // `exp(−dt · ln 2 · 4)`: half the way in a quarter second, and as fast back to the facing on stopping.
-        let target = ground_motion(1, -1, false, true).0;
+        // `exp(−dt · ln 2 · 32)`: half the way in a 32nd of a second, and as fast back to the facing on stopping.
+        let target = ground_motion(0, -1, false, false).0;
+        assert!((target - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
         let mut turn = 0.0;
-        for _ in 0..15 {
-            turn = ease_angle(turn, target, 1.0 / 60.0, BODY_TURN_RATE);
+        for _ in 0..4 {
+            turn = ease_angle(turn, target, 1.0 / 128.0, BODY_TURN_RATE);
         }
         assert!((turn - target * 0.5).abs() < 1e-3, "{turn}");
-        for _ in 0..60 {
+        // A tenth of a second more and it is all but there, short of it.
+        for _ in 0..6 {
             turn = ease_angle(turn, target, 1.0 / 60.0, BODY_TURN_RATE);
         }
-        assert!(turn > target * 0.96 && turn < target);
-        for _ in 0..15 {
-            turn = ease_angle(turn, 0.0, 1.0 / 60.0, BODY_TURN_RATE);
+        assert!(turn > target * 0.94 && turn < target, "{turn}");
+        let from = turn;
+        for _ in 0..4 {
+            turn = ease_angle(turn, 0.0, 1.0 / 128.0, BODY_TURN_RATE);
         }
-        assert!(turn < target * 0.5 && turn > target * 0.45);
+        assert!((turn - from * 0.5).abs() < 1e-3, "{turn}");
     }
 
     #[test]
@@ -1674,8 +1684,17 @@ mod tests {
         for _ in 0..6 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        // A tenth of a second in: well on the way, not there.
-        assert!(v.z < -4.0 && v.z > -8.0, "{v}");
+        // A tenth of a second in: about 63% of the way (`1 - 1/e`; a little more in whole frames), not there.
+        assert!(v.z < -8.0 * 0.63 && v.z > -8.0 * 0.70, "{v}");
+        // Three tenths in: 95%. A stop ramps down the same way.
+        for _ in 0..12 {
+            v = ground_velocity(v, target, 1.0 / 60.0);
+        }
+        assert!(v.z < -8.0 * 0.95 && v.z > -8.0, "{v}");
+        for _ in 0..6 {
+            v = ground_velocity(v, Vec3::ZERO, 1.0 / 60.0);
+        }
+        assert!(v.z < -8.0 * 0.30 && v.z > -8.0 * 0.37, "{v}");
         // A long frame does not overshoot.
         assert_eq!(ground_velocity(Vec3::ZERO, target, 0.25), target);
     }

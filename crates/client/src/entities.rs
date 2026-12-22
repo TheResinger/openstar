@@ -60,9 +60,10 @@ use openstar_vfs::FileSystem;
 
 use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 
-/// Halvings a second of the body's turn toward its move (`FUN_1405b5070`'s `exp(−dt · ln 2 · 4)`). PROVISIONAL: the
-/// register passed at `0x1405b75ef` was traced only on the land path.
-pub(crate) const BODY_TURN_RATE: f32 = 4.0;
+/// Halvings a second of the body's turn toward its move: `FUN_1405b5070` passes `exp(−dt · ln 2 · 32)` (its
+/// `local_3fc`, in `xmm11` at `0x1405b75e8`) to the ease at `0x1405b75ef`. PROVISIONAL: a swimming unit (mode 1)
+/// turns at 8, not applied.
+pub(crate) const BODY_TURN_RATE: f32 = 32.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
 
@@ -352,6 +353,9 @@ struct Entity {
     yaw_target: f32,
     /// How far the body is turned from the facing toward its move (unit `+0x12c8`, positive to the left).
     body_turn: f32,
+    /// Whether the unit is ready to fight (`FUN_140482370`), as [`Entities::set_ready`] last said: only then does
+    /// a sideways move strafe.
+    ready: bool,
     /// The last `SetState` (unit `+0x1070`) and `SetMove` (world, m/s), and the track's own speed for a unit that
     /// sends no state.
     state: Option<u32>,
@@ -495,6 +499,13 @@ impl Entities {
     /// The client's millisecond clock.
     fn now_ms(&self) -> u32 {
         self.started.elapsed().as_millis() as u32
+    }
+
+    /// Say which units are ready to fight, for the strafes of the next [`Entities::tick`].
+    pub fn set_ready(&mut self, ready: impl Fn(u32) -> bool) {
+        for (&unit, e) in self.units.iter_mut() {
+            e.ready = ready(unit);
+        }
     }
 
     /// Move every unit along its track to the present (`FUN_1405b5070` each frame).
@@ -914,10 +925,10 @@ impl Entity {
             (moving_to.dot(Vec3::new(cy, 0.0, -sy)), moving_to.dot(Vec3::new(-sy, 0.0, -cy)))
         };
         let (right, ahead) = frame(self.yaw_target);
-        // `FUN_1405b5070`: the body turns toward the move unless it strafes; standing, it turns back. Every figure
-        // drawn has both strafes (`+0x12e8`).
+        // `FUN_1405b5070`: the body turns toward the move unless it strafes, which only a unit ready to fight
+        // does; standing, it turns back. Every figure drawn is taken to have both strafes (`+0x12e8`).
         let moving = state & 0x2 != 0;
-        let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, true) } else { (0.0, None) };
+        let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, self.ready) } else { (0.0, None) };
         self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
         // The gear comes from the move in the body's frame, so a diagonal runs forward.
         let (right, ahead) = frame(self.yaw_target + turn);
@@ -1127,7 +1138,7 @@ mod tests {
         assert_eq!(e.placements()[0].sequences, [150]);
         // Facing yaw 0.5; a move at 8 m/s straight ahead, then 3 m/s back, then to its left.
         let (sy, cy) = 0.5f32.sin_cos();
-        let mut send = |state: u32, m: Vec3, one_shot: Option<(u16, bool)>| {
+        let send = |e: &mut Entities, state: u32, m: Vec3, one_shot: Option<(u16, bool)>| {
             let half = HalfVector3 { x: F16::from_f32(m.x), y: F16::from_f32(m.y), z: F16::from_f32(m.z) };
             let commands = vec![
                 EntityCommand { body: EntityCommandBody::SetState(CommandU32 { value: state }) },
@@ -1142,13 +1153,16 @@ mod tests {
         let ahead = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
         // Moving off from standing plays the run's start, a jump its start and the landing its land.
-        assert_eq!(send(0x102, ahead * 8.0, Some((1589, false))), [152]);
-        assert_eq!(send(0x102, ahead * 3.0, None), [153]);
-        assert_eq!(send(0x102, ahead * -3.0, None), [154, 153]);
-        assert_eq!(send(0x102, right * -8.0, None), [7544, 152]);
-        assert_eq!(send(0x146, ahead * 8.0, Some((166, false))), [167, 150]);
-        assert_eq!(send(0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
-        assert_eq!(send(0x101, Vec3::ZERO, Some((159, false))), [150]);
+        assert_eq!(send(&mut e, 0x102, ahead * 8.0, Some((1589, false))), [152]);
+        assert_eq!(send(&mut e, 0x102, ahead * 3.0, None), [153]);
+        assert_eq!(send(&mut e, 0x102, ahead * -3.0, None), [154, 153]);
+        // Sideways, sheathed: no strafe, the body turns and it runs. Ready to fight, it strafes.
+        assert_eq!(send(&mut e, 0x102, right * -8.0, None), [152]);
+        e.set_ready(|_| true);
+        assert_eq!(send(&mut e, 0x102, right * -8.0, None), [7544, 152]);
+        assert_eq!(send(&mut e, 0x146, ahead * 8.0, Some((166, false))), [167, 150]);
+        assert_eq!(send(&mut e, 0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
+        assert_eq!(send(&mut e, 0x101, Vec3::ZERO, Some((159, false))), [150]);
     }
 
     #[test]
