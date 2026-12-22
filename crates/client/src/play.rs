@@ -383,6 +383,8 @@ pub struct WorldSession {
     replay_jump_start: bool,
     /// The figure's horizontal velocity: brought to the move on the ground, carried and steered in the air.
     velocity: Vec3,
+    /// The velocity of a slide down ground too steep to stand on, along that ground; `None` when not sliding.
+    slide: Option<Vec3>,
     /// The velocity the move steers toward (controller state `+0x50`, sent as `SetMove`), whether a move key is
     /// held, and how long the figure has been off the ground (state `+0x8c`).
     move_target: Vec3,
@@ -647,6 +649,7 @@ impl WorldSession {
             double_jumped: false,
             replay_jump_start: false,
             velocity: Vec3::ZERO,
+            slide: None,
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
@@ -1446,7 +1449,10 @@ impl WorldSession {
         // rise as well.
         let was_grounded = self.body.grounded;
         let target = dir * speed;
-        if was_grounded {
+        let sliding = self.body.sliding;
+        if sliding {
+            // The slide has its own velocity; it starts from what the figure had, laid along the ground.
+        } else if was_grounded {
             self.velocity = ground_velocity(self.velocity, target, dt);
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
@@ -1455,10 +1461,21 @@ impl WorldSession {
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
             let before = self.body.position;
-            self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+            if sliding {
+                let n = self.body.slope;
+                let had = self.velocity + Vec3::Y * self.body.fall_speed;
+                let mut slide = self.slide.unwrap_or(had - n * had.dot(n));
+                self.mover.slide(&mut self.body, &mut slide, target, dt, &triangles);
+                // Where the slide ends the figure walks or falls on with the speed it had.
+                self.velocity = Vec3::new(slide.x, 0.0, slide.z);
+                self.slide = self.body.sliding.then_some(slide);
+            } else {
+                self.slide = None;
+                self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+            }
             self.position = self.body.position;
             // A wall the figure meets takes the speed it stops.
-            if dt > 0.0 {
+            if dt > 0.0 && !sliding {
                 let moved = (self.body.position - before) / dt;
                 for (v, m) in [(&mut self.velocity.x, moved.x), (&mut self.velocity.z, moved.z)] {
                     if v.abs() > m.abs() {
