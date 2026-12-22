@@ -42,6 +42,7 @@ pub mod alienfx;
 pub mod sound;
 pub mod callouts;
 pub mod interface;
+pub mod interaction;
 pub mod ability_book;
 pub mod action_set;
 pub mod action_bar;

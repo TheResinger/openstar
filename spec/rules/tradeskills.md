@@ -227,11 +227,11 @@ Per-character runtime state lives in **`CProfessionManager` at `world + 0x1698`*
 
 | Interaction Hex (Dec) | Role | `Creature2` Column / Filter | Client Check / Cancel Message `[code]` |
 |---|---|---|---|
-| `0x2B` (`43`) | Tradeskill Trainer | `Creature2.tradeSkillIdTrainer` (`+0x40`: `-1` all 9 primary, `>0` single ID) | `Event_CancelTradeskillTraining` (`FUN_14042f0b0` -> C2S [0x0237 InteractionClose](../protocol/0x0237-InteractionClose.md)) |
+| `0x2B` (`43`) | Tradeskill Trainer | `Creature2.tradeSkillIdTrainer` (`+0x40`: `-1` all 9 primary, `>0` single ID) | `Event_CancelTradeskillTraining` (`FUN_14042f0b0` -> C2S [0x07EA SetInteraction](../protocol/0x07EA-SetInteraction.md) `{0, 0x65}`) |
 | `0x2C` (`44`) | Crafting Station | `Creature2.tradeSkillIdStation` (`+0x44`: `-1` universal station e.g. `21793`/`23172`, `2` Cooking Grill `6999` / Fire Pit `27394`, `1` Weapons `56722`, `12` Armor `56724`) | `CraftingLib.IsAtCraftingStation` (`FUN_14059b270`), `Event_CancelCrafting` (`FUN_14042f0e0` -> `0x0237`) |
-| `0x4F` (`79`) | Engraving Station | Runecrafting (`tradeSkillId == 22`, e.g. `49962`) | `CraftingLib.IsAtEngravingStation` (`FUN_14059b2b0`), `Event_CancelEngravingStation` -> `0x0237` |
+| `0x4F` (`79`) | Engraving Station | Runecrafting (`tradeSkillId == 22`, e.g. `49962`) | `CraftingLib.IsAtEngravingStation` (`FUN_14059b2b0`), `Event_CancelEngravingStation` -> `0x07EA {0, 0x65}` |
 | `0x53` (`83`) | Harvesting Node | `Creature2.tradeskillHarvestingInfoId` (`+0xA8` -> `TradeskillHarvestingInfo.tbl`) | `FUN_14039d8c0` -> C2S [0x0943](../protocol/0x0943-ItemUseRequest.md) (`WeaponTool`) or [0x00E3](../protocol/0x00E3-DefaultAttackRequest.md) (Farmer) |
-| `0x57` (`87`) | Master Craftsman | Universal (`tier == 0 && (flags & 0x04) != 0`) blueprint NPC | `CraftingLib.IsAtMasterCraftsman` (`FUN_14059b230`), `Event_CancelMasterCraftsman` (`FUN_14042f410` -> `0x0237`) |
+| `0x57` (`87`) | Master Craftsman | Universal (`tier == 0 && (flags & 0x04) != 0`) blueprint NPC | `CraftingLib.IsAtMasterCraftsman` (`FUN_14059b230`), `Event_CancelMasterCraftsman` (`FUN_14042f410` -> `0x07EA {0, 0x65}`) |
 
 ---
 
