@@ -26,6 +26,7 @@
 //!   `spec/rules/key-bindings.md` §6.7), the turning and the camera
 //!   `spec/rules/camera.md` (`world_camera.rs`).
 //! - The units' spells, steps and cries sound from where they are ([`crate::unit_sound`]), heard from the camera.
+//! - A unit that damage reaches flashes, white for the player and red for the others ([`crate::highlight`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -45,6 +46,7 @@ use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
+use crate::highlight::Highlights;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -426,6 +428,8 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The colours added to the units' models: the flash of a unit that is hit.
+    highlights: Highlights,
     /// The effect models those spells hold at the units' attachment points.
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
@@ -672,6 +676,7 @@ impl WorldSession {
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            highlights: Highlights::new(),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
@@ -865,6 +870,7 @@ impl WorldSession {
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
+        self.highlights.on_events(&units.drain_events(), units);
         match m {
             // `FUN_1403dc950`: only the player hears the cry at them.
             AnyMessage::PlayUnitVoiceSound(v) if Some(v.listener_unit_id) == self.unit => self.sounds.cry(v.source_unit_id, true),
@@ -881,6 +887,7 @@ impl WorldSession {
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
+                self.highlights.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.telegraphs.clear();
@@ -1030,6 +1037,8 @@ impl WorldSession {
             scene.set_world_player(self.position, self.yaw + self.body_turn);
             scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+            self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
+            scene.set_world_player_added(self.highlights.player(player));
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
@@ -1055,6 +1064,7 @@ impl WorldSession {
                         blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
                         death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                         held: p.held,
+                        added: self.highlights.other(p.unit),
                     }
                 });
                 let draws = draws.collect();

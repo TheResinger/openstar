@@ -90,6 +90,8 @@ pub(super) struct WorldView {
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
     player_hidden: bool,
+    /// The colour added to the player's figure ([`crate::highlight`]).
+    player_added: Vec3,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
@@ -208,6 +210,8 @@ pub struct UnitDraw {
     pub death: Vec<u16>,
     /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
     pub held: Option<String>,
+    /// The colour added to its model and what it holds ([`crate::highlight`]).
+    pub added: Vec3,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
@@ -445,6 +449,7 @@ impl Scene {
             camera,
             player: None,
             player_hidden: false,
+            player_added: Vec3::ZERO,
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
@@ -539,6 +544,13 @@ impl Scene {
                 Quat::from_rotation_y(yaw + std::f32::consts::PI),
                 position,
             ));
+        }
+    }
+
+    /// The colour added to the player's figure this frame ([`crate::highlight`]).
+    pub fn set_world_player_added(&mut self, added: Vec3) {
+        if let Some(w) = &mut self.world {
+            w.player_added = added;
         }
     }
 
@@ -1214,6 +1226,13 @@ impl WorldView {
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
+        // The items with a colour added to them, by index.
+        let mut added: Vec<(usize, Vec3)> = Vec::new();
+        let tint = |added: &mut Vec<(usize, Vec3)>, items: std::ops::Range<usize>, colour: Vec3| {
+            if colour != Vec3::ZERO {
+                added.extend(items.map(|i| (i, colour)));
+            }
+        };
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
             items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
@@ -1221,6 +1240,8 @@ impl WorldView {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
                 items.push((&att.mesh, at, cull, None));
             }
+            // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
+            tint(&mut added, 0..items.len(), self.player_added);
         }
         let ground_start = items.len();
         for (id, mesh) in &self.terrain {
@@ -1255,14 +1276,16 @@ impl WorldView {
             }
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            let first = items.len();
             items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
             // The items it holds, culled with it, from its own pose only.
-            let Some(pose) = pose else { continue };
-            let Some(held) = pose.held.as_ref().and_then(|k| self.held.get(k)) else { continue };
-            for (att, piece) in held.attachments.iter().zip(&pose.pieces) {
-                let Some(piece) = piece else { continue };
-                items.push((&att.mesh, u.world, vk::CullModeFlags::BACK, Some(piece.binding())));
+            if let Some((pose, held)) = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?))) {
+                for (att, piece) in held.attachments.iter().zip(&pose.pieces) {
+                    let Some(piece) = piece else { continue };
+                    items.push((&att.mesh, u.world, vk::CullModeFlags::BACK, Some(piece.binding())));
+                }
             }
+            tint(&mut added, first..items.len(), u.added);
         }
         // The humanoid units' figures, drawn like the player's.
         for u in &self.units {
@@ -1276,12 +1299,14 @@ impl WorldView {
             // The unit's own pose, else the figure's shared one.
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            let first = items.len();
             items.push((&c.mesh, world, vk::CullModeFlags::BACK, body));
             for (i, att) in c.attachments.iter().enumerate() {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
                 let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
                 items.push((&att.mesh, world, cull, skin));
             }
+            tint(&mut added, first..items.len(), u.added);
         }
         // The spell effect models' own meshes, each from its play's pose, each submesh drawn with its render state,
         // whose block goes into set 3 after the skies' matrices. **PROVISIONAL**: not culled, and with no back-face
@@ -1316,7 +1341,7 @@ impl WorldView {
                     (item, draws.collect())
                 })
                 .collect();
-            let offset = lighting.write(&self.light, &worlds, slot);
+            let offset = lighting.write(&self.light, &worlds, &added, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame { camera, items, ground, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }

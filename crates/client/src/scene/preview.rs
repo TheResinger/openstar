@@ -391,7 +391,7 @@ impl Scene {
             views.extend(p.target.as_ref().map(|t| PreviewView { id: d.id, view: t.colour.view, serial: t.serial }));
         }
         if let (Some((lighting, _)), false) = (&mut pass.lighting, worlds.is_empty()) {
-            pass.lighting_offset = lighting.write(&preview_light(), &worlds, slot);
+            pass.lighting_offset = lighting.write(&preview_light(), &worlds, &[], slot);
         }
         views
     }

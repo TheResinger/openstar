@@ -87,7 +87,8 @@ Separately from the outline, each frame a colour is added to the unit's model (`
 
 - **The flash when hit.** `unit + 0x35c8` is the flash's strength; it falls by `dt / (2 * GameFormula 0x3BC)`
   a second (the row's float, 0.15 by default). The colour is the strength times a setting: `(0.5, 0.5, 0.5, 1)`
-  for the player's own unit (`0x140c47a80`) and `(1, 0, 0, 1)` for any other (`0x140c47b40`) `[code]`.
+  for the player's own unit (`0x140c47a80`) and `(1, 0, 0, 1)` for any other (`0x140c47b40`) `[code]`. The
+  `GameFormula.tbl` of build 16042 holds 0.09 in row 0x3BC `[data]`, so 0.15 is what stands in without the row.
 - **The pulse on a unit that can be used.** `unit + 0x35c0` is set by `FUN_1404792b0` while the unit's activation
   row has its flag at `+0x08` (the fourth digit: the spell, path and collect rows). While it is set a phase at
   `unit + 0x35c4` grows by `dt` times 4 (`0x140c47960`), and `(sin(phase) + 1) / 2` times `(0.45, 0.35, 0.04, 1)`
@@ -99,4 +100,6 @@ written up.
 
 `FUN_14045e9e0(unit, amount, ...)` sets a second strength at `unit + 0x35cc` from damage as a share of the unit's
 maximum health (GameFormula 0x3BA: 10, 67 and 33 percent) and plays effect 0xFC on the model with it; this is the
-hit effect, not the outline.
+hit effect, not the outline. The strength is `amount / (max health × the first percentage)`; below 1, that times the
+second and at least the third; capped at 1 `[code]`. The table of build 16042 holds 6, 100 and 40 in row 0x3BA's
+`datafloat0..02` `[data]`: 10, 67 and 33 are what stand in without the row.

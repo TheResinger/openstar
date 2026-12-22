@@ -539,9 +539,11 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the item matrices in [`SceneLighting`] (a multiple of 4, so
-/// the matrices stay 64-byte aligned).
+/// vec4s before the items in [`SceneLighting`].
 const LIGHTING_HEADER_VEC4: usize = 22;
+
+/// Floats of one item there (`scene.wgsl` `Item`): its matrix, then the colour added to it.
+const ITEM_FLOATS: usize = 20;
 
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
@@ -562,7 +564,7 @@ impl SceneLighting {
         texture_sampler: vk::Sampler,
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
-        let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * 16) * 4]);
+        let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * ITEM_FLOATS) * 4]);
         let buffer = upload_buffer(
             device, allocator, &bytes, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.lighting",
         )?;
@@ -627,9 +629,10 @@ impl SceneLighting {
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
-    /// (host-mapped; that frame's fence must have been waited on). Returns
-    /// the dynamic offset to bind set 3 at.
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], slot: usize) -> u32 {
+    /// (host-mapped; that frame's fence must have been waited on). `added`
+    /// gives the items (by index, ascending) that have a colour added to them
+    /// ([`crate::highlight`]). Returns the dynamic offset to bind set 3 at.
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec3)], slot: usize) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -646,8 +649,11 @@ impl SceneLighting {
         }
         let at = 4 * TABLE_SIZES_VEC4;
         data[at..at + 4].copy_from_slice(&self.table_sizes);
-        for m in worlds.iter().take(self.capacity) {
+        let mut added = added.iter().copied().peekable();
+        for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
+            let colour = added.next_if(|&(item, _)| item == i).map_or(Vec3::ZERO, |(_, c)| c);
+            data.extend_from_slice(&[colour.x, colour.y, colour.z, 0.0]);
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -2238,7 +2244,7 @@ impl Scene {
                 .map(|&(_, world, _, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
-            let offset = lighting.write(&self.sky_light[screen], &worlds, self.slot);
+            let offset = lighting.write(&self.sky_light[screen], &worlds, &[], self.slot);
             (lighting.set, offset)
         };
         Frame {
@@ -2360,7 +2366,8 @@ impl Scene {
                 push.params = [eye.x, eye.y, eye.z, item as f32];
                 push.glow = [forward.x, forward.y, forward.z, state as f32];
             } else {
-                push.params = d.params;
+                // The legacy path reads its item for the added colour alone.
+                push.params = [d.params[0], d.params[1], d.params[2], item as f32];
                 let output = match blend {
                     Blend::Alpha => 1.0,
                     Blend::Opaque => -1.0,
