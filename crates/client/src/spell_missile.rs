@@ -11,8 +11,8 @@
 //! Not built (**PROVISIONAL** or not traced): beams (type 1, and the `beamPath` of a type 2, `Art\Dev\BeamScale.m3`)
 //! and revolvers (type 3) are not drawn, the type-0 missiles of `0x07F4.missiles[]`, the relaunch every `frequency`
 //! ms, flag 0x80's turn under the birth anchor, flag 0x2000's birth over the cast time, flag
-//! 0x20000's unit scale, the model switches 61..64, and the death anchor's exact turn (§6.6: here it faces back along
-//! the flight, rolled by its angle). A missile that is not drawn but has sounds is still flown, for them: its tip
+//! 0x20000's unit scale, the model switches 61..64, and the death anchor's exact turn (§6.6: here it faces from the
+//! target back to the flight's start, rolled by its angle). A missile that is not drawn but has sounds is still flown, for them: its tip
 //! goes from its start to its target as a projectile would, and a beam is heard from the point between its start and
 //! its tip nearest the listener (**PROVISIONAL** for a revolver, whose circling is not traced).
 
@@ -44,6 +44,8 @@ pub enum Anchor {
     /// stands on (`FUN_14061a840`). The missile flies from where it starts in that direction, as far as the point
     /// is from there (`FUN_140621c30`).
     Along(Vec3, Vec3),
+    /// A fixed point: a telegraph's place (flag 0x1000).
+    Point(Vec3),
 }
 
 /// What a cast does with its missiles.
@@ -481,7 +483,7 @@ impl Missile {
     /// Where one end is: a unit's point `attachment` (on the item model of `item`), else where it stands.
     fn end(units: &impl FxUnits, anchor: Anchor, attachment: u16, item: (u16, u8)) -> Option<Vec3> {
         match anchor {
-            Anchor::Along(p, _) => Some(p),
+            Anchor::Along(p, _) | Anchor::Point(p) => Some(p),
             Anchor::Unit(u) => {
                 let point = units.attachment(u, attachment, item).map(|m| m.w_axis.truncate());
                 point.or_else(|| units.position(u))
@@ -657,14 +659,15 @@ impl Missile {
         self.flight_s = if self.speed > 0.0 { (self.target - self.start).length() / self.speed } else { 0.0 };
     }
 
-    /// The death anchor at the target, facing back along the flight and rolled by its angle (`FUN_140622590`,
-    /// **PROVISIONAL** turn), and the aim at its carry point.
+    /// The death anchor at the target, facing the flight's start and rolled by its angle (`FUN_140622590`,
+    /// `FUN_140621f70`, **PROVISIONAL** turn), and the aim at its carry point. Its sequence waits at its first frame
+    /// until the missile arrives (`FUN_14061b900` starts it there): it is the way the projectile goes on from the
+    /// target, 70 m up and away for *Mind Burst*'s bird, and one that ran in flight would lead the missile after it.
     fn place_death(&mut self, dt_ms: f32) {
-        let back = (self.pos - self.target).normalize_or_zero();
-        let back = if back == Vec3::ZERO { (self.start - self.target).normalize_or_zero() } else { back };
+        let back = (self.start - self.target).normalize_or_zero();
         let frame = look(self.target, back) * Mat4::from_rotation_z(self.death_angle);
         if let Some(d) = &mut self.death {
-            d.step(dt_ms);
+            d.step(0.0);
             d.place(dt_ms, frame);
             if let Some(p) = d.point(missile::ANCHOR_POINT) {
                 self.aim = p.w_axis.truncate();
@@ -832,7 +835,7 @@ impl Missile {
             let event = self.row.sounds.death;
             self.sounds.push(match self.to {
                 Anchor::Unit(unit) => UnitSoundCommand::Post { unit, event, culled: false },
-                Anchor::Along(..) => UnitSoundCommand::MissilePost { missile: self.emitter(), event },
+                Anchor::Along(..) | Anchor::Point(_) => UnitSoundCommand::MissilePost { missile: self.emitter(), event },
             });
         }
         // A beam stays until its time is up or its cast ends (§6.10).
@@ -872,11 +875,11 @@ impl Missile {
     }
 }
 
-/// A unit's point `id` in the world, `None` for a point ahead of a unit or one not drawn.
+/// A unit's point `id` in the world, `None` for a point or a unit not drawn.
 fn units_point(units: &impl FxUnits, anchor: Anchor, id: u16) -> Option<Mat4> {
     match anchor {
         Anchor::Unit(u) => units.attachment(u, id, (0, 0)),
-        Anchor::Along(..) => None,
+        Anchor::Along(..) | Anchor::Point(_) => None,
     }
 }
 
@@ -954,6 +957,56 @@ mod tests {
         assert_eq!(m.sound_places(Vec3::ZERO), [(1, [20.0, 0.0, 0.0])]);
         assert_eq!(sounds_after(&mut m, EMITTER_LINGER_MS / 1000.0), [UnitSoundCommand::MissileGone { missile: 1 }]);
         assert!(m.sound_places(Vec3::ZERO).is_empty());
+    }
+
+    /// A model whose point 67 stands at its origin in `Default_Stand` (0..1000 ms, looping), and with `leaves` has gone
+    /// 80 m up and on by the sequence's end.
+    fn model(leaves: bool) -> FxModel {
+        use openstar_vfs::m3::{Animation, Attachment, Bone, Model};
+        let mut bytes = vec![0u8; 0x630];
+        bytes[..8].copy_from_slice(&[b'L', b'D', b'O', b'M', 100, 0, 0, 0]);
+        let mut model = Model::parse(&bytes).unwrap();
+        let end = if leaves { [0.0, 20.0, -80.0] } else { [0.0; 3] };
+        model.bones.push(Bone {
+            id: u16::MAX, name_hash: 0, parent: None, flags: 0, render_state: u16::MAX, scale: Vec::new(),
+            scale_divisor: Vec::new(), translation: vec![(0, [0.0; 3]), (1000, end)], rotation: Vec::new(),
+            bind: Mat4::IDENTITY.to_cols_array(), inverse_bind: Mat4::IDENTITY.to_cols_array(), bind_position: [0.0; 3],
+        });
+        model.attachments.push(Attachment { id: missile::ANCHOR_POINT, bone: 0 });
+        model.animations.push(Animation {
+            sequence_id: missile::SEQ_STAND, flags: 0, ground_align: 0, region: 0, weight: 0, blend_ms: 0, start_ms: 0,
+            end_ms: 1000,
+        });
+        FxModel::bare(model)
+    }
+
+    /// As *Mind Burst*'s birds: 20 m at 40 m/s to a death anchor whose sequence carries them on.
+    #[test]
+    fn a_death_anchor_waits_for_the_missile_to_arrive() {
+        let row = MissileRow {
+            kind: 2, model: "bird.m3".into(), death_anchor: "exit.m3".into(), speed: 40.0, scale: 1.0, end_scale: 1.0,
+            ..MissileRow::default()
+        };
+        let mut m = launched(row);
+        m.loader.insert("bird.m3", model(false));
+        m.loader.insert("exit.m3", model(true));
+        m.tick(0.0, &Two);
+        let tip = |m: &SpellMissiles| m.missiles[0].projectile.as_ref().unwrap().world.w_axis.truncate();
+        for step in 1..=5 {
+            m.tick(0.08, &Two);
+            assert_eq!(m.missiles[0].phase, Phase::Flight);
+            // Straight to the target, though the anchor's own path leaves it.
+            assert!((tip(&m) - Vec3::new(3.2 * step as f32, 0.0, 0.0)).length() < 1e-3, "{}", tip(&m));
+        }
+        m.tick(0.2, &Two);
+        assert_eq!(m.missiles[0].phase, Phase::Arrived);
+        assert!((tip(&m) - Vec3::new(20.0, 0.0, 0.0)).length() < 1e-3);
+        // From there it goes on along the anchor's path, ahead and up, and is gone at its end.
+        m.tick(0.5, &Two);
+        assert!((tip(&m) - Vec3::new(60.0, 10.0, 0.0)).length() < 1e-2, "{}", tip(&m));
+        m.tick(0.6, &Two);
+        m.tick(0.0, &Two);
+        assert!(m.missiles.is_empty());
     }
 
     #[test]

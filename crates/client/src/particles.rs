@@ -1045,6 +1045,13 @@ impl FxModel {
         Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None })
     }
 
+    /// `model` with no textures (tests).
+    #[cfg(test)]
+    pub fn bare(model: openstar_vfs::m3::Model) -> FxModel {
+        let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
+        FxModel { model, textures: Vec::new(), mesh: None, inverse_bind, mesh_textures: None }
+    }
+
     /// The model.
     pub fn model(&self) -> &openstar_vfs::m3::Model {
         &self.model

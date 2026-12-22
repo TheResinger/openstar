@@ -94,6 +94,12 @@ impl FxLoader {
         FxLoader { models: HashMap::new(), requests: None, loaded: mpsc::channel().1 }
     }
 
+    /// Put a model in as loaded (tests).
+    #[cfg(test)]
+    pub fn insert(&mut self, path: &str, fx: FxModel) {
+        self.models.insert(path.into(), Slot::Ready(Arc::new(fx)));
+    }
+
     /// Start loading `path` unless it is loaded or loading.
     pub fn request(&mut self, path: &Arc<str>) {
         if !self.models.contains_key(path) {

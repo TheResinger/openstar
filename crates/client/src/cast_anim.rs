@@ -10,14 +10,15 @@
 //! The crowd-control states of the units show their effects the same way ([`CastAnimations::sync_cc`],
 //! [`openstar_rules::cc_visual`]).
 //!
-//! In an offline world `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over, and
+//! In an offline world `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]` casts that spell on the player over and over (with
+//! `miss` it hits nobody), and
 //! `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that state on them, as that spell effect shows it.
 //!
 //! [`openstar_rules::spell_visual`]: openstar_lua::openstar_rules::spell_visual
 //! [`openstar_rules::missile`]: openstar_lua::openstar_rules::missile
 //! [`openstar_rules::cc_visual`]: openstar_lua::openstar_rules::cc_visual
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Instant;
@@ -27,10 +28,10 @@ use openstar_lua::openstar_rules::spell_visual::{
     self, BonePriorities, HitTarget, ModelPlay, SequencePlay, SequenceRemap, SoundPlay, SpellVisualTables, SpellVisuals,
     VisualCast, VisualPlay, WorldAt, WorldModelPlay,
 };
-use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, SpellMissiles};
+use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, MissileRow, SpellMissiles, TelegraphPlace};
 use openstar_lua::openstar_rules::{CcVisuals, SpellCast, SpellCasts};
 use openstar_lua::Units;
-use openstar_protocol::wire::generated::structs::SpellPositionA;
+use openstar_protocol::wire::generated::structs::{SpellPositionA, SpellPositionB};
 use openstar_protocol::wire::AnyMessage;
 use openstar_vfs::FileSystem;
 
@@ -52,6 +53,7 @@ const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const CLIENT_MISSILE: &str = "ClientData://DB/Spell4ClientMissile.tbl";
+const AOE_CONSTRAINTS: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 
 /// The demo cast's id, and how long it rests between casts.
 pub const DEMO_CAST: u32 = u32::MAX;
@@ -108,7 +110,8 @@ impl Tables {
             }
         }
         tables.missiles = table(fs, CLIENT_MISSILE)
-            .and_then(|rows| SpellMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missiles: {e}")).ok())
+            .zip(table(fs, AOE_CONSTRAINTS))
+            .and_then(|(rows, aoe)| SpellMissiles::from_tbls(&spell4, &rows, &aoe).map_err(|e| log::warn!("spell missiles: {e}")).ok())
             .unwrap_or_default();
         if let (Some(states), Some(effects)) = (table(fs, CC_STATES), table(fs, SPELL4_EFFECTS)) {
             match CcVisuals::from_tbls(&states, &effects) {
@@ -158,6 +161,19 @@ struct Recorded {
     platform: u32,
 }
 
+/// The telegraph places a message gives a cast.
+fn telegraph_places(cast: u32, places: &[SpellPositionB]) -> impl Iterator<Item = ((u32, u16, u32), TelegraphPlace)> + '_ {
+    places.iter().map(move |p| {
+        let at = [p.position.x, p.position.y, p.position.z];
+        ((cast, p.key, p.unit_id), TelegraphPlace { id: p.key.into(), flags: p.flags.into(), at })
+    })
+}
+
+/// The telegraphs `cast` placed, in the client's order (its map's).
+fn placed_by(all: &TelegraphPlaces, cast: u32) -> Vec<TelegraphPlace> {
+    all.range((cast, 0, 0)..=(cast, u16::MAX, u32::MAX)).map(|(_, &p)| p).collect()
+}
+
 impl From<&SpellPositionA> for Recorded {
     fn from(p: &SpellPositionA) -> Recorded {
         Recorded { at: Vec3::new(p.position.x, p.position.y, p.position.z), yaw: p.yaw, platform: p.unknown_18 }
@@ -166,6 +182,9 @@ impl From<&SpellPositionA> for Recorded {
 
 /// The places the casts in progress recorded, by casting id and unit.
 type Places = HashMap<(u32, u32), Recorded>;
+
+/// The telegraphs the casts in progress placed (`cast + 0x378`), by casting id, then `TelegraphDamage` id and unit.
+type TelegraphPlaces = BTreeMap<(u32, u16, u32), TelegraphPlace>;
 
 /// What a cast does to the sounds of its units.
 #[derive(Debug, Clone, PartialEq)]
@@ -189,6 +208,8 @@ pub struct FittedSound {
 /// The demo: whether its cast has gone off yet, and when its next step is due.
 struct Demo {
     going: bool,
+    /// It hits nobody, as a cast with no target does.
+    misses: bool,
     at: Instant,
     step: Option<DemoStep>,
 }
@@ -244,6 +265,7 @@ pub struct CastAnimations {
     pending: Option<Receiver<Option<Tables>>>,
     casts: HashMap<u32, Live>,
     places: Places,
+    telegraphs: TelegraphPlaces,
     commands: Vec<ActionCommand>,
     sounds: Vec<CastSound>,
     effects: Vec<EffectCommand>,
@@ -260,8 +282,11 @@ impl CastAnimations {
     /// Reads the tables on a background thread; casts before they arrive play nothing.
     pub fn new(fs: Arc<FileSystem>, offline: bool) -> CastAnimations {
         let demo = std::env::var("OPENSTAR_WORLD_CAST").ok().filter(|_| offline).and_then(|s| {
-            s.trim().parse().map_err(|_| log::warn!("OPENSTAR_WORLD_CAST={s}: expected a Spell4 id")).ok()
+            let (id, miss) = s.trim().strip_suffix("miss").map_or((s.trim(), false), |id| (id.trim(), true));
+            let id = id.parse().map_err(|_| log::warn!("OPENSTAR_WORLD_CAST={s}: expected <Spell4 id> [miss]")).ok()?;
+            Some((id, miss))
         });
+        let (demo, demo_misses) = demo.map_or((None, false), |(id, miss)| (Some(id), miss));
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("spell-animations".into()).spawn(move || {
             let _ = tx.send(Tables::load(&fs, demo));
@@ -279,7 +304,9 @@ impl CastAnimations {
             }
             held
         });
-        CastAnimations { held_cc, ..CastAnimations::waiting(Some(rx)) }
+        let mut casts = CastAnimations { held_cc, ..CastAnimations::waiting(Some(rx)) };
+        casts.demo.misses = demo_misses;
+        casts
     }
 
     /// No casts, and no tables that will arrive.
@@ -294,11 +321,12 @@ impl CastAnimations {
             pending,
             casts: HashMap::new(),
             places: Places::new(),
+            telegraphs: TelegraphPlaces::new(),
             commands: Vec::new(),
             sounds: Vec::new(),
             effects: Vec::new(),
             missiles: Vec::new(),
-            demo: Demo { going: false, at: Instant::now(), step: None },
+            demo: Demo { going: false, misses: false, at: Instant::now(), step: None },
             cc: Vec::new(),
             next_cc_key: FIRST_CC_KEY,
             held_cc: None,
@@ -309,6 +337,7 @@ impl CastAnimations {
     pub fn clear(&mut self) {
         self.casts.clear();
         self.places.clear();
+        self.telegraphs.clear();
         self.commands.clear();
         self.sounds.clear();
         self.effects.clear();
@@ -319,8 +348,8 @@ impl CastAnimations {
     /// Take a spell message, once `units` has applied it.
     pub fn on_message(&mut self, m: &AnyMessage, units: &Units, stage: &dyn Stage) {
         match m {
-            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, &s.positions_a, units, stage),
-            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, &s.positions_a, units, stage),
+            AnyMessage::SpellStart(s) => self.server_start(s.casting_id, (&s.positions_a, &s.positions_b), units, stage),
+            AnyMessage::SpellStartOwn(s) => self.server_start(s.casting_id, (&s.positions_a, &s.positions_b), units, stage),
             AnyMessage::SpellGo(g) => {
                 let targets: Vec<HitTarget> = g
                     .targets
@@ -329,6 +358,7 @@ impl CastAnimations {
                     .collect();
                 if self.casts.contains_key(&g.casting_id) {
                     self.places.extend(g.positions_a.iter().map(|p| ((g.casting_id, p.unit_id), p.into())));
+                    self.telegraphs.extend(telegraph_places(g.casting_id, &g.positions_b));
                 }
                 self.go(g.casting_id, g.phase, &targets, stage);
             }
@@ -411,7 +441,13 @@ impl CastAnimations {
         }
     }
 
-    fn server_start(&mut self, casting_id: u32, places: &[SpellPositionA], units: &Units, stage: &dyn Stage) {
+    fn server_start(
+        &mut self,
+        casting_id: u32,
+        (places, telegraphs): (&[SpellPositionA], &[SpellPositionB]),
+        units: &Units,
+        stage: &dyn Stage,
+    ) {
         let Some(cast) = units.cast(casting_id) else { return };
         let visual = VisualCast {
             spell4_id: cast.spell4_id,
@@ -423,7 +459,7 @@ impl CastAnimations {
         let Some(spell) = units.spells().get(cast.spell4_id).copied() else { return };
         let at = (Vec3::from_array(cast.position), cast.yaw);
         let places = places.iter().map(|p| (p.unit_id, p.into())).collect();
-        self.start(casting_id, visual, spell, (at, places), stage);
+        self.start(casting_id, visual, spell, (at, places, telegraph_places(casting_id, telegraphs).collect()), stage);
     }
 
     /// Start a cast from the place and yaw it was cast at, with the units' places it recorded.
@@ -432,7 +468,7 @@ impl CastAnimations {
         casting_id: u32,
         cast: VisualCast,
         spell: SpellCast,
-        ((at, yaw), places): ((Vec3, f32), Vec<(u32, Recorded)>),
+        ((at, yaw), places, telegraphs): ((Vec3, f32), Vec<(u32, Recorded)>, TelegraphPlaces),
         stage: &dyn Stage,
     ) {
         // A cast id used again: the old cast's effects end (`FUN_140540c10`).
@@ -442,13 +478,15 @@ impl CastAnimations {
         let live = Live { cast, spell, seed, phase: -1, at, yaw };
         self.casts.insert(casting_id, live);
         self.places.extend(places.into_iter().map(|(unit, p)| ((casting_id, unit), p)));
+        self.telegraphs.extend(telegraphs);
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.start(&spell, &cast);
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
         t.dispatch(casting_id, &live, plays, &self.places, stage, out);
-        t.launch(casting_id, &live, CastStage::Start, &[], stage, &mut self.missiles);
+        let telegraphs = placed_by(&self.telegraphs, casting_id);
+        t.launch(casting_id, &live, CastStage::Start, (&[], &telegraphs), stage, &mut self.missiles);
     }
 
     fn go(&mut self, casting_id: u32, phase: u8, targets: &[HitTarget], stage: &dyn Stage) {
@@ -466,7 +504,8 @@ impl CastAnimations {
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
         t.dispatch(casting_id, &live, plays, &self.places, stage, out);
         let units: Vec<u32> = targets.iter().map(|t| t.unit).collect();
-        t.launch(casting_id, &live, CastStage::Go, &units, stage, &mut self.missiles);
+        let telegraphs = placed_by(&self.telegraphs, casting_id);
+        t.launch(casting_id, &live, CastStage::Go, (&units, &telegraphs), stage, &mut self.missiles);
     }
 
     fn unit_changed(&mut self, unit: u32, units: &Units) {
@@ -485,6 +524,7 @@ impl CastAnimations {
     fn finish(&mut self, casting_id: u32) {
         if self.casts.remove(&casting_id).is_some() {
             self.places.retain(|(cast, _), _| *cast != casting_id);
+            self.telegraphs.retain(|(cast, ..), _| *cast != casting_id);
             self.commands.push(ActionCommand::Stop { cast: casting_id });
             self.sounds.push(CastSound::Stop { cast: casting_id });
             self.effects.push(EffectCommand::Stop { cast: casting_id });
@@ -537,7 +577,8 @@ impl CastAnimations {
         let Some((spell4_id, spell)) = self.tables.as_ref().and_then(|t| t.demo) else { return };
         let Some(player) = stage.player().filter(|_| self.demo.at <= Instant::now()) else { return };
         let wait = if self.demo.going {
-            self.go(DEMO_CAST, 0, &[HitTarget { unit: player, flags: 4, hit_kind: 0 }], stage);
+            let hit = [HitTarget { unit: player, flags: 4, hit_kind: 0 }];
+            self.go(DEMO_CAST, 0, if self.demo.misses { &[] } else { &hit }, stage);
             self.finish(DEMO_CAST);
             self.demo.step = Some(DemoStep::Go);
             DEMO_REST_MS
@@ -545,7 +586,7 @@ impl CastAnimations {
             let cast = VisualCast { spell4_id, caster: player, target: player, executions: 0, local: true };
             let at = stage.place(player).unwrap_or_default();
             let place = Recorded { at: at.0, yaw: at.1, platform: 0 };
-            self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)]), stage);
+            self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)], TelegraphPlaces::new()), stage);
             self.demo.step = Some(DemoStep::Start(spell4_id, spell));
             spell.duration_ms()
         };
@@ -588,13 +629,13 @@ impl Tables {
     }
 
     /// Launch the missiles the cast's spell launches at `when` (`FUN_140546060`, `FUN_1405458e0`), with the cast's
-    /// target nodes `targets`.
+    /// target nodes `targets` and the telegraphs it placed.
     fn launch(
         &self,
         casting_id: u32,
         live: &Live,
         when: CastStage,
-        targets: &[u32],
+        (targets, telegraphs): (&[u32], &[TelegraphPlace]),
         stage: &dyn Stage,
         out: &mut Vec<MissileCommand>,
     ) {
@@ -603,19 +644,30 @@ impl Tables {
         if rows.is_empty() {
             return;
         }
-        let cast = LaunchCast { caster: live.cast.caster, target: live.cast.target, targets, player: stage.player() };
+        let (caster, target) = (live.cast.caster, live.cast.target);
+        let cast = LaunchCast { caster, target, targets, telegraphs, player: stage.player() };
         // Flag 0x400's point: that far along the unit's facing (`FUN_1405b44a0`; yaw 0 faces −z).
         let ahead = self.missiles.ahead(spell4_id);
-        let anchor = |end: End| match end {
+        let along = |at: Vec3, yaw| along_ground(stage.ground_normal(at), yaw);
+        let anchor = |row: &MissileRow, from: End, end: End| match end {
             End::Unit(u) => Some(Anchor::Unit(u)),
-            End::Ahead(u) => stage.place(u).map(|(at, yaw)| {
+            End::Ahead(u) => stage.place(u).zip(ahead).map(|((at, yaw), ahead)| {
                 let forward = Vec3::new(-yaw.sin(), 0.0, -yaw.cos());
-                Anchor::Along(at + forward * ahead, along_ground(stage.ground_normal(at), yaw))
+                Anchor::Along(at + forward * ahead, along(at, yaw))
             }),
+            End::Telegraph(i) => {
+                let point = Vec3::from_array(telegraphs.get(i)?.at);
+                // With flag 0x400 as far as the telegraph, but along the origin unit's ground (`FUN_140621c30`).
+                let origin = match from {
+                    End::Unit(u) if row.flags & missile::flags::AHEAD != 0 => stage.place(u),
+                    _ => None,
+                };
+                Some(origin.map_or(Anchor::Point(point), |(at, yaw)| Anchor::Along(point, along(at, yaw))))
+            }
         };
         for row in rows {
             for route in missile::routes(&row, &cast, |u| stage.place(u).is_some()) {
-                let (Some(from), Some(to)) = (anchor(route.from), anchor(route.to)) else { continue };
+                let (Some(from), Some(to)) = (anchor(&row, route.to, route.from), anchor(&row, route.from, route.to)) else { continue };
                 let event = self.event_delay(live, row.event, stage);
                 log::debug!("cast {casting_id}: missile {} from {from:?} to {to:?}", row.id);
                 out.push(MissileCommand::Launch { cast: casting_id, row: row.clone(), from, to, event, seed: live.seed });
