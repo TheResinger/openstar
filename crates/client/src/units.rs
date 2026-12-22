@@ -3859,9 +3859,14 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
         }
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
-        if let Some([id, kind, flags, object]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data"]) {
+        if let Some([id, kind, flags, object, count]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data", "count"]) {
             for r in 0..t.row_count {
-                let row = QuestObjectiveRow { kind: t.u32(r, kind), flags: t.u32(r, flags), data: t.u32(r, object) };
+                let row = QuestObjectiveRow {
+                    kind: t.u32(r, kind),
+                    flags: t.u32(r, flags),
+                    data: t.u32(r, object),
+                    count: t.u32(r, count),
+                };
                 data.objectives.insert(t.u32(r, id), row);
             }
         }

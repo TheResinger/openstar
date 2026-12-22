@@ -458,12 +458,12 @@ impl Units {
         }
     }
 
-    /// 0x0462 (`FUN_140602c30`): the maximum size (`FUN_14079eb90`). **PROVISIONAL**: for the primary the client
-    /// also marks the addons' `+0x11b8` queue (`FUN_1400a8020`), taken to be `Group_Updated` (`_GROUPS.md`); no
-    /// event is fired here.
+    /// 0x0462 (`FUN_140602c30`): the maximum size (`FUN_14079eb90`), and for the primary the throttled
+    /// `Group_Updated` (the UI manager's `+0x11b8`).
     pub(crate) fn group_max_size_changed(&self, m: &GroupMaxSizeChanged) {
-        if let Some((g, _)) = self.groups.borrow_mut().by_id(m.group_id) {
+        if let Some((g, primary)) = self.groups.borrow_mut().by_id(m.group_id) {
             g.max_size = m.max_size;
+            self.group_updated(primary);
         }
     }
 
@@ -512,11 +512,20 @@ impl Units {
         }
     }
 
-    /// 0x0414 (inline at `0x1403f06a7`): the primary's difficulty (`+0x24`). PROVISIONAL: as 0x0462, no event.
+    /// The throttled `Group_Updated`, for a change to the primary group. **PROVISIONAL**: 0x0466 and 0x0467 are taken
+    /// to ask for it only for the primary, as 0x0462 and 0x0468 do.
+    fn group_updated(&self, primary: bool) {
+        if primary {
+            self.request_event(crate::ui_throttle::Throttled::GroupUpdated);
+        }
+    }
+
+    /// 0x0414 (inline at `0x1403f06a7`): the primary's difficulty (`+0x24`), and the throttled `Group_Updated`.
     pub(crate) fn group_difficulty_changed(&self, m: &GroupInstanceDifficultyChanged) {
         let mut groups = self.groups.borrow_mut();
         if let Some(g) = groups.primary.as_mut().filter(|g| g.id == m.group_id) {
             g.difficulty = m.difficulty.into();
+            self.group_updated(true);
         }
     }
 
@@ -584,36 +593,39 @@ impl Units {
     }
 
     /// 0x0466 (`FUN_140603380` -> `FUN_140607490`) on the member in the group the id names: its level, path and
-    /// phase masks (`member + 0xEC` / `+0xF0`). **PROVISIONAL**: the effective level, the stats and the throttled
-    /// `Group_Updated` are not kept or fired here.
+    /// phase masks (`member + 0xEC` / `+0xF0`), and the throttled `Group_Updated`. **PROVISIONAL**: the effective
+    /// level and the stats are not kept here.
     pub(crate) fn group_member_stats(&self, m: &GroupMemberStats) {
         let mut groups = self.groups.borrow_mut();
-        let Some((g, _)) = groups.by_id(m.group_id) else { return };
+        let Some((g, primary)) = groups.by_id(m.group_id) else { return };
         let Ok(i) = g.find(identity(&m.member)) else { return };
         let x = &mut g.members[i];
         x.level = m.level.into();
         x.path = m.path.into();
         x.phases = (m.phases_occupied, m.phases_visible);
+        self.group_updated(primary);
     }
 
-    /// 0x0467 (`FUN_140603450`): the member's location block and `in_group_instance` (`member + 0xD0..+0xE8`).
-    /// **PROVISIONAL**: the throttled `Group_Updated` is not fired (as 0x0462).
+    /// 0x0467 (`FUN_140603450`): the member's location block and `in_group_instance` (`member + 0xD0..+0xE8`), and
+    /// the throttled `Group_Updated`.
     pub(crate) fn group_member_place(&self, m: &GroupMemberPlace) {
         let mut groups = self.groups.borrow_mut();
-        let Some((g, _)) = groups.by_id(m.group_id) else { return };
+        let Some((g, primary)) = groups.by_id(m.group_id) else { return };
         let Ok(i) = g.find(identity(&m.member)) else { return };
         let loc = &m.location;
         g.members[i].location = [loc.realm_id.into(), loc.world_id.into(), loc.unknown_80, loc.unknown_88];
         g.members[i].in_group_instance = m.in_group_instance;
+        self.group_updated(primary);
     }
 
-    /// 0x0468 (`FUN_140604b70`): replaces the member's prime levels (`member + 0x100`). **PROVISIONAL**: the
-    /// throttled `Group_Updated` is not fired.
+    /// 0x0468 (`FUN_140604b70`): replaces the member's prime levels (`member + 0x100`), and for the primary the
+    /// throttled `Group_Updated`.
     pub(crate) fn group_member_prime_levels(&self, m: &GroupMemberPrimeLevels) {
         let mut groups = self.groups.borrow_mut();
-        let Some((g, _)) = groups.by_id(m.group_id) else { return };
+        let Some((g, primary)) = groups.by_id(m.group_id) else { return };
         let Ok(i) = g.find((m.member.realm_id, m.member.character_id)) else { return };
         g.members[i].prime_levels = m.entries.iter().map(|p| (u32::from(p.world_id), p.level)).collect();
+        self.group_updated(primary);
     }
 
     /// `FUN_140604e20(mgr, who, result)`: `Group_Operation_Result(strName, eResult)` with the name of the primary

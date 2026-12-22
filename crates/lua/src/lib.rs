@@ -153,6 +153,7 @@ mod unit_stats;
 mod unit_sync;
 pub mod unit_tooltip;
 pub mod ui_event;
+mod ui_throttle;
 mod vector;
 pub mod window;
 mod window_methods;

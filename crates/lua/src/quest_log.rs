@@ -50,15 +50,15 @@
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
 //!
-//! **PROVISIONAL**: 0x035C does not fire `QuestStateChanged` here (`FUN_1404261e0`, which pushes the quest object,
-//! is not built), nor play sounds or floaters; 0x0361's objective progress (`FUN_1406115a0`, which recomputes the
-//! completion bits) and the communicator's callback map (`mgr + 0x48`) are not kept. Periodic quest groups
+//! 0x035C fires `QuestStateChanged`; 0x0361 keeps an objective's counter and completion bit and fires
+//! `QuestObjectiveUpdated`. **PROVISIONAL**: neither plays its sounds or floaters, and the communicator's callback map
+//! (`mgr + 0x48`) is not kept. Periodic quest groups
 //! (`FUN_14048a0f0`, `FUN_14048a1f0`) are not tracked. The episode lists of the states other than 2 are not kept.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ContextSpellShortcut, QuestInit, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveProgress, QuestState};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -207,6 +207,22 @@ pub struct QuestObjectiveRow {
     pub flags: u32,
     /// `data` (`+0x0c`): for type 32, the `VirtualItem` it counts.
     pub data: u32,
+    /// `count`: how many it needs.
+    pub count: u32,
+}
+
+impl QuestObjectiveRow {
+    /// `FUN_140551840`: the count that completes it, 100 for the types that count a percentage.
+    fn needed(&self) -> u32 {
+        let percent = matches!(self.kind, 2 | 8 | 15 | 16 | 46) && self.count > 1 && self.flags & 0x200 == 0;
+        if percent { 100 } else { self.count }
+    }
+
+    /// `FUN_1405515c0`: how much of it `counter` is, the set bits for the checklist types. **PROVISIONAL**: types 27
+    /// and 28 count bits too for some achievement checklists; their counter is taken as it is.
+    fn progress(&self, counter: u32) -> u32 {
+        if matches!(self.kind, 10 | 13 | 14 | 18) { counter.count_ones() } else { counter }
+    }
 }
 
 /// An `EpisodeQuest.tbl` row.
@@ -933,18 +949,39 @@ impl Units {
     }
 
     /// 0x0176 ContextSpellShortcut (`FUN_1403b9fb0`): adds the shortcut unless the same one is there, or removes it.
-    /// PROVISIONAL: the owner refresh events (`AddSpellShortcut`, `QuestStateChanged`, ...) are not fired, as this
-    /// module fires none of the quest events.
+    /// Then the owner is refreshed: `QuestStateChanged` for a quest, `QuestObjectiveUpdated` for an objective.
+    /// PROVISIONAL: `AddSpellShortcut` / `RemoveSpellShortcut` and a path mission's `PlayerPathMissionUpdate` are not
+    /// fired.
     pub(crate) fn context_spell_shortcut(&self, m: &ContextSpellShortcut) {
         let entry = ContextSpell { spell: m.spell4_id, owner_type: m.owner_type, owner_id: m.owner_id };
-        let spells = &mut self.quest_log.borrow_mut().context_spells;
-        if m.add {
-            if !spells.contains(&entry) {
-                spells.push(entry);
+        {
+            let spells = &mut self.quest_log.borrow_mut().context_spells;
+            if m.add {
+                if !spells.contains(&entry) {
+                    spells.push(entry);
+                }
+            } else {
+                spells.retain(|s| *s != entry);
             }
-        } else {
-            spells.retain(|s| *s != entry);
         }
+        match m.owner_type {
+            1 => self.fire_quest_state(m.owner_id),
+            2 => {
+                if let Some((quest, index)) = self.active_objective(m.owner_id) {
+                    self.fire_quest_event("QuestObjectiveUpdated", quest, index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The active quest with objective `id`, and the objective's index in it.
+    fn active_objective(&self, id: u32) -> Option<(u32, u32)> {
+        let log = self.quest_log.borrow();
+        log.active.keys().find_map(|&quest| {
+            let ids = objective_ids(&self.quest_data, &log, quest, self.quest_data.quests.get(&quest)?);
+            Some((quest, ids.iter().position(|&o| o == Some(id))? as u32))
+        })
     }
 
     /// The spell of the first shortcut the owner has (`FUN_1403ba420`), 0 for none.
@@ -987,6 +1024,47 @@ impl Units {
         }
         self.give_task_episode(id);
         self.set_quest_state(id, m.state, m.dynamic_objective_id);
+        self.fire_quest_state(id);
+    }
+
+    /// `QuestStateChanged(queQuest, eState, bFromPath)` (`FUN_1404261e0`, `"Qib"`). **PROVISIONAL**: the last argument
+    /// is taken to be `QuestTrackedChanged`'s, and a contract's `ContractStateChanged` is not fired, as there is no
+    /// contract object.
+    fn fire_quest_state(&self, quest: u32) {
+        let state = self.quest_state(quest);
+        self.fire_quest_event("QuestStateChanged", quest, state);
+    }
+
+    fn fire_quest_event(&self, name: &'static str, quest: u32, value: u32) {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return };
+        if row.flags & QUEST_CONTRACT == 0 {
+            let args = vec![EventArg::Quest(quest), EventArg::Int(value.into()), EventArg::Bool(row.gates.path < 4)];
+            self.fire(name, args);
+        }
+    }
+
+    /// 0x0361 (`FUN_1405fb830` -> `FUN_1406115a0`): an active quest's objective counter and its completion bit, then
+    /// `QuestObjectiveUpdated(queQuest, nObjective, bFromPath)` (`FUN_140426240`, `"Qib"`; the last argument and the
+    /// contracts as [`Units::fire_quest_state`]). **PROVISIONAL**: the floater and the sounds are not played, and an
+    /// index past the quest's objectives is ignored.
+    pub(crate) fn quest_objective_progress(&self, m: &QuestObjectiveProgress) {
+        let quest = u32::from(m.quest_id);
+        let index = m.objective_index as usize;
+        {
+            let mut log = self.quest_log.borrow_mut();
+            let Some(row) = self.quest_data.quests.get(&quest) else { return };
+            let objective = objectives(&self.quest_data, &log, quest, row).get(index).copied();
+            let (Some(objective), Some(entry)) = (objective, log.active.get_mut(&quest)) else { return };
+            let Some(slot) = entry.objective_counts.get_mut(index) else { return };
+            *slot = m.count;
+            let bit = 1 << (index + 2);
+            if objective.is_some_and(|o| o.progress(m.count) >= o.needed()) {
+                entry.flags |= bit;
+            } else {
+                entry.flags &= !bit;
+            }
+        }
+        self.fire_quest_event("QuestObjectiveUpdated", quest, m.objective_index);
     }
 
     /// `QuestLib.GetTrackedEpisodes`'s list (`FUN_14074a270`, before its distance sort): the active episodes, in

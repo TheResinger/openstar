@@ -33,10 +33,10 @@ fn data() -> QuestData {
     d.quests.insert(105, quest(&[], 0));
     d.quests.insert(106, QuestRow { repeat_period: 1, ..quest(&[], 0) });
     d.quests.insert(107, quest(&[900, 903], 0));
-    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
-    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0 });
-    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0 });
-    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0 });
+    d.objectives.insert(900, QuestObjectiveRow { kind: 2, flags: 0, data: 0, count: 1 });
+    d.objectives.insert(901, QuestObjectiveRow { kind: 2, flags: 0x20, data: 0, count: 1 });
+    d.objectives.insert(902, QuestObjectiveRow { kind: 38, flags: 0, data: 0, count: 3 });
+    d.objectives.insert(903, QuestObjectiveRow { kind: 31, flags: 0, data: 0, count: 1 });
     d.episodes = [1, 5, 6, 7].into_iter().collect();
     d.episode_quests = vec![
         link(5, 101, 2, 0),
@@ -730,8 +730,8 @@ fn virtual_items_come_from_the_active_quests_pushes_and_token_objectives() {
     let mut q401 = quest(&[], 0);
     q401.virtual_items = [token(72, 1, 0x40), (0, 0, 0), (0, 0, 0), (0, 0, 0)];
     d.quests.insert(401, q401);
-    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0 });
-    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77 });
+    d.objectives.insert(910, QuestObjectiveRow { kind: 2, flags: 0, data: 0, count: 1 });
+    d.objectives.insert(911, QuestObjectiveRow { kind: 32, flags: 0, data: 77, count: 5 });
     let (mut rt, units) = runtime_with(d);
     let mut items = ItemData::from_rows(&[], HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
     items.types.insert(5, ItemKindRow { text_id: 500, ..ItemKindRow::default() });

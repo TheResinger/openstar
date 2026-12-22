@@ -102,6 +102,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
     rt.eval("t", "A = require 'AbilityBook'; L = require 'ActionSetLib'; G = require 'GameLib'").unwrap();
     rt.eval("t", "function N(...) return select('#', ...), ... end").unwrap();
+    units.drain_ui_events();
     (rt, units)
 }
 

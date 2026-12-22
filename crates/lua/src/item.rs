@@ -27,6 +27,7 @@ use openstar_rules::item::StatProperty;
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
+use crate::ui_throttle::Throttled;
 use crate::unit::{units, Units};
 
 /// The location of the ability list in an item record (not an item).
@@ -41,6 +42,10 @@ pub const INVENTORY_LOCATION: u16 = 1;
 /// The containers `GetItemFromInventoryLoc` looks in (`FUN_140416080`).
 pub(crate) const LOOKUP_LOCATIONS: [u16; 7] = [0, 1, 2, 10, 5, 8, 9];
 
+/// The `Item.CodeEnumItemUpdateReason` that fires no item event.
+const SILENT_REASON: u8 = 49;
+/// `Item.CodeEnumItemUpdateReason.HousingCrate`.
+const HOUSING_CRATE_REASON: u8 = 24;
 /// `GameFormula` row whose `dataint01` is added to an item's level for its maximum durability (`FUN_1403b5400`).
 pub const DURABILITY_FORMULA: u32 = 559;
 
@@ -882,10 +887,56 @@ impl Units {
         inv.insert(r.item_guid, ItemInstance::from_record(r));
     }
 
+    /// What 0x0568 and 0x0569 ask for besides `PlayerEquippedItemChanged`.
+    fn items_moved(&self) {
+        self.request_event(Throttled::UpdateInventory);
+        self.request_event(Throttled::PersonaUpdateCharacterStats);
+    }
+
     /// `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)`, nil for no item.
     fn fire_equipped_changed(&self, slot: u32, new: Option<u64>, old: Option<u64>) {
         let item = |guid: Option<u64>| guid.map_or(EventArg::Nil, EventArg::ItemInstance);
         self.fire("PlayerEquippedItemChanged", vec![EventArg::Int(i64::from(slot)), item(new), item(old)]);
+    }
+
+    /// 0x0111 (`FUN_1403b8380`): the new item, then `ItemAdded(itemData, nCount, eReason, itemInstance)`
+    /// (`FUN_1403b8060`, `"oiiO"`) unless the reason is [`SILENT_REASON`], and `UpdateInventory`. An ability record
+    /// is not an item and fires `AbilityBookChange` instead. What the new item replaces goes without an event.
+    /// **PROVISIONAL**: the fourth argument is taken to be the instance (no stock handler reads it), and the
+    /// `ChannelUpdate_Loot` / `ChannelUpdate_Crafting` some reasons add are not fired.
+    pub(crate) fn item_added(&self, r: &ItemRecord, reason: u8) {
+        self.add_item_record(r);
+        if r.location.location == ABILITY_LOCATION {
+            if reason != SILENT_REASON {
+                self.fire("AbilityBookChange", Vec::new());
+            }
+            return;
+        }
+        // It is added as new, 0x025E's are not (PROVISIONAL, the client's flag argument is not traced).
+        self.new_items.borrow_mut().insert(r.item_guid);
+        self.fire_item_gained(r.item_id, r.stack_count, reason, r.item_guid);
+        self.request_event(Throttled::UpdateInventory);
+    }
+
+    fn fire_item_gained(&self, item_id: u32, count: u32, reason: u8, guid: u64) {
+        if reason != SILENT_REASON {
+            let args = vec![
+                EventArg::Item(item_id),
+                EventArg::Int(count.into()),
+                EventArg::Int(reason.into()),
+                EventArg::ItemInstance(guid),
+            ];
+            self.fire("ItemAdded", args);
+        }
+    }
+
+    /// `FUN_1403b8250`: `ItemRemoved(itemData, nCount, eReason)`, or `ItemSentToCrate` for the housing crate.
+    /// **PROVISIONAL**: silent for [`SILENT_REASON`], as the occupant an added item replaces goes with that reason.
+    fn fire_item_lost(&self, item_id: u32, count: u32, reason: u8) {
+        if reason != SILENT_REASON {
+            let name = if reason == HOUSING_CRATE_REASON { "ItemSentToCrate" } else { "ItemRemoved" };
+            self.fire(name, vec![EventArg::Item(item_id), EventArg::Int(count.into()), EventArg::Int(reason.into())]);
+        }
     }
 
     /// Applies `msg` if it is an item message; returns whether it was one. Unknown guids are ignored.
@@ -893,12 +944,21 @@ impl Units {
         let mut inv = self.inventory.borrow_mut();
         match msg {
             AnyMessage::ItemRemove(m) => {
-                inv.remove(&m.item_guid);
                 self.new_items.borrow_mut().remove(&m.item_guid);
+                if let Some(i) = inv.remove(&m.item_guid) {
+                    self.fire_item_lost(i.item_id, i.stack_count, m.reason);
+                    self.request_event(Throttled::UpdateInventory);
+                }
             }
             AnyMessage::ItemStackCount(m) => {
                 if let Some(i) = inv.get_mut(&m.item_guid) {
-                    i.stack_count = m.stack_count;
+                    let old = std::mem::replace(&mut i.stack_count, m.stack_count);
+                    if m.stack_count > old {
+                        self.fire_item_gained(i.item_id, m.stack_count - old, m.reason, m.item_guid);
+                    } else {
+                        self.fire_item_lost(i.item_id, old - m.stack_count, m.reason);
+                    }
+                    self.request_event(Throttled::UpdateInventory);
                 }
             }
             AnyMessage::ItemCharges(m) => {
@@ -908,7 +968,27 @@ impl Units {
             }
             AnyMessage::ItemDurability(m) => {
                 if let Some(i) = inv.get_mut(&m.item_guid) {
-                    i.durability = m.durability;
+                    // FUN_1403b9690: `ItemDurabilityUpdate(item, nPreviousDurability)`, in points.
+                    let previous = std::mem::replace(&mut i.durability, m.durability);
+                    let args = vec![EventArg::ItemInstance(m.item_guid), EventArg::ItemDurability(i.item_id, previous)];
+                    self.fire("ItemDurabilityUpdate", args);
+                }
+            }
+            // The buyback entries (`world + 0x6330`); an unknown id in 0x00BD fires nothing. PROVISIONAL: only their
+            // ids are kept, and an entry whose item `Item2.tbl` lacks is kept too.
+            AnyMessage::BuybackItemList(m) => {
+                *self.buyback.borrow_mut() = m.items.iter().map(|i| i.buyback_id).collect();
+                self.fire("BuybackItemsUpdated", Vec::new());
+            }
+            AnyMessage::BuybackItemAdded(m) => {
+                self.buyback.borrow_mut().push(m.item.buyback_id);
+                self.fire("BuybackItemsUpdated", Vec::new());
+            }
+            AnyMessage::BuybackItemRemoved(m) => {
+                let mut entries = self.buyback.borrow_mut();
+                if let Some(at) = entries.iter().position(|&id| id == m.buyback_id) {
+                    entries.remove(at);
+                    self.fire("BuybackItemsUpdated", Vec::new());
                 }
             }
             // The handler splits the inventory id with >> 8 and & 0xff.
@@ -919,6 +999,7 @@ impl Units {
                 let from = (i.location, i.slot);
                 (i.location, i.slot) = to;
                 drop(inv);
+                self.items_moved();
                 // FUN_1403b7300: `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)` for each equipped slot.
                 if to.0 == EQUIPPED_LOCATION {
                     self.fire_equipped_changed(to.1, Some(m.item_guid), previous.filter(|&p| p != m.item_guid));
@@ -943,6 +1024,7 @@ impl Units {
                     }
                 }
                 drop(inv);
+                self.items_moved();
                 for (to, new, old) in [(to_a, a.item_guid, b.item_guid), (to_b, b.item_guid, a.item_guid)] {
                     if to.0 == EQUIPPED_LOCATION {
                         self.fire_equipped_changed(to.1, Some(new), Some(old));

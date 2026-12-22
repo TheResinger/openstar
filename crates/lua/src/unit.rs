@@ -299,6 +299,14 @@ pub struct Units {
     requests: RefCell<Vec<ClientRequest>>,
     /// Apollo events to fire, until the host fires them (`crate::ui_event`).
     pub(crate) ui_events: RefCell<Vec<UiEvent>>,
+    /// The UI manager's throttled events (`crate::ui_throttle`).
+    pub(crate) throttle: RefCell<crate::ui_throttle::Throttle>,
+    /// The reward properties 0x092C changed since the last `UpdateRewardProperties` (UI manager `+0x17b0`).
+    pub(crate) changed_reward_properties: RefCell<std::collections::BTreeSet<(u32, u32)>>,
+    /// The level-up `PlayerLevelChange` waits to announce: the level and when it was reached (`crate::xp`).
+    pub(crate) level_change: Cell<Option<(u32, u32)>>,
+    /// The buyback entries' ids (`world + 0x6330`, `crate::item`).
+    pub(crate) buyback: RefCell<Vec<u32>>,
     /// The `cmbtlog.disable*` bits (`world + 0x7ba8`).
     pub(crate) combat_log_filter: Cell<u32>,
     /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
@@ -956,6 +964,10 @@ impl Units {
             new_items: RefCell::default(),
             requests: RefCell::new(Vec::new()),
             ui_events: RefCell::new(Vec::new()),
+            throttle: RefCell::default(),
+            changed_reward_properties: RefCell::default(),
+            level_change: Cell::new(None),
+            buyback: RefCell::default(),
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
@@ -1195,7 +1207,8 @@ impl Units {
     }
 
     /// Advances the client clock; casts measure their elapsed time against it. Timers that end on the clock
-    /// queue their events here (the group ready check, the pending game's ready timer).
+    /// queue their events here (the group ready check, the pending game's ready timer), as do the throttled events
+    /// that are due.
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
         self.expire_ready_check();
@@ -1204,6 +1217,8 @@ impl Units {
         self.expire_costume_cooldown();
         self.expire_spell_thresholds();
         self.expire_friendship_timers();
+        self.expire_level_change();
+        self.fire_throttled();
         self.communicator_tick();
     }
 

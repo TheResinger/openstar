@@ -13,7 +13,9 @@
 //! - `ApplyCCState` / `RemoveCCState` (`FUN_14045d440` / `FUN_14045d9c0`), `TargetThreatListUpdated`
 //!   (`FUN_14042e1f0`), `UnitEnteredCombat` / `EnteredCombat` (`FUN_14042e120`), `CasterResurrectedPlayer`
 //!   (0x015B, `0x1403ef871`);
-//! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`).
+//! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`);
+//! - what `spec/rules/ui-events.md` lists for items, stats, levels, abilities, quests and world entry, each in the
+//!   module that keeps the state, and the UI manager's throttled events (`crate::ui_throttle`).
 
 use std::collections::HashMap;
 
@@ -40,6 +42,8 @@ pub enum EventArg {
     Item(u32),
     /// A `Game.ItemData` over one of the local player's items (its guid).
     ItemInstance(u64),
+    /// The durability in points of an `Item2` row's item with this fraction of it left (`crate::item::durability`).
+    ItemDurability(u32, f32),
     /// A `Game.Guild` (guild id).
     Guild(u64),
     /// A `Game.RewardTrack` (`RewardTrack.tbl` id).
@@ -90,6 +94,13 @@ impl EventArg {
             EventArg::Spell(id) => Value::UserData(lua.create_userdata(LuaSpell(id))?),
             EventArg::Item(id) => Value::UserData(lua.create_userdata(LuaItem::Data(id))?),
             EventArg::ItemInstance(guid) => Value::UserData(lua.create_userdata(LuaItem::Instance(guid))?),
+            EventArg::ItemDurability(id, fraction) => {
+                let d = crate::item::data(lua);
+                let points = d.items.get(&id).map_or(0, |i| {
+                    crate::item::durability(i.max_durability(d.durability_bonus), fraction)
+                });
+                points.into_lua(lua)?
+            }
             EventArg::Guild(id) => Value::UserData(lua.create_userdata(crate::guild::LuaGuild(id))?),
             EventArg::RewardTrack(id) => Value::UserData(lua.create_userdata(crate::reward_track::LuaRewardTrack(id))?),
             EventArg::ArchiveArticle(id) => {
