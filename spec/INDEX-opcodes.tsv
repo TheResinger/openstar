@@ -500,7 +500,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0436	1078	GroupMemberMatchPenalties	S2C	derived	1	96			FUN_140099530	FUN_1406029b0			protocol/0x0436-GroupMemberMatchPenalties.md	protocol/_GROUPS.md	Resolve 1 unproven/unknown field(s) via FUN_1406029b0
 0x0437	1079	GroupMemberFlagsChanged	S2C	derived	2	40			FUN_1400838c0	FUN_140602d20			protocol/0x0437-GroupMemberFlagsChanged.md	protocol/_GROUPS.md,protocol/_STRUCTS.md	Resolve 2 unproven/unknown field(s) via FUN_140602d20
 0x0438	1080		S2C	unreversed	0	40			FUN_140083990	FUN_140602ed0				protocol/_GROUPS.md	Decompile read=FUN_140083990; inspect handler FUN_140602ed0
-0x0439	1081		C2S	unreversed	0	24	FUN_140083310	FUN_140083320			FUN_1406052d0	CloseMentoringAOIDialog(1)		protocol/_GROUPS.md	Decompile write=FUN_140083320, size=FUN_140083310; caller FUN_1406052d0 (Lua: CloseMentoringAOIDialog(1))
+0x0439	1081	GroupMentorAreaDialogClosed	C2S	derived	0	24	FUN_140083310	FUN_140083320			FUN_1406052d0	CloseMentoringAOIDialog(1)	protocol/0x0439-GroupMentorAreaDialogClosed.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x043A	1082		S2C	unreversed	0	8			FUN_14007c340	FUN_1403cc420				protocol/_GROUPS.md	Decompile read=FUN_14007c340; inspect handler FUN_1403cc420
 0x043B	1083	GroupCancelMentoring	C2S	derived	0	8	FUN_14007d830	FUN_14007d840			FUN_140605210	CancelMentoring(1)	protocol/0x043B-GroupCancelMentoring.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x043E	1086	GroupAcceptMentoring	C2S	derived	0	24	FUN_140083310	FUN_140083320			FUN_1406050e0	AcceptMentoring(1)	protocol/0x043E-GroupAcceptMentoring.md	protocol/_GROUPS.md	Verify against a real-client capture
@@ -517,13 +517,13 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0459	1113		C2S	unreversed	0	32	FUN_140083180	FUN_140084f80			FUN_1406bfa00			protocol/_GROUPS.md	Decompile write=FUN_140084f80, size=FUN_140083180; caller FUN_1406bfa00
 0x045A	1114		S2C	unreversed	0	32			FUN_140085060	FUN_1403d9500,FUN_1400ea3e0				protocol/_GROUPS.md	Decompile read=FUN_140085060; inspect handler FUN_1403d9500, FUN_1400ea3e0
 0x045B	1115	GroupTargetMarkerSet	S2C	derived	0	16			FUN_1400846d0	FUN_1406014b0			protocol/0x045B-GroupTargetMarkerSet.md	protocol/_GROUPS.md,protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
-0x045C	1116		C2S	unreversed	0	32	FUN_140083180	FUN_140083190			FUN_140601f00	SetOrder(1)		protocol/_GROUPS.md	Decompile write=FUN_140083190, size=FUN_140083180; caller FUN_140601f00 (Lua: SetOrder(1))
+0x045C	1116	GroupSetMemberOrder	C2S	derived	1	32	FUN_140083180	FUN_140083190			FUN_140601f00	SetOrder(1)	protocol/0x045C-GroupSetMemberOrder.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x045E	1118	QuestShareResponse	C2S	verified	0	8	FUN_140084ba0	FUN_140084bb0			FUN_1406683d0,FUN_140668420	AcceptShare(0),RejectShare(0)	protocol/0x045E-QuestShareResponse.md	protocol/_QUESTING.md	
 0x045F	1119	QuestShare	C2S	verified	0	4	FUN_14007c610	FUN_14007eea0			FUN_140668520	Share(0)	protocol/0x045F-QuestShare.md	protocol/_QUESTING.md	
 0x0460	1120		C2S	unreversed	0	16	FUN_140084d40	FUN_140084d50						protocol/_GROUPS.md	Decompile write=FUN_140084d50, size=FUN_140084d40
 0x0461	1121	QuestShareResult	S2C	verified	0	16			FUN_140084fe0	FUN_140603610			protocol/0x0461-QuestShareResult.md	protocol/_QUESTING.md	
 0x0462	1122	GroupMaxSizeChanged	S2C	derived	1	24			FUN_140083850	FUN_140602c30			protocol/0x0462-GroupMaxSizeChanged.md	protocol/_GROUPS.md,protocol/_LEVEL-1-20-MISSING.md	Resolve 1 unproven/unknown field(s) via FUN_140602c30
-0x0463	1123		C2S	unreversed	0	40	FUN_140083090	FUN_1400830a0			FUN_140601df0	SwapOrder(1)		protocol/_GROUPS.md	Decompile write=FUN_1400830a0, size=FUN_140083090; caller FUN_140601df0 (Lua: SwapOrder(1))
+0x0463	1123	GroupSwapMemberOrder	C2S	derived	0	40	FUN_140083090	FUN_1400830a0			FUN_140601df0	SwapOrder(1)	protocol/0x0463-GroupSwapMemberOrder.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x0466	1126	GroupMemberStats	S2C	derived	2	96			FUN_140083d30	FUN_140603380			protocol/0x0466-GroupMemberStats.md	protocol/_GROUPS.md,protocol/_STRUCTS.md	Resolve 2 unproven/unknown field(s) via FUN_140603380
 0x0467	1127	GroupMemberLocation	S2C	derived	0	64			FUN_1400841d0	FUN_140603450			protocol/0x0467-GroupMemberLocation.md	protocol/_GROUPS.md	Verify against a real-client capture
 0x0468	1128	GroupMemberPrimeLevels	S2C	derived	0	40			FUN_140084280	FUN_140604b70			protocol/0x0468-GroupMemberPrimeLevels.md	protocol/_GROUPS.md	Verify against a real-client capture

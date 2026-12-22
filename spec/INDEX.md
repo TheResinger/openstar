@@ -1,6 +1,6 @@
 # WildStar Client Specification Index (Build 16042)
 
-Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
+Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
 
 > Derived only from the client binary, its `.tbl` tables, its stock UI Lua/XML and real-client captures (see [`README.md`](README.md)).
 
@@ -9,13 +9,13 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **964** | **84.9%** (`verified`: 260, `derived`: 699, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 333, `S2C`: 631 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **868** | 90.0% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
-| **Not yet specified** | **171** | **76** with a known world handler, sender or Lua binding; 95 other |
+| Specified (`spec/protocol/0x*.md`) | **970** | **85.5%** (`verified`: 260, `derived`: 705, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 339, `S2C`: 631 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **873** | 90.0% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
+| **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **40** | |
+| Game rule specs (`spec/rules/`) | **60** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -77,6 +77,17 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 166 | 9 |  |  |
 | [`rules/ui-controls.md`](rules/ui-controls.md) | UI Controls (which button is checked, and the colours of labels, prompts, rows and markup) | `partial` | 78 | 5 |  |  |
 | [`rules/vehicles.md`](rules/vehicles.md) | Client Vehicle, Mount, Seat, Vehicle Bar, and Phase-1 Vehicle Quest Rules (Including World 3460 Novice Tutorial) | `derived` | 611 | 90 | ActionBarShortcutSet.tbl, Challenge.tbl, Cinematic.tbl ... | `0x0096`, `0x00FB`, `0x00FC`, `0x0100`, `0x016B`, `0x016C` ... |
+| [`rules/camera.md`](rules/camera.md) | The Player's Camera in the World | `derived` | 131 | 14 |  |  |
+| [`rules/generic-unlocks.md`](rules/generic-unlocks.md) | Generic Unlocks | `derived` | 111 | 19 | GenericUnlockEntry.tbl, GenericUnlockSet.tbl, Item2.tbl | `0x0400`, `0x0981`, `0x0982`, `0x0983`, `0x0984`, `0x0985` |
+| [`rules/interaction.md`](rules/interaction.md) | Interacting with units: the activation table, the interact target and what an activation sends | `derived` | 256 | 40 |  | `0x0097`, `0x0098`, `0x00B3`, `0x00E4`, `0x0103`, `0x014F` ... |
+| [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons (file layout) | `partial` | 602 | 69 |  |  |
+| [`rules/prerequisites.md`](rules/prerequisites.md) | The Prerequisite Checker and the Level-Up Unlocks That Ask It | `partial` | 108 | 21 | Prerequisite.tbl, PrerequisiteType.tbl, LevelUpUnlock.tbl ... |  |
+| [`rules/store-ui.md`](rules/store-ui.md) | The In-Game Store's UI Environment | `partial` | 108 | 19 |  | `0x0966`, `0x0967`, `0x0988` |
+| [`rules/ui-events.md`](rules/ui-events.md) | Apollo events the client fires for units, items, money, death and loot | `derived` | 156 | 46 |  | `0x0061`, `0x00AD`, `0x00B2`, `0x00BA`, `0x00BC`, `0x00BD` ... |
+| [`rules/unit-highlight.md`](rules/unit-highlight.md) | The unit under the mouse: the selection model, the outline switch and the models' highlight colours | `partial` | 102 | 17 |  |  |
+| [`rules/weather.md`](rules/weather.md) | Weather: the sky files' particulate models | `derived` | 49 | 3 |  |  |
+| [`rules/window-fade.md`](rules/window-fade.md) | Window Opacity Fades and the Auto-Fade Styles | `derived` | 102 | 15 |  |  |
+| [`rules/word-filter.md`](rules/word-filter.md) | Word Filter and the Chat Profanity Filter | `derived` | 99 | 10 | WordFilter.tbl |  |
 
 ### Protocol Topic Docs (`spec/protocol/_*.md`)
 
@@ -105,7 +116,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 
 ## Specs with `[unproven]` / `unknown_` Fields
 
-Total: **95** specified opcodes still have unproven or unknown fields.
+Total: **97** specified opcodes still have unproven or unknown fields.
 
 | Opcode | Name | Dir | Status | Unknowns | Next Step |
 |---|---|---|---|---:|---|
@@ -205,10 +216,11 @@ Total: **95** specified opcodes still have unproven or unknown fields.
 | `0x097D` | [AccountPendingItemGroupRemove](protocol/0x097D-AccountPendingItemGroupRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x097E` | [AccountPendingItemRemove](protocol/0x097E-AccountPendingItemRemove.md) | `S2C` | `derived` | 1 | Resolve 1 unproven/unknown field(s) |
 | `0x096E` | [DailyLoginRewardState](protocol/0x096E-DailyLoginRewardState.md) | `S2C` | `derived` | 2 | Resolve 2 unproven/unknown field(s) |
+| `0x045C` | [GroupSetMemberOrder](protocol/0x045C-GroupSetMemberOrder.md) | `C2S` | `derived` | 1 | Verify against a real-client capture |
 
 ## Unspecified Opcodes Roadmap
 
-### A. With a Known World Handler, Sender or Lua Binding (76)
+### A. With a Known World Handler, Sender or Lua Binding (70)
 
 The easiest to specify next: the client's world dispatcher case, sender call site and/or Lua API name is already known.
 
@@ -246,15 +258,10 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x036F` | `S2C` | 8 | `FUN_14007c340` | `FUN_14043f470`, `FUN_14043f330`, `FUN_1405f9e30` | - | - |
 | `0x0431` | `S2C` | 24 | `FUN_140084740` | `FUN_140607310` | - | - |
 | `0x0438` | `S2C` | 40 | `FUN_140083990` | `FUN_140602ed0` | - | - |
-| `0x0439` | `C2S` | 24 | `FUN_140083320` | - | `FUN_1406052d0` | `CloseMentoringAOIDialog(1)` |
 | `0x043A` | `S2C` | 8 | `FUN_14007c340` | `FUN_1403cc420` | - | - |
-| `0x043B` | `C2S` | 8 | `FUN_14007d840` | - | `FUN_140605210` | `CancelMentoring(1)` |
-| `0x043E` | `C2S` | 24 | `FUN_140083320` | - | `FUN_1406050e0` | `AcceptMentoring(1)` |
 | `0x0441` | `S2C` | 56 | `FUN_140083c60` | `FUN_140603a60` | - | - |
 | `0x0459` | `C2S` | 32 | `FUN_140084f80` | - | `FUN_1406bfa00` | - |
 | `0x045A` | `S2C` | 32 | `FUN_140085060` | `FUN_1403d9500`, `FUN_1400ea3e0` | - | - |
-| `0x045C` | `C2S` | 32 | `FUN_140083190` | - | `FUN_140601f00` | `SetOrder(1)` |
-| `0x0463` | `C2S` | 40 | `FUN_1400830a0` | - | `FUN_140601df0` | `SwapOrder(1)` |
 | `0x04DA` | `S2C` | 24 | `FUN_14008ff20` | `FUN_1403aa630` | - | - |
 | `0x0554` | `S2C` | 4 | `FUN_14007ab50` | `FUN_1403f3f10` | - | - |
 | `0x059C` | `C2S` | 4 | `FUN_14007a610` | - | `FUN_1403f87b0`, `FUN_1403f8940` | `RequestRealmName(1)` |
@@ -290,7 +297,7 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0932` | `S2C` | 8 | `FUN_14007a040` | `FUN_1403d90d0`, `FUN_14045ad90` | - | - |
 | `0x0939` | `S2C` | 24 | `FUN_140097ee0` | `FUN_1403d90d0`, `FUN_1404835c0`, `FUN_14034bdd0`, `FUN_14045b030`, `FUN_14045b790` | - | - |
 
-### B. Other Registered Opcodes (96)
+### B. Other Registered Opcodes (95)
 
 Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; each has its codec entry points from the registry.
 
