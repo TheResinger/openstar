@@ -65,8 +65,9 @@ use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
 /// (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so the run is `DAT_140b21328[0]` and
 /// the walk `Race.tbl` `walkLand`, both races alike. Forward and sideways it walks (gear 3) or runs (gear 4); going
-/// backwards it walks (gear 1) or runs at `max(run / 2, walk)` (gear 0). **PROVISIONAL**: `prop[100]` (Move Speed
-/// Multiplier) is taken as 1, and swimming, hovering and flying are not modelled.
+/// backwards it walks (gear 1) or runs at `max(run / 2, walk)` (gear 0). `walk` scales them by
+/// `prop[100]` (Move Speed Multiplier), as that function ends. **PROVISIONAL**: swimming, hovering and flying are not
+/// modelled.
 const WALK_SPEED: f32 = 3.0;
 const RUN_SPEED: f32 = 8.0;
 const RUN_BACK_SPEED: f32 = 4.0;
