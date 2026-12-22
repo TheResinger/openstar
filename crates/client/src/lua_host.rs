@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use openstar_lua::mlua::{self, Lua, Table, Value, Variadic};
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
-    DrawList, Key, MouseButton, UiFiles, UiResources, WindowId, WindowTree,
+    DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::{
     AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib,
@@ -725,6 +725,17 @@ impl LuaHost {
         // The Options screen over the rest while it is open.
         if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
             options.tree.borrow_mut().draw(&mut res, &mut self.draw);
+        }
+    }
+
+    /// A costume window's model came up: `ModelLoaded` fires in whichever UI the window is of.
+    pub fn model_loaded(&self, id: PreviewId, generation: u32) {
+        let store = self.store.as_ref().map(|s| &s.tree);
+        let options = self.options.as_ref().map(|o| &o.tree);
+        for tree in [Some(&self.tree), store, options].into_iter().flatten() {
+            if tree.borrow().id() == id.tree {
+                tree.borrow_mut().model_loaded(id.window, generation);
+            }
         }
     }
 

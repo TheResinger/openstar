@@ -70,6 +70,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
+| [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |
 | [`rules/text-layout.md`](rules/text-layout.md) | Text Layout (glyph advances, line breaks and placement) | `derived` | 127 | 10 |  |  |
 | [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 150 | 9 |  |  |

@@ -13,13 +13,15 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
-//!   [`matrix`]: the MatrixWindow class; [`input`]: events; [`drag`]: drag and drop;
+//!   [`matrix`]: the MatrixWindow class; [`costume`]: the CostumeWindow class;
+//!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
 pub mod aml;
 pub mod bag;
 mod builtin_colors;
 pub mod color;
+pub mod costume;
 pub mod draw;
 pub mod drag;
 pub mod fade;
@@ -43,8 +45,9 @@ pub mod window_move;
 
 pub use bag::{BagAction, BagCell, BagData, BagItem};
 pub use color::{Color, ColorTable};
+pub use costume::{CostumeData, CostumeItem, CostumeLook, CostumeSource, PreviewDraw, PreviewId, Spin};
 pub use drag::{DragAction, DragDrop, DragResult};
-pub use draw::{DrawList, Quad, TexRef};
+pub use draw::{DrawList, PreviewMask, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
 pub use geom::Rect;
 pub use input::{Key, MouseButton};

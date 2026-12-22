@@ -106,6 +106,8 @@ pub struct Item2Row {
     /// `FUN_140444130`); the host resolves it. **PROVISIONAL**: an item with `flags` 0x4000 and no display of its
     /// own, which the client can take from its template item, keeps 0.
     pub item_display: u32,
+    /// `itemColorSetId`: the `ItemColorSet.tbl` row of its colours (record `+0x188`).
+    pub color_set: u32,
     /// `itemRuneInstanceId`: the `ItemRuneInstance.tbl` row (record `+0x170`).
     pub rune_instance: u32,
     /// `itemSpecialId00`: the `ItemSpecial.tbl` row (record `+0x1bc`).
@@ -209,6 +211,8 @@ pub struct ItemDef {
     /// `+0x184`: the `ItemDisplay` row `Costume:GetCostOfChanges` (`FUN_14073faf0`) and `GetAvailableDyeChannel`
     /// read the dye channels of. [`Item2Row::item_display`].
     pub item_display: u32,
+    /// `+0x188`: [`Item2Row::color_set`].
+    pub color_set: u32,
     /// The levels block's `+0x90` (`FUN_14040d160`): the category's, family's and type's `vendorMultiplier`
     /// multiplied (1 for a missing row).
     pub vendor_multiplier: f32,
@@ -292,6 +296,7 @@ impl ItemDef {
             prerequisite: row.prerequisite,
             proficiency: category.map_or(0, |c| c.proficiency),
             item_display: row.item_display,
+            color_set: row.color_set,
             vendor_multiplier: [category, family, item_type]
                 .iter()
                 .map(|r| r.map_or(1.0, |r| r.vendor_multiplier))

@@ -1,23 +1,28 @@
 // Window-system (openstar-ui) quads: screen-pixel positions, one texture per
-// draw, straight-alpha colour. Glyph-atlas draws sample an R8 coverage
-// texture (`alpha_only`), everything else an RGBA8 texture.
+// draw, straight-alpha colour, multiplied by its alpha on the way out. Glyph-atlas
+// draws sample an R8 coverage texture (kind 1), a costume window's draw the texture its
+// model was rendered into, whose colour is multiplied already (kind 2, or 3 with a mask),
+// everything else an RGBA8 texture (kind 0).
 // Vertex layout must match `UiVertex` in ui_render.rs.
 
 struct Push {
     screen: vec2<f32>,
-    alpha_only: u32,
+    kind: u32,
     pad: u32,
 };
 var<immediate> pc: Push;
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+// Kind 3: its alpha cuts the texture out.
+@group(0) @binding(2) var mask: texture_2d<f32>;
 
 struct VsIn {
     @location(0) pos: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     // The part of the texture that repeats, corner and size in UV; size 0 for none.
+    // Kind 3: the part of the mask that covers the window.
     @location(3) tile: vec4<f32>,
 };
 
@@ -43,6 +48,13 @@ fn vs_main(v: VsIn) -> VsOut {
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    if (pc.kind >= 2u) {
+        var a = i.color.a;
+        if (pc.kind == 3u) {
+            a *= textureSampleLevel(mask, samp, i.tile.xy + i.uv * i.tile.zw, 0.0).a;
+        }
+        return textureSampleLevel(tex, samp, i.uv, 0.0) * vec4<f32>(i.color.rgb, 1.0) * a;
+    }
     var uv = i.uv;
     if (i.tile.z > 0.0 && i.tile.w > 0.0) {
         // Half a texel inside the tile, so filtering does not take in its neighbours.
@@ -52,8 +64,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     }
     // The textures have one mip level.
     let t = textureSampleLevel(tex, samp, uv, 0.0);
-    if (pc.alpha_only == 1u) {
-        return vec4<f32>(i.color.rgb, i.color.a * t.r);
+    var c = i.color * t;
+    if (pc.kind == 1u) {
+        c = vec4<f32>(i.color.rgb, i.color.a * t.r);
     }
-    return i.color * t;
+    return vec4<f32>(c.rgb * c.a, c.a);
 }

@@ -301,6 +301,8 @@ pub struct Window {
     pub bag: Option<crate::bag::BagData>,
     /// A `MatrixWindow`'s graph ([`crate::matrix`]).
     pub matrix: Option<Box<crate::matrix::MatrixData>>,
+    /// A `CostumeWindow`'s model ([`crate::costume`]).
+    pub costume: Option<crate::costume::CostumeData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -413,6 +415,7 @@ impl Window {
             grid: None,
             bag: None,
             matrix: None,
+            costume: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -564,6 +567,8 @@ struct Slot {
 }
 
 pub struct WindowTree {
+    /// Tells this tree's costume windows from the other trees' ([`crate::costume::PreviewId`]).
+    id: u32,
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// Topmost first.
@@ -640,7 +645,9 @@ impl WindowTree {
             .iter()
             .position(|s| s.name.eq_ignore_ascii_case("DefaultStratum"))
             .unwrap_or(strata.len() - 1);
+        static TREES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Self {
+            id: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             slots: Vec::new(),
             free: Vec::new(),
             strata,
@@ -670,6 +677,10 @@ impl WindowTree {
             layout_pass: 0,
             root_anchors: HashMap::new(),
         }
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
     }
 
     pub(crate) fn strata_slice(&self) -> &[Stratum] {
@@ -702,6 +713,9 @@ impl WindowTree {
             let Some(w) = slot.window.as_mut() else { continue };
             if let Some(m) = w.matrix.as_mut() {
                 m.advance(now, dt);
+            }
+            if let Some(c) = w.costume.as_mut().filter(|_| w.shown) {
+                c.advance(dt);
             }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
@@ -1831,6 +1845,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         }
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "MatrixWindow" => w.matrix = Some(Box::default()),
+        "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();
