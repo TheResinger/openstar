@@ -31,24 +31,36 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - Textured terrain, placed props and the cell's sky, with the client's
   lighting, bloom and colour grade.
 - The player's own character, moving as the client's does:
-  - it runs, walks, backpedals, strafes, autoruns, jumps and double jumps;
+  - it runs, sprints, walks, backpedals, strafes, autoruns, jumps and double jumps;
+  - it has the client's grip on the ground: it slides down steep slopes and runs up short banks;
   - its animations blend the way the client blends them;
   - it collides with the terrain and the props' collision meshes, steps up
     low ledges and stops at walls and cliffs.
+- The client's camera: looking around the figure, turning it, zooming to first person, and staying clear of walls
+  and the ground.
 - Movement is sent to the server in the client's own command batches; the
   test server accepts it and saves the position.
 - The other players and creatures the server registers, drawn with their
-  creature models; NPCs and players in their gear. They glide along the
-  server's movement commands, and humanoids walk, run and jump.
+  creature models; NPCs and players in their gear. They follow the
+  server's movement commands and paths, turn to the unit they fight, and walk, run and jump.
 - Targeting with the mouse, Tab and the function keys, and casting from the
   action bar keys.
-- Spells animate their caster and targets and draw their telegraphs on the
-  ground. Units play their death and stay down.
+- Spells animate their caster and targets, play their effect models and
+  particles, launch their missiles and draw their telegraphs on the ground.
+  Units play their death and stay down.
+- Music, zone ambience, the UI's sounds and the units' spells, steps and
+  battle cries.
 - The in-game addons run and draw, with keys and buttons going through the
   game's own key bindings. Rebinds made in the Keybind window are saved to
-  the server. Action bar icons and item, unit and skill tooltips show.
-- The Options screen. Its window, display, camera, graphics quality and
-  telegraph settings take effect; the others are saved but do nothing yet
+  the server. Among what they show:
+  - action bar icons and key labels, and item, unit and skill tooltips;
+  - nameplates, combat floaters, and the resurrect dialog on death;
+  - the inventory, the quest log and tracker, the zone map and the Primal Matrix;
+  - 3D previews in the Character, Holo-Wardrobe and Collectibles windows;
+  - chat, with the server's messages, channels, movable windows and tabs, and
+    the profanity filter. `/c` and `/cc` send server console commands.
+- The Options screen. Its window, display, camera, graphics quality, sound
+  and telegraph settings take effect; the others are saved but do nothing yet
   ([`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md)).
 - The same user folder as the real client (`%APPDATA%\NCSOFT\WildStar`,
   `~/.local/share/Wildstar` on Linux): the downloaded addons in `Addons`,
@@ -92,36 +104,39 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   events, timers and a profiler. It also has the window system that the
   game's form XML and addon Lua drive, and the `Unit` class (vitals, stats,
   cast bar, tagging, crowd control, targets) kept in step with the server.
-- 866 of the client's 1006 Lua library natives, including all 730 the stock
+- 869 of the client's 1006 Lua library natives, including all 730 the stock
   addons call ([`docs/LUA_NATIVES_TODO.md`](docs/LUA_NATIVES_TODO.md)): among
   them abilities and AMPs, groups and matchmaking, chat, friends, mail,
   guilds, housing, crafting, costumes, challenges, achievements, paths, quests
   and the communicator, NPC dialog and player-to-player trading. Some are
   partial: they may still fail in states that are not modelled yet.
-- Codecs for 952 messages: 662 from the imported wire crate and 290 more
-  generated from newer specs by `tools/gen_wire.py`. 23 specs have no codec
+- Codecs for 956 messages: 662 from the imported wire crate and 294 more
+  generated from newer specs by `tools/gen_wire.py`. 20 specs have no codec
   yet (`gen_wire.py --list-skipped`).
 
 ## Not done yet
 
 - **Interacting with the world.** Clicking a unit only targets it: talking to
-  NPCs, opening objects and looting from the world are not built. Nor are
+  NPCs, opening objects, using vendors and looting from the world are not built. Nor are
   mounting, sitting, dodging and dashing
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
-- **In-game UI.** The addons load and draw, but much of the state behind them
-  only fills in as the server sends it, and some natives are partial.
+- **In-game UI.** Much of the state behind the addons only fills in as the
+  server sends it, and some natives are partial. The minimap has no map yet,
+  the store lists no offers, chat bubbles are not drawn, and some events the
+  addons wait for are never fired.
 - **Character create, delete and rename**, and realm selection.
-- **Most gameplay requests.** 80 of the 386 client→server messages are
-  implemented, and 4 in part
+- **Most gameplay requests.** 163 of the 386 client→server messages are
+  implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound in the world.** Music, zone ambience, the UI's sounds, the units' spells,
-  steps and battle cries play. Voices, reverb and water do not yet.
+- **Sound.** Voices, reverb and underwater ambience.
+- **Spell visuals.** Beams and some kinds of missile.
 - **World detail:**
   - water;
   - terrain normal maps;
   - low-detail distant terrain and fog;
-  - shadows, ground clutter and particles;
-  - the time of day from the server;
+  - shadows, ground clutter and weather;
+  - the sky at the server's time of day (it stays at 06:00);
+  - outlines around the unit under the mouse;
   - swimming;
   - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open
@@ -173,9 +188,9 @@ OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_FAKE_CHARACTERS=1 
 ```
 
 In the world, the game's default key bindings apply: W/A/S/D move, Space
-jumps, dragging with the right mouse button turns the character, dragging with the left looks around it, and the
-wheel zooms. F8 opens
-the dev log and F9 opens the Lua profiler.
+jumps, dragging with the right mouse button turns the character, dragging with the
+left looks around it, and the wheel zooms. F8 opens the dev log and F9 opens the
+Lua profiler.
 
 [`docs/agents/debugging.md`](docs/agents/debugging.md) lists every developer switch:
 - headless screenshots (`OPENSTAR_CAPTURE`);
@@ -193,7 +208,7 @@ the dev log and F9 opens the Lua profiler.
 | `openstar-vfs` | Game data: archives, textures, models, tables and map tiles. |
 | `openstar-tables` | A self-describing `.tbl` reader and writer, with typed readers generated from the tables' headers. |
 | `openstar-nav` | World geometry parsers and a walkable navigation grid with A*. |
-| `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts, telegraphs, spell animations and locomotion. |
+| `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts, telegraphs, spell animations, missiles and locomotion. |
 | `openstar-ui` | The game's window system: form XML, layout, sprites, fonts and text markup, as a list of quads to draw. |
 | `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |
 | `openstar-audio` | The sound engine: sound banks, media decoding, event playback and mixing, and the sound device. |

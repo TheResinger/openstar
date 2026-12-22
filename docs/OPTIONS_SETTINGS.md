@@ -12,9 +12,9 @@ Examples are `sound.volumeMaster`, `video.verticalSync`, `camera.fovY` and `spel
 In Openstar those calls read and write one shared `ConsoleVariables` store (`crates/lua/src/cvars.rs`). Its defaults
 are generated from the client by `tools/gen_cvar_defaults.py`. The pre-game screens, the in-game addons and the
 Options screen all share this one store. The store keeps the client's settings layers and reads and writes the
-real client's settings files (section 1, done). The window and display settings act on the window (step 2,
-done). The rest are stored and saved but nothing acts on them yet: changes are recorded and logged (target `cvars`)
-for the systems still to be wired in.
+real client's settings files (section 1, done). The window and display, field of view and turning, most graphics
+quality, telegraph and sound settings act on the game (section 2). The rest are stored and saved but nothing acts on
+them yet: changes are recorded and logged (target `cvars`) for the systems still to be wired in.
 
 ## What is needed
 
@@ -37,8 +37,7 @@ Everything else depends on this layer. What the binary showed, and where it is b
   byte-identical.
 - **Change notification.** `ConsoleVars::take_changed` lists the variables whose value moved: set from Lua, read
   from a file or dropped with a layer. This is where the client calls a variable's change callback.
-  `LuaHost::follow_settings` drains the list every frame and only logs it for now. Steps 2–5 hang their handlers
-  there.
+  `LuaHost::follow_settings` drains the list every frame, and the settings of section 2 are applied from there.
 - **Ranges.** A number with its clamp flag set keeps to its range whenever it is set or loaded (`camera.fovY` 30–120,
   `video.framerateMax` 15–180). The generator emits the ranges too.
 - **Still open.** Which variables have change callbacks, and so apply at once, is to be read per
@@ -109,17 +108,17 @@ Everything else depends on this layer. What the binary showed, and where it is b
   `RefreshCustomTelegraphColors` has nothing left to do.
 
 - **Sound.** The master, music, effects, UI, voice and ambient volumes, `sound.mute` and `sound.playInBackground`
-  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). So far music, ambience and the UI's sounds play.
+  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). Music, ambience, the UI's sounds and the units' sounds
+  play; voices do not.
 
 The rest of the table is still to do:
 
 
 | Area | Variables | What they would drive |
 |---|---|---|
-| Window and display | `video.fullscreen`, `video.exclusive`, `video.exclusiveDisplayMode`, `video.verticalSync`, `video.framerateMax` | winit's window or fullscreen mode; the swapchain's present mode in `renderer.rs`; a frame limiter; a real resolution list from the monitor's video modes, replacing `display_modes()` |
-| Graphics quality | `lod.viewDistance`, `lod.farFogDistance`, `lod.renderTargetScale`, `lod.textureFilter`, `lod.texLodBias`, `fxaa.enable`, `fxaa.preset`, `ppp.gamma` | the world streaming radius (`world.rs`); fog; render scale; sampler filtering; the post pass (`post.rs`) |
-| Camera | `camera.fovY`, `camera.distanceMax`, `camera.invertMouse`, `camera.shake`, `camera.reorient` | the world camera (`world_camera.rs`) |
-| Movement and mouse look | `player.mouseLookWhile*`, `player.turningSpeedKeyboard`, `player.turningSpeedMouse`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
+| Graphics quality | `lod.farFogDistance`, `fxaa.enable`, `fxaa.preset`, `ppp.cc` | fog and the `_Low` tiles; the post pass (`post.rs`) |
+| Camera | `camera.shake`, `camera.lean` | the world camera (`world_camera.rs`) |
+| Movement and mouse look | `player.mouseLookWhile*`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
 Before wiring up each variable, confirm from the binary what its values mean: units, enum values, ranges. Mark
 anything not confirmed **PROVISIONAL**, as elsewhere.
@@ -133,7 +132,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
   `spell.disableAutoTargeting` need casting and targeting input to match them.
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` have no shadows, ground clutter or particles to control yet.
+  `particle.envParticleScale` have no shadows or ground clutter to control
+  yet, and the particles do not read their scale.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
 Key bindings are separate. The in-game Keybind addon handles them, not the Options addon. `crates/lua/src/keybinding.rs`
@@ -150,5 +150,5 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
    render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
-5. **Sound.** The engine and its volumes are done (section 2); of the world's sounds, music and ambience play. Combat
+5. **Sound.** The engine and its volumes are done (section 2). Combat
    telegraphs and their settings are done too.
