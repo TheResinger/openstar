@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use mlua::{Lua, UserDataMethods, Value, Variadic};
+use mlua::{Lua, MultiValue, UserDataMethods, Value, Variadic};
 use openstar_ui::geom::Rect;
 use openstar_ui::zone_map::{HexState, MapPicture, MapPoint, MAP_SIZE};
 use openstar_ui::WindowId;
@@ -14,8 +14,18 @@ use crate::map_zone::{hex_at, hex_corner, MapZoneRow};
 use crate::unit::{units, Units};
 use crate::window::{self, ui, Wnd};
 
+/// What a zone map keeps besides its window's properties.
+#[derive(Default)]
+pub(crate) struct MapState {
+    picture: Option<Picture>,
+    /// Whether the player does not show (`+0x534` is 0; the constructor sets 1).
+    player_off: bool,
+    /// The player's position the map last followed (`+0x550`).
+    followed: Option<(f32, f32)>,
+}
+
 /// The picture of a zone and what it was made from.
-pub(crate) struct Picture {
+struct Picture {
     zone: u32,
     /// The exploration's version ([`crate::map_zone::ZoneExploration`]).
     explored: u32,
@@ -34,7 +44,23 @@ pub(crate) fn update(lua: &Lua) {
     }
 }
 
+/// Changes what map `id` keeps.
+fn with_state<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MapState) -> R) -> mlua::Result<R> {
+    Ok(f(ui(lua)?.zone_maps.borrow_mut().entry(id).or_default()))
+}
+
+/// The map's frame update (`FUN_14052a8c0`): it follows the player when they moved. **PROVISIONAL**: how far they must
+/// have (`DAT_140c46288`) is not read; any move counts.
+fn follow_player(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
+    let [x, _, z] = u.player_position.get();
+    if u.player().is_none() || with_state(lua, id, |s| s.followed.replace((x, z)) == Some((x, z)))? {
+        return Ok(());
+    }
+    player_indicator(lua, id)
+}
+
 fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
+    follow_player(lua, u, id)?;
     let mode = window::zone_map_int(lua, id, "zone_map_mode", 3)?;
     let view = window::zone_map_view(lua, id)?;
     let (mut picture, mut continent, mut points, mut arrow) = (None, None, Vec::new(), None);
@@ -58,10 +84,11 @@ fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
                 if mode < 3 { (px - pan.0 as i32, py - pan.1 as i32) } else { (px, py) }
             };
             points = shown_points(u, row, *client, to_window);
-            if player_shown(lua, u, row) {
+            // FUN_14052bd40: with `+0x534` set, a player and a continent that holds the world.
+            let shown = u.player().is_some() && u.map_zones().continent_holds(row.continent, world(lua));
+            if shown && with_state(lua, id, |s| !s.player_off)? {
                 let [x, _, z] = u.player_position.get();
-                // FUN_14052bd40 turns the arrow by `2 pi` less the unit's facing (`+0x12c0`), which grows to the
-                // west from north. **PROVISIONAL**: `DAT_140c46348`, doubled, is taken to be pi.
+                // The arrow turns by `2 pi` less the unit's facing (`+0x12c0`), which grows to the west from north.
                 arrow = Some((to_window(x, z), -u.player_yaw.get()));
             }
         }
@@ -89,15 +116,15 @@ fn source_rect(row: &MapZoneRow, dst: [i32; 4], mode: i64, pan: (f32, f32)) -> R
 
 /// The picture of `row` for map `id`, made again when the zone or its exploration changed.
 fn zone_picture(lua: &Lua, u: &Units, id: WindowId, row: &MapZoneRow) -> mlua::Result<Arc<MapPicture>> {
-    let host = ui(lua)?;
     let explored = u.zone_exploration_version(row.id);
-    let mut pictures = host.zone_maps.borrow_mut();
-    if let Some(p) = pictures.get(&id).filter(|p| p.zone == row.id && p.explored == explored) {
-        return Ok(p.picture.clone());
-    }
-    let picture = Arc::new(make_picture(u, row));
-    pictures.insert(id, Picture { zone: row.id, explored, picture: picture.clone() });
-    Ok(picture)
+    with_state(lua, id, |s| {
+        if let Some(p) = s.picture.as_ref().filter(|p| p.zone == row.id && p.explored == explored) {
+            return p.picture.clone();
+        }
+        let picture = Arc::new(make_picture(u, row));
+        s.picture = Some(Picture { zone: row.id, explored, picture: picture.clone() });
+        picture
+    })
 }
 
 /// The art and the hexes of `row`: `FUN_14052d5c0` for the cells, the constants of `FUN_14052db00` for where the
@@ -148,13 +175,33 @@ fn shown_points(
         .collect()
 }
 
-/// `+0x534`: whether the player shows on the map of `row`. **PROVISIONAL**: `FUN_140529ff0`, which sets it, is not
-/// read; taken as the zone being joined to the player's world with the player in its bounds. The paint also asks
-/// whether the zone's continent holds that world.
-fn player_shown(lua: &Lua, u: &Units, row: &MapZoneRow) -> bool {
-    let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
-    let [x, _, z] = u.player_position.get();
-    row.worlds.contains(&world) && row.holds(hex_at(x, z))
+/// The world the player is in.
+fn world(lua: &Lua) -> u32 {
+    crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get())
+}
+
+/// `FUN_140529ff0`: whether the player shows (`+0x534`): on a map without a zone, else with a player, and over a
+/// zone with a parent only while they are in that very zone. **PROVISIONAL**: `FUN_14052b8d0`, which finds the zone
+/// they are in, is not read; taken as `GetCurrentZoneMap`'s search. The other rules for a player inside a building
+/// are not modelled, as whether one is inside is not known.
+fn player_shown(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<bool> {
+    let Some(row) = window::zone_map_row(lua, id)? else { return Ok(true) };
+    if u.player().is_none() {
+        return Ok(false);
+    }
+    Ok(row.parent == 0 || u.current_map_zone(world(lua), None).is_some_and(|z| z.id == row.id))
+}
+
+/// Sets `+0x534` again, as `SetZone`, `SetDisplayMode` and the frame update do; a change fires
+/// `ZoneMapPlayerIndicatorUpdated` with the new value.
+pub(crate) fn player_indicator(lua: &Lua, id: WindowId) -> mlua::Result<()> {
+    let Some(u) = units(lua) else { return Ok(()) };
+    let on = player_shown(lua, &u, id)?;
+    if with_state(lua, id, |s| std::mem::replace(&mut s.player_off, !on) == on)? {
+        let args = MultiValue::from_vec(vec![Value::Boolean(on)]);
+        crate::host::host(lua).fire(lua, "ZoneMapPlayerIndicatorUpdated", &args);
+    }
+    Ok(())
 }
 
 /// Adds the natives of this module to the `ZoneMapWindow` class.
@@ -173,38 +220,37 @@ pub(crate) fn add_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetPlayerArrowSprite", |lua, this, sprite: Option<String>| {
         set(lua, this.0, |m| m.arrow_sprite = sprite.unwrap_or_default())
     });
-    // **PROVISIONAL**: none of the natives below is read. What they answer is taken from their names and from what the
-    // stock ZoneMap addon does with it.
-    //
-    // 0x14052f370: the zone's table, as `GetContinentZoneInfo` lists it; the loaded zone's without an id.
+    // FUN_14052f370: the zone's table, as `GetContinentZoneInfo` lists it; the loaded zone's without an id or with a
+    // negative one.
     m.add_method("GetZoneInfo", |lua, this, args: Variadic<Value>| {
         let id = match args.first() {
-            None | Some(Value::Nil) => window::zone_map_int(lua, this.0, "zone_map_zone", 0)?,
+            None | Some(Value::Nil) => -1,
             v => window::int_arg(v).into(),
         };
-        crate::map_zone::zone_info(lua, id as u32)
+        let id = if id < 0 { window::zone_map_int(lua, this.0, "zone_map_zone", 0)? } else { id };
+        Ok(maybe(crate::map_zone::zone_info(lua, id as u32)?))
     });
-    // 0x14052f4e0: the zones whose parent the given one is.
+    // FUN_14052f4e0: the zones whose parent the given one is.
     m.add_method("GetAllSubZoneInfo", |lua, _this, args: Variadic<Value>| {
-        crate::map_zone::sub_zone_tables(lua, window::int_arg(args.first()) as u32)
+        Ok(maybe(crate::map_zone::sub_zone_tables(lua, window::int_arg(args.first()) as u32)?))
     });
-    // 0x14052fc40: `{ id, strName, bCanDisplay }`, nil for an unknown continent.
+    // FUN_14052fc40.
     m.add_method("GetContinentInfo", |lua, _this, args: Variadic<Value>| {
         crate::map_zone::continent_info(lua, window::int_arg(args.first()) as u32)
     });
-    // 0x140530160: whether the zone's map is larger than the window. The addon goes to the Scaled mode without it,
-    // "if the map now fits".
+    // FUN_140530160: with a zone loaded, whether its art, 2048 pixels square or twice that in the SuperPanning mode, is
+    // wider or higher than the client rect.
     m.add_method("CanZoomZone", |lua, this, _args: Variadic<Value>| {
-        Ok(window::zone_map_view(lua, this.0)?.is_some_and(|(row, [l, t, r, b])| {
-            let (w, h) = window::zone_map_size(&row);
-            w > r - l || h > b - t
-        }))
+        let size = if window::zone_map_int(lua, this.0, "zone_map_mode", 3)? == 1 { 4096 } else { 2048 };
+        Ok(window::zone_map_view(lua, this.0)?.is_some_and(|(_, [l, t, r, b])| size > r - l || size > b - t))
     });
-    // 0x14052ec80: `+0x534`.
-    m.add_method("IsShowPlayerOn", |lua, this, _args: Variadic<Value>| {
-        let Some((row, _)) = window::zone_map_view(lua, this.0)? else { return Ok(false) };
-        Ok(units(lua).is_some_and(|u| player_shown(lua, &u, &row)))
-    });
+    // FUN_14052ec80: `+0x534`.
+    m.add_method("IsShowPlayerOn", |lua, this, _args: Variadic<Value>| with_state(lua, this.0, |s| !s.player_off));
+}
+
+/// A native's result: the table, or nothing at all.
+fn maybe(t: Option<mlua::Table>) -> MultiValue {
+    t.map(Value::Table).into_iter().collect()
 }
 
 /// Changes a zone map's data; nothing for another window.

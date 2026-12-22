@@ -653,7 +653,7 @@ fn stage(units: Units, f: impl FnOnce(Units) -> Units) -> Units {
 fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::map_zone::MapZones {
     use openstar_lua::map_zone::{MapContinentRow, MapZonePoi, MapZoneRow, MapZones};
     let Some(t) = table(fs, MAP_ZONE) else { return MapZones::default() };
-    let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, flags, reward]) = columns(
+    let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, flags, reward, visibility]) = columns(
         &t,
         MAP_ZONE,
         [
@@ -669,6 +669,7 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             "worldZoneId",
             "flags",
             "rewardTrackId",
+            "prerequisiteIdVisibility",
         ],
     ) else {
         return MapZones::default();
@@ -686,6 +687,7 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
                 world_zone: t.u32(r, world_zone),
                 flags: t.u32(r, flags),
                 reward_track: t.u32(r, reward),
+                visibility: t.u32(r, visibility),
                 ..MapZoneRow::default()
             };
             (row.id, row)
@@ -733,11 +735,16 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
         .and_then(|c| {
             let cols = ["ID", "localizedTextIdName", "imagePath", "imageWidth", "imageHeight", "flags"];
             let [cid, name, image, width, height, flags] = columns(&c, MAP_CONTINENT, cols)?;
+            let cols = ["imageOffsetX", "imageOffsetY", "hexMinX", "hexMinY", "hexLimX", "hexLimY"];
+            let [off_x, off_y, min_x, min_y, lim_x, lim_y] = columns(&c, MAP_CONTINENT, cols)?;
             let row = |r| MapContinentRow {
                 id: c.u32(r, cid),
                 name: text(c.u32(r, name)),
                 image: c.str(r, image),
                 image_size: (c.u32(r, width) as i32, c.u32(r, height) as i32),
+                image_offset: (c.u32(r, off_x) as i32, c.u32(r, off_y) as i32),
+                hex_min: (c.u32(r, min_x) as i32, c.u32(r, min_y) as i32),
+                hex_lim: (c.u32(r, lim_x) as i32, c.u32(r, lim_y) as i32),
                 flags: c.u32(r, flags),
             };
             Some((0..c.row_count).map(row).collect())

@@ -31,6 +31,7 @@ use crate::stored::Stored;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use mlua::{
     Function, IntoLua, Lua, MetaMethod, MultiValue, Table, UserData,
@@ -87,8 +88,8 @@ pub struct UiHost {
     pub(crate) bags: RefCell<HashMap<WindowId, crate::bag_window::BagState>>,
     /// The item (its guid) each BagWindow last made a tooltip for.
     pub(crate) tooltip_items: RefCell<HashMap<WindowId, u64>>,
-    /// The picture each ZoneMapWindow last made ([`crate::zone_map`]).
-    pub(crate) zone_maps: RefCell<HashMap<WindowId, crate::zone_map::Picture>>,
+    /// What each ZoneMapWindow keeps ([`crate::zone_map`]).
+    pub(crate) zone_maps: RefCell<HashMap<WindowId, crate::zone_map::MapState>>,
 }
 
 impl UiHost {
@@ -3355,13 +3356,14 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetDisplayMode", |lua, this, ()| {
         Ok(if is_zone_map(lua, this.0)? { zone_map_int(lua, this.0, "zone_map_mode", 3)? } else { 3 })
     });
-    // FUN_140530dd0: the argument (0 when not a number) held to the maximum, then to the minimum. **PROVISIONAL**:
-    // `ZoneMapPlayerIndicatorUpdated`, fired when the player indicator (`FUN_140529ff0`, `+0x534`) changes, is not.
+    // FUN_140530dd0: the argument (0 when not a number) held to the maximum, then to the minimum. The player
+    // indicator (`FUN_140529ff0`, `+0x534`) is worked out again.
     m.add_method("SetDisplayMode", |lua, this, args: Variadic<Value>| {
         if is_zone_map(lua, this.0)? {
             let n = int_arg(args.first()).min(zone_map_int(lua, this.0, "zone_map_max", 5)? as i32);
             let n = n.max(zone_map_int(lua, this.0, "zone_map_min", 1)? as i32);
             set_prop(lua, this.0, "zone_map_mode", Value::Integer(n.into()))?;
+            crate::zone_map::player_indicator(lua, this.0)?;
         }
         Ok(())
     });
@@ -3437,7 +3439,7 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         } else {
             set_prop(lua, this.0, "zone_map_zone", Value::Nil)?;
         }
-        Ok(())
+        crate::zone_map::player_indicator(lua, this.0)
     });
     // FUN_140531360: `{ x, y = 0, z }` of the point (two integers, 0 when not numbers) through FUN_14052af60; nil
     // for a window that is not a zone map. With no zone loaded (and, in the Continent mode, no continent) the point
@@ -3617,15 +3619,18 @@ fn zone_map_clamp_pan(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode:
     (if 0.0 <= x { x } else { 0.0 }, if 0.0 <= y { y } else { 0.0 })
 }
 
-/// The loaded zone's row and the window's client rect, when both are known.
-pub(crate) fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zone::MapZoneRow, [i32; 4])>> {
+/// The loaded zone's row.
+pub(crate) fn zone_map_row(lua: &Lua, id: WindowId) -> mlua::Result<Option<Arc<crate::map_zone::MapZoneRow>>> {
     let zone = match get_prop(lua, id, "zone_map_zone")? {
         Value::Integer(z) => u32::try_from(z).ok(),
         _ => None,
     };
-    let Some(row) = zone.and_then(|z| crate::unit::units(lua).and_then(|u| u.map_zones().get(z).cloned())) else {
-        return Ok(None);
-    };
+    Ok(zone.and_then(|z| crate::unit::units(lua).and_then(|u| u.map_zones().get(z).cloned())))
+}
+
+/// The loaded zone's row and the window's client rect, when both are known.
+pub(crate) fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(Arc<crate::map_zone::MapZoneRow>, [i32; 4])>> {
+    let Some(row) = zone_map_row(lua, id)? else { return Ok(None) };
     let client = laid_out(lua, id, |_, w| {
         [w.client.left - w.rect.left, w.client.top - w.rect.top, w.client.right - w.rect.left, w.client.bottom - w.rect.top]
             .map(|v| v as i32)

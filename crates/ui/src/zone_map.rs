@@ -20,9 +20,10 @@ use crate::tree::{TextFlags, Window, WindowId, WindowTree};
 pub const MAP_SIZE: f32 = 2048.0;
 /// What a label's box is wider than its text (`FUN_14052bd40`), and higher than its line.
 const LABEL_MARGIN: (f32, f32) = (40.0, 15.0);
-/// The label box's sprite (`+0x438`). **PROVISIONAL**: the constructor that sets it is not read; the stock sheets have
-/// one sprite of that name, and it is what the client's labels show.
+/// The label box's sprite (`+0x438`, from the constructor `FUN_140528bd0`).
 pub const LABEL_BACKER: &str = "sprMap_LabelBacker";
+/// The player's sprite (`+0x408`) from the constructor.
+const PLAYER_ARROW: &str = "sprMap_PlayerArrow";
 
 /// A hex of the map: in the bounds but not in the zone, in it and unexplored, or explored (`FUN_14052d5c0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,7 +110,7 @@ pub struct ZoneMapData {
 
 impl ZoneMapData {
     pub fn new() -> ZoneMapData {
-        ZoneMapData { label_color: Color::WHITE, ..Default::default() }
+        ZoneMapData { label_color: Color::WHITE, arrow_sprite: PLAYER_ARROW.into(), ..Default::default() }
     }
 
     /// The paint (`FUN_14052bd40`), `t` seconds into the sprites' animation.

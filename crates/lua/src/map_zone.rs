@@ -61,6 +61,7 @@
 //! of a world's zones in the shared index (taken as `ID` order).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -79,7 +80,7 @@ const CELL_H: f32 = 55.425_625;
 const WORLD_MIN: f32 = -32768.0;
 /// `MapZone.tbl` `flags` bit 2: a tutorial zone (`FUN_140703ce0`).
 pub const FLAG_TUTORIAL: u32 = 0x4;
-/// `MapZone.tbl` `flags` bit 1: left out of the subzone lists. **PROVISIONAL**, see [`sub_zone_tables`].
+/// `MapZone.tbl` `flags` bit 1: left out of the subzone lists (`FUN_14052f4e0`).
 const FLAG_UNLISTED: u32 = 0x2;
 /// A bound on the `WorldZone` parent walk; the client's has none.
 const MAX_ZONE_DEPTH: usize = 64;
@@ -107,6 +108,8 @@ pub struct MapZoneRow {
     pub flags: u32,
     /// `rewardTrackId`.
     pub reward_track: u32,
+    /// `prerequisiteIdVisibility` (slot `0x48`), 0 for none.
+    pub visibility: u32,
     /// The `MapZoneWorldJoin.tbl` worlds, in the join table's order.
     pub worlds: Vec<u32>,
     /// `MapZoneHex.tbl` `flags` by (`pos0`, `pos1`).
@@ -136,6 +139,11 @@ pub struct MapContinentRow {
     pub image: String,
     /// `imageWidth`, `imageHeight`.
     pub image_size: (i32, i32),
+    /// `imageOffsetX`, `imageOffsetY`: where the continent's hexes start on its art.
+    pub image_offset: (i32, i32),
+    /// `hexMinX`, `hexMinY` and `hexLimX`, `hexLimY` (inclusive).
+    pub hex_min: (i32, i32),
+    pub hex_lim: (i32, i32),
     pub flags: u32,
 }
 
@@ -174,7 +182,7 @@ impl MapZoneRow {
 #[derive(Debug, Clone, Default)]
 pub struct MapZones {
     /// The zones in `ID` order.
-    zones: Vec<MapZoneRow>,
+    zones: Vec<Arc<MapZoneRow>>,
     /// `MapContinent.tbl` `flags` by `ID`.
     continents: HashMap<u32, u32>,
     /// `World.tbl` `type` by `ID`.
@@ -202,6 +210,7 @@ impl MapZones {
     /// The tables: zones (any order), continents' `flags` and worlds' `type`.
     pub fn new(mut zones: Vec<MapZoneRow>, continents: HashMap<u32, u32>, world_types: HashMap<u32, u32>) -> MapZones {
         zones.sort_by_key(|z| z.id);
+        let zones = zones.into_iter().map(Arc::new).collect();
         MapZones { zones, continents, world_types, completion: Vec::new(), continent_rows: Vec::new() }
     }
 
@@ -214,7 +223,7 @@ impl MapZones {
     }
 
     /// `FUN_140448420`: the zone with `id`.
-    pub fn get(&self, id: u32) -> Option<&MapZoneRow> {
+    pub fn get(&self, id: u32) -> Option<&Arc<MapZoneRow>> {
         self.zones.binary_search_by_key(&id, |z| z.id).ok().map(|i| &self.zones[i])
     }
 
@@ -224,7 +233,17 @@ impl MapZones {
     }
 
     fn children(&self, parent: u32) -> impl Iterator<Item = &MapZoneRow> {
-        self.zones.iter().filter(move |z| z.parent == parent)
+        self.rows().filter(move |z| z.parent == parent)
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &MapZoneRow> {
+        self.zones.iter().map(|z| &**z)
+    }
+
+    /// Whether the continent holds `world` (slot `0x40`). **PROVISIONAL**: that slot is not read; taken as one of the
+    /// continent's zones being joined to the world.
+    pub(crate) fn continent_holds(&self, continent: u32, world: u32) -> bool {
+        self.rows().any(|z| z.continent == continent && z.worlds.contains(&world))
     }
 
     /// The first child of `zone` that takes the hex (module docs, step 2).
@@ -254,7 +273,7 @@ impl MapZones {
         let mut best: Option<&MapZoneRow> = None;
         let mut best_distance = u32::MAX;
         let mut candidates: Vec<&MapZoneRow> = Vec::new();
-        for zone in self.zones.iter().filter(|z| z.worlds.contains(&world)) {
+        for zone in self.rows().filter(|z| z.worlds.contains(&world)) {
             let mut z = zone;
             if z.holds(hex) {
                 if z.parent == 0 {
@@ -311,7 +330,7 @@ impl MapZones {
     /// continent whether it holds the current world (slot `0x40`), but `FUN_14052ed60` refuses each of its zones.
     pub fn continent_zones(&self, continent: u32) -> impl Iterator<Item = &MapZoneRow> {
         let listed = self.continents.get(&continent).is_some_and(|f| f & 1 == 0 && f & 4 != 0);
-        self.zones.iter().filter(move |z| listed && z.continent == continent)
+        self.rows().filter(move |z| listed && z.continent == continent)
     }
 
     /// Whether `FUN_14052ed60` builds a table for the zone: its continent exists with `flags` bit 0 clear.
@@ -587,37 +606,40 @@ pub(crate) fn continent_zone_tables(lua: &Lua, continent: u32) -> mlua::Result<T
     Ok(out)
 }
 
-/// `ZoneMapWindow:GetZoneInfo`: a zone's table, nil when `continent_zone_tables` would leave it out for its continent.
-pub(crate) fn zone_info(lua: &Lua, id: u32) -> mlua::Result<Value> {
-    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+/// `ZoneMapWindow:GetZoneInfo` (`FUN_14052f370`): a zone's table, nothing for an unknown one or one that has none (§4).
+pub(crate) fn zone_info(lua: &Lua, id: u32) -> mlua::Result<Option<Table>> {
+    let Some(u) = units(lua) else { return Ok(None) };
     let zones = u.map_zones();
-    zones.get(id).filter(|z| zones.shown(z)).map_or(Ok(Value::Nil), |z| zone_table(lua, zones, z).map(Value::Table))
+    zones.get(id).filter(|z| zones.shown(z)).map(|z| zone_table(lua, zones, z)).transpose()
 }
 
-/// `ZoneMapWindow:GetAllSubZoneInfo`: a sequence of the tables of the zones whose parent `zone` is, without those with
-/// `flags` bit 1. **PROVISIONAL**: the bit is read off the data and the stock addons. All but six of the zones with a
-/// parent have it; the client shows no subzone list over Northern Wilds, whose two have it, and TaxiMap takes a zone
-/// with subzones for Farside, three of whose lack it.
-pub(crate) fn sub_zone_tables(lua: &Lua, zone: u32) -> mlua::Result<Table> {
-    let out = lua.create_table()?;
-    if let Some(u) = units(lua).filter(|_| zone != 0) {
-        let zones = u.map_zones();
-        for z in zones.children(zone).filter(|z| z.flags & FLAG_UNLISTED == 0 && zones.shown(z)) {
-            out.raw_push(zone_table(lua, zones, z)?)?;
-        }
+/// `ZoneMapWindow:GetAllSubZoneInfo` (`FUN_14052f4e0`): a sequence of the tables of the zones whose parent `zone` is,
+/// without those with `flags` bit 1 and those whose `prerequisiteIdVisibility` the player does not meet. Nothing for an
+/// unknown zone, or one with a parent itself. A prerequisite that cannot be checked here counts as not met.
+pub(crate) fn sub_zone_tables(lua: &Lua, zone: u32) -> mlua::Result<Option<Table>> {
+    let Some(u) = units(lua) else { return Ok(None) };
+    let zones = u.map_zones();
+    if zones.get(zone).is_none_or(|z| z.parent != 0) {
+        return Ok(None);
     }
-    Ok(out)
+    let met = |id: u32| id == 0 || u.check_prerequisite(u.player().unwrap_or(0), id) == Some(true);
+    let out = lua.create_table()?;
+    for z in zones.children(zone).filter(|z| z.flags & FLAG_UNLISTED == 0 && met(z.visibility) && zones.shown(z)) {
+        out.raw_push(zone_table(lua, zones, z)?)?;
+    }
+    Ok(Some(out))
 }
 
-/// `ZoneMapWindow:GetContinentInfo`: `{ id, strName, bCanDisplay }`, nil for an unknown continent.
-pub(crate) fn continent_info(lua: &Lua, id: u32) -> mlua::Result<Value> {
-    let Some(u) = units(lua) else { return Ok(Value::Nil) };
-    let Some(c) = u.map_zones().continent(id) else { return Ok(Value::Nil) };
+/// `ZoneMapWindow:GetContinentInfo` (`FUN_14052fc40`): `{ id, strName, bCanDisplay }`, `bCanDisplay` being `flags` bit
+/// 2; an empty table for an unknown continent.
+pub(crate) fn continent_info(lua: &Lua, id: u32) -> mlua::Result<Table> {
     let t = lua.create_table()?;
+    let Some(u) = units(lua) else { return Ok(t) };
+    let Some(c) = u.map_zones().continent(id) else { return Ok(t) };
     t.set("id", c.id)?;
     t.set("strName", c.name.as_str())?;
     t.set("bCanDisplay", c.flags & 4 != 0)?;
-    Ok(Value::Table(t))
+    Ok(t)
 }
 
 /// Adds `GetCurrentZoneMap`, `GetZoneMap`, `GetZoneExplorationPercent`, `IsInLocation` and the zone completion

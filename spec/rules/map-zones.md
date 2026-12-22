@@ -175,11 +175,10 @@ has bit 0 set. Otherwise the native returns a table `[code]`:
 | `parentZoneId` | `mapZoneIdParent` |
 | `rtZoneRewardTrack` | when `FUN_140449570` gives a reward track: the zone's `rewardTrackId`, or the first non-zero one up its `mapZoneIdParent` chain, pushed as a `RewardTrack` object by `FUN_1406b9790` |
 
-`FUN_14044a3b0` subtracts `DAT_140c77768` / `DAT_140c7776c` from the limit hex of the bounds, `hexLim + 1`. Both are
-zero in the file and nothing found so far writes them `[code]`, but they must be 1 when the game runs: the zone map
-fits these edges to its window ([zone-map-window.md](zone-map-window.md) §2), and in a screenshot of the client over
-Northern Wilds the hexes, their outline and the art all lie to the pixel where they do with 1, and not with 0
-`[capture]`. What sets them is not found.
+`FUN_14044a3b0` subtracts `DAT_140c77768` / `DAT_140c7776c` from the limit hex of the bounds, `hexLim + 1`. Both are 1:
+their only stores are at `0x1401a351e` and `0x1401a355b` `[code]`. A screenshot of the client's zone map over Northern
+Wilds, which fits these edges to its window ([zone-map-window.md](zone-map-window.md) §2), agrees to the pixel
+`[capture]`.
 
 ## 5. IsTutorialZone
 

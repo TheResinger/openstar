@@ -238,11 +238,13 @@ impl Drawn {
             image: "East".into(),
             image_size: (1000, 500),
             flags: 4,
+            ..Default::default()
         }];
         let units = Rc::new(Units::new(Formulas::from_rows([])).with_map_zones(zones));
         let (x, z) = middle((1, 1));
         units.set_player_position([x, 0.0, z]);
         units.set_player_yaw(0.5);
+        units.set_player(Some(1));
         let mut rt = LuaRuntime::new().unwrap();
         rt.attach_units(Rc::clone(&units));
         let info = Rc::new(GameInfo::default());
@@ -322,12 +324,26 @@ fn points_of_interest_show_on_explored_hexes() {
 }
 
 #[test]
-fn the_player_shows_on_the_maps_of_its_world() {
+fn the_player_shows_on_zones_without_a_parent_and_on_the_one_they_are_in() {
     let d = Drawn::new();
-    assert_eq!(eval(&d.rt, "return M:IsShowPlayerOn()"), "MultiValue([Boolean(true)])");
+    d.rt.exec("Test", "e.lua", br#"
+        E = {}
+        Apollo.RegisterEventHandler("ZoneMapPlayerIndicatorUpdated", "On", {On = function(_, b) E[#E + 1] = tostring(b) end})
+    "#).unwrap();
+    let on = "return M:IsShowPlayerOn(), table.concat(E, ' ')";
+    // Wherever the player stands.
     d.units.set_player_position([0.0; 3]);
-    assert_eq!(eval(&d.rt, "return M:IsShowPlayerOn()"), "MultiValue([Boolean(false)])");
+    assert!(d.frame().arrow.is_some());
+    assert_eq!(eval(&d.rt, on), r#"MultiValue([Boolean(true), String("")])"#);
+    d.rt.eval("t", "M:SetZone(9)").unwrap();
+    assert_eq!(eval(&d.rt, on), r#"MultiValue([Boolean(false), String("false")])"#);
     assert_eq!(d.frame().arrow, None);
+    d.rt.eval("t", "M:SetZone(7) M:SetDisplayMode(2)").unwrap();
+    assert_eq!(eval(&d.rt, on), r#"MultiValue([Boolean(true), String("false true")])"#);
+    // Not without a player.
+    d.units.set_player(None);
+    d.rt.eval("t", "M:SetDisplayMode(3)").unwrap();
+    assert_eq!(eval(&d.rt, on), r#"MultiValue([Boolean(false), String("false true false")])"#);
 }
 
 #[test]
@@ -348,8 +364,14 @@ fn the_map_answers_what_its_zones_are() {
     let d = Drawn::new();
     assert_eq!(
         eval(&d.rt, "local z, c, s = M:GetZoneInfo(), M:GetContinentInfo(6), M:GetAllSubZoneInfo(7) \
-            return z.strName, c.strName, c.bCanDisplay, M:GetContinentInfo(5), #s, s[1].id, M:CanZoomZone()"),
+            return z.strName, c.strName, c.bCanDisplay, next(M:GetContinentInfo(5)), #s, s[1].id, M:CanZoomZone()"),
         "MultiValue([String(\"Wilds\"), String(\"Alizar\"), Boolean(true), Nil, Integer(1), Integer(9), Boolean(true)])"
+    );
+    // A negative id is the loaded zone's; an unknown zone, and the subzones of one that is a subzone, give nothing.
+    assert_eq!(
+        eval(&d.rt, "return M:GetZoneInfo(-1).id, select('#', M:GetZoneInfo(99)), select('#', M:GetAllSubZoneInfo(9)), \
+            select('#', M:GetAllSubZoneInfo(99)), W:FindChild('Other'):CanZoomZone()"),
+        "MultiValue([Integer(7), Integer(0), Integer(0), Integer(0), Boolean(false)])"
     );
 }
 
