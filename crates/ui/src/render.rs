@@ -39,7 +39,7 @@ use crate::geom::Rect;
 use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
-use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
+use crate::sprite::{pieces, ButtonState, STATE_NAMES};
 use crate::tree::{anchor_rect, ButtonData, CashData, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
@@ -477,21 +477,20 @@ fn draw_sprite_at(
         }
         return;
     }
-    let (x, y, texture, frame_color, stretchy) = match state.filter(|_| sprite.button.is_some()) {
+    let (x, y, texture, frame_color, stretchy, flip) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
             let f = &sprite.frames[0];
-            (x, y, f.texture.clone(), f.start_color, f.stretchy)
+            (x, y, f.texture.clone(), f.start_color, f.stretchy, f.flip)
         }
         None => {
             let Some((f, progress)) = sprite.frame_progress(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.color_at(progress), f.stretchy)
+            (f.x, f.y, f.texture.clone(), f.color_at(progress), f.stretchy, f.flip)
         }
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
-    for (d, piece) in slice(&x, &y, dst, hollow) {
-        let (src, tile) = piece_source(piece, d, stretchy);
+    for (d, src, tile) in pieces(&x, &y, dst, hollow, stretchy, flip) {
         out.push_clipped(
             Quad {
                 dst: d,
@@ -1314,6 +1313,36 @@ mod tests {
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
         (tree, p, list)
+    }
+
+    // The pieces of a mirrored frame change places and are mirrored themselves.
+    #[test]
+    fn flipped_frames_are_drawn_mirrored() {
+        let mut res = UiResources::empty();
+        let axes = r#"x0="0" x1="4" x2="10" x3="10" x4="10" x5="30" y0="5" y1="5" y2="5" y3="5" y4="5" y5="15" Stretchy="1""#;
+        let sheet = format!(
+            r#"<Sprites><Sprite Name="X"><Frame Texture="a.tga" {axes} FlipX="1"/></Sprite>
+            <Sprite Name="Y"><Frame Texture="a.tga" {axes} FlipY="1"/></Sprite></Sprites>"#
+        );
+        res.sprites.load_sheet("S", &sheet, &res.colors.clone()).unwrap();
+        let draw = |name: &str| {
+            let mut list = DrawList::default();
+            let screen = Rect::new(0.0, 0.0, 500.0, 500.0);
+            draw_sprite(&res, name, Rect::new(0.0, 0.0, 100.0, 10.0), Color::WHITE, 1.0, 0.0, None, &screen, &mut list);
+            list.quads.iter().map(|q| (q.dst, q.src)).collect::<Vec<_>>()
+        };
+        let r = Rect::new;
+        let plain = [(r(0.0, 0.0, 4.0, 10.0), 0.0, 4.0), (r(4.0, 0.0, 80.0, 10.0), 4.0, 10.0), (r(80.0, 0.0, 100.0, 10.0), 10.0, 30.0)];
+        let upside_down: Vec<_> = plain.iter().map(|&(d, l, x)| (d, r(l, 15.0, x, 5.0))).collect();
+        assert_eq!(draw("Y"), upside_down);
+        assert_eq!(
+            draw("X"),
+            [
+                (r(0.0, 0.0, 20.0, 10.0), r(30.0, 5.0, 10.0, 15.0)),
+                (r(20.0, 0.0, 96.0, 10.0), r(10.0, 5.0, 4.0, 15.0)),
+                (r(96.0, 0.0, 100.0, 10.0), r(4.0, 5.0, 0.0, 15.0)),
+            ]
+        );
     }
 
     #[test]

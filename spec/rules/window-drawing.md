@@ -36,7 +36,10 @@ The frame fields it reads:
 | `+0x58` / `+0x5c` | colours at the start and end |
 | `+0x60` | move between two anchored rects (`+0x70`, `+0xd0`) over the frame |
 
-Openstar does not act on the flips, the rotation or the anchored rects yet (3, 2 and 51 of the 8278 stock frames).
+With a flip the segments keep their sizes but lie in the opposite order, and the flags also go to the renderer's `+0xe8`
+with each piece, which mirrors its texels `[code]`; so the whole sprite is mirrored. Openstar does the same
+(`crates/ui/src/sprite.rs`, `pieces`). It does not act on the rotation or the anchored rects yet (2 and 51 of the 8278
+stock frames).
 
 ## 2. Stretching and tiling
 

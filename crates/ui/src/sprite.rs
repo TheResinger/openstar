@@ -62,6 +62,8 @@ pub struct Frame {
     /// `Stretchy="1"`: the pieces are scaled into their places; otherwise they repeat ([`piece_source`]).
     pub stretchy: bool,
     pub hotspot: (f32, f32),
+    /// `FlipX="1"` / `FlipY="1"`: drawn mirrored left to right / top to bottom (`+0x3a` / `+0x39`).
+    pub flip: (bool, bool),
     /// Seconds.
     pub duration: f32,
     pub start_color: Color,
@@ -253,6 +255,36 @@ pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rec
     let src = Rect::new(piece.left, piece.top, piece.left + dst.width(), piece.top + dst.height());
     let repeats = src.right > piece.right || src.bottom > piece.bottom;
     (src, repeats.then_some(piece))
+}
+
+/// The pieces of a cell drawn into `dst`: each one's place, its source rect and the tile it repeats in ([`slice`],
+/// [`piece_source`]). With `flip` the columns / rows are taken in reverse order and each piece is mirrored, its source
+/// running from right to left / bottom to top (FUN_140100010, frame `+0x3a` / `+0x39`).
+pub fn pieces(
+    x: &[f32; 6],
+    y: &[f32; 6],
+    dst: Rect,
+    hollow: bool,
+    stretchy: bool,
+    (flip_x, flip_y): (bool, bool),
+) -> Vec<(Rect, Rect, Option<Rect>)> {
+    // A mirrored axis is the negated one, whose segments run the other way.
+    let axis = |a: &[f32; 6], flip: bool| if flip { std::array::from_fn(|i| -a[5 - i]) } else { *a };
+    let back = |r: Rect| {
+        let (l, r2) = if flip_x { (-r.left, -r.right) } else { (r.left, r.right) };
+        let (t, b) = if flip_y { (-r.top, -r.bottom) } else { (r.top, r.bottom) };
+        Rect::new(l, t, r2, b)
+    };
+    slice(&axis(x, flip_x), &axis(y, flip_y), dst, hollow)
+        .into_iter()
+        .map(|(d, piece)| {
+            let (src, tile) = piece_source(piece, d, stretchy);
+            let tile = tile.map(back).map(|t| {
+                Rect::new(t.left.min(t.right), t.top.min(t.bottom), t.left.max(t.right), t.top.max(t.bottom))
+            });
+            (d, back(src), tile)
+        })
+        .collect()
 }
 
 /// All loaded sheets.
@@ -453,6 +485,7 @@ impl SpriteLibrary {
                     y: [0.0, 0.0, h, h, h, h],
                     stretchy: true,
                     hotspot: folder.hotspot,
+                    flip: (false, false),
                     duration: 1.0,
                     start_color: Color::WHITE,
                     end_color: Color::WHITE,
@@ -596,13 +629,15 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(d)
     };
+    let flag = |attr: &str| node.attribute(attr).is_some_and(|v| v.trim() == "1");
     Some(Frame {
         texture: texture_path(texture).into(),
         x: coord('x'),
         y: coord('y'),
         // Absent on every frame that tiles: the sheets only ever write "1".
-        stretchy: node.attribute("Stretchy").is_some_and(|v| v.trim() == "1"),
+        stretchy: flag("Stretchy"),
         hotspot: (num("HotspotX", 0.0), num("HotspotY", 0.0)),
+        flip: (flag("FlipX"), flag("FlipY")),
         duration: num("Duration", 1.0),
         start_color: color("StartColor"),
         end_color: color("EndColor"),
