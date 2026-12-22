@@ -158,13 +158,14 @@ $$\text{match}(\text{wl2}) \iff \bigl(\text{wl2.worldId} == \text{world->GetWorl
 |---|---|---|
 | `FUN_1403f7e50` | `0x1403f7f26` | Closest matching location from an array of `WorldLocation2` IDs (`Challenge`, `PublicEventObjective`, `QuestObjective.worldLocationsIdIndicator0..3`, `CityDirection`) `[code]`. |
 | `FUN_1403f8070` | `0x1403f8136` | Enumerates all matching `WorldLocation2` points in the current world/phase for zone-map & minimap overlays `[code]`. |
-| `FUN_1403f8270` | `0x1403f82c6` | Single `WorldLocation2` validity test (`PathMission` via `FUN_14056c3ec`, `Quest2` receiver/giver fallback) `[code]`. |
-| `FUN_14068a500` | `0x14068a778` | `QuestDirectionEntry.tbl` (`worldLocation2Id` / `worldLocation2IdInactive`) -> `Quest:GetMapRegions` & `Quest:ShowHintArrow` `[code]`. |
+| `FUN_1403f8270` | `0x1403f82c6` | Single `WorldLocation2` validity test (`PathMission` via `FUN_14056c3ec`, `Quest2` receiver/giver fallback, each location of `Quest:GetMapRegions` `FUN_140669350`) `[code]`. |
+| `FUN_14068a500` | `0x14068a778` | `QuestDirectionEntry.tbl` (`worldLocation2Id` / `worldLocation2IdInactive`) -> `PublicEvent:GetMapRegions`, which this function is, & `Quest:ShowHintArrow` `[code]`. |
 | `FUN_14068f700` | `0x14068f98f`, `0x14068fa79` | Map-region & zone-boundary projection for tracked quests, challenges, and public events `[code]`. |
 
 **Phased Quest Turn-In Alt-Receivers (`Quest2.tbl`, `FUN_14054f5e0` & `FUN_14054f710`) `[code][table]`:**
 - Each `Quest2` row defines a primary turn-in (`creature2IdReceiver` + `worldLocation2IdReceiver`) plus up to **3 alternate receivers**: `creature2IdAltReceiver00..02`, `worldLocation2IdAltReceiver00..02`, and `prerequisiteIdAltReceiver00..02` `[code][table]`.
-- `FUN_14054f5e0` / `FUN_14054f710` iterate slots `0..2` first: if `prerequisiteIdAltReceiver[i]` passes (`DAT_140c659a0`) **and** `worldLocation2IdAltReceiver[i]` matches `world + 0x674c`, the client redirects the turn-in NPC name, overhead turn-in indicator, map pin, and hint arrow to that alternate receiver! For example, Algoroc `Q4978` (*Coming in Hot!*) and `Q4982` (*Following Orders*) gate `AltReceiver00` (`WL#13275`, `phases = 0x11`) with `Prerequisite #5575` (`PrerequisiteType 24`, `val = 4`, Phase 4) `[code][table]`.
+- `FUN_14054f5e0` lists the primary location (`Quest2 + 0xe8`) first, then each alternate whose prerequisite is 0 or passes; it does not test phases, which its caller `Quest:GetMapRegions` does (`FUN_1403f8270`) `[code]`.
+- `FUN_14054f710` iterates slots `0..2` first: if `prerequisiteIdAltReceiver[i]` passes (`DAT_140c659a0`) **and** `worldLocation2IdAltReceiver[i]` matches `world + 0x674c`, the client redirects the turn-in NPC name, overhead turn-in indicator, map pin, and hint arrow to that alternate receiver! For example, Algoroc `Q4978` (*Coming in Hot!*) and `Q4982` (*Following Orders*) gate `AltReceiver00` (`WL#13275`, `phases = 0x11`) with `Prerequisite #5575` (`PrerequisiteType 24`, `val = 4`, Phase 4) `[code][table]`.
 
 **`WorldLocation2.phases` Distribution Across All `33,396` Rows `[table]`:**
 - `0xFFFFFFFF` (`-1`, all phases): **27,761** rows (`83.1%`).

@@ -399,6 +399,7 @@ Four client functions — `FUN_140551840` (`GetObjectiveNeeded`), `FUN_1405515c0
 2. **Discrete Wire Mode** (all other objective types, **or** `QuestObjective.count <= 1`, **or** `(QuestObjective.flags & 0x200) != 0`, except checklists in `§5`) `[code]`:
    - **Server wire contract**: `count` in `0x035F` and `0x0361` is the **raw integer count `0 .. QuestObjective.count`**.
    - If `QuestObjective.count > 1` and `(flags & 0x400) == 0`, `GetVisibleObjectiveData` (`FUN_1406652e0` -> `FUN_140551630`) still presents a `0..100%` progress bar to Lua by computing `nNeeded = 100` and `nCompleted = trunc(wire_count * (100.0f / QuestObjective.count))` (`DAT_140b7a0dc = 100.0f`) `[code]`.
+3. **What the scaling tests** `[code]`: `FUN_1405515c0` returns 0 without an active entry (`mgr + 0x08`), so a Completed quest's objectives read 0. It takes the count, or the set bits of a checklist (`FUN_1405517a0`), and applies `trunc(needed * value * 0.001f)` when the **value** is over 1, the type is in the mask and `flags & 0x200` is clear. It does not test `QuestObjective.count > 1`: a kill of one reads `1` at 1000 as at 1. `FUN_1406115a0` compares this result with `FUN_140551840`, so a per-mille objective completes at a wire count of 1000, not 100. `FUN_140551630` does test `count > 1` for its `* 0.1f`; otherwise it is 100 when nothing is needed, else `trunc(FUN_1406113b0(..) * (100.0f / needed))`. What `FUN_1406113b0` does with a checklist was not read `[unproven]`.
    - If `QuestObjective.count == 1` or `(flags & 0x400) != 0`, `GetVisibleObjectiveData` returns raw `nCompleted = wire_count` and `nNeeded = QuestObjective.count` `[code]`.
 
 ### 2.4 Unit Quest Indicators, Quest Spells, & Virtual Item Depot `[code][lua]`
@@ -426,7 +427,7 @@ Four client functions — `FUN_140551840` (`GetObjectiveNeeded`), `FUN_1405515c0
 | `0x001` (bit 0) | 1,038 / 322 | **Sequential Visibility Gate** (`FUN_140550f70`, `FUN_1406652e0`, `FUN_140553790`): hides objective until earlier stage unlocks (see truth table in `§3.2`) `[code]`. |
 | `0x002` (bit 1) | 945 / 293 | **Sequential Completion Barrier** (`FUN_140553790`, `FUN_140550f70`, `FUN_1406652e0`): cannot be completed until **all** prior required (`!(flags & 0x020)`) objectives `0 .. idx-1` are completed `[code]`. |
 | `0x004` (bit 2) | 406 / 138 | Not read by `CQuest` UI methods; server-side objective behavior flag (e.g. shared/party credit or persist-on-fail) `[candidate][unproven]`. |
-| `0x008` (bit 3) | 661 / 172 | **Hidden (`bIsHidden`)**: excluded from `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`), `Quest:GetMapRegions` (`FUN_140669350`), `QuestFloater` (`FUN_1405512f0`), and normal `Unit:GetRewardInfo` (`FUN_140550f70(..., 1)`). **Still required for `Achieved (2)` unless `0x020` (`Optional`) is also set!** `[code]` |
+| `0x008` (bit 3) | 661 / 172 | **Hidden (`bIsHidden`)**: excluded from `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`), but not from `Quest:GetMapRegions` (`FUN_140669350`, §4.3), and excluded from `QuestFloater` (`FUN_1405512f0`), and normal `Unit:GetRewardInfo` (`FUN_140550f70(..., 1)`). **Still required for `Achieved (2)` unless `0x020` (`Optional`) is also set!** `[code]` |
 | `0x010` (bit 4) | 262 / 77 | Not read by `CQuest` UI methods; server-side objective flag `[candidate][unproven]`. |
 | `0x020` (bit 5) | 506 / 121 | **Optional (`!bIsRequired`)**: skipped by `FUN_1405fbc40` (`Achieved` check) and skipped by `0x002` sequential barriers on later objectives (`FUN_140553790`). Exposes `bIsRequired = false` in `GetVisibleObjectiveData`; `QuestTracker.lua` and `QuestLog.lua` prepend localized `(Optional)` `[code][lua]`. |
 | `0x040` (bit 6) | 19 / 12 | Authored on tradeskill harvest/tutorial objectives (e.g. `Q7499` *Mining Basics*); server-side flag `[candidate][unproven]`. |
@@ -491,8 +492,25 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
    - Colour-codes quest titles/numbers by `Quest:GetColoredDifficulty()` con brackets (see [experience.md](experience.md) `§4.1`), except **`Botched (4)`** quests which render in bright red (`kstrRed`) with `"Click to retry"` `[lua]`.
 2. **Objective Rows & Synthetic Turn-In Row (`FUN_1406652e0`)** `[code][lua]`:
    - `Quest:GetVisibleObjectiveData()` iterates `idx = 0 .. count` (note inclusive upper bound `count`!):
-     - Indices `0 .. count-1` emit `{ nIndex = idx, pszDescription, nNeeded, nCompleted, bIsReward = false, bIsRequired = !(flags & 0x20) }` for every objective passing `FUN_140550f70(quest, idx, 1)` (`!Hidden` and sequential stage unlocked) `[code]`.
-     - Index **`idx == count`** emits the **synthetic turn-in row** (`bIsReward = true`, `nCompleted = 0`, `nNeeded = 0`, description from `Quest2.localizedTextIdCompletionObjective` / fallback `"Talk to <Receiver>"` or `"Contact <Receiver>"`) iff `(Quest2.flags & 0x02) == 0` and all non-hidden objectives `0 .. count-1` are already visible `[code]`.
+     - Indices `0 .. count-1` emit `{ nIndex = idx, strDescription, nNeeded, nCompleted, bIsReward = false, bIsRequired = !(flags & 0x20) }` for every objective passing `FUN_140550f70(quest, idx, 1)` (`!Hidden` and sequential stage unlocked) `[code]`.
+     - Index **`idx == count`** emits the **synthetic turn-in row** (`bIsReward = true`, `bIsRequired = false`, `nCompleted = 0`, `nNeeded = 0`, description from `FUN_140550860`: `Quest2.localizedTextIdCompletionOverride`, else `"Talk to <Receiver>"`) iff `(Quest2.flags & 0x02) == 0` and every objective with a type and without `0x008` is visible by the same `FUN_140550f70(quest, idx, 1)`. A quest with no objectives emits only this row `[code]`.
+     - With `QuestObjective.count > 1` and `(flags & 0x400) == 0`, `nNeeded = 100` and `nCompleted = FUN_140551630`; otherwise `FUN_140551840` and `FUN_1405515c0` (`§2.3`) `[code]`. For anything but a `Game.Quest` it returns the number `0` `[code]`.
+     - The decompilation loses the name of the string field; `QuestTracker.lua`, `QuestLog.lua` and `ZoneMap.lua` read `strDescription` `[lua]`.
+     - **An objective's description** (`FUN_140551d40`) `[code]`: `localizedTextIdFull` (`obj + 0x14`) formatted with a blank argument, the player as `target`, the quest as `quest` (`FUN_1404dd130`), its objectives as `objective0..` (`FUN_1405518e0`) and this one as `objective` (`FUN_1404dd4c0`). No objective text of build 16042 names `quest` or `objective` `[table]`. Without that text, one by type with the name of `data` as its argument, which counts `QuestObjective.count` (`FUN_1404ddc40`); any other type gives an empty string:
+
+       | `type` | Text | Name |
+       |---|---|---|
+       | `2` | `0x4c2` `Kill $^$1# ` | the creature |
+       | `3` | `0x4c3` `Talk to $^$1n` | the creature |
+       | `4` | `0x4c4` `Collect $^$1# ` | the item |
+       | `8`, `16` | `0x4c2` | `TargetGroup.localizedTextIdDisplayString` (`+0x04`) |
+       | `12` | `0x4230` `Use $^$1n` | the creature |
+       | `17` | `0xad94` `Visit $^$1n` | the `WorldZone` |
+       | `32` | `0x4c4` | the `VirtualItem` |
+       | `33` | `0x4c4` | `TradeskillSchematic2.item2IdOutput`'s item |
+       | `34` | `0x4c4` | none |
+   - `Quest:IsQuestTimed()` (`FUN_140667ea0`) is `Quest2.maxTimeAllowedMS` (`+0x120`) `!= 0`; false for anything but a quest `[code]`.
+   - `Quest:GetColoredDifficulty()` (`FUN_140665be0`) is the `LevelDifferentialAttribute` ID for `conLevel` against the player's level (`unit + 0x3c`, else `+0x38`), the computation `Episode:GetColoredDifficulty` does; nil without a player `[code]`.
    - `QuestTracker.lua` (`BuildObjectiveTitleString` / `DrawObjective`) renders:
      - When `queQuest:GetState() == QuestState_Achieved (2)`: shows the `bIsReward = true` turn-in row (with a clickable communicator icon if `IsCommunicatorReceived()` and available) and hides completed required objectives `[lua]`.
      - When `queQuest:GetState() == QuestState_Accepted (1)`: shows incomplete visible objectives (plus `(Optional)` tag when `not bIsRequired`). If `Quest:DisplayObjectiveProgressBar(nIndex)` (`FUN_1406691b0` -> `FUN_140553750 == 0`, i.e. `nNeeded > 1` and `(obj.flags & 0x400) == 0`) is true, draws a `0..100%` fill bar; otherwise prefixes discrete `(nCompleted/nNeeded)` when `nNeeded > 1` `[code][lua]`.
@@ -502,8 +520,12 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 
 ### 4.3 Map Regions (`GetMapRegions`) & Hint Arrows (`ShowHintArrow`) `[code][table][lua]`
 
-- **`Quest:GetMapRegions(iObjective)` (`FUN_140669350`)** `[code][table]`:
-  - Resolves `Quest2.questDirectionId0..5` (for objectives `0..5`) and `Quest2.questDirectionIdCompletion` (`+0x54`, for turn-in `idx == count`) -> `QuestDirection.tbl` (**12,554** rows) -> `QuestDirectionEntry.tbl` (**23,310** rows), filtered by faction (`FUN_140551c60`: `entryFlags & 1` faction-specific entries checked against player race/class/zone).
+- **`Quest:GetMapRegions()` (`FUN_140669350`)** `[code]`: one flat 1-based array over `idx = 0 .. count`, empty for anything but a quest. It takes no objective and reads no quest direction, `0x012C` override or tracked unit:
+  - The turn-in (`idx == count`), when the state is `Achieved (2)` and its row shows (`§4.2`): the locations of `FUN_14054f5e0`. That is `WorldLocation2IdReceiver` (`+0xe8`) if nonzero, then each nonzero `worldLocation2IdAltReceiver00..02` (`+0xec`) whose `prerequisiteIdAltReceiver00..02` (`+0xf8`) is 0 or passes for the player.
+  - An objective of a quest with an active entry (`FUN_140552f50`) that is not complete (`FUN_1405510d0`) and is completable (`FUN_140553790`): its `worldLocationsIdIndicator00..03` (`+0x18`). Hidden (`0x008`) objectives count too.
+  - Each location that passes `FUN_1403f8270` (current world and phase, [phasing.md](phasing.md) `§2.2`) and whose hex set (`FUN_140449b10`, [map-zones.md](map-zones.md) `§2.1`) is not empty gives `{ tRegions = { Vector2, .. }, tIndicator = Vector3, nWorldZoneId, nWorldId }`, the last two from the row's `+0x2c` and `+0x28`. The name `nWorldId` is taken from `ZoneMap.lua`, which reads it `[lua]`.
+- **Quest directions** `[code][table]` (which natives read them, other than `ShowHintArrow`, was not rechecked `[unproven]`):
+  - `Quest2.questDirectionId0..5` (for objectives `0..5`) and `Quest2.questDirectionIdCompletion` (`+0x54`, for turn-in `idx == count`) -> `QuestDirection.tbl` (**12,554** rows) -> `QuestDirectionEntry.tbl` (**23,310** rows), filtered by faction (`FUN_140551c60`: `entryFlags & 1` faction-specific entries checked against player race/class/zone).
   - Combines static `WorldLocations2.tbl` points (filtered against `world + 0x674c` occupied phase mask from **S2C [0x0171-PlayerPhaseMasks.md](../protocol/0x0171-PlayerPhaseMasks.md)**; see [phasing.md](phasing.md) `§2.2`) + `QuestDirectionRegion.tbl` (**6,527** hex/radius overlays) with dynamic server coordinate overrides stored at `entry + 0x70` by **S2C [0x012C-QuestObjectiveLocationUpdate.md](../protocol/0x012C-QuestObjectiveLocationUpdate.md)** (`FUN_1405faee0`) and long-range tracked unit markers from **S2C [0x0849-MapTrackedUnitUpdate.md](../protocol/0x0849-MapTrackedUnitUpdate.md)** / **[0x0848-MapTrackedUnitDisable.md](../protocol/0x0848-MapTrackedUnitDisable.md)** (plus plane-mask refreshes via **S2C [0x0172-QuestWorldStateUpdate.md](../protocol/0x0172-QuestWorldStateUpdate.md)** `FUN_1405fbb10`) `[code][table]`.
 - **`Quest:ShowHintArrow(iObjective)` (`FUN_140553890`)** `[code][lua]`:
   - Suppressed in zones with `(WorldZone.flags & 0x10) != 0`.

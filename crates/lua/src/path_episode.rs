@@ -1011,33 +1011,40 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("ShowPathChecklistHintArrow", 0x14067dca0),
 ];
 
-/// Appends to `t` one `{ tHexes = { Vector2, ... }, tIndicator = Vector3 }` per `WorldLocation2` ID with a row, in
-/// order: the hexes within the location's `radius` of its position (`FUN_140449b10`) and the position, leaving out a
-/// location with no hexes. The map-region loop `FUN_14067cfd0` and `FUN_14068a500` share; the callers have
-/// already kept only the locations [`Units::location_in_world`]. PROVISIONAL: the client's `Vector2`
-/// (`FUN_1400fa180`) is userdata; here it is a table `{ x, y }`, as no `Vector2` library is built.
+/// Appends to `t` the [`map_region`] of each `WorldLocation2` ID with a row, in order, its hexes as `tHexes`. The
+/// map-region loop `FUN_14067cfd0` and `FUN_14068a500` share; the callers have already kept only the locations
+/// [`Units::location_in_world`].
 pub(crate) fn push_map_regions(lua: &Lua, u: &Units, t: &mlua::Table, locations: Vec<u32>) -> mlua::Result<()> {
-    let new_vector3: mlua::Function = lua.globals().get::<mlua::Table>("Vector3")?.get("New")?;
     for l in locations {
-        let Some(loc) = u.path_data().world_locations.get(&l).copied() else { continue };
-        let hexes = crate::map_zone::hexes_within(loc.position, loc.radius);
-        if hexes.is_empty() {
-            continue;
+        let Some(loc) = u.path_data().world_locations.get(&l) else { continue };
+        if let Some(region) = map_region(lua, loc, "tHexes")? {
+            t.raw_push(region)?;
         }
-        let list = lua.create_table()?;
-        for (x, y) in hexes {
-            let v = lua.create_table()?;
-            v.set("x", x as f32)?;
-            v.set("y", y as f32)?;
-            list.raw_push(v)?;
-        }
-        let region = lua.create_table()?;
-        region.set("tHexes", list)?;
-        let [px, py, pz] = loc.position;
-        region.set("tIndicator", new_vector3.call::<Value>((px, py, pz))?)?;
-        t.raw_push(region)?;
     }
     Ok(())
+}
+
+/// A location on the map, `{ [hexes] = { Vector2, ... }, tIndicator = Vector3 }`: the hexes within its `radius` of its
+/// position (`FUN_140449b10`) and the position; `None` with no hexes. PROVISIONAL: the client's `Vector2`
+/// (`FUN_1400fa180`) is userdata; here it is a table `{ x, y }`, as no `Vector2` library is built.
+pub(crate) fn map_region(lua: &Lua, loc: &WorldLocation, hexes: &str) -> mlua::Result<Option<mlua::Table>> {
+    let within = crate::map_zone::hexes_within(loc.position, loc.radius);
+    if within.is_empty() {
+        return Ok(None);
+    }
+    let list = lua.create_table()?;
+    for (x, y) in within {
+        let v = lua.create_table()?;
+        v.set("x", x as f32)?;
+        v.set("y", y as f32)?;
+        list.raw_push(v)?;
+    }
+    let region = lua.create_table()?;
+    region.set(hexes, list)?;
+    let new_vector3: mlua::Function = lua.globals().get::<mlua::Table>("Vector3")?.get("New")?;
+    let [px, py, pz] = loc.position;
+    region.set("tIndicator", new_vector3.call::<Value>((px, py, pz))?)?;
+    Ok(Some(region))
 }
 
 impl UserData for LuaPathMission {

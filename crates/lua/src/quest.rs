@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
-use crate::quest_log::{QuestRewardRow, QuestRow};
+use crate::quest_log::{QuestRewardRow, QuestRow, VisibleObjective};
 use crate::unit::{units, Units};
 use crate::weasel::Arg;
 
@@ -33,6 +33,14 @@ const CONTACT_CHECK_MASK: u32 = 0xffff_dfff;
 
 /// The text a quest without a `localizedTextIdCompletionOverride` shows for its turn-in: "Talk to $^$1n".
 pub const TALK_TO_TEXT: u32 = 0x4c3;
+
+/// The other texts of objectives without one of their own (`FUN_140551d40`): "Kill $^$1# ", "Collect $^$1# ",
+/// "Use $^$1n" and "Visit $^$1n".
+pub const OBJECTIVE_TEXTS: [u32; 4] = [KILL_TEXT, COLLECT_TEXT, USE_TEXT, VISIT_TEXT];
+const KILL_TEXT: u32 = 0x4c2;
+const COLLECT_TEXT: u32 = 0x4c4;
+const USE_TEXT: u32 = 0x4230;
+const VISIT_TEXT: u32 = 0xad94;
 
 /// `player_path`'s texts (`FUN_1404db7e0`): Soldier, Settler, Scientist, Explorer.
 pub const PATH_TEXTS: [u32; 4] = [0x1b150, 0x1b151, 0x1b152, 0x1b153];
@@ -172,6 +180,84 @@ fn completion_text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::Quest
     crate::spell_tokens::format(lua, &text, &args)
 }
 
+/// `FUN_140551d40` for a full text: the objective's `localizedTextIdFull`, formatted with a blank first argument and
+/// the player as `target`; without that text, one by its type with the name of its `data` as an argument that counts
+/// `count`. The slot past the objectives is the turn-in ([`completion_text`]).
+///
+/// PROVISIONAL: the client also passes the quest as `quest` and its objectives as `objective` and `objectiveN`
+/// (`FUN_1404dd130`, `FUN_1405518e0`, `FUN_1404dd4c0`), which are not built; no objective text of build 16042 names
+/// them.
+fn objective_text(lua: &Lua, quest: u32, objective: &VisibleObjective) -> String {
+    if objective.is_reward {
+        return completion_text(lua, quest, |t| &t.completion_override);
+    }
+    let Some(u) = units(lua) else { return String::new() };
+    let Some((id, o)) = u.quest_objective(quest, objective.index) else { return String::new() };
+    if let Some(text) = u.quest_data.objective_texts.get(&id).filter(|t| !t.is_empty()) {
+        let player = u.player_arg().map(|mut p| {
+            p.keys.push("target".into());
+            p
+        });
+        let args: Vec<Arg> = [Arg::default()].into_iter().chain(player).collect();
+        return crate::spell_tokens::format(lua, text, &args);
+    }
+    let items = crate::item::data(lua);
+    let item = |id: u32| items.items.get(&id).map(|r| items.text(r.name_text).to_owned());
+    let (text, name) = match o.kind {
+        2 => (KILL_TEXT, u.creature_names.get(&o.data).cloned()),
+        3 => (TALK_TO_TEXT, u.creature_names.get(&o.data).cloned()),
+        4 => (COLLECT_TEXT, item(o.data)),
+        8 | 16 => (KILL_TEXT, u.quest_data.target_group_names.get(&o.data).cloned()),
+        12 => (USE_TEXT, u.creature_names.get(&o.data).cloned()),
+        17 => (VISIT_TEXT, u.world_zones.get(&o.data).map(|z| z.name.clone())),
+        32 => (COLLECT_TEXT, items.virtual_items.get(&o.data).map(|r| items.text(r.name_text).to_owned())),
+        33 => (COLLECT_TEXT, u.tradeskill_tables().schematics.get(&o.data).and_then(|s| item(s.output))),
+        34 => (COLLECT_TEXT, None),
+        _ => return String::new(),
+    };
+    let args: Vec<Arg> = name.map(|n| Arg { count: o.count as i32, ..Arg::text(n) }).into_iter().collect();
+    crate::spell_tokens::format(lua, u.ui_texts.get(&text).map_or("", String::as_str), &args)
+}
+
+/// `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`): [`Units::quest_visible_objectives`] as `{ nIndex, strDescription,
+/// nNeeded, nCompleted, bIsReward, bIsRequired }`, 1-based; 0 for anything but a quest. The decompilation loses the
+/// name of the string between `nIndex` and `nNeeded`; `strDescription` is what `QuestTracker.lua`, `QuestLog.lua` and
+/// `ZoneMap.lua` read.
+fn visible_objective_data(lua: &Lua, this: &Value) -> mlua::Result<Value> {
+    let Some(q) = quest_of(this) else { return Ok(Value::Integer(0)) };
+    let out = lua.create_table()?;
+    for o in units(lua).map(|u| u.quest_visible_objectives(q)).unwrap_or_default() {
+        let t = lua.create_table()?;
+        t.set("nIndex", o.index)?;
+        t.set("strDescription", objective_text(lua, q, &o))?;
+        t.set("nNeeded", o.needed)?;
+        t.set("nCompleted", o.completed)?;
+        t.set("bIsReward", o.is_reward)?;
+        t.set("bIsRequired", o.is_required)?;
+        out.raw_push(t)?;
+    }
+    Ok(Value::Table(out))
+}
+
+/// `Quest:GetMapRegions` (`FUN_140669350`): `{ tRegions, tIndicator, nWorldZoneId, nWorldId }` for each of
+/// [`Units::quest_map_locations`], in order: the hexes and the position as `PathMission:GetMapRegions` gives them
+/// (`path_episode::map_region`) and the location's `worldZoneId` and `worldId`. Empty for anything but a quest.
+/// PROVISIONAL: the decompilation loses the last field's name and value; `ZoneMap.lua` reads `nWorldId` beside
+/// `nWorldZoneId`.
+fn map_regions(lua: &Lua, this: &Value) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let (Some(q), Some(u)) = (quest_of(this), units(lua)) else { return Ok(out) };
+    let world = crate::gamelib::game_info(lua).map_or(0, |i| i.world_id.get());
+    for id in u.quest_map_locations(q, world) {
+        let Some(l) = u.path_data().world_locations.get(&id) else { continue };
+        let Some(region) = crate::path_episode::map_region(lua, l, "tRegions")? else { continue };
+        region.set("nWorldZoneId", l.zone)?;
+        region.set("nWorldId", l.world)?;
+        out.raw_push(region)?;
+    }
+    Ok(out)
+}
+
 fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
     units(lua).and_then(|u| u.quest_inactive_state(quest))
 }
@@ -239,6 +325,18 @@ impl UserData for LuaQuest {
         });
         // FUN_140665b00: `conLevel`.
         m.add_method("GetConLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.con_level)));
+        // FUN_140665be0: the level differential of the player's level against `conLevel` (`Units::colored_difficulty`);
+        // nil without a player or for anything but a quest.
+        m.add_function("GetColoredDifficulty", |lua, this: Value| {
+            let (Some(q), Some(u)) = (quest_of(&this), units(lua)) else { return Ok(None) };
+            Ok(u.colored_difficulty(u.quest_data.quests.get(&q).map_or(0, |r| r.con_level)))
+        });
+        // FUN_140667ea0: whether `maxTimeAllowedMS` (`+0x120`) is set; false for anything but a quest.
+        m.add_function("IsQuestTimed", |lua, this: Value| {
+            Ok(quest_of(&this).and_then(|q| row(lua, q)).is_some_and(|r| r.max_time != 0))
+        });
+        m.add_function("GetVisibleObjectiveData", |lua, this: Value| visible_objective_data(lua, &this));
+        m.add_function("GetMapRegions", |lua, this: Value| map_regions(lua, &this));
         // FUN_140665b70: `preq_level`.
         m.add_method("GetMinLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.min_level)));
         // FUN_1406682f0 / FUN_140668360: `type` and `quest2SubTypeId`.
@@ -528,7 +626,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("PulseTrackBlinkTime", 0x140664fb0),
     ("IsSelectedInLog", 0x140665170),
     ("GetObjectiveCount", 0x140665270),
-    ("GetVisibleObjectiveData", 0x1406652e0),
     ("GetObjectiveDescription", 0x140668890),
     ("GetObjectiveShortDescription", 0x1406689f0),
     ("GetObjectiveNeeded", 0x1406687a0),
@@ -537,13 +634,11 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("ObjectiveIsVisible", 0x140668b50),
     ("CanCompleteObjective", 0x140668c10),
     ("ShowHintArrow", 0x140668e00),
-    ("GetColoredDifficulty", 0x140665be0),
     ("GetQuestItemCount", 0x140668570),
     ("GetQuestItemData", 0x140668600),
     ("SetSelectedInLog", 0x1406681b0),
     ("IsPathQuest", 0x140668200),
     ("GetPathQuestType", 0x140668270),
-    ("IsQuestTimed", 0x140667ea0),
     ("GetQuestTimeRemaining", 0x140667f00),
     ("IsObjectiveTimed", 0x140667f70),
     ("GetObjectiveTimeRemaining", 0x140668040),
@@ -554,7 +649,6 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetTradeskillSchematicsRequired", 0x140669050),
     ("DisplayObjectiveProgressBar", 0x1406691b0),
     ("GetChatLinkString", 0x140669290),
-    ("GetMapRegions", 0x140669350),
     ("GetZoneId", 0x140669e30),
     ("IsOnlyAdvanceInPvp", 0x140669ef0),
     ("IgnoreProximityFilter", 0x140669f90),

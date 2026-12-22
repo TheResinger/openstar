@@ -365,7 +365,7 @@ fn ability_messages_change_the_ability_book() {
     }
 }
 
-/// Quest 100 with objectives 900 (type 5, needs 3), 901 (type 10, a checklist of 2) and 902 (type 2, a percentage);
+/// Quest 100 with objectives 900 (type 5, needs 3), 901 (type 10, a checklist of 2) and 902 (type 2, in thousandths);
 /// quest 101 is a path's; quest 104 a contract.
 fn quest_store() -> Units {
     let mut d = QuestData::default();
@@ -418,8 +418,8 @@ fn objectives_count_and_complete() {
     units.apply(&quest_state(104, 1));
     drain(&units);
     let updated = |i| changed("QuestObjectiveUpdated", 100, i, false);
-    // Each objective is complete at its count, its bits or 100 percent; then the quest is achieved.
-    for (index, count, state) in [(0, 3, 1), (1, 0b101, 1), (2, 99, 1), (2, 100, 2), (0, 2, 1)] {
+    // Each objective is complete at its count, its bits or 1000 thousandths; then the quest is achieved.
+    for (index, count, state) in [(0, 3, 1), (1, 0b101, 1), (2, 100, 1), (2, 999, 1), (2, 1000, 2), (0, 2, 1)] {
         assert_eq!(quest_fired(&units, progress(100, index, count)), updated(index));
         assert_eq!(units.quest_state(100), state, "objective {index} at {count}");
     }
