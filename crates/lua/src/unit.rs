@@ -293,6 +293,8 @@ pub struct Units {
     pub(crate) wallet: RefCell<Wallet>,
     /// The local player's items by guid (`world + 0xa0`).
     pub(crate) inventory: RefCell<HashMap<u64, ItemInstance>>,
+    /// The guids of the items added since they were last seen (`item + 0x8c`, `crate::bag_window`).
+    pub(crate) new_items: RefCell<std::collections::HashSet<u64>>,
     /// Messages Lua asked the client to send, until the host sends them.
     requests: RefCell<Vec<ClientRequest>>,
     /// Apollo events to fire, until the host fires them (`crate::ui_event`).
@@ -759,6 +761,20 @@ pub enum ClientRequest {
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
     /// 0x04E7, from `HousingLib.AddItemToCrate` (`FUN_140733280` -> `FUN_1404b99b0`).
     DepositDecorItem(openstar_wire::DepositDecorItem),
+    /// 0x0182, a bag's item dropped on another slot or equipped (`FUN_1403c17d0`, `bag_window`).
+    ItemMove(openstar_wire::ItemMoveRequest),
+    /// 0x017D, a part of a stack dropped on a bag's slot (`FUN_1406d50f0`, `bag_window`).
+    ItemSplit(openstar_wire::ItemSplitRequest),
+    /// 0x0943, an item used out of a bag (`FUN_140398cc0`, `bag_window`).
+    ItemUse(openstar_wire::ItemUseRequest),
+    /// 0x012A, a bag's crafting material put in the supply satchel (`FUN_1406d34c0`, `bag_window`).
+    ItemToSupplySatchel(openstar_wire::ItemToSupplySatchel),
+    /// 0x00B6, a right click on a bank's item (`FUN_1406d34c0`, `bag_window`).
+    BankQuickMove(openstar_wire::BankQuickMoveRequest),
+    /// 0x015E, an item salvaged by its use or the `SalvageItem` confirm button (`FUN_1403c1460`, `bag_window`).
+    ItemSalvage(openstar_wire::ItemSalvageRequest),
+    /// 0x0149, from the `DeleteItem` confirm button (`FUN_1403c1360`, `confirm`).
+    ItemDelete(openstar_wire::ItemDeleteRequest),
     /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
     InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
     /// 0x0518, from `HousingLib.NeighborSetPermission` (`FUN_1407360b0`).
@@ -921,6 +937,7 @@ impl Units {
             dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
             inventory: RefCell::new(HashMap::new()),
+            new_items: RefCell::default(),
             requests: RefCell::new(Vec::new()),
             ui_events: RefCell::new(Vec::new()),
             combat_log_filter: Cell::new(0),

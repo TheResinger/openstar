@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 866 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 867 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (209/241 built)
+### GameLib  (210/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -619,7 +619,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetEmptyInventorySlots` | `FUN_1406d6a40` | 1 | Runecrafting |
 | [x] | `GetTotalInventorySlots` | `FUN_1406d69a0` | 1 | XPBar |
 | [x] | `DoAnyItemsBeginQuest` | `FUN_1406d6f10` | 1 | XPBar |
-| [ ] | `AreAnyItemsNew` | `FUN_1406d6ea0` |  |  |
+| [x] | `AreAnyItemsNew` | `FUN_1406d6ea0` |  |  |
 | [x] | `GetControlledUnit` | `FUN_1406f6700` | 26 | CombatLog, FloatText |
 | [ ] | `GetAccountRealmCharacter` | `FUN_1406f6380` |  |  |
 | [x] | `GetPlayerUnit` | `FUN_1406f6560` | 192 | Abilities, AbilityAMPs, Achievements, ActionBarFrame, ArenaTeam, CastBar, +60 |

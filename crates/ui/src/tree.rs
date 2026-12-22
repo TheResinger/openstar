@@ -262,6 +262,8 @@ pub struct Window {
     pub cash: Option<CashData>,
     pub grid: Option<GridData>,
     pub slider: Option<SliderData>,
+    /// A `BagWindow`'s cells ([`crate::bag`]).
+    pub bag: Option<crate::bag::BagData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -361,6 +363,7 @@ impl Window {
             progress: None,
             cash: None,
             grid: None,
+            bag: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -527,6 +530,9 @@ pub struct WindowTree {
     pub(crate) drag_actions: Vec<crate::drag::DragAction>,
     /// `QueryBeginDragDrop` was queued for the current left press.
     pub(crate) drag_query_sent: bool,
+    /// The button held on a bag's cell, and what the mouse did to bags' items ([`crate::bag`]).
+    pub(crate) bag_pressed: Option<crate::bag::BagPress>,
+    pub(crate) bag_actions: Vec<crate::bag::BagAction>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
@@ -593,6 +599,8 @@ impl WindowTree {
             drag: None,
             drag_actions: Vec::new(),
             drag_query_sent: false,
+            bag_pressed: None,
+            bag_actions: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,
@@ -1602,14 +1610,17 @@ pub fn lua_class(xml_class: &str) -> &str {
 /// none and a template, the template's BlankButton; a `Check` button drawn as
 /// a checkbox takes the RadioButton when it has a `RadioGroup`, else the
 /// CheckButton (`DrawAsCheckbox` is the button class's flag bit 0).
-/// A window's content extent, widened to a grid's rows and columns.
+/// A window's content extent, widened to a grid's rows and columns or a bag's rows.
 fn grid_extent(w: &Window, children: (f32, f32)) -> (f32, f32) {
     match &w.grid {
         Some(g) => {
             let (gw, gh) = g.extent(w.client);
             (children.0.max(gw), children.1.max(gh))
         }
-        None => children,
+        None => match &w.bag {
+            Some(b) => (children.0, children.1.max(b.content_height(w.client))),
+            None => children,
+        },
     }
 }
 
@@ -1748,6 +1759,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 anchor: w.text.chars().count(),
             });
         }
+        "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();

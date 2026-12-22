@@ -779,6 +779,11 @@ fn rune_list(values: &[u32]) -> [u32; 8] {
     runes
 }
 
+/// The location and slot in a message's inventory id.
+fn place(inventory_id: u64) -> (u16, u32) {
+    ((inventory_id >> 8 & 0xff) as u16, (inventory_id & 0xff) as u32)
+}
+
 impl ItemInstance {
     fn from_record(r: &ItemRecord) -> ItemInstance {
         ItemInstance {
@@ -867,12 +872,19 @@ impl Units {
         inv.insert(r.item_guid, ItemInstance::from_record(r));
     }
 
+    /// `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)`, nil for no item.
+    fn fire_equipped_changed(&self, slot: u32, new: Option<u64>, old: Option<u64>) {
+        let item = |guid: Option<u64>| guid.map_or(EventArg::Nil, EventArg::ItemInstance);
+        self.fire("PlayerEquippedItemChanged", vec![EventArg::Int(i64::from(slot)), item(new), item(old)]);
+    }
+
     /// Applies `msg` if it is an item message; returns whether it was one. Unknown guids are ignored.
     pub(crate) fn apply_items(&self, msg: &AnyMessage) -> bool {
         let mut inv = self.inventory.borrow_mut();
         match msg {
             AnyMessage::ItemRemove(m) => {
                 inv.remove(&m.item_guid);
+                self.new_items.borrow_mut().remove(&m.item_guid);
             }
             AnyMessage::ItemStackCount(m) => {
                 if let Some(i) = inv.get_mut(&m.item_guid) {
@@ -891,9 +903,40 @@ impl Units {
             }
             // The handler splits the inventory id with >> 8 and & 0xff.
             AnyMessage::ItemMove(m) => {
-                if let Some(i) = inv.get_mut(&m.item_guid) {
-                    i.location = (m.inventory_id >> 8 & 0xff) as u16;
-                    i.slot = (m.inventory_id & 0xff) as u32;
+                let to = place(m.inventory_id);
+                let previous = inv.values().find(|i| (i.location, i.slot) == to).map(|i| i.guid);
+                let Some(i) = inv.get_mut(&m.item_guid) else { return true };
+                let from = (i.location, i.slot);
+                (i.location, i.slot) = to;
+                drop(inv);
+                // FUN_1403b7300: `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)` for each equipped slot.
+                if to.0 == EQUIPPED_LOCATION {
+                    self.fire_equipped_changed(to.1, Some(m.item_guid), previous.filter(|&p| p != m.item_guid));
+                }
+                if from.0 == EQUIPPED_LOCATION && from != to {
+                    self.fire_equipped_changed(from.1, None, Some(m.item_guid));
+                }
+            }
+            // 0x0568 (FUN_1403b74e0): two items take their new places, ignored unless one of them goes where the
+            // other is.
+            AnyMessage::ItemSwap(m) => {
+                let [a, b] = &m.placements;
+                let at = |guid: u64| inv.get(&guid).map(|i| (i.location, i.slot));
+                let (Some(was_a), Some(was_b)) = (at(a.item_guid), at(b.item_guid)) else { return true };
+                let (to_a, to_b) = (place(a.inventory_id), place(b.inventory_id));
+                if to_b != was_a && to_a != was_b {
+                    return true;
+                }
+                for (guid, to) in [(a.item_guid, to_a), (b.item_guid, to_b)] {
+                    if let Some(i) = inv.get_mut(&guid) {
+                        (i.location, i.slot) = to;
+                    }
+                }
+                drop(inv);
+                for (to, new, old) in [(to_a, a.item_guid, b.item_guid), (to_b, b.item_guid, a.item_guid)] {
+                    if to.0 == EQUIPPED_LOCATION {
+                        self.fire_equipped_changed(to.1, Some(new), Some(old));
+                    }
                 }
             }
             // 0x056B (FUN_1403b85a0): the three per-instance words, of which the rune layout (`item+0xDC`) is
@@ -1042,6 +1085,8 @@ impl UserData for LuaItem {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
         });
         crate::item_tooltip::add_methods(m);
+        // FUN_14041a130 plays the record's `soundEventIdEquip` (`+0x1e4`). PROVISIONAL: these sounds are not played.
+        m.add_function("PlayEquipSound", |_, _: Value| Ok(()));
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
