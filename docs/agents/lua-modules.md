@@ -93,7 +93,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `item`: The `Item` library and `Game.ItemData` class; the local player's items, `Unit:GetInventoryItems` / `GetEquippedItems`, the containers' active slots, `GameLib.GetTotalInventorySlots` and `GameLib.DoAnyItemsBeginQuest`.
 - `keybinding`: The input map's key bindings, `GameLib.GetKeyBinding`, the current keyset and the server's keysets from 0x056F laid over the base map, with their 0x0570 / 0x0571 requests, the rebinds saved and sent back as 0x056F, `IsKeyBindable`, `GetInputActionCategories` and `PauseGameActionInput`.
 - `leaderboard`: The PvP leaderboards from 0x057A, their 0x0799 requests and `LeaderboardLib.GetLeaderboard` / `GetNextUpdate`.
-- `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks` and the viewed set.
+- `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks`, the class abilities of `SpellLevel.tbl` among them, and the viewed set.
 - `live_event`: `LiveEventsLib.GetBonusLiveEventList`, empty until live events are specified.
 - `loot`: The loot drops, roll set and master-loot map from 0x07F2 / 0x08A2 / 0x08A3, `GameLib.GetLootRolls`, `GameLib.CanVacuum`, `GameLib.IsNeedRollAllowed`, `GameLib.GetMasterLoot`, the roll choices of `RollOnLoot` / `PassOnLoot` and `AssignMasterLoot`'s 0x00B5.
 - `macros`: The player's macros, `MacrosLib.GetMacrosList` / `GetMacro`, `CreateMacro`, `SetMacroData`, `DeleteMacro`, `DoMacro` through the chat commands and `GetMacroIconList` over the `IconSprites` skill folders.
@@ -107,7 +107,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
-- `prerequisite`: `Prerequisite.tbl` and the level, own-level, base-faction and nested prerequisite checks.
+- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
 - `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
@@ -121,13 +121,14 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `resource_conversion`: The resource conversions of `ResourceConversion.tbl` / `ResourceConversionGroup.tbl` and `MatrixWindow:GetResourceConversions`.
 - `reward_property`: 0x092C's reward properties and their modifiers, the static per-tier ones from `RewardPropertyPremiumModifier.tbl`, `GameLib.GetOmnibitsBonusInfo`, `HasXPBonus` and `GetXpBonusData`.
 - `reward_rotation`: The reward rotations from 0x07CA and their grants from 0x07C7 / 0x07C8 / 0x07C9 / 0x07CB, `GameLib.GetRewardRotation` / `GetRewardRotations`, and `GameLib.RequestRewardUpdate` with its per-type send limit.
-- `reward_track`: The reward tracks from 0x07D3 / 0x07CD / 0x07D5, the active track per type, the track and reward templates, `RewardTrackLib.GetActiveRewardTracks` / `GetActiveRewardTrackByType` and the `Game.RewardTrack` object with `GetAllRewards`.
+- `reward_track`: The reward tracks from 0x07D3 / 0x07CD / 0x07D5, the active track per type, the track and reward templates, `RewardTrackLib.GetActiveRewardTracks` / `GetActiveRewardTrackByType` and the `Game.RewardTrack` object with `GetAllRewards`, its texts, sprites, parent and children.
 - `runecrafting`: The rune schematics, levels, sets and element masks with the runecrafting lists, filters and property ids, and the items' rune slots (layout and socketed runes from 0x056B / 0x056D, kept in `item`) with `GetItemsWithRuneSlots`, `GetValidRuneItems`, `GetEngravingInfo` and `InstallRuneIntoSlot`'s 0x085B.
 - `shortcut`: The mount and potion shortcuts.
 - `soldier_event`: The Soldier holdouts' statuses from 0x067B / 0x0679 / 0x067C / 0x0678 / 0x067A / 0x0680 / 0x0681, the active set behind a holdout mission's state and the `Game.SoldierEvent` object.
 - `sound`: The `Sound` library's play requests.
 - `spell_lib`: The `Spell` library and its enums.
-- `storefront`: The store-link check, the catalog-ready flag from 0x0987 / 0x0989 and the (empty) store banners in `StorefrontLib`.
+- `storefront`: The store-link check, the catalog's header and ready flag from 0x0987..0x098A and the (empty) store banners in `StorefrontLib`.
+- `store_ui`: The in-game store's own environment beside the in-game one: its state and requests (`StoreRequest`), which events reach it, its globals and its longer `StorefrontLib` and `AccountItemLib`, asking for the catalog (0x082D) and the purchase history (0x082E).
 - `target_marker`: `TargetMarker.tbl`, `GameLib.GetAvailableTargetMarkers`, `GetTargetMarkerIcon` and `ClearAllTargetMarkers` with its 0x0432 requests.
 - `taxi`: `TaxiNode.tbl` and `GameLib.GetRapidTransportDestinationsForWorld` with its prices, `GetTaxisForWorld` over the unlocked taxi nodes from 0x0188 / 0x0186 / 0x0187 and `GetNearestRapidTransportNodeForWorldLocation`.
 - `tooltip`: The `Tooltip` library's placeholder form natives.

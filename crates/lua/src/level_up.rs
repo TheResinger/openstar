@@ -3,9 +3,9 @@
 //!
 //! The manager (built by `FUN_1404af8c0`) keeps every unlock by id (`+0x48`) and by level in one map per system
 //! (`+0x08` system 0, keyed by character level; `+0x28` system 1, keyed by path level). Its `LevelUpUnlock.tbl`
-//! entries (`FUN_1404b36e0`) apply to any path (`+0x24` = 4) and class (`+0x28` = 0x17). It also builds entries of
-//! its own from the path rewards and `SpellLevel.tbl` (ids from `0x8000000` up, with a path or class); those are not
-//! built here.
+//! entries (`FUN_1404b36e0`) apply to any path (`+0x24` = 4) and class (`+0x28` = 0x17). After them it builds entries
+//! of its own (`spec/rules/prerequisites.md` §4): one per `SpellLevel.tbl` row ([`SpellUnlock`], `FUN_1404b38e0`), and
+//! one per path level reward (system 1, ids `1 << (30 - kind) | rewardId`, `FUN_1404b37e0`), which are not built here.
 //!
 //! `GetLevelUpUnlock(nId)` (`FUN_1407032b0`) looks the id up in the map (`FUN_1404b0e10`), checks that the unlock
 //! applies to the player (`FUN_1404af7d0`: its prerequisite through the prerequisite checker `FUN_1404a1ca0`, then
@@ -33,8 +33,9 @@
 //! **PROVISIONAL**: the sort (`FUN_1404b3f40` with `LAB_1404af890`) is taken as stable; `strDescription` is the
 //! description text as it stands (the client runs it through its markup builder, and for type 0x26 passes the
 //! player's sex). An unlock whose prerequisite needs a condition the checker (`prerequisite.rs`) does not build raises.
-//! `FUN_1404af7d0` also passes the level it is asked about into the checker's context (`+0x1c`); the checker here
-//! takes the player's own state, so that level is not used.
+//! `FUN_1404af7d0` also puts the level it is asked about into the checker's context (`+0x2c`), for the prerequisites
+//! that ask what a level grants: the player's in `GetLevelUpUnlock`, the unlock's own in the pending set, `nLevel` in
+//! `GetUnlocksForLevel` (also for the unlocks at level -1).
 //!
 //! `IsLevelUpUnlockViewed(nId)` (`FUN_140703a00`): a non-zero id in the viewed set.
 //! `MarkLevelUpUnlockViewed(nId, bViewed)` (`FUN_140703aa0` -> `FUN_1404b10f0`), with a player only: a truthy
@@ -86,6 +87,44 @@ pub struct LevelUpUnlockRow {
     pub prerequisite: u32,
     /// `levelUpUnlockValue`.
     pub value: u32,
+    /// The class it is for (`+0x28`), `None` for any (0x17).
+    pub class: Option<u32>,
+}
+
+/// `LevelUpUnlockType.tbl` "New Class Ability!", the type of the `SpellLevel.tbl` unlocks (`GameLib.LevelUpUnlockType.
+/// Class_Ability`).
+pub const CLASS_ABILITY_TYPE: u32 = 22;
+
+/// A `SpellLevel.tbl` row as the manager reads it: `ID`, `classId`, `characterLevel`, `prerequisiteId`, `spell4Id`,
+/// with its base spell's name (`Spell4Base.localizedTextIdName`) and `icon`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpellUnlock {
+    pub id: u32,
+    pub class: u32,
+    pub level: u32,
+    pub prerequisite: u32,
+    pub spell4: u32,
+    pub name: String,
+    pub icon: String,
+}
+
+impl SpellUnlock {
+    /// `FUN_1404b38e0`: the unlock of a class ability, with `header` its type's text. `None` for a class past 0x16 or a
+    /// level past 99, which the manager skips.
+    pub fn unlock(self, header: &str) -> Option<LevelUpUnlockRow> {
+        (self.class < 23 && self.level < 100).then(|| LevelUpUnlockRow {
+            id: self.id | 0x8000_0000,
+            system: 0,
+            level: self.level,
+            type_id: CLASS_ABILITY_TYPE,
+            header: header.to_string(),
+            description: self.name,
+            icon: self.icon,
+            prerequisite: self.prerequisite,
+            value: self.spell4,
+            class: Some(self.class),
+        })
+    }
 }
 
 /// The manager's client-local sets.
@@ -145,7 +184,7 @@ impl Units {
             if row.level == 0 || row.level > cap || (row.id != 0 && state.viewed.contains(&row.id)) {
                 continue;
             }
-            if self.unlock_applies(row)? {
+            if self.unlock_applies(row, row.level)? {
                 add.push(row.id);
             }
         }
@@ -168,7 +207,7 @@ impl Units {
         let mut listed = Vec::new();
         for at in [level, u32::MAX] {
             for row in rows.iter().filter(|r| r.level == at) {
-                if !self.unlock_applies(row)? {
+                if !self.unlock_applies(row, level)? {
                     continue;
                 }
                 if !peek {
@@ -185,15 +224,22 @@ impl Units {
         Ok(Some(listed.into_iter().map(|r| r.id).collect()))
     }
 
-    /// `FUN_1404af7d0` for a `LevelUpUnlock.tbl` entry (any path, any class): with a prerequisite, false without a
-    /// player, else the prerequisite checker (`FUN_1404a1ca0`, `DAT_140c659a0`) on the player. A prerequisite that
-    /// needs a condition not built here raises.
-    fn unlock_applies(&self, row: &LevelUpUnlockRow) -> mlua::Result<bool> {
-        if row.prerequisite == 0 {
-            return Ok(true);
+    /// `FUN_1404af7d0` for an unlock of any path, asked about `level`: with a prerequisite, false without a player,
+    /// else the prerequisite checker (`FUN_1404a1ca0`, `DAT_140c659a0`) on the player and `level`; then the player's
+    /// class (0x17 without one) must be the unlock's, unless it is for any. A prerequisite that needs a condition not
+    /// built here raises.
+    fn unlock_applies(&self, row: &LevelUpUnlockRow, level: u32) -> mlua::Result<bool> {
+        let player = self.player();
+        if row.prerequisite != 0 && !self.unlock_prerequisite(row, player, level)? {
+            return Ok(false);
         }
-        let Some(player) = self.player() else { return Ok(false) };
-        self.check_prerequisite(player, row.prerequisite).ok_or_else(|| {
+        let class = || player.and_then(|p| self.get(p)).map(|u| u.class_id);
+        Ok(row.class.is_none_or(|c| class() == Some(c)))
+    }
+
+    fn unlock_prerequisite(&self, row: &LevelUpUnlockRow, player: Option<u32>, level: u32) -> mlua::Result<bool> {
+        let Some(player) = player else { return Ok(false) };
+        self.check_prerequisite_at(player, level, row.prerequisite).ok_or_else(|| {
             mlua::Error::runtime(format!(
                 "level-up unlock {} needs prerequisite {}, which uses a condition not implemented (client FUN_1404a2100)",
                 row.id, row.prerequisite
@@ -202,17 +248,18 @@ impl Units {
     }
 }
 
-/// `FUN_1404b39c0`: the unlock's table; `bViewed` is whether its id is in the viewed set.
+/// `FUN_1404b39c0`: the unlock's table; `bViewed` is whether its id is in the viewed set. The numbers go out as signed
+/// 32-bit ones (`FUN_1400f06f0`), so level -1 is -1 and a class ability's id is negative.
 fn unlock_table(lua: &Lua, units: &Units, r: &LevelUpUnlockRow) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    t.set("nId", r.id)?;
-    t.set("nSystem", r.system)?;
-    t.set("nLevel", r.level)?;
-    t.set("nType", r.type_id)?;
+    t.set("nId", r.id as i32)?;
+    t.set("nSystem", r.system as i32)?;
+    t.set("nLevel", r.level as i32)?;
+    t.set("nType", r.type_id as i32)?;
     t.set("strHeader", r.header.as_str())?;
     t.set("strDescription", r.description.as_str())?;
     t.set("strIcon", r.icon.as_str())?;
-    t.set("nExtraData", r.value)?;
+    t.set("nExtraData", r.value as i32)?;
     t.set("bViewed", units.level_up_state.borrow().viewed.contains(&r.id))?;
     Ok(t)
 }
@@ -317,10 +364,12 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "GetLevelUpUnlock",
-        lua.create_function(|lua, id: u32| {
+        lua.create_function(|lua, id: i64| {
+            let id = id as u32;
             let Some(u) = units(lua) else { return Ok(MultiValue::new()) };
             let Some(row) = u.level_up_unlocks.get(&id).cloned() else { return Ok(MultiValue::new()) };
-            if !u.unlock_applies(&row)? {
+            let level = u.player().and_then(|p| u.get(p).map(|s| s.level)).unwrap_or(0);
+            if !u.unlock_applies(&row, level)? {
                 return Ok(MultiValue::new());
             }
             unlock_table(lua, &u, &row)?.into_lua_multi(lua)

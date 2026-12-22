@@ -11238,3 +11238,169 @@ impl Message for GenericUnlockResult {
     const NAME: &'static str = "GenericUnlockResult";
     const DIRECTION: Direction = Direction::S2c;
 }
+
+/// 0x098A StoreError (S2C).
+///
+/// Spec: `spec/protocol/0x098A-StoreError.md` (status derived).
+///
+/// Client functions: read `FUN_14007e950`; handler `FUN_14044cea0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoreError {
+    /// `StorefrontLib.CodeEnumStoreError` (`+0x00`, values `0..21`; `22..31` unmapped)
+    /// Wire: 5 bits.
+    pub error_code: u8,
+}
+
+impl Wire for StoreError {
+    const MIN_BITS: usize = 5;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.error_code as u64, 5, "StoreError.error_code")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_error_code = r.read_bits(5)? as u8;
+        Ok(Self { error_code: f_error_code })
+    }
+}
+
+impl Message for StoreError {
+    const OPCODE: u16 = 0x098A;
+    const NAME: &'static str = "StoreError";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0990 StoreCompleteOrderVirtualCurrencyPackageResult (S2C).
+///
+/// Spec: `spec/protocol/0x0990-StoreCompleteOrderVirtualCurrencyPackageResult.md` (status derived).
+///
+/// Client functions: read `FUN_14007e8f0`; handler `FUN_14044cdf0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoreCompleteOrderVirtualCurrencyPackageResult {
+    /// `1` on order completion (`+0x00`), `0` on failure
+    /// Wire: 1 bits.
+    pub success: u8,
+    /// `StorefrontLib.CodeEnumStoreError` (`+0x04`, `0` on success; `6..15` `PgWs_*` for payment gateway errors)
+    /// Wire: 5 bits.
+    pub error_code: u8,
+}
+
+impl Wire for StoreCompleteOrderVirtualCurrencyPackageResult {
+    const MIN_BITS: usize = 1 + 5;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.success as u64, 1, "StoreCompleteOrderVirtualCurrencyPackageResult.success")?;
+        w.write_uint(self.error_code as u64, 5, "StoreCompleteOrderVirtualCurrencyPackageResult.error_code")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_success = r.read_bits(1)? as u8;
+        let f_error_code = r.read_bits(5)? as u8;
+        Ok(Self { success: f_success, error_code: f_error_code })
+    }
+}
+
+impl Message for StoreCompleteOrderVirtualCurrencyPackageResult {
+    const OPCODE: u16 = 0x0990;
+    const NAME: &'static str = "StoreCompleteOrderVirtualCurrencyPackageResult";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0991 StorePurchaseVirtualCurrencyPackageResult (S2C).
+///
+/// Spec: `spec/protocol/0x0991-StorePurchaseVirtualCurrencyPackageResult.md` (status derived).
+///
+/// Client functions: read `FUN_1400a1670`; handler `FUN_14044c840`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StorePurchaseVirtualCurrencyPackageResult {
+    /// `1` if order quote succeeded (`+0x00`), `0` on error
+    /// Wire: 1 bits.
+    pub success: u8,
+    /// `StorefrontLib.CodeEnumStoreError` (`+0x04`, `0` on success)
+    /// Wire: 5 bits.
+    pub error_code: u8,
+    /// URL for `CodeEnumLegalLink.PrivacyPolicy` (`1`, `+0x08` -> `mgr+0x1d8`); literal `L"null"` sets `bHasPrivacyPolicy = false`
+    /// Wire: a wide string.
+    pub url_privacy_policy: WString,
+    /// URL for `CodeEnumLegalLink.TermsOfService` (`0`, `+0x10` -> `mgr+0x1d0`); `L"null"` sets `bHasTermsOfService = false`
+    /// Wire: a wide string.
+    pub url_terms_of_service: WString,
+    /// URL for `CodeEnumLegalLink.LegalNotice` (`2`, `+0x18` -> `mgr+0x1e0`); `L"null"` sets `bHasLegalNotice = false`
+    /// Wire: a wide string.
+    pub url_legal_notice: WString,
+    /// URL for `CodeEnumLegalLink.CaliforniaPrivacyRights` (`3`, `+0x20` -> `mgr+0x1e8`); `L"null"` sets `bHasPrivacyRights = false`
+    /// Wire: a wide string.
+    pub url_privacy_rights: WString,
+    /// URL for `CodeEnumLegalLink.Cookies` (`4`, `+0x28` -> `mgr+0x1f0`); `L"null"` sets `bHasCookies = false`
+    /// Wire: a wide string.
+    pub url_cookies: WString,
+    /// payment type / currency label (`+0x30`, 1st `"S"` arg to Lua event)
+    /// Wire: a wide string.
+    pub payment_method_label: WString,
+    /// masked card / account display string (`+0x38`, 2nd `"S"` arg to Lua event)
+    /// Wire: a wide string.
+    pub masked_card_or_account: WString,
+    /// server order token (`+0x40` -> `mgr+0x1c8`, automatically sent back in C2S [0x0825](0x0825-StorefrontCompleteOrderVirtualCurrencyPackage.md))
+    /// Wire: a wide string.
+    pub order_token: WString,
+    /// pre-tax subtotal (`+0x48`, `FUN_14006c1c0`)
+    /// Wire: 32 bits.
+    pub subtotal: f32,
+    /// tax amount (`+0x4c`, `FUN_14006c1c0`)
+    /// Wire: 32 bits.
+    pub tax: f32,
+    /// total charge (`+0x50`, `FUN_14006c1c0`)
+    /// Wire: 32 bits.
+    pub total: f32,
+    /// optional external payment redirect URL (`+0x58`, 3rd `"S"` arg to Lua event; `L""` for in-game completion via `0x0825`)
+    /// Wire: a wide string.
+    pub redirect_url: WString,
+}
+
+impl Wire for StorePurchaseVirtualCurrencyPackageResult {
+    const MIN_BITS: usize = 1 + 5 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 8 + 32 + 32 + 32 + 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_uint(self.success as u64, 1, "StorePurchaseVirtualCurrencyPackageResult.success")?;
+        w.write_uint(self.error_code as u64, 5, "StorePurchaseVirtualCurrencyPackageResult.error_code")?;
+        w.write_wstring(&self.url_privacy_policy, "StorePurchaseVirtualCurrencyPackageResult.url_privacy_policy")?;
+        w.write_wstring(&self.url_terms_of_service, "StorePurchaseVirtualCurrencyPackageResult.url_terms_of_service")?;
+        w.write_wstring(&self.url_legal_notice, "StorePurchaseVirtualCurrencyPackageResult.url_legal_notice")?;
+        w.write_wstring(&self.url_privacy_rights, "StorePurchaseVirtualCurrencyPackageResult.url_privacy_rights")?;
+        w.write_wstring(&self.url_cookies, "StorePurchaseVirtualCurrencyPackageResult.url_cookies")?;
+        w.write_wstring(&self.payment_method_label, "StorePurchaseVirtualCurrencyPackageResult.payment_method_label")?;
+        w.write_wstring(&self.masked_card_or_account, "StorePurchaseVirtualCurrencyPackageResult.masked_card_or_account")?;
+        w.write_wstring(&self.order_token, "StorePurchaseVirtualCurrencyPackageResult.order_token")?;
+        w.write_f32(self.subtotal);
+        w.write_f32(self.tax);
+        w.write_f32(self.total);
+        w.write_wstring(&self.redirect_url, "StorePurchaseVirtualCurrencyPackageResult.redirect_url")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_success = r.read_bits(1)? as u8;
+        let f_error_code = r.read_bits(5)? as u8;
+        let f_url_privacy_policy = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.url_privacy_policy")?;
+        let f_url_terms_of_service = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.url_terms_of_service")?;
+        let f_url_legal_notice = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.url_legal_notice")?;
+        let f_url_privacy_rights = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.url_privacy_rights")?;
+        let f_url_cookies = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.url_cookies")?;
+        let f_payment_method_label = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.payment_method_label")?;
+        let f_masked_card_or_account = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.masked_card_or_account")?;
+        let f_order_token = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.order_token")?;
+        let f_subtotal = r.read_f32()?;
+        let f_tax = r.read_f32()?;
+        let f_total = r.read_f32()?;
+        let f_redirect_url = r.read_wstring("StorePurchaseVirtualCurrencyPackageResult.redirect_url")?;
+        Ok(Self { success: f_success, error_code: f_error_code, url_privacy_policy: f_url_privacy_policy, url_terms_of_service: f_url_terms_of_service, url_legal_notice: f_url_legal_notice, url_privacy_rights: f_url_privacy_rights, url_cookies: f_url_cookies, payment_method_label: f_payment_method_label, masked_card_or_account: f_masked_card_or_account, order_token: f_order_token, subtotal: f_subtotal, tax: f_tax, total: f_total, redirect_url: f_redirect_url })
+    }
+}
+
+impl Message for StorePurchaseVirtualCurrencyPackageResult {
+    const OPCODE: u16 = 0x0991;
+    const NAME: &'static str = "StorePurchaseVirtualCurrencyPackageResult";
+    const DIRECTION: Direction = Direction::S2c;
+}

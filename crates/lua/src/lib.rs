@@ -38,6 +38,7 @@ pub mod group;
 pub mod matching;
 pub mod pvp_rating;
 pub mod public_event;
+pub mod store_ui;
 pub mod storefront;
 pub mod alienfx;
 pub mod sound;

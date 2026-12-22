@@ -962,6 +962,9 @@ pub enum AnyMessage {
     AccountGenericUnlockAdded(AccountGenericUnlockAdded),
     AccountGenericUnlockSnapshot(AccountGenericUnlockSnapshot),
     GenericUnlockResult(GenericUnlockResult),
+    StoreError(StoreError),
+    StoreCompleteOrderVirtualCurrencyPackageResult(StoreCompleteOrderVirtualCurrencyPackageResult),
+    StorePurchaseVirtualCurrencyPackageResult(StorePurchaseVirtualCurrencyPackageResult),
 }
 
 impl AnyMessage {
@@ -1920,6 +1923,9 @@ impl AnyMessage {
             AccountGenericUnlockAdded::OPCODE => Self::AccountGenericUnlockAdded(AccountGenericUnlockAdded::decode(&mut r)?),
             AccountGenericUnlockSnapshot::OPCODE => Self::AccountGenericUnlockSnapshot(AccountGenericUnlockSnapshot::decode(&mut r)?),
             GenericUnlockResult::OPCODE => Self::GenericUnlockResult(GenericUnlockResult::decode(&mut r)?),
+            StoreError::OPCODE => Self::StoreError(StoreError::decode(&mut r)?),
+            StoreCompleteOrderVirtualCurrencyPackageResult::OPCODE => Self::StoreCompleteOrderVirtualCurrencyPackageResult(StoreCompleteOrderVirtualCurrencyPackageResult::decode(&mut r)?),
+            StorePurchaseVirtualCurrencyPackageResult::OPCODE => Self::StorePurchaseVirtualCurrencyPackageResult(StorePurchaseVirtualCurrencyPackageResult::decode(&mut r)?),
             _ => return Err(DecodeError::UnknownOpcode(opcode)),
         };
         r.finish()?;
@@ -2879,6 +2885,9 @@ impl AnyMessage {
             Self::AccountGenericUnlockAdded(_) => AccountGenericUnlockAdded::OPCODE,
             Self::AccountGenericUnlockSnapshot(_) => AccountGenericUnlockSnapshot::OPCODE,
             Self::GenericUnlockResult(_) => GenericUnlockResult::OPCODE,
+            Self::StoreError(_) => StoreError::OPCODE,
+            Self::StoreCompleteOrderVirtualCurrencyPackageResult(_) => StoreCompleteOrderVirtualCurrencyPackageResult::OPCODE,
+            Self::StorePurchaseVirtualCurrencyPackageResult(_) => StorePurchaseVirtualCurrencyPackageResult::OPCODE,
         }
     }
 
@@ -3835,6 +3844,9 @@ impl AnyMessage {
             Self::AccountGenericUnlockAdded(_) => AccountGenericUnlockAdded::NAME,
             Self::AccountGenericUnlockSnapshot(_) => AccountGenericUnlockSnapshot::NAME,
             Self::GenericUnlockResult(_) => GenericUnlockResult::NAME,
+            Self::StoreError(_) => StoreError::NAME,
+            Self::StoreCompleteOrderVirtualCurrencyPackageResult(_) => StoreCompleteOrderVirtualCurrencyPackageResult::NAME,
+            Self::StorePurchaseVirtualCurrencyPackageResult(_) => StorePurchaseVirtualCurrencyPackageResult::NAME,
         }
     }
 
@@ -4792,6 +4804,9 @@ impl AnyMessage {
             Self::AccountGenericUnlockAdded(m) => m.encode(&mut w)?,
             Self::AccountGenericUnlockSnapshot(m) => m.encode(&mut w)?,
             Self::GenericUnlockResult(m) => m.encode(&mut w)?,
+            Self::StoreError(m) => m.encode(&mut w)?,
+            Self::StoreCompleteOrderVirtualCurrencyPackageResult(m) => m.encode(&mut w)?,
+            Self::StorePurchaseVirtualCurrencyPackageResult(m) => m.encode(&mut w)?,
         }
         Ok(w.into_bytes())
     }
@@ -10504,5 +10519,23 @@ impl From<AccountGenericUnlockSnapshot> for AnyMessage {
 impl From<GenericUnlockResult> for AnyMessage {
     fn from(m: GenericUnlockResult) -> Self {
         Self::GenericUnlockResult(m)
+    }
+}
+
+impl From<StoreError> for AnyMessage {
+    fn from(m: StoreError) -> Self {
+        Self::StoreError(m)
+    }
+}
+
+impl From<StoreCompleteOrderVirtualCurrencyPackageResult> for AnyMessage {
+    fn from(m: StoreCompleteOrderVirtualCurrencyPackageResult) -> Self {
+        Self::StoreCompleteOrderVirtualCurrencyPackageResult(m)
+    }
+}
+
+impl From<StorePurchaseVirtualCurrencyPackageResult> for AnyMessage {
+    fn from(m: StorePurchaseVirtualCurrencyPackageResult) -> Self {
+        Self::StorePurchaseVirtualCurrencyPackageResult(m)
     }
 }

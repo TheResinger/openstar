@@ -334,6 +334,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::FriendshipGetLocations(m) => net.send(&m),
         ClientRequest::RequestRewardUpdate(m) => net.send(&m),
         ClientRequest::PlayerPreference(m) => net.send(&m),
+        ClientRequest::StorefrontCatalog(m) => net.send(&m),
+        ClientRequest::StorefrontHistory(m) => net.send(&m),
         ClientRequest::IgnoreDuels(m) => net.send(&m),
         ClientRequest::DuelInitiate(m) => net.send(&m),
         ClientRequest::LootRollChoice(m) => net.send(&m),

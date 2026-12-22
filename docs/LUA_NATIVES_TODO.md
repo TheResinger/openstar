@@ -54,7 +54,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `ClearCachedEldanAugmentationSpec` | `FUN_140749550` | 3 | Abilities, AbilityAMPs |
 | [x] | `UpdateEldanAugmentationSpec` | `FUN_1407495c0` | 2 | AbilityAMPs, AbilityVendor |
 
-### AccountItemLib  (30/32 built)
+### AccountItemLib  (31/32 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -89,7 +89,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetPremiumCurrency` | `FUN_1404e7bd0` | 4 | ChatLog |
 | [x] | `GetAlternativeCurrency` | `FUN_1404e7c20` | 2 | XPBar |
 | [x] | `GetPremiumLockboxKeyInfo` | `FUN_1404e7d00` | 2 | WelcomeWindow |
-| [ ] | `GetCharacterNames` | `FUN_1404e7dd0` |  |  |
+| [x] | `GetCharacterNames` | `FUN_1404e7dd0` |  |  |
 
 ### Achievement  (1/1 built)
 
