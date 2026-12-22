@@ -9,8 +9,11 @@ use openstar_lua::content_finder::{
 };
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
+use openstar_lua::map_zone::{hex_at, MapZoneRow, MapZones};
+use openstar_lua::path_episode::{PathData, WorldLocation};
 use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-use openstar_lua::{ContentFinderLib, LuaRuntime, MatchMakingEntryLib, MatchMakingLib, Units};
+use openstar_lua::quest_log::{EpisodeQuestRow, QuestData, QuestGates, QuestHubRow, QuestRow};
+use openstar_lua::{ContentFinderLib, LuaRuntime, MatchMakingEntryLib, MatchMakingLib, UnitState, Units};
 
 const PLAYER: u32 = 0x10;
 
@@ -301,4 +304,130 @@ fn queued_entries_list_each_queue() {
     assert_eq!(pvp(&rt), ["Boolean(false)"]);
     units.apply(&AnyMessage::MatchJoined(MatchJoined { game_map_id: 99 }));
     assert_eq!(pvp(&rt), ["Boolean(false)"]);
+}
+
+const EXILE: u32 = 167;
+const DOMINION: u32 = 166;
+
+/// Episode 10 * n with quest n at `con_level`, and Exile hub n at (100 n, 0, 0); Dominion has none.
+fn quest_data(quests: &[(u32, QuestRow)]) -> (QuestData, PathData) {
+    let mut d = QuestData::default();
+    let mut path = PathData::default();
+    for &(n, row) in quests {
+        d.quests.insert(n, row);
+        d.episodes.insert(10 * n);
+        d.episode_quests.push(EpisodeQuestRow { episode: 10 * n, quest: n, order: 0, flags: 0 });
+        d.episode_hubs.insert(10 * n, (n, 0));
+        d.hubs.insert(n, QuestHubRow { location: 500 + n, name: format!("Hub{n}") });
+        let position = [100.0 * n as f32, 0.0, 0.0];
+        path.world_locations.insert(500 + n, WorldLocation { position, world: 7, zone: 30, ..Default::default() });
+    }
+    (d, path)
+}
+
+/// A level 3 Exile Human (race 1) Esper (class 3) at the origin.
+fn quest_units(quests: &[(u32, QuestRow)]) -> Units {
+    let (d, path) = quest_data(quests);
+    let hex = hex_at(100.0, 0.0);
+    let zone = MapZoneRow {
+        id: 44,
+        world_zone: 30,
+        hex_min: hex,
+        hex_lim: hex,
+        continent: 1,
+        worlds: vec![7],
+        ..Default::default()
+    };
+    let zones = MapZones::new(vec![zone], HashMap::from([(1, 0)]), HashMap::from([(7, 0)]));
+    let units = Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(path).with_map_zones(zones);
+    let player = UnitState { kind: 20, level: 3, initial_faction: EXILE, race: 1, class_id: 3, ..Default::default() };
+    units.insert(PLAYER, player);
+    units.set_player(Some(PLAYER));
+    units
+}
+
+fn at_level(con_level: u32) -> QuestRow {
+    QuestRow { con_level, min_level: con_level, ..QuestRow::default() }
+}
+
+#[test]
+fn suggests_the_nearest_hub_with_a_quest_for_the_player() {
+    let units = quest_units(&[
+        // Hub 1 is the nearest, but too high a level; 2 is another content finder type; 3 is for the Dominion.
+        (1, at_level(6)),
+        (2, QuestRow { content_finder_type: 1, ..at_level(3) }),
+        (3, QuestRow { gates: QuestGates { faction: 1, ..Default::default() }, ..at_level(3) }),
+        // Within the margin of two levels.
+        (4, QuestRow { group_size: 5, ..at_level(5) }),
+        (5, at_level(3)),
+    ]);
+    let picked = |units: &Units| units.suggested_quest().map(|s| (s.hub, s.episode, s.quest));
+    assert_eq!(picked(&units), Some((4, 40, 4)));
+    units.set_player_position([600.0, 0.0, 0.0]);
+    assert_eq!(picked(&units), Some((5, 50, 5)));
+    // The Dominion's episodes have no hub, and no one's have at level 20.
+    units.update(PLAYER, |u| u.initial_faction = DOMINION);
+    assert_eq!(picked(&units), None);
+    units.update(PLAYER, |u| (u.initial_faction, u.level) = (EXILE, 20));
+    assert_eq!(picked(&units), None);
+}
+
+#[test]
+fn the_suggested_quest_reaches_lua() {
+    use openstar_lua::{EpisodeLib, QuestLib};
+    let units = Rc::new(quest_units(&[(1, QuestRow { group_size: 5, ..at_level(3) })]));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(ContentFinderLib).unwrap();
+    rt.register(EpisodeLib).unwrap();
+    rt.register(QuestLib).unwrap();
+    rt.eval("t", "require 'ContentFinderLib' require 'Episode' require 'Quest'").unwrap();
+    assert_eq!(
+        eval(
+            &rt,
+            "local t = ContentFinderLib.GetSuggestedContent().tQuestInfo \
+             return t.hubSuggested:GetName(), t.epiSuggested:GetId(), t.queSuggested:GetId(), t.bInProgress, \
+             t.nRecommendedGroupSize",
+        ),
+        [r#"String("Hub1")"#, "Integer(10)", "Integer(1)", "Boolean(false)", "Integer(5)"]
+    );
+    // `QuestHub:GetSubZoneId`: the map zone at the hub, for `GameLib.SetNavPoint`.
+    assert_eq!(
+        eval(&rt, "return ContentFinderLib.GetSuggestedContent().tQuestInfo.hubSuggested:GetSubZoneId()"),
+        ["Integer(44)"]
+    );
+}
+
+#[test]
+fn the_accept_checks_read_the_quests_gates() {
+    let gated = |gates: QuestGates| QuestRow { min_level: 3, gates, ..QuestRow::default() };
+    let open = QuestGates::default();
+    let units = quest_units(&[
+        (1, gated(open)),
+        (2, gated(QuestGates { faction: 0, ..open })),
+        (3, gated(QuestGates { faction: 1, ..open })),
+        (4, gated(QuestGates { race: 1, class: 3, ..open })),
+        (5, gated(QuestGates { race: 2, ..open })),
+        (6, gated(QuestGates { class: 1, ..open })),
+        // Needs quests 1 and 2, either of them, and either them or the level.
+        (7, gated(QuestGates { quests: [1, 2, 0], ..open })),
+        (8, gated(QuestGates { quests: [1, 2, 0], flags: 0x1, ..open })),
+        (9, gated(QuestGates { quests: [1, 2, 0], flags: 0x2, ..open })),
+    ]);
+    let codes = |units: &Units| (1..=9).map(|q| units.quest_accept_check(q, !0)).collect::<Vec<_>>();
+    assert_eq!(codes(&units), [0, 0, 14, 0, 4, 5, 8, 8, 0]);
+    // Below the level: 9 has neither.
+    units.update(PLAYER, |u| u.level = 2);
+    assert_eq!(codes(&units), [3, 3, 14, 3, 4, 5, 3, 3, 3]);
+    units.update(PLAYER, |u| u.level = 3);
+    let done = |quest_id: u16| {
+        let m = openstar_lua::openstar_wire::QuestState { quest_id, state: 3, dynamic_objective_id: 0 };
+        units.apply(&AnyMessage::QuestState(m));
+    };
+    done(2);
+    assert_eq!(codes(&units)[6..], [8, 0, 0]);
+    done(1);
+    assert_eq!(codes(&units)[6..], [0, 0, 0]);
+    // The mask leaves a check out.
+    assert_eq!(units.quest_accept_check(3, !0x1000), 0);
 }

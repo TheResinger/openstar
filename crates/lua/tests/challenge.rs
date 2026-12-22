@@ -271,10 +271,33 @@ fn counts_and_tiers_follow_the_first_entry() {
 }
 
 #[test]
-fn no_zone_names_a_reward_track() {
+fn a_zone_names_no_reward_track_without_a_listed_challenge() {
     let (rt, _units) = runtime();
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(0))"), "String(\"nil\")");
     assert_eq!(eval(&rt, "return tostring(ChallengesLib.GetRewardTrackByZone(17))"), "String(\"nil\")");
+}
+
+/// Northern Wilds' challenges all name track 16 (`Challenge.tbl` `rewardTrackId`): once 0x00C7 lists one, its zone
+/// names the track `ChallengeLog.lua` draws, and the challenge's own track equals it.
+#[test]
+fn a_listed_challenge_gives_its_zone_its_reward_track() {
+    let def = |zone, reward_track| ChallengeDef { zone, reward_track, tier_counts: vec![1], ..Default::default() };
+    let tables = ChallengeTables {
+        defs: [(105, def(35, 16)), (106, def(36, 17)), (107, def(37, 0)), (108, def(0, 18))].into_iter().collect(),
+    };
+    let (rt, units) = lib(Units::new(Formulas::from_rows([])).with_challenge_tables(tables));
+    units.insert(1, UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let entries = vec![entry(105, 0, true, false), entry(107, 0, true, false), entry(108, 0, true, false)];
+    units.apply(&AnyMessage::ChallengeStateList(ChallengeStateList { entries }));
+    let track = |zone: u32| eval(&rt, &format!("local t = ChallengesLib.GetRewardTrackByZone({zone}) return t ~= nil"));
+    // Zone 36's challenge is not listed, 37's has no track, 108 has no zone.
+    let named: Vec<_> = [35, 36, 37, 0].into_iter().map(track).collect();
+    assert_eq!(named, ["Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]);
+    assert_eq!(units.challenges().zone_track(35), Some(16));
+    let own = "local l = ChallengesLib.GetActiveChallengeList() \
+        return l[105]:GetRewardTrack() == ChallengesLib.GetRewardTrackByZone(35), l[107]:GetRewardTrack()";
+    assert_eq!(eval(&rt, own), "Boolean(true) Nil");
 }
 
 /// A runtime over `units` with `ChallengesLib` loaded and the `GenericError` events logged.

@@ -37,7 +37,8 @@ use mlua::{
     UserDataMethods, Value, Variadic,
 };
 use openstar_ui::aml::{self, Paragraph, Run};
-use openstar_ui::tree::{Pixie, TextFlags};
+use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
+use openstar_ui::tree::{CashCoin, Pixie, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
@@ -221,6 +222,9 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 /// (`FUN_140109710`) from the shortcut's icon name (display `+0x08`); without one it is dropped. Nothing happens
 /// without a window system or for windows of other classes.
 ///
+/// The key its paint writes under the icon ([`crate::action_bar::button_action`]'s, named by
+/// [`crate::keybinding::KeyBindings::button_label`]) is read here too, so a rebind shows on the next frame.
+///
 /// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
 /// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
 /// on `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
@@ -245,8 +249,16 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         if let Some(u) = units.as_deref().filter(|_| w.content_type == "GCBar") {
             crate::gc_bar::refresh(lua, u, w.content_id);
         }
-        let icon = units.as_deref().and_then(|u| u.button_shortcut(&w.content_type, w.content_id)).map(|s| s.icon);
-        let icon = icon.unwrap_or_default();
+        let shortcut = units.as_deref().and_then(|u| Some((u, u.button_shortcut(&w.content_type, w.content_id)?)));
+        w.shortcut_hotkey = shortcut
+            .as_ref()
+            .and_then(|(u, _)| {
+                u.key_bindings().button_label(crate::action_bar::button_action(&w.content_type, w.content_id)?)
+            })
+            .unwrap_or_default();
+        w.shortcut_unusable =
+            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell)));
+        let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;
             changed.push(id);
@@ -468,6 +480,7 @@ fn set_text(w: &mut Window, text: String) {
         e.anchor = n;
     }
     if w.ml.is_some() {
+        w.ml_document = false;
         // An MLWindow's SetText takes markup too: CharacterSelect.lua:306
         // builds the realm label as `<P Align="Center"><T ...>` and passes it
         // to `RealmLabel:SetText` (RealmLabel is an MLWindow).
@@ -509,6 +522,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
         "RequireMetaKeyToMove" => w.require_meta_key_to_move = on,
         "Escapable" => w.escapable = on,
         "NoClip" => w.no_clip = on,
+        "NewWindowDepth" => w.new_window_depth = on,
         "Picture" => w.draw_sprite = on,
         "Border" => w.border = on,
         "UseTemplateBG" => w.template_bg = on,
@@ -1728,10 +1742,7 @@ fn radio_buttons(t: &WindowTree, scope: WindowId, group: &str, global: bool) -> 
 
 fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> {
     buttons.iter().enumerate().find_map(|(i, id)| {
-        t.get(*id)
-            .and_then(|w| w.button.as_ref())
-            .filter(|b| b.checked)
-            .map(|_| (i + 1, *id))
+        t.is_checked(*id).then_some((i + 1, *id))
     })
 }
 
@@ -2571,8 +2582,8 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_140131880: the state, then the attached window shown to match.
     m.add_method("SetCheck", |lua, this, on: bool| with_tree(lua, |t, _| t.set_checked(this.0, on)));
-    // FUN_140131e90: a different window replaces the attached one; nothing
-    // else changes until the check state is next set.
+    // FUN_140131e90: a different window replaces the attached one. From then on the button is checked while that
+    // window is shown ([`WindowTree::is_checked`]).
     m.add_method("AttachWindow", |lua, this, wnd: Value| {
         let Some(other) = wnd_arg(&wnd).filter(|o| *o != this.0) else { return Ok(()) };
         write(lua, this.0, |w| {
@@ -2582,7 +2593,7 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     m.add_method("IsChecked", |lua, this, ()| {
-        Ok(read(lua, this.0, |w| w.button.as_ref().is_some_and(|b| b.checked))?.unwrap_or(false))
+        with_tree(lua, |t, _| t.is_checked(this.0))
     });
     for (name, i) in [
         ("SetNormalTextColor", 0usize),
@@ -2787,7 +2798,7 @@ fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetPromptColor", |lua, this, c: Value| {
         let c = color_arg(lua, &c);
         write(lua, this.0, |w| {
-            if let Some(e) = &mut w.edit {
+            if let (Some(e), Some(c)) = (&mut w.edit, c) {
                 e.prompt_color = c;
             }
         })
@@ -2824,6 +2835,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let s = s.unwrap_or_default();
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&s));
+            w.ml_document = true;
             w.text = aml::plain_text(&s);
             w.ml_source = s;
         })
@@ -2839,6 +2851,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         };
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&text));
+            w.ml_document = true;
             w.text = aml::plain_text(&text);
             w.ml_source = text;
         })
@@ -3282,28 +3295,47 @@ fn with_cash<R>(
     }
 }
 
-/// `FUN_140506750`'s width of one amount: its denominations, largest first, each shown (with `skip_zero`) only
-/// when it has some, the smallest also when nothing else was; each takes 2 + its count's text width + the
-/// 16-pixel coin (`DAT_140c46108`). **PROVISIONAL**: the text width is the measured width rounded up plus one
-/// (the client measures a rect and takes right - left + 1).
-fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
-    const ICON_WIDTH: i64 = 16;
+/// The coins of one amount: its denominations, largest first, each shown (with `skip_zero`) only when it has some,
+/// the smallest also when nothing else was (`FUN_140506750`).
+fn cash_coins(lua: &Lua, money: &crate::money::Money, skip_zero: bool) -> Vec<CashCoin> {
     let data = currency_data(lua);
     let denoms = money.denominations(&data);
     let counts = money.split(&denoms);
-    let ui = ui(lua)?;
-    let mut res = ui.res.borrow_mut();
-    let mut width = 0;
-    let mut shown = false;
-    for (d, &n) in denoms.iter().zip(&counts).rev() {
-        if skip_zero && n == 0 && !(d.rate == 1 && !shown) {
+    let mut coins: Vec<CashCoin> = Vec::new();
+    for (d, &count) in denoms.iter().zip(&counts).rev() {
+        if skip_zero && count == 0 && !(d.rate == 1 && coins.is_empty()) {
             continue;
         }
-        shown = true;
-        let text = res.fonts.measure(&n.to_string(), font).0;
-        width += 2 + text.ceil() as i64 + 1 + ICON_WIDTH;
+        coins.push(CashCoin { count, sprite: d.sprite.clone() });
     }
-    Ok(width)
+    coins
+}
+
+/// `FUN_140506750`'s width of one amount: each coin takes 2 + its count's text width + the 16-pixel coin.
+fn cash_amount_width(lua: &Lua, money: &crate::money::Money, font: &str, skip_zero: bool) -> mlua::Result<i64> {
+    let coins = cash_coins(lua, money, skip_zero);
+    let ui = ui(lua)?;
+    let mut res = ui.res.borrow_mut();
+    Ok(coins.iter().map(|c| (COIN_GAP + cash_count_width(&mut res, c.count, font) + COIN_SIZE) as i64).sum())
+}
+
+/// Makes a CashWindow's coins again after its amounts or currency changed: the first amount's, and the second's when
+/// it has one.
+fn refresh_cash_coins(lua: &Lua, id: WindowId) -> mlua::Result<()> {
+    let Some(cash) = read(lua, id, |w| w.cash.clone())?.flatten() else { return Ok(()) };
+    let coins: [Vec<CashCoin>; 2] = std::array::from_fn(|i| {
+        let slot = &cash.slots[i];
+        if i > 0 && slot.amount == 0 {
+            return Vec::new();
+        }
+        cash_coins(lua, &slot_money(slot, slot.amount), cash.skip_zeroes)
+    });
+    write(lua, id, |w| {
+        if let Some(c) = &mut w.cash {
+            c.coins = coins;
+        }
+    })?;
+    Ok(())
 }
 
 /// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
@@ -3669,7 +3701,7 @@ fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlu
 
 /// The `CashWindow` class (catalogue table `0x140c59930`); each method first checks the window is one
 /// (`FUN_140506ea0`). Amounts change at once: the count-up animation (`+0x430` timer, `+0x448` shown amount) is
-/// not modelled, nor are the coins drawn. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
+/// not modelled. `GetAMLDocForAmount` / `GetAMLDocForPrice` are not built.
 fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     use crate::money::{currency_type, Money};
 
@@ -3707,7 +3739,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             };
             c.slots[0].amount = amount.min(c.slots[0].limit);
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_1405075a0.
     m.add_method("GetAmount", |lua, this, args: Variadic<Value>| {
@@ -3742,6 +3774,10 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 c.slots[i].amount = c.slots[0].amount.min(limit);
             }
         })?;
+        // PROVISIONAL: a window nothing has been set on stays empty.
+        if read(lua, this.0, |w| w.cash.as_ref().is_some_and(|c| !c.coins[0].is_empty()))?.unwrap_or(false) {
+            refresh_cash_coins(lua, this.0)?;
+        }
         Ok(())
     });
     // FUN_140507850.
@@ -3764,7 +3800,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             set_currency(&mut c.slots[0], &m);
             c.slots[1].amount = 0;
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_1405070d0: the currency becomes the item (group currency 15 with its id); the second amount clears.
     m.add_method("SetExchangeItem", |lua, this, v: Option<Value>| {
@@ -3774,7 +3810,7 @@ fn add_cash_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             set_currency(&mut c.slots[0], &m);
             c.slots[1].amount = 0;
         })?;
-        Ok(())
+        refresh_cash_coins(lua, this.0)
     });
     // FUN_140508000: the width of slot 0, and of slot 1 when it has an amount, each followed by a spacer unless
     // flag 0x298 bit 0 is set (then only the first is counted). PROVISIONAL: that bit is never set (the form

@@ -20,7 +20,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `profiler`: per-addon time/memory/watchdog, mirrors `GetAddonInfo`.
 - `saved_data`: the addons' saved data files: `OnSave` / `OnRestore` levels, the `AddonSaveData` paths and the XML format.
 - `stdlib`: the client's library set: no io/coroutine, trimmed os, bit32.
-- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts and display width and the Lua window subclasses forms name; the zone map's `CreateOverlayType`.
+- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts, their coins and display width and the Lua window subclasses forms name; the zone map's `CreateOverlayType`.
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 
 The `Apollo` (with `SetNavTextAnchor`'s anchor), `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib`
@@ -44,13 +44,13 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `account_inventory`: The account's pending and bound items, `AccountItemLib.GetPendingAccountItemGroups` and `GetAccountItems`.
 - `account_item`: The premium system, tier and account currencies in `AccountItemLib`.
 - `achievement`: The achievements from 0x00AE / 0x00AF, their points, the category tree and parents, the recent completions, `Game.Achievement`, the tradeskill achievement trees from `TradeskillAchievementLayout.tbl` and `GetCategoryForMatchingGame`.
-- `action_bar`: The action bar keys: a slot's shortcut pressed and released, its debounce and the 0x04DB / 0x009A requests.
+- `action_bar`: The action bar keys: a slot's shortcut pressed and released, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.
 - `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
 - `bug_report`: The bug report categories, `GameLib.GetErrorCategories` and `GameLib.ReportBug`'s 0x0830, and the support ticket categories of `PlayerTicket_GetErrorTypeList` / `PlayerTicket_GetSubtype`.
 - `callouts`: The quest and settler callout toggles.
-- `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points and the `Game.Challenges` object.
+- `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
 - `character_flags`: 0x00FE's character flags, the duel-request and guild holomark natives.
 - `character_title`: The player's titles from 0x018B / 0x018A / 0x0189, `CharacterTitle` and the `Game.CharacterTitle` object.
 - `chat`: The chat manager's channels from `ChatChannel.tbl`, the `Game.ChatChannel` class, `ChatSystemLib.GetChannels` / `GetEmotes` and the slash-command routine behind `ChatSystemLib.Command` and `Apollo.ParseInput`.
@@ -61,7 +61,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `commodity_order`: The `Game.CommodityOrder` object, its tax and count cap, the owned orders from 0x064C and the 0x0093 cancel request.
 - `communicator`: The communicator's messages from 0x0757 and `CommunicatorLib`, with the triggers that offer them by zone, level, reputation and quests.
 - `confirm`: The `ActionConfirmButton`'s `SetActionData` and click, so far the `SaveKeyBinding`, `DeleteItem`, `SalvageItem` and `EquipItem` types.
-- `content_finder`: `ContentFinderLib.GetSuggestedContent`'s PvE and PvP suggestions over `MatchingGameMap.tbl` / `MatchingGameType.tbl`, the `Game.MatchMakingEntry` object with `GetInfo`, and `MatchMakingEntry.is`.
+- `content_finder`: `ContentFinderLib.GetSuggestedContent`'s PvE and PvP suggestions over `MatchingGameMap.tbl` / `MatchingGameType.tbl` and its suggested quest from the episodes, the `Game.MatchMakingEntry` object with `GetInfo`, and `MatchMakingEntry.is`.
 - `contracts`: `ContractsLib`'s contract limit from reward property 37, its per-type contract lists and the contract-board check.
 - `costume`: `CostumesLib`'s active slot, slot count and maximum, `SetCostumeIndex` with its 0x0256 request and cooldown, and the Holo-Wardrobe's unlocked items from 0x025A / 0x0259 / 0x0258.
 - `crafting`: `CraftingLib` over the universal schematics' materials, the tradeskill talents with their pick and reset requests (0x084E / 0x0858), the station checks, the professions, schematics and schematic lists, current craft, power cores, circuit board crafting groups and the additive and catalyst lists.
@@ -94,7 +94,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `keybinding`: The input map's key bindings, `GameLib.GetKeyBinding`, the current keyset and the server's keysets from 0x056F laid over the base map, with their 0x0570 / 0x0571 requests, the rebinds saved and sent back as 0x056F, `IsKeyBindable`, `GetInputActionCategories` and `PauseGameActionInput`.
 - `leaderboard`: The PvP leaderboards from 0x057A, their 0x0799 requests and `LeaderboardLib.GetLeaderboard` / `GetNextUpdate`.
 - `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks`, the class abilities of `SpellLevel.tbl` among them, and the viewed set.
-- `live_event`: `LiveEventsLib.GetBonusLiveEventList`, empty until live events are specified.
+- `live_event`: `LiveEvent.tbl`, the live events running for the active public events of 0x0700, `LiveEventsLib.GetBonusLiveEventList` with `BonusEventsChanged`, and the `Game.LiveEvent` object.
 - `loot`: The loot drops, roll set and master-loot map from 0x07F2 / 0x08A2 / 0x08A3, `GameLib.GetLootRolls`, `GameLib.CanVacuum`, `GameLib.IsNeedRollAllowed`, `GameLib.GetMasterLoot`, the roll choices of `RollOnLoot` / `PassOnLoot` and `AssignMasterLoot`'s 0x00B5.
 - `macros`: The player's macros, `MacrosLib.GetMacrosList` / `GetMacro`, `CreateMacro`, `SetMacroData`, `DeleteMacro`, `DoMacro` through the chat commands and `GetMacroIconList` over the `IconSprites` skill folders.
 - `mail`: The mail inbox from 0x05A3 / 0x05A7, `MailSystemLib.GetInbox` / `IsThereUnreadMail`, its mark-read, take-all and delete requests (0x0122 / 0x0125 / 0x011E), `GetItemFromInventoryId` and the `Game.MailSystem` object.
@@ -107,7 +107,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
-- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
+- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, combat, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
 - `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.

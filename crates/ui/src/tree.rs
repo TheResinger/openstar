@@ -79,6 +79,7 @@ pub struct ButtonData {
     pub base: String,
     /// `ButtonType="Check"`.
     pub check: bool,
+    /// The state last set. Read it with [`WindowTree::is_checked`].
     pub checked: bool,
     pub radio_group: String,
     pub global_radio_group: String,
@@ -87,12 +88,17 @@ pub struct ButtonData {
     pub checkbox_right: bool,
     /// Normal, Pressed, Flyby, PressedFlyby, Disabled.
     pub text_colors: [Option<Color>; 5],
+    /// `ButtonTextXMargin` (5 when absent) and `ButtonTextYMargin`: the label's inset on each side.
     pub text_margin: (f32, f32),
     pub process_right_click: bool,
     /// `AttachWindow`'s window (button + 0x618, FUN_140131e90), shown and
-    /// hidden with the check state by [`WindowTree::set_checked`].
+    /// hidden with the check state by [`WindowTree::set_checked`], and read
+    /// back as the check state by [`WindowTree::is_checked`].
     pub attached: Option<WindowId>,
 }
+
+/// An edit box's prompt with no `PromptColor`.
+const PROMPT_COLOR: Color = Color::rgba(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
 
 #[derive(Debug, Clone, Default)]
 pub struct EditData {
@@ -105,7 +111,8 @@ pub struct EditData {
     pub password: bool,
     pub max_len: Option<usize>,
     pub prompt: String,
-    pub prompt_color: Option<Color>,
+    /// `PromptColor`, `ff808080` when absent (`spec/rules/ui-controls.md` §3).
+    pub prompt_color: Color,
     pub prompt_font: String,
     pub read_only: bool,
     pub multi_line: bool,
@@ -158,6 +165,13 @@ impl Default for CashSlot {
     }
 }
 
+/// One denomination a `CashWindow` shows: its count and the coin's sprite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CashCoin {
+    pub count: u64,
+    pub sprite: String,
+}
+
 /// A `CashWindow`'s amounts and display flags.
 #[derive(Debug, Clone, Default)]
 pub struct CashData {
@@ -165,6 +179,9 @@ pub struct CashData {
     /// `wnd + 0x298` bit 1: denominations with none are left out. **PROVISIONAL**: taken from the form's
     /// `SkipZeroes` (or `SkipZeros`) attribute.
     pub skip_zeroes: bool,
+    /// Each amount's coins as they are drawn, left to right (largest first), filled by the host that knows the
+    /// currencies (`openstar-lua`). Empty until the amount or its currency is set, and so is what is drawn.
+    pub coins: [Vec<CashCoin>; 2],
 }
 
 pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
@@ -225,6 +242,11 @@ pub struct Window {
     /// The template's own rects for some sizing handles, as anchor points and offsets in the window (`+0x138`).
     pub sizing_rects: [Option<([f32; 4], [f32; 4])>; 8],
     pub no_clip: bool,
+    /// `NewWindowDepth` (flag bit 27): drawn over everything drawn before, and over its later siblings.
+    pub new_window_depth: bool,
+    /// `NewControlDepth` (`+0x2a0`): how much it and its later siblings are raised over the ones before
+    /// ([`crate::render`]).
+    pub control_depth: i32,
     pub escapable: bool,
     pub opacity: f32,
     pub bg_opacity: f32,
@@ -252,6 +274,11 @@ pub struct Window {
     /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut. An
     /// AbilityItemWindow's ability icon (`+0x410`) is kept here too.
     pub shortcut_icon: String,
+    /// The key an ActionBarButton's shortcut is bound to, as its paint writes it under the icon (`+0x5e8`,
+    /// `FUN_1406c5f80`). Empty without a shortcut, an input action or a key.
+    pub shortcut_hotkey: String,
+    /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
+    pub shortcut_unusable: bool,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
@@ -259,6 +286,9 @@ pub struct Window {
     pub tabs: Option<crate::tab::TabData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
+    /// The content is a document from `SetAML` or `SetDoc`: what names no colour is white, not `TextColor`
+    /// (`spec/rules/ui-controls.md` §5).
+    pub ml_document: bool,
     pub ml_source: String,
     pub progress: Option<ProgressData>,
     /// CashWindow state.
@@ -348,6 +378,8 @@ impl Window {
             sizing_handles: 0xff,
             sizing_rects: [None; 8],
             no_clip: false,
+            new_window_depth: false,
+            control_depth: 0,
             escapable: false,
             opacity: 1.0,
             bg_opacity: 1.0,
@@ -363,10 +395,13 @@ impl Window {
             content_type: String::new(),
             content_id: 0,
             shortcut_icon: String::new(),
+            shortcut_hotkey: String::new(),
+            shortcut_unusable: false,
             ability_id: 0,
             edit: None,
             tabs: None,
             ml: None,
+            ml_document: false,
             ml_source: String::new(),
             progress: None,
             cash: None,
@@ -402,6 +437,7 @@ impl Window {
             "RequireMetaKeyToMove" => self.require_meta_key_to_move,
             "Escapable" => self.escapable,
             "NoClip" => self.no_clip,
+            "NewWindowDepth" => self.new_window_depth,
             "Picture" => self.draw_sprite,
             "Border" => self.border,
             "UseTemplateBG" => self.template_bg,
@@ -832,6 +868,16 @@ impl WindowTree {
             if let Some(aw) = self.get_mut(a) {
                 aw.shown = on;
             }
+        }
+    }
+
+    /// Whether a button is checked. A check button with an attached window is checked while that window is shown,
+    /// whoever showed it (`spec/rules/ui-controls.md` §1).
+    pub fn is_checked(&self, id: WindowId) -> bool {
+        let Some(b) = self.get(id).and_then(|w| w.button.as_ref()) else { return false };
+        match b.attached.filter(|_| b.check).and_then(|a| self.get(a)) {
+            Some(attached) => attached.shown,
+            None => b.checked,
         }
     }
 
@@ -1700,6 +1746,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     w.sizable = flag("Sizable");
     w.require_meta_key_to_move = flag("RequireMetaKeyToMove");
     w.no_clip = flag("NoClip");
+    let int = |k: &str| a(k).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
+    // PROVISIONAL: some forms give the flag a number above 1, taken as on.
+    w.new_window_depth = int("NewWindowDepth") != 0;
+    w.control_depth = int("NewControlDepth");
     w.escapable = flag("Escapable");
     w.vscroll_enabled = flag("VScroll");
     w.hscroll_enabled = flag("HScroll");
@@ -1739,7 +1789,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                     tc("PressedFlybyTextColor"),
                     tc("DisabledTextColor"),
                 ],
-                text_margin: (num("ButtonTextXMargin"), num("ButtonTextYMargin")),
+                text_margin: (
+                    a("ButtonTextXMargin").and_then(|v| v.trim().parse().ok()).unwrap_or(5.0),
+                    num("ButtonTextYMargin"),
+                ),
                 process_right_click: flag("ProcessRightClick"),
                 attached: None,
             });
@@ -1756,7 +1809,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                     .map(str::to_owned)
                     .or_else(|| a("Prompt").map(str::to_owned))
                     .unwrap_or_default(),
-                prompt_color: color("PromptColor"),
+                prompt_color: color("PromptColor").unwrap_or(PROMPT_COLOR),
                 prompt_font: a("PromptFont").unwrap_or("").to_owned(),
                 read_only: flag("ReadOnly"),
                 multi_line: flag("MultiLine"),
@@ -1786,6 +1839,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             w.cash = Some(CashData {
                 slots: Default::default(),
                 skip_zeroes: flag("SkipZeroes") || flag("SkipZeros"),
+                coins: Default::default(),
             });
         }
         "GridWindow" => {
@@ -1851,7 +1905,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 horz_row_margin: int("HorzRowMargin", 0.0),
                 horz_cell_margin: int("HorzCellMargin", 0.0),
                 vert_row_margin: int("VertRowMargin", 0.0),
-                image_text_spacing: int("ImageTextSpacing", 0.0),
+                image_text_spacing: int("ImageTextSpacing", defaults.image_text_spacing),
                 ..defaults
             });
         }

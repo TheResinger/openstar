@@ -37,8 +37,14 @@
 //! their size; 1 and 3 stretch. Ordinary frames have x3 = x4 = x5 (a 9-slice);
 //! the general form allows a fixed centre piece between two stretching gaps
 //! (`CRB_Basekit:kitBtn_Holo_IconBaseStretch`: 10 | 2 | 28 | 2 | 9).
-//! [`slice_axis`] is FUN_1400ff280. **PROVISIONAL**: `Stretchy="0"`
-//! (tiling?) is drawn stretched.
+//! [`slice_axis`] is FUN_1400ff280.
+//!
+//! # Stretching and tiling
+//!
+//! Each piece of a `Stretchy="1"` frame is scaled into its place; a frame
+//! without the attribute repeats each piece at its own size from the place's
+//! top left, cutting the last tile (the byte at frame `+0x38` in
+//! FUN_140100010, `spec/rules/sprites.md`). [`piece_source`] is the choice.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,12 +59,23 @@ pub struct Frame {
     pub texture: Arc<str>,
     pub x: [f32; 6],
     pub y: [f32; 6],
+    /// `Stretchy="1"`: the pieces are scaled into their places; otherwise they repeat ([`piece_source`]).
     pub stretchy: bool,
     pub hotspot: (f32, f32),
     /// Seconds.
     pub duration: f32,
     pub start_color: Color,
     pub end_color: Color,
+}
+
+impl Frame {
+    /// The frame's colour at a progress of 0 to 1: `(end - start) * progress + start` per channel, which the client
+    /// multiplies the tint by (`FUN_140100010`, frame `+0x58` and `+0x5c`).
+    pub fn color_at(&self, progress: f32) -> Color {
+        let (a, b) = (self.start_color, self.end_color);
+        let mix = |a: f32, b: f32| (b - a) * progress + a;
+        Color::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
+    }
 }
 
 /// How an AutoButton's states are laid out in its texture.
@@ -107,21 +124,25 @@ impl Sprite {
 
     /// The frame shown `t` seconds after the animation started.
     pub fn frame_at(&self, t: f32) -> Option<&Frame> {
-        if self.frames.len() <= 1 {
-            return self.frames.first();
-        }
+        self.frame_progress(t).map(|(f, _)| f)
+    }
+
+    /// The frame shown `t` seconds after the animation started and how far through it that is, 0 to 1
+    /// (`FUN_140101260`, called by `FUN_1401039e0`). **PROVISIONAL**: a sprite that does not loop holds the end of its
+    /// last frame; `FUN_140101260` itself is not read.
+    pub fn frame_progress(&self, t: f32) -> Option<(&Frame, f32)> {
         let len = self.cycle_length();
         if len <= 0.0 {
-            return self.frames.first();
+            return self.frames.first().map(|f| (f, 0.0));
         }
-        let mut t = if self.cycle { t.rem_euclid(len) } else { t.min(len - 1e-4) };
-        for f in &self.frames {
+        let mut t = if self.cycle { t.rem_euclid(len) } else { t.max(0.0) };
+        for f in self.frames.iter().filter(|f| f.duration > 0.0) {
             if t < f.duration {
-                return Some(f);
+                return Some((f, t / f.duration));
             }
             t -= f.duration;
         }
-        self.frames.last()
+        self.frames.last().map(|f| (f, 1.0))
     }
 
     /// The source cell for an AutoButton state: frame 0 offset by the state's
@@ -179,29 +200,59 @@ pub fn slice_axis(src: &[f32; 6], d0: f32, d1: f32) -> [(f32, f32, f32, f32); 5]
     out
 }
 
+/// A stretched column or row one texel wide on the sprite's edge is sampled from that texel's centre outwards:
+/// linear filtering would otherwise smear the texel beyond, another sprite's or empty, over half of it.
+/// `BK3:UI_BK3_Metal_Framing_BlockerRight` drew grey bars so, which the client does not show.
+/// **PROVISIONAL**: how the client samples is not traced; wider segments are sampled up to their edges.
+fn within((d0, d1, mut s0, mut s1): (f32, f32, f32, f32), axis: &[f32; 6]) -> (f32, f32, f32, f32) {
+    if s1 - s0 == 1.0 && d1 - d0 > 1.0 {
+        let centre = s0 + 0.5;
+        if s0 == axis[0] {
+            s0 = centre;
+        }
+        if s1 == axis[5] {
+            s1 = centre;
+        }
+    }
+    (d0, d1, s0, s1)
+}
+
 /// The (destination, source-texel) rectangles that draw a cell into `dst`.
 /// With `hollow` only the outer ring's: the cells in the first or last row or
 /// column (FUN_140100010's last argument).
 pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect, hollow: bool) -> Vec<(Rect, Rect)> {
-    let xs = slice_axis(x, dst.left, dst.right);
-    let ys = slice_axis(y, dst.top, dst.bottom);
+    let xs = slice_axis(x, dst.left, dst.right).map(|s| within(s, x));
+    let ys = slice_axis(y, dst.top, dst.bottom).map(|s| within(s, y));
     let mut out = Vec::with_capacity(9);
     let outer = |i: usize| i == 0 || i == 4;
     for (row, &(dy0, dy1, sy0, sy1)) in ys.iter().enumerate() {
-        if dy1 - dy0 <= 0.0 || sy1 - sy0 <= 0.0 {
+        if dy1 - dy0 <= 0.0 || sy1 - sy0 < 0.0 {
             continue;
         }
         for (col, &(dx0, dx1, sx0, sx1)) in xs.iter().enumerate() {
             if hollow && !outer(row) && !outer(col) {
                 continue;
             }
-            if dx1 - dx0 <= 0.0 || sx1 - sx0 <= 0.0 {
+            if dx1 - dx0 <= 0.0 || sx1 - sx0 < 0.0 {
                 continue;
             }
             out.push((Rect::new(dx0, dy0, dx1, dy1), Rect::new(sx0, sy0, sx1, sy1)));
         }
     }
     out
+}
+
+/// How a piece fills its place `dst` (both from [`slice`]): the source rect mapped onto `dst` and, when the piece
+/// repeats, the tile it repeats in. A frame that is not `stretchy` is drawn at its own size, so the source spans as
+/// many texels as `dst` has pixels: past the piece when the place is larger, only its first part when it is smaller
+/// (FUN_140100010: the piece mapped onto a rect of its own size at the place's corner, drawn over the place).
+pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rect>) {
+    if stretchy {
+        return (piece, None);
+    }
+    let src = Rect::new(piece.left, piece.top, piece.left + dst.width(), piece.top + dst.height());
+    let repeats = src.right > piece.right || src.bottom > piece.bottom;
+    (src, repeats.then_some(piece))
 }
 
 /// All loaded sheets.
@@ -331,7 +382,9 @@ impl SpriteLibrary {
                     composite(name.to_owned(), layers(STATE_NAMES[0]), true)
                 }
                 "AutoButton" => {
-                    let Some(frame) = parse_frame(&node, colors) else {
+                    // PROVISIONAL: no sheet gives a button `Stretchy`, and the buttons are taken as stretching
+                    // (FUN_1401054f0 is not read for it).
+                    let Some(frame) = parse_frame(&node, colors).map(|f| Frame { stretchy: true, ..f }) else {
                         continue;
                     };
                     let sprite = Sprite {
@@ -547,7 +600,8 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
         texture: texture_path(texture).into(),
         x: coord('x'),
         y: coord('y'),
-        stretchy: node.attribute("Stretchy") != Some("0"),
+        // Absent on every frame that tiles: the sheets only ever write "1".
+        stretchy: node.attribute("Stretchy").is_some_and(|v| v.trim() == "1"),
         hotspot: (num("HotspotX", 0.0), num("HotspotY", 0.0)),
         duration: num("Duration", 1.0),
         start_color: color("StartColor"),
@@ -633,6 +687,19 @@ mod tests {
         // Both stretches share evenly, whatever their source sizes; with none the target is not filled.
         assert_eq!(sizes(slice_axis(&[0.0, 10.0, 30.0, 30.0, 35.0, 45.0], 0.0, 100.0)), [10.0, 40.0, 0.0, 40.0, 10.0]);
         assert_eq!(sizes(slice_axis(&[0.0, 10.0, 10.0, 10.0, 10.0, 20.0], 0.0, 100.0)), [10.0, 0.0, 0.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn magnified_edges_stay_inside_the_sprite() {
+        // BlockerRight: one texel column at the sprite's left edge, stretched, then a fixed 10.
+        let x = [19.0, 19.0, 20.0, 30.0, 30.0, 30.0];
+        let parts = slice(&x, &[0.0, 8.0, 9.0, 19.0, 19.0, 19.0], Rect::new(0.0, 0.0, 710.0, 18.0), false);
+        assert_eq!((parts[0].1.left, parts[0].1.right), (19.5, 20.0));
+        assert_eq!((parts[1].1.left, parts[1].1.right), (20.0, 30.0));
+        // One texel wide and stretched, both edges its own: its centre.
+        let one = [4.0, 4.0, 5.0, 5.0, 5.0, 5.0];
+        let parts = slice(&one, &one, Rect::new(0.0, 0.0, 8.0, 8.0), false);
+        assert_eq!(parts, [(Rect::new(0.0, 0.0, 8.0, 8.0), Rect::new(4.5, 4.5, 4.5, 4.5))]);
     }
 
     #[test]
@@ -723,5 +790,39 @@ mod tests {
         assert_eq!(&*s.frame_at(0.2).unwrap().texture, "a.tex");
         assert_eq!(&*s.frame_at(0.7).unwrap().texture, "b.tex");
         assert_eq!(&*s.frame_at(1.2).unwrap().texture, "a.tex");
+    }
+
+    #[test]
+    fn a_frame_fades_from_its_start_to_its_end_colour() {
+        let colors = ColorTable::new();
+        let mut lib = SpriteLibrary::new();
+        // The daily reward's burst: a quick fade in, a slow fade out, played once.
+        let frame = |start: &str, end: &str, time: &str| {
+            format!(
+                r#"<Frame Texture="a.tga" x0="0" x1="0" x2="8" x3="8" x4="8" x5="8" y0="0" y1="0" y2="8" y3="8" y4="8"
+                   y5="8" StartColor="{start}" EndColor="{end}" Duration="{time}"/>"#
+            )
+        };
+        let burst = frame("00ffffff", "ffffffff", "0.5") + &frame("ffffffff", "00ffffff", "2.0");
+        let glow = frame("00ffffff", "ffffffff", "1.0");
+        let sheet = format!(
+            r#"<Sprites><Sprite Name="Burst" Cycle="0">{burst}</Sprite><Sprite Name="Glow" Cycle="1">{glow}</Sprite></Sprites>"#
+        );
+        lib.load_sheet("Anim", &sheet, &colors).unwrap();
+        let alpha = |name: &str, t: f32| {
+            let sprite = lib.get(name).unwrap();
+            let (f, progress) = sprite.frame_progress(t).unwrap();
+            f.color_at(progress).a
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} is not {b}");
+        near(alpha("Anim:Burst", 0.0), 0.0);
+        near(alpha("Anim:Burst", 0.25), 0.5);
+        near(alpha("Anim:Burst", 0.5), 1.0);
+        near(alpha("Anim:Burst", 1.5), 0.5);
+        // Done: it stays at the end of its last frame.
+        near(alpha("Anim:Burst", 60.0), 0.0);
+        // A single frame fades too, and starts over when it loops.
+        near(alpha("Anim:Glow", 0.25), 0.25);
+        near(alpha("Anim:Glow", 1.25), 0.25);
     }
 }

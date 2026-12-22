@@ -29,8 +29,7 @@ pub struct GridColumn {
     pub max_width: f32,
     /// `col + 1`: the header cell joins the column to its left's.
     pub merge_left: bool,
-    /// `TextColor`. **PROVISIONAL**: used for the header text (`col + 0x4c`)
-    /// and as the cells' own text colour (`cell + 0xa0`).
+    /// `TextColor`: the header text's (`col + 0x4c`), not the cells'.
     pub text_color: Option<Color>,
     /// `Image`: drawn in the header cell, before its title.
     pub image: String,
@@ -125,7 +124,8 @@ pub struct GridData {
     pub cell_bg_colors: [Color; GRID_STATES],
     /// `Text{Normal,Selected,NormalFocus,SelectedFocus,Disabled}Color`, the
     /// same order (`+0x8a0`, `+0x8a4`, `+0x8a8`, `+0x8ac`, `+0x8b0`). A cell
-    /// in the Normal state uses its own colour instead.
+    /// in the Normal state uses its own colour (`cell + 0xa0`) instead, which
+    /// starts as the Normal one and which nothing here changes.
     pub text_colors: [Color; GRID_STATES],
     /// `HorzRowMargin` (`+0x43c`): the first column's extra left margin.
     pub horz_row_margin: f32,
@@ -166,7 +166,9 @@ impl Default for GridData {
             horz_row_margin: 0.0,
             horz_cell_margin: 0.0,
             vert_row_margin: 0.0,
-            image_text_spacing: 0.0,
+            // PROVISIONAL: measured on a capture of the client's Who window, whose header titles and sort arrow sit
+            // 2 further in and down than without it; the constructor is not read.
+            image_text_spacing: 2.0,
             pending: None,
         }
     }
@@ -284,13 +286,9 @@ impl GridData {
         }
     }
 
-    /// A cell's text colour (FUN_1401610d0): the state's `Text*Color`, but a
-    /// cell in the Normal state keeps its own.
-    pub fn text_color(&self, row: usize, col: usize, own: Color) -> Color {
-        match self.state(row, col) {
-            ButtonState::Normal => own,
-            s => self.text_colors[s as usize],
-        }
+    /// A cell's text colour (FUN_1401610d0): the state's `Text*Color`.
+    pub fn text_color(&self, row: usize, col: usize) -> Color {
+        self.text_colors[self.state(row, col) as usize]
     }
 
     /// Clear the rows and what pointed into them.
@@ -315,6 +313,34 @@ impl GridData {
         fix(&mut self.current_row);
         fix(&mut self.focus_row);
         self.pending = None;
+    }
+}
+
+/// The sprites a header draws by its sort column's title: ascending and descending (`0x140a36318` /
+/// `0x140a362e8`).
+pub const SORT_ARROWS: [&str; 2] = ["HoloArrowUpBtnNormal", "HoloArrowDownBtnNormal"];
+
+/// Where the sort arrow of `size` goes in a header cell's `rect` (its 4 by 2 inset), as FUN_140160a20 places it:
+/// at the right, vertically centred and `spacing` (`ImageTextSpacing`) lower; a larger one shrinks to fit,
+/// keeping its aspect. The column's title ends at its left.
+pub fn sort_arrow(rect: Rect, size: (f32, f32), spacing: f32) -> Option<Rect> {
+    let (aw, ah) = size;
+    let (w, h) = (rect.width(), rect.height());
+    if aw <= 0.0 || ah <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    if aw <= w && ah <= h {
+        let top = rect.top + spacing + ((h - ah) / 2.0).floor();
+        return Some(Rect::new(rect.right - aw, top, rect.right, top + ah));
+    }
+    // Integer ratios, as the client divides.
+    let inner = Rect::new(rect.left + spacing, rect.top + spacing, rect.right, rect.bottom - spacing);
+    if ((aw as i32) / (w as i32).max(1)) < ((ah as i32) / (h as i32).max(1)) {
+        Some(Rect::new(rect.right - (aw * h / ah).floor(), inner.top, rect.right, inner.bottom))
+    } else {
+        let scaled = (ah * w / aw).floor();
+        let top = inner.top + ((h - scaled) / 2.0).floor();
+        Some(Rect::new(inner.left, top, rect.right, top + scaled))
     }
 }
 
@@ -349,6 +375,16 @@ pub fn fit_image(rect: Rect, size: (f32, f32), spacing: f32) -> Option<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sort_arrow_sits_at_the_right_of_the_header_cell() {
+        // Who's Name header: a 378 by 26 cell inset 4 by 2, and the 21 by 11 arrow.
+        let inner = Rect::new(4.0, 2.0, 374.0, 24.0);
+        assert_eq!(sort_arrow(inner, (21.0, 11.0), 0.0), Some(Rect::new(353.0, 7.0, 374.0, 18.0)));
+        // A column too narrow shrinks it, keeping its aspect.
+        let narrow = Rect::new(0.0, 0.0, 14.0, 22.0);
+        assert_eq!(sort_arrow(narrow, (21.0, 11.0), 0.0), Some(Rect::new(0.0, 7.0, 14.0, 14.0)));
+    }
 
     fn grid() -> GridData {
         let mut g = GridData {
@@ -400,8 +436,13 @@ mod tests {
         assert_eq!(g.state(0, 1), ButtonState::PressedFlyby);
         g.rows[0].enabled = false;
         assert_eq!(g.state(0, 1), ButtonState::Disabled);
-        let own = Color::rgba(0.5, 0.5, 0.5, 1.0);
-        assert_eq!(g.text_color(2, 0, own), own);
+        // The rows take the grid's colours, whatever their column's (the header's) is.
+        let [normal, selected] = [0.5, 0.25].map(|v| Color::rgba(v, v, v, 1.0));
+        g.text_colors[ButtonState::Normal as usize] = normal;
+        g.text_colors[ButtonState::PressedFlyby as usize] = selected;
+        g.columns[0].text_color = Some(Color::BLACK);
+        g.rows[0].enabled = true;
+        assert_eq!((g.text_color(2, 0), g.text_color(0, 0)), (normal, selected));
         // Without SelectWholeRow the focus is one cell.
         g.select_whole_row = false;
         g.rows[0].enabled = true;

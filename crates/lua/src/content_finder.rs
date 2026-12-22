@@ -12,7 +12,7 @@
 //!   candidates are shuffled with the C runtime's `rand()` (`FUN_140766220`), then stably sorted (`FUN_1404b3f40`:
 //!   a heap sort of indices that breaks ties by index) by `FUN_140764420` (PvE) or `FUN_140764550` (PvP), and the
 //!   first is pushed as a `Game.MatchMakingEntry` (`FUN_14073a540(L, row, 0)`).
-//! - `tQuestInfo`: the nearest suggested quest of an episode, see below; **not built**.
+//! - `tQuestInfo`: the suggested quest of an episode nearest the player ([`Units::suggested_quest`]).
 //!
 //! The PvE order (`FUN_140764420`) is `level - minLevel` ascending (the highest minimum the player meets first),
 //! then `|(int)itemLevel - recommendedItemLevel|` ascending, where `itemLevel` is the player's average item level
@@ -26,16 +26,12 @@
 //! - The shuffle runs on an MSVC-style `rand()` state seeded with 1 (the CRT's default); the client shares that
 //!   state with every other `rand()` call and may seed it, so which of several equal rows comes first differs.
 //! - A prerequisite whose condition the checker here cannot evaluate ([`Units::check_prerequisite`] `None`) fails.
-//! - `tQuestInfo` is never set. The client builds it (`FUN_140764a20`) from the episode manager's (`DAT_140c665d8`)
-//!   state lists at `+0x38`, `+0x58` and `+0x68` (the last starts with every `Episode.tbl` row, `FUN_140723ce0`):
-//!   `FUN_140764640` keeps an episode whose level (vtable `+0x18`) is within `GameFormula` 0x4cc (default 2) of the
-//!   player's, and picks its quest (`Quest2` `+0x1b8` zero, state 0, 1 or 5, level `+0x18` at most the player's plus
-//!   that margin, `FUN_140552550(quest, 0xffffddfc)` clear) whose hub (episode vtable `+0x80` by faction ->
-//!   `FUN_14022bfc0` -> `WorldLocation2` `FUN_14024b980`) is nearest the player; the candidates are sorted by
-//!   `FUN_140766060` and the first becomes `{hubSuggested, epiSuggested, queSuggested, bCanCall, bInProgress,
-//!   nRecommendedGroupSize, tLocation, tFactionInfo}`. That needs the quest hub and quest objects, the episodes'
-//!   levels and hubs and `FUN_140552550`, none of which is built. Whether the player is at the `GameFormula` 0x91
-//!   level cap (default 50) picks one of two branches in `FUN_140765b00`, but both do the same.
+//! - `tQuestInfo` (`FUN_140764a20`): the candidates' order (`FUN_140766060`) is taken as the distance to the hub,
+//!   which gives the real client's "Northern Wilds: Crash Site" for a level 3 Exile there. The accept checks are the
+//!   ones [`Units::quest_accept_check`] has. Of its keys `hubSuggested`, `epiSuggested`, `queSuggested`,
+//!   `bInProgress` (the quest is Accepted) and `nRecommendedGroupSize` (`Quest2.groupSize`) are set; `bCanCall`,
+//!   `tLocation` and `tFactionInfo` are not, and no stock addon reads them. Whether the player is at the
+//!   `GameFormula` 0x91 level cap (default 50) picks one of two branches in `FUN_140765b00`, but both do the same.
 
 use std::collections::HashMap;
 
@@ -152,6 +148,12 @@ pub const RANDOM_ENTRY_TEXTS: &[(u32, u32, u32)] = &[
 ];
 /// The veteran random Dungeon's and Shiphand's `(description, name)` text ids.
 pub const RANDOM_VETERAN_TEXTS: &[(u32, u32, u32)] = &[(1, 0x6c1d9, 0x6c1db), (8, 0x9c165, 0x9c161)];
+
+/// `GameFormula` row of the suggested quests' level margin (`dataint0`), and the client's fallback.
+const QUEST_LEVEL_MARGIN: (u32, u32) = (0x4cc, 2);
+/// The accept checks a suggested quest must pass (`FUN_140764640`): all but already active (bit 0), the level (1), the
+/// entitlement (9) and the quest cap (13).
+const SUGGESTED_QUEST_CHECKS: u32 = 0xffff_ddfc;
 
 /// `matchingGameMapEnumFlags` / `matchingGameTypeEnumFlags` bit 0: offered.
 const OFFERED: u32 = 1;
@@ -386,6 +388,46 @@ impl Units {
         p(ta.match_type).wrapping_sub(p(tb.match_type))
     }
 
+    /// `FUN_140765b00`'s `tQuestInfo` (`FUN_140764a20`): an episode, its hub for the player's faction and its quest.
+    ///
+    /// `FUN_140764640` walks the episodes on the state lists `mgr + 0x38`, `+0x58` and `+0x68` (the last starts with
+    /// every `Episode.tbl` row, `FUN_140723ce0`). It keeps one whose con level (vtable `+0x18`) is within the margin of
+    /// the player's level, whose hub (vtable `+0x80`) has a location, and which has a quest with
+    /// `questContentFinderTypeEnum` 0, in state 0, 1 or 5, whose `preq_level` is at most the player's plus the margin and
+    /// which passes the accept checks. The one with the nearest hub wins (**PROVISIONAL**, see the module docs, as is
+    /// taking the first such quest of the episode).
+    pub fn suggested_quest(&self) -> Option<SuggestedQuest> {
+        self.player()?;
+        let level = self.player_level();
+        let margin = self.formulas().int(QUEST_LEVEL_MARGIN.0, 0, QUEST_LEVEL_MARGIN.1);
+        let from = self.player_position.get();
+        let mut best: Option<(f32, SuggestedQuest)> = None;
+        for episode in self.suggestable_episodes() {
+            if self.episode_con_level(episode).abs_diff(level) > margin {
+                continue;
+            }
+            let hub = self.episode_hub(episode);
+            let location = self.quest_data.hubs.get(&hub).map_or(0, |h| h.location);
+            let Some(place) = self.path_data.world_locations.get(&location) else { continue };
+            let [dx, dy, dz] = std::array::from_fn(|i| place.position[i] - from[i]);
+            let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+            if best.as_ref().is_some_and(|(d, _)| *d <= distance) {
+                continue;
+            }
+            let quest = self.quests_of_episode(episode).into_iter().find(|&q| {
+                self.quest_data.quests.get(&q).is_some_and(|r| {
+                    r.content_finder_type == 0
+                        && matches!(self.quest_state(q), 0 | 1 | 5)
+                        && r.min_level <= level + margin
+                }) && self.quest_accept_check(q, SUGGESTED_QUEST_CHECKS) == 0
+            });
+            if let Some(quest) = quest {
+                best = Some((distance, SuggestedQuest { hub, episode, quest }));
+            }
+        }
+        best.map(|(_, s)| s)
+    }
+
     /// `FUN_140765b00`'s `matchPvE` / `matchPvP`: the first row after the shuffle and sort, as an entry.
     pub fn suggested_match(&self, pve: bool) -> Option<MatchEntry> {
         let mut rows = self.suggestable_maps(pve);
@@ -401,6 +443,14 @@ impl Units {
         }
         MatchEntry::from_map(rows[0], &self.content_finder.types, 0)
     }
+}
+
+/// What `tQuestInfo` names: a `QuestHub.tbl`, an `Episode.tbl` and a `Quest2.tbl` id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuggestedQuest {
+    pub hub: u32,
+    pub episode: u32,
+    pub quest: u32,
 }
 
 /// A `Game.MatchMakingEntry` (`FUN_14073a540`'s 0x20-byte userdata).
@@ -600,7 +650,7 @@ impl ApiModule for ContentFinderLib {
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
-        // FUN_140765b00: `{matchPvE, matchPvP}` (and `tQuestInfo`, not built); empty without a store.
+        // FUN_140765b00: `{matchPvE, matchPvP, tQuestInfo}` (module docs), each only when there is one.
         t.set(
             "GetSuggestedContent",
             lua.create_function(|lua, ()| {
@@ -611,6 +661,16 @@ impl ApiModule for ContentFinderLib {
                     }
                     if let Some(e) = u.suggested_match(false) {
                         t.set("matchPvP", e)?;
+                    }
+                    if let Some(s) = u.suggested_quest() {
+                        let info = lua.create_table()?;
+                        info.set("hubSuggested", crate::quest_log::LuaQuestHub(s.hub))?;
+                        info.set("epiSuggested", crate::quest_log::LuaEpisode(s.episode))?;
+                        info.set("queSuggested", crate::quest::LuaQuest(s.quest))?;
+                        info.set("bInProgress", u.quest_state(s.quest) == 1)?;
+                        let group = u.quest_data.quests.get(&s.quest).map_or(0, |r| r.group_size);
+                        info.set("nRecommendedGroupSize", group)?;
+                        t.set("tQuestInfo", info)?;
                     }
                 }
                 Ok(t)

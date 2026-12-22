@@ -154,6 +154,8 @@ impl Units {
                 a.unlocked_amps = m.words_e8.clone();
                 // `+0xb0`: the reputations (`FUN_1403cab70`, `crate::reputation`).
                 self.load_reputations(&m.record_b0.pairs);
+                // `FUN_1403b5f80` -> `FUN_140724100`: every episode's state is computed (`crate::quest_log`).
+                self.rebuild_episodes();
                 // `+0x500`: the character's entitlements (`crate::entitlement`).
                 self.load_character_entitlements(&m.records_500);
                 // `+0xf0`: the supply satchel (world `+0x148`, `crate::tradeskill`).

@@ -468,6 +468,19 @@ impl KeyBindings {
         }
     }
 
+    /// The key an ActionBarButton writes for action `id` (`FUN_1406c5f80`): slot 1 when it is bound, else slot 0,
+    /// named short; `None` for an unknown or unbound action (`spec/rules/action-bar-button.md` §3).
+    ///
+    /// PROVISIONAL: for no binding the client writes the string at `0x140b39ff8`, which is not read. For the left,
+    /// right and middle buttons and the wheel it draws a sprite after the modifiers, where this gives the short name.
+    /// In automatic mouse mode, which is not built, it takes slot 2 instead of slot 1.
+    pub fn button_label(&self, id: u32) -> Option<String> {
+        let name = &self.action_by_id(id)?.name;
+        let bound = |k: &Key| matches!(k.device, DEVICE_KEYBOARD | DEVICE_MOUSE);
+        let key = [1, 0].into_iter().find_map(|slot| self.key(name, slot).filter(bound))?;
+        Some(self.key_text(key))
+    }
+
     /// `$(keybinding=id)` (`FUN_1404de480`): the action's slot 0 named long, else its slot 1; `None` for an unknown
     /// action. PROVISIONAL: slot 1 is taken when slot 0 is not bound (when `vtable+0xf8` returns 0).
     pub fn token_text(&self, id: u32) -> Option<String> {

@@ -42,6 +42,22 @@ use crate::unit::{ClientRequest, Units};
 
 /// `InputAction.tbl` 49..=96: the action bar slots 0..=47.
 pub const FIRST_SLOT_ACTION: u32 = 49;
+/// `InputAction.tbl` 33, SprintModifier, and 123, CastInnateAbility.
+const SPRINT_ACTION: u32 = 33;
+const INNATE_ACTION: u32 = 123;
+/// `InputAction.tbl` 197, Mount, and 198, UsePotion.
+const MOUNT_ACTION: u32 = 197;
+const POTION_ACTION: u32 = 198;
+/// `InputAction.tbl` 48, CastObjectiveAbility, and 35, PathAction.
+const OBJECTIVE_ACTION: u32 = 48;
+const PATH_ACTION: u32 = 35;
+/// `InputAction.tbl` 134..=139, FloatingActionBar_Slot1..6, and 218, its Slot7.
+const FLOATING_BAR_ACTION: u32 = 134;
+const FLOATING_BAR_SLOT_7_ACTION: u32 = 218;
+/// `InputAction.tbl` 190, PrimaryPetActionBar_Slot1.
+const PET_BAR_ACTION: u32 = 190;
+/// `Vital.tbl` 15, Focus.
+const VITAL_FOCUS: u32 = 15;
 /// Slots per action set.
 const SLOTS: u32 = 48;
 /// `GameFormula.tbl` row whose `dataint0` is the debounce in ms (`FUN_140200220(0x472)`).
@@ -89,7 +105,59 @@ pub fn slot_of_action(action: u32) -> Option<u8> {
     action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS).map(|s| s as u8)
 }
 
+/// `FUN_1406c69b0`: the input action whose key an ActionBarButton with `content_type` and `content_id` shows, `None`
+/// (the client's -1) for none (`spec/rules/action-bar-button.md` §3). An `ABar` id is not checked against the bar's
+/// slots.
+pub fn button_action(content_type: &str, content_id: i32) -> Option<u32> {
+    let id = content_id as u32;
+    match (content_type, id) {
+        ("SBar", 12..=23) => Some(PET_BAR_ACTION + id % 12),
+        ("SBar", 84..=89) => Some(FLOATING_BAR_ACTION + id % 12),
+        ("SBar", 90) => Some(FLOATING_BAR_SLOT_7_ACTION),
+        ("LASBar" | "RMSBar", _) => Some(FIRST_SLOT_ACTION + id % 12),
+        ("ABar", _) => Some(id.wrapping_add(FIRST_SLOT_ACTION)),
+        ("TSQBar" | "TSQOBar" | "TSPEOBar" | "TSCBar", _) => Some(OBJECTIVE_ACTION),
+        ("TSMBar", _) => Some(PATH_ACTION),
+        ("GCBar", 2) => Some(INNATE_ACTION),
+        ("GCBar", 5) => Some(SPRINT_ACTION),
+        ("GCBar", 26) => Some(MOUNT_ACTION),
+        ("GCBar", 27) => Some(POTION_ACTION),
+        _ => None,
+    }
+}
+
 impl Units {
+    /// Whether the player cannot cast `spell4_id` now, which turns the button's key red. The client asks its cast
+    /// check (`FUN_14039a040`, from the shortcut's refresh `FUN_1405c8ec0`) and the shortcut's vtable `+0x88` turns
+    /// the failures into the colour.
+    ///
+    /// **PROVISIONAL**: neither what the check collects (`FUN_140398800`) nor which failures redden the key is read.
+    /// Built are the two the real client's bar shows: the cost ([`Units::cannot_afford`]) and the caster's
+    /// prerequisite (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat). One that needs a condition
+    /// not built counts as met. Range, target, cooldowns and crowd control are not looked at.
+    pub(crate) fn cannot_cast(&self, spell4_id: u32) -> bool {
+        let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else { return false };
+        let prerequisite = spell.caster_prerequisite;
+        self.cannot_afford(spell4_id)
+            || (prerequisite != 0 && self.check_prerequisite(player, prerequisite) == Some(false))
+    }
+
+    /// Whether the player cannot pay `spell4_id`'s costs (`Spell4.innateCostType0/1`, `innateCost0/1`) from their
+    /// Focus and class resources. On the real client an Esper's Mind Burst (one Psi Point) is red with none.
+    fn cannot_afford(&self, spell4_id: u32) -> bool {
+        let Some(spell) = self.spells.get(spell4_id) else { return false };
+        let Some(player) = self.player().and_then(|p| self.get(p)) else { return false };
+        spell.innate_costs.iter().filter(|&&(_, cost)| cost != 0).any(|&(vital, cost)| {
+            if vital == VITAL_FOCUS {
+                let modifier = openstar_rules::combat::focus_cost_modifier(self.formulas(), &*player);
+                return player.focus < (cost as f32 * modifier).trunc();
+            }
+            crate::unit_lib::vital_resource(vital)
+                .and_then(|r| player.resources.get(r))
+                .is_some_and(|&have| have < cost as f32)
+        })
+    }
+
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
     pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
         self.activate_slot(slot, u8::from(down), settings, now);
@@ -280,6 +348,28 @@ impl Units {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_take_their_slots_action() {
+        assert_eq!(button_action("LASBar", 0), Some(49));
+        assert_eq!(button_action("LASBar", 13), Some(50), "wraps at 12");
+        assert_eq!(button_action("ABar", 12), Some(61), "ActionBar1_Slot1");
+        assert_eq!(button_action("RMSBar", 13), Some(50));
+        assert_eq!(button_action("GCBar", 2), Some(123), "CastInnateAbility");
+        assert_eq!(button_action("GCBar", 5), Some(33), "SprintModifier");
+        assert_eq!(button_action("GCBar", 26), Some(197), "Mount");
+        assert_eq!(button_action("GCBar", 27), Some(198), "UsePotion");
+        assert_eq!(button_action("GCBar", 18), None);
+        assert_eq!(button_action("TSQBar", 3), Some(48), "CastObjectiveAbility");
+        assert_eq!(button_action("TSMBar", 3), Some(35), "PathAction");
+        // SBar: the pet bar at 12, the floating bar at 84, whose seventh slot's action is apart; no other set.
+        let sbar = [(0, None), (12, Some(190)), (23, Some(201)), (24, None), (84, Some(134)), (89, Some(139)), (90, Some(218)),
+            (91, None)];
+        for (id, want) in sbar {
+            assert_eq!(button_action("SBar", id), want, "SBar {id}");
+        }
+        assert_eq!(button_action("", 0), None);
+    }
 
     #[test]
     fn slots_follow_the_action_ids() {

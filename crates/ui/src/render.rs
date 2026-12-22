@@ -8,9 +8,10 @@
 //! 2. the window sprite (`Sprite`, when `Picture="1"`) over the client rect,
 //!    tinted by `BGColor`, then its scroll bars ([`crate::scroll`]);
 //! 3. a button's `Base` AutoButton skin in its current state, or an
-//!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]);
-//! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
-//!    grid's header and rows, or a bag's cells ([`crate::bag`]);
+//!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]) and its key ([`draw_shortcut_hotkey`]);
+//! 4. pixies, in order, then a progress bar's fill, a slider's parts, a
+//!    grid's header and rows, a bag's cells ([`crate::bag`]) or a CashWindow's
+//!    amounts ([`draw_cash`]);
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
 //!
@@ -20,19 +21,26 @@
 //! `RelativeToClient`, are clipped to its client rect too, which leaves the
 //! scroll bars free (FUN_1400cf460).
 //!
+//! What covers what is by depth, not by that order alone
+//! (`spec/rules/window-drawing.md`): a window raises the depth by twice its
+//! `NewControlDepth`, for itself and the siblings after it. It raises it further
+//! as it draws, and undoes only that when it is done. So what is inside a window
+//! lies over a later sibling that starts no higher. A top-level or
+//! `NewWindowDepth` window starts a layer of its own over everything before it.
+//!
 //! `Opacity` multiplies down the tree; `BGOpacity` applies to 2–4 and
 //! `NCOpacity` to the border and the scroll bars.
 
 use crate::aml::Align;
 use crate::color::Color;
 use crate::draw::{DrawList, Quad, TexRef};
-use crate::font::{Layout, TextStyle};
+use crate::font::{FontDef, Layout, TextStyle};
 use crate::geom::Rect;
-use crate::grid::{fit_image, GridData};
+use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
-use crate::sprite::{slice, ButtonState, STATE_NAMES};
-use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
+use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
+use crate::tree::{anchor_rect, ButtonData, CashData, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
 const CARET_BLINK: f64 = 0.5;
@@ -49,8 +57,13 @@ impl WindowTree {
                 self.draw_window(r, res, out, screen, 1.0);
             }
         }
+        let depth = out.depth();
+        out.new_layer();
         self.draw_tooltip(res, out);
+        out.new_layer();
         self.draw_drag(res, out);
+        out.set_depth(depth);
+        out.sort();
     }
 
     pub(crate) fn draw_window(
@@ -80,6 +93,13 @@ impl WindowTree {
         }
         let bg_alpha = opacity * w.bg_opacity;
         let t = (self.time - w.sprite_start) as f32;
+        // FUN_1400d0a00 raises the depth before it saves it, so the raise stays for the siblings that follow.
+        // FUN_1400cf460 starts the layer.
+        out.raise(w.control_depth.saturating_mul(2));
+        let outer_depth = out.depth();
+        if w.parent().is_none() || w.new_window_depth {
+            out.new_layer();
+        }
 
         // 1. Template.
         draw_template(w, res, opacity, t, &own_clip, out);
@@ -87,10 +107,18 @@ impl WindowTree {
             self.draw_tabs(id, w, res, opacity, t, &own_clip, out);
         }
         // 2. Window sprite.
+        if w.draw_sprite && w.template_bg {
+            out.raise(1);
+        }
         if w.draw_sprite && !w.sprite.is_empty() {
             draw_sprite(res, &w.sprite, w.client, w.bg_color, bg_alpha, t, None, &own_clip, out);
         }
+        // The scroll bars are at the depth of what the window's class draws next.
+        let depth = out.depth();
+        out.raise(1);
         self.draw_scroll_bars(id, w, res, opacity * w.nc_opacity, &own_clip, out);
+        out.set_depth(depth);
+        out.raise(1);
         let client_clip = own_clip.intersect(&w.client);
         // 3. Button skin.
         let state = self.button_state(id, w);
@@ -98,21 +126,10 @@ impl WindowTree {
         if let Some(b) = &w.button {
             if !b.base.is_empty() {
                 let skin_rect = if b.draw_as_checkbox {
-                    // The box keeps its cell size, at the left (or right) edge,
-                    // vertically centred; the text goes beside it.
-                    let (cw, ch) = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
-                    let top = rect.top + (rect.height() - ch) / 2.0;
-                    let r = if b.checkbox_right {
-                        Rect::new(rect.right - cw, top, rect.right, top + ch)
-                    } else {
-                        Rect::new(rect.left, top, rect.left + cw, top + ch)
-                    };
-                    if b.checkbox_right {
-                        text_rect.right = r.left - 4.0;
-                    } else {
-                        text_rect.left = r.right + 4.0;
-                    }
-                    r
+                    let cell = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
+                    let (skin, beside) = checkbox_rects(b, rect, w.client, cell);
+                    text_rect = beside;
+                    skin
                 } else {
                     rect
                 };
@@ -123,12 +140,16 @@ impl WindowTree {
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
         }
+        if w.class == "ActionBarButton" {
+            draw_shortcut_hotkey(w, res, opacity, &own_clip, out);
+        }
         // FUN_1406da3b0: an AbilityItemWindow's icon over its client rect.
         if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
             draw_sprite(res, &w.shortcut_icon, w.client, Color::WHITE, opacity, t, None, &own_clip, out);
         }
         // 4. Pixies.
         for p in &w.pixies {
+            out.raise(1);
             let pr = anchor_rect(rect, p.points, p.offsets);
             if !p.sprite.is_empty() {
                 draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
@@ -170,12 +191,12 @@ impl WindowTree {
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
+        if let Some(c) = &w.cash {
+            draw_cash(w, c, res, opacity, t, &client_clip, out);
+        }
 
         // 5. Text.
-        let text_color = match (&w.button, state) {
-            (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
-            _ => w.text_color,
-        };
+        let text_color = default_text_color(w, state);
         // A scrolled text (`FUN_1401107e0`, `FUN_140116a00`) starts at the top once it overflows.
         let mut text_flags = w.flags;
         if w.vbar.range > 0 && w.vscroll_enabled {
@@ -200,17 +221,18 @@ impl WindowTree {
             let relative = self.get(c).is_some_and(|cw| cw.relative_to_client);
             self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
+        out.set_depth(outer_depth);
     }
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).
     fn button_state(&self, id: WindowId, w: &Window) -> Option<ButtonState> {
-        let b = w.button.as_ref()?;
+        w.button.as_ref()?;
         if !self.enabled_in_tree(id) {
             return Some(ButtonState::Disabled);
         }
         let hover = self.hover == Some(id);
         let pressed = self.pressed.is_some_and(|(p, _)| p == id) && hover;
-        Some(match (pressed || b.checked, hover) {
+        Some(match (pressed || self.is_checked(id), hover) {
             (true, true) => ButtonState::PressedFlyby,
             (true, false) => ButtonState::Pressed,
             (false, true) => ButtonState::Flyby,
@@ -303,7 +325,7 @@ impl WindowTree {
             let font = if e.prompt_font.is_empty() { &w.font } else { &e.prompt_font };
             let style = TextStyle {
                 font: res.fonts.table.resolve(font),
-                color: e.prompt_color.unwrap_or(color.with_alpha(color.a * 0.5)),
+                color: e.prompt_color,
             };
             draw_text(res, &[(&e.prompt, &style)], rect, flags, opacity, clip, out);
             return;
@@ -401,6 +423,7 @@ pub(crate) fn draw_template(w: &Window, res: &UiResources, opacity: f32, t: f32,
         }
     }
     for a in &template.adornments {
+        out.raise(1);
         if !a.sprite.is_empty() && a.flags.iter().all(|f| w.has_flag(f)) {
             draw_sprite(res, &a.sprite, anchor_rect(rect, a.points, a.offsets), white, opacity, t, None, clip, out);
         }
@@ -447,30 +470,33 @@ fn draw_sprite_at(
             let skin = state
                 .filter(|_| sprite.icon_button)
                 .and_then(|s| res.sprites.get(&format!("{name}{}", STATE_NAMES[s as usize])));
-            for layer in &skin.as_ref().unwrap_or(&sprite).layers {
+            for (i, layer) in skin.as_ref().unwrap_or(&sprite).layers.iter().enumerate() {
+                out.raise((i > 0) as i32);
                 draw_sprite_at(res, layer, dst, tint, alpha, t, state, hollow, clip, out, depth + 1);
             }
         }
         return;
     }
-    let (x, y, texture, frame_color) = match state.filter(|_| sprite.button.is_some()) {
+    let (x, y, texture, frame_color, stretchy) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
             let f = &sprite.frames[0];
-            (x, y, f.texture.clone(), f.start_color)
+            (x, y, f.texture.clone(), f.start_color, f.stretchy)
         }
         None => {
-            let Some(f) = sprite.frame_at(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.start_color)
+            let Some((f, progress)) = sprite.frame_progress(t) else { return };
+            (f.x, f.y, f.texture.clone(), f.color_at(progress), f.stretchy)
         }
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
-    for (d, s) in slice(&x, &y, dst, hollow) {
+    for (d, piece) in slice(&x, &y, dst, hollow) {
+        let (src, tile) = piece_source(piece, d, stretchy);
         out.push_clipped(
             Quad {
                 dst: d,
-                src: s,
+                src,
+                tile,
                 tex: TexRef::Texture(texture.clone()),
                 color,
             },
@@ -483,29 +509,172 @@ fn draw_sprite_at(
 /// `UseBaseButtonArt` (class flag bit 11): the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
 /// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`).
 ///
-/// The content rect is the client rect (`+0x2cc..+0x2d8`), its bottom raised by the hotkey font's line height
-/// (font `+0x5c`) with `DrawShortcutBottom` (class flag bit 13): the long hotkey font (`+0xbf0`) for a hotkey text
-/// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`).
-///
 /// **PROVISIONAL**:
-/// - The hotkey text is not modelled, so the short font (`ShortHotkeyFontAttribute`) is always the one taken.
 /// - The rect's scale about its centre (the `+0x620` animation) and the jitter (`+0x6c0`) are taken as at rest.
 /// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the pressed brightening
 ///   (`+0x1c` bit 7) and the overlays drawn after the icon (`+0x798`, `+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
-///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the hotkey and count texts (`FUN_1406c6db0`) are not drawn.
+///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the count text (`FUN_1406c6db0`) are not drawn.
 fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
-    let attr = |k: &str| w.attrs.get(k).map(String::as_str).unwrap_or("");
-    let mut rect = w.client;
-    if attr("DrawShortcutBottom").trim() == "1" {
-        let font = attr("ShortHotkeyFontAttribute");
-        if !font.is_empty() {
-            let def = res.fonts.table.resolve(font);
-            rect.bottom -= res.fonts.line_metrics(&def).2;
-        }
-    }
+    let (rect, _) = shortcut_rects(w, res);
     let tint = if w.enabled { Color::WHITE } else { DISABLED };
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
+}
+
+/// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
+/// in with the hotkey's font.
+///
+/// The content rect is the client rect (`+0x2cc..+0x2d8`), its bottom raised by the hotkey font's line height
+/// (font `+0x5c`) with `DrawShortcutBottom` (class flag bit 13): the long hotkey font (`+0xbf0`) for a hotkey text
+/// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`). The hotkey's line (`FUN_1406c5f80`) spans the
+/// client rect's bottom, always as high as the long font's line.
+fn shortcut_rects(w: &Window, res: &mut UiResources) -> (Rect, Option<(Rect, FontDef)>) {
+    let attr = |k: &str| w.attrs.get(k).map_or("", |v| v.trim());
+    let long = w.shortcut_hotkey.chars().nth(1).is_some();
+    let font = attr(if long { "LongHotkeyFontAttribute" } else { "ShortHotkeyFontAttribute" });
+    let mut content = w.client;
+    if attr("DrawShortcutBottom") != "1" || font.is_empty() {
+        return (content, None);
+    }
+    let def = res.fonts.table.resolve(font);
+    content.bottom -= res.fonts.line_metrics(&def).2;
+    let mut strip = w.client;
+    let long_font = Some(attr("LongHotkeyFontAttribute")).filter(|f| !f.is_empty()).unwrap_or(font);
+    let long_def = res.fonts.table.resolve(long_font);
+    strip.top = strip.bottom - res.fonts.line_metrics(&long_def).2;
+    (content, Some((strip, def)))
+}
+
+/// The key of an ActionBarButton's shortcut, as [`shortcut_label`] places it: centred (text flags 1), and squeezed
+/// horizontally into the line when it is wider (`FUN_1406c5f80`).
+fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, clip: &Rect, out: &mut DrawList) {
+    let Some((rect, style)) = shortcut_label(w, res) else { return };
+    let flags = TextFlags { center: true, singleline: true, ..Default::default() };
+    let runs = [(w.shortcut_hotkey.as_str(), &style)];
+    let width = res.fonts.layout(&runs, None).width;
+    if width <= rect.width() {
+        draw_text(res, &runs, rect, flags, opacity, clip, out);
+        return;
+    }
+    // Drawn in the line widened to the text, then scaled back into it.
+    let scale = rect.width() / width;
+    let wide = Rect::new(rect.left, rect.top, rect.left + width, rect.bottom);
+    let mut text = DrawList::default();
+    draw_text(res, &runs, wide, flags, opacity, &Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX), &mut text);
+    for q in squeeze(text.quads, rect.left, scale) {
+        out.push_clipped(q, clip);
+    }
+}
+
+/// `quads` scaled horizontally by `scale` about `left`.
+fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad> {
+    quads.into_iter().map(move |mut q| {
+        q.dst.left = left + (q.dst.left - left) * scale;
+        q.dst.right = left + (q.dst.right - left) * scale;
+        q
+    })
+}
+
+/// Where an ActionBarButton writes its shortcut's key, and how. `FUN_1406c6db0` has `FUN_1406c5f80` write it when the
+/// button has an input action (`FUN_1406c69b0`) and class flag bit 2 or 13 (`DrawShortcutBottom`); the paint of a
+/// `UseBaseButtonArt` button returns before that (`spec/rules/action-bar-button.md`).
+///
+/// It is written in the window's text colour, which the frame update takes from the shortcut's display: white after
+/// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used.
+///
+/// **PROVISIONAL**: the red is measured on the real client; what sets it is not read. Without `DrawShortcutBottom`
+/// the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
+/// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
+fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
+    const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
+    if w.shortcut_hotkey.is_empty() || w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1") {
+        return None;
+    }
+    let (strip, font) = shortcut_rects(w, res).1?;
+    Some((strip, TextStyle { font, color: if w.shortcut_unusable { UNUSABLE } else { Color::WHITE } }))
+}
+
+/// Where a `DrawAsCheckbox` button's box and label go: the box keeps its cell size, at the left (or right) edge,
+/// vertically centred, and the label starts at its edge, before the button's text margin.
+fn checkbox_rects(b: &ButtonData, rect: Rect, client: Rect, (cw, ch): (f32, f32)) -> (Rect, Rect) {
+    let top = rect.top + (rect.height() - ch) / 2.0;
+    if b.checkbox_right {
+        let left = rect.right - cw;
+        (Rect::new(left, top, rect.right, top + ch), Rect::new(client.left, client.top, left, client.bottom))
+    } else {
+        let right = rect.left + cw;
+        (Rect::new(rect.left, top, right, top + ch), Rect::new(right, client.top, client.right, client.bottom))
+    }
+}
+
+/// The colour of a window's text where the text names none (`spec/rules/ui-controls.md` §2, §5): a button's for its
+/// state, but the window's `TextColor` beside a check box, and white in an MLWindow's document.
+fn default_text_color(w: &Window, state: Option<ButtonState>) -> Color {
+    match (&w.button, state) {
+        (Some(b), Some(s)) if !b.draw_as_checkbox => b.text_colors[s as usize].unwrap_or(w.text_color),
+        _ if w.ml_document => Color::WHITE,
+        _ => w.text_color,
+    }
+}
+
+/// The side of a `CashWindow`'s coin (`DAT_140c46108`).
+pub const COIN_SIZE: f32 = 16.0;
+/// What each denomination takes beside its count and coin (`FUN_140506750`).
+pub const COIN_GAP: f32 = 2.0;
+
+/// The width a `CashWindow` gives one count in `font` (`FUN_140506750`). **PROVISIONAL**: the measured width rounded
+/// up plus one (the client measures a rect and takes right - left + 1).
+pub fn cash_count_width(res: &mut UiResources, count: u64, font: &str) -> f32 {
+    res.fonts.measure(&count.to_string(), font).0.ceil() + 1.0
+}
+
+/// A `CashWindow`'s amounts: each denomination as its count, its 16-pixel coin and a 2-pixel gap, in the client rect,
+/// aligned across by `DT_RIGHT` / `DT_CENTER` and always centred vertically (the real client's Holo-Wardrobe prices
+/// are, without `DT_VCENTER`).
+///
+/// **PROVISIONAL**: the client's paint function is not read. The parts and their widths are those of its width
+/// function (`FUN_140506750`); the order within a denomination, the gap after the coin and the vertical place are
+/// from captures of the real client (its bag bar counters' coin ends 2 pixels short of the `DT_RIGHT` window). Two amounts are drawn first then second,
+/// a space and a pixel apart (`FUN_140508000`'s spacer).
+fn draw_cash(w: &Window, c: &CashData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    if c.coins.iter().all(Vec::is_empty) {
+        return;
+    }
+    let spacer = res.fonts.measure(" ", &w.font).0.floor() + 1.0;
+    let mut total = 0.0;
+    let mut amounts = Vec::new();
+    for coins in c.coins.iter().filter(|a| !a.is_empty()) {
+        if !amounts.is_empty() {
+            total += spacer;
+        }
+        let widths: Vec<f32> = coins.iter().map(|coin| cash_count_width(res, coin.count, &w.font)).collect();
+        total += widths.iter().map(|tw| tw + COIN_SIZE + COIN_GAP).sum::<f32>();
+        amounts.push((coins, widths));
+    }
+    let rect = w.client;
+    let mut x = if w.flags.right {
+        rect.right - total
+    } else if w.flags.center {
+        (rect.left + (rect.width() - total) / 2.0).round()
+    } else {
+        rect.left
+    };
+    let icon_top = rect.top + ((rect.height() - COIN_SIZE) / 2.0).floor();
+    let style = TextStyle { font: res.fonts.table.resolve(&w.font), color: w.text_color };
+    let flags = TextFlags { vcenter: true, ..Default::default() };
+    for (i, (coins, widths)) in amounts.into_iter().enumerate() {
+        if i > 0 {
+            x += spacer;
+        }
+        for (coin, tw) in coins.iter().zip(widths) {
+            let count = coin.count.to_string();
+            draw_text(res, &[(&count, &style)], Rect::new(x, rect.top, x + tw, rect.bottom), flags, opacity, clip, out);
+            x += tw;
+            let icon = Rect::new(x, icon_top, x + COIN_SIZE, icon_top + COIN_SIZE);
+            draw_sprite(res, &coin.sprite, icon, Color::WHITE, opacity, t, None, clip, out);
+            x += COIN_SIZE + COIN_GAP;
+        }
+    }
 }
 
 /// A Grid's header and rows (see [`crate::grid`]).
@@ -535,7 +704,14 @@ fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f
             let col = &g.columns[c];
             let style = TextStyle { font: font.clone(), color: col.text_color.unwrap_or(Color::WHITE) };
             let flags = TextFlags { vcenter: true, ..Default::default() };
-            let inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            let mut inner = cell.inset(4.0, 2.0, 4.0, 2.0);
+            if g.sort_column == Some(c) {
+                let name = SORT_ARROWS[usize::from(!g.sort_ascending)];
+                if let Some(arrow) = sort_arrow(inner, sprite_size(res, name), g.image_text_spacing) {
+                    draw_sprite(res, name, arrow, Color::WHITE, opacity, t, None, &header_clip, out);
+                    inner.right = arrow.left;
+                }
+            }
             grid_content(res, inner, &col.image, Color::WHITE, &col.title, &style, flags, g, opacity, t, &header_clip, out);
             c = next;
         }
@@ -573,10 +749,7 @@ fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f
                     inner.left += g.horz_row_margin;
                 }
                 let col = &g.columns[c];
-                // PROVISIONAL: a cell's own colour (`cell + 0xa0`) is its
-                // column's TextColor, else TextNormalColor.
-                let own = col.text_color.unwrap_or(g.text_colors[0]);
-                let style = TextStyle { font: font.clone(), color: g.text_color(r, c, own) };
+                let style = TextStyle { font: font.clone(), color: g.text_color(r, c) };
                 let image_color = cell.image_color.unwrap_or(Color::WHITE);
                 let (text, image) = (&cell.text, &cell.image);
                 grid_content(res, inner, image, image_color, text, &style, col.flags, g, opacity, t, &rows_clip, out);
@@ -679,6 +852,7 @@ pub(crate) fn emit_layout(
                 Quad {
                     dst: dst.translate(dx, dy),
                     src,
+                    tile: None,
                     tex: TexRef::Glyphs,
                     color,
                 },
@@ -773,7 +947,7 @@ mod tests {
         res.sprites
             .load_sheet(
                 "S",
-                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite>
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10" Stretchy="1"/></Sprite>
                 <AutoButton Name="Btn" Texture="btn.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10" StateBits="31" Direction="Across"/></Sprites>"#,
                 &res.colors.clone(),
             )
@@ -798,6 +972,82 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    // The stock `CRB_Basekit:kitAccent_Scanlines` (the holo panes' scanlines) and `BK3:UI_BK3_Holo_InsetDividerStripe`
+    // (the Welcome window's hatch).
+    #[test]
+    fn frames_without_stretchy_repeat_their_pieces() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Scanlines"><Frame Texture="scan.tga" x0="0" x1="9" x2="19" x3="19" x4="19" x5="30" y0="0" y1="10" y2="13" y3="13" y4="13" y5="30"/></Sprite>
+            <Sprite Name="Stripe"><Frame Texture="stripe.tga" x0="0" x1="0" x2="0" x3="0" x4="20" x5="20" y0="0" y1="0" y2="0" y3="0" y4="0" y5="13"/></Sprite>
+        </Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let draw = |name: &str, dst: Rect, clip: Rect| {
+            let mut list = DrawList::default();
+            draw_sprite(&res, name, dst, Color::WHITE, 1.0, 0.0, None, &clip, &mut list);
+            list.quads
+        };
+        let screen = Rect::new(0.0, 0.0, 500.0, 500.0);
+
+        let quads = draw("Scanlines", Rect::new(0.0, 0.0, 120.0, 87.0), screen);
+        assert_eq!(quads.len(), 9);
+        // The corners keep their size, so nothing repeats in them.
+        assert_eq!((quads[0].src, quads[0].tile), (Rect::new(0.0, 0.0, 9.0, 10.0), None));
+        // The middle runs on at its own size and repeats in its 10 x 3 piece.
+        let middle = &quads[4];
+        assert_eq!(middle.dst, Rect::new(9.0, 10.0, 109.0, 70.0));
+        assert_eq!(middle.src, Rect::new(9.0, 10.0, 109.0, 70.0));
+        assert_eq!(middle.tile, Some(Rect::new(9.0, 10.0, 19.0, 13.0)));
+
+        // 64 pixels are three tiles and a bit, whatever part of them shows.
+        let quads = draw("Stripe", Rect::new(100.0, 0.0, 164.0, 13.0), Rect::new(132.0, 0.0, 500.0, 500.0));
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].dst, Rect::new(132.0, 0.0, 164.0, 13.0));
+        assert_eq!(quads[0].src, Rect::new(32.0, 0.0, 64.0, 13.0));
+        assert_eq!(quads[0].tile, Some(Rect::new(0.0, 0.0, 20.0, 13.0)));
+
+        // A place smaller than the piece cuts it rather than shrinking it.
+        let quads = draw("Stripe", Rect::new(0.0, 0.0, 12.0, 6.0), screen);
+        assert_eq!((quads[0].src, quads[0].tile), (Rect::new(0.0, 0.0, 12.0, 6.0), None));
+    }
+
+    #[test]
+    fn a_cash_window_draws_each_count_and_coin() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Coin"><Frame Texture="coin.tga" x0="0" x1="0" x2="16" x3="16" x4="16" x5="16" y0="0" y1="0" y2="16" y3="16" y4="16" y5="16"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Class="CashWindow" Name="Right" DT_RIGHT="1" RAnchorOffset="100" BAnchorOffset="24"/>
+                <Form Class="CashWindow" Name="Centre" DT_CENTER="1" RAnchorOffset="100" BAnchorOffset="21"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let coin = |count| crate::tree::CashCoin { count, sprite: "S:Coin".into() };
+        let right = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        assert!(list.quads.is_empty(), "nothing draws before an amount is set");
+        tree.get_mut(right).unwrap().cash.as_mut().unwrap().coins[0] = vec![coin(0)];
+        tree.draw(&mut res, &mut list);
+        // The coin ends 2 pixels short of the right edge, centred in the height.
+        assert_eq!(list.quads.len(), 1, "no font: only the coin");
+        assert_eq!(list.quads[0].dst, Rect::new(82.0, 4.0, 98.0, 20.0));
+
+        tree.get_mut(right).unwrap().shown = false;
+        let centre = tree.create_form(&doc.forms[1], Parent::Default, None, &res);
+        tree.get_mut(centre).unwrap().cash.as_mut().unwrap().coins[0] = vec![coin(1), coin(2)];
+        list.quads.clear();
+        tree.draw(&mut res, &mut list);
+        // Two denominations of 1 + 16 + 2 (an unloaded font measures 0, plus one), centred.
+        assert_eq!(list.quads[0].dst, Rect::new(32.0, 2.0, 48.0, 18.0));
+        assert_eq!(list.quads[1].dst, Rect::new(51.0, 2.0, 67.0, 18.0));
     }
 
     #[test]
@@ -841,6 +1091,73 @@ mod tests {
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
         assert_eq!(list.quads[0].color, [0.4, 0.4, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn action_bar_buttons_write_their_key_under_the_icon() {
+        let mut res = UiResources::empty();
+        let fonts = r#"<Fonts><Font Name="Short" Face="A" Size="8"/><Font Name="Long" Face="A" Size="16"/></Fonts>"#;
+        res.fonts.table.load_xml(fonts).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="400" BAnchorOffset="100">
+                <Control Class="ActionBarButton" Name="Bottom" LAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="60"
+                    DrawShortcutBottom="1" ShortHotkeyFontAttribute="Short" LongHotkeyFontAttribute="Long"/>
+                <Control Class="ActionBarButton" Name="Over" RAnchorOffset="50" BAnchorOffset="60"
+                    ShortHotkeyFontAttribute="Short"/>
+                <Control Class="ActionBarButton" Name="Base" RAnchorOffset="50" BAnchorOffset="60"
+                    UseBaseButtonArt="1" DrawShortcutBottom="1" ShortHotkeyFontAttribute="Short"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let mut label = |name: &str, hotkey: &str, unusable: bool| {
+            let id = tree.find_child(p, name).unwrap();
+            let w = tree.get_mut(id).unwrap();
+            (w.shortcut_hotkey, w.shortcut_unusable) = (hotkey.into(), unusable);
+            shortcut_label(w, &mut res).map(|(rect, style)| (rect, style.font.name, style.color))
+        };
+        assert_eq!(label("Bottom", "", false), None, "no key, no label");
+        // In the hotkey font's line at the bottom, which the icon leaves free; red while it cannot be used.
+        let (short, font, color) = label("Bottom", "R", false).unwrap();
+        assert_eq!((font.as_str(), color), ("Short", Color::WHITE));
+        assert_eq!((short.left, short.right, short.bottom), (50.0, 100.0, 60.0));
+        assert_eq!(label("Bottom", "R", true).unwrap().2, Color::rgba(0.8, 0.0, 0.0, 1.0));
+        // A key of more than one character takes the long font, whose line is the label's either way.
+        let (long, font, _) = label("Bottom", "C-1", false).unwrap();
+        assert_eq!(font, "Long");
+        assert_eq!(long, short);
+        // Without DrawShortcutBottom, or with the base button's own art, none is written.
+        assert_eq!(label("Over", "R", false), None);
+        assert_eq!(label("Base", "R", false), None);
+
+        let id = tree.find_child(p, "Bottom").unwrap();
+        let long_def = res.fonts.table.resolve("Long");
+        assert_eq!(short.height(), res.fonts.line_metrics(&long_def).2);
+        // The icon's rect leaves the line of the font the key is in.
+        let mut icon_bottom = |hotkey: &str| {
+            let w = tree.get_mut(id).unwrap();
+            w.shortcut_hotkey = hotkey.into();
+            shortcut_rects(w, &mut res).0.bottom
+        };
+        assert!(icon_bottom("R") > icon_bottom("C-1"));
+    }
+
+    #[test]
+    fn a_key_wider_than_its_button_is_squeezed_from_the_left_edge() {
+        let glyph = |left: f32, right: f32| Quad {
+            dst: Rect::new(left, 5.0, right, 15.0),
+            src: Rect::new(0.0, 0.0, 10.0, 10.0),
+            tex: TexRef::Glyphs,
+            tile: None,
+            color: [1.0; 4],
+        };
+        // Text 80 wide from 50 on, into 40.
+        let quads: Vec<_> = squeeze(vec![glyph(50.0, 60.0), glyph(120.0, 130.0)], 50.0, 0.5).collect();
+        assert_eq!(quads[0].dst, Rect::new(50.0, 5.0, 55.0, 15.0));
+        assert_eq!(quads[1].dst, Rect::new(85.0, 5.0, 90.0, 15.0));
+        assert_eq!(quads[1].src, Rect::new(0.0, 0.0, 10.0, 10.0), "the whole glyph, narrower");
     }
 
     // Shaped like `CRB_ActionBarIconSprites:sprAS_GCD_Fill`, with a layer from another sheet, one that does
@@ -925,6 +1242,57 @@ mod tests {
         assert_eq!(list.quads[0].dst, Rect::new(0.0, 50.0, 100.0, 150.0));
     }
 
+    /// The tops of the quads drawn, back to front, for a form of boxes told apart by their top.
+    fn drawn_order(controls: &str) -> Vec<i32> {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let xml = format!(r#"<Forms><Form Name="P" RAnchorOffset="100" BAnchorOffset="100">{controls}</Form></Forms>"#);
+        let xml = xml.replace("Box=", r#"Sprite="S:Box" Picture="1" RAnchorOffset="50" BAnchorOffset="90" TAnchorOffset="#);
+        let mut tree = WindowTree::default();
+        tree.create_form(&FormDoc::parse(&xml).unwrap().forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        list.quads.iter().map(|q| q.dst.top as i32).collect()
+    }
+
+    #[test]
+    fn windows_are_drawn_by_depth() {
+        // Plain siblings: in order.
+        assert_eq!(drawn_order(r#"<Control Box="1"/><Control Box="2"/>"#), [1, 2]);
+        // What is inside the first lies over the second, which starts where the first did.
+        let nested = |second: &str| {
+            format!(r#"<Control Box="1"><Control Box="0"/></Control><Control Box="2" {second}/>"#)
+        };
+        assert_eq!(drawn_order(&nested("")), [1, 2, 1]);
+        assert_eq!(drawn_order(&nested(r#"NewControlDepth="1""#)), [1, 1, 2]);
+
+        // The Codex: a divider in the page, NewWindowDepth, over the frame that follows the page.
+        let codex = |divider: &str| {
+            format!(r#"<Control Box="1"><Control Box="4" NoClip="1" {divider}/></Control><Control Box="2" NewControlDepth="20"/>"#)
+        };
+        assert_eq!(drawn_order(&codex("")), [1, 5, 2]);
+        assert_eq!(drawn_order(&codex(r#"NewWindowDepth="1""#)), [1, 2, 5]);
+
+        // Contracts: in the list, a reward track raised by 15 and then a tab raised by 1; after it the frame. The
+        // raises of siblings add up, so the tab covers the track, and the track's raise puts it over the frame.
+        let contracts = |track: &str| {
+            format!(
+                r#"<Control Box="1" NewControlDepth="2">{track}<Control Box="4" NewControlDepth="1" NoClip="1"/></Control>
+                <Control Box="2" NewControlDepth="2"/>"#
+            )
+        };
+        assert_eq!(drawn_order(&contracts(r#"<Control Box="3" NewControlDepth="15"/>"#)), [1, 2, 4, 5]);
+        assert_eq!(drawn_order(&contracts("")), [1, 5, 2]);
+        // The Character window: the raises before a frame carry on to the divider after it, not out of their parent.
+        let character = r#"<Control Box="1"><Control Box="4" NewControlDepth="9"/></Control>
+            <Control Box="2" NewControlDepth="10"/><Control Box="3" NewControlDepth="4"/>"#;
+        assert_eq!(drawn_order(character), [1, 5, 2, 3]);
+        // The next layer goes over the one before, whatever its depth.
+        let layers = r#"<Control Box="1" NewWindowDepth="1" NewControlDepth="9"/><Control Box="2" NewWindowDepth="1"/>"#;
+        assert_eq!(drawn_order(layers), [1, 2]);
+    }
+
     /// A frame with 4-pixel corners, a `ClientFrame` box and an adornment for `Sizable` windows.
     fn templated(attrs: &str) -> (WindowTree, WindowId, DrawList) {
         let mut res = UiResources::empty();
@@ -961,6 +1329,44 @@ mod tests {
         let (_, _, list) = templated(r#"Template="Client" Border="1" UseTemplateBG="1""#);
         assert_eq!(list.quads.len(), 9);
         assert_eq!(list.quads[8].dst, Rect::new(4.0, 4.0, 96.0, 96.0));
+    }
+
+    #[test]
+    fn labels_and_prompts_take_the_forms_colours_and_margins() {
+        // Shaped like the Quest Log's FINISHED, the satchel's check box and an ordinary tab.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Class="Button" Name="Radio" ButtonType="Check" DrawAsCheckbox="1" ButtonTextXMargin="2" TextColor="ff102030"
+                    NormalTextColor="ff000001" PressedTextColor="ff000002" RAnchorOffset="100" BAnchorOffset="30"/>
+                <Control Class="Button" Name="Plain" ButtonType="Check" DrawAsCheckbox="1" CheckboxRight="1" RAnchorOffset="100" BAnchorOffset="30"/>
+                <Control Class="Button" Name="Tab" ButtonType="Check" TextColor="ff102030" NormalTextColor="ff000001" PressedTextColor="ff000002"/>
+                <Control Class="EditBox" Name="Search" Prompt="Search" TextColor="ff102030"/>
+                <Control Class="EditBox" Name="Chat" Prompt="Say" PromptColor="ff000003"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let res = UiResources::empty();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let window = |name: &str| tree.get(tree.find_child(p, name).unwrap()).unwrap();
+        let color = |name: &str, s| default_text_color(window(name), Some(s));
+        let hex = |s: &str| res.colors.resolve(s).unwrap();
+        for state in [ButtonState::Normal, ButtonState::Pressed] {
+            assert_eq!(color("Radio", state), hex("ff102030"));
+        }
+        assert_eq!(color("Tab", ButtonState::Normal), hex("ff000001"));
+        assert_eq!(color("Tab", ButtonState::Pressed), hex("ff000002"));
+
+        let button = |name: &str| window(name).button.as_ref().unwrap();
+        assert_eq!((button("Radio").text_margin, button("Plain").text_margin), ((2.0, 0.0), (5.0, 0.0)));
+        let rect = Rect::new(0.0, 0.0, 100.0, 30.0);
+        let left = checkbox_rects(button("Radio"), rect, rect, (20.0, 20.0));
+        assert_eq!(left, (Rect::new(0.0, 5.0, 20.0, 25.0), Rect::new(20.0, 0.0, 100.0, 30.0)));
+        let right = checkbox_rects(button("Plain"), rect, rect, (20.0, 20.0));
+        assert_eq!(right, (Rect::new(80.0, 5.0, 100.0, 25.0), Rect::new(0.0, 0.0, 80.0, 30.0)));
+
+        let prompt = |name: &str| window(name).edit.as_ref().unwrap().prompt_color;
+        assert_eq!((prompt("Search"), prompt("Chat")), (hex("ff808080"), hex("ff000003")));
     }
 
     #[test]

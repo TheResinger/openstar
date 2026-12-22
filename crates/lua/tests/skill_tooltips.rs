@@ -139,6 +139,8 @@ fn cost_lines_take_tables() {
         "35\u{a0}Focus"
     );
     assert_eq!(ask(&rt, r#"String_GetWeaselString("$1c/$2c", 2, 3)"#), "2/3");
+    // The Welcome window's reward title: a count with no index takes the first argument.
+    assert_eq!(ask(&rt, r#"String_GetWeaselString("FREE Daily Reward (Day $c)", 5)"#), "FREE Daily Reward (Day 5)");
     assert_eq!(ask(&rt, r#"String_GetWeaselString("$n(who), $(who.rank)", {key = "who", name = "Tess", rank = "Captain"})"#), "Tess, Captain");
 }
 

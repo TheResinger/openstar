@@ -118,6 +118,7 @@ const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
 const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
+const LIVE_EVENT_ITEM: &str = "ClientData://DB/LiveEventDisplayItem.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
 const INPUT_ACTION: &str = "ClientData://DB/InputAction.tbl";
@@ -307,6 +308,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
     let mut public_event_votes = HashMap::new();
+    let mut live_events = openstar_lua::live_event::LiveEventTables::default();
     let mut costume_tables = openstar_lua::costume::CostumeTables::default();
     let mut pvp_rating_floors = fs.map(|fs| pvp_rating_floor_rows(fs, &|_| String::new())).unwrap_or_default();
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
@@ -355,6 +357,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 generic_unlocks = generic_unlock_tables(fs, &text);
                 archive = archive_tables(fs, &text);
                 public_event_votes = public_event_vote_rows(fs, &text);
+                live_events = live_event_tables(fs, &text);
                 quest_hubs = quest_hub_rows(fs, &text);
                 titles = title_tables(fs, &text);
                 emotes = emote_commands(fs, &text);
@@ -523,6 +526,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 votes: public_event_votes,
                 ..fs.map(public_event_tables).unwrap_or_default()
             })
+            .with_live_event_tables(live_events)
             .with_prerequisites(fs.map(prerequisites).unwrap_or_default())
             .with_prerequisite_failure_texts(prerequisite_failures)
             .with_class_innates(fs.map(class_innates).unwrap_or_default())
@@ -1872,19 +1876,77 @@ fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::Stati
 /// `worldLocation2Id` for `PublicEvent:GetMapRegions` and `publicEventTypeEnum` for `PublicEvent:GetEventType`.
 fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEventTables {
     let mut out = openstar_lua::public_event::PublicEventTables::default();
-    let flagged: std::collections::HashSet<u32> = table(fs, LIVE_EVENT)
+    let live_flags: HashMap<u32, u32> = table(fs, LIVE_EVENT)
         .and_then(|t| {
             let [id, flags] = columns(&t, LIVE_EVENT, ["ID", "flags"])?;
-            Some((0..t.row_count).filter(|&r| t.u32(r, flags) & 8 != 0).map(|r| t.u32(r, id)).collect())
+            Some((0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, flags))).collect())
         })
         .unwrap_or_default();
+    let flagged = |live: u32| live_flags.get(&live).is_some_and(|f| f & 8 != 0);
     let Some(t) = table(fs, PUBLIC_EVENT) else { return out };
     let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum"];
     let Some([id, live, loc, kind]) = columns(&t, PUBLIC_EVENT, names) else { return out };
-    out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged.contains(&t.u32(r, live)))).collect();
+    out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged(t.u32(r, live)))).collect();
+    out.live_events = (0..t.row_count)
+        .map(|r| (t.u32(r, id), t.u32(r, live)))
+        .filter(|(_, live)| live_flags.contains_key(live))
+        .collect();
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
     out.types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+    out
+}
+
+/// `LiveEvent.tbl` with its texts, and each event's `LiveEventDisplayItem.tbl` items.
+fn live_event_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::live_event::LiveEventTables {
+    use openstar_lua::live_event::{LiveEventRow, LiveEventTables};
+    let mut out = LiveEventTables::default();
+    let Some(t) = table(fs, LIVE_EVENT) else { return out };
+    let numbers = ["ID", "liveEventTypeEnum", "maxValue", "flags", "liveEventCategoryEnum", "liveEventIdParent"];
+    let texts = ["localizedTextIdName", "localizedTextIdSummary", "localizedTextIdCurrencyEarnedTooltip"];
+    let paths = ["iconPath", "iconPathButton", "spritePathTitle", "spritePathBackground"];
+    let places = ["currencyTypeIdEarned", "worldLocation2IdExile", "worldLocation2IdDominion"];
+    let (Some(numbers), Some(texts), Some(paths), Some(places)) = (
+        columns(&t, LIVE_EVENT, numbers),
+        columns(&t, LIVE_EVENT, texts),
+        columns(&t, LIVE_EVENT, paths),
+        columns(&t, LIVE_EVENT, places),
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        let [id, kind, max_value, flags, category, parent] = numbers.map(|c| t.u32(r, c));
+        let [name, summary, currency_tooltip] = texts.map(|c| text(t.u32(r, c)));
+        let [icon, button_icon, title_sprite, background] = paths.map(|c| t.str(r, c));
+        let [currency, exile, dominion] = places.map(|c| t.u32(r, c));
+        let row = LiveEventRow {
+            kind,
+            max_value,
+            flags,
+            category,
+            parent,
+            name,
+            summary,
+            icon,
+            button_icon,
+            title_sprite,
+            background,
+            currency,
+            currency_tooltip,
+            locations: [exile, dominion],
+            items: Vec::new(),
+        };
+        out.rows.insert(id, row);
+    }
+    if let Some(t) = table(fs, LIVE_EVENT_ITEM) {
+        if let Some([event, item]) = columns(&t, LIVE_EVENT_ITEM, ["liveEventId", "item2Id"]) {
+            for r in 0..t.row_count {
+                if let Some(row) = out.rows.get_mut(&t.u32(r, event)).filter(|_| t.u32(r, item) != 0) {
+                    row.items.push(t.u32(r, item));
+                }
+            }
+        }
+    }
     out
 }
 
@@ -2717,7 +2779,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         })
         .unwrap_or_default();
     let Some(t) = table(fs, CHALLENGE) else { return out };
-    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive]) = columns(
+    let Some([id, kind, flags, completion, tier0, tier1, tier2, name, restriction, zone, location, progress, trigger, start, indicator, qd_active, qd_inactive, reward_track]) = columns(
         &t,
         CHALLENGE,
         [
@@ -2738,6 +2800,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
             "worldLocation2IdIndicator",
             "questDirectionIdActive",
             "questDirectionIdInactive",
+            "rewardTrackId",
         ],
     ) else {
         return out;
@@ -2751,6 +2814,7 @@ fn challenge_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
         let def = ChallengeDef {
             kind: t.u32(r, kind),
             flags: t.u32(r, flags),
+            reward_track: t.u32(r, reward_track),
             completion_total: t.u32(r, completion) as i32,
             restriction_zone: t.u32(r, restriction),
             trigger_volume: t.u32(r, trigger),
@@ -3636,8 +3700,8 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
 /// (`openstar_lua::quest_log`).
 fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
     use openstar_lua::quest_log::{
-        EpisodeQuestRow, LevelDifferentialRow, QuestData, QuestDifficultyRow, QuestObjectiveRow, QuestRewardRow,
-        QuestRow,
+        EpisodeQuestRow, LevelDifferentialRow, QuestData, QuestDifficultyRow, QuestGates, QuestObjectiveRow,
+        QuestRewardRow, QuestRow,
     };
     let mut data = QuestData::default();
     if let Some(t) = table(fs, QUEST2) {
@@ -3665,6 +3729,19 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             [id, flags, o0, o1, o2, o3, o4, o5, category, repeat, con_level, kind, min_level, sub_type, cash, difficulty, xp, share],
         ) = columns(&t, QUEST2, cols)
         {
+            let gates = [
+                "preq_flags",
+                "preq_quest0",
+                "preq_quest01",
+                "preq_quest02",
+                "preq_race",
+                "questPlayerFactionEnum",
+                "preq_class",
+                "prerequisiteId",
+                "subMissionPathType",
+            ];
+            let gates = columns(&t, QUEST2, gates);
+            let suggested = columns(&t, QUEST2, ["questContentFinderTypeEnum", "groupSize"]);
             for r in 0..t.row_count {
                 let row = QuestRow {
                     flags: t.u32(r, flags),
@@ -3679,7 +3756,12 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     difficulty: t.u32(r, difficulty),
                     xp_override: t.u32(r, xp),
                     share: t.u32(r, share),
-                    sub_mission_path_type: t.column_index("subMissionPathType").map_or(0, |c| t.u32(r, c)),
+                    gates: gates.map_or_else(QuestGates::default, |c| {
+                        let [flags, q0, q1, q2, race, faction, class, prerequisite, path] = c.map(|c| t.u32(r, c));
+                        QuestGates { flags, quests: [q0, q1, q2], race, faction, class, prerequisite, path }
+                    }),
+                    content_finder_type: suggested.map_or(0, |[c, _]| t.u32(r, c)),
+                    group_size: suggested.map_or(0, |[_, c]| t.u32(r, c)),
                     virtual_items: std::array::from_fn(|i| {
                         let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
                         (col("virtualItemIdPushed"), col("virtualItemPushedCount"), col("virtualItemPushedObjectiveFlagsEnum"))

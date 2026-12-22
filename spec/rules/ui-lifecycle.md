@@ -373,3 +373,14 @@ Decompiling the six spell/ability cleanup helpers called inside in-world `0x00AD
 | `GCBar 2` (`DAT_140c89d90`) per-frame `FUN_1405c8ec0 -> FUN_1403c1780(world+0xA90)` icon wipe (`FUN_1405cacc0`) & `0x00AD` `world+0xAA8`/`+0xA90` wipe (`FUN_1403baba0`, `FUN_1403b7f50`) | **Proven** | `[code][table]` `FUN_14077e040`, `FUN_1405c8ec0`, `FUN_1405cacc0`, `FUN_1405c9900`, `FUN_1403b77d0`, `FUN_1403baf90`, `Spell4.tbl`, `Spell4Base.tbl`. |
 | Exact `slot` numbering convention inside `ItemLocation.location == 4` (`world + 0xA90`) on retail | **Server-only** | `[unproven]` `FUN_1403c1780` and `FUN_1405c9900` scan `world + 0xA90[0..count-1]` linearly by `spell4BaseId` (`*(entry + 0x40)`), so any dense non-overlapping `0..N-1` slot assignment works identically on the client `[code]`. |
 | Whether retail echoed `0x019F` back to the sender on a valid C2S `0x016F` stance change | **Server-only** | `[unproven]` `FUN_1405e7490` already updates `*(mgr + 0x30)` and `DAT_140c89d90` locally before sending `0x016F`, and `FUN_1403b9530` treats `stance_index == *(mgr + 0x30)` as an idempotent `"StanceChanged"` event; echoing `0x019F` is safe and reconciles rejected switches `[code]`. |
+
+---
+
+## 8. Sibling draw order: `NewControlDepth`
+
+Which window covers which is in [window-drawing.md](window-drawing.md) §5: a window raises the drawing depth by twice its `NewControlDepth` (`+0x2a0`, which the form loader `FUN_1400f0870` reads from the attribute and clamps at 0 `[code]`), for itself and the siblings after it (`FUN_1400d0a00`).
+
+Two captures of the real client (2026-12-21) agree with it `[capture]`:
+
+- `NonCombatSpellbook.xml` has its `CloseButton` (2) and `Entries` (1) before `MainBG` (no depth). The close button and the list's scroll bar show over that frame.
+- `MailForms.xml` has `BGArt_Frame` (1) before `BGArt_Header` and `MailLabel` (no depth). The header and title show over that frame: they come after its raise.
