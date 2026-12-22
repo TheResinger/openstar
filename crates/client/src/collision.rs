@@ -289,7 +289,7 @@ const TERMINAL_SPEED: f32 = 60.0;
 const WALKABLE_COS: f32 = 0.6428;
 /// The steepest ground a shape that is already sliding comes to rest on (cosine of 45°): while sliding the
 /// controller uses its kinetic friction, `tan 45°` (`+0x114`), so it slides on until the ground is flatter than that.
-const SLIDING_COS: f32 = 0.70711;
+const SLIDING_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// The kinetic friction itself (`tan 45°`): what holds a slide back.
 const KINETIC_FRICTION: f32 = 1.0;
 /// The steepest face a walk runs up as a slide rather than stops at as a wall (cosine of about 75°).
