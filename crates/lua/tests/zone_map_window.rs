@@ -305,6 +305,8 @@ fn the_picture_holds_the_art_and_each_hexs_state() {
 #[test]
 fn the_panning_modes_draw_the_part_from_the_pan_on() {
     let d = Drawn::new();
+    // The first frame follows the player, which only the panning modes would show.
+    d.frame();
     let mut src = Vec::new();
     for mode in [2, 1] {
         d.rt.eval("t", &format!("M:SetDisplayMode({mode})")).unwrap();
@@ -365,6 +367,41 @@ fn the_continent_mode_draws_the_continents_art() {
     assert_eq!(
         eval(&d.rt, "local p = M:GetWorldLocAtPoint(20, 100) return string.format('%.1f', p.x)"),
         r#"MultiValue([String("-32800.0")])"#
+    );
+}
+
+#[test]
+fn the_panning_modes_follow_the_player() {
+    let d = Drawn::new();
+    d.rt.eval("t", "M:SetDisplayMode(1)").unwrap();
+    d.frame();
+    let at = || eval(&d.rt, "local p = M:GetWorldLocAtPoint(100, 100) return string.format('%.0f %.0f', p.x, p.z)");
+    let first = at();
+    let (x, z) = middle((2, 2));
+    d.units.set_player_position([x, 0.0, z]);
+    // Only as the next frame sees it.
+    assert_eq!(at(), first);
+    d.frame();
+    assert_ne!(at(), first);
+    let there = at();
+    let arrow = d.frame().arrow.unwrap().0;
+    assert!((arrow.0 - 100).abs() <= 1 && (arrow.1 - 100).abs() <= 1, "{arrow:?}");
+    // A player who stands still leaves the map where a script puts it.
+    d.frame();
+    assert_eq!(at(), there);
+}
+
+#[test]
+fn the_points_and_ghost_mode_follow_their_setters() {
+    let d = Drawn::new();
+    d.explore(&[5]);
+    for (code, shown) in [("M:TogglePOIs(false)", 0), ("M:TogglePOIs(true)", 1), ("M:TogglePOIs()", 0)] {
+        d.rt.eval("t", code).unwrap();
+        assert_eq!(d.frame().points.len(), shown, "{code}");
+    }
+    assert_eq!(
+        eval(&d.rt, "local a = M:IsShowingGhostWindow() M:SetGhostWindow(true) return a, M:IsShowingGhostWindow()"),
+        "MultiValue([Boolean(false), Boolean(true)])"
     );
 }
 

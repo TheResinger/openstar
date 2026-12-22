@@ -25,6 +25,9 @@ pub const LABEL_BACKER: &str = "sprMap_LabelBacker";
 /// The player's sprite (`+0x408`) from the constructor.
 const PLAYER_ARROW: &str = "sprMap_PlayerArrow";
 
+/// What stands left and right of a continent's art (`+0x5c0`, `+0x5f0`), from the constructor.
+const CONTINENT_SIDES: [&str; 2] = ["sprMap_SuperMapEdgeLeft", "sprMap_SuperMapEdgeRight"];
+
 /// A hex of the map: in the bounds but not in the zone, in it and unexplored, or explored (`FUN_14052d5c0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -163,8 +166,17 @@ impl ZoneMapData {
         let white = [1.0, 1.0, 1.0, opacity];
         if let Some((art, dst, src)) = &self.continent {
             out.raise(1);
+            // As high as the art, and as wide as that makes them.
+            let dst = dst.translate(dx, dy);
+            for (sprite, right) in CONTINENT_SIDES.into_iter().zip([false, true]) {
+                let (sw, sh) = res.sprites.cell_size(sprite).filter(|s| s.1 > 0.0).unwrap_or((0.0, 1.0));
+                let wide = dst.height() / sh * sw;
+                let left = if right { dst.right } else { dst.left - wide };
+                let side = Rect::new(left, dst.top, left + wide, dst.bottom);
+                draw_sprite(res, sprite, side, Color::WHITE, opacity, t, None, clip, out);
+            }
             let tex = TexRef::Texture(art.clone());
-            out.push_clipped(Quad { dst: dst.translate(dx, dy), src: *src, tile: None, tex, color: white }, clip);
+            out.push_clipped(Quad { dst, src: *src, tile: None, tex, color: white }, clip);
         } else if let Some((picture, dst, src)) = &self.picture {
             let tex = TexRef::ZoneMap(picture.clone());
             out.push_clipped(Quad { dst: dst.translate(dx, dy), src: *src, tile: None, tex, color: white }, clip);
@@ -374,5 +386,25 @@ mod tests {
             let TexRef::Polygon(p) = &q.tex else { panic!("{q:?}") };
             assert_eq!((&*p.texture, q.dst), (name, Rect::new(64.0, 63.0, 136.0, 137.0)));
         }
+    }
+
+    #[test]
+    fn a_continent_stands_between_its_sides() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites>
+            <Sprite Name="sprMap_SuperMapEdgeLeft"><Frame Texture="l.tga" x4="50" x5="50" y4="100" y5="100" Stretchy="1"/></Sprite>
+            <Sprite Name="sprMap_SuperMapEdgeRight"><Frame Texture="r.tga" x4="50" x5="50" y4="100" y5="100" Stretchy="1"/></Sprite>
+        </Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let xml = r#"<Forms><Form Class="ZoneMapWindow" Name="M" RAnchorOffset="400" BAnchorOffset="200"/></Forms>"#;
+        let mut tree = WindowTree::default();
+        let id = tree.create_form(&FormDoc::parse(xml).unwrap().forms[0], Parent::Default, None, &res);
+        let art = (Arc::from("c.tex"), Rect::new(100.0, 0.0, 300.0, 200.0), Rect::new(0.0, 0.0, 1000.0, 1000.0));
+        tree.get_mut(id).unwrap().zone_map = Some(ZoneMapData { continent: Some(art), ..ZoneMapData::new() });
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        let across: Vec<_> = list.quads.iter().map(|q| (q.dst.left, q.dst.right)).collect();
+        assert_eq!(across, [(0.0, 100.0), (300.0, 400.0), (100.0, 300.0)]);
+        assert!(list.quads.iter().all(|q| q.dst.height() == 200.0));
     }
 }

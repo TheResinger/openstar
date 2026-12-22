@@ -3383,27 +3383,9 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_14052ed40 / FUN_14052e3d0: in the panning modes (1, 2) over a loaded zone, the pan becomes the player's
     // map pixel (FUN_14052ab00 of `+0x520`) less half the drawn rect, held by FUN_14052e280; the drift (`+0x4e8`) is
-    // zeroed. **PROVISIONAL**: `+0x520` is the player's position as the map's frame update (FUN_14052a8c0,
-    // FUN_140529e90) last stored it; the current position stands in for it. That update also re-centres the map
-    // on the player whenever they move (FUN_14052e160, unless `+0x4c8` is set), which is not modelled.
-    m.add_method("CenterOnPlayer", |lua, this, _args: Variadic<Value>| {
-        if !is_zone_map(lua, this.0)? {
-            return Ok(());
-        }
-        let mode = zone_map_int(lua, this.0, "zone_map_mode", 3)?;
-        if mode >= 3 {
-            return Ok(());
-        }
-        let Some((row, client)) = zone_map_view(lua, this.0)? else { return Ok(()) };
-        let [x, _, z] = crate::unit::units(lua).map_or([0.0; 3], |u| u.player_position.get());
-        let (px, py) = zone_map_pixel(&row, client, mode, x, z);
-        let [l, t, r, b] = zone_map_drawn_rect(&row, client, mode);
-        let pan = (px as f32 - (r - l) as f32 * 0.5, py as f32 - (b - t) as f32 * 0.5);
-        let (pan_x, pan_y) = zone_map_clamp_pan(&row, client, mode, pan);
-        set_prop(lua, this.0, "zone_map_pan_x", Value::Number(pan_x.into()))?;
-        set_prop(lua, this.0, "zone_map_pan_y", Value::Number(pan_y.into()))?;
-        Ok(())
-    });
+    // zeroed. `+0x520` is the player's position as the map's frame update (FUN_14052a8c0, FUN_140529e90) last stored
+    // it, which is where they are.
+    m.add_method("CenterOnPlayer", |lua, this, _args: Variadic<Value>| zone_map_center(lua, this.0));
     // FUN_14052feb0: the continent's zones (the argument, -1 when absent), nothing for a window that is not a
     // zone map.
     m.add_method("GetContinentZoneInfo", |lua, this, args: Variadic<Value>| {
@@ -3490,6 +3472,25 @@ pub(crate) fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::R
         Some((row, client)) => zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py),
         None => (-32768.0, -32768.0),
     }))
+}
+
+/// `CenterOnPlayer`, which the map also does whenever the player moves (`FUN_14052e160`).
+pub(crate) fn zone_map_center(lua: &Lua, id: WindowId) -> mlua::Result<()> {
+    if !is_zone_map(lua, id)? {
+        return Ok(());
+    }
+    let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
+    if mode >= 3 {
+        return Ok(());
+    }
+    let Some((row, client)) = zone_map_view(lua, id)? else { return Ok(()) };
+    let [x, _, z] = crate::unit::units(lua).map_or([0.0; 3], |u| u.player_position.get());
+    let (px, py) = zone_map_pixel(&row, client, mode, x, z);
+    let [l, t, r, b] = zone_map_drawn_rect(&row, client, mode);
+    let pan = (px as f32 - (r - l) as f32 * 0.5, py as f32 - (b - t) as f32 * 0.5);
+    let (pan_x, pan_y) = zone_map_clamp_pan(&row, client, mode, pan);
+    set_prop(lua, id, "zone_map_pan_x", Value::Number(pan_x.into()))?;
+    set_prop(lua, id, "zone_map_pan_y", Value::Number(pan_y.into()))
 }
 
 /// The world units per map pixel over the loaded zone `row` (`FUN_14052b130`): the zone's edges

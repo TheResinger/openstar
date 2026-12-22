@@ -21,6 +21,10 @@ pub(crate) struct MapState {
     picture: Option<Picture>,
     /// Whether the player does not show (`+0x534` is 0; the constructor sets 1).
     player_off: bool,
+    /// Whether the points of interest do not show (`+0x53c` is 0; the constructor sets 1).
+    points_off: bool,
+    /// Ghost mode (`+0x4c0`), which only the natives know here.
+    ghost: bool,
     /// The player's position the map last followed (`+0x550`).
     followed: Option<(f32, f32)>,
     pub(crate) marks: Marks,
@@ -117,14 +121,16 @@ pub(crate) fn with_state<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MapStat
     Ok(f(ui(lua)?.zone_maps.borrow_mut().entry(id).or_default()))
 }
 
-/// The map's frame update (`FUN_14052a8c0`): it follows the player when they moved. **PROVISIONAL**: how far they must
-/// have (`DAT_140c46288`) is not read; any move counts.
+/// The map's frame update (`FUN_14052a8c0`): when the player moved, which the first time counts as, whether they show
+/// is worked out again and in the panning modes the map centres on them (`FUN_14052e160`). **PROVISIONAL**: how far they
+/// must have moved (`DAT_140c46288`) is not read; any move counts.
 fn follow_player(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
     let [x, _, z] = u.player_position.get();
     if u.player().is_none() || with_state(lua, id, |s| s.followed.replace((x, z)) == Some((x, z)))? {
         return Ok(());
     }
-    player_indicator(lua, id)
+    player_indicator(lua, id)?;
+    window::zone_map_center(lua, id)
 }
 
 fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
@@ -164,7 +170,9 @@ fn update_map(lua: &Lua, u: &Units, id: WindowId) -> mlua::Result<()> {
                 let (px, py) = window::zone_map_pixel(row, *client, mode, x, z);
                 if mode < 3 { (px - pan.0 as i32, py - pan.1 as i32) } else { (px, py) }
             };
-            points = shown_points(u, row, *client, to_window);
+            if with_state(lua, id, |s| !s.points_off)? {
+                points = shown_points(u, row, *client, to_window);
+            }
             if on {
                 arrow = Some((to_window(x, z), turn));
             }
@@ -322,6 +330,18 @@ pub(crate) fn add_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let size = if window::zone_map_int(lua, this.0, "zone_map_mode", 3)? == 1 { 4096 } else { 2048 };
         Ok(window::zone_map_view(lua, this.0)?.is_some_and(|(_, [l, t, r, b])| size > r - l || size > b - t))
     });
+    // FUN_140536ec0: whether the points of interest show; not a toggle, for all its name.
+    m.add_method("TogglePOIs", |lua, this, args: Variadic<Value>| {
+        let off = matches!(args.first(), None | Some(Value::Nil | Value::Boolean(false)));
+        with_state(lua, this.0, |s| s.points_off = off)
+    });
+    // FUN_140536e00 / FUN_140536e80. **PROVISIONAL**: only kept: how see-through the ghost map is comes from
+    // `DAT_140c4a0b0`, and what writes that is not read.
+    m.add_method("SetGhostWindow", |lua, this, args: Variadic<Value>| {
+        let on = !matches!(args.first(), None | Some(Value::Nil | Value::Boolean(false)));
+        with_state(lua, this.0, |s| s.ghost = on)
+    });
+    m.add_method("IsShowingGhostWindow", |lua, this, _args: Variadic<Value>| with_state(lua, this.0, |s| s.ghost));
     // FUN_14052ec80: `+0x534`.
     m.add_method("IsShowPlayerOn", |lua, this, _args: Variadic<Value>| with_state(lua, this.0, |s| !s.player_off));
 }

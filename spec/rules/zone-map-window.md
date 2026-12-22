@@ -3,7 +3,11 @@ title: The Zone Map Window (what it draws, in which order and from what)
 status: partial
 date: 2026-12-22
 client_functions:
+  - FUN_140528300
+  - FUN_14052a8c0
   - FUN_14052bd40
+  - FUN_14052e160
+  - FUN_140536ec0
   - FUN_14052b440
   - FUN_14052b810
   - FUN_14052b130
@@ -114,7 +118,21 @@ where the setter itself was not read.
   halved in SuperPanning; in the Scaled mode it is multiplied by 2048 over the drawn rect's longer side. The callers take
   the pan off in the panning modes, truncated.
 
+- `FUN_140528300`, a continent: its art fills the drawn rect, and its hexes (`MapContinent.tbl` `hexMinX`.., the edges as
+  for a zone) the part of it from `imageOffsetX`, `imageOffsetY` on, scaled with the art. `s` is that part's world width
+  over its pixel width, for both axes. **PROVISIONAL**: the part's size (`FUN_140528400`) is not read. The width is
+  taken as the image's less the offset on both sides, the height from it by the hexes' aspect. On four of the five
+  continents with a map that also leaves `imageOffsetY` free below, to a percent; Arcterra (92) has an offset of its own
+  kind, -60 by 160 `[data]`.
+
 `[capture]` The hexes of `MapZoneHex.tbl` projected this way fall on the shot's hexes to the pixel.
+
+### 2.1 Following the player `[code]`
+
+The frame update (`FUN_14052a8c0`) compares the player's x and z with those it last saw (`+0x550`, first the origin). When
+they moved by more than a threshold (`DAT_140c46288`, not read) it takes the new position into `+0x520`, works out §1.2
+again, and in the panning modes `FUN_14052e160` centres the map on them, as `CenterOnPlayer` does, unless `+0x4c8` is
+set. A player who stands still leaves the pan alone.
 
 ## 3. The hexes
 
@@ -176,11 +194,13 @@ So the bright line is the border of the zone, and the black one that between exp
 1. An empty drawn rect or bounds: the renderer's default sprite, and nothing else.
 2. In the Continent mode with a texture: the side sprites `+0x5c0` and `+0x5f0`, then the continent's art stretched to the
    drawn rect (`FUN_1405286f0`). Otherwise the hexes and art of §3.
+   A side sprite is as high as the drawn rect, as wide as its own aspect makes it, and stands against the rect's side.
 3. The regions' markers (`FUN_140773080`): for each visible region (`+0xd8`) the object at `+0x60`, or `+0x68` while it is
    highlighted (`+0xdc`).
 4. The objects (`FUN_140773320`, §6), then the lines (`FUN_140773a90`). In the Continent mode those of all the
    continent's zones.
-5. The points of interest (§7), not in the Continent mode.
+5. The points of interest (§7), not in the Continent mode, and only with `+0x53c` set (`TogglePOIs(bShow)`,
+   `FUN_140536ec0`).
 6. The level bands' labels, "%u - %u". `MapZoneLevelBand.tbl` is empty in build 16042 `[data]`.
 7. The player: with `+0x534` set and a continent that holds the current world (slot `0x40`), the sprite `+0x408` by its
    hotspot at the pixel of `+0x520`, turned by `2 * pi - facing` (`DAT_140c46348`, unit `+0x12c0`), in white. `[capture]` It is the stock addon's
@@ -258,7 +278,7 @@ The zone's rows of `MapZonePOI.tbl` (slots `0x78`, `0x80`): `pos0` and `pos2` ar
 
 ## 8. Openstar
 
-Built: the art and the hexes in the modes 1 to 3, the continent's art, the objects, units and regions of §6, the points of
+Built: the art and the hexes in the modes 1 to 3, following the player, the continent's art with its sides, the objects, units and regions of §6, the points of
 interest and their labels, and the player.
 
 **PROVISIONAL**
@@ -268,5 +288,8 @@ interest and their labels, and the player.
 - Which zone an object belongs to when its user data is a quest, a mission or an event (`FUN_14052b980`,
   `FUN_14052bab0`) is taken as the loaded zone when it holds the place, else the zone found there.
 - The byte at `+0x548` is taken as set.
+- Ghost mode is only remembered (`SetGhostWindow`, `IsShowingGhostWindow`): its alpha table `DAT_140c4a0b0` is all zero in
+  the file, and what writes it is not read.
+- Any move of the player centres the map (§2.1).
 
-Not built: the lines, the sprites beside a continent, ghost mode, and the map following the player in the panning modes (`FUN_14052e160`).
+Not built: the lines, and dragging the map with the mouse.
