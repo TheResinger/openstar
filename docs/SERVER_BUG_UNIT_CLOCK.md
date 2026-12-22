@@ -81,6 +81,40 @@ A second, related problem: a client's clock restarts when the client restarts. I
 while an observer keeps the unit, the relayed times jump backwards and get stuck the same way, unless the server
 sends `reset_commands = 1`.
 
+## Is it the client's own smoothing?
+
+Read again in the binary on 2026-12-22, to tell a client quirk from a server fault:
+
+- The client does compensate for lag, and this estimator is how. The moving client stamps its keys
+  `2 * DAT_140c3a004` = 250 ms ahead of its clock (`DAT_140c3a004` is 125), and the observer maps those times onto
+  its own clock and plays them back between keys. That buffer is what makes other units glide. It only works when
+  the times it is given share one clock.
+- `FUN_14079ab90` has no way back from a bad seed. A pair is taken only when
+  `(int)(time - newest_time - 62) >= 0`; there is no test for a time far from the fit and no timeout. The estimator
+  is emptied in two places only: `reset_commands` in 0x0638 (`FUN_14057a830`) and `unit_flags_80 & 0x02` in 0x0262
+  (`FUN_1404586e0`).
+- The mapping at the end of `FUN_1405b4ab0` takes `time - oldest_time` as an unsigned number and turns it into a
+  float. A `SetTime` 44 million ms before the seed becomes about 4.25 billion, where a float steps by 256 ms,
+  so besides lying in the past the mapped times are also rounded to those steps.
+
+So with times from two clocks the client's estimator stays stuck, and nothing on the client's side can be
+configured to avoid that.
+
+Measured again on 2026-12-22 with Openstar watching a real client's character walk: the server still sends both
+clocks (0x0262 spawn time 35,267,969 with `unit_flags_80` 0; the 0x0638s that followed had `time` 433,137 and up,
+`reset_commands` 0).
+
+**Confirmed in the running client** (2026-12-22, Frida on `FUN_14079ab90` and the `SetTime` case of
+`FUN_1405b4ab0`): for another player, every one of 167 `SetTime` values mapped to about 35,800,000 ms before the
+client's own clock, so each key is long past when it arrives. The same client's fits for creatures, whose times
+are all on the server's clock, were healthy (slope 1.0000 to 1.0003, 16 pairs).
+
+What it looks like is less than this report first assumed. A key in the past puts the unit at its newest key on
+each packet, about every 125 ms, and `FUN_140783690` eases the shown position toward it, so a player walking in a
+line still looks smooth: it was reported on 2026-12-22 that other players do not visibly snap in the real client.
+The snapping seen in Openstar when creatures chase a player was Openstar's own: it did not apply
+`SetPositionPath`, which the server moves creatures with.
+
 ## Fix options for the server
 
 Pick one. Option 1 matches what the client expects most closely.

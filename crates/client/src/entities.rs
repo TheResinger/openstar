@@ -429,6 +429,11 @@ struct Entity {
     state: Option<u32>,
     moving_to: Vec3,
     track_velocity: Vec3,
+    /// Whether the move and the facing follow the position track (`SetMoveDefaults`, `SetRotationDefaults`).
+    move_default: bool,
+    yaw_default: bool,
+    /// The unit this one keeps facing (`SetRotationUnit`), until another rotation command.
+    face_unit: Option<u32>,
     /// State, move and rotation commands waiting for their time on the client's clock, oldest first.
     pending: VecDeque<(u32, Change)>,
     /// What its legs are doing, and the one-shot the last change of it raised (for one frame).
@@ -449,6 +454,13 @@ enum Change {
     Move(Vec3),
     Yaw(f32),
     Mode(u32),
+    /// `SetStateDefault`, `SetMoveDefaults` and `SetRotationDefaults`: the state, move and facing follow the
+    /// position track from then on.
+    StateDefault,
+    MoveDefault,
+    YawDefault,
+    /// `SetRotationUnit`: face that unit from then on (0: none).
+    FaceUnit(u32),
 }
 
 /// What the costume worker assembles.
@@ -510,6 +522,8 @@ impl CostumeWorker {
 /// The units to draw, kept in step with the server's messages.
 pub struct Entities {
     player: Option<u32>,
+    /// Where the player stands, for the units that face it ([`Entities::set_player_position`]).
+    player_at: Option<Vec3>,
     /// What the player looks like (it is drawn by the world session, from the character list).
     player_look: Entity,
     /// The sequence the player died with, `None` while alive.
@@ -537,6 +551,7 @@ impl Entities {
         }
         Entities {
             player: None,
+            player_at: None,
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
@@ -553,6 +568,7 @@ impl Entities {
     pub fn with_tables(tables: DisplayTables) -> Entities {
         Entities {
             player: None,
+            player_at: None,
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
@@ -576,6 +592,11 @@ impl Entities {
         }
     }
 
+    /// Say where the player stands, for the units told to face it (`SetRotationUnit`).
+    pub fn set_player_position(&mut self, at: Vec3) {
+        self.player_at = Some(at);
+    }
+
     /// Move every unit along its track to the present (`FUN_1405b5070` each frame).
     pub fn tick(&mut self) {
         let now = self.now_ms();
@@ -586,6 +607,17 @@ impl Entities {
         let dt = now.wrapping_sub(self.ticked) as i32 as f32 * 0.001;
         self.ticked = now;
         let shown = log::log_enabled!(target: "entities::shown", log::Level::Debug);
+        // `SetRotationUnit` (`FUN_140715730`): the unit faces another's position every frame, moving or not.
+        let targets: Vec<(u32, Vec3)> = self.units.iter().filter_map(|(&unit, e)| {
+            let target = e.face_unit?;
+            let at = if Some(target) == self.player { self.player_at } else { self.units.get(&target)?.position };
+            Some((unit, at?))
+        }).collect();
+        for (unit, at) in targets {
+            if let Some(e) = self.units.get_mut(&unit) {
+                e.face(at);
+            }
+        }
         let speeds = self.tables.as_ref().map(|t| &t.land_speeds);
         for (unit, e) in self.units.iter_mut() {
             let before = e.position;
@@ -633,6 +665,15 @@ impl Entities {
                             EntityCommandBody::SetState(v) => format!("state {:#x}", v.value),
                             EntityCommandBody::SetRotation(r) => format!("rot {:.3}", r.x),
                             EntityCommandBody::SetMove(m) => format!("move ({:.1},{:.1})", m.value.x.to_f32(), m.value.z.to_f32()),
+                            EntityCommandBody::SetPositionPath(p) => {
+                                let end = |v: Option<&openstar_protocol::wire::Vector3>| {
+                                    v.map(|v| format!("({:.2},{:.2},{:.2})", v.x, v.y, v.z)).unwrap_or_default()
+                                };
+                                let speed = openstar_protocol::wire::F16(p.unknown_10).to_f32();
+                                format!("path {} points {}..{} at {speed:.1} m/s, modes {}/{}, {} ms in, b{}",
+                                    p.points.len(), end(p.points.first()), end(p.points.last()), p.unknown_14,
+                                    p.unknown_18, p.unknown_1c, p.blend as u8)
+                            }
                             b => b.name().to_string(),
                         }).collect();
                         log::debug!(target: "entities::commands", "unit {} t {} now {now} reset {}: {}",
@@ -978,6 +1019,18 @@ impl Entity {
             match &c.body {
                 EntityCommandBody::SetTime(t) => time = self.clock.to_client(t.value).unwrap_or(now),
                 EntityCommandBody::SetPosition(p) => self.track.set(time, Vec3::new(p.x, p.y, p.z), p.blend),
+                // `FUN_140713c00` -> `FUN_140781300`: the waypoints, a half-float speed, the two modes and the
+                // time already spent on the path. The client times the path from its first evaluation
+                // (`FUN_1407813d0`), which for a command with no `SetTime` is the frame it arrives in.
+                EntityCommandBody::SetPositionPath(p) => {
+                    let points = p.points.iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect();
+                    let speed = openstar_protocol::wire::F16(p.unknown_10).to_f32();
+                    self.track.set_path(time, points, speed, p.unknown_1c, p.blend);
+                }
+                EntityCommandBody::SetStateDefault(_) => self.pending.push_back((time, Change::StateDefault)),
+                EntityCommandBody::SetMoveDefaults(_) => self.pending.push_back((time, Change::MoveDefault)),
+                EntityCommandBody::SetRotationDefaults(_) => self.pending.push_back((time, Change::YawDefault)),
+                EntityCommandBody::SetRotationUnit(r) => self.pending.push_back((time, Change::FaceUnit(r.unknown_0))),
                 EntityCommandBody::SetState(v) => self.pending.push_back((time, Change::State(v.value))),
                 EntityCommandBody::SetMode(v) => self.pending.push_back((time, Change::Mode(v.value))),
                 EntityCommandBody::SetMove(m) => {
@@ -1000,6 +1053,15 @@ impl Entity {
         self.take_due(now);
     }
 
+    /// Turn toward the point `at` over the ground (yaw 0 faces −z); a point on the unit keeps the facing.
+    fn face(&mut self, at: Vec3) {
+        let Some(from) = self.position else { return };
+        let to = at - from;
+        if to.x * to.x + to.z * to.z > 1e-4 {
+            self.yaw_target = (-to.x).atan2(-to.z);
+        }
+    }
+
     /// Apply the pending changes whose time has come.
     fn take_due(&mut self, now: u32) {
         while let Some(&(time, change)) = self.pending.front() {
@@ -1009,9 +1071,13 @@ impl Entity {
             self.pending.pop_front();
             match change {
                 Change::State(state) => self.state = Some(state),
-                Change::Move(to) => self.moving_to = to,
-                Change::Yaw(yaw) => self.yaw_target = yaw,
+                Change::Move(to) => (self.moving_to, self.move_default) = (to, false),
+                Change::Yaw(yaw) => (self.yaw_target, self.yaw_default, self.face_unit) = (yaw, false, None),
                 Change::Mode(mode) => self.mode = mode,
+                Change::StateDefault => self.state = None,
+                Change::MoveDefault => self.move_default = true,
+                Change::YawDefault => (self.yaw_default, self.face_unit) = (true, None),
+                Change::FaceUnit(unit) => (self.yaw_default, self.face_unit) = (false, (unit != 0).then_some(unit)),
             }
         }
     }
@@ -1020,6 +1086,7 @@ impl Entity {
     /// body toward the move over the `dt` seconds since the last frame.
     fn motion(&mut self, (walk, run): (f32, f32), dt: f32) -> Motion {
         let (state, moving_to) = match self.state {
+            Some(state) if self.move_default => (state, self.track_velocity),
             Some(state) => (state, self.moving_to),
             // PROVISIONAL: no state yet, as from the `*Defaults` commands: moving while the track moves.
             None if self.track_velocity.length_squared() > 1e-4 => (0x102, self.track_velocity),
@@ -1062,6 +1129,12 @@ impl Entity {
                 self.track_velocity = (next - before) / dt;
             }
             self.position = Some(next);
+        }
+        // `SetRotationDefaults`: the facing is the track's direction over the ground (unit `+0xfc0`), kept while
+        // the track stands still. yaw 0 faces −z.
+        let flat = Vec3::new(self.track_velocity.x, 0.0, self.track_velocity.z);
+        if self.yaw_default && flat.length_squared() > 1e-2 {
+            self.yaw_target = (-flat.x).atan2(-flat.z);
         }
         self.yaw = ease_yaw(self.yaw, self.yaw_target, dt);
     }
@@ -1123,6 +1196,31 @@ mod tests {
             ..Default::default()
         };
         NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m)))
+    }
+
+    #[test]
+    fn a_unit_told_to_face_the_player_keeps_turning_to_it_standing_still() {
+        use openstar_protocol::wire::CommandRotationUnit;
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&NetEvent::PlayerUnit(99));
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        let face = EntityCommand { body: EntityCommandBody::SetRotationUnit(CommandRotationUnit { unknown_0: 99, blend: false }) };
+        e.on_net_event(&NetEvent::EntityCommand(UnitCommands { unit_id: 7, commands: vec![face], ..Default::default() }));
+        // yaw 0 faces −z, turning left is positive: +x is a quarter turn right.
+        e.set_player_position(Vec3::new(10.0, 0.0, 0.0));
+        e.tick();
+        assert!((e.units[&7].yaw_target + std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        // The player walks round behind it: the unit has not moved, and turns again.
+        e.set_player_position(Vec3::new(0.0, 0.0, -10.0));
+        e.tick();
+        assert!(e.units[&7].yaw_target.abs() < 1e-5);
+        // A plain rotation ends it.
+        e.on_net_event(&NetEvent::EntityCommand(UnitCommands {
+            unit_id: 7, commands: vec![set_rotation([1.0, 0.0, 0.0], false)], ..Default::default()
+        }));
+        e.set_player_position(Vec3::new(10.0, 0.0, 0.0));
+        e.tick();
+        assert!((e.units[&7].yaw_target - 1.0).abs() < 1e-5);
     }
 
     #[test]

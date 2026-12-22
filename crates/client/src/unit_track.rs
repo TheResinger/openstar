@@ -107,6 +107,35 @@ pub struct PositionTrack {
     last: u32,
     /// The position shown (track `+0x24`).
     shown: Vec3,
+    /// A `SetPositionPath` in place of the keys.
+    path: Option<Path>,
+}
+
+/// A `SetPositionPath` (`FUN_140781300`, evaluated by `FUN_1407813d0`; `spec/protocol/_STRUCTS.md`
+/// CommandPositionPath): waypoints walked at one speed from a start time, stopping at the last.
+/// **PROVISIONAL**: only straight segments played once (`interp_mode` 0, `path_mode` 0); the curved and looping
+/// modes are walked the same way.
+#[derive(Debug, Clone)]
+struct Path {
+    /// The client time the path is at its first point, less the command's elapsed offset.
+    start: u32,
+    points: Vec<Vec3>,
+    /// Metres a second.
+    speed: f32,
+}
+
+impl Path {
+    fn at(&self, time: u32) -> Vec3 {
+        let mut left = since(time, self.start).max(0) as f32 * 0.001 * self.speed;
+        for pair in self.points.windows(2) {
+            let length = pair[0].distance(pair[1]);
+            if left < length {
+                return pair[0] + (pair[1] - pair[0]) * (left / length);
+            }
+            left -= length;
+        }
+        *self.points.last().expect("a path has points")
+    }
 }
 
 /// `a - b` on the wrapping millisecond clock, signed.
@@ -115,8 +144,32 @@ fn since(a: u32, b: u32) -> i32 {
 }
 
 impl PositionTrack {
+    /// A `SetPositionPath` at client time `time`, `elapsed_ms` into it: the track becomes the path. Unblended, or
+    /// with nothing shown yet, the unit is put on it; blended, the position shown eases onto it. A path with no
+    /// point or no speed is refused (`FUN_140781300` refuses speeds under 1e-5).
+    pub fn set_path(&mut self, time: u32, points: Vec<Vec3>, speed: f32, elapsed_ms: u32, blend: bool) {
+        if points.is_empty() || !(speed >= 1e-5) {
+            return;
+        }
+        let path = Path { start: time.wrapping_sub(elapsed_ms), points, speed };
+        if !blend || !self.is_set() {
+            self.shown = path.at(time);
+            self.last = time;
+        }
+        self.keys.clear();
+        self.path = Some(path);
+    }
+
     /// A `SetPosition` at client time `time`: a key on this track when `blend`, else a new track.
     pub fn set(&mut self, time: u32, position: Vec3, blend: bool) {
+        // A key after a path starts from where the path has the unit (**PROVISIONAL**: the client's track kinds
+        // replace each other; what a blended key keeps of a path was not read).
+        if let Some(path) = self.path.take() {
+            self.keys.clear();
+            if blend {
+                self.keys.push_back((self.last, path.at(self.last)));
+            }
+        }
         if !blend {
             self.keys.clear();
         }
@@ -133,11 +186,14 @@ impl PositionTrack {
 
     /// Whether the track has a position yet.
     pub fn is_set(&self) -> bool {
-        !self.keys.is_empty()
+        !self.keys.is_empty() || self.path.is_some()
     }
 
     /// The track's own value at `time` (`FUN_140787150`), dropping the keys already passed.
     fn value(&mut self, time: u32) -> Vec3 {
+        if let Some(path) = &self.path {
+            return path.at(time);
+        }
         while self.keys.len() > 2 && since(time, self.keys[1].0) >= 0 {
             self.keys.pop_front();
         }
@@ -159,7 +215,7 @@ impl PositionTrack {
 
     /// The position shown at client time `now`.
     pub fn eval(&mut self, now: u32) -> Vec3 {
-        if self.keys.is_empty() {
+        if !self.is_set() {
             return self.shown;
         }
         let before = self.value(self.last);
@@ -237,6 +293,54 @@ mod tests {
         track.eval(100);
         track.set(100, Vec3::new(50.0, 0.0, 0.0), false);
         assert_eq!(track.eval(116), Vec3::new(50.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_path_is_walked_at_its_speed_and_stops_at_the_end() {
+        let mut track = PositionTrack::default();
+        let points = vec![Vec3::ZERO, Vec3::new(8.0, 0.0, 0.0), Vec3::new(8.0, 0.0, 8.0)];
+        track.set_path(1_000, points, 8.0, 0, false);
+        assert!(track.is_set());
+        assert_eq!(track.eval(1_000), Vec3::ZERO);
+        // Frame by frame the unit never jumps: 16 ms at 8 m/s is 0.128 m.
+        let (mut before, mut worst) = (Vec3::ZERO, 0.0f32);
+        for now in (1_016..=3_500).step_by(16) {
+            let shown = track.eval(now);
+            worst = worst.max(shown.distance(before));
+            before = shown;
+        }
+        assert!(worst < 0.14, "{worst}");
+        assert!(before.distance(Vec3::new(8.0, 0.0, 8.0)) < 1e-3, "{before}");
+    }
+
+    #[test]
+    fn a_path_sent_again_does_not_jump() {
+        // The server resends a chase's path every 250 ms, each from where the unit should be by then.
+        let mut track = PositionTrack::default();
+        track.set_path(0, vec![Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0)], 8.0, 0, false);
+        let (mut before, mut worst) = (Vec3::ZERO, 0.0f32);
+        for now in (16..=2_000u32).step_by(16) {
+            if now % 250 < 16 {
+                let from = Vec3::new(now as f32 * 0.008, 0.0, 0.0);
+                track.set_path(now, vec![from, Vec3::new(100.0, 0.0, 0.0)], 8.0, 0, false);
+            }
+            let shown = track.eval(now);
+            worst = worst.max(shown.distance(before));
+            before = shown;
+        }
+        assert!(worst < 0.14, "{worst}");
+    }
+
+    #[test]
+    fn a_path_starts_part_way_and_refuses_no_speed() {
+        let mut track = PositionTrack::default();
+        track.set_path(0, vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)], 0.0, 0, false);
+        assert!(!track.is_set());
+        track.set_path(1_000, vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)], 4.0, 500, false);
+        assert_eq!(track.eval(1_000), Vec3::new(2.0, 0.0, 0.0));
+        // A position after it replaces the path.
+        track.set(1_100, Vec3::new(50.0, 0.0, 0.0), false);
+        assert_eq!(track.eval(1_116), Vec3::new(50.0, 0.0, 0.0));
     }
 
     #[test]
