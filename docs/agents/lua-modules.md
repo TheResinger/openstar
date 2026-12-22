@@ -138,6 +138,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `storefront`: The store-link check, the catalog's header and ready flag from 0x0987..0x098A and the (empty) store banners in `StorefrontLib`.
 - `store_ui`: The in-game store's own environment beside the in-game one: its state and requests (`StoreRequest`), which events reach it, its globals and its longer `StorefrontLib` and `AccountItemLib`, asking for the catalog (0x082D) and the purchase history (0x082E).
 - `target_marker`: `TargetMarker.tbl`, `GameLib.GetAvailableTargetMarkers`, `GetTargetMarkerIcon` and `ClearAllTargetMarkers` with its 0x0432 requests.
+- `targeting`: The player's targeting actions, the unit under the mouse, the input context, the tab target's order, and the unit the window client outlines with the units whose models are marked for it (`Units::marked_unit`, `spec/rules/unit-highlight.md`).
 - `taxi`: `TaxiNode.tbl` and `GameLib.GetRapidTransportDestinationsForWorld` with its prices, `GetTaxisForWorld` over the unlocked taxi nodes from 0x0188 / 0x0186 / 0x0187 and `GetNearestRapidTransportNodeForWorldLocation`.
 - `tooltip`: The `Tooltip` library's placeholder form natives.
 - `tradeskill`: The static tradeskill database, the professions from 0x0856..0x0861, the current craft from 0x0854 / 0x0853 and the supply satchel from 0x025E / 0x0199.

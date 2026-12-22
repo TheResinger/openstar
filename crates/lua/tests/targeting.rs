@@ -13,7 +13,7 @@ use openstar_lua::targeting::{
     pick_tab_target, target_action, ClickOutcome, PlayerMotion, TabUnit, TargetAction, ENEMIES,
     GAME_COMMAND_DEFAULT_ATTACK,
 };
-use openstar_lua::{ClientRequest, Units};
+use openstar_lua::{ClientRequest, UnitState, Units};
 
 const PLAYER: u32 = 1;
 const MOB: u32 = 2;
@@ -144,4 +144,46 @@ fn the_pick_skips_the_player_and_unknown_units() {
     assert!(!u.pickable(0));
     assert!(!u.pickable(99));
     assert!(u.pickable(MOB));
+}
+
+// FUN_1403a2060: the unit under the mouse before the target, nothing while the mouse is over a window.
+#[test]
+fn the_marked_unit_is_the_one_under_the_mouse_else_the_target() {
+    let u = units();
+    assert_eq!(u.marked_unit(false), 0);
+    u.target_unit(PLAYER);
+    assert_eq!(u.marked_unit(false), PLAYER);
+    u.set_mouse_over(MOB);
+    assert_eq!(u.marked_unit(false), MOB);
+    assert_eq!(u.marked_unit(true), 0);
+    u.set_mouse_over(0);
+    u.target_unit(MOB);
+    assert_eq!(u.marked_unit(false), MOB);
+}
+
+// FUN_1403e5c80: a unit with no Creature2 row that is no player plays no sequence; the rest by disposition.
+#[test]
+fn a_marked_players_colour_follows_its_disposition() {
+    let u = units();
+    assert_eq!(u.marked_disposition(MOB), None);
+    assert_eq!(u.marked_disposition(99), None);
+    u.insert(MOB, UnitState { kind: 20, ..Default::default() });
+    assert_eq!(u.marked_disposition(MOB), Some(1));
+    let mut angry = UnitState { kind: 20, ..Default::default() };
+    angry.aggro.insert(PLAYER, 5);
+    u.insert(MOB, angry);
+    assert_eq!(u.marked_disposition(MOB), Some(0));
+}
+
+#[test]
+fn a_riders_carrier_is_marked_with_everyone_on_it() {
+    let u = units();
+    assert_eq!(u.marked_models(MOB), [MOB]);
+    let (mount, other) = (50, 51);
+    u.insert(mount, UnitState { kind: 7, seats: vec![(0, 0, MOB), (1, 0, other), (1, 1, 0)], ..Default::default() });
+    u.insert(MOB, UnitState { kind: 20, riding: (mount, 0, 0), ..Default::default() });
+    assert_eq!(u.marked_models(MOB), [mount, MOB, other]);
+    // One that rides a unit the store does not know stands for itself.
+    u.insert(MOB, UnitState { kind: 20, riding: (99, 0, 0), ..Default::default() });
+    assert_eq!(u.marked_models(MOB), [MOB]);
 }

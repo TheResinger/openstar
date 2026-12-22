@@ -231,6 +231,52 @@ impl Units {
         }
     }
 
+    /// The unit the world marks with an outline (`world + 0x64e0`, `FUN_1403a2060`, `spec/rules/unit-highlight.md`
+    /// §1): the one under the mouse, else the player's target; 0 for none, and while the mouse is over a window
+    /// (`over_window`; **PROVISIONAL**: the client's test is the UI manager's `+0xb50`, taken to be that).
+    ///
+    /// **PROVISIONAL**: the mark needs the flag at `+0x0a` of the unit's activation row (§3), which most rows have, the
+    /// empty one included; there are no activation rows here (module docs), so it is taken as set, and the units with
+    /// `unit + 0x2c & 0x200000` that the empty row leaves out are marked too. The setting that
+    /// turns the outline off (`0x140c450a0`) has no name and is on by default.
+    pub fn marked_unit(&self, over_window: bool) -> u32 {
+        if over_window {
+            return 0;
+        }
+        // The nearby interact candidate (`world + 0x6728`, `spec/rules/interaction.md` §2) goes second here, once
+        // there is one.
+        let candidates = [self.mouse_over(), self.player_target()];
+        candidates.into_iter().find(|&id| id != 0 && self.get(id).is_some()).unwrap_or(0)
+    }
+
+    /// The disposition to the player that picks the sequence the selection model plays for a newly marked `unit`
+    /// (`FUN_1403e5c80`, `spec/rules/unit-highlight.md` §2); `None` for one that plays none, being neither a creature
+    /// with a `Creature2` row nor a player or ghost.
+    pub fn marked_disposition(&self, unit: u32) -> Option<u32> {
+        let u = self.get(unit)?;
+        let creature = self.creatures.as_ref().is_some_and(|c| c.ui_flags(u.creature_id).is_some());
+        if !creature && !matches!(u.kind, KIND_PLAYER | KIND_GHOST) {
+            return None;
+        }
+        // The threat test (`FUN_14045bed0`) is `disposition`'s own.
+        Some(self.disposition(self.player()?, unit))
+    }
+
+    /// The units whose models are marked for `unit` (`spec/rules/unit-highlight.md` §3): itself, or what it rides
+    /// with everyone on it, as the mark goes to the carrier's model and from there to the models attached to it.
+    ///
+    /// **PROVISIONAL**: that the riders' models are among those is inferred from their being held at the carrier's
+    /// seat points (`spec/rules/vehicles.md` §3). The client goes to the carrier when `FUN_14047be40` or
+    /// `FUN_14047bf00` holds, which `vehicles.md` §2.3 reads as riding a hoverboard or a glider; a ridden unit's
+    /// vehicle type is not known here, so every carrier counts.
+    pub fn marked_models(&self, unit: u32) -> Vec<u32> {
+        let carrier = self.get(unit).map_or(0, |u| u.riding.0);
+        let Some(vehicle) = self.get(carrier).filter(|_| carrier != 0) else { return vec![unit] };
+        let mut all = vec![carrier, unit];
+        all.extend(vehicle.seats.iter().map(|s| s.2).filter(|&r| r != 0 && r != unit));
+        all
+    }
+
     /// What the mouse-over pick's filter (`FUN_1403a2290`) checks of a unit the ray hit, before it may be under the
     /// mouse: known, not the player, and for a creature (a `Creature2` record at `unit + 0x18`) or a player or
     /// ghost, not held back by `FUN_14046c6a0`. That gate holds back a unit whose `uiFlags` (`unit + 0x28`) has
