@@ -211,7 +211,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x017B	379	AbilityUpdate	S2C	derived	0	12			FUN_14008ee90	FUN_1403b9410			protocol/0x017B-AbilityUpdate.md	protocol/_COMBAT.md,protocol/_MOUNTS.md,protocol/_TAXI.md	Verify against a real-client capture
 0x017C	380		C2S	unreversed	0	24	FUN_14008acb0	FUN_14008acc0			FUN_1406febf0	SpendAttributePoints(0)			Decompile write=FUN_14008acc0, size=FUN_14008acb0; caller FUN_1406febf0 (Lua: SpendAttributePoints(0))
 0x017D	381	ItemSplitRequest	C2S	verified	0	24	FUN_140087d40	FUN_140087d50			FUN_1406d50f0		protocol/0x017D-ItemSplitRequest.md	protocol/_BANK.md,protocol/_QUESTING.md	
-0x017E	382		C2S	unreversed	0	4	FUN_14007e600	FUN_14007e610			FUN_1403980a0,FUN_1403981c0				Decompile write=FUN_14007e610, size=FUN_14007e600; caller FUN_1403980a0, FUN_1403981c0
+0x017E	382	Sprint	C2S	derived	0	4	FUN_14007e600	FUN_14007e610			FUN_1403980a0,FUN_1403981c0		protocol/0x017E-Sprint.md		Verify against a real-client capture
 0x017F	383	ItemStackCount	S2C	verified	0	16			FUN_14007fd50	FUN_1403c0b20			protocol/0x017F-ItemStackCount.md	protocol/_BANK.md,protocol/_ITEM-USE-ACTION-BARS.md,protocol/_MAIL.md,protocol/_QUESTING.md,protocol/_TRADESKILL-QUESTS.md	
 0x0180	384	PathMessage0180	C2S	verified	0	8	FUN_14007ae90	FUN_14007aea0			FUN_140571200,FUN_1405712a0	PathAction(1),PathAction2(1),ScientistToggleScanBot(1)	protocol/0x0180-PathMessage0180.md		
 0x0181	385		S2C	unreversed	0	4			FUN_14007ab50						Decompile read=FUN_14007ab50

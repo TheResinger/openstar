@@ -461,6 +461,11 @@ fn roundtrip_017a_activate_toggled_spell() {
 }
 
 #[test]
+fn roundtrip_017e_sprint() {
+    roundtrip::<Sprint>();
+}
+
+#[test]
 fn roundtrip_0183_unit_tagged_by_me() {
     roundtrip::<UnitTaggedByMe>();
 }

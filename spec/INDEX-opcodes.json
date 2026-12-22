@@ -5031,10 +5031,10 @@
     {
       "opcode": 382,
       "opcode_hex": "0x017E",
-      "spec_name": "",
+      "spec_name": "Sprint",
       "direction": "C2S",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-22",
       "unknown_fields": 0,
       "struct_size": 4,
       "size_fn": "FUN_14007e600",
@@ -5046,9 +5046,9 @@
         "FUN_1403981c0"
       ],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x017E-Sprint.md",
       "topic_docs": [],
-      "provenance_next_step": "Decompile write=FUN_14007e610, size=FUN_14007e600; caller FUN_1403980a0, FUN_1403981c0"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 383,

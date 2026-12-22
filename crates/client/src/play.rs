@@ -416,6 +416,9 @@ pub struct WorldSession {
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
+    move_speed_sent: MoveSpeedSent,
+    /// Whether the server was last told the player sprints (world `+0x6820`).
+    sprinting: bool,
     /// The other units the server registers, drawn with their creature models.
     entities: Entities,
     /// What the units' spells play on them.
@@ -632,6 +635,8 @@ impl WorldSession {
             body_turn: 0.0,
             ready: false,
             speed_scale: 1.0,
+            move_speed_sent: MoveSpeedSent::NotYet,
+            sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
@@ -815,8 +820,12 @@ impl WorldSession {
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
-            NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
-                self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
+            NetEvent::InstanceSettings(s) => {
+                if s.movement_send_interval_ms > 0 {
+                    self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
+                }
+                // `FUN_1403b67e0` answers every 0x00F1 with `player.moveSpeed` (0x063B): the next tick sends it.
+                self.move_speed_sent = MoveSpeedSent::Due;
             }
             NetEvent::MovementControl(m) => {
                 self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
@@ -907,6 +916,33 @@ impl WorldSession {
             let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.prop(PROP_MOVE_SPEED)));
             player.unwrap_or(1.0).max(0.0)
         };
+        // 0x063B ClientOptionValue: `player.moveSpeed` after each 0x00F1 and whenever it changes in the world
+        // (`FUN_1404dafb0`). The server's out-of-combat sprint hangs on it: told 2, the test server casts a spell
+        // on the player that raises `prop[100]` to 1.5 (seen live 2026-12-22), which `walk` scales the speed by.
+        if let Some(net) = net {
+            let due = match self.move_speed_sent {
+                MoveSpeedSent::NotYet => false,
+                MoveSpeedSent::Due => true,
+                MoveSpeedSent::Sent(value) => value != self.settings.move_speed,
+            };
+            if due {
+                net.send(&move_speed_option(self.settings.move_speed));
+                self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
+            }
+        }
+        // The sprint key, each frame (`FUN_140398360`): wanted while moving with SprintModifier down.
+        if let Some(net) = net {
+            let key = input.as_ref().is_some_and(|i| i.is_action_down(openstar_lua::input_dispatch::ACTION_SPRINT_MODIFIER));
+            let in_combat = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.in_combat));
+            let wanted = self.control && self.move_input && key;
+            match sprint_step(self.sprinting, wanted, in_combat.unwrap_or(false), self.settings.move_speed) {
+                Some(on) => {
+                    net.send(&openstar_protocol::wire::Sprint { sprinting: on });
+                    self.sprinting = on;
+                }
+                None => {}
+            }
+        }
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
@@ -1557,6 +1593,44 @@ fn double_jump_speed(vy: f32, launch: f32) -> f32 {
     vy.max((0.25 * vy).max(0.0) + launch)
 }
 
+/// `player.moveSpeed`'s middle value, with which the sprint key also works out of combat.
+const MOVE_SPEED_SPRINT_KEY: u32 = 1;
+
+/// The sprint key for one frame (`FUN_140398360`): the 0x017E to send, if any. A sprint starts when wanted, in
+/// combat or with `player.moveSpeed` 1 (`FUN_1403980a0`), and stops when no longer wanted (`FUN_1403981c0`).
+/// **PROVISIONAL**: the client first looks up and checks the sprint spell (`GameFormula` 415 in combat, 1227
+/// out of it) and starts it locally, and on stopping cancels its cast if the unit has one instead of sending 0;
+/// here the server is told and decides. Arena states 3 and 8 (`world + 0x7258`) count as combat there, not here.
+fn sprint_step(sprinting: bool, wanted: bool, in_combat: bool, move_speed: u32) -> Option<bool> {
+    match (sprinting, wanted) {
+        (false, true) if in_combat || move_speed == MOVE_SPEED_SPRINT_KEY => Some(true),
+        (true, false) => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether the server has been told `player.moveSpeed` (0x063B) since the last 0x00F1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveSpeedSent {
+    /// No 0x00F1 yet: not in a world.
+    NotYet,
+    Due,
+    Sent(u32),
+}
+
+/// 0x063B ClientOptionValue for `player.moveSpeed` at `value` (`spec/protocol/0x063B-ClientOptionValue.md`).
+pub fn move_speed_option(value: u32) -> openstar_protocol::wire::ClientOptionValue {
+    openstar_protocol::wire::ClientOptionValue { option_value: value }
+}
+
+/// `player.moveSpeed` as the console variables have it (2 by default).
+pub fn move_speed_cvar(cvars: &openstar_lua::ConsoleVariables) -> u32 {
+    match cvars.borrow().value("player.moveSpeed") {
+        Some(openstar_lua::CVar::Number(n)) => *n as u32,
+        _ => MOVE_SPEED_RUN,
+    }
+}
+
 /// ToggleWalk (input action 39): game command 6 (`DAT_140c89db0`, activate `FUN_14077ef10`) steps
 /// `player.moveSpeed` to `(value + 1) % 3`: run → walk → sprint → run. The client skips it while the player's
 /// vehicle (`player + 0xc0`) is one it drives (**PROVISIONAL**: not modelled).
@@ -1723,6 +1797,19 @@ mod tests {
         assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, true, 0.0, false, false), 0x100);
         assert_eq!(movement_state(true, run, run, false, 0.2, true, false), 0x46);
         assert_eq!(movement_state(false, Vec3::Y, Vec3::ZERO, false, 0.6, true, true), 0x84c);
+    }
+
+    #[test]
+    fn the_sprint_key_starts_in_combat_and_stops_when_let_go() {
+        // Out of combat at the default setting the key does nothing: the server already has the player sprint.
+        assert_eq!(sprint_step(false, true, false, MOVE_SPEED_RUN), None);
+        assert_eq!(sprint_step(false, true, true, MOVE_SPEED_RUN), Some(true));
+        assert_eq!(sprint_step(false, true, false, MOVE_SPEED_SPRINT_KEY), Some(true));
+        assert_eq!(sprint_step(true, true, true, MOVE_SPEED_RUN), None);
+        // Let go, or standing still: it stops, in combat or not.
+        assert_eq!(sprint_step(true, false, true, MOVE_SPEED_RUN), Some(false));
+        assert_eq!(sprint_step(true, false, false, MOVE_SPEED_RUN), Some(false));
+        assert_eq!(sprint_step(false, false, true, MOVE_SPEED_RUN), None);
     }
 
     #[test]

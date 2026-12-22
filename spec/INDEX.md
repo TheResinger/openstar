@@ -227,7 +227,6 @@ The easiest to specify next: the client's world dispatcher case, sender call sit
 | `0x0157` | `S2C` | 8 | `FUN_14008e030` | `FUN_c8]` | - | - |
 | `0x0160` | `S2C` | 1 | `FUN_14007d8e0` | `FUN_1400ea3e0` | - | - |
 | `0x017C` | `C2S` | 24 | `FUN_14008acc0` | - | `FUN_1406febf0` | `SpendAttributePoints(0)` |
-| `0x017E` | `C2S` | 4 | `FUN_14007e610` | - | `FUN_1403980a0`, `FUN_1403981c0` | - |
 | `0x019C` | `S2C` | 16 | `FUN_14008e1f0` | `FUN_1403d1c00` | - | - |
 | `0x01A6` | `S2C` | 4 | `FUN_140080c60` | `FUN_1400ea3e0` | - | - |
 | `0x01A8` | `S2C` | 16 | `FUN_14008de20` | `FUN_1403acbb0` | - | - |

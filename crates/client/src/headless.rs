@@ -160,6 +160,7 @@ commands:
   stop                  stop walking
   speed <m/s>           walking speed (default 7)
   say <text>            send a chat line on Say (a leading ! is a server command)
+  sprint on|off         tell the server the sprint started or stopped (0x017E Sprint)
   wait <seconds>        pause the command queue
   waitmove              pause until we stop walking
   verify [<m>]          walk <m> metres (default 5) and check the server followed
@@ -470,6 +471,9 @@ impl Session {
             }
             NetEvent::InstanceSettings(s) => {
                 self.units.world_settings(&s);
+                // `FUN_1403b67e0`: every 0x00F1 is answered with `player.moveSpeed` (0x063B), which the server's
+                // out-of-combat sprint hangs on.
+                self.net.send(&crate::play::move_speed_option(crate::play::move_speed_cvar(&self.cvars)));
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
@@ -743,6 +747,11 @@ impl Session {
                 return Ok(Some(Flow::Block(Block::Where)));
             }
             "say" => self.send_chat(rest),
+            "sprint" => match rest.trim() {
+                "on" => self.net.send(&openstar_protocol::wire::Sprint { sprinting: true }),
+                "off" => self.net.send(&openstar_protocol::wire::Sprint { sprinting: false }),
+                _ => println!("usage: sprint on|off"),
+            },
             "move" => {
                 if want(2, "move <dx> <dz> [<dy>]").is_some() {
                     let dy = nums.get(2).copied().unwrap_or(0.0);
