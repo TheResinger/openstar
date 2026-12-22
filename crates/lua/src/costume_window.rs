@@ -2,15 +2,15 @@
 //! window shows, what it wears, and how it is looked at. The client renders it and answers a model with the window's
 //! `ModelLoaded` event ([`openstar_ui::WindowTree::model_loaded`]). Written up in `spec/rules/costume-window.md`.
 //!
-//! **PROVISIONAL**: the natives' bodies are not read. What each does comes from its name and from how the stock
-//! addons call it (`Character.lua`, `Costumes.lua`, `MountCustomization.lua`, `Storefront.lua`).
+//! The bodies of `SetCostumeFromCostumeWindow`, `IsSheathed`, `StopTalkSequence` and `SetFallbackCamera` are not
+//! read: **PROVISIONAL**, what they do comes from their names and from how the stock addons call them.
 //!
-//! Not built (logged no-ops): `SetOverlay`, `SetFrame`, `SetSpeed`, `PlayTalkSequence`, `SetToolEquipped`,
+//! Not built (logged no-ops): `SetOverlay`, `SetFrame`, `SetSpeed`, `SetToolEquipped`,
 //! `SetCostumeToActor`, `SetCostumeToGuildStandard`, `SetItemsByCreationId`, `SetVisualFromItem`, `IsDirty` and the
 //! character customization's natives.
 
 use mlua::{Lua, UserDataMethods, Value, Variadic};
-use openstar_ui::{CostumeData, CostumeItem, CostumeSource, WindowId};
+use openstar_ui::{CostumeData, CostumeItem, CostumeSource, Spin, WindowId};
 
 use crate::costume::to_integer;
 use crate::item::{instance_of, with_def};
@@ -36,16 +36,26 @@ fn number(lua: &Lua, args: &Args, i: usize) -> f32 {
     args.get(i).and_then(|v| lua.coerce_number(v.clone()).ok().flatten()).map_or(0.0, |n| n as f32)
 }
 
+/// An integer argument that is there and not negative.
+fn id(lua: &Lua, args: &Args, i: usize) -> Option<u32> {
+    args.get(i).filter(|v| !v.is_nil()).and_then(|v| u32::try_from(to_integer(lua, v)).ok())
+}
+
 fn truthy(args: &Args, i: usize) -> bool {
     !matches!(args.get(i), None | Some(Value::Nil | Value::Boolean(false)))
 }
 
-/// The slot and display of a `Game.ItemData` that shows on a figure, in the colours its instance is dyed.
+/// The slot (item record `+0x17c`) and display (`+0x184`) of a `Game.ItemData` that shows on a figure, in its own
+/// colours (`+0x188`) and those its instance is dyed (instance `+0x88`).
 fn worn(lua: &Lua, v: &Value) -> Option<(u16, CostumeItem)> {
-    let (slot, display) = with_def(lua, v, None, |_, d| Some((d.item_slot as u16, d.item_display)))?;
+    let def = |_: &_, d: &crate::item::ItemDef| Some((d.item_slot as u16, d.item_display, d.color_set));
+    let (slot, display, color_set) = with_def(lua, v, None, def)?;
     let dye = instance_of(lua, v).map_or(0, |i| i.dyes);
-    (slot != 0 && display != 0).then_some((slot, CostumeItem { display, dye }))
+    (slot != 0 && display != 0).then_some((slot, CostumeItem { display, color_set, dye }))
 }
+
+/// The most items `SetItemDye` takes in a table.
+const DYE_ITEMS: usize = 6;
 
 pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // 0x1404f8a40: a unit, and for the Holo-Wardrobe whether its weapon is sheathed.
@@ -56,10 +66,10 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         };
         with(lua, this.0, |c| {
             c.show(unit.map_or(CostumeSource::None, CostumeSource::Unit));
-            if args.len() > 1 {
-                c.sheathed = truthy(&args, 1);
-            }
-        })
+            c.sheathed = truthy(&args, 1);
+        })?;
+        // Whether it took: what makes it fail is in `FUN_1404f69b0`, not read. **PROVISIONAL**: only no unit.
+        Ok(unit.is_some())
     });
     // 0x1404f8b00: a `Creature2` id.
     m.add_method("SetCostumeToCreatureId", |lua, this, args: Args| {
@@ -82,16 +92,27 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })?;
         Ok(true)
     });
-    // 0x1404fa0b0, 0x1404fa280 (an item and its three `DyeColorRamp` ids), 0x1404fa200.
+    // 0x1404fa0b0, 0x1404fa280 (an item or a table of them and three `DyeColorRamp` ids; a channel whose id has no
+    // row keeps the item's own colour), 0x1404fa200.
     m.add_method("SetItem", |lua, this, args: Args| {
         let Some((slot, item)) = args.first().and_then(|v| worn(lua, v)) else { return Ok(()) };
         with(lua, this.0, |c| c.set_item(slot, Some(item)))
     });
     m.add_method("SetItemDye", |lua, this, args: Args| {
-        let Some((slot, item)) = args.first().and_then(|v| worn(lua, v)) else { return Ok(()) };
+        let items: Vec<(u16, CostumeItem)> = match args.first() {
+            Some(Value::Table(t)) => {
+                let items = t.pairs::<Value, Value>().filter_map(|p| p.ok());
+                items.filter_map(|(_, v)| worn(lua, &v)).take(DYE_ITEMS).collect()
+            }
+            v => v.and_then(|v| worn(lua, v)).into_iter().collect(),
+        };
         let ids = [1, 2, 3].map(|i| int(lua, &args, i) as u32);
         let dye = units(lua).map_or(0, |u| u.costume_tables.pack(ids));
-        with(lua, this.0, |c| c.set_item(slot, Some(CostumeItem { dye, ..item })))
+        with(lua, this.0, |c| {
+            for (slot, item) in items {
+                c.set_item(slot, Some(CostumeItem { dye, ..item }));
+            }
+        })
     });
     m.add_method("RemoveItem", |lua, this, args: Args| {
         let slot = int(lua, &args, 0) as u16;
@@ -99,17 +120,17 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // 0x1404fa760: an `ItemSlot` (a mount's 65 to 69) and an `ItemDisplay` id.
     m.add_method("SetAttachment", |lua, this, args: Args| {
-        let (slot, display) = (int(lua, &args, 0) as u16, int(lua, &args, 1) as u32);
-        with(lua, this.0, |c| c.attach(slot, display))
+        let (Some(slot), Some(display)) = (id(lua, &args, 0), id(lua, &args, 1)) else { return Ok(()) };
+        with(lua, this.0, |c| c.attach(slot as u16, display))
     });
     // 0x1404f8870, a `ModelCamera.EnumName`.
     m.add_method("SetCamera", |lua, this, args: Args| {
         let name = string_arg(args.first());
-        with(lua, this.0, |c| c.camera = name)
+        with(lua, this.0, |c| c.set_camera(&name))
     });
     m.add_method("SetFallbackCamera", |lua, this, args: Args| {
         let name = string_arg(args.first());
-        with(lua, this.0, |c| c.fallback_camera = name)
+        with(lua, this.0, |c| c.fallback_camera = openstar_ui::costume::model_camera(&name).or(c.fallback_camera))
     });
     // 0x1404f8b40.
     m.add_method("SetMask", |lua, this, args: Args| {
@@ -122,6 +143,9 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let sequence = u16::try_from(int(lua, &args, 0)).ok().filter(|&s| s != 0);
         with(lua, this.0, |c| c.sequence = sequence)
     });
+    // 0x1404f8d90, 0x1404f8dc0: the communicator's portraits while their unit talks (`CommDisplay.lua`).
+    m.add_method("PlayTalkSequence", |lua, this, _: Args| with(lua, this.0, CostumeData::talk));
+    m.add_method("StopTalkSequence", |lua, this, _: Args| with(lua, this.0, |c| c.sequence = None));
     // 0x1404f8ea0, 0x1404f8f60.
     m.add_method("SetSheathed", |lua, this, args: Args| with(lua, this.0, |c| c.sheathed = truthy(&args, 0)));
     m.add_method("IsSheathed", |lua, this, ()| {
@@ -129,11 +153,17 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // 0x1404f9000, 0x1404f90c0, 0x1404f9190, 0x1404f9260.
     m.add_method("SetSpin", |lua, this, args: Args| {
-        let spin = Some(number(lua, &args, 0)).filter(|n| n.is_finite()).unwrap_or(0.0);
-        with(lua, this.0, |c| c.spin = spin)
+        let degrees = number(lua, &args, 0) as i32;
+        with(lua, this.0, |c| c.set_spin(degrees))
     });
-    m.add_method("ToggleLeftSpin", |lua, this, args: Args| with(lua, this.0, |c| c.spin_left = truthy(&args, 0)));
-    m.add_method("ToggleRightSpin", |lua, this, args: Args| with(lua, this.0, |c| c.spin_right = truthy(&args, 0)));
+    // Only `true` counts as held.
+    let held = |args: &Args| matches!(args.first(), Some(Value::Boolean(true)));
+    m.add_method("ToggleLeftSpin", move |lua, this, args: Args| {
+        with(lua, this.0, |c| c.toggle_spin(Spin::Left, held(&args)))
+    });
+    m.add_method("ToggleRightSpin", move |lua, this, args: Args| {
+        with(lua, this.0, |c| c.toggle_spin(Spin::Right, held(&args)))
+    });
     m.add_method("ResetSpin", |lua, this, _: Args| with(lua, this.0, CostumeData::reset_spin));
     // 0x1404f92a0, 0x1404f9360. The MatrixWindow's natives of the same names are not built.
     m.add_method("SetZoom", |lua, this, args: Args| {

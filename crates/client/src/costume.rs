@@ -112,6 +112,8 @@ pub struct Piece {
     pub side: u8,
     pub model: Model,
     pub anchor: Option<u16>,
+    /// Where a weapon is while it is drawn; `anchor` then is where it hangs sheathed.
+    pub drawn: Option<u16>,
 }
 
 /// The composited character skin, in the layout `ComponentRegionRect` defines for
@@ -215,7 +217,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, side: 0, model, anchor: None });
+                pieces.push(Piece { slot: slot_id, side: 0, model, anchor: None, drawn: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -298,13 +300,19 @@ fn object_pieces(fs: &FileSystem, itd: &Tbl, slot: u16, display: u32) -> Vec<Pie
     keys.extend((0..4).map(|i| uint(&format!("modelMeshId0{i}"))).filter(|&k| k != 0 && k < 0xca).map(|k| k as u16));
     apply_geoset_gating(&mut model, &keys, "weapon");
 
-    let (right, left) = sheathed_attachments(weapon_class(uint("item2TypeId")));
+    let item_type = uint("item2TypeId");
+    let class = weapon_class(item_type);
+    let (right, left) = match mount_attachment(slot, item_type) {
+        Some(point) => (point, point),
+        None => sheathed_attachments(class),
+    };
+    let drawn = |hand: u16| (slot == WEAPON_PRIMARY && class != CLAWS).then_some(hand);
     log::info!("costume slot {slot}: object model {path} at attachments {right}/{left}");
     let mut pieces = Vec::new();
     if get("objectModelL").is_some() {
-        pieces.push(Piece { slot, side: 1, model: model.clone(), anchor: Some(left) });
+        pieces.push(Piece { slot, side: 1, model: model.clone(), anchor: Some(left), drawn: drawn(HAND_LF) });
     }
-    pieces.push(Piece { slot, side: 0, model, anchor: Some(right) });
+    pieces.push(Piece { slot, side: 0, model, anchor: Some(right), drawn: drawn(HAND_RT) });
     pieces
 }
 
@@ -328,11 +336,36 @@ pub fn weapon_class(item2_type: u32) -> u32 {
     }
 }
 
+/// [`weapon_class`] of Claws, which stay on the hands (`CLAW_RT` / `CLAW_LF`).
+const CLAWS: u32 = 6;
+
+/// The `ModelAttachment.tbl` points the other drawn weapons are held at. **PROVISIONAL**: the client reads them from
+/// the costume (`+0xc58` / `+0xc5c`, `FUN_1401e6820`), and what fills those is not traced; these are the only points
+/// the models the Holo-Wardrobe shows a drawn weapon on have (`PRP_Store_WeaponCameraAttachments_000_*.m3`).
+const HAND_RT: u16 = 3;
+const HAND_LF: u16 = 2;
+
+/// The `ModelAttachment.tbl` point an item of `item2_type` hangs from in one of a mount's `ItemSlot`s, `Mount` (65)
+/// to `MountRight` (69), as `FUN_1401e6820` has it: a hoverboard's parts on its `BOARD`, a mount's on the point of
+/// their side and a scanbot's on `FX_MISC01`. `None` for the other slots. The client gives an item no point in a
+/// mount's slot that is not of its own type; here too it is `None` then.
+fn mount_attachment(slot: u16, item2_type: u32) -> Option<u16> {
+    match (slot, item2_type) {
+        (65, 0x16f) | (66, 0x170) | (67, 0x171) | (68, 0x172) | (69, 0x173) => Some(89), // BOARD
+        (66, 0x174) => Some(188),                                                        // MOUNT_FRONT
+        (66, 0x178) => Some(21),                                                         // FX_MISC01
+        (67, 0x175) => Some(189),                                                        // MOUNT_BACK
+        (68, 0x176) => Some(190),                                                        // MOUNT_LF
+        (69, 0x177) => Some(191),                                                        // MOUNT_RT
+        _ => None,
+    }
+}
+
 /// The `ModelAttachment.tbl` points a sheathed weapon of `class` hangs from,
-/// right then left. The client reads them from the costume (`+0xc58` /
-/// `+0xc5c`, chosen in `FUN_1401e6820` while the weapon is not drawn), and
-/// what fills those is not traced: **PROVISIONAL**, picked by the
-/// attachment names. Claws are worn on the hands (`CLAW_RT` / `CLAW_LF`).
+/// right then left. The client reads them from the costume (`+0xc50` /
+/// `+0xc54`, chosen in `FUN_1401e6820` while the weapon is sheathed or a tool
+/// is in the hand), and what fills those is not traced: **PROVISIONAL**,
+/// picked by the attachment names. Claws are worn on the hands (`CLAW_RT` / `CLAW_LF`).
 fn sheathed_attachments(class: u32) -> (u16, u16) {
     match class {
         1 => (33, 32),  // SHEATH_SWORD_RT / LF

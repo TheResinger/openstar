@@ -2,21 +2,62 @@
 //! it is looked at and how far it is turned. The window draws the model from a texture of its own
 //! (`FUN_1404f6590`), which the client renders ([`TexRef::Preview`](crate::TexRef::Preview)); nothing here touches
 //! the GPU.
-//!
-//! **PROVISIONAL**: what the mouse does (a left drag turns the model, the wheel zooms, unless `DisableRotate` /
-//! `DisableZoom`) and how fast it and the spin buttons turn it. The class's mouse and update functions are not read.
 
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
+use std::hash::{BuildHasher, Hasher};
 
 use crate::input::MouseButton;
 use crate::tree::{WindowId, WindowTree};
 
-/// Degrees a second `ToggleLeftSpin` and `ToggleRightSpin` turn the model. **PROVISIONAL**.
-pub const TOGGLE_SPIN: f32 = 120.0;
-/// Degrees a dragged pixel turns the model. **PROVISIONAL**.
-const DRAG_DEGREES: f32 = 0.5;
-/// How much nearer the camera comes for a notch of the wheel, and the nearest it gets. **PROVISIONAL**.
+/// Radians a second `ToggleLeftSpin` and `ToggleRightSpin` turn the model (`FUN_1404f6060`).
+const TOGGLE_SPIN: f32 = 1.6;
+/// Seconds a spin runs that was toggled with `true`, and with anything else (`FUN_1404f90c0`, `FUN_1404f9190`).
+const SPIN_HELD: f32 = 99.0;
+const SPIN_NUDGE: f32 = 0.3;
+/// The part of the window's width a drag turns the model by a radian over (`FUN_1404f6750`).
+const DRAG_WIDTH: f32 = 0.25;
+/// What one turn of the wheel zooms by, however far (`FUN_1404f6670`).
 const WHEEL_ZOOM: f32 = 0.1;
+/// `ModelSequence` 278, `Default_Talk`: what `PlayTalkSequence` plays (`FUN_1404f8d90`).
+const TALK: u16 = 278;
+
+/// The `ModelCamera.tbl` id of the camera `name` (its `EnumName`): what `Camera`, `FallbackCamera` and `SetCamera`
+/// give. `None` for a name the table does not have. **PROVISIONAL**: whatever its case.
+pub fn model_camera(name: &str) -> Option<u16> {
+    const NAMES: [(&str, u16); 20] = [
+        ("Portrait", 1),
+        ("Target", 2),
+        ("Quest", 3),
+        ("Datachron", 4),
+        ("Paperdoll", 5),
+        ("Cinematic", 6),
+        ("FaceEditor", 27),
+        ("HoverboardTarget", 48),
+        ("Armor_Head", 49),
+        ("Armor_Shoulders", 50),
+        ("Armor_Boots", 51),
+        ("Armor_Chest", 52),
+        ("Armor_Gloves", 53),
+        ("Armor_Pants", 54),
+        ("Weapon_Sword2H", 55),
+        ("Weapon_Pistols1H", 56),
+        ("Weapon_Claws", 57),
+        ("Weapon_Psyblade", 58),
+        ("Weapon_Launcher", 59),
+        ("Weapon_Resonator", 60),
+    ];
+    // `Cinematic_01` to `Cinematic_40`: the rows around `FaceEditor`'s.
+    let cinematic = || {
+        let (prefix, n) = name.split_at_checked(name.len().checked_sub(2)?)?;
+        let n = n.parse::<u16>().ok().filter(|n| prefix.eq_ignore_ascii_case("Cinematic_") && (1..=40).contains(n))?;
+        Some(if n <= 20 { n + 6 } else { n + 7 })
+    };
+    NAMES.iter().find(|n| n.0.eq_ignore_ascii_case(name)).map(|n| n.1).or_else(cinematic)
+}
+
+/// `Portrait`, the camera a window with none has (**PROVISIONAL**).
+pub const PORTRAIT: u16 = 1;
 
 /// A costume window across the client's window trees (the in-game UI, the store, the Options screen).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,6 +85,8 @@ pub enum CostumeSource {
 pub struct CostumeItem {
     /// `ItemDisplay` id.
     pub display: u32,
+    /// `ItemColorSet` id: the item's own colours, for the channels `dye` leaves at 0.
+    pub color_set: u32,
     /// The packed dye word (bit 31 and three ramp indices), 0 for the item's own colours.
     pub dye: u32,
 }
@@ -52,6 +95,9 @@ pub struct CostumeItem {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CostumeLook {
     pub source: CostumeSource,
+    /// For a creature, the random number that picks its display and outfit from their groups (`FUN_1404846c0`): each
+    /// `SetCostumeToCreatureId` draws another.
+    pub pick: u32,
     /// What `SetItem` and `SetAttachment` (an item) and `RemoveItem` (`None`) changed, by `ItemSlot`.
     pub items: BTreeMap<u16, Option<CostumeItem>>,
 }
@@ -62,9 +108,9 @@ pub struct CostumeData {
     pub look: CostumeLook,
     /// Counts the natives that set the model, each of which the window answers with `ModelLoaded`.
     pub generation: u32,
-    /// `ModelCamera.EnumName` of the model's camera to look through, and the one for a model without it.
-    pub camera: String,
-    pub fallback_camera: String,
+    /// The `ModelCamera` id of the model's camera to look through (`+0x820`), and the one for a model without it.
+    pub camera: u16,
+    pub fallback_camera: Option<u16>,
     /// `Animated`: whether the model's sequence runs.
     pub animated: bool,
     /// `SetModelSequence`: a `ModelSequence` id, the stand by default.
@@ -72,19 +118,27 @@ pub struct CostumeData {
     pub sheathed: bool,
     /// The texture or sprite whose alpha cuts the picture out.
     pub mask: String,
-    /// How far the model is turned, degrees.
+    /// How far the model is turned, radians (`+0x8f0`).
     pub turn: f32,
-    /// `SetSpin`: degrees a second. **PROVISIONAL**: the unit.
-    pub spin: f32,
-    /// `ToggleLeftSpin` and `ToggleRightSpin`.
-    pub spin_left: bool,
-    pub spin_right: bool,
-    /// How much nearer the camera is than the model's own: 0 not at all, below 1.
+    /// The spin `ToggleLeftSpin` (`+0x8e4`) or `ToggleRightSpin` (`+0x8e8`) started, and the seconds it has left
+    /// (`+0x8ec`).
+    pub spin: Option<(Spin, f32)>,
+    /// From 0, the model's own camera, to 1 (`+0x900`).
     pub zoom: f32,
+    /// Not `DisableRotate` and not `DisableZoom` (class flags `+0x298`, bits 0 and 1).
     pub can_rotate: bool,
     pub can_zoom: bool,
-    /// Where the mouse last was in the drag that turns the model.
-    grab: Option<f32>,
+    /// Whether a button holds the model (`+0x8fc`), and where the mouse was when it last turned it (`+0x8f4`).
+    held: bool,
+    grab: f32,
+}
+
+/// Which of the two spins turns the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spin {
+    /// `ToggleLeftSpin`: the way a drag to the right turns it.
+    Left,
+    Right,
 }
 
 impl CostumeData {
@@ -94,8 +148,8 @@ impl CostumeData {
         let flag = |k: &str| a(k).is_some_and(|v| v.trim() == "1");
         let text = |k: &str| a(k).unwrap_or("").trim().to_owned();
         CostumeData {
-            camera: Some(text("Camera")).filter(|c| !c.is_empty()).unwrap_or_else(|| "Portrait".to_owned()),
-            fallback_camera: text("FallbackCamera"),
+            camera: model_camera(&text("Camera")).unwrap_or(PORTRAIT),
+            fallback_camera: model_camera(&text("FallbackCamera")),
             animated: flag("Animated"),
             mask: text("Mask"),
             can_rotate: !flag("DisableRotate"),
@@ -105,9 +159,14 @@ impl CostumeData {
     }
 
     /// Show another model: what was put on the last one goes with it. **PROVISIONAL**: that `SetCostume` drops the
-    /// items `SetItem` put on is read from the stock addons, which put them on again after it.
+    /// items `SetItem` put on is read from the stock addons, which put them on again after it (`FUN_1404f69b0` is not
+    /// read).
     pub fn show(&mut self, source: CostumeSource) {
-        self.look = CostumeLook { source, ..CostumeLook::default() };
+        let pick = match source {
+            CostumeSource::Creature(_) => std::hash::RandomState::new().build_hasher().finish() as u32,
+            _ => 0,
+        };
+        self.look = CostumeLook { source, pick, ..CostumeLook::default() };
         self.sequence = None;
         self.generation = self.generation.wrapping_add(1);
     }
@@ -122,27 +181,53 @@ impl CostumeData {
         if display == 0 {
             self.look.items.remove(&slot);
         } else {
-            self.set_item(slot, Some(CostumeItem { display, dye: 0 }));
+            self.set_item(slot, Some(CostumeItem { display, ..CostumeItem::default() }));
         }
     }
 
-    /// `ResetSpin`: facing the camera, still.
+    /// `SetCamera` (`FUN_1404f8870`): a name `ModelCamera.tbl` does not have leaves the camera as it is.
+    pub fn set_camera(&mut self, name: &str) {
+        self.camera = model_camera(name).unwrap_or(self.camera);
+    }
+
+    /// `PlayTalkSequence` (`FUN_1404f8d90`).
+    pub fn talk(&mut self) {
+        self.sequence = Some(TALK);
+    }
+
+    /// `SetSpin` (`FUN_1404f9000`): turn the model to `degrees`, whole ones. It does not go on turning.
+    pub fn set_spin(&mut self, degrees: i32) {
+        self.turn = (degrees as f32).to_radians();
+    }
+
+    /// `ToggleLeftSpin` (`FUN_1404f90c0`) and `ToggleRightSpin` (`FUN_1404f9190`): stop the spin `way` if it runs,
+    /// else start it in place of the other, for good if a button is `held` or for a moment.
+    pub fn toggle_spin(&mut self, way: Spin, held: bool) {
+        self.spin = match self.spin {
+            Some((running, _)) if running == way => None,
+            _ => Some((way, if held { SPIN_HELD } else { SPIN_NUDGE })),
+        };
+    }
+
+    /// `ResetSpin` (`FUN_1404f9260`): facing the camera, still.
     pub fn reset_spin(&mut self) {
-        (self.turn, self.spin, self.spin_left, self.spin_right) = (0.0, 0.0, false, false);
+        (self.turn, self.spin) = (0.0, None);
     }
 
-    /// Turn the model for `dt` seconds.
+    /// Turn the model for `dt` seconds (`FUN_1404f6060`), if there is one.
     pub(crate) fn advance(&mut self, dt: f64) {
-        let toggled = f32::from(i8::from(self.spin_right) - i8::from(self.spin_left)) * TOGGLE_SPIN;
-        self.rotate((self.spin + toggled) * dt as f32);
+        let Some((way, left)) = self.spin.filter(|_| self.look.source != CostumeSource::None) else { return };
+        let dt = dt as f32;
+        let speed = if way == Spin::Left { TOGGLE_SPIN } else { -TOGGLE_SPIN };
+        // The last step turns by what goes past the end, not by what was left: the client's own slip.
+        let step = if left >= dt { dt } else { dt - left };
+        self.spin = (left >= dt).then_some((way, left - dt));
+        self.turn = (self.turn + speed * step) % TAU;
     }
 
-    fn rotate(&mut self, degrees: f32) {
-        self.turn = (self.turn + degrees).rem_euclid(360.0);
-    }
-
+    /// `SetZoom` (`FUN_1404f92a0`).
     pub fn set_zoom(&mut self, zoom: f32) {
-        self.zoom = if zoom.is_finite() { zoom.clamp(0.0, 0.9) } else { 0.0 };
+        self.zoom = if zoom.is_nan() { 0.0 } else { zoom.clamp(0.0, 1.0) };
     }
 }
 
@@ -170,29 +255,33 @@ impl WindowTree {
         }
     }
 
-    /// A left press on a costume window takes hold of its model.
+    /// A press on a costume window takes hold of its model (`FUN_1404f6810`). Any button does, but only the left one
+    /// says from where, so a drag with another starts by catching up with the mouse.
     pub(crate) fn costume_press(&mut self, id: WindowId, button: MouseButton) {
         let x = self.mouse.0;
         if let Some(c) = self.costume_mut(id) {
-            c.grab = (button == MouseButton::Left && c.can_rotate).then_some(x);
+            c.held = c.can_rotate;
+            if c.can_rotate && button == MouseButton::Left {
+                c.grab = x;
+            }
         }
     }
 
-    /// The mouse moved: turn the model it holds.
+    /// The mouse moved: turn the model it holds (`FUN_1404f6750`).
     pub(crate) fn costume_drag(&mut self) {
         let (Some((id, _)), x) = (self.pressed, self.mouse.0) else { return };
-        let Some(c) = self.costume_mut(id) else { return };
-        let Some(from) = c.grab else { return };
-        c.grab = Some(x);
-        c.rotate((x - from) * DRAG_DEGREES);
+        let width = self.get(id).map_or(0.0, |w| w.client.width());
+        let Some(c) = self.costume_mut(id).filter(|c| c.held && width > 0.0) else { return };
+        c.turn = (c.turn + (x - c.grab) / (width * DRAG_WIDTH)) % TAU;
+        c.grab = x;
     }
 
-    /// The wheel over a costume window; whether it took it.
+    /// The wheel over a costume window; whether it took it (`FUN_1404f6670`).
     pub(crate) fn costume_wheel(&mut self, id: WindowId, notches: f32) -> bool {
         let Some(c) = self.costume_mut(id).filter(|c| c.can_zoom) else {
             return false;
         };
-        c.set_zoom(c.zoom + notches * WHEEL_ZOOM);
+        c.set_zoom(c.zoom + if notches < 0.0 { -WHEEL_ZOOM } else { WHEEL_ZOOM });
         true
     }
 }
@@ -226,7 +315,7 @@ mod tests {
         let preview = PreviewId { tree: tree.id(), window: id };
         assert_eq!(out.previews.len(), 1);
         assert_eq!((out.previews[0].id, out.previews[0].width, out.previews[0].height), (preview, 100, 200));
-        assert_eq!(out.previews[0].costume.camera, "Paperdoll");
+        assert_eq!(out.previews[0].costume.camera, 5);
         assert_eq!(out.quads.len(), 1);
         assert_eq!(out.quads[0].tex, TexRef::Preview { id: preview, mask: None });
         assert_eq!(out.quads[0].src, Rect::new(0.0, 0.0, 100.0, 200.0));
@@ -250,7 +339,7 @@ mod tests {
         c.attach(65, 12);
         c.attach(66, 13);
         c.attach(66, 0);
-        let board = CostumeItem { display: 12, dye: 0 };
+        let board = CostumeItem { display: 12, ..CostumeItem::default() };
         assert_eq!(c.look.items.iter().collect::<Vec<_>>(), [(&3, &None), (&65, &Some(board))]);
         c.show(CostumeSource::Unit(1));
         assert_eq!(c.look, CostumeLook { source: CostumeSource::Unit(1), ..Default::default() });
@@ -258,22 +347,48 @@ mod tests {
     }
 
     #[test]
-    fn spins_with_time_and_resets() {
+    fn set_spin_turns_to_an_angle_and_the_toggles_go_on_turning() {
         let mut tree = WindowTree::default();
         let id = costume(&mut tree, &[]);
-        tree.get_mut(id).unwrap().costume.as_mut().unwrap().spin = 30.0;
+        let near = |tree: &WindowTree, turn: f32| (data(tree, id).turn - turn).abs() < 1e-4;
+        tree.costume_mut(id).unwrap().set_spin(30);
         tree.advance(2.0);
-        assert!((data(&tree, id).turn - 60.0).abs() < 1e-3);
-        let c = tree.get_mut(id).unwrap().costume.as_mut().unwrap();
-        c.reset_spin();
-        c.spin_left = true;
+        assert!(near(&tree, 30f32.to_radians()), "it stays there");
+        // With no model nothing spins.
+        tree.costume_mut(id).unwrap().reset_spin();
+        tree.costume_mut(id).unwrap().toggle_spin(Spin::Left, true);
         tree.advance(0.5);
-        assert!((data(&tree, id).turn - (360.0 - TOGGLE_SPIN * 0.5)).abs() < 1e-3);
-        let c = tree.get_mut(id).unwrap().costume.as_mut().unwrap();
-        c.spin_right = true;
-        let turn = c.turn;
+        assert!(near(&tree, 0.0));
+        tree.costume_mut(id).unwrap().show(CostumeSource::Creature(1));
+        tree.advance(0.5);
+        assert!(near(&tree, 0.8));
+        // The other way takes over, and toggling it again stops it: a button's press and release.
+        tree.costume_mut(id).unwrap().toggle_spin(Spin::Right, true);
         tree.advance(1.0);
-        assert_eq!(data(&tree, id).turn, turn, "both buttons cancel out");
+        assert!(near(&tree, -0.8));
+        tree.costume_mut(id).unwrap().toggle_spin(Spin::Right, false);
+        tree.advance(1.0);
+        assert!(near(&tree, -0.8));
+        // Without `true` it is a nudge of 0.3 s.
+        tree.costume_mut(id).unwrap().reset_spin();
+        tree.costume_mut(id).unwrap().toggle_spin(Spin::Left, false);
+        for _ in 0..8 {
+            tree.advance(0.125);
+        }
+        assert!(near(&tree, 1.6 * (0.25 + 0.075)));
+        assert_eq!(data(&tree, id).spin, None);
+    }
+
+    #[test]
+    fn cameras_go_by_their_table_names() {
+        let mut c = CostumeData::from_attrs(|k| (k == "FallbackCamera").then_some("Portrait"));
+        assert_eq!((c.camera, c.fallback_camera), (PORTRAIT, Some(1)));
+        c.set_camera("Armor_Chest");
+        assert_eq!(c.camera, 52);
+        c.set_camera("Chest");
+        assert_eq!(c.camera, 52, "no such camera");
+        assert_eq!(["Cinematic_01", "Cinematic_20", "Cinematic_21", "Cinematic_40", "Cinematic_41", ""].map(model_camera),
+            [Some(7), Some(26), Some(28), Some(47), None, None]);
     }
 
     #[test]
@@ -284,14 +399,15 @@ mod tests {
             tree.layout(&res);
             tree.mouse_move(50.0, 50.0);
             tree.mouse_button(MouseButton::Left, true);
-            tree.mouse_move(70.0, 50.0);
-            assert_eq!(data(&tree, id).turn != 0.0, moves);
+            tree.mouse_move(75.0, 50.0);
+            // A quarter of the window's width is a radian.
+            assert_eq!(data(&tree, id).turn, if moves { 1.0 } else { 0.0 });
             tree.mouse_button(MouseButton::Left, false);
             let turn = data(&tree, id).turn;
             tree.mouse_move(90.0, 50.0);
             assert_eq!(data(&tree, id).turn, turn, "let go");
             tree.mouse_wheel(2.0, 0);
-            assert_eq!(data(&tree, id).zoom > 0.0, moves);
+            assert_eq!(data(&tree, id).zoom, if moves { 0.1 } else { 0.0 });
         }
     }
 

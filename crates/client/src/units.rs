@@ -4290,6 +4290,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
         "currencyAmount0",
         "currencyAmount1",
         "itemSourceId",
+        "itemColorSetId",
     ];
     let Some(c) = columns(&t, ITEM2, names) else { return Vec::new() };
     let sources = item_display_sources(fs);
@@ -4333,6 +4334,7 @@ fn item2_rows(fs: &FileSystem) -> Vec<Item2Row> {
                 0 => source_entry(r).map_or(0, |e| e.display),
                 display => display,
             },
+            color_set: t.u32(r, c[40]),
             rune_instance: t.u32(r, c[21]),
             special: t.u32(r, c[22]),
             expiration_minutes: t.u32(r, c[23]),

@@ -35,26 +35,15 @@ pub enum PreviewModel {
     Creature { model: Box<Model>, textures: DecodedTextures, pieces: Vec<Piece> },
 }
 
-/// The `ModelAttachment` points a mount's `ItemSlot`s (`Mount`, `MountFront`, `MountBack`, `MountLeft`, `MountRight`)
-/// hang from. **PROVISIONAL**: matched by name (`BOARD`, `MOUNT_FRONT`, `MOUNT_BACK`, `MOUNT_LF`, `MOUNT_RT`).
-const MOUNT_POINTS: [(u16, u16); 5] = [(65, 89), (66, 188), (67, 189), (68, 190), (69, 191)];
-/// `HAND_RT` and `HAND_LF`, where a weapon that is not sheathed is held. **PROVISIONAL**: the client's choice
-/// (`FUN_1401e6820`) is only read for a sheathed one.
-const HANDS: [u16; 2] = [3, 2];
-
-/// Where a costume window shows a piece of `slot` and `side` that hangs from `anchor`.
-fn point(slot: u16, side: u8, anchor: Option<u16>, sheathed: bool) -> Option<u16> {
-    match MOUNT_POINTS.iter().find(|m| m.0 == slot) {
-        Some(&(_, point)) => Some(point),
-        None if slot == costume::WEAPON_PRIMARY && anchor.is_some() && !sheathed => HANDS.get(usize::from(side)).copied(),
-        None => anchor,
-    }
+/// Where a costume window shows a piece: a weapon in the hand unless it is `sheathed`.
+fn point(anchor: Option<u16>, drawn: Option<u16>, sheathed: bool) -> Option<u16> {
+    drawn.filter(|_| !sheathed).or(anchor)
 }
 
 /// Moves the pieces to the points a costume window shows them at.
 fn place(pieces: &mut [Piece], sheathed: bool) {
     for p in pieces {
-        p.anchor = point(p.slot, p.side, p.anchor, sheathed);
+        p.anchor = point(p.anchor, p.drawn, sheathed);
     }
 }
 
@@ -178,13 +167,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn weapons_are_held_unless_sheathed_and_mount_parts_have_their_points() {
-        assert_eq!([point(20, 0, Some(36), false), point(20, 1, Some(36), false)], [Some(3), Some(2)]);
-        assert_eq!(point(20, 0, Some(36), true), Some(36));
-        // A weapon with a skinned model rides the skeleton, and gear stays where it is.
-        assert_eq!([point(20, 0, None, false), point(3, 0, None, false)], [None, None]);
-        for sheathed in [false, true] {
-            assert_eq!([point(65, 0, Some(4), sheathed), point(68, 0, Some(4), sheathed)], [Some(89), Some(190)]);
+    fn weapons_are_held_unless_sheathed() {
+        assert_eq!([point(Some(36), Some(3), false), point(Some(36), Some(3), true)], [Some(3), Some(36)]);
+        // A mount's part, and gear that rides the skeleton.
+        for anchor in [Some(89), None] {
+            assert_eq!([point(anchor, None, false), point(anchor, None, true)], [anchor, anchor]);
         }
     }
 

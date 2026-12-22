@@ -128,9 +128,12 @@ pub struct DisplayTables {
     pub land_speeds: HashMap<u32, (f32, f32)>,
     /// `Creature2DisplayInfo.hitRadius` by id.
     pub hit_radii: HashMap<u32, f32>,
-    /// `Creature2` id → the `(Creature2DisplayInfo, Creature2OutfitInfo)` ids its display and outfit groups name
-    /// first, for a creature shown by its id alone ([`Entities::look`]).
-    pub creature_looks: HashMap<u32, (u32, u32)>,
+    /// `Creature2` id → its `(creature2DisplayGroupId, creature2OutfitGroupId)`, for a creature shown by its id alone
+    /// ([`Entities::look`]).
+    pub creature_groups: HashMap<u32, (u32, u32)>,
+    /// `Creature2DisplayGroupEntry` and `Creature2OutfitGroupEntry` by group.
+    pub display_groups: HashMap<u32, Group>,
+    pub outfit_groups: HashMap<u32, Group>,
     /// `Creature2.creature2DisplayInfoIdPortraitOverride` by id, where not 0.
     pub portraits: HashMap<u32, u32>,
 }
@@ -206,16 +209,12 @@ impl DisplayTables {
             if let Some([id, scale]) = crate::units::columns(&t, CREATURE2, ["ID", "modelScale"]) {
                 out.creature_scales = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, scale))).collect();
             }
-            let displays = first_of_groups(fs, DISPLAY_GROUPS, "creature2DisplayGroupId", "creature2DisplayInfoId");
-            let outfits = first_of_groups(fs, OUTFIT_GROUPS, "creature2OutfitGroupId", "creature2OutfitInfoId");
+            out.display_groups = groups(fs, DISPLAY_GROUPS, "creature2DisplayGroupId", "creature2DisplayInfoId");
+            out.outfit_groups = groups(fs, OUTFIT_GROUPS, "creature2OutfitGroupId", "creature2OutfitInfoId");
             let columns = ["ID", "creature2DisplayGroupId", "creature2OutfitGroupId", "creature2DisplayInfoIdPortraitOverride"];
             if let Some([id, display, outfit, portrait]) = crate::units::columns(&t, CREATURE2, columns) {
-                out.creature_looks = (0..t.row_count)
-                    .filter_map(|r| {
-                        let outfit = outfits.get(&t.u32(r, outfit)).copied().unwrap_or(0);
-                        Some((t.u32(r, id), (*displays.get(&t.u32(r, display))?, outfit)))
-                    })
-                    .collect();
+                out.creature_groups =
+                    (0..t.row_count).map(|r| (t.u32(r, id), (t.u32(r, display), t.u32(r, outfit)))).collect();
                 out.portraits =
                     (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, portrait))).filter(|&(_, d)| d != 0).collect();
             }
@@ -339,14 +338,32 @@ impl DisplayTables {
     }
 }
 
-/// The first row's `value` of each `group` in a table of weighted group entries. **PROVISIONAL**: the client draws one
-/// by weight (`FUN_1404846c0`); most groups have one.
-fn first_of_groups(fs: &FileSystem, path: &str, group: &str, value: &str) -> HashMap<u32, u32> {
-    let mut out = HashMap::new();
+/// The entries of a group in the order of its table: each with the weights up to and including its own.
+#[derive(Debug, Clone, Default)]
+pub struct Group(Vec<(u32, u32)>);
+
+impl Group {
+    fn push(&mut self, weight: u32, value: u32) {
+        let total = self.0.last().map_or(0, |e| e.0);
+        self.0.push((total.saturating_add(weight), value));
+    }
+
+    /// `FUN_1404846c0`: of a random number from 1 to the sum of the weights, the first entry that reaches it.
+    /// **PROVISIONAL**: a group of no weight gives its first entry.
+    fn draw(&self, random: u32) -> Option<u32> {
+        let total = self.0.last()?.0;
+        let at = if total == 0 { 0 } else { random % total + 1 };
+        self.0.iter().find(|e| e.0 >= at).map(|e| e.1)
+    }
+}
+
+/// The groups of a table of weighted group entries, by `group`.
+fn groups(fs: &FileSystem, path: &str, group: &str, value: &str) -> HashMap<u32, Group> {
+    let mut out: HashMap<u32, Group> = HashMap::new();
     let Some(t) = crate::units::table(fs, path) else { return out };
-    if let Some([group, value]) = crate::units::columns(&t, path, [group, value]) {
+    if let Some([group, value, weight]) = crate::units::columns(&t, path, [group, value, "weight"]) {
         for r in 0..t.row_count {
-            out.entry(t.u32(r, group)).or_insert(t.u32(r, value));
+            out.entry(t.u32(r, group)).or_default().push(t.u32(r, weight), t.u32(r, value));
         }
     }
     out
@@ -679,8 +696,6 @@ impl Entities {
     /// The model a costume window with `costume` shows ([`crate::preview`]): its unit's or creature's, with the
     /// window's own items over what it wears. `None` for a unit not here, a creature with no display, or before the
     /// tables are read.
-    ///
-    /// **PROVISIONAL**: an item put on over the same display keeps the colours the unit wears it in.
     pub fn look(&self, costume: &CostumeLook) -> Option<Look> {
         let tables = self.tables.as_ref()?;
         let mut e = match costume.source {
@@ -694,15 +709,17 @@ impl Entities {
                 e
             }
             CostumeSource::Creature(creature_id) => {
-                let &(display_id, outfit_id) = tables.creature_looks.get(&creature_id)?;
+                let (displays, outfits) = tables.creature_groups.get(&creature_id)?;
+                let display_id = tables.display_groups.get(displays)?.draw(costume.pick)?;
+                // Another number than the display's.
+                let pick = costume.pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
+                let outfit_id = tables.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
                 Entity { creature_id, display_id, outfit_id, ..Entity::default() }
             }
             CostumeSource::Figure { race, sex } => Entity { race, sex, ..Entity::default() },
         };
         for (&slot, item) in &costume.items {
-            let CostumeItem { display, dye } = item.unwrap_or_default();
-            let worn = e.visuals.get(&slot).filter(|v| v.display == display).copied();
-            let (color_set, dye) = worn.map_or((0, dye), |v| (v.color_set, if dye == 0 { v.dye } else { dye }));
+            let CostumeItem { display, color_set, dye } = item.unwrap_or_default();
             e.visuals.insert(slot, Visual { slot, display, color_set, dye });
         }
         if let Some(display) = tables.displays.get(&e.display_id) {
@@ -1070,7 +1087,9 @@ mod tests {
             item_types: HashMap::from([(9000, 0x2d)]),
             hit_radii: HashMap::from([(21312, 0.8)]),
             objects: HashSet::from([9000, 9100]),
-            creature_looks: HashMap::from([(500, (21312, 0)), (501, (32799, 8991))]),
+            creature_groups: HashMap::from([(500, (1, 0)), (501, (2, 3))]),
+            display_groups: HashMap::from([(1, Group(vec![(1, 21312)])), (2, Group(vec![(1, 32799)]))]),
+            outfit_groups: HashMap::from([(3, Group(vec![(1, 8991)]))]),
             portraits: HashMap::from([(502, 32799)]),
         }
     }
@@ -1297,7 +1316,7 @@ mod tests {
         let visuals = vec![wear(24, 5205, 0, 0), wear(1, 3073, 40, 9), wear(20, 9000, 0, 0)];
         e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id: 7, visuals }))));
         let look = |items: &[(u16, Option<CostumeItem>)]| {
-            let costume = CostumeLook { source: CostumeSource::Unit(7), items: items.iter().copied().collect() };
+            let costume = CostumeLook { source: CostumeSource::Unit(7), pick: 0, items: items.iter().copied().collect() };
             match e.look(&costume) {
                 Some(Look::Figure(a)) => {
                     assert_eq!((a.race, a.sex), (16, 0));
@@ -1307,11 +1326,21 @@ mod tests {
             }
         };
         assert_eq!(look(&[]), [(1, 3073, 40, 9), (20, 9000, 0, 0), (24, 5205, 0, 0)]);
-        // The window's own item, the same one dyed anew, and a slot emptied.
-        assert!(look(&[(5, Some(CostumeItem { display: 3080, dye: 3 }))]).contains(&(5, 3080, 0, 3)));
-        assert!(look(&[(1, Some(CostumeItem { display: 3073, dye: 0 }))]).contains(&(1, 3073, 40, 9)));
-        assert!(look(&[(1, Some(CostumeItem { display: 3073, dye: 5 }))]).contains(&(1, 3073, 40, 5)));
+        // The window's own item in its own colours, also over the same one, and a slot emptied.
+        assert!(look(&[(5, Some(CostumeItem { display: 3080, color_set: 0, dye: 3 }))]).contains(&(5, 3080, 0, 3)));
+        assert!(look(&[(1, Some(CostumeItem { display: 3073, color_set: 41, dye: 0 }))]).contains(&(1, 3073, 41, 0)));
         assert!(!look(&[(20, None)]).iter().any(|v| v.0 == 20 && v.1 != 0));
+    }
+
+    #[test]
+    fn a_group_draws_by_weight() {
+        let mut g = Group::default();
+        assert_eq!(g.draw(0), None);
+        for (weight, value) in [(1, 10), (0, 20), (3, 30)] {
+            g.push(weight, value);
+        }
+        assert_eq!([0, 1, 2, 3, 4].map(|n| g.draw(n)), [Some(10), Some(30), Some(30), Some(30), Some(10)]);
+        assert_eq!(Group(vec![(0, 5)]).draw(9), Some(5));
     }
 
     #[test]

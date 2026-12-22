@@ -7,34 +7,12 @@
 //! **PROVISIONAL**: the light. The client's preview scene (`window+0x870`) sets up its own, which is not read; here
 //! it is a plain white one from the front, as strong as the mount in a capture of the real Collectibles window shows.
 
+use openstar_lua::openstar_ui::costume::PORTRAIT;
 use openstar_lua::openstar_ui::{CostumeData, PreviewDraw, PreviewId};
 use openstar_vfs::m3::Camera;
 
 use super::*;
 use crate::preview::PreviewModel;
-
-/// `ModelCamera.tbl`: the ids of the cameras costume windows name. The model's own camera has the same id.
-const MODEL_CAMERAS: [(&str, u16); 18] = [
-    ("Portrait", 1),
-    ("Target", 2),
-    ("Quest", 3),
-    ("Datachron", 4),
-    ("Paperdoll", 5),
-    ("Cinematic", 6),
-    ("FaceEditor", 27),
-    ("HoverboardTarget", 48),
-    ("Armor_Head", 49),
-    ("Armor_Shoulders", 50),
-    ("Boots", 51),
-    ("Chest", 52),
-    ("Gloves", 53),
-    ("Pants", 54),
-    ("Weapon_Sword2H", 55),
-    ("Pistols1H", 56),
-    ("Claws", 57),
-    ("Psyblade", 58),
-];
-const PORTRAIT: u16 = 1;
 
 /// The stand every model is shown in, `ModelSequence` 150.
 const STAND: u16 = 150;
@@ -171,12 +149,11 @@ fn preview_light() -> ModelLighting {
     }
 }
 
-/// The camera of a window: the model's own named `camera`, else the one named `fallback`, else its portrait camera
-/// (`FUN_140620de0`), which sits on a bone posed as `skin`. The field of view is the camera's, whatever the window's
+/// The camera of a window: the model's own of `ModelCamera` id `camera`, else `fallback`, else its portrait camera
+/// (**PROVISIONAL**: the client's order is not read), which sits on a bone posed as `skin`. The field of view is the camera's, whatever the window's
 /// shape: the real client's paper doll measures so. `None` when the model carries none of them.
-fn model_camera(cameras: &[Camera], skin: &[Mat4], camera: &str, fallback: &str) -> Option<CameraPose> {
-    let named = |name: &str| MODEL_CAMERAS.iter().find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1);
-    let ids = [named(camera), named(fallback), Some(PORTRAIT)];
+fn model_camera(cameras: &[Camera], skin: &[Mat4], camera: u16, fallback: Option<u16>) -> Option<CameraPose> {
+    let ids = [Some(camera), fallback, Some(PORTRAIT)];
     let camera = ids.into_iter().flatten().find_map(|id| cameras.iter().find(|c| c.id == id && !c.orthographic))?;
     // Placed as `Rig::camera` places one: it looks down its bone's −Z.
     let bone = *skin.get(camera.bone)?;
@@ -189,18 +166,19 @@ fn model_camera(cameras: &[Camera], skin: &[Mat4], camera: &str, fallback: &str)
     })
 }
 
-/// A camera in front of a model with none of its own, far enough to take its bounding sphere in (`FUN_1401dfee0`
-/// frames by the sphere; **PROVISIONAL**: from where and how closely).
+/// A camera in front of a model with none of its own, far enough to take its bounding sphere in. **PROVISIONAL**:
+/// what the client does then is not read.
 fn framing_camera((centre, radius): (Vec3, f32), aspect: f32) -> CameraPose {
     let half = (FRAME_FOV * 0.5).tan() * aspect.min(1.0);
     let distance = radius.max(0.01) / half.atan().sin();
     CameraPose { eye: centre + Vec3::Z * distance, forward: Vec3::NEG_Z, up: Vec3::Y, fov_y: FRAME_FOV }
 }
 
-/// The camera brought `zoom` (0 to 1) of the way to the model's centre.
+/// The camera brought `zoom` (0 to 1) of the way to the model's centre, short of getting there. **PROVISIONAL**:
+/// where the client uses the zoom (`+0x900`) is not read.
 fn zoomed(camera: CameraPose, centre: Vec3, zoom: f32) -> CameraPose {
     let distance = (centre - camera.eye).dot(camera.forward).max(0.0);
-    CameraPose { eye: camera.eye + camera.forward * distance * zoom.clamp(0.0, 1.0), ..camera }
+    CameraPose { eye: camera.eye + camera.forward * distance * zoom.min(0.9), ..camera }
 }
 
 impl Preview {
@@ -221,10 +199,10 @@ impl Preview {
             }
             None => rest_skin(&c.body_bones),
         };
-        let camera = model_camera(&self.cameras, &skin, &data.camera, &data.fallback_camera)
+        let camera = model_camera(&self.cameras, &skin, data.camera, data.fallback_camera)
             .unwrap_or_else(|| framing_camera(self.bounds, aspect));
         let camera = zoomed(camera, self.bounds.0, data.zoom);
-        let world = Mat4::from_rotation_y(data.turn.to_radians());
+        let world = Mat4::from_rotation_y(data.turn);
         if self.creature {
             billboard_bones(&mut skin, &c.body_bones, world, camera.eye, camera.up);
         }
@@ -604,15 +582,14 @@ mod tests {
         let skin = [Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 1.196, 7.3)), Mat4::from_rotation_y(1.0)];
         let cameras = [camera(1, 0), camera(5, 1), camera(2, 2)];
         let fov = |name, fallback| model_camera(&cameras, &skin, name, fallback).unwrap().fov_y;
-        let paperdoll = model_camera(&cameras, &skin, "Paperdoll", "").unwrap();
+        let paperdoll = model_camera(&cameras, &skin, 5, None).unwrap();
         assert_eq!(paperdoll.eye, Vec3::new(0.0, 1.196, 7.3));
         assert!((paperdoll.forward - Vec3::NEG_Z).length() < 1e-6 && (paperdoll.up - Vec3::Y).length() < 1e-6);
-        assert!((fov("Target", "") - 0.2).abs() < 1e-6);
+        assert!((fov(2, None) - 0.2).abs() < 1e-6);
         // The model has no Datachron camera: the fallback's, then the portrait's.
-        assert!((fov("Datachron", "target") - 0.2).abs() < 1e-6);
-        assert!((fov("Datachron", "") - 0.1).abs() < 1e-6);
-        assert!((fov("NoSuchCamera", "") - 0.1).abs() < 1e-6);
-        assert!(model_camera(&cameras[1..2], &skin, "Target", "").is_none());
+        assert!((fov(4, Some(2)) - 0.2).abs() < 1e-6);
+        assert!((fov(4, None) - 0.1).abs() < 1e-6);
+        assert!(model_camera(&cameras[1..2], &skin, 2, None).is_none());
     }
 
     #[test]
