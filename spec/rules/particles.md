@@ -562,6 +562,9 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    by the variation's signs and multiplied by the frame size (`+0xE7C`, `+0xE80`). With an animated sheet (`0x800`),
    `frame = floor(age ms / +0xE78) + first frame`. That frame wraps by the frame count (with `0x1000`) or holds at the
    last. Its column is `frame mod 2^+0xE84` and its row `floor(frame / 2^+0xE84)`, added before the frame-size scale.
+   A cell past the texture's edge is taken to come round again, as with a repeating sampler (**PROVISIONAL**: the
+   sampler's state is not traced). `Art\FX\Model\OT\Stun\Stun_15.m3` needs it: its three emitters have no `0x800`, a
+   `1 × 1` frame, one frame and a first frame of 1.
 7. **Lighting** (`rec+0x18 = 1`): colour × (SH ambient (9 coefficients) + sun × `saturate(n · sun direction)`). The
    normal is the unit vector from the target point to the vertex with `+0xEC8 & 4`, otherwise the view axis.
 
