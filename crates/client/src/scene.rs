@@ -37,6 +37,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod outline;
 mod particle_pass;
 mod preview;
 mod telegraphs;
@@ -823,7 +824,7 @@ impl Mesh {
     }
 }
 
-/// The six pipelines: {scene, sky} × {opaque, alpha, additive}. Scene pipelines
+/// The pipelines: {scene, sky} × {opaque, alpha, additive}. Scene pipelines
 /// depth-test (and opaque writes depth); sky pipelines ignore depth entirely.
 struct Pipelines {
     scene_opaque: vk::Pipeline,
@@ -834,6 +835,8 @@ struct Pipelines {
     sky_alpha: vk::Pipeline,
     sky_additive: vk::Pipeline,
     sky_modulate: vk::Pipeline,
+    /// The marked models into the outline's mask, over the scene's depth as it stands.
+    mask: vk::Pipeline,
 }
 
 impl Pipelines {
@@ -1094,6 +1097,10 @@ pub struct Scene {
     telegraphs: Option<(Vec<TelegraphDraw>, TelegraphStyle)>,
     /// The model effects' particles' pass, and what it draws this frame.
     particle_pass: Option<particle_pass::ParticlePass>,
+    /// The outline to draw this frame, with the unit the player's own figure stands for, and what draws it
+    /// (`scene/outline.rs`).
+    outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
+    outline_pass: Option<outline::OutlinePass>,
     particle_draws: Vec<ParticleDraw>,
     /// The UI's costume windows (`scene/preview.rs`).
     previews: preview::PreviewPass,
@@ -1338,7 +1345,7 @@ impl Scene {
         // scene = depth test on (opaque writes depth); sky = no depth at all.
         let build = |depth_test: bool, depth_write: bool, blend: Blend| {
             build_pipeline(
-                device, pipeline_layout, vs_module, fs_module, color_format, depth_format,
+                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format,
                 depth_test, depth_write, blend,
             )
         };
@@ -1351,6 +1358,10 @@ impl Scene {
             sky_alpha: build(false, false, Blend::Alpha)?,
             sky_additive: build(false, false, Blend::Additive)?,
             sky_modulate: build(false, false, Blend::Modulate)?,
+            mask: build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, c"fs_mask"), outline::MASK_FORMAT, depth_format,
+                true, false, Blend::Opaque,
+            )?,
         };
 
         unsafe {
@@ -1627,6 +1638,8 @@ impl Scene {
             telegraph_pass: None,
             telegraphs: None,
             particle_pass: None,
+            outline: None,
+            outline_pass: None,
             particle_draws: Vec::new(),
             previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
@@ -2076,14 +2089,7 @@ impl Scene {
         let sky_proj = Mat4::perspective_rh(fov_y, aspect, SKY_NEAR, 5000.0);
 
         unsafe {
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipeline_layout,
-                3,
-                &[frame.lighting_set.0],
-                &[frame.lighting_set.1],
-            );
+            self.bind_lighting(cb, frame);
             set_viewport(device, cb, extent);
 
             // Sky first (unlit, no depth).
@@ -2099,8 +2105,7 @@ impl Scene {
                 .items
                 .iter()
                 .map(|&(_, world, _, _)| {
-                    let eye = world.inverse().transform_point3(camera.eye);
-                    let forward = Mat3::from_mat4(world).transpose() * camera.forward;
+                    let (eye, forward) = in_model(camera, world);
                     (view_proj * world, eye, forward)
                 })
                 .collect();
@@ -2115,7 +2120,7 @@ impl Scene {
                     let submeshes = frame.submeshes.iter().find(|t| t.0 == item).map(|t| t.1.as_slice());
                     let item = item as u32;
                     self.draw_mesh(
-                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes,
+                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes, None,
                     );
                 }
                 mark(match blend {
@@ -2183,7 +2188,8 @@ impl Scene {
     pub fn frame(&self, extent: vk::Extent2D) -> Frame<'_> {
         if let Some(w) = &self.world {
             let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
-            return w.frame(self.character.as_ref(), aspect, self.slot);
+            let marked = self.outline.as_ref().map_or((&[][..], None), |(o, player)| (o.models.as_slice(), *player));
+            return w.frame(self.character.as_ref(), marked, aspect, self.slot);
         }
         let elapsed = self.start.elapsed().as_secs_f32();
         let (camera, stage) = self.camera(elapsed);
@@ -2245,6 +2251,7 @@ impl Scene {
             camera,
             items,
             ground: 0..0,
+            marked: Vec::new(),
             submeshes: Vec::new(),
             skies: &self.skies[screen],
             lighting_set,
@@ -2273,10 +2280,22 @@ impl Scene {
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
                     cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item, None,
-                    None,
+                    None, None,
                 );
             }
         }
+    }
+
+    /// Bind `frame`'s set 3.
+    unsafe fn bind_lighting(&self, cb: vk::CommandBuffer, frame: &Frame) {
+        self.device.cmd_bind_descriptor_sets(
+            cb,
+            vk::PipelineBindPoint::GRAPHICS,
+            self.pipeline_layout,
+            3,
+            &[frame.lighting_set.0],
+            &[frame.lighting_set.1],
+        );
     }
 
     /// Record one mesh's draws of one blend group. `sky` selects the depth-less
@@ -2299,6 +2318,8 @@ impl Scene {
         skin: Option<SkinBinding>,
         // Per-submesh draws ([`Frame::submeshes`]).
         submeshes: Option<&[Option<SubmeshDraw>]>,
+        // Drawn with this pipeline in place of the blend group's.
+        pipeline: Option<vk::Pipeline>,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2344,7 +2365,7 @@ impl Scene {
         device.cmd_bind_pipeline(
             cb,
             vk::PipelineBindPoint::GRAPHICS,
-            self.pipelines.for_blend(sky, blend),
+            pipeline.unwrap_or_else(|| self.pipelines.for_blend(sky, blend)),
         );
         for d in draws {
             let mut state = 0;
@@ -2439,6 +2460,8 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
+    /// The marked unit's items, which the outline goes around.
+    marked: Vec<usize>,
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
     /// `None` leaves a submesh undrawn.
     submeshes: Vec<(usize, Vec<Option<SubmeshDraw>>)>,
@@ -2458,6 +2481,12 @@ const LEGACY_LIGHT: Vec3 = Vec3::new(0.398_014_88, 0.597_022_3, 0.696_526_03); /
 /// The scene camera's projection times its view, as [`Scene::draw`] uses it.
 fn view_projection(camera: &CameraPose, aspect: f32, near: f32, far: f32) -> Mat4 {
     Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, near, far) * camera.view()
+}
+
+/// The camera's eye and view depth axis in the space of a model placed at `world`.
+fn in_model(camera: &CameraPose, world: Mat4) -> (Vec3, Vec3) {
+    let eye = world.inverse().transform_point3(camera.eye);
+    (eye, Mat3::from_mat4(world).transpose() * camera.forward)
 }
 
 /// A view frustum's six planes (`xyz · p + w >= 0` inside), from a
@@ -2507,6 +2536,7 @@ impl Drop for Scene {
             self.previews.destroy(&self.device, &self.allocator);
             self.telegraph_pass = None;
             self.particle_pass = None;
+            self.outline_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
@@ -2550,6 +2580,7 @@ impl Drop for Scene {
                 self.pipelines.sky_alpha,
                 self.pipelines.sky_additive,
                 self.pipelines.sky_modulate,
+                self.pipelines.mask,
             ] {
                 self.device.destroy_pipeline(p, None);
             }
@@ -4162,24 +4193,22 @@ fn build_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     vs: vk::ShaderModule,
-    fs: vk::ShaderModule,
+    (fs, fs_name): (vk::ShaderModule, &std::ffi::CStr),
     color_format: vk::Format,
     depth_format: vk::Format,
     depth_test: bool,
     depth_write: bool,
     blend: Blend,
 ) -> Result<vk::Pipeline> {
-    let vs_name = std::ffi::CString::new("vs_main").unwrap();
-    let fs_name = std::ffi::CString::new("fs_main").unwrap();
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(vs)
-            .name(&vs_name),
+            .name(c"vs_main"),
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::FRAGMENT)
             .module(fs)
-            .name(&fs_name),
+            .name(fs_name),
     ];
 
     let binding = [vk::VertexInputBindingDescription::default()

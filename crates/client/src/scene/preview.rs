@@ -472,7 +472,8 @@ impl Scene {
         for blend in Blend::DRAW_ORDER {
             for (i, (mesh, cull)) in p.items().enumerate() {
                 self.draw_mesh(
-                    cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, p.item + i as u32, None, None,
+                    cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, p.item + i as u32,
+                    None, None, None,
                 );
             }
         }

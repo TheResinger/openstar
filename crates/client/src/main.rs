@@ -26,6 +26,7 @@ mod loader;
 mod lua_host;
 mod natives_todo;
 mod options_ui;
+mod outline;
 mod store_ui;
 mod particles;
 mod play;
@@ -522,6 +523,9 @@ impl App {
                         log::debug!(target: "targeting", "under the mouse: {over} ({key})");
                     }
                     game.units.set_mouse_over(over);
+                    if let Some(scene) = gfx.scene_mut() {
+                        session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
+                    }
                 }
                 self.world_input.context = game.units.input_context(session.player_motion(), false);
             }

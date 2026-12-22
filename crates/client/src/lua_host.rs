@@ -643,6 +643,14 @@ impl LuaHost {
         changed
     }
 
+    /// Whether the mouse is over a window: one of the in-game UI's, or anything while the Options screen or the store
+    /// covers the world.
+    pub fn mouse_over_window(&self) -> bool {
+        self.tree.borrow().hover().is_some()
+            || self.options.as_ref().is_some_and(|o| o.visible())
+            || self.store.as_ref().is_some_and(|s| s.visible())
+    }
+
     /// The console variables.
     pub fn cvars(&self) -> &ConsoleVariables {
         &self.cvars

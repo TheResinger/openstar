@@ -67,6 +67,8 @@ The renderer can be checked without anyone looking at the screen:
   An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
   name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
+  `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
+  disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
