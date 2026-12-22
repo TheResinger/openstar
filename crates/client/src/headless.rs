@@ -1419,7 +1419,7 @@ struct IngameUi {
     cvars: openstar_lua::ConsoleVariables,
     fs: Arc<FileSystem>,
     units: Rc<Units>,
-    /// `Sound`'s requests, logged as they come (there is no audio).
+    /// `Sound`'s requests, logged as they come: headless plays no sound.
     sound: openstar_lua::SoundLib,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,

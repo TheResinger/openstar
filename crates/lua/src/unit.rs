@@ -261,7 +261,7 @@ pub struct Units {
     pub(crate) events: RefCell<Vec<CombatEvent>>,
     /// The properties a newly registered unit starts from (`UnitProperty2.defaultValue`).
     defaults: UnitProperties,
-    units: RefCell<HashMap<u32, UnitState>>,
+    pub(crate) units: RefCell<HashMap<u32, UnitState>>,
     /// The local player's unit (`world + 0x78`), which some messages treat apart.
     player: Cell<Option<u32>>,
     /// The local player's ability list and Ability Book.

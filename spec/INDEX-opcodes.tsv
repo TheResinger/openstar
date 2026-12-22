@@ -961,7 +961,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0839	2105	TakeAccountItem	C2S	derived	0	8	FUN_14007d830	FUN_14007d840					protocol/0x0839-TakeAccountItem.md	protocol/_STORE.md,protocol/_STRUCTS.md	Verify against a real-client capture
 0x083A	2106	TaxiRideEffect	S2C	derived	0	1			FUN_14007d8e0	FUN_1403da300			protocol/0x083A-TaxiRideEffect.md	protocol/_TAXI.md	Verify against a real-client capture
 0x083C	2108	WorldSessionResetTrigger	S2C	derived	0	1			FUN_14007d8e0	FUN_14043e580			protocol/0x083C-WorldSessionResetTrigger.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
-0x0845	2117		S2C	unreversed	0	12			FUN_140080bf0					protocol/_LEVEL-1-20-MISSING.md	Decompile read=FUN_140080bf0
+0x0845	2117	ServerTimeOfDay	S2C	derived	1	12			FUN_140080bf0				protocol/0x0845-ServerTimeOfDay.md	protocol/_LEVEL-1-20-MISSING.md	Resolve 1 unproven/unknown field(s) via 0x1403ec841
 0x0846	2118		S2C	unreversed	0	4			FUN_140080c60						Decompile read=FUN_140080c60
 0x0848	2120	MapTrackedUnitDisable	S2C	derived	0	4			FUN_14007ab50	FUN_1403f4200			protocol/0x0848-MapTrackedUnitDisable.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x0849	2121	MapTrackedUnitUpdate	S2C	derived	0	20			FUN_1400a6c10	FUN_1403f4170			protocol/0x0849-MapTrackedUnitUpdate.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

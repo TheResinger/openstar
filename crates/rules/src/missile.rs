@@ -2,7 +2,8 @@
 //! `Spell4ClientMissile.tbl` rows a spell launches (§6.1, `FUN_140568540`), which of them a cast's start or go
 //! launches and between which units (§6.2, `FUN_140546060`, `FUN_1405458e0`, `FUN_140545760`), and the flight's
 //! numbers (§6.5–6.7, `FUN_14061fdb0`, `FUN_14061b900`): its speed, arc, scale and trajectory pose weight. Where the
-//! models stand and what they play is the client's ([`crate`] has no vectors).
+//! models stand and what they play is the client's ([`crate`] has no vectors). The rows' sounds are
+//! `spec/rules/audio.md` §8.7's.
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
@@ -50,6 +51,9 @@ pub mod flags {
     pub const PER_TELEGRAPH: u32 = 0x1000;
     /// `birthDuration` is the cast time.
     pub const BIRTH_IS_CAST_TIME: u32 = 0x2000;
+    /// The `duration` timer starts when the missile starts, not when it is made (`FUN_1406008c0` makes it the
+    /// missile's flag 0x400).
+    pub const TIMER_FROM_START: u32 = 0x10000;
     /// Scale by the origin unit's size.
     pub const UNIT_SCALE: u32 = 0x20000;
 }
@@ -59,6 +63,25 @@ pub mod target_flags {
     pub const CASTER: u32 = 1;
     pub const CAST_TARGET: u32 = 2;
     pub const OTHER_TARGETS: u32 = 4;
+}
+
+/// The four sounds of a missile, `SoundEvent` ids, 0 for none (`spec/rules/audio.md` §8.7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MissileSounds {
+    /// `soundEventIdBirth`: posted on the missile's emitter on its first update (`FUN_14061b900`, missile `+0x418`).
+    pub birth: u32,
+    /// `soundEventIdLoopStart` / `LoopStop`: posted as a pair (`FUN_14061a840`, `+0x40c`, `+0x410`), the stop when
+    /// the missile ends (`FUN_140622b70`).
+    pub loop_start: u32,
+    pub loop_stop: u32,
+    /// `soundEventIdDeath`: posted where it hits (`FUN_14061b900`, `+0x414`).
+    pub death: u32,
+}
+
+impl MissileSounds {
+    pub fn is_silent(&self) -> bool {
+        self.birth == 0 && self.loop_start == 0 && self.death == 0
+    }
 }
 
 /// A `Spell4ClientMissile.tbl` row, the columns the client reads (§6.1).
@@ -107,6 +130,7 @@ pub struct MissileRow {
     /// `beamDiffuseColor` / `missileDiffuseColor`, ARGB.
     pub beam_tint: u32,
     pub tint: u32,
+    pub sounds: MissileSounds,
 }
 
 impl MissileRow {
@@ -124,6 +148,17 @@ impl MissileRow {
     pub fn beam_model(&self) -> Option<&Arc<str>> {
         let beam = if self.kind == 1 { &self.model } else { &self.beam };
         (!beam.is_empty()).then_some(beam)
+    }
+
+    /// Whether it has a beam: types 1 and 3, and a type 2 with a `beamPath` (`FUN_14061a840`).
+    pub fn has_beam(&self) -> bool {
+        self.kind != 2 || !self.beam.is_empty()
+    }
+
+    /// The time it ends after, ms: `duration` for one with a beam, unless 0 or −1 (`FUN_140623150`, §6.4). A
+    /// projectile alone ignores it.
+    pub fn timer_ms(&self) -> Option<u32> {
+        (self.has_beam() && !matches!(self.duration_ms, 0 | -1)).then_some(self.duration_ms as u32)
     }
 
     /// Whether the cast's end ends it: flag 0x8, which types 1 and 3 always set (`FUN_140545d40`).
@@ -270,6 +305,8 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
     let rotation = [c("rotateX")?, c("rotateY")?, c("rotateZ")?];
     let (scale, end_scale, phase) = (c("scale")?, c("endScale")?, c("phaseFlags")?);
     let (beam_tint, tint) = (c("beamDiffuseColor")?, c("missileDiffuseColor")?);
+    let sounds =
+        [c("soundEventIdBirth")?, c("soundEventIdLoopStart")?, c("soundEventIdLoopStop")?, c("soundEventIdDeath")?];
     let path = |r: usize, col: usize| -> Arc<str> { t.str(r, col).into() };
     Ok((0..t.row_count)
         .map(|r| {
@@ -310,6 +347,12 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
                 phase_flags: t.u32(r, phase),
                 beam_tint: t.u32(r, beam_tint),
                 tint: t.u32(r, tint),
+                sounds: MissileSounds {
+                    birth: t.u32(r, sounds[0]),
+                    loop_start: t.u32(r, sounds[1]),
+                    loop_stop: t.u32(r, sounds[2]),
+                    death: t.u32(r, sounds[3]),
+                },
             };
             (row.id, Arc::new(row))
         })
@@ -487,6 +530,11 @@ mod tests {
         assert!(!row(2, 0).ends_with_cast());
         let beam = MissileRow { model: "".into(), beam: "b".into(), duration_ms: -1, ..row(2, 0) };
         assert!(beam.ends_with_cast());
+        // Only one with a beam has a timer, and not for a `duration` of 0 or −1.
+        assert_eq!((beam.has_beam(), beam.timer_ms()), (true, None));
+        assert_eq!(MissileRow { duration_ms: 1500, ..beam.clone() }.timer_ms(), Some(1500));
+        assert_eq!(MissileRow { duration_ms: 1500, ..row(2, 0) }.timer_ms(), None);
+        assert_eq!(MissileRow { duration_ms: 1500, ..row(3, 0) }.timer_ms(), Some(1500));
         let typed = MissileRow { beam: "".into(), ..row(1, 0) };
         assert_eq!((typed.flies_as(), typed.projectile(), typed.beam_model().map(|b| &**b)), (2, None, Some("m")));
     }

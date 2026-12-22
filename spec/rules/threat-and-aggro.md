@@ -346,7 +346,7 @@ S2C [0x089A-UnitCombatState.md](../protocol/0x089A-UnitCombatState.md) (`{ u32 u
 1. **`SoundCombatLoop.tbl` 5-Slot Loops (`FUN_140472f70` -> `FUN_14062d3f0` / `FUN_14062d5c0`):** every tick, `FUN_140472f70` counts live, in-combat (`+0x2ac != 0`) units of `kind` `0` (`Creature`), `13`, `24`, `25` that either target `ctrl`/`local_player` (`+0x108`) **or** are tagged by `local_player`/their party (`+0x130`, `+0x124`, `+0x128`). For each unit's `Creature2.soundCombatLoopId` (fallback `UnitRace.soundCombatLoopId`), `FUN_14062d5c0` starts/stops up to 5 concurrent Wwise loops (`Combat Loop 1..5`, `soundEventIdStart` / `soundEventIdStop`, driving RTPC `soundParameterIdUnitsInCombat`, e.g. row `1`: `7016` / `7017` / RTPC `22`) `[code][table]`.
 2. **Global Wwise Combat & Con-Intensity States (`FUN_1406139c0` lines `7789–7847`):**
    - Wwise state group `0`: **`0x6b`** when `*(local_player + 0x2ac) != 0`, **`0x6c`** when `0` `[code]`.
-   - Wwise state group `4`: `FUN_140472f70` tracks the lowest `LevelDifferentialAttribute` ID (`1..9`) among engaged enemies in `world + 0x7a10` (`10` when out of combat), mapped by `FUN_1406139c0` to `1..2 -> 0x99`, `3..4 -> 0x9a`, `5..6 -> 0x9b`, `7..8 -> 0x9c`, `9 -> 0x9d`, `default (10) -> 0x98` (toggled by `sound.intenseBattleMusic` in `Options.lua:2453`) `[code][table][lua]`.
+   - Wwise state group `4`: `FUN_140472f70` tracks the highest `LevelDifferentialAttribute` ID (`1..9`) among engaged enemies in `world + 0x7a10` (`10` when out of combat), mapped by `FUN_1406139c0` to `1..2 -> 0x99`, `3..4 -> 0x9a`, `5..6 -> 0x9b`, `7..8 -> 0x9c`, `9 -> 0x9d`, `default (10) -> 0x98` (toggled by `sound.intenseBattleMusic` in `Options.lua:2453`) `[code][table][lua]`.
 
 ### 6.3 Movement, Resource & Gameplay Gates `[code][table]`
 

@@ -5,6 +5,8 @@
 //!   `FUN_1403b6de0`) puts the difficulty back to 2 (`None`) until the next 0x00F1. `GetWorldDifficulty`
 //!   (`0x1406f6350`), `GetWorldPrimeLevel` (`0x140708da0`) and `GetInstanceSettings` (`FUN_140701530`:
 //!   `bWorldForcesLevelScaling`, `eWorldDifficulty`) read them.
+//! - 0x0845 ServerTimeOfDay (`0x1403ec841`, `spec/protocol/0x0845-ServerTimeOfDay.md`) sets the world's clock, which
+//!   `GetWorldTimeOfDay` (`0x1406f8540`) reads in seconds since midnight.
 //! - 0x0689 PendingWorldRemovalWarning (`FUN_1403c85c0`) arms the timer at world `+0x6768` for `GameFormula` row
 //!   1123 `dataint0` (30 000 ms without the row) and fires `PendingWorldRemovalWarning(reason)`; the timer's expiry
 //!   and 0x0687 / 0x0688 (`FUN_1403c8690`) clear it and fire `PendingWorldRemovalCancel`.
@@ -110,7 +112,7 @@ use std::collections::HashMap;
 use mlua::{Lua, Table, Value};
 use openstar_wire::{
     CloseInstanceSettings, InstanceSettingsDialog, LeavePendingRemovalInstance, PendingWorldRemovalWarning,
-    PlayerPrimeLevels, ResetSingleInstance, SelectInstanceSettings, WorldSettings,
+    PlayerPrimeLevels, ResetSingleInstance, SelectInstanceSettings, ServerTimeOfDay, WorldSettings,
 };
 
 use crate::interaction::END_INTERACTION;
@@ -156,7 +158,23 @@ pub struct WorldState {
     pub nav_arrow: Option<NavArrow>,
     /// `+0x7d84`: the instance portal 0x0164 opened the settings dialog for, 0 for none.
     pub portal_unit: u32,
+    /// The world's clock, from 0x0845.
+    pub clock: Option<WorldClock>,
 }
+
+/// The world's clock as 0x0845 last set it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldClock {
+    /// `+0x72c4`: the time of day then, in seconds.
+    pub base: f32,
+    /// `+0x72cc`: seconds of the day for each real one.
+    pub rate: f32,
+    /// `+0x72d0`: the client clock then.
+    pub received_ms: u32,
+}
+
+/// Seconds in a world's day (`DAT_140c44f18`).
+const DAY: f32 = 86_400.0;
 
 /// The nav point arrow effects `FUN_1403aa0a0` chooses between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,7 +218,7 @@ pub const HINT_NONE: u32 = 10;
 
 impl Default for WorldState {
     fn default() -> Self {
-        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, city_direction_location: 0, interaction: (0, u32::from(END_INTERACTION)), pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None, portal_unit: 0 }
+        WorldState { difficulty: DIFFICULTY_NONE, prime_level: 0, forces_level_scaling: false, removal: None, nav_point_set: false, nav_point: ([0.0; 3], 0), gear_score: 0.0, attribute_points: 0, city_direction: 0, city_direction_location: 0, interaction: (0, u32::from(END_INTERACTION)), pvp_server: false, hint_arrow: (HINT_NONE, 0, 0), nav_arrow: None, portal_unit: 0, clock: None }
     }
 }
 
@@ -302,6 +320,22 @@ impl Units {
         w.difficulty = m.difficulty.into();
         w.prime_level = m.prime_level;
         w.forces_level_scaling = m.flags & 1 != 0;
+    }
+
+    /// 0x0845 ServerTimeOfDay (dispatcher case `0x1403ec841`).
+    pub(crate) fn server_time_of_day(&self, m: &ServerTimeOfDay) {
+        // A day of no length would give no time at all; it is taken as a real day.
+        let rate = if m.day_length_seconds == 0 { 1.0 } else { DAY / m.day_length_seconds as f32 };
+        let clock = WorldClock { base: m.game_seconds as f32, rate, received_ms: self.clock() };
+        self.world.borrow_mut().clock = Some(clock);
+    }
+
+    /// The world's time of day in seconds (world `+0x72c0`, which `FUN_1403e85d0` computes each frame), `None` before
+    /// the server has sent it. The client's own clock then runs from midnight at the rate of a real day.
+    pub fn time_of_day(&self) -> Option<f32> {
+        let clock = self.world.borrow().clock?;
+        let elapsed = self.clock().wrapping_sub(clock.received_ms) as f32 * clock.rate * 0.001;
+        Some((elapsed + clock.base) % DAY)
     }
 
     /// 0x01B2 PlayerPrimeLevels: the dispatcher sets the count to 0 and appends the entries (`FUN_1403705b0`).
@@ -412,6 +446,11 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
     let state = |lua: &Lua| units(lua).map(|u| u.world_state()).unwrap_or_default();
     t.set("GetWorldDifficulty", lua.create_function(move |lua, ()| Ok(state(lua).difficulty))?)?;
     t.set("GetWorldPrimeLevel", lua.create_function(move |lua, ()| Ok(state(lua).prime_level))?)?;
+    // 0x1406f8540. **PROVISIONAL**: 0 before 0x0845, where the client counts from when it made the world.
+    t.set(
+        "GetWorldTimeOfDay",
+        lua.create_function(|lua, ()| Ok(units(lua).and_then(|u| u.time_of_day()).unwrap_or(0.0)))?,
+    )?;
     // FUN_140708d50: the world id is a required integer (`FUN_140056d60`); 0 without the unit store.
     // FUN_1407089c0.
     t.set(

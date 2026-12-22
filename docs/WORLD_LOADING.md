@@ -283,7 +283,7 @@ What is ours, not the client's (**PROVISIONAL**):
   "Tile streaming"), not cell by cell; the far plane is the same distance, and
   no `_Low` terrain is drawn past it.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
-  server's `ServerTimeOfDay` is not read).
+  world's clock, `Units::time_of_day` from 0x0845, does not reach it yet).
 - Terrain shading: the four layer colour maps blended and tinted as below
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).
@@ -703,7 +703,7 @@ props' "has collision" answer.
    distance.
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
-   day from `ServerTimeOfDay`.
+   day from 0x0845 (`Units::time_of_day`).
 5. The loading screen's 3D model (`screenModelPath`) and the client's
    progress and tip textures.
 6. Collision: trace the unit side (the player's box, gravity, the

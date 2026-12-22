@@ -1,10 +1,11 @@
 //! Combat state around the casts: tagging, health limits, crowd control, threat and the local player's
 //! cooldowns. Each handler cites the client function or spec it mirrors (`spec/protocol/_COMBAT.md`).
 
+use openstar_rules::creature::effective_level;
 use openstar_wire::AnyMessage;
 
 use crate::cast::CombatEvent;
-use crate::unit::{CcEntry, Units};
+use crate::unit::{CcEntry, UnitState, Units};
 
 /// `CCStates.tbl` ids run 0..=27 (`0x140c38870`); the bindings refuse anything past them.
 pub const CC_STATES: u8 = 28;
@@ -30,6 +31,26 @@ impl Cooldown {
 }
 
 impl Units {
+    /// How hard the fight is, which the music goes by (`world + 0x7a10`): `None` while the controlled unit is out of
+    /// combat, else the greatest level differential ([`Self::level_differential`], 1 to 9) from the player to the
+    /// creatures fighting them, 0 for none. `FUN_140472f70` raises it with each creature's, so the caller keeps the
+    /// greatest until the fight is over.
+    pub fn combat_difficulty(&self) -> Option<u32> {
+        let units = self.units.borrow();
+        let controlled = self.controlled_unit()?;
+        let player = self.player().unwrap_or(controlled);
+        units.get(&controlled).filter(|unit| unit.in_combat)?;
+        let level = units.get(&player).map_or(0, |unit| effective_level(unit.level, unit.scaled_level));
+        // The kinds of `FUN_140472f70`'s switch that count.
+        let fighting = units.values().filter(|unit| {
+            matches!(unit.kind, 0 | 13 | 24 | 25) && unit.in_combat && [controlled, player].contains(&unit.target)
+        });
+        let differential = |unit: &UnitState| {
+            self.level_differential(level, effective_level(unit.level, unit.scaled_level))
+        };
+        Some(fighting.map(differential).max().unwrap_or(0))
+    }
+
     /// Takes the combat-state messages; false for any other.
     pub(crate) fn apply_combat_state(&self, msg: &AnyMessage) -> bool {
         match msg {

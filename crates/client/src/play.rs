@@ -25,6 +25,7 @@
 //!   the client's movement update (`FUN_1403a25c0`,
 //!   `spec/rules/key-bindings.md` §6.7), the turning and the camera
 //!   `spec/rules/camera.md` (`world_camera.rs`).
+//! - The units' spells, steps and cries sound from where they are ([`crate::unit_sound`]), heard from the camera.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -42,6 +43,7 @@ use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
+use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -412,6 +414,11 @@ pub struct WorldSession {
     missiles: crate::spell_missile::SpellMissiles,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
+    /// The units' sounds, and this frame's for the sound system.
+    sounds: UnitSounds,
+    audio: Option<UnitAudio>,
+    /// `WorldLayer.materialType` by id, what the units step on.
+    materials: HashMap<u32, u32>,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
@@ -611,6 +618,9 @@ impl WorldSession {
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            sounds: UnitSounds::new(fs_for_tables.clone()),
+            audio: None,
+            materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
@@ -626,6 +636,11 @@ impl WorldSession {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    /// Whether there is no server, and so no unit for the player.
+    pub fn is_offline(&self) -> bool {
+        self.offline
     }
 
     /// Where the player stands.
@@ -754,6 +769,12 @@ impl WorldSession {
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
+        match m {
+            // `FUN_1403dc950`: only the player hears the cry at them.
+            AnyMessage::PlayUnitVoiceSound(v) if Some(v.listener_unit_id) == self.unit => self.sounds.cry(v.source_unit_id, true),
+            AnyMessage::UnitAware(a) => self.sounds.cry(a.unit_id, false),
+            _ => {}
+        }
     }
 
     /// Take the in-world part of a network event.
@@ -767,6 +788,7 @@ impl WorldSession {
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.telegraphs.clear();
+                self.sounds.clear();
             }
             NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
                 self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
@@ -967,6 +989,20 @@ impl WorldSession {
                     scene.play_actions(&commands, player, bones);
                 }
             }
+            for sound in self.casts.take_sounds() {
+                let event_ms = match &sound {
+                    cast_anim::CastSound::Play(f) => {
+                        f.event.as_ref().map_or(0.0, |delay| scene.event_time(delay, player, f.seed))
+                    }
+                    cast_anim::CastSound::Stop { .. } => 0.0,
+                };
+                self.sounds.cast_sound(&sound, event_ms, player);
+            }
+            for (unit, event) in scene.take_model_events(player) {
+                let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
+                let ground = at.and_then(|at| self.material_at(at));
+                self.sounds.model_event(unit, event, ground);
+            }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
             let effects = self.casts.take_effects();
@@ -989,6 +1025,7 @@ impl WorldSession {
                 scene.set_effect_meshes(meshes);
             }
         }
+        self.hear_units(units);
         if self.loading {
             let (tiles, _) = self.streamer.queued();
             let ground = self.spawn_tiles.iter().all(|t| self.areas.contains_key(t));
@@ -1012,6 +1049,64 @@ impl WorldSession {
                 gfx.log_memory("with the world loaded");
             }
         }
+    }
+
+    /// This frame's sound of the units, for [`crate::sound::Sound::play_units`].
+    pub fn take_unit_audio(&mut self) -> Option<UnitAudio> {
+        self.audio.take()
+    }
+
+    /// Follow the units for their sounds: where they are, how they look, their health.
+    fn hear_units(&mut self, units: Option<&openstar_lua::Units>) {
+        use openstar_lua::openstar_rules::unit_sound::UnitLook;
+        use openstar_lua::openstar_rules::CombatUnit;
+        let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+        let health = |unit: u32| {
+            let state = units.and_then(|u| u.get(unit));
+            let most = state.as_ref().map_or(0, |s| s.max_health());
+            if most == 0 { -1.0 } else { (state.map_or(0, |s| s.health()) as f32 / most as f32).clamp(0.0, 1.0) }
+        };
+        let others = self.entities.positions().map(|(unit, at, _)| (unit, at));
+        let here: Vec<UnitHere> = player
+            .map(|unit| (unit, self.position))
+            .into_iter()
+            .chain(others)
+            .map(|(unit, at)| UnitHere { unit, at: at.to_array(), health: health(unit) })
+            .collect();
+        let creatures: HashMap<u32, u32> = self.entities.positions().map(|(unit, _, creature)| (unit, creature)).collect();
+        let entities = &self.entities;
+        let look = |unit: u32| {
+            let [weapon, chest] = entities.worn(unit, [crate::costume::WEAPON_PRIMARY, crate::costume::ARMOR_CHEST]);
+            let state = units.and_then(|u| u.get(unit));
+            // **PROVISIONAL**: an offline world's player, with no unit, is taken for a human male.
+            let (race, sex) = state.map_or((1, 0), |s| (s.race, s.sex));
+            UnitLook { creature: creatures.get(&unit).copied().unwrap_or(0), race, sex, weapon, chest }
+        };
+        let camera = self.camera();
+        let listener = openstar_audio::Listener {
+            camera: camera.eye.to_array(),
+            front: camera.forward.to_array(),
+            top: camera.up.to_array(),
+            unit: player.map(|_| self.position.to_array()),
+        };
+        self.sounds.tick(&here, look);
+        let places = here.iter().map(|h| (h.unit, h.at)).collect();
+        let missiles = self.missiles.sound_places(camera.eye);
+        let mut commands = self.sounds.take();
+        commands.extend(self.missiles.take_sounds());
+        self.audio = Some(UnitAudio { listener, places, missiles, commands });
+    }
+
+    /// The `materialType` of the ground at `at`, the heaviest of its layers but those of none; `None` off the
+    /// terrain, more than half a metre above or below it.
+    fn material_at(&self, at: Vec3) -> Option<u32> {
+        let tile = area::tile_at(at.x, at.z)?;
+        if (self.height_at(at.x, at.z)? - at.y).abs() > 0.5 {
+            return None;
+        }
+        let layers = world::ground_at(self.areas.get(&tile)?, tile, at.x, at.z)?;
+        let material = |layer: u32| self.materials.get(&layer).copied().unwrap_or(0);
+        layers.into_iter().filter(|&(layer, _)| material(layer) != 0).max_by_key(|&(_, weight)| weight).map(|(l, _)| material(l))
     }
 
     fn stream(&mut self, gfx: &mut GfxContext) {

@@ -656,7 +656,7 @@ The unbuilt natives the stock addons name most often.
 | [x] | `GetGameTime` | `FUN_1406f74f0` | 24 | ChatLog, FloatText, LootNotificationWindow, MiniMap, NCCB |
 | [x] | `GetLocalTime` | `FUN_1406f7920` | 2 | ChatLog, MiniMap |
 | [x] | `GetServerTime` | `FUN_1406f78b0` | 3 | ChatLog, MiniMap |
-| [ ] | `GetWorldTimeOfDay` | `FUN_1406f8540` |  |  |
+| [x] | `GetWorldTimeOfDay` | `FUN_1406f8540` |  |  |
 | [x] | `GetTickCount` | `FUN_1406f79b0` | 7 | GalacticArchive, Mail, Nameplates |
 | [x] | `GetPlayerCurrency` | `FUN_1406f7b60` | 91 | AbilityAMPs, AbilityVendor, CharacterCustomization, Costumes, Crafting, CraftingGrid, +17 |
 | [x] | `GetMoneyTradeLimit` | `FUN_1406f7d60` | 5 | GuildBank, Mail, Trading |

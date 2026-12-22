@@ -171,6 +171,14 @@ pub(super) struct Actions {
 }
 
 impl Actions {
+    /// [`Animator::plays`] of the channels.
+    pub(super) fn plays(&self) -> impl Iterator<Item = (Clip, f32, f32)> + '_ {
+        self.channels.iter().flat_map(|c| {
+            let until = c.layers.iter().skip(1).map(|l| l.since).chain([f32::INFINITY]);
+            c.layers.iter().zip(until).filter_map(|(l, until)| Some((l.clip?.0, l.since, until)))
+        })
+    }
+
     fn showing(&self) -> bool {
         self.channels.iter().any(|c| !c.layers.is_empty())
     }
@@ -672,6 +680,29 @@ mod tests {
         assert_eq!(at(&mut a, 251.0), [40.0; 3]);
         at(&mut a, 360.0);
         assert_eq!(at(&mut a, 600.0), [0.0; 3]);
+    }
+
+    #[test]
+    fn events_are_heard_once_each_time() {
+        let mut a = figure();
+        // Standing (0..1000) has one at 400, running (1001..2000) one at its start, the swing one 100 ms in.
+        a.events = [(400, 29), (1001, 30), (3301, 2)].map(|(time_ms, event)| ModelEvent { time_ms, event }).to_vec();
+        let hear = |a: &mut Animator, from, to| {
+            let mut heard = Vec::new();
+            a.advance_hearing(from, to, |e| heard.push(e));
+            heard
+        };
+        assert_eq!(hear(&mut a, 0.0, 400.0), [0u32; 0]);
+        assert_eq!(hear(&mut a, 400.0, 410.0), [29]);
+        assert_eq!(hear(&mut a, 410.0, 1400.0), [0u32; 0]);
+        assert_eq!(hear(&mut a, 1400.0, 1500.0), [29]);
+        // A change of sequence: the one before is heard up to it, the new one from its start.
+        a.start_sequence(152, 2410.0, Some(50.0));
+        assert_eq!(hear(&mut a, 2390.0, 2420.0), [29, 30]);
+        // An action's are heard over the legs'.
+        a.start_action(&play(5, [SWING, 0, 0], Some(0.0), 1), 0.0, 2420.0, &table());
+        assert_eq!(hear(&mut a, 2420.0, 2430.0), [0u32; 0]);
+        assert_eq!(hear(&mut a, 2430.0, 2600.0), [2]);
     }
 
     #[test]

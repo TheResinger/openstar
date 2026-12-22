@@ -283,3 +283,36 @@ fn the_players_stun_time_is_its_first_stun_effects_timer() {
     units.set_clock(9000);
     assert_eq!(units.stun_time_remaining_ms(), 0);
 }
+
+#[test]
+fn a_fight_is_as_hard_as_the_highest_creature_on_the_player() {
+    use openstar_lua::quest_log::{LevelDifferentialRow, QuestData};
+
+    let row = |id: u32| LevelDifferentialRow { id, value: id as i32 - 5, quest_xp: 1.0 };
+    let quests = QuestData { level_differentials: (1..=9).map(row).collect(), ..Default::default() };
+    let units = Units::new(Formulas::from_rows([])).with_quest_data(quests);
+    for (id, level) in [(PLAYER, 10), (MOB, 10), (OTHER, 12), (BOSS, 50)] {
+        units.apply(&register(id, 50));
+        units.update(id, |u| u.level = level);
+    }
+    units.update(PLAYER, |u| u.kind = 20);
+    units.set_player(Some(PLAYER));
+    let fight = |unit, target| units.update(unit, |u| (u.in_combat, u.target) = (true, target));
+
+    fight(MOB, PLAYER);
+    assert_eq!(units.combat_difficulty(), None, "the player is not in combat");
+    units.update(PLAYER, |u| u.in_combat = true);
+    assert_eq!(units.combat_difficulty(), Some(5));
+    // What fights somebody else does not count, nor what only targets the player.
+    fight(BOSS, MOB);
+    units.update(OTHER, |u| u.target = PLAYER);
+    assert_eq!(units.combat_difficulty(), Some(5));
+    fight(OTHER, PLAYER);
+    assert_eq!(units.combat_difficulty(), Some(7));
+    fight(BOSS, PLAYER);
+    assert_eq!(units.combat_difficulty(), Some(9), "clamped to the table");
+    for unit in [MOB, OTHER, BOSS] {
+        units.update(unit, |u| u.target = 0);
+    }
+    assert_eq!(units.combat_difficulty(), Some(0));
+}

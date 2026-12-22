@@ -69,6 +69,8 @@ client_functions:
 
 # Spell animations
 
+The same rows play the effects' sounds, of every `visualType`: `spec/rules/audio.md` §8.3.
+
 How a cast makes units play model sequences. The tables' lookup tree is in
 [spell-visuals-and-beams.md](spell-visuals-and-beams.md) §2.1; this covers `VisualEffect.visualType` 0, a sequence
 played on the unit itself, and 5, an effect model held at one of the unit's attachment points (§5).

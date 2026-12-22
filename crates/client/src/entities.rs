@@ -438,8 +438,8 @@ impl CostumeWorker {
 /// The units to draw, kept in step with the server's messages.
 pub struct Entities {
     player: Option<u32>,
-    /// The display of the weapon the player holds, 0 for none (the player is drawn by the world session).
-    player_weapon: u32,
+    /// The displays the player wears by item slot (the player is drawn by the world session).
+    player_items: HashMap<u16, u32>,
     /// The sequence the player died with, `None` while alive.
     player_death: Option<u16>,
     units: HashMap<u32, Entity>,
@@ -465,7 +465,7 @@ impl Entities {
         }
         Entities {
             player: None,
-            player_weapon: 0,
+            player_items: HashMap::new(),
             player_death: None,
             units: HashMap::new(),
             tables: None,
@@ -481,7 +481,7 @@ impl Entities {
     pub fn with_tables(tables: DisplayTables) -> Entities {
         Entities {
             player: None,
-            player_weapon: 0,
+            player_items: HashMap::new(),
             player_death: None,
             units: HashMap::new(),
             tables: Some(tables),
@@ -532,7 +532,7 @@ impl Entities {
             NetEvent::PlayerUnit(u) => {
                 self.player = Some(*u);
                 if let Some(e) = self.units.remove(u) {
-                    self.player_weapon = e.visuals.get(&costume::WEAPON_PRIMARY).map_or(0, |v| v.display);
+                    self.player_items = e.visuals.values().map(|v| (v.slot, v.display)).collect();
                     self.player_death = e.death;
                 }
             }
@@ -570,15 +570,15 @@ impl Entities {
     fn on_message(&mut self, m: &AnyMessage) {
         match m {
             AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) == self.player => {
-                self.player_weapon = 0;
-                self.arm_player(r.entries_b8.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
+                self.player_items.clear();
+                self.dress_player(r.entries_b8.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
             }
             AnyMessage::UnitModelUpdate(u) if Some(u.unit_id) == self.player => {
-                self.player_weapon = 0;
-                self.arm_player(u.visuals.iter().map(|v| (v.unknown_0 as u16, v.unknown_4 as u32)));
+                self.player_items.clear();
+                self.dress_player(u.visuals.iter().map(|v| (v.unknown_0 as u16, v.unknown_4 as u32)));
             }
             AnyMessage::UnitItemVisuals(u) if Some(u.unit_id) == self.player => {
-                self.arm_player(u.visuals.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
+                self.dress_player(u.visuals.iter().map(|v| (v.value_0 as u16, v.value_1 as u32)));
             }
             AnyMessage::RegisterWorldUnit(r) => {
                 let (race, sex) = match &r.kind_body_08 {
@@ -641,24 +641,33 @@ impl Entities {
         }
     }
 
-    /// Take the weapon from the player's (slot, display) visuals, if they name one.
-    fn arm_player(&mut self, visuals: impl Iterator<Item = (u16, u32)>) {
-        for (_, display) in visuals.filter(|&(slot, _)| slot == costume::WEAPON_PRIMARY) {
-            self.player_weapon = display;
+    /// Put the player's (slot, display) visuals on.
+    fn dress_player(&mut self, visuals: impl Iterator<Item = (u16, u32)>) {
+        self.player_items.extend(visuals);
+    }
+
+    /// The displays `unit` wears in `slots`, 0 for none.
+    pub fn worn<const N: usize>(&self, unit: u32, slots: [u16; N]) -> [u32; N] {
+        if Some(unit) == self.player {
+            return slots.map(|slot| self.player_items.get(&slot).copied().unwrap_or(0));
         }
+        let (Some(tables), Some(e)) = (&self.tables, self.units.get(&unit)) else { return [0; N] };
+        let dressed = tables.appearance(e).map(|(a, _)| a.visuals).unwrap_or_default();
+        slots.map(|slot| {
+            let worn = dressed.iter().find(|v| v.slot == slot).copied();
+            worn.or_else(|| e.visuals.get(&slot).copied()).map_or(0, |v| v.display)
+        })
+    }
+
+    /// Where every unit but the player is, with its creature (0 for a player).
+    pub fn positions(&self) -> impl Iterator<Item = (u32, Vec3, u32)> + '_ {
+        self.units.iter().filter_map(|(&unit, e)| Some((unit, e.position?, e.creature_id)))
     }
 
     /// The weapon class `unit` holds ([`costume::weapon_class`]), 0 for none.
     pub fn weapon_class(&self, unit: u32) -> u32 {
         let Some(tables) = &self.tables else { return 0 };
-        let display = if Some(unit) == self.player {
-            self.player_weapon
-        } else {
-            let Some(e) = self.units.get(&unit) else { return 0 };
-            let visuals = tables.appearance(e).map(|(a, _)| a.visuals);
-            let weapon = visuals.and_then(|v| v.into_iter().find(|v| v.slot == costume::WEAPON_PRIMARY));
-            weapon.or_else(|| e.visuals.get(&costume::WEAPON_PRIMARY).copied()).map_or(0, |v| v.display)
-        };
+        let [display] = self.worn(unit, [costume::WEAPON_PRIMARY]);
         tables.item_types.get(&display).map_or(0, |&kind| costume::weapon_class(kind))
     }
 

@@ -252,6 +252,7 @@ impl Units {
             // 0x0171 (dispatcher 0x1403ef129): `world + 0x674c` / `+ 0x6750`.
             AnyMessage::PlayerPhaseMasks(m) => self.phase_masks.set((m.player_phase_mask, m.visible_phase_mask)),
             AnyMessage::WorldSettings(m) => self.world_settings(m),
+            AnyMessage::ServerTimeOfDay(m) => self.server_time_of_day(m),
             AnyMessage::PlayerPrimeLevels(m) => self.set_prime_levels(m),
             AnyMessage::StanceChanged(m) => self.stance_changed(m.stance_index),
             AnyMessage::PendingWorldRemovalWarning(m) => self.pending_world_removal(m),

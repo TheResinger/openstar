@@ -4,6 +4,7 @@
 //! here they are fitted to each unit (its weapon, the attacker's side), and [`crate::scene::Scene::play_actions`]
 //! plays them. The effect models it holds at the units' attachment points go to [`crate::spell_fx`], and the
 //! missiles it launches ([`openstar_rules::missile`]) to [`crate::spell_missile`].
+//! The effects' sounds go with them ([`CastSound`]), which [`crate::unit_sound`] plays; the missiles sound as they fly.
 //!
 //! `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over in an offline world.
 //!
@@ -17,7 +18,7 @@ use std::time::Instant;
 
 use glam::Vec3;
 use openstar_lua::openstar_rules::spell_visual::{
-    self, BonePriorities, HitTarget, ModelPlay, SequencePlay, SequenceRemap, SpellVisualTables, SpellVisuals,
+    self, BonePriorities, HitTarget, ModelPlay, SequencePlay, SequenceRemap, SoundPlay, SpellVisualTables, SpellVisuals,
     VisualCast, VisualPlay,
 };
 use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, SpellMissiles};
@@ -96,7 +97,7 @@ impl Tables {
         tables.missiles = table(fs, CLIENT_MISSILE)
             .and_then(|rows| SpellMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missiles: {e}")).ok())
             .unwrap_or_default();
-        log::info!("spell animations: {} spells play a sequence or a model, {} launch missiles, read in {:.1?}",
+        log::info!("spell animations: {} spells play a sequence, a model or a sound, {} launch missiles, read in {:.1?}",
             tables.visuals.len(), tables.missiles.len(), started.elapsed());
         Some(tables)
     }
@@ -124,6 +125,25 @@ struct Live {
     seed: u16,
     /// The cast's phase (`cast + 0x1b0`): the last `0x07F4.phase`, −1 before any.
     phase: i32,
+}
+
+/// What a cast does to the sounds of its units.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CastSound {
+    Play(Box<FittedSound>),
+    /// Ends what it plays until it is stopped.
+    Stop { cast: u32 },
+}
+
+/// The sounds of one of a cast's effects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FittedSound {
+    pub cast: u32,
+    pub caster: u32,
+    pub play: SoundPlay,
+    /// The model event it waits for.
+    pub event: Option<EventDelay>,
+    pub seed: u16,
 }
 
 /// The demo: whether its cast has gone off yet, and when its next step is due.
@@ -160,6 +180,7 @@ pub struct CastAnimations {
     pending: Option<Receiver<Option<Tables>>>,
     casts: HashMap<u32, Live>,
     commands: Vec<ActionCommand>,
+    sounds: Vec<CastSound>,
     effects: Vec<EffectCommand>,
     missiles: Vec<MissileCommand>,
     demo: Demo,
@@ -193,6 +214,7 @@ impl CastAnimations {
             pending,
             casts: HashMap::new(),
             commands: Vec::new(),
+            sounds: Vec::new(),
             effects: Vec::new(),
             missiles: Vec::new(),
             demo: Demo { going: false, at: Instant::now(), step: None },
@@ -203,6 +225,7 @@ impl CastAnimations {
     pub fn clear(&mut self) {
         self.casts.clear();
         self.commands.clear();
+        self.sounds.clear();
         self.effects.clear();
         self.missiles.clear();
     }
@@ -226,7 +249,7 @@ impl CastAnimations {
             // `FUN_14045ec90` ends the casts of a unit that dies.
             AnyMessage::UnitHealth(h) => self.unit_changed(h.unit_id, units),
             AnyMessage::UnitDeathState(d) => self.unit_changed(d.unit_id, units),
-            AnyMessage::UnitDestroy(d) => self.casts.retain(|_, c| c.cast.caster != d.unit_id),
+            AnyMessage::UnitDestroy(d) => self.finish_all_of(d.unit_id),
             _ => {}
         }
     }
@@ -255,7 +278,7 @@ impl CastAnimations {
         let plays = t.visuals.start(&spell, &cast);
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
-        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects);
+        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
         t.launch(casting_id, &live, CastStage::Start, &[], stage, &mut self.missiles);
     }
 
@@ -266,27 +289,33 @@ impl CastAnimations {
         let live = *live;
         if SpellVisuals::go_ends_loops(&live.spell) {
             self.commands.push(ActionCommand::Stop { cast: casting_id });
+            self.sounds.push(CastSound::Stop { cast: casting_id });
         }
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
-        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects);
+        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
         let units: Vec<u32> = targets.iter().map(|t| t.unit).collect();
         t.launch(casting_id, &live, CastStage::Go, &units, stage, &mut self.missiles);
     }
 
     fn unit_changed(&mut self, unit: u32, units: &Units) {
         if units.get(unit).is_some_and(|u| u.dead) {
-            let of_unit = self.casts.iter().filter(|(_, c)| c.cast.caster == unit);
-            for casting_id in of_unit.map(|(&id, _)| id).collect::<Vec<_>>() {
-                self.finish(casting_id);
-            }
+            self.finish_all_of(unit);
+        }
+    }
+
+    fn finish_all_of(&mut self, caster: u32) {
+        let of_unit = self.casts.iter().filter(|(_, c)| c.cast.caster == caster);
+        for casting_id in of_unit.map(|(&id, _)| id).collect::<Vec<_>>() {
+            self.finish(casting_id);
         }
     }
 
     fn finish(&mut self, casting_id: u32) {
         if self.casts.remove(&casting_id).is_some() {
             self.commands.push(ActionCommand::Stop { cast: casting_id });
+            self.sounds.push(CastSound::Stop { cast: casting_id });
             self.effects.push(EffectCommand::Stop { cast: casting_id });
             self.missiles.push(MissileCommand::End { cast: casting_id });
         }
@@ -323,6 +352,11 @@ impl CastAnimations {
         Some((commands, &self.tables.as_ref()?.bones))
     }
 
+    /// The sounds to play this frame, in order.
+    pub fn take_sounds(&mut self) -> Vec<CastSound> {
+        std::mem::take(&mut self.sounds)
+    }
+
     /// What the demo cast just did, once.
     pub fn take_demo_step(&mut self) -> Option<DemoStep> {
         self.demo.step.take()
@@ -355,12 +389,16 @@ impl Tables {
         live: &Live,
         plays: Vec<VisualPlay>,
         stage: &dyn Stage,
-        commands: &mut Vec<ActionCommand>,
-        effects: &mut Vec<EffectCommand>,
+        (commands, effects, sounds): (&mut Vec<ActionCommand>, &mut Vec<EffectCommand>, &mut Vec<CastSound>),
     ) {
         for play in plays {
             match play {
                 VisualPlay::Sequence(p) => commands.push(self.fit(casting_id, live, &p, stage)),
+                VisualPlay::Sound(play) => {
+                    let event = self.event_delay(live, play.event, stage);
+                    let fitted = FittedSound { cast: casting_id, caster: live.cast.caster, play, event, seed: live.seed };
+                    sounds.push(CastSound::Play(Box::new(fitted)));
+                }
                 VisualPlay::Model(play) => {
                     let event = self.event_delay(live, play.event, stage);
                     effects.push(EffectCommand::Play { cast: casting_id, play, event, seed: live.seed });

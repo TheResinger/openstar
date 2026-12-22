@@ -102,6 +102,9 @@ pub(super) struct WorldView {
     held: HashMap<String, HeldSet>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
+    /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
+    updated_ms: f32,
+    events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
     /// The spell effect models' own meshes, by model path: their index in `meshes` (`None`: failed).
@@ -447,6 +450,8 @@ impl Scene {
             creatures: HashMap::new(),
             held: HashMap::new(),
             poses: HashMap::new(),
+            updated_ms: 0.0,
+            events: Vec::new(),
             retired: Vec::new(),
             effect_models: HashMap::new(),
             effect_poses: HashMap::new(),
@@ -725,6 +730,20 @@ impl Scene {
         if let Some(w) = self.world.as_mut().filter(|w| w.bones.is_none()) {
             w.bones = Some(table.clone());
         }
+    }
+
+    /// How long after its caster's sequence starts the model event `delay` waits for comes, in ms, 0 when it never does.
+    pub fn event_time(&self, delay: &EventDelay, player: Option<u32>, seed: u16) -> f32 {
+        self.world.as_ref().map_or(0.0, |w| w.event_time(self.character.as_ref(), player, delay, seed))
+    }
+
+    /// The model events the sequences of the world's units and of `player`, the shown character, came to since the
+    /// last call: (unit, `ModelEvent` id).
+    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, u32)> {
+        let mut events = self.world.as_mut().map(|w| std::mem::take(&mut w.events)).unwrap_or_default();
+        let own = std::mem::take(&mut self.character_events);
+        events.extend(player.into_iter().flat_map(|unit| own.iter().map(move |&event| (unit, event))));
+        events
     }
 
     /// Play or end what spells do to the units' poses, `player` being the shown character. A unit not drawn plays
@@ -1286,6 +1305,19 @@ impl WorldView {
         Frame { camera, items, ground, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
+    /// [`Scene::event_time`], `character` being the player's.
+    fn event_time(&self, character: Option<&Character>, player: Option<u32>, delay: &EventDelay, seed: u16) -> f32 {
+        let animator = if Some(delay.unit) == player {
+            character.and_then(|c| c.animator.as_ref())
+        } else {
+            self.poses.get(&delay.unit).and_then(|pose| {
+                let figure = self.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+                figure.or_else(|| self.creatures.get(&pose.key))
+            })
+        };
+        animator.and_then(|a| a.event_time(&delay.sequences, delay.event, seed)).unwrap_or(0.0)
+    }
+
     /// Advance animated props and sky models (see [`Scene::update`]).
     pub(super) fn update(&mut self, elapsed_ms: f32, slot: usize) {
         let (eye, view) = (self.camera.eye, self.camera.view());
@@ -1325,7 +1357,8 @@ impl WorldView {
         }
         // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
         // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
-        for pose in self.poses.values_mut() {
+        let from_ms = std::mem::replace(&mut self.updated_ms, elapsed_ms);
+        for (&unit, pose) in &mut self.poses {
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
                 None => {
@@ -1355,7 +1388,7 @@ impl WorldView {
             if !dead {
                 pose.was_dead = Some(false);
             }
-            anim.advance(elapsed_ms);
+            anim.advance_hearing(from_ms, elapsed_ms, |event| self.events.push((unit, event)));
             let mut body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);
             if anim.full_matrices {

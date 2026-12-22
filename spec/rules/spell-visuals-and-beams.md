@@ -421,7 +421,7 @@ Traced 2026-12-21 from build 16042. Sequence ids are named from `ModelSequence.t
 | `0xd0` / `0xd4` | `scale` / `endScale` | §6.7 |
 | `0xd8` | `phaseFlags` | `0xFFFFFFFF` = any phase, else bit `cast+0x1b0` (the `0x07F4.phase` bit) must be set |
 | `0xdc` | `telegraphDamageIdAttach` | row flag `0x1000` |
-| `0xe0`..`0xec` | `soundEventIdBirth/LoopStart/LoopStop/Death` | sound (not traced) |
+| `0xe0`..`0xec` | `soundEventIdBirth/LoopStart/LoopStop/Death` | its sounds ([audio.md](audio.md) §8.7) |
 | `0xf0` / `0xf4` | `beamDiffuseColor` / `missileDiffuseColor` | ARGB; the beam's and projectile's tint |
 
 The spell's rows come from `Spell4.spell4ClientMissileId00..05` (row offset `0x144`). `FUN_140568540`, which

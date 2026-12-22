@@ -3,20 +3,20 @@
     "generated_at": "2026-12-13",
     "total_opcodes": 1135,
     "registry_opcodes": 1132,
-    "reversed_total": 953,
+    "reversed_total": 954,
     "reversed_pct": 84.0,
     "status_counts": {
-      "unreversed": 182,
-      "derived": 688,
+      "unreversed": 181,
+      "derived": 689,
       "verified": 260,
       "partial": 1,
       "complete": 4
     },
     "zero_unknown_fields": 860,
-    "with_unknown_fields": 93,
-    "unreversed_total": 182,
+    "with_unknown_fields": 94,
+    "unreversed_total": 181,
     "unreversed_with_world_or_lua_leads": 83,
-    "unreversed_other": 99,
+    "unreversed_other": 98,
     "topic_docs_count": 20,
     "rules_docs_count": 33,
     "lua_bindings": {
@@ -22574,11 +22574,11 @@
     {
       "opcode": 2117,
       "opcode_hex": "0x0845",
-      "spec_name": "",
+      "spec_name": "ServerTimeOfDay",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
-      "unknown_fields": 0,
+      "spec_status": "derived",
+      "date": "2026-12-20",
+      "unknown_fields": 1,
       "struct_size": 12,
       "size_fn": "",
       "write_fn": "",
@@ -22586,11 +22586,11 @@
       "world_handlers": [],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0845-ServerTimeOfDay.md",
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
       ],
-      "provenance_next_step": "Decompile read=FUN_140080bf0"
+      "provenance_next_step": "Resolve 1 unproven/unknown field(s) via 0x1403ec841"
     },
     {
       "opcode": 2118,

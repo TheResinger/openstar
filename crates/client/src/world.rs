@@ -393,6 +393,30 @@ fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
         .collect()
 }
 
+/// `WorldLayer.materialType` by id: what each ground layer is made of.
+pub fn layer_materials(fs: &FileSystem) -> HashMap<u32, u32> {
+    let tbl = fs.read("ClientData://DB/WorldLayer.tbl").ok().and_then(|b| Tbl::parse(&b).ok());
+    let columns = tbl.as_ref().and_then(|t| Some((t.field_index("ID")?, t.field_index("materialType")?)));
+    let (Some(tbl), Some((id, material))) = (tbl, columns) else { return HashMap::new() };
+    (0..tbl.record_count()).map(|r| (tbl.get_uint(r, id), tbl.get_uint(r, material))).collect()
+}
+
+/// The `WorldLayer` ids of the ground at `(x, z)` with how much of it each covers, 0 to 255.
+pub fn ground_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<[(u32, u8); 4]> {
+    let (x, z) = (x - area::tile_origin(tile.0), z - area::tile_origin(tile.1));
+    let cell = area.cell((x / area::CELL_SIZE) as usize, (z / area::CELL_SIZE) as usize)?;
+    let layers = cell.layers?;
+    let Some(blend) = &cell.blend_map else { return Some([(layers[0], 255), (0, 0), (0, 0), (0, 0)]) };
+    // The 4 × 4 block of texels the point is in ([`tile_maps`]).
+    let texel = |c: f32| (c.rem_euclid(area::CELL_SIZE) / area::CELL_SIZE * (area::CELL_MAP_USED - 1) as f32).round() as usize;
+    let (u, v) = (texel(x), texel(z));
+    let block = (v / 4 * (area::CELL_MAP_SIDE / 4) + u / 4) * 8;
+    let texels = openstar_vfs::tex::decode_blocks(blend.get(block..block + 8)?, 4, 4, 13);
+    let [r, g, b] = std::array::from_fn(|i| texels[(v % 4 * 4 + u % 4) * 4 + i]);
+    let rest = 255u8.saturating_sub(r).saturating_sub(g).saturating_sub(b);
+    Some([(layers[0], r), (layers[1], g), (layers[2], b), (layers[3], rest)])
+}
+
 /// Decode a ground layer's colour map and build its mips (2 × 2 box filter).
 fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer {
     let meters_per_tile = row.map_or(0.0, |r| r.meters_per_tile);
@@ -995,6 +1019,25 @@ mod tests {
         assert_eq!(texel(&maps.blend, 2 * 68 + 67, 68 + 67), [255, 0, 0, 255]);
         assert_eq!(texel(&maps.blend, 2 * 68 - 1, 68), [0, 0, 0, 0]);
         assert_eq!(texel(&maps.colour, 0, 0), NEUTRAL_COLOUR);
+    }
+
+    #[test]
+    fn the_ground_is_made_of_its_layers() {
+        let mut c = cell(2, 1, |_, _| 0.0);
+        let mut area = Area { props: Vec::new(), cells: vec![c.clone()] };
+        // Tile (64, 64) starts at 0, 0.
+        assert_eq!(ground_at(&area, (64, 64), 70.0, 40.0), None);
+        c.layers = Some([5, 6, 7, 8]);
+        area.cells[0] = c.clone();
+        assert_eq!(ground_at(&area, (64, 64), 70.0, 40.0).unwrap()[0], (5, 255));
+        // Red, but for the block of texels 12 to 15 across and 16 to 19 down: that one is green.
+        let (red, green) = ([0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0], [0xE0, 0x07, 0xE0, 0x07, 0, 0, 0, 0]);
+        let mut blocks = red.repeat(17 * 17);
+        blocks[(4 * 17 + 3) * 8..][..8].copy_from_slice(&green);
+        c.blend_map = Some(blocks.into());
+        area.cells[0] = c;
+        assert_eq!(ground_at(&area, (64, 64), 70.0, 33.0).unwrap(), [(5, 255), (6, 0), (7, 0), (8, 0)]);
+        assert_eq!(ground_at(&area, (64, 64), 64.0 + 6.5, 32.0 + 8.5).unwrap(), [(5, 0), (6, 255), (7, 0), (8, 0)]);
     }
 
     /// Neighbouring cells share their edge texels, so with the maps the right
