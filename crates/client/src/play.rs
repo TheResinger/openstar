@@ -928,6 +928,7 @@ impl WorldSession {
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
                 self.entities.set_ready(|unit| ready(units, unit, scene.unit_ready(unit, player)));
+                self.entities.set_player_position(self.position);
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|p| {
