@@ -40,8 +40,6 @@ const EMITTER_LINGER_MS: f32 = 5000.0;
 pub enum Anchor {
     /// A unit, at its attachment point (`modelAttachmentIdCaster` / `...Target`), else where it stands.
     Unit(u32),
-    /// A fixed point.
-    Point(Vec3),
     /// Flag 0x400's point ahead of a unit, and the direction the missile flies in: along the ground the unit
     /// stands on (`FUN_14061a840`). The missile flies from where it starts in that direction, as far as the point
     /// is from there (`FUN_140621c30`).
@@ -483,7 +481,7 @@ impl Missile {
     /// Where one end is: a unit's point `attachment` (on the item model of `item`), else where it stands.
     fn end(units: &impl FxUnits, anchor: Anchor, attachment: u16, item: (u16, u8)) -> Option<Vec3> {
         match anchor {
-            Anchor::Point(p) | Anchor::Along(p, _) => Some(p),
+            Anchor::Along(p, _) => Some(p),
             Anchor::Unit(u) => {
                 let point = units.attachment(u, attachment, item).map(|m| m.w_axis.truncate());
                 point.or_else(|| units.position(u))
@@ -834,7 +832,7 @@ impl Missile {
             let event = self.row.sounds.death;
             self.sounds.push(match self.to {
                 Anchor::Unit(unit) => UnitSoundCommand::Post { unit, event, culled: false },
-                Anchor::Point(_) | Anchor::Along(..) => UnitSoundCommand::MissilePost { missile: self.emitter(), event },
+                Anchor::Along(..) => UnitSoundCommand::MissilePost { missile: self.emitter(), event },
             });
         }
         // A beam stays until its time is up or its cast ends (§6.10).
@@ -874,11 +872,11 @@ impl Missile {
     }
 }
 
-/// A unit's point `id` in the world, `None` for a fixed point or one not drawn.
+/// A unit's point `id` in the world, `None` for a point ahead of a unit or one not drawn.
 fn units_point(units: &impl FxUnits, anchor: Anchor, id: u16) -> Option<Mat4> {
     match anchor {
         Anchor::Unit(u) => units.attachment(u, id, (0, 0)),
-        Anchor::Point(_) | Anchor::Along(..) => None,
+        Anchor::Along(..) => None,
     }
 }
 
