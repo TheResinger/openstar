@@ -135,7 +135,8 @@ cargo run -p openstar-vfs  --example m3_lut -- <Patch dir> <vfs path>
 ```
 
 Dependencies and `openstar-vfs` are built at `opt-level = 3` even in dev builds
-(LZMA + DCT decoding is ~10x slower otherwise). Don't remove that profile override.
+(LZMA + DCT decoding is ~10x slower otherwise), and our own crates at `opt-level = 1` (an unoptimised client
+runs at about half the frame rate). Don't remove those profile overrides.
 
 ### Configuration and game data
 
