@@ -80,6 +80,9 @@ pub(super) struct WorldView {
     /// The placement each skinned mesh's billboard bones face from (see
     /// [`WorldView::update`]); `None` after props or models change.
     placements: Option<HashMap<usize, Mat4>>,
+    /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
+    /// a frame does not look each prop's model up by its path.
+    prop_list: Vec<(usize, Mat4)>,
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
@@ -449,6 +452,7 @@ impl Scene {
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
             placements: None,
+            prop_list: Vec::new(),
             sky_id: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
@@ -1304,17 +1308,22 @@ impl WorldView {
             }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
         }
-        for prop in self.props.values() {
-            let Some(&Some(i)) = self.models.get(&prop.path) else { continue };
+        // The list `update` made; before the first update after a change, the props themselves.
+        let listed = self.placements.is_some();
+        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(&prop.path) {
+            Some(&Some(i)) => Some((i, prop.world)),
+            _ => None,
+        });
+        for (i, world) in self.prop_list.iter().copied().filter(|_| listed).chain(looked_up) {
             let pm = &self.meshes[i];
-            let scale = prop.world.x_axis.truncate().length();
-            let center = prop.world.transform_point3(pm.center);
+            let scale = world.x_axis.truncate().length();
+            let center = world.transform_point3(pm.center);
             let radius = pm.radius * scale;
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             seen[i] = true;
-            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
+            items.push((&pm.mesh, world, vk::CullModeFlags::NONE, None));
         }
         let ground = ground_start..items.len();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
@@ -1433,12 +1442,14 @@ impl WorldView {
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
-        let (props, models) = (&self.props, &self.models);
+        let (props, models, prop_list) = (&self.props, &self.models, &mut self.prop_list);
         let placement = self.placements.get_or_insert_with(|| {
             let mut placement = HashMap::new();
+            prop_list.clear();
             for prop in props.values() {
                 if let Some(&Some(i)) = models.get(&prop.path) {
                     placement.entry(i).or_insert(prop.world);
+                    prop_list.push((i, prop.world));
                 }
             }
             placement

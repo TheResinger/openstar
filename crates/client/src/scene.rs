@@ -993,7 +993,7 @@ struct Character {
     animator: Option<Animator>,
     /// The body's bones, kept so attachments can be driven even when the body
     /// has no animator (posed at bind).
-    body_bones: Vec<Bone>,
+    body_bones: Arc<Vec<Bone>>,
     /// Costume pieces riding the body skeleton (face, eyes, hair, …).
     attachments: Vec<Attachment>,
     /// The composited skin atlas texture, bound by the body and every piece. Owned
@@ -1156,7 +1156,7 @@ struct PlacedProp {
 
 /// Loops a skinned prop's sequence: `prop_pose(t) · inverse_bind` per bone.
 struct PropAnimator {
-    bones: Vec<Bone>,
+    bones: Arc<Vec<Bone>>,
     inverse_bind: Vec<Mat4>,
     start_ms: f32,
     length_ms: f32,
@@ -3222,7 +3222,7 @@ fn is_skinned(model: &Model) -> bool {
 /// skeleton and the precomputed inverse of the rest pose, so each frame only
 /// samples the tracks and multiplies — no per-frame inverse.
 struct Animator {
-    bones: Vec<Bone>,
+    bones: Arc<Vec<Bone>>,
     /// `inverse(world(rest))` per bone, the bind reference (rest = first key).
     rest_inverse: Vec<Mat4>,
     /// The file's forward bind matrices per bone (a diagnostic).
@@ -3358,9 +3358,9 @@ impl Clip {
     }
 }
 
-/// A figure's animator and its copy of the body's bones, made ahead of its upload, off the render thread: each
-/// copies the body model's bones with all their keyframes, about 10 ms apiece for a player's body.
-pub(crate) struct FigureAnimator(Option<Animator>, Vec<Bone>);
+/// A figure's animator and the body's bones, made ahead of its upload, off the render thread. The bones, with all
+/// their keyframes, are the model's own, shared; the animator still copies the model's sequences and events.
+pub(crate) struct FigureAnimator(Option<Animator>, Arc<Vec<Bone>>);
 
 impl FigureAnimator {
     pub(crate) fn of(body: &Model) -> FigureAnimator {
@@ -5214,7 +5214,7 @@ mod tests {
             seq(SIT, 1, 4000, 5000),
         ];
         Animator {
-            bones: vec![bone],
+            bones: vec![bone].into(),
             rest_inverse: vec![Mat4::IDENTITY],
             bind: vec![Mat4::IDENTITY],
             layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],

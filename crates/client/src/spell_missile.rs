@@ -975,7 +975,7 @@ mod tests {
         bytes[..8].copy_from_slice(&[b'L', b'D', b'O', b'M', 100, 0, 0, 0]);
         let mut model = Model::parse(&bytes).unwrap();
         let end = if leaves { [0.0, 20.0, -80.0] } else { [0.0; 3] };
-        model.bones.push(Bone {
+        Arc::make_mut(&mut model.bones).push(Bone {
             id: u16::MAX, name_hash: 0, parent: None, flags: 0, render_state: u16::MAX, scale: Vec::new(),
             scale_divisor: Vec::new(), translation: vec![(0, [0.0; 3]), (1000, end)], rotation: Vec::new(),
             bind: Mat4::IDENTITY.to_cols_array(), inverse_bind: Mat4::IDENTITY.to_cols_array(), bind_position: [0.0; 3],

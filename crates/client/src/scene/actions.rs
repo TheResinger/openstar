@@ -532,7 +532,7 @@ mod tests {
             seq(SWING, 0, 0, 3201, 3600),
         ];
         Animator {
-            bones: vec![bone(128, None), bone(1, Some(0)), bone(5, Some(0))],
+            bones: vec![bone(128, None), bone(1, Some(0)), bone(5, Some(0))].into(),
             rest_inverse: vec![Mat4::IDENTITY; 3],
             bind: vec![Mat4::IDENTITY; 3],
             layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
