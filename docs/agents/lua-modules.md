@@ -36,6 +36,8 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit`, `unit_stats`: the `Unit` class and the `Units` store, with `Unit:GetBasicStats` in `unit`.
 - `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns, how hard the fight is for the music (`combat_difficulty`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
+- `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
+- `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
 - `ui_throttle`: the UI manager's throttled events (`UpdateInventory`, `PlayerCurrencyChanged`, `AccountCurrencyChanged`, `MoneyTradeLimitChanged`, `Group_Updated`, `PersonaUpdateCharacterStats`, `UpdateRewardProperties`), asked for with `Units::request_event` and fired by `Units::set_clock`.
 - `death`: the local player's death state, its `ShowResurrectDialog` / `UpdateResurrectDialog` events and its resurrect requests.

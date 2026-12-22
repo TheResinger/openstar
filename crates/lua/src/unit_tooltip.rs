@@ -1,7 +1,7 @@
 //! The `Unit` methods the stock ToolTips addon's world tooltip reads and no other module has
 //! (`spec/rules/item-data.md` §7.4).
 //!
-//! **PROVISIONAL / not modelled:** the unit flags (`unit + 0x28`: the lockboxes, the hidden name plates), settler
+//! **PROVISIONAL / not modelled:** the unit flags (`unit + 0x28`: the lockboxes), settler
 //! improvements, warplot structures (unit type 0x11), how long an instance portal stays open, and the quests, challenges,
 //! public events and path missions a unit counts for, so `GetRewardInfo` lists none.
 
@@ -17,6 +17,9 @@ use crate::unit::{units, LuaUnit, Units};
 const KIND_HARVEST: u32 = 5;
 const KIND_MOUNT: u32 = 7;
 const KIND_INSTANCE_PORTAL: u32 = 14;
+
+/// `Creature2.uiFlags` bit 5, `HideNameplate`.
+const UI_FLAG_HIDE_NAMEPLATE: u32 = 0x20;
 
 /// `CharacterFriendshipType`: a friend, a rival and both (`FUN_140661000`, `FUN_140660ed0`).
 const FRIEND: u32 = 0;
@@ -77,9 +80,13 @@ impl Units {
         list.friends.iter().find(|f| (f.character.realm_id, f.character.character_id) == who).map(|f| f.kind)
     }
 
-    /// `FUN_140649c40`: a mount hides its name plate while someone has its first seat.
+    /// `FUN_140649c40`: a mount hides its name plate while someone has its first seat, and a creature with
+    /// `HideNameplate` in its flags (`unit + 0x28`, spec/protocol/0x0889) always: the torches and crates of a world.
     fn shows_name_plate(&self, unit: u32) -> bool {
         self.get(unit).is_some_and(|s| {
+            if s.creature_id != 0 && s.ui_flags & UI_FLAG_HIDE_NAMEPLATE != 0 {
+                return false;
+            }
             let taken = s.seats.iter().find(|seat| (seat.0, seat.1) == (0, 0)).is_some_and(|seat| seat.2 != 0);
             s.kind != KIND_MOUNT || !taken
         })

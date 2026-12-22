@@ -51,11 +51,12 @@ use openstar_vfs::FileSystem;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
+use openstar_lua::{ScreenPoint, WorldView};
 use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
-use crate::scene::UnitDraw;
+use crate::scene::{Scene, UnitDraw};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
@@ -747,6 +748,19 @@ impl WorldSession {
             }
         }
         best.map_or((0, String::new()), |(_, id, key)| (id, key))
+    }
+
+    /// The world as the windows that follow units see it ([`openstar_lua::WorldView`]), on a screen of `size` pixels:
+    /// the models as `scene` last posed them and this frame's camera. `None` while the world loads, when the client
+    /// leaves those windows alone (`world + 0x7b48`, `spec/rules/nameplate-placement.md` §2.3).
+    pub fn world_view<'a>(&self, scene: &'a Scene, size: (u32, u32)) -> Option<SceneView<'a>> {
+        if self.loading || size.0 == 0 || size.1 == 0 {
+            return None;
+        }
+        let size = (size.0 as f32, size.1 as f32);
+        let (camera, aspect) = (self.camera(), size.0 / size.1);
+        let proj = glam::Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, 0.1, 1000.0);
+        Some(SceneView { scene, player: self.unit, view_proj: proj * camera.view(), size })
     }
 
     /// The drawn units `keep` accepts within the tab range of the player, in camera space, and the player's own
@@ -1660,9 +1674,59 @@ fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
     Some((Arc::from(ui_path.as_str()), w as f32, h as f32))
 }
 
+/// The scene behind the windows that follow units ([`WorldSession::world_view`]).
+pub struct SceneView<'a> {
+    scene: &'a Scene,
+    /// The player's unit, which the scene draws as its shown character.
+    player: Option<u32>,
+    view_proj: glam::Mat4,
+    size: (f32, f32),
+}
+
+impl WorldView for SceneView<'_> {
+    fn attachment(&self, unit: u32, id: u32) -> Option<[f32; 3]> {
+        let point = self.scene.unit_attachment(unit, self.player, u16::try_from(id).ok()?, (0, 0))?;
+        Some(point.w_axis.truncate().to_array())
+    }
+
+    fn project(&self, at: [f32; 3]) -> ScreenPoint {
+        screen_point(self.view_proj, self.size, at)
+    }
+}
+
+/// Where a place of the world is on a screen of `size` pixels (`FUN_1406c2fc0`, `spec/rules/nameplate-placement.md`
+/// §2.3 step 6): the clip position over |w|, so a place behind the camera still has one, with a negative depth. It is
+/// on the screen in front of the camera and inside the viewport.
+fn screen_point(view_proj: glam::Mat4, size: (f32, f32), at: [f32; 3]) -> ScreenPoint {
+    let clip = view_proj * Vec3::from_array(at).extend(1.0);
+    let p = clip.truncate() / clip.w.abs().max(f32::MIN_POSITIVE);
+    let (x, y) = ((p.x + 1.0) * 0.5 * size.0, (1.0 - p.y) * 0.5 * size.1);
+    let on_screen = p.z >= 0.0 && (0.0..=size.0).contains(&x) && (0.0..=size.1).contains(&y);
+    ScreenPoint { x, y, depth: p.z, on_screen }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_places_land_on_the_screen() {
+        // Looking down -z from the origin, 90 degrees high, on a square screen.
+        let proj = glam::Mat4::perspective_rh(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 1000.0);
+        let at = |x, y, z| screen_point(proj, (800.0, 800.0), [x, y, z]);
+        let near = |p: ScreenPoint, x: f32, y: f32| (p.x - x).abs() < 0.01 && (p.y - y).abs() < 0.01;
+        let ahead = at(0.0, 0.0, -10.0);
+        assert!(near(ahead, 400.0, 400.0) && ahead.on_screen);
+        // Up and to the right of it: the screen's y goes down.
+        let corner = at(5.0, 5.0, -10.0);
+        assert!(near(corner, 600.0, 200.0) && corner.on_screen);
+        // Farther is deeper.
+        assert!(at(0.0, 0.0, -20.0).depth > ahead.depth);
+        // Past the edge, and behind the camera.
+        assert!(!at(11.0, 0.0, -10.0).on_screen);
+        let behind = at(0.0, 0.0, 10.0);
+        assert!(!behind.on_screen && behind.depth < 0.0 && behind.x.is_finite());
+    }
 
     #[test]
     fn a_ready_unit_falls_back_to_the_plain_sequences() {

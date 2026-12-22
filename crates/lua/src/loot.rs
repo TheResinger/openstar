@@ -159,7 +159,11 @@ impl Units {
             AnyMessage::LootRollResult(m) => self.settle(m.loot_id),
             AnyMessage::LootOwnerCleared(m) => self.loot.borrow_mut().clear_owner(m.owner_unit_id),
             AnyMessage::UnitDestroyedByEvent(m) => {
-                self.loot.borrow_mut().drops.remove(&m.info.removed_unit_id);
+                let unit = m.info.removed_unit_id;
+                self.loot.borrow_mut().drops.remove(&unit);
+                // The handler (`FUN_1403db050`) fires `UnitDestroyed` and then removes the unit, which fires it again.
+                self.unit_destroyed(unit);
+                self.remove(unit);
             }
             other => return self.apply_game_exit(other),
         }

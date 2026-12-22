@@ -275,6 +275,12 @@ impl Units {
         self.log_unit(kind, name, unit, Vec::new());
     }
 
+    /// The record 0x18 the client makes when the local player goes into or out of stealth (`FUN_14047dcf0` ->
+    /// `FUN_14060fcc0`).
+    pub(crate) fn log_stealth(&self, unit: u32, exiting: bool) {
+        self.log_unit(24, "CombatLogStealth", unit, vec![("bExiting", EventArg::Bool(exiting))]);
+    }
+
     /// `FUN_1403c2ee0`: whether the options let a kind through for `unit`.
     fn log_gate(&self, kind: u8, unit: u32) -> bool {
         let Some(player) = self.player() else { return false };

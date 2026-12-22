@@ -17,7 +17,8 @@
 //!   (`FUN_140425910`, 0x01AB while the player is dead; both [`crate::death`]);
 //! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`);
 //! - what `spec/rules/ui-events.md` lists for items, stats, levels, abilities, quests and world entry, each in the
-//!   module that keeps the state, and the UI manager's throttled events (`crate::ui_throttle`).
+//!   module that keeps the state, and the UI manager's throttled events (`crate::ui_throttle`);
+//! - `UnitCreated` / `UnitDestroyed` ([`crate::unit_presence`]).
 
 use std::collections::HashMap;
 
@@ -28,6 +29,7 @@ use crate::cast::CombatEvent;
 use crate::death::DeathState;
 use crate::item::LuaItem;
 use crate::unit::{LuaUnit, Units};
+use crate::unit_presence::Departed;
 
 /// One argument of a [`UiEvent`], or one value of a table argument.
 #[derive(Debug, Clone, PartialEq)]
@@ -169,16 +171,28 @@ pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R 
             break;
         }
         for e in tail {
-            let name = e.name;
-            match e.lua_args(lua) {
-                Ok(args) => {
-                    crate::host::host(lua).fire(lua, name, &args);
-                }
-                Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
-            }
+            fire(lua, units, e);
         }
     }
     out
+}
+
+/// Fires one event; returns whether its arguments could be built. The unit an event says is gone is there again while
+/// its handlers run, as the client fires before it lets the unit go.
+pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
+    let name = event.name;
+    let held = event.departed.take().map(|d| units.swap_departed(*d));
+    let args = event.lua_args(lua);
+    match &args {
+        Ok(args) => {
+            crate::host::host(lua).fire(lua, name, args);
+        }
+        Err(err) => log::warn!("{name}: could not build the event's arguments: {err}"),
+    }
+    if let Some(before) = held {
+        units.swap_departed(before);
+    }
+    args.is_ok()
 }
 
 /// One Apollo event to fire, with its arguments.
@@ -189,11 +203,13 @@ pub struct UiEvent {
     /// For a buff event of a unit outside the player's group: it fires only while a `BuffContainerWindow` shows
     /// this unit (`FUN_1405bbc70`'s map at `+0x30`, filled by `SetUnit`, `FUN_1405bac80`).
     pub buff_window_unit: Option<u32>,
+    /// For `UnitDestroyed`: the unit as it was, which its handlers still read ([`fire`]).
+    pub(crate) departed: Option<Box<Departed>>,
 }
 
 impl UiEvent {
     pub fn new(name: &'static str, args: Vec<EventArg>) -> UiEvent {
-        UiEvent { name, args, buff_window_unit: None }
+        UiEvent { name, args, buff_window_unit: None, departed: None }
     }
 
     /// The arguments as Lua values.
@@ -396,7 +412,7 @@ impl Units {
             _ => false,
         };
         let args = vec![EventArg::Unit(unit), EventArg::Table(self.buff_fields(b))];
-        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit) });
+        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit), departed: None });
     }
 }
 
