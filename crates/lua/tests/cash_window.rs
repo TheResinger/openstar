@@ -30,11 +30,15 @@ const FORMS: &str = r#"<Forms>
 </Forms>"#;
 
 fn runtime() -> LuaRuntime {
+    runtime_with_tree().0
+}
+
+fn runtime_with_tree() -> (LuaRuntime, Rc<RefCell<WindowTree>>) {
     let mut rt = LuaRuntime::new().unwrap();
     let tree = Rc::new(RefCell::new(WindowTree::new(&["Top", "DefaultStratum"])));
     let res = Rc::new(RefCell::new(UiResources::empty()));
     let files = Files(HashMap::from([("UI/Test/Test.xml".to_owned(), FORMS.to_owned())]));
-    rt.attach_ui(tree, res, Rc::new(files));
+    rt.attach_ui(Rc::clone(&tree), res, Rc::new(files));
     let mut d = CurrencyData::default();
     for (id, name) in text::DENOMINATIONS.iter().zip(["Copper", "Silver", "Gold", "Platinum"]) {
         d.texts.insert(*id, name.into());
@@ -54,7 +58,7 @@ fn runtime() -> LuaRuntime {
         "#,
     )
     .unwrap();
-    rt
+    (rt, tree)
 }
 
 fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
@@ -120,4 +124,36 @@ fn display_width() {
     let both = num(&rt, "local p = Money.new(1) p:SetAmount(1) C:SetAmount({ Money.new(1), p }) return C:GetDisplayWidth()");
     assert!(both >= zero * 2.0 - 1.0, "{both} {zero}");
     assert!(num(&rt, "return type(C:GetDisplayWidth()) == 'number' and 1 or 0") == 1.0);
+}
+
+/// The counts of the coins the window named `name` draws, one list per amount.
+fn coins(tree: &RefCell<WindowTree>, name: &str) -> [Vec<u64>; 2] {
+    let mut out = Default::default();
+    tree.borrow_mut().for_each_window_mut(|_, w| {
+        if let Some(c) = w.cash.as_ref().filter(|_| w.name == name) {
+            out = c.coins.clone().map(|a| a.iter().map(|coin| coin.count).collect());
+        }
+    });
+    out
+}
+
+#[test]
+fn coins_follow_the_amounts() {
+    let (rt, tree) = runtime_with_tree();
+    let set = |code: &str| {
+        rt.eval("t", code).unwrap();
+    };
+    assert_eq!(coins(&tree, "AltCashWindow"), [vec![], vec![]]);
+    // A zero amount still shows the smallest coin with SkipZeroes, as the bag bar's counters do.
+    set("C:SetAmount(0)");
+    assert_eq!(coins(&tree, "AltCashWindow"), [vec![0], vec![]]);
+    set("C:SetAmount(10001)");
+    assert_eq!(coins(&tree, "AltCashWindow"), [vec![1, 1], vec![]]);
+    // Without SkipZeroes, every denomination, largest first.
+    set("A:SetAmount(10001)");
+    assert_eq!(coins(&tree, "AllCash"), [vec![0, 1, 0, 1], vec![]]);
+    set("local p = Money.new(5) p:SetAmount(3) C:SetAmount({ Money.new(1), p })");
+    assert_eq!(coins(&tree, "AltCashWindow"), [vec![0], vec![3]]);
+    set("C:SetMoneySystem(5)");
+    assert_eq!(coins(&tree, "AltCashWindow"), [vec![0], vec![]]);
 }

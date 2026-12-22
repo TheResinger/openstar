@@ -28,16 +28,20 @@
 //! | 28 | `FUN_14077fd60` | `GameFormula` 0x458 | a player |
 //! | 29 | `FUN_14077fdd0` | `GameFormula` 0x457 | a player |
 //!
+//! The other built slots (0, 1, 3..6, 10..16, 23, 30..35), which the Non-Combat Abilities window lists, show their
+//! command's icon (vtable `+0xb0`, [`crate::game_command::command_icon`]) as it reads now.
+//!
 //! A `GameFormula` binding is the row's `dataint0` (`FUN_140200220`, `+0x04`); a spell of 0 or one that is not found
 //! leaves the shortcut unbound (`FUN_1405c7960`). Every default icon above is `Icon_ItemMisc_gadget_0001`
 //! (`0x1405b3b20`), except the interact one's, `sprAlert_InteractMarkBase` (`0x14077f800`).
 //!
-//! **PROVISIONAL**: the other built-ins (0, 1, 3..6, 10..16, 23, 30..35) are not modelled and answer as no shortcut;
-//! the warplot guild's `+0x230` is taken as 0; spells are looked up in the static spells, not first in the player's
+//! **PROVISIONAL**: the other built-ins' refreshes (vtable `+0x30`) are not read, so they bind no spell but Sprint's
+//! and are never disabled (the client greys the gadget's button with no gadget equipped); the warplot guild's `+0x230` is taken as 0; spells are looked up in the static spells, not first in the player's
 //! own copies (`FUN_1405a5b90`).
 
 use mlua::Lua;
 
+use crate::game_command::{command_icon, command_spell, EMPTY_SLOTS};
 use crate::unit::Units;
 
 /// How many built-ins there are (`DAT_140c89d80[0..0x24]`).
@@ -70,12 +74,18 @@ impl Default for GcBar {
     fn default() -> GcBar {
         GcBar {
             spell: [0; BUILTINS],
-            icon: std::array::from_fn(|i| if i == 17 { INTERACT_ICON } else { DEFAULT_ICON }.to_owned()),
+            // `FUN_1405b3270` copies each command's icon into its icon string.
+            icon: std::array::from_fn(|i| crate::game_command::fixed_icon(i as u32).to_owned()),
         }
     }
 }
 
-/// Whether built-in `id` is modelled (see the module docs).
+/// Whether `FUN_1405b3270` builds slot `id`.
+pub fn is_built(id: i32) -> bool {
+    usize::try_from(id).is_ok_and(|i| i < BUILTINS && !EMPTY_SLOTS.contains(&(i as u32)))
+}
+
+/// Whether built-in `id`'s refresh is modelled (see the module docs).
 pub fn is_modelled(id: i32) -> bool {
     matches!(id, 2 | 8 | 9 | 17..=21 | 26..=29)
 }
@@ -88,9 +98,9 @@ pub struct Builtin {
 }
 
 impl Units {
-    /// Built-in `id` as it stands, `None` for one not modelled.
+    /// Built-in `id` as it stands, `None` for a slot that is not built.
     pub(crate) fn gc_bar(&self, id: i32) -> Option<Builtin> {
-        if !is_modelled(id) {
+        if !is_built(id) {
             return None;
         }
         let bar = self.gc_bar.borrow();
@@ -137,13 +147,26 @@ impl Units {
     }
 }
 
+/// The state of a built-in whose refresh is not modelled: its command's spell and icon.
+fn show_command(lua: &Lua, units: &Units, id: usize) {
+    let spell = command_spell(units, id as u32);
+    let icon = command_icon(lua, units, id as u32);
+    let mut bar = units.gc_bar.borrow_mut();
+    bar.spell[id] = if units.spells.get(spell).is_some() { spell } else { 0 };
+    bar.icon[id] = icon;
+}
+
 /// Runs built-in `id`'s refresh (vtable `+0x30`), as an ActionBarButton showing it does each frame. Nothing happens
-/// for one not modelled.
+/// for a slot that is not built.
 pub(crate) fn refresh(lua: &Lua, units: &Units, id: i32) {
-    if !is_modelled(id) {
+    if !is_built(id) {
         return;
     }
     let i = id as usize;
+    if !is_modelled(id) {
+        show_command(lua, units, i);
+        return;
+    }
     let player = units.player().is_some();
     match i {
         INNATE => {
@@ -271,9 +294,21 @@ mod tests {
         assert_eq!(icon(&lua, &u, 8), DEFAULT_ICON);
         assert_eq!(icon(&lua, &u, 17), INTERACT_ICON);
         assert_eq!(u.gc_bar(17).unwrap().spell4_id, None);
-        // Not modelled, or never built.
+        // Never built.
         assert_eq!(u.gc_bar(7), None);
         assert_eq!(u.gc_bar(36), None);
+        assert_eq!(u.gc_bar(-1), None);
+    }
+
+    #[test]
+    fn the_other_commands_show_their_own_icons() {
+        let (lua, u) = (Lua::new(), units());
+        // The Non-Combat Abilities window's rows: the gadget, activate target and the dashes.
+        assert_eq!(icon(&lua, &u, 0), DEFAULT_ICON);
+        assert_eq!(icon(&lua, &u, 3), DEFAULT_ICON);
+        assert_eq!(icon(&lua, &u, 12), "Icon_SkillMisc_UI_misc_dshfwd");
+        assert_eq!(icon(&lua, &u, 15), "Icon_SkillMisc_UI_misc_dshrt");
+        assert_eq!(u.gc_bar(12).unwrap().spell4_id, None);
     }
 
     #[test]

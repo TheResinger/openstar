@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(ev, vec!["SliderBarChanged".to_string()]);
         tree.mouse_button(MouseButton::Left, false);
         assert!(!tree.get(s).unwrap().slider.as_ref().unwrap().is_thumb_dragging());
-        let mut step = |tree: &mut WindowTree, x: f32| {
+        let step = |tree: &mut WindowTree, x: f32| {
             click(tree, x, 210.0);
             let e = tree.take_events().into_iter().find(|e| e.name == "SliderBarChanging").unwrap();
             let num = |a: &EventArg| if let EventArg::Num(n) = a { *n } else { panic!() };

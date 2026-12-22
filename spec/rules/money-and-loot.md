@@ -147,6 +147,18 @@ Type `15` (`GroupCurrency`) means one of the last three: `IsExchangeType` = item
 - `CanAfford` held for 1 Gold and failed for 1000 Gold.
 - The server sent no 0x0966 on entry.
 
+### 1.4 What a CashWindow shows `[code]`
+
+`FUN_140506750` measures one amount: its denominations (§1.3) largest first, each taking 2, its count's text width and the 16-pixel coin (`DAT_140c46108`). With the window's skip-zero flag (the forms' `SkipZeroes`) a denomination with none is left out, but the smallest is kept when nothing else was, so a zero amount of credits shows `0` and the copper coin. `GetDisplayWidth` (`FUN_140508000`) adds the second amount when it has one, and a spacer after each.
+
+The paint function is not read. From captures of the real client (bag bar counters and the Holo-Wardrobe's price buttons, a level 3 character with nothing, 2026-12-21):
+
+- A zero amount is drawn in a `SkipZeroes` window: the count, then the coin.
+- With `DT_RIGHT` the coin ends 2 pixels short of the window's right edge; with `DT_CENTER` the parts are centred together.
+- They are centred vertically, with `DT_VCENTER` or without it (the coin's top is `(height - 16) / 2`, rounded down).
+
+`[unproven]` The order of two amounts and the space between them on screen, where a left-aligned window puts the 2 pixels, and what a window no script has set shows.
+
 ---
 
 ## 2. Universal Item Power Curve & Equipment Stat Synthesis `[code][table]`

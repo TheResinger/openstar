@@ -9,8 +9,9 @@
 //!    tinted by `BGColor`, then its scroll bars ([`crate::scroll`]);
 //! 3. a button's `Base` AutoButton skin in its current state, or an
 //!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]) and its key ([`draw_shortcut_hotkey`]);
-//! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
-//!    grid's header and rows, or a bag's cells ([`crate::bag`]);
+//! 4. pixies, in order, then a progress bar's fill, a slider's parts, a
+//!    grid's header and rows, a bag's cells ([`crate::bag`]) or a CashWindow's
+//!    amounts ([`draw_cash`]);
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
 //!
@@ -39,7 +40,7 @@ use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
-use crate::tree::{anchor_rect, ButtonData, TextFlags, Window, WindowId, WindowTree};
+use crate::tree::{anchor_rect, ButtonData, CashData, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
 const CARET_BLINK: f64 = 0.5;
@@ -189,6 +190,9 @@ impl WindowTree {
         }
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
+        }
+        if let Some(c) = &w.cash {
+            draw_cash(w, c, res, opacity, t, &client_clip, out);
         }
 
         // 5. Text.
@@ -613,6 +617,66 @@ fn default_text_color(w: &Window, state: Option<ButtonState>) -> Color {
     }
 }
 
+/// The side of a `CashWindow`'s coin (`DAT_140c46108`).
+pub const COIN_SIZE: f32 = 16.0;
+/// What each denomination takes beside its count and coin (`FUN_140506750`).
+pub const COIN_GAP: f32 = 2.0;
+
+/// The width a `CashWindow` gives one count in `font` (`FUN_140506750`). **PROVISIONAL**: the measured width rounded
+/// up plus one (the client measures a rect and takes right - left + 1).
+pub fn cash_count_width(res: &mut UiResources, count: u64, font: &str) -> f32 {
+    res.fonts.measure(&count.to_string(), font).0.ceil() + 1.0
+}
+
+/// A `CashWindow`'s amounts: each denomination as its count, its 16-pixel coin and a 2-pixel gap, in the client rect,
+/// aligned across by `DT_RIGHT` / `DT_CENTER` and always centred vertically (the real client's Holo-Wardrobe prices
+/// are, without `DT_VCENTER`).
+///
+/// **PROVISIONAL**: the client's paint function is not read. The parts and their widths are those of its width
+/// function (`FUN_140506750`); the order within a denomination, the gap after the coin and the vertical place are
+/// from captures of the real client (its bag bar counters' coin ends 2 pixels short of the `DT_RIGHT` window). Two amounts are drawn first then second,
+/// a space and a pixel apart (`FUN_140508000`'s spacer).
+fn draw_cash(w: &Window, c: &CashData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    if c.coins.iter().all(Vec::is_empty) {
+        return;
+    }
+    let spacer = res.fonts.measure(" ", &w.font).0.floor() + 1.0;
+    let mut total = 0.0;
+    let mut amounts = Vec::new();
+    for coins in c.coins.iter().filter(|a| !a.is_empty()) {
+        if !amounts.is_empty() {
+            total += spacer;
+        }
+        let widths: Vec<f32> = coins.iter().map(|coin| cash_count_width(res, coin.count, &w.font)).collect();
+        total += widths.iter().map(|tw| tw + COIN_SIZE + COIN_GAP).sum::<f32>();
+        amounts.push((coins, widths));
+    }
+    let rect = w.client;
+    let mut x = if w.flags.right {
+        rect.right - total
+    } else if w.flags.center {
+        (rect.left + (rect.width() - total) / 2.0).round()
+    } else {
+        rect.left
+    };
+    let icon_top = rect.top + ((rect.height() - COIN_SIZE) / 2.0).floor();
+    let style = TextStyle { font: res.fonts.table.resolve(&w.font), color: w.text_color };
+    let flags = TextFlags { vcenter: true, ..Default::default() };
+    for (i, (coins, widths)) in amounts.into_iter().enumerate() {
+        if i > 0 {
+            x += spacer;
+        }
+        for (coin, tw) in coins.iter().zip(widths) {
+            let count = coin.count.to_string();
+            draw_text(res, &[(&count, &style)], Rect::new(x, rect.top, x + tw, rect.bottom), flags, opacity, clip, out);
+            x += tw;
+            let icon = Rect::new(x, icon_top, x + COIN_SIZE, icon_top + COIN_SIZE);
+            draw_sprite(res, &coin.sprite, icon, Color::WHITE, opacity, t, None, clip, out);
+            x += COIN_SIZE + COIN_GAP;
+        }
+    }
+}
+
 /// A Grid's header and rows (see [`crate::grid`]).
 fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     let client = w.client;
@@ -943,6 +1007,76 @@ mod tests {
     }
 
     #[test]
+    fn a_control_depth_draws_and_takes_the_mouse_above_a_later_sibling() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        // As NonCombatSpellbook.xml, the close button comes before the frame that covers the form; as MailForms.xml,
+        // the title comes after a frame that has a depth of its own.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Name="Under" Sprite="S:Box" Picture="1" LAnchorOffset="70" TAnchorOffset="70" RAnchorOffset="100" BAnchorOffset="100"/>
+                <Control Class="Button" Name="Close" Sprite="S:Box" Picture="1" NewControlDepth="2" RAnchorOffset="10" BAnchorOffset="10"/>
+                <Control Name="Frame" Sprite="S:Box" Picture="1" IgnoreMouse="1" UseTemplateBG="1" NewControlDepth="1" RAnchorOffset="100" BAnchorOffset="100"/>
+                <Control Name="Title" Sprite="S:Box" Picture="1" LAnchorOffset="20" TAnchorOffset="20" RAnchorOffset="70" BAnchorOffset="70"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        let widths: Vec<f32> = list.quads.iter().map(|q| q.dst.width()).collect();
+        assert_eq!(widths, [30.0, 100.0, 10.0, 50.0]);
+        let close = tree.find_child(p, "Close").unwrap();
+        assert_eq!(tree.hit_test(5.0, 5.0), Some(close));
+        // The child list itself keeps the form's order.
+        assert_eq!(tree.get(p).unwrap().children()[1], close);
+    }
+
+    #[test]
+    fn a_cash_window_draws_each_count_and_coin() {
+        let mut res = UiResources::empty();
+        res.sprites
+            .load_sheet(
+                "S",
+                r#"<Sprites><Sprite Name="Coin"><Frame Texture="coin.tga" x0="0" x1="0" x2="16" x3="16" x4="16" x5="16" y0="0" y1="0" y2="16" y3="16" y4="16" y5="16"/></Sprite></Sprites>"#,
+                &res.colors.clone(),
+            )
+            .unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Class="CashWindow" Name="Right" DT_RIGHT="1" RAnchorOffset="100" BAnchorOffset="24"/>
+                <Form Class="CashWindow" Name="Centre" DT_CENTER="1" RAnchorOffset="100" BAnchorOffset="21"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let coin = |count| crate::tree::CashCoin { count, sprite: "S:Coin".into() };
+        let right = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        assert!(list.quads.is_empty(), "nothing draws before an amount is set");
+        tree.get_mut(right).unwrap().cash.as_mut().unwrap().coins[0] = vec![coin(0)];
+        tree.draw(&mut res, &mut list);
+        // The coin ends 2 pixels short of the right edge, centred in the height.
+        assert_eq!(list.quads.len(), 1, "no font: only the coin");
+        assert_eq!(list.quads[0].dst, Rect::new(82.0, 4.0, 98.0, 20.0));
+
+        tree.get_mut(right).unwrap().shown = false;
+        let centre = tree.create_form(&doc.forms[1], Parent::Default, None, &res);
+        tree.get_mut(centre).unwrap().cash.as_mut().unwrap().coins[0] = vec![coin(1), coin(2)];
+        list.quads.clear();
+        tree.draw(&mut res, &mut list);
+        // Two denominations of 1 + 16 + 2 (an unloaded font measures 0, plus one), centred.
+        assert_eq!(list.quads[0].dst, Rect::new(32.0, 2.0, 48.0, 18.0));
+        assert_eq!(list.quads[1].dst, Rect::new(51.0, 2.0, 67.0, 18.0));
+    }
+
+    #[test]
     fn action_bar_buttons_draw_their_shortcut_icon() {
         let mut res = UiResources::empty();
         res.sprites
@@ -1042,6 +1176,7 @@ mod tests {
             dst: Rect::new(left, 5.0, right, 15.0),
             src: Rect::new(0.0, 0.0, 10.0, 10.0),
             tex: TexRef::Glyphs,
+            tile: None,
             color: [1.0; 4],
         };
         // Text 80 wide from 50 on, into 40.
