@@ -1,0 +1,247 @@
+//! The weather (`spec/rules/weather.md`): the particle models a sky's `.sky` file lists (falling snow, rain, dust,
+//! embers, fireflies), played around the viewer while that sky is in effect. They are effect models like the spells'
+//! ([`crate::particles::FxModel`]), whose emitters fill a box around the camera and wrap in it, so they follow the
+//! viewer while their particles stay where they were in the world.
+//!
+//! Several skies blend into each other ([`crate::world::skies_at`]), and each one's particulates draw as strong as its
+//! share among those that have a say in the weather ([`shares`]). The `.sky` files are read on a thread of their own
+//! and the models loaded on [`FxLoader`]'s.
+//!
+//! `OPENSTAR_HIDE_WEATHER=1` leaves the weather out, to compare captures.
+//!
+//! **PROVISIONAL**: that the models stand at the camera (the sky manager's caller was not read); the switches at the
+//! model's vtable `+0x128` and `+0x140`, which the client sets to 1, are not known and do nothing here.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use glam::{Mat4, Vec3};
+use openstar_vfs::sky::{Sky, MAX_PARTICULATES};
+use openstar_vfs::FileSystem;
+
+use crate::particles::{FxModel, FxSims, Layer, StateValue};
+use crate::scene::{EffectMeshDraw, ParticleDraw, NO_TINT};
+use crate::spell_fx::{FxLoader, Playing, Slot, SEQ_STAND};
+
+/// What a `.sky` says of the weather.
+#[derive(Debug, Clone, Default)]
+struct Listing {
+    /// Whether the sky has a say in it ([`Sky::sets_particulates`]).
+    counts: bool,
+    /// Its models' paths.
+    models: Vec<Arc<str>>,
+}
+
+/// A sky's listing, or the thread reading it.
+enum Listed {
+    Reading(JoinHandle<Listing>),
+    Ready(Listing),
+}
+
+/// One of a sky's models, playing.
+struct Playback {
+    sky: u32,
+    path: Arc<str>,
+    /// What its mesh is drawn under ([`EffectMeshDraw::id`]).
+    id: u64,
+    fx: Arc<FxModel>,
+    sims: FxSims,
+    sequence: Playing,
+    /// Its opacity, its sky's share.
+    opacity: f32,
+    skin: Vec<Mat4>,
+}
+
+/// The first [`EffectMeshDraw::id`] of the weather's meshes, past the spell effects' and missiles'.
+const MESH_IDS: u64 = 1 << 63;
+
+/// The weather around the player.
+pub struct Weather {
+    fs: Arc<FileSystem>,
+    hidden: bool,
+    skies: HashMap<u32, Listed>,
+    loader: FxLoader,
+    playing: Vec<Playback>,
+    /// Models started so far: their mesh ids and seeds.
+    started: u64,
+}
+
+impl Weather {
+    pub fn new(fs: Arc<FileSystem>) -> Weather {
+        Weather {
+            loader: FxLoader::new(fs.clone(), "weather-fx"),
+            fs,
+            hidden: std::env::var_os("OPENSTAR_HIDE_WEATHER").is_some(),
+            skies: HashMap::new(),
+            playing: Vec::new(),
+            started: 0,
+        }
+    }
+
+    /// Stop everything: another world.
+    pub fn clear(&mut self) {
+        self.playing.clear();
+    }
+
+    /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, and
+    /// return what to draw.
+    pub fn tick(&mut self, dt: f32, eye: Vec3, skies: &[(u32, f32)]) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
+        if self.hidden {
+            return Default::default();
+        }
+        self.loader.poll();
+        for &(id, _) in skies {
+            self.read(id);
+        }
+        // A sky still being read has no say yet, as one still loading has none in the client.
+        let known: Vec<(u32, f32, bool)> = skies
+            .iter()
+            .filter_map(|&(id, w)| match self.skies.get(&id) {
+                Some(Listed::Ready(l)) => Some((id, w, l.counts)),
+                _ => None,
+            })
+            .collect();
+        let shares = shares(&known);
+        let share = |id: u32| shares.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
+        self.playing.retain(|p| share(p.sky) > 0.0);
+        for &(id, _) in shares.iter().filter(|s| s.1 > 0.0) {
+            self.start(id);
+        }
+        let dt_ms = (dt * 1000.0).max(0.0);
+        let world = Mat4::from_translation(eye);
+        for p in &mut self.playing {
+            p.opacity = share(p.sky);
+            p.sequence.clock_ms += dt_ms;
+            let layers = p.layers();
+            p.skin = p.fx.advance(&mut p.sims, dt_ms, &layers, world, None, None);
+        }
+        let particles = self.playing.iter().flat_map(Playback::draws).collect();
+        let meshes = self.playing.iter().filter_map(|p| p.mesh_draw(world)).collect();
+        (particles, meshes)
+    }
+
+    /// Read sky `id`'s listing off this thread unless that is done or under way.
+    fn read(&mut self, id: u32) {
+        match self.skies.get(&id) {
+            None => {
+                let fs = self.fs.clone();
+                let job = std::thread::Builder::new().name("weather-sky".into()).spawn(move || listing(&fs, id));
+                let listed = match job {
+                    Ok(job) => Listed::Reading(job),
+                    Err(e) => {
+                        log::warn!("weather: sky thread: {e}");
+                        Listed::Ready(Listing::default())
+                    }
+                };
+                self.skies.insert(id, listed);
+            }
+            Some(Listed::Reading(job)) if job.is_finished() => {
+                let Some(Listed::Reading(job)) = self.skies.remove(&id) else { return };
+                let listing = job.join().unwrap_or_else(|_| {
+                    log::warn!("weather: reading sky {id} panicked");
+                    Listing::default()
+                });
+                self.skies.insert(id, Listed::Ready(listing));
+            }
+            _ => {}
+        }
+    }
+
+    /// Start sky `id`'s models that are loaded and not playing, and load the others.
+    fn start(&mut self, id: u32) {
+        let Some(Listed::Ready(listing)) = self.skies.get(&id) else { return };
+        for path in &listing.models {
+            if self.playing.iter().any(|p| p.sky == id && p.path == *path) {
+                continue;
+            }
+            self.loader.request(path);
+            let Some(Slot::Ready(fx)) = self.loader.get(path) else { continue };
+            self.started += 1;
+            log::debug!("weather: sky {id} plays {path}");
+            self.playing.push(Playback {
+                sky: id,
+                path: path.clone(),
+                id: MESH_IDS + self.started,
+                fx: fx.clone(),
+                sims: fx.sims(self.started.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+                sequence: Playing::new(SEQ_STAND, &**fx),
+                opacity: 0.0,
+                skin: Vec::new(),
+            });
+        }
+    }
+}
+
+impl Playback {
+    fn layers(&self) -> [Layer; 1] {
+        [(self.sequence.time(), 1.0)]
+    }
+
+    /// Its emitters, faded by its opacity: the client multiplies the opacity curve's samples by the instance's.
+    fn draws(&self) -> Vec<ParticleDraw> {
+        let mut draws = self.fx.draws(&self.sims, &self.layers(), 1.0, NO_TINT);
+        for d in &mut draws {
+            d.look.opacity = d.look.opacity.map(|o| o * self.opacity);
+        }
+        draws
+    }
+
+    /// Its own mesh, `None` for a model without one.
+    fn mesh_draw(&self, world: Mat4) -> Option<EffectMeshDraw> {
+        let root = StateValue { opacity: self.opacity, ..StateValue::DEFAULT };
+        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| EffectMeshDraw {
+            id: self.id,
+            path: self.path.clone(),
+            fx: self.fx.clone(),
+            world,
+            skin: self.skin.clone(),
+            states: self.fx.submesh_states(&self.layers(), NO_TINT, root),
+        })
+    }
+}
+
+/// Read what sky `id`'s file lists.
+fn listing(fs: &FileSystem, id: u32) -> Listing {
+    let Some(path) = crate::backdrop::sky_path(fs, id) else { return Listing::default() };
+    let sky = fs.read(&path).map_err(anyhow::Error::from).and_then(|b| Ok(Sky::parse(&b)?));
+    match sky {
+        Ok(sky) => Listing {
+            counts: sky.sets_particulates,
+            models: sky
+                .particulates
+                .iter()
+                .take(MAX_PARTICULATES)
+                .filter(|p| !p.is_empty())
+                .map(|p| p.as_str().into())
+                .collect(),
+        },
+        Err(e) => {
+            log::warn!("weather: {path}: {e:#}");
+            Listing::default()
+        }
+    }
+}
+
+/// Each sky's share of the weather, from its id, its weight and whether it has a say in it: its weight over the sum of
+/// those that have (`0x1407c6e17`, the totals of `0x1407c9ad0`), which a sky without a list is left out of. So a sky
+/// clears the weather by listing a model of nothing (`None.m3`), not by listing none.
+fn shares(skies: &[(u32, f32, bool)]) -> Vec<(u32, f32)> {
+    let total: f32 = skies.iter().filter(|s| s.2).map(|s| s.1).sum();
+    let share = |w: f32| if total > 1e-5 { w / total } else { 0.0 };
+    skies.iter().map(|&(id, w, counts)| (id, if counts { share(w) } else { 0.0 })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_blending_skies_share_the_weather_by_their_weights() {
+        assert_eq!(shares(&[(1, 0.75, true), (2, 0.25, true)]), [(1, 0.75), (2, 0.25)]);
+        // A sky with no list leaves the others whole.
+        assert_eq!(shares(&[(1, 0.25, true), (2, 0.5, false), (3, 0.25, true)]), [(1, 0.5), (2, 0.0), (3, 0.5)]);
+        assert_eq!(shares(&[(1, 1.0, false)]), [(1, 0.0)]);
+        assert_eq!(shares(&[(1, 0.0, true)]), [(1, 0.0)]);
+    }
+}

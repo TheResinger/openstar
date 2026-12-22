@@ -435,6 +435,8 @@ pub struct WorldSession {
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
+    /// The skies' snow, rain, dust and the like around the camera.
+    weather: crate::weather::Weather,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// The units' sounds, and this frame's for the sound system.
@@ -688,6 +690,7 @@ impl WorldSession {
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
+            weather: crate::weather::Weather::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -915,6 +918,7 @@ impl WorldSession {
                 self.highlights.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
+                self.weather.clear();
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
@@ -1196,6 +1200,13 @@ impl WorldSession {
                     particles.extend(fx.draws());
                     meshes.extend(fx.mesh_draw());
                 }
+                let here = area::tile_at(self.position.x, self.position.z);
+                let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
+                let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
+                let eye = self.camera().eye;
+                let (falling, sky_meshes) = self.weather.tick(dt, eye, &skies.unwrap_or_default());
+                particles.extend(falling);
+                meshes.extend(sky_meshes);
                 scene.set_particles(particles);
                 scene.set_effect_meshes(meshes);
             }

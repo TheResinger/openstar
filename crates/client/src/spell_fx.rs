@@ -35,7 +35,7 @@ use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, 
 use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
-const SEQ_STAND: u16 = 150;
+pub(crate) const SEQ_STAND: u16 = 150;
 /// The birth and death an effect model plays around its sequence when it carries both (`FUN_14071c4e0`).
 const SEQ_BIRTH: u16 = 1334;
 const SEQ_DEATH: u16 = 165;
@@ -121,7 +121,7 @@ enum Phase {
 
 /// The windows (ms) of a model's sequences by id, the window played for one it lacks, how long each fades in and
 /// whether it loops.
-trait Windows {
+pub(crate) trait Windows {
     fn window(&self, id: u16) -> Option<(u32, u32)>;
     fn fallback(&self) -> (u32, u32);
     /// Sequence `id`'s own blend time, ms (the M3 sequence's `blend_ms`, 0 for one the model lacks).
@@ -147,14 +147,14 @@ impl Windows for FxModel {
 
 /// One of the instance's playing sequences (a layer of `FUN_1402f80c0`).
 #[derive(Debug, Clone, PartialEq)]
-struct Playing {
+pub(crate) struct Playing {
     id: u16,
     /// Its window of the timeline, ms.
     window: (u32, u32),
     /// Whether its time wraps past its end; otherwise it holds its last frame.
     loops: bool,
     /// How far into it, ms.
-    clock_ms: f32,
+    pub(crate) clock_ms: f32,
     /// How long since it started fading in, ms.
     age_ms: f32,
     /// How long it fades in over the ones before it, ms.
@@ -164,7 +164,7 @@ struct Playing {
 }
 
 impl Playing {
-    fn new(id: u16, m: &dyn Windows) -> Playing {
+    pub(crate) fn new(id: u16, m: &dyn Windows) -> Playing {
         let window = m.window(id).unwrap_or_else(|| m.fallback());
         let blend_ms = m.blend_ms(id) as f32;
         Playing { id, window, loops: m.loops(id), clock_ms: 0.0, age_ms: 0.0, blend_ms, ended: false }
@@ -185,7 +185,7 @@ impl Playing {
 
     /// Its model time, ms: past its end a looping sequence wraps and any other holds its last frame
     /// (`FUN_1402f1780`). The layer plays on either way.
-    fn time(&self) -> u32 {
+    pub(crate) fn time(&self) -> u32 {
         let (t, n) = (self.clock_ms.max(0.0) as u32, self.length());
         self.window.0 + if self.loops && n > 0 && t > n { t % n } else { t.min(n) }
     }

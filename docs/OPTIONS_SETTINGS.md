@@ -132,8 +132,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
   `spell.disableAutoTargeting` need casting and targeting input to match them.
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` have no shadows or ground clutter to control
-  yet, and the particles do not read their scale.
+  `particle.envParticleScale` are not read: there are no shadows or ground clutter yet, and the weather's particles
+  (`weather.rs`), which the last scales, always spawn at its default of 1.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
 Key bindings are separate. The in-game Keybind addon handles them, not the Options addon. `crates/lua/src/keybinding.rs`

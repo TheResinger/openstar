@@ -193,7 +193,7 @@ are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 | `+0xE7C` / `+0xE80` | `f32` | a frame's size in UV (samples `0.25 × 0.25`; `1 × 1` = no sheet) |
 | `+0xE84` | `u32` | log2 of the sheet's columns |
 | `+0xE8C` | `u32` | frame count |
-| `+0xEA4` / `+0xEA8`, `+0xEAC` / `+0xEB0` | `u32` | kind 2's re-spawn interval ranges (§7.4) |
+| `+0xEA4` / `+0xEA8`, `+0xEAC` / `+0xEB0` | `u32` | kind 2's drift: how long it holds and how long it turns, ms ranges (§7.4) |
 | `+0xEB8` | `u32` count, `+0xEC0` `i64` offset of that many `u16` | `[unproven]` |
 | `+0xEC8` | `u32` | flags, below |
 
@@ -293,7 +293,7 @@ matrix then takes it to world space.
 
 A stepped burst (flag 1) draws its jitter `j` once for the burst (object `+0x3D4` / `+0x3D8`, `FUN_140314d80`): shape 1
 `j = rand(0, p0/n)`; shape 5 the radius `rand(r0, r1)` and `j = rand(0, (a1 − a0)/n)`. Kind 2 then replaces the
-position with three random draws `[unproven]` ranges.
+position with three draws of `rand(−10, 10)` (`0x14032de23`), one per axis; the shape gives only the direction of birth.
 
 ### 6.1 The mesh shapes (8..11)
 
@@ -414,7 +414,9 @@ Then, when the `+0x50` switch is on:
    at once. A switch with one key is set when the object is made and never counts as turning on.
 2. The interval is drawn, `randi(interval)`; when that is below 1 it is 1, otherwise the client draws it again. The
    accumulator gains `dt / interval`, scaled by the LOD and the particle quality setting (tables at
-   `DAT_140c42510..DAT_140c42610`, `[unproven]` values).
+   `DAT_140c42510..DAT_140c42610`, `[unproven]` values). The table at `DAT_140c42610` is the console variable
+   `particle.envParticleScale` (1.0 by default), applied when the object's byte `+0x426` is 0; that this byte tells the
+   environment particles apart is `[unproven]`.
 3. Its whole part `w` is taken off, and `randi(burst) × w` particles spawn, cut so that live particles stay at most
    `min(max particles, 1024)`. A spawn budget at object `+0x178` (`-1` = none) stops the burst when it runs out
    `[unproven]` source.
@@ -469,7 +471,7 @@ With `t = dt / 1000` and `age` as in §5.2:
 1. `v += (acceleration + base acceleration) × t`. The base acceleration is the object's `+0x70` (vtable slot 13,
    `[unproven]` source).
 2. The force fields (§7.2), then the wind (`rec+0x30`).
-3. `x += v × speed curve(age) × t`. (Kind 2 adds its drift, §7.4.)
+3. `x += v × speed curve(age) × t`. Kind 2: `x += (v × speed curve(age) + drift) × t` (`0x1403179b5`, §7.4).
 4. **Inherit motion** (`rec+0x6C`): if the model moved this frame, `x += model motion × k`, with
    `k = max(0, 1 − (t × rec+0x70 / frame motion) × (1 − lerp(rec+0x74, rec+0x78, age)))` `[unproven]` exact meaning
    of the instance values (`+0xB0` vector and vtable slot 11 scalar).
@@ -485,9 +487,21 @@ it `[unproven]` both.
 
 ### 7.4 Environment particles (kind 2)
 
-Positions wrap into ±10 units of the emitter (`fmod` of 20, `FUN_140314d80`), so the particles fill the space around
-the camera. The emitter re-spawns its position at random on an interval (`randi(+0xEAC, +0xEB0)`, then
-`randi(+0xEA4, +0xEA8)` in turn), moving smoothly between them (object `+0x550`, added to every particle's step).
+Particles that fill the box of ±10 units around the emitter; the weather (`spec/rules/weather.md`) is made of them.
+Their positions are kept relative to the emitter. Each update (`FUN_140314d80`):
+
+1. The emitter's own motion since the last frame is taken off every position, so the particles stay where they were in
+   the world.
+2. While there are particles, the **drift** advances: a velocity every particle shares (object `+0x550`), going from
+   `+0x560` to `+0x570` between the times `+0x580` and `+0x584`. It holds for `randi(+0xEA4, +0xEA8)` ms, then turns for
+   `randi(+0xEAC, +0xEB0)` ms into another velocity, drawn as a particle's at birth (§7.1 step 4, the speed scale
+   included).
+3. The particles step (§7.3).
+4. Each axis wraps: `x ≥ 0`: `fmod(x + 10, 20) − 10`, else `fmod(x − 10, 20) + 10`. One left behind comes in at the far
+   side.
+
+A particle is born anywhere in the box (§6). The wind (`rec+0x30`) is read at the particle's place in the world, its
+position plus the instance's `+0x80`.
 
 ## 8. Instance hooks
 
@@ -599,4 +613,4 @@ values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 
 - Emitter kind 1 (`FUN_140319e40`).
 - The ribbon block (`0x4B0`) and `RibbonVS` / `RibbonPS`.
 - The `0x318` records.
-- `particle.envParticleScale` (console variable) and `VisualEffect.particle*` columns.
+- `VisualEffect.particle*` columns, and the wind.
