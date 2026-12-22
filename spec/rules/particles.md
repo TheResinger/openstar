@@ -303,7 +303,7 @@ The model is the emitter's own instance (object `+0x28`) for 8 and 9, and the in
 
 | Record | Type | Contents |
 |---|---|---|
-| `+0x80` / `+0x88` | count, offset | the submeshes (`0x70` bytes: `+0x00` first index, `+0x04` first vertex, `+0x10` the bone map's offset for the submesh) |
+| `+0x80` / `+0x88` | count, offset | the submeshes (`0x70` bytes: `+0x00` first index, `+0x04` first vertex, `+0x10` the bone map's offset for the submesh, `[data]` `+0x12` how many entries it has there and `+0x14` the most bones a vertex uses) |
 | `+0x90` | `u32` | the vertices the tables count (the last of `+0x98`) |
 | `+0x98` / `+0xA0` | count, offset | `u32` per submesh, the counted vertices before it, then their total (`submeshes + 1`) |
 | `+0xA8` / `+0xB0` | count, offset | `f16`, the triangles' running area from 0 to 1 over the counted triangles (`triangles + 1`) |
