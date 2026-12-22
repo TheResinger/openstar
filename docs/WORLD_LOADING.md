@@ -265,12 +265,12 @@ uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
 (`scene/world_view.rs`) instead of the PreGame scenes, with the player's
 character (the costume character select showed, from the same background
 loader, `App::sync_world_character`) standing at the player's position. W/S/A/D walk relative to
-the camera, a mouse drag turns it, the wheel zooms; position and facing go to
+the camera, a mouse drag turns it, the wheel zooms (`spec/rules/camera.md`); position and facing go to
 the server as the headless client sends them.
 
 ```sh
 # No server: enter a world at a position (Everstar Grove start) and capture it.
-OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="40 0.5" \
+OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="30 0.5" \
 OPENSTAR_CAPTURE=world.ppm openstar
 ```
 
@@ -281,8 +281,7 @@ What is ours, not the client's (**PROVISIONAL**):
 
 - Whole tiles are loaded by the client's default view distance (640, see
   "Tile streaming"), not cell by cell; the far plane is the same distance, and
-  no `_Low` terrain is drawn past it. The 60° FOV, the orbit camera and the
-  controls are ours.
+  no `_Low` terrain is drawn past it.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
   server's `ServerTimeOfDay` is not read).
 - Terrain shading: the four layer colour maps blended and tinted as below
@@ -698,8 +697,7 @@ props' "has collision" answer.
    through the headless client.
 2. Finish the other units ("Other units"): humanoid NPCs and players through
    the costume route, texture overrides, outfits and
-   movement between commands; and trace the client's own camera, movement
-   controls and speeds.
+   movement between commands.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.
@@ -710,6 +708,6 @@ props' "has collision" answer.
    progress and tip textures.
 6. Collision: trace the unit side (the player's box, gravity, the
    +0x110 / +0x114 slope limits, what the mover is told each frame), hide
-   collision trees with their geosets, and collide with other units. The
-   camera does not collide yet, and the figure keeps its run sequence while
+   collision trees with their geosets, and collide with other units.
+   The figure keeps its run sequence while
    held against a wall.

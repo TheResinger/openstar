@@ -44,6 +44,7 @@ mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
+pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 

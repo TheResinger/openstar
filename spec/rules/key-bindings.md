@@ -434,8 +434,9 @@ flags into a move `[code]`:
     second press within 1.35 air times of the jump jumps again, once.
   - In water (mode 1) a jump out of it adds the velocity directly and sets `+0xa0`, clearing `+0xb0`.
 - **Facing.** While the unit moves (or turns with the mouse), its facing (`local_428`, from unit `+0x12c0`) is set
-  to the camera's yaw (camera `world + 0x71a0`, `+0x34`), on the ground and in the air, unless `camera.reorient`
-  (`0x140c44700`) is set with `world + 0x722c`. The move is then turned by that facing.
+  to the camera's base yaw (camera `world + 0x71a0`, `+0x34`), on the ground and in the air. The move is then turned
+  by that facing. How the camera's base and look offset come about, and what `camera.reorient` does, is in
+  [`camera.md`](camera.md).
 - **The controller's inputs.** The physics controller is the object `FUN_1407b6140` makes (vtable `0x140b795f0`,
   stepped by `vt + 0x28`, `FUN_1407ba850`); `vt + 0x18` returns its state at `+0x20` (the offsets above are
   relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target

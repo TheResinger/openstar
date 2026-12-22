@@ -14,7 +14,7 @@ use crate::costume::Piece;
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
-const WORLD_NEAR: f32 = 0.25;
+pub(crate) const WORLD_NEAR: f32 = 0.25;
 // The far plane in the world is the view distance (`lod.viewDistance`,
 // `WorldView::view_distance`). **PROVISIONAL**: the client draws `_Low`
 // terrain further, out to `lod.farFogDistance` (1536), and its far plane is
@@ -88,6 +88,8 @@ pub(super) struct WorldView {
     camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
+    /// Left out of the picture: the camera is at its eyes.
+    player_hidden: bool,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
@@ -439,6 +441,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             camera,
             player: None,
+            player_hidden: false,
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
@@ -531,6 +534,13 @@ impl Scene {
                 Quat::from_rotation_y(yaw + std::f32::consts::PI),
                 position,
             ));
+        }
+    }
+
+    /// Leave the shown character out of the picture, for a camera at its eyes.
+    pub fn hide_world_player(&mut self, hidden: bool) {
+        if let Some(w) = &mut self.world {
+            w.player_hidden = hidden;
         }
     }
 
@@ -1169,7 +1179,7 @@ impl WorldView {
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The player's character, culled as on the stage (`Scene::frame`).
-        if let (Some(c), Some(at)) = (character, self.player) {
+        if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
             items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
             for att in &c.attachments {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
