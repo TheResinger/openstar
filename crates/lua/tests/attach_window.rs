@@ -45,6 +45,11 @@ fn check_state_shows_and_hides_the_attached_window() {
         M = W:FindChild("ContextMenu")
         B:AttachWindow(M)
         Attached = M:IsShown()
+        ByWindow = B:IsChecked()
+        M:Show(false)
+        Hidden = B:IsChecked()
+        M:Show(true)
+        Shown = B:IsChecked()
         B:SetCheck(false)
         Unchecked = M:IsShown()
         B:SetCheck(true)
@@ -53,7 +58,9 @@ fn check_state_shows_and_hides_the_attached_window() {
     )
     .unwrap();
     let got: Vec<String> =
-        rt.eval("t", "return Attached, Unchecked, Checked").unwrap().iter().map(|v| format!("{v:?}")).collect();
+        rt.eval("t", "return Attached, Unchecked, Checked, ByWindow, Hidden, Shown").unwrap().iter().map(|v| format!("{v:?}")).collect();
     // Attaching changes nothing; setting the state, even unchanged, does.
-    assert_eq!(got, ["Boolean(true)", "Boolean(false)", "Boolean(true)"]);
+    assert_eq!(got[..3], ["Boolean(true)", "Boolean(false)", "Boolean(true)"]);
+    // And the button is checked while the window is shown.
+    assert_eq!(got[3..], ["Boolean(true)", "Boolean(false)", "Boolean(true)"]);
 }

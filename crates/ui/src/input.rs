@@ -437,12 +437,13 @@ impl WindowTree {
             return;
         }
         let radio = !bd.radio_group.is_empty() || !bd.global_radio_group.is_empty();
-        let now = if radio && bd.checked && bd.radio_disallow_none {
+        let checked = self.is_checked(id);
+        let now = if radio && checked && bd.radio_disallow_none {
             true
         } else {
-            !bd.checked
+            !checked
         };
-        if now == bd.checked {
+        if now == checked {
             return;
         }
         if now && radio {
@@ -937,6 +938,44 @@ mod tests {
         assert!(!checked(&tree, a) && checked(&tree, b));
         let ev = names(&mut tree);
         assert_eq!(ev.iter().filter(|(e, _)| e == "ButtonCheck").count(), 2);
+    }
+
+    #[test]
+    fn a_tab_is_checked_while_its_page_is_shown() {
+        // Shaped like the Social window: attached pages, one shown, and no check state set.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Social" RAnchorOffset="300" BAnchorOffset="300">
+                <Control Class="Button" Name="A" ButtonType="Check" RadioGroup="g" RadioDisallowNonSelection="1" RAnchorOffset="50" BAnchorOffset="20"/>
+                <Control Class="Button" Name="B" ButtonType="Check" RadioGroup="g" RadioDisallowNonSelection="1" LAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="20"/>
+                <Control Name="PageA" TAnchorOffset="20" RAnchorOffset="300" BAnchorOffset="300"/>
+                <Control Name="PageB" Visible="0" TAnchorOffset="20" RAnchorOffset="300" BAnchorOffset="300"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let res = UiResources::empty();
+        tree.set_screen_size(800.0, 600.0);
+        let root = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let [a, b, page_a, page_b] = ["A", "B", "PageA", "PageB"].map(|n| tree.find_child(root, n).unwrap());
+        for (button, page) in [(a, page_a), (b, page_b)] {
+            tree.get_mut(button).unwrap().button.as_mut().unwrap().attached = Some(page);
+        }
+        let checked = |t: &WindowTree| (t.is_checked(a), t.is_checked(b));
+        assert_eq!(checked(&tree), (true, false));
+        // A script that swaps the pages moves the lit tab, with no event.
+        tree.get_mut(page_a).unwrap().shown = false;
+        tree.get_mut(page_b).unwrap().shown = true;
+        assert_eq!(checked(&tree), (false, true));
+        assert!(!names(&mut tree).iter().any(|(e, _)| e.starts_with("ButtonCheck") || e.starts_with("ButtonUncheck")));
+        // The lit tab stays; the other one takes over and swaps the pages.
+        click(&mut tree, 70.0, 10.0);
+        assert_eq!(checked(&tree), (false, true));
+        click(&mut tree, 20.0, 10.0);
+        assert_eq!(checked(&tree), (true, false));
+        assert!(tree.get(page_a).unwrap().shown && !tree.get(page_b).unwrap().shown);
+        let checks = names(&mut tree).into_iter().filter(|(e, _)| e == "ButtonCheck").collect::<Vec<_>>();
+        assert_eq!(checks, [("ButtonCheck".to_owned(), "A".to_owned())]);
     }
 
     #[test]

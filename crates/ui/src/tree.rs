@@ -79,6 +79,7 @@ pub struct ButtonData {
     pub base: String,
     /// `ButtonType="Check"`.
     pub check: bool,
+    /// The state last set. Read it with [`WindowTree::is_checked`].
     pub checked: bool,
     pub radio_group: String,
     pub global_radio_group: String,
@@ -90,7 +91,8 @@ pub struct ButtonData {
     pub text_margin: (f32, f32),
     pub process_right_click: bool,
     /// `AttachWindow`'s window (button + 0x618, FUN_140131e90), shown and
-    /// hidden with the check state by [`WindowTree::set_checked`].
+    /// hidden with the check state by [`WindowTree::set_checked`], and read
+    /// back as the check state by [`WindowTree::is_checked`].
     pub attached: Option<WindowId>,
 }
 
@@ -832,6 +834,16 @@ impl WindowTree {
             if let Some(aw) = self.get_mut(a) {
                 aw.shown = on;
             }
+        }
+    }
+
+    /// Whether a button is checked. A check button with an attached window is checked while that window is shown,
+    /// whoever showed it (`spec/rules/ui-controls.md` §1).
+    pub fn is_checked(&self, id: WindowId) -> bool {
+        let Some(b) = self.get(id).and_then(|w| w.button.as_ref()) else { return false };
+        match b.attached.filter(|_| b.check).and_then(|a| self.get(a)) {
+            Some(attached) => attached.shown,
+            None => b.checked,
         }
     }
 

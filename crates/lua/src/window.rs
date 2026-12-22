@@ -1728,10 +1728,7 @@ fn radio_buttons(t: &WindowTree, scope: WindowId, group: &str, global: bool) -> 
 
 fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> {
     buttons.iter().enumerate().find_map(|(i, id)| {
-        t.get(*id)
-            .and_then(|w| w.button.as_ref())
-            .filter(|b| b.checked)
-            .map(|_| (i + 1, *id))
+        t.is_checked(*id).then_some((i + 1, *id))
     })
 }
 
@@ -2571,8 +2568,8 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_140131880: the state, then the attached window shown to match.
     m.add_method("SetCheck", |lua, this, on: bool| with_tree(lua, |t, _| t.set_checked(this.0, on)));
-    // FUN_140131e90: a different window replaces the attached one; nothing
-    // else changes until the check state is next set.
+    // FUN_140131e90: a different window replaces the attached one. From then on the button is checked while that
+    // window is shown ([`WindowTree::is_checked`]).
     m.add_method("AttachWindow", |lua, this, wnd: Value| {
         let Some(other) = wnd_arg(&wnd).filter(|o| *o != this.0) else { return Ok(()) };
         write(lua, this.0, |w| {
@@ -2582,7 +2579,7 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     m.add_method("IsChecked", |lua, this, ()| {
-        Ok(read(lua, this.0, |w| w.button.as_ref().is_some_and(|b| b.checked))?.unwrap_or(false))
+        with_tree(lua, |t, _| t.is_checked(this.0))
     });
     for (name, i) in [
         ("SetNormalTextColor", 0usize),

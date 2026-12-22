@@ -921,7 +921,10 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   (`FUN_140131880`), the ButtonCheck / ButtonUncheck toggle and the radio
   groups. ObjectiveTracker relies on this. It attaches its NoClip settings
   menu, which the form marks `Visible="1"`, then calls `SetCheck(false)` to
-  hide it.
+  hide it. The other way round, the button is checked while the window is
+  shown (`spec/rules/ui-controls.md` §1), so a window opens with its visible
+  page's tab lit. **PROVISIONAL**: that `IsChecked` reads this too, and that
+  no event is fired for it.
 - **Window templates.** Templates come from `WindowTemplates.xml`, from the
   same globbed files as the sprites (`FUN_1400e4e80` feeds each file to both
   loaders; the `CRB_*` templates most addons use are there) and from

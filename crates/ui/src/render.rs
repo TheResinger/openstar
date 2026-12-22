@@ -210,7 +210,7 @@ impl WindowTree {
         }
         let hover = self.hover == Some(id);
         let pressed = self.pressed.is_some_and(|(p, _)| p == id) && hover;
-        Some(match (pressed || b.checked, hover) {
+        Some(match (pressed || self.is_checked(id), hover) {
             (true, true) => ButtonState::PressedFlyby,
             (true, false) => ButtonState::Pressed,
             (false, true) => ButtonState::Flyby,
