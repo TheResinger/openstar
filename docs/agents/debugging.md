@@ -72,6 +72,11 @@ The renderer can be checked without anyone looking at the screen:
   digits, casting from the action bar (with a server).
   `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and mesh at the player over and over
   (`height` metres above its feet, 1.5 by default), to capture them.
+  `OPENSTAR_WORLD_CREATURE=<Creature2 id> [<distance>]` stands that creature that many metres (6 by default) before
+  the player, facing it, registered by the message a server would send, so it takes a unit's whole path (display, mesh
+  keys, textures, stand). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
+  that the player does not hide it, and pick a level spot: `OPENSTAR_WORLD="426 4126 -721 -5408 4.71"` with
+  `OPENSTAR_HIDE_WEATHER=1`.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no

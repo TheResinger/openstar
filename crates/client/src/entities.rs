@@ -55,8 +55,10 @@ use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::locomotion::{self, Motion};
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
+use openstar_protocol::commands::{set_position, set_rotation};
 use openstar_protocol::wire::{
-    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody, RegisterWorldUnit,
+    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntriesB8, RegisterUnitKindBody,
+    RegisterWorldUnit,
 };
 use openstar_vfs::FileSystem;
 
@@ -329,6 +331,17 @@ impl DisplayTables {
             Some(&radius) if display.is_some() => radius * size * size,
             _ => crate::telegraph::HIT_RADIUS * size,
         }
+    }
+
+    /// The display and outfit rows a creature draws from its groups with the random number `pick`, the outfit 0 for
+    /// none; `None` for a creature with no display.
+    fn draw_creature(&self, creature_id: u32, pick: u32) -> Option<(u32, u32)> {
+        let (displays, outfits) = self.creature_groups.get(&creature_id)?;
+        let display_id = self.display_groups.get(displays)?.draw(pick)?;
+        // Another number than the display's.
+        let pick = pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
+        let outfit_id = self.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
+        Some((display_id, outfit_id))
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -744,6 +757,24 @@ impl Entities {
         }
     }
 
+    /// Register `unit` as a non-player unit of `creature_id` standing at `at` with facing `yaw`, by the message a
+    /// server would send, for a world with none; the display and outfit are the first its groups draw. False for a
+    /// creature with no display, or before the tables are read.
+    pub fn place_creature(&mut self, unit: u32, creature_id: u32, at: Vec3, yaw: f32) -> bool {
+        let look = self.tables.as_ref().and_then(|t| t.draw_creature(creature_id, 0));
+        let Some((display_id, outfit_id)) = look else { return false };
+        let body = RegisterUnitCreature { creature_record_id: creature_id, ..Default::default() };
+        self.on_message(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: unit,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(body),
+            entries_98: vec![set_position(at.to_array(), false), set_rotation([yaw, 0.0, 0.0], false)],
+            field_118: display_id,
+            field_11c: outfit_id as u16,
+            ..Default::default()
+        }));
+        true
+    }
+
     /// The unit whose model or gear a message changes, the player too.
     fn dressed(&mut self, unit: u32) -> Option<&mut Entity> {
         if Some(unit) == self.player { Some(&mut self.player_look) } else { self.units.get_mut(&unit) }
@@ -765,11 +796,7 @@ impl Entities {
                 e
             }
             CostumeSource::Creature(creature_id) => {
-                let (displays, outfits) = tables.creature_groups.get(&creature_id)?;
-                let display_id = tables.display_groups.get(displays)?.draw(costume.pick)?;
-                // Another number than the display's.
-                let pick = costume.pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
-                let outfit_id = tables.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
+                let (display_id, outfit_id) = tables.draw_creature(creature_id, costume.pick)?;
                 Entity { creature_id, display_id, outfit_id, ..Entity::default() }
             }
             CostumeSource::Figure { race, sex } => Entity { race, sex, ..Entity::default() },
@@ -854,6 +881,11 @@ impl Entities {
     pub fn reach(&self, unit: u32) -> Option<f32> {
         let e = self.units.get(&unit)?;
         Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
+    }
+
+    /// Whether the display tables are read.
+    pub fn has_tables(&self) -> bool {
+        self.tables.is_some()
     }
 
     /// Picks up the display tables once they are read; true when they just arrived.
@@ -1147,7 +1179,6 @@ impl Entity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openstar_protocol::commands::{set_position, set_rotation};
     use openstar_protocol::wire::{
         RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy, UnitItemVisuals,
     };
@@ -1481,6 +1512,17 @@ mod tests {
         assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Creature { .. })));
         e.units.get_mut(&8).unwrap().creature_id = 502;
         assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Figure(_))));
+    }
+
+    #[test]
+    fn a_creature_placed_without_a_server_is_drawn_as_a_units() {
+        let mut e = Entities::with_tables(tables());
+        assert!(!e.place_creature(8, 777, Vec3::ZERO, 0.0));
+        assert!(e.place_creature(8, 500, Vec3::new(1.0, 2.0, 3.0), 0.5));
+        let placed = e.placements();
+        assert_eq!((placed.len(), placed[0].unit, placed[0].key.as_str()), (1, 8, "display:21312"));
+        assert_eq!(placed[0].world.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(e.models()[0].2, [74]);
     }
 
     #[test]

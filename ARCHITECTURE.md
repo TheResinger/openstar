@@ -123,8 +123,9 @@ the mode-1 `PRP_Planet_Nexus_000_Color.tex` (1024×1024, decodes to the Nexus
 surface map). `.m3` models are parsed by `vfs::m3` (geometry, submeshes, and
 material→texture links), verified by rasterizing `PRP_Planet_Nexus_000.m3` (the
 login planet) to the expected ringed sphere. Each `Vertex` also carries its skin
-— up to four bone indices (vertex slot 4, resolved through the bone map at slot
-`0x1B0`) and weights (slot 5, `byte/255`) — and each `Bone` carries its flags,
+— up to four bone indices (vertex slot 4, resolved through the submesh's palette
+in the bone map at slot `0x1B0`, "Bone palettes" below) and weights (slot 5,
+`byte/255`) — and each `Bone` carries its flags,
 scale/translation/rotation tracks, and bind / **inverse-bind** matrices (4×4,
 column-major: translation at linear `[12,13,14]`) plus bind position. A posed
 skinning matrix is `bone_world(pose) · inverse_bind`; in bind pose that is the
@@ -132,6 +133,18 @@ identity, so a character renders undeformed without any skinning. The scene's
 GPU vertex skinning uses this data;
 validated against `Mount_Creature_Horse.m3` (83 bones, 48 438/48 438 verts
 skinned). The `vfs_ls` example's `m3:` preview prints a skeleton/skin summary.
+
+**Bone palettes.** The bone map (slot `0x1B0`, `u16`s) is a run of palettes that
+the vertices' byte indices reach into: a submesh's vertices count from its record's `+0x10`, a `u16` index
+into the map (`spec/rules/particles.md` §6.1, from the client's spawn-shape code).
+From the data: `+0x12` is the palette's length and `+0x14` the most bones one of
+its vertices uses. In all 21,052 skinned models of the archives no index reaches
+its palette's length, no vertex has more weights than `+0x14`, the palettes end
+where the map does, and no vertex belongs to submeshes of two palettes. 241
+models have more than one palette (173 cinematics, 32 creatures, 26 props), among
+them `Rootbrute.m3` (158 bones, palettes of 62 and 79). Counting every vertex from the
+map's start is right only for the first palette and pulls the rest of the mesh to
+unrelated bones.
 
 At startup the client mounts `data_path` (default: `Patch` next to the exe), and
 exits with an error if no archives mount there. The login form is the game's own:

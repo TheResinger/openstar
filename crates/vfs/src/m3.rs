@@ -621,7 +621,8 @@ const EVENT_RECORD_SIZE: usize = 8;
 const SLOT_TEXTURES: usize = 0x1C0;
 const SLOT_MATERIALS: usize = 0x1F0;
 const SLOT_BONES: usize = 0x180;
-/// Bone map (`M3BoneIds`): a `u16` per packed vertex bone index → real bone.
+/// Bone map (`M3BoneIds`): the submeshes' bone palettes one after another, a `u16` real bone per entry. A vertex's
+/// packed bone index counts from its submesh's palette ([`SUBMESH_BONE_PALETTE`]).
 const SLOT_BONE_IDS: usize = 0x1B0;
 const SLOT_GEOMETRY: usize = 0x250;
 /// `0xB8`-byte records each submesh's `+0x18` indexes ([`Model::flags_0f0`]).
@@ -644,6 +645,10 @@ const CAMERA_RECORD_SIZE: usize = 56;
 const CAMERA_FOV_TRACK: usize = 0x10;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
+
+/// Submesh record: the `u16` index in the bone map its vertices' packed bone indices count from
+/// (`spec/rules/particles.md` §6.1). `+0x12` is the palette's length and `+0x14` the most bones a vertex uses.
+const SUBMESH_BONE_PALETTE: usize = 0x10;
 
 // Record sizes.
 const GEOMETRY_RECORD_SIZE: usize = 200;
@@ -1166,8 +1171,9 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
     Ok(bones)
 }
 
-/// Decode a vertex's skin: four packed bone indices (resolved through the bone
-/// map) and their weights. A missing weight
+/// Decode a vertex's skin: four packed bone indices (resolved through its
+/// submesh's palette, which starts at `palette` in the bone map) and their
+/// weights. A missing weight
 /// field means the vertex is rigid to its first bone. Offsets that run past the
 /// vertex contribute a zero byte rather than panicking.
 fn read_skin(
@@ -1175,6 +1181,7 @@ fn read_skin(
     index_at: Option<usize>,
     weight_at: Option<usize>,
     bone_map: &[u16],
+    palette: usize,
     bone_count: usize,
 ) -> ([u16; 4], [f32; 4]) {
     let byte = |base: Option<usize>, k: usize| -> u8 {
@@ -1183,7 +1190,7 @@ fn read_skin(
     let mut indices = [0u16; 4];
     let mut weights = [0.0f32; 4];
     for k in 0..4 {
-        indices[k] = resolve_bone(bone_map, bone_count, byte(index_at, k));
+        indices[k] = resolve_bone(bone_map, palette, bone_count, byte(index_at, k));
         weights[k] = match weight_at {
             Some(_) => byte(weight_at, k) as f32 * WEIGHT_SCALE,
             None if k == 0 => 1.0,
@@ -1259,8 +1266,8 @@ fn read_texture_animations(bytes: &[u8]) -> Result<Vec<TextureAnimation>> {
         .collect()
 }
 
-/// Read the bone map (`SLOT_BONE_IDS`): a `u16` per packed vertex bone index,
-/// mapping it to a real index into [`Model::bones`]. Empty when absent.
+/// Read the bone map (`SLOT_BONE_IDS`): the submeshes' palettes of real indices
+/// into [`Model::bones`], one after another. Empty when absent.
 fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
     let count = u32_at(bytes, SLOT_BONE_IDS)? as usize;
     if count == 0 {
@@ -1281,14 +1288,14 @@ fn read_bone_map(bytes: &[u8]) -> Result<Vec<u16>> {
     Ok(map)
 }
 
-/// Resolve a packed vertex bone index to a real bone index: map through the bone map when present, else use it
-/// directly, clamping out-of-range to bone 0.
-fn resolve_bone(bone_map: &[u16], bone_count: usize, packed: u8) -> u16 {
+/// Resolve a packed vertex bone index to a real bone index: map through the palette starting at `palette` in the bone
+/// map when there is one, else use it directly, clamping out-of-range to bone 0.
+fn resolve_bone(bone_map: &[u16], palette: usize, bone_count: usize, packed: u8) -> u16 {
     let packed = packed as usize;
     if bone_map.is_empty() {
         return if packed < bone_count { packed as u16 } else { 0 };
     }
-    match bone_map.get(packed) {
+    match bone_map.get(palette + packed) {
         Some(&b) if (b as usize) < bone_count => b,
         _ => 0,
     }
@@ -1557,11 +1564,6 @@ fn read_geometry(
             Some(o) => read_half2(v, o),
             None => t0,
         };
-        let (bone_indices, bone_weights) = if skinned {
-            read_skin(v, bone_idx.offset, bone_wt.offset, bone_map, bone_count)
-        } else {
-            ([0; 4], [1.0, 0.0, 0.0, 0.0])
-        };
         vertices.push(Vertex {
             position,
             normal: n,
@@ -1569,8 +1571,9 @@ fn read_geometry(
             bitangent: oct_or_zero(bitangent),
             uv0: t0,
             uv1: t1,
-            bone_indices,
-            bone_weights,
+            // Set from the submeshes below, which hold the bone palettes.
+            bone_indices: [0; 4],
+            bone_weights: [1.0, 0.0, 0.0, 0.0],
             colour: read_bgra4(v, colour).unwrap_or([128, 128, 128, 255]),
             blend_weights: read_bgra4(v, blend_weights).unwrap_or([255; 4]),
         });
@@ -1588,7 +1591,15 @@ fn read_geometry(
         indices.push(idx);
     }
 
-    // Decode submeshes (draw ranges + material link).
+    let skin = |vertices: &mut [Vertex], first: usize, count: usize, palette: usize| {
+        for (i, vertex) in vertices.iter_mut().enumerate().skip(first).take(count) {
+            let v = &bytes[vertex_data + i * stride..vertex_data + (i + 1) * stride];
+            (vertex.bone_indices, vertex.bone_weights) =
+                read_skin(v, bone_idx.offset, bone_wt.offset, bone_map, palette, bone_count);
+        }
+    };
+
+    // Decode submeshes (draw ranges + material link), each skinning its vertices.
     let (submesh_count, submesh_data) =
         resolve_array(bytes, geometry + GEO_SUBMESHES, nested, SUBMESH_RECORD_SIZE)?;
     let mut submeshes = Vec::with_capacity(submesh_count);
@@ -1600,6 +1611,10 @@ fn read_geometry(
         } else {
             None
         };
+        if skinned {
+            let (first, count) = (u32_at(bytes, r + 0x04)? as usize, u32_at(bytes, r + 0x0C)? as usize);
+            skin(&mut vertices, first, count, u16_at(bytes, r + SUBMESH_BONE_PALETTE)? as usize);
+        }
         submeshes.push(Submesh {
             start_index: u32_at(bytes, r)?,
             start_vertex: u32_at(bytes, r + 0x04)?,
@@ -1628,6 +1643,9 @@ fn read_geometry(
 
     // Fall back to a single whole-buffer submesh if the file declares none.
     if submeshes.is_empty() && index_count >= 3 {
+        if skinned {
+            skin(&mut vertices, 0, vertex_count, 0);
+        }
         submeshes.push(Submesh {
             start_index: 0,
             index_count: index_count as u32,
@@ -1907,13 +1925,16 @@ mod tests {
     fn resolve_bone_maps_through_bone_map() {
         // With a map, a packed index selects map[packed]; out-of-range → 0.
         let map = [7u16, 3, 9];
-        assert_eq!(resolve_bone(&map, 10, 0), 7);
-        assert_eq!(resolve_bone(&map, 10, 1), 3);
-        assert_eq!(resolve_bone(&map, 10, 5), 0); // packed past the map
-        assert_eq!(resolve_bone(&map, 5, 2), 0); // map[2]=9 >= bone_count 5
+        assert_eq!(resolve_bone(&map, 0, 10, 0), 7);
+        assert_eq!(resolve_bone(&map, 0, 10, 1), 3);
+        assert_eq!(resolve_bone(&map, 0, 10, 5), 0); // packed past the map
+        assert_eq!(resolve_bone(&map, 0, 5, 2), 0); // map[2]=9 >= bone_count 5
+        // A later submesh's palette starts further in.
+        assert_eq!(resolve_bone(&map, 1, 10, 0), 3);
+        assert_eq!(resolve_bone(&map, 1, 10, 2), 0);
         // Without a map, the packed index is used directly (clamped).
-        assert_eq!(resolve_bone(&[], 4, 2), 2);
-        assert_eq!(resolve_bone(&[], 4, 9), 0);
+        assert_eq!(resolve_bone(&[], 0, 4, 2), 2);
+        assert_eq!(resolve_bone(&[], 0, 4, 9), 0);
     }
 
     #[test]
@@ -1921,14 +1942,14 @@ mod tests {
         // vertex layout: bone indices at 0..4, weights at 4..8.
         let vertex = [1u8, 0, 2, 0, 230, 25, 0, 0];
         let map = [10u16, 11, 12, 13];
-        let (idx, wt) = read_skin(&vertex, Some(0), Some(4), &map, 16);
+        let (idx, wt) = read_skin(&vertex, Some(0), Some(4), &map, 0, 16);
         assert_eq!(idx, [11, 10, 12, 10]);
         assert!((wt[0] - 230.0 / 255.0).abs() < 1e-6);
         assert!((wt[1] - 25.0 / 255.0).abs() < 1e-6);
         assert_eq!(wt[2], 0.0);
 
         // No weight field: rigid to the first bone.
-        let (_, wt2) = read_skin(&vertex, Some(0), None, &map, 16);
+        let (_, wt2) = read_skin(&vertex, Some(0), None, &map, 0, 16);
         assert_eq!(wt2, [1.0, 0.0, 0.0, 0.0]);
     }
 
@@ -2028,6 +2049,47 @@ mod tests {
             write_u16(&mut buf, bone_table + i * BONE_RECORD_SIZE + BONE_PARENT, NO_PARENT);
         }
         (buf, free)
+    }
+
+    #[test]
+    fn each_submesh_skins_through_its_own_palette() {
+        // Five bones and a bone map of two palettes, [1, 2] and [3, 4]; two submeshes of one vertex each, whose
+        // packed bytes are the same.
+        let (mut buf, map) = model_with_bones(5, 0x400);
+        let geometry = map + 0x10;
+        let nested = geometry + align_up_16(GEOMETRY_RECORD_SIZE);
+        let (vertices, submeshes) = (nested, nested + 0x20);
+        write_u32(&mut buf, SLOT_BONE_IDS, 4);
+        write_i64(&mut buf, SLOT_BONE_IDS + 8, (map - HEADER_SIZE) as i64);
+        for (i, bone) in [1u16, 2, 3, 4].into_iter().enumerate() {
+            write_u16(&mut buf, map + i * 2, bone);
+        }
+        write_u32(&mut buf, SLOT_GEOMETRY, 1);
+        write_i64(&mut buf, SLOT_GEOMETRY + 8, (geometry - HEADER_SIZE) as i64);
+        write_u32(&mut buf, geometry + GEO_VERTEX_COUNT, 2);
+        // A vertex: Fixed3 position, padding, bone indices at 8 and weights at 12.
+        buf[geometry + GEO_STRIDE] = 16;
+        write_u16(&mut buf, geometry + GEO_SLOT_MASK, 1 | 1 << SLOT_BONE_INDICES | 1 << SLOT_BONE_WEIGHTS);
+        for (slot, ty, offset) in [(SLOT_POSITION, 2, 0), (SLOT_BONE_INDICES, 4, 8), (SLOT_BONE_WEIGHTS, 4, 12)] {
+            buf[geometry + GEO_TYPES + slot] = ty;
+            buf[geometry + GEO_OFFSETS + slot] = offset;
+        }
+        write_u32(&mut buf, geometry + GEO_VERTEX_BLOB, 32);
+        write_i64(&mut buf, geometry + GEO_VERTEX_BLOB + 8, (vertices - nested) as i64);
+        write_u32(&mut buf, geometry + GEO_SUBMESHES, 2);
+        write_i64(&mut buf, geometry + GEO_SUBMESHES + 8, (submeshes - nested) as i64);
+        for i in 0..2 {
+            buf[vertices + i * 16 + 8..][..8].copy_from_slice(&[1, 0, 0, 0, 255, 0, 0, 0]);
+            let r = submeshes + i * SUBMESH_RECORD_SIZE;
+            write_u32(&mut buf, r + 0x04, i as u32);
+            write_u32(&mut buf, r + 0x0C, 1);
+            write_u16(&mut buf, r + SUBMESH_BONE_PALETTE, i as u16 * 2);
+        }
+
+        let model = Model::parse(&buf).unwrap();
+        assert_eq!(model.submeshes.len(), 2);
+        assert_eq!(model.vertices.iter().map(|v| v.bone_indices[0]).collect::<Vec<_>>(), [2, 4]);
+        assert_eq!(model.vertices[1].bone_weights, [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]
