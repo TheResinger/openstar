@@ -472,8 +472,8 @@ From `WildStar64.exe` (Ghidra):
 - Each frame `FUN_1403e85d0` hands the land renderer (`world+0x7248`, ctor
   `FUN_140351a20`) its settings (slot 0x50) and a focus point `world+0x7260`
   (slot 0x38, `FUN_140367c70`). `FUN_140641520` overwrites that point with
-  the camera object's `+0x40` each frame, so the spawn is only the first
-  focus (**PROVISIONAL** that `+0x40` is the eye).
+  the camera's `+0x40` each frame, the point it looks at
+  (`spec/rules/camera.md`), so the spawn is only the first focus.
 - Detail cells (`FUN_140354f90` → `FUN_140355440`): focus cell
   `p/32 + 1024`, radius `r = ceil(viewDistance / 32)`, window `c−r−1..c+r+1`
   plus one cell of hysteresis toward the motion. A cell counts as loaded when
