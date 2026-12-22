@@ -12,9 +12,12 @@
 //! unit it is attached to. The attachment path (12) spawns along the weapon-trail points of the model the effect is
 //! attached to ([`Trail`]).
 //!
-//! Not simulated yet: emitter kinds 1 and 2 (`FUN_140319e40`, environment particles), force fields (header slot
-//! `0x308`), the world's wind, the ground snap, the LOD and particle quality scale on the spawn rate, the base
-//! acceleration (object `+0x70`) and the depth sort, which needs the camera.
+//! Kind 2 emitters are the environment particles (§7.4): the weather of the skies, spread through a box around the
+//! emitter that its particles wrap in, their positions kept relative to it.
+//!
+//! Not simulated yet: emitter kind 1 (`FUN_140319e40`), force fields (header slot `0x308`), the world's wind, the
+//! ground snap, the LOD and particle quality scale on the spawn rate, the base acceleration (object `+0x70`) and the
+//! depth sort, which needs the camera.
 
 use std::f32::consts::TAU;
 
@@ -30,6 +33,16 @@ const MAX_SIZE: f32 = 127.0;
 const SIZE_SCALE: f32 = 255.0;
 /// The longest life a particle can have, ms (its life is an `i16`).
 const MAX_LIFE_MS: u32 = 0x7FFF;
+
+/// `+0x00`: the CPU emitter of environment particles (§7.4).
+const KIND_ENVIRONMENT: u8 = 2;
+/// Half the side of the box around the emitter the environment particles spawn and wrap in (`DAT_140b7a034`).
+const ENVIRONMENT_REACH: f32 = 10.0;
+
+/// Whether the simulation runs an emitter of `kind`: the two the CPU moves.
+fn is_simulated(kind: u8) -> bool {
+    matches!(kind, 0 | KIND_ENVIRONMENT)
+}
 
 /// `+0xEC8` flags read by the simulation.
 const FLAG_FLY_TO_TARGET: u32 = 0x1;
@@ -91,7 +104,7 @@ impl TrailPath {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Particle {
-    /// World position.
+    /// World position; relative to the emitter in an environment emitter's own list ([`EmitterSim::placed`]).
     pub position: [f32; 3],
     /// Velocity as three half floats and a zero fourth (`FUN_1401c9800` packs it each frame).
     pub velocity: [u16; 4],
@@ -394,16 +407,54 @@ pub struct EmitterSim {
     limited: Option<(usize, Limited)>,
     /// Shape 12's path, and how many points it was built from (§6.2).
     trail: Option<TrailPath>,
+    /// The emitter's place in the world, that an environment emitter's particles are relative to; `None` before the
+    /// first update.
+    place: Option<Vec3>,
+    /// An environment emitter's drift.
+    drift: Drift,
     /// Whether its model was stopped: it spawns no more, and its particles live out their lives
     /// (`spec/rules/spell-visuals-and-beams.md` §6.10).
     stopped: bool,
 }
 
+/// The velocity an environment emitter's particles all share (object `+0x550`): it holds a while, then turns into a
+/// newly drawn birth velocity over a while, and so on (`FUN_140314d80`, §7.4).
+#[derive(Debug, Clone, Copy, Default)]
+struct Drift {
+    /// Object `+0x560`, `+0x570`.
+    from: Vec3,
+    to: Vec3,
+    /// When the phase began and ends, ms of `clock_ms` (`+0x580`, `+0x584`); no phase yet while both are 0.
+    start_ms: u64,
+    end_ms: u64,
+    /// Whether the phase coming next holds (`+0x588`).
+    hold_next: bool,
+    /// The emitter's clock, ms.
+    clock_ms: u64,
+}
+
+impl Drift {
+    /// The velocity now.
+    fn now(&self) -> Vec3 {
+        if self.end_ms <= self.start_ms {
+            return self.to;
+        }
+        let k = (self.clock_ms - self.start_ms) as f32 / (self.end_ms - self.start_ms) as f32;
+        self.from.lerp(self.to, k.min(1.0))
+    }
+}
+
+/// `v` wrapped into `[-10, 10)` as `FUN_140314d80` wraps each axis.
+fn wrap(v: f32) -> f32 {
+    let r = ENVIRONMENT_REACH;
+    if v >= 0.0 { (v + r) % (2.0 * r) - r } else { (v - r) % (2.0 * r) + r }
+}
+
 impl EmitterSim {
-    /// An emitter for `effect`, if it has one this simulation runs (kind 0, the CPU emitter).
+    /// An emitter for `effect`, if it has one this simulation runs (kinds 0 and 2, the CPU emitters).
     pub fn new(effect: &Effect, seed: u64) -> Option<EmitterSim> {
         let emitter = effect.emitter.as_ref()?;
-        if emitter.kind != 0 {
+        if !is_simulated(emitter.kind) {
             log::debug!("particles: emitter kind {} is not simulated", emitter.kind);
             return None;
         }
@@ -423,6 +474,8 @@ impl EmitterSim {
             rng,
             limited: None,
             trail: None,
+            place: None,
+            drift: Drift::default(),
             stopped: false,
         })
     }
@@ -434,6 +487,14 @@ impl EmitterSim {
 
     pub fn particles(&self) -> &[Particle] {
         &self.particles
+    }
+
+    /// The particles in the world, to draw: an environment emitter's with its place added.
+    pub fn placed(&self, effect: &Effect) -> Vec<Particle> {
+        let place = self.place.filter(|_| effect.emitter.as_ref().is_some_and(|e| e.kind == KIND_ENVIRONMENT));
+        let place = place.unwrap_or(Vec3::ZERO);
+        let put = |q: &Particle| Particle { position: (Vec3::from(q.position) + place).into(), ..*q };
+        self.particles.iter().map(put).collect()
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -507,6 +568,7 @@ impl EmitterSim {
             pulse: e.pulse,
             pulse_range: e.pulse_range,
             soft_distance: effect.soft_distance,
+            near_fade: if e.kind == KIND_ENVIRONMENT { NEAR_FADE_ENVIRONMENT } else { NEAR_FADE },
             blend: effect.blend,
         })
     }
@@ -517,15 +579,39 @@ impl EmitterSim {
         let dt = frame.dt_ms.min(MAX_DT_MS);
         let at = At::of(frame);
         let p = Params::sample(emitter, at);
+        let place = frame.bone.w_axis.truncate();
+        let moved = self.place.map_or(Vec3::ZERO, |was| place - was);
+        self.place = Some(place);
+        // Environment particles live relative to the emitter: nothing of its place or motion enters below but here,
+        // where they are put back by its motion so that they stay where they were in the world. Their effect record's
+        // mode 0 is the bone's own frame (`0x14030521a`).
+        let environment = emitter.kind == KIND_ENVIRONMENT;
+        let mut frame = *frame;
+        if environment {
+            frame.bone.w_axis = glam::Vec4::W;
+            for q in &mut self.particles {
+                q.position = (Vec3::from(q.position) - moved).into();
+            }
+        }
+        let frame = &frame;
         let origin = frame.bone.w_axis.truncate();
         let rotation = Mat3::from_mat4(frame.bone);
-        let ctx = StepContext {
+        let mut ctx = StepContext {
             dt_ms: dt,
+            drift: Vec3::ZERO,
             acceleration: rotation * p.acceleration,
             target: if emitter.flags & FLAG_TARGET_TRACK != 0 { frame.bone.transform_point3(p.target) } else { origin },
             speed_curve: curve_points(&emitter.speed_curve, at, Values::Half, 1.0),
             emitter_motion: self.prev_origin.map_or(Vec3::ZERO, |prev| origin - prev),
         };
+
+        if environment {
+            self.drift.clock_ms += u64::from(frame.dt_ms);
+            if !self.particles.is_empty() {
+                self.turn_drift(emitter, &p, &ctx, frame, rotation);
+            }
+            ctx.drift = self.drift.now();
+        }
 
         // Move the particles, from the last; a dead one is replaced by the last (FUN_1403174a0).
         if dt != 0 {
@@ -534,6 +620,9 @@ impl EmitterSim {
                 i -= 1;
                 if self.particles[i].remaining_ms > 0 {
                     step(&mut self.particles[i], effect, emitter, &ctx, frame);
+                    if environment {
+                        self.particles[i].position = self.particles[i].position.map(wrap);
+                    }
                 }
                 if self.particles[i].remaining_ms < 1 {
                     self.particles.swap_remove(i);
@@ -562,8 +651,39 @@ impl EmitterSim {
             None => Some((x, x)),
             Some((lo, hi)) => Some((lo.min(x), hi.max(x))),
         });
-        self.bounds = self.bounds.map(|(lo, hi)| (lo - Vec3::splat(radius), hi + Vec3::splat(radius)));
+        let from = if environment { place } else { Vec3::ZERO };
+        self.bounds = self.bounds.map(|(lo, hi)| (from + lo - Vec3::splat(radius), from + hi + Vec3::splat(radius)));
         self.prev_origin = Some(origin);
+    }
+
+    /// Start the drift's next phase once this one's end has come: a hold of `randi(+0xEA4, +0xEA8)` ms at the
+    /// velocity reached, or a turn into a new birth velocity over `randi(+0xEAC, +0xEB0)` ms, in turn, a turn first.
+    ///
+    /// **PROVISIONAL**: the client's first turn counts from its clock's 0, so it starts all but over; ours starts at
+    /// the velocity drawn.
+    fn turn_drift(&mut self, e: &Emitter, p: &Params, ctx: &StepContext, frame: &Frame, rotation: Mat3) {
+        if self.drift.clock_ms < self.drift.end_ms {
+            return;
+        }
+        let first = self.drift.end_ms == 0;
+        let hold = self.drift.hold_next;
+        let [low, high] = if hold { [e.respawn[0], e.respawn[1]] } else { [e.respawn[2], e.respawn[3]] };
+        let length = self.rng.randi(low, high);
+        self.drift.from = self.drift.to;
+        if !hold {
+            if let Some((at, outward)) = self.shape_position(e, p, &Batch::default(), frame, 0, 1) {
+                self.drift.to = self.birth_velocity(e, p, ctx, rotation, outward, at);
+            }
+            if first {
+                self.drift.from = self.drift.to;
+            }
+        }
+        self.drift.start_ms = self.drift.end_ms;
+        self.drift.end_ms = self.drift.clock_ms + u64::from(length).max(1);
+        if first {
+            self.drift.start_ms = self.drift.clock_ms;
+        }
+        self.drift.hold_next = !hold;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -608,6 +728,13 @@ impl EmitterSim {
 
         for i in 0..count {
             let Some((position, outward)) = self.shape_position(e, p, &batch, frame, i, count) else { continue };
+            // Environment particles spawn anywhere in the box; the shape only gives their direction (`0x14032de23`).
+            let position = if e.kind == KIND_ENVIRONMENT {
+                let r = ENVIRONMENT_REACH;
+                rotation * Vec3::from_array(std::array::from_fn(|_| self.rng.range(-r, r)))
+            } else {
+                position
+            };
             // The mesh and trail shapes' particles are not spread along the path.
             let position = if (8..=SHAPE_TRAIL).contains(&e.shape) {
                 position
@@ -854,9 +981,16 @@ pub struct Look {
     pub pulse_range: [f32; 2],
     /// `rec+0x88`.
     pub soft_distance: f32,
+    /// The fade by the depth in front of the camera, `saturate(depth × [0] + [1])` ([`NEAR_FADE`]).
+    pub near_fade: [f32; 2],
     /// `rec+0x1C`: 0 alpha, 1 multiply, 2 additive, 3 2× multiply.
     pub blend: u32,
 }
+
+/// [`Look::near_fade`] (`0x1403170c8`): gone within a unit of the camera.
+const NEAR_FADE: [f32; 2] = [1.0, 0.0];
+/// And for environment particles: whole up to 7 units away, gone at 10, the edge of their box.
+const NEAR_FADE_ENVIRONMENT: [f32; 2] = [-1.0 / 3.0, 10.0 / 3.0];
 
 /// An effect model loaded for its particles: the model and the textures its emitters use, decoded. Shared by every
 /// play of it.
@@ -882,7 +1016,7 @@ impl FxModel {
         let used: std::collections::HashSet<usize> = model
             .effects
             .iter()
-            .filter_map(|fx| fx.emitter.as_ref().filter(|e| e.kind == 0).map(|e| e.texture as usize))
+            .filter_map(|fx| fx.emitter.as_ref().filter(|e| is_simulated(e.kind)).map(|e| e.texture as usize))
             .collect();
         let textures = model
             .textures
@@ -1065,7 +1199,7 @@ impl FxModel {
                 let look = sim.look(effect, at)?;
                 let texture =
                     effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
-                let particles = sim.particles().to_vec();
+                let particles = sim.placed(effect);
                 let tint = tint.map(|c| c * intensity(effect, at));
                 Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
             })
@@ -1374,6 +1508,8 @@ struct Batch {
 
 struct StepContext {
     dt_ms: u32,
+    /// The environment particles' shared drift velocity (object `+0x550`), 0 for the others.
+    drift: Vec3,
     /// The acceleration in world space (object `+0x3B0`).
     acceleration: Vec3,
     /// The target point in world space (object `+0x3C0`).
@@ -1392,7 +1528,7 @@ fn step(q: &mut Particle, effect: &Effect, e: &Emitter, ctx: &StepContext, frame
     let v = q.velocity() + ctx.acceleration * t;
     q.velocity = pack_velocity(v);
     let old = Vec3::from(q.position);
-    let mut x = old + v * curve_at(&ctx.speed_curve, age, 1.0) * t;
+    let mut x = old + (v * curve_at(&ctx.speed_curve, age, 1.0) + ctx.drift) * t;
 
     if effect.inherit_motion && frame.model_speed > 0.0 {
         let share = 1.0 - lerp(effect.inherit_share[0], effect.inherit_share[1], age);
@@ -1692,7 +1828,7 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             e.geoset_keys,
             fx.blend,
             e.flags,
-            if e.kind == 0 { "" } else { " (not simulated)" }
+            if is_simulated(e.kind) { "" } else { " (not simulated)" }
         );
         println!(
             "    on {:?} burst {:?} interval {:?} lifetime {:?} max {:?}",
@@ -2265,6 +2401,100 @@ mod tests {
         assert_eq!(curve_at(&pts, 1.0, 1.0), 5.0);
         assert_eq!(curve_at(&[(0.0, 4.0)], 0.7, 1.0), 4.0);
         assert_eq!(curve_at(&[], 0.7, 1.0), 1.0);
+    }
+
+    /// An environment emitter: `burst` particles every 10 ms, living 30 s, still but for the drift, which holds
+    /// `respawn[0..2]` ms and turns `respawn[2..4]` ms.
+    fn environment(burst: u16, respawn: [u32; 4]) -> Effect {
+        let mut e = fountain(burst, 10, 30_000);
+        e.kind = KIND_ENVIRONMENT;
+        e.respawn = respawn;
+        e.speed_curve = Curve { points: 1, ..Curve::default() };
+        e.speed_curve.positions[0] = vec![(0, 0.0)];
+        e.speed_curve.values[0] = vec![(0, 0.0)];
+        effect(e)
+    }
+
+    fn at_place(place: Vec3, time_ms: u32, dt_ms: u32) -> Frame<'static> {
+        Frame { bone: Mat4::from_translation(place), ..frame(time_ms, dt_ms) }
+    }
+
+    #[test]
+    fn environment_particles_fill_the_box_around_the_emitter() {
+        let fx = environment(200, [1000; 4]);
+        let mut sim = EmitterSim::new(&fx, 5).unwrap();
+        let place = Vec3::new(4000.0, -600.0, 100.0);
+        sim.update(&fx, &at_place(place, 10, 10));
+        assert_eq!(sim.particles().len(), 200);
+        let from = |q: &Particle| Vec3::from(q.position) - place;
+        let placed = sim.placed(&fx);
+        assert!(placed.iter().all(|q| from(q).abs().max_element() <= ENVIRONMENT_REACH + 1e-2));
+        // On all three axes, on both sides.
+        for axis in 0..3 {
+            assert!(placed.iter().any(|q| from(q)[axis] > 8.0) && placed.iter().any(|q| from(q)[axis] < -8.0));
+        }
+        let (lo, hi) = sim.bounds().unwrap();
+        assert!((lo - place).max_element() < -8.0 && (hi - place).min_element() > 8.0);
+        assert_eq!(sim.look(&fx, at(&[(10, 1.0)])).unwrap().near_fade, NEAR_FADE_ENVIRONMENT);
+    }
+
+    #[test]
+    fn environment_particles_stay_in_the_world_and_wrap_as_the_emitter_moves() {
+        let mut fx = environment(100, [1000; 4]);
+        let mut sim = EmitterSim::new(&fx, 5).unwrap();
+        sim.update(&fx, &at_place(Vec3::ZERO, 10, 10));
+        // No more of them, and no drift.
+        fx.enabled = vec![(0, 0)];
+        fx.emitter.as_mut().unwrap().speed = vec![(0, 0.0)];
+        let before = sim.placed(&fx);
+        let place = Vec3::new(3.0, 0.0, 0.0);
+        sim.update(&fx, &at_place(place, 20, 10));
+        let after = sim.placed(&fx);
+        assert_eq!(before.len(), after.len());
+        let mut wrapped = 0;
+        for (b, a) in before.iter().zip(&after) {
+            let d = Vec3::from(a.position) - Vec3::from(b.position);
+            // Still where it was, or come in at the far side once left behind.
+            assert!(d.length() < 1e-3 || (d - Vec3::new(20.0, 0.0, 0.0)).length() < 1e-3, "{d}");
+            wrapped += u32::from(d.length() > 1.0);
+            assert!((a.position[0] - place.x).abs() <= ENVIRONMENT_REACH + 1e-3);
+        }
+        assert!((1..60).contains(&wrapped), "{wrapped}");
+        assert_eq!((wrap(9.0), wrap(11.0), wrap(-11.0), wrap(131.0)), (9.0, -9.0, 9.0, -9.0));
+    }
+
+    #[test]
+    fn the_drift_carries_every_environment_particle_alike_and_turns() {
+        // The direction swings with the time, so each new drift is another velocity.
+        let mut fx = environment(3, [100, 100, 200, 200]);
+        let direction = vec![(0, [0.0, -1.0, 0.0]), (150, [0.0, -1.0, 0.0]), (151, [1.0, 0.0, 0.0])];
+        fx.emitter.as_mut().unwrap().direction = direction;
+        let mut sim = EmitterSim::new(&fx, 5).unwrap();
+        sim.update(&fx, &frame(10, 10));
+        // With particles there, the first drift: a birth velocity at once.
+        sim.update(&fx, &frame(20, 10));
+        assert!((sim.drift.now() - Vec3::NEG_Y).length() < 1e-3);
+        fx.enabled = vec![(0, 0)];
+        let before: Vec<Vec3> = sim.placed(&fx).iter().map(|q| Vec3::from(q.position)).collect();
+        sim.update(&fx, &frame(30, 10));
+        for (b, q) in before.iter().zip(sim.placed(&fx)) {
+            let d = Vec3::from(q.position) - *b;
+            assert!((d - Vec3::new(0.0, -0.01, 0.0)).length() < 1e-4 || d.y > 19.0, "{d}");
+        }
+        // It turned for 200 ms, holds for 100, then turns into the new direction over 200.
+        for t in 4..=32 {
+            sim.update(&fx, &frame(t * 10, 10));
+        }
+        assert!((sim.drift.now() - Vec3::NEG_Y).length() < 1e-3);
+        for t in 33..=42 {
+            sim.update(&fx, &frame(t * 10, 10));
+        }
+        let halfway = sim.drift.now();
+        assert!(halfway.x > 0.2 && halfway.y < -0.2, "{halfway}");
+        for t in 43..=54 {
+            sim.update(&fx, &frame(t * 10, 10));
+        }
+        assert!((sim.drift.now() - Vec3::X).length() < 1e-3, "{}", sim.drift.now());
     }
 
     #[test]

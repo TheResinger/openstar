@@ -6,8 +6,10 @@
 //! path to an `.m3` plus a sort order, kind and placement track) and the four
 //! **lighting blocks**, which it accumulates into second-order SH the way the
 //! client does (`FUN_1407d3ff0`), plus the sun and light-colour tracks that
-//! make the directional term of model lighting, and the post-processing
-//! track (bloom and colour grade). Fog and clouds are not read yet.
+//! make the directional term of model lighting, the post-processing
+//! track (bloom and colour grade) and the **particulates**, the particle
+//! models that are its weather (`spec/rules/weather.md`). Fog and clouds are
+//! not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
@@ -493,7 +495,16 @@ pub struct Sky {
     pub sun: FloatTrack,
     /// Post-processing track at header 760 ([`PostProcess`]).
     pub post: FloatTrack,
+    /// The particle models played around the viewer (header `0x340`): the archive path of each slot, empty for an
+    /// unused one. The client uses the first [`MAX_PARTICULATES`].
+    pub particulates: Vec<String>,
+    /// Whether the sky has a say in the weather (`FUN_1407d5df0`): it lists a particulate, and the first has a string,
+    /// even an empty one or `None.m3`. The skies that do not are left out of the particulates' blend.
+    pub sets_particulates: bool,
 }
+
+/// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
+pub const MAX_PARTICULATES: usize = 4;
 
 impl Sky {
     /// How the sky lights models at `time` (seconds-of-day), with the client's
@@ -562,6 +573,10 @@ const MODEL_VALUE_SIZE: usize = 32;
 const POST_DESCRIPTOR: usize = 760;
 /// Size of one post-processing record: 24 floats.
 const POST_VALUE_SIZE: usize = 96;
+/// Header offset of the particulate list's count and offset (u64 each).
+const PARTICULATES_DESCRIPTOR: usize = 0x340;
+/// Size of one entry of it: a string's length in UTF-16 units with its terminator, and its offset (u64 each).
+const PARTICULATE_ENTRY_SIZE: usize = 16;
 
 impl Sky {
     /// Parse the model list from a `.sky` file's bytes.
@@ -584,8 +599,28 @@ impl Sky {
         let light_colour = read_float_track(bytes, HEADER_SIZE, 648, 16)?;
         let sun = read_float_track(bytes, HEADER_SIZE, 672, 32)?;
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
-        Ok(Sky { models, blocks, light_colour, sun, post })
+        let (particulates, sets_particulates) = read_particulates(bytes)?;
+        Ok(Sky { models, blocks, light_colour, sun, post, particulates, sets_particulates })
     }
+}
+
+/// Read the particulate list (`spec/rules/weather.md` §1): the paths, and whether the first entry has a string. The
+/// entries' offsets count from the end of the entries.
+fn read_particulates(bytes: &[u8]) -> Result<(Vec<String>, bool)> {
+    let malformed = || SkyError::Malformed("particulate list out of bounds".into());
+    let count = usize::try_from(u64_at(bytes, PARTICULATES_DESCRIPTOR)?).map_err(|_| malformed())?;
+    if count == 0 {
+        return Ok((Vec::new(), false));
+    }
+    let offset = usize::try_from(u64_at(bytes, PARTICULATES_DESCRIPTOR + 8)?).map_err(|_| malformed())?;
+    let start = HEADER_SIZE.checked_add(offset).ok_or_else(malformed)?;
+    let nested = count
+        .checked_mul(PARTICULATE_ENTRY_SIZE)
+        .and_then(|n| n.checked_add(start))
+        .filter(|&end| end <= bytes.len())
+        .ok_or_else(malformed)?;
+    let paths = (0..count).map(|i| read_utf16(bytes, nested, start + i * PARTICULATE_ENTRY_SIZE));
+    Ok((paths.collect::<Result<_>>()?, u32_at(bytes, start)? != 0))
 }
 
 /// Read a lighting block at header offset `at`: flag `u32`, reserved `u32`,
@@ -832,6 +867,87 @@ mod tests {
             buf[values + 4 * i..values + 4 * i + 4].copy_from_slice(&c.to_le_bytes());
         }
         buf
+    }
+
+    /// A header-only sky with a particulate list of these strings, each written with its terminator, after 8 bytes
+    /// of something else.
+    fn sky_with_particulates(paths: &[&str]) -> Vec<u8> {
+        let mut buf = vec![0u8; HEADER_SIZE + 8];
+        buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        buf[0x340..0x348].copy_from_slice(&(paths.len() as u64).to_le_bytes());
+        buf[0x348..0x350].copy_from_slice(&8u64.to_le_bytes());
+        let mut strings: Vec<u8> = Vec::new();
+        for path in paths {
+            let units: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            buf.extend((units.len() as u64).to_le_bytes());
+            buf.extend((strings.len() as u64).to_le_bytes());
+            strings.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        }
+        buf.extend(strings);
+        buf
+    }
+
+    #[test]
+    fn reads_the_particulate_list() {
+        let (snow, mist) = (r"Art\FX\Snow\Snow.m3", r"Art\FX\Mist\Mist.m3");
+        let sky = Sky::parse(&sky_with_particulates(&[snow, "", mist])).unwrap();
+        assert_eq!(sky.particulates, [snow, "", mist]);
+        assert!(sky.sets_particulates);
+        // An empty first string still has its terminator, so the sky still counts (`FUN_1407d5df0`).
+        let sky = Sky::parse(&sky_with_particulates(&[""])).unwrap();
+        assert_eq!((sky.particulates, sky.sets_particulates), (vec![String::new()], true));
+        let sky = Sky::parse(&sky_with_particulates(&[])).unwrap();
+        assert_eq!((sky.particulates.len(), sky.sets_particulates), (0, false));
+    }
+
+    #[test]
+    fn a_particulate_list_past_the_end_is_an_error() {
+        let mut buf = sky_with_particulates(&["a"]);
+        buf[0x340..0x348].copy_from_slice(&1000u64.to_le_bytes());
+        assert!(Sky::parse(&buf).is_err());
+        buf[0x340..0x348].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(Sky::parse(&buf).is_err());
+    }
+
+    /// Needs the game data: `OPENSTAR_DATA_PATH=<Patch dir> cargo test -p openstar-vfs -- --ignored particulates`.
+    #[test]
+    #[ignore]
+    fn real_skies_particulates_load() {
+        let Ok(patch) = std::env::var("OPENSTAR_DATA_PATH") else { return };
+        let fs = crate::FileSystem::mount(&patch).unwrap();
+        let mut skies: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let paths = fs.archives().iter().flat_map(|a| {
+            let files = a.walk().into_iter().map(|(path, _)| format!("{}://{path}", a.name()));
+            files.filter(|p| p.to_ascii_lowercase().ends_with(".sky")).collect::<Vec<_>>()
+        });
+        for path in paths {
+            let Ok(sky) = Sky::parse(&fs.read(&path).unwrap()) else { continue };
+            assert!(sky.particulates.len() <= MAX_PARTICULATES, "{path}");
+            for p in sky.particulates.into_iter().filter(|p| !p.is_empty()) {
+                skies.entry(p).or_default().push(path.clone());
+            }
+        }
+        assert!(!skies.is_empty());
+        for (p, used) in &skies {
+            let model = fs.read(&format!("ClientData://{}", p.replace('\\', "/"))).ok();
+            let model = model.and_then(|b| crate::m3::Model::parse(&b).ok());
+            let Some(model) = model else {
+                eprintln!("{p}: no model ({} skies)", used.len());
+                continue;
+            };
+            eprintln!("{p}: {} skies, e.g. {}; {} submeshes", used.len(), used[0], model.submeshes.len());
+            for fx in &model.effects {
+                let Some(e) = &fx.emitter else { continue };
+                eprintln!(
+                    "  kind {} mode {} on {:?} burst {:?} life {:?} max {:?} size {:?} wind {} follow {} inherit {} \
+                     fogged {} lit {} respawn {:?} flags {:#x} speed {:?} dir {:?} extra {:?} accel {:?}",
+                    e.kind, fx.mode, fx.enabled, e.burst, e.lifetime, e.max_particles, e.size, fx.wind,
+                    fx.follow_emitter, fx.inherit_motion, fx.fogged, fx.lighting, e.respawn, e.flags, e.speed,
+                    e.direction, e.extra_velocity, e.acceleration
+                );
+            }
+        }
     }
 
     /// The post track's fields land where `FUN_140258740`/`FUN_140258cc0`

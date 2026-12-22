@@ -69,6 +69,7 @@ struct GpuEmitter {
     sheet2: [f32; 4],
     pulse: [f32; 4],
     tint: [f32; 4],
+    fade: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -124,6 +125,7 @@ impl GpuEmitter {
             sheet2: [look.columns as f32, flag(look.sheet_animates), flag(look.sheet_loops), scale],
             pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
             tint,
+            fade: [look.near_fade[0], look.near_fade[1], 0.0, 0.0],
         }
     }
 }
