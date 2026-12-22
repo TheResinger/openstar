@@ -200,23 +200,40 @@ pub fn slice_axis(src: &[f32; 6], d0: f32, d1: f32) -> [(f32, f32, f32, f32); 5]
     out
 }
 
+/// A stretched column or row one texel wide on the sprite's edge is sampled from that texel's centre outwards:
+/// linear filtering would otherwise smear the texel beyond, another sprite's or empty, over half of it.
+/// `BK3:UI_BK3_Metal_Framing_BlockerRight` drew grey bars so, which the client does not show.
+/// **PROVISIONAL**: how the client samples is not traced; wider segments are sampled up to their edges.
+fn within((d0, d1, mut s0, mut s1): (f32, f32, f32, f32), axis: &[f32; 6]) -> (f32, f32, f32, f32) {
+    if s1 - s0 == 1.0 && d1 - d0 > 1.0 {
+        let centre = s0 + 0.5;
+        if s0 == axis[0] {
+            s0 = centre;
+        }
+        if s1 == axis[5] {
+            s1 = centre;
+        }
+    }
+    (d0, d1, s0, s1)
+}
+
 /// The (destination, source-texel) rectangles that draw a cell into `dst`.
 /// With `hollow` only the outer ring's: the cells in the first or last row or
 /// column (FUN_140100010's last argument).
 pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect, hollow: bool) -> Vec<(Rect, Rect)> {
-    let xs = slice_axis(x, dst.left, dst.right);
-    let ys = slice_axis(y, dst.top, dst.bottom);
+    let xs = slice_axis(x, dst.left, dst.right).map(|s| within(s, x));
+    let ys = slice_axis(y, dst.top, dst.bottom).map(|s| within(s, y));
     let mut out = Vec::with_capacity(9);
     let outer = |i: usize| i == 0 || i == 4;
     for (row, &(dy0, dy1, sy0, sy1)) in ys.iter().enumerate() {
-        if dy1 - dy0 <= 0.0 || sy1 - sy0 <= 0.0 {
+        if dy1 - dy0 <= 0.0 || sy1 - sy0 < 0.0 {
             continue;
         }
         for (col, &(dx0, dx1, sx0, sx1)) in xs.iter().enumerate() {
             if hollow && !outer(row) && !outer(col) {
                 continue;
             }
-            if dx1 - dx0 <= 0.0 || sx1 - sx0 <= 0.0 {
+            if dx1 - dx0 <= 0.0 || sx1 - sx0 < 0.0 {
                 continue;
             }
             out.push((Rect::new(dx0, dy0, dx1, dy1), Rect::new(sx0, sy0, sx1, sy1)));
@@ -670,6 +687,19 @@ mod tests {
         // Both stretches share evenly, whatever their source sizes; with none the target is not filled.
         assert_eq!(sizes(slice_axis(&[0.0, 10.0, 30.0, 30.0, 35.0, 45.0], 0.0, 100.0)), [10.0, 40.0, 0.0, 40.0, 10.0]);
         assert_eq!(sizes(slice_axis(&[0.0, 10.0, 10.0, 10.0, 10.0, 20.0], 0.0, 100.0)), [10.0, 0.0, 0.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn magnified_edges_stay_inside_the_sprite() {
+        // BlockerRight: one texel column at the sprite's left edge, stretched, then a fixed 10.
+        let x = [19.0, 19.0, 20.0, 30.0, 30.0, 30.0];
+        let parts = slice(&x, &[0.0, 8.0, 9.0, 19.0, 19.0, 19.0], Rect::new(0.0, 0.0, 710.0, 18.0), false);
+        assert_eq!((parts[0].1.left, parts[0].1.right), (19.5, 20.0));
+        assert_eq!((parts[1].1.left, parts[1].1.right), (20.0, 30.0));
+        // One texel wide and stretched, both edges its own: its centre.
+        let one = [4.0, 4.0, 5.0, 5.0, 5.0, 5.0];
+        let parts = slice(&one, &one, Rect::new(0.0, 0.0, 8.0, 8.0), false);
+        assert_eq!(parts, [(Rect::new(0.0, 0.0, 8.0, 8.0), Rect::new(4.5, 4.5, 4.5, 4.5))]);
     }
 
     #[test]

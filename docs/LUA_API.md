@@ -949,6 +949,11 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   **PROVISIONAL**: a sprite without `Cycle` stays at the end of its last frame
   (`FUN_140101260`, not read). Not built: a frame's start and end rotation and
   rect.
+- **Stretched texel columns.** A one-texel column or row stretched on a
+  sprite's edge is sampled from its centre outwards, so linear filtering does
+  not smear the texel beyond it over half of it (grey bars on the
+  leaderboards' blockers). **PROVISIONAL**: how the client samples is not
+  traced.
 - **Button state sprites.** An `AutoButton` also registers each state as a
   sprite, its name plus `Normal`, `Pressed`, `Flyby`, `PressedFlyby`,
   `Disabled` or `Focused` (`FUN_1401054f0`), which forms use as backgrounds.
