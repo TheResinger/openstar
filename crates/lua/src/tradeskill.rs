@@ -157,6 +157,8 @@ pub struct BonusRow {
 pub struct TradeskillTables {
     pub tradeskills: HashMap<u32, TradeskillDef>,
     pub schematics: HashMap<u32, SchematicRow>,
+    /// `localizedTextIdName` (`+0x04`) of the schematics that have one, as text.
+    pub schematic_names: HashMap<u32, String>,
     /// Each parent schematic's children, in table order (`+0x90`).
     pub children: HashMap<u32, Vec<u32>>,
     /// The auto-learn schematics (`flags & 1`) of each tradeskill, in table order.

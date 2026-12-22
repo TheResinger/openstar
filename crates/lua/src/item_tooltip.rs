@@ -209,7 +209,7 @@ fn base(lua: &Lua, u: &Units, t: &Table, side: &Side) -> mlua::Result<()> {
     let (d, def, levels) = (&side.data, side.def(), &side.levels);
     let rune = def.family == FAMILY_RUNE;
     t.set("nId", def.id)?;
-    t.set("strName", d.text(def.name_text))?;
+    t.set("strName", crate::weasel::plain_name(d.text(def.name_text)))?;
     t.set("eFamily", def.family)?;
     t.set("eCategory", def.category)?;
     t.set("eType", def.item_type)?;

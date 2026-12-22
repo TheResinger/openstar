@@ -1,9 +1,12 @@
 ---
 title: Text Formatter ("Weasel" strings)
 status: derived
-date: 2026-12-20
+date: 2026-12-21
 client_functions:
   - FUN_1400b7d60
+  - FUN_1400b7090
+  - FUN_1400b7480
+  - FUN_1400b67e0
   - FUN_1400c12b0
   - FUN_1400c1980
   - FUN_1400b7780
@@ -17,6 +20,28 @@ client_functions:
   - FUN_14050da00
   - FUN_1400407f0
   - FUN_14050d3a0
+  - FUN_1404ddaf0
+  - FUN_1404ddb40
+  - FUN_1404dc400
+  - FUN_1404db7e0
+  - FUN_1404ddfc0
+  - FUN_1404de080
+  - FUN_1404de160
+  - FUN_1404de280
+  - FUN_1404de340
+  - FUN_1404de400
+  - FUN_1404de480
+  - FUN_14054f9e0
+  - FUN_140550680
+  - FUN_140550860
+  - FUN_1406636b0
+  - FUN_140663840
+  - FUN_14072d790
+  - FUN_14072d8c0
+  - FUN_14041c7a0
+  - FUN_14013f0d0
+  - FUN_14013f3c0
+  - FUN_140431a00
   - FUN_1404de8d0
   - FUN_1404df2c0
   - FUN_1404e01e0
@@ -37,6 +62,14 @@ tables:
   - Spell4EffectModification.tbl
   - CCStateAdditionalData.tbl
   - GameFormula.tbl
+  - Quest2.tbl
+  - Episode.tbl
+  - Creature2.tbl
+  - Item2.tbl
+  - TradeskillSchematic2.tbl
+  - Achievement.tbl
+  - Race.tbl
+  - Class.tbl
 ---
 
 # Text Formatter (build 16042)
@@ -49,15 +82,16 @@ arguments (`FUN_1400b7660`). This is the English formatter, vtable `0x140b564f0`
 
 ## 1. Arguments
 
-An argument has a name, a count (1 unless given), a float, a sex (0 male, 1 female, 2 neither), a faction, an optional
-key and named properties. From Lua (`FUN_1400407f0`, `FUN_14050d3a0`):
+An argument has a name, a count (1 unless given), a float, a sex (0 male, 1 female, 2 neither), a faction, any number
+of keys (`FUN_1400b67e0` adds one) and named properties. Its position is a key too. The first argument added is the
+current one until a code names another (`FUN_1400b7480`), so `$(name)` alone reads it. From Lua (`FUN_1400407f0`, `FUN_14050d3a0`):
 
 | Value | Argument |
 |---|---|
 | number | count and float, no name |
 | string | the name |
 | table | `name`, `count`, `sex` (`"male"` / `"female"`), `key`, and any other string as a property |
-| table with `strLiteral` | in game only (`FUN_14050d3a0`; the pre-game `FUN_1400407f0` does not read it): a literal argument (`FUN_1404ddb40`, vtable `0x140b69170`) named by that string, and nothing else of the table counts. Its slot 1 says 0, where an ordinary argument's (`0x140b69300`) says 1, and `FUN_1400b8980` then inserts its text as it is: not formatted again and with its `{...}` notes kept. `CombatLog.lua` builds its line templates this way (`{ strLiteral = '$1n' }`) |
+| table with `strLiteral` | in game only (`FUN_14050d3a0`; the pre-game `FUN_1400407f0` does not read it): a literal argument (`FUN_1404ddb40`, vtable `0x140b69170`) named by that string, and nothing else of the table counts. Slot 1 of that vtable (`0x14013d8f0`) returns the field `+0x58`, which the constructors set to 1 and only this path clears; with 0 `FUN_1400b8980` then inserts its text as it is: not formatted again and with its `{...}` notes kept. `CombatLog.lua` builds its line templates this way (`{ strLiteral = '$1n' }`) |
 | object | its name |
 | nil, boolean | none: it takes no position |
 
@@ -110,17 +144,23 @@ The condition picks a part from 0; past the end, the last one.
 ## 4. Tokens (`FUN_1400b8010`)
 
 `kind=id`, tried in this order. The first six take no property, and the text goes on after the digits; the others read
-`.property` up to the `)`. `bindpoint` inserts the bind point's name.
+`.property` up to the `)`. `bindpoint` inserts the bind point's name (`FUN_1404de400`; text 0x29a3b without one).
 
 | Kind | Inserts |
 |---|---|
-| `item`, `schematic`, `vitem`, `creature`, `achievement`, `keybinding` | the name |
+| `item` (`FUN_1404de080`), `vitem` (`FUN_1404de280`), `creature` (`FUN_1404ddfc0`) | the row's name |
+| `schematic` (`FUN_1404de160`) | `TradeskillSchematic2.localizedTextIdName`, else the name of its `item2IdOutput` |
+| `achievement` (`FUN_1404de340`) | `Achievement.localizedTextIdTitle` |
+| `keybinding` (`FUN_1404de480`) | the `InputAction`'s first key in its long form, else its second |
 | `eff` (`FUN_1404de8d0`) | a `Spell4Effects` value, below |
 | `spell` (`FUN_1404df2c0`) | a `Spell4` value, below; the spell's name when the property gives nothing |
 | `cc` | `dataIntNN` / `dataFloatNN` of the `CCStateAdditionalData` row in the effect's `dataBits07` |
 | `smod`, `emod` | `modNN`: `data00..03` of `Spell4Modification` / `Spell4EffectModification` |
 | `thrsh` | `costNN`: `Spell4Thresholds.vitalCostValueNN` times the focus cost modifier; `ms`: its `thresholdDuration` |
 | `gf` (`FUN_1404e01e0`) | `dataIntNN` / `dataFloatNN` of a `GameFormula` row |
+
+A token without its row stays unresolved and prints nothing; a row without a text prints
+`##-- Creature 12 not found -##` (`Item`, `Schematic`, `Virtual item`, `Achievement` likewise).
 
 Properties are searched for inside the text after the dot, ignoring case, so one property carries its modifiers:
 `abs` (absolute), `ms` (a number of ms as seconds), `rawint`, and for a float `pctadd` (v − 1), `pctsub` (1 − v) or
@@ -149,7 +189,47 @@ float of ms); then `tickTimeMs`, `durationMs`, `durationM`, `durationH`, `delayM
 | `cTooltip`, `ptTooltip`, `stTooltip`, `abTooltip` | the caster, primary target, secondary target and action bar texts |
 | `mpMs`, `mpN` | the `SpellPhase` delays summed, all or through phase N |
 
-## 5. Verified against live data
+## 5. Quest texts and names
+
+`FUN_14054f9e0` formats a quest's text with these arguments:
+
+| Key | Argument |
+|---|---|
+| `self` | a creature (`FUN_1404dc400`), blank without its row: its name, the faction `Creature2.factionId`, and the properties `faction`, `name` and `race` |
+| `target`, `player` | the local player (`FUN_1404db7e0`): name, sex, base faction, and the properties `faction`, `name`, `level` (the scaled level when there is one), `race` and `class` (`Race.tbl` / `Class.tbl`, `localizedTextIdNameFemale` for a female), `title`, `fulltitle` and `path` (texts 0x1b150..0x1b153) |
+| `quest`, `objectiveN` | the quest and its objectives, for callers that pass one; none of the natives below does |
+
+| Native | Text and `self` |
+|---|---|
+| `Quest:GetSummary` (`FUN_1406636b0`), `GetCompletedSummary` (`FUN_140663840`) | `localizedTextIdText`, `localizedTextIdCompletedSummary`; the quest's first receiver |
+| `Quest:GetMoreInfoText` (`FUN_140550680`) | the `MoreInfoSay` / `MoreInfoText` pairs up to the first where either comes out empty; the first giver |
+| `Quest:GetCompletionObjectiveText`, `GetCompletionObjectiveShortText` (`FUN_140550860`) | `localizedTextIdCompletionOverride`, `localizedTextIdCompletedObjectiveShort`, with no arguments; without that text, text 0x4c3 `Talk to $^$1n` with the first receiver, and nothing without receivers |
+| `Episode:GetDesc` (`FUN_14072d790`), `GetSummary` (`FUN_14072d8c0`) | `localizedTextIdBriefing`, `localizedTextIdEndSummary`, with no arguments. `GetTitle` is not formatted |
+
+What the quest, objective and episode texts of build 16042 use: the tokens `creature`, `item`, `vitem`, `schematic`,
+`keybinding` and one `spell`, plain or after a letter (`$m(creature=75087)`); `$(player.name)`, `$(player.class)`,
+`$(player.race)`; `$(self.visual=131)`, which prints nothing; `$2n`, `$2?g/../..;`, `$?f(player)/../..;` and `$?c/../..;`.
+
+An item's name on its own goes through the formatter as well: `Item:GetName` (`FUN_14041c7a0`) formats `$1n` with an
+argument named by the item (`FUN_1404ddaf0`), so `Outrider's Hand Warmers{p:Outrider's Hand Warmers}` loses its note and
+reads in the singular. The same argument is built for `Item:GetDetailedInfo` (`FUN_14066e860`) and
+`CraftingLib.GetSchematicInfo` (`FUN_140599010`).
+
+## 6. Links
+
+Formatted texts are drawn as AML, where a link is an element with a `Link`: `<text Link="Location:19398">Ancient
+Tower</text>`. Any element takes the style attributes (`FUN_14013f0d0`, from `FUN_14013f3c0`), over its parent's style:
+`Font`, then `Link`, which turns the colour to `ff8080f0` (`0x140c2c940`), then `TextColor`, which wins over the link's,
+then `Align`. The link step is skipped when the window's byte `+0x33a` is set `[unproven]`: what sets it was not read.
+
+A click on a link (`FUN_140431a00`) reads its kind: `Location:<WorldLocation2 id>` (`FUN_140426630`), `Schematic:<id>`
+(the event `WorkOrderLocate`) and `Archive:<title>`. The quest texts use `Location` and `Schematic`.
+
+## 7. Verified against live data
+
+Quest 3480's page in the Quest Log reads like the real client's: both creatures' names, "Ancient Tower" in the link's
+colour, and the reward items without their plural notes.
+
 
 On the test server a level 3 Stalker's Impale reads "Deal 140 physical damage to 2 foes and reduce the cooldown of
 Punish by 1.5 to 2.5s." from its `eff` and `spell` tokens, and its cost line "35 Suit Power". The numbers were not
@@ -158,8 +238,10 @@ compared with the real client's.
 ## Open
 
 - What `$?c` asks.
-- Arguments whose text is inserted as it is are not told apart from the others.
-- Openstar leaves `schematic`, `achievement` and `keybinding` tokens unresolved, finds no group for `$?p`, and reads
-  only the name of a unit or item argument.
+- The columns a creature argument's sex (`+0x15b & 3`) and race (`+0x15a`) come from; Openstar leaves both out, along
+  with the player's `title` and the properties named after its race and path.
+- How the client reads the malformed closings some quest texts have (`< /text>`); Openstar takes them as `</text>`.
+- Openstar finds no group for `$?p`, reads only the name of a unit or item argument from Lua, prints nothing for a row
+  without a text, and does not act on a click on a link.
 - The player's modified copy of an effect (`world + 0x7d38`) and the factor `FUN_1402479c0` gives effect type 11's item
   budget are not modelled.

@@ -1015,8 +1015,9 @@ impl UserData for LuaItem {
 
         // FUN_14041a190.
         m.add_function("GetItemId", |lua, this: Value| Ok(item_id_of(lua, &this)));
+        // FUN_14041c7a0: "$1n" of an argument named by the item's name, so without its `{p:...}` plural.
         m.add_function("GetName", |lua, this: Value| {
-            Ok(with_def(lua, &this, String::new(), |d, i| d.text(i.name_text).to_owned()))
+            Ok(with_def(lua, &this, String::new(), |d, i| crate::weasel::plain_name(d.text(i.name_text))))
         });
         m.add_function("GetIcon", |lua, this: Value| Ok(with_def(lua, &this, String::new(), |_, i| i.icon.clone())));
         m.add_function("GetItemType", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.item_type))));
