@@ -591,6 +591,7 @@ impl LuaRuntime {
         crate::window::update_action_buttons(&self.lua);
         crate::bag_window::update(&self.lua);
         crate::zone_map::update(&self.lua);
+        crate::primal_matrix::update(&self.lua);
     }
 
     /// Poll `GetAsyncLoadStatus` (`Apollo.AddonLoadStatus`: LoadingError -1,

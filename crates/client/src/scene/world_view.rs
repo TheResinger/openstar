@@ -1167,7 +1167,7 @@ impl Scene {
 
 /// An upper bound on the descriptor sets [`build_mesh`] allocates for
 /// `model`: a texture set and a material set per submesh, and a skin set.
-fn sets_needed(model: &Model) -> u32 {
+pub(super) fn sets_needed(model: &Model) -> u32 {
     model.submeshes.len() as u32 * 2 + 1
 }
 

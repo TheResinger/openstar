@@ -383,8 +383,7 @@ mod tests {
         assert!(matches!(list.quads[0].tex, TexRef::ZoneMap(_)));
         assert_eq!(list.quads[1].dst, Rect::new(18.0, 28.0, 82.0, 92.0));
         for (q, name) in list.quads[2..].iter().zip(["base.tex", "glow.tex"]) {
-            let TexRef::Polygon(p) = &q.tex else { panic!("{q:?}") };
-            assert_eq!((&*p.texture, q.dst), (name, Rect::new(64.0, 63.0, 136.0, 137.0)));
+            assert_eq!((&q.tex, q.dst), (&TexRef::Texture(name.into()), Rect::new(64.0, 63.0, 136.0, 137.0)));
         }
     }
 

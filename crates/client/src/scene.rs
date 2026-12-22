@@ -38,11 +38,13 @@ use std::time::Instant;
 
 mod actions;
 mod particle_pass;
+mod preview;
 mod telegraphs;
 mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
+pub use preview::PreviewView;
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
@@ -482,6 +484,8 @@ struct SceneLighting {
     capacity: usize,
     /// Bytes between the buffer's per-frame copies.
     stride: u32,
+    /// Opaque draws write alpha 1 (a preview's texture, drawn over the UI) instead of their material's.
+    solid: bool,
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -619,7 +623,7 @@ impl SceneLighting {
                 .image_info(&texture_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride })
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
@@ -633,6 +637,7 @@ impl SceneLighting {
         let d = 4 * SH_COEFFICIENTS;
         data[d..d + 3].copy_from_slice(&light.light_dir);
         data[d + 4..d + 7].copy_from_slice(&light.light_colour);
+        data[d + 7] = if self.solid { 1.0 } else { 0.0 };
         data[d + 8..d + 11].copy_from_slice(&light.sun_colour);
         data[d + 11] = if self.table_sizes[0] > 0.0 { 1.0 } else { 0.0 };
         for (i, c) in light.dome_sh.iter().enumerate() {
@@ -1090,6 +1095,8 @@ pub struct Scene {
     /// The model effects' particles' pass, and what it draws this frame.
     particle_pass: Option<particle_pass::ParticlePass>,
     particle_draws: Vec<ParticleDraw>,
+    /// The UI's costume windows (`scene/preview.rs`).
+    previews: preview::PreviewPass,
     /// The shown character's skinning matrices last posed, for its attachment points.
     character_skin: Vec<Mat4>,
 }
@@ -1621,6 +1628,7 @@ impl Scene {
             telegraphs: None,
             particle_pass: None,
             particle_draws: Vec::new(),
+            previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
         })
     }
@@ -1651,6 +1659,9 @@ impl Scene {
         write_texture_sampler(&self.device, self.lighting.lock().unwrap().set, sampler);
         if let Some(world) = &self.world {
             write_texture_sampler(&self.device, world.lighting_set(), sampler);
+        }
+        if let Some(set) = self.previews.lighting_set() {
+            write_texture_sampler(&self.device, set, sampler);
         }
         unsafe { self.device.destroy_sampler(self.texture_sampler, None) };
         self.texture_sampler = sampler;
@@ -2350,8 +2361,12 @@ impl Scene {
                 push.glow = [forward.x, forward.y, forward.z, state as f32];
             } else {
                 push.params = d.params;
-                let premultiply = if blend == Blend::Alpha { 1.0 } else { 0.0 };
-                push.glow = [d.glow[0], d.glow[1], premultiply, d.uv_scale];
+                let output = match blend {
+                    Blend::Alpha => 1.0,
+                    Blend::Opaque => -1.0,
+                    _ => 0.0,
+                };
+                push.glow = [d.glow[0], d.glow[1], output, d.uv_scale];
             }
             device.cmd_push_constants(
                 cb,
@@ -2489,6 +2504,7 @@ impl Drop for Scene {
         unsafe {
             let _ = self.device.device_wait_idle();
             self.leave_world();
+            self.previews.destroy(&self.device, &self.allocator);
             self.telegraph_pass = None;
             self.particle_pass = None;
             if let Some(c) = &mut self.character {

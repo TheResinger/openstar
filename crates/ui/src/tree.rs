@@ -225,6 +225,8 @@ pub struct Window {
     pub text: String,
     pub font: String,
     pub text_color: Color,
+    /// `WindowTextXMargin` and `WindowTextYMargin`: a plain window's text's inset on each side.
+    pub text_margin: (f32, f32),
     pub bg_color: Color,
     pub sprite: String,
     pub draw_sprite: bool,
@@ -302,6 +304,10 @@ pub struct Window {
     pub bag: Option<crate::bag::BagData>,
     /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
     pub zone_map: Option<crate::zone_map::ZoneMapData>,
+    /// A `MatrixWindow`'s graph ([`crate::matrix`]).
+    pub matrix: Option<Box<crate::matrix::MatrixData>>,
+    /// A `CostumeWindow`'s model ([`crate::costume`]).
+    pub costume: Option<crate::costume::CostumeData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -368,6 +374,7 @@ impl Window {
             text: String::new(),
             font: "Default".into(),
             text_color: Color::WHITE,
+            text_margin: (0.0, 0.0),
             bg_color: Color::WHITE,
             sprite: String::new(),
             draw_sprite: false,
@@ -413,6 +420,8 @@ impl Window {
             grid: None,
             bag: None,
             zone_map: None,
+            matrix: None,
+            costume: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -564,6 +573,8 @@ struct Slot {
 }
 
 pub struct WindowTree {
+    /// Tells this tree's costume windows from the other trees' ([`crate::costume::PreviewId`]).
+    id: u32,
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// Topmost first.
@@ -640,7 +651,9 @@ impl WindowTree {
             .iter()
             .position(|s| s.name.eq_ignore_ascii_case("DefaultStratum"))
             .unwrap_or(strata.len() - 1);
+        static TREES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Self {
+            id: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             slots: Vec::new(),
             free: Vec::new(),
             strata,
@@ -672,6 +685,10 @@ impl WindowTree {
         }
     }
 
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
     pub(crate) fn strata_slice(&self) -> &[Stratum] {
         &self.strata
     }
@@ -700,6 +717,12 @@ impl WindowTree {
         let mut moved = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(w) = slot.window.as_mut() else { continue };
+            if let Some(m) = w.matrix.as_mut() {
+                m.advance(now, dt);
+            }
+            if let Some(c) = w.costume.as_mut().filter(|_| w.shown) {
+                c.advance(dt);
+            }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
                 1.0
@@ -1730,6 +1753,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     };
     w.font = a("Font").filter(|f| !f.is_empty()).unwrap_or("Default").to_owned();
     w.text_color = color("TextColor").unwrap_or(Color::WHITE);
+    w.text_margin = (num("WindowTextXMargin"), num("WindowTextYMargin"));
     w.bg_color = color("BGColor").unwrap_or(Color::WHITE);
     w.sprite = a("Sprite").unwrap_or("").to_owned();
     // FUN_1400f6b10 sets a flag only from an attribute that is there, so a window without `Picture` draws no sprite.
@@ -1827,6 +1851,8 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         }
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
+        "MatrixWindow" => w.matrix = Some(Box::default()),
+        "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();

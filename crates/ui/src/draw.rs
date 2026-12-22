@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use crate::costume::{PreviewDraw, PreviewId};
 use crate::geom::Rect;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,17 +17,18 @@ pub enum TexRef {
     Glyphs,
     /// A `.tex` by archive path (`UI/Assets/Textures/Foo.tex`).
     Texture(Arc<str>),
-    /// A turned quad, already clipped: `dst` is its bounding box and `src` is not used.
-    Polygon(Arc<Polygon>),
     /// A zone map's picture ([`crate::zone_map`]); `src` is in its map pixels.
     ZoneMap(Arc<crate::zone_map::MapPicture>),
+    /// The picture the client renders of a costume window's model ([`crate::costume`]), as big as the window and with
+    /// premultiplied colour, cut out by `mask`'s alpha.
+    Preview { id: PreviewId, mask: Option<PreviewMask> },
 }
 
-/// A convex polygon of `texture`, its corners in order as screen pixels and texels.
+/// What cuts a [`TexRef::Preview`] out: the alpha of the texels of `src` in `texture`, stretched over the window.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Polygon {
+pub struct PreviewMask {
     pub texture: Arc<str>,
-    pub points: Vec<([f32; 2], [f32; 2])>,
+    pub src: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,6 +45,56 @@ pub struct Quad {
     pub color: [f32; 4],
 }
 
+/// A corner of a turned quad: its place on the screen and the texel there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Corner {
+    pub pos: (f32, f32),
+    pub texel: (f32, f32),
+}
+
+/// Turns, scales and moves what is drawn (renderer `+0x58`): `x' = a x + c y + tx`, `y' = b x + d y + ty`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Transform {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
+}
+
+impl Transform {
+    /// Scale by `scale`, turn by `angle` (radians, from x towards y) and move the origin to `to`.
+    pub fn new(scale: f32, angle: f32, to: (f32, f32)) -> Transform {
+        let (sin, cos) = if angle == 0.0 { (0.0, 1.0) } else { angle.sin_cos() };
+        Transform { a: scale * cos, b: scale * sin, c: -scale * sin, d: scale * cos, tx: to.0, ty: to.1 }
+    }
+
+    /// Turn by `angle` (radians, clockwise on the screen) about `pivot`.
+    pub fn about(pivot: (f32, f32), angle: f32) -> Transform {
+        let turn = Transform::new(1.0, angle, (0.0, 0.0));
+        let to = turn.apply(pivot);
+        Transform { tx: pivot.0 - to.0, ty: pivot.1 - to.1, ..turn }
+    }
+
+    pub fn apply(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        (self.a * x + self.c * y + self.tx, self.b * x + self.d * y + self.ty)
+    }
+
+    /// `inner`, then this one.
+    fn after(&self, inner: &Transform) -> Transform {
+        let (tx, ty) = self.apply((inner.tx, inner.ty));
+        Transform {
+            a: self.a * inner.a + self.c * inner.b,
+            b: self.b * inner.a + self.d * inner.b,
+            c: self.a * inner.c + self.c * inner.d,
+            d: self.b * inner.c + self.d * inner.d,
+            tx,
+            ty,
+        }
+    }
+}
+
 /// Source rect for a solid fill from the glyph atlas.
 pub const SOLID_SRC: Rect = Rect::new(0.5, 0.5, 1.5, 1.5);
 
@@ -57,18 +109,54 @@ pub struct Depth {
 #[derive(Debug, Clone, Default)]
 pub struct DrawList {
     pub quads: Vec<Quad>,
+    /// The costume windows drawn, whose pictures [`TexRef::Preview`] names.
+    pub previews: Vec<PreviewDraw>,
     /// The depth of each of the quads added since the last [`sort`](Self::sort), the last ones in `quads`.
     keys: Vec<Depth>,
     current: Depth,
     /// The last layer given out.
     layers: u32,
+    transform: Option<Transform>,
+    /// A convex polygon on the screen that what follows shows through ([`set_mask`](Self::set_mask)).
+    mask: Option<Vec<(f32, f32)>>,
+    /// The corners of the turned quads by their index in `quads`, in rising order ([`corners`](Self::corners)).
+    turned: Vec<(usize, Vec<Corner>)>,
 }
 
 impl DrawList {
     pub fn clear(&mut self) {
         self.quads.clear();
+        self.previews.clear();
         self.keys.clear();
         (self.current, self.layers) = (Depth::default(), 0);
+        (self.transform, self.mask) = (None, None);
+        self.turned.clear();
+    }
+
+    /// Transform what follows by `t` within the transform in force. Returns that one, for
+    /// [`set_transform`](Self::set_transform) to put back (renderer `+0x40` and `+0x48` with mask 1).
+    pub fn push_transform(&mut self, t: Transform) -> Option<Transform> {
+        let outer = self.transform;
+        self.transform = Some(outer.map_or(t, |o| o.after(&t)));
+        outer
+    }
+
+    pub fn set_transform(&mut self, t: Option<Transform>) {
+        self.transform = t;
+    }
+
+    /// Show what follows only inside a convex polygon, given under the transform in force (renderer `+0x68` for a rect,
+    /// `+0x78` for points), or everywhere again.
+    pub fn set_mask(&mut self, polygon: Option<&[(f32, f32)]>) {
+        let t = self.transform.unwrap_or(Transform::new(1.0, 0.0, (0.0, 0.0)));
+        self.mask = polygon.map(|p| p.iter().map(|&p| t.apply(p)).collect());
+    }
+
+    /// The corners of quad `i` when it was turned or masked, a convex polygon already clipped; its `dst` is then only the box
+    /// around them. `None` for the others, which are their `dst`.
+    pub fn corners(&self, i: usize) -> Option<&[Corner]> {
+        let at = self.turned.binary_search_by_key(&i, |t| t.0).ok()?;
+        Some(&self.turned[at].1)
     }
 
     /// The depth the next quads get. A window puts back the one it started at when it is done.
@@ -98,16 +186,37 @@ impl DrawList {
         if keys.is_sorted() {
             return;
         }
-        let added = self.quads.split_off(self.quads.len() - keys.len());
-        let mut added: Vec<_> = keys.into_iter().zip(added).collect();
-        added.sort_by_key(|(k, _)| *k);
-        self.quads.extend(added.into_iter().map(|(_, q)| q));
+        let first = self.quads.len() - keys.len();
+        let added = self.quads.split_off(first);
+        let mut added: Vec<_> = keys.into_iter().zip(added).enumerate().collect();
+        added.sort_by_key(|(_, (k, _))| *k);
+        if self.turned.last().is_some_and(|t| t.0 >= first) {
+            let mut to = vec![0; added.len()];
+            for (new, (old, _)) in added.iter().enumerate() {
+                to[*old] = first + new;
+            }
+            self.turned.iter_mut().filter(|t| t.0 >= first).for_each(|t| t.0 = to[t.0 - first]);
+            self.turned.sort_by_key(|t| t.0);
+        }
+        self.quads.extend(added.into_iter().map(|(_, (_, q))| q));
     }
 
-    /// Add `q` clipped to `clip`, shrinking the source rect in proportion.
+    /// Add `q`, transformed ([`push_transform`](Self::push_transform)) and clipped to `clip`, which is on the screen,
+    /// shrinking the source rect in proportion.
     pub fn push_clipped(&mut self, mut q: Quad, clip: &Rect) {
         if q.color[3] <= 0.0 {
             return;
+        }
+        if self.mask.is_some() {
+            let t = self.transform.unwrap_or(Transform::new(1.0, 0.0, (0.0, 0.0)));
+            return self.push_turned(q, &t, clip);
+        }
+        if let Some(t) = self.transform {
+            if t.b != 0.0 || t.c != 0.0 {
+                return self.push_turned(q, &t, clip);
+            }
+            let ((l, top), (r, b)) = (t.apply((q.dst.left, q.dst.top)), t.apply((q.dst.right, q.dst.bottom)));
+            q.dst = Rect::new(l, top, r, b);
         }
         let d = q.dst;
         let c = d.intersect(clip);
@@ -126,47 +235,29 @@ impl DrawList {
         self.keys.push(self.current);
     }
 
-    /// Add `q` turned clockwise by `angle` (radians) about `pivot` and clipped to `clip`. Only a
-    /// [`TexRef::Texture`] turns; others are dropped.
-    pub fn push_turned(&mut self, q: Quad, pivot: (f32, f32), angle: f32, clip: &Rect) {
-        let Quad { dst, src, tile, tex: TexRef::Texture(texture), color } = q else { return };
-        if color[3] <= 0.0 {
+    fn push_turned(&mut self, mut q: Quad, t: &Transform, clip: &Rect) {
+        let (d, s) = (q.dst, q.src);
+        if d.is_empty() {
             return;
         }
-        let (sin, cos) = angle.sin_cos();
-        let turn = |x: f32, y: f32| {
-            let (dx, dy) = (x - pivot.0, y - pivot.1);
-            [pivot.0 + dx * cos - dy * sin, pivot.1 + dx * sin + dy * cos]
-        };
-        let mut points = vec![
-            (turn(dst.left, dst.top), [src.left, src.top]),
-            (turn(dst.right, dst.top), [src.right, src.top]),
-            (turn(dst.right, dst.bottom), [src.right, src.bottom]),
-            (turn(dst.left, dst.bottom), [src.left, src.bottom]),
-        ];
-        // Each side of the clip rect cuts off what lies outside it: the axis, the limit and which way is out.
-        for (axis, limit, out) in [(0, clip.left, -1.0), (0, clip.right, 1.0), (1, clip.top, -1.0), (1, clip.bottom, 1.0)] {
-            let mut kept = Vec::with_capacity(points.len() + 1);
-            for (i, &a) in points.iter().enumerate() {
-                let b = points[(i + 1) % points.len()];
-                let (da, db) = ((a.0[axis] - limit) * out, (b.0[axis] - limit) * out);
-                if da <= 0.0 {
-                    kept.push(a);
-                }
-                if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
-                    let t = da / (da - db);
-                    let mix = |p: [f32; 2], q: [f32; 2]| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
-                    kept.push((mix(a.0, b.0), mix(a.1, b.1)));
-                }
-            }
-            points = kept;
-        }
-        if points.len() < 3 {
-            return;
-        }
-        let bound = |axis: usize, f: fn(f32, f32) -> f32| points.iter().map(|p| p.0[axis]).reduce(f).unwrap_or(0.0);
-        let dst = Rect::new(bound(0, f32::min), bound(1, f32::min), bound(0, f32::max), bound(1, f32::max));
-        self.quads.push(Quad { dst, src, tile, tex: TexRef::Polygon(Arc::new(Polygon { texture, points })), color });
+        let corner = |x: f32, y: f32, u: f32, v: f32| Corner { pos: t.apply((x, y)), texel: (u, v) };
+        let corners = clip_corners(
+            vec![
+                corner(d.left, d.top, s.left, s.top),
+                corner(d.right, d.top, s.right, s.top),
+                corner(d.right, d.bottom, s.right, s.bottom),
+                corner(d.left, d.bottom, s.left, s.bottom),
+            ],
+            clip,
+            self.mask.as_deref().unwrap_or_default(),
+        );
+        let Some(first) = corners.first().filter(|_| corners.len() > 2) else { return };
+        let point = Rect::new(first.pos.0, first.pos.1, first.pos.0, first.pos.1);
+        q.dst = corners.iter().fold(point, |b, c| {
+            Rect::new(b.left.min(c.pos.0), b.top.min(c.pos.1), b.right.max(c.pos.0), b.bottom.max(c.pos.1))
+        });
+        self.turned.push((self.quads.len(), corners));
+        self.quads.push(q);
         self.keys.push(self.current);
     }
 
@@ -185,9 +276,122 @@ impl DrawList {
     }
 }
 
+/// The part of a convex polygon inside `clip` and the convex polygon `mask` (none for no points), side by side
+/// (Sutherland-Hodgman).
+fn clip_corners(mut poly: Vec<Corner>, clip: &Rect, mask: &[(f32, f32)]) -> Vec<Corner> {
+    // Each side as a point on it and the way in.
+    let mut sides = vec![
+        ((clip.left, clip.top), (1.0, 0.0)),
+        ((clip.right, clip.top), (-1.0, 0.0)),
+        ((clip.left, clip.top), (0.0, 1.0)),
+        ((clip.left, clip.bottom), (0.0, -1.0)),
+    ];
+    let edges = || mask.iter().zip(mask.iter().cycle().skip(1));
+    // Twice the area, below 0 when the points go round the other way.
+    let area: f32 = edges().map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum();
+    if !mask.is_empty() && area == 0.0 {
+        return Vec::new();
+    }
+    let turn = area.signum();
+    sides.extend(edges().map(|(a, b)| (*a, (turn * (a.1 - b.1), turn * (b.0 - a.0)))));
+    for (at, way) in sides {
+        // How far inside a corner is.
+        let inside = |c: &Corner| (c.pos.0 - at.0) * way.0 + (c.pos.1 - at.1) * way.1;
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for (i, a) in poly.iter().enumerate() {
+            let b = &poly[(i + 1) % poly.len()];
+            let (da, db) = (inside(a), inside(b));
+            if da >= 0.0 {
+                out.push(*a);
+            }
+            if (da >= 0.0) != (db >= 0.0) {
+                let f = da / (da - db);
+                let mix = |a: (f32, f32), b: (f32, f32)| (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+                out.push(Corner { pos: mix(a.pos, b.pos), texel: mix(a.texel, b.texel) });
+            }
+        }
+        poly = out;
+    }
+    poly
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn quad(dst: Rect) -> Quad {
+        Quad {
+            dst,
+            src: Rect::new(0.0, 0.0, 10.0, 10.0),
+            tile: None,
+            tex: TexRef::Texture("a.tex".into()),
+            color: [1.0; 4],
+        }
+    }
+
+    #[test]
+    fn a_transform_scales_and_moves_before_the_clip() {
+        let mut list = DrawList::default();
+        let outer = list.push_transform(Transform::new(2.0, 0.0, (100.0, 50.0)));
+        assert_eq!(outer, None);
+        list.push_clipped(quad(Rect::new(-10.0, 0.0, 10.0, 10.0)), &Rect::new(100.0, 0.0, 200.0, 200.0));
+        assert_eq!(list.quads[0].dst, Rect::new(100.0, 50.0, 120.0, 70.0));
+        assert_eq!(list.quads[0].src, Rect::new(5.0, 0.0, 10.0, 10.0));
+        assert!(list.corners(0).is_none());
+        list.set_transform(outer);
+        list.push_clipped(quad(Rect::new(0.0, 0.0, 1.0, 1.0)), &Rect::new(0.0, 0.0, 9.0, 9.0));
+        assert_eq!(list.quads[1].dst, Rect::new(0.0, 0.0, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_turned_quad_keeps_its_corners_through_the_clip_and_the_sort() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        // Down from (50, 40), 20 long at twice the size, inside another transform.
+        list.push_transform(Transform::new(2.0, 0.0, (50.0, 0.0)));
+        list.push_transform(Transform::new(1.0, std::f32::consts::FRAC_PI_2, (0.0, 20.0)));
+        list.raise(1);
+        list.push_clipped(quad(Rect::new(0.0, -1.0, 20.0, 1.0)), &screen);
+        list.push_clipped(quad(Rect::new(0.0, -1.0, 20.0, 1.0)), &Rect::new(0.0, 0.0, 100.0, 60.0));
+        list.push_clipped(quad(Rect::new(0.0, -1.0, 20.0, 1.0)), &Rect::new(0.0, 0.0, 10.0, 10.0));
+        list.set_transform(None);
+        list.raise(-1);
+        list.push_clipped(quad(screen), &screen);
+        list.sort();
+        assert_eq!(list.quads.len(), 3, "one is clipped away");
+        assert!(list.corners(0).is_none(), "the lower quad goes first");
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3;
+        let whole = list.corners(1).unwrap();
+        assert!(near(whole[0].pos, (52.0, 40.0)) && near(whole[2].pos, (48.0, 80.0)), "{whole:?}");
+        assert_eq!(whole[2].texel, (10.0, 10.0));
+        // Half of it: the texels stop half way along.
+        let half = list.corners(2).unwrap();
+        assert!((list.quads[2].dst.bottom - 60.0).abs() < 1e-3);
+        assert!(half.iter().all(|c| c.texel.0 <= 5.001), "{half:?}");
+    }
+
+    #[test]
+    fn a_mask_cuts_what_is_drawn_through_it() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        list.push_transform(Transform::new(2.0, 0.0, (10.0, 0.0)));
+        // The lower left half, given in both directions.
+        for mask in [[(0.0, 0.0), (10.0, 10.0), (0.0, 10.0)], [(0.0, 0.0), (0.0, 10.0), (10.0, 10.0)]] {
+            list.set_mask(Some(&mask));
+            list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        }
+        list.set_mask(Some(&[(0.0, 0.0), (0.0, 0.0), (0.0, 10.0)]));
+        list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        list.set_mask(None);
+        list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        assert_eq!(list.quads.len(), 3, "a mask with nothing in it shows nothing");
+        assert!(list.corners(2).is_none());
+        for i in 0..2 {
+            let corners = list.corners(i).unwrap();
+            assert!(corners.iter().all(|c| c.texel.1 >= c.texel.0 - 1e-3), "{corners:?}");
+            assert!(corners.iter().any(|c| c.pos == (30.0, 20.0) && c.texel == (10.0, 10.0)), "{corners:?}");
+        }
+    }
 
     #[test]
     fn clipping_adjusts_source() {
@@ -216,19 +420,24 @@ mod tests {
         let (dst, src) = (Rect::new(40.0, 30.0, 60.0, 50.0), Rect::new(0.0, 0.0, 20.0, 20.0));
         // A quarter turn about the bottom centre takes the top edge to the right.
         let quarter = std::f32::consts::FRAC_PI_2;
-        let q = Quad { dst, src, tile: None, tex: TexRef::Texture("a.tex".into()), color: [1.0; 4] };
-        list.push_turned(q.clone(), (50.0, 50.0), quarter, &screen);
-        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001;
-        let TexRef::Polygon(p) = &list.quads[0].tex else { panic!() };
-        assert_eq!(p.points.len(), 4);
-        assert!(near(p.points[0].0, [70.0, 40.0]) && near(p.points[0].1, [0.0, 0.0]), "{:?}", p.points);
-        assert!(near(p.points[2].0, [50.0, 60.0]) && near(p.points[2].1, [20.0, 20.0]), "{:?}", p.points);
+        let q = Quad { src, ..quad(dst) };
+        list.push_transform(Transform::about((50.0, 50.0), quarter));
+        list.push_clipped(q.clone(), &screen);
+        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.001 && (a.1 - b.1).abs() < 0.001;
+        let p = list.corners(0).unwrap();
+        assert_eq!(p.len(), 4);
+        assert!(near(p[0].pos, (70.0, 40.0)) && near(p[0].texel, (0.0, 0.0)), "{p:?}");
+        assert!(near(p[2].pos, (50.0, 60.0)) && near(p[2].texel, (20.0, 20.0)), "{p:?}");
         // Clipped to x < 60, the texture's upper half goes.
-        list.push_turned(q.clone(), (50.0, 50.0), quarter, &Rect::new(0.0, 0.0, 60.0, 100.0));
-        let TexRef::Polygon(p) = &list.quads[1].tex else { panic!() };
-        assert!(p.points.iter().all(|(at, uv)| at[0] <= 60.001 && uv[1] >= 9.999), "{:?}", p.points);
-        list.push_turned(q, (50.0, 50.0), 0.0, &Rect::new(0.0, 0.0, 10.0, 10.0));
-        assert_eq!(list.quads.len(), 2, "fully clipped quads are dropped");
+        list.push_clipped(q.clone(), &Rect::new(0.0, 0.0, 60.0, 100.0));
+        let p = list.corners(1).unwrap();
+        assert!(p.iter().all(|c| c.pos.0 <= 60.001 && c.texel.1 >= 9.999), "{p:?}");
+        // Not turned, it stays an ordinary quad.
+        list.set_transform(Some(Transform::about((50.0, 50.0), 0.0)));
+        list.push_clipped(q.clone(), &screen);
+        assert_eq!((list.quads[2].dst, list.corners(2)), (dst, None));
+        list.push_clipped(q, &Rect::new(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(list.quads.len(), 3, "fully clipped quads are dropped");
     }
 
     #[test]

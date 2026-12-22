@@ -4,7 +4,7 @@
 
 struct Push {
     screen: vec2<f32>,
-    alpha_only: u32,
+    kind: u32,
     pad: u32,
 };
 var<immediate> pc: Push;

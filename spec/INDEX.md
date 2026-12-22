@@ -69,9 +69,12 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/ui-lifecycle.md`](rules/ui-lifecycle.md) | UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) Action-Bar Button | `derived` | 371 | 75 | Class.tbl, GameFormula.tbl, Prerequisite.tbl ... | `0x0061`, `0x00AD`, `0x00F2`, `0x0111`, `0x016F`, `0x0176` ... |
 | [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
+| [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
+| [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |
 | [`rules/zone-map-window.md`](rules/zone-map-window.md) | The Zone Map Window (what it draws, in which order and from what) | `partial` | 295 | 34 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... |  |
-| [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 131 | 6 |  |  |
+| [`rules/text-layout.md`](rules/text-layout.md) | Text Layout (glyph advances, line breaks and placement) | `derived` | 127 | 10 |  |  |
+| [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 166 | 9 |  |  |
 | [`rules/ui-controls.md`](rules/ui-controls.md) | UI Controls (which button is checked, and the colours of labels, prompts, rows and markup) | `partial` | 78 | 5 |  |  |
 | [`rules/vehicles.md`](rules/vehicles.md) | Client Vehicle, Mount, Seat, Vehicle Bar, and Phase-1 Vehicle Quest Rules (Including World 3460 Novice Tutorial) | `derived` | 611 | 90 | ActionBarShortcutSet.tbl, Challenge.tbl, Cinematic.tbl ... | `0x0096`, `0x00FB`, `0x00FC`, `0x0100`, `0x016B`, `0x016C` ... |
 

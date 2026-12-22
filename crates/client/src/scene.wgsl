@@ -137,7 +137,8 @@ struct Material {
 // Scene lighting (set 3, `scene.rs` `SceneLighting`): the shown sky's model
 // SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
 // in sh[9], the directional colour in sh[10], the sun's specular colour in
-// sh[11] (w: 1 when the lighting tables loaded), the sky dome's SH in
+// sh[11] (w: 1 when the lighting tables loaded; sh[10].w: 1 when opaque draws
+// write alpha 1, for a target drawn over something else), the sky dome's SH in
 // sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
 // w, h); then each
 // drawn item's model-to-world matrix, indexed by the layered draw's params.w.
@@ -532,7 +533,7 @@ fn layered(in: VsOut) -> vec4<f32> {
     if (mode == 5) {
         return vec4<f32>(mix(vec3<f32>(1.0), rgb, a) * 0.5, a * fade);
     }
-    return vec4<f32>(rgb, a);
+    return vec4<f32>(rgb, select(a, 1.0, lighting.sh[10].w > 0.5));
 }
 
 // Emitted light of a fully glowing texel, as a multiple of its colour.
@@ -605,7 +606,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (pc.glow.z > 0.5) {
         return vec4<f32>(lit_rgb * texel.a + emissive, texel.a);
     }
-    // The opaque pipeline has blending disabled and ignores alpha; the additive
+    // The opaque pipeline (glow.z = −1) has blending disabled and ignores alpha; the additive
     // one scales colour by it.
-    return vec4<f32>(lit_rgb + emissive, texel.a);
+    let solid = pc.glow.z < -0.5 && lighting.sh[10].w > 0.5;
+    return vec4<f32>(lit_rgb + emissive, select(texel.a, 1.0, solid));
 }

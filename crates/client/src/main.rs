@@ -30,6 +30,7 @@ mod store_ui;
 mod particles;
 mod play;
 mod post;
+mod preview;
 mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
@@ -202,6 +203,8 @@ struct App {
     displayed_character: Option<u64>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
+    /// The models of the in-game UI's costume windows.
+    previews: Option<preview::Previews>,
     /// The sound system, unless it is turned off.
     sound: Option<sound::Sound>,
     /// The world we are in, once the server sent `ServerChangeWorld`. While
@@ -221,6 +224,9 @@ struct App {
     /// with that character, for captures of the live in-game UI.
     auto_login: Option<(String, String)>,
     auto_enter: Option<String>,
+    /// The character asked to enter the world with, until the server's `ChangeWorld`: the select screen may still
+    /// select another one meanwhile.
+    entering: Option<u64>,
     /// The egui dev log (F8).
     log_open: bool,
     /// TEMP(server-picker): the login screen's server panel.
@@ -245,6 +251,13 @@ impl App {
             lua.enter_character_select(&roster, |line| login.push_log(line));
         }
         let sound = vfs.as_ref().and_then(|fs| sound::Sound::start(fs, lua.cvars()));
+        let previews = vfs.clone().and_then(|fs| match preview::Previews::new(fs) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::warn!(target: "ui", "no costume windows: {e}");
+                None
+            }
+        });
         let server_picker = server_picker::ServerPicker::new(&cfg); // TEMP(server-picker)
         let mut app = App {
             cfg,
@@ -259,6 +272,7 @@ impl App {
             costumes,
             displayed_character: None,
             lua,
+            previews,
             sound,
             world: None,
             game: None,
@@ -267,6 +281,7 @@ impl App {
             cursor_hidden: false,
             auto_login: None,
             auto_enter: None,
+            entering: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
             server_picker,
             fps_window: (std::time::Instant::now(), 0), // TEMP(fps-title)
@@ -603,7 +618,15 @@ impl App {
                 }
             }
         }
-        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() > 0);
+        if let (Some(previews), Some(session), Some(scene)) = (&mut self.previews, &self.world, gfx.scene_mut()) {
+            let _t = frame_profile::span("costume windows");
+            let draws = self.lua.with_draw_data(|list, _| list.previews.clone());
+            for (id, generation) in previews.sync(&draws, session.entities(), scene) {
+                self.lua.model_loaded(id, generation);
+            }
+        }
+        let previews = self.previews.as_ref().map_or(0, preview::Previews::pending);
+        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() + previews > 0);
 
         // egui: debug overlays only.
         let egui_span = frame_profile::span("egui");
@@ -703,10 +726,16 @@ impl App {
                 let login = &mut self.login;
                 self.lua.enter_login(|line| login.push_log(line));
             }
-            PreGameAction::SelectCharacter(id) => self.login.selected = Some(id),
+            // In the world the selected character is the player: a selection the screen made before it closed is late.
+            PreGameAction::SelectCharacter(id) => {
+                if self.world.is_none() {
+                    self.login.selected = Some(id);
+                }
+            }
             PreGameAction::EnterWorld(id) => {
                 if let Some(h) = &self.net {
                     h.select_character(id);
+                    self.entering = Some(id);
                 }
             }
         }
@@ -753,6 +782,7 @@ impl App {
             NetEvent::ServerTime(_) | NetEvent::RealmId(_) | NetEvent::Realm { .. } => {}
             NetEvent::Characters(chars) => {
                 self.login.selected = chars.first().map(|c| c.id);
+                self.entering = None;
                 self.login.characters = chars;
                 let roster = self.login.characters.clone();
                 let login = &mut self.login;
@@ -765,8 +795,8 @@ impl App {
                     };
                     match (ch, &self.net) {
                         (Some(ch), Some(net)) => {
-                            self.login.selected = Some(ch.id);
                             net.select_character(ch.id);
+                            self.entering = Some(ch.id);
                         }
                         _ => log::warn!("OPENSTAR_AUTO_LOGIN: no character {sel:?}"),
                     }
@@ -777,6 +807,9 @@ impl App {
                     "ChangeWorld: world {} at {:?} yaw {} pitch {}",
                     cw.world_id, cw.position, cw.yaw, cw.pitch
                 );
+                if let Some(id) = self.entering.take() {
+                    self.login.selected = Some(id);
+                }
                 if let (Some(game), Some(ch)) = (
                     &self.game,
                     self.login.selected.and_then(|id| self.login.characters.iter().find(|c| c.id == id)),
