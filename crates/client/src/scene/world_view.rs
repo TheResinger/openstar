@@ -108,6 +108,10 @@ pub(super) struct WorldView {
     updated_ms: f32,
     /// The last frame's aspect ratio, for [`update`](Self::update) to tell which units are in view.
     aspect: std::cell::Cell<f32>,
+    /// The models (by index in `meshes`) the last frame drew, and how many times each was posed, up to
+    /// [`FIRST_POSES`]: a model no frame draws is not animated.
+    model_seen: std::cell::RefCell<Vec<bool>>,
+    model_posed: Vec<u8>,
     events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
@@ -327,6 +331,9 @@ const FIGURE_RADIUS: f32 = 2.0;
 /// How much wider than its culling sphere a unit is still posed, so that what hangs on it (effect models, held
 /// items) and its first frame back in view are right.
 const POSE_MARGIN: f32 = 2.0;
+/// How many frames a newly loaded model is posed whether or not it is drawn, so that each frame in flight's copy
+/// of its skin buffer holds a pose before it first shows.
+const FIRST_POSES: u8 = 4;
 
 /// A pose of figure `key` for one unit, played by `anim`, with skin buffers of `body` bones and of each of `pieces`'
 /// (`None`: not skinned).
@@ -465,6 +472,8 @@ impl Scene {
             poses: HashMap::new(),
             updated_ms: 0.0,
             aspect: std::cell::Cell::new(16.0 / 9.0),
+            model_seen: std::cell::RefCell::new(Vec::new()),
+            model_posed: Vec::new(),
             events: Vec::new(),
             retired: Vec::new(),
             effect_models: HashMap::new(),
@@ -1284,6 +1293,8 @@ impl WorldView {
                 outlined.extend(0..items.len());
             }
         }
+        let mut seen = self.model_seen.borrow_mut();
+        seen.resize(self.meshes.len(), false);
         let ground_start = items.len();
         for (id, mesh) in &self.terrain {
             if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
@@ -1302,6 +1313,7 @@ impl WorldView {
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
+            seen[i] = true;
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
         }
         let ground = ground_start..items.len();
@@ -1315,6 +1327,7 @@ impl WorldView {
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
+            seen[i] = true;
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
@@ -1438,7 +1451,16 @@ impl WorldView {
             }
         }
         let span = crate::frame_profile::span("    update: models");
+        // A model the last frame did not draw is left as it was, once it has been posed: animating every loaded
+        // model took about 4 ms a frame with 700 of them.
+        let seen = self.model_seen.get_mut();
+        seen.resize(self.meshes.len(), false);
+        self.model_posed.resize(self.meshes.len(), 0);
         for (i, pm) in self.meshes.iter_mut().enumerate() {
+            if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
+                continue;
+            }
+            self.model_posed[i] = self.model_posed[i].saturating_add(1).min(FIRST_POSES);
             pm.mesh.animate_textures(elapsed_ms, slot);
             let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
