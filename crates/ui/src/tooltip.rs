@@ -72,7 +72,7 @@ impl TooltipDoc {
     /// `FUN_1400ccb50`: `<P Font TextColor>` around plain text.
     fn plain(text: &str, font: &str, color: &str) -> Self {
         let set = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-        let run = Run { text: text.to_owned(), font: set(font), color: set(color) };
+        let run = Run { text: text.to_owned(), font: set(font), color: set(color), link: None };
         Self { paragraphs: vec![Paragraph { align: Align::Left, runs: vec![run] }], width: DEFAULT_WIDTH }
     }
 }

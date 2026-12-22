@@ -1465,16 +1465,16 @@ impl UserData for LuaEpisode {
             Ok(Some(t))
         });
         // FUN_14072d700 / FUN_14072d790 / FUN_14072d8c0: the name, briefing and end summary texts (vtable `+0x28` /
-        // `+0x30` / `+0x38`). PROVISIONAL: the client runs the last two through its text formatter with no
-        // arguments (`FUN_1400b7090`); they are given as stored.
-        for (name, pick) in [
-            ("GetTitle", (|t: &EpisodeText| t.name.clone()) as fn(&EpisodeText) -> String),
-            ("GetDesc", |t| t.briefing.clone()),
-            ("GetSummary", |t| t.end_summary.clone()),
+        // `+0x30` / `+0x38`), the last two through the text formatter with no arguments (`FUN_1400b7090`).
+        for (name, formatted, pick) in [
+            ("GetTitle", false, (|t: &EpisodeText| t.name.clone()) as fn(&EpisodeText) -> String),
+            ("GetDesc", true, |t| t.briefing.clone()),
+            ("GetSummary", true, |t| t.end_summary.clone()),
         ] {
             m.add_function(name, move |lua, this: Value| {
                 let Some(id) = episode_of(&this) else { return Ok(None) };
-                Ok(Some(units(lua).and_then(|u| u.quest_data.episode_texts.get(&id).map(pick)).unwrap_or_default()))
+                let text = units(lua).and_then(|u| u.quest_data.episode_texts.get(&id).map(pick)).unwrap_or_default();
+                Ok(Some(if formatted { crate::spell_tokens::format(lua, &text, &[]) } else { text }))
             });
         }
         // FUN_14072db10: the row's `flags` bit 0x10 (vtable `+0x60`).

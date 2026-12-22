@@ -269,6 +269,17 @@ Additional `Game.Quest` constants (`FUN_1406625d0`) `[code]`:
 
 Callers mask out specific bits when appropriate: e.g. `Quest:GetContactInfo` (`FUN_140663eb0`) passes `0xffffdfff` (skips `bit 13` quest-log-full check), overhead low-level quest icons (`FUN_1405a8e40`) pass `0xfffffffd` (skips `bit 1` `reqLevel`), and communicator quest-offer validation (`FUN_14043d650`) passes `0xfffffdff` (skips `bit 9`) `[code]`.
 
+`Quest:GetContactInfo` (`FUN_140663eb0`), the Quest Log's "Contact" panel with its "Call Now" button, returns
+`{idUnit = creature id, strName, strSprite}` or nil `[code]`:
+
+1. While the quest can be turned in by communicator (`FUN_140553030(quest, 1)`): its first receiver (`quest + 0x88`), with
+   `Icon_QuestComplete`.
+2. Else, with `flags & 0x4`, a state other than 0, and either state 1 or `FUN_140552550(quest, 0xffffdfff) == 0`: its
+   first giver (`quest + 0x78`), with `Icon_QuestIncomplete` in state 1 and `Icon_QuestNewEpisode` otherwise.
+
+Either takes the first creature whose `Creature2.factionId` the player's faction object (`unit + 0x118`, vtable `+0x30`,
+`FUN_140787830`) is not hostile to. Quest 3480 (`flags` 0x4, giver 11061) shows Commander Durek while Mentioned (5).
+
 ### 1.4 Quest Wire Message Summary `[code]`
 
 | Opcode | Dir | Name | Role in Quest Lifecycle |

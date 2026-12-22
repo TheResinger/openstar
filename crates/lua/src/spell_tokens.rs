@@ -48,7 +48,8 @@ struct GameTokens<'a> {
 }
 
 impl Tokens for GameTokens<'_> {
-    /// **PROVISIONAL**: `schematic`, `achievement` and `keybinding` are left unresolved, and `$?p` finds no group.
+    /// **PROVISIONAL**: a creature, item, virtual item or achievement whose row has no text at all prints
+    /// "##-- Creature 12 not found -##" and the like in the client, and nothing here; `$?p` finds no group.
     fn token(&self, kind: &str, id: u32, prop: Option<&str>) -> Option<String> {
         let u = self.units;
         let data = &u.tooltip_data;
@@ -58,6 +59,10 @@ impl Tokens for GameTokens<'_> {
             "item" => self.items.as_ref().and_then(|d| Some(d.text(d.items.get(&id)?.name_text).to_string())),
             "vitem" => self.items.as_ref().and_then(|d| Some(d.text(d.virtual_items.get(&id)?.name_text).to_string())),
             "creature" => u.creature_names.get(&id).cloned(),
+            "schematic" => self.schematic(id),
+            // FUN_1404de340: `localizedTextIdTitle`.
+            "achievement" => u.achievement_title(id),
+            "keybinding" => u.key_bindings().token_text(id),
             "spell" => self.spell(id, p.unwrap_or("")),
             "eff" => Some(self.effect(data.effects.get(&id)?, p?)),
             "cc" => {
@@ -137,6 +142,15 @@ fn threat(v: f32, prop: &str) -> String {
 }
 
 impl GameTokens<'_> {
+    /// `FUN_1404de160`: a schematic's own name, else its output item's, when that item exists.
+    fn schematic(&self, id: u32) -> Option<String> {
+        let tables = self.units.tradeskill_tables();
+        let output = tables.schematics.get(&id)?.output;
+        let own = tables.schematic_names.get(&id).filter(|n| !n.is_empty());
+        let item = self.items.as_ref().and_then(|d| Some(d.text(d.items.get(&output)?.name_text)));
+        own.map(String::as_str).or(item).map(str::to_string)
+    }
+
     fn with_player<R>(&self, f: impl FnOnce(Option<&dyn CombatUnit>) -> R) -> R {
         match self.units.player().and_then(|p| self.units.get(p)) {
             Some(p) => f(Some(&*p)),
@@ -306,5 +320,33 @@ impl GameTokens<'_> {
             return if prop.contains("rawint") { ((cost + 0.5) as i32).to_string() } else { float_text(cost) };
         }
         if prop.contains("ms") { seconds(duration_ms) } else { String::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    use openstar_rules::Formulas;
+
+    use super::*;
+    use crate::crafting::CraftingTables;
+    use crate::item::Item2Row;
+    use crate::tradeskill::SchematicRow;
+
+    #[test]
+    fn a_schematic_is_named_by_itself_or_its_output() {
+        let mut crafting = CraftingTables::default();
+        let row = |output| SchematicRow { output, ..SchematicRow::default() };
+        crafting.tradeskill.index_schematics([(1, row(500)), (2, row(500)), (3, row(501))]);
+        crafting.tradeskill.schematic_names.insert(2, "Iron Bar".into());
+        let units = Units::new(Formulas::from_rows([])).with_crafting_tables(crafting);
+        let rows = [Item2Row { id: 500, name_text: 9, ..Item2Row::default() }];
+        let mut items = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+        items.texts.insert(9, "Leather Scrap{p:Scraps of Leather}".into());
+        let tokens = GameTokens { units: &units, items: Some(Rc::new(items)) };
+        let text = "Craft $m(schematic=1), $n(schematic=1) and $m(schematic=2)$(schematic=3).";
+        assert_eq!(crate::weasel::format(text, &[], Some(&tokens)), "Craft Scraps of Leather, Leather Scrap and Iron Bars.");
     }
 }

@@ -72,7 +72,7 @@
 //! - Nothing takes a quest off the pending list (the 0x035C handler's `FUN_14043c490` is not read), and the manager
 //!   reset (`FUN_14043c620` from `FUN_14043af30`) is [`Units::communicator_reset`], which no host calls yet.
 //! - The record text is the row's `localizedTextIdMessage` with the variable `target` bound to the player's name
-//!   (as `PathMission:GetSummary` does); the second token (`DAT_140b0a7c8`, perhaps the caller) is not bound. A
+//!   (as `PathMission:GetSummary` does); the second key (`DAT_140b0a7c8`, `self`) is not bound. A
 //!   0x073A text is its `LocalizedMessage` formatted with each argument under `self` / `target`, its name and its
 //!   index ([`Units::format_text`]); how the client builds those arguments (`FUN_1406416d0`) is not reproduced in
 //!   full.

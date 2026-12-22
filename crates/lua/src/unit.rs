@@ -309,6 +309,8 @@ pub struct Units {
     pub(crate) class_vital_names: HashMap<u32, BTreeMap<u32, String>>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
+    /// `Creature2.factionId` of each creature (`crate::quest`).
+    pub(crate) creature_factions: HashMap<u32, u32>,
     /// Each creature's affiliation title, as text (`Unit:GetAffiliationName`).
     pub(crate) creature_affiliations: HashMap<u32, String>,
     /// `UnitProperty2.tbl` rows `GetUnitProperty` reads (`unit_property`).
@@ -455,6 +457,8 @@ pub struct Units {
     pub(crate) generic_unlocks: RefCell<crate::generic_unlock::GenericUnlocks>,
     /// `Class.tbl` name text ids by `ID` (`player_info`).
     pub(crate) class_names: HashMap<u32, crate::player_info::ClassNames>,
+    /// `Race.tbl` name text ids by `ID` (`crate::quest`).
+    pub(crate) race_names: HashMap<u32, crate::player_info::ClassNames>,
     /// The player's path episodes and the current one (`path_episode`).
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// The soldier holdouts' statuses and the active set (`soldier_event`).
@@ -930,6 +934,7 @@ impl Units {
             class_vital_names: HashMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
+            creature_factions: HashMap::new(),
             creature_affiliations: HashMap::new(),
             property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
@@ -1003,6 +1008,7 @@ impl Units {
             zone_exploration: RefCell::default(),
             generic_unlocks: RefCell::default(),
             class_names: HashMap::new(),
+            race_names: HashMap::new(),
             path_episodes: RefCell::default(),
             soldier_events: RefCell::default(),
             settler: RefCell::default(),

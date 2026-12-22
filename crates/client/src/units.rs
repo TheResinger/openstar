@@ -80,6 +80,7 @@ const ELDAN_AUGMENTATION: &str = "ClientData://DB/EldanAugmentation.tbl";
 const ELDAN_AUGMENTATION_CATEGORY: &str = "ClientData://DB/EldanAugmentationCategory.tbl";
 const ACCOUNT_ITEM: &str = "ClientData://DB/AccountItem.tbl";
 const CLASS: &str = "ClientData://DB/Class.tbl";
+const RACE: &str = "ClientData://DB/Race.tbl";
 const DYE_COLOR_RAMP: &str = "ClientData://DB/DyeColorRamp.tbl";
 const TARGET_MARKER: &str = "ClientData://DB/TargetMarker.tbl";
 const PVP_RATING_FLOOR: &str = "ClientData://DB/PvPRatingFloor.tbl";
@@ -310,10 +311,12 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut communicator = openstar_lua::communicator::CommunicatorData::default();
     let mut prerequisite_failures = HashMap::new();
     let creature2 = fs.and_then(|fs| table(fs, CREATURE2));
+    let creature_factions = creature2.as_ref().map(creature_faction_ids).unwrap_or_default();
     let mut dialog = fs.map(|fs| dialog_tables(fs, creature2.as_ref())).unwrap_or_default();
     let achievements = fs.map(achievement_rows).unwrap_or_default();
     let mut achievement_texts = HashMap::new();
-    let class_names = fs.map(class_names).unwrap_or_default();
+    let class_names = fs.map(|fs| name_ids(fs, CLASS)).unwrap_or_default();
+    let race_names = fs.map(|fs| name_ids(fs, RACE)).unwrap_or_default();
     let mut class_vitals = HashMap::new();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
     if let Some(fs) = fs {
@@ -388,8 +391,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for id in openstar_lua::game_command::command_text_ids() {
                     ui_texts.insert(id, text(id));
                 }
-                let class_texts = class_names.values().flat_map(|c| [c.name, c.female]);
-                for id in class_texts.chain([openstar_lua::player_info::UNKNOWN_CLASS_TEXT]).filter(|&id| id != 0) {
+                let name_texts = class_names.values().chain(race_names.values()).flat_map(|c| [c.name, c.female]);
+                let others = [openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
+                for id in name_texts.chain(others).chain(openstar_lua::quest::PATH_TEXTS).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
                 }
                 let unknown_command = openstar_lua::chat::UNKNOWN_COMMAND_TEXT;
@@ -488,6 +492,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_open_tag_creatures(open_tag)
             .with_ui_texts(ui_texts)
             .with_creature_names(creature_names)
+            .with_creature_factions(creature_factions)
             .with_creature_affiliations(creature_affiliations)
             .with_amp_table(fs.map(amp_table).unwrap_or_default().with_texts(amp_texts.0, amp_texts.1))
     });
@@ -521,6 +526,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_class_innates(fs.map(class_innates).unwrap_or_default())
             .with_costume_tables(costume_tables)
             .with_class_names(class_names)
+            .with_race_names(race_names)
             .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
             .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
     });
@@ -1007,10 +1013,10 @@ fn prerequisites(fs: &FileSystem) -> openstar_lua::prerequisite::Prerequisites {
         .collect()
 }
 
-/// `Class.tbl`'s name text ids by `ID`, for `GameLib.GetClassName`.
-fn class_names(fs: &FileSystem) -> HashMap<u32, openstar_lua::player_info::ClassNames> {
-    let Some(t) = table(fs, CLASS) else { return HashMap::new() };
-    let Some([id, name, female]) = columns(&t, CLASS, ["ID", "localizedTextId", "localizedTextIdNameFemale"]) else {
+/// `Class.tbl`'s or `Race.tbl`'s name text ids by `ID`, for `GameLib.GetClassName` and the quest texts.
+fn name_ids(fs: &FileSystem, path: &str) -> HashMap<u32, openstar_lua::player_info::ClassNames> {
+    let Some(t) = table(fs, path) else { return HashMap::new() };
+    let Some([id, name, female]) = columns(&t, path, ["ID", "localizedTextId", "localizedTextIdNameFemale"]) else {
         return HashMap::new();
     };
     let row = |r| openstar_lua::player_info::ClassNames { name: t.u32(r, name), female: t.u32(r, female) };
@@ -2118,6 +2124,10 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
         rows.push((t.u32(r, id), row));
     }
     out.tradeskill.index_schematics(rows);
+    if let Some(name) = t.column_index("localizedTextIdName") {
+        let names = (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name))));
+        out.tradeskill.schematic_names = names.filter(|(_, n)| !n.is_empty()).collect();
+    }
     // FUN_1405be7d0 reads TradeskillSchematic2.tbl again, every row in table order.
     out.runes = rune_tables(fs, text);
     out.runes.index_schematics(all_rows);
@@ -2905,6 +2915,12 @@ fn level_up_unlock_type_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> O
 fn creature_name_texts(t: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
     let Some([id, name]) = columns(t, CREATURE2, ["ID", "localizedTextIdName"]) else { return HashMap::new() };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `Creature2.factionId` by `ID`.
+fn creature_faction_ids(t: &Tbl) -> HashMap<u32, u32> {
+    let Some([id, faction]) = columns(t, CREATURE2, ["ID", "factionId"]) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, faction))).collect()
 }
 
 /// Each creature's affiliation title, as text: `Creature2.creature2AffiliationId` to

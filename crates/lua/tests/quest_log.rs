@@ -1013,3 +1013,115 @@ fn get_episode_by_id() {
     assert_eq!(units.episode_state(5), 0);
     assert_eq!(get(5), ["Boolean(false)"]);
 }
+
+/// Quest 3480's rows and texts, with a level 3 Exile Esper as the player: Commander Durek (11061) gives it and
+/// Deadeye Brightland (11063) receives it.
+fn reporting_for_duty() -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::communicator::CommunicatorData;
+    use openstar_lua::item::{Item2Row, ItemData};
+    use openstar_lua::openstar_rules::faction::Factions;
+    use openstar_lua::player_info::ClassNames;
+    use openstar_lua::quest::TALK_TO_TEXT;
+    use openstar_lua::{LuaQuest, UnitState};
+    use std::collections::HashMap;
+
+    let mut d = QuestData::default();
+    d.quests.insert(3480, QuestRow { flags: 0x4, ..quest(&[], 0) });
+    d.quests.insert(3481, QuestRow { flags: 0x8, ..quest(&[], 0) });
+    d.texts.insert(3480, QuestText {
+        summary: "$(creature=11061) has asked you to assist with rescuing survivors from yeti in the woods. Afterwards, \
+                  report to $(creature=11063) at the base camp near the <text Link=\"Location:19398\">Ancient Tower</text>."
+            .into(),
+        completed_summary: "$1n thanked $(player.name), $i(player.class).".into(),
+        more_info: [
+            ("$(self.visual=131)I am $n(self).".into(), "$^$2n here.".into()),
+            ("$(creature=99)".into(), "Unreached".into()),
+            ("After".into(), "After".into()),
+            Default::default(),
+            Default::default(),
+        ],
+        completed_objective_short: "Find $(creature=11063)".into(),
+        ..QuestText::default()
+    });
+    let names = HashMap::from([(11061, "Commander Durek".to_owned()), (11063, "Deadeye Brightland".to_owned())]);
+    let contacts = |c: u32| HashMap::from([(3480, vec![c]), (3481, vec![c])]);
+    let factions = Factions::from_rows([(166, 0), (171, 0), (218, 0)], [(166, 171, 8), (218, 171, 0)]);
+    let texts = [(TALK_TO_TEXT, "Talk to $^$1n"), (7, "Esper"), (8, "Esper")].map(|(id, t)| (id, t.to_owned()));
+    let units = Units::new(Formulas::from_rows([]))
+        .with_quest_data(d)
+        .with_creature_names(names)
+        .with_creature_factions(HashMap::from([(11061, 171), (11063, 171)]))
+        .with_communicator(CommunicatorData::new([], contacts(11061), contacts(11063)))
+        .with_class_names(HashMap::from([(3, ClassNames { name: 7, female: 8 })]))
+        .with_ui_texts(HashMap::from(texts))
+        .with_factions(factions);
+    let units = Rc::new(units);
+    let player = UnitState { name: "Tess".into(), class_id: 3, level: 3, faction: 166, initial_faction: 166, ..UnitState::default() };
+    units.insert(1, player);
+    units.set_player(Some(1));
+    let rows = [Item2Row { id: 500, name_text: 9, ..Item2Row::default() }];
+    let warmers = "Outrider's Hand Warmers{p:Outrider's Hand Warmers}".to_owned();
+    let mut items = ItemData::from_rows(&rows, HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
+    items.texts.insert(9, warmers);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(items));
+    rt.lua().globals().set("Q", LuaQuest(3480)).unwrap();
+    rt.lua().globals().set("R", LuaQuest(3481)).unwrap();
+    (rt, units)
+}
+
+#[test]
+fn quest_texts_name_their_creatures_and_the_player() {
+    let (rt, units) = reporting_for_duty();
+    init(&units, &[], &[], vec![active(3480, 1, 0)]);
+    let string = |s: &str| format!("String({s:?})");
+    assert_eq!(
+        eval(&rt, "return Q:GetSummary(), Q:GetCompletedSummary(), Q:GetCompletionObjectiveText(), Q:GetCompletionObjectiveShortText()"),
+        [
+            string(
+                "Commander Durek has asked you to assist with rescuing survivors from yeti in the woods. Afterwards, \
+                 report to Deadeye Brightland at the base camp near the <text Link=\"Location:19398\">Ancient Tower</text>."
+            ),
+            string("Deadeye Brightland thanked Tess, an Esper."),
+            string("Talk to Deadeye Brightland"),
+            string("Find Deadeye Brightland"),
+        ]
+    );
+    // The giver speaks; a pair whose text comes out empty ends the list.
+    assert_eq!(
+        eval(&rt, "local t = Q:GetMoreInfoText() return #t, t[1].strSay, t[1].strResponse"),
+        ["Integer(1)".to_owned(), string("I am Commander Durek."), string("Tess here.")]
+    );
+}
+
+#[test]
+fn the_contact_follows_the_quests_state_and_the_creatures_faction() {
+    let (rt, units) = reporting_for_duty();
+    let contact = "local function c(q) local t = q:GetContactInfo() \
+                   return t and t.idUnit .. ' ' .. t.strName .. ' ' .. t.strSprite or 'none' end return c(Q), c(R)";
+    let read = |rt: &LuaRuntime| rt.lua().load(contact).eval::<(String, String)>().unwrap();
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    // Unknown quests have no contact.
+    assert_eq!(read(&rt), pair("none", "none"));
+    // Mentioned (5), as on the test character: the giver offers it. 3481 is not offered by communicator.
+    init(&units, &[], &[(3480, 5), (3481, 5)], vec![]);
+    assert_eq!(read(&rt), pair("11061 Commander Durek Icon_QuestNewEpisode", "none"));
+    // Achieved: 3481 (flag 0x8) can be turned in by communicator, to its receiver.
+    init(&units, &[], &[], vec![active(3480, 1, 0), active(3481, 2, 0)]);
+    let done = "11063 Deadeye Brightland Icon_QuestComplete";
+    assert_eq!(read(&rt).1, done);
+    // A player whose faction the creatures' is hostile to has none.
+    units.update(1, |u| {
+        u.faction = 218;
+        u.initial_faction = 218;
+    });
+    assert_eq!(read(&rt).1, "none");
+}
+
+#[test]
+fn an_items_name_drops_its_plural_note() {
+    let (rt, _) = reporting_for_duty();
+    rt.lua().globals().set("Hands", openstar_lua::LuaItem::Data(500)).unwrap();
+    assert_eq!(eval(&rt, "return Hands:GetName()"), ["String(\"Outrider's Hand Warmers\")"]);
+}
