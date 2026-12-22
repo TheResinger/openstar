@@ -289,10 +289,10 @@ impl WindowTree {
             let line = res.fonts.line_metrics(&font).2;
             let style = crate::font::TextStyle { font, color: w.text_color };
             let wrap = (w.flags.wordbreak && !w.flags.singleline).then_some(width.max(1.0));
-            let layout = res.fonts.layout(&[(&w.text, &style)], wrap);
+            let layout = res.fonts.layout_edit(&w.text, &style, wrap);
             if let Some(e) = w.edit.as_ref().filter(|e| e.reveal_caret) {
                 let before: String = w.text.chars().take(e.cursor).collect();
-                caret = Some(res.fonts.layout(&[(&before, &style)], wrap).height.max(line));
+                caret = Some(res.fonts.layout_edit(&before, &style, wrap).height.max(line));
             }
             ((layout.width, layout.height), line)
         };

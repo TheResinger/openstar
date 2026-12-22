@@ -353,6 +353,15 @@ impl CostumeTables {
             index => self.by_ramp_index.get(&index).copied().unwrap_or(0),
         })
     }
+
+    /// Three `DyeColorRamp` ids as a packed dye word (bit 31 and the rows' ramp indices), 0 for no dye at all.
+    pub(crate) fn pack(&self, ids: [u32; 3]) -> u32 {
+        if ids == [0; 3] {
+            return 0;
+        }
+        let index = |id: u32| self.ramps.get(&id).map_or(0, |r| r.ramp_index & 0x3ff);
+        DYED | index(ids[0]) | index(ids[1]) << 10 | index(ids[2]) << 20
+    }
 }
 
 impl Units {

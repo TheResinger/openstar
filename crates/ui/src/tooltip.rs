@@ -15,7 +15,7 @@ use crate::color::Color;
 use crate::draw::DrawList;
 use crate::font::{Layout, TextStyle};
 use crate::geom::Rect;
-use crate::render::{draw_template, emit_layout, layout_aml};
+use crate::render::{draw_template, emit_layout, layout_aml, line_x};
 use crate::resources::UiResources;
 use crate::tree::{Window, WindowId, WindowTree};
 
@@ -359,12 +359,8 @@ impl WindowTree {
         // FUN_140141910: from the leftmost block to the rightmost, and down to the lowest.
         let (mut left, mut right, mut height) = (width, 0.0f32, 0.0f32);
         for (layout, align) in &blocks {
-            for &w in &layout.line_widths {
-                let x = match align {
-                    Align::Left => 0.0,
-                    Align::Center => ((width - w) / 2.0).round(),
-                    Align::Right => width - w,
-                };
+            for (line, &w) in layout.line_widths.iter().enumerate() {
+                let x = line_x(layout, line, Rect::new(0.0, 0.0, width, 0.0), *align);
                 left = left.min(x);
                 right = right.max(x + w);
             }

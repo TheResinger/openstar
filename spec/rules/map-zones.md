@@ -170,13 +170,15 @@ has bit 0 set. Otherwise the native returns a table `[code]`:
 | `strName` | `localizedTextIdName` as text |
 | `id` | `ID` (the key is the string at `DAT_140b132c4`, `"id"`) |
 | `nWorldId` | the first joined world whose `World.tbl` `type` (`int[5]`) is 0, else 0 (`FUN_140448850`) |
-| `fNorth`, `fSouth`, `fEast`, `fWest` | from `FUN_14044a3b0`: `fWest`, `fNorth` at the minimum hex's corner, `fEast` / `fSouth` at the limit hex's (`hexLim + 1`) corner plus one cell (64, 55.425625) |
+| `fNorth`, `fSouth`, `fEast`, `fWest` | from `FUN_14044a3b0`: `fWest`, `fNorth` at the minimum hex's corner, `fEast` / `fSouth` at the last hex's (`hexLim`) corner plus one cell (64, 55.425625) |
 | `continentId` | the continent's `ID` |
 | `parentZoneId` | `mapZoneIdParent` |
 | `rtZoneRewardTrack` | when `FUN_140449570` gives a reward track: the zone's `rewardTrackId`, or the first non-zero one up its `mapZoneIdParent` chain, pushed as a `RewardTrack` object by `FUN_1406b9790` |
 
-`FUN_14044a3b0` subtracts `DAT_140c77768` / `DAT_140c7776c` from the limit hex. Both are zero-initialised
-statics that nothing found here writes `[code]`.
+`FUN_14044a3b0` subtracts `DAT_140c77768` / `DAT_140c7776c` from the limit hex of the bounds, `hexLim + 1`. Both are 1:
+their only stores are at `0x1401a351e` and `0x1401a355b` `[code]`. A screenshot of the client's zone map over Northern
+Wilds, which fits these edges to its window ([zone-map-window.md](zone-map-window.md) §2), agrees to the pixel
+`[capture]`.
 
 ## 5. IsTutorialZone
 
@@ -232,5 +234,5 @@ calls `FUN_1403c93a0`: the `WorldLocation2` row (`radius` `+0x04`, `position0..2
 - **PROVISIONAL:** the order of a world's zones in the shared index is taken as `ID` order. `rtZoneRewardTrack`
   is not set, because there is no `RewardTrackLib` yet. The native returns nothing without a player unit.
 - Checked against the live server (2026-12-14): world 1387 at `(-3573, -985, -6072)` gives map zone 22 "Levian
-  Bay" (`LevianBay`, continent 8, `nWorldId` 1387). Its edges `fWest -4384`, `fNorth -7299.9`, `fEast -1728`,
-  `fSouth -4694.9` contain the position.
+  Bay" (`LevianBay`, continent 8, `nWorldId` 1387), whose edges (then with 0 for the two statics of §4) `fWest -4384`,
+  `fNorth -7299.9`, `fEast -1728`, `fSouth -4694.9` contain the position.

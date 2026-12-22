@@ -15,7 +15,7 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
 | **Not yet specified** | **171** | **76** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **39** | |
+| Game rule specs (`spec/rules/`) | **40** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -49,7 +49,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/locomotion.md`](rules/locomotion.md) | Non-Player & Remote-Player Locomotion, Gears, SetState / SetMode & Minimal Server Commands | `derived` | 369 | 47 | Creature2DisplayInfo.tbl, GameFormula.tbl, ModelSequence.tbl ... | `0x0100`, `0x015C`, `0x0262`, `0x037E`, `0x0636`, `0x0637` ... |
 | [`rules/lore.md`](rules/lore.md) | Lore Collection — Datacubes, Chronicles, Volume-Linked Journals, Checklist Bits, 0x00AD Persistence & Per-Player Exhaustion | `derived` | 346 | 78 | Creature2.tbl, Datacube.tbl, DatacubeVolume.tbl ... | `0x0097`, `0x00AD`, `0x00B3`, `0x00E0`, `0x00E1`, `0x00E2` ... |
 | [`rules/map-transfers.md`](rules/map-transfers.md) | Map Transfers, Load-Screen Gates, Underwater Teleport Grey-Void Diagnosis & Swim-Mode Reset | `derived` | 401 | 64 | GameFormula.tbl, Hazard.tbl, MatchingGameMap.tbl ... | `0x0061`, `0x00AD`, `0x00E0`, `0x00F1`, `0x00F2`, `0x00FC` ... |
-| [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 160 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
+| [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 238 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
 | [`rules/money-and-loot.md`](rules/money-and-loot.md) | Itemization Curves, Currencies, Quest Cash, Vendor Pricing, Durability, Salvage, and Loot | `derived` | 237 | 20 | GameFormula.tbl, CurrencyType.tbl, AccountCurrencyType.tbl ... | `0x0151`, `0x092C` |
 | [`rules/mounts-and-taxis.md`](rules/mounts-and-taxis.md) | Mounts, Mount Bar, Riding Progression & Client-Side Taxis (Level 1–20) | `derived` | 491 | 77 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0098`, `0x009A`, `0x00AD`, `0x00FF`, `0x0111`, `0x0129` ... |
 | [`rules/nameplate-placement.md`](rules/nameplate-placement.md) | Nameplate and Unit-Frame Placement for Remote Units, 3D Model Attachments, Scale, and Relog / AOI Ordering (Phase 1) | `derived` | 358 | 66 | CCStates.tbl, Creature2.tbl, Creature2DisplayGroupEntry.tbl ... | `0x0061`, `0x00AD`, `0x00F1`, `0x00F2`, `0x0171`, `0x0172` ... |
@@ -69,8 +69,12 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/ui-lifecycle.md`](rules/ui-lifecycle.md) | UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) Action-Bar Button | `derived` | 371 | 75 | Class.tbl, GameFormula.tbl, Prerequisite.tbl ... | `0x0061`, `0x00AD`, `0x00F2`, `0x0111`, `0x016F`, `0x0176` ... |
 | [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
+| [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
+| [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |
-| [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 131 | 6 |  |  |
+| [`rules/zone-map-window.md`](rules/zone-map-window.md) | The Zone Map Window (what it draws, in which order and from what) | `partial` | 295 | 34 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... |  |
+| [`rules/text-layout.md`](rules/text-layout.md) | Text Layout (glyph advances, line breaks and placement) | `derived` | 127 | 10 |  |  |
+| [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 166 | 9 |  |  |
 | [`rules/ui-controls.md`](rules/ui-controls.md) | UI Controls (which button is checked, and the colours of labels, prompts, rows and markup) | `partial` | 78 | 5 |  |  |
 | [`rules/vehicles.md`](rules/vehicles.md) | Client Vehicle, Mount, Seat, Vehicle Bar, and Phase-1 Vehicle Quest Rules (Including World 3460 Novice Tutorial) | `derived` | 611 | 90 | ActionBarShortcutSet.tbl, Challenge.tbl, Cinematic.tbl ... | `0x0096`, `0x00FB`, `0x00FC`, `0x0100`, `0x016B`, `0x016C` ... |
 

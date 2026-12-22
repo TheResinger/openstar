@@ -20,7 +20,9 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `profiler`: per-addon time/memory/watchdog, mirrors `GetAddonInfo`.
 - `saved_data`: the addons' saved data files: `OnSave` / `OnRestore` levels, the `AddonSaveData` paths and the XML format.
 - `stdlib`: the client's library set: no io/coroutine, trimmed os, bit32.
-- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts, their coins and display width and the Lua window subclasses forms name; the zone map's `CreateOverlayType`.
+- `window`: the window bindings: `Apollo.LoadForm`, `XmlDoc`, `Apollo.BeginDragDrop` / `BeginClickStick` and the drag-drop events, the `Window` classes over `openstar-ui`, with the `CashWindow` amounts, their coins and display width and the Lua window subclasses forms name; the zone map's display modes, pan and projection.
+- `zone_map`: What a `ZoneMapWindow` shows each frame (`spec/rules/zone-map-window.md`): the zone's picture, points of interest and player, or the continent's art, following the player; its label, arrow and points-of-interest setters, `GetZoneInfo`, `GetContinentInfo`, `GetAllSubZoneInfo`, `CanZoomZone` and `IsShowPlayerOn`.
+- `zone_map_marks`: What scripts put on a `ZoneMapWindow`: overlay types, objects, units and regions, and the natives that remove, show, hide, highlight and find them.
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 
 The `Apollo` (with `SetNavTextAnchor`'s anchor), `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib`
@@ -64,6 +66,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `content_finder`: `ContentFinderLib.GetSuggestedContent`'s PvE and PvP suggestions over `MatchingGameMap.tbl` / `MatchingGameType.tbl` and its suggested quest from the episodes, the `Game.MatchMakingEntry` object with `GetInfo`, and `MatchMakingEntry.is`.
 - `contracts`: `ContractsLib`'s contract limit from reward property 37, its per-type contract lists and the contract-board check.
 - `costume`: `CostumesLib`'s active slot, slot count and maximum, `SetCostumeIndex` with its 0x0256 request and cooldown, and the Holo-Wardrobe's unlocked items from 0x025A / 0x0259 / 0x0258.
+- `costume_window`: The `CostumeWindow` methods over `openstar_ui`'s `CostumeData`: which model a window shows, its own items, dyes and attachments, camera, mask, sequence, spin and zoom (`spec/rules/costume-window.md`).
 - `crafting`: `CraftingLib` over the universal schematics' materials, the tradeskill talents with their pick and reset requests (0x084E / 0x0858), the station checks, the professions, schematics and schematic lists, current craft, power cores, circuit board crafting groups and the additive and catalyst lists.
 - `credd`: `CREDDExchangeLib.RequestExchangeInfo`'s 0x0269, `GetCREDDHistory`'s 0x03E7 and `CancelOrder`'s 0x0267 requests and the `Game.CREDDExchangeOrder` object.
 - `csi`: `CSIsLib.IsCSIRunning`.
@@ -108,7 +111,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
 - `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, combat, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
-- `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
+- `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`; the nodes and sectors it fills each matrix window with, and the windows' `Revert`, `GetZoom` / `SetZoom` / `ResetZoom`, `GetPan` / `SetPan`, `GetTotalPendingCosts`, `HasPendingChanges`, `SetNodeButtonTemplate`, `GetMousePointToHexCoord`, `GetNodeAtHexCoord`, `HighlightRewardNodes` and `AttachWindowToNode`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.

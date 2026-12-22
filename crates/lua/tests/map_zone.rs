@@ -129,7 +129,8 @@ fn edges_span_the_bounds() {
     let z = zone(1, 0, 100, (100, 100), (120, 120));
     let [west, north, east, south] = zone_edges(&z);
     assert_eq!((west, north), hex_corner(100, 100));
-    let (ex, sz) = hex_corner(121, 121);
+    // The far corner is the last hex's, as the client's map lies (`spec/rules/map-zones.md` §4).
+    let (ex, sz) = hex_corner(120, 120);
     assert_eq!((east, south), (ex + 64.0, sz + 55.425_625));
 }
 

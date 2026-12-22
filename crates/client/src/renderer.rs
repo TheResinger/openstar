@@ -566,8 +566,11 @@ impl GfxContext {
             // this frame there is no UI (the last one's vertices are not
             // drawn again).
             let draw_ui = ui_frame.is_some();
+            // The costume windows' models, whose textures the UI's quads name.
+            let costumes = ui_frame.as_ref().map_or(&[][..], |(list, _)| &list.previews);
+            let previews = self.scene.as_mut().map(|s| s.prepare_previews(slot, costumes)).unwrap_or_default();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
-                ui.prepare(slot, self.queue, self.command_pool, list, atlas)?;
+                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews)?;
             }
 
             // Upload egui textures (does its own internal submit). A replaced
@@ -722,6 +725,8 @@ impl GfxContext {
                 };
                 post.run(cb, &settings, gamma, view, extent);
                 gpu_mark("gpu post");
+                scene.draw_previews(cb);
+                gpu_mark("gpu costume windows");
             }
 
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --

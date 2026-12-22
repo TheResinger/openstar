@@ -9,6 +9,9 @@ client_functions:
   - FUN_1400d0a00
   - FUN_1400cf460
   - FUN_14010bca0
+  - FUN_140102760
+  - FUN_140104fd0
+  - FUN_140108e80
 ---
 
 # Drawing Windows (`WildStar64.exe` Build 16042)
@@ -31,12 +34,33 @@ The frame fields it reads:
 | `+0x08`..`+0x1c` | `x0`..`x5` |
 | `+0x20`..`+0x34` | `y0`..`y5` |
 | `+0x38` | stretch the pieces (`Stretchy`, see below) |
-| `+0x39` / `+0x3a` | take the rows / the columns in reverse order (`FlipY` / `FlipX`) |
+| `+0x39` / `+0x3a` | take the rows / the columns in reverse order (`FlipX` / `FlipY`) |
 | `+0x50` / `+0x54` | rotation at the start and end of the frame, about the target's centre |
 | `+0x58` / `+0x5c` | colours at the start and end |
 | `+0x60` | move between two anchored rects (`+0x70`, `+0xd0`) over the frame |
 
-Openstar does not act on the flips, the rotation or the anchored rects yet (3, 2 and 51 of the 8278 stock frames).
+With a flip the segments keep their sizes, given out in the same order as without, but are placed in the opposite order
+from the target's corner on, and the flags also go to the renderer's `+0xe8` with each piece, which mirrors its texels
+`[code]`; so a sprite that fills its target is mirrored as a whole. A piece that is flipped and does not stretch (§2) is
+mapped to a rect of the size of the segment on the other side, not of its own `[code]`; no stock frame is both `[data]`,
+and Openstar leaves that out.
+
+`FlipX` turns a frame over top to bottom and `FlipY` left to right: the parser `FUN_140102760` and the writer
+`FUN_140101810` name the two bytes so `[code]`, and the pictures agree `[data]`. Six stock frames have them, all
+`Stretchy`:
+
+- Four pictures of a sector's ring in the `PrimalMatrix` sheet. Of the four that share a texture cell,
+  `Connector_SectorBottomRight_Active` has neither, `Connector_SectorTopRight_Active` has `FlipX`,
+  `Connector_SectorBottomLeft_Active` `FlipY` and `Connector_SectorTopLeft_Active` both;
+  `Connector_SectorWideLeft_Active` is the wide right one with `FlipY`.
+- `UI_BK3_Holo_DarkFlyoutLeftCentered` in the `BK3` sheet (`FlipY`), the only one of nine pieces.
+- `WelcomeWindow_ImageCoverFlipped` in the `WelcomeWindow` sheet (`FlipX`).
+
+An `AutoButton`'s parser, `FUN_140104fd0`, fills both of its flips from `FlipX`, though its writer `FUN_140105da0` writes
+the second as `FlipY`; no stock button has either.
+
+Openstar does this in `crates/ui/src/sprite.rs` (`slice_axis`, `pieces`). It does not act on the rotation or the anchored
+rects yet (2 and 51 of the 8278 stock frames).
 
 ## 2. Stretching and tiling
 
@@ -129,3 +153,14 @@ far they are raised. All three show in the real client `[capture]`:
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.
 - `NewWindowDepth` has values above 1 in 23 places, taken as set.
+- A form's pixie with `Rotation` (degrees, `FUN_1400f732c` `[code]`) is turned clockwise about its rect's centre. The stock forms use
+  90, 180 and 270 `[data]`. With the zone map's left handle (`ZoneCompletion.xml`'s `GrabberFrame`, 180) this gives the
+  client's picture `[capture]`, which does not settle the direction. A script's `fRotation` is not acted on.
+- `FUN_140108e80` looks a sprite's name up in one map for all sheets, first whole and only when that finds nothing from
+  after the first `:` `[code]`. What fills the map is not read, so which sheet's sprite a bare name gives is
+  **PROVISIONAL**: Openstar takes the last sheet loaded.
+- One name is not its own sheet's sprite: for `ChatLogSprites:sprChatBackground`, on the Primal Matrix's overlays, the real
+  client shows `CRB_ChatLogSprites`' dark glass and not `ChatLogSprites`' opaque teal `[capture]`. Openstar has it as an
+  exception. The lookup above only gives that if the map's names are bare; 13 names of the stock sheets differ between
+  two sheets, but this is the only one the stock forms and scripts write with the sheet such a map would pass over
+  `[data]`.

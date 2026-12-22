@@ -1,5 +1,6 @@
 //! Draws the window system's [`DrawList`] (openstar-ui) with Vulkan: one
-//! pipeline, textured quads in screen pixels, straight-alpha blending.
+//! pipeline, textured quads in screen pixels, blended by their alpha. The
+//! costume windows' quads show the textures `scene/preview.rs` renders.
 //!
 //! Sprite textures (`.tex`) are decoded on a background thread (the DCT codec
 //! is too slow for the render thread) and uploaded when ready; quads whose
@@ -12,7 +13,7 @@
 //! only once that slot comes round again, when no frame in flight can still
 //! read it (two frames in flight, see renderer.rs).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -20,11 +21,14 @@ use anyhow::{anyhow, Result};
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
+use openstar_lua::openstar_ui::draw::Corner;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
-use openstar_lua::openstar_ui::{DrawList, TexRef};
+use openstar_lua::openstar_ui::zone_map::MAP_SIZE;
+use openstar_lua::openstar_ui::{DrawList, PreviewId, TexRef};
 use openstar_vfs::FileSystem;
 
-use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, FRAMES_IN_FLIGHT};
+use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, PreviewView, FRAMES_IN_FLIGHT};
+use crate::ui_zone_map::ZoneMapPass;
 
 const SHADER_WGSL: &str = include_str!("ui.wgsl");
 /// Descriptor sets the pool can hold (one per loaded texture + the atlas).
@@ -45,7 +49,7 @@ struct UiVertex {
 #[derive(Clone, Copy)]
 struct Push {
     screen: [f32; 2],
-    alpha_only: u32,
+    kind: u32,
     pad: u32,
 }
 
@@ -64,12 +68,40 @@ enum TexState {
     Failed,
 }
 
+/// How a draw's texture is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Colour,
+    Glyphs,
+    /// A costume window's texture, premultiplied.
+    Preview,
+    /// One cut out by its mask.
+    MaskedPreview,
+    /// A zone map's art under its hexes, whose set this is, drawn with [`ZoneMapPass`]'s pipeline.
+    ZoneMap(vk::DescriptorSet),
+}
+
+impl Kind {
+    /// `Push::kind` in ui.wgsl; the zone map's own shader does not read it.
+    fn code(self) -> u32 {
+        match self {
+            Kind::Colour | Kind::ZoneMap(_) => 0,
+            Kind::Glyphs => 1,
+            Kind::Preview => 2,
+            Kind::MaskedPreview => 3,
+        }
+    }
+}
+
 struct Draw {
     first: u32,
     count: u32,
     set: vk::DescriptorSet,
-    alpha_only: bool,
+    kind: Kind,
 }
+
+/// A costume window's texture and its mask, as a descriptor set is made for them.
+type PreviewKey = (PreviewId, u64, Option<Arc<str>>);
 
 /// Decoded texture from the loader thread: path, then (width, height, RGBA).
 type Decoded = (Arc<str>, Option<(u32, u32, Vec<u8>)>);
@@ -80,6 +112,7 @@ pub struct UiRenderer {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    zone_map: ZoneMapPass,
     sampler: vk::Sampler,
     pool: vk::DescriptorPool,
     atlas: Option<Tex>,
@@ -93,6 +126,9 @@ pub struct UiRenderer {
     slot: usize,
     /// Textures replaced in each slot, freed when that slot is prepared again.
     retired: [Vec<Tex>; FRAMES_IN_FLIGHT],
+    /// The drawn costume windows' sets, and those no longer drawn, freed as `retired` is.
+    previews: HashMap<PreviewKey, vk::DescriptorSet>,
+    retired_sets: [Vec<vk::DescriptorSet>; FRAMES_IN_FLIGHT],
     draws: Vec<Draw>,
 }
 
@@ -103,7 +139,7 @@ impl UiRenderer {
         color_format: vk::Format,
         fs: Option<Arc<FileSystem>>,
     ) -> Result<Self> {
-        let module = compile(device)?;
+        let module = compile(device, SHADER_WGSL)?;
 
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
@@ -114,6 +150,11 @@ impl UiRenderer {
             vk::DescriptorSetLayoutBinding::default()
                 .binding(1)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::FRAGMENT),
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(2)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .descriptor_count(1)
                 .stage_flags(vk::ShaderStageFlags::FRAGMENT),
         ];
@@ -139,6 +180,7 @@ impl UiRenderer {
         let pipeline = build_pipeline(device, layout, module, color_format);
         unsafe { device.destroy_shader_module(module, None) };
         let pipeline = pipeline?;
+        let zone_map = ZoneMapPass::new(device, set_layout, push_range[0], color_format)?;
 
         let sampler = unsafe {
             device.create_sampler(
@@ -156,7 +198,7 @@ impl UiRenderer {
         let sizes = [
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                .descriptor_count(MAX_TEXTURES),
+                .descriptor_count(MAX_TEXTURES * 2),
             vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLER)
                 .descriptor_count(MAX_TEXTURES),
@@ -196,6 +238,7 @@ impl UiRenderer {
             set_layout,
             layout,
             pipeline,
+            zone_map,
             sampler,
             pool,
             atlas: None,
@@ -206,6 +249,8 @@ impl UiRenderer {
             vertices: Default::default(),
             slot: 0,
             retired: Default::default(),
+            previews: HashMap::new(),
+            retired_sets: Default::default(),
             draws: Vec::new(),
         })
     }
@@ -220,6 +265,7 @@ impl UiRenderer {
 
     /// Upload what changed and build frame slot `slot`'s vertices. Call
     /// after that slot's fence wait and before recording [`draw`](Self::draw).
+    /// `previews` are the costume windows' textures; a window without one is not drawn.
     pub fn prepare(
         &mut self,
         slot: usize,
@@ -227,11 +273,16 @@ impl UiRenderer {
         command_pool: vk::CommandPool,
         list: &DrawList,
         atlas: &mut GlyphAtlas,
+        previews: &[PreviewView],
     ) -> Result<()> {
         self.slot = slot;
         // Both frames that could have read these have finished.
         for t in std::mem::take(&mut self.retired[slot]) {
             self.free_tex(t);
+        }
+        let sets = std::mem::take(&mut self.retired_sets[slot]);
+        if !sets.is_empty() {
+            unsafe { self.device.free_descriptor_sets(self.pool, &sets)? };
         }
         self.receive_textures(queue, command_pool)?;
 
@@ -249,11 +300,63 @@ impl UiRenderer {
         // Build vertices, batching consecutive quads with the same texture.
         let mut verts: Vec<UiVertex> = Vec::with_capacity(list.quads.len() * 6);
         self.draws.clear();
-        for q in &list.quads {
-            let (set, w, h, alpha_only) = match &q.tex {
-                TexRef::Glyphs => (atlas_set, aw, ah, true),
+        self.zone_map.trim(&self.device, &self.allocator, slot, |p| {
+            list.quads.iter().any(|q| matches!(&q.tex, TexRef::ZoneMap(m) if Arc::ptr_eq(m, p)))
+        });
+        let mut drawn_previews = HashSet::new();
+        for (i, q) in list.quads.iter().enumerate() {
+            let mut mask_rect = None;
+            let (set, w, h, kind) = match &q.tex {
+                TexRef::Glyphs => (atlas_set, aw, ah, Kind::Glyphs),
+                TexRef::Preview { id, mask } => {
+                    let (Some(view), Some(d)) =
+                        (previews.iter().find(|p| p.id == *id), list.previews.iter().find(|p| p.id == *id))
+                    else {
+                        continue;
+                    };
+                    let mut mask_view = view.view;
+                    if let Some(m) = mask {
+                        match self.textures.get(&m.texture) {
+                            Some(TexState::Ready(t)) => {
+                                let (w, h) = (t.width as f32, t.height as f32);
+                                mask_rect = Some([m.src.left / w, m.src.top / h, m.src.width() / w, m.src.height() / h]);
+                                mask_view = t.view;
+                            }
+                            Some(TexState::Failed) => {}
+                            Some(TexState::Loading) => continue,
+                            None => {
+                                self.request(&m.texture);
+                                continue;
+                            }
+                        }
+                    }
+                    let key = (*id, view.serial, mask_rect.and(mask.as_ref()).map(|m| Arc::clone(&m.texture)));
+                    let set = match self.previews.get(&key) {
+                        Some(&set) => set,
+                        None => {
+                            let set = self.new_set(view.view, mask_view)?;
+                            self.previews.insert(key.clone(), set);
+                            set
+                        }
+                    };
+                    drawn_previews.insert(key);
+                    let kind = if mask_rect.is_some() { Kind::MaskedPreview } else { Kind::Preview };
+                    (set, d.width as f32, d.height as f32, kind)
+                }
+                TexRef::ZoneMap(picture) => match self.textures.get(&picture.art) {
+                    Some(TexState::Ready(t)) => {
+                        let hexes = self.zone_map.set(&self.device, &self.allocator, slot, picture)?;
+                        // The source rect is in map pixels, whatever the art's size.
+                        (t.set, MAP_SIZE, MAP_SIZE, Kind::ZoneMap(hexes))
+                    }
+                    Some(_) => continue,
+                    None => {
+                        self.request(&picture.art);
+                        continue;
+                    }
+                },
                 TexRef::Texture(path) => match self.textures.get(path) {
-                    Some(TexState::Ready(t)) => (t.set, t.width as f32, t.height as f32, false),
+                    Some(TexState::Ready(t)) => (t.set, t.width as f32, t.height as f32, Kind::Colour),
                     Some(_) => continue,
                     None => {
                         self.request(path);
@@ -264,7 +367,8 @@ impl UiRenderer {
             let (u0, v0, u1, v1) = (q.src.left / w, q.src.top / h, q.src.right / w, q.src.bottom / h);
             let (x0, y0, x1, y1) = (q.dst.left, q.dst.top, q.dst.right, q.dst.bottom);
             let c = q.color;
-            let tile = q.tile.map_or([0.0; 4], |t| [t.left / w, t.top / h, t.width() / w, t.height() / h]);
+            let tile = mask_rect.or(q.tile.map(|t| [t.left / w, t.top / h, t.width() / w, t.height() / h]));
+            let tile = tile.unwrap_or_default();
             let v = |x, y, u, v| UiVertex {
                 pos: [x, y],
                 uv: [u, v],
@@ -272,26 +376,42 @@ impl UiRenderer {
                 tile,
             };
             let first = verts.len() as u32;
-            verts.extend_from_slice(&[
-                v(x0, y0, u0, v0),
-                v(x1, y0, u1, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y0, u0, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y1, u0, v1),
-            ]);
+            if let Some(corners) = list.corners(i) {
+                let at = |c: &Corner| v(c.pos.0, c.pos.1, c.texel.0 / w, c.texel.1 / h);
+                for pair in corners[1..].windows(2) {
+                    verts.extend_from_slice(&[at(&corners[0]), at(&pair[0]), at(&pair[1])]);
+                }
+            } else {
+                verts.extend_from_slice(&[
+                    v(x0, y0, u0, v0),
+                    v(x1, y0, u1, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y0, u0, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y1, u0, v1),
+                ]);
+            }
+            let count = verts.len() as u32 - first;
             match self.draws.last_mut() {
-                Some(d) if d.set == set && d.alpha_only == alpha_only && d.first + d.count == first => {
-                    d.count += 6
+                Some(d) if d.set == set && d.kind == kind && d.first + d.count == first => {
+                    d.count += count
                 }
                 _ => self.draws.push(Draw {
                     first,
-                    count: 6,
+                    count,
                     set,
-                    alpha_only,
+                    kind,
                 }),
             }
         }
+        let retired = &mut self.retired_sets[slot];
+        self.previews.retain(|key, set| {
+            let keep = drawn_previews.contains(key);
+            if !keep {
+                retired.push(*set);
+            }
+            keep
+        });
         if verts.is_empty() {
             return Ok(());
         }
@@ -354,19 +474,28 @@ impl UiRenderer {
                 }],
             );
             d.cmd_bind_vertex_buffers(cb, 0, &[buf.buffer], &[0]);
+            let mut bound = self.pipeline;
             for draw in &self.draws {
                 let push = Push {
                     screen: [extent.width as f32, extent.height as f32],
-                    alpha_only: draw.alpha_only as u32,
+                    kind: draw.kind.code(),
                     pad: 0,
                 };
                 let bytes = std::slice::from_raw_parts(
                     (&push as *const Push) as *const u8,
                     std::mem::size_of::<Push>(),
                 );
+                let (pipeline, layout) = match draw.kind {
+                    Kind::ZoneMap(_) => (self.zone_map.pipeline, self.zone_map.layout),
+                    _ => (self.pipeline, self.layout),
+                };
+                if pipeline != bound {
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                    bound = pipeline;
+                }
                 d.cmd_push_constants(
                     cb,
-                    self.layout,
+                    layout,
                     vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                     0,
                     bytes,
@@ -374,11 +503,14 @@ impl UiRenderer {
                 d.cmd_bind_descriptor_sets(
                     cb,
                     vk::PipelineBindPoint::GRAPHICS,
-                    self.layout,
+                    layout,
                     0,
                     &[draw.set],
                     &[],
                 );
+                if let Kind::ZoneMap(map) = draw.kind {
+                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, layout, 1, &[map], &[]);
+                }
                 d.cmd_draw(cb, draw.count, 1, draw.first, 0);
             }
         }
@@ -495,31 +627,7 @@ impl UiRenderer {
                 None,
             )?
         };
-        let layouts = [self.set_layout];
-        let set = unsafe {
-            device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default()
-                    .descriptor_pool(self.pool)
-                    .set_layouts(&layouts),
-            )?[0]
-        };
-        let image_info = [vk::DescriptorImageInfo::default()
-            .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-            .image_view(view)];
-        let sampler_info = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
-        let writes = [
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(0)
-                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
-                .image_info(&image_info),
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(1)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&sampler_info),
-        ];
-        unsafe { device.update_descriptor_sets(&writes, &[]) };
+        let set = self.new_set(view, view)?;
         Ok(Tex {
             image,
             view,
@@ -528,6 +636,35 @@ impl UiRenderer {
             width,
             height,
         })
+    }
+
+    /// A descriptor set of a texture and its mask.
+    fn new_set(&self, view: vk::ImageView, mask: vk::ImageView) -> Result<vk::DescriptorSet> {
+        let layouts = [self.set_layout];
+        let set = unsafe {
+            self.device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default()
+                    .descriptor_pool(self.pool)
+                    .set_layouts(&layouts),
+            )?[0]
+        };
+        let image = |view| {
+            [vk::DescriptorImageInfo::default()
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .image_view(view)]
+        };
+        let (image_info, mask_info) = (image(view), image(mask));
+        let sampler_info = [vk::DescriptorImageInfo::default().sampler(self.sampler)];
+        let write = |binding, ty| {
+            vk::WriteDescriptorSet::default().dst_set(set).dst_binding(binding).descriptor_type(ty)
+        };
+        let writes = [
+            write(0, vk::DescriptorType::SAMPLED_IMAGE).image_info(&image_info),
+            write(1, vk::DescriptorType::SAMPLER).image_info(&sampler_info),
+            write(2, vk::DescriptorType::SAMPLED_IMAGE).image_info(&mask_info),
+        ];
+        unsafe { self.device.update_descriptor_sets(&writes, &[]) };
+        Ok(set)
     }
 
     /// Copy `pixels` into `image` through a staging buffer and a one-time
@@ -667,6 +804,7 @@ impl Drop for UiRenderer {
         for (buf, _) in self.vertices.iter_mut().filter_map(Option::take).collect::<Vec<_>>() {
             self.free_buffer(buf);
         }
+        self.zone_map.destroy(&self.device, &self.allocator);
         unsafe {
             self.device.destroy_descriptor_pool(self.pool, None);
             self.device.destroy_sampler(self.sampler, None);
@@ -701,8 +839,8 @@ fn decode_texture(fs: &FileSystem, path: &str) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-fn compile(device: &ash::Device) -> Result<vk::ShaderModule> {
-    let module = naga::front::wgsl::parse_str(SHADER_WGSL).map_err(|e| anyhow!("ui WGSL parse: {e}"))?;
+pub(crate) fn compile(device: &ash::Device, wgsl: &str) -> Result<vk::ShaderModule> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| anyhow!("ui WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -714,7 +852,8 @@ fn compile(device: &ash::Device) -> Result<vk::ShaderModule> {
     Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
 }
 
-fn build_pipeline(
+/// A pipeline over [`UiVertex`]es, from `module`'s `vs_main` and `fs_main`.
+pub(crate) fn build_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     module: vk::ShaderModule,
@@ -777,7 +916,7 @@ fn build_pipeline(
     let blend_attachment = [vk::PipelineColorBlendAttachmentState::default()
         .color_write_mask(vk::ColorComponentFlags::RGBA)
         .blend_enable(true)
-        .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+        .src_color_blend_factor(vk::BlendFactor::ONE)
         .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
         .color_blend_op(vk::BlendOp::ADD)
         .src_alpha_blend_factor(vk::BlendFactor::ONE)

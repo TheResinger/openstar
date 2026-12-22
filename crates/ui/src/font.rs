@@ -5,15 +5,19 @@
 //! GfxFont_Shadow GfxFont_Outline .../>` and `<Alias Name Font/>` entries;
 //! forms name either (`CRB_HeaderLarge` → alias of `CRB_Header14`).
 //!
+//! Text is measured, broken into lines and placed by the client's rules (`spec/rules/text-layout.md`): whole-pixel
+//! advances without kerning, breaks where Uniscribe and `FUN_1402b98b0` put them. [`crate::glyph`] makes the glyphs.
+//!
+//! `Size` is in points at 96 DPI, rounded to whole pixels (measured on the real client for 9 to 14 points).
+//!
 //! **PROVISIONAL** (not traced in the client):
-//! - `Face` → file: by name (`Segoe UI Semibold` → `seguisb.ttf`); see
-//!   [`face_file`].
-//! - `Size` is in points at 96 DPI (pixel height = size × 4/3).
+//! - `Face` → file: by name (`Segoe UI Semibold` → `seguisb.ttf`); see [`face_file`].
 //! - Shadow is a 1 px down-right black copy, outline a 1 px black ring.
 
 use std::collections::HashMap;
 
 use crate::color::Color;
+use crate::glyph::{Bitmap, BitmapFont, LineMetrics, TrueType};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontDef {
@@ -108,7 +112,10 @@ impl FontTable {
     }
 }
 
-/// The `UI/Fonts/*.ttf` file for a face name. **PROVISIONAL** (by name).
+/// The file of the face `Courier`: Windows' own bitmap font, not one of the game's.
+pub const COURIER_FILE: &str = "coure.fon";
+
+/// The `UI/Fonts/*.ttf` file for a face name, or [`COURIER_FILE`]. **PROVISIONAL** (by name).
 pub fn face_file(face: &str, bold: bool, italic: bool) -> &'static str {
     let f = face.trim().to_ascii_lowercase();
     match f.as_str() {
@@ -123,6 +130,7 @@ pub fn face_file(face: &str, bold: bool, italic: bool) -> &'static str {
         "eras medium" | "eras medium bold" => "ErasMediumBold.ttf",
         "wildstarfontsmall" => "WildstarAlienFont.ttf",
         "wildstarfontlarge" => "WildstarAlienFontLarge.ttf",
+        "courier" => COURIER_FILE,
         _ => match (bold, italic) {
             (true, true) => "segoeuiz.ttf",
             (true, false) => "segoeuib.ttf",
@@ -268,14 +276,58 @@ pub struct Layout {
     pub height: f32,
 }
 
-/// Reads a font file (a `.ttf` path from the font table) from the game data.
+/// Reads a font file by name: a `.ttf` from the game data, or [`COURIER_FILE`] from the system.
 type FontLoader = Box<dyn Fn(&str) -> Option<Vec<u8>>>;
+
+/// A loaded font file.
+enum Face {
+    TrueType(TrueType),
+    /// A `.fon` file; its sizes are picked as they are asked for.
+    Bitmap(Vec<u8>, HashMap<u16, Option<BitmapFont>>),
+    /// Stands in for `Courier` on a system without it: another face's glyphs in cells of Courier's width.
+    Cells(TrueType),
+}
+
+/// The width of a cell of `Courier` at `px`: 9 pixels at 16.
+fn cell_width(px: u16) -> f32 {
+    (f32::from(px) * 9.0 / 16.0).round()
+}
+
+impl Face {
+    fn metrics(&mut self, px: u16) -> Option<LineMetrics> {
+        match self {
+            Self::TrueType(f) | Self::Cells(f) => f.metrics(px),
+            Self::Bitmap(file, sizes) => bitmap_font(file, sizes, px).map(BitmapFont::metrics),
+        }
+    }
+
+    fn glyph(&mut self, px: u16, ch: char) -> Option<Bitmap> {
+        match self {
+            Self::TrueType(f) => f.glyph(px, ch),
+            Self::Bitmap(file, sizes) => bitmap_font(file, sizes, px).map(|f| f.glyph(ch)),
+            Self::Cells(f) => f.glyph(px, ch).map(|mut g| {
+                let cell = cell_width(px);
+                g.left += ((cell - g.advance) / 2.0).round() as i32;
+                g.advance = cell;
+                g
+            }),
+        }
+    }
+}
+
+fn bitmap_font<'a>(
+    file: &[u8],
+    sizes: &'a mut HashMap<u16, Option<BitmapFont>>,
+    px: u16,
+) -> Option<&'a BitmapFont> {
+    sizes.entry(px).or_insert_with(|| BitmapFont::load(file, px)).as_ref()
+}
 
 /// The fonts in use: definitions, loaded faces and the glyph atlas.
 pub struct Fonts {
     pub table: FontTable,
     loader: FontLoader,
-    faces: Vec<Option<fontdue::Font>>,
+    faces: Vec<Option<Face>>,
     face_index: HashMap<&'static str, u16>,
     pub atlas: GlyphAtlas,
 }
@@ -297,11 +349,17 @@ impl Fonts {
         if let Some(&i) = self.face_index.get(file) {
             return self.faces[i as usize].is_some().then_some(i);
         }
-        let font = (self.loader)(file).and_then(|bytes| {
-            fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
-                .map_err(|e| log::warn!(target: "ui", "font {file}: {e}"))
-                .ok()
-        });
+        let true_type = |file: &str| {
+            (self.loader)(file).and_then(|bytes| {
+                TrueType::new(bytes).map_err(|e| log::warn!(target: "ui", "font {file}: {e}")).ok()
+            })
+        };
+        let font = if file == COURIER_FILE {
+            let system = (self.loader)(file).filter(|bytes| BitmapFont::load(bytes, 16).is_some());
+            system.map(|bytes| Face::Bitmap(bytes, HashMap::new())).or_else(|| true_type("segoeui.ttf").map(Face::Cells))
+        } else {
+            true_type(file).map(Face::TrueType)
+        };
         if font.is_none() {
             log::warn!(target: "ui", "font file {file} unavailable");
         }
@@ -311,192 +369,140 @@ impl Fonts {
         self.faces[i as usize].is_some().then_some(i)
     }
 
-    /// (ascent, descent as a positive number, line height) in pixels.
+    /// (ascent, descent as a positive number, line height) in pixels, all whole. The line height is their
+    /// sum, without the external leading (font `+0x34`, measured). **PROVISIONAL**: that the one the UI code reads
+    /// (`+0x5c`) is the same.
     pub fn line_metrics(&mut self, def: &FontDef) -> (f32, f32, f32) {
         let px = def.pixel_size();
-        let Some(face) = self.face(def) else {
-            return (px * 0.8, px * 0.2, px * 1.2);
-        };
-        match self.faces[face as usize]
-            .as_ref()
-            .and_then(|f| f.horizontal_line_metrics(px))
-        {
-            Some(m) => (
-                m.ascent.ceil(),
-                (-m.descent).ceil(),
-                m.new_line_size.ceil().max(1.0),
-            ),
+        let face = self.face(def).and_then(|i| self.faces[i as usize].as_mut());
+        match face.and_then(|f| f.metrics(px as u16)) {
+            Some(m) => (m.ascent, m.descent, (m.ascent + m.descent).max(1.0)),
             None => (px * 0.8, px * 0.2, px * 1.2),
         }
     }
 
-    fn glyph(&mut self, face: u16, px: f32, ch: char) -> Option<GlyphEntry> {
-        let key = GlyphKey {
-            face,
-            px: px as u16,
-            ch,
-        };
+    fn glyph(&mut self, face: u16, px: u16, ch: char) -> Option<GlyphEntry> {
+        let key = GlyphKey { face, px, ch };
         if let Some(e) = self.atlas.entries.get(&key) {
             return Some(*e);
         }
-        let font = self.faces[face as usize].as_ref()?;
-        let (m, coverage) = font.rasterize(ch, px);
-        let (x, y) = if m.width == 0 || m.height == 0 {
+        let g = self.faces[face as usize].as_mut()?.glyph(px, ch)?;
+        let (x, y) = if g.coverage.is_empty() {
             (0, 0)
         } else {
-            self.atlas
-                .insert(m.width as u32, m.height as u32, &coverage)?
+            self.atlas.insert(g.width, g.height, &g.coverage)?
         };
         let entry = GlyphEntry {
             x,
             y,
-            w: m.width as u16,
-            h: m.height as u16,
-            left: m.xmin as f32,
-            top: (m.ymin + m.height as i32) as f32,
-            advance: m.advance_width,
+            w: g.width as u16,
+            h: g.height as u16,
+            left: g.left as f32,
+            top: g.top as f32,
+            advance: g.advance,
         };
         self.atlas.entries.insert(key, entry);
         Some(entry)
     }
 
-    /// Lay out styled runs. With `wrap_width`, lines break at spaces (or
-    /// mid-word when a word alone is too wide), like `DT_WORDBREAK`. `\n`
-    /// always breaks.
+    /// Lay out styled runs. With `wrap_width`, lines break by the client's rules ([`break_lines`]), like
+    /// `DT_WORDBREAK`. `\n` always breaks.
     pub fn layout(&mut self, runs: &[(&str, &TextStyle)], wrap_width: Option<f32>) -> Layout {
-        struct Item {
-            ch: char,
-            glyph: Option<GlyphEntry>,
-            advance: f32,
-            style: usize,
-        }
+        self.layout_spaced(runs, wrap_width, 0.0)
+    }
+
+    /// [`layout`](Self::layout) with `spacing` pixels more below each line.
+    pub(crate) fn layout_spaced(
+        &mut self,
+        runs: &[(&str, &TextStyle)],
+        wrap_width: Option<f32>,
+        spacing: f32,
+    ) -> Layout {
         // Resolve faces and glyphs first.
         let mut styles = Vec::new();
-        let mut items = Vec::new();
+        let (mut chars, mut advances, mut glyphs) = (Vec::new(), Vec::new(), Vec::new());
         for (si, (text, style)) in runs.iter().enumerate() {
             let face = self.face(&style.font);
-            let px = style.font.pixel_size();
-            let metrics = self.line_metrics(&style.font);
-            styles.push((style.color, style.font.shadow, style.font.outline, metrics));
-            let mut prev: Option<char> = None;
+            let px = style.font.pixel_size() as u16;
+            styles.push((style.color, style.font.shadow, style.font.outline, self.line_metrics(&style.font)));
+            let mut skipping = false;
             for ch in text.chars() {
-                let glyph = match (face, ch) {
-                    (_, '\n') | (None, _) => None,
-                    (Some(f), c) => self.glyph(f, px, c),
-                };
-                let mut advance = glyph.map_or(0.0, |g| g.advance);
-                if let (Some(f), Some(p)) = (face, prev) {
-                    if let Some(k) = self.faces[f as usize]
-                        .as_ref()
-                        .and_then(|font| font.horizontal_kern(p, ch, px))
-                    {
-                        advance += k;
-                    }
-                }
-                prev = Some(ch);
-                items.push(Item {
-                    ch,
-                    glyph,
-                    advance,
-                    style: si,
-                });
-            }
-        }
-
-        // Break into lines: indices [start, end) into `items`.
-        let mut lines: Vec<(usize, usize)> = Vec::new();
-        let mut start = 0;
-        let mut x = 0.0f32;
-        let mut last_space: Option<usize> = None;
-        let mut i = 0;
-        while i < items.len() {
-            let it = &items[i];
-            if it.ch == '\n' {
-                lines.push((start, i));
-                start = i + 1;
-                x = 0.0;
-                last_space = None;
-                i += 1;
-                continue;
-            }
-            if let Some(w) = wrap_width {
-                if x + it.advance > w && i > start && it.ch != ' ' {
-                    match last_space {
-                        Some(s) if s > start => {
-                            lines.push((start, s));
-                            start = s + 1;
-                        }
-                        _ => {
-                            lines.push((start, i));
-                            start = i;
-                        }
-                    }
-                    x = items[start..i].iter().map(|t| t.advance).sum();
-                    last_space = None;
+                // FUN_1402bb1f0 leaves out what is between 0x1c and the next `;`.
+                if skipping || ch == '\u{1c}' {
+                    skipping = ch != ';';
                     continue;
                 }
+                // It gives control characters, tabs included, no width and draws nothing for them.
+                let glyph = face.filter(|_| !ch.is_control()).and_then(|f| self.glyph(f, px, ch));
+                chars.push(ch);
+                advances.push(glyph.map_or(0.0, |g| g.advance));
+                glyphs.push((glyph.filter(|g| g.w > 0), si));
             }
-            if it.ch == ' ' {
-                last_space = Some(i);
-            }
-            x += it.advance;
-            i += 1;
         }
-        lines.push((start, items.len()));
 
-        // Place lines: each line's height is its tallest style.
-        let default_metrics = runs
-            .first()
-            .map(|(_, s)| self.line_metrics(&s.font))
-            .unwrap_or((10.0, 3.0, 13.0));
+        // Place lines: each line's height is its tallest style's.
+        let default_metrics = runs.first().map_or((10.0, 3.0, 13.0), |(_, s)| self.line_metrics(&s.font));
         let mut out = Layout::default();
         let mut top = 0.0f32;
-        for (li, &(s, e)) in lines.iter().enumerate() {
-            let slice = &items[s..e];
-            let (ascent, line_h) = slice
+        for (li, line) in break_lines(&chars, &mut advances, wrap_width).into_iter().enumerate() {
+            let (ascent, line_height) = glyphs[line.start..line.end]
                 .iter()
-                .map(|t| (styles[t.style].3 .0, styles[t.style].3 .2))
-                .fold(None, |acc: Option<(f32, f32)>, (a, h)| {
-                    Some(acc.map_or((a, h), |(aa, hh)| (aa.max(a), hh.max(h))))
-                })
+                .map(|&(_, si)| (styles[si].3.0, styles[si].3.2))
+                .reduce(|(a, h), (ascent, height)| (a.max(ascent), h.max(height)))
                 .unwrap_or((default_metrics.0, default_metrics.2));
-            let baseline = top + ascent;
             let mut pen = 0.0f32;
-            // Trailing spaces do not count towards the line width.
-            let visible_end = slice
-                .iter()
-                .rposition(|t| t.ch != ' ')
-                .map_or(0, |p| p + 1);
-            let mut width = 0.0f32;
-            for (k, t) in slice.iter().enumerate() {
-                if let Some(g) = t.glyph {
-                    let (color, shadow, outline, _) = styles[t.style];
-                    if g.w > 0 {
-                        out.glyphs.push(PlacedGlyph {
-                            x: pen,
-                            baseline,
-                            glyph: g,
-                            color,
-                            shadow,
-                            outline,
-                            line: li,
-                        });
-                    }
+            for i in line.start..line.end {
+                let (glyph, si) = glyphs[i];
+                if let Some(glyph) = glyph {
+                    let (color, shadow, outline, _) = styles[si];
+                    out.glyphs.push(PlacedGlyph {
+                        x: pen,
+                        baseline: top + ascent,
+                        glyph,
+                        color,
+                        shadow,
+                        outline,
+                        line: li,
+                    });
                 }
-                pen += t.advance;
-                if k < visible_end {
-                    width = pen;
-                }
+                pen += advances[i];
             }
-            out.line_widths.push(width);
-            out.width = out.width.max(width);
-            top += line_h;
+            out.line_widths.push(line.width);
+            out.width = out.width.max(line.width);
+            top += line_height + spacing;
         }
         out.height = top;
         out
     }
 
-    /// Width and height of `text` in `font` on one line.
+    /// The layout of an edit box's text: a `\n` at the end gives one more line, where the caret goes.
+    pub(crate) fn layout_edit(&mut self, text: &str, style: &TextStyle, wrap_width: Option<f32>) -> Layout {
+        let mut layout = self.layout(&[(text, style)], wrap_width);
+        if text.ends_with('\n') {
+            layout.line_widths.push(0.0);
+            layout.height += self.line_metrics(&style.font).2;
+        }
+        layout
+    }
+
+    /// Where the caret after `before` stands in an edit box's text: its line and its x there. Unlike a line's width,
+    /// it counts the spaces at the end.
+    pub(crate) fn caret(&mut self, before: &str, style: &TextStyle, wrap_width: Option<f32>) -> (usize, f32) {
+        let layout = self.layout_edit(before, style, wrap_width);
+        let width = layout.line_widths.last().copied().unwrap_or(0.0);
+        let spaces = before.chars().rev().take_while(|c| *c == ' ').count() as f32;
+        let space = self.space_width(&style.font);
+        let x = (width + spaces * space).min(wrap_width.map_or(f32::INFINITY, f32::ceil));
+        (layout.line_widths.len().saturating_sub(1), x)
+    }
+
+    /// The width of a space, which at the end of a line has none.
+    pub fn space_width(&mut self, def: &FontDef) -> f32 {
+        let px = def.pixel_size() as u16;
+        self.face(def).and_then(|f| self.glyph(f, px, ' ')).map_or(0.0, |g| g.advance)
+    }
+
+    /// Width and height of `text` in `font` on one line. Blanks at the end take no width.
     pub fn measure(&mut self, text: &str, font: &str) -> (f32, f32) {
         let style = TextStyle {
             font: self.table.resolve(font),
@@ -505,6 +511,85 @@ impl Fonts {
         let l = self.layout(&[(text, &style)], None);
         (l.width, l.height)
     }
+}
+
+/// A line of a text: its characters and its width without the blanks at its end.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Line {
+    start: usize,
+    end: usize,
+    width: f32,
+}
+
+/// Whether a character is blank to the line breaker: Uniscribe's `fWhiteSpace`, and the control characters
+/// `FUN_1402bb1f0` adds to it. A no-break space is not.
+fn is_blank(ch: char) -> bool {
+    ch.is_control() || matches!(ch, ' ' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200b}' | '\u{3000}')
+}
+
+/// Whether a line may break before `chars[i]` (`FUN_1402bb1f0`): after a blank, and after a hyphen between two
+/// characters that are neither hyphens nor blanks. **PROVISIONAL**: the few pairs of punctuation marks
+/// `ScriptBreak` also breaks between are left out.
+fn can_break_before(chars: &[char], i: usize) -> bool {
+    if i == 0 || is_blank(chars[i]) {
+        return false;
+    }
+    is_blank(chars[i - 1]) || (i >= 2 && chars[i - 1] == '-' && chars[i] != '-')
+}
+
+/// Break a text into lines as `FUN_1402b98b0` does. A line ends after `\n` and, with `wrap`, before the word that
+/// does not fit whole; a word wider than a line breaks where it reaches the edge. Blanks stay on the line they
+/// follow, squeezed (in `advances`) into what is left of it.
+fn break_lines(chars: &[char], advances: &mut [f32], wrap: Option<f32>) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut finish = |advances: &mut [f32], start: usize, end: usize| {
+        // FUN_1402ba4f0: the blanks at the end take no width.
+        let blanks = chars[start..end].iter().rev().take_while(|c| is_blank(**c)).count();
+        advances[end - blanks..end].fill(0.0);
+        lines.push(Line { start, end, width: advances[start..end].iter().sum() });
+    };
+    // The client compares with the rect's width rounded up.
+    let wrap = wrap.map(f32::ceil).filter(|w| *w > 0.0);
+    let full = |x: f32| wrap.is_some_and(|w| x > w);
+    let mut start = 0;
+    // The last place to break the line, and the pen there.
+    let (mut word, mut word_x) = (0, 0.0);
+    let mut x = 0.0f32;
+    for i in 0..chars.len() {
+        if can_break_before(chars, i) {
+            (word, word_x) = (i, x);
+        }
+        if chars[i] == '\n' {
+            finish(advances, start, i + 1);
+            (start, word, word_x, x) = (i + 1, i + 1, 0.0, 0.0);
+        } else if is_blank(chars[i]) {
+            if let Some(wrap) = wrap {
+                if x >= wrap {
+                    finish(advances, start, i);
+                    (start, word, word_x, x) = (i, i, 0.0, 0.0);
+                }
+                advances[i] = advances[i].min(wrap - x);
+            }
+            x += advances[i];
+        } else {
+            if full(x + advances[i]) {
+                if full(x - word_x + advances[i]) {
+                    finish(advances, start, i);
+                    (start, word, x) = (i, i, 0.0);
+                } else {
+                    finish(advances, start, word);
+                    (start, x) = (word, x - word_x);
+                }
+                word_x = 0.0;
+            }
+            x += advances[i];
+        }
+    }
+    // Nothing follows a `\n` at the end. The client gives an empty text no line either; here it has one, for the caret.
+    if start < chars.len() || chars.is_empty() {
+        finish(advances, start, chars.len());
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -544,6 +629,92 @@ mod tests {
         let l = fonts.layout(&[("a\nb\nc", &style)], Some(100.0));
         assert_eq!(l.line_widths.len(), 3);
         assert!(l.height > 0.0);
+    }
+
+    /// Break `text`, every character 10 wide: the lines with their widths.
+    fn broken(text: &str, wrap: f32) -> Vec<(String, f32)> {
+        let chars: Vec<char> = text.chars().collect();
+        let mut advances: Vec<f32> = chars.iter().map(|c| if c.is_control() { 0.0 } else { 10.0 }).collect();
+        let lines = break_lines(&chars, &mut advances, Some(wrap));
+        lines.iter().map(|l| (chars[l.start..l.end].iter().collect(), l.width)).collect()
+    }
+
+    fn lines(of: &[(&str, f32)]) -> Vec<(String, f32)> {
+        of.iter().map(|&(t, w)| (t.to_owned(), w)).collect()
+    }
+
+    #[test]
+    fn breaks_before_the_word_that_does_not_fit() {
+        assert_eq!(broken("aaa bbb cc", 75.0), lines(&[("aaa bbb ", 70.0), ("cc", 20.0)]));
+        assert_eq!(broken("aaa bbb", 69.0), lines(&[("aaa ", 30.0), ("bbb", 30.0)]));
+        // The width is rounded up.
+        assert_eq!(broken("aaa bbb", 69.1), lines(&[("aaa bbb", 70.0)]));
+        // A no-break space keeps its words together.
+        assert_eq!(broken("a b\u{a0}c", 40.0), lines(&[("a ", 10.0), ("b\u{a0}c", 30.0)]));
+    }
+
+    #[test]
+    fn spaces_never_start_a_line_the_text_reaches_the_edge_of() {
+        // They stay behind the word, squeezed into what is left, until the line is full.
+        assert_eq!(broken("aaa    b", 45.0), lines(&[("aaa  ", 30.0), ("  b", 30.0)]));
+        assert_eq!(broken("aaaa b", 40.0), lines(&[("aaaa", 40.0), (" b", 20.0)]));
+    }
+
+    #[test]
+    fn a_word_wider_than_the_line_breaks_inside() {
+        assert_eq!(broken("aaaaa", 30.0), lines(&[("aaa", 30.0), ("aa", 20.0)]));
+        // It fills up the line it starts on first.
+        assert_eq!(broken("b aaaaa", 40.0), lines(&[("b ", 10.0), ("aaaa", 40.0), ("a", 10.0)]));
+    }
+
+    #[test]
+    fn breaks_after_a_hyphen_between_words() {
+        assert_eq!(broken("aa-bb", 40.0), lines(&[("aa-", 30.0), ("bb", 20.0)]));
+        assert_eq!(broken("-aaa", 30.0), lines(&[("-aa", 30.0), ("a", 10.0)]), "not at the start");
+        assert_eq!(broken("a a--b", 50.0), lines(&[("a a--", 50.0), ("b", 10.0)]));
+        assert_eq!(broken("a/bb", 30.0), lines(&[("a/b", 30.0), ("b", 10.0)]), "nor after a slash");
+    }
+
+    #[test]
+    fn a_newline_ends_its_line() {
+        assert_eq!(broken("a\n\nb\n", 50.0), lines(&[("a\n", 10.0), ("\n", 0.0), ("b\n", 10.0)]));
+        assert_eq!(broken("", 50.0), lines(&[("", 0.0)]));
+    }
+
+    /// The font `Courier` at 12 points: 9x16 cells, `A` full and `B` empty.
+    fn courier() -> (Fonts, TextStyle) {
+        let mut table = FontTable::default();
+        table.load_xml(r#"<Fonts><Font Name="C" Face="Courier" Size="12"/></Fonts>"#).unwrap();
+        let fonts = Fonts::new(table, |file| (file == COURIER_FILE).then(|| crate::glyph::tests::fon(&[13, 16, 20])));
+        let style = TextStyle { font: fonts.table.resolve("C"), color: Color::WHITE };
+        (fonts, style)
+    }
+
+    #[test]
+    fn places_glyphs_by_whole_advances_and_the_ascent() {
+        let (mut fonts, style) = courier();
+        assert_eq!(fonts.line_metrics(&style.font), (13.0, 3.0, 16.0));
+        // The tab has no width and draws nothing.
+        let l = fonts.layout(&[("A\tA\nA", &style)], None);
+        let at: Vec<_> = l.glyphs.iter().map(|g| (g.x, g.baseline, g.line)).collect();
+        assert_eq!(at, [(0.0, 13.0, 0), (9.0, 13.0, 0), (0.0, 29.0, 1)]);
+        assert_eq!((l.line_widths, l.width, l.height), (vec![18.0, 9.0], 18.0, 32.0));
+        assert_eq!(fonts.layout_spaced(&[("A\nA", &style)], None, 1.0).height, 34.0);
+    }
+
+    #[test]
+    fn leaves_out_what_a_control_mark_hides() {
+        let (mut fonts, style) = courier();
+        assert_eq!(fonts.layout(&[("A\u{1c}AA;A", &style)], None).width, 18.0);
+    }
+
+    #[test]
+    fn the_caret_counts_spaces_at_the_end() {
+        // The font has no space: its default character's width stands for it.
+        let (mut fonts, style) = courier();
+        assert_eq!(fonts.measure("A  ", "C").0, 9.0);
+        assert_eq!(fonts.caret("A  ", &style, None), (0, 27.0));
+        assert_eq!(fonts.caret("A\n", &style, None), (1, 0.0));
     }
 
     #[test]

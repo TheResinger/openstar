@@ -33,13 +33,13 @@
 
 use crate::aml::Align;
 use crate::color::Color;
-use crate::draw::{DrawList, Quad, TexRef};
+use crate::draw::{DrawList, Quad, TexRef, Transform};
 use crate::font::{FontDef, Layout, TextStyle};
 use crate::geom::Rect;
 use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
-use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
+use crate::sprite::{pieces, ButtonState, STATE_NAMES};
 use crate::tree::{anchor_rect, ButtonData, CashData, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
@@ -147,11 +147,18 @@ impl WindowTree {
         if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
             draw_sprite(res, &w.shortcut_icon, w.client, Color::WHITE, opacity, t, None, &own_clip, out);
         }
+        if let Some(c) = &w.costume {
+            self.draw_costume(id, w, c, res, opacity, &own_clip, out);
+        }
         // 4. Pixies.
         for p in &w.pixies {
             out.raise(1);
             let pr = anchor_rect(rect, p.points, p.offsets);
-            if !p.sprite.is_empty() {
+            if !p.sprite.is_empty() && p.rotation != 0.0 {
+                let centre = ((pr.left + pr.right) * 0.5, (pr.top + pr.bottom) * 0.5);
+                let angle = p.rotation.to_radians();
+                draw_turned(res, &p.sprite, pr, p.bg_color, bg_alpha, t, centre, angle, &own_clip, out);
+            } else if !p.sprite.is_empty() {
                 draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
             }
             if !p.text.is_empty() {
@@ -191,6 +198,12 @@ impl WindowTree {
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
+        if let Some(m) = &w.zone_map {
+            m.draw(w, self.mouse, res, opacity, self.time as f32, &client_clip, out);
+        }
+        if let Some(m) = &w.matrix {
+            self.draw_matrix(id, w, m, res, opacity, t, &client_clip, out);
+        }
         if let Some(c) = &w.cash {
             draw_cash(w, c, res, opacity, t, &client_clip, out);
         }
@@ -206,13 +219,17 @@ impl WindowTree {
         if let Some(e) = &w.edit {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
-            draw_aml(res, doc, &w.font, text_color, scrolled, text_flags, opacity, &client_clip, out);
-        } else if !w.text.is_empty() && w.tabs.is_none() {
-            // A tab window's text is its tab's label.
+            draw_aml(res, doc, &w.font, text_color, scrolled, opacity, &client_clip, out);
+        } else if !w.text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
+            // A tab window's text is its tab's label, and FUN_14052bd40 draws none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
             };
+            if w.button.is_none() {
+                let (x, y) = w.text_margin;
+                text_rect = text_rect.inset(x, y, x, y);
+            }
             draw_text(res, &[(&w.text, &style)], text_rect, w.flags, opacity, &client_clip, out);
         }
 
@@ -222,6 +239,48 @@ impl WindowTree {
             self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
         out.set_depth(outer_depth);
+    }
+
+    /// A costume window's model (`FUN_1404f6590`): its texture, as big as the client rect, white at the window's
+    /// opacity (`FUN_1404ff5b0`). **PROVISIONAL**: `Mask` is a sprite or a texture whose alpha multiplies the
+    /// picture's; `Overlay` is not drawn.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_costume(
+        &self,
+        id: WindowId,
+        w: &Window,
+        c: &crate::costume::CostumeData,
+        res: &UiResources,
+        opacity: f32,
+        clip: &Rect,
+        out: &mut DrawList,
+    ) {
+        let (width, height) = (w.client.width().round(), w.client.height().round());
+        if c.look.source == crate::costume::CostumeSource::None || width < 1.0 || height < 1.0 {
+            return;
+        }
+        let mask = res.sprites.get(&c.mask).filter(|_| !c.mask.is_empty());
+        let mask = mask.as_ref().and_then(|s| s.frames.first()).map(|f| crate::draw::PreviewMask {
+            texture: f.texture.clone(),
+            src: Rect::new(f.x[0], f.y[0], f.x[5], f.y[5]),
+        });
+        let id = crate::costume::PreviewId { tree: self.id(), window: id };
+        out.push_clipped(
+            Quad {
+                dst: w.client,
+                src: Rect::new(0.0, 0.0, width, height),
+                tile: None,
+                tex: TexRef::Preview { id, mask },
+                color: [1.0, 1.0, 1.0, opacity],
+            },
+            clip,
+        );
+        out.previews.push(crate::costume::PreviewDraw {
+            id,
+            width: width as u32,
+            height: height as u32,
+            costume: c.clone(),
+        });
     }
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).
@@ -312,7 +371,8 @@ impl WindowTree {
     ) {
         let focused = self.focus == Some(id);
         let shown: String = if e.password {
-            "*".repeat(w.text.chars().count())
+            // FUN_1402bb1f0's password flag.
+            "\u{2022}".repeat(w.text.chars().count())
         } else {
             w.text.clone()
         };
@@ -339,15 +399,9 @@ impl WindowTree {
             let before: String = shown.chars().take(e.cursor).collect();
             let (_, _, line_h) = res.fonts.line_metrics(&style.font);
             let (x, mut y) = origin.unwrap_or((rect.left, rect.top + (rect.height() - line_h) / 2.0));
-            let cx = if e.multi_line {
-                // The caret's line is the last of the text before it.
-                let wrap = (flags.wordbreak && !flags.singleline).then_some(rect.width().max(1.0));
-                let laid = res.fonts.layout(&[(&before, &style)], wrap);
-                y += laid.line_widths.len().saturating_sub(1) as f32 * line_h;
-                laid.line_widths.last().copied().unwrap_or(0.0)
-            } else {
-                res.fonts.measure(&before, &w.font).0
-            };
+            let wrap = (flags.wordbreak && !flags.singleline).then_some(rect.width().max(1.0));
+            let (line, cx) = res.fonts.caret(&before, &style, wrap);
+            y += line as f32 * line_h;
             let caret = Rect::new(x + cx, y, x + cx + 1.0, y + line_h);
             out.fill(caret, color.with_alpha(color.a * opacity).to_array(), clip);
         }
@@ -446,6 +500,25 @@ pub fn draw_sprite(
     draw_sprite_at(res, name, dst, tint, alpha, t, state, false, clip, out, 0);
 }
 
+/// Draw `name` into `dst` as [`draw_sprite`] does, turned clockwise by `angle` (radians) about `pivot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_turned(
+    res: &UiResources,
+    name: &str,
+    dst: Rect,
+    tint: Color,
+    alpha: f32,
+    t: f32,
+    pivot: (f32, f32),
+    angle: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let outer = out.push_transform(Transform::about(pivot, angle));
+    draw_sprite(res, name, dst, tint, alpha, t, None, clip, out);
+    out.set_transform(outer);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_sprite_at(
     res: &UiResources,
@@ -477,27 +550,26 @@ fn draw_sprite_at(
         }
         return;
     }
-    let (x, y, texture, frame_color, stretchy) = match state.filter(|_| sprite.button.is_some()) {
+    let (f, x, y, frame_color) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
             let f = &sprite.frames[0];
-            (x, y, f.texture.clone(), f.start_color, f.stretchy)
+            (f, x, y, f.start_color)
         }
         None => {
             let Some((f, progress)) = sprite.frame_progress(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.color_at(progress), f.stretchy)
+            (f, f.x, f.y, f.color_at(progress))
         }
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
-    for (d, piece) in slice(&x, &y, dst, hollow) {
-        let (src, tile) = piece_source(piece, d, stretchy);
+    for (d, src, tile) in pieces(&x, &y, dst, hollow, f.stretchy, f.mirrored()) {
         out.push_clipped(
             Quad {
                 dst: d,
                 src,
                 tile,
-                tex: TexRef::Texture(texture.clone()),
+                tex: TexRef::Texture(f.texture.clone()),
                 color,
             },
             clip,
@@ -640,7 +712,8 @@ fn draw_cash(w: &Window, c: &CashData, res: &mut UiResources, opacity: f32, t: f
     if c.coins.iter().all(Vec::is_empty) {
         return;
     }
-    let spacer = res.fonts.measure(" ", &w.font).0.floor() + 1.0;
+    let font = res.fonts.table.resolve(&w.font);
+    let spacer = res.fonts.space_width(&font).floor() + 1.0;
     let mut total = 0.0;
     let mut amounts = Vec::new();
     for coins in c.coins.iter().filter(|a| !a.is_empty()) {
@@ -801,8 +874,16 @@ pub fn draw_text(
     clip: &Rect,
     out: &mut DrawList,
 ) -> Option<(f32, f32)> {
+    let rect = whole(rect);
     let wrap = (flags.wordbreak && !flags.singleline).then_some(rect.width().max(1.0));
-    let layout = res.fonts.layout(runs, wrap);
+    // With DT_SINGLELINE a `\n` breaks no line, and takes no width like any control character.
+    let joined: Vec<(String, &TextStyle)> = if flags.singleline && runs.iter().any(|(t, _)| t.contains('\n')) {
+        runs.iter().map(|&(t, s)| (t.replace('\n', "\r"), s)).collect()
+    } else {
+        Vec::new()
+    };
+    let joined: Vec<(&str, &TextStyle)> = joined.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    let layout = res.fonts.layout(if joined.is_empty() { runs } else { &joined }, wrap);
     let align = if flags.center {
         Align::Center
     } else if flags.right {
@@ -811,7 +892,7 @@ pub fn draw_text(
         Align::Left
     };
     let top = if flags.vcenter {
-        rect.top + ((rect.height() - layout.height) / 2.0).round()
+        snap(rect.top + (rect.height() - layout.height) / 2.0)
     } else if flags.bottom {
         rect.bottom - layout.height
     } else {
@@ -822,11 +903,27 @@ pub fn draw_text(
     Some((first_x, top))
 }
 
-fn line_x(layout: &Layout, line: usize, rect: Rect, align: Align) -> f32 {
+/// The whole pixel text placed at `v` lands on: halves go up, as measured on the real client.
+fn snap(v: f32) -> f32 {
+    (v + 0.5).floor()
+}
+
+/// A window's rect as its text sees it: the client keeps window rects in whole pixels, and measured on the real
+/// client the fraction ours can have is cut off.
+fn whole(rect: Rect) -> Rect {
+    Rect::new(rect.left.floor(), rect.top.floor(), rect.right.floor(), rect.bottom.floor())
+}
+
+/// Where a line starts: the block, as wide as the widest line, is aligned in the rect, and the line in the block
+/// (`FUN_1402b98b0`, `FUN_1402ba770`).
+pub(crate) fn line_x(layout: &Layout, line: usize, rect: Rect, align: Align) -> f32 {
     let w = layout.line_widths.get(line).copied().unwrap_or(0.0);
     match align {
         Align::Left => rect.left,
-        Align::Center => (rect.left + (rect.width() - w) / 2.0).round(),
+        Align::Center => {
+            let block = rect.left + (rect.width() - layout.width) / 2.0;
+            snap(block + ((layout.width - w) * 0.5 + 0.5).floor())
+        }
         Align::Right => rect.right - w,
     }
 }
@@ -870,7 +967,13 @@ pub(crate) fn emit_layout(
     }
 }
 
-/// Draw AML paragraphs top to bottom, each with its own alignment.
+/// What an AML line takes beyond the same text in other windows, across and down. **PROVISIONAL**: measured at 13
+/// pixels (18 high against 17, and a line as wide as the window wraps); the client's document layout is not read yet
+/// (`spec/rules/text-layout.md` §6).
+const AML_LINE_SPACING: f32 = 1.0;
+
+/// Draw AML paragraphs from the rect's top down, each with its own alignment. The client places the document at the
+/// client rect's corner (`FUN_140116a00`), whatever `DT_VCENTER` or `DT_BOTTOM` say.
 #[allow(clippy::too_many_arguments)]
 fn draw_aml(
     res: &mut UiResources,
@@ -878,18 +981,13 @@ fn draw_aml(
     default_font: &str,
     default_color: Color,
     rect: Rect,
-    flags: TextFlags,
     opacity: f32,
     clip: &Rect,
     out: &mut DrawList,
 ) {
+    let rect = whole(rect);
     let layouts = layout_aml(res, doc, default_font, default_color, rect.width());
-    let total: f32 = layouts.iter().map(|(l, _)| l.height).sum();
-    let mut top = if flags.vcenter {
-        rect.top + ((rect.height() - total) / 2.0).round()
-    } else {
-        rect.top
-    };
+    let mut top = rect.top;
     for (layout, align) in &layouts {
         emit_layout(layout, rect, top, *align, opacity, clip, out);
         top += layout.height;
@@ -924,11 +1022,11 @@ pub fn layout_aml(
                 .zip(&styles)
                 .map(|(r, s)| (r.text.as_str(), s))
                 .collect();
-            let mut layout = res.fonts.layout(&runs, Some(width.max(1.0)));
+            let mut layout = res.fonts.layout_spaced(&runs, Some((width - AML_LINE_SPACING).max(1.0)), AML_LINE_SPACING);
             if runs.is_empty() {
                 // An empty paragraph (`<BR/>`) still takes a line.
                 let def = res.fonts.table.resolve(default_font);
-                layout.height = res.fonts.line_metrics(&def).2;
+                layout.height = res.fonts.line_metrics(&def).2 + AML_LINE_SPACING;
             }
             (layout, p.align)
         })
@@ -940,6 +1038,68 @@ mod tests {
     use super::*;
     use crate::form::FormDoc;
     use crate::tree::Parent;
+
+    #[test]
+    fn lines_are_aligned_in_their_block() {
+        let layout = Layout { line_widths: vec![31.0, 20.0], width: 31.0, ..Default::default() };
+        let rect = Rect::new(10.0, 0.0, 110.0, 50.0);
+        let x = |align| [line_x(&layout, 0, rect, align), line_x(&layout, 1, rect, align)];
+        assert_eq!(x(Align::Left), [10.0, 10.0]);
+        // The block at 44.5, rounded up; the second line 5.5, rounded to 6, further in.
+        assert_eq!(x(Align::Center), [45.0, 51.0]);
+        assert_eq!(x(Align::Right), [79.0, 90.0]);
+    }
+
+    /// Resources with the font `C`: 9x16 cells, `A` full and `B` empty.
+    fn with_font() -> UiResources {
+        let mut res = UiResources::empty();
+        let fon = |file: &str| (file == crate::font::COURIER_FILE).then(|| crate::glyph::tests::fon(&[16]));
+        let mut table = crate::font::FontTable::default();
+        table.load_xml(r#"<Fonts><Font Name="C" Face="Courier" Size="12"/></Fonts>"#).unwrap();
+        res.fonts = crate::font::Fonts::new(table, fon);
+        res
+    }
+
+    #[test]
+    fn a_window_insets_its_text_by_its_margins() {
+        let mut res = with_font();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="W" Font="C" Text="AAAA" DT_WORDBREAK="1" WindowTextXMargin="10" WindowTextYMargin="3" RAnchorOffset="50" BAnchorOffset="90"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // Thirty pixels are left: three letters.
+        let at: Vec<_> = list.quads.iter().map(|q| (q.dst.left, q.dst.top)).collect();
+        assert_eq!(at, [(10.0, 3.0), (19.0, 3.0), (28.0, 3.0), (10.0, 19.0)]);
+    }
+
+    #[test]
+    fn a_document_line_as_wide_as_the_window_wraps() {
+        let mut res = with_font();
+        let doc = crate::aml::parse("<P>A A</P>");
+        let mut lines = |width| layout_aml(&mut res, &doc, "C", Color::WHITE, width)[0].0.line_widths.clone();
+        assert_eq!(lines(28.0), [27.0]);
+        assert_eq!(lines(27.0), [9.0, 9.0]);
+    }
+
+    #[test]
+    fn a_document_starts_at_the_top_whatever_its_flags() {
+        let mut res = with_font();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Class="MLWindow" Name="M" Font="C" DT_VCENTER="1" RAnchorOffset="100" BAnchorOffset="90"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let m = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.get_mut(m).unwrap().ml = Some(crate::aml::parse("<P>A</P><P>A</P>"));
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        let tops: Vec<f32> = list.quads.iter().map(|q| q.dst.top).collect();
+        assert_eq!(tops, [0.0, 17.0]);
+    }
 
     #[test]
     fn draws_sprites_with_clipping_and_skips_hidden() {
@@ -1314,6 +1474,54 @@ mod tests {
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
         (tree, p, list)
+    }
+
+    // The pieces of a mirrored frame change places and are mirrored themselves.
+    #[test]
+    fn flipped_frames_are_drawn_mirrored() {
+        let mut res = UiResources::empty();
+        let axes = r#"x0="0" x1="4" x2="10" x3="10" x4="10" x5="30" y0="5" y1="5" y2="5" y3="5" y4="5" y5="15" Stretchy="1""#;
+        let sheet = format!(
+            r#"<Sprites><Sprite Name="X"><Frame Texture="a.tga" {axes} FlipX="1"/></Sprite>
+            <Sprite Name="Y"><Frame Texture="a.tga" {axes} FlipY="1"/></Sprite></Sprites>"#
+        );
+        res.sprites.load_sheet("S", &sheet, &res.colors.clone()).unwrap();
+        let draw = |name: &str| {
+            let mut list = DrawList::default();
+            let screen = Rect::new(0.0, 0.0, 500.0, 500.0);
+            draw_sprite(&res, name, Rect::new(0.0, 0.0, 100.0, 10.0), Color::WHITE, 1.0, 0.0, None, &screen, &mut list);
+            list.quads.iter().map(|q| (q.dst, q.src)).collect::<Vec<_>>()
+        };
+        let r = Rect::new;
+        let plain = [(r(0.0, 0.0, 4.0, 10.0), 0.0, 4.0), (r(4.0, 0.0, 80.0, 10.0), 4.0, 10.0), (r(80.0, 0.0, 100.0, 10.0), 10.0, 30.0)];
+        let upside_down: Vec<_> = plain.iter().map(|&(d, l, x)| (d, r(l, 15.0, x, 5.0))).collect();
+        assert_eq!(draw("X"), upside_down);
+        assert_eq!(
+            draw("Y"),
+            [
+                (r(0.0, 0.0, 20.0, 10.0), r(30.0, 5.0, 10.0, 15.0)),
+                (r(20.0, 0.0, 96.0, 10.0), r(10.0, 5.0, 4.0, 15.0)),
+                (r(96.0, 0.0, 100.0, 10.0), r(4.0, 5.0, 0.0, 15.0)),
+            ]
+        );
+    }
+
+    // ZoneCompletion's `GrabberFrame` turns the zone map's right handle over for the left side.
+    #[test]
+    fn a_pixie_turns_about_its_centre() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites><Sprite Name="G"><Frame Texture="g.tga" x1="75" x2="75" x3="75" x4="75" x5="75" y2="4" y3="96" y4="100" y5="100"/></Sprite></Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let xml = r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+            <Pixie RAnchorOffset="75" BAnchorPoint="1" Sprite="G" BGColor="white" Rotation="180"/></Form></Forms>"#;
+        let mut tree = WindowTree::default();
+        tree.create_form(&FormDoc::parse(xml).unwrap().forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // The top left corner of the art lands at the bottom right.
+        let corners = list.corners(0).unwrap();
+        let (at, texel) = (corners[0].pos, corners[0].texel);
+        assert!((at.0 - 75.0).abs() < 0.01 && (at.1 - 100.0).abs() < 0.01 && texel == (0.0, 0.0), "{corners:?}");
     }
 
     #[test]
