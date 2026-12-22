@@ -1,6 +1,6 @@
 ---
 title: The unit under the mouse: the selection model, the outline switch and the models' highlight colours
-status: partial
+status: derived
 date: 2026-12-22
 client_functions:
   - FUN_1403a2060
@@ -12,8 +12,7 @@ client_functions:
 # The unit under the mouse: outline, selection model and highlight colours
 
 What the client marks a unit with when the mouse is over it, when it can be interacted with and when it is hit.
-The first half of the outline is here (which unit, when, and the switch on its model); how the renderer draws it is
-not reversed.
+The outline is §1 to §3: which unit, when, the switch on its model, its colour and the pass that draws it.
 
 ## 1. The marked unit (`world + 0x64e0`, `FUN_1403a2060`)
 
@@ -35,9 +34,8 @@ unit's disposition to the player `[code]`:
 | friendly (2) | 0x4CA |
 
 The world's draw reads a value from this model each frame (`vtable + 0x200(model, out, 0x3c)`) into the parameters
-it hands the scene renderer. **PROVISIONAL**: this is taken to be the colour the outline is drawn in, animated by
-the sequence above, which would make the outline red, yellow or green by disposition; a friendly NPC's outline is
-green in a capture of the real client. What index 0x3C names in the model was not read.
+it hands the scene renderer. This is the colour the outline is drawn in (§3.2, §3.3): red, green or yellow by disposition; a friendly NPC's
+outline is green in a capture of the real client.
 
 ## 3. The outline switch
 
@@ -76,10 +74,49 @@ values (`instance + 0x1f0`), and returns four floats from it (the first three an
 with its alpha, white when the id is not found. Since `Selection.m3` plays a different sequence per disposition
 (§2), this value changes with it.
 
-**Not reversed**: the pass that reads stencil bit `0x40` and draws the outline in that colour, and its width. The
-scene renderer's projected-volume draw (`FUN_14025b9c0`, with `StencilVS` / `StencilPS`) uses the same bit `0x40`
-as its working bit, so the two interact, but how was not worked out. **PROVISIONAL** until that pass is read: that
-the colour of §3.2 is the outline's.
+The 0x160-byte blocks are the model's bones and the 0x60-byte values its evaluated render states: bone id 60 of
+`Selection.m3` (its bone 1) names render state 1 (bone record `+0x06`), and what comes back is that state's
+colour and its scalar `[8]`. Read from the file `[data]`, with the colour's bytes in blue, green, red order:
+
+| Disposition | Sequence | Colour (RGB) | Alpha |
+|-------------|----------|--------------|-------|
+| hostile | 0x4C9 (1225) | 255, 55, 32 | the state's scalar track at `+0x38`: 191 / 255 at the start of the sequence, rising to 1 within about a quarter of a second (keys at 0, 33, 100, 200 ms: 191, 193, 205, 233) |
+| friendly | 0x4CA (1226) | 102, 255, 76 | the same |
+| neutral | 0x4CB (1227) | 255, 204, 0 | the same |
+
+The sequences are 2 s long and do not loop (flags 0).
+
+### 3.3 The pass (`FUN_14035eff0`) `[code]`
+
+The terrain renderer runs it when the draw's parameters name a marked model (`renderer + 0x240`, the parameters'
+`+0x120`). `renderer + 0x200` is the colour of §3.2.
+
+1. **The mask.** With the stencil test set to reference 0x40 under read and write masks 0x40
+   (`device + 0x1a8(0x40, 0x40, 0x40)`, function argument 2 to `+0x1b0`), a full-screen quad of opaque white
+   (`SimplePS`) is drawn into a scratch target. It lands only on the pixels the marked models wrote (§3.1), so the
+   target holds the marked unit's visible silhouette as 1 and 0 elsewhere (it is cleared first when the device
+   asks for it).
+2. **The edge.** A second full-screen quad with `edgePS` (variant 0), the scene's depth as texture 0 and the mask
+   as texture 1, blended over the scene. Its constants: `cb0[0] = (1 / width, 1 / height, 1.0, -)`, the mask value
+   that counts as inside; `cb0[1]` the colour; `cb0[2]` the device's depth constants, the linear depth being
+   `cb0[2].x / (d * cb0[2].y + cb0[2].z)`.
+
+`edgePS` variant 0, from the shader's bytecode (`Shaders\edgePS.ps_4_0.sho`) `[data]`:
+
+- A pixel outside the mask is discarded.
+- For a pixel inside it, each of the eight neighbours one texel away counts when the neighbour is outside the
+  mask **and** lies more than 0.01 further from the camera than the pixel. The four corner neighbours weigh 0.25
+  each and the four edge neighbours 0.5 each; the sum is capped at 1.
+- The output is the colour's RGB times that value, with the value as alpha.
+
+So the outline is one pixel wide, drawn on the inside of the silhouette, in the disposition's colour, and only
+where the unit is in front of what is next to it: nothing is drawn where the unit goes behind something nearer,
+and nothing where a part of it is hidden (the stencil only holds what was drawn).
+
+The blend is argument 1 to `device + 0x1b0`, or 2 when the boolean setting at `0x140c40550` is on.
+**PROVISIONAL**: which blend modes those are was not read; the shader's output is a colour already multiplied by
+its alpha. Variant 1 of `edgePS`, taken when `renderer + 0x84 & 0x400000`, is a different effect with the
+telegraph colours and was not read.
 
 ## 4. The models' highlight colours (`0x1404599xx`, in the unit's frame update)
 
