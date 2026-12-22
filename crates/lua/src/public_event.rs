@@ -59,6 +59,8 @@ pub struct PublicEventTables {
     pub locations: std::collections::HashMap<u32, u32>,
     /// `PublicEvent.tbl` `publicEventTypeEnum` (`row + 0x18`) by id.
     pub types: std::collections::HashMap<u32, u32>,
+    /// `PublicEvent.tbl` `liveEventIdLifetime` (`row + 0x24`) by id, for the rows whose id is a `LiveEvent.tbl` row.
+    pub live_events: std::collections::HashMap<u32, u32>,
     /// `PublicEventVote.tbl` rows by id.
     pub votes: std::collections::HashMap<u32, VoteRow>,
 }
@@ -113,6 +115,7 @@ impl Units {
     /// 0x0700: marks the event active or cleared.
     pub(crate) fn active_public_event_state(&self, m: &ActivePublicEventState) {
         let id = m.public_event_id;
+        let bonus = self.bonus_live_events();
         if m.active {
             self.active_public_events.borrow_mut().insert(id);
         } else {
@@ -121,6 +124,9 @@ impl Units {
         if self.public_event_tables.events.contains_key(&id) {
             let name = if m.active { "PublicEventStart" } else { "PublicEventCleared" };
             self.fire(name, vec![EventArg::PublicEvent(id)]);
+        }
+        if self.bonus_live_events() != bonus {
+            self.fire("BonusEventsChanged", Vec::new());
         }
     }
 

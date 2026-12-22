@@ -242,10 +242,11 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "IncidentReportLib" => Some(|ud: &AnyUserData| ud.is::<crate::incident_report::LuaIncidentReport>()),
         "CommodityOrder" => Some(|ud: &AnyUserData| ud.is::<crate::commodity_order::LuaCommodityOrder>()),
         "CREDDExchangeOrder" => Some(|ud: &AnyUserData| ud.is::<crate::credd::LuaCreddOrder>()),
+        "LiveEvent" => Some(|ud: &AnyUserData| ud.is::<crate::live_event::LuaLiveEvent>()),
         "Decor" => Some(|ud: &AnyUserData| ud.is::<crate::decor::LuaDecor>()),
         "Achievement" | "ApolloCursor" | "Contract"
         | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
-        | "ItemAuction" | "LiveEvent" | "PublicEventObjective" | "Residence"
+        | "ItemAuction" | "PublicEventObjective" | "Residence"
         | "ScientistScanBotProfile" | "SettlerImprovement" | "SoldierImprovement" => None,
         _ => return None,
     })

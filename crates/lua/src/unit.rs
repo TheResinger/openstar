@@ -483,6 +483,8 @@ pub struct Units {
     pub(crate) active_public_events: RefCell<std::collections::BTreeSet<u32>>,
     /// `PublicEvent.tbl` ids and their live events' flag 0x8 (`crate::public_event`).
     pub(crate) public_event_tables: crate::public_event::PublicEventTables,
+    /// `LiveEvent.tbl` (`crate::live_event`).
+    pub(crate) live_event_tables: crate::live_event::LiveEventTables,
     /// The public event votes in arrival order (`DAT_140c65980 + 0x30`, `crate::public_event`).
     pub(crate) public_event_votes: RefCell<Vec<crate::public_event::PublicEventVote>>,
     /// The match state (`DAT_140c65b98`).
@@ -1047,6 +1049,7 @@ impl Units {
             public_events: RefCell::new(std::collections::BTreeMap::new()),
             active_public_events: RefCell::default(),
             public_event_tables: Default::default(),
+            live_event_tables: Default::default(),
             public_event_votes: RefCell::default(),
             premium_tier: Cell::new(crate::account_item::NO_PREMIUM_TIER),
             account_item_tables: Default::default(),

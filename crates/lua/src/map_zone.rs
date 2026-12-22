@@ -358,6 +358,13 @@ impl Units {
         self.player_position.set(pos);
     }
 
+    /// The map zone the search (`FUN_140448be0`, no hint) finds at a `WorldLocation2`, 0 for none.
+    pub(crate) fn location_map_zone(&self, location: u32) -> u32 {
+        let Some(l) = self.path_data.world_locations.get(&location) else { return 0 };
+        let hex = hex_at(l.position[0], l.position[2]);
+        self.map_zones.find(l.world, l.zone, hex, None, |a, b| self.zone_within(a, b)).map_or(0, |z| z.id)
+    }
+
     /// `FUN_1403c9450`: `a == b`, or `b` is on `a`'s `WorldZone.tbl` parent chain.
     pub fn zone_within(&self, a: u32, b: u32) -> bool {
         if a == b {
