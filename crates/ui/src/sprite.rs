@@ -621,7 +621,7 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
     };
     let color = |attr: &str| {
         node.attribute(attr)
-            .and_then(|v| colors.resolve(v))
+            .and_then(|v| short_hex(v).or_else(|| colors.resolve(v)))
             .unwrap_or(Color::WHITE)
     };
     let num = |attr: &str, d: f32| {
@@ -642,6 +642,15 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
         start_color: color("StartColor"),
         end_color: color("EndColor"),
     })
+}
+
+/// A frame's colour of less than 8 hex digits: the sheets leave its leading zeros out (`0`, `affffff`), so `ffffff` is a
+/// white one cannot see. They fade sprites in and out with it, from `ffffff` to `ffffffff` and back, and the client's
+/// zone map does not show the glow of its player arrow in between.
+fn short_hex(v: &str) -> Option<Color> {
+    let v = v.trim();
+    let hex = (1..8).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| u32::from_str_radix(v, 16).ok().map(Color::from_argb)).flatten()
 }
 
 /// `UI\Assets\Textures\Foo.tga` → `UI/Assets/Textures/Foo.tex`.
@@ -839,7 +848,7 @@ mod tests {
             )
         };
         let burst = frame("00ffffff", "ffffffff", "0.5") + &frame("ffffffff", "00ffffff", "2.0");
-        let glow = frame("00ffffff", "ffffffff", "1.0");
+        let glow = frame("ffffff", "ffffffff", "1.0");
         let sheet = format!(
             r#"<Sprites><Sprite Name="Burst" Cycle="0">{burst}</Sprite><Sprite Name="Glow" Cycle="1">{glow}</Sprite></Sprites>"#
         );
