@@ -15,6 +15,8 @@
 //!   the last with an optional destination. The clicks (`FUN_140516160`, `FUN_1405156d0`, `FUN_140516320`) send
 //!   0x0149, 0x015E or 0x0182 ([`crate::bag_window`]) and fire `DeleteItemRequested(iData)`,
 //!   `SalvageItemRequested(iData)` or `EquipItemRequested(iData)` on the button.
+//! - `LootItem` (6): a drop's id. The click (`FUN_140516ae0`) sends 0x014F with `confirmed` ([`crate::loot`]) and fires
+//!   `LootItemRequested(nLootId)` on the button.
 //! - `WakeHereService` (34), no data: the click (`FUN_140520f80`), when the account holds the Service Token price
 //!   and the player has a unit, sends 0x015A with type 0x40 ([`crate::unit::Units::resurrect_with_service_tokens`])
 //!   and fires `WakeHereServiceTokenCompleted` on the button.
@@ -35,6 +37,8 @@ pub const CONFIRM_SAVE_KEY_BINDING: i64 = 35;
 const CONFIRM_DELETE_ITEM: i64 = 3;
 const CONFIRM_SALVAGE_ITEM: i64 = 4;
 const CONFIRM_EQUIP_ITEM: i64 = 5;
+/// `CodeEnumConfirmButtonType.LootItem`.
+const CONFIRM_LOOT_ITEM: i64 = 6;
 /// `CodeEnumConfirmButtonType.WakeHereService`.
 const CONFIRM_WAKE_HERE_SERVICE: i64 = 34;
 
@@ -48,6 +52,8 @@ pub(crate) enum ActionData {
     SalvageItem(i64),
     /// The item's place and where it goes (0 for wherever it fits).
     EquipItem(i64, i64),
+    /// The drop.
+    LootItem(i64),
     WakeHereService,
     /// A type not built yet.
     Other(i64),
@@ -60,6 +66,7 @@ pub(crate) fn set_action_data(lua: &Lua, id: WindowId, kind: i64, data: Value, m
         CONFIRM_DELETE_ITEM => ActionData::DeleteItem(place(&data)),
         CONFIRM_SALVAGE_ITEM => ActionData::SalvageItem(place(&data)),
         CONFIRM_EQUIP_ITEM => ActionData::EquipItem(place(&data), place(&more)),
+        CONFIRM_LOOT_ITEM => ActionData::LootItem(place(&data)),
         CONFIRM_WAKE_HERE_SERVICE => ActionData::WakeHereService,
         CONFIRM_SAVE_KEY_BINDING => ActionData::SaveKeyBinding(match data {
             Value::Table(t) => read_key_bindings(&t)?,
@@ -126,6 +133,11 @@ pub(crate) fn clicked(lua: &Lua, id: WindowId) -> mlua::Result<()> {
         ActionData::EquipItem(item, to) => {
             crate::bag_window::equip_confirmed(lua, item, to);
             ui.tree.borrow_mut().push_event("EquipItemRequested", id, vec![EventArg::Int(item)]);
+        }
+        ActionData::LootItem(drop) => {
+            if units(lua).is_some_and(|u| u.request_loot(drop as u32, true)) {
+                ui.tree.borrow_mut().push_event("LootItemRequested", id, vec![EventArg::Int(drop)]);
+            }
         }
         ActionData::WakeHereService => {
             if let Some((u, request)) = units(lua).and_then(|u| u.resurrect_with_service_tokens().map(|r| (u, r))) {

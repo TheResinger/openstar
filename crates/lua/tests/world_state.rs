@@ -364,7 +364,7 @@ fn a_city_direction_is_marked_at_its_nearest_location_while_the_interaction_is_o
     let mut path = PathData::default();
     let at = |x, y, z| WorldLocation { position: [x, y, z], ..WorldLocation::default() };
     path.world_locations = HashMap::from([(501, at(100.0, 0.0, 0.0)), (502, at(3.0, 4.0, 0.0)), (503, at(-3.0, -4.0, 0.0))]);
-    let row = |name: &str, zone| CityDirectionRow { name: name.into(), zone, locations: [501, 502, 503, 999] };
+    let row = |name: &str, zone| CityDirectionRow { kind: 1, name: name.into(), zone, locations: [501, 502, 503, 999] };
     let units = Rc::new(
         Units::new(Formulas::from_rows([]))
             .with_world_zones(zones)

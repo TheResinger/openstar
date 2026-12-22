@@ -21,11 +21,13 @@ mod env_map;
 mod frame_profile;
 mod graphics;
 mod headless;
+mod highlight;
 mod ingame_ui;
 mod loader;
 mod lua_host;
 mod natives_todo;
 mod options_ui;
+mod outline;
 mod store_ui;
 mod particles;
 mod play;
@@ -44,6 +46,7 @@ mod unit_track;
 mod units;
 mod user_data;
 mod video;
+mod weather;
 mod wall_clock;
 mod world;
 mod world_camera;
@@ -522,6 +525,9 @@ impl App {
                         log::debug!(target: "targeting", "under the mouse: {over} ({key})");
                     }
                     game.units.set_mouse_over(over);
+                    if let Some(scene) = gfx.scene_mut() {
+                        session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
+                    }
                 }
                 self.world_input.context = game.units.input_context(session.player_motion(), false);
             }
@@ -1546,7 +1552,7 @@ fn world_action(
     input.set_mouse_look(session.mouse_captured());
     if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
         let targeting = openstar_lua::targeting::TargetingSettings::read(lua.cvars());
-        target_action(&game.units, session, input, targeting, action);
+        target_action(&game.units, session, input, targeting, action, ev.down);
     }
     // Actions 49..=96: the action bar slots.
     if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
@@ -1555,6 +1561,9 @@ fn world_action(
     }
     match ev.action {
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
+        openstar_lua::loot::ACTION_VACUUM_LOOT if ev.down => {
+            game.units.vacuum_loot();
+        }
         play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
         openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
         _ => {}
@@ -1570,6 +1579,7 @@ fn target_action(
     input: &openstar_lua::keybinding::KeyBindings,
     settings: openstar_lua::targeting::TargetingSettings,
     action: openstar_lua::targeting::TargetAction,
+    down: bool,
 ) {
     use openstar_lua::targeting::{pick_tab_target, ClickOutcome, TargetAction};
     let outcome = match action {
@@ -1609,8 +1619,10 @@ fn target_action(
             ClickOutcome::Done
         }
     };
-    // PROVISIONAL: the game commands and the Interact routine are not built yet.
-    if outcome != ClickOutcome::Done {
-        log::debug!(target: "client", "targeting: {outcome:?} not built");
+    match outcome {
+        ClickOutcome::Done => {}
+        ClickOutcome::GameCommand(command) => units.run_game_command(command),
+        // The key goes down and up; a click interacts as a press.
+        ClickOutcome::Interact => units.interact(down || action != TargetAction::Interact),
     }
 }

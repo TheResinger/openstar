@@ -26,6 +26,7 @@
 //!   `spec/rules/key-bindings.md` §6.7), the turning and the camera
 //!   `spec/rules/camera.md` (`world_camera.rs`).
 //! - The units' spells, steps and cries sound from where they are ([`crate::unit_sound`]), heard from the camera.
+//! - A unit that damage reaches flashes, white for the player and red for the others ([`crate::highlight`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -43,15 +44,17 @@ use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
+use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
+use crate::highlight::Highlights;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
-use openstar_lua::{ScreenPoint, WorldView};
+use openstar_lua::{ScreenPoint, Units, WorldView};
 use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
@@ -426,10 +429,14 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The colours added to the units' models: the flash of a unit that is hit.
+    highlights: Highlights,
     /// The effect models those spells hold at the units' attachment points.
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
+    /// The skies' snow, rain, dust and the like around the camera.
+    weather: crate::weather::Weather,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// The units' sounds, and this frame's for the sound system.
@@ -440,6 +447,11 @@ pub struct WorldSession {
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
+    /// The colour of the outline around the marked unit, and the disposition `OPENSTAR_WORLD_OUTLINE` gives the player.
+    outline: Outline,
+    /// How long the last tick moved on by, seconds.
+    frame_dt: f32,
+    debug_outline: Option<u32>,
     /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
     fx: Option<(crate::particles::FxInstance, f32)>,
 }
@@ -672,17 +684,22 @@ impl WorldSession {
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
+            highlights: Highlights::new(),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
+            weather: crate::weather::Weather::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
             ),
             was_dead: None,
             offline,
+            outline: Outline::load(&fs_for_tables),
+            frame_dt: 0.0,
+            debug_outline: crate::outline::debug_disposition(),
             fx: world_fx(&fs_for_tables),
             entities: Entities::new(fs_for_tables),
         }
@@ -783,6 +800,22 @@ impl WorldSession {
         best.map_or((0, String::new()), |(_, id, key)| (id, key))
     }
 
+    /// Outline the unit `units` marks this frame (`spec/rules/unit-highlight.md`), once its mouse-over unit is set; none
+    /// while the mouse is over a window (`over_window`) or the world loads.
+    pub fn mark_unit(&mut self, units: &Units, over_window: bool, scene: &mut Scene) {
+        let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+        let marked = match (self.debug_outline, player) {
+            _ if self.loading => None,
+            (Some(disposition), Some(unit)) => Some(Marked { unit, disposition: Some(disposition), models: vec![unit] }),
+            _ => Some(units.marked_unit(over_window)).filter(|&u| u != 0).map(|unit| Marked {
+                unit,
+                disposition: units.marked_disposition(unit),
+                models: units.marked_models(unit),
+            }),
+        };
+        scene.set_outline(self.outline.tick(self.frame_dt, marked), player);
+    }
+
     /// The world as the windows that follow units see it ([`openstar_lua::WorldView`]), on a screen of `size` pixels:
     /// the models as `scene` last posed them and this frame's camera. `None` while the world loads, when the client
     /// leaves those windows alone (`world + 0x7b48`, `spec/rules/nameplate-placement.md` §2.3).
@@ -865,6 +898,7 @@ impl WorldSession {
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
+        self.highlights.on_events(&units.drain_events(), units);
         match m {
             // `FUN_1403dc950`: only the player hears the cry at them.
             AnyMessage::PlayUnitVoiceSound(v) if Some(v.listener_unit_id) == self.unit => self.sounds.cry(v.source_unit_id, true),
@@ -881,8 +915,10 @@ impl WorldSession {
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
+                self.highlights.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
+                self.weather.clear();
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
@@ -976,6 +1012,7 @@ impl WorldSession {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
+        self.frame_dt = dt;
         let was = self.motion;
         self.speed_scale = {
             use openstar_lua::openstar_rules::CombatUnit;
@@ -1030,6 +1067,8 @@ impl WorldSession {
             scene.set_world_player(self.position, self.yaw + self.body_turn);
             scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+            self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
+            scene.set_world_player_added(self.highlights.player(player));
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
@@ -1055,6 +1094,7 @@ impl WorldSession {
                         blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
                         death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                         held: p.held,
+                        added: self.highlights.other(p.unit),
                     }
                 });
                 let draws = draws.collect();
@@ -1160,6 +1200,13 @@ impl WorldSession {
                     particles.extend(fx.draws());
                     meshes.extend(fx.mesh_draw());
                 }
+                let here = area::tile_at(self.position.x, self.position.z);
+                let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
+                let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
+                let eye = self.camera().eye;
+                let (falling, sky_meshes) = self.weather.tick(dt, eye, &skies.unwrap_or_default());
+                particles.extend(falling);
+                meshes.extend(sky_meshes);
                 scene.set_particles(particles);
                 scene.set_effect_meshes(meshes);
             }

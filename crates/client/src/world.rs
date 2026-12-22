@@ -298,10 +298,24 @@ fn cell_origin(tile: TileId, cell: &TerrainCell) -> (f32, f32) {
     )
 }
 
-/// The `WorldSky.tbl` id with the largest weight in the cell under world
-/// `(x, z)` of `area` (tile `tile`). **PROVISIONAL**: how the client blends a
-/// cell's 16 sky ids by their weights is not traced; this takes the main one.
+/// The `WorldSky.tbl` id that weighs the most at world `(x, z)` of `area` (tile `tile`), of [`skies_at`]'s.
+/// **PROVISIONAL**: the client blends them; this takes the main one.
 pub fn sky_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<u32> {
+    skies_at(area, tile, x, z).first().map(|&(id, _)| id)
+}
+
+/// The skies the client blends at most at one place (`FUN_140356560`).
+const MAX_SKIES: usize = 4;
+
+/// The `WorldSky.tbl` ids in effect at world `(x, z)` of `area` (tile `tile`) and their weights, the heaviest first
+/// (`spec/rules/weather.md` §4). A cell holds four skies for each of its corners, corner `cx + 2 cz`; their weights are
+/// blended over the cell between them. **PROVISIONAL**: that the client blends them bilinearly and keeps the four
+/// heaviest.
+pub fn skies_at(area: &Area, tile: TileId, x: f32, z: f32) -> Vec<(u32, f32)> {
+    weigh_skies(area, tile, x, z).unwrap_or_default()
+}
+
+fn weigh_skies(area: &Area, tile: TileId, x: f32, z: f32) -> Option<Vec<(u32, f32)>> {
     let lx = x - area::tile_origin(tile.0);
     let lz = z - area::tile_origin(tile.1);
     let (cx, cz) = ((lx / area::CELL_SIZE).floor(), (lz / area::CELL_SIZE).floor());
@@ -310,11 +324,24 @@ pub fn sky_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<u32> {
     }
     let cell = area.cell(cx as usize, cz as usize)?;
     let (ids, weights) = (cell.sky_ids?, cell.sky_weights?);
-    ids.iter()
-        .zip(weights)
-        .filter(|&(&id, w)| id != 0 && w > 0)
-        .max_by_key(|&(_, w)| w)
-        .map(|(&id, _)| id)
+    let (fx, fz) = (lx / area::CELL_SIZE - cx, lz / area::CELL_SIZE - cz);
+    let mut skies: Vec<(u32, f32)> = Vec::new();
+    for (i, (&id, w)) in ids.iter().zip(weights).enumerate() {
+        let corner = i / 4;
+        let along_x = if corner & 1 != 0 { fx } else { 1.0 - fx };
+        let along_z = if corner & 2 != 0 { fz } else { 1.0 - fz };
+        let weight = f32::from(w) / 255.0 * along_x * along_z;
+        if id == 0 || weight <= 0.0 {
+            continue;
+        }
+        match skies.iter_mut().find(|s| s.0 == id) {
+            Some(s) => s.1 += weight,
+            None => skies.push((id, weight)),
+        }
+    }
+    skies.sort_by(|a, b| b.1.total_cmp(&a.1));
+    skies.truncate(MAX_SKIES);
+    Some(skies)
 }
 
 /// Distance in X/Z from `(x, z)` to the nearest point of a tile's square.
@@ -995,6 +1022,29 @@ mod tests {
         let area = Area { props: Vec::new(), cells: vec![c] };
         assert_eq!(sky_at(&area, (64, 64), 5.0, 5.0), Some(380));
         assert_eq!(sky_at(&area, (64, 64), 40.0, 5.0), None);
+    }
+
+    #[test]
+    fn a_cells_corners_blend_their_skies() {
+        let mut c = cell(0, 0, |_, _| 0.0);
+        // Sky 1 at the corner x = z = 0 and at the +z one, sky 2 at the +x one, half of each at the far one.
+        let mut ids = [0u32; 16];
+        let mut weights = [0u8; 16];
+        for (i, id, w) in [(0, 1, 255), (5, 2, 255), (8, 1, 255), (12, 1, 128), (13, 2, 127)] {
+            (ids[i], weights[i]) = (id, w);
+        }
+        (c.sky_ids, c.sky_weights) = (Some(ids), Some(weights));
+        let area = Area { props: Vec::new(), cells: vec![c] };
+        let at = |x: f32, z: f32| skies_at(&area, (64, 64), x, z);
+        assert_eq!(at(0.0, 0.0), [(1, 1.0)]);
+        // Three quarters of the way to the +x corner.
+        assert_eq!(at(24.0, 0.0), [(2, 0.75), (1, 0.25)]);
+        assert_eq!(at(0.0, 24.0), [(1, 1.0)]);
+        // The middle: a quarter of each corner.
+        let middle = at(16.0, 16.0);
+        assert_eq!((middle[0].0, middle[1].0), (1, 2));
+        assert!((middle[0].1 - (0.5 + 0.25 * 128.0 / 255.0)).abs() < 1e-6);
+        assert!((middle[0].1 + middle[1].1 - 1.0).abs() < 1e-6);
     }
 
     #[test]

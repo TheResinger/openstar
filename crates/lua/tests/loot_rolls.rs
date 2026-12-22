@@ -141,5 +141,5 @@ fn master_loot_lists_the_drops_with_looters_until_assigned() {
     units.apply(&AnyMessage::LootRollResult(LootRollResult { loot_id: 20, ..Default::default() }));
     assert_eq!(master_loot(&rt), r#"MultiValue([String("")])"#);
     let names: Vec<_> = units.drain_ui_events().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, ["MasterLootUpdate"]);
+    assert_eq!(names, ["LootRollAllPassed", "MasterLootUpdate"]);
 }

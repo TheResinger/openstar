@@ -145,7 +145,7 @@ drops it there.
 ## 8. Right click (`FUN_1406d34c0`)
 
 1. With a vendor, the bank, a mailbox, a guild bank, a trade or the wardrobe open (`world + 0x6644`), what that window
-   does with an item. Not built.
+   does with an item. Not built but for the vendor, which is sold the whole stack (**PROVISIONAL**, not read).
 2. In the bank windows, 0x00B6 with `to_bank` false.
 3. With Ctrl, for an item slot below 0x48: event `ShowItemInDressingRoom(item)`, or `DecorPreviewOpen(nDecorId)` for
    decor.

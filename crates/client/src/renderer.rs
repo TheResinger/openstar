@@ -313,6 +313,7 @@ impl GfxContext {
         scene.set_view_distance(self.graphics.view_distance);
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
+        scene.resize_outline(target, self.depth_view);
         self.scene = Some(scene);
         Ok(())
     }
@@ -495,6 +496,7 @@ impl GfxContext {
         if let Some(scene) = self.scene.as_mut() {
             scene.resize_telegraphs(None, target, self.depth_view);
             scene.resize_particles(self.depth_view, self.depth_format);
+            scene.resize_outline(target, self.depth_view);
         }
         Ok(())
     }
@@ -697,9 +699,9 @@ impl GfxContext {
                     self.device.cmd_end_rendering(cb);
                 };
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
-                // The particles test and read the scene's depth after it.
-                let particles = scene.has_particles();
-                let last_store = if particles { Store::STORE } else { Store::DONT_CARE };
+                // The particles and the outline test and read the scene's depth after it.
+                let (particles, outline) = (scene.has_particles(), scene.has_outline(&frame));
+                let last_store = if particles || outline { Store::STORE } else { Store::DONT_CARE };
                 if scene.has_telegraphs() {
                     // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
@@ -714,6 +716,10 @@ impl GfxContext {
                 if particles {
                     scene.draw_particles(cb, target, &frame, post.scene_view(), (self.depth_image, self.depth_view));
                     gpu_mark("gpu particles");
+                }
+                if outline {
+                    scene.draw_outline(cb, target, &frame, post.scene_view(), (self.depth_image, self.depth_view));
+                    gpu_mark("gpu outline");
                 }
 
                 // Bloom and the colour grade write the frame.

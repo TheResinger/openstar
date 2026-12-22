@@ -307,7 +307,7 @@ impl TelegraphPass {
     /// A mask the size of the scene's target, read beside that target's depth. The GPU must be idle.
     fn resize(&mut self, extent: vk::Extent2D, depth: vk::ImageView) -> Result<()> {
         destroy_image(&self.device, &self.allocator, self.mask.take());
-        let mask = create_mask(&self.device, &self.allocator, extent)?;
+        let mask = create_mask(&self.device, &self.allocator, extent, MASK_FORMAT, "telegraph mask")?;
         for &set in &self.sets {
             write_image(&self.device, set, DEPTH_BINDING, depth);
             write_image(&self.device, set, MASK_BINDING, mask.view);
@@ -502,10 +502,17 @@ fn write_image(device: &ash::Device, set: vk::DescriptorSet, binding: u32, view:
     unsafe { device.update_descriptor_sets(&[write], &[]) };
 }
 
-fn create_mask(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, extent: vk::Extent2D) -> Result<GpuImage> {
+/// A target for a mask of `format`, read by the pass after the one that draws it.
+pub(super) fn create_mask(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    extent: vk::Extent2D,
+    format: vk::Format,
+    name: &str,
+) -> Result<GpuImage> {
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
-        .format(MASK_FORMAT)
+        .format(format)
         .extent(vk::Extent3D { width: extent.width.max(1), height: extent.height.max(1), depth: 1 })
         .mip_levels(1)
         .array_layers(1)
@@ -518,13 +525,13 @@ fn create_mask(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, extent: 
         .lock()
         .unwrap()
         .allocate(&AllocationCreateDesc {
-            name: "telegraph mask",
+            name,
             requirements,
             location: MemoryLocation::GpuOnly,
             linear: false,
             allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
         })
-        .map_err(|e| anyhow!("allocate telegraph mask: {e}"))?;
+        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
     let range = vk::ImageSubresourceRange {
         aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1,
     };
@@ -534,7 +541,7 @@ fn create_mask(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, extent: 
             &vk::ImageViewCreateInfo::default()
                 .image(image)
                 .view_type(vk::ImageViewType::TYPE_2D)
-                .format(MASK_FORMAT)
+                .format(format)
                 .subresource_range(range),
             None,
         )?
@@ -556,7 +563,8 @@ fn telegraph_shader(device: &ash::Device) -> Result<vk::ShaderModule> {
     Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
 }
 
-fn telegraph_pipeline(
+/// A pipeline that draws with no vertex buffer and no depth over a target of `format`.
+pub(super) fn telegraph_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     module: vk::ShaderModule,

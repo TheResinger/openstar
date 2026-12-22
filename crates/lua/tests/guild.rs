@@ -97,9 +97,9 @@ fn joined_and_left_update_the_list() {
     assert_eq!(eval(&rt, LIST), r#"String("")"#);
     assert_eq!(log(&rt), r#"String("change")"#);
     // A held object of a guild that has gone answers nothing.
-    assert_eq!(eval(&rt, "return Held:GetName(), Held:GetType(), Held:IsNameplate()"), "Nil Nil Boolean(false)");
-    let err = rt.eval("t", "return Held:GetRanks()").unwrap_err().to_string();
-    assert!(err.contains("Guild:GetRanks is not implemented"), "{err}");
+    assert_eq!(eval(&rt, "return Held:GetName(), Held:GetRanks(), Held:IsNameplate()"), "Nil Nil Boolean(false)");
+    let err = rt.eval("t", "return Held:GetPerks()").unwrap_err().to_string();
+    assert!(err.contains("Guild:GetPerks is not implemented"), "{err}");
 }
 
 mod natives {
@@ -122,6 +122,7 @@ mod natives {
             description: String::new(),
             type_flags: flags,
             display_index: index,
+            ..Default::default()
         };
         let tables = GuildTables {
             permissions: vec![

@@ -9,7 +9,10 @@ use openstar_rules::death::{death_sequence, is_mortal, UI_FLAG_LIES_DEAD};
 use openstar_rules::unit::prop::RESOURCE_MAX;
 use openstar_rules::unit::PROPERTY_COUNT;
 use openstar_rules::UnitProperties;
-use openstar_wire::{AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterWorldUnit};
+use openstar_wire::{
+    AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterUnitVariantE8,
+    RegisterWorldUnit,
+};
 
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
@@ -22,6 +25,10 @@ impl Units {
         let first = self.events.borrow().len();
         let level = self.communicator_player_level();
         let handled = self.apply_message(msg);
+        // The units' activation rows (`crate::activation`) follow anything but the units' movement.
+        if !matches!(msg, AnyMessage::UnitCommands(_)) {
+            self.activations_changed();
+        }
         // FUN_14043b4a0: the communicator's level scan, when the message changed the player's level.
         let new_level = self.communicator_player_level();
         if level.is_some() && new_level.is_some() && level != new_level {
@@ -130,6 +137,8 @@ impl Units {
             }
             AnyMessage::PvpFlagCooldownSet(m) => self.pvp_cooldown_set(Some(m.cooldown_ms)),
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
+            AnyMessage::InteractionClose(m) => self.interaction_closed(m.unit_id),
+            AnyMessage::VendorItems(m) => self.vendor_items(m),
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),
@@ -300,6 +309,13 @@ impl Units {
         let known = |f: u32| self.factions.as_ref().is_some_and(|t| t.has(f));
         u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
         u.owner = owner(&m.kind_body_08);
+        // `unit_flags_80 & 4` with `variant_e8`'s prerequisite: a vendor (`crate::activation`).
+        let prerequisite = match &m.variant_e8 {
+            RegisterUnitVariantE8::Tag1(t) => t.vendor_prerequisite,
+            _ => 0,
+        };
+        u.vendor = (m.unit_flags_80 & 0x4 != 0).then_some(prerequisite);
+        u.checklist_index = checklist_index(&m.kind_body_08);
         register_stats(&mut u, m);
         // 0x140457bc5: no health at the spawn is a corpse. `0x140457ca2`: so it looks with the flag, too.
         let no_health = u.health == 0;
@@ -404,6 +420,16 @@ fn owner(body: &RegisterUnitKindBody) -> u32 {
     match body {
         RegisterUnitKindBody::Mount(m) => m.owner_unit_id,
         RegisterUnitKindBody::ScanBot(b) => b.owner_unit_id,
+        _ => 0,
+    }
+}
+
+/// `unit + 0x35f8`: which of a checklist's units it is, 0 for the kinds without one and for -1.
+fn checklist_index(body: &RegisterUnitKindBody) -> u32 {
+    use RegisterUnitKindBody as K;
+    match body {
+        K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)
+        | K::SimpleCollidable(c) => u32::try_from(c.quest_objective_index).unwrap_or(0),
         _ => 0,
     }
 }

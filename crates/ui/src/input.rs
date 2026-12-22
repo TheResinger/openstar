@@ -14,6 +14,7 @@
 //! | `WindowKeyDown` | `strKeyName, nCode, eModifier` (the focused window, [`WindowTree::window_key_down`]) |
 //! | `EditBoxChanged`, `EditBoxReturn` | `strText` |
 //! | `EditBoxTab`, `EditBoxEscape`, `WindowKeyEscape`, `WindowKeyReturn` | none |
+//! | `SpinnerChanged` | `fNewValue, fOldValue` ([`crate::spinner`]) |
 //! | `SliderBarChanging`, `SliderBarChanged` | `fNewValue, fOldValue` (stored if Changing allows it) |
 //! | `GridSelChanging` | `iRow, iCol, iCurrRow, iCurrCol, eMouseButton` (current first without SelectWholeRow) |
 //! | `GridSelChange`, `GridDoubleClick` | `iRow, iCol, eMouseButton` |
@@ -226,6 +227,7 @@ impl WindowTree {
             self.pressed = Some((target, button as u8));
             if enabled {
                 self.slider_press(target, button);
+                self.spinner_press(target, button);
                 self.grid_press(target, b, double);
                 self.bag_press(target, button);
                 self.matrix_press(target, button);
@@ -263,6 +265,7 @@ impl WindowTree {
                 sl.grab = None;
                 sl.held = None;
             }
+            self.spinner_release(target);
             self.matrix_release(target, button);
             if pb != button as u8 || !self.contains(target) {
                 return false;
@@ -542,6 +545,9 @@ impl WindowTree {
             args.push(EventArg::Int(modifiers as i64));
             self.push_event("MouseWheel", h, args);
             if self.costume_wheel(h, notches) {
+                return true;
+            }
+            if self.enabled_in_tree(h) && self.spinner_step(h, f64::from(notches.signum())) {
                 return true;
             }
         }

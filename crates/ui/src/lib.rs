@@ -11,7 +11,7 @@
 //! - [`form`]: `<Forms>` documents.
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
-//! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
+//! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class; [`spinner`]: the Spinner;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
 //!   [`zone_map`]: the ZoneMapWindow class; [`matrix`]: the MatrixWindow class;
 //!   [`costume`]: the CostumeWindow class;
@@ -37,6 +37,7 @@ pub mod render;
 pub mod resources;
 pub mod scroll;
 pub mod slider;
+pub mod spinner;
 pub mod sprite;
 pub mod tab;
 pub mod template;

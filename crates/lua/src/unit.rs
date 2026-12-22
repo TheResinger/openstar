@@ -131,6 +131,10 @@ pub struct UnitState {
     pub riding: (u32, u32, u32),
     /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
     pub seats: Vec<(u32, u32, u32)>,
+    /// A vendor (`unit_flags_80 & 4` of 0x0262): the `Prerequisite.tbl` row it asks for, 0 for none.
+    pub vendor: Option<u32>,
+    /// Which of a checklist's units it is (`unit + 0x35f8`).
+    pub checklist_index: u32,
     /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
     pub stealthed: bool,
 }
@@ -309,8 +313,8 @@ pub struct Units {
     pub(crate) in_world: Cell<bool>,
     /// The level-up `PlayerLevelChange` waits to announce: the level and when it was reached (`crate::xp`).
     pub(crate) level_change: Cell<Option<(u32, u32)>>,
-    /// The buyback entries' ids (`world + 0x6330`, `crate::item`).
-    pub(crate) buyback: RefCell<Vec<u32>>,
+    /// The vendors' stock and the buyback entries (`crate::vendor`).
+    pub(crate) vending: RefCell<crate::vendor::Vending>,
     /// The `cmbtlog.disable*` bits (`world + 0x7ba8`).
     pub(crate) combat_log_filter: Cell<u32>,
     /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
@@ -394,6 +398,8 @@ pub struct Units {
     pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
     pub(crate) loot: RefCell<crate::loot::LootManager>,
+    /// `world + 0x66e0`: there is loot to vacuum (`loot`).
+    pub(crate) can_vacuum: Cell<bool>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The customer survey manager (`customer_survey`).
@@ -467,6 +473,8 @@ pub struct Units {
     /// `PathEpisode.tbl` and `PathMission.tbl` (`path_episode`).
     pub(crate) path_data: crate::path_episode::PathData,
     pub(crate) quest_directions: crate::quest_direction::QuestDirectionTables,
+    /// `TaxiRoute.tbl`'s legs: `ID`, source and destination node (`taxi`).
+    pub(crate) taxi_routes: Vec<(u32, u32, u32)>,
     /// `TaxiNode.tbl` by `ID` (`taxi`).
     pub(crate) taxi_nodes: std::collections::BTreeMap<u32, crate::taxi::TaxiNodeRow>,
     /// The unlocked taxi nodes (`DAT_140c659d0 + 0x108`) from 0x0188 / 0x0186 / 0x0187 (`taxi`).
@@ -600,6 +608,16 @@ pub struct Units {
     pub(crate) communicator: RefCell<crate::communicator::Communicator>,
     /// The dialog's quest and creature texts (`crate::dialog`).
     pub(crate) dialog_data: crate::dialog::DialogData,
+    /// The quests each creature gives and receives (`creatureInfo + 0x58` / `+0x60`), from `communicator_data`.
+    pub(crate) creature_quests: std::sync::OnceLock<crate::dialog::CreatureQuests>,
+    /// What the units' activation rows read of the tables (`crate::activation`).
+    pub(crate) activation_tables: crate::activation::ActivationTables,
+    /// The units' activation rows (`unit + 0x1910`).
+    pub(crate) activations: RefCell<crate::activation::Activations>,
+    /// The unit the Interact key acts on (`world + 0x6720`, `crate::interaction`).
+    pub(crate) interact_target: Cell<u32>,
+    /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
+    pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -926,6 +944,36 @@ pub enum ClientRequest {
     PublicEventCastVote(openstar_wire::PublicEventCastVote),
     /// 0x0830, from `GameLib.ReportBug` (`FUN_140700340`).
     ReportBug(openstar_wire::ReportBug),
+    /// 0x0097, acting on a unit with an activation spell ([`crate::interaction`]).
+    ActivateTarget(openstar_wire::ActivateTarget),
+    /// 0x00B3, the same for a unit without one.
+    ActivateUnitNoSpell(openstar_wire::ActivateUnitNoSpell),
+    /// 0x0098, binding at a transmat terminal.
+    ActivateUnit(openstar_wire::ActivateUnit),
+    /// 0x00E3, game command 1 DefaultAttack.
+    DefaultAttack(openstar_wire::HeldKeyReport),
+    /// 0x00E4, resurrecting a player.
+    ResurrectTarget(openstar_wire::TargetPlayerResurrectCast),
+    /// 0x0103, for a unit whose creature has an archive article (`FUN_14049aa10`).
+    ArchiveUnlock(openstar_wire::GalacticArchiveUnlockRequest),
+    /// 0x014E, acting on a chair (`FUN_1403a0f80`).
+    CorpseLootInteract(openstar_wire::CorpseLootInteractRequest),
+    /// 0x014F, taking a drop or looting a unit (`FUN_14039cff0`).
+    Loot(openstar_wire::LootRequest),
+    /// 0x00FF, from `Unit:PurchaseFlightPath` and `Unit:TakeShuttle` (`crate::taxi`).
+    TaxiTravel(openstar_wire::TaxiTravel),
+    /// 0x00D7, from `Unit:ConvertResource` ([`crate::resource_conversion`]).
+    ConvertResource(openstar_wire::ConvertResource),
+    /// 0x01B0, boarding a vehicle (`FUN_14039e260`).
+    BoardVehicle(openstar_wire::VehicleBoardRequest),
+    /// 0x00BE, 0x00BB, 0x0166, 0x0167 and 0x014C, the vendor window's requests ([`crate::vendor`]).
+    VendorBuy(openstar_wire::VendorBuy),
+    VendorBuyback(openstar_wire::VendorBuyback),
+    VendorSell(openstar_wire::VendorSell),
+    VendorSellJunk(openstar_wire::VendorSellJunk),
+    VendorRepair(openstar_wire::VendorRepair),
+    /// 0x01AD: take the loot around ([`Units::vacuum_loot`]).
+    LootVacuum(openstar_wire::LootVacuumRequest),
 }
 
 impl Units {
@@ -972,7 +1020,7 @@ impl Units {
             changed_reward_properties: RefCell::default(),
             in_world: Cell::new(false),
             level_change: Cell::new(None),
-            buyback: RefCell::default(),
+            vending: RefCell::default(),
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cast_results: HashMap::new(),
@@ -1014,6 +1062,7 @@ impl Units {
             duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
             pets: RefCell::default(),
             loot: RefCell::default(),
+            can_vacuum: Cell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
@@ -1119,6 +1168,12 @@ impl Units {
             communicator_data: Default::default(),
             communicator: RefCell::default(),
             dialog_data: Default::default(),
+            creature_quests: Default::default(),
+            activation_tables: Default::default(),
+            activations: RefCell::default(),
+            interact_target: Cell::new(0),
+            taxi_routes: Vec::new(),
+            overhead_anchor: Cell::default(),
         }
     }
 
@@ -1225,6 +1280,8 @@ impl Units {
         self.expire_level_change();
         self.fire_throttled();
         self.communicator_tick();
+        self.update_interaction();
+        self.update_vacuum();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
@@ -1239,6 +1296,12 @@ impl Units {
     /// The combat events since the last call.
     pub fn drain_events(&self) -> Vec<CombatEvent> {
         std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Whether `Spell4Effects` row `effect_id` damages a unit's health: effect types 8, 12 and 33, the damage
+    /// types of [`Units::log_effect`] but 138, which damages shields alone.
+    pub fn effect_damages(&self, effect_id: u32) -> bool {
+        matches!(self.effect_timings.get(effect_id).effect_type, 8 | 12 | 33)
     }
 
     /// Cast `casting_id`, if it is in flight.
@@ -1300,6 +1363,8 @@ impl Units {
         self.casts.borrow_mut().clear();
         self.buffs.borrow_mut().clear();
         self.pending.borrow_mut().clear();
+        self.vending.borrow_mut().stock.clear();
+        self.loot.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
         *self.abilities.borrow_mut() = Abilities::default();
         self.cooldowns.borrow_mut().clear();
@@ -1313,6 +1378,7 @@ impl Units {
     /// Adds or replaces unit `id`.
     pub fn insert(&self, id: u32, state: UnitState) {
         self.units.borrow_mut().insert(id, state);
+        self.activations_changed();
     }
 
     /// Changes unit `id` in place; false if there is no such unit.
@@ -1333,6 +1399,8 @@ impl Units {
         self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
+        self.vending.borrow_mut().stock.remove(&id);
+        self.activations_changed();
     }
 
     pub fn get(&self, id: u32) -> Option<Ref<'_, UnitState>> {
@@ -1676,6 +1744,10 @@ impl UserData for LuaUnit {
         crate::item::add_inventory_methods(m);
         crate::tradeskill::add_satchel_methods(m);
         crate::unit_tooltip::add_methods(m);
+        crate::taxi::add_taxi_methods(m);
+        crate::resource_conversion::add_conversion_methods(m);
+        crate::vendor::add_unit_methods(m);
+        crate::world_window::add_overhead_anchor(m);
         // 0x140651c90: where the unit is (`unit + 0x11e0`), nil for one the client does not know. PROVISIONAL: a plain
         // table; the addons read `x`, `y` and `z`.
         m.add_method("GetPosition", |lua, this, ()| {
@@ -1689,10 +1761,15 @@ impl UserData for LuaUnit {
             Ok(Some(t))
         });
         // 0x140656be0: a table with an entry for each active slot of the unit's activation table (`unit + 0x1914`,
-        // spec/rules/creature-presentation.md §3.5). PROVISIONAL: the slots are not modelled, so no unit has any.
+        // `crate::activation`), under the row's name. PROVISIONAL: the entry's value was not read; the addons only
+        // test it for nil.
         m.add_method("GetActivationState", |lua, this, ()| {
-            let known = units(lua).is_some_and(|u| u.get(this.0).is_some());
-            known.then(|| lua.create_table()).transpose()
+            let Some(u) = units(lua).filter(|u| u.get(this.0).is_some()) else { return Ok(None) };
+            let t = lua.create_table()?;
+            for row in u.activation_rows(this.0) {
+                t.set(row.name, true)?;
+            }
+            Ok(Some(t))
         });
         // 0x140661590 and 0x1406586f0, which MiniMap and ZoneMap ask of every unit `UnitCreated` names. PROVISIONAL:
         // the first was not read, so a known unit passes it; the second lists the `MiniMapMarker.tbl` names of the

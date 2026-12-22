@@ -41,6 +41,8 @@ struct Emitter {
     pulse: vec4<f32>,
     // The model instance's tint, (1, 1, 1, 0) for none.
     tint: vec4<f32>,
+    // The fade by the depth: its slope and offset.
+    fade: vec4<f32>,
 };
 
 struct Params {
@@ -222,8 +224,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     } else {
         c = vec4<f32>(c.rgb * tint.rgb, c.a);
     }
-    // Gone within a unit of the camera.
-    c.a = c.a * saturate(in.depth);
+    // Gone within a unit of the camera, or for environment particles from 7 units away to 10.
+    let fade = params.emitters[e].fade;
+    c.a = c.a * saturate(in.depth * fade.x + fade.y);
     // Soft particles: fade out over rec+0x88 in front of what is behind.
     let soft = params.emitters[e].look.w;
     if soft > 0.0 {

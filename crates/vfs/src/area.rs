@@ -204,7 +204,8 @@ pub struct TerrainCell {
     pub heights: Option<Box<[u16]>>,
     /// The four `WorldLayer.tbl` ids the cell's terrain textures blend.
     pub layers: Option<[u32; 4]>,
-    /// `WorldSky.tbl` ids and their weights.
+    /// `WorldSky.tbl` ids and their weights: four for each corner of the cell, corner `x + 2z`, out of 255 each
+    /// (`spec/rules/weather.md` §4).
     pub sky_ids: Option<[u32; 16]>,
     pub sky_weights: Option<[u8; 16]>,
     /// Bit 17: how the four layers blend, a DXT1 [`CELL_MAP_SIDE`]² image as

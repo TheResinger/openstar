@@ -366,10 +366,10 @@ impl Units {
                     }
                 }
             }
-            // 0x048D (`FUN_14057cce0`) requests it for a guild the client knows. PROVISIONAL: the guild's influence,
-            // bank money and war coins, and their own events, are not kept (`crate::guild`).
+            // 0x048D (`FUN_14057cce0`) requests it for a guild the client knows. PROVISIONAL: of what it carries
+            // only the bank's credits are kept, and `GuildInfluenceAndMoney` and `GuildWarCoinsChanged` are not fired.
             AnyMessage::GuildCurrencyAndInfluenceUpdate(m) => {
-                if self.guilds.borrow().get(m.guild.guild_id).is_some() {
+                if self.set_guild_money(m.guild.guild_id, m.bank_money) {
                     self.request_event(Throttled::PlayerCurrencyChanged);
                 }
             }

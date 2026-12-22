@@ -31,7 +31,8 @@ var<immediate> pc: Push;
 @group(1) @binding(0) var<storage, read> skin: array<mat4x4<f32>>;
 
 struct VsOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    // Invariant: the outline's mask is drawn again at the depths the scene left.
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     // Vertex colour with RGB doubled, as `ModelVS` passes it (128 = neutral).
@@ -141,10 +142,17 @@ struct Material {
 // write alpha 1, for a target drawn over something else), the sky dome's SH in
 // sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
 // w, h); then each
-// drawn item's model-to-world matrix, indexed by the layered draw's params.w.
+// drawn item, indexed by the draw's params.w.
+struct Item {
+    // Model-to-world.
+    world: mat4x4<f32>,
+    // rgb added to the lit colour of its pixels: the flash of a unit that is
+    // hit and the pulse of a usable one (`highlight.rs`); 0 for the rest.
+    added: vec4<f32>,
+};
 struct Lighting {
     sh: array<vec4<f32>, 22>,
-    worlds: array<mat4x4<f32>>,
+    items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
 // The client's lighting tables (`scene.rs` `LightingTables`): MaterialConstant
@@ -445,7 +453,8 @@ fn layered(in: VsOut) -> vec4<f32> {
     let a = clamp(max(alpha, mat.info.w), 0.0, 1.0);
     // Diffuse is lit by the sky SH on the normal brought to world space. An
     // empty sky gives no diffuse light at all; only emissive shows.
-    let world = lighting.worlds[u32(pc.params.w + 0.5)];
+    let item = u32(pc.params.w + 0.5);
+    let world = lighting.items[item].world;
     // Family 0 bends the normal by layer 0's normal map as both its deferred
     // and forward `ModelPS` do (shaders 1465 and 10021): x = 2A − 1 along the
     // tangent, y = 2G − 1 along the bitangent, z = sqrt(1 − min(x² + y², 1))
@@ -472,7 +481,7 @@ fn layered(in: VsOut) -> vec4<f32> {
     // towards its colour and takes f off the diffuse. The tint then leaves the colour alone.
     var tint_rgb = pc.tint.rgb;
     if (pc.glow.w > 0.5) {
-        let state = lighting.worlds[u32(pc.glow.w + 0.5) - 1u];
+        let state = lighting.items[u32(pc.glow.w + 0.5) - 1u].world;
         diffuse *= tint_rgb;
         emissive = emissive * tint_rgb + state[0].xyz;
         tint_rgb = vec3<f32>(1.0);
@@ -507,6 +516,9 @@ fn layered(in: VsOut) -> vec4<f32> {
         rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
     rgb *= tint_rgb;
+    // The unit's added colour, before the post-processing. **PROVISIONAL**: how
+    // the client's shader combines it was not read (`unit-highlight.md` §4).
+    rgb += lighting.items[item].added.rgb;
 
     // The fades scale only the output alpha (ModelPS).
     let facing = abs(dot(normalize(to_eye), normalize(in.normal)));
@@ -541,6 +553,18 @@ const GLOW_BOOST: f32 = 1.2;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// The outline's mask (`scene/outline.rs`): 1 wherever `fs_main` leaves a pixel.
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
+    let drawn = shade(in);
+    // Read, so that the shading, and what it discards, is not dropped as unused.
+    return vec4<f32>(1.0, 1.0, 1.0, max(drawn.a, 1.0));
+}
+
+fn shade(in: VsOut) -> vec4<f32> {
     // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
     // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
     // (colour0..3, tiled over world X/Z by mat.uv_scale = 1 / meters per
@@ -601,7 +625,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     glow = clamp(glow, 0.0, 1.0);
     let texel = vec4<f32>(sampled.rgb, a) * pc.tint;
-    let lit_rgb = texel.rgb * mix(shade, 1.0, glow);
+    // The item's added colour, as in `layered`.
+    let lit_rgb = texel.rgb * mix(shade, 1.0, glow) + lighting.items[u32(pc.params.w + 0.5)].added.rgb;
     let emissive = texel.rgb * (glow * GLOW_BOOST);
     if (pc.glow.z > 0.5) {
         return vec4<f32>(lit_rgb * texel.a + emissive, texel.a);

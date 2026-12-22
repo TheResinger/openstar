@@ -3182,6 +3182,7 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 .as_ref()
                 .map(|p| p.max)
                 .or(w.slider.as_ref().map(|s| s.max))
+                .or(w.spinner.as_ref().map(|s| s.max))
         })
         .map(Option::flatten)
     });
@@ -3231,15 +3232,20 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     }
     m.add_method("GetClipPoints", |_, _, ()| Ok((0.0, 1.0)));
 
-    // SliderBar
+    // SliderBar and Spinner
     m.add_method("GetValue", |lua, this, ()| {
-        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.value)).map(Option::flatten)
+        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.value).or(w.spinner.as_ref().map(|s| s.value)))
+            .map(Option::flatten)
     });
     m.add_method("GetMin", |lua, this, ()| {
-        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.min)).map(Option::flatten)
+        read(lua, this.0, |w| w.slider.as_ref().map(|s| s.min).or(w.spinner.as_ref().map(|s| s.min)))
+            .map(Option::flatten)
     });
     m.add_method("SetMinMax", |lua, this, (min, max, tick): (f64, f64, Option<f64>)| {
         write(lua, this.0, |w| {
+            if let Some(s) = &mut w.spinner {
+                s.set_min_max(min, max);
+            }
             if let Some(s) = &mut w.slider {
                 s.min = min;
                 s.max = max;
@@ -3252,6 +3258,9 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     m.add_method("SetValue", |lua, this, v: f64| {
         write(lua, this.0, |w| {
+            if let Some(s) = &mut w.spinner {
+                s.set_value(v);
+            }
             if let Some(s) = &mut w.slider {
                 // FUN_140174900: clamped, then snapped with DiscreteTicks.
                 s.set_value(v);
