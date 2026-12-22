@@ -276,6 +276,13 @@ impl Units {
         self
     }
 
+    /// An achievement's `localizedTextIdTitle` as text, `None` without its row.
+    pub(crate) fn achievement_title(&self, id: u32) -> Option<String> {
+        let a = self.achievements.borrow();
+        let title = a.rows.get(&id)?.texts[0];
+        Some(a.texts.get(&title).cloned().unwrap_or_default())
+    }
+
     /// The texts the rows name.
     pub fn with_achievement_texts(self, texts: HashMap<u32, String>) -> Units {
         self.achievements.borrow_mut().texts = texts;

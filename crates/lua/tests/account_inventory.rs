@@ -10,6 +10,7 @@ use openstar_lua::openstar_wire::{
     AccountPendingItemsList, AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
 use openstar_lua::wall_clock::{CivilTime, WallClock};
+use openstar_lua::store_ui::StoreRequest;
 use openstar_lua::{
     AccountItemLib, AccountItemRow, AccountItemTables, EntitlementRow, GameInfo, GameLib, LuaRuntime, Units,
 };
@@ -183,44 +184,31 @@ fn account_items() {
     assert_eq!(eval(&rt, &format!("{get} return #a, a[1].index")), ["Integer(3)", "Integer(1)"]);
 }
 
+/// `GameLib.OpenStore` and `GameLib.OpenAccountInventory` ask for the store and fire nothing in the in-game
+/// environment: its `AccountInventory` addon answers `AccountInventoryWindowShow` with `OpenAccountInventory`.
 #[test]
-fn open_account_inventory_fires_the_store_and_window_events() {
-    let (mut rt, _units) = runtime();
-    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+fn opening_the_store_fires_nothing_in_the_ingame_environment() {
     let setup = "require 'GameLib' Log = {} \
                  Obj = { Store = function() Log[#Log + 1] = 'store' end, \
-                         Show = function() Log[#Log + 1] = 'show' end } \
+                         Show = function() Log[#Log + 1] = 'show' GameLib.OpenAccountInventory() end } \
                  Apollo.RegisterEventHandler('OpenStore', 'Store', Obj) \
-                 Apollo.RegisterEventHandler('AccountInventoryWindowShow', 'Show', Obj)";
+                 Apollo.RegisterEventHandler('AccountInventoryWindowShow', 'Show', Obj) \
+                 Apollo.RegisterEventHandler('ToggleAccountInventoryWindow', 'Show', Obj)";
+    let (mut rt, units) = runtime();
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
     rt.eval("t", setup).unwrap();
-    let get = "local n = select('#', GameLib.OpenAccountInventory()) return n, table.concat(Log, ',')";
-    let out = rt.eval("t", get).unwrap();
-    let out: Vec<String> = out.iter().map(|v| format!("{v:?}")).collect();
-    assert_eq!(out, ["Integer(0)", "String(\"store,show\")"]);
-
-    // The stock AccountInventory addon calls it again from the window event: the recursion stops at the host's
-    // dispatch depth instead of overflowing the stack.
-    rt.eval("t", "Log = {} Obj.Show = function() Log[#Log + 1] = 'show' GameLib.OpenAccountInventory() end").unwrap();
-    let n = rt.eval("t", "GameLib.OpenAccountInventory() return #Log > 1 and #Log < 100").unwrap();
-    assert_eq!(format!("{:?}", n.front()), "Some(Boolean(true))");
+    rt.fire_event("ToggleAccountInventoryWindow", ()).unwrap();
+    rt.fire_unit_events();
+    assert_eq!(eval(&rt, "return table.concat(Log, ',')"), ["String(\"show\")"]);
+    assert_eq!(units.take_store_requests(), [StoreRequest::OpenAccountInventory]);
+    assert_eq!(eval(&rt, "return select('#', GameLib.OpenStore())"), ["Integer(0)"]);
+    assert_eq!(units.take_store_requests(), [StoreRequest::Open]);
 }
 
+/// Without a world (no store attached) they do nothing.
 #[test]
-fn open_store_fires_the_store_event_in_the_world_only() {
-    let setup = "require 'GameLib' Log = {} \
-                 Obj = { Store = function(self, ...) Log[#Log + 1] = 'store' .. select('#', ...) end } \
-                 Apollo.RegisterEventHandler('OpenStore', 'Store', Obj)";
-    let get = "local n = select('#', GameLib.OpenStore()) return n, table.concat(Log, ',')";
-    let (mut rt, _units) = runtime();
-    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
-    rt.eval("t", setup).unwrap();
-    let out: Vec<String> = rt.eval("t", get).unwrap().iter().map(|v| format!("{v:?}")).collect();
-    assert_eq!(out, ["Integer(0)", "String(\"store0\")"]);
-
-    // No world (no store attached): nothing fires.
+fn opening_the_store_does_nothing_out_of_the_world() {
     let mut rt = LuaRuntime::new().unwrap();
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
-    rt.eval("t", setup).unwrap();
-    let out: Vec<String> = rt.eval("t", get).unwrap().iter().map(|v| format!("{v:?}")).collect();
-    assert_eq!(out, ["Integer(0)", "String(\"\")"]);
+    assert_eq!(eval(&rt, "require 'GameLib' return select('#', GameLib.OpenStore(), GameLib.OpenAccountInventory())"), ["Integer(1)"]);
 }

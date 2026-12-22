@@ -139,11 +139,14 @@ built (spec §6.9, §6.10). What is left:
 
 - The client's movement handlers only time the held flags (§6.6); its movement update (§6.7) turns them into a
   move. `play.rs` follows its directions, speeds, autorun, walk, jump and double jump, but reads the down flags directly: the
-  GameFormula 493 timers, both mouse buttons moving forward, swimming, flying and dashes are not modelled.
+  GameFormula 493 timers, swimming, flying and dashes are not modelled.
+- The camera follows `spec/rules/camera.md` (`world_camera.rs`): MouseTurn turns the figure, MouseLook looks around
+  it, both together run forward, and the turn keys strafe while MouseTurn is down. The look keys (41 to 44), lean and
+  shake are not built.
 - Turning speed, inverted mouse and the field of view now come from their console variables (`play.rs`'s
   `PlaySettings`, docs/OPTIONS_SETTINGS.md). `input.cascadeModifiers`, `input.doubleClickTime` and
   `input.clickTime` still keep their defaults in the dispatch.
-- The cursor should be hidden and held in place during mouse look.
+- The cursor is hidden and held in place during mouse look.
 
 ## Recommended order
 

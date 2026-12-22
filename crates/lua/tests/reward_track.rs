@@ -7,7 +7,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, RewardTrackEntry, RewardTrackEntryUpdate, RewardTrackProgressUpdate, RewardTracksSnapshot,
 };
-use openstar_lua::reward_track::{RewardRow, RewardTrackTables};
+use openstar_lua::reward_track::{RewardRow, RewardTrackTables, RewardTrackTexts};
 use openstar_lua::{LuaRuntime, RewardTrackLib, RewardTrackTypeLib, Units};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
@@ -22,6 +22,7 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         )]
         .into_iter()
         .collect(),
+        ..Default::default()
     };
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_reward_track_tables(tables));
     let mut rt = LuaRuntime::new().unwrap();
@@ -41,6 +42,43 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
     )
     .unwrap();
     (rt, units)
+}
+
+/// `GetName`, the sprites, `GetParent`, `GetChild` and `GetChildren` over the templates' links (`FUN_1404d25c0`): a
+/// second child of a track with `flags & 1`, or the child of an unknown track, loses its template.
+#[test]
+fn the_tracks_link_to_their_parents() {
+    let mut tables = RewardTrackTables::default();
+    for id in [9, 10, 11, 12, 20, 21, 22] {
+        tables.add_track(id, 2, &[100]);
+    }
+    tables.texts.insert(
+        9,
+        RewardTrackTexts { name: "I".into(), summary: "First".into(), image: "Tier01".into(), button_image: "Icon01".into() },
+    );
+    tables.link_parents(&[(9, 0, 1), (10, 9, 1), (11, 9, 1), (12, 99, 0), (20, 0, 0), (21, 20, 0), (22, 20, 0)]);
+    assert_eq!(tables.costs.keys().copied().collect::<Vec<_>>(), [9, 10, 20, 21, 22]);
+
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_reward_track_tables(tables));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(RewardTrackLib).unwrap();
+    rt.register(RewardTrackTypeLib).unwrap();
+    units.apply(&AnyMessage::RewardTrackEntryUpdate(RewardTrackEntryUpdate { track: entry(9, 0, &[], true) }));
+    let get = "local t = require('RewardTrackLib').GetActiveRewardTrackByType(2) ";
+    assert_eq!(
+        eval(&rt, &format!("{get} return t:GetName(), t:GetSummary(), t:GetImageAssetPath(), t:GetButtonImageAssetPath()")),
+        r#"String("I") String("First") String("Tier01") String("Icon01")"#
+    );
+    assert_eq!(
+        eval(&rt, &format!("{get} local c = t:GetChild() return t:GetParent(), c:GetId(), c:GetParent() == t, c:GetChild(), c:GetName()")),
+        r#"Nil Integer(10) Boolean(true) Nil String("")"#
+    );
+    units.apply(&AnyMessage::RewardTrackEntryUpdate(RewardTrackEntryUpdate { track: entry(20, 0, &[], true) }));
+    assert_eq!(
+        eval(&rt, &format!("{get} local c = t:GetChildren() return #c, c[1]:GetId(), c[2]:GetId(), c[1]:GetChildren()")),
+        "Integer(2) Integer(21) Integer(22) Nil"
+    );
 }
 
 fn entry(id: u16, points: u32, rewards: &[u32], active: bool) -> RewardTrackEntry {

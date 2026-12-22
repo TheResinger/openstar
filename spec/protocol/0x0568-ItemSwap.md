@@ -27,7 +27,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Behaviour
 
-- `FUN_1403b74e0` accepts the swap only when both `item_guid`s exist and each item's new `(location, slot)` (`(inventory_id >> 8) & 0xFF`, `inventory_id & 0xFF`) equals the other's current `(location, slot)`; otherwise it ignores the message `[code]`.
+- `FUN_1403b74e0` accepts the swap only when both `item_guid`s exist and at least one item's new `(location, slot)` (`(inventory_id >> 8) & 0xFF`, `inventory_id & 0xFF`) equals the other's current `(location, slot)`; otherwise it ignores the message `[code]`.
 - Cancels any pending item spell action `(type == 3, id == 0x309)` on the controlled player (`FUN_1407a0390`) `[code]`.
 - For each placement whose location is `0` (equipped), fires `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)` (`"iOO"`) and rebuilds the local player's appearance (`world + 0x558`), followed by the inventory-changed signal `[code]`.
 

@@ -217,6 +217,15 @@ impl ApiModule for AccountItemLib {
                 }))
             })?,
         )?;
+        // FUN_1404e7dd0: a table of the account's character names.
+        let info = self.info.clone();
+        t.set(
+            "GetCharacterNames",
+            lua.create_function(move |_, ()| Ok(info.as_ref().map(|i| i.character_names.borrow().clone()).unwrap_or_default()))?,
+        )?;
+        if crate::store_ui::is_store(lua) {
+            crate::store_ui::add_account_item_natives(lua, &t)?;
+        }
         let info = self.info.clone();
         crate::daily_login::add_daily_login_natives(lua, &t, move || {
             info.as_ref().and_then(|i| i.wall_clock.borrow().as_ref().map(|c| c.utc_now()))

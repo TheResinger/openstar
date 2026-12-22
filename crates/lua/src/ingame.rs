@@ -32,6 +32,10 @@ fn some_or_nothing(v: Option<u32>) -> MultiValue {
 
 /// The globals implemented here.
 fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
+    // FUN_14042ef80..FUN_14042f440, the `Event_Cancel*` globals ([`crate::interaction`]).
+    if let Some(f) = crate::interaction::cancel_global(lua, name)? {
+        return Ok(Some(f));
+    }
     let f = match name {
         // FUN_14042e320: `FUN_1400e9d50(host, L)`, the dispatcher PreGame's `Event_FireGenericEvent` also uses:
         // the event named by argument 1, to every handler, with the other arguments unchanged.
@@ -119,6 +123,8 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
                 None => Ok(MultiValue::new()),
             }
         })?,
+        // FUN_14050dfb0: the name of a `Creature2` row (`crate::unit_identity`).
+        "Creature_GetName" => lua.create_function(crate::unit_identity::creature_name)?,
         // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`, `crate::targeting`), nothing when none is.
         "GetMouseOverUnit" => lua.create_function(|lua, _: MultiValue| {
             match units(lua).map(|u| u.mouse_over()).filter(|&id| id != 0) {

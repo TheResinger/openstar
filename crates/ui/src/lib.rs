@@ -12,11 +12,12 @@
 //! - [`sprite`], [`color`], [`font`], [`template`]: the shared UI data,
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
-//!   [`grid`]: the Grid class;
+//!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
 //!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
 pub mod aml;
+pub mod bag;
 mod builtin_colors;
 pub mod color;
 pub mod draw;
@@ -29,6 +30,7 @@ pub mod grid;
 pub mod input;
 pub mod render;
 pub mod resources;
+pub mod scroll;
 pub mod slider;
 pub mod sprite;
 pub mod tab;
@@ -37,6 +39,7 @@ pub mod tooltip;
 pub mod tree;
 pub mod window_move;
 
+pub use bag::{BagAction, BagCell, BagData, BagItem};
 pub use color::{Color, ColorTable};
 pub use drag::{DragAction, DragDrop, DragResult};
 pub use draw::{DrawList, Quad, TexRef};

@@ -1,5 +1,6 @@
 //! `StorefrontLib.IsLinkValid` without a store catalog (`Signature` is -1; the other links are `StoreLink.tbl` ids).
 
+use openstar_lua::store_ui::StoreRequest;
 use openstar_lua::{LuaRuntime, StorefrontLib};
 
 #[test]
@@ -16,8 +17,8 @@ fn only_signature_is_valid_without_a_catalog() {
     assert_eq!(format!("{got:?}"), "MultiValue([Boolean(true), Boolean(false)])");
 }
 
-/// 0x0987 StoreCatalogReady sets `IsStoreReady` (`FUN_1404eadb0`) and fires its events; 0x0989 marks the catalog
-/// dirty and fires `StoreCatalogUpdated`.
+/// 0x0987 StoreCatalogReady sets `IsStoreReady` (`FUN_1404eadb0`) and fires `StoreLinksRefresh`; `StoreCatalogReady`
+/// and 0x0989's `StoreCatalogUpdated` fire in the store's environment only.
 #[test]
 fn the_catalog_ready_message_makes_the_store_ready() {
     use std::rc::Rc;
@@ -46,10 +47,10 @@ fn the_catalog_ready_message_makes_the_store_ready() {
     assert_eq!(ready(&rt), r#"MultiValue([Boolean(false), String("")])"#);
     assert!(units.apply(&AnyMessage::StoreCatalogReady(StoreCatalogReady {})));
     rt.fire_unit_events();
-    assert_eq!(ready(&rt), r#"MultiValue([Boolean(true), String("ready links ")])"#);
+    assert_eq!(ready(&rt), r#"MultiValue([Boolean(true), String("links ")])"#);
     assert!(units.apply(&AnyMessage::StoreCatalogUpdated(StoreCatalogUpdated {})));
     rt.fire_unit_events();
-    assert_eq!(ready(&rt), r#"MultiValue([Boolean(true), String("ready links updated ")])"#);
+    assert_eq!(ready(&rt), r#"MultiValue([Boolean(true), String("links ")])"#);
 }
 
 /// `StorefrontLib.OpenLink` (`FUN_1404f16c0`) opens the store for `Signature` only, without a catalog, and fires
@@ -66,10 +67,10 @@ fn open_link_opens_the_store_for_signature_only() {
     rt.attach_units(Rc::clone(&units));
     rt.register(StorefrontLib).unwrap();
     rt.eval("t", "S = require 'StorefrontLib' S.OpenLink(5) S.OpenLink()").unwrap();
-    assert_eq!(units.take_store_open(), None);
+    assert_eq!(units.take_store_requests(), []);
     rt.eval("t", "S.OpenLink(S.CodeEnumStoreLink and S.CodeEnumStoreLink.Signature or -1)").unwrap();
-    assert_eq!(units.take_store_open(), Some(-1));
-    assert_eq!(units.take_store_open(), None);
+    assert_eq!(units.take_store_requests(), [StoreRequest::OpenSignature]);
+    assert_eq!(units.take_store_requests(), []);
     assert_eq!(rt.fire_unit_events(), 0);
     assert!(rt.eval("t", "S.OpenLink('x')").is_err());
 }
@@ -97,6 +98,6 @@ fn no_banners_without_the_store_data() {
     let got = rt.eval("t", "local b = S.GetBanners() S.OpenStoreFromBannerLink(3) return type(b), #b, fired").unwrap();
     rt.fire_unit_events();
     assert_eq!(format!("{got:?}"), r#"MultiValue([String("table"), Integer(0), Boolean(false)])"#);
-    assert_eq!(units.take_store_open(), None);
+    assert_eq!(units.take_store_requests(), []);
     assert!(rt.eval("t", "S.OpenStoreFromBannerLink({})").is_err());
 }

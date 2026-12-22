@@ -26,12 +26,16 @@ mod loader;
 mod lua_host;
 mod natives_todo;
 mod options_ui;
+mod store_ui;
+mod particles;
 mod play;
 mod post;
 mod renderer;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod sound;
+mod spell_fx;
+mod spell_missile;
 mod ui_render;
 mod unit_sound;
 mod unit_track;
@@ -40,6 +44,7 @@ mod user_data;
 mod video;
 mod wall_clock;
 mod world;
+mod world_camera;
 mod world_input;
 mod zone_sound;
 mod scancode;
@@ -133,7 +138,17 @@ fn network_status_text(status: &Status) -> Option<String> {
 }
 
 /// A sample roster for iterating the character-select screen offline (dev only).
+/// `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses each of them in that gear (`20:8133`: a two-handed sword).
 fn sample_characters() -> Vec<Character> {
+    let gear: Vec<openstar_protocol::pregame::ItemVisual> = std::env::var("OPENSTAR_FAKE_GEAR")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|v| {
+            let (slot, display) = v.trim().split_once(':')?;
+            let (slot, display_id) = (slot.parse().ok()?, display.parse().ok()?);
+            Some(openstar_protocol::pregame::ItemVisual { slot, display_id, colour_set_id: 0, dye_data: 0 })
+        })
+        .collect();
     let make = |id, name: &str, sex, race, class, level, locked, rename| Character {
         id,
         name: name.to_string(),
@@ -143,7 +158,7 @@ fn sample_characters() -> Vec<Character> {
         faction: 166,
         level,
         appearance: Vec::new(),
-        gear: Vec::new(),
+        gear: gear.clone(),
         world_id: 870,
         world_zone_id: 0,
         realm_id: 1,
@@ -198,6 +213,8 @@ struct App {
     tables_load: ingame_ui::GameTablesLoad,
     /// The window's keys and buttons as the input manager sees them.
     world_input: world_input::WorldInput,
+    /// The cursor is hidden while a mouse look holds it.
+    cursor_hidden: bool,
     /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
     /// `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` at startup and enter the world
     /// with that character, for captures of the live in-game UI.
@@ -246,6 +263,7 @@ impl App {
             game: None,
             tables_load,
             world_input: world_input::WorldInput::new(),
+            cursor_hidden: false,
             auto_login: None,
             auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
@@ -451,6 +469,16 @@ impl App {
     fn draw_frame(&mut self, event_loop: &ActiveEventLoop) {
         frame_profile::frame_start();
         if let (Some(session), Some(gfx)) = (self.world.as_mut(), self.gfx.as_mut()) {
+            // `OPENSTAR_WORLD_HOLD`'s keys, pressed once the world is in, routed as a real key would be.
+            if let (Some(game), false) = (&self.game, session.is_loading()) {
+                let input = game.units.key_bindings();
+                for code in session.take_held_keys() {
+                    let events = input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0);
+                    for ev in events {
+                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
+                    }
+                }
+            }
             let _t = frame_profile::span("world tick");
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
@@ -490,6 +518,12 @@ impl App {
         else {
             return;
         };
+
+        let hide_cursor = self.world.as_ref().is_some_and(|s| s.mouse_captured());
+        if hide_cursor != self.cursor_hidden {
+            window.set_cursor_visible(!hide_cursor);
+            self.cursor_hidden = hide_cursor;
+        }
 
         // TEMP(fps-title): FPS in the title bar, refreshed once a second; delete later.
         {
@@ -747,6 +781,7 @@ impl App {
                 ) {
                     *game.info.character_name.borrow_mut() = ch.name.clone();
                     game.info.character_id.set(ch.id);
+                    *game.info.character_names.borrow_mut() = self.login.characters.iter().map(|c| c.name.clone()).collect();
                 }
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
@@ -852,7 +887,9 @@ impl ApplicationHandler for App {
                 // The in-game UI first; the world gets what no window took, and
                 // always the cursor and button releases so a camera drag ends
                 // (key releases are never the UI's, so held keys let go too).
-                let ui_took = self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
+                // While a mouse look holds the cursor, its movement is not the UI's.
+                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. });
+                let ui_took = !held && self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
                 let always = matches!(
                     event,
                     WindowEvent::CursorMoved { .. }
@@ -864,27 +901,17 @@ impl ApplicationHandler for App {
                 // Keys and buttons through the bindings to the game's input actions.
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
-                    let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
-                    let targeting = openstar_lua::targeting::TargetingSettings::read(self.lua.cvars());
+                    if matches!(event, WindowEvent::Focused(false)) {
+                        input.set_mouse_look(false);
+                    }
                     for ev in self.world_input.route(&event, ui_took, input) {
-                        session.input_action(&ev, input);
-                        input.set_mouse_look(session.mouse_captured());
-                        if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
-                            target_action(&game.units, session, input, targeting, action);
-                        }
-                        // Actions 49..=96: the action bar slots.
-                        if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
-                            game.units.action_bar_key(slot, ev.down, bar, self.world_input.now_ms());
-                        }
-                        match ev.action {
-                            openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
-                            play::ACTION_TOGGLE_WALK => play::toggle_walk(self.lua.cvars()),
-                            openstar_lua::input_dispatch::ACTION_ESCAPE => self.lua.escape(ev.down),
-                            _ => {}
-                        }
-                        if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
-                            self.lua.fire(name, ());
-                        }
+                        world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
+                    }
+                }
+                if let (Some(at), Some(window)) = (session.cursor_strayed(), self.window.as_ref()) {
+                    if window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1)).is_ok() {
+                        session.cursor_put_back(at);
+                        self.world_input.cursor_put_back(at);
                     }
                 }
             }
@@ -1024,6 +1051,14 @@ fn main() -> anyhow::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
         let arg = |k: usize, default: u32| args.get(i + k).and_then(|s| s.parse().ok()).unwrap_or(default);
         return dump_backdrop(&data_cfg, arg(1, 1), arg(2, 0), arg(3, 167));
+    }
+    // Dev tool: `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at the origin and prints
+    // their live counts and boxes (`particles.rs`), offline.
+    if let Some(i) = args.iter().position(|a| a == "--dump-particles") {
+        let Some(path) = args.get(i + 1) else { anyhow::bail!("usage: --dump-particles <m3 path> [<seconds>]") };
+        let seconds = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(2.0);
+        let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
+        return particles::dump(&fs, path, seconds);
     }
     // Dev tool: `--gen-natives-todo <out.md>` writes the library natives roadmap (`natives_todo.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--gen-natives-todo") {
@@ -1448,6 +1483,38 @@ fn draw_log(ctx: &egui::Context, login: &LoginState) {
 }
 
 /// The world's input listener for a targeting action (`FUN_1404d7a10`, `openstar_lua::targeting`).
+/// One input action the bindings dispatched in the world: the session's own (moving, the camera), targeting, the
+/// action bar slots, the interface toggles and the Apollo event the world's listener fires for it.
+fn world_action(
+    ev: openstar_lua::input_dispatch::ActionEvent,
+    session: &mut play::WorldSession,
+    game: &ingame_ui::GameState,
+    lua: &mut LuaHost,
+    now_ms: u64,
+) {
+    let input = game.units.key_bindings();
+    session.input_action(&ev, input);
+    input.set_mouse_look(session.mouse_captured());
+    if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
+        let targeting = openstar_lua::targeting::TargetingSettings::read(lua.cvars());
+        target_action(&game.units, session, input, targeting, action);
+    }
+    // Actions 49..=96: the action bar slots.
+    if let Some(slot) = openstar_lua::action_bar::slot_of_action(ev.action) {
+        let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+        game.units.action_bar_key(slot, ev.down, bar, now_ms);
+    }
+    match ev.action {
+        openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
+        play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
+        openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
+        _ => {}
+    }
+    if let Some(name) = openstar_lua::input_dispatch::apollo_event(ev.action, ev.down) {
+        lua.fire(name, ());
+    }
+}
+
 fn target_action(
     units: &openstar_lua::Units,
     session: &play::WorldSession,

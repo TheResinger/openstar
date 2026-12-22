@@ -26,7 +26,10 @@
 //!   `Default_Run_Start` (`1589`) or `Default_Sprint_Start` (`5614`), then its loop. The `0x80` mode bit skips the
 //!   landing and start one-shots.
 //!
-//! **PROVISIONAL**: the combat and stealth sequences, the other modes (swim, hover, fly) and the mount and
+//! - **Ready** (`FUN_140482370`, `FUN_14046e720`): in combat, or while a sheath bit an action cleared is still clear
+//!   ([`SHEATHE_DELAY_MS`]), the legs play the combat sequences instead ([`ready_sequence`], [`ready_one_shot`]).
+//!
+//! **PROVISIONAL**: the stealth sequences, the other modes (swim, hover, fly) and the mount and
 //! hoverboard scale are not applied; a landing into the walk gear (3) plays no one-shot, the spec naming none;
 //! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 4)` (read from the register
 //! the call at `0x1405b75ef` passes, not traced through every branch); standing, it eases back to the facing (the
@@ -54,6 +57,20 @@ pub const SEQ_SPRINT_START: u16 = 5614;
 /// `Default_StrafeLeft` / `Default_StrafeRight`.
 pub const SEQ_STRAFE_LEFT: u16 = 7544;
 pub const SEQ_STRAFE_RIGHT: u16 = 7545;
+
+/// `Default_Ready`, the stand of a unit ready to fight, and its movement and landings.
+pub const SEQ_READY: u16 = 151;
+pub const SEQ_RUN_COMBAT: u16 = 7669;
+pub const SEQ_SPRINT_COMBAT: u16 = 7670;
+pub const SEQ_WALK_COMBAT: u16 = 7671;
+pub const SEQ_WALK_BACKWARDS_COMBAT: u16 = 7672;
+pub const SEQ_JUMP_LAND_COMBAT: u16 = 160;
+pub const SEQ_JUMP_LAND_RUN_COMBAT: u16 = 7673;
+pub const SEQ_JUMP_LAND_BACKWARDS_COMBAT: u16 = 7833;
+
+/// How long after the last action on a channel ends the client sets the sheath bit the action cleared (`0x7d0`, the
+/// timers at unit `+0x1398` and `+0x13e0` that `FUN_140472190` and `FUN_14046c8e0` start).
+pub const SHEATHE_DELAY_MS: f32 = 2000.0;
 
 /// A player's (or display-less unit's) land walk and run speeds (`FUN_1405b4780`).
 pub const PLAYER_LAND_SPEEDS: (f32, f32) = (3.0, 8.0);
@@ -95,6 +112,28 @@ pub fn gear_sequence(gear: u8) -> u16 {
         5 => SEQ_SPRINT,
         _ => SEQ_STAND,
     }
+}
+
+/// What a unit ready to fight plays for `sequence` (`FUN_14046e720` standing, `FUN_14046ecc0` moving); one with no
+/// combat counterpart, such as a strafe, stays as it is.
+pub fn ready_sequence(sequence: u16) -> u16 {
+    match sequence {
+        SEQ_STAND => SEQ_READY,
+        SEQ_RUN => SEQ_RUN_COMBAT,
+        SEQ_SPRINT => SEQ_SPRINT_COMBAT,
+        SEQ_WALK => SEQ_WALK_COMBAT,
+        SEQ_WALK_BACKWARDS => SEQ_WALK_BACKWARDS_COMBAT,
+        SEQ_JUMP_LAND => SEQ_JUMP_LAND_COMBAT,
+        SEQ_JUMP_LAND_RUN | SEQ_JUMP_LAND_SPRINT => SEQ_JUMP_LAND_RUN_COMBAT,
+        SEQ_JUMP_LAND_BACKWARDS => SEQ_JUMP_LAND_BACKWARDS_COMBAT,
+        id => id,
+    }
+}
+
+/// The one-shot a unit ready to fight plays for `sequence`: the combat landings, and no start into a move
+/// (`FUN_14046cdc0`, states `0x1a..0x25`).
+pub fn ready_one_shot(sequence: u16) -> Option<u16> {
+    (!matches!(sequence, SEQ_WALK_START | SEQ_RUN_START | SEQ_SPRINT_START)).then(|| ready_sequence(sequence))
 }
 
 /// What a unit's legs are doing, as `FUN_14046cdc0` tells its animation states apart.
@@ -230,6 +269,14 @@ mod tests {
         assert_eq!(gear(&s, 0.0, -4.0), 0);
         // Sideways counts as forward.
         assert_eq!(gear(&s, 8.0, -1.0), 4);
+    }
+
+    #[test]
+    fn a_ready_unit_plays_the_combat_sequences() {
+        let moves = [150, 152, 153, 154, 282, 159, 266, 7852, 7805, 7544, 167].map(ready_sequence);
+        assert_eq!(moves, [151, 7669, 7671, 7672, 7670, 160, 7673, 7673, 7833, 7544, 167]);
+        assert_eq!([1589, 7851, 5614].map(ready_one_shot), [None; 3]);
+        assert_eq!([159, 166].map(ready_one_shot), [Some(160), Some(166)]);
     }
 
     #[test]

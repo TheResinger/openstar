@@ -19,7 +19,7 @@
 //! `Unit:GetGuildName` (`FUN_140660bd0`) is the tag, nil when unset; `Unit:GetGuildType` (`FUN_140660c80`) the type,
 //! nil while 0. Kind 23 is not decoded by `openstar-wire`, so only players get theirs from 0x0262.
 
-use mlua::{MultiValue, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, UserDataMethods, Value};
 use openstar_rules::creature::{effective_level, is_certain_death, player_power};
 use openstar_wire::{AnyMessage, RegisterUnitKindBody};
 
@@ -131,6 +131,18 @@ impl Units {
             self.fire("UnitGuildNameplateChanged", vec![EventArg::Unit(m.unit_id)]);
         }
         true
+    }
+}
+
+/// `Creature_GetName(idCreature)` (`FUN_14050dfb0`): the `Creature2.localizedTextIdName` of the row (the text
+/// builder's `$1n` of it), whatever unit is in the world. Returns nothing without a row: an unknown id, 0, or an
+/// argument `lua_tointeger` reads as 0. **PROVISIONAL**: a row with no name text gives "".
+pub(crate) fn creature_name(lua: &Lua, id: Value) -> mlua::Result<MultiValue> {
+    let id = crate::quest_log::number_arg(&id);
+    let name = units(lua).filter(|_| id != 0).and_then(|u| u.creature_names.get(&id).cloned());
+    match name {
+        Some(name) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(name)?)])),
+        None => Ok(MultiValue::new()),
     }
 }
 

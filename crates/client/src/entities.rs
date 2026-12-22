@@ -29,12 +29,17 @@
 //!   its `ItemDisplay.item2TypeId`'s `Item2Type.itemSlotId`. The figure is assembled by
 //!   [`crate::costume::assemble_appearance`] on a worker thread, one per distinct appearance.
 //!
+//! - A creature model's costume is layered the same way over its display's items, but builds no skin when the
+//!   display names no race (costume `+0xb34`, `FUN_1401df8f0`): it holds only its items' object models (the
+//!   outfits' weapons). They are assembled on the worker thread once per display and set of items ([`held_key`])
+//!   and posed from each unit's body (`spec/rules/creature-presentation.md` §2.2).
 //! - A unit the store has dead ([`Units::death_pose`]) plays its death and lies in its last frame, one first drawn
 //!   dead from the start (`spec/rules/creature-presentation.md` §5.1).
 //!
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
-//! `modelTextureId00..05`) and skin FX; the item displays of creature (non-humanoid) displays;
-//! `Creature2.itemIdDisplayItemRight` and every other weapon or held item (no attached models yet); the player
+//! `modelTextureId00..05`) and skin FX; the skin and skinned items of a creature display that names a race (cinematic
+//! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
+//! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
 //! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
 //! commands (velocities, moves, position keys, paths, splines), which leave a unit where its last position put it;
 //! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
@@ -79,6 +84,8 @@ pub struct DisplayModel {
     pub scale: f32,
     /// `modelMeshId00..15`, the non-zero ones: the geoset keys switched on.
     pub mesh_keys: Vec<u16>,
+    /// `itemDisplayId00..19` up to the first 0.
+    pub items: Vec<u32>,
 }
 
 /// A `Creature2DisplayInfo` row with no model: a humanoid's race, sex and item displays.
@@ -106,8 +113,12 @@ pub struct DisplayTables {
     pub item_slots: HashMap<u32, u16>,
     /// `ItemDisplay` id → `item2TypeId`.
     pub item_types: HashMap<u32, u32>,
+    /// The `ItemDisplay` ids with an `objectModel`: the items a creature model holds.
+    pub objects: HashSet<u32>,
     /// `Creature2DisplayInfo` `walkLand` / `runLand` by id.
     pub land_speeds: HashMap<u32, (f32, f32)>,
+    /// `Creature2DisplayInfo.hitRadius` by id.
+    pub hit_radii: HashMap<u32, f32>,
 }
 
 /// One unit to draw this frame.
@@ -122,10 +133,13 @@ pub struct UnitPlacement {
     /// A one-shot to play first, raised by the change of motion this frame, and whether it plays again over the
     /// loop already playing.
     pub one_shot: Option<(u16, bool)>,
-    /// Back to standing: the stand blends in over `GameFormula` 270's time.
-    pub standing: bool,
+    /// Just come to a stand: the stand blends in over `GameFormula` 270's time.
+    pub stopped: bool,
     /// The sequence the unit died with, while it lies dead: played in place of the others.
     pub death: Option<u16>,
+    /// The key of the item models a creature holds ([`held_key`]), `None` for none (and for a figure, which holds
+    /// its own).
+    pub held: Option<String>,
 }
 
 
@@ -140,12 +154,16 @@ impl DisplayTables {
             if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkLand", "runLand"]) {
                 out.land_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
             }
+            if let Some([id, radius]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "hitRadius"]) {
+                out.hit_radii = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, radius))).collect();
+            }
             if let Some([id, path, scale]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "assetPath", "scale"]) {
                 for r in 0..t.row_count {
                     let asset = t.str(r, path);
+                    let display_items = || items.iter().map(|&c| t.u32(r, c)).take_while(|&d| d != 0).collect();
                     if asset.is_empty() {
                         if let Some([race, sex]) = rig {
-                            let items = items.iter().map(|&c| t.u32(r, c)).take_while(|&d| d != 0).collect();
+                            let items = display_items();
                             let h = HumanoidDisplay {
                                 race: t.u32(r, race) as u8, sex: t.u32(r, sex) as u8, scale: t.f32(r, scale), items,
                             };
@@ -154,7 +172,8 @@ impl DisplayTables {
                         continue;
                     }
                     let mesh_keys = mesh.iter().map(|&c| t.u32(r, c) as u16).filter(|&k| k != 0).collect();
-                    out.displays.insert(t.u32(r, id), DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys });
+                    let model = DisplayModel { path: asset, scale: t.f32(r, scale), mesh_keys, items: display_items() };
+                    out.displays.insert(t.u32(r, id), model);
                 }
             }
         }
@@ -183,11 +202,14 @@ impl DisplayTables {
             })
             .unwrap_or_default();
         if let Some(t) = crate::units::table(fs, ITEM_DISPLAY) {
-            if let Some([id, kind]) = crate::units::columns(&t, ITEM_DISPLAY, ["ID", "item2TypeId"]) {
+            let columns = crate::units::columns(&t, ITEM_DISPLAY, ["ID", "item2TypeId", "objectModel"]);
+            if let Some([id, kind, object]) = columns {
                 out.item_types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
                 out.item_slots = (0..t.row_count)
                     .filter_map(|r| Some((t.u32(r, id), *type_slots.get(&t.u32(r, kind))?)))
                     .collect();
+                let objects = (0..t.row_count).filter(|&r| !t.str(r, object).is_empty());
+                out.objects = objects.map(|r| t.u32(r, id)).collect();
             }
         }
         log::info!(
@@ -210,14 +232,22 @@ impl DisplayTables {
             return None;
         }
         let sex = display.filter(|d| d.race != 0).map_or(e.sex, |d| d.sex);
-        // Later steps override the same slot (`FUN_1404674c0`).
+        let visuals = self.visuals(display.map(|d| d.items.as_slice()).unwrap_or_default(), e);
+        let scale = display.map_or(1.0, |d| d.scale) * self.creature_scales.get(&e.creature_id).copied().unwrap_or(1.0);
+        Some((Appearance { race, sex, visuals }, scale))
+    }
+
+    /// The visuals a unit wears over its display's `items`, one per item slot, as `FUN_1404674c0` layers them into
+    /// its costume, each step overriding the same slot: the display's items, the outfit's with their colour sets,
+    /// then the wire visuals (display 0 empties the slot).
+    fn visuals(&self, items: &[u32], e: &Entity) -> Vec<Visual> {
         let mut slots: BTreeMap<u16, Visual> = BTreeMap::new();
         let mut put = |display: u32, color_set: u32, dye: u32| {
             if let Some(&slot) = self.item_slots.get(&display) {
                 slots.insert(slot, Visual { slot, display, color_set, dye });
             }
         };
-        for &d in display.map(|d| d.items.as_slice()).unwrap_or_default() {
+        for &d in items {
             put(d, 0, 0);
         }
         for &(d, set) in self.outfits.get(&e.outfit_id).map(Vec::as_slice).unwrap_or_default() {
@@ -230,8 +260,37 @@ impl DisplayTables {
                 slots.insert(v.slot, *v);
             }
         }
-        let scale = display.map_or(1.0, |d| d.scale) * self.creature_scales.get(&e.creature_id).copied().unwrap_or(1.0);
-        Some((Appearance { race, sex, visuals: slots.into_values().collect() }, scale))
+        slots.into_values().collect()
+    }
+
+    /// The item models a creature model `e` holds: the visuals layered on its display with an object model, and
+    /// their key; `None` for a unit that is not a creature model or holds none. A display with no race loads only
+    /// its items' object models ([`costume::held_pieces`]).
+    ///
+    /// **PROVISIONAL**, not done: a creature display that names a race (`raceId`, the cinematic and hoverboard
+    /// models, `LavekaBoss`, `Chua_M`) builds a skin as a humanoid's costume does, with its items' skinned models;
+    /// those are not drawn.
+    fn held(&self, e: &Entity) -> Option<(String, Vec<Visual>)> {
+        let display = self.displays.get(&e.display_id)?;
+        let visuals: Vec<Visual> =
+            self.visuals(&display.items, e).into_iter().filter(|v| self.objects.contains(&v.display)).collect();
+        (!visuals.is_empty()).then(|| (held_key(e.display_id, &visuals), visuals))
+    }
+
+    /// How far an attach mode stands a spell effect off a unit of `creature_id` with `display_id` (`FUN_14071cfe0`):
+    /// the display's `hitRadius` at the unit's size (`FUN_14047a940`), times the unit's size again (unit `+0x12c4`),
+    /// or the race's hit radius times its size for a unit with no display.
+    ///
+    /// **PROVISIONAL**: the unit's own size at `+0x12c4` is taken to be its model's, with no size a command or a
+    /// spell set.
+    pub fn reach(&self, creature_id: u32, display_id: u32) -> f32 {
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        let display = self.displays.get(&display_id).map(|d| d.scale).or(self.humanoids.get(&display_id).map(|d| d.scale));
+        let size = creature * display.unwrap_or(1.0);
+        match self.hit_radii.get(&display_id) {
+            Some(&radius) if display.is_some() => radius * size * size,
+            _ => crate::telegraph::HIT_RADIUS * size,
+        }
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -248,6 +307,17 @@ pub const MODEL_KEY_PREFIX: &str = "display:";
 /// The streamer key a display's model loads under: one per display row, since its mesh keys gate the model.
 pub fn model_key(display_id: u32) -> String {
     format!("{MODEL_KEY_PREFIX}{display_id}")
+}
+
+/// What every held item set's key starts with.
+pub const HELD_KEY_PREFIX: &str = "held:";
+
+/// The key the item models a creature of `display_id` holds (`visuals`) are uploaded under: one per display and
+/// set of items, since the creature's model places them.
+pub fn held_key(display_id: u32, visuals: &[Visual]) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    visuals.hash(&mut h);
+    format!("{HELD_KEY_PREFIX}{display_id}:{:016x}", h.finish())
 }
 
 /// What every costumed figure's key starts with.
@@ -292,6 +362,8 @@ struct Entity {
     /// What its legs are doing, and the one-shot the last change of it raised (for one frame).
     motion: Motion,
     one_shot: Option<(u16, bool)>,
+    /// Whether it came to a stand this frame.
+    stopped: bool,
     /// The last `SetMode` (unit `+0x1088`): 0 land, 1 swim, 2 hover, 3 fly.
     mode: u32,
     /// The sequence it died with, `None` while it stands.
@@ -307,25 +379,48 @@ enum Change {
     Mode(u32),
 }
 
-/// Assembles costumes off the render thread: appearances in, `(key, costume)` out.
+/// What the costume worker assembles.
+enum Job {
+    /// A humanoid's figure.
+    Figure(Appearance),
+    /// The item models a creature of display key `model` ([`model_key`]) holds.
+    Held { model: String, visuals: Vec<Visual> },
+}
+
+/// What the costume worker hands back.
+pub enum Assembled {
+    Figure(Box<Costume>),
+    /// The item models a creature of display key `model` ([`model_key`]) holds.
+    Held { model: String, pieces: Vec<costume::Piece> },
+}
+
+/// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
 struct CostumeWorker {
-    jobs: Sender<(String, Appearance)>,
-    done: Receiver<(String, Option<Costume>)>,
+    jobs: Sender<(String, Job)>,
+    done: Receiver<(String, Option<Assembled>)>,
     /// Keys asked for, so each appearance is assembled once.
     asked: HashSet<String>,
 }
 
 impl CostumeWorker {
     fn new(fs: Arc<FileSystem>) -> Option<CostumeWorker> {
-        let (jobs, rx) = mpsc::channel::<(String, Appearance)>();
+        let (jobs, rx) = mpsc::channel::<(String, Job)>();
         let (tx, done) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("unit-costumes".into()).spawn(move || {
-            for (key, appearance) in rx {
-                let costume = costume::assemble_appearance(&fs, &appearance);
-                if costume.is_none() {
-                    log::warn!("entities: no figure for race {} sex {}", appearance.race, appearance.sex);
-                }
-                if tx.send((key, costume)).is_err() {
+            for (key, job) in rx {
+                let assembled = match job {
+                    Job::Figure(appearance) => {
+                        let costume = costume::assemble_appearance(&fs, &appearance);
+                        if costume.is_none() {
+                            log::warn!("entities: no figure for race {} sex {}", appearance.race, appearance.sex);
+                        }
+                        costume.map(|c| Assembled::Figure(Box::new(c)))
+                    }
+                    Job::Held { model, visuals } => {
+                        Some(Assembled::Held { model, pieces: costume::held_pieces(&fs, &visuals) })
+                    }
+                };
+                if tx.send((key, assembled)).is_err() {
                     break;
                 }
             }
@@ -610,6 +705,13 @@ impl Entities {
         Some((e.position?, e.yaw))
     }
 
+    /// How far an attach mode stands a spell effect off `unit` ([`DisplayTables::reach`]), `None` for a unit not
+    /// known or before the tables are read.
+    pub fn reach(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
+    }
+
     /// Picks up the display tables once they are read; true when they just arrived.
     pub fn poll_tables(&mut self) -> bool {
         let Some(rx) = &self.pending_tables else { return false };
@@ -646,6 +748,7 @@ impl Entities {
             .filter(|(_, e)| e.drawn() || e.race != 0)
             .filter_map(|(&unit, e)| {
                 let position = e.position?;
+                let held = tables.held(e).filter(|_| e.drawn()).map(|(key, _)| key);
                 let (key, scale) = match tables.resolve(e.creature_id, e.display_id) {
                     Some((_, scale)) if e.drawn() => (model_key(e.display_id), scale),
                     _ if UNDRAWN_KINDS.contains(&e.kind) => return None,
@@ -665,8 +768,9 @@ impl Entities {
                     world,
                     sequences: e.motion.sequences(),
                     one_shot: e.one_shot,
-                    standing: e.motion == Motion::Idle,
+                    stopped: e.stopped,
                     death: e.death,
+                    held,
                 })
             })
             .collect()
@@ -684,10 +788,23 @@ impl Entities {
         out.into_iter().collect()
     }
 
-    /// Queue the figures of the humanoid units seen so far for assembly (each appearance once), and hand back the
-    /// ones assembled since the last call.
-    pub fn poll_costumes(&mut self) -> Vec<(String, Costume)> {
+    /// The item sets the creature units hold: each one's key, its creature's model key and its visuals.
+    pub fn held_sets(&self) -> Vec<(String, String, Vec<Visual>)> {
+        let Some(tables) = &self.tables else { return Vec::new() };
+        let mut out: HashMap<String, (String, Vec<Visual>)> = HashMap::new();
+        for e in self.units.values().filter(|e| e.drawn()) {
+            if let Some((key, visuals)) = tables.held(e) {
+                out.entry(key).or_insert_with(|| (model_key(e.display_id), visuals));
+            }
+        }
+        out.into_iter().map(|(key, (model, visuals))| (key, model, visuals)).collect()
+    }
+
+    /// Queue the figures of the humanoid units and the items of the creature units seen so far for assembly (each
+    /// appearance or item set once), and hand back the ones assembled since the last call.
+    pub fn poll_costumes(&mut self) -> Vec<(String, Assembled)> {
         let wanted = self.appearances();
+        let held = self.held_sets();
         let Some(worker) = &mut self.costumes else { return Vec::new() };
         for (key, appearance) in wanted {
             if worker.asked.insert(key.clone()) {
@@ -697,10 +814,16 @@ impl Entities {
                     appearance.sex,
                     appearance.visuals.len()
                 );
-                let _ = worker.jobs.send((key, appearance));
+                let _ = worker.jobs.send((key, Job::Figure(appearance)));
             }
         }
-        worker.done.try_iter().filter_map(|(key, costume)| Some((key, costume?))).collect()
+        for (key, model, visuals) in held {
+            if worker.asked.insert(key.clone()) {
+                log::debug!("entities: held items {key}: {visuals:?}");
+                let _ = worker.jobs.send((key, Job::Held { model, visuals }));
+            }
+        }
+        worker.done.try_iter().filter_map(|(key, assembled)| Some((key, assembled?))).collect()
     }
 
     /// Units registered (drawn or not).
@@ -804,6 +927,7 @@ impl Entity {
     /// Move on to `next`, noting the one-shot the change plays for this frame.
     fn set_motion(&mut self, next: Motion) {
         self.one_shot = None;
+        self.stopped = next == Motion::Idle && next != self.motion;
         if next != self.motion {
             let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
@@ -834,7 +958,10 @@ mod tests {
     };
 
     fn tables() -> DisplayTables {
-        let display = DisplayModel { path: "Art\\Creature\\Dagun\\Dagun.m3".into(), scale: 2.0, mesh_keys: vec![74] };
+        // A skin item (no object model) and a sword.
+        let items = vec![5205, 9100];
+        let path = "Art\\Creature\\Dagun\\Dagun.m3".into();
+        let display = DisplayModel { path, scale: 2.0, mesh_keys: vec![74], items };
         DisplayTables {
             displays: HashMap::from([(21312, display)]),
             creature_scales: HashMap::from([(500, 1.5)]),
@@ -844,11 +971,24 @@ mod tests {
             )]),
             outfits: HashMap::from([(8991, vec![(3073, 40), (3075, 41)])]),
             // Skin, face, the display's own legs and the outfit's chest and boots.
-            item_slots: HashMap::from([(5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5)]),
+            item_slots: HashMap::from([
+                (5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5), (9000, 20), (9100, 20),
+            ]),
             land_speeds: HashMap::from([(21312, (3.0, 10.0))]),
             // A pistol.
             item_types: HashMap::from([(9000, 0x2d)]),
+            hit_radii: HashMap::from([(21312, 0.8)]),
+            objects: HashSet::from([9000, 9100]),
         }
+    }
+
+    #[test]
+    fn the_reach_is_the_hit_radius_at_the_units_size_twice() {
+        let t = tables();
+        // 0.8 at 1.5 × 2.
+        assert!((t.reach(500, 21312) - 0.8 * 9.0).abs() < 1e-5);
+        // No display: the race's radius at the creature's size.
+        assert!((t.reach(500, 1) - 1.2 * 1.5).abs() < 1e-5);
     }
 
     fn register(unit_id: u32, display: u32, at: [f32; 3]) -> NetEvent {
@@ -915,6 +1055,31 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(&p[0].key, key);
         assert!((p[0].world.to_scale_rotation_translation().0 - Vec3::splat(1.5)).length() < 1e-5);
+    }
+
+    #[test]
+    fn creatures_hold_the_object_models_layered_on_their_display() {
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        // The display's sword; its skin item has no object model.
+        let sets = e.held_sets();
+        assert_eq!(sets.len(), 1);
+        let (key, model, visuals) = &sets[0];
+        assert_eq!(model, "display:21312");
+        assert_eq!(visuals.iter().map(|v| (v.slot, v.display)).collect::<Vec<_>>(), [(20, 9100)]);
+        assert_eq!(e.placements()[0].held.as_ref(), Some(key));
+        // The wire's pistol takes the slot over, and a display 0 empties it.
+        let arm = |display| {
+            let visuals = vec![RegisterUnitEntriesB8 { value_0: 20, value_1: display, value_2: 0, value_3: 0 }];
+            NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id: 7, visuals })))
+        };
+        e.on_net_event(&arm(9000));
+        let sets = e.held_sets();
+        assert_eq!(sets[0].2.iter().map(|v| v.display).collect::<Vec<_>>(), [9000]);
+        assert_ne!(&sets[0].0, key);
+        e.on_net_event(&arm(0));
+        assert!(e.held_sets().is_empty());
+        assert_eq!(e.placements()[0].held, None);
     }
 
     #[test]

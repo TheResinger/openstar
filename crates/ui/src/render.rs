@@ -6,20 +6,22 @@
 //! 1. the template's border, with `Border="1"`, and its adornments
 //!    ([`draw_template`]);
 //! 2. the window sprite (`Sprite`, when `Picture="1"`) over the client rect,
-//!    tinted by `BGColor`;
+//!    tinted by `BGColor`, then its scroll bars ([`crate::scroll`]);
 //! 3. a button's `Base` AutoButton skin in its current state, or an
 //!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]);
 //! 4. pixies, in order, then a progress bar's fill, a slider's parts or a
-//!    grid's header and rows;
+//!    grid's header and rows, or a bag's cells ([`crate::bag`]);
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
 //!
 //! Everything a window draws, its children included, is clipped to its rect
 //! and its ancestors' clip; a `NoClip="1"` window only to its own rect
-//! (FUN_1400d0a00).
+//! (FUN_1400d0a00). Its text, grid and slider, and the children with
+//! `RelativeToClient`, are clipped to its client rect too, which leaves the
+//! scroll bars free (FUN_1400cf460).
 //!
 //! `Opacity` multiplies down the tree; `BGOpacity` applies to 2–4 and
-//! `NCOpacity` to the border.
+//! `NCOpacity` to the border and the scroll bars.
 
 use crate::aml::Align;
 use crate::color::Color;
@@ -39,6 +41,7 @@ impl WindowTree {
     /// Lay out and draw every shown window, bottom stratum first.
     pub fn draw(&mut self, res: &mut UiResources, out: &mut DrawList) {
         self.layout_followers(res);
+        self.measure_shown_text(res);
         let screen = self.screen;
         let strata: Vec<Vec<WindowId>> = self.strata_roots().cloned().collect();
         for roots in strata.iter().rev() {
@@ -87,6 +90,8 @@ impl WindowTree {
         if w.draw_sprite && !w.sprite.is_empty() {
             draw_sprite(res, &w.sprite, w.client, w.bg_color, bg_alpha, t, None, &own_clip, out);
         }
+        self.draw_scroll_bars(id, w, res, opacity * w.nc_opacity, &own_clip, out);
+        let client_clip = own_clip.intersect(&w.client);
         // 3. Button skin.
         let state = self.button_state(id, w);
         let mut text_rect = w.client;
@@ -157,10 +162,13 @@ impl WindowTree {
         }
 
         if let Some(s) = &w.slider {
-            self.draw_slider(id, w, s, res, bg_alpha, t, &own_clip, out);
+            self.draw_slider(id, w, s, res, bg_alpha, t, &client_clip, out);
         }
         if let Some(g) = &w.grid {
-            draw_grid(w, g, res, opacity, t, &own_clip, out);
+            draw_grid(w, g, res, opacity, t, &client_clip, out);
+        }
+        if let Some(b) = &w.bag {
+            self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
 
         // 5. Text.
@@ -168,22 +176,29 @@ impl WindowTree {
             (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
             _ => w.text_color,
         };
+        // A scrolled text (`FUN_1401107e0`, `FUN_140116a00`) starts at the top once it overflows.
+        let mut text_flags = w.flags;
+        if w.vbar.range > 0 && w.vscroll_enabled {
+            (text_flags.vcenter, text_flags.bottom) = (false, false);
+        }
+        let scrolled = text_rect.translate(-w.scroll_offset().0, -w.scroll_offset().1);
         if let Some(e) = &w.edit {
-            self.draw_edit(id, w, e, res, text_rect, text_color, opacity, &own_clip, out);
+            self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
-            draw_aml(res, doc, &w.font, text_color, text_rect, w.flags, opacity, &own_clip, out);
+            draw_aml(res, doc, &w.font, text_color, scrolled, text_flags, opacity, &client_clip, out);
         } else if !w.text.is_empty() && w.tabs.is_none() {
             // A tab window's text is its tab's label.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
             };
-            draw_text(res, &[(&w.text, &style)], text_rect, w.flags, opacity, &own_clip, out);
+            draw_text(res, &[(&w.text, &style)], text_rect, w.flags, opacity, &client_clip, out);
         }
 
         // 6. Children.
         for &c in w.children() {
-            self.draw_window(c, res, out, own_clip, opacity);
+            let relative = self.get(c).is_some_and(|cw| cw.relative_to_client);
+            self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
     }
 
@@ -268,6 +283,7 @@ impl WindowTree {
         res: &mut UiResources,
         rect: Rect,
         color: Color,
+        mut flags: TextFlags,
         opacity: f32,
         clip: &Rect,
         out: &mut DrawList,
@@ -278,34 +294,40 @@ impl WindowTree {
         } else {
             w.text.clone()
         };
-        let mut flags = w.flags;
         if !e.multi_line {
             flags.wordbreak = false;
             // An unflagged single-line box centres vertically (PROVISIONAL).
             flags.vcenter = true;
         }
-        let clip = clip.intersect(&rect);
         if shown.is_empty() && !focused && !e.prompt.is_empty() {
             let font = if e.prompt_font.is_empty() { &w.font } else { &e.prompt_font };
             let style = TextStyle {
                 font: res.fonts.table.resolve(font),
                 color: e.prompt_color.unwrap_or(color.with_alpha(color.a * 0.5)),
             };
-            draw_text(res, &[(&e.prompt, &style)], rect, flags, opacity, &clip, out);
+            draw_text(res, &[(&e.prompt, &style)], rect, flags, opacity, clip, out);
             return;
         }
         let style = TextStyle {
             font: res.fonts.table.resolve(&w.font),
             color,
         };
-        let origin = draw_text(res, &[(&shown, &style)], rect, flags, opacity, &clip, out);
+        let origin = draw_text(res, &[(&shown, &style)], rect, flags, opacity, clip, out);
         if focused && ((self.time / CARET_BLINK) as u64).is_multiple_of(2) {
             let before: String = shown.chars().take(e.cursor).collect();
-            let (cx, _) = res.fonts.measure(&before, &w.font);
             let (_, _, line_h) = res.fonts.line_metrics(&style.font);
-            let (x, y) = origin.unwrap_or((rect.left, rect.top + (rect.height() - line_h) / 2.0));
+            let (x, mut y) = origin.unwrap_or((rect.left, rect.top + (rect.height() - line_h) / 2.0));
+            let cx = if e.multi_line {
+                // The caret's line is the last of the text before it.
+                let wrap = (flags.wordbreak && !flags.singleline).then_some(rect.width().max(1.0));
+                let laid = res.fonts.layout(&[(&before, &style)], wrap);
+                y += laid.line_widths.len().saturating_sub(1) as f32 * line_h;
+                laid.line_widths.last().copied().unwrap_or(0.0)
+            } else {
+                res.fonts.measure(&before, &w.font).0
+            };
             let caret = Rect::new(x + cx, y, x + cx + 1.0, y + line_h);
-            out.fill(caret, color.with_alpha(color.a * opacity).to_array(), &clip);
+            out.fill(caret, color.with_alpha(color.a * opacity).to_array(), clip);
         }
     }
 
@@ -489,7 +511,7 @@ fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, c
 /// A Grid's header and rows (see [`crate::grid`]).
 fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     let client = w.client;
-    let scroll = (w.hscroll, w.vscroll);
+    let scroll = w.scroll_offset();
     // FUN_140160a20: each header cell spans its column and the MergeLeft
     // columns after it; HeaderBG in its Normal state, then the column's
     // image and title, inset 4 by 2, vertically centred.

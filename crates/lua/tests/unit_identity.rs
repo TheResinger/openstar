@@ -86,6 +86,25 @@ fn a_creature_takes_its_creature2_name() {
 }
 
 #[test]
+fn creature_get_name_reads_the_row_without_a_unit() {
+    let (rt, _) = runtime();
+    openstar_lua::ingame::install_ingame_globals(rt.lua()).unwrap();
+    assert_eq!(
+        eval(&rt, "return Creature_GetName(100), Creature_GetName('100'), Creature_GetName(101)"),
+        ["String(\"Bloodwing Swooper\")", "String(\"Bloodwing Swooper\")", "String(\"\")"]
+    );
+    // An unknown row, 0 and a non-number return no values.
+    assert_eq!(
+        eval(
+            &rt,
+            "return select('#', Creature_GetName(999)), select('#', Creature_GetName(0)), \
+             select('#', Creature_GetName({}))"
+        ),
+        ["Integer(0)", "Integer(0)", "Integer(0)"]
+    );
+}
+
+#[test]
 fn a_missing_unit_answers_as_the_client_does() {
     let (rt, _) = runtime();
     rt.lua().globals().set("U", LuaUnit(0x99)).unwrap();

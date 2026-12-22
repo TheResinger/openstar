@@ -265,12 +265,12 @@ uploaded and `ServerPlayerEnteredWorld` has arrived, then draws the world
 (`scene/world_view.rs`) instead of the PreGame scenes, with the player's
 character (the costume character select showed, from the same background
 loader, `App::sync_world_character`) standing at the player's position. W/S/A/D walk relative to
-the camera, a mouse drag turns it, the wheel zooms; position and facing go to
+the camera, a mouse drag turns it, the wheel zooms (`spec/rules/camera.md`); position and facing go to
 the server as the headless client sends them.
 
 ```sh
 # No server: enter a world at a position (Everstar Grove start) and capture it.
-OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="40 0.5" \
+OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_WORLD_CAMERA="30 0.5" \
 OPENSTAR_CAPTURE=world.ppm openstar
 ```
 
@@ -281,8 +281,7 @@ What is ours, not the client's (**PROVISIONAL**):
 
 - Whole tiles are loaded by the client's default view distance (640, see
   "Tile streaming"), not cell by cell; the far plane is the same distance, and
-  no `_Low` terrain is drawn past it. The 60° FOV, the orbit camera and the
-  controls are ours.
+  no `_Low` terrain is drawn past it.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
   world's clock, `Units::time_of_day` from 0x0845, does not reach it yet).
 - Terrain shading: the four layer colour maps blended and tinted as below
@@ -370,8 +369,8 @@ inside a Thrasher Fern.
 - **Movement.** Pitch and roll, and motion between commands (a unit jumps to
   each new position).
 - **Offsets.** The hover and fly offsets.
-- **Animation.** The combat idle and the drawn weapon (a weapon stays sheathed
-  while its unit casts), and the swim, hover, fly and seated sequences.
+- **Animation.** The drawn weapon (a weapon stays sheathed
+  in combat and while its unit casts), and the swim, hover, fly and seated sequences.
 - **Culling and fade.** Back-face culling of creature models, a fixed culling
   sphere for figures, and the AOI fade.
 - **Underwear.** The rule that drops the underwear under chest and legs gear.
@@ -387,7 +386,10 @@ carries 150 `Default_Stand`, 152 `Default_Run`, 153 `Default_Walk` and 154
 standing, 152 moving forward, 154 moving backward (facing away from the
 camera) and 7544/7545 `Default_StrafeLeft`/`Right` moving sideways (the Aurin
 female body has them; a body without them turns and runs). A model lacking a
-sequence follows the row's `FallBackID` chain (153 → 152). Checked offline
+sequence follows the row's `FallBackID` chain (153 → 152). In combat, and for
+2 s after a cast, it plays the combat ones instead: 151 `Default_Ready`
+standing, 7669..7673 moving and landing, each through
+`ModelSequenceByWeapon.tbl` (`spec/rules/spell-animation.md` §4.1). Checked offline
 with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
 150 → 154 holding S+D, 150 → 7545 holding D).
 
@@ -406,7 +408,7 @@ Blending (`scene.rs`, `Animator`):
   112-byte M3 animation record (`Animation::blend_ms`), unless the caller
   gives one. Every playable race's 150, 152, 154 and 7544 carry 150 ms. Back
   to 150 `Default_Stand` the client passes `GameFormula.tbl` row 270
-  `dataint0` (250 ms), and so do we. The client also shortens a blend by
+  `dataint0` (250 ms) when the figure comes to a stop, and so do we. The client also shortens a blend by
   playback speed (× min(1, 1/|speed|)); ours always play at speed 1.
 - Starting to run from standing plays 1589 `Default_Run_Start` once
   (movement state 0x25, `FUN_14046cdc0` / `FUN_14046ecc0`); walk and
@@ -470,8 +472,8 @@ From `WildStar64.exe` (Ghidra):
 - Each frame `FUN_1403e85d0` hands the land renderer (`world+0x7248`, ctor
   `FUN_140351a20`) its settings (slot 0x50) and a focus point `world+0x7260`
   (slot 0x38, `FUN_140367c70`). `FUN_140641520` overwrites that point with
-  the camera object's `+0x40` each frame, so the spawn is only the first
-  focus (**PROVISIONAL** that `+0x40` is the eye).
+  the camera's `+0x40` each frame, the point it looks at
+  (`spec/rules/camera.md`), so the spawn is only the first focus.
 - Detail cells (`FUN_140354f90` → `FUN_140355440`): focus cell
   `p/32 + 1024`, radius `r = ceil(viewDistance / 32)`, window `c−r−1..c+r+1`
   plus one cell of hysteresis toward the motion. A cell counts as loaded when
@@ -695,8 +697,7 @@ props' "has collision" answer.
    through the headless client.
 2. Finish the other units ("Other units"): humanoid NPCs and players through
    the costume route, texture overrides, outfits and
-   movement between commands; and trace the client's own camera, movement
-   controls and speeds.
+   movement between commands.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.
@@ -707,6 +708,6 @@ props' "has collision" answer.
    progress and tip textures.
 6. Collision: trace the unit side (the player's box, gravity, the
    +0x110 / +0x114 slope limits, what the mover is told each frame), hide
-   collision trees with their geosets, and collide with other units. The
-   camera does not collide yet, and the figure keeps its run sequence while
+   collision trees with their geosets, and collide with other units.
+   The figure keeps its run sequence while
    held against a wall.

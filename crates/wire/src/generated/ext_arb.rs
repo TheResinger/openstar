@@ -3082,3 +3082,38 @@ impl Arb for GenericUnlockResult {
         Self { result_code: f_result_code }
     }
 }
+
+impl Arb for StoreError {
+    fn arb(g: &mut Gen) -> Self {
+        let f_error_code = g.uint(5) as u8;
+        Self { error_code: f_error_code }
+    }
+}
+
+impl Arb for StoreCompleteOrderVirtualCurrencyPackageResult {
+    fn arb(g: &mut Gen) -> Self {
+        let f_success = g.uint(1) as u8;
+        let f_error_code = g.uint(5) as u8;
+        Self { success: f_success, error_code: f_error_code }
+    }
+}
+
+impl Arb for StorePurchaseVirtualCurrencyPackageResult {
+    fn arb(g: &mut Gen) -> Self {
+        let f_success = g.uint(1) as u8;
+        let f_error_code = g.uint(5) as u8;
+        let f_url_privacy_policy = g.wstring();
+        let f_url_terms_of_service = g.wstring();
+        let f_url_legal_notice = g.wstring();
+        let f_url_privacy_rights = g.wstring();
+        let f_url_cookies = g.wstring();
+        let f_payment_method_label = g.wstring();
+        let f_masked_card_or_account = g.wstring();
+        let f_order_token = g.wstring();
+        let f_subtotal = g.f32();
+        let f_tax = g.f32();
+        let f_total = g.f32();
+        let f_redirect_url = g.wstring();
+        Self { success: f_success, error_code: f_error_code, url_privacy_policy: f_url_privacy_policy, url_terms_of_service: f_url_terms_of_service, url_legal_notice: f_url_legal_notice, url_privacy_rights: f_url_privacy_rights, url_cookies: f_url_cookies, payment_method_label: f_payment_method_label, masked_card_or_account: f_masked_card_or_account, order_token: f_order_token, subtotal: f_subtotal, tax: f_tax, total: f_total, redirect_url: f_redirect_url }
+    }
+}

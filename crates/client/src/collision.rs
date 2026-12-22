@@ -411,6 +411,24 @@ fn horizontal(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
 }
 
+/// How far (0..1) a sphere gets from `from` to `to` before it touches the world, `None` when nothing is in the way.
+/// What it already touches at the start does not stop it.
+pub fn sweep_sphere(world: &impl TriangleSource, radius: f32, from: Vec3, to: Vec3) -> Option<f32> {
+    // In pieces, so a long diagonal does not gather everything in its box.
+    const PIECE: f32 = 8.0;
+    let whole = to - from;
+    let pieces = (whole.length() / PIECE).ceil().max(1.0);
+    let step = whole / pieces;
+    let mut tris = Vec::new();
+    (0..pieces as u32).find_map(|i| {
+        let (a, b) = (from + step * i as f32, from + step * (i + 1) as f32);
+        tris.clear();
+        world.triangles_in_box(a.min(b) - Vec3::splat(radius), a.max(b) + Vec3::splat(radius), &mut tris);
+        let space = Space::new(Vec3::splat(radius), &tris);
+        space.sweep(space.to(a), space.to_dir(step)).map(|(t, _)| (i as f32 + t) / pieces)
+    })
+}
+
 /// The triangles in the ellipsoid's unit space, where the shape is a sphere
 /// of radius 1.
 struct Space {
@@ -779,6 +797,15 @@ mod tests {
 
     fn standing(at: Vec3) -> Body {
         Body { position: at, fall_speed: 0.0, grounded: true }
+    }
+
+    #[test]
+    fn a_swept_sphere_stops_at_a_wall() {
+        let world = Tris(wall(20.0, 10.0));
+        let from = Vec3::new(0.0, 2.0, 0.0);
+        let t = sweep_sphere(&world, 0.5, from, from + Vec3::X * 40.0).unwrap();
+        assert!((t * 40.0 - 19.5).abs() < 1e-3, "{t}");
+        assert_eq!(sweep_sphere(&world, 0.5, from, from + Vec3::X * 19.0), None);
     }
 
     #[test]

@@ -4,8 +4,6 @@
 //!
 //! `FUN_1400b7d60` is the entry, `FUN_1400c12b0` the main loop, `FUN_1400c1980` the codes after an argument,
 //! `FUN_1400b7780` a `$(...)`, `FUN_1400b86f0` a `$?...;` and `FUN_1400b8980` the insertion of a text.
-//!
-//! **PROVISIONAL**: the "raw" arguments, whose text the client inserts as it is, are not told apart.
 
 use mlua::{Lua, ObjectLike, Value};
 
@@ -15,8 +13,9 @@ const SEX_NONE: usize = 2;
 /// One argument of a text.
 #[derive(Debug, Clone)]
 pub struct Arg {
-    /// The name `$x(name)` finds it by; its position ("1", "2", ...) finds it too.
-    pub key: Option<String>,
+    /// The names `$x(name)` finds it by (`FUN_1400b67e0` adds one: the player in a quest text is both `target` and
+    /// `player`); its position ("1", "2", ...) finds it too.
+    pub keys: Vec<String>,
     pub name: Option<String>,
     pub props: Vec<(String, String)>,
     pub count: i32,
@@ -30,7 +29,7 @@ pub struct Arg {
 
 impl Default for Arg {
     fn default() -> Arg {
-        Arg { key: None, name: None, props: Vec::new(), count: 1, float: 0.0, sex: SEX_NONE, faction: 0, literal: false }
+        Arg { keys: Vec::new(), name: None, props: Vec::new(), count: 1, float: 0.0, sex: SEX_NONE, faction: 0, literal: false }
     }
 }
 
@@ -97,9 +96,11 @@ const KINDS: [(&str, bool); 13] = [
 /// How deep a text may nest; a deeper one is inserted as it is.
 const MAX_DEPTH: usize = 7;
 
-/// Formats `text` with `args`, reading tokens from `tokens`; without it they come out empty.
+/// Formats `text` with `args`, reading tokens from `tokens`; without it they come out empty. The first argument starts
+/// as the current one (`FUN_1400b7480`).
 pub fn format(text: &str, args: &[Arg], tokens: Option<&dyn Tokens>) -> String {
-    Formatter { args, tokens, current: None, numeric: false, depth: 0, out: Out::default() }.nested(text)
+    let current = (!args.is_empty()).then_some(0);
+    Formatter { args, tokens, current, numeric: false, depth: 0, out: Out::default() }.nested(text)
 }
 
 /// [`format`] with positional texts.
@@ -114,8 +115,8 @@ pub fn format_named(text: &str, vars: &[(&str, String)]) -> String {
 
 /// Named texts as arguments; an empty name leaves only the position.
 pub(crate) fn named_args(vars: &[(&str, String)]) -> Vec<Arg> {
-    let key = |k: &str| (!k.is_empty()).then(|| k.to_string());
-    vars.iter().map(|(k, v)| Arg { key: key(k), ..Arg::either(v) }).collect()
+    let keys = |k: &str| if k.is_empty() { Vec::new() } else { vec![k.to_string()] };
+    vars.iter().map(|(k, v)| Arg { keys: keys(k), ..Arg::either(v) }).collect()
 }
 
 /// The text being built, with the flags the next insertion takes.
@@ -156,6 +157,12 @@ impl Out {
     fn insert_literal(&mut self, s: &str) {
         s.chars().for_each(|c| self.push(c));
     }
+}
+
+/// A name as the client shows it on its own, without its `{...}` notes: `"$1n"` of an argument with that name
+/// (`FUN_1404ddaf0`), as `Item:GetName` gives it.
+pub fn plain_name(name: &str) -> String {
+    if name.contains(['{', '$', '\\']) { format("$1n", &[Arg::text(name)], None) } else { name.to_string() }
 }
 
 /// `s` without its `{...}` spans.
@@ -327,7 +334,7 @@ impl Formatter<'_> {
 
     /// The argument called `name`, or at that position.
     fn named(&self, name: &str) -> Option<usize> {
-        let keyed = self.args.iter().position(|a| a.key.as_deref().is_some_and(|k| k.eq_ignore_ascii_case(name)));
+        let keyed = self.args.iter().position(|a| a.keys.iter().any(|k| k.eq_ignore_ascii_case(name)));
         keyed.or_else(|| name.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).filter(|&n| n < self.args.len()))
     }
 
@@ -502,7 +509,7 @@ pub fn lua_args(lua: &Lua, values: &[Value]) -> mlua::Result<Vec<Arg>> {
                             _ => {}
                         },
                         "name" => a.name = text,
-                        "key" => a.key = text,
+                        "key" => a.keys = text.into_iter().collect(),
                         "count" => {
                             let n = lua.coerce_number(v)?.unwrap_or(0.0);
                             (a.count, a.float) = (n as i32, n as f32);
@@ -599,6 +606,23 @@ mod tests {
             format("$1n uses $2n on $3n", &[lit("$1n"), lit("<T Font=\"x\">$2n</T>"), lit("$3n{i:the}")], None);
         assert_eq!(template, "$1n uses <T Font=\"x\">$2n</T> on $3n{i:the}");
         assert_eq!(format("$1n uses $2n", &[Arg::text("Tess"), Arg::text("Zap")], None), "Tess uses Zap");
+    }
+
+    #[test]
+    fn a_name_on_its_own_loses_its_notes() {
+        assert_eq!(plain_name("Outrider's Hand Warmers{p:Outrider's Hand Warmers}"), "Outrider's Hand Warmers");
+        assert_eq!(plain_name("Commander Durek"), "Commander Durek");
+    }
+
+    #[test]
+    fn an_argument_has_several_keys_and_the_first_starts_as_the_current() {
+        let props = vec![("class".to_string(), "Esper".to_string())];
+        let player = Arg { keys: vec!["target".into(), "player".into()], props, ..Arg::text("Tess") };
+        let args = [Arg { keys: vec!["self".into()], ..Arg::text("Durek") }, player];
+        let t = |s| format(s, &args, None);
+        assert_eq!(t("$(player.name) is $i(player.class), $n(target)"), "Tess is an Esper, Tess");
+        assert_eq!(t("$(self.visual=131)Hello, $2n."), "Hello, Tess.");
+        assert_eq!(t("$(name) and $(PLAYER.name)"), "Durek and Tess");
     }
 
     #[test]

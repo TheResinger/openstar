@@ -44,6 +44,8 @@ pub(crate) struct XpTracker {
     pub(crate) state: Experience,
     /// `XpPerLevel.tbl` in row order: (`ID`, `minXpForLevel`).
     pub(crate) levels: Vec<(u32, u32)>,
+    /// `XpPerLevel.abilityPointsPerLevel` by `ID`, which prerequisite type 224 asks (`prerequisite.rs`).
+    pub(crate) ability_points: std::collections::HashMap<u32, u32>,
     /// `world + 0x1b40`: the character's item proficiencies, 0x025E's `+0x98` (`ItemProficiency.bitMask` bits).
     pub(crate) proficiencies: u32,
 }
@@ -84,6 +86,12 @@ impl Units {
     /// Sets the `XpPerLevel.tbl` rows, in row order: (`ID`, `minXpForLevel`).
     pub fn with_xp_levels(self, rows: Vec<(u32, u32)>) -> Units {
         self.xp.borrow_mut().levels = rows;
+        self
+    }
+
+    /// Sets `XpPerLevel.abilityPointsPerLevel` by `ID`.
+    pub fn with_level_ability_points(self, rows: std::collections::HashMap<u32, u32>) -> Units {
+        self.xp.borrow_mut().ability_points = rows;
         self
     }
 

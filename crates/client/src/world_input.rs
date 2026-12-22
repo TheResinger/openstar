@@ -27,6 +27,11 @@ impl WorldInput {
         WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0, context: 0, cursor: None }
     }
 
+    /// The cursor was put at `at`, which is no movement of the mouse.
+    pub fn cursor_put_back(&mut self, at: (f64, f64)) {
+        self.cursor = Some(at);
+    }
+
     /// Milliseconds since the input started, the clock press times are read from.
     pub fn now_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64

@@ -6,10 +6,16 @@
 //! body casts while the legs keep running.
 
 use super::*;
+use openstar_lua::openstar_rules::locomotion::SHEATHE_DELAY_MS;
 use openstar_lua::openstar_rules::spell_visual::{action_class, locomotion_class, BonePriorities};
 
 /// How long a channel takes to fade out when nothing is left on it (`FUN_14046c8e0`, sequence 0).
 const CLEAR_BLEND_MS: f32 = 150.0;
+
+/// `ModelSequence.flag`: the sequence leaves the weapon sheathed, and with 8 as well it is put away at once
+/// (`FUN_140470b80` / `FUN_140471230`, called with `~flag & 1` and `flag & 8`).
+const FLAG_SHEATHED: u32 = 0x1;
+const FLAG_SHEATHE_NOW: u32 = 0x8;
 
 /// A spell effect to play on a unit, its sequences already picked for the unit's weapon.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +38,8 @@ pub struct ActionPlay {
     pub priority: u32,
     /// Picks among a sequence's variants, the same for the whole cast.
     pub seed: u16,
+    /// `ModelSequence.flag` of those of `sequences` that have any.
+    pub flags: Vec<(u16, u32)>,
 }
 
 /// The time of `event` in the first of `sequences` the model of `unit` carries.
@@ -62,6 +70,8 @@ enum Phase {
 struct ActionClip {
     animation: openstar_vfs::m3::Animation,
     class: u32,
+    /// Its `ModelSequence.flag`.
+    flags: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -131,11 +141,25 @@ impl ActionLayer {
     }
 }
 
+/// A channel's sheath bit (unit `+0x142c`, 4 for channel 4 and 0x10 for channel 5): clear while an action that draws
+/// the weapon plays, set again [`SHEATHE_DELAY_MS`] after the channel empties.
+///
+/// **PROVISIONAL**: a unit starts with the bits set. The client starts a player with them clear unless it is
+/// registered sheathed (0x0262 stat 15), which is not kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Sheath {
+    #[default]
+    Set,
+    Clear,
+    ClearUntil(f32),
+}
+
 #[derive(Debug, Clone, Default)]
 struct Channel {
     layers: Vec<ActionLayer>,
     /// The action whose sequence is on it.
     owner: Option<u32>,
+    sheath: Sheath,
 }
 
 /// A figure's action channels and the effects waiting for or playing on them.
@@ -157,6 +181,15 @@ impl Actions {
 
     fn showing(&self) -> bool {
         self.channels.iter().any(|c| !c.layers.is_empty())
+    }
+
+    /// Whether an action holds the unit ready to fight, or did until [`SHEATHE_DELAY_MS`] ago.
+    pub(super) fn ready(&self, now_ms: f32) -> bool {
+        self.channels.iter().any(|c| match c.sheath {
+            Sheath::Set => false,
+            Sheath::Clear => true,
+            Sheath::ClearUntil(until) => now_ms < until,
+        })
     }
 
     /// Ends what `cast` plays until it is stopped. One still waiting for its time never plays.
@@ -197,6 +230,11 @@ impl Actions {
         c.speed = speed;
         let channel = &mut self.channels[action.channel];
         channel.owner = Some(id);
+        channel.sheath = match clip.flags & (FLAG_SHEATHED | FLAG_SHEATHE_NOW) {
+            f if f & FLAG_SHEATHED == 0 => Sheath::Clear,
+            FLAG_SHEATHED if channel.sheath != Sheath::Set => Sheath::ClearUntil(now_ms + SHEATHE_DELAY_MS),
+            _ => Sheath::Set,
+        };
         channel.layers.push(ActionLayer {
             clip: Some((c, clip.class)),
             priority: action.priority,
@@ -239,12 +277,13 @@ impl Actions {
             .map(|a| a.id);
         match under {
             Some(under) => self.enter(under, Phase::Loop, now_ms),
-            None => self.channels[channel].layers.push(ActionLayer {
-                clip: None,
-                priority: 0,
-                since: now_ms,
-                blend_ms: CLEAR_BLEND_MS,
-            }),
+            None => {
+                let channel = &mut self.channels[channel];
+                if channel.sheath != Sheath::Set {
+                    channel.sheath = Sheath::ClearUntil(now_ms + SHEATHE_DELAY_MS);
+                }
+                channel.layers.push(ActionLayer { clip: None, priority: 0, since: now_ms, blend_ms: CLEAR_BLEND_MS });
+            }
         }
     }
 
@@ -368,7 +407,9 @@ impl Animator {
                 log::debug!("unit {}: no sequence {asked} to play", play.unit);
                 return;
             };
-            *clip = Some(ActionClip { animation, class: action_class(animation.region, animation.sequence_id == asked) });
+            let flags = play.flags.iter().find(|f| f.0 == animation.sequence_id).map_or(0, |f| f.1);
+            let class = action_class(animation.region, animation.sequence_id == asked);
+            *clip = Some(ActionClip { animation, class, flags });
         }
         if clips.iter().all(Option::is_none) {
             return;
@@ -462,7 +503,7 @@ mod tests {
         let keys = [(0, 0.0), (1000, 0.0), (1001, 10.0), (2000, 10.0), (2001, 20.0), (2500, 20.0), (2501, 30.0),
             (3000, 30.0), (3001, 40.0), (3200, 40.0), (3201, 50.0), (3600, 50.0)];
         let bone = |id, parent| Bone {
-            id, parent, name_hash: 0, flags: 0, scale: Vec::new(), scale_divisor: Vec::new(),
+            id, parent, name_hash: 0, flags: 0, render_state: 0, scale: Vec::new(), scale_divisor: Vec::new(),
             translation: keys.map(|(t, x)| (t, [x, 0.0, 0.0])).to_vec(),
             rotation: Vec::new(),
             bind: Mat4::IDENTITY.to_cols_array(),
@@ -487,10 +528,17 @@ mod tests {
             layers: vec![Layer { clip: Clip::new(&sequences[0], 0.0, true), since: 0.0, blend_ms: 0.0 }],
             sequences,
             queued: None,
+            legs_class: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],
             priorities: HashMap::new(),
             actions: Actions::default(),
             full_matrices: false,
+            points: HashMap::new(),
+            held: HashMap::new(),
+            held_states: HashMap::new(),
+            spawn: None,
+            render_states: Vec::new().into(),
+            point_states: HashMap::new(),
         }
     }
 
@@ -503,6 +551,7 @@ mod tests {
         ActionPlay {
             unit: 1, cast, sequences: sequences.map(|s| if s == 0 { Vec::new() } else { vec![s] }),
             delay_ms: 0.0, event: None, duration_ms, fit_ms: None, own_channel: true, force: false, priority, seed: 0,
+            flags: Vec::new(),
         }
     }
 
@@ -531,6 +580,47 @@ mod tests {
         assert!((19.0..21.0).contains(&x), "{x}");
         assert_eq!(at(&mut a, 5400.0), [0.0; 3]);
         assert!(a.actions.list.is_empty() && !a.actions.showing());
+    }
+
+    #[test]
+    fn an_action_holds_the_unit_ready_until_two_seconds_after_it() {
+        let mut a = figure();
+        assert!(!a.actions.ready(0.0));
+        a.start_action(&play(5, [BIRTH, LOOP, DEATH], None, 1), 0.0, 0.0, &table());
+        at(&mut a, 0.0);
+        at(&mut a, 600.0);
+        a.actions.stop(5);
+        at(&mut a, 5000.0);
+        // The death ends at 5199.
+        at(&mut a, 5200.0);
+        assert!(a.actions.ready(7199.0));
+        assert!(!a.actions.ready(7200.0));
+        // Another action before then holds on, and the time starts over at its end.
+        a.start_action(&play(6, [SWING, 0, 0], Some(0.0), 1), 0.0, 7000.0, &table());
+        at(&mut a, 7000.0);
+        assert!(a.actions.ready(7300.0));
+        at(&mut a, 7400.0);
+        assert!(a.actions.ready(9399.0) && !a.actions.ready(9400.0));
+    }
+
+    #[test]
+    fn a_sheathed_sequence_does_not_draw() {
+        let flagged = |cast, flag| ActionPlay { flags: vec![(SWING, flag)], ..play(cast, [SWING, 0, 0], Some(0.0), 1) };
+        let mut a = figure();
+        a.start_action(&flagged(5, 1), 0.0, 0.0, &table());
+        at(&mut a, 0.0);
+        assert!(!a.actions.ready(0.0));
+        at(&mut a, 400.0);
+        assert!(!a.actions.ready(400.0));
+        // After one that draws, it starts the time; with 8 the weapon goes at once.
+        a.start_action(&play(6, [0, LOOP, 0], None, 1), 0.0, 1000.0, &table());
+        at(&mut a, 1000.0);
+        a.start_action(&flagged(7, 1), 0.0, 1100.0, &table());
+        at(&mut a, 1100.0);
+        assert!(a.actions.ready(3099.0) && !a.actions.ready(3100.0));
+        a.start_action(&flagged(8, 9), 0.0, 1200.0, &table());
+        at(&mut a, 1200.0);
+        assert!(!a.actions.ready(1200.0));
     }
 
     #[test]

@@ -120,6 +120,7 @@ client_functions:
   - FUN_14068b140
   - FUN_14068b1f0
   - FUN_14068b410
+  - FUN_14068b750
   - FUN_14068b8d0
   - FUN_14068b990
   - FUN_14068ba90
@@ -349,6 +350,10 @@ Lua bindings (`FUN_140684850`, `FUN_140762360`, `FUN_1406b8510`) expose:
 | `22` | `PublicEventType_Raid` | `1` | Redmoon Terror (`PE 705`). |
 
 **PvP Event Helper (`FUN_1405f82a0`, `vt+0x98`):** Returns `true` iff `publicEventTypeEnum` is in `{2, 3, 4, 5, 6, 10}` (`Warplot`, the 4 Battlegrounds, or `Arena`).
+
+**Lua getters `[code]`:** both need a local player (`DAT_140c65898 + 0x78`) and look the event up in the client manager (`FUN_140498a40`), which holds one per row.
+- `PublicEvent:GetEventType()` (`FUN_14068b750`): the type (`vt+0x28`, `0x1405f6df0`), for an event the player has not joined too; `nil` when the lookup fails.
+- `PublicEvent:HasLiveStats()` (`FUN_14068b140`): `false` unless the event is active (`vt+0x68`, `event + 0x18`, set by `0x0112`); then the PvP helper's result, so PvE events never have live stats.
 
 ### 3.2 `PublicEventStatus` & `PublicEventParticipantRemoveReason` `[code][lua]`
 

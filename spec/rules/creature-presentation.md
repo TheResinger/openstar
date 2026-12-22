@@ -317,6 +317,28 @@ Whenever a unit spawns or receives `0x0905`, `FUN_1404674c0` layers `ItemDisplay
    - Each `Visual16` carries `{ 7b slot, 15b item_display_id, 14b item_color_set_id, u32 dye_data }` (`_STRUCTS.md`) `[code]`.
    - **Dye Inheritance Rule (`FUN_1403dbb70` / `FUN_1401dc0d0`)**: a dye word packs three 10-bit `DyeColorRamp.tbl` IDs (`bits 0..9`, `10..19`, `20..29`) plus sign bit `31` (`0x80000000`). When `(int32)dye_data >= 0`, `0x0905` uses the `ItemColorSet.tbl` (`item_color_set_id`) colors directly; when `(int32)dye_data < 0` (bit `31` set), custom dye channels apply and **any zero 10-bit channel (`0x3ff`, `0xffc00`, `0x3ff00000`) inherits its default ramp ID from `item_color_set_id`** `[code][table]`.
 
+**What a creature model's costume loads (`FUN_1401df8f0`, `FUN_1401e6bf0`) `[code][table]`:**
+Every unit's costume is the same object (`0xc80` bytes, `FUN_1401df340`), whose body is the actor description's model:
+`FUN_1401dab50` copies a display's `raceId` and `sex` into it (`+0x0c`, `+0x10`) and clears its `+0x08`. The costume's
+init (vtable `+0x18`, `FUN_1401df8f0`) looks the race up (`FUN_14022d500`, kept at costume `+0x110`) and sets costume
+`+0xb34` when it finds one (or when `+0x08` is negative or 1). With `+0xb34` set the costume builds a skin: its
+composited textures are bound to the body, and `FUN_1401e6bf0` loads each item's `skinnedModel` / `skinnedModelL`
+(`ItemDisplay` `+0x40` / `+0x48`). With it clear (a display with an `assetPath` and `raceId` 0) the composited textures
+are released and no skinned model loads: of the display's items only the object models show (`objectModel` at the item's
+`+0x30`, again at `+0x38` when `objectModelL` is set).
+- `[data]` 438 displays with an `assetPath` carry items. 88 of them name no race (40 `Osun_M`, 34 `Osun_F`, `Dagun`,
+  `Mordechai`, `WitchGiant`, ...), and none of their items has an object or attached model: the Osun's Granok faces and
+  hair are skinned models, so they are not drawn. The ones that name a race are cinematic exports, the hoverboard test
+  models, `LavekaBoss`, `Chua_M`, `Aurin_F` and a few others.
+- `[data]` 11 `Creature2OutfitInfo` rows (7776, 9528, 9649, 9722, 10018, 10019, 10023, 10235, 10329, 10530, 10544) hold
+  an object model, all weapons: slot 20, except 10329's one-handed sword in slot 43. Their outfit groups (8471,
+  10455, 10768, 10848, 11021) go to `Creature2` rows whose display groups pick humanoid displays (no `assetPath`,
+  `raceId` 1, 3 or 12): in the stock data no creature model holds an item from its display or its outfit, and only the
+  server's wire visuals could give one.
+- Openstar draws a creature model's held object models from the display's items, its outfit and the wire visuals, at
+  the sheathed attachment points a humanoid's weapon uses (**PROVISIONAL**, see `crates/client/src/costume.rs`); the
+  skin and skinned items of a creature display that names a race are not built yet.
+
 **Portrait Costume Override (`FUN_1404670b0`) `[code][table]`:**
 If `Creature2.creature2DisplayInfoIdPortraitOverride` (`+0x2b4`, stored at `def + 0x164`) is non-zero, `FUN_1404670b0` constructs a separate portrait-only costume at `unit + 0xcc8` (read by `CostumeWindow` / `TargetFrame` 3D portraits) so giant or non-humanoid bosses frame cleanly in UI portraits without altering their world model `[code][table]`.
 
@@ -488,6 +510,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
 - **Affiliation & Title (`FUN_140652910`, `FUN_140652b00`) `[code][table]`**:
   - `Unit:GetAffiliationName()`: returns wire string `unit + 0x90` ([0x0934 UnitAffiliationUpdate](../protocol/0x0934-UnitAffiliationUpdate.md)) if non-empty, else `Creature2Affiliation.localizedTextIdTitle` (`Creature2.creature2AffiliationId` at `+0x1a4`, plus optional holomark model `def + 0x100`) `[code][table]`.
   - `Unit:GetTitleOrName()`: returns `unit + 0x178` (title) if non-empty, else `unit + 0x10` (`Creature2.localizedTextIdName`) `[code][table]`.
+  - `Creature_GetName(idCreature)` (global, `FUN_14050dfb0`): no unit involved. `lua_tointeger(idCreature)` is looked up in the creature database (`FUN_1404835c0(DAT_140c65918, id)`); without a record (id 0 included) it returns **no values**. Otherwise it returns the record's name text (`+0x08`) formatted through the text builder as `$1n` `[code]` *(what it returns for a record with no name text is `[unproven]`)*.
 
 ### 3.5 The 102-Slot Activation Table (`0x140c48150`), Overhead `.M3` Icons, Rim Highlights & Callouts `[code][table][lua]`
 

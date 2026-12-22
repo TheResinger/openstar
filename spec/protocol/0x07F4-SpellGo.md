@@ -30,7 +30,7 @@ The spell takes effect: lists every unit hit, per-unit applied effects (and `Dam
 | 7 | 8 | u8 | `position_b_count` | number of `SpellPositionB` records (`+0x30`) `[code]` |
 | 8 | position_b_count x struct | SpellPositionB[position_b_count] | `positions_b` | `(telegraph_damage_id, unit_id)`-keyed placement records (`+0x38` -> `cast+0x370`, consumed by `telegraphDamageFlags & 0x4000` in `FUN_140546e60`; see [SpellPositionB](_STRUCTS.md#spellpositionb)) `[code][table]` |
 | 9 | 8 | u8 | `missile_count` | number of `SpellMissileInfo` records (`+0x40`) `[code]` |
-| 10 | missile_count x struct | SpellMissileInfo[missile_count] | `missiles` | `Spell4ClientMissile.tbl` (`castStage == 2`) spawn records (`+0x48`, consumed by `FUN_1405450f0` -> `FUN_1406008c0`; see [SpellMissileInfo](_STRUCTS.md#spellmissileinfo)) `[code][table]` |
+| 10 | missile_count x struct | SpellMissileInfo[missile_count] | `missiles` | `Spell4ClientMissile.tbl` spawn records for the spell's type-0 rows (`+0x48`, consumed by `FUN_1405450f0` -> `FUN_1406008c0`; see [SpellMissileInfo](_STRUCTS.md#spellmissileinfo)) `[code][table]` |
 | 11 | 8 | u8 | `phase` | `0`-based execution phase/pulse index (`+0x50` -> `cast+0x1b0`, stamping `cast+0x198 = clock` and matching `TelegraphDamage.phaseFlags & (1 << (phase + 1))` when `telegraphDamageFlags & 0x2000`; see [telegraphs.md](../rules/telegraphs.md)) `[code][table]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32 bits read with the

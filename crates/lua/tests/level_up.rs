@@ -219,6 +219,50 @@ mod pending {
     }
 }
 
+/// The Level 4 list of a level 3 Esper: its class ability and the action set slot, and none of the "every level" AMP and
+/// tier point unlocks, which level 4 does not grant.
+#[test]
+fn a_levels_unlocks_are_what_it_grants_the_players_class() {
+    use openstar_lua::level_up::SpellUnlock;
+    let slot = LevelUpUnlockRow { id: 30, level: 4, type_id: 23, ..Default::default() };
+    let tier = LevelUpUnlockRow { id: 170, level: u32::MAX, prerequisite: 23556, ..Default::default() };
+    let amp = LevelUpUnlockRow { id: 191, level: u32::MAX, prerequisite: 23592, ..Default::default() };
+    let ability = |id, class, name: &str| {
+        let spell = SpellUnlock { id, class, level: 4, spell4: 1000 + id, name: name.into(), ..Default::default() };
+        spell.unlock("New Class Ability!").unwrap()
+    };
+    let rows = [slot, tier, amp, ability(648, 3, "Concentrated Blade"), ability(614, 4, "Fissure")];
+    let prerequisites = Prerequisites::from([(23556, prerequisite(224, 1, 0)), (23592, prerequisite(225, 1, 0))]);
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_level_up_unlocks(rows.into_iter().map(|r| (r.id, r)).collect())
+            .with_level_ability_points(HashMap::from([(4, 0), (10, 1)]))
+            .with_prerequisites(prerequisites),
+    );
+    units.insert(1, UnitState { class_id: 3, level: 3, ..UnitState::default() });
+    units.set_player(Some(1));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let list = |level: u32| {
+        let code = format!(
+            "require 'GameLib' local s = '' for _, u in ipairs(GameLib.GetUnlocksForLevel({level}, 0, true)) do \
+             s = s .. u.nId .. '@' .. u.nLevel .. ':' .. u.strDescription .. ':' .. u.nExtraData .. ' ' end return s"
+        );
+        rt.eval("t", &code).unwrap()[0].to_string().unwrap()
+    };
+    // Ids go out as signed numbers: a class ability's has the top bit.
+    let id = (648u32 | 0x8000_0000) as i32;
+    assert_eq!(list(4), format!("30@4::0 {id}@4:Concentrated Blade:1648 "));
+    assert_eq!(list(10), "170@-1::0 191@-1::0 ");
+    // And come back as the same unlock.
+    let get = format!("require 'GameLib' local u = GameLib.GetLevelUpUnlock({id}) return u.strHeader, u.nType");
+    assert_eq!(format!("{:?}", rt.eval("t", &get).unwrap()), r#"MultiValue([String("New Class Ability!"), Integer(22)])"#);
+    // Classes past 0x16 and levels past 99 are not unlocks.
+    assert_eq!(SpellUnlock { class: 23, ..Default::default() }.unlock(""), None);
+    assert_eq!(SpellUnlock { level: 100, ..Default::default() }.unlock(""), None);
+}
+
 #[test]
 fn marking_and_resetting_viewed_unlocks() {
     use openstar_lua::level_up::LevelUpState;

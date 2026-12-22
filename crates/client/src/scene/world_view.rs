@@ -10,10 +10,11 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
+use crate::costume::Piece;
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
-const WORLD_NEAR: f32 = 0.25;
+pub(crate) const WORLD_NEAR: f32 = 0.25;
 // The far plane in the world is the view distance (`lod.viewDistance`,
 // `WorldView::view_distance`). **PROVISIONAL**: the client draws `_Low`
 // terrain further, out to `lod.farFogDistance` (1536), and its far plane is
@@ -87,6 +88,8 @@ pub(super) struct WorldView {
     camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
+    /// Left out of the picture: the camera is at its eyes.
+    player_hidden: bool,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
@@ -94,6 +97,9 @@ pub(super) struct WorldView {
     characters: HashMap<String, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<String, Animator>,
+    /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
+    /// display holding the same items shares one set's meshes.
+    held: HashMap<String, HeldSet>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
     /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
@@ -101,6 +107,12 @@ pub(super) struct WorldView {
     events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
+    /// The spell effect models' own meshes, by model path: their index in `meshes` (`None`: failed).
+    effect_models: HashMap<Arc<str>, Option<usize>>,
+    /// Each playing effect's pose of its model's mesh, by play id ([`EffectMeshDraw::id`]).
+    effect_poses: HashMap<u64, EffectPose>,
+    /// Poses of effects gone, freed once no frame in flight can still read them: frames left, pose.
+    retired_effects: Vec<(usize, EffectPose)>,
     /// Terrain and sky meshes replaced or gone, freed once no frame in flight can still draw them: frames left,
     /// mesh. Counted down by [`WorldView::free_retired_meshes`] each frame, so dropping a tile or changing the sky
     /// never waits for the GPU.
@@ -184,6 +196,8 @@ pub struct UnitDraw {
     pub key: String,
     pub world: Mat4,
     pub sequences: Vec<u16>,
+    /// The bone priority class of `sequences` (`locomotion_class` of the motion's own).
+    pub legs_class: u32,
     /// A one-shot to play before them, the first the model carries (empty: none), and whether it plays again
     /// over the loop already playing (a double jump's start).
     pub one_shot: Vec<u16>,
@@ -192,6 +206,56 @@ pub struct UnitDraw {
     pub blend_ms: Option<f32>,
     /// A dead unit's death, the first the model carries: it plays instead and its last frame stays. Empty: alive.
     pub death: Vec<u16>,
+    /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
+    pub held: Option<String>,
+}
+
+/// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
+pub struct EffectMeshDraw {
+    /// Which play it is, the same each frame it lasts.
+    pub id: u64,
+    /// The model's path, the key its mesh is uploaded under once.
+    pub path: Arc<str>,
+    pub fx: Arc<crate::particles::FxModel>,
+    /// Where the model stands.
+    pub world: Mat4,
+    /// Its bones' skinning matrices, blended across its playing sequences as its particles' bones are.
+    pub skin: Vec<Mat4>,
+    /// What each submesh is drawn with from its render state, `None` for one not drawn
+    /// ([`crate::particles::FxModel::submesh_states`]).
+    pub states: Vec<Option<crate::particles::EffectSubmesh>>,
+}
+
+/// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
+struct EffectPose {
+    /// The mesh's index in `WorldView::meshes`.
+    mesh: usize,
+    pool: vk::DescriptorPool,
+    skin: SkinCopy,
+    world: Mat4,
+    matrices: Vec<Mat4>,
+    states: Vec<Option<crate::particles::EffectSubmesh>>,
+}
+
+impl EffectPose {
+    fn destroy(mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        free_buffer(device, allocator, &mut self.skin.buffer);
+        unsafe { device.destroy_descriptor_pool(self.pool, None) };
+    }
+}
+
+/// The item models a creature model holds (`crate::costume::held_pieces`), shared by every unit of its display that
+/// holds the same items: each unit poses them from its own body.
+struct HeldSet {
+    /// The pieces, each held at a point of the creature's model.
+    attachments: Vec<Attachment>,
+    /// Their attachment points by `ItemSlot`, side and `ModelAttachment` id: the creature's bone that holds the item
+    /// and the point's offset from it ([`held_points`]).
+    points: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// Their points' render states, keyed as [`HeldSet::points`] are ([`HeldState`]).
+    states: HashMap<(u16, u8, u16), HeldState>,
+    /// The pool their sets come from, freed with them.
+    pool: vk::DescriptorPool,
 }
 
 /// A skin buffer of a unit's own, and its set 1.
@@ -224,6 +288,24 @@ struct UnitPose {
     death: Vec<u16>,
     /// Whether it was dead when last posed; `None` before the first time (`unit + 0x134c`).
     was_dead: Option<bool>,
+    /// The body's skinning matrices last posed, for its attachment points.
+    skin: Vec<Mat4>,
+    /// The held set ([`HeldSet`]) a creature's `pieces` pose, `None` for none.
+    held: Option<String>,
+    /// The scene time, ms, the unit took the item models it holds (its held set, or its figure's items), from which
+    /// they play their sequence ([`HeldState::state`]): each unit's own, though the models are shared.
+    held_since_ms: f32,
+}
+
+/// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
+fn event_ms(w: &WorldView, character: Option<&Character>, e: &EventDelay, seed: u16, player: Option<u32>) -> Option<f32> {
+    let anim = if Some(e.unit) == player {
+        character?.animator.as_ref()?
+    } else {
+        let key = &w.poses.get(&e.unit)?.key;
+        w.characters.get(key).and_then(|c| c.animator.as_ref()).or_else(|| w.creatures.get(key))?
+    };
+    anim.event_time(&e.sequences, e.event, seed)
 }
 
 /// `Default_Stand`, the idle the world's costumed figures loop.
@@ -258,6 +340,9 @@ fn new_pose(
         one_shot: None,
         death: Vec::new(),
         was_dead: None,
+        skin: Vec::new(),
+        held: None,
+        held_since_ms: 0.0,
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -359,13 +444,18 @@ impl Scene {
             lighting: Mutex::new(lighting),
             camera,
             player: None,
+            player_hidden: false,
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
+            held: HashMap::new(),
             poses: HashMap::new(),
             updated_ms: 0.0,
             events: Vec::new(),
             retired: Vec::new(),
+            effect_models: HashMap::new(),
+            effect_poses: HashMap::new(),
+            retired_effects: Vec::new(),
             retired_meshes: Vec::new(),
             transitions: HashMap::new(),
             bones: None,
@@ -394,8 +484,17 @@ impl Scene {
         for (_, mut c) in w.characters.drain() {
             destroy_character(device, allocator, &mut c);
         }
+        for (_, mut h) in w.held.drain() {
+            for att in &mut h.attachments {
+                att.mesh.destroy(device, allocator);
+            }
+            unsafe { device.destroy_descriptor_pool(h.pool, None) };
+        }
         for pose in w.poses.into_values().chain(w.retired.into_iter().map(|(_, p)| p)) {
             destroy_pose(device, allocator, pose);
+        }
+        for pose in w.effect_poses.into_values().chain(w.retired_effects.into_iter().map(|(_, p)| p)) {
+            pose.destroy(device, allocator);
         }
         let lighting = w.lighting.get_mut().unwrap();
         for buf in [&mut lighting.buffer, &mut lighting.tables] {
@@ -443,12 +542,20 @@ impl Scene {
         }
     }
 
+    /// Leave the shown character out of the picture, for a camera at its eyes.
+    pub fn hide_world_player(&mut self, hidden: bool) {
+        if let Some(w) = &mut self.world {
+            w.player_hidden = hidden;
+        }
+    }
+
     /// The other units to draw this frame (see [`UnitDraw`]). A unit whose
     /// model has not arrived yet is skipped. Each unit gets its own pose of its
     /// figure or creature model, so it plays its own sequences.
     /// `transitions` is `ModelSequenceTransition.tbl` (from, to → transition), read once per world.
     pub fn set_world_units(&mut self, units: Vec<UnitDraw>, transitions: &HashMap<(u16, u16), u16>) {
         let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let Some(w) = &mut self.world else { return };
         if w.transitions.is_empty() && !transitions.is_empty() {
             w.transitions = transitions.clone();
@@ -464,8 +571,16 @@ impl Scene {
         let mut seen = HashSet::new();
         for u in &units {
             seen.insert(u.unit);
-            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key) {
+            // A creature's pose holds the pieces of its held set once that is uploaded; a new set keeps what the unit
+            // was playing.
+            let held = u.held.clone().filter(|k| w.held.contains_key(k));
+            let mut carried = None;
+            let creature = w.creatures.contains_key(&u.key);
+            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key || (creature && p.held != held)) {
                 let old = w.poses.remove(&u.unit).expect("checked");
+                if old.key == u.key {
+                    carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
+                }
                 w.retired.push((FRAMES_IN_FLIGHT + 1, old));
             }
             if !w.poses.contains_key(&u.unit) {
@@ -480,12 +595,25 @@ impl Scene {
                         .collect();
                     new_pose(device, allocator, layout, &u.key, anim, body, &pieces)
                 } else if let Some(anim) = w.creatures.get(&u.key) {
-                    new_pose(device, allocator, layout, &u.key, anim, Some(anim.bones.len()), &[])
+                    let attachments = held.as_ref().and_then(|k| w.held.get(k)).map_or(&[][..], |h| &h.attachments);
+                    let pieces: Vec<Option<usize>> = attachments
+                        .iter()
+                        .map(|att| att.mesh.skin_buffer.is_some().then_some(att.driver.len()))
+                        .collect();
+                    new_pose(device, allocator, layout, &u.key, anim, Some(anim.bones.len()), &pieces).map(|mut p| {
+                        p.held = held;
+                        if let Some((state, was_dead, skin)) = carried {
+                            (p.state, p.was_dead, p.skin) = (state, was_dead, skin);
+                        }
+                        p
+                    })
                 } else {
                     continue;
                 };
                 match pose {
-                    Ok(pose) => {
+                    Ok(mut pose) => {
+                        // A new pose takes its items now: a new unit, a new figure or a new held set.
+                        pose.held_since_ms = now_ms;
                         w.poses.insert(u.unit, pose);
                     }
                     Err(e) => {
@@ -497,6 +625,7 @@ impl Scene {
             if let Some(pose) = w.poses.get_mut(&u.unit) {
                 pose.world = u.world;
                 pose.sequences.clone_from(&u.sequences);
+                pose.state.legs_class = Some(u.legs_class);
                 pose.blend_ms = u.blend_ms;
                 pose.death.clone_from(&u.death);
                 if !u.one_shot.is_empty() {
@@ -510,6 +639,90 @@ impl Scene {
             w.retired.push((FRAMES_IN_FLIGHT + 1, pose));
         }
         w.units = units;
+    }
+
+    /// When `e`'s event falls in its unit's animation, ms, `player` being the shown character; `None` for a unit not
+    /// drawn or an animation without it.
+    pub fn event_delay_ms(&self, e: &EventDelay, seed: u16, player: Option<u32>) -> Option<f32> {
+        event_ms(self.world.as_ref()?, self.character.as_ref(), e, seed, player)
+    }
+
+    /// Whether an action holds `unit` ready to fight, or did until just now (its sheath bits, `FUN_140482370`);
+    /// `player` is the shown character.
+    pub fn unit_ready(&self, unit: u32, player: Option<u32>) -> bool {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        if Some(unit) == player {
+            return self.character.as_ref().and_then(|c| c.animator.as_ref()).is_some_and(|a| a.actions.ready(now_ms));
+        }
+        self.world.as_ref().and_then(|w| w.poses.get(&unit)).is_some_and(|p| p.state.actions.ready(now_ms))
+    }
+
+    /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`
+    /// is the shown character. With an `item` slot (`ItemSlot`) and side, the point of the item model the figure
+    /// holds there ([`Animator::point`]). `None` for a unit not drawn or a model without that point.
+    pub fn unit_attachment(&self, unit: u32, player: Option<u32>, id: u16, item: (u16, u8)) -> Option<Mat4> {
+        let w = self.world.as_ref()?;
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return Some(w.player? * anim.point(&self.character_skin, id, item)?);
+        }
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        if figure.is_none() && item.0 != 0 {
+            // A creature's held item.
+            let &(bone, offset) = w.held.get(pose.held.as_ref()?)?.points.get(&(item.0, item.1, id))?;
+            return Some(pose.world * *pose.skin.get(bone)? * offset);
+        }
+        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+        Some(pose.world * anim.point(&pose.skin, id, item)?)
+    }
+
+    /// The render state of attachment point `id`'s bone on `unit`'s figure or model as it plays now
+    /// ([`Animator::point_state`]); `player` is the shown character. With an `item` slot and side, of the item model
+    /// held there ([`HeldState`]). `None` for a unit not drawn or a point it lacks.
+    pub fn unit_point_state(
+        &self,
+        unit: u32,
+        player: Option<u32>,
+        id: u16,
+        item: (u16, u8),
+    ) -> Option<crate::particles::StateValue> {
+        let w = self.world.as_ref()?;
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let (anim, layers, since_ms) = if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            (anim, &anim.layers, None)
+        } else {
+            let pose = w.poses.get(&unit)?;
+            let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+            if figure.is_none() && item.0 != 0 {
+                // A creature's held item.
+                let anim = w.creatures.get(&pose.key)?;
+                let held = w.held.get(pose.held.as_ref()?)?.states.get(&(item.0, item.1, id))?;
+                let root = anim.point_state(&pose.state.layers, held.anchor, now_ms);
+                let root = root.unwrap_or(crate::particles::StateValue::DEFAULT);
+                return held.state(root, now_ms, Some(pose.held_since_ms));
+            }
+            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers, Some(pose.held_since_ms))
+        };
+        match item.0 {
+            0 => anim.point_state(layers, id, now_ms),
+            _ => anim.held_point_state(layers, item, id, now_ms, since_ms),
+        }
+    }
+
+    /// `unit`'s figure's or model's mesh as last posed, for the particle emitters that spawn on it; `player` is the
+    /// shown character. A character's is its body's. `None` for a unit not drawn.
+    pub fn unit_mesh(&self, unit: u32, player: Option<u32>) -> Option<crate::spell_fx::UnitMesh> {
+        let w = self.world.as_ref()?;
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return anim.spawn_mesh(&self.character_skin, w.player?);
+        }
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+        anim.spawn_mesh(&pose.skin, pose.world)
     }
 
     /// Hand over `ModelBonePriority.tbl` once it is read; until then no unit lies dead.
@@ -552,7 +765,8 @@ impl Scene {
                 }
                 ActionCommand::Play(play) => play,
             };
-            let event_ms = play.event.as_ref().map_or(0.0, |e| w.event_time(character.as_ref(), player, e, play.seed));
+            let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));
+            let event_ms = event_ms.unwrap_or(0.0);
             if Some(play.unit) == player {
                 if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
                     anim.start_action(play, event_ms, now_ms, table);
@@ -711,6 +925,155 @@ impl Scene {
         }
     }
 
+    /// Draw the spell effect models' own meshes `draws` this frame: each model's mesh is uploaded the first time one
+    /// plays (its textures were decoded on the effects' loader thread), and each play poses it with a skin buffer of
+    /// its own, freed once the play is gone and no frame in flight reads it.
+    pub fn set_effect_meshes(&mut self, draws: Vec<EffectMeshDraw>) {
+        for d in &draws {
+            if self.world.as_ref().is_none_or(|w| w.effect_models.contains_key(&d.path)) {
+                continue;
+            }
+            let index = self.upload_effect_model(d);
+            if let Some(w) = &mut self.world {
+                w.effect_models.insert(d.path.clone(), index);
+            }
+        }
+        let (device, allocator, layout) = (&self.device, &self.allocator, self.skin_set_layout);
+        let Some(w) = &mut self.world else { return };
+        for (left, pose) in std::mem::take(&mut w.retired_effects) {
+            if left <= 1 {
+                pose.destroy(device, allocator);
+            } else {
+                w.retired_effects.push((left - 1, pose));
+            }
+        }
+        let mut seen = HashSet::new();
+        for d in draws {
+            let Some(&Some(mesh)) = w.effect_models.get(&d.path) else { continue };
+            seen.insert(d.id);
+            let pose = match w.effect_poses.entry(d.id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let made = create_descriptor_pool(device, 1).and_then(|pool| {
+                        match make_skin_set(device, allocator, pool, layout, &d.skin) {
+                            Ok((buffer, set, stride)) => Ok((pool, SkinCopy { buffer, set, stride })),
+                            Err(e) => {
+                                unsafe { device.destroy_descriptor_pool(pool, None) };
+                                Err(e)
+                            }
+                        }
+                    });
+                    match made {
+                        Ok((pool, skin)) => {
+                            let (world, matrices, states) = (d.world, Vec::new(), Vec::new());
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states })
+                        }
+                        Err(e) => {
+                            log::warn!("world: effect {}: {e}", d.path);
+                            continue;
+                        }
+                    }
+                }
+            };
+            pose.world = d.world;
+            pose.matrices = d.skin;
+            pose.states = d.states;
+        }
+        let gone: Vec<u64> = w.effect_poses.keys().copied().filter(|id| !seen.contains(id)).collect();
+        for id in gone {
+            let pose = w.effect_poses.remove(&id).expect("listed");
+            w.retired_effects.push((FRAMES_IN_FLIGHT + 1, pose));
+        }
+    }
+
+    /// Upload an effect model's own mesh, skinned, with its textures as decoded on the loader thread; its index in
+    /// the world's meshes, `None` when it fails.
+    fn upload_effect_model(&mut self, d: &EffectMeshDraw) -> Option<usize> {
+        let model = d.fx.model();
+        let textures = d.fx.mesh_textures()?;
+        let pool = self.world_pool(sets_needed(model))?;
+        let shared = self.shared_sets();
+        let mesh = build_mesh(
+            &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
+            Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&d.skin), None,
+            LayeredMaterials::All, self.world.as_ref().map(|w| &w.textures),
+        );
+        let w = self.world.as_mut()?;
+        match mesh {
+            Ok(mesh) => {
+                let min = Vec3::from_array(model.aabb_min);
+                let max = Vec3::from_array(model.aabb_max);
+                let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
+                w.meshes.push(PropMesh { mesh, animator: None, center, radius });
+                log::debug!("world: effect model {} uploaded", d.path);
+                Some(w.meshes.len() - 1)
+            }
+            Err(e) => {
+                log::warn!("world: effect model {}: {e}", d.path);
+                None
+            }
+        }
+    }
+
+    /// Upload the item models `pieces` a creature of model key `model` holds, as the set every unit placed with held
+    /// key `key` poses (see [`Scene::set_world_units`]). Each is held at its attachment point of the creature's model;
+    /// one the model lacks is left out, as a figure's is. Returns `false` while the creature's model is not uploaded
+    /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
+    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &FileSystem) -> bool {
+        let Some(w) = &self.world else { return true };
+        if w.held.contains_key(&key) {
+            return true;
+        }
+        let Some(anim) = w.creatures.get(model) else {
+            if w.models.contains_key(model) {
+                log::debug!("world: held items {key}: model {model} has no skeleton to hold them");
+                return true;
+            }
+            return false;
+        };
+        let pool = match create_descriptor_pool(&self.device, 64) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("world: held items {key}: {e}");
+                return true;
+            }
+        };
+        let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
+        for piece in pieces {
+            let Some(id) = piece.anchor else { continue };
+            let Some(&anchor) = anim.points.get(&id) else {
+                log::debug!("world: held items {key} (slot {}): {model} has no attachment {id}", piece.slot);
+                continue;
+            };
+            let bones = piece.model.bones.len().max(1);
+            let init = anchored_skin(anchor, bones, &body_skin0);
+            match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
+                Ok(mesh) => {
+                    held_points(&mut set.points, (piece.slot, piece.side), &piece.model, anchor);
+                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, id, now_ms);
+                    let driver = vec![None; bones];
+                    set.attachments.push(Attachment { mesh, slot: piece.slot, driver, anchor: Some(anchor) });
+                }
+                Err(e) => log::warn!("world: held items {key} (slot {}): {e}", piece.slot),
+            }
+        }
+        log::debug!("world: held items {key} on {model}: {} pieces", set.attachments.len());
+        match &mut self.world {
+            Some(w) => {
+                w.held.insert(key, set);
+            }
+            None => {
+                for att in &mut set.attachments {
+                    att.mesh.destroy(&self.device, &self.allocator);
+                }
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+            }
+        }
+        true
+    }
+
     /// Show the `WorldSky` read in `sky` (a no-op if it is already shown). The old sky's meshes are retired, so
     /// no wait for the GPU is needed.
     pub fn world_set_sky(&mut self, sky: &crate::world::PreparedSky) {
@@ -835,7 +1198,7 @@ impl WorldView {
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The player's character, culled as on the stage (`Scene::frame`).
-        if let (Some(c), Some(at)) = (character, self.player) {
+        if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
             items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
             for att in &c.attachments {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
@@ -876,6 +1239,13 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
+            // The items it holds, culled with it, from its own pose only.
+            let Some(pose) = pose else { continue };
+            let Some(held) = pose.held.as_ref().and_then(|k| self.held.get(k)) else { continue };
+            for (att, piece) in held.attachments.iter().zip(&pose.pieces) {
+                let Some(piece) = piece else { continue };
+                items.push((&att.mesh, u.world, vk::CullModeFlags::BACK, Some(piece.binding())));
+            }
         }
         // The humanoid units' figures, drawn like the player's.
         for u in &self.units {
@@ -896,17 +1266,43 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
         }
-        let lighting_set = {
+        // The spell effect models' own meshes, each from its play's pose, each submesh drawn with its render state,
+        // whose block goes into set 3 after the skies' matrices. **PROVISIONAL**: not culled, and with no back-face
+        // culling, as for props.
+        let mut effect_items = Vec::new();
+        for pose in self.effect_poses.values() {
+            effect_items.push((items.len(), &pose.states));
+            items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+        }
+        let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
-            let worlds: Vec<Mat4> = items
+            let mut worlds: Vec<Mat4> = items
                 .iter()
                 .map(|&(_, world, _, _)| world)
                 .chain(self.sky.iter().map(|m| m.rotation))
                 .collect();
+            let capacity = lighting.capacity;
+            let submeshes = effect_items
+                .into_iter()
+                .map(|(item, states)| {
+                    let draws = states.iter().map(|s| {
+                        let s = s.as_ref()?;
+                        // A block past the buffer's room is left out (state 0: no added colour, no rim).
+                        let state = if worlds.len() < capacity {
+                            worlds.push(effect_state_block(s));
+                            worlds.len() as u32
+                        } else {
+                            0
+                        };
+                        Some(SubmeshDraw { tint: s.tint, state })
+                    });
+                    (item, draws.collect())
+                })
+                .collect();
             let offset = lighting.write(&self.light, &worlds, slot);
-            (lighting.set, offset)
+            ((lighting.set, offset), submeshes)
         };
-        Frame { camera, items, ground, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
+        Frame { camera, items, ground, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
     }
 
     /// [`Scene::event_time`], `character` being the player's.
@@ -965,7 +1361,10 @@ impl WorldView {
         for (&unit, pose) in &mut self.poses {
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
-                None => (self.creatures.get_mut(&pose.key), &[][..]),
+                None => {
+                    let held = pose.held.as_ref().and_then(|k| self.held.get(k));
+                    (self.creatures.get_mut(&pose.key), held.map_or(&[][..], |h| h.attachments.as_slice()))
+                }
             };
             let Some(anim) = anim else { continue };
             anim.swap_state(&mut pose.state);
@@ -1003,6 +1402,10 @@ impl WorldView {
                     write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
                 }
             }
+            pose.skin = body_skin;
+        }
+        for pose in self.effect_poses.values_mut() {
+            write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);
@@ -1131,6 +1534,7 @@ impl Scene {
                 glow: [0.0; 2],
                 uv_scale: 1.0,
                 two_sided: false,
+                submesh: 0,
                 material_set: sets[combos.iter().position(|c| *c == cell.layers).unwrap_or(0)],
                 layered: false,
             })

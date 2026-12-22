@@ -19,11 +19,12 @@
 //! - Keys and buttons reach it as the game's input actions, through the
 //!   input map's bindings (`openstar_lua::input_dispatch`,
 //!   `spec/rules/key-bindings.md` §6): it polls MoveForward, MoveBackward,
-//!   StrafeLeft / StrafeRight and TurnLeft / TurnRight, drags the camera while
-//!   MouseLook or MouseTurn is down and zooms on CameraIn / CameraOut. The
-//!   speeds, autorun, ToggleWalk and the jump follow the client's movement
-//!   update (`FUN_1403a25c0`, `spec/rules/key-bindings.md` §6.7); the turning
-//!   and the camera are our own (**PROVISIONAL**).
+//!   StrafeLeft / StrafeRight and TurnLeft / TurnRight, turns the figure while
+//!   MouseTurn is down, looks around it while MouseLook is, and zooms on
+//!   CameraIn / CameraOut. The speeds, autorun, ToggleWalk and the jump follow
+//!   the client's movement update (`FUN_1403a25c0`,
+//!   `spec/rules/key-bindings.md` §6.7), the turning and the camera
+//!   `spec/rules/camera.md` (`world_camera.rs`).
 //! - The units' spells, steps and cries sound from where they are ([`crate::unit_sound`]), heard from the camera.
 
 use std::collections::{HashMap, VecDeque};
@@ -40,6 +41,7 @@ use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
+use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities};
@@ -54,6 +56,9 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::UnitDraw;
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
+use openstar_lua::openstar_rules::locomotion::{ready_one_shot, ready_sequence};
+use openstar_lua::openstar_rules::spell_visual::locomotion_class;
+use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -66,16 +71,14 @@ const RUN_SPEED: f32 = 8.0;
 const RUN_BACK_SPEED: f32 = 4.0;
 /// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m). **PROVISIONAL**: the player's own value is not read.
 const JUMP_HEIGHT: f32 = 2.5;
-/// Keyboard turning, radians a second at `player.turningSpeedKeyboard` 1. **PROVISIONAL**: the client's rate is not
-/// traced.
-const TURN_RATE: f32 = std::f32::consts::PI;
-/// Camera drag, radians a pixel at `player.turningSpeedMouse` 1. **PROVISIONAL**: not traced.
-const DRAG_RATE: f32 = 0.005;
 /// `player.moveSpeed`'s walk and its default, run.
 const MOVE_SPEED_WALK: u32 = 0;
 const MOVE_SPEED_RUN: u32 = 2;
-/// The closest the camera zooms in. **PROVISIONAL**: not traced; the farthest is `camera.distanceMax`.
-const CAMERA_DISTANCE_MIN: f32 = 2.0;
+/// The camera's distance and pitch as a world starts (`FUN_1405cfed0`, `0x1405cfcb0`).
+const CAMERA_DISTANCE: f32 = 10.0;
+const CAMERA_PITCH: f32 = -std::f32::consts::FRAC_PI_6;
+/// How far the cursor strays, in pixels, before it is put back where a mouse look took hold of it.
+const CURSOR_LEASH: f64 = 40.0;
 
 // `InputAction.tbl` IDs the world reads.
 const ACTION_MOVE_FORWARD: u32 = 24;
@@ -99,8 +102,6 @@ const ACTION_MOUSE_LOOK: u32 = 47;
 const PLAYER_HALF_WIDTH: f32 = 0.4;
 const PLAYER_HEIGHT: f32 = 1.8;
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
-/// The point the camera orbits, above the player's feet.
-const EYE_HEIGHT: f32 = 1.8;
 /// Time per frame spent uploading prop models once the world is shown; the
 /// loading screen allows more.
 const UPLOAD_BUDGET: Duration = Duration::from_millis(6);
@@ -139,17 +140,7 @@ const FORMULA_STAND_BLEND: u32 = 270;
 /// The Options screen's camera and turning settings, from the console variables.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaySettings {
-    /// `camera.fovY`: the vertical field of view in degrees, 30..120. The client's camera turns it into radians as
-    /// it is made (`0x1405cfcb0`: `fovY * pi * (1/180)` into the camera's `+0x10` / `+0x14`).
-    pub fov_y_deg: f32,
-    /// `camera.distanceMax`: how far the camera zooms out, 8..32.
-    pub distance_max: f32,
-    /// `camera.invertMouse`: dragging up looks up. **PROVISIONAL**: applied to our camera drag.
-    pub invert_mouse: bool,
-    /// `player.turningSpeedKeyboard` (0.2..5) and `player.turningSpeedMouse` (0.1..2.5) scale keyboard turning and
-    /// the camera drag. **PROVISIONAL**: applied to our rates, which are not the client's.
-    pub turn_keyboard: f32,
-    pub turn_mouse: f32,
+    pub camera: CameraSettings,
     /// `player.moveSpeed` (0..2), which ToggleWalk cycles: 0 walks, 1 sprints, 2 runs (`FUN_1403a25c0` picks the
     /// walk gear for 0, `FUN_1403980a0` casts the sprint spell for 1). **PROVISIONAL**: 1 runs; the sprint spell is
     /// not cast.
@@ -159,24 +150,18 @@ pub struct PlaySettings {
 impl Default for PlaySettings {
     /// The client's defaults.
     fn default() -> Self {
-        PlaySettings {
-            fov_y_deg: 50.0,
-            distance_max: 32.0,
-            invert_mouse: false,
-            turn_keyboard: 1.0,
-            turn_mouse: 1.0,
-            move_speed: MOVE_SPEED_RUN,
-        }
+        PlaySettings { camera: CameraSettings::default(), move_speed: MOVE_SPEED_RUN }
     }
 }
 
 impl PlaySettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        const NAMES: [&str; 6] = [
+        const NAMES: [&str; 7] = [
             "camera.fovY",
             "camera.distanceMax",
             "camera.invertMouse",
+            "camera.reorient",
             "player.turningSpeedKeyboard",
             "player.turningSpeedMouse",
             "player.moveSpeed",
@@ -193,11 +178,14 @@ impl PlaySettings {
             _ => default,
         };
         PlaySettings {
-            fov_y_deg: num("camera.fovY", d.fov_y_deg),
-            distance_max: num("camera.distanceMax", d.distance_max),
-            invert_mouse: matches!(cvars.value("camera.invertMouse"), Some(CVar::Bool(true))),
-            turn_keyboard: num("player.turningSpeedKeyboard", d.turn_keyboard),
-            turn_mouse: num("player.turningSpeedMouse", d.turn_mouse),
+            camera: CameraSettings {
+                fov_y_deg: num("camera.fovY", d.camera.fov_y_deg),
+                distance_max: num("camera.distanceMax", d.camera.distance_max),
+                invert_mouse: matches!(cvars.value("camera.invertMouse"), Some(CVar::Bool(true))),
+                reorient: !matches!(cvars.value("camera.reorient"), Some(CVar::Bool(false))),
+                turn_keyboard: num("player.turningSpeedKeyboard", d.camera.turn_keyboard),
+                turn_mouse: num("player.turningSpeedMouse", d.camera.turn_mouse),
+            },
             move_speed: num("player.moveSpeed", d.move_speed as f32) as u32,
         }
     }
@@ -288,6 +276,41 @@ pub(crate) fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16>
     chain
 }
 
+/// Whether `unit`'s legs are ready to fight: in combat, or while `held`, its actions keep the weapon drawn
+/// (`FUN_140482370`; for the stand only a player's do, `FUN_14046e720`).
+///
+/// **PROVISIONAL**: `held` counts for players alone, moving as well: whether a creature is registered sheathed
+/// (0x0262 stat 15) is not kept. A unit twisting toward its target (`+0x1354`) is ready too in the client, not here.
+fn ready(units: Option<&openstar_lua::Units>, unit: u32, held: bool) -> bool {
+    units.and_then(|u| u.get(unit).map(|u| u.in_combat || (held && u.kind == PLAYER))).unwrap_or(false)
+}
+
+/// How a unit's legs play a motion's sequences.
+struct Legs<'a> {
+    ready: bool,
+    weapon: u32,
+    casts: &'a CastAnimations,
+    fallbacks: &'a HashMap<u16, u16>,
+}
+
+impl Legs<'_> {
+    /// What to play for `id`, best first: ready, its combat sequence as the weapon has it, before `id` itself.
+    fn chain(&self, id: u16) -> Vec<u16> {
+        let plain = sequence_chain(self.fallbacks, id);
+        if !self.ready {
+            return plain;
+        }
+        let mut chain = sequence_chain(self.fallbacks, self.casts.by_weapon(ready_sequence(id), self.weapon));
+        chain.extend(plain);
+        chain
+    }
+
+    /// The same for a one-shot, empty for one a ready unit skips.
+    fn one_shot(&self, id: u16) -> Vec<u16> {
+        if self.ready && ready_one_shot(id).is_none() { Vec::new() } else { self.chain(id) }
+    }
+}
+
 /// What a unit whose death is `id` may play, in order: its chain, then `Default_Death`'s (`0x14046ce8e`).
 fn death_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
     let mut chain = sequence_chain(fallbacks, id);
@@ -315,8 +338,8 @@ pub struct WorldSession {
     /// Models read and waiting for their upload, and how many were uploaded.
     models: VecDeque<LoadedModel>,
     models_uploaded: usize,
-    /// Humanoid units' assembled figures waiting for upload, by appearance key.
-    figures: VecDeque<(String, crate::costume::Costume)>,
+    /// Humanoid units' assembled figures and creature units' held items waiting for upload, by key.
+    figures: VecDeque<(String, entities::Assembled)>,
     /// The tiles that must arrive before the loading screen goes.
     spawn_tiles: Vec<TileId>,
     loading: bool,
@@ -328,17 +351,18 @@ pub struct WorldSession {
 
     position: Vec3,
     yaw: f32,
-    cam_yaw: f32,
-    cam_pitch: f32,
-    cam_distance: f32,
+    camera: WorldCamera,
     /// The Options screen's camera and turning settings.
     pub settings: PlaySettings,
     /// `lod.viewDistance`: tiles are streamed within it ([`crate::graphics`]).
     pub view_distance: f32,
     /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
     hold: Vec<u32>,
+    /// MouseTurn or MouseLook is down: the mouse moves the camera, not the cursor.
     dragging: bool,
     cursor: Option<(f64, f64)>,
+    /// Where the cursor was when that began, and stays.
+    cursor_hold: Option<(f64, f64)>,
     /// ToggleAutoRun's flag (`DAT_140c89aa0`): moves forward as MoveForward does.
     autorun: bool,
     /// Jump's flag (world `+0x75d8`): set while the key is down, spent by the jump.
@@ -384,6 +408,10 @@ pub struct WorldSession {
     entities: Entities,
     /// What the units' spells play on them.
     casts: CastAnimations,
+    /// The effect models those spells hold at the units' attachment points.
+    spell_fx: crate::spell_fx::SpellEffects,
+    /// The missiles those spells launch.
+    missiles: crate::spell_missile::SpellMissiles,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// The units' sounds, and this frame's for the sound system.
@@ -394,6 +422,24 @@ pub struct WorldSession {
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
+    /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
+    fx: Option<(crate::particles::FxInstance, f32)>,
+}
+
+/// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
+/// player, that high above its feet (1.5 m by default), to capture them.
+fn world_fx(fs: &Arc<FileSystem>) -> Option<(crate::particles::FxInstance, f32)> {
+    let value = std::env::var("OPENSTAR_WORLD_FX").ok()?;
+    let mut words = value.split_whitespace();
+    let path = words.next()?;
+    let height = words.next().and_then(|h| h.parse().ok()).unwrap_or(1.5);
+    match crate::particles::FxInstance::load(fs, path) {
+        Ok(fx) => Some((fx, height)),
+        Err(e) => {
+            log::warn!("OPENSTAR_WORLD_FX {path}: {e:#}");
+            None
+        }
+    }
 }
 
 /// The player's unit id in an offline world, where no server names one (for `OPENSTAR_WORLD_CAST`).
@@ -406,11 +452,58 @@ impl cast_anim::Stage for WorldStage<'_> {
     fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
         if Some(unit) == self.player { Some(self.place) } else { self.entities.place(unit) }
     }
+    fn ground_normal(&self, at: Vec3) -> Vec3 {
+        terrain_normal(self.areas, at.x, at.z)
+    }
     fn player(&self) -> Option<u32> {
         self.player
     }
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
+    }
+}
+
+/// Terrain height under world `(x, z)` from the loaded tiles.
+fn terrain_height(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Option<f32> {
+    let tile = area::tile_at(x, z)?;
+    areas.get(&tile)?.height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
+}
+
+/// The terrain's normal under world `(x, z)`, from the heights half a metre to each side; straight up where a
+/// height is missing. **PROVISIONAL**: the client keeps the normal its ground query found under the unit (unit
+/// `+0x1740`), which may be a prop's; this is the terrain's alone.
+fn terrain_normal(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Vec3 {
+    const STEP: f32 = 0.5;
+    let h = |dx: f32, dz: f32| terrain_height(areas, x + dx, z + dz);
+    match (h(-STEP, 0.0), h(STEP, 0.0), h(0.0, -STEP), h(0.0, STEP)) {
+        (Some(w), Some(e), Some(n), Some(s)) => Vec3::new(w - e, 2.0 * STEP, n - s).normalize_or(Vec3::Y),
+        _ => Vec3::Y,
+    }
+}
+
+/// The units as the spell effects see them: their points as the scene last posed them.
+struct FxStage<'a> {
+    stage: &'a WorldStage<'a>,
+    scene: &'a crate::scene::Scene,
+}
+
+impl crate::spell_fx::FxUnits for FxStage<'_> {
+    fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id, item)
+    }
+    fn position(&self, unit: u32) -> Option<Vec3> {
+        cast_anim::Stage::place(self.stage, unit).map(|(at, _)| at)
+    }
+    fn reach(&self, unit: u32) -> f32 {
+        // The player's figure is drawn from its race, at its own size.
+        let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
+        other.unwrap_or(crate::telegraph::HIT_RADIUS)
+    }
+    fn mesh(&self, unit: u32) -> Option<crate::spell_fx::UnitMesh> {
+        self.scene.unit_mesh(unit, self.stage.player)
+    }
+    fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<crate::particles::StateValue> {
+        self.scene.unit_point_state(unit, self.stage.player, id, item)
     }
 }
 
@@ -420,6 +513,7 @@ struct WorldStage<'a> {
     player: Option<u32>,
     place: (Vec3, f32),
     fallbacks: &'a HashMap<u16, u16>,
+    areas: &'a HashMap<TileId, Arc<Area>>,
 }
 
 impl WorldSession {
@@ -442,8 +536,8 @@ impl WorldSession {
         let fs_for_tables = fs.clone();
         let now = Instant::now();
         // `OPENSTAR_WORLD_CAMERA=<distance> <pitch radians> [<yaw radians>]`
-        // sets the starting camera orbit, for captures (the yaw turns the
-        // camera from behind the player).
+        // sets the starting camera orbit, for captures (looking down by the
+        // pitch; the yaw turns the camera from behind the player).
         let orbit: Vec<f32> = std::env::var("OPENSTAR_WORLD_CAMERA")
             .unwrap_or_default()
             .split([' ', ','])
@@ -470,14 +564,17 @@ impl WorldSession {
             loading_screen,
             position,
             yaw,
-            cam_yaw: yaw + orbit.get(2).copied().unwrap_or(0.0),
-            cam_pitch: orbit.get(1).copied().unwrap_or(0.3),
-            cam_distance: orbit.first().copied().unwrap_or(8.0),
+            camera: WorldCamera::new(
+                yaw,
+                orbit.get(2).copied().unwrap_or(0.0),
+                orbit.get(1).map_or(CAMERA_PITCH, |down| -down),
+                orbit.first().copied().unwrap_or(CAMERA_DISTANCE),
+            ),
             settings: PlaySettings::default(),
-            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e) holds those
-            // keys from the start, to capture the figure moving: pressed through
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, space and 1..8) holds those
+            // keys once the world is in, to capture the figure moving or casting: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe,
-            // space jump).
+            // space jump, 1..8 the action bar's first slots).
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
@@ -489,11 +586,14 @@ impl WorldSession {
                     'q' => Some(0x10),
                     'e' => Some(0x12),
                     ' ' => Some(0x39),
+                    // The digits' scan codes run 0x02 ('1') to 0x09 ('8').
+                    d @ '1'..='8' => Some(0x02 + (d as u32 - '1' as u32)),
                     _ => None,
                 })
                 .collect(),
             dragging: false,
             cursor: None,
+            cursor_hold: None,
             autorun: false,
             jump: false,
             jumped_at: now,
@@ -521,12 +621,15 @@ impl WorldSession {
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
+            spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
+            missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
             ),
             was_dead: None,
             offline,
+            fx: world_fx(&fs_for_tables),
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -554,23 +657,28 @@ impl WorldSession {
         Some(tile.zone_at(x - area::tile_origin(id.0), z - area::tile_origin(id.1)))
     }
 
-    /// This frame's camera: behind the player, orbiting the eye point.
+    /// This frame's camera, behind the player (`world_camera.rs`).
     pub fn camera(&self) -> CameraPose {
-        let target = self.position + Vec3::Y * EYE_HEIGHT;
-        let (sy, cy) = self.cam_yaw.sin_cos();
-        let (sp, cp) = self.cam_pitch.sin_cos();
-        // Yaw 0 faces −z (`headless::forward`); positive pitch looks down.
-        let forward = Vec3::new(-sy * cp, -sp, -cy * cp);
-        let mut eye = target - forward * self.cam_distance;
-        if let Some(ground) = self.height_at(eye.x, eye.z) {
-            eye.y = eye.y.max(ground + 0.5);
+        self.camera.pose()
+    }
+
+    /// Bring the camera along once the figure has moved.
+    fn follow_with_camera(&mut self, dt: f32) {
+        if self.loading {
+            // Nothing to keep out of yet: start over once the world is there.
+            self.camera.cut();
         }
-        CameraPose {
-            eye,
-            forward: (target - eye).normalize_or(forward),
-            up: Vec3::Y,
-            fov_y: self.settings.fov_y_deg.to_radians(),
-        }
+        let ground = |x: f32, z: f32| self.height_at(x, z);
+        let at = Surroundings {
+            feet: self.position,
+            height: PLAYER_HEIGHT,
+            world: &WorldTriangles { areas: &self.areas, props: &self.collision },
+            ground: &ground,
+            radius: camera_radius(self.settings.camera.fov_y_deg),
+        };
+        let mut camera = self.camera.clone();
+        camera.follow(dt, &self.settings.camera, &at);
+        self.camera = camera;
     }
 
     /// The unit under the cursor (`FUN_1403a1b40`), 0 for none, with its model key: the cursor's ray through the
@@ -645,10 +753,7 @@ impl WorldSession {
 
     /// Terrain height under world `(x, z)` from the loaded tiles.
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
-        let tile = area::tile_at(x, z)?;
-        self.areas
-            .get(&tile)?
-            .height_at(x - area::tile_origin(tile.0), z - area::tile_origin(tile.1))
+        terrain_height(&self.areas, x, z)
     }
 
     /// Take a message for the units' animations, once `units` has applied it: the cast it starts and whether a unit
@@ -660,6 +765,7 @@ impl WorldSession {
             player: self.unit,
             place: (self.position, self.yaw),
             fallbacks: &self.fallbacks,
+            areas: &self.areas,
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
@@ -679,6 +785,8 @@ impl WorldSession {
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
+                self.spell_fx.clear();
+                self.missiles.clear();
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
@@ -709,6 +817,7 @@ impl WorldSession {
         match ev.action {
             ACTION_MOUSE_TURN | ACTION_MOUSE_LOOK => {
                 self.dragging = input.is_action_down(ACTION_MOUSE_TURN) || input.is_action_down(ACTION_MOUSE_LOOK);
+                self.cursor_hold = if self.dragging { self.cursor_hold.or(self.cursor) } else { None };
             }
             // MoveForward and MoveBackward going down stop autorun (`FUN_1404d97a0`, `FUN_1404d9870`); the strafes
             // and turns do not.
@@ -716,16 +825,15 @@ impl WorldSession {
             // Flipped on each dispatch, as the listener does: the action is bound Click, which has no release.
             ACTION_TOGGLE_AUTORUN => self.autorun = !self.autorun,
             ACTION_JUMP => self.jump = ev.down,
-            ACTION_CAMERA_IN if ev.down => self.zoom(1.0),
-            ACTION_CAMERA_OUT if ev.down => self.zoom(-1.0),
+            ACTION_CAMERA_IN if ev.down => self.camera.zoom_in(),
+            ACTION_CAMERA_OUT if ev.down => self.camera.zoom_out(self.settings.camera.distance_max),
             _ => {}
         }
     }
 
-    /// Zoom the camera by `notches` of the wheel (in: positive).
-    fn zoom(&mut self, notches: f32) {
-        self.cam_distance =
-            (self.cam_distance * 0.9f32.powf(notches)).clamp(CAMERA_DISTANCE_MIN, self.settings.distance_max);
+    /// `OPENSTAR_WORLD_HOLD`'s scan codes, once: the caller presses them through the bindings as real keys.
+    pub fn take_held_keys(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.hold)
     }
 
     /// The cursor, for the camera drag. Returns whether the event was used.
@@ -734,16 +842,31 @@ impl WorldSession {
             WindowEvent::CursorMoved { position, .. } => {
                 let now = (position.x, position.y);
                 if let (true, Some(last)) = (self.dragging, self.cursor) {
-                    let rate = DRAG_RATE * self.settings.turn_mouse;
-                    let dy = (now.1 - last.1) as f32 * if self.settings.invert_mouse { -1.0 } else { 1.0 };
-                    self.cam_yaw -= (now.0 - last.0) as f32 * rate;
-                    self.cam_pitch = (self.cam_pitch + dy * rate).clamp(-1.2, 1.4);
+                    self.camera.drag((now.0 - last.0) as f32, (now.1 - last.1) as f32);
                 }
                 self.cursor = Some(now);
                 true
             }
+            // Every key and button is let go with no action going up (`KeyBindings::release_all`).
+            WindowEvent::Focused(false) => {
+                (self.dragging, self.cursor_hold) = (false, None);
+                false
+            }
             _ => false,
         }
+    }
+
+    /// Where the held cursor is to be put back, when a mouse look has taken it off its place, so it never meets the
+    /// screen's edge (the client captures the mouse meanwhile, `FUN_1404d7830`). Follow it with
+    /// [`WorldSession::cursor_put_back`].
+    pub fn cursor_strayed(&self) -> Option<(f64, f64)> {
+        let (hold, now) = (self.cursor_hold?, self.cursor?);
+        ((now.0 - hold.0).hypot(now.1 - hold.1) > CURSOR_LEASH).then_some(hold)
+    }
+
+    /// The cursor is back at `at`: the way there was not the player's.
+    pub fn cursor_put_back(&mut self, at: (f64, f64)) {
+        self.cursor = Some(at);
     }
 
     /// One frame: stream tiles around the player, upload what arrived, walk,
@@ -754,13 +877,6 @@ impl WorldSession {
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
         let was = self.motion;
-        if let (Some(input), false) = (input, self.hold.is_empty()) {
-            for code in std::mem::take(&mut self.hold) {
-                for ev in input.press(openstar_lua::keybinding::DEVICE_KEYBOARD, code, 0, 0, 0) {
-                    self.input_action(&ev, input);
-                }
-            }
-        }
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
@@ -770,27 +886,41 @@ impl WorldSession {
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx);
         drop(stream_span);
+        self.follow_with_camera(dt);
         self.send_movement(net);
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             scene.set_world_player(self.position, self.yaw);
+            scene.hide_world_player(self.camera.first_person());
+            let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
-                let units = self.entities.placements().into_iter().map(|p| UnitDraw {
-                    unit: p.unit,
-                    key: p.key,
-                    world: p.world,
-                    sequences: p.sequences.iter().flat_map(|&id| sequence_chain(&self.fallbacks, id)).collect(),
-                    one_shot: p.one_shot.map(|(id, _)| sequence_chain(&self.fallbacks, id)).unwrap_or_default(),
-                    replay: p.one_shot.is_some_and(|(_, replay)| replay),
-                    blend_ms: p.standing.then_some(self.stand_blend_ms).flatten(),
-                    death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
+                let draws = self.entities.placements().into_iter().map(|p| {
+                    let legs = Legs {
+                        ready: ready(units, p.unit, scene.unit_ready(p.unit, player)),
+                        weapon: self.entities.weapon_class(p.unit),
+                        casts: &self.casts,
+                        fallbacks: &self.fallbacks,
+                    };
+                    UnitDraw {
+                        unit: p.unit,
+                        key: p.key,
+                        world: p.world,
+                        sequences: p.sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
+                        legs_class: p.sequences.first().map_or(1, |&id| locomotion_class(id)),
+                        one_shot: p.one_shot.map(|(id, _)| legs.one_shot(id)).unwrap_or_default(),
+                        replay: p.one_shot.is_some_and(|(_, replay)| replay),
+                        blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
+                        death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
+                        held: p.held,
+                    }
                 });
-                scene.set_world_units(units.collect(), &self.transitions);
+                let draws = draws.collect();
+                scene.set_world_units(draws, &self.transitions);
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
@@ -798,7 +928,13 @@ impl WorldSession {
                     log::info!("world: the player's figure has no strafe sequences; it turns and runs sideways");
                 }
             }
-            let chain = sequence_chain(&self.fallbacks, self.motion.sequence());
+            let legs = Legs {
+                ready: player.is_some_and(|p| scene.unit_ready(p, player) || ready(units, p, false)),
+                weapon: player.map_or(0, |p| self.entities.weapon_class(p)),
+                casts: &self.casts,
+                fallbacks: &self.fallbacks,
+            };
+            let chain = legs.chain(self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
             // starts with Default_JumpStart and lands with Default_JumpLand,
@@ -813,10 +949,19 @@ impl WorldSession {
                 (Motion::Jump, Motion::Run) => Some(SEQ_JUMP_LAND_RUN),
                 _ => None,
             };
-            let blend = (self.motion == Motion::Stand).then_some(self.stand_blend_ms).flatten();
+            let lead_in = match lead_in {
+                Some(id) if legs.ready => {
+                    legs.one_shot(id).into_iter().find(|&id| scene.character_has_sequence(id) == Some(true))
+                }
+                plain => plain,
+            };
+            // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
+            // trade places over their own.
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand).then_some(self.stand_blend_ms).flatten();
             let death = self.entities.player_death();
             if death.is_none() {
-                scene.play_character_sequence(&chain, &self.transitions, lead_in, blend);
+                let class = locomotion_class(self.motion.sequence());
+                scene.play_character_sequence(&chain, &self.transitions, lead_in, blend, class);
                 self.was_dead = Some(false);
             }
             // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
@@ -825,12 +970,12 @@ impl WorldSession {
                 let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
                 scene.replay_character_lead_in(&start, &chain);
             }
-            let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             let stage = WorldStage {
                 entities: &self.entities,
                 player,
                 place: (self.position, self.yaw),
                 fallbacks: &self.fallbacks,
+                areas: &self.areas,
             };
             if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
                 scene.set_world_bones(bones);
@@ -860,6 +1005,25 @@ impl WorldSession {
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
+            let effects = self.casts.take_effects();
+            self.spell_fx.apply(effects, |e, seed| scene.event_delay_ms(e, seed, player));
+            let missiles = self.casts.take_missiles();
+            self.missiles.apply(missiles, |e, seed| scene.event_delay_ms(e, seed, player));
+            if !self.loading {
+                let fx_stage = FxStage { stage: &stage, scene };
+                let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
+                let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
+                particles.extend(flying);
+                meshes.extend(flying_meshes);
+                if let Some((fx, height)) = self.fx.as_mut() {
+                    let at = self.position + Vec3::Y * *height;
+                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                    particles.extend(fx.draws());
+                    meshes.extend(fx.mesh_draw());
+                }
+                scene.set_particles(particles);
+                scene.set_effect_meshes(meshes);
+            }
         }
         self.hear_units(units);
         if self.loading {
@@ -1003,7 +1167,7 @@ impl WorldSession {
         for (key, path, mesh_keys) in self.entities.models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
-        // The humanoid units' figures, assembled once per appearance.
+        // The humanoid units' figures, assembled once per appearance, and the creature units' held items.
         self.figures.extend(self.entities.poll_costumes());
         let budget = if self.loading { LOADING_UPLOAD_BUDGET } else { UPLOAD_BUDGET };
         while start.elapsed() < budget {
@@ -1019,15 +1183,25 @@ impl WorldSession {
             log::debug!("world: uploaded {} in {:.1?}", m.path, t.elapsed());
             self.models_uploaded += 1;
         }
+        // Held items wait for their creature's model, which places them.
+        let mut waiting = Vec::new();
         while start.elapsed() < budget {
-            let Some((key, costume)) = self.figures.pop_front() else { break };
+            let Some((key, assembled)) = self.figures.pop_front() else { break };
             let t = Instant::now();
-            if let Some(scene) = gfx.scene_mut() {
-                let _s = crate::frame_profile::span("stream: figure upload");
-                scene.world_add_character(key.clone(), &costume, &self.fs);
+            let Some(scene) = gfx.scene_mut() else { continue };
+            let _s = crate::frame_profile::span("stream: figure upload");
+            match assembled {
+                entities::Assembled::Figure(costume) => scene.world_add_character(key.clone(), &costume, &self.fs),
+                entities::Assembled::Held { model, pieces } => {
+                    if !scene.world_add_held(key.clone(), &model, &pieces, &self.fs) {
+                        waiting.push((key, entities::Assembled::Held { model, pieces }));
+                        continue;
+                    }
+                }
             }
             log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
         }
+        self.figures.extend(waiting);
         // The sky of the cell the player stands in.
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
@@ -1059,17 +1233,17 @@ impl WorldSession {
     }
 
     /// Walk with the movement actions that are down, relative to the camera,
-    /// on the terrain, and say how the figure moves. TurnLeft / TurnRight
-    /// turn the camera and the figure with it. Moving, it faces away from the
-    /// camera: it runs forward (and diagonally forward), walks backwards, and
+    /// on the terrain, and say how the figure moves. TurnLeft / TurnRight and
+    /// the mouse while MouseTurn is down turn the figure with the camera
+    /// behind it; held together, the keys strafe. Moving, it faces where the
+    /// camera does, but for free look: it runs forward (and diagonally forward), walks backwards, and
     /// strafes sideways, or turns and runs when its model has no strafe
     /// sequences. Its speed ramps to the move on the ground and is carried
     /// through the air.
     /// Autorun moves forward as MoveForward does, and the jump flag jumps
     /// from the ground and once more in the air (`FUN_1403a25c0`).
-    /// **PROVISIONAL**: our motion, not the client's (its turning rate, its
-    /// strafing on a held mouse button, both mouse buttons moving forward
-    /// (world `+0x70ac`) and the held-key timers of §6.6 are not modelled).
+    /// MouseTurn and MouseLook held together move forward (`FUN_1404daac0`).
+    /// **PROVISIONAL**: the held-key timers of §6.6 are not modelled.
     fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
@@ -1077,16 +1251,23 @@ impl WorldSession {
             (self.autorun, self.jump) = (false, false);
         }
         let held = |id: u32| (!dead && input.is_action_down(id)) as i32;
-        let ahead = (held(ACTION_MOVE_FORWARD) | self.autorun as i32) - held(ACTION_MOVE_BACKWARD);
-        let side = held(ACTION_STRAFE_RIGHT) - held(ACTION_STRAFE_LEFT);
-        let turn = held(ACTION_TURN_LEFT) - held(ACTION_TURN_RIGHT);
-        if turn != 0 {
-            self.cam_yaw += turn as f32 * TURN_RATE * self.settings.turn_keyboard * dt;
-            if ahead == 0 && side == 0 {
-                self.yaw = self.cam_yaw;
-            }
+        let (mouse_turn, mouse_look) = (held(ACTION_MOUSE_TURN), held(ACTION_MOUSE_LOOK));
+        let forward = held(ACTION_MOVE_FORWARD) | self.autorun as i32 | (mouse_turn & mouse_look);
+        let ahead = forward - held(ACTION_MOVE_BACKWARD);
+        let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
+        // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
+        let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
+        let steer = Steer {
+            turning: mouse_turn != 0,
+            // The dead only look around (PROVISIONAL).
+            looking: mouse_look != 0 || (dead && self.dragging),
+            keys: if mouse_turn != 0 { 0.0 } else { (left - right) as f32 },
+            moving: ahead != 0 || side != 0,
+        };
+        if self.camera.steer(dt, steer, &self.settings.camera) {
+            self.yaw = self.camera.facing();
         }
-        let (sy, cy) = self.cam_yaw.sin_cos();
+        let (sy, cy) = self.camera.facing().sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
         let right = Vec3::new(cy, 0.0, -sy);
         let dir = (forward * ahead as f32 + right * side as f32).normalize_or_zero();
@@ -1156,12 +1337,6 @@ impl WorldSession {
         let moving = ahead != 0 || side != 0;
         self.move_target = target;
         self.move_input = moving;
-        // Moving, the figure faces the camera, on the ground and in the air: the client sets the unit's facing
-        // to the camera's yaw (camera `+0x34`) whenever it moves (`FUN_1403a25c0`, unless `camera.reorient`), and
-        // runs forward or back along the diagonals and strafes sideways.
-        if moving {
-            self.yaw = self.cam_yaw;
-        }
         if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
             return Motion::Jump;
         }
@@ -1248,6 +1423,13 @@ impl WorldSession {
         list.fill(filled, [0.85, 0.75, 0.3, 1.0], &screen);
         list
     }
+}
+
+/// How far anything solid stays from the camera at this vertical field of view: the distance to the near plane's
+/// corners, as the client sizes its box. **PROVISIONAL**: for a 16:9 window.
+fn camera_radius(fov_y_deg: f32) -> f32 {
+    let half = (fov_y_deg.to_radians() * 0.5).tan();
+    crate::scene::WORLD_NEAR * Vec3::new(half * 16.0 / 9.0, half, 1.0).length()
 }
 
 /// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
@@ -1354,6 +1536,20 @@ fn loading_screen(fs: &FileSystem, path: &str) -> Option<(Arc<str>, f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_unit_falls_back_to_the_plain_sequences() {
+        let casts = CastAnimations::without_tables();
+        let fallbacks = HashMap::from([(7669, 152), (153, 152)]);
+        let legs = |ready| Legs { ready, weapon: 9, casts: &casts, fallbacks: &fallbacks };
+        assert_eq!(legs(false).chain(SEQ_STAND), [150]);
+        assert_eq!(legs(true).chain(SEQ_STAND), [151, 150]);
+        assert_eq!(legs(true).chain(SEQ_RUN), [7669, 152, 152]);
+        // No start into a run from the ready stance, and a combat landing.
+        assert!(legs(true).one_shot(SEQ_RUN_START).is_empty());
+        assert_eq!(legs(false).one_shot(SEQ_RUN_START), [1589]);
+        assert_eq!(legs(true).one_shot(SEQ_JUMP_LAND), [160, 159]);
+    }
 
     #[test]
     fn speeds_follow_the_gear() {

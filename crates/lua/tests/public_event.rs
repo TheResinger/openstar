@@ -82,6 +82,35 @@ fn objectives_are_empty_for_an_event_not_joined() {
 }
 
 #[test]
+fn event_type_of_any_row_and_live_stats_of_joined_pvp_events() {
+    use openstar_lua::public_event::{LuaPublicEvent, PublicEventTables};
+    use openstar_lua::UnitState;
+    // World event, dungeon, Warplot, Sabotage, the first adventure, arena.
+    let types = [(1, 0), (667, 1), (253, 2), (246, 6), (53, 7), (205, 10)];
+    let tables = PublicEventTables { types: types.into(), ..Default::default() };
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_public_event_tables(tables));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    let read = |id: u32| {
+        rt.lua().globals().set("E", LuaPublicEvent(id)).unwrap();
+        format!("{:?}", rt.eval("t", "return E:GetEventType(), E:HasLiveStats()").unwrap())
+    };
+    // No player.
+    assert_eq!(read(253), "MultiValue([Nil, Boolean(false)])");
+    units.insert(1, UnitState::default());
+    units.set_player(Some(1));
+    // Not joined: the type is known, the live stats are not there. No row: no type.
+    assert_eq!(read(253), "MultiValue([Integer(2), Boolean(false)])");
+    assert_eq!(read(9), "MultiValue([Nil, Boolean(false)])");
+    for (id, kind) in types {
+        let join = PublicEventJoin { public_event_id: id as u16, joined_team_id: 1, ..Default::default() };
+        units.apply(&AnyMessage::PublicEventJoin(join));
+        let live = matches!(id, 253 | 246 | 205);
+        assert_eq!(read(id), format!("MultiValue([Integer({kind}), Boolean({live})])"));
+    }
+}
+
+#[test]
 fn map_regions_are_the_hexes_around_the_events_location() {
     use openstar_lua::path_episode::{PathData, WorldLocation};
     use openstar_lua::public_event::{LuaPublicEvent, PublicEventTables};

@@ -12,6 +12,8 @@ The renderer can be checked without anyone looking at the screen:
   grade (`post.rs`), to compare the scene as drawn.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
+  `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses the fake characters (`20:8133`: a two-handed sword, to
+  capture the effects held on a weapon).
   `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
   client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
@@ -59,8 +61,9 @@ The renderer can be checked without anyone looking at the screen:
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`) presses
-  those keys through the bindings from the start, to capture the figure moving.
+  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
+  `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
+  digits, casting from the action bar (with a server).
   An offline world also runs the in-game addons, with no player unit.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures.

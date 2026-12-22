@@ -348,10 +348,15 @@ impl Units {
                     }
                 }
             }
-            // FUN_140005730.
+            // FUN_140005730: `AccountCurrencyChanged` fires in the in-game and the store's environment when the amount
+            // changed. PROVISIONAL: the client fires it from a timer it starts here, which joins several changes.
             AnyMessage::AccountCurrencyUpdate(m) => {
                 if (4..19).contains(&m.currency_type) {
-                    self.wallet.borrow_mut().account[usize::from(m.currency_type)] = m.total;
+                    let slot = usize::from(m.currency_type);
+                    let before = std::mem::replace(&mut self.wallet.borrow_mut().account[slot], m.total);
+                    if before != m.total {
+                        self.fire("AccountCurrencyChanged", vec![]);
+                    }
                 }
             }
             other => return self.apply_items(other),

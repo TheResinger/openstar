@@ -206,6 +206,8 @@ pub struct LuaHost {
     cvars: ConsoleVariables,
     /// The Options screen, built once like the client's (FUN_140042520); `None` without game data.
     options: Option<crate::options_ui::OptionsUi>,
+    /// In game: the store's environment, built and reloaded with the in-game UI.
+    store: Option<crate::store_ui::StoreUi>,
     /// The console variables' settings files in the user folder.
     settings: crate::user_data::SettingsFiles,
 }
@@ -260,6 +262,7 @@ impl LuaHost {
             ingame_items: None,
             cvars,
             options,
+            store: None,
             settings,
         }
     }
@@ -281,6 +284,7 @@ impl LuaHost {
     ) {
         // Drop the previous screen's state before building the next one, the in-game addons saving theirs first.
         self.save_ingame_data();
+        self.store = None;
         self.runtime = None;
         *self.tree.borrow_mut() = WindowTree::new(strata);
         self.screen = screen;
@@ -459,6 +463,8 @@ impl LuaHost {
             log_line("in-game UI: no game data mounted".to_owned());
             return;
         };
+        let (store_fs, store_units, store_info, store_items) =
+            (Arc::clone(&fs), Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
         let sound = Rc::new(RefCell::new(None));
         let slot = Rc::clone(&sound);
         let session = Rc::clone(&info);
@@ -479,6 +485,15 @@ impl LuaHost {
         if let Some(rt) = &self.runtime {
             crate::user_data::restore(rt, &session);
         }
+        self.store = crate::store_ui::StoreUi::new(
+            &store_fs,
+            Rc::clone(&self.res),
+            Rc::clone(&self.cvars),
+            store_units,
+            store_info,
+            store_items,
+            log_line,
+        );
         self.ingame_info = Some(session);
         self.ingame_units = Some(unit_store);
         self.ingame_items = Some(item_data);
@@ -554,6 +569,14 @@ impl LuaHost {
                 }
             }
             tree_event(&mut options.tree.borrow_mut(), self.keys, event, &|_| String::new());
+            return true;
+        }
+        // The open store takes every event too: the client switches the input to its own mode (0xcd).
+        if let Some(store) = self.store.as_ref().filter(|s| s.visible()) {
+            if is_escape_press(event) {
+                store.system_key_down(27);
+            }
+            tree_event(&mut store.tree.borrow_mut(), self.keys, event, &|_| String::new());
             return true;
         }
         // In the world Escape is the game's (`InputAction.tbl` 7, [`LuaHost::escape`]) unless an edit box has the
@@ -650,6 +673,21 @@ impl LuaHost {
             rt.update(dt);
             rt.dispatch_ui_events();
         }
+        // The store, whose requests the in-game UI's calls above queued.
+        if let Some(store) = &self.store {
+            {
+                let mut tree = store.tree.borrow_mut();
+                tree.set_screen_size(width, height);
+                tree.advance(dt);
+                if let Some(((x, y), Some(last))) = self.held_mouse {
+                    if last == now {
+                        tree.mouse_move(x, y);
+                    }
+                }
+            }
+            store.runtime.set_key_mods(self.keys);
+            store.update(dt, self.options.as_ref().is_some_and(|o| o.visible()));
+        }
         // The Options screen: opened by `InvokeOptionsScreen`, its timers and window events, then what it asked.
         let outcome = self.options.as_ref().map(|options| {
             {
@@ -676,6 +714,10 @@ impl LuaHost {
         tree.layout(&res);
         self.draw.clear();
         tree.draw(&mut res, &mut self.draw);
+        // The store over the game while it is open. PROVISIONAL: the client blurs the game behind it.
+        if let Some(store) = self.store.as_ref().filter(|s| s.visible()) {
+            store.tree.borrow_mut().draw(&mut res, &mut self.draw);
+        }
         // The Options screen over the rest while it is open.
         if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
             options.tree.borrow_mut().draw(&mut res, &mut self.draw);
@@ -696,6 +738,9 @@ impl LuaHost {
         }
         if let Some(options) = &self.options {
             options.runtime.end_frame();
+        }
+        if let Some(store) = &self.store {
+            store.runtime.end_frame();
         }
     }
 

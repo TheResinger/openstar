@@ -98,6 +98,8 @@ pub struct ButtonData {
 pub struct EditData {
     /// Caret position in chars.
     pub cursor: usize,
+    /// An edit moved the caret: scroll to it when the text is next measured ([`crate::scroll`]).
+    pub(crate) reveal_caret: bool,
     /// Selection anchor (chars); equal to `cursor` when nothing is selected.
     pub anchor: usize,
     pub password: bool,
@@ -166,6 +168,7 @@ pub struct CashData {
 }
 
 pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
+pub use crate::scroll::ScrollBar;
 pub use crate::slider::SliderData;
 
 #[derive(Debug, Clone)]
@@ -262,6 +265,8 @@ pub struct Window {
     pub cash: Option<CashData>,
     pub grid: Option<GridData>,
     pub slider: Option<SliderData>,
+    /// A `BagWindow`'s cells ([`crate::bag`]).
+    pub bag: Option<crate::bag::BagData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -274,10 +279,15 @@ pub struct Window {
 
     pub vscroll_enabled: bool,
     pub hscroll_enabled: bool,
+    /// The scroll positions, whole pixels ([`WindowTree::scroll_to`]).
     pub vscroll: f32,
     pub hscroll: f32,
-    /// Content size (from `RecalculateContentExtents` / layout).
-    pub content: (f32, f32),
+    /// The scroll bars and their ranges, from the last layout ([`crate::scroll`]).
+    pub vbar: ScrollBar,
+    pub hbar: ScrollBar,
+    /// A scrolled text's size and line height ([`WindowTree::measure_scrolled_text`]).
+    pub(crate) text_size: (f32, f32),
+    pub(crate) text_line: f32,
 
     pub sizing_min: (f32, f32),
     pub sizing_max: (f32, f32),
@@ -361,6 +371,7 @@ impl Window {
             progress: None,
             cash: None,
             grid: None,
+            bag: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -370,7 +381,10 @@ impl Window {
             hscroll_enabled: false,
             vscroll: 0.0,
             hscroll: 0.0,
-            content: (0.0, 0.0),
+            vbar: ScrollBar::default(),
+            hbar: ScrollBar::default(),
+            text_size: (0.0, 0.0),
+            text_line: 0.0,
             sizing_min: (0.0, 0.0),
             sizing_max: (crate::window_move::SIZING_MAX, crate::window_move::SIZING_MAX),
             styles: HashSet::new(),
@@ -527,12 +541,19 @@ pub struct WindowTree {
     pub(crate) drag_actions: Vec<crate::drag::DragAction>,
     /// `QueryBeginDragDrop` was queued for the current left press.
     pub(crate) drag_query_sent: bool,
+    /// The button held on a bag's cell, and what the mouse did to bags' items ([`crate::bag`]).
+    pub(crate) bag_pressed: Option<crate::bag::BagPress>,
+    pub(crate) bag_actions: Vec<crate::bag::BagAction>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
     pub(crate) tab_held: Option<WindowId>,
     /// The window the mouse is moving (the manager's capture `+0xb48`, [`crate::window_move`]).
     pub(crate) moving: Option<crate::window_move::WindowMove>,
+    /// The scroll bar the left button holds, and the one under the mouse (its window, and whether it is the vertical
+    /// one; [`crate::scroll`]).
+    pub(crate) scroll_hold: Option<crate::scroll::ScrollHold>,
+    pub(crate) scroll_hover: Option<(WindowId, bool)>,
     /// The modifier keys held (`mgr+0xb3c`): Shift 1, Ctrl 2, Alt 4.
     pub(crate) meta_keys: u32,
     /// Lay every window out on the next layout (screen size, explicit marks).
@@ -593,9 +614,13 @@ impl WindowTree {
             drag: None,
             drag_actions: Vec::new(),
             drag_query_sent: false,
+            bag_pressed: None,
+            bag_actions: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,
+            scroll_hold: None,
+            scroll_hover: None,
             meta_keys: 0,
             dirty_all: true,
             moved: Vec::new(),
@@ -651,6 +676,7 @@ impl WindowTree {
             self.mark(id);
         }
         self.update_fades();
+        self.scroll_repeat(dt);
     }
 
     /// Move one of `id`'s opacities toward `target` at `|rate|` per second, or jump for 0 (`FUN_1400ca960`,
@@ -713,8 +739,8 @@ impl WindowTree {
         }
     }
 
-    /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and inside its parent
-    /// unless it is `NoClip`.
+    /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and in its parent's client
+    /// rect unless it is `NoClip`.
     fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
         loop {
             let Some(w) = self.get(id) else { return false };
@@ -722,7 +748,12 @@ impl WindowTree {
                 return false;
             }
             match w.parent {
-                Some(p) if !w.no_clip => id = p,
+                Some(p) if !w.no_clip => {
+                    if !self.get(p).is_some_and(|w| w.client.contains(x, y)) {
+                        return false;
+                    }
+                    id = p;
+                }
                 _ => return true,
             }
         }
@@ -767,7 +798,7 @@ impl WindowTree {
     }
 
     /// Mutable access for what layout does not read (opacity).
-    fn get_mut_unlaid(&mut self, id: WindowId) -> Option<&mut Window> {
+    pub(crate) fn get_mut_unlaid(&mut self, id: WindowId) -> Option<&mut Window> {
         let s = self.slots.get_mut(id.index as usize)?;
         (s.generation == id.generation).then_some(s.window.as_mut()).flatten()
     }
@@ -1323,33 +1354,32 @@ impl WindowTree {
     fn layout_subtree(&mut self, id: WindowId, res: &UiResources) {
         let parent = self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p));
         let (rect, client, scroll) = match parent {
-            Some(p) => (p.rect, p.client, (p.hscroll, p.vscroll)),
+            Some(p) => (p.rect, p.client, p.scroll_offset()),
             None => (self.screen, self.screen, (0.0, 0.0)),
         };
         self.layout_window(id, rect, client, scroll, res);
     }
 
-    /// Recompute `id`'s content extent from its shown children, as
-    /// [`Self::layout_window`] does, and clamp its scroll position. Returns
-    /// whether the scroll position moved (its children must be placed again).
+    /// Work out `id`'s scroll ranges from its shown children (`FUN_1400c7600`,
+    /// [`crate::scroll`]) and clamp its scroll positions. Returns whether one
+    /// moved (its children must be placed again).
     fn update_extent(&mut self, id: WindowId) -> bool {
         let Some(w) = self.get(id) else { return false };
-        let (client, scroll) = (w.client, (w.hscroll, w.vscroll));
-        let mut extent: (f32, f32) = (0.0, 0.0);
+        if !(w.vscroll_enabled || w.hscroll_enabled) {
+            return false;
+        }
+        let (rect, scroll) = (w.rect, w.scroll_offset());
+        let mut extent = Rect::default();
         for c in &w.children {
-            if let Some(cw) = self.get(*c).filter(|cw| cw.shown) {
-                extent.0 = extent.0.max(cw.rect.right + scroll.0 - client.left);
-                extent.1 = extent.1.max(cw.rect.bottom + scroll.1 - client.top);
+            if let Some(cw) = self.get(*c).filter(|cw| cw.shown && cw.opacity > 0.0) {
+                let r = cw.rect.translate(scroll.0 - rect.left, scroll.1 - rect.top);
+                extent.left = extent.left.min(r.left);
+                extent.top = extent.top.min(r.top);
+                extent.right = extent.right.max(r.right);
+                extent.bottom = extent.bottom.max(r.bottom);
             }
         }
-        let w = self.slot_mut(id);
-        w.content = grid_extent(w, extent);
-        let max_v = (w.content.1 - client.height()).max(0.0);
-        if w.vscroll > max_v {
-            w.vscroll = max_v;
-            return true;
-        }
-        false
+        self.slot_mut(id).set_scroll_extent(extent)
     }
 
     fn layout_window(
@@ -1398,31 +1428,24 @@ impl WindowTree {
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
         let tab_frame = w.tabs.as_ref().map(|_| crate::tab::tab_frame(w, res));
         let children = w.children.clone();
-        let child_scroll = (w.hscroll, w.vscroll);
+        let child_scroll = w.scroll_offset();
         self.slots[id.index as usize].layout_pass = self.layout_pass;
         let w = self.slot_mut(id);
         w.rect = rect;
+        let client = w.reserve_scroll_bars(res, client);
         w.client = client;
         if let (Some(t), Some(f)) = (w.tabs.as_mut(), tab_frame) {
             t.frame = f;
         }
 
-        let mut extent: (f32, f32) = (0.0, 0.0);
         for c in self.layout_order(Some(id), &children) {
             self.layout_window(c, rect, client, child_scroll, res);
-            if let Some(cw) = self.get(c).filter(|cw| cw.shown) {
-                extent.0 = extent.0.max(cw.rect.right + child_scroll.0 - client.left);
-                extent.1 = extent.1.max(cw.rect.bottom + child_scroll.1 - client.top);
-            }
         }
-        let w = self.slot_mut(id);
-        w.content = grid_extent(w, extent);
-        // Keep the scroll position in range, and place the children again
-        // at the clamped position (the extent does not depend on it).
-        let max_v = (w.content.1 - client.height()).max(0.0);
-        if w.vscroll > max_v {
-            w.vscroll = max_v;
-            let (children, child_scroll) = (w.children.clone(), (w.hscroll, w.vscroll));
+        // Keep the scroll positions in range, and place the children again
+        // at the clamped ones (the extent does not depend on them).
+        if self.update_extent(id) {
+            let w = self.slot_mut(id);
+            let (children, child_scroll) = (w.children.clone(), w.scroll_offset());
             for c in self.layout_order(Some(id), &children) {
                 self.layout_window(c, rect, client, child_scroll, res);
             }
@@ -1507,7 +1530,8 @@ impl WindowTree {
     }
 
     /// Flow the shown children left to right, wrapping rows
-    /// (`ArrangeChildrenTiles`). Returns the total height.
+    /// (`ArrangeChildrenTiles`), scrolled to the top (`FUN_1400cda50`).
+    /// Returns the total height.
     pub fn arrange_tiles(&mut self, id: WindowId, res: &UiResources) -> f32 {
         self.layout(res);
         let Some(w) = self.get(id) else { return 0.0 };
@@ -1533,27 +1557,31 @@ impl WindowTree {
             x += cw;
             row_h = row_h.max(ch);
         }
+        self.scroll_to(id, true, 0);
         self.layout(res);
         y + row_h
     }
 
-    /// Scroll so `child` is inside `id`'s client area (`EnsureChildVisible`).
+    /// `EnsureChildVisible` (`FUN_1400dea00`): a child wholly below what shows
+    /// is brought in at the bottom, one wholly above it at the top; one that
+    /// shows in part stays. A child's place is its place in the window, so with
+    /// a border its offset counts too.
     pub fn ensure_child_visible(&mut self, id: WindowId, child: WindowId, res: &UiResources) {
         self.layout(res);
         let (Some(w), Some(c)) = (self.get(id), self.get(child)) else {
             return;
         };
-        let (client, r, v) = (w.client, c.rect, w.vscroll);
-        let new_v = if r.top < client.top {
-            v - (client.top - r.top)
-        } else if r.bottom > client.bottom {
-            v + (r.bottom - client.bottom)
+        let v = w.scroll_offset().1;
+        let view = if c.relative_to_client { w.client } else { w.rect }.height();
+        let r = c.rect.translate(0.0, v - w.rect.top);
+        let to = if r.top > view + v {
+            r.bottom - view
+        } else if r.bottom < v {
+            r.top.max(0.0)
         } else {
-            v
+            return;
         };
-        if let Some(w) = self.get_mut(id) {
-            w.vscroll = new_v.max(0.0);
-        }
+        self.scroll_to(id, true, to as i32);
         self.layout(res);
     }
 }
@@ -1602,17 +1630,6 @@ pub fn lua_class(xml_class: &str) -> &str {
 /// none and a template, the template's BlankButton; a `Check` button drawn as
 /// a checkbox takes the RadioButton when it has a `RadioGroup`, else the
 /// CheckButton (`DrawAsCheckbox` is the button class's flag bit 0).
-/// A window's content extent, widened to a grid's rows and columns.
-fn grid_extent(w: &Window, children: (f32, f32)) -> (f32, f32) {
-    match &w.grid {
-        Some(g) => {
-            let (gw, gh) = g.extent(w.client);
-            (children.0.max(gw), children.1.max(gh))
-        }
-        None => children,
-    }
-}
-
 /// The template of a top-level window that names none (UI manager `+0xb70`, set at 0x1400e57cb).
 const DEFAULT_TEMPLATE: &str = "Default";
 
@@ -1745,9 +1762,11 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 multi_line: flag("MultiLine"),
                 default_target: flag("DefaultTarget"),
                 cursor: w.text.chars().count(),
+                reveal_caret: false,
                 anchor: w.text.chars().count(),
             });
         }
+        "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();
@@ -1854,9 +1873,9 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                 left_cap: skin("LeftCap", None),
                 right_cap: skin("RightCap", None),
                 middle: skin("Middle", None),
-                thumb: skin("Thumb", tpl.and_then(|t| t.hscroll_thumb.as_ref())),
-                dec_button: skin("DecButton", tpl.and_then(|t| t.hscroll_dec.as_ref())),
-                inc_button: skin("IncButton", tpl.and_then(|t| t.hscroll_inc.as_ref())),
+                thumb: skin("Thumb", tpl.and_then(|t| t.hscroll.thumb.as_ref())),
+                dec_button: skin("DecButton", tpl.and_then(|t| t.hscroll.dec.as_ref())),
+                inc_button: skin("IncButton", tpl.and_then(|t| t.hscroll.inc.as_ref())),
                 ..SliderData::default()
             };
             if let Some(t) = a("Tick") {
@@ -2093,6 +2112,7 @@ mod tests {
         tree.set_screen_size(200.0, 100.0);
         let mut list = Window::new("Window", "List");
         list.anchor_points = [0.0, 0.0, 0.5, 1.0];
+        list.vscroll_enabled = true;
         let list = tree.insert(list, Parent::Default);
         let mut other = Window::new("Window", "Other");
         other.anchor_points = [0.5, 0.0, 1.0, 1.0];
@@ -2112,11 +2132,11 @@ mod tests {
         tree.arrange_vert(list, 0, &res);
         tree.get_mut(list).unwrap().vscroll = 60.0;
         tree.layout(&res);
-        let snapshot = |tree: &WindowTree| -> Vec<(Rect, Rect, (f32, f32), f32)> {
+        let snapshot = |tree: &WindowTree| -> Vec<(Rect, Rect, ScrollBar, f32)> {
             tree.slots
                 .iter()
                 .filter_map(|s| s.window.as_ref())
-                .map(|w| (w.rect, w.client, w.content, w.vscroll))
+                .map(|w| (w.rect, w.client, w.vbar, w.vscroll))
                 .collect()
         };
         // Grow an item, hide another, move a leaf, destroy one: the list's
@@ -2132,8 +2152,8 @@ mod tests {
         tree.mark_dirty();
         tree.layout(&res);
         assert_eq!(incremental, snapshot(&tree));
-        assert_eq!(tree.get(list).unwrap().content, (100.0, 80.0));
-        assert_eq!(tree.get(list).unwrap().vscroll, 0.0);
+        // 160 pixels of items, 80 of them left in a list 100 high.
+        assert_eq!((tree.get(list).unwrap().vbar.range, tree.get(list).unwrap().vscroll), (0, 0.0));
     }
 
     /// FUN_1400cb890: the parent's client rect with `RelativeToClient`, else its whole rect. A window without a

@@ -445,7 +445,7 @@ impl Scene {
     }
 
     /// The scene's colour is written by one rendering pass and blended over by the next.
-    fn wait_for_colour(&self, cb: vk::CommandBuffer) {
+    pub(super) fn wait_for_colour(&self, cb: vk::CommandBuffer) {
         let write = vk::AccessFlags::COLOR_ATTACHMENT_WRITE;
         let barrier = vk::MemoryBarrier::default()
             .src_access_mask(write)
