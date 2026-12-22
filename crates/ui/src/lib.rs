@@ -26,6 +26,7 @@ pub mod fade;
 pub mod font;
 pub mod form;
 pub mod geom;
+pub mod glyph;
 pub mod grid;
 pub mod input;
 pub mod render;
