@@ -10,10 +10,11 @@
 //!   backward (`m_z < 0` and `|m_z| > |m_x|`).
 //! - **The body's turn** (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`, unit `+0x12c8`): moving, the body turns
 //!   from the facing toward the move, or away from it when the move is more than 120° from the facing (a
-//!   backpedal). A model with both strafes (`+0x12e8`) strafes instead when the move is within about 27° of sideways
+//!   backpedal). A model with both strafes (`+0x12e8`) that is ready to fight (`FUN_140482370`: in combat or
+//!   unsheathed) or has its facing held (`+0x1620`) strafes instead when the move is within about 27° of sideways
 //!   (`|ahead| < |right| / 2`, judged in the facing's frame, `+0x138c`), its body turned only by the move's
-//!   deviation from sideways. The gear is then read from the move in the body's frame, so a diagonal runs forward
-//!   with the body turned 45°.
+//!   deviation from sideways. Sheathed and out of combat it does not strafe: the body turns a quarter and runs.
+//!   The gear is then read from the move in the body's frame, so a diagonal runs forward with the body turned 45°.
 //! - **The sequence** (`FUN_14046ecc0`, sheathed and out of combat, state `0x24`): backward gears `154`
 //!   (`Default_WalkBackwards`), walk `153`, run `152`, sprint `282`; idle `150` (`Default_Stand`); strafing,
 //!   `Default_StrafeLeft` / `Right` (`7544` / `7545`).
@@ -31,9 +32,9 @@
 //!
 //! **PROVISIONAL**: the stealth sequences, the other modes (swim, hover, fly) and the mount and
 //! hoverboard scale are not applied; a landing into the walk gear (3) plays no one-shot, the spec naming none;
-//! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 4)` (read from the register
-//! the call at `0x1405b75ef` passes, not traced through every branch); standing, it eases back to the facing (the
-//! held turn of a unit with `+0x12e0` is not modelled), and the ±45° upper-body twist of `+0x12f0` is not applied.
+//! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 32)` (8 swimming, not
+//! applied); standing, it eases back to the facing (the held turn of a unit with `+0x12e0`, which stays turned
+//! until a shuffle turns it back, is not modelled), and the ±45° upper-body twist of `+0x12f0` is not applied.
 
 /// `Default_Stand`, `Default_Run`, `Default_Walk`, `Default_WalkBackwards`, `Default_Sprint`.
 pub const SEQ_STAND: u16 = 150;
@@ -202,7 +203,7 @@ const STILL_SQ: f32 = 1e-6;
 
 /// How far the body turns from the facing (radians, positive to the left) for a move of `m_x` right and `m_z` ahead
 /// in the facing's frame, and whether it strafes (`Some(true)` to the right); `can_strafe` is a model with both
-/// strafes (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`).
+/// strafes on a unit ready to fight or with its facing held (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`).
 pub fn body_turn(m_x: f32, m_z: f32, can_strafe: bool) -> (f32, Option<bool>) {
     use std::f32::consts::{FRAC_PI_2, PI};
     let len_sq = m_x * m_x + m_z * m_z;
@@ -320,7 +321,7 @@ mod tests {
         assert!(near(turn, (2.0f32).atan2(8.0)) && strafe == Some(true), "{turn} {strafe:?}");
         let (turn, strafe) = body_turn(-8.0, 0.0, true);
         assert!(near(turn, 0.0) && strafe == Some(false), "{turn} {strafe:?}");
-        // A model with no strafes faces the move.
+        // A model with no strafes, or a unit not ready to fight, faces the move.
         assert!(near(body_turn(-8.0, 0.0, false).0, PI / 2.0));
         assert_eq!(body_turn(0.0, 0.0, true), (0.0, None));
     }
