@@ -155,8 +155,8 @@ other row numbers agree with the names here.
 `FUN_14046c300(unit, force, quiet)` rebuilds the unit's rows when forced or when `unit + 0x18a8` is set, and fires
 `UnitActivationTypeChanged` (`U`) when the row at `unit + 0x1908` differs from the one before (a 0x48-byte
 compare), unless `quiet`. `FUN_140478fd0` then loads the overhead icon: the creature row's own model
-(`def + 0x100`) if any, else the row's `+0x18`; for rows 51..54, 57, 58 and 62 with flag `+0x0c` it is picked from a
-second list by the quest's difficulty band.
+(`def + 0x100`) if any, else the row's `+0x18`; with flag `+0x0c` it is picked from one of two lists of four models (rows 51..53, 57..59
+and 62 use the second) by the value at `DAT_140c65970 + 8` (0..3), which was not identified.
 
 ## 2. The interact target (`world + 0x6720`)
 

@@ -8,4 +8,4 @@ connect_timeout_ms = 5000
 
 # Game data. When unset, the client mounts the "Patch" folder next to the exe
 # (drop-folder install). Set an absolute path to point at an existing install.
-data_path = ""
+data_path = "D:/Wildstar/Patch"
