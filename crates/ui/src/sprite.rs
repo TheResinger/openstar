@@ -61,6 +61,10 @@ pub struct Frame {
     pub y: [f32; 6],
     /// `Stretchy="1"`: the pieces are scaled into their places; otherwise they repeat ([`piece_source`]).
     pub stretchy: bool,
+    /// `FlipX="1"`: turned over about the horizontal axis, top to bottom ([`flipped`](Frame::flipped)).
+    pub flip_x: bool,
+    /// `FlipY="1"`: mirrored left to right.
+    pub flip_y: bool,
     pub hotspot: (f32, f32),
     /// Seconds.
     pub duration: f32,
@@ -69,6 +73,22 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The piece `d` of a frame drawn into `dst`, with its source `src`, as the frame's flips place it: over the
+    /// other side of `dst`, the source rect's edges swapped (`FUN_140100010`, frame `+0x39` for the rows and `+0x3a`
+    /// for the columns). Which attribute is which is read off the `PrimalMatrix` sheet, the only one that has them: its
+    /// `Connector_SectorTopRight_Active` is the lower right one's picture with `FlipX`, the lower left one's `FlipY`.
+    pub fn flipped(&self, mut d: Rect, mut src: Rect, dst: Rect) -> (Rect, Rect) {
+        if self.flip_x {
+            (d.top, d.bottom) = (dst.top + dst.bottom - d.bottom, dst.top + dst.bottom - d.top);
+            (src.top, src.bottom) = (src.bottom, src.top);
+        }
+        if self.flip_y {
+            (d.left, d.right) = (dst.left + dst.right - d.right, dst.left + dst.right - d.left);
+            (src.left, src.right) = (src.right, src.left);
+        }
+        (d, src)
+    }
+
     /// The frame's colour at a progress of 0 to 1: `(end - start) * progress + start` per channel, which the client
     /// multiplies the tint by (`FUN_140100010`, frame `+0x58` and `+0x5c`).
     pub fn color_at(&self, progress: f32) -> Color {
@@ -452,6 +472,8 @@ impl SpriteLibrary {
                     x: [0.0, 0.0, w, w, w, w],
                     y: [0.0, 0.0, h, h, h, h],
                     stretchy: true,
+                    flip_x: false,
+                    flip_y: false,
                     hotspot: folder.hotspot,
                     duration: 1.0,
                     start_color: Color::WHITE,
@@ -602,6 +624,8 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
         y: coord('y'),
         // Absent on every frame that tiles: the sheets only ever write "1".
         stretchy: node.attribute("Stretchy").is_some_and(|v| v.trim() == "1"),
+        flip_x: node.attribute("FlipX").is_some_and(|v| v.trim() == "1"),
+        flip_y: node.attribute("FlipY").is_some_and(|v| v.trim() == "1"),
         hotspot: (num("HotspotX", 0.0), num("HotspotY", 0.0)),
         duration: num("Duration", 1.0),
         start_color: color("StartColor"),
@@ -647,6 +671,22 @@ mod tests {
         // An unknown sheet falls back to the bare name (FUN_140108e80).
         assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
         assert!(lib.get("PreGame:NoSuchSprite").is_none());
+    }
+
+    #[test]
+    fn flipped_frames_swap_their_pieces_and_edges() {
+        let mut lib = SpriteLibrary::new();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Down"><Frame Texture="a.tex" x0="0" x1="4" x2="10" x3="10" x4="10" x5="10" y0="0" y1="6" y2="6" y3="6" y4="6" y5="6" Stretchy="1" FlipX="1"/></Sprite>
+            <Sprite Name="Left"><Frame Texture="a.tex" x0="0" x1="4" x2="10" x3="10" x4="10" x5="10" y0="0" y1="6" y2="6" y3="6" y4="6" y5="6" Stretchy="1" FlipY="1"/></Sprite>
+        </Sprites>"#;
+        lib.load_sheet("S", sheet, &ColorTable::default()).unwrap();
+        let dst = Rect::new(100.0, 0.0, 120.0, 12.0);
+        let (d, src) = (Rect::new(100.0, 0.0, 104.0, 6.0), Rect::new(0.0, 0.0, 4.0, 6.0));
+        let down = lib.first_frame("S:Down").unwrap().flipped(d, src, dst);
+        assert_eq!(down, (Rect::new(100.0, 6.0, 104.0, 12.0), Rect::new(0.0, 6.0, 4.0, 0.0)));
+        let left = lib.first_frame("S:Left").unwrap().flipped(d, src, dst);
+        assert_eq!(left, (Rect::new(116.0, 0.0, 120.0, 6.0), Rect::new(4.0, 0.0, 0.0, 6.0)));
     }
 
     #[test]

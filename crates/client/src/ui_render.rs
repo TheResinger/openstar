@@ -20,6 +20,7 @@ use anyhow::{anyhow, Result};
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
+use openstar_lua::openstar_ui::draw::Corner;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{DrawList, TexRef};
 use openstar_vfs::FileSystem;
@@ -249,7 +250,7 @@ impl UiRenderer {
         // Build vertices, batching consecutive quads with the same texture.
         let mut verts: Vec<UiVertex> = Vec::with_capacity(list.quads.len() * 6);
         self.draws.clear();
-        for q in &list.quads {
+        for (i, q) in list.quads.iter().enumerate() {
             let (set, w, h, alpha_only) = match &q.tex {
                 TexRef::Glyphs => (atlas_set, aw, ah, true),
                 TexRef::Texture(path) => match self.textures.get(path) {
@@ -272,21 +273,29 @@ impl UiRenderer {
                 tile,
             };
             let first = verts.len() as u32;
-            verts.extend_from_slice(&[
-                v(x0, y0, u0, v0),
-                v(x1, y0, u1, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y0, u0, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y1, u0, v1),
-            ]);
+            if let Some(corners) = list.corners(i) {
+                let at = |c: &Corner| v(c.pos.0, c.pos.1, c.texel.0 / w, c.texel.1 / h);
+                for pair in corners[1..].windows(2) {
+                    verts.extend_from_slice(&[at(&corners[0]), at(&pair[0]), at(&pair[1])]);
+                }
+            } else {
+                verts.extend_from_slice(&[
+                    v(x0, y0, u0, v0),
+                    v(x1, y0, u1, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y0, u0, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y1, u0, v1),
+                ]);
+            }
+            let count = verts.len() as u32 - first;
             match self.draws.last_mut() {
                 Some(d) if d.set == set && d.alpha_only == alpha_only && d.first + d.count == first => {
-                    d.count += 6
+                    d.count += count
                 }
                 _ => self.draws.push(Draw {
                     first,
-                    count: 6,
+                    count,
                     set,
                     alpha_only,
                 }),

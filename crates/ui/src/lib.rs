@@ -13,7 +13,7 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
-//!   [`input`]: events; [`drag`]: drag and drop;
+//!   [`matrix`]: the MatrixWindow class; [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
 pub mod aml;
@@ -28,6 +28,7 @@ pub mod form;
 pub mod geom;
 pub mod grid;
 pub mod input;
+pub mod matrix;
 pub mod render;
 pub mod resources;
 pub mod scroll;
@@ -46,6 +47,7 @@ pub use draw::{DrawList, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
 pub use geom::Rect;
 pub use input::{Key, MouseButton};
+pub use matrix::{MatrixData, MatrixLink, MatrixNode, MatrixPath, MatrixSector};
 pub use resources::{UiFiles, UiResources};
 pub use tooltip::{NavAnchor, TooltipDoc, TooltipType};
 pub use tree::{EventArg, Parent, Transition, UiEvent, Window, WindowId, WindowTree};

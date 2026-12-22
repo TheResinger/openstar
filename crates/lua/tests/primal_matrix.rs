@@ -194,6 +194,78 @@ fn saved_ranks_complete_nodes_and_unlock_their_neighbours() {
     assert_eq!((units.primal_matrix_rank(3), units.primal_matrix_rank(2)), (1, 2));
 }
 
+/// A sector at (0, 1) with its whole ring (ids 1 to 6 clockwise from the top) and a bridge (8) on its upper left node.
+fn sector_tables() -> PrimalMatrixTables {
+    let ring = [(0, 0), (1, 0), (1, 1), (0, 2), (-1, 2), (-1, 1)];
+    let mut nodes: Vec<MatrixNodeRow> =
+        ring.into_iter().zip(1..).map(|(at, id)| node(id, at, u32::from(id == 1), 1, [5000, 0, 0, 0], 10)).collect();
+    nodes.push(MatrixNodeRow { id: 7, position: (0, 1), kind: 1, ..Default::default() });
+    nodes.push(MatrixNodeRow { kind: 2, ..node(8, (-2, 1), 0, 1, [0, 0, 0, 5000], 11) });
+    let none = slot(0, 0, 0.0);
+    let rewards = HashMap::from([(10, [slot(5, 7, 1.5), none, none, none]), (11, [slot(3, 0, 1.0), none, none, none])]);
+    PrimalMatrixTables::new(nodes, rewards)
+}
+
+#[test]
+fn the_graph_joins_bridges_to_rings_and_rings_round_sectors() {
+    let units = Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables());
+    add_player(&units, 1);
+    let (nodes, links, sectors) = units.matrix_graph();
+    assert_eq!(nodes[6].hex, (-2, 1));
+    assert_eq!(nodes[6].icon, "IconSprites:Icon_ItemMisc_PrimalMatrix_AMP");
+    assert_eq!(nodes[0].icon, "", "a stat's node has only its button");
+    assert!(nodes[0].too_dear, "no essence");
+    // The bridge touches only the upper left node.
+    assert_eq!(links.iter().map(|l| (l.from, l.to, l.lit)).collect::<Vec<_>>(), [(5, 6, false)]);
+    assert_eq!((sectors.len(), sectors[0].hex, sectors[0].state), (1, (0, 1), 1), "the starter unlocks its sector");
+    let ends: Vec<_> = sectors[0].paths.iter().map(|p| (p.side, p.from, p.to)).collect();
+    assert_eq!(ends, [(0, 0, 1), (1, 1, 2), (2, 3, 2), (3, 4, 3), (4, 5, 4), (5, 5, 0)]);
+    // Paths and links light up between ranked nodes.
+    units.apply(&ranks(&[1, 2, 6, 8], &[1, 1, 1, 1]));
+    let (_, links, sectors) = units.matrix_graph();
+    assert!(links[0].lit);
+    assert_eq!(sectors[0].paths.iter().map(|p| p.lit).collect::<Vec<_>>(), [true, false, false, false, false, true]);
+    units.apply(&ranks(&[3, 4, 5], &[1, 1, 1]));
+    assert_eq!(units.matrix_graph().2[0].state, 2);
+}
+
+#[test]
+fn a_shown_window_gets_the_graph_and_finds_the_node_under_a_point() {
+    let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
+    add_player(&units, 1);
+    let rt = runtime(&units);
+    rt.exec(
+        "Test",
+        "u.lua",
+        br#"M = W:FindChild('Matrix')
+            M:SetNodeButtonTemplate(3, 1, "Node_Purple_Unlocked")
+            M:HighlightRewardNodes(3, 0)
+            function At(x, y)
+                local h = M:GetMousePointToHexCoord(x, y)
+                local n = M:GetNodeAtHexCoord(h.nX, h.nY)
+                return h.nX, h.nY, n and n.id
+            end"#,
+    )
+    .unwrap();
+    // The window is 200 by 200, its middle hex (0, 0), the starter.
+    assert_eq!(eval(&rt, "M:GetWidth() return At(100, 100)"), "MultiValue([Integer(0), Integer(0), Integer(1)])");
+    assert_eq!(eval(&rt, "return At(196, 155)"), "MultiValue([Integer(1), Integer(0), Integer(2)])");
+    assert_eq!(eval(&rt, "return At(100, 10)"), "MultiValue([Integer(0), Integer(-1), Nil])");
+    rt.update(0.0);
+    let matrix = || {
+        let ui = rt.ui().unwrap();
+        let tree = ui.tree.borrow();
+        let id = tree.shown_matrices()[0];
+        tree.get(id).unwrap().matrix.clone().unwrap()
+    };
+    let m = matrix();
+    assert_eq!((m.nodes.len(), m.links.len(), m.sectors.len()), (7, 1, 1));
+    assert_eq!(m.buttons[3][1], "Node_Purple_Unlocked");
+    assert_eq!(m.highlighted, [6]);
+    rt.exec("Test", "v.lua", b"M:UnhighlightRewardNodes()").unwrap();
+    assert!(matrix().highlighted.is_empty());
+}
+
 #[test]
 fn a_node_s_rewards_follow_the_player_s_class() {
     let mut props = HashMap::new();

@@ -191,6 +191,9 @@ impl WindowTree {
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
+        if let Some(m) = &w.matrix {
+            self.draw_matrix(id, w, m, res, opacity, t, &client_clip, out);
+        }
         if let Some(c) = &w.cash {
             draw_cash(w, c, res, opacity, t, &client_clip, out);
         }
@@ -477,27 +480,28 @@ fn draw_sprite_at(
         }
         return;
     }
-    let (x, y, texture, frame_color, stretchy) = match state.filter(|_| sprite.button.is_some()) {
+    let (f, x, y, frame_color) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
             let f = &sprite.frames[0];
-            (x, y, f.texture.clone(), f.start_color, f.stretchy)
+            (f, x, y, f.start_color)
         }
         None => {
             let Some((f, progress)) = sprite.frame_progress(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.color_at(progress), f.stretchy)
+            (f, f.x, f.y, f.color_at(progress))
         }
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
     for (d, piece) in slice(&x, &y, dst, hollow) {
-        let (src, tile) = piece_source(piece, d, stretchy);
+        let (src, tile) = piece_source(piece, d, f.stretchy);
+        let (d, src) = f.flipped(d, src, dst);
         out.push_clipped(
             Quad {
                 dst: d,
                 src,
                 tile,
-                tex: TexRef::Texture(texture.clone()),
+                tex: TexRef::Texture(f.texture.clone()),
                 color,
             },
             clip,

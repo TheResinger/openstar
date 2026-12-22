@@ -3222,7 +3222,7 @@ fn money_arg(v: &Value) -> Option<crate::money::Money> {
 }
 
 /// A Lua number argument (`FUN_140056c40`, `lua_tonumber`): numbers, and strings that convert.
-fn number_arg(v: &Value) -> Option<f64> {
+pub(crate) fn number_arg(v: &Value) -> Option<f64> {
     match v {
         Value::Integer(i) => Some(*i as f64),
         Value::Number(n) => Some(*n),
@@ -3682,6 +3682,7 @@ fn add_matrix_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     }
     // FUN_1406eb610: the nodes' rewards by `CodeEnumPrimalMatrixRewardType` (`crate::primal_matrix::all_rewards`).
     m.add_method("GetAllRewards", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::all_rewards(lua));
+    crate::primal_matrix::add_graph_methods(m);
     // FUN_1406e9b70: the starter node's table (FUN_1406e9330), nil without one.
     m.add_method("GetStarterNode", |lua, _this, _args: Variadic<Value>| crate::primal_matrix::starter_node(lua));
 }

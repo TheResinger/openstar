@@ -58,7 +58,11 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            let takes = |id, w: &crate::tree::Window| (!w.ignore_mouse || self.bag_takes_mouse(w, x, y)).then_some(id);
+            // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
+            // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
+            let takes = |id, w: &crate::tree::Window| {
+                (!w.ignore_mouse || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
+            };
             if let Some(hit) = self.find_under(id, x, y, true, &takes) {
                 return Some(hit);
             }

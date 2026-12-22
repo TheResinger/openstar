@@ -17,7 +17,7 @@ Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` mo
 
 ## `openstar-ui` (`crates/ui`)
 
-Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout (named anchors: a form edge's `*EdgeControlsAnchor` that siblings' `*AnchorPoint` follow), sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), the SliderBar's value, parts and dragging (`slider`), scroll bars: their strip of the client rect, range, parts and mouse (`scroll`), the Grid's columns, rows, selection and focus (`grid`), the drag in progress and what the mouse does to it (`drag`), the BagWindow's layout, mouse and drawing (`bag`), and a `DrawList` of textured quads (`render`, `draw`). No GPU or I/O: files come through `UiFiles`.
+Retained window tree for the game's UI: form XML (`form`, `template`), anchors and layout (named anchors: a form edge's `*EdgeControlsAnchor` that siblings' `*AnchorPoint` follow), sprites (`sprite`), colours, fonts and glyph atlas (fontdue), AML markup (`aml`), input and window events (`input`), the SliderBar's value, parts and dragging (`slider`), scroll bars: their strip of the client rect, range, parts and mouse (`scroll`), the Grid's columns, rows, selection and focus (`grid`), the drag in progress and what the mouse does to it (`drag`), the BagWindow's layout, mouse and drawing (`bag`), the MatrixWindow's hex graph (`matrix`), and a `DrawList` of textured quads, which can be scaled, moved and turned (`render`, `draw`). No GPU or I/O: files come through `UiFiles`.
 
 ## `openstar-lua` (`crates/lua`)
 
