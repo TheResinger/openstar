@@ -40,7 +40,10 @@ The chain from a physical key to an input action follows the client and uses the
      - the player walks at 3 m/s and runs at 8 m/s, or 4 m/s backwards;
      - ToggleAutoRun (40) runs forward until MoveForward or MoveBackward goes down;
      - ToggleWalk (39) steps `player.moveSpeed` from run to walk to sprint, as game command 6 does (sprint runs, as
-       the sprint spell is not cast yet);
+       the sprint spell is not cast yet). The value is reported to the server (0x063B) after each 0x00F1 and when
+       it changes. That report is what the out-of-combat sprint hangs on: told the default 2, the test server
+       casts a spell on the player that raises the Move Speed Multiplier to 1.5 (seen 2026-12-22), so a run is
+       12 m/s, as it is for a real client's character. The Shift sprint in combat (0x017E) is not built;
      - Jump (36) launches at the speed that peaks at the JumpHeight property (2.5 m) under the controller's gravity
        of 32 m/s², and waits half an air time from the last jump. The figure plays the jump start, loop and land.
      - A second Jump within 1.35 air times of the first jumps again, once: a quarter of the speed still rising plus

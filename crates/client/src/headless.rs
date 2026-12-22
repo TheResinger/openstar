@@ -470,6 +470,9 @@ impl Session {
             }
             NetEvent::InstanceSettings(s) => {
                 self.units.world_settings(&s);
+                // `FUN_1403b67e0`: every 0x00F1 is answered with `player.moveSpeed` (0x063B), which the server's
+                // out-of-combat sprint hangs on.
+                self.net.send(&crate::play::move_speed_option(crate::play::move_speed_cvar(&self.cvars)));
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }

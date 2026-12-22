@@ -410,7 +410,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x03E0` | ServerConsoleCommand | `C2S` | `derived` | [`0x03E0-ServerConsoleCommand.md`](../spec/protocol/0x03E0-ServerConsoleCommand.md) |
 | [x] | `0x0570` | KeyBindingSetRequest | `C2S` | `derived` | [`0x0570-KeyBindingSetRequest.md`](../spec/protocol/0x0570-KeyBindingSetRequest.md) |
 | [x] | `0x0571` | SetCurrentInputKeySet | `C2S` | `derived` | [`0x0571-SetCurrentInputKeySet.md`](../spec/protocol/0x0571-SetCurrentInputKeySet.md) |
-| [ ] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
+| [x] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 
 ## Not yet specified  (0/48 done)
 

@@ -416,6 +416,7 @@ pub struct WorldSession {
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
+    move_speed_sent: MoveSpeedSent,
     /// The other units the server registers, drawn with their creature models.
     entities: Entities,
     /// What the units' spells play on them.
@@ -632,6 +633,7 @@ impl WorldSession {
             body_turn: 0.0,
             ready: false,
             speed_scale: 1.0,
+            move_speed_sent: MoveSpeedSent::NotYet,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
@@ -815,8 +817,12 @@ impl WorldSession {
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
-            NetEvent::InstanceSettings(s) if s.movement_send_interval_ms > 0 => {
-                self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
+            NetEvent::InstanceSettings(s) => {
+                if s.movement_send_interval_ms > 0 {
+                    self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
+                }
+                // `FUN_1403b67e0` answers every 0x00F1 with `player.moveSpeed` (0x063B): the next tick sends it.
+                self.move_speed_sent = MoveSpeedSent::Due;
             }
             NetEvent::MovementControl(m) => {
                 self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
@@ -907,6 +913,20 @@ impl WorldSession {
             let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.prop(PROP_MOVE_SPEED)));
             player.unwrap_or(1.0).max(0.0)
         };
+        // 0x063B ClientOptionValue: `player.moveSpeed` after each 0x00F1 and whenever it changes in the world
+        // (`FUN_1404dafb0`). The server's out-of-combat sprint hangs on it: told 2, the test server casts a spell
+        // on the player that raises `prop[100]` to 1.5 (seen live 2026-12-22), which `walk` scales the speed by.
+        if let Some(net) = net {
+            let due = match self.move_speed_sent {
+                MoveSpeedSent::NotYet => false,
+                MoveSpeedSent::Due => true,
+                MoveSpeedSent::Sent(value) => value != self.settings.move_speed,
+            };
+            if due {
+                net.send(&move_speed_option(self.settings.move_speed));
+                self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
+            }
+        }
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
@@ -1555,6 +1575,28 @@ fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
 /// (`max(vy, min(vy, vy / 4) + launch)`) is not modelled.
 fn double_jump_speed(vy: f32, launch: f32) -> f32 {
     vy.max((0.25 * vy).max(0.0) + launch)
+}
+
+/// Whether the server has been told `player.moveSpeed` (0x063B) since the last 0x00F1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveSpeedSent {
+    /// No 0x00F1 yet: not in a world.
+    NotYet,
+    Due,
+    Sent(u32),
+}
+
+/// 0x063B ClientOptionValue for `player.moveSpeed` at `value` (`spec/protocol/0x063B-ClientOptionValue.md`).
+pub fn move_speed_option(value: u32) -> openstar_protocol::wire::ClientOptionValue {
+    openstar_protocol::wire::ClientOptionValue { option_value: value }
+}
+
+/// `player.moveSpeed` as the console variables have it (2 by default).
+pub fn move_speed_cvar(cvars: &openstar_lua::ConsoleVariables) -> u32 {
+    match cvars.borrow().value("player.moveSpeed") {
+        Some(openstar_lua::CVar::Number(n)) => *n as u32,
+        _ => MOVE_SPEED_RUN,
+    }
 }
 
 /// ToggleWalk (input action 39): game command 6 (`DAT_140c89db0`, activate `FUN_14077ef10`) steps

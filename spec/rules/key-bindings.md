@@ -469,8 +469,24 @@ flags into a move `[code]`:
   (`FUN_1407bb5f0`, not read). The directions' weights (`+0x78fc..+0x7908`) are not ramped in `FUN_1403a25c0`.
   The player's own shown position is the raw one: the easing of `FUN_140783690` is skipped for the controlled
   unit (`+0xd54`, [`locomotion.md`](locomotion.md) §1.1) `[code]`.
-- **Sprint.** `player.moveSpeed` 1 has `FUN_1403980a0` cast the sprint spell (`FUN_1403982a0(world, 0)`), with
-  state 1 while the player rides a unit of kind 7.
+- **Sprint out of combat.** After the gear's speed, `FUN_1403a25c0` multiplies the move by `GameFormula` 1072
+  (`0x430`) `datafloat0` (1.12; 1.1 without the row) on foot, or `datafloat01` (1.07) when the controlled unit's
+  vtable `+0x20` says it is a vehicle, while the unit's `+0x1778` has bit 0 and it is not in combat (`+0x2ac`
+  clear) nor in the three states of `local_40c` / `local_408` / `local_42c` (not read; `local_42c` also picks the
+  gears) `[code][table]`. The gear stays 4, so the run sequence plays: 8 × 1.12 is under the sprint gear's cutoff
+  ([`locomotion.md`](locomotion.md) §4.1). **PROVISIONAL**: nothing in the code writes `+0x1778` directly (two
+  reads, at `0x1403a453d` and `0x1403a45a2`), so what sets bit 0 is not known and Openstar does not apply this
+  factor. The speed a player has out of combat comes from `prop[100]`, which the gear's speed is multiplied by
+  (`FUN_1405b45e0`, unit `+0x8e4`).
+  Bits 1 and 2 of the same field cut the turn rate by 0.25 and 0.5.
+- **Sprint key.** Each frame `FUN_140398360` wants the sprint while a move key or autorun is down
+  (`DAT_140c89aa0`, `FUN_1404daac0`, `FUN_1404dab80`, `FUN_1404dacf0`, `FUN_1404dad90`, `+0x70b8`) and either
+  `+0x6824` is set or `SprintModifier` (action 33) is down. Starting it (`FUN_1403980a0`, `+0x6820` clear): in
+  combat (`+0x2ac`), or in state 3 or 8 of `world + 0x7258`, it casts the spell of `GameFormula` 415 (`0x19f`);
+  out of combat only when `player.moveSpeed` is 1, the spell of `GameFormula` 1227 (`0x4cb`). The row's
+  `dataint0..3` are picked by `FUN_1403982a0`: 1 when `FUN_14047be40`, 2 when `FUN_14039e1a0`, 3 while the player
+  rides a unit of kind 7, else 0. It then sends `0x017E` with 1 and sets `+0x6820`; stopping (`FUN_1403981c0`)
+  cancels that spell or sends `0x017E` with 0 `[code]`. Not built.
 
 ### 6.8 Escape (`FUN_1404d8a90`)
 
