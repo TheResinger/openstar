@@ -117,8 +117,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - shadows, ground clutter and particles;
   - the time of day from the server;
   - swimming;
-  - camera collision;
-  - the client's own camera (ours is a stand-in).
+  - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open
   issues per race ([`docs/CHARACTERS.md`](docs/CHARACTERS.md#render-issues)).
 
@@ -167,7 +166,8 @@ OPENSTAR_WORLD="990 -771.823 -904.2852 -2269.56 2.0" OPENSTAR_FAKE_CHARACTERS=1 
 ```
 
 In the world, the game's default key bindings apply: W/A/S/D move, Space
-jumps, a mouse drag turns the camera and the wheel zooms. F8 opens
+jumps, dragging with the right mouse button turns the character, dragging with the left looks around it, and the
+wheel zooms. F8 opens
 the dev log and F9 opens the Lua profiler.
 
 [`docs/agents/debugging.md`](docs/agents/debugging.md) lists every developer switch:

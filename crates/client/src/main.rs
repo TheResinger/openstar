@@ -41,6 +41,7 @@ mod user_data;
 mod video;
 mod wall_clock;
 mod world;
+mod world_camera;
 mod world_input;
 mod scancode;
 mod telegraph;
@@ -206,6 +207,8 @@ struct App {
     tables_load: ingame_ui::GameTablesLoad,
     /// The window's keys and buttons as the input manager sees them.
     world_input: world_input::WorldInput,
+    /// The cursor is hidden while a mouse look holds it.
+    cursor_hidden: bool,
     /// `OPENSTAR_AUTO_LOGIN=<character index or name>`: log in with
     /// `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` at startup and enter the world
     /// with that character, for captures of the live in-game UI.
@@ -252,6 +255,7 @@ impl App {
             game: None,
             tables_load,
             world_input: world_input::WorldInput::new(),
+            cursor_hidden: false,
             auto_login: None,
             auto_enter: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
@@ -506,6 +510,12 @@ impl App {
         else {
             return;
         };
+
+        let hide_cursor = self.world.as_ref().is_some_and(|s| s.mouse_captured());
+        if hide_cursor != self.cursor_hidden {
+            window.set_cursor_visible(!hide_cursor);
+            self.cursor_hidden = hide_cursor;
+        }
 
         // TEMP(fps-title): FPS in the title bar, refreshed once a second; delete later.
         {
@@ -854,7 +864,9 @@ impl ApplicationHandler for App {
                 // The in-game UI first; the world gets what no window took, and
                 // always the cursor and button releases so a camera drag ends
                 // (key releases are never the UI's, so held keys let go too).
-                let ui_took = self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
+                // While a mouse look holds the cursor, its movement is not the UI's.
+                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. });
+                let ui_took = !held && self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
                 let always = matches!(
                     event,
                     WindowEvent::CursorMoved { .. }
@@ -866,8 +878,17 @@ impl ApplicationHandler for App {
                 // Keys and buttons through the bindings to the game's input actions.
                 if let Some(game) = &self.game {
                     let input = game.units.key_bindings();
+                    if matches!(event, WindowEvent::Focused(false)) {
+                        input.set_mouse_look(false);
+                    }
                     for ev in self.world_input.route(&event, ui_took, input) {
                         world_action(ev, session, game, &mut self.lua, self.world_input.now_ms());
+                    }
+                }
+                if let (Some(at), Some(window)) = (session.cursor_strayed(), self.window.as_ref()) {
+                    if window.set_cursor_position(winit::dpi::PhysicalPosition::new(at.0, at.1)).is_ok() {
+                        session.cursor_put_back(at);
+                        self.world_input.cursor_put_back(at);
                     }
                 }
             }

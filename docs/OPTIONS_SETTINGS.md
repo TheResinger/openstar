@@ -68,14 +68,13 @@ Everything else depends on this layer. What the binary showed, and where it is b
   it into radians as it is made (`0x1405cfcb0`: `fovY * pi / 180`). The default is 50°, where the camera before used
   a guessed 60°.
 - **Zoom.** `camera.distanceMax` is the farthest the camera zooms out.
-- **Mouse.** `camera.invertMouse` inverts the camera drag's vertical direction.
-- **Turning.** `player.turningSpeedKeyboard` and `player.turningSpeedMouse` scale keyboard turning and the camera
-  drag.
+- **Mouse.** `camera.invertMouse` inverts the mouse look's vertical direction.
+- **Turning.** `player.turningSpeedKeyboard` and `player.turningSpeedMouse` scale the turn keys and the mouse look.
+- **Reorient.** `camera.reorient` brings the camera back behind the figure while it moves.
 - **Updates.** They are read as the world starts and again whenever one changes.
-- **PROVISIONAL.** The camera they act on is still our own. Its turn rate, drag rate and closest zoom are not the
-  client's, which are not traced.
-- **Not built.** `camera.shake`, `camera.lean`, `camera.reorient` and the `player.mouseLook*` modes need the
-  client's camera and mouse-look behaviour, which are not traced yet.
+- **The camera.** They act on the client's camera as `spec/rules/camera.md` has it (`world_camera.rs`), read from the
+  binary and not yet compared with the running client.
+- **Not built.** `camera.shake`, `camera.lean` and the `player.mouseLook*` modes.
 
 **Graphics quality (done in part, `crates/client/src/graphics.rs`).**
 - **View distance.** `lod.viewDistance` is how far the world's tiles are streamed and the world's far plane. The
@@ -116,7 +115,7 @@ The rest of the table is still to do:
 |---|---|---|
 | Window and display | `video.fullscreen`, `video.exclusive`, `video.exclusiveDisplayMode`, `video.verticalSync`, `video.framerateMax` | winit's window or fullscreen mode; the swapchain's present mode in `renderer.rs`; a frame limiter; a real resolution list from the monitor's video modes, replacing `display_modes()` |
 | Graphics quality | `lod.viewDistance`, `lod.farFogDistance`, `lod.renderTargetScale`, `lod.textureFilter`, `lod.texLodBias`, `fxaa.enable`, `fxaa.preset`, `ppp.gamma` | the world streaming radius (`world.rs`); fog; render scale; sampler filtering; the post pass (`post.rs`) |
-| Camera | `camera.fovY`, `camera.distanceMax`, `camera.invertMouse`, `camera.shake`, `camera.reorient` | the world camera in `play.rs`, where the field of view is a constant today |
+| Camera | `camera.fovY`, `camera.distanceMax`, `camera.invertMouse`, `camera.shake`, `camera.reorient` | the world camera (`world_camera.rs`) |
 | Movement and mouse look | `player.mouseLookWhile*`, `player.turningSpeedKeyboard`, `player.turningSpeedMouse`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
 Before wiring up each variable, confirm from the binary what its values mean: units, enum values, ranges. Mark
@@ -145,7 +144,7 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    with the real client.
 2. **Window and display.** Done (section 2).
 3. **Camera, movement and mouse look.** Field of view, zoom, mouse inversion and turning speeds are done (section 2).
-   Shake, lean, reorient, the mouse-look modes and the movement options wait on tracing the client's camera and
+   So is reorient. Shake, lean, the mouse-look modes and the movement options wait on tracing the client's camera and
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
    render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
