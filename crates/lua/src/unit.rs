@@ -1606,6 +1606,7 @@ impl UserData for LuaUnit {
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
         crate::item::add_inventory_methods(m);
+        crate::tradeskill::add_satchel_methods(m);
         crate::unit_tooltip::add_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.

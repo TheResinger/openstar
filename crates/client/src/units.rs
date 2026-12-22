@@ -106,6 +106,7 @@ const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
 const TRADESKILL_ACHIEVEMENT_REWARD: &str = "ClientData://DB/TradeskillAchievementReward.tbl";
 const TRADESKILL_MATERIAL: &str = "ClientData://DB/TradeskillMaterial.tbl";
+const TRADESKILL_MATERIAL_CATEGORY: &str = "ClientData://DB/TradeskillMaterialCategory.tbl";
 const TRADESKILL_ADDITIVE: &str = "ClientData://DB/TradeskillAdditive.tbl";
 const TRADESKILL_CATALYST: &str = "ClientData://DB/TradeskillCatalyst.tbl";
 const DATACUBE: &str = "ClientData://DB/Datacube.tbl";
@@ -2321,8 +2322,15 @@ fn tradeskill_defs(fs: &FileSystem, text: &dyn Fn(u32) -> String, out: &mut open
     }
     // TradeskillMaterial.tbl in table order: the supply satchel's materials (`FUN_14059c630`).
     if let Some(t) = table(fs, TRADESKILL_MATERIAL) {
-        if let Some([id, item]) = columns(&t, TRADESKILL_MATERIAL, ["ID", "item2IdStatRevolution"]) {
+        let cols = ["ID", "item2IdStatRevolution", "tradeskillMaterialCategoryId"];
+        if let Some([id, item, category]) = columns(&t, TRADESKILL_MATERIAL, cols) {
             out.materials = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, item))).collect();
+            out.material_categories = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, category))).collect();
+        }
+    }
+    if let Some(t) = table(fs, TRADESKILL_MATERIAL_CATEGORY) {
+        if let Some([id, name]) = columns(&t, TRADESKILL_MATERIAL_CATEGORY, ["ID", "localizedTextIdName"]) {
+            out.material_category_names = (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect();
         }
     }
     if let Some(t) = table(fs, TRADESKILL) {
