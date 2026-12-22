@@ -376,13 +376,11 @@ Decompiling the six spell/ability cleanup helpers called inside in-world `0x00AD
 
 ---
 
-## 8. Sibling draw order: `NewControlDepth` `[lua]`
+## 8. Sibling draw order: `NewControlDepth`
 
-A window draws its children from the head of its child list (`+0x230`) to the tail, each over the ones before it (`FUN_1400cf460`) `[code]`. That list is not always in the form's order where the form gives `NewControlDepth`.
+Which window covers which is in [window-drawing.md](window-drawing.md) §5: a window raises the drawing depth by twice its `NewControlDepth` (`+0x2a0`, which the form loader `FUN_1400f0870` reads from the attribute and clamps at 0 `[code]`), for itself and the siblings after it (`FUN_1400d0a00`).
 
-Two captures of the real client (2026-12-21) bound the rule:
+Two captures of the real client (2026-12-21) agree with it `[capture]`:
 
-- `NonCombatSpellbook.xml` has its `CloseButton` (2) and `Entries` (1) before `MainBG` (no depth; `Metal_Primary_Nav`, one frame sprite over the whole form). The close button and the list's scroll bar show over that frame.
-- `MailForms.xml` has `BGArt_Frame` (1) before `BGArt_Header` and `MailLabel` (no depth). The header and title show over that frame, so the list is **not** all siblings sorted by depth, whichever way. More than a hundred stock sibling pairs put a frame with a depth before content without one.
-
-`[unproven]` The rule itself. Openstar lifts a control with a depth above any later background art of a lower depth (a childless template background that ignores the mouse) and otherwise keeps the form's order. Read the code that loads `NewControlDepth` to settle what the depth does, where the order is made (at load or on insert), whether `ToFront` changes it, and what `NewWindowDepth` does.
+- `NonCombatSpellbook.xml` has its `CloseButton` (2) and `Entries` (1) before `MainBG` (no depth). The close button and the list's scroll bar show over that frame.
+- `MailForms.xml` has `BGArt_Frame` (1) before `BGArt_Header` and `MailLabel` (no depth). The header and title show over that frame: they come after its raise.

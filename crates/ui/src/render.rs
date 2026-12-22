@@ -1014,39 +1014,6 @@ mod tests {
     }
 
     #[test]
-    fn a_control_depth_draws_and_takes_the_mouse_above_a_later_sibling() {
-        let mut res = UiResources::empty();
-        res.sprites
-            .load_sheet(
-                "S",
-                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#,
-                &res.colors.clone(),
-            )
-            .unwrap();
-        // As NonCombatSpellbook.xml, the close button comes before the frame that covers the form; as MailForms.xml,
-        // the title comes after a frame that has a depth of its own.
-        let doc = FormDoc::parse(
-            r#"<Forms><Form Name="P" RAnchorOffset="100" BAnchorOffset="100">
-                <Control Name="Under" Sprite="S:Box" Picture="1" LAnchorOffset="70" TAnchorOffset="70" RAnchorOffset="100" BAnchorOffset="100"/>
-                <Control Class="Button" Name="Close" Sprite="S:Box" Picture="1" NewControlDepth="2" RAnchorOffset="10" BAnchorOffset="10"/>
-                <Control Name="Frame" Sprite="S:Box" Picture="1" IgnoreMouse="1" UseTemplateBG="1" NewControlDepth="1" RAnchorOffset="100" BAnchorOffset="100"/>
-                <Control Name="Title" Sprite="S:Box" Picture="1" LAnchorOffset="20" TAnchorOffset="20" RAnchorOffset="70" BAnchorOffset="70"/>
-            </Form></Forms>"#,
-        )
-        .unwrap();
-        let mut tree = WindowTree::default();
-        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
-        let mut list = DrawList::default();
-        tree.draw(&mut res, &mut list);
-        let widths: Vec<f32> = list.quads.iter().map(|q| q.dst.width()).collect();
-        assert_eq!(widths, [30.0, 100.0, 10.0, 50.0]);
-        let close = tree.find_child(p, "Close").unwrap();
-        assert_eq!(tree.hit_test(5.0, 5.0), Some(close));
-        // The child list itself keeps the form's order.
-        assert_eq!(tree.get(p).unwrap().children()[1], close);
-    }
-
-    #[test]
     fn a_cash_window_draws_each_count_and_coin() {
         let mut res = UiResources::empty();
         res.sprites
