@@ -33,6 +33,9 @@ The renderer can be checked without anyone looking at the screen:
   that character and prints the decoded `ServerChangeWorld`, its World.tbl row
   and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
   that spawn report offline for any position.
+  `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at
+  the origin through its first sequence and prints their live counts and boxes.
+- `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md`; it needs the game data.
 - Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
   average and worst time (world tick, Lua, egui, and the renderer's fence
@@ -61,9 +64,12 @@ The renderer can be checked without anyone looking at the screen:
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
+  character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id>`
+  casts that spell on the player over and over (its animations, missiles and telegraphs only). `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
+  `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and mesh at the player over and over
+  (`height` metres above its feet, 1.5 by default), to capture them.
   An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
   name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
@@ -72,6 +78,8 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
+- `OPENSTAR_MOUSE=<x>,<y>` holds the in-game UI's mouse there (physical pixels), whatever the real one does, to
+  capture a tooltip or a hovered window.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the

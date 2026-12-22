@@ -25,8 +25,14 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `zone_map_marks`: What scripts put on a `ZoneMapWindow`: overlay types, objects, units and regions, and the natives that remove, show, hide, highlight and find them.
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 
-The `Apollo` (with `SetNavTextAnchor`'s anchor), `ApolloTimer`, `ApolloColor`, `CColor`, `Vector3` and `PreGameLib`
-libraries are built here too.
+- `window_methods`: every method name of the window classes (generated): those not built are logged no-ops.
+- `apollo`: the `Apollo` library (with `SetNavTextAnchor`'s anchor) and the `ApolloTimer` class.
+- `color`, `ccolor`, `vector`: `ApolloColor`, `CColor` and `Vector3`.
+- `pregame`: `PreGameLib`.
+- `weasel`: the client's text formatter behind `String_GetWeaselString` (`spec/rules/text-formatter.md`).
+- `spell_tokens`: the game values the formatter's `$(eff=...)` / `$(spell=...)` tokens read.
+- `stored`: Lua values the host keeps between calls, clear of Lua 5.1's stack cap.
+- `stub`: stand-ins for native objects not modelled yet.
 
 ## The unit store
 
@@ -60,9 +66,12 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `character_title`: The player's titles from 0x018B / 0x018A / 0x0189, `CharacterTitle` and the `Game.CharacterTitle` object.
 - `chat`: The chat manager's channels from `ChatChannel.tbl`, the `Game.ChatChannel` class, `ChatSystemLib.GetChannels` / `GetEmotes` and the slash-command routine behind `ChatSystemLib.Command` and `Apollo.ParseInput`.
 - `chat_inbound`: The chat manager's server messages: received lines (0x01C8) with the ignore check and report ids, the echo of the player's own lines (0x01C2), `ChatResult` / `ChatTellFailed` (0x01D3 / 0x01D9), system lines (0x01CA / 0x01C6), and the joinable channels: joined, numbered, left, renamed by zone, flags, actions and member lists (0x01BC / 0x01BF / 0x01DA / 0x01B7 / 0x01B5 / 0x01BB / 0x01C0).
+- `chat_text`: Chat text as the chat manager reads it: the input parse into text and format records, the `arMessageSegments` of `ChatMessage`, and the whitespace split slash commands use.
 - `cluster`: The unit clusters from 0x0262 and `Unit:GetClusterUnits`.
 - `collectibles`: `CollectiblesLib.GetMountList` over the tag-5 spells and the Ability Book, `GetVanityPetList` and `HasPurchasedAllStorePets` over the tag-10 ones, `PetCustomizationLib.CanCustomize`, `GetUnlockedPetFlairByType` and `GetCustomization`, the unlocked pet flair from 0x012E / 0x068D / 0x023B, and the `Game.PetCustomization` and `Game.PetFlair` objects with the 0x07ED flair requests.
 - `combat_floater`: The `CombatFloater` library and the floater requests it queues.
+- `datacube`: The datacube manager and `DatacubeLib`: the faction views of `Datacube.tbl` / `DatacubeVolume.tbl` and the progress from 0x00E0 / 0x00E1 / 0x00E2 (`spec/rules/lore.md` §3).
+- `escape`: The world's Escape (`FUN_1404d8a90`): the focused edit box, escapable windows, the player's cast, the target, then the Options screen (`spec/rules/key-bindings.md` §6.8).
 - `floater`: The text floaters being shown (`FloaterLayer`): their life, key frames, motion, collision and place on the
   screen, written into the UI's draw list. The host gives it the world through `FloaterStage`.
 - `commodity_order`: The `Game.CommodityOrder` object, its tax and count cap, the owned orders from 0x064C and the 0x0093 cancel request.
@@ -88,6 +97,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `galactic_archive`: The Galactic Archive's articles from 0x0104 / 0x0102, `GalacticArchiveArticle.GetArticles` and the article and entry objects.
 - `game_command`: The game commands of `GameLib.GetGameCommand`.
 - `game_exit`: The exit manager's logout countdown from 0x0092 and `GameLib.GetGameExitInfo`.
+- `gc_bar`: The world's 36 built-in shortcuts (`GCBar`) an `ActionBarButton` can show.
 - `generic_unlock`: The generic unlocks from 0x0981..0x0985, `GameLib.GetUnlocksForType` and `GameLib.ConfirmPartialUnlock` with its 0x0400 request.
 - `group`: The primary and secondary groups and `GroupLib`'s getters and member tables.
 - `guild`: The guild list from 0x0497 / 0x0493 / 0x0495, the pending guild invite from 0x0491, `GuildLib.GetGuilds`, `GetPermissions`, `GetCreateCost`, the `Create` / `Accept` / `Decline` requests and the `Game.Guild` object.
@@ -120,6 +130,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
+- `quest_direction`: The quest direction manager: where a quest direction points the map and the hint arrow (`spec/rules/quests.md` §11).
 - `quest_log`: The local player's quest log from 0x035F / 0x035C, the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
 - `quest`: The `Quest` library and its constants.
 - `recall`: The default recall command and the bind point.
@@ -135,9 +146,11 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `soldier_event`: The Soldier holdouts' statuses from 0x067B / 0x0679 / 0x067C / 0x0678 / 0x067A / 0x0680 / 0x0681, the active set behind a holdout mission's state and the `Game.SoldierEvent` object.
 - `sound`: The `Sound` library's play requests, which the window client plays (`crates/client/src/sound.rs`).
 - `spell_lib`: The `Spell` library and its enums.
+- `spell_threshold`: The player's tap, hold and charge-and-release spell stages, their events and `GameLib.GetSpellThresholdTimePrcntDone`.
 - `storefront`: The store-link check, the catalog's header and ready flag from 0x0987..0x098A and the (empty) store banners in `StorefrontLib`.
 - `store_ui`: The in-game store's own environment beside the in-game one: its state and requests (`StoreRequest`), which events reach it, its globals and its longer `StorefrontLib` and `AccountItemLib`, asking for the catalog (0x082D) and the purchase history (0x082E).
 - `target_marker`: `TargetMarker.tbl`, `GameLib.GetAvailableTargetMarkers`, `GetTargetMarkerIcon` and `ClearAllTargetMarkers` with its 0x0432 requests.
+- `targeting`: The player's targeting: `SetTarget`, the unit under the mouse, the input context bits and the targeting input actions (`spec/rules/key-bindings.md` §6.10).
 - `taxi`: `TaxiNode.tbl` and `GameLib.GetRapidTransportDestinationsForWorld` with its prices, `GetTaxisForWorld` over the unlocked taxi nodes from 0x0188 / 0x0186 / 0x0187 and `GetNearestRapidTransportNodeForWorldLocation`.
 - `tooltip`: The `Tooltip` library's placeholder form natives.
 - `tradeskill`: The static tradeskill database, the professions from 0x0856..0x0861, the current craft from 0x0854 / 0x0853 and the supply satchel from 0x025E / 0x0199.
@@ -145,10 +158,12 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `tutorial`: `TutorialLayout.tbl`, `GameLib.GetTutorialLayouts`, `GameLib.GetPendingTutorials`, the tutorials of `Tutorial.tbl` / `TutorialPage.tbl` with `GameLib.GetAllTutorials` / `GetTutorial`, the tutorial visibility flags, the tutorial sound and `TutorialAnchor.tbl` with `GameLib.GetTutorialAnchorInfo`.
 - `unit_identity`: A unit's name, race, class and sex.
 - `unit_lib`: The `Unit` library and its enums.
+- `unit_property`: `Unit:GetUnitProperty` over `UnitProperty2.tbl`.
 - `unit_tooltip`: The `Unit` methods the unit tooltip reads, with the instance portals' and harvestables' rows.
 - `user_text`: `GameLib.GetTextTypeMaxLength` and `GameLib.IsTextValid`.
 - `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted` and `Unit:IsInVehicle`.
 - `wall_clock`: `GameLib.GetLocalTime` / `GetServerTime` over a host `WallClock` and 0x0117's server time offset and the `Time` object.
+- `word_filter`: The profanity list of `WordFilter.tbl` and the search over received chat lines (`spec/rules/word-filter.md`).
 - `world_state`: 0x00F1's world settings, 0x0845's time of day (`Units::time_of_day`, `GameLib.GetWorldTimeOfDay`), 0x025E's realm PvP flag (`GameLib.IsPvpServer`), 0x01B2's prime levels (`GameLib.GetPrimeLevelAchieved` / `GetPrimeLevelsAchieved`), the instance portal dialog from 0x0164 with `SetInstanceSettings`, `ResetSingleInstance` and `OnClosedInstanceSettings` (0x0163 / 0x0153 / 0x00D2) and the reset results from 0x0155 / 0x0154, the current world's `GetWorldMaxPrimeLevel` and `GetWorldHeroismMenaceLevel`, the pending-removal warning, the nav point flag and the city directions of `CityDirection.tbl` with `MarkCityDirection`, and `OpenFortunes` with no Fortunes screen.
 - `xp`: The player's XP, rest XP and Elder Points and the `GetXp` globals.
 - `zone_completion`: The zone completion manager's per-zone counters, `GameLib.GetWorldCompletionPercent` and `GameLib.GetZoneCompletion`.
