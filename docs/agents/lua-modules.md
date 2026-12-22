@@ -109,6 +109,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `innate`: The class innate abilities, `GameLib.GetClassInnateAbilitySpells` and the current innate index with its 0x016F request.
 - `input_dispatch`: The input manager's dispatch from a key or button through the bindings to the input actions going down and up, and the Apollo events the world's listener fires for them.
 - `interface`: The hidden-interface flag of ToggleInterface and `GameLib.ShowUI`.
+- `item_slot_window`: The `ItemSlotWindow` class over the player's equipped items: its item each frame, natives, clicks, drags and drops, over `bag_window`'s moves (0x0182).
 - `item_tooltip`: The items' tooltip data, `GetDetailedInfo`, `GetRuneSlots` and the trade and salvage checks.
 - `item`: The `Item` library and `Game.ItemData` class; the local player's items, `Unit:GetInventoryItems` / `GetEquippedItems`, the containers' active slots, `GameLib.GetTotalInventorySlots` and `GameLib.DoAnyItemsBeginQuest`.
 - `keybinding`: The input map's key bindings, `GameLib.GetKeyBinding`, the current keyset and the server's keysets from 0x056F laid over the base map, with their 0x0570 / 0x0571 requests, the rebinds saved and sent back as 0x056F, `IsKeyBindable`, `GetInputActionCategories` and `PauseGameActionInput`.

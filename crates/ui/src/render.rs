@@ -227,6 +227,9 @@ impl WindowTree {
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
+        if let Some(s) = &w.item_slot {
+            self.draw_item_slot(id, w, s, res, opacity, t, &client_clip, out);
+        }
         if let Some(m) = &w.zone_map {
             m.draw(w, self.mouse, res, opacity, self.time as f32, &client_clip, out);
         }

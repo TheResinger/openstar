@@ -18,7 +18,7 @@
     "unreversed_with_world_or_lua_leads": 70,
     "unreversed_other": 95,
     "topic_docs_count": 20,
-    "rules_docs_count": 60,
+    "rules_docs_count": 61,
     "lua_bindings": {
       "total_bindings": 3492,
       "distinct_names": 2898,
@@ -28774,6 +28774,17 @@
         1384,
         1385,
         2371
+      ]
+    },
+    {
+      "file": "rules/item-slot-window.md",
+      "title": "The Item Slot Window (one equipped slot)",
+      "status": "derived",
+      "lines": 138,
+      "client_functions_count": 27,
+      "tables": [],
+      "opcodes": [
+        386
       ]
     },
     {
