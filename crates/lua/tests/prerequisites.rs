@@ -58,6 +58,18 @@ fn class_is_the_units_or_without_one_the_players() {
 }
 
 #[test]
+fn combat_is_the_units() {
+    let u = empty();
+    u.update(OTHER, |u| u.in_combat = true);
+    let cases = [(PLAYER, EQUAL, false), (PLAYER, NOT_EQUAL, true), (OTHER, EQUAL, true), (OTHER, NOT_EQUAL, false), (99, NOT_EQUAL, false)];
+    cases.into_iter().fold(u, |u, (unit, comparison, want)| {
+        let (u, got) = check(u, unit, None, 28, comparison, 0, 0);
+        assert_eq!(got, Some(want), "unit {unit}, comparison {comparison}");
+        u
+    });
+}
+
+#[test]
 fn path_is_the_active_one() {
     let (u, got) = check(empty(), PLAYER, None, 52, EQUAL, 0, 0);
     assert_eq!(got, Some(false), "no path manager yet");

@@ -15,6 +15,7 @@ use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
     ItemRecord, RegisterWorldUnit, StanceChanged,
 };
+use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
@@ -30,6 +31,8 @@ const INNATE_BASE: [u32; 2] = [800, 810];
 const INNATE: [u32; 2] = [8001, 8101];
 const PASSIVE_BASE: [u32; 2] = [900, 910];
 const PASSIVE: [u32; 2] = [9001, 9101];
+/// `Prerequisite.tbl` 903: type 28, "You must be in combat".
+const IN_COMBAT: u32 = 903;
 /// In the action set but not in the ability list.
 const UNKNOWN_BASE: u32 = 700;
 const UNKNOWN: u32 = 7001;
@@ -75,7 +78,8 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         (SHIELD, SpellCast { innate_costs: [(6, 1), (0, 0)], ..spell(SHIELD_BASE, 5) }),
         (GADGET, spell(GADGET_BASE, 6)),
         (UNKNOWN, spell(UNKNOWN_BASE, 5)),
-        (INNATE[0], spell(INNATE_BASE[0], 5)),
+        // Asks for combat, as an Esper's Spectral Form does (`prerequisiteIdCasterCast` 903).
+        (INNATE[0], SpellCast { caster_prerequisite: IN_COMBAT, ..spell(INNATE_BASE[0], 5) }),
         (INNATE[1], spell(INNATE_BASE[1], 5)),
         (PASSIVE[0], spell(PASSIVE_BASE[0], 5)),
         (PASSIVE[1], spell(PASSIVE_BASE[1], 5)),
@@ -99,10 +103,13 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         (123, "CastInnateAbility")]
     .map(|(id, name)| InputAction { id, name: name.into(), category: 4, ..Default::default() })
     .into();
+    let mut in_combat = PrerequisiteRow::default();
+    in_combat.entries[0] = PrerequisiteEntry { kind: 28, comparison: 1, ..Default::default() };
     let units = Rc::new(
         Units::new(Formulas::from_rows([]))
             .with_key_bindings(bindings)
             .with_spells(spells)
+            .with_prerequisites(HashMap::from([(IN_COMBAT, in_combat)]))
             .with_class_innates(HashMap::from([(CLASS, innate)])),
     );
     units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: PLAYER, ..Default::default() }));
@@ -254,11 +261,19 @@ fn the_frame_update_gives_each_button_its_key() {
     assert_eq!(key("Empty"), "");
     assert_eq!(key("Unknown"), "");
 
-    // A rebind shows on the next frame.
-    let keys = [Key { device: DEVICE_KEYBOARD, code: 34, modifiers: MOD_CTRL }, Key::default(), Key::default()];
-    units.save_key_bindings(&[SavedBinding { action_id: 49, keys }]);
-    rt.update(0.0);
-    assert_eq!(hotkeys(&tree)["Big"].0, format!("<{}>-G", 0xb3d95));
+    // A rebind shows on the next frame; the second binding goes before the first.
+    let g = Key { device: DEVICE_KEYBOARD, code: 34, modifiers: MOD_CTRL };
+    let two = Key { device: DEVICE_KEYBOARD, code: 3, modifiers: 0 };
+    for (keys, want) in [
+        ([g, Key::default(), Key::default()], format!("<{}>-G", 0xb3d95)),
+        ([g, two, Key::default()], "2".to_owned()),
+        ([Key::default(), two, Key::default()], "2".to_owned()),
+        ([g, Key::default(), two], format!("<{}>-G", 0xb3d95)),
+    ] {
+        units.save_key_bindings(&[SavedBinding { action_id: 49, keys }]);
+        rt.update(0.0);
+        assert_eq!(hotkeys(&tree)["Big"].0, want);
+    }
 
     // Without a player the action set's shortcuts go, and their keys with them.
     units.set_player(None);
@@ -276,6 +291,20 @@ fn a_button_whose_cost_the_player_lacks_is_unusable() {
     units.update(PLAYER, |u| u.resources[1] = 1.0);
     rt.update(0.0);
     assert!(!hotkeys(&tree)["Wrapped"].1);
+}
+
+#[test]
+fn an_innate_that_asks_for_combat_is_unusable_out_of_it() {
+    let (rt, tree, units) = runtime();
+    units.update(PLAYER, |u| u.class_id = CLASS);
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    let red = || {
+        rt.update(0.0);
+        hotkeys(&tree)["Innate"].1
+    };
+    assert!(red(), "out of combat");
+    units.update(PLAYER, |u| u.in_combat = true);
+    assert!(!red(), "in combat");
 }
 
 #[test]

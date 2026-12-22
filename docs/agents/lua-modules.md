@@ -107,7 +107,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
-- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
+- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, combat, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
 - `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.

@@ -256,7 +256,7 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
             })
             .unwrap_or_default();
         w.shortcut_unusable =
-            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_afford(spell)));
+            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell)));
         let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;

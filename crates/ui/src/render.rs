@@ -498,12 +498,13 @@ fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, c
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
 }
 
-/// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the strip under it with the
-/// hotkey's font.
+/// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
+/// in with the hotkey's font.
 ///
 /// The content rect is the client rect (`+0x2cc..+0x2d8`), its bottom raised by the hotkey font's line height
 /// (font `+0x5c`) with `DrawShortcutBottom` (class flag bit 13): the long hotkey font (`+0xbf0`) for a hotkey text
-/// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`).
+/// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`). The hotkey's line (`FUN_1406c5f80`) spans the
+/// client rect's bottom, always as high as the long font's line.
 fn shortcut_rects(w: &Window, res: &mut UiResources) -> (Rect, Option<(Rect, FontDef)>) {
     let attr = |k: &str| w.attrs.get(k).map_or("", |v| v.trim());
     let long = w.shortcut_hotkey.chars().nth(1).is_some();
@@ -514,24 +515,53 @@ fn shortcut_rects(w: &Window, res: &mut UiResources) -> (Rect, Option<(Rect, Fon
     }
     let def = res.fonts.table.resolve(font);
     content.bottom -= res.fonts.line_metrics(&def).2;
-    let strip = Rect::new(content.left, content.bottom, content.right, w.client.bottom);
+    let mut strip = w.client;
+    let long_font = Some(attr("LongHotkeyFontAttribute")).filter(|f| !f.is_empty()).unwrap_or(font);
+    let long_def = res.fonts.table.resolve(long_font);
+    strip.top = strip.bottom - res.fonts.line_metrics(&long_def).2;
     (content, Some((strip, def)))
 }
 
-/// The key of an ActionBarButton's shortcut, as [`shortcut_label`] places it.
+/// The key of an ActionBarButton's shortcut, as [`shortcut_label`] places it: centred (text flags 1), and squeezed
+/// horizontally into the line when it is wider (`FUN_1406c5f80`).
 fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, clip: &Rect, out: &mut DrawList) {
     let Some((rect, style)) = shortcut_label(w, res) else { return };
     let flags = TextFlags { center: true, singleline: true, ..Default::default() };
-    draw_text(res, &[(&w.shortcut_hotkey, &style)], rect, flags, opacity, clip, out);
+    let runs = [(w.shortcut_hotkey.as_str(), &style)];
+    let width = res.fonts.layout(&runs, None).width;
+    if width <= rect.width() {
+        draw_text(res, &runs, rect, flags, opacity, clip, out);
+        return;
+    }
+    // Drawn in the line widened to the text, then scaled back into it.
+    let scale = rect.width() / width;
+    let wide = Rect::new(rect.left, rect.top, rect.left + width, rect.bottom);
+    let mut text = DrawList::default();
+    draw_text(res, &runs, wide, flags, opacity, &Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX), &mut text);
+    for q in squeeze(text.quads, rect.left, scale) {
+        out.push_clipped(q, clip);
+    }
+}
+
+/// `quads` scaled horizontally by `scale` about `left`.
+fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad> {
+    quads.into_iter().map(move |mut q| {
+        q.dst.left = left + (q.dst.left - left) * scale;
+        q.dst.right = left + (q.dst.right - left) * scale;
+        q
+    })
 }
 
 /// Where an ActionBarButton writes its shortcut's key, and how. `FUN_1406c6db0` has `FUN_1406c5f80` write it when the
 /// button has an input action (`FUN_1406c69b0`) and class flag bit 2 or 13 (`DrawShortcutBottom`); the paint of a
 /// `UseBaseButtonArt` button returns before that (`spec/rules/action-bar-button.md`).
 ///
-/// **PROVISIONAL**: `FUN_1406c5f80` is not read. The place and colours are measured on the real client's main action
-/// bar: centred in the line the content rect leaves below the icon, white, or (0.8, 0, 0) while the shortcut cannot
-/// be used. Where the text goes without `DrawShortcutBottom` is not known, so it is not drawn then.
+/// It is written in the window's text colour, which the frame update takes from the shortcut's display: white after
+/// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used.
+///
+/// **PROVISIONAL**: the red is measured on the real client; what sets it is not read. Without `DrawShortcutBottom`
+/// the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
+/// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
     if w.shortcut_hotkey.is_empty() || w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1") {
@@ -907,13 +937,39 @@ mod tests {
         assert_eq!((font.as_str(), color), ("Short", Color::WHITE));
         assert_eq!((short.left, short.right, short.bottom), (50.0, 100.0, 60.0));
         assert_eq!(label("Bottom", "R", true).unwrap().2, Color::rgba(0.8, 0.0, 0.0, 1.0));
-        // A key of more than one character takes the long font.
+        // A key of more than one character takes the long font, whose line is the label's either way.
         let (long, font, _) = label("Bottom", "C-1", false).unwrap();
         assert_eq!(font, "Long");
-        assert!(long.height() > short.height(), "{long:?} {short:?}");
+        assert_eq!(long, short);
         // Without DrawShortcutBottom, or with the base button's own art, none is written.
         assert_eq!(label("Over", "R", false), None);
         assert_eq!(label("Base", "R", false), None);
+
+        let id = tree.find_child(p, "Bottom").unwrap();
+        let long_def = res.fonts.table.resolve("Long");
+        assert_eq!(short.height(), res.fonts.line_metrics(&long_def).2);
+        // The icon's rect leaves the line of the font the key is in.
+        let mut icon_bottom = |hotkey: &str| {
+            let w = tree.get_mut(id).unwrap();
+            w.shortcut_hotkey = hotkey.into();
+            shortcut_rects(w, &mut res).0.bottom
+        };
+        assert!(icon_bottom("R") > icon_bottom("C-1"));
+    }
+
+    #[test]
+    fn a_key_wider_than_its_button_is_squeezed_from_the_left_edge() {
+        let glyph = |left: f32, right: f32| Quad {
+            dst: Rect::new(left, 5.0, right, 15.0),
+            src: Rect::new(0.0, 0.0, 10.0, 10.0),
+            tex: TexRef::Glyphs,
+            color: [1.0; 4],
+        };
+        // Text 80 wide from 50 on, into 40.
+        let quads: Vec<_> = squeeze(vec![glyph(50.0, 60.0), glyph(120.0, 130.0)], 50.0, 0.5).collect();
+        assert_eq!(quads[0].dst, Rect::new(50.0, 5.0, 55.0, 15.0));
+        assert_eq!(quads[1].dst, Rect::new(85.0, 5.0, 90.0, 15.0));
+        assert_eq!(quads[1].src, Rect::new(0.0, 0.0, 10.0, 10.0), "the whole glyph, narrower");
     }
 
     // Shaped like `CRB_ActionBarIconSprites:sprAS_GCD_Fill`, with a layer from another sheet, one that does
