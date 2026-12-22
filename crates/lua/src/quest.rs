@@ -11,11 +11,14 @@
 //! objective, is not modelled.
 //! [`LuaQuest`] is the class's handle, with the getters the quest log window reads.
 
+use std::collections::HashMap;
+
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
 use crate::quest_log::{QuestRewardRow, QuestRow};
-use crate::unit::units;
+use crate::unit::{units, Units};
+use crate::weasel::Arg;
 
 /// `Quest2.flags` 0x800000: hidden from the quest log (`Quest:ShouldHideFromQuestLog`).
 const QUEST_HIDE_FROM_LOG: u32 = 0x80_0000;
@@ -23,9 +26,150 @@ const QUEST_HIDE_FROM_LOG: u32 = 0x80_0000;
 pub(crate) const QUEST_TYPE_PVP: u32 = 3;
 /// `Quest2.type` 6: a breadcrumb (`Quest:IsBreadcrumb`).
 const QUEST_TYPE_BREADCRUMB: u32 = 6;
+/// `Quest2.flags` 0x4: the communicator offers it.
+const QUEST_COMM_OFFER: u32 = 0x4;
+/// The mask `Quest:GetContactInfo` passes `FUN_140552550` (all but the quest cap, bit 13).
+const CONTACT_CHECK_MASK: u32 = 0xffff_dfff;
 
-fn text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> String) -> String {
-    units(lua).and_then(|u| u.quest_data.texts.get(&quest).map(pick)).unwrap_or_default()
+/// The text a quest without a `localizedTextIdCompletionOverride` shows for its turn-in: "Talk to $^$1n".
+pub const TALK_TO_TEXT: u32 = 0x4c3;
+
+/// `player_path`'s texts (`FUN_1404db7e0`): Soldier, Settler, Scientist, Explorer.
+pub const PATH_TEXTS: [u32; 4] = [0x1b150, 0x1b151, 0x1b152, 0x1b153];
+
+fn text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> &str) -> String {
+    units(lua).and_then(|u| u.quest_data.texts.get(&quest).map(|t| pick(t).to_owned())).unwrap_or_default()
+}
+
+impl Units {
+    /// The same store with these `Creature2.factionId` values.
+    pub fn with_creature_factions(mut self, factions: HashMap<u32, u32>) -> Units {
+        self.creature_factions = factions;
+        self
+    }
+
+    /// Sets the `Race.tbl` name text ids by `ID`; their texts belong in `ui_texts`.
+    pub fn with_race_names(mut self, names: HashMap<u32, crate::player_info::ClassNames>) -> Units {
+        self.race_names = names;
+        self
+    }
+
+    fn faction_props(&self, faction: u32) -> Vec<(String, String)> {
+        let name = self.quest_data.factions.get(&faction).map(|f| ("faction".to_owned(), f.name.clone()));
+        name.into_iter().collect()
+    }
+
+    /// `FUN_1404dc400`: a creature as an argument; a blank one without its row. PROVISIONAL: its sex and `race` come
+    /// from the record's `+0x15b` and `+0x15a`, which are not kept.
+    fn creature_arg(&self, creature: u32) -> Arg {
+        let Some(name) = self.creature_names.get(&creature) else { return Arg::default() };
+        let faction = self.creature_factions.get(&creature).copied().unwrap_or(0);
+        Arg { faction, props: self.faction_props(faction), ..Arg::text(name) }
+    }
+
+    /// `FUN_1404db7e0`: the local player as an argument, which is also called `player`. PROVISIONAL: without its
+    /// `title` (`FUN_1403ca5f0`) and the properties named after the paths and races.
+    fn player_arg(&self) -> Option<Arg> {
+        let p = self.player().and_then(|p| self.get(p))?;
+        let mut props = self.faction_props(p.initial_faction);
+        let level = if p.scaled_level != 0 { p.scaled_level } else { p.level };
+        props.push(("level".into(), level.to_string()));
+        let form = |n: &crate::player_info::ClassNames| if p.sex == 1 { n.female } else { n.name };
+        let path = self.paths().and_then(|p| PATH_TEXTS.get(p.active as usize).copied());
+        for (name, id) in [
+            ("race", self.race_names.get(&p.race).map(form)),
+            ("class", self.class_names.get(&p.class_id).map(form)),
+            ("path", path),
+        ] {
+            if let Some(text) = id.and_then(|id| self.ui_texts.get(&id)) {
+                props.push((name.into(), text.clone()));
+            }
+        }
+        props.push(("fulltitle".into(), p.title_text.clone().unwrap_or_default()));
+        Some(Arg { keys: vec!["player".into()], sex: p.sex as usize, faction: p.initial_faction, props, ..Arg::text(&p.name) })
+    }
+
+    /// `FUN_14054f9e0`'s first two arguments: the creature as `self` and, when there is one, the player as `target`.
+    fn quest_text_args(&self, creature: u32) -> Vec<Arg> {
+        let keyed = |mut a: Arg, key: &str| {
+            a.keys.push(key.into());
+            a
+        };
+        let mut args = vec![keyed(self.creature_arg(creature), "self")];
+        args.extend(self.player_arg().map(|p| keyed(p, "target")));
+        args
+    }
+
+    /// The first creature that gives (`quest + 0x78`) or receives (`+ 0x88`) the quest, 0 for none.
+    fn first_contact(&self, quest: u32, receiver: bool) -> u32 {
+        let data = self.communicator_data();
+        let list = if receiver { &data.receivers } else { &data.givers };
+        list.get(&quest).and_then(|l| l.first().copied()).unwrap_or(0)
+    }
+
+    /// `Quest:GetContactInfo` (`FUN_140663eb0`): the creature the quest's "Call Now" panel shows, and its sprite: the
+    /// first receiver the player's faction is not hostile to while the quest can be turned in by communicator, else
+    /// the first such giver of a quest the communicator offers. `None` for no contact.
+    pub fn quest_contact(&self, quest: u32) -> Option<(u32, &'static str)> {
+        let own = self.player().and_then(|p| self.get(p)).map_or(0, |p| p.faction);
+        // The player's faction object toward the creature's faction (vtable `+0x30`).
+        let factions = self.factions.as_ref().filter(|_| own != 0)?;
+        let first = |list: Option<&Vec<u32>>| {
+            list.into_iter().flatten().copied().find(|c| {
+                let Some(&faction) = self.creature_factions.get(c) else { return false };
+                let regards = if self.player_faction_object() == Some(own) {
+                    factions.disposition_with(own, faction, &|id| self.reputation(id))
+                } else {
+                    factions.disposition(own, faction)
+                };
+                regards != openstar_rules::faction::HOSTILE
+            })
+        };
+        let data = self.communicator_data();
+        if self.can_turn_in(quest, true) {
+            if let Some(c) = first(data.receivers.get(&quest)) {
+                return Some((c, "Icon_QuestComplete"));
+            }
+        }
+        let state = self.quest_state(quest);
+        let offered = self.quest_data.quests.get(&quest).is_some_and(|r| r.flags & QUEST_COMM_OFFER != 0);
+        if !offered || state == 0 || (state != 1 && self.quest_accept_check(quest, CONTACT_CHECK_MASK) != 0) {
+            return None;
+        }
+        let sprite = if state == 1 { "Icon_QuestIncomplete" } else { "Icon_QuestNewEpisode" };
+        first(data.givers.get(&quest)).map(|c| (c, sprite))
+    }
+}
+
+/// A quest text with the creature as `self` and the player as `target` (`FUN_14054f9e0`).
+fn quest_text(lua: &Lua, units: &Units, text: &str, creature: u32) -> String {
+    crate::spell_tokens::format(lua, text, &units.quest_text_args(creature))
+}
+
+/// A summary (`FUN_1406636b0` / `FUN_140663840`), with the quest's first receiver as `self`.
+fn summary(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> &str) -> String {
+    let Some(u) = units(lua) else { return String::new() };
+    quest_text(lua, &u, &text(lua, quest, pick), u.first_contact(quest, true))
+}
+
+/// `FUN_140550860`: the quest's own completion text, formatted with no arguments; without one, "Talk to" its first
+/// receiver, and nothing without receivers.
+fn completion_text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::QuestText) -> &str) -> String {
+    let own = text(lua, quest, pick);
+    if !own.is_empty() {
+        return crate::spell_tokens::format(lua, &own, &[]);
+    }
+    let Some(u) = units(lua) else { return String::new() };
+    let receiver = u.first_contact(quest, true);
+    if receiver == 0 {
+        return String::new();
+    }
+    let mut args = u.quest_text_args(receiver);
+    if !u.creature_names.contains_key(&receiver) {
+        args.remove(0);
+    }
+    let text = u.ui_texts.get(&TALK_TO_TEXT).cloned().unwrap_or_default();
+    crate::spell_tokens::format(lua, &text, &args)
 }
 
 fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
@@ -106,10 +250,17 @@ impl UserData for LuaQuest {
         m.add_method("IsContract", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.flags & 0x8_0000 != 0)));
         m.add_method("IsPvPQuest", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.kind == QUEST_TYPE_PVP)));
         m.add_method("IsBreadcrumb", |lua, q, ()| Ok(row(lua, q.0).is_some_and(|r| r.kind == QUEST_TYPE_BREADCRUMB)));
-        // FUN_140663eb0: the first of the quest's contacts (`quest + 0x78` / `+0x88`, creature IDs) the player's
-        // communicator (`player + 0x118`, vtable `+0x30`) holds, as `{idUnit, strName, ...}`. PROVISIONAL: the
-        // communicator's contacts are not kept, so no contact matches and the client's answer for that, nil, is given.
-        m.add_method("GetContactInfo", |_, _q, ()| Ok(Value::Nil));
+        // FUN_140663eb0: [`Units::quest_contact`] as `{idUnit, strName, strSprite}` (`idUnit` is the creature's id),
+        // nil for none.
+        m.add_method("GetContactInfo", |lua, q, ()| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some((creature, sprite)) = u.quest_contact(q.0) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set("idUnit", creature)?;
+            t.set("strName", u.creature_names.get(&creature).map_or("", String::as_str))?;
+            t.set("strSprite", sprite)?;
+            Ok(Some(t))
+        });
         // FUN_1406644b0: false for anything but a quest; else tracked, highlighted and owned by this character.
         m.add_function("IsActiveQuest", |lua, this: Value| {
             let Some(q) = quest_of(&this) else { return Ok(false) };
@@ -159,15 +310,13 @@ impl UserData for LuaQuest {
             let pvp = data.quests.get(&q.0).is_some_and(|r| r.kind == QUEST_TYPE_PVP);
             Ok(if pvp { format!("{}{title}", data.pvp_prefix) } else { title.to_owned() })
         });
-        // FUN_1406636b0 -> FUN_14054f9e0: the `localizedTextIdText` text. PROVISIONAL: the client formats it with
-        // the player, target and quest objectives as arguments; the text is given as stored.
-        m.add_method("GetSummary", |lua, q, ()| {
-            Ok(units(lua).and_then(|u| u.quest_data.texts.get(&q.0).map(|t| t.summary.clone())).unwrap_or_default())
-        });
-        // FUN_140663840: the `localizedTextIdCompletedSummary` text (PROVISIONAL: unformatted, as `GetSummary`).
-        m.add_method("GetCompletedSummary", |lua, q, ()| Ok(text(lua, q.0, |t| t.completed_summary.clone())));
+        // FUN_1406636b0 / FUN_140663840 -> FUN_14054f9e0: the `localizedTextIdText` and
+        // `localizedTextIdCompletedSummary` texts.
+        m.add_method("GetSummary", |lua, q, ()| Ok(summary(lua, q.0, |t| &t.summary)));
+        m.add_method("GetCompletedSummary", |lua, q, ()| Ok(summary(lua, q.0, |t| &t.completed_summary)));
         // FUN_1406639f0 -> FUN_140550680: with an active entry or Completed, the `MoreInfoSay` / `MoreInfoText`
-        // pairs in order as `{strSay, strResponse}`, up to the first pair with either text empty; else `{}`.
+        // pairs in order as `{strSay, strResponse}`, up to the first pair with either text empty; else `{}`. The
+        // quest's first giver is `self`.
         m.add_method("GetMoreInfoText", |lua, q, ()| {
             let t = lua.create_table()?;
             let Some(u) = units(lua) else { return Ok(t) };
@@ -175,21 +324,24 @@ impl UserData for LuaQuest {
                 return Ok(t);
             }
             let Some(texts) = u.quest_data.texts.get(&q.0) else { return Ok(t) };
-            for (say, response) in texts.more_info.iter().take_while(|(s, r)| !s.is_empty() && !r.is_empty()) {
+            let giver = u.first_contact(q.0, false);
+            for (say, response) in &texts.more_info {
+                let [say, response] = [say, response].map(|s| quest_text(lua, &u, s, giver));
+                if say.is_empty() || response.is_empty() {
+                    break;
+                }
                 let e = lua.create_table()?;
-                e.set("strSay", say.as_str())?;
-                e.set("strResponse", response.as_str())?;
+                e.set("strSay", say)?;
+                e.set("strResponse", response)?;
                 t.raw_push(e)?;
             }
             Ok(t)
         });
         // FUN_140663db0 / FUN_140663cb0 -> FUN_140550860: the `localizedTextIdCompletionOverride` /
-        // `localizedTextIdCompletedObjectiveShort` text. PROVISIONAL: without one the client formats text 0x4c3 with
-        // the quest's first receiver contact (`quest + 0x88`) as the target; the contacts are not kept, so this is
-        // empty, the client's answer for a quest with none.
-        m.add_method("GetCompletionObjectiveText", |lua, q, ()| Ok(text(lua, q.0, |t| t.completion_override.clone())));
+        // `localizedTextIdCompletedObjectiveShort` text, or "Talk to" the quest's receiver.
+        m.add_method("GetCompletionObjectiveText", |lua, q, ()| Ok(completion_text(lua, q.0, |t| &t.completion_override)));
         m.add_method("GetCompletionObjectiveShortText", |lua, q, ()| {
-            Ok(text(lua, q.0, |t| t.completed_objective_short.clone()))
+            Ok(completion_text(lua, q.0, |t| &t.completed_objective_short))
         });
         // FUN_140668e70: the first of its episodes, nothing without one.
         m.add_method("GetEpisode", |lua, q, ()| {
@@ -287,7 +439,7 @@ fn reward_offered(lua: &Lua, units: &crate::unit::Units, r: &QuestRewardRow) -> 
 /// tradeskill manager's entry (`DAT_140c65b90 + 0x10`, `FUN_1405be150`), and 8 / 9 (unlocks) the unlock table at
 /// `DAT_140c65910`. Neither is kept, so those rewards are left out. Type 10 is moved to a bonus list, as are the
 /// zone's bonus account currencies (`FUN_140667790`) and the quest's own reputation (`faction2IdRewardReputation00`
-/// / `01`, through the player's contacts at `+0x118`), none of which is built.
+/// / `01`, through the player's faction object at `+0x118`), none of which is built.
 fn reward_data(lua: &Lua, quest: u32) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let choices = lua.create_table()?;

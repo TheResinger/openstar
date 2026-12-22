@@ -15,8 +15,11 @@
 //! A `Game.RewardTrack` (`FUN_1404338e0`) holds a `RewardTrack.tbl` row; `GetActiveRewardTracks` lists the first
 //! five type slots, as `FUN_1404d1c80` does.
 //!
-//! **PROVISIONAL / not built:** the points-gained notice `FUN_1404d13a0` raises through `FUN_1404283d0`, the
-//! second UI's events (`world + 0x7fe0`), `GetAllRewardTracks`, `ChooseRewardTrack`, and the `Game.RewardTrack`
+//! `RewardTrackUpdated` and `RewardTrackActive` reach the store's environment too, while it is open
+//! ([`crate::store_ui`]).
+//!
+//! **PROVISIONAL / not built:** the points-gained notice `FUN_1404d13a0` raises through `FUN_1404283d0`,
+//! `GetAllRewardTracks`, `ChooseRewardTrack`, and the `Game.RewardTrack`
 //! methods in `REWARD_TRACK_NOT_BUILT`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +47,25 @@ pub struct RewardTrackTables {
     pub costs: BTreeMap<u32, Vec<u32>>,
     /// The reward templates (`mgr + 0x30`), by `RewardTrackRewards.tbl` `ID`.
     pub reward_rows: BTreeMap<u32, RewardRow>,
+    /// What the templates' rows show (template `+0x08`), by `RewardTrack.tbl` `ID`.
+    pub texts: BTreeMap<u32, RewardTrackTexts>,
+    /// Each template's parent (`+0x20`).
+    pub parents: BTreeMap<u32, u32>,
+    /// Each template's children (`+0x28`, count `+0x30`).
+    pub children: BTreeMap<u32, Vec<u32>>,
+}
+
+/// The texts and sprites of a `RewardTrack.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RewardTrackTexts {
+    /// `localizedTextId`, as text.
+    pub name: String,
+    /// `localizedTextIdSummary`, as text.
+    pub summary: String,
+    /// `assetPathImage`.
+    pub image: String,
+    /// `assetPathButtonImage`.
+    pub button_image: String,
 }
 
 /// A `RewardTrackRewards.tbl` row, as a reward template keeps it (`FUN_1404d3050`).
@@ -89,6 +111,29 @@ impl RewardTrackTables {
         if let Some(costs) = template_costs(raw_costs) {
             self.kinds.insert(id, kind);
             self.costs.insert(id, costs);
+        }
+    }
+
+    /// Links the templates to their parents, given as `(ID, rewardTrackIdParent, flags)`, as the end of the manager's
+    /// init does (`FUN_1404d25c0`, `0x1404d2a90`): a track whose parent has no template, or whose parent has
+    /// `flags & 1` (one child only) and a child already, loses its template (`FUN_1404d2f60`).
+    pub fn link_parents(&mut self, rows: &[(u32, u32, u32)]) {
+        let flags: BTreeMap<u32, u32> = rows.iter().map(|&(id, _, flags)| (id, flags)).collect();
+        let parents: BTreeMap<u32, u32> = rows.iter().map(|&(id, parent, _)| (id, parent)).collect();
+        for (&id, &parent) in parents.iter().filter(|&(_, &parent)| parent != 0) {
+            if !self.costs.contains_key(&id) {
+                continue;
+            }
+            let full = flags.get(&parent).is_some_and(|f| f & 1 != 0)
+                && self.children.get(&parent).is_some_and(|c| !c.is_empty());
+            if full || !self.costs.contains_key(&parent) {
+                self.kinds.remove(&id);
+                self.costs.remove(&id);
+                self.texts.remove(&id);
+                continue;
+            }
+            self.children.entry(parent).or_default().push(id);
+            self.parents.insert(id, parent);
         }
     }
 
@@ -282,6 +327,37 @@ impl UserData for LuaRewardTrack {
             let Some(u) = units(lua) else { return Ok(Value::Nil) };
             Ok(Value::Table(all_rewards(lua, &u, t.0)?))
         });
+        // FUN_1406b9960, FUN_1406b9ba0, FUN_1406b9de0, FUN_1406b9f00: the row's texts and sprites, an empty string
+        // without one.
+        for (name, field) in [
+            ("GetName", (|t| &t.name) as fn(&RewardTrackTexts) -> &String),
+            ("GetSummary", |t| &t.summary),
+            ("GetImageAssetPath", |t| &t.image),
+            ("GetButtonImageAssetPath", |t| &t.button_image),
+        ] {
+            m.add_function(name, move |lua, this: Value| {
+                let Some(t) = track_of(&this) else { return Ok(String::new()) };
+                Ok(units(lua).and_then(|u| u.reward_track_tables.texts.get(&t.0).map(|t| field(t).clone())).unwrap_or_default())
+            });
+        }
+        // FUN_1406bba80 / FUN_1406bbb00: the parent and the first child, nil without one.
+        m.add_function("GetParent", |lua, this: Value| {
+            let Some(t) = track_of(&this) else { return Ok(None) };
+            Ok(units(lua).and_then(|u| u.reward_track_tables.parents.get(&t.0).copied()).map(LuaRewardTrack))
+        });
+        m.add_function("GetChild", |lua, this: Value| {
+            let Some(t) = track_of(&this) else { return Ok(None) };
+            Ok(units(lua)
+                .and_then(|u| u.reward_track_tables.children.get(&t.0).and_then(|c| c.first().copied()))
+                .map(LuaRewardTrack))
+        });
+        // FUN_1406bbb90: the children, nil without any.
+        m.add_function("GetChildren", |lua, this: Value| {
+            let Some(t) = track_of(&this) else { return Ok(None) };
+            Ok(units(lua)
+                .and_then(|u| u.reward_track_tables.children.get(&t.0).cloned())
+                .map(|c| c.into_iter().map(LuaRewardTrack).collect::<Vec<_>>()))
+        });
         for &(name, addr) in REWARD_TRACK_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("RewardTrack:{name} is not implemented (client FUN_{addr:x})")))
@@ -376,18 +452,11 @@ fn all_rewards(lua: &Lua, u: &Units, id: u32) -> mlua::Result<Table> {
 
 /// The `Game.RewardTrack` methods not built here.
 const REWARD_TRACK_NOT_BUILT: &[(&str, u64)] = &[
-    ("GetName", 0x1406b9960),
-    ("GetSummary", 0x1406b9ba0),
-    ("GetImageAssetPath", 0x1406b9de0),
-    ("GetButtonImageAssetPath", 0x1406b9f00),
     ("GetNumRewards", 0x1406ba020),
     ("GetRewardCost", 0x1406ba0b0),
     ("IsUnlocked", 0x1406ba240),
     ("IsLinear", 0x1406ba2d0),
     ("ClaimRewardPoint", 0x1406bb960),
-    ("GetParent", 0x1406bba80),
-    ("GetChild", 0x1406bbb00),
-    ("GetChildren", 0x1406bbb90),
 ];
 
 /// `RewardTrackLib` (preloaded, `FUN_1406f30a0`).

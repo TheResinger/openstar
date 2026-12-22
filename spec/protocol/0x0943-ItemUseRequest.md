@@ -40,10 +40,10 @@ the field's offset in the client's in-memory struct, which is how the codec addr
   - `Item2.prerequisiteId` (`+0x198`): checked against `DAT_140c659a0`; failure fires `PrereqFailureMessage` and `SpellCastFailed` (`0x11 SpellPreRequisites`).
   - `spell4IdOnActivate == 0` fallbacks: **quest-starting item (`Item2.quest2IdActivation`, `+0x1b0`)** runs `FUN_14039c8a0` (auto-sends [0x0365](0x0365-QuestRetry.md) / [0x035B](0x035B-QuestAccept.md) if `(Quest2.flags & 0x800) != 0 && type < 4`, else opens the local quest offer dialog); **decor item (`+0x1d0`)** sends [0x04E7 DepositDecorItem](0x04E7-DepositDecorItem.md); **unlock item (`+0x1d8`)** runs `FUN_1404528b0` (`0x0400`); else fails with `0x17 ItemNoSpellId`.
 - **Targeting modes (`[code]`):**
-  - `Spell4Base.castMethod == 6` (item-on-item): `MainBagWindow` (`FUN_1406d34c0`) starts `"DDUseItemWithInventory"` drag; dropping on a target bag item (`FUN_1406d50f0`) populates `target_item_location` (`0x5a TargetUnknown` if empty; `0x05`/`0x5b` if not `castMethod 6`).
-  - `Spell4Base.castMethod == 1` (unit-targeted quest tool, e.g. Q3619 Surveying Device): `FUN_1406d34c0` tests the current target via `FUN_1403986f0`; if valid it casts immediately, else enters `"DDUseItemWithTarget"` cursor mode (`FUN_1406d5750` world click populates `target_unit_id`).
-  - `Spell4Base.castMethod == 4` (ground-reticle AoE): `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = item_location`); world click (`FUN_1404d8db0`) populates `position` (`world + 0x6d10`) and sends `0x0943`.
-  - Self / instant (`castMethod == 0`): sends immediately (`target_item_location = (300, 0xFFFFFFFF)`).
+  - `Spell4TargetMechanics.targetType == 6` (item-on-item): `MainBagWindow` (`FUN_1406d34c0`) starts `"DDUseItemWithInventory"` drag; dropping on a target bag item (`FUN_1406d50f0`) populates `target_item_location` (`0x5a TargetUnknown` if empty; `0x05`/`0x5b` if not `targetType 6`).
+  - `Spell4TargetMechanics.targetType == 1` (unit-targeted quest tool, e.g. Q3619 Surveying Device): `FUN_1406d34c0` tests the current target via `FUN_1403986f0`; if valid it casts immediately, else enters `"DDUseItemWithTarget"` cursor mode (`FUN_1406d5750` world click populates `target_unit_id`).
+  - `Spell4TargetMechanics.targetType == 4` (ground-reticle AoE): `FUN_1403998e0` arms reticle mode `1` (`world + 0x6cf4 = 1`, `world + 0x6cf8 = item_location`); world click (`FUN_1404d8db0`) populates `position` (`world + 0x6d10`) and sends `0x0943`.
+  - Self / instant (`targetType == 0`): sends immediately (`target_item_location = (300, 0xFFFFFFFF)`).
 - **Quest tool & charge checks in `FUN_140398cc0` (`[code][table]`):**
   - `Item2.maxCharges != 0` (`+0x1a4`) and `item->charges == 0` (`+0x7c`) -> `0x19` (`ItemCharges`).
   - `player_level < item_required_level` -> `0x1a` (`ItemTooHighLevel`).

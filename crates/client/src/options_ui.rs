@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use openstar_lua::options::{self, DisplayMode, OptionsLink, OptionsRequest};
+use openstar_lua::store_ui::StoreRequest;
 use openstar_lua::{ConsoleVariables, LuaRuntime};
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_vfs::FileSystem;
@@ -147,7 +148,12 @@ impl OptionsUi {
                         log::info!(target: "lua", "CallConfigure({name}): the addon has no OnConfigure");
                     }
                 }
-                // The exit manager (camp, exit), the store and the Fortunes screen are not built.
+                OptionsRequest::OpenStore => {
+                    if let Some(units) = ingame.and_then(LuaRuntime::units) {
+                        units.request_store(StoreRequest::Open);
+                    }
+                }
+                // The exit manager (camp, exit) and the Fortunes screen are not built.
                 other => log::info!(target: "lua", "Options screen: {other:?} is not built"),
             }
         }

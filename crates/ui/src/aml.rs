@@ -3,10 +3,17 @@
 //! for paragraphs, `<T Font=.. TextColor=..>..</T>` for inline runs, `<BR/>`
 //! for a line break. Attributes inherit from the enclosing element.
 //!
+//! Any other element takes the same attributes for its text (`FUN_14013f0d0`), and one with a `Link` is drawn in
+//! [`LINK_COLOR`] unless it has its own `TextColor`: `<text Link="Location:19398">Ancient Tower</text>`.
+//! **PROVISIONAL**: a link cannot be clicked, and `Table`, `tr` and `td` are taken as any other element.
+//!
 //! Parsed with a lenient tokenizer rather than an XML parser: addon strings
-//! contain bare `&`, mixed quotes (`TextColor='%s'`) and unknown tags.
-//! Unknown tags are ignored and their text kept. **PROVISIONAL**: inline
-//! images (`<T Image="..."/>`) are dropped.
+//! contain bare `&`, mixed quotes (`TextColor='%s'`) and unknown tags, and some
+//! quest texts close a link with `< /text>` (PROVISIONAL: taken as `</text>`).
+//! **PROVISIONAL**: inline images (`<T Image="..."/>`) are dropped.
+
+/// The colour of an element with a `Link` (the string at `0x140c2c940`).
+pub const LINK_COLOR: &str = "ff8080f0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Align {
@@ -22,6 +29,8 @@ pub struct Run {
     /// Font name, if any element set one.
     pub font: Option<String>,
     pub color: Option<String>,
+    /// The `Link` of the element around it, such as `Location:19398`.
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -34,6 +43,7 @@ pub struct Paragraph {
 struct Style {
     font: Option<String>,
     color: Option<String>,
+    link: Option<String>,
     align: Align,
 }
 
@@ -51,6 +61,7 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                 text: decode_entities(text),
                 font: style.font.clone(),
                 color: style.color.clone(),
+                link: style.link.clone(),
             });
             text.clear();
         }
@@ -58,12 +69,11 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
 
     while i < bytes.len() {
         let starts_tag = bytes[i] == b'<'
-            && bytes
-                .get(i + 1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/');
+            && (bytes.get(i + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/')
+                || src[i + 1..].trim_start().starts_with('/'));
         if starts_tag {
             if let Some(end) = src[i..].find('>') {
-                let tag = &src[i + 1..i + end];
+                let tag = src[i + 1..i + end].trim_start();
                 let style = stack.last().unwrap().1.clone();
                 flush(&mut text, &mut out, &style);
                 i += end + 1;
@@ -91,9 +101,15 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                             runs: Vec::new(),
                         });
                     }
-                    "P" | "T" => {
+                    _ => {
                         let mut s = style.clone();
-                        for (k, v) in attributes(body) {
+                        let attributes = attributes(body);
+                        // The link's colour first, whatever the order: the element's `TextColor` wins.
+                        if let Some((_, link)) = attributes.iter().find(|(k, _)| k.eq_ignore_ascii_case("link")) {
+                            s.link = Some(link.clone());
+                            s.color = Some(LINK_COLOR.to_owned());
+                        }
+                        for (k, v) in attributes {
                             match k.to_ascii_lowercase().as_str() {
                                 "font" => s.font = Some(v),
                                 "textcolor" => s.color = Some(v),
@@ -118,7 +134,6 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                             stack.push((name, s));
                         }
                     }
-                    _ => {}
                 }
                 continue;
             }
@@ -233,6 +248,25 @@ mod tests {
         assert_eq!(p[2].runs[0].text, "E");
         assert_eq!(p[3].runs[0].text, "tail");
         assert_eq!(plain_text("<P>x</P><P>y</P>"), "x\ny");
+    }
+
+    #[test]
+    fn a_link_takes_its_own_colour() {
+        // Quest 3480's summary, in the paragraph QuestLog.lua puts it in.
+        let p = parse(
+            "<P Font=\"CRB_InterfaceMedium\" TextColor=\"UI_TextHoloBodyCyan\">near the \
+             <text Link=\"Location:19398\">Ancient Tower</text>.</P>",
+        );
+        assert_eq!(p.len(), 1);
+        let runs: Vec<_> = p[0].runs.iter().map(|r| (r.text.as_str(), r.color.as_deref(), r.link.as_deref())).collect();
+        let cyan = Some("UI_TextHoloBodyCyan");
+        let link = ("Ancient Tower", Some(LINK_COLOR), Some("Location:19398"));
+        assert_eq!(runs, [("near the ", cyan, None), link, (".", cyan, None)]);
+        assert_eq!(p[0].runs[1].font.as_deref(), Some("CRB_InterfaceMedium"));
+
+        let p = parse("<text Link =\"Schematic:7\" TextColor=\"red\">A</text>, <text Link=\"location:1\">B< /text>, C");
+        let runs: Vec<_> = p[0].runs.iter().map(|r| (r.text.as_str(), r.color.as_deref())).collect();
+        assert_eq!(runs, [("A", Some("red")), (", ", None), ("B", Some(LINK_COLOR)), (", C", None)]);
     }
 
     #[test]

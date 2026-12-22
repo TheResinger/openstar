@@ -589,10 +589,10 @@ fn available_power_cores(lua: &Lua, id: u32) -> mlua::Result<Option<Table>> {
     Ok(Some(list))
 }
 
-/// An item's name (`Item2.tbl` `localizedTextIdName`), "" when the item data lacks it.
+/// An item's name (`Item2.tbl` `localizedTextIdName`) as shown on its own, "" when the item data lacks it.
 fn item_name(lua: &Lua, item: u32) -> String {
     let d = crate::item::data(lua);
-    d.items.get(&item).map_or_else(String::new, |i| d.text(i.name_text).to_string())
+    d.items.get(&item).map_or_else(String::new, |i| crate::weasel::plain_name(d.text(i.name_text)))
 }
 
 fn item_exists(lua: &Lua, item: u32) -> bool {

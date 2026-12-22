@@ -293,6 +293,8 @@ pub struct Units {
     pub(crate) wallet: RefCell<Wallet>,
     /// The local player's items by guid (`world + 0xa0`).
     pub(crate) inventory: RefCell<HashMap<u64, ItemInstance>>,
+    /// The guids of the items added since they were last seen (`item + 0x8c`, `crate::bag_window`).
+    pub(crate) new_items: RefCell<std::collections::HashSet<u64>>,
     /// Messages Lua asked the client to send, until the host sends them.
     requests: RefCell<Vec<ClientRequest>>,
     /// Apollo events to fire, until the host fires them (`crate::ui_event`).
@@ -309,6 +311,8 @@ pub struct Units {
     pub(crate) class_vital_names: HashMap<u32, BTreeMap<u32, String>>,
     /// `Creature2.localizedTextIdName` of each creature, as text (empty when the row has none).
     pub(crate) creature_names: HashMap<u32, String>,
+    /// `Creature2.factionId` of each creature (`crate::quest`).
+    pub(crate) creature_factions: HashMap<u32, u32>,
     /// Each creature's affiliation title, as text (`Unit:GetAffiliationName`).
     pub(crate) creature_affiliations: HashMap<u32, String>,
     /// `UnitProperty2.tbl` rows `GetUnitProperty` reads (`unit_property`).
@@ -413,8 +417,10 @@ pub struct Units {
     pub(crate) trade: RefCell<Option<crate::trading::Trade>>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
-    /// The store link `StorefrontLib.OpenLink` opened (`crate::storefront`), until the host takes it.
-    pub(crate) store_open: Cell<Option<i32>>,
+    /// The store's catalog header, from 0x0988 (`storefront`).
+    pub(crate) store_catalog: RefCell<openstar_wire::StoreCatalogHeader>,
+    /// The store's window, its requests and the events its environment gets (`store_ui`).
+    pub(crate) store_ui: crate::store_ui::StoreUi,
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
     pub(crate) daily_login: crate::daily_login::DailyLoginCell,
     pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
@@ -455,6 +461,8 @@ pub struct Units {
     pub(crate) generic_unlocks: RefCell<crate::generic_unlock::GenericUnlocks>,
     /// `Class.tbl` name text ids by `ID` (`player_info`).
     pub(crate) class_names: HashMap<u32, crate::player_info::ClassNames>,
+    /// `Race.tbl` name text ids by `ID` (`crate::quest`).
+    pub(crate) race_names: HashMap<u32, crate::player_info::ClassNames>,
     /// The player's path episodes and the current one (`path_episode`).
     pub(crate) path_episodes: RefCell<crate::path_episode::Episodes>,
     /// The soldier holdouts' statuses and the active set (`soldier_event`).
@@ -597,6 +605,10 @@ pub enum ClientRequest {
     RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
     /// 0x012B, from `GameLib.SetSharedChallengePreference` (`FUN_1407055b0`).
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
+    /// 0x082D, as the store's environment is built and from its `StorefrontLib.RequestCatalog` (`FUN_1404eae10`).
+    StorefrontCatalog(openstar_wire::StorefrontCatalogRequest),
+    /// 0x082E, from the store's `StorefrontLib.RequestHistory` (`FUN_1404f1d50`).
+    StorefrontHistory(openstar_wire::StorefrontHistoryRequest),
     /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
     /// 0x015D, from `GameLib.RollOnLoot` / `PassOnLoot` (`FUN_1406ff680` / `FUN_1406ff820`).
@@ -759,6 +771,20 @@ pub enum ClientRequest {
     VisitHousingResidence(openstar_wire::VisitHousingResidence),
     /// 0x04E7, from `HousingLib.AddItemToCrate` (`FUN_140733280` -> `FUN_1404b99b0`).
     DepositDecorItem(openstar_wire::DepositDecorItem),
+    /// 0x0182, a bag's item dropped on another slot or equipped (`FUN_1403c17d0`, `bag_window`).
+    ItemMove(openstar_wire::ItemMoveRequest),
+    /// 0x017D, a part of a stack dropped on a bag's slot (`FUN_1406d50f0`, `bag_window`).
+    ItemSplit(openstar_wire::ItemSplitRequest),
+    /// 0x0943, an item used out of a bag (`FUN_140398cc0`, `bag_window`).
+    ItemUse(openstar_wire::ItemUseRequest),
+    /// 0x012A, a bag's crafting material put in the supply satchel (`FUN_1406d34c0`, `bag_window`).
+    ItemToSupplySatchel(openstar_wire::ItemToSupplySatchel),
+    /// 0x00B6, a right click on a bank's item (`FUN_1406d34c0`, `bag_window`).
+    BankQuickMove(openstar_wire::BankQuickMoveRequest),
+    /// 0x015E, an item salvaged by its use or the `SalvageItem` confirm button (`FUN_1403c1460`, `bag_window`).
+    ItemSalvage(openstar_wire::ItemSalvageRequest),
+    /// 0x0149, from the `DeleteItem` confirm button (`FUN_1403c1360`, `confirm`).
+    ItemDelete(openstar_wire::ItemDeleteRequest),
     /// 0x0512, from `HousingLib.NeighborInviteByName` (`FUN_140735eb0`).
     InviteHousingNeighbor(openstar_wire::InviteHousingNeighbor),
     /// 0x0518, from `HousingLib.NeighborSetPermission` (`FUN_1407360b0`).
@@ -921,6 +947,7 @@ impl Units {
             dialog: RefCell::new(DialogTracker::default()),
             wallet: RefCell::new(Wallet::default()),
             inventory: RefCell::new(HashMap::new()),
+            new_items: RefCell::default(),
             requests: RefCell::new(Vec::new()),
             ui_events: RefCell::new(Vec::new()),
             combat_log_filter: Cell::new(0),
@@ -930,6 +957,7 @@ impl Units {
             class_vital_names: HashMap::new(),
             ui_texts: HashMap::new(),
             creature_names: HashMap::new(),
+            creature_factions: HashMap::new(),
             creature_affiliations: HashMap::new(),
             property_rows: HashMap::new(),
             level_up_unlocks: HashMap::new(),
@@ -980,7 +1008,8 @@ impl Units {
             mail: RefCell::default(),
             trade: RefCell::new(None),
             store: Default::default(),
-            store_open: Cell::new(None),
+            store_ui: Default::default(),
+            store_catalog: Default::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),
@@ -1003,6 +1032,7 @@ impl Units {
             zone_exploration: RefCell::default(),
             generic_unlocks: RefCell::default(),
             class_names: HashMap::new(),
+            race_names: HashMap::new(),
             path_episodes: RefCell::default(),
             soldier_events: RefCell::default(),
             settler: RefCell::default(),
@@ -1606,6 +1636,7 @@ impl UserData for LuaUnit {
         add_combat_state(m);
         crate::buff::add_buff_methods(m);
         crate::item::add_inventory_methods(m);
+        crate::tradeskill::add_satchel_methods(m);
         crate::unit_tooltip::add_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.

@@ -468,6 +468,15 @@ impl KeyBindings {
         }
     }
 
+    /// `$(keybinding=id)` (`FUN_1404de480`): the action's slot 0 named long, else its slot 1; `None` for an unknown
+    /// action. PROVISIONAL: slot 1 is taken when slot 0 is not bound (when `vtable+0xf8` returns 0).
+    pub fn token_text(&self, id: u32) -> Option<String> {
+        let a = self.action_by_id(id)?;
+        let key = |slot| self.key(&a.name, slot).unwrap_or_default();
+        let bound = |k: &Key| matches!(k.device, DEVICE_KEYBOARD | DEVICE_MOUSE);
+        Some(self.key_long_text(Some(key(0)).filter(bound).unwrap_or_else(|| key(1))))
+    }
+
     /// `GetInputActionNameByEnum(id)`: the action's localized name, or "Error !" for an unknown action.
     pub fn action_name_by_id(&self, id: u32) -> String {
         match self.action_by_id(id) {

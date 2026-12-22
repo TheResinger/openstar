@@ -214,8 +214,12 @@ impl Units {
         self.combat_log_filter.set(bits);
     }
 
+    /// Queues `event` for the environments the client fires it in: the in-game one, the store's
+    /// ([`Units::queue_store_event`]) or both.
     pub(crate) fn queue(&self, event: UiEvent) {
-        self.ui_events.borrow_mut().push(event);
+        if self.queue_store_event(&event) {
+            self.ui_events.borrow_mut().push(event);
+        }
     }
 
     pub(crate) fn fire(&self, name: &'static str, args: Vec<EventArg>) {

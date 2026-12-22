@@ -1729,3 +1729,18 @@ fn roundtrip_0984_account_generic_unlock_snapshot() {
 fn roundtrip_0985_generic_unlock_result() {
     roundtrip::<GenericUnlockResult>();
 }
+
+#[test]
+fn roundtrip_098a_store_error() {
+    roundtrip::<StoreError>();
+}
+
+#[test]
+fn roundtrip_0990_store_complete_order_virtual_currency_package_result() {
+    roundtrip::<StoreCompleteOrderVirtualCurrencyPackageResult>();
+}
+
+#[test]
+fn roundtrip_0991_store_purchase_virtual_currency_package_result() {
+    roundtrip::<StorePurchaseVirtualCurrencyPackageResult>();
+}

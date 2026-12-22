@@ -33,6 +33,7 @@
 
 use std::collections::HashMap;
 
+use mlua::{Lua, MultiValue, Table, UserDataMethods, Value};
 use openstar_wire::AnyMessage;
 
 use crate::ui_event::EventArg;
@@ -157,6 +158,8 @@ pub struct BonusRow {
 pub struct TradeskillTables {
     pub tradeskills: HashMap<u32, TradeskillDef>,
     pub schematics: HashMap<u32, SchematicRow>,
+    /// `localizedTextIdName` (`+0x04`) of the schematics that have one, as text.
+    pub schematic_names: HashMap<u32, String>,
     /// Each parent schematic's children, in table order (`+0x90`).
     pub children: HashMap<u32, Vec<u32>>,
     /// The auto-learn schematics (`flags & 1`) of each tradeskill, in table order.
@@ -168,6 +171,10 @@ pub struct TradeskillTables {
     pub achievement_rewards: HashMap<u32, u32>,
     /// `TradeskillMaterial.tbl` in table order: `(ID, item2IdStatRevolution)`.
     pub materials: Vec<(u32, u32)>,
+    /// `TradeskillMaterial.tbl`'s `tradeskillMaterialCategoryId` by material ID.
+    pub material_categories: HashMap<u32, u32>,
+    /// `TradeskillMaterialCategory.tbl`'s name texts by ID.
+    pub material_category_names: HashMap<u32, String>,
     /// The one-use schematics (`flags & 4`) by their `item2IdMaterial00`, each list in table order (`+0xB0`,
     /// read by `FUN_1405be2c0`).
     pub one_use: HashMap<u32, Vec<u32>>,
@@ -332,11 +339,12 @@ impl Units {
         self.professions.borrow().satchel.get(material as usize).map_or(0, |&n| n.into())
     }
 
-    /// An item's tradeskill material (its record's `+0x1c8`). **PROVISIONAL**: the first `TradeskillMaterial.tbl`
-    /// row whose `item2IdStatRevolution` is the item, 0 for none.
+    /// An item's tradeskill material (its record's `+0x1c8`, `FUN_1404422f0`): the last `TradeskillMaterial.tbl`
+    /// row below ID 512 whose `item2IdStatRevolution` is the item, 0 for none.
     pub fn material_of(&self, item_id: u32) -> u32 {
         let t = self.tradeskill_tables();
-        t.materials.iter().find(|&&(_, item)| item == item_id && item != 0).map_or(0, |&(id, _)| id)
+        let row = t.materials.iter().rfind(|&&(id, item)| id < 512 && item == item_id && item != 0);
+        row.map_or(0, |&(id, _)| id)
     }
 
     /// Takes a profession record into `p`: XP, the active bit, talents and the tier the XP reaches.
@@ -529,4 +537,60 @@ impl Units {
     pub fn crafting_material_count(&self, item_id: u32) -> u32 {
         self.item_count(0x406, item_id)
     }
+}
+
+/// Reward property 25: how many of each material the supply satchel holds.
+const SATCHEL_STACK_PROPERTY: u32 = 0x19;
+
+/// `Unit:GetSupplySatchelItems`, added with the `Unit` methods (`crate::unit`).
+pub(crate) fn add_satchel_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m: &mut M) {
+    m.add_method("GetSupplySatchelItems", |lua, this, args: MultiValue| {
+        supply_satchel_items(lua, this.0, args.front())
+    });
+}
+
+/// `FUN_14065d2f0`: the local player's materials of at least `min_count` (1 without one), a list per category under
+/// the category's name, both in `TradeskillMaterial.tbl`'s order; empty for another unit.
+fn supply_satchel_items(lua: &Lua, unit: u32, min_count: Option<&Value>) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let Some(u) = crate::unit::units(lua) else { return Ok(out) };
+    if u.player() != Some(unit) || u.get(unit).is_none() {
+        return Ok(out);
+    }
+    let min_count = match min_count {
+        None | Some(Value::Nil) => 1,
+        Some(v) => crate::quest_log::number_arg(v),
+    };
+    let max_count = u.reward_property_int(SATCHEL_STACK_PROPERTY, 0);
+    let items = crate::item::data(lua);
+    let tables = u.tradeskill_tables();
+    let mut list = lua.create_table()?;
+    let mut category = 0;
+    // A list is named when the next category starts, so one without a name is dropped, and category 0's rows stay
+    // in the list of the category after them.
+    let keep = |list: Table, category: u32| match tables.material_category_names.get(&category) {
+        Some(name) => out.set(name.as_str(), list),
+        None => Ok(()),
+    };
+    for &(id, item) in &tables.materials {
+        let count = u.satchel_count(id);
+        let material = u.material_of(item);
+        if count < min_count || !items.items.contains_key(&item) || material == 0 {
+            continue;
+        }
+        let row_category = tables.material_categories.get(&id).copied().unwrap_or(0);
+        if category != 0 && category != row_category {
+            keep(std::mem::replace(&mut list, lua.create_table()?), category)?;
+        }
+        let e = lua.create_table()?;
+        // The drag's location: only the material ID's low byte fits.
+        e.set("idLocation", i64::from(count << 16 | 0x600 | material & 0xff))?;
+        e.set("itemMaterial", crate::item::LuaItem::Data(item))?;
+        e.set("nCount", count)?;
+        e.set("nMaxStackCount", max_count)?;
+        list.raw_push(e)?;
+        category = row_category;
+    }
+    keep(list, category)?;
+    Ok(out)
 }

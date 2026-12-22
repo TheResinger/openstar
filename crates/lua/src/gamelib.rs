@@ -43,6 +43,9 @@ pub struct GameInfo {
     pub realm_id: Cell<u16>,
     /// `DAT_140c635f0 + 0x16a0`: the selected character's id (0x07DD), 0 before one is chosen.
     pub character_id: Cell<u64>,
+    /// `DAT_140c635f0 + 0x1748`: the names of the account's characters on the realm
+    /// (`AccountItemLib.GetCharacterNames`), in the character list's order.
+    pub character_names: RefCell<Vec<String>>,
     /// The current world's id (`GetCurrentWorldId`: `world + 0x48` vtable + 0x08).
     pub world_id: Cell<u32>,
     /// `world + 0x7b48 == 0x7f` (`IsCharacterLoaded`). PROVISIONAL: the host sets it once it is in the world; the
@@ -393,24 +396,34 @@ impl ApiModule for GameLib {
         )?;
         crate::innate::add_innate_natives(lua, &t)?;
         // FUN_1406d69a0: the active slots of a BagWindow's location (`wnd + 0x44c`; 0, 2 and 10, any other the
-        // inventory), else of the inventory (location 1). PROVISIONAL: BagWindows are not modelled, so any argument
-        // reads as no window.
+        // inventory), else of the inventory (location 1).
         t.set(
             "GetTotalInventorySlots",
-            lua.create_function(|lua, _wnd: Value| Ok(crate::item::active_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+            lua.create_function(|lua, wnd: Value| {
+                Ok(crate::item::active_slots(lua, crate::bag_window::location_arg(lua, &wnd)))
+            })?,
         )?;
         // FUN_1406d6a40: the empty slots (null entries among the descriptor's `+0x0c` active ones) of the same
-        // container `GetTotalInventorySlots` reads; PROVISIONAL, the window argument read as none, so the inventory.
+        // container `GetTotalInventorySlots` reads.
         t.set(
             "GetEmptyInventorySlots",
-            lua.create_function(|lua, _wnd: Value| Ok(crate::item::empty_slots(lua, crate::item::INVENTORY_LOCATION)))?,
+            lua.create_function(|lua, wnd: Value| {
+                Ok(crate::item::empty_slots(lua, crate::bag_window::location_arg(lua, &wnd)))
+            })?,
         )?;
-        // FUN_1406d6f10 -> FUN_1406d2cb0: the same window argument as `GetTotalInventorySlots`; PROVISIONAL, read as
-        // none, so the inventory.
+        // FUN_1406d6f10 -> FUN_1406d2cb0: the same window argument as `GetTotalInventorySlots`.
         t.set(
             "DoAnyItemsBeginQuest",
-            lua.create_function(|lua, _wnd: Value| {
-                Ok(crate::item::any_item_begins_quest(lua, crate::item::INVENTORY_LOCATION))
+            lua.create_function(|lua, wnd: Value| {
+                Ok(crate::item::any_item_begins_quest(lua, crate::bag_window::location_arg(lua, &wnd)))
+            })?,
+        )?;
+        // FUN_1406d6ea0: the same window argument.
+        t.set(
+            "AreAnyItemsNew",
+            lua.create_function(|lua, wnd: Value| {
+                let location = crate::bag_window::location_arg(lua, &wnd);
+                Ok(units(lua).is_some_and(|u| crate::bag_window::any_item_new(&u, location)))
             })?,
         )?;
         crate::reward_property::add_reward_property_natives(lua, &t)?;

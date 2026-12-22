@@ -59,7 +59,8 @@ item manager's handler `FUN_140003fb0` in every state once the manager exists,
 and whose spec names that handler (route: states `RealmSelect`,
 `CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973), and likewise the generic unlock
 messages `0x0981..=0x0985`, which `FUN_140014f10` hands to the unlock manager's handler `FUN_140452670` in the
-same states and whose spec names that handler; C2S messages when the index lists an in-world sender
+same states and whose spec names that handler, and the store messages `0x0987..=0x0991`, which it hands to the store
+manager's dispatcher `FUN_14044b630` in the same states and whose spec names that dispatcher; C2S messages when the index lists an in-world sender
 and the spec names the message's `0x038C` selector (route: state `World`, carrier
 `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
@@ -580,7 +581,7 @@ def load_ext(imported, structs, index):
                 handler_doc = fm.get("client_functions.handler", "")
                 account = (0x0966 <= op <= 0x0980 and "FUN_140003fb0" in handler_doc) or (
                     0x0981 <= op <= 0x0985 and "FUN_140452670" in handler_doc
-                )
+                ) or (0x0987 <= op <= 0x0991 and "FUN_14044b630" in fm.get("client_functions.dispatcher", ""))
                 if not account and (not row or not row.get("world_handlers")):
                     raise Skip("no in-world handler in INDEX-opcodes.tsv")
                 read_fn = fm.get("client_functions.read", row.get("read_fn", ""))

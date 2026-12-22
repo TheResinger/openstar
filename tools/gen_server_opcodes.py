@@ -58,6 +58,12 @@ DONE = {
     0x0105,  # GalacticArchiveSetViewed
     0x0364,  # QuestTrack
     0x035A,  # QuestAbandon (Quest:Abandon, QuestLib.AbandonAllPvPQuests)
+    0x00B6,  # BankQuickMoveRequest (BagWindow right click)
+    0x012A,  # ItemToSupplySatchel (BagWindow right click)
+    0x0149,  # ItemDeleteRequest (DeleteItem confirm button)
+    0x015E,  # ItemSalvageRequest (SalvageItem confirm button)
+    0x017D,  # ItemSplitRequest (BagWindow drop)
+    0x0182,  # ItemMoveRequest (BagWindow drop and right click)
     0x03B4,  # FriendshipAddByName
     0x03BC,  # FriendshipInviteRespond
     0x03C1,  # FriendshipRemoveByIdentity
@@ -108,6 +114,7 @@ PARTIAL = {
     0x0000,  # Ping: sent as an in-world keepalive
     0x01C3,  # ChatSend: Say lines without item/quest link formats
     0x012B,  # SetPlayerPreferenceOption: option 1 (GameLib.SetSharedChallengePreference) only
+    0x0943,  # ItemUseRequest: from a bag, without the ground reticle and world-target modes
     0x07EA,  # SetInteraction: only {0, 0x65} from GameLib.OnClosedInstanceSettings
 }
 

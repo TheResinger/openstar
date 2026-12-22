@@ -411,6 +411,7 @@ Two layers hold episodes `[code]`:
 | `PathMission:IsComplete` | `FUN_14067c220` | The record's complete flag (vtable `+0x38`); false without a record |
 | `PathMission:IsStarted` | `FUN_14067c4e0` | Whether the state is `3`; false without a record |
 | `PathMission:GetDistance` | `FUN_14067c090` | `FLT_MAX` (`3.4028234663852886e38`) without a record or player (`DAT_140c65898 + 0x78`) or below state `2`; else the distance to the mission's map location, see below |
+| `PathMission:GetSpell` | `FUN_140680ec0` | With a record in state `2` or more, the `Game.Spell` of the mission's [0x0176](../protocol/0x0176-ContextSpellShortcut.md) shortcut (owner type `0`, owner ID the mission's; `FUN_1403ba420`, the first such entry); nil without one, when its spell is `0`, or below state `2` |
 
 **`PathMission:GetDistance`** `[code][table]`. `FUN_14056c2b0` picks the location: `0` when the mission is complete (vtable `+0x38`), else the first ID of `FUN_14056c320(mission, list, 1)`. With a location whose `WorldLocation2.tbl` row exists (`FUN_14024b980`), the result is `sqrt(|row.position (+0x0c..+0x14) - unit + 0x11e0|²) - row.radius (+0x04)` in `f32`; otherwise `FLT_MAX`.
 
@@ -645,7 +646,7 @@ When creatures enter view, S2C [0x08B2-PathMessage08B2.md](../protocol/0x08B2-Pa
   - **Client-Side Mastermind Evaluation (`FUN_140619220`):** When the player submits 4 guesses via `PathMission:AttemptScientistExperimentation(4, tCode)` (`FUN_14067e670`):
     - Counts `exact` position+ID matches (`result = 2` `Correct`). **Only when `exact == 4`** does the client send C2S [0x066A-AttemptScientistExperiment.md](../protocol/0x066A-AttemptScientistExperiment.md) (`u32 pattern_ids[4]`) so the server completes the mission `[code][lua]`.
     - Otherwise (`exact < 4`), removes matched slots, counts remaining unordered ID matches as `partial` (`result = 1` `CorrectPattern`), increments `attemptsUsed` (locking the puzzle when `attemptsUsed >= numAttempts`), and fires `ScientistExperimentationResult(attemptsUsed, exact, partial)` **without** sending network traffic `[code][lua]`.
-    - Clicking Retry calls `RetryScientistExperimentation` (`FUN_1406195b0`), re-requesting interaction `0x1D` on the console unit so the server deals a fresh `0x0667` solution; closing calls `Event_CancelScientistExperimentation` (`FUN_14042f080`) `[code][lua]`.
+    - Clicking Retry calls `RetryScientistExperimentation` (`FUN_1406195b0`), re-requesting interaction `0x1D` on the console unit so the server deals a fresh `0x0667` solution; closing calls `Event_CancelExperimentation` (`FUN_14042f080`) `[code][lua]`.
 
 ### 4.4 Datacubes, Chronicles, Journals & Scientist `DatacubeDiscovery` (`24`) `[code][table][lua]`
 

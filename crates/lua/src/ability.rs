@@ -69,7 +69,7 @@ pub(crate) struct Abilities {
     /// `world + 0xAA8`: tier per spec, by `Spell4Base` id.
     book: HashMap<u32, [u8; SPECS]>,
     /// The current spec (`world + 0x6DEC`, set by 0x0175 SpecChanged).
-    spec: u8,
+    pub(crate) spec: u8,
     /// `world + 0xAC0`: the four action sets' shortcuts (`shortcut_type`, `object_id`) by (set, slot), from 0x019D
     /// ActionSet. An absent slot is empty.
     action_sets: HashMap<(u8, u8), (u8, u32)>,
@@ -167,6 +167,10 @@ impl Units {
             AnyMessage::ItemAdd(m) => {
                 a.add(m.item.location.location, m.item.location.slot, m.item.item_id);
                 self.add_item_record(&m.item);
+                // FUN_1403b8380 adds it as new, 0x025E's are not (PROVISIONAL, its flag argument is not traced).
+                if m.item.location.location != crate::item::ABILITY_LOCATION {
+                    self.new_items.borrow_mut().insert(m.item.item_guid);
+                }
             }
             // FUN_1403b7e80: the location is not checked.
             AnyMessage::AbilityItemRemove(m) => {

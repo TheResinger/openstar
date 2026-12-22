@@ -11,11 +11,16 @@
 //!   `eModifier`). The click is `FUN_1405212e0` ([`crate::unit::Units::save_key_bindings`]), which ends by firing
 //!   the window event `KeyBindingSaved` on the button (`FUN_1400d4040`).
 //!
+//! - `DeleteItem` (3), `SalvageItem` (4) and `EquipItem` (5): the item's place as `GetInventoryId` gives it, for
+//!   the last with an optional destination. The clicks (`FUN_140516160`, `FUN_1405156d0`, `FUN_140516320`) send
+//!   0x0149, 0x015E or 0x0182 ([`crate::bag_window`]) and fire `DeleteItemRequested(iData)`,
+//!   `SalvageItemRequested(iData)` or `EquipItemRequested(iData)` on the button.
+//!
 //! Every other type is stored and its click logged, unbuilt. PROVISIONAL: the button also signals `ButtonSignal`
 //! like a push button; whether the client's class does is not traced (the stock forms bind none on it).
 
 use mlua::{Lua, Table, Value};
-use openstar_ui::WindowId;
+use openstar_ui::{EventArg, WindowId};
 
 use crate::keybinding::{Key, SavedBinding, SAVED_SLOTS};
 use crate::unit::units;
@@ -23,18 +28,32 @@ use crate::window::ui;
 
 /// `GameLib.CodeEnumConfirmButtonType.SaveKeyBinding`.
 pub const CONFIRM_SAVE_KEY_BINDING: i64 = 35;
+/// `CodeEnumConfirmButtonType.DeleteItem`, `SalvageItem` and `EquipItem`.
+const CONFIRM_DELETE_ITEM: i64 = 3;
+const CONFIRM_SALVAGE_ITEM: i64 = 4;
+const CONFIRM_EQUIP_ITEM: i64 = 5;
 
 /// What `SetActionData` stored on a button.
 #[derive(Debug, Clone)]
 pub(crate) enum ActionData {
     SaveKeyBinding(Vec<SavedBinding>),
+    /// The item's place.
+    DeleteItem(i64),
+    /// The item's place.
+    SalvageItem(i64),
+    /// The item's place and where it goes (0 for wherever it fits).
+    EquipItem(i64, i64),
     /// A type not built yet.
     Other(i64),
 }
 
 /// `Window:SetActionData(eType, ...)`.
-pub(crate) fn set_action_data(lua: &Lua, id: WindowId, kind: i64, data: Value) -> mlua::Result<()> {
+pub(crate) fn set_action_data(lua: &Lua, id: WindowId, kind: i64, data: Value, more: Value) -> mlua::Result<()> {
+    let place = |v: &Value| crate::costume::to_integer(lua, v);
     let stored = match kind {
+        CONFIRM_DELETE_ITEM => ActionData::DeleteItem(place(&data)),
+        CONFIRM_SALVAGE_ITEM => ActionData::SalvageItem(place(&data)),
+        CONFIRM_EQUIP_ITEM => ActionData::EquipItem(place(&data), place(&more)),
         CONFIRM_SAVE_KEY_BINDING => ActionData::SaveKeyBinding(match data {
             Value::Table(t) => read_key_bindings(&t)?,
             _ => Vec::new(),
@@ -88,6 +107,18 @@ pub(crate) fn clicked(lua: &Lua, id: WindowId) -> mlua::Result<()> {
                 u.save_key_bindings(&records);
             }
             ui.tree.borrow_mut().push_event("KeyBindingSaved", id, Vec::new());
+        }
+        ActionData::DeleteItem(item) => {
+            crate::bag_window::delete_confirmed(lua, item);
+            ui.tree.borrow_mut().push_event("DeleteItemRequested", id, vec![EventArg::Int(item)]);
+        }
+        ActionData::SalvageItem(item) => {
+            crate::bag_window::salvage_confirmed(lua, item);
+            ui.tree.borrow_mut().push_event("SalvageItemRequested", id, vec![EventArg::Int(item)]);
+        }
+        ActionData::EquipItem(item, to) => {
+            crate::bag_window::equip_confirmed(lua, item, to);
+            ui.tree.borrow_mut().push_event("EquipItemRequested", id, vec![EventArg::Int(item)]);
         }
         ActionData::Other(kind) => ui.warn_once(&format!("ActionConfirmButton type {kind}")),
     }

@@ -122,6 +122,7 @@ reference; two data references compare by item id.
 | `+0x164` | `Item2.requiredItemLevel` (`puVar4[0x11]` in `FUN_1404445d0`; a crafted item's power core cap, `FUN_14059c630`) |
 | `+0x17c` | the type's `ItemSlot` id when `+0x154 & 0x400`, else `0` |
 | `+0x180` | `ItemSlot.equippedSlotFlags \| Item2.equippedSlotFlags` |
+| `+0x184` | the `ItemDisplay` id, see below |
 | `+0x1a0` | `Item2.maxStackCount`, see below |
 | `+0x1a4` | `Item2.maxCharges` |
 | `+0x1dc` | `Item2.localizedTextIdName` |
@@ -129,6 +130,13 @@ reference; two data references compare by item id.
 
 `maxStackCount` becomes `1` when both it and `maxCharges` are above 1, and when the kinds allow neither stacking
 (`+0x154 & 4`) nor `+0x154 & 0x100` (unless a template item).
+
+The display (`+0x184`) is `Item2.itemDisplayId` (row `+0x28`), and the icon (`+0x1e8`) `Item2.buttonIcon` (row
+`+0xc0`). A display of 0 or an empty icon is taken from the item's `ItemDisplaySourceEntry` row (`FUN_140444130`):
+the first with the item's `itemSourceId` (not 0) and `item2TypeId` whose `itemMinLevel..=itemMaxLevel` holds its
+`powerLevel`, its `itemDisplayId` or `icon`; there is none when `flags & 0x4000` (`FUN_1404445d0`,
+`FUN_140444f60`). For a template item with no display of its own the template row's `itemDisplayId` is tried first
+`[unproven]`.
 
 Template items (`Item2.flags & 0x4000`) take most fields from another row chosen through `GameFormula` `0x4be`
 and the character (`FUN_140444550`) `[unproven]`; Openstar uses the item's own row.
@@ -211,7 +219,8 @@ a vendor's unique id. Each side (`FUN_14066e6d0`) has:
 | `tUnique` | `bindFlags & 3` | `bUnique` with `nCount`, `bEquipped` |
 | `tCost` (`FUN_14066fb50`) | always | `arMonBuy`, `arMonSell` (credits less the repairs; none from containers 2 and 3, an equipped bag or instance flag 0x20), an instance's `monRepair` |
 | `tDurability` | it has any | `{ nMax, [nCurrent] }` |
-| `bSalvagable`, `bAutoSalvage` | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
+| `bSalvagable` (`FUN_1403d67d0`) | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
+| `bAutoSalvage` (`FUN_1403ad020`) | not `flags & 0x100`, a `SalvageException` row with `flags & 1`, and with `flags & 2` the player at the item's required level | |
 | `bCanCostumeUnlock`, `bCostumeUnlocked` | `ItemSlot` 1..6 or 0x14 | |
 | `bDestroyOnLogout`, `bDestroyOnZone`, `nExpirationTimeSeconds` | `flags & 0x40`, `0x80`; an expiry | |
 
@@ -242,8 +251,12 @@ picked, the return timer, disabled runes, `arTradeskillReqs`, `tCatalyst`, `strM
 | `GetEquippedItemForItemType` | `0x140417ed0` | the item worn in the lowest of its slots; nil |
 | `GetMaxSupplySatchelStackCount` | `0x14041bb20` | reward property 0x19 for a `TradeskillMaterial`; `0` |
 | `IsAlwaysTradeable` | `0x14041cad0` | the instance's vtable `+0x60` `[unproven]`; nil without one |
+| `GetAvailableDyeChannel` | `0x140418d80` | `{ bDyeChannel1, bDyeChannel2, bDyeChannel3 }`, bits 0..2 of `dyeChannelFlags` (row `+0xf8`) of the `ItemDisplay` row `+0x184`; nil with no item or no row. Also takes an `Item2` id |
+| `GetCostumeUnlockInfo` | `0x14041c210` | `{ bCanUnlock, bUnlocked, bCanUseInCostume, [strCanUseFailReason], [monUnlockCost] }`; nil with no item (also takes an `Item2` id). `bCanUnlock`: `ItemSlot` 1..6 or 20. `bUnlocked`: in the Holo-Wardrobe's list for that slot (`FUN_1403b91d0`). `bCanUseInCostume`: `FUN_14041f750` returns 0; when it returns `0x90` (prerequisite), `strCanUseFailReason` is `Prerequisite + 0x38`'s text. `monUnlockCost` (instances only): credits, the instance's effective level times `GameFormula[1204].dataint0` (75 without the row) |
 | `IsAccountTradeable` | `0x140419cb0` | an instance with flag 0x40 or `flags & 0x40000` |
 | `IsSalvagedLootSoulbound` | `0x1404181e0` | `flags & 0x2000`; nil |
+| `CanSalvage`, `CanAutoSalvage` | `0x140419c20`, `0x140419d40` | as `bSalvagable` and `bAutoSalvage` above; false |
+| `PlayEquipSound` | `0x14041a130` | plays the record's sound at `+0x1e4` (`soundEventIdEquip`); nothing |
 | `DoesSalvageRequireKey` | `0x140418350` | a `SalvageException` row with `flags & 4` |
 
 ### 7.3 `Money:AppendToTooltip(xml)` (`0x1405018b0`), `AddToTooltip(xml, prefix, color, font, align)` (`0x140501380`)

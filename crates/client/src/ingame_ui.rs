@@ -319,6 +319,13 @@ pub(crate) fn add_ingame_addons(runtime: &LuaRuntime, fs: &FileSystem, info: &Ga
 pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
     match request {
         ClientRequest::Resurrect(m) => net.send(&m),
+        ClientRequest::ItemMove(m) => net.send(&m),
+        ClientRequest::ItemSplit(m) => net.send(&m),
+        ClientRequest::ItemUse(m) => net.send(&m),
+        ClientRequest::ItemToSupplySatchel(m) => net.send(&m),
+        ClientRequest::BankQuickMove(m) => net.send(&m),
+        ClientRequest::ItemDelete(m) => net.send(&m),
+        ClientRequest::ItemSalvage(m) => net.send(&m),
         ClientRequest::AbilityButton(m) => net.send(&m),
         ClientRequest::CastAbilitySlot(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),
@@ -327,6 +334,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::FriendshipGetLocations(m) => net.send(&m),
         ClientRequest::RequestRewardUpdate(m) => net.send(&m),
         ClientRequest::PlayerPreference(m) => net.send(&m),
+        ClientRequest::StorefrontCatalog(m) => net.send(&m),
+        ClientRequest::StorefrontHistory(m) => net.send(&m),
         ClientRequest::IgnoreDuels(m) => net.send(&m),
         ClientRequest::DuelInitiate(m) => net.send(&m),
         ClientRequest::LootRollChoice(m) => net.send(&m),

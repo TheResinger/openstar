@@ -227,11 +227,11 @@ Per-character runtime state lives in **`CProfessionManager` at `world + 0x1698`*
 
 | Interaction Hex (Dec) | Role | `Creature2` Column / Filter | Client Check / Cancel Message `[code]` |
 |---|---|---|---|
-| `0x2B` (`43`) | Tradeskill Trainer | `Creature2.tradeSkillIdTrainer` (`+0x40`: `-1` all 9 primary, `>0` single ID) | `Event_CancelTradeskillTraining` (`FUN_14042f0b0` -> C2S [0x0237 InteractionClose](../protocol/0x0237-InteractionClose.md)) |
+| `0x2B` (`43`) | Tradeskill Trainer | `Creature2.tradeSkillIdTrainer` (`+0x40`: `-1` all 9 primary, `>0` single ID) | `Event_CancelTradeskillTraining` (`FUN_14042f0b0` -> C2S [0x07EA SetInteraction](../protocol/0x07EA-SetInteraction.md) `{0, 0x65}`) |
 | `0x2C` (`44`) | Crafting Station | `Creature2.tradeSkillIdStation` (`+0x44`: `-1` universal station e.g. `21793`/`23172`, `2` Cooking Grill `6999` / Fire Pit `27394`, `1` Weapons `56722`, `12` Armor `56724`) | `CraftingLib.IsAtCraftingStation` (`FUN_14059b270`), `Event_CancelCrafting` (`FUN_14042f0e0` -> `0x0237`) |
-| `0x4F` (`79`) | Engraving Station | Runecrafting (`tradeSkillId == 22`, e.g. `49962`) | `CraftingLib.IsAtEngravingStation` (`FUN_14059b2b0`), `Event_CancelEngravingStation` -> `0x0237` |
+| `0x4F` (`79`) | Engraving Station | Runecrafting (`tradeSkillId == 22`, e.g. `49962`) | `CraftingLib.IsAtEngravingStation` (`FUN_14059b2b0`), `Event_CancelEngravingStation` -> `0x07EA {0, 0x65}` |
 | `0x53` (`83`) | Harvesting Node | `Creature2.tradeskillHarvestingInfoId` (`+0xA8` -> `TradeskillHarvestingInfo.tbl`) | `FUN_14039d8c0` -> C2S [0x0943](../protocol/0x0943-ItemUseRequest.md) (`WeaponTool`) or [0x00E3](../protocol/0x00E3-DefaultAttackRequest.md) (Farmer) |
-| `0x57` (`87`) | Master Craftsman | Universal (`tier == 0 && (flags & 0x04) != 0`) blueprint NPC | `CraftingLib.IsAtMasterCraftsman` (`FUN_14059b230`), `Event_CancelMasterCraftsman` (`FUN_14042f410` -> `0x0237`) |
+| `0x57` (`87`) | Master Craftsman | Universal (`tier == 0 && (flags & 0x04) != 0`) blueprint NPC | `CraftingLib.IsAtMasterCraftsman` (`FUN_14059b230`), `Event_CancelMasterCraftsman` (`FUN_14042f410` -> `0x07EA {0, 0x65}`) |
 
 ---
 
@@ -391,6 +391,7 @@ All remaining `TradeskillBonusEnum` IDs present in `TradeskillBonus.tbl` (such a
    - In `RewardPropertyPremiumModifier.tbl` (`premiumSystemEnum = 1` F2P/Hybrid):
      $$\text{SatchelCap} = 250 + 1 \times \text{count}(\text{Entitlement } 71)$$
      Base capacity is **`250` per material** (`RPPM 85`), expandable up to **`1,250`** via *Extra Supply Satchel Slots* (`Entitlement 71`, `maxCount = 1000`, `RPPM 224`; wire `u16` max `65,535`).
+   - `Unit:GetSupplySatchelItems([nMinCount])` (`FUN_14065d2f0`) always returns one table, empty unless the unit is the local player. `nMinCount` is `lua_tointeger` of the argument, `1` when absent or nil; rows with a smaller count are skipped, as are rows whose item has no record or no material (`Item + 0x1c8`, `FUN_1404422f0`: the last row below ID `512` naming the item). The table is keyed by `TradeskillMaterialCategory` name; each value is an array of `{ idLocation, itemMaterial (Game.ItemData), nCount, nMaxStackCount (reward property 25) }`. Rows are walked in table order: the list so far is stored under its category's name when a row of another category starts, a category without a row is dropped, and rows of category `0` join the next category's list.
 3. **Deposit (`0x012A`), Withdraw (`0x0184`) & Client `DDSupplySatchelItem` 8-Bit Truncation Bug (`[code][lua]`):**
    - `Item:CanMoveToSupplySatchel` (`FUN_140419e70`) returns `true` iff `item->tradeskillMaterialId != 0` (`+0x1C8`). `Item:MoveToSupplySatchel` (`FUN_140419ef0`) sends **C2S [0x012A ItemToSupplySatchel](../protocol/0x012A-ItemToSupplySatchel.md)** `{ item_guid, count }`.
    - Withdrawing via `Item:TakeFromSupplySatchel` (`FUN_14041a050`, double-click / Take button in `SupplySatchel.lua`) sends **C2S [0x0184 ItemFromSupplySatchel](../protocol/0x0184-ItemFromSupplySatchel.md)** with the full 14-bit `material_id` (`1..378`) and `destination = {300, 0xFFFFFFFF}`.

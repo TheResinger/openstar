@@ -70,7 +70,7 @@ When the player right-clicks or presses Interact on the banker/depositron (`FUN_
 - **Client-initiated close (`FUN_1403a71f0(world, 0, 0x65, /*send=*/ 1)`):**
   - Sets `(world + 0x6640, world + 0x6644) = (0, 0x65)`, fires `"HideBank"` (`FUN_140426890`) or `"HideRealmBank"` (`FUN_1404268d0`), and sends **C2S `0x07EA {unit_id = 0, interaction_type = 0x65}`**.
   - Triggered by all of:
-    1. **Clicking the `X` button (`OnBankViewerCloseBtn`) or pressing `Esc` (`Escapable="1"`):** `wndMain:Close()` (`FUN_1400d7b40 -> FUN_1400ca0f0`) fires window event `0x0E` (`"WindowClosed"`), invoking `BankViewer:OnWindowClosed()` -> `Event_CancelBanking()` (`FUN_14042f110`), or `RealmBankViewer:OnWindowClosed()` -> `Event_CancelRealmBanking()` (`FUN_14042fa00`). (`Event_CloseBankWindow` `FUN_14042e540` calls the same `FUN_1403a71f0(world, 0, 0x65, 1)`.)
+    1. **Clicking the `X` button (`OnBankViewerCloseBtn`) or pressing `Esc` (`Escapable="1"`):** `wndMain:Close()` (`FUN_1400d7b40 -> FUN_1400ca0f0`) fires window event `0x0E` (`"WindowClosed"`), invoking `BankViewer:OnWindowClosed()` -> `Event_CancelBanking()` (`FUN_14042f110`), or `RealmBankViewer:OnWindowClosed()` -> `Event_CancelRealmBanking()` (`FUN_14042f140`). (`Event_CloseBankWindow` `FUN_14042e540` calls the same `FUN_1403a71f0(world, 0, 0x65, 1)`.)
     2. **Walking `> 6.0` m away, losing line of sight, or banker death/despawn:** checked every world tick in `FUN_1403e85d0` (`FUN_1403add00` failure calls `FUN_1403a71f0(world, 0, 0x65, 1)`).
     3. **Player death (`0x088C`, `FUN_14045e740`) or UI reload/reset (`FUN_14053b4a0`).**
   - **Switching directly to another NPC window:** if the player interacts with a different NPC while the bank is open, `FUN_1403a71f0` fires `"HideBank"` / `"HideRealmBank"` locally and sends `0x07EA {new_unit_id, new_type}` directly **without** sending an intermediate `{0, 0x65}`—the server must replace the active session interaction whenever any new `0x07EA` arrives.
@@ -197,7 +197,7 @@ In Drop 6 (1.7.8), bank bag slots are unlocked through the in-game Storefront ra
 
 ### 5.4 Stack splitting (C2S `0x017D`)
 
-- Shift-clicking an item with `stack_count >= 2` in Inventory, Bank, or Shared Realm Bank fires `SplitItemStack(item)` (`FUN_1406d34c0`). `InventoryBag.lua:804-832` opens the split picker and calls `StartSplitStack`, starting a `"DDSplitItem"` drag.
+- Shift-clicking an item with `stack_count >= 2` in Inventory, Bank, or Shared Realm Bank fires `SplitItemStack(item)` (`FUN_1406d34c0`). `InventoryBag.lua:804-832` opens the split picker and calls `StartSplitStack`, starting a `"DDItemSplitStack"` drag.
 - Dropping onto an empty cell (`cell_state == 1`) or same-`Item2` stackable cell (`cell_state == 2`) in Inventory (`1`), Bank (`2`), or Shared Realm Bank (`10`) calls `FUN_1403c0b20` -> **C2S [0x017D ItemSplitRequest](0x017D-ItemSplitRequest.md)** `{u64 item_guid, ItemLocation destination, u32 count}` (except when `count == full_stack` onto an empty cell, where `FUN_1406d50f0` sends `0x0182` instead). Starts the `0x309` pending lock.
 
 ### 5.5 Server response & `0x309` pending-cooldown rules
