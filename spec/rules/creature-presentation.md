@@ -510,6 +510,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
 - **Affiliation & Title (`FUN_140652910`, `FUN_140652b00`) `[code][table]`**:
   - `Unit:GetAffiliationName()`: returns wire string `unit + 0x90` ([0x0934 UnitAffiliationUpdate](../protocol/0x0934-UnitAffiliationUpdate.md)) if non-empty, else `Creature2Affiliation.localizedTextIdTitle` (`Creature2.creature2AffiliationId` at `+0x1a4`, plus optional holomark model `def + 0x100`) `[code][table]`.
   - `Unit:GetTitleOrName()`: returns `unit + 0x178` (title) if non-empty, else `unit + 0x10` (`Creature2.localizedTextIdName`) `[code][table]`.
+  - `Creature_GetName(idCreature)` (global, `FUN_14050dfb0`): no unit involved. `lua_tointeger(idCreature)` is looked up in the creature database (`FUN_1404835c0(DAT_140c65918, id)`); without a record (id 0 included) it returns **no values**. Otherwise it returns the record's name text (`+0x08`) formatted through the text builder as `$1n` `[code]` *(what it returns for a record with no name text is `[unproven]`)*.
 
 ### 3.5 The 102-Slot Activation Table (`0x140c48150`), Overhead `.M3` Icons, Rim Highlights & Callouts `[code][table][lua]`
 
