@@ -227,9 +227,9 @@ fn the_graph_joins_bridges_to_rings_and_rings_round_sectors() {
     assert_eq!(m.nodes[6].hex, (-2, 1));
     assert_eq!(m.nodes[6].icon, "IconSprites:Icon_ItemMisc_PrimalMatrix_AMP");
     assert_eq!(m.nodes[0].icon, "", "a stat's node has only its button");
-    // The bridge touches only the upper left node.
+    // The bridge touches only the upper left node, and is further left.
     let own: Vec<_> = m.links.iter().filter(|l| l.path.is_none()).map(|l| (l.from, l.to, l.lit)).collect();
-    assert_eq!(own, [(5, 6, false)]);
+    assert_eq!(own, [(6, 5, false)]);
     assert_eq!((m.sectors.len(), m.sectors[0].hex, m.sectors[0].state), (1, (0, 1), 1), "the starter unlocks it");
     let mut ends: Vec<_> = m.links.iter().filter_map(|l| Some((l.path?.1, l.from, l.to))).collect();
     ends.sort();
@@ -305,7 +305,7 @@ fn a_click_allocates_and_tells_the_addon() {
 fn the_view_is_the_scripts_to_set() {
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_primal_matrix(sector_tables()));
     let rt = runtime(&units);
-    let view = "M = W:FindChild('Matrix') local p = M:GetPan() return M:GetZoom(), p.x, p.y";
+    let view = "M = W:FindChild('Matrix') local p = M:GetPan() return M:GetZoom(), p.nX, p.nY";
     assert_eq!(eval(&rt, view), "MultiValue([Integer(1), Integer(100), Integer(100)])");
     rt.exec("Test", "v.lua", b"M:SetZoom(0.75) M:SetPan(20, 30)").unwrap();
     assert_eq!(eval(&rt, view), "MultiValue([Number(0.75), Integer(20), Integer(30)])");

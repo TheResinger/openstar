@@ -5,13 +5,26 @@ date: 2026-12-22
 client_functions:
   - FUN_1406dfad0
   - FUN_1406df690
+  - FUN_1406df7e0
+  - FUN_1406df8a0
   - FUN_1406e3490
   - FUN_1406e2510
   - FUN_1406e4720
+  - FUN_1406e47a0
+  - FUN_1406e4880
   - FUN_1406e4a80
   - FUN_1406e4c60
+  - FUN_1406e4e00
   - FUN_1406e4e90
+  - FUN_1406e4fc0
+  - FUN_1406e51a0
+  - FUN_1406e52a0
+  - FUN_1406e5380
+  - FUN_1406e5500
+  - FUN_1406e66a0
+  - FUN_1406e6800
   - FUN_1406e6b70
+  - FUN_1406e6ed0
   - FUN_1406e70a0
   - FUN_1406e73e0
   - FUN_1406e7ec0
@@ -35,7 +48,7 @@ Openstar: `crates/ui/src/matrix.rs` (layout, drawing, input) and `crates/lua/src
 | `+0x410` | the matrix from graph space to the screen: zoom and pan |
 | `+0x450` / `+0x454` | where graph space's origin is: at first the middle of the client rect, `(left + right) >> 1` |
 | `+0x460`, `+0x468` | where the mouse last was in a drag, and whether there is one |
-| `+0x470` / `+0x474` | the zoom, and the one it moves towards; both start as `DAT_140c53ad0` |
+| `+0x470` / `+0x474` | the zoom, and the one it moves towards; both start as 1 (`DAT_140c53ad0`) |
 | `+0x478` / `+0x4a8` / `+0x4d8` | a sector's picture: locked, unlocked, completed |
 | `+0x538` / `+0x568` | a link's picture: not lit, lit |
 | `+0x598 + side * 0x30` | a sector path's picture, by side (§5) |
@@ -47,9 +60,9 @@ Openstar: `crates/ui/src/matrix.rs` (layout, drawing, input) and `crates/lua/src
 | `+0xa08` / `+0xa10` | the links and their count |
 | `+0xa18` | the node under the mouse |
 | `+0xa20` | the picture of a highlighted node |
-| `+0xa50`, `+0xa58` / `+0xa60` | whether a path is shown, its nodes and their count |
+| `+0xa50`, `+0xa58` / `+0xa60` | the node a path is shown to, the path's nodes and their count (§8) |
 | `+0xa68` / `+0xa70` | the nodes `HighlightRewardNodes` marks and their count |
-| `+0xa90..+0xa9c` | the pending costs: red, blue, green, purple |
+| `+0xa90..+0xa9c` | the pending costs: red, green, blue, purple |
 | `+0xa8c` | when the links being lit are done |
 | `+0xac8` | the sound of a sector completed, `PlayUIPrimalMatrixSFXVectorComplete` |
 | `+0xed0` / `+0xed8` / `+0xee8` | the scene behind the graph, its model and the texture it is drawn into (§9) |
@@ -66,6 +79,7 @@ A node:
 | `+0x1e6` bit 0 | focused |
 | `+0x1e8` | its visual type (`CodeEnumPrimalMatrixNodeVisualType`) |
 | `+0x1f0` | its reward's icon (§6) |
+| `+0x250` | the window attached to it |
 
 Its button lies in its box less 2 on each side, cut to whole numbers.
 
@@ -91,7 +105,8 @@ above, are at (0, -1), (1, -1), (1, 0), (0, 1), (-1, 1), (-1, 0), the order of `
 `[table]`.
 
 Two neighbouring nodes on the same sector's ring are joined by that sector's path between them, any other two
-neighbours by a link `[code]` (`FUN_1406dfad0`). In the stock table that is 96 paths, six round each of 16 sectors, and
+neighbours by a link `[code]` (`FUN_1406dfad0`). Both go from the node in the lower column, or the lower row of one column,
+to the other (`FUN_1406df7e0`). In the stock table that is 96 paths, six round each of 16 sectors, and
 48 links, all of them at a type 2 node `[table]`.
 
 ## 3. Order of the paint `[code]`
@@ -148,8 +163,14 @@ In order, for each node:
    purple); else `DAT_140c53e70`.
 
 The buttons start as `PrimalMatrix:Node_Blue_Button`; `SetNodeButtonTemplate` gives each visual type and state its own.
-All picture names in §4 to §6 are the `PrimalMatrix` sheet's. The three rank colours are 0 in the file and filled in at run
-time by code not read: Openstar's green, red and white are **PROVISIONAL**.
+All picture names in §4 to §6 are the `PrimalMatrix` sheet's.
+
+The rank colours are filled in when the client starts, from three of a row of plain colours: `DAT_140c53e70` from
+`DAT_140c77820` = (0, 1, 0, 1) and `DAT_140c53f30` from `DAT_140c77810` = (1, 0, 0, 1). The fourth number is the alpha: the
+window outline of `FUN_1400cf460` halves it in the same colours `[code]`. So the rank is green, and one that costs too much
+is red. **PROVISIONAL**: that the first number is red, which only tells the second colour from blue; and `DAT_140c53ff0`,
+from `DAT_140c777f0`, whose value is not read. Openstar takes the grey (0.5, 0.5, 0.5, 1), since it stands between
+(0.25, 0.25, 0.25, 1) at `DAT_140c777e0` and (0.75, 0.75, 0.75, 1) at `DAT_140c77800`.
 
 ## 7. Ranks and states `[code]`
 
@@ -171,48 +192,61 @@ Otherwise:
 A changed rank adds to or takes from the pending costs (`FUN_1406e4e90`) and fires
 `NodeAllocationChanged(id, old, new)` at once. The first rank of a node lights the links and paths from its neighbours in
 state 2 or 3 for 200 ms, growing towards it, and only then changes the states round it (`FUN_1406e2510`); without such a
-neighbour they change at once. A sector completed then plays the sound at `+0xac8`. A node back at rank 0 puts its links
-out.
+neighbour they change at once. A node back at rank 0 puts its links out.
 
-**PROVISIONAL**, the functions not being read:
+A sector is locked while all its nodes are, completed when they all are, else unlocked (`FUN_1406e51a0`). `Revert` works all
+of them out; besides that a sector's state only follows a node on its own ring that gets its first rank through a link,
+gets completed, or loses a rank when it was completed. So a sector whose first node a bridge unlocks looks locked until
+that node has a rank. A sector completed by a rank plays the sound at `+0xac8`.
 
-- A sector is completed when all six nodes are, and locked while all are (`FUN_1406e51a0`, `FUN_1406e5110`).
-- "Too much" is the test of the rank's colour (§6) (`FUN_1406e4e00`).
-- The tree breaks when a node with a rank is no longer joined to the starter through others (`FUN_1406e6800`).
+The next rank costs too much when, for an essence the row asks for, the pending cost plus the row's is more than the player
+holds, the test of the rank's colour (`FUN_1406e4e00`). The tree breaks when a node left without a rank has a neighbour,
+other than the starter, with a rank and for which `FUN_1406e6720` fails (`FUN_1406e6800`). **PROVISIONAL**: that is not
+read, and is taken to ask whether the neighbour is still joined to the starter through nodes with a rank.
 
 ## 8. View and input `[code]`
 
 - **Drag** (`FUN_1406e70a0`, `FUN_1406e4c60`): any button takes hold of the graph wherever it goes down, and the pan follows
   the mouse. The window gets no `MouseMove` meanwhile and its buttons do not see the mouse. The press also presses the
   node under it, but not the left button a locked one.
-- **Wheel** (`FUN_1406e7ec0`): the zoom to move towards goes a step (`DAT_140c53b30`) up or down, between
-  `DAT_140c53b90` and `DAT_140c53bf0`. There is no `MouseWheel` event. `FUN_1406e2510` moves the zoom four steps a second.
+- **Node under the mouse** (`FUN_1400c3f20`): the one in whose button's rect the mouse is, on a part of the picture with an
+  alpha above 0.25. Openstar takes the hex for the picture.
+- **Wheel** (`FUN_1406e7ec0`): the zoom to move towards goes a step of 0.2 (`DAT_140c53b30`) up or down, between 0.6
+  (`DAT_140c53b90`) and 1 (`DAT_140c53bf0`), whatever the wheel's distance. There is no `MouseWheel` event.
+  `FUN_1406e2510` moves the zoom four steps a second. The window opens as close as it goes, the only zoom that shows ranks.
 - **Keys** (`FUN_1406e4a80`): Home puts the origin back in the middle, the arrows move it by 10, End is only swallowed.
   Openstar does not have these.
-- **Right click on a locked node**: shows a path to it (`+0xa50`, `FUN_1406e66a0`), the stock tooltip's "Map Path".
-  Openstar does not have it.
+- **Path to a locked node** (`FUN_1406e66a0`): a press of any button but the left on a locked node shows the way to it, the
+  stock tooltip's "Right-click to map shortest path", with the picture of the highlighted nodes (§3). The node's button
+  stays down, and the next click on it takes the way back before it counts as a click. The way is worked out again when
+  ranks change, and is gone when there is none. It is the nodes after the last one in state 2 or 3, the locked one
+  included. The search (`FUN_1406e5500`) starts from all nodes in state 2 or 3 and always goes on from the found node
+  with the fewest hexes to the goal, not counting the way there: it is not always the shortest. With no rank in the
+  matrix there is no way.
 
 The natives:
 
 | Native | Effect |
 |---|---|
 | `GetZoom` (`FUN_1406ea5f0`) | the zoom at `+0x470` |
-| `SetZoom(zoom)` (`FUN_1406ea630`), `ResetZoom()` (`FUN_1406ea6f0`) | `FUN_1406e47a0` with the zoom, or with `DAT_140c53ad0`; the pan stays |
-| `GetPan` (`FUN_1406ea730`), `SetPan(x, y)` (`FUN_1406ea9b0`) | a table of `+0x450` and `+0x454`; `FUN_1406e4880` with the two |
-| `GetMousePointToHexCoord(x, y)` (`FUN_1406ea2b0`) | `{ nX, nY }` |
+| `SetZoom(zoom)` (`FUN_1406ea630`), `ResetZoom()` (`FUN_1406ea6f0`) | the zoom at once, within the limits (`FUN_1406e47a0`), or 1; the pan stays |
+| `GetPan` (`FUN_1406ea730`), `SetPan(x, y)` (`FUN_1406ea9b0`) | `{ nX, nY }`, `+0x450` and `+0x454`; `FUN_1406e4880` with the two |
+| `GetMousePointToHexCoord(x, y)` (`FUN_1406ea2b0`) | `{ nX, nY }`, the three hex axes rounded and the one furthest off worked out from the others (`FUN_1406df8a0`) |
 | `GetNodeAtHexCoord(x, y)` (`FUN_1406e99b0`) | the node's table with the window's own rank, or nil |
 | `SetNodeButtonTemplate(type, state, sprite)` (`FUN_1406eaad0`) | an error "Invalid node type" above 5 or "Invalid node state" above 3; one left out counts as 6 or 4 |
-| `HighlightRewardNodes(type, id)` / `UnhighlightRewardNodes()` (`FUN_1406ed970` / `FUN_1406eda20`) | `FUN_1406e6ed0`; the count at `+0xa70` to 0 |
-| `AttachWindowToNode(id, window)` / `DetachWindowFromNode(id)` (`FUN_1406ed830` / `FUN_1406ed8e0`) | `FUN_1406e52a0` / `FUN_1406e5380` |
+| `HighlightRewardNodes(type, id)` / `UnhighlightRewardNodes()` (`FUN_1406ed970` / `FUN_1406eda20`) | the nodes with that reward for the player's class (`FUN_1406e6ed0`): any for AbilityPoint (2) and AMPPoint (3), the one with that object for 1, 4 and 5, none for other types; none at all |
+| `AttachWindowToNode(id, window)` / `DetachWindowFromNode(id)` (`FUN_1406ed830` / `FUN_1406ed8e0`) | the node's window, one each, moved with `FUN_1400cc900` to the node's centre plus the pan, cut to whole numbers and without the zoom, now and whenever the pan changes (`FUN_1406e52a0`, `FUN_1406e4880`); no window (`FUN_1406e5380`) |
 
-**PROVISIONAL**, the values and functions not being read:
+`FUN_1406e4880` keeps the pan in whole numbers between `left - w` and `right + w`, and the same for the height, when the
+switch at `DAT_140c53e30` is on: `left` and `right` are the bounds at `+0x400`, set for the middle of the window as it was
+made, and `w` is half their distance times the zoom.
 
-- The zoom opens at 1 `[capture]`. Openstar's step is 0.1 and its limits 0.5 and 1.5.
-- `SetZoom` changes the zoom at once, within the limits, and nothing keeps the pan to the graph's bounds.
-- The two fields of `GetPan`'s table are `x` and `y` (the strings at `0x140b3f634` and `0x140b3f62c`).
-- `HighlightRewardNodes` marks the nodes with that reward type and object for the player's class; an attached window is
-  centred on its node.
-- The node under the mouse is the one whose hex holds it (`FUN_1406df8a0`, `FUN_1400c3f20`).
+**PROVISIONAL**
+
+- The value of `DAT_140c53e30` is not read; Openstar does not limit the pan.
+- An attached window is centred on its point (`FUN_1400cc900` is not read).
+- Of found nodes as near to the goal, the path's search takes the one found first (the heap's `FUN_14030a510` and
+  `FUN_14030a5f0` are not read).
 - The form's `IgnoreMouse` does not keep the mouse from the window: the paint has a cell for the node under it and the
   stock addon fills its tooltip from the window's `MouseMove`.
 
@@ -225,7 +259,9 @@ degrees from a camera set by `DAT_140c54170`, `DAT_140c54230` and `DAT_140c540b0
 by the node's id & 3). It is the drifting particles and the net of triangles of the real client's window `[capture]`. The
 sheet's `Background_1` to `Background_3` are loaded too, but the paint does not draw them. Openstar draws nothing there.
 
-## 10. Not known
+Its camera moves with the pan and the zoom (`FUN_1406e2eb0`).
+
+## 10. Not built
 
 Saving the ranks: the stock addon gives an `ActionConfirmButton` the type `SavePrimalMatrix` (41). What it sends has no spec
-yet, and Openstar sends nothing.
+yet. Openstar does not have the action and sends nothing, so ranks given in the window are lost with it.

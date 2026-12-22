@@ -279,12 +279,11 @@ pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_1406ea6f0: `SetZoom` with the zoom the window opens with; the pan stays.
     m.add_method("ResetZoom", |lua, this, _args: Variadic<Value>| graph(lua, this.0, |m| m.reset_zoom()).map(drop));
-    // FUN_1406ea730: the graph's origin (`+0x450`). PROVISIONAL: the names of its two fields (0x140b3f634,
-    // 0x140b3f62c) are not read, and no stock addon calls it.
+    // FUN_1406ea730: the graph's origin (`+0x450`).
     m.add_method("GetPan", |lua, this, _args: Variadic<Value>| {
         let (rect, inset) = client(lua, this.0)?;
         let (x, y) = graph(lua, this.0, |m| m.pan(rect))?.unwrap_or_default();
-        pair(lua, (x + inset.0, y + inset.1), ["x", "y"])
+        pair(lua, (x + inset.0, y + inset.1), ["nX", "nY"])
     });
     // FUN_1406ea9b0: two numbers, 0 for one not given.
     m.add_method("SetPan", |lua, this, args: Variadic<Value>| {
@@ -315,7 +314,7 @@ pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
         .map(drop)
     });
-    // FUN_1406ea2b0: the hex under a point of the window, `{ nX, nY }`. PROVISIONAL: how FUN_1406df8a0 rounds.
+    // FUN_1406ea2b0: the hex under a point of the window, `{ nX, nY }`.
     m.add_method("GetMousePointToHexCoord", |lua, this, args: Variadic<Value>| {
         let (rect, inset) = client(lua, this.0)?;
         let at = (number(&args, 0) as f32 - inset.0, number(&args, 1) as f32 - inset.1);
@@ -327,13 +326,16 @@ pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let node = graph(lua, this.0, |m| m.node_at(hex).map(|i| m.nodes[i].clone()))?.flatten();
         node_value(lua, node)
     });
-    // FUN_1406ed970: (reward type, object id): the nodes with that reward for the player's class. The addon passes
-    // object 0 for ability and AMP points, whose rows name none. PROVISIONAL: FUN_1406e6ed0 is not read.
+    // FUN_1406ed970 (FUN_1406e6ed0): (reward type, object id): the nodes with that reward for the player's class. The
+    // object does not matter for ability and AMP points; no other type has any.
     m.add_method("HighlightRewardNodes", |lua, this, args: Variadic<Value>| {
         let (kind, object) = (int(&args, 0) as u32, int(&args, 1) as u32);
         let Some(u) = units(lua) else { return Ok(()) };
         let has = |r: &MatrixNodeRow| {
-            kind != 0 && u.matrix_reward(r).is_some_and(|s| s.iter().any(|s| (s.kind, s.object) == (kind, object)))
+            let any = matches!(kind, 2 | 3);
+            let known = any || matches!(kind, 1 | 4 | 5);
+            let is = |s: &MatrixRewardSlot| s.kind == kind && (any || s.object == object);
+            known && u.matrix_reward(r).is_some_and(|s| s.iter().any(is))
         };
         let nodes = u.primal_matrix.nodes.iter().enumerate().filter(|(_, r)| has(r)).map(|(i, _)| i).collect();
         graph(lua, this.0, |m| m.highlighted = nodes).map(drop)
@@ -342,13 +344,14 @@ pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("UnhighlightRewardNodes", |lua, this, _args: Variadic<Value>| {
         graph(lua, this.0, |m| m.highlighted.clear()).map(drop)
     });
-    // FUN_1406ed830 / FUN_1406ed8e0: (node id, window) and (node id). PROVISIONAL: FUN_1406e52a0 and FUN_1406e5380,
-    // which do it, are not read.
+    // FUN_1406ed830 (FUN_1406e52a0) / FUN_1406ed8e0 (FUN_1406e5380): (node id, window) and (node id). A node has one
+    // window, the last.
     m.add_method("AttachWindowToNode", |lua, this, args: Variadic<Value>| {
         let Some(wnd) = args.get(1).and_then(wnd_arg) else { return Ok(()) };
         graph(lua, this.0, |m| {
-            m.attached.retain(|a| a.1 != wnd);
-            m.attached.push((int(&args, 0) as u32, wnd));
+            let node = int(&args, 0) as u32;
+            m.attached.retain(|a| a.0 != node);
+            m.attached.push((node, wnd));
         })
         .map(drop)
     });

@@ -7,7 +7,7 @@
 //! zoom and pan.
 //!
 //! **PROVISIONAL**: the values and rules the functions read so far do not settle are marked where they are used. Not
-//! drawn: the scene behind the graph (window `+0xed8`), nor the way to a locked node a right click asks for.
+//! drawn: the scene behind the graph (window `+0xed8`).
 
 use std::collections::HashMap;
 
@@ -37,20 +37,21 @@ const LINK: f32 = 11.5;
 const RANK_ZOOM: f32 = 1.0;
 /// How long a link takes to light up in seconds, `DAT_140c53d10`: 200 ms.
 const GROW: f64 = 0.2;
-/// The zoom a window opens with and `ResetZoom` goes back to (`DAT_140c53ad0`), as the real client's window shows it.
-/// The step of a wheel notch (`DAT_140c53b30`) and the limits (`DAT_140c53b90`, `DAT_140c53bf0`) are **PROVISIONAL**:
-/// their values are not read.
+/// The zoom a window opens with and `ResetZoom` goes back to (`DAT_140c53ad0`), the step of a wheel notch
+/// (`DAT_140c53b30`) and the limits (`DAT_140c53b90`, `DAT_140c53bf0`).
 const ZOOM: f32 = 1.0;
-const ZOOM_STEP: f32 = 0.1;
-const ZOOM_MIN: f32 = 0.5;
-const ZOOM_MAX: f32 = 1.5;
+const ZOOM_STEP: f32 = 0.2;
+const ZOOM_MIN: f32 = 0.6;
+const ZOOM_MAX: f32 = 1.0;
 /// The rank's font (window `+0x7a8`).
 const RANK_FONT: &str = "CRB_Header9";
-/// The rank's colours: at the maximum rank (`DAT_140c53ff0`), when the next rank costs too much (`DAT_140c53f30`) and
-/// otherwise (`DAT_140c53e70`). **PROVISIONAL**: they are filled in at run time, by code not read.
-const RANK_FULL: Color = Color::rgba(0.4, 1.0, 0.4, 1.0);
-const RANK_TOO_DEAR: Color = Color::rgba(1.0, 0.3, 0.3, 1.0);
-const RANK: Color = Color::WHITE;
+/// The rank's colours: at the maximum rank (`DAT_140c53ff0`), when the next rank costs too much (`DAT_140c53f30`, a copy
+/// of `DAT_140c77810`) and otherwise (`DAT_140c53e70`, of `DAT_140c77820`). **PROVISIONAL**: the first is a copy of
+/// `DAT_140c777f0`, whose value is not read; it stands between a dark (0.25) and a light grey (0.75) in the client's
+/// row of colours, so it is taken as the grey between them.
+const RANK_FULL: Color = Color::rgba(0.5, 0.5, 0.5, 1.0);
+const RANK_TOO_DEAR: Color = Color::rgba(1.0, 0.0, 0.0, 1.0);
+const RANK: Color = Color::rgba(0.0, 1.0, 0.0, 1.0);
 
 const SECTOR_SPRITES: [&str; 3] =
     ["PrimalMatrix:Sector_Base_Locked", "PrimalMatrix:Sector_Base_Unlocked", "PrimalMatrix:Sector_Base_Completed"];
@@ -74,8 +75,8 @@ const PATH_SPRITES: [&str; 6] = [
 
 /// `DAT_140c49e40`: the six neighbouring hexes' offsets, clockwise from the one above.
 pub const NEIGHBOURS: [(i32, i32); 6] = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 1), (-1, 0)];
-/// Each side's path round a sector, from and to which neighbour of it: the right side goes from the top node out and
-/// from the bottom node out, the left side from the left nodes, as the paint takes them.
+/// Each side's path round a sector, from and to which neighbour of it: from the one further left, or further up, as every
+/// link goes (`FUN_1406df7e0`).
 const PATH_ENDS: [(usize, usize); 6] = [(0, 1), (1, 2), (3, 2), (4, 3), (5, 4), (5, 0)];
 
 /// A node (window `+0x998`).
@@ -149,6 +150,8 @@ pub struct MatrixData {
     pub links: Vec<MatrixLink>,
     pub sectors: Vec<MatrixSector>,
     by_hex: HashMap<(i32, i32), usize>,
+    /// The sector each node is on the ring of.
+    on_sector: Vec<Option<usize>>,
     /// The essence the player holds, as [`MatrixNode::costs`] has it.
     pub held: [u64; 4],
     /// What the ranks not saved cost (`+0xa90..+0xa9c`).
@@ -164,7 +167,11 @@ pub struct MatrixData {
     pressed: Option<usize>,
     /// The nodes `HighlightRewardNodes` marks (`+0xa68`), by index.
     pub highlighted: Vec<usize>,
-    /// The windows `AttachWindowToNode` keeps at a node, by its id.
+    /// The locked node a right click asked the way to (`+0xa50`), and the nodes on it from the first without a rank
+    /// (`+0xa58`), by index.
+    path_to: Option<usize>,
+    pub path: Vec<usize>,
+    /// The windows `AttachWindowToNode` keeps at a node, by its id, one a node (`+0x250`).
     pub attached: Vec<(u32, WindowId)>,
 }
 
@@ -179,6 +186,7 @@ impl Default for MatrixData {
             links: Vec::new(),
             sectors: Vec::new(),
             by_hex: HashMap::new(),
+            on_sector: Vec::new(),
             held: [0; 4],
             pending_costs: [0; 4],
             growing: None,
@@ -187,6 +195,8 @@ impl Default for MatrixData {
             hovered: None,
             pressed: None,
             highlighted: Vec::new(),
+            path_to: None,
+            path: Vec::new(),
             attached: Vec::new(),
         }
     }
@@ -197,17 +207,19 @@ pub fn hex_centre((x, y): (i32, i32)) -> (f32, f32) {
     (1.5 * SIDE * x as f32, 2.0 * HALF_HEIGHT * (y as f32 + x as f32 / 2.0))
 }
 
-/// The hex a point of graph space is in.
+/// The hex a point of graph space is in (`FUN_1406df8a0`).
 pub fn hex_at((px, py): (f32, f32)) -> (i32, i32) {
     let x = px / (1.5 * SIDE);
     let y = py / (2.0 * HALF_HEIGHT) - x / 2.0;
     // The three hex axes add up to 0: round each, then work the one furthest off out from the other two.
     let z = -x - y;
-    let (rx, ry, rz) = (x.round(), y.round(), z.round());
+    // The client rounds the point's opposite, a half up.
+    let round = |v: f32| -(0.5 - v).floor();
+    let (rx, ry, rz) = (round(x), round(y), round(z));
     let (dx, dy, dz) = ((rx - x).abs(), (ry - y).abs(), (rz - z).abs());
     if dx > dy && dx > dz {
         ((-ry - rz) as i32, ry as i32)
-    } else if dy > dz {
+    } else if dy >= dz {
         (rx as i32, (-rx - rz) as i32)
     } else {
         (rx as i32, ry as i32)
@@ -269,6 +281,7 @@ impl MatrixData {
         self.by_hex = nodes.iter().enumerate().map(|(i, n)| (n.hex, i)).collect();
         self.nodes = nodes;
         self.links.clear();
+        self.path_to = None;
         // Each node's sector and its place round it.
         let mut on: Vec<Option<(usize, usize)>> = vec![None; self.nodes.len()];
         for (s, &hex) in sectors.iter().enumerate() {
@@ -280,18 +293,18 @@ impl MatrixData {
         for a in 0..self.nodes.len() {
             let near: Vec<usize> = self.neighbours(self.nodes[a].hex).map(|(_, b)| b).filter(|b| *b > a).collect();
             for b in near {
-                let path = match (on[a], on[b]) {
+                // `FUN_1406df7e0`: from the lower column, or the lower row in one column.
+                let (from, to) = if self.nodes[b].hex < self.nodes[a].hex { (b, a) } else { (a, b) };
+                let path = match (on[from], on[to]) {
                     (Some((s, i)), Some((t, j))) if s == t => {
-                        let side = PATH_ENDS.iter().position(|&e| e == (i, j) || e == (j, i));
-                        side.map(|side| (s, side, PATH_ENDS[side] == (i, j)))
+                        PATH_ENDS.iter().position(|&e| e == (i, j)).map(|side| (s, side))
                     }
                     _ => None,
                 };
-                // PROVISIONAL: which node a link starts from (`FUN_1406df7e0`); it only turns the link's picture.
-                let (from, to) = if path.is_some_and(|p| !p.2) { (b, a) } else { (a, b) };
-                self.links.push(MatrixLink { from, to, path: path.map(|p| (p.0, p.1)), lit: false, grow: None });
+                self.links.push(MatrixLink { from, to, path, lit: false, grow: None });
             }
         }
+        self.on_sector = on.into_iter().map(|o| o.map(|(s, _)| s)).collect();
         self.sectors = sectors.into_iter().map(|hex| MatrixSector { hex, state: 0 }).collect();
         self.revert();
     }
@@ -323,13 +336,14 @@ impl MatrixData {
         for l in &mut self.links {
             (l.lit, l.grow) = (self.nodes[l.from].state >= 2 && self.nodes[l.to].state >= 2, None);
         }
+        for s in 0..self.sectors.len() {
+            self.settle_sector(s);
+        }
         self.sector_completed = false;
+        self.find_path();
     }
 
-    /// The nodes' states from their ranks, and the sectors' from theirs.
-    ///
-    /// **PROVISIONAL** (`FUN_1406e51a0` is not read): a sector is completed when all its nodes are, and locked while all
-    /// of them are.
+    /// The nodes' states from their ranks (`FUN_1406e4fc0`).
     fn settle(&mut self) {
         let state = |n: &MatrixNode| match n.rank {
             0 => u32::from(n.starter || self.neighbours(n.hex).any(|(_, i)| self.nodes[i].rank != 0)),
@@ -340,16 +354,67 @@ impl MatrixData {
         for (n, state) in self.nodes.iter_mut().zip(states) {
             n.state = state;
         }
-        for s in 0..self.sectors.len() {
-            let ring: Vec<u32> = self.neighbours(self.sectors[s].hex).map(|(_, i)| self.nodes[i].state).collect();
-            let state = if ring.iter().all(|&s| s == 3) { 2 } else { u32::from(ring.iter().any(|&s| s != 0)) };
-            self.sector_completed |= state == 2 && self.sectors[s].state != 2;
-            self.sectors[s].state = state;
+    }
+
+    /// `FUN_1406e51a0`: sector `s` is locked (0) while all its nodes are, completed (2) when they all are.
+    fn settle_sector(&mut self, s: usize) {
+        let ring: Vec<u32> = self.neighbours(self.sectors[s].hex).map(|(_, i)| self.nodes[i].state).collect();
+        self.sectors[s].state = match () {
+            _ if ring.iter().all(|&s| s == 0) => 0,
+            _ if ring.iter().all(|&s| s == 3) => 2,
+            _ => 1,
+        };
+    }
+
+    /// Node `i` was given a rank: its own sector's state, and the sound to play if that is completed. The sectors of the
+    /// neighbours it unlocks keep theirs until `Revert` or a rank of their own, as the client's do.
+    fn ranked(&mut self, i: usize) {
+        if let Some(s) = self.on_sector[i] {
+            self.settle_sector(s);
+            self.sector_completed |= self.sectors[s].state == 2;
         }
     }
 
-    /// Whether the player holds what another rank of node `i` costs besides the ranks not saved (the test the paint
-    /// makes for the rank's colour; the click's `FUN_1406e4e00` is taken to be the same).
+    /// `FUN_1406e66a0`: the way to [`path_to`](Self::path_to) from the nodes with a rank, which it does not hold. The
+    /// client's search (`FUN_1406e5500`) goes on from the node nearest to the goal, whatever the way there, so it is not
+    /// always the shortest. With no way there is nothing to show. **PROVISIONAL**: of nodes as near, the one found first
+    /// goes first; the client's heap (`FUN_14030a510`, `FUN_14030a5f0`) is not read.
+    fn find_path(&mut self) {
+        self.path.clear();
+        let Some(goal) = self.path_to else { return };
+        let to = self.nodes[goal].hex;
+        let distance = |i: usize| {
+            let (dx, dy) = (self.nodes[i].hex.0 - to.0, self.nodes[i].hex.1 - to.1);
+            dx.abs().max(dy.abs()).max((dx + dy).abs())
+        };
+        let mut open: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.nodes[i].state >= 2).collect();
+        let mut came_from: Vec<Option<usize>> = vec![None; self.nodes.len()];
+        open.iter().for_each(|&i| came_from[i] = Some(i));
+        let mut path = Vec::new();
+        while let Some(next) = (0..open.len()).min_by_key(|&at| distance(open[at])) {
+            let mut at = open.remove(next);
+            if at == goal {
+                while let Some(before) = came_from[at].filter(|&b| b != at) {
+                    path.push(at);
+                    at = before;
+                }
+                path.reverse();
+                break;
+            }
+            for (_, n) in self.neighbours(self.nodes[at].hex) {
+                if came_from[n].is_none() {
+                    came_from[n] = Some(at);
+                    open.push(n);
+                }
+            }
+        }
+        self.path = path;
+        if self.path.is_empty() {
+            self.path_to = None;
+        }
+    }
+
+    /// `FUN_1406e4e00`: whether the player holds what another rank of node `i` costs besides the ranks not saved.
     fn affordable(&self, i: usize) -> bool {
         let costs = self.nodes[i].costs.iter().zip(self.pending_costs).zip(self.held);
         costs.into_iter().all(|((&cost, pending), held)| cost == 0 || u64::from(pending) + u64::from(cost) <= held)
@@ -365,9 +430,9 @@ impl MatrixData {
         }
     }
 
-    /// Whether every node with a rank is still joined to a starter node through nodes with one. **PROVISIONAL**: taken
-    /// from the message the stock addon shows when it is not (`PrimalMatrix_DeallocationBreaksTree`); the check,
-    /// `FUN_1406e6800`, is not read.
+    /// Whether every node with a rank is still joined to a starter node through nodes with one. The client asks it of
+    /// the neighbours of a node left without a rank (`FUN_1406e6800`), which comes to the same. **PROVISIONAL**: what it
+    /// asks of each, `FUN_1406e6720`, is not read; the stock addon's message is `PrimalMatrix_DeallocationBreaksTree`.
     fn holds_together(&self) -> bool {
         let ranked = |&i: &usize| self.nodes[i].rank != 0;
         let mut open: Vec<usize> = (0..self.nodes.len()).filter(|&i| self.nodes[i].starter).filter(ranked).collect();
@@ -405,6 +470,9 @@ impl MatrixData {
             (2, MouseButton::Left) => {
                 self.add_rank(i, 1);
                 self.settle();
+                if self.nodes[i].state == 3 {
+                    self.ranked(i);
+                }
             }
             (2 | 3, b) if b != MouseButton::Left => {
                 self.add_rank(i, -1);
@@ -413,11 +481,17 @@ impl MatrixData {
                     return Some(MatrixEvent::NodeDeallocationPrevented(id));
                 }
                 self.settle();
+                if let Some(s) = self.on_sector[i].filter(|_| state == 3 && self.nodes[i].state != 3) {
+                    self.settle_sector(s);
+                }
                 if self.nodes[i].rank == 0 {
                     self.links.iter_mut().filter(|l| l.from == i || l.to == i).for_each(|l| l.lit = false);
                 }
             }
             _ => return None,
+        }
+        if self.growing.is_none() {
+            self.find_path();
         }
         Some(MatrixEvent::NodeAllocationChanged(id, old, self.nodes[i].rank))
     }
@@ -432,15 +506,18 @@ impl MatrixData {
         };
         if self.growing.is_some_and(|end| end <= now) {
             self.growing = None;
+            let mut new = Vec::new();
             for l in self.links.iter_mut().filter(|l| l.grow.is_some()) {
                 (l.lit, l.grow) = (true, None);
+                new.extend([l.from, l.to].into_iter().filter(|&i| self.nodes[i].state == 1));
             }
             self.settle();
+            new.into_iter().for_each(|i| self.ranked(i));
+            self.find_path();
         }
     }
 
-    /// `SetZoom` and `ResetZoom` (`FUN_1406e47a0`). **PROVISIONAL**: it is not read; the zoom is taken to change at once,
-    /// between the limits.
+    /// `SetZoom` and `ResetZoom` (`FUN_1406e47a0`): at once, between the limits.
     pub fn set_zoom(&mut self, zoom: f32) {
         self.zoom = zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         self.zoom_to = self.zoom;
@@ -450,8 +527,9 @@ impl MatrixData {
         self.set_zoom(ZOOM);
     }
 
-    /// `SetPan` and a drag (`FUN_1406e4880`): the graph's origin in the client area. **PROVISIONAL**: it is not read;
-    /// the constructor works out the graph's bounds (`+0x400`), which it may keep the view to.
+    /// `SetPan` and a drag (`FUN_1406e4880`): the graph's origin in the client area. **PROVISIONAL**: with the switch
+    /// `DAT_140c53e30` on, whose value is not read, the client keeps it to the graph's bounds (`+0x400`), which are so
+    /// wide that the graph can still leave the window.
     pub fn set_pan(&mut self, to: (f32, f32)) {
         self.pan = Some(to);
     }
@@ -479,9 +557,20 @@ impl MatrixData {
         (x - client.left, y - client.top)
     }
 
-    /// The state node `i`'s button is drawn in (`FUN_1406e3490`, node flags `+0x1e4`).
+    /// The node whose button the mouse is on at a point of the client area (`FUN_1400c3f20`): in the button's box, on a
+    /// part of its picture with more than a quarter of the alpha. We take the hex for the picture.
+    fn button_at(&self, client: Rect, at: (f32, f32)) -> Option<usize> {
+        let i = self.node_at(self.hex_at_point(client, at))?;
+        let origin = self.pan(client);
+        let (x, y) = (((at.0 - origin.0) / self.zoom).trunc(), ((at.1 - origin.1) / self.zoom).trunc());
+        let r = button_rect(self.nodes[i].hex);
+        (r.left <= x && x < r.right && r.top <= y && y < r.bottom).then_some(i)
+    }
+
+    /// The state node `i`'s button is drawn in (`FUN_1406e3490`, node flags `+0x1e4`). The one the way is shown to stays
+    /// down.
     fn button_state(&self, i: usize, enabled: bool, mouse_in: bool) -> ButtonState {
-        match (mouse_in && self.hovered == Some(i), self.pressed == Some(i)) {
+        match (mouse_in && self.hovered == Some(i), self.pressed == Some(i) || self.path_to == Some(i)) {
             _ if !enabled => ButtonState::Disabled,
             (true, true) => ButtonState::PressedFlyby,
             (true, false) => ButtonState::Flyby,
@@ -514,11 +603,17 @@ impl WindowTree {
     /// Move the windows attached to matrix window `id`'s nodes to them.
     pub fn place_matrix_windows(&mut self, id: WindowId) {
         let Some((client, m)) = self.get(id).and_then(|w| Some((w.client, w.matrix.as_ref()?))) else { return };
-        let at = |id: u32| m.nodes.iter().find(|n| n.id == id).map(|n| m.point_of(client, n.hex));
+        // `FUN_1406e52a0` and `FUN_1406e4880` leave the zoom out.
+        let (x, y) = m.pan(client);
+        let middle = |n: &MatrixNode| hex_centre(n.hex);
+        let at = |id: u32| {
+            let n = m.nodes.iter().find(|n| n.id == id).map(middle)?;
+            Some(((n.0 + x).trunc(), (n.1 + y).trunc()))
+        };
         let places: Vec<_> = m.attached.iter().filter_map(|&(node, window)| Some((window, at(node)?))).collect();
         for (window, (x, y)) in places {
             let Some(w) = self.get(window) else { continue };
-            // PROVISIONAL (`FUN_1406e52a0` and `FUN_1406e2eb0` are not read): centred on the node, at its own size.
+            // PROVISIONAL (`FUN_1400cc900`, which moves it there, is not read): centred on the point, at its own size.
             let half = (w.rect.width() / 2.0, w.rect.height() / 2.0);
             let place = ([0.0; 4], [x - half.0, y - half.1, x + half.0, y + half.1]);
             if (w.anchor_points, w.anchor_offsets) == place {
@@ -540,9 +635,6 @@ impl WindowTree {
 
     /// The mouse moved over matrix window `id` or dragged it (`FUN_1406e4c60`). Returns whether it is dragged: the
     /// window then gets no `MouseMove`, and the nodes' buttons do not see the mouse.
-    ///
-    /// **PROVISIONAL**: the node under the mouse is the one whose hex it is in; how a button takes the mouse
-    /// (`FUN_1400c3f20`) is not read, and the buttons' boxes overlap.
     pub(crate) fn matrix_move(&mut self, id: WindowId) -> bool {
         let Some((m, client, at)) = self.matrix_at_mouse(id) else { return false };
         if let Some(last) = m.drag {
@@ -551,19 +643,25 @@ impl WindowTree {
             m.drag = Some(at);
             return true;
         }
-        m.hovered = m.node_at(m.hex_at_point(client, at));
+        m.hovered = m.button_at(client, at);
         false
     }
 
     /// A press in matrix window `id` (`FUN_1406e70a0`): any button takes hold of the view and presses the node under
-    /// it, the left one not a locked node.
-    ///
-    /// Not built: the right button on a locked node also marks the way to it (`+0xa50`, `FUN_1406e66a0`).
+    /// it, the left one not a locked node. The others on a locked node show the way to it.
     pub(crate) fn matrix_press(&mut self, id: WindowId, button: MouseButton) {
         let Some((m, client, at)) = self.matrix_at_mouse(id) else { return };
         m.drag = Some(at);
-        m.hovered = m.node_at(m.hex_at_point(client, at));
+        m.hovered = m.button_at(client, at);
         m.pressed = m.hovered.filter(|&i| m.nodes[i].state != 0 || button != MouseButton::Left);
+        if let Some(i) = m.pressed.filter(|&i| m.nodes[i].state == 0 && m.path_to != Some(i)) {
+            m.path_to = Some(i);
+            m.find_path();
+            // Its button is a new one, which is not pressed: letting go does not take the way back.
+            if m.path_to.is_some() {
+                m.pressed = None;
+            }
+        }
     }
 
     /// The button is let go (`FUN_1406e73e0`). The node still under the mouse is the pressed one: the view moved with
@@ -572,6 +670,11 @@ impl WindowTree {
         let now = self.time;
         let Some((m, ..)) = self.matrix_at_mouse(id) else { return };
         m.drag = None;
+        // The node the way is shown to: no longer, and then the click as any other.
+        if m.pressed.is_some() && m.pressed == m.path_to && m.growing.is_none() {
+            m.path_to = None;
+            m.path.clear();
+        }
         let Some(event) = m.pressed.take().and_then(|i| m.click(i, button, now)) else { return };
         let int = |v: u32| EventArg::Int(v.into());
         let (name, args) = match event {
@@ -650,7 +753,7 @@ impl WindowTree {
             out.set_mask(None);
         }
         out.raise(1);
-        for &i in &m.highlighted {
+        for &i in if m.highlighted.is_empty() { &m.path } else { &m.highlighted } {
             sprite(res, "PrimalMatrix:Node_Pathfinding", node_rect(hex(i)), None, out);
         }
         out.raise(1);
@@ -733,10 +836,11 @@ mod tests {
         let mut m = MatrixData::default();
         assert_eq!(m.point_of(client, (0, 0)), (200.0, 150.0));
         assert_eq!(m.hex_at_point(client, (200.0, 150.0)), (0, 0));
-        m.set_zoom(0.5);
+        m.set_zoom(0.3);
+        assert_eq!(m.zoom, ZOOM_MIN);
         m.set_pan((210.0, 130.0));
         let (x, y) = m.point_of(client, (0, 1));
-        assert!((x - 210.0).abs() < 0.01 && (y - 185.43).abs() < 0.01, "{x} {y}");
+        assert!((x - 210.0).abs() < 0.01 && (y - 196.51).abs() < 0.01, "{x} {y}");
         assert_eq!(m.hex_at_point(client, (x, y)), (0, 1));
         // `ResetZoom` leaves the pan.
         m.reset_zoom();
@@ -805,6 +909,66 @@ mod tests {
     }
 
     #[test]
+    fn a_sector_is_completed_by_its_own_nodes_only() {
+        // The starter below the sector, on its ring, and a second sector behind a bridge above the ring.
+        let node = |id: u32, hex| MatrixNode { id, hex, starter: id == 1, max: 1, ..MatrixNode::default() };
+        let mut nodes: Vec<_> = [(0, 1), (1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, -2), (0, -3)]
+            .into_iter()
+            .zip(1..)
+            .map(|(hex, id)| node(id, hex))
+            .collect();
+        nodes[0].saved = 1;
+        let mut m = MatrixData::default();
+        m.set_nodes(nodes, vec![(0, 0), (0, -4)]);
+        let sectors = |m: &MatrixData| m.sectors.iter().map(|s| s.state).collect::<Vec<_>>();
+        assert_eq!(sectors(&m), [1, 0]);
+        let mut now = 0.0;
+        for i in 1..7 {
+            assert_eq!(std::mem::take(&mut m.sector_completed), i == 6, "after node {i}");
+            m.click(i, MouseButton::Left, now);
+            now += 1.0;
+            m.advance(now, 1.0);
+        }
+        // The bridge has opened the second sector's node; the sector stays as it was until that has a rank.
+        assert_eq!((m.nodes[7].state, sectors(&m)), (1, vec![2, 0]));
+        m.click(6, MouseButton::Right, now);
+        assert_eq!(sectors(&m), [2, 0]);
+        m.revert();
+        assert_eq!(sectors(&m), [1, 0]);
+    }
+
+    #[test]
+    fn the_way_to_a_locked_node_starts_after_the_ranked_ones() {
+        let mut m = MatrixData::default();
+        // A line of four from the starter, with a dead end beside its first node.
+        let hexes = [(0, 0), (1, 0), (2, 0), (3, 0), (0, 1)];
+        let nodes = hexes.into_iter().zip(1..).map(|(hex, id)| MatrixNode {
+            id,
+            hex,
+            starter: id == 1,
+            max: 1,
+            ..MatrixNode::default()
+        });
+        m.set_nodes(nodes.collect(), Vec::new());
+        m.path_to = Some(3);
+        m.find_path();
+        assert_eq!((m.path_to, m.path.len()), (None, 0), "no node has a rank");
+        m.click(0, MouseButton::Left, 0.0);
+        m.path_to = Some(3);
+        m.find_path();
+        assert_eq!(m.path, [1, 2, 3]);
+        assert_eq!(m.button_state(3, true, false), ButtonState::Pressed);
+        // It gets shorter with the ranks and is gone with the last.
+        m.click(1, MouseButton::Left, 1.0);
+        m.advance(2.0, 1.0);
+        assert_eq!(m.path, [2, 3]);
+        m.click(1, MouseButton::Right, 3.0);
+        assert_eq!(m.path, [1, 2, 3]);
+        m.click(0, MouseButton::Right, 4.0);
+        assert_eq!((m.path_to, m.path.len()), (None, 0));
+    }
+
+    #[test]
     fn a_path_shows_through_a_triangle_that_grows_from_the_lit_end() {
         let r = Rect::new(0.0, 0.0, 10.0, 20.0);
         assert_eq!(path_mask(0, r, true, 0.5), [(0.0, 20.0), (0.0, 0.0), (5.0, 10.0)]);
@@ -832,6 +996,22 @@ mod tests {
         assert_eq!(m(&tree).nodes[1].rank, 1);
         tree.mouse_move(10.0, 10.0);
         assert_eq!(m(&tree).pan(client), (230.0, 140.0));
+        // A right click on a locked node, two off, shows the way to it, and another one takes it back.
+        let mut far = line();
+        far.nodes[2].hex = (2, 0);
+        let row: Vec<_> = far.nodes.iter().cloned().chain([MatrixNode { id: 4, hex: (1, 0), ..far.nodes[0].clone() }]).collect();
+        let mut far = MatrixData { held: far.held, ..MatrixData::default() };
+        far.set_nodes(row, Vec::new());
+        far.click(1, MouseButton::Left, 0.0);
+        tree.get_mut(id).unwrap().matrix = Some(Box::new(far));
+        tree.layout(&UiResources::empty());
+        let (x, y) = m(&tree).point_of(client, (2, 0));
+        tree.mouse_move(client.left + x, client.top + y);
+        for way in [vec![3, 2], vec![]] {
+            tree.mouse_button(MouseButton::Right, true);
+            tree.mouse_button(MouseButton::Right, false);
+            assert_eq!(m(&tree).path, way);
+        }
         tree.mouse_wheel(-1.0, 0);
         assert_eq!(m(&tree).zoom, 1.0, "it moves there in the next frames");
         tree.advance(1.0);
