@@ -96,6 +96,8 @@ const MAP_ZONE: &str = "ClientData://DB/MapZone.tbl";
 const MAP_CONTINENT: &str = "ClientData://DB/MapContinent.tbl";
 const MAP_ZONE_HEX: &str = "ClientData://DB/MapZoneHex.tbl";
 const MAP_ZONE_WORLD_JOIN: &str = "ClientData://DB/MapZoneWorldJoin.tbl";
+const MAP_ZONE_POI: &str = "ClientData://DB/MapZonePOI.tbl";
+const MAP_ZONE_SPRITE: &str = "ClientData://DB/MapZoneSprite.tbl";
 const ITEM2: &str = "ClientData://DB/Item2.tbl";
 const ITEM_DISPLAY_SOURCE: &str = "ClientData://DB/ItemDisplaySourceEntry.tbl";
 const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
@@ -649,7 +651,7 @@ fn stage(units: Units, f: impl FnOnce(Units) -> Units) -> Units {
 /// `MapZone.tbl` with its worlds (`MapZoneWorldJoin.tbl`) and hexes (`MapZoneHex.tbl`), the continents' `flags`
 /// and the worlds' `type`, for `GameLib.GetCurrentZoneMap` (`openstar_lua::map_zone`).
 fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::map_zone::MapZones {
-    use openstar_lua::map_zone::{MapZoneRow, MapZones};
+    use openstar_lua::map_zone::{MapContinentRow, MapZonePoi, MapZoneRow, MapZones};
     let Some(t) = table(fs, MAP_ZONE) else { return MapZones::default() };
     let Some([id, name, continent, folder, min_x, min_y, lim_x, lim_y, parent, world_zone, flags, reward]) = columns(
         &t,
@@ -707,12 +709,41 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
             }
         }
     }
-    let continents = table(fs, MAP_CONTINENT)
+    if let Some(p) = table(fs, MAP_ZONE_POI) {
+        let sprites: HashMap<u32, String> = table(fs, MAP_ZONE_SPRITE)
+            .and_then(|s| {
+                let [sid, name] = columns(&s, MAP_ZONE_SPRITE, ["ID", "spriteName"])?;
+                Some((0..s.row_count).map(|r| (s.u32(r, sid), s.str(r, name))).collect())
+            })
+            .unwrap_or_default();
+        let cols = ["mapZoneId", "pos0", "pos2", "localizedTextId", "mapZoneSpriteId"];
+        if let Some([zone, x, z, name, sprite]) = columns(&p, MAP_ZONE_POI, cols) {
+            for r in 0..p.row_count {
+                if let Some(row) = zones.get_mut(&p.u32(r, zone)) {
+                    row.points.push(MapZonePoi {
+                        position: (p.u32(r, x) as i32 as f32, p.u32(r, z) as i32 as f32),
+                        name: text(p.u32(r, name)),
+                        sprite: sprites.get(&p.u32(r, sprite)).cloned().unwrap_or_default(),
+                    });
+                }
+            }
+        }
+    }
+    let continent_rows: Vec<MapContinentRow> = table(fs, MAP_CONTINENT)
         .and_then(|c| {
-            let [cid, cflags] = columns(&c, MAP_CONTINENT, ["ID", "flags"])?;
-            Some((0..c.row_count).map(|r| (c.u32(r, cid), c.u32(r, cflags))).collect())
+            let cols = ["ID", "localizedTextIdName", "imagePath", "imageWidth", "imageHeight", "flags"];
+            let [cid, name, image, width, height, flags] = columns(&c, MAP_CONTINENT, cols)?;
+            let row = |r| MapContinentRow {
+                id: c.u32(r, cid),
+                name: text(c.u32(r, name)),
+                image: c.str(r, image),
+                image_size: (c.u32(r, width) as i32, c.u32(r, height) as i32),
+                flags: c.u32(r, flags),
+            };
+            Some((0..c.row_count).map(row).collect())
         })
         .unwrap_or_default();
+    let continents = continent_rows.iter().map(|c| (c.id, c.flags)).collect();
     let world_types = table(fs, WORLD)
         .and_then(|w| {
             let [wid, wtype] = columns(&w, WORLD, ["ID", "type"])?;
@@ -720,6 +751,7 @@ fn map_zone_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
         })
         .unwrap_or_default();
     let mut map_zones = MapZones::new(zones.into_values().collect(), continents, world_types);
+    map_zones.continent_rows = continent_rows;
     // `FUN_1404ce7d0`: the zone completion manager's entries.
     if let Some(c) = table(fs, ZONE_COMPLETION) {
         let cols = [

@@ -87,6 +87,8 @@ pub struct UiHost {
     pub(crate) bags: RefCell<HashMap<WindowId, crate::bag_window::BagState>>,
     /// The item (its guid) each BagWindow last made a tooltip for.
     pub(crate) tooltip_items: RefCell<HashMap<WindowId, u64>>,
+    /// The picture each ZoneMapWindow last made ([`crate::zone_map`]).
+    pub(crate) zone_maps: RefCell<HashMap<WindowId, crate::zone_map::Picture>>,
 }
 
 impl UiHost {
@@ -114,6 +116,7 @@ impl UiHost {
             action_data: RefCell::default(),
             bags: RefCell::default(),
             tooltip_items: RefCell::default(),
+            zone_maps: RefCell::default(),
         }
     }
 
@@ -133,6 +136,7 @@ impl UiHost {
         self.tooltip_cash.borrow_mut().retain(|k, _| !gone.contains(k));
         self.action_data.borrow_mut().retain(|k, _| !gone.contains(k));
         self.bags.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.zone_maps.borrow_mut().retain(|k, _| !gone.contains(k));
         self.tooltip_items.borrow_mut().retain(|k, _| !gone.contains(k));
     }
 
@@ -1710,6 +1714,7 @@ fn default_pixie() -> Pixie {
         offsets: [0.0; 4],
         sprite: String::new(),
         bg_color: Color::WHITE,
+        rotation: 0.0,
         text: String::new(),
         font: "Default".into(),
         text_color: Color::WHITE,
@@ -3232,7 +3237,7 @@ fn number_arg(v: &Value) -> Option<f64> {
 }
 
 /// An integer argument (`FUN_140056d60`, `lua_tointeger`): 0 when it is not a number.
-fn int_arg(v: Option<&Value>) -> i32 {
+pub(crate) fn int_arg(v: Option<&Value>) -> i32 {
     v.and_then(number_arg).map_or(0, |n| n as i64 as i32)
 }
 
@@ -3339,12 +3344,13 @@ fn refresh_cash_coins(lua: &Lua, id: WindowId) -> mlua::Result<()> {
 }
 
 /// The `ZoneMapWindow` class (catalogue table `0x140c59f40`, built by `FUN_1405379e0`); its methods find the zone
-/// map behind the window with `FUN_14052e9b0`. So far the overlay types, the display mode, the loaded zone and
-/// `GetWorldLocAtPoint` while no zone is loaded.
+/// map behind the window with `FUN_14052e9b0`. Here are the overlay types, the display mode, the loaded zone and the
+/// projection; what the map draws and the natives about it are in [`crate::zone_map`].
 ///
 /// The constructor (`FUN_140528bd0`) sets the display mode (`+0x4f0`) to 3 (Scaled), its minimum (`+0x4f4`) to 1
 /// and its maximum (`+0x4f8`) to 5, with no map zone (`+0x480`) and no continent (`+0x4a8`).
 fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    crate::zone_map::add_methods(m);
     // FUN_140531000: the display mode; 3 when the window is not a zone map.
     m.add_method("GetDisplayMode", |lua, this, ()| {
         Ok(if is_zone_map(lua, this.0)? { zone_map_int(lua, this.0, "zone_map_mode", 3)? } else { 3 })
@@ -3410,7 +3416,7 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // FUN_14052ea60: the argument (-1 when absent), unless it is the loaded zone's id, becomes the loaded zone
     // through the map-zone manager (`FUN_140448420`, one record per `MapZone.tbl` row, `map_zone`): none for an
     // unknown id (`FUN_140529b60`). Loading one also sets the continent (`+0x4a8`) when known, and it is never
-    // cleared; it is kept here as `zone_map_had_zone`.
+    // cleared; here a map without a zone has no continent either.
     m.add_method("SetZone", |lua, this, args: Variadic<Value>| {
         if !is_zone_map(lua, this.0)? {
             return Ok(());
@@ -3428,7 +3434,6 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         });
         if known {
             set_prop(lua, this.0, "zone_map_zone", Value::Integer(id.into()))?;
-            set_prop(lua, this.0, "zone_map_had_zone", Value::Boolean(true))?;
         } else {
             set_prop(lua, this.0, "zone_map_zone", Value::Nil)?;
         }
@@ -3437,9 +3442,9 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // FUN_140531360: `{ x, y = 0, z }` of the point (two integers, 0 when not numbers) through FUN_14052af60; nil
     // for a window that is not a zone map. With no zone loaded (and, in the Continent mode, no continent) the point
     // is the world's minimum corner `DAT_140c7d6c0`, which a static initializer (at 0x1409421a0) sets to
-    // `-(32768, 2048, 32768)` from `DAT_140c461c8` / `DAT_140c46228`. Over a loaded zone, only the Scaled mode (3)
-    // is built for the modes 1..3 ([`zone_map_world_loc`]; the panning modes over the pan `CenterOnPlayer` sets): the
-    // Continent mode reads the continent (`+0x4a8`), and World / SolarSystem read a map size FUN_14052b440 never sets.
+    // `-(32768, 2048, 32768)` from `DAT_140c461c8` / `DAT_140c46228`. Over a loaded zone the modes 1..3 are built
+    // ([`zone_map_world_loc`]; the panning modes over the pan `CenterOnPlayer` sets). For the others see
+    // [`world_loc_at`].
     m.add_method("GetWorldLocAtPoint", |lua, this, args: Variadic<Value>| {
         let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
             return Ok(Value::Nil);
@@ -3452,7 +3457,7 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_140531050: `{ x, y }`, the hex (`FUN_14052ad50`: `map_zone::hex_at`) under the point's world location
     // (FUN_14052af60, as `GetWorldLocAtPoint`); nil for a window that is not a zone map. In the Continent mode with a
-    // continent it also names the zone there (`FUN_140449420`), which raises above as the continent is not modelled.
+    // continent it also names the zone there (`FUN_140449420`), which is not built.
     m.add_method("GetHexAtPoint", |lua, this, args: Variadic<Value>| {
         let Some((x, z)) = world_loc_at(lua, this.0, int_arg(args.first()), int_arg(args.get(1)))? else {
             return Ok(Value::Nil);
@@ -3464,8 +3469,8 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         Ok(Value::Table(t))
     });
     // FUN_140531cb0: CreateOverlayType(..) bumps the map's overlay type count (`+0x580`, 5 from the constructor
-    // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. **PROVISIONAL**: the type's
-    // colours and sprites (arguments 2..5) are not kept, as no overlay is drawn.
+    // `FUN_140528bd0`) and returns the new count; 5 when the window is not a zone map. The type's colours and
+    // sprites (arguments 2..5) are not kept, as no objects or regions are drawn yet.
     m.add_method("CreateOverlayType", |lua, this, _args: Variadic<Value>| {
         let ui = ui(lua)?;
         let is_map = ui.tree.borrow().get(this.0).is_some_and(|w| w.class == "ZoneMapWindow");
@@ -3482,38 +3487,24 @@ fn add_zone_map_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 }
 
 /// FUN_14052af60: the world (x, z) under the point (`px`, `py`) of the zone map `id`, `None` when `id` is not a zone
-/// map (see `GetWorldLocAtPoint`). Errors where the projection is not built.
+/// map (see `GetWorldLocAtPoint`). **PROVISIONAL**: over a continent, whose projection (`FUN_140528300`) is not built,
+/// and in the World mode, where the client reads a map size it never sets, it is the world's corner, the client's
+/// answer without a zone or continent. The stock addon asks at every move of the mouse, in every mode.
 fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::Result<Option<(f32, f32)>> {
     if !is_zone_map(lua, id)? {
         return Ok(None);
     }
     let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
-    let zone = match get_prop(lua, id, "zone_map_zone")? {
-        Value::Integer(z) => u32::try_from(z).ok(),
-        _ => None,
-    };
-    let had_zone = matches!(get_prop(lua, id, "zone_map_had_zone")?, Value::Boolean(true));
-    let loc = match (mode, zone) {
-        (4, _) if had_zone => None,
-        (4, _) | (_, None) => Some((-32768.0, -32768.0)),
-        (1..=3, Some(_)) => match zone_map_view(lua, id)? {
-            Some((row, client)) => Some(zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py)),
-            None => Some((-32768.0, -32768.0)),
-        },
-        _ => None,
-    };
-    loc.map(Some).ok_or_else(|| {
-        mlua::Error::runtime(format!(
-            "ZoneMapWindow:GetWorldLocAtPoint in display mode {mode} over a loaded zone is not implemented \
-             (client FUN_14052af60)"
-        ))
-    })
+    Ok(Some(match zone_map_view(lua, id)?.filter(|_| mode < 4) {
+        Some((row, client)) => zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py),
+        None => (-32768.0, -32768.0),
+    }))
 }
 
 /// The world units per map pixel over the loaded zone `row` (`FUN_14052b130`): the zone's edges
 /// (`FUN_14044a3b0`) are `W` wide and `D` deep, and the map is 2048 pixels on its longer side, so a pixel is
 /// `max(W, D) / 2048` (it takes `W` when `D <= W`).
-fn zone_map_base_scale(row: &crate::map_zone::MapZoneRow) -> f32 {
+pub(crate) fn zone_map_base_scale(row: &crate::map_zone::MapZoneRow) -> f32 {
     let [west, north, east, south] = crate::map_zone::zone_edges(row);
     let (w, d) = (east - west, south - north);
     if d <= w { w * (1.0 / 2048.0) } else { d * (1.0 / 2048.0) }
@@ -3521,7 +3512,7 @@ fn zone_map_base_scale(row: &crate::map_zone::MapZoneRow) -> f32 {
 
 /// The zone's size in map pixels (`FUN_14052b810`): it covers the centred rect `[m, 2048 - m)` with
 /// `m = (int)((2048 - size / scale) / 2)` per axis.
-fn zone_map_size(row: &crate::map_zone::MapZoneRow) -> (i32, i32) {
+pub(crate) fn zone_map_size(row: &crate::map_zone::MapZoneRow) -> (i32, i32) {
     let [west, north, east, south] = crate::map_zone::zone_edges(row);
     let scale = zone_map_base_scale(row);
     let mx = ((2048.0 - (east - west) * (1.0 / scale)) * 0.5) as i32;
@@ -3534,14 +3525,20 @@ fn zone_map_size(row: &crate::map_zone::MapZoneRow) -> (i32, i32) {
 /// zone's map size fits both ways, the rect is centred on each axis it fits on and keeps the client's edges on the
 /// others. When it does not fit in the Scaled mode, the client rect is letterboxed to the map's aspect, keeping the
 /// margin (not the client's left / top plus the margin) as the new left or top, as the client does.
-fn zone_map_drawn_rect(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64) -> [i32; 4] {
-    let [mut l, mut t, mut r, mut b] = client;
+pub(crate) fn zone_map_drawn_rect(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64) -> [i32; 4] {
+    let [l, t, r, b] = client;
     let [west, north, east, south] = crate::map_zone::zone_edges(row);
     if r <= l || b <= t || east <= west || south <= north {
         return client;
     }
-    let (map_w, map_h) = zone_map_size(row);
-    if mode < 3 || (map_w <= r - l && map_h <= b - t) {
+    fit_map(client, zone_map_size(row), mode < 3)
+}
+
+/// [`zone_map_drawn_rect`] for a map of `map_w` x `map_h` pixels: the zone's, or in the Continent mode (4) the
+/// continent's image (`+0x40` / `+0x44`). `panning` keeps it at its own size however large it is.
+pub(crate) fn fit_map(client: [i32; 4], (map_w, map_h): (i32, i32), panning: bool) -> [i32; 4] {
+    let [mut l, mut t, mut r, mut b] = client;
+    if panning || (map_w <= r - l && map_h <= b - t) {
         if map_w <= r - l {
             l += ((r - l) - map_w) / 2;
             r = l + map_w;
@@ -3597,14 +3594,10 @@ pub(crate) fn zone_map_world_loc(
     (ox + (px - l) as f32 * scale, oz + (py - t) as f32 * scale)
 }
 
-/// FUN_14052ab00 in the panning modes (1, 2): the map pixel of the world location (`x`, `z`), from the drawn rect's
+/// FUN_14052ab00 in the display modes 1..3: the map pixel of the world location (`x`, `z`), from the drawn rect's
 /// unpanned corner, rounded half up.
-fn zone_map_pixel(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, x: f32, z: f32) -> (i32, i32) {
-    let [l, t, _, _] = zone_map_drawn_rect(row, client, mode);
-    let mut scale = zone_map_base_scale(row);
-    if mode == 1 {
-        scale *= 0.5;
-    }
+pub(crate) fn zone_map_pixel(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode: i64, x: f32, z: f32) -> (i32, i32) {
+    let (l, t, scale) = zone_map_frame(row, client, mode, (0.0, 0.0));
     let (ox, oz) = crate::map_zone::hex_corner(row.hex_min.0, row.hex_min.1);
     (((x - ox) * (1.0 / scale) + 0.5) as i32 + l, ((z - oz) * (1.0 / scale) + 0.5) as i32 + t)
 }
@@ -3625,7 +3618,7 @@ fn zone_map_clamp_pan(row: &crate::map_zone::MapZoneRow, client: [i32; 4], mode:
 }
 
 /// The loaded zone's row and the window's client rect, when both are known.
-fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zone::MapZoneRow, [i32; 4])>> {
+pub(crate) fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zone::MapZoneRow, [i32; 4])>> {
     let zone = match get_prop(lua, id, "zone_map_zone")? {
         Value::Integer(z) => u32::try_from(z).ok(),
         _ => None,
@@ -3641,7 +3634,7 @@ fn zone_map_view(lua: &Lua, id: WindowId) -> mlua::Result<Option<(crate::map_zon
 }
 
 /// The pan (`+0x4e0`, `+0x4e4`), zero from the constructor.
-fn zone_map_pan(lua: &Lua, id: WindowId) -> mlua::Result<(f32, f32)> {
+pub(crate) fn zone_map_pan(lua: &Lua, id: WindowId) -> mlua::Result<(f32, f32)> {
     let f = |v: Value| match v {
         Value::Number(n) => n as f32,
         Value::Integer(n) => n as f32,
@@ -3692,7 +3685,7 @@ fn is_zone_map(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
 }
 
 /// A zone map's integer field, `default` until it is set.
-fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlua::Result<i64> {
+pub(crate) fn zone_map_int(lua: &Lua, id: WindowId, key: &'static str, default: i64) -> mlua::Result<i64> {
     Ok(match get_prop(lua, id, key)? {
         Value::Integer(n) => n,
         _ => default,

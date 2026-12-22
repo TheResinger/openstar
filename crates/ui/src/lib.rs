@@ -13,6 +13,7 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
+//!   [`zone_map`]: the ZoneMapWindow class;
 //!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
@@ -38,6 +39,7 @@ pub mod template;
 pub mod tooltip;
 pub mod tree;
 pub mod window_move;
+pub mod zone_map;
 
 pub use bag::{BagAction, BagCell, BagData, BagItem};
 pub use color::{Color, ColorTable};

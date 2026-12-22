@@ -132,3 +132,6 @@ far they are raised. All three show in the real client `[capture]`:
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.
 - `NewWindowDepth` has values above 1 in 23 places, taken as set.
+- A form's pixie with `Rotation` is turned by that many degrees, clockwise, about its rect's centre. The stock forms use
+  90, 180 and 270 `[data]`. With the zone map's left handle (`ZoneCompletion.xml`'s `GrabberFrame`, 180) this gives the
+  client's picture `[capture]`, which does not settle the direction. A script's `fRotation` is not acted on.

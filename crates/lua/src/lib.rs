@@ -122,6 +122,7 @@ pub mod reward_rotation;
 pub mod wall_clock;
 pub mod zone;
 pub mod zone_completion;
+mod zone_map;
 pub mod world_state;
 pub mod input_dispatch;
 pub mod keybinding;

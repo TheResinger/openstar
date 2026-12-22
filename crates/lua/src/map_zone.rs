@@ -79,6 +79,8 @@ const CELL_H: f32 = 55.425_625;
 const WORLD_MIN: f32 = -32768.0;
 /// `MapZone.tbl` `flags` bit 2: a tutorial zone (`FUN_140703ce0`).
 pub const FLAG_TUTORIAL: u32 = 0x4;
+/// `MapZone.tbl` `flags` bit 1: left out of the subzone lists. **PROVISIONAL**, see [`sub_zone_tables`].
+const FLAG_UNLISTED: u32 = 0x2;
 /// A bound on the `WorldZone` parent walk; the client's has none.
 const MAX_ZONE_DEPTH: usize = 64;
 
@@ -109,21 +111,54 @@ pub struct MapZoneRow {
     pub worlds: Vec<u32>,
     /// `MapZoneHex.tbl` `flags` by (`pos0`, `pos1`).
     pub hexes: HashMap<(i32, i32), u32>,
+    /// The zone's `MapZonePOI.tbl` rows (slots `0x78` / `0x80`).
+    pub points: Vec<MapZonePoi>,
+}
+
+/// One `MapZonePOI.tbl` row: a named place on the zone's map.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapZonePoi {
+    /// The world x and z (`pos0`, `pos2`).
+    pub position: (f32, f32),
+    /// `localizedTextId` as text.
+    pub name: String,
+    /// The `spriteName` of the `MapZoneSprite.tbl` row `mapZoneSpriteId`.
+    pub sprite: String,
+}
+
+/// One `MapContinent.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapContinentRow {
+    pub id: u32,
+    /// `localizedTextIdName` as text.
+    pub name: String,
+    /// `imagePath`: the folder of its art, empty for a continent without a map.
+    pub image: String,
+    /// `imageWidth`, `imageHeight`.
+    pub image_size: (i32, i32),
+    pub flags: u32,
+}
+
+impl MapContinentRow {
+    /// The art of the continent's map.
+    pub fn art(&self) -> Option<String> {
+        (!self.image.is_empty()).then(|| format!("UI/Maps/{}/UI_CRB_Revealed_0.tex", self.image))
+    }
 }
 
 impl MapZoneRow {
     /// The manager's bounds (`slot + 0x58`): `[min, lim + 1)`.
-    fn bounds(&self) -> [i32; 4] {
+    pub(crate) fn bounds(&self) -> [i32; 4] {
         [self.hex_min.0, self.hex_min.1, self.hex_lim.0 + 1, self.hex_lim.1 + 1]
     }
 
-    fn holds(&self, (x, y): (i32, i32)) -> bool {
+    pub(crate) fn holds(&self, (x, y): (i32, i32)) -> bool {
         let [x0, y0, x1, y1] = self.bounds();
         x0 <= x && x < x1 && y0 <= y && y < y1
     }
 
     /// `slot + 0x68` (`FUN_140712f50`): the zone's `MapZoneHex` `flags` at the hex, 0 for none.
-    fn hex_flags(&self, hex: (i32, i32)) -> u32 {
+    pub(crate) fn hex_flags(&self, hex: (i32, i32)) -> u32 {
         self.hexes.get(&hex).copied().unwrap_or(0)
     }
 
@@ -147,6 +182,8 @@ pub struct MapZones {
     /// The zone completion manager's entries (`DAT_140c65a20`, `FUN_1404ce7d0`): `ZoneCompletion.tbl` in table
     /// order.
     pub completion: Vec<ZoneCompletionRow>,
+    /// `MapContinent.tbl`, for the zone map's Continent mode.
+    pub continent_rows: Vec<MapContinentRow>,
 }
 
 /// A `ZoneCompletion.tbl` row as `FUN_1404ce7d0` copies it (a 0x2c-byte entry).
@@ -165,7 +202,7 @@ impl MapZones {
     /// The tables: zones (any order), continents' `flags` and worlds' `type`.
     pub fn new(mut zones: Vec<MapZoneRow>, continents: HashMap<u32, u32>, world_types: HashMap<u32, u32>) -> MapZones {
         zones.sort_by_key(|z| z.id);
-        MapZones { zones, continents, world_types, completion: Vec::new() }
+        MapZones { zones, continents, world_types, completion: Vec::new(), continent_rows: Vec::new() }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -179,6 +216,11 @@ impl MapZones {
     /// `FUN_140448420`: the zone with `id`.
     pub fn get(&self, id: u32) -> Option<&MapZoneRow> {
         self.zones.binary_search_by_key(&id, |z| z.id).ok().map(|i| &self.zones[i])
+    }
+
+    /// The `MapContinent.tbl` row with `id`.
+    pub fn continent(&self, id: u32) -> Option<&MapContinentRow> {
+        self.continent_rows.iter().find(|c| c.id == id)
     }
 
     fn children(&self, parent: u32) -> impl Iterator<Item = &MapZoneRow> {
@@ -333,11 +375,12 @@ pub fn hex_corner(x: i32, y: i32) -> (f32, f32) {
     (wx, wz)
 }
 
-/// `fWest`, `fNorth`, `fEast`, `fSouth` of a zone's bounds (`FUN_14044a3b0`).
+/// `fWest`, `fNorth`, `fEast`, `fSouth` of a zone's bounds (`FUN_14044a3b0`): the corners of the first hex and of the
+/// last one, not the one past it, plus a cell (`spec/rules/map-zones.md` §4).
 pub fn zone_edges(zone: &MapZoneRow) -> [f32; 4] {
     let [x0, y0, x1, y1] = zone.bounds();
     let (west, north) = hex_corner(x0, y0);
-    let (ex, sz) = hex_corner(x1, y1);
+    let (ex, sz) = hex_corner(x1 - 1, y1 - 1);
     [west, north, ex + CELL_W, sz + CELL_H]
 }
 
@@ -356,6 +399,23 @@ impl Units {
     /// Sets the player's position (`unit + 0x11e0`), which the map-zone search reads.
     pub fn set_player_position(&self, pos: [f32; 3]) {
         self.player_position.set(pos);
+    }
+
+    /// Sets the way the player faces (`unit + 0x12c0`), which the zone map's arrow shows: radians from north (-z),
+    /// growing to the west.
+    pub fn set_player_yaw(&self, yaw: f32) {
+        self.player_yaw.set(yaw);
+    }
+
+    /// Whether `hex` of `zone` is explored (slot `0x88`), with the bitmap the server sent.
+    pub(crate) fn hex_explored(&self, zone: &MapZoneRow, hex: (i32, i32)) -> bool {
+        let known = self.zone_exploration.borrow();
+        hex_explored(zone, known.get(&zone.id).map_or(&[], |e| &e.bitmap), hex)
+    }
+
+    /// How often the server sent the zone's explored hexes (the record's `+0x38`).
+    pub(crate) fn zone_exploration_version(&self, zone: u32) -> u32 {
+        self.zone_exploration.borrow().get(&zone).map_or(0, |e| e.version)
     }
 
     /// The map zone the search (`FUN_140448be0`, no hint) finds at a `WorldLocation2`, 0 for none.
@@ -393,6 +453,8 @@ impl Units {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ZoneExploration {
     pub bitmap: Vec<u8>,
+    /// `+0x38`: counts the bitmaps the server sent.
+    pub version: u32,
     /// `+0x30`: the explored hexes.
     pub explored: u32,
     /// `+0x34`: the hexes that count (`MapZoneHex` `flags` bit 0 clear).
@@ -460,9 +522,10 @@ impl Units {
             return true;
         }
         let (explored, total) = exploration_counts(zone, &m.explored_hex_bitmap);
+        let version = self.zone_exploration_version(m.map_zone_id).wrapping_add(1);
         self.zone_exploration.borrow_mut().insert(
             m.map_zone_id,
-            ZoneExploration { bitmap: m.explored_hex_bitmap.clone(), explored, total },
+            ZoneExploration { bitmap: m.explored_hex_bitmap.clone(), version, explored, total },
         );
         true
     }
@@ -522,6 +585,39 @@ pub(crate) fn continent_zone_tables(lua: &Lua, continent: u32) -> mlua::Result<T
         }
     }
     Ok(out)
+}
+
+/// `ZoneMapWindow:GetZoneInfo`: a zone's table, nil when `continent_zone_tables` would leave it out for its continent.
+pub(crate) fn zone_info(lua: &Lua, id: u32) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let zones = u.map_zones();
+    zones.get(id).filter(|z| zones.shown(z)).map_or(Ok(Value::Nil), |z| zone_table(lua, zones, z).map(Value::Table))
+}
+
+/// `ZoneMapWindow:GetAllSubZoneInfo`: a sequence of the tables of the zones whose parent `zone` is, without those with
+/// `flags` bit 1. **PROVISIONAL**: the bit is read off the data and the stock addons. All but six of the zones with a
+/// parent have it; the client shows no subzone list over Northern Wilds, whose two have it, and TaxiMap takes a zone
+/// with subzones for Farside, three of whose lack it.
+pub(crate) fn sub_zone_tables(lua: &Lua, zone: u32) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    if let Some(u) = units(lua).filter(|_| zone != 0) {
+        let zones = u.map_zones();
+        for z in zones.children(zone).filter(|z| z.flags & FLAG_UNLISTED == 0 && zones.shown(z)) {
+            out.raw_push(zone_table(lua, zones, z)?)?;
+        }
+    }
+    Ok(out)
+}
+
+/// `ZoneMapWindow:GetContinentInfo`: `{ id, strName, bCanDisplay }`, nil for an unknown continent.
+pub(crate) fn continent_info(lua: &Lua, id: u32) -> mlua::Result<Value> {
+    let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    let Some(c) = u.map_zones().continent(id) else { return Ok(Value::Nil) };
+    let t = lua.create_table()?;
+    t.set("id", c.id)?;
+    t.set("strName", c.name.as_str())?;
+    t.set("bCanDisplay", c.flags & 4 != 0)?;
+    Ok(Value::Table(t))
 }
 
 /// Adds `GetCurrentZoneMap`, `GetZoneMap`, `GetZoneExplorationPercent`, `IsInLocation` and the zone completion

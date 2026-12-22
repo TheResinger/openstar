@@ -15,7 +15,7 @@ Generated 2026-12-13 from `spec/protocol/`, `spec/rules/` and the client's messa
 | Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
 | **Not yet specified** | **171** | **76** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **39** | |
+| Game rule specs (`spec/rules/`) | **40** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -70,6 +70,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |
+| [`rules/zone-map-window.md`](rules/zone-map-window.md) | The Zone Map Window (what it draws, in which order and from what) | `partial` | 201 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... |  |
 | [`rules/window-drawing.md`](rules/window-drawing.md) | Drawing Windows (sprite pieces, clipping and depth) | `derived` | 131 | 6 |  |  |
 | [`rules/ui-controls.md`](rules/ui-controls.md) | UI Controls (which button is checked, and the colours of labels, prompts, rows and markup) | `partial` | 78 | 5 |  |  |
 | [`rules/vehicles.md`](rules/vehicles.md) | Client Vehicle, Mount, Seat, Vehicle Bar, and Phase-1 Vehicle Quest Rules (Including World 3460 Novice Tutorial) | `derived` | 611 | 90 | ActionBarShortcutSet.tbl, Challenge.tbl, Cinematic.tbl ... | `0x0096`, `0x00FB`, `0x00FC`, `0x0100`, `0x016B`, `0x016C` ... |

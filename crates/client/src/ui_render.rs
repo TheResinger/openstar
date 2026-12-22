@@ -21,10 +21,12 @@ use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
+use openstar_lua::openstar_ui::zone_map::MAP_SIZE;
 use openstar_lua::openstar_ui::{DrawList, TexRef};
 use openstar_vfs::FileSystem;
 
 use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, FRAMES_IN_FLIGHT};
+use crate::ui_zone_map::ZoneMapPass;
 
 const SHADER_WGSL: &str = include_str!("ui.wgsl");
 /// Descriptor sets the pool can hold (one per loaded texture + the atlas).
@@ -69,6 +71,8 @@ struct Draw {
     count: u32,
     set: vk::DescriptorSet,
     alpha_only: bool,
+    /// A zone map's hexes, drawn with [`ZoneMapPass`]'s pipeline.
+    map: Option<vk::DescriptorSet>,
 }
 
 /// Decoded texture from the loader thread: path, then (width, height, RGBA).
@@ -80,6 +84,7 @@ pub struct UiRenderer {
     set_layout: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    zone_map: ZoneMapPass,
     sampler: vk::Sampler,
     pool: vk::DescriptorPool,
     atlas: Option<Tex>,
@@ -103,7 +108,7 @@ impl UiRenderer {
         color_format: vk::Format,
         fs: Option<Arc<FileSystem>>,
     ) -> Result<Self> {
-        let module = compile(device)?;
+        let module = compile(device, SHADER_WGSL)?;
 
         let bindings = [
             vk::DescriptorSetLayoutBinding::default()
@@ -139,6 +144,7 @@ impl UiRenderer {
         let pipeline = build_pipeline(device, layout, module, color_format);
         unsafe { device.destroy_shader_module(module, None) };
         let pipeline = pipeline?;
+        let zone_map = ZoneMapPass::new(device, set_layout, push_range[0], color_format)?;
 
         let sampler = unsafe {
             device.create_sampler(
@@ -196,6 +202,7 @@ impl UiRenderer {
             set_layout,
             layout,
             pipeline,
+            zone_map,
             sampler,
             pool,
             atlas: None,
@@ -249,10 +256,19 @@ impl UiRenderer {
         // Build vertices, batching consecutive quads with the same texture.
         let mut verts: Vec<UiVertex> = Vec::with_capacity(list.quads.len() * 6);
         self.draws.clear();
+        self.zone_map.trim(&self.device, &self.allocator, slot, |p| {
+            list.quads.iter().any(|q| matches!(&q.tex, TexRef::ZoneMap(m) if Arc::ptr_eq(m, p)))
+        });
         for q in &list.quads {
-            let (set, w, h, alpha_only) = match &q.tex {
-                TexRef::Glyphs => (atlas_set, aw, ah, true),
-                TexRef::Texture(path) => match self.textures.get(path) {
+            let path = match &q.tex {
+                TexRef::Glyphs => None,
+                TexRef::Texture(path) => Some(path),
+                TexRef::Polygon(p) => Some(&p.texture),
+                TexRef::ZoneMap(m) => Some(&m.art),
+            };
+            let (set, mut w, mut h, alpha_only) = match path {
+                None => (atlas_set, aw, ah, true),
+                Some(path) => match self.textures.get(path) {
                     Some(TexState::Ready(t)) => (t.set, t.width as f32, t.height as f32, false),
                     Some(_) => continue,
                     None => {
@@ -261,6 +277,12 @@ impl UiRenderer {
                     }
                 },
             };
+            let mut map = None;
+            if let TexRef::ZoneMap(picture) = &q.tex {
+                map = Some(self.zone_map.set(&self.device, &self.allocator, slot, picture)?);
+                // The source rect is in map pixels, whatever the art's size.
+                (w, h) = (MAP_SIZE, MAP_SIZE);
+            }
             let (u0, v0, u1, v1) = (q.src.left / w, q.src.top / h, q.src.right / w, q.src.bottom / h);
             let (x0, y0, x1, y1) = (q.dst.left, q.dst.top, q.dst.right, q.dst.bottom);
             let c = q.color;
@@ -272,24 +294,30 @@ impl UiRenderer {
                 tile,
             };
             let first = verts.len() as u32;
-            verts.extend_from_slice(&[
-                v(x0, y0, u0, v0),
-                v(x1, y0, u1, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y0, u0, v0),
-                v(x1, y1, u1, v1),
-                v(x0, y1, u0, v1),
-            ]);
-            match self.draws.last_mut() {
-                Some(d) if d.set == set && d.alpha_only == alpha_only && d.first + d.count == first => {
-                    d.count += 6
+            if let TexRef::Polygon(p) = &q.tex {
+                let corner = |i: usize| {
+                    let (at, uv) = p.points[i];
+                    v(at[0], at[1], uv[0] / w, uv[1] / h)
+                };
+                for i in 1..p.points.len().saturating_sub(1) {
+                    verts.extend([corner(0), corner(i), corner(i + 1)]);
                 }
-                _ => self.draws.push(Draw {
-                    first,
-                    count: 6,
-                    set,
-                    alpha_only,
-                }),
+            } else {
+                verts.extend_from_slice(&[
+                    v(x0, y0, u0, v0),
+                    v(x1, y0, u1, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y0, u0, v0),
+                    v(x1, y1, u1, v1),
+                    v(x0, y1, u0, v1),
+                ]);
+            }
+            let count = verts.len() as u32 - first;
+            match self.draws.last_mut() {
+                Some(d) if d.set == set && d.alpha_only == alpha_only && d.map == map && d.first + d.count == first => {
+                    d.count += count
+                }
+                _ => self.draws.push(Draw { first, count, set, alpha_only, map }),
             }
         }
         if verts.is_empty() {
@@ -354,6 +382,8 @@ impl UiRenderer {
                 }],
             );
             d.cmd_bind_vertex_buffers(cb, 0, &[buf.buffer], &[0]);
+            // The zone map whose pipeline is bound, none for the UI's own.
+            let mut bound = None;
             for draw in &self.draws {
                 let push = Push {
                     screen: [extent.width as f32, extent.height as f32],
@@ -364,9 +394,15 @@ impl UiRenderer {
                     (&push as *const Push) as *const u8,
                     std::mem::size_of::<Push>(),
                 );
+                let layout = if draw.map.is_some() { self.zone_map.layout } else { self.layout };
+                if draw.map != bound {
+                    let pipeline = if draw.map.is_some() { self.zone_map.pipeline } else { self.pipeline };
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                    bound = draw.map;
+                }
                 d.cmd_push_constants(
                     cb,
-                    self.layout,
+                    layout,
                     vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                     0,
                     bytes,
@@ -374,11 +410,14 @@ impl UiRenderer {
                 d.cmd_bind_descriptor_sets(
                     cb,
                     vk::PipelineBindPoint::GRAPHICS,
-                    self.layout,
+                    layout,
                     0,
                     &[draw.set],
                     &[],
                 );
+                if let Some(map) = draw.map {
+                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, layout, 1, &[map], &[]);
+                }
                 d.cmd_draw(cb, draw.count, 1, draw.first, 0);
             }
         }
@@ -667,6 +706,7 @@ impl Drop for UiRenderer {
         for (buf, _) in self.vertices.iter_mut().filter_map(Option::take).collect::<Vec<_>>() {
             self.free_buffer(buf);
         }
+        self.zone_map.destroy(&self.device, &self.allocator);
         unsafe {
             self.device.destroy_descriptor_pool(self.pool, None);
             self.device.destroy_sampler(self.sampler, None);
@@ -701,8 +741,8 @@ fn decode_texture(fs: &FileSystem, path: &str) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-fn compile(device: &ash::Device) -> Result<vk::ShaderModule> {
-    let module = naga::front::wgsl::parse_str(SHADER_WGSL).map_err(|e| anyhow!("ui WGSL parse: {e}"))?;
+pub(crate) fn compile(device: &ash::Device, wgsl: &str) -> Result<vk::ShaderModule> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| anyhow!("ui WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -714,7 +754,8 @@ fn compile(device: &ash::Device) -> Result<vk::ShaderModule> {
     Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
 }
 
-fn build_pipeline(
+/// A pipeline over [`UiVertex`]es, from `module`'s `vs_main` and `fs_main`.
+pub(crate) fn build_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
     module: vk::ShaderModule,

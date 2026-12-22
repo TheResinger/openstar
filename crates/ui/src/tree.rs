@@ -127,6 +127,9 @@ pub struct Pixie {
     pub offsets: [f32; 4],
     pub sprite: String,
     pub bg_color: Color,
+    /// `Rotation`: how far the sprite is turned about the rect's centre, in degrees. **PROVISIONAL**: taken as
+    /// clockwise.
+    pub rotation: f32,
     pub text: String,
     pub font: String,
     pub text_color: Color,
@@ -297,6 +300,8 @@ pub struct Window {
     pub slider: Option<SliderData>,
     /// A `BagWindow`'s cells ([`crate::bag`]).
     pub bag: Option<crate::bag::BagData>,
+    /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
+    pub zone_map: Option<crate::zone_map::ZoneMapData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -407,6 +412,7 @@ impl Window {
             cash: None,
             grid: None,
             bag: None,
+            zone_map: None,
             slider: None,
             pixies: Vec::new(),
             next_pixie: 1,
@@ -1820,6 +1826,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             });
         }
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
+        "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {
             w.ml_source = w.text.clone();
@@ -1967,6 +1974,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             bg_color: pa("BGColor")
                 .and_then(|v| res.colors.resolve(v))
                 .unwrap_or(Color::WHITE),
+            rotation: pn("Rotation"),
             text: res
                 .string(text_id)
                 .filter(|_| !text_id.is_empty())

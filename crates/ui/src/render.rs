@@ -151,7 +151,11 @@ impl WindowTree {
         for p in &w.pixies {
             out.raise(1);
             let pr = anchor_rect(rect, p.points, p.offsets);
-            if !p.sprite.is_empty() {
+            if !p.sprite.is_empty() && p.rotation != 0.0 {
+                let centre = ((pr.left + pr.right) * 0.5, (pr.top + pr.bottom) * 0.5);
+                let angle = p.rotation.to_radians();
+                draw_turned(res, &p.sprite, pr, p.bg_color, bg_alpha, t, centre, angle, &own_clip, out);
+            } else if !p.sprite.is_empty() {
                 draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
             }
             if !p.text.is_empty() {
@@ -191,6 +195,9 @@ impl WindowTree {
         if let Some(b) = &w.bag {
             self.draw_bag(id, w, b, res, opacity, t, &own_clip, out);
         }
+        if let Some(m) = &w.zone_map {
+            m.draw(w, self.mouse, res, opacity, self.time as f32, &client_clip, out);
+        }
         if let Some(c) = &w.cash {
             draw_cash(w, c, res, opacity, t, &client_clip, out);
         }
@@ -207,8 +214,8 @@ impl WindowTree {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, scrolled, text_flags, opacity, &client_clip, out);
-        } else if !w.text.is_empty() && w.tabs.is_none() {
-            // A tab window's text is its tab's label.
+        } else if !w.text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
+            // A tab window's text is its tab's label, and FUN_14052bd40 draws none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
@@ -444,6 +451,28 @@ pub fn draw_sprite(
     out: &mut DrawList,
 ) {
     draw_sprite_at(res, name, dst, tint, alpha, t, state, false, clip, out, 0);
+}
+
+/// Draw `name` into `dst` as [`draw_sprite`] does, turned clockwise by `angle` (radians) about `pivot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_turned(
+    res: &UiResources,
+    name: &str,
+    dst: Rect,
+    tint: Color,
+    alpha: f32,
+    t: f32,
+    pivot: (f32, f32),
+    angle: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let mut flat = DrawList::default();
+    // The clip rect is the turned sprite's, so nothing is cut before it is turned.
+    draw_sprite(res, name, dst, tint, alpha, t, None, &dst, &mut flat);
+    for q in flat.quads {
+        out.push_turned(q, pivot, angle, clip);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1343,6 +1372,24 @@ mod tests {
                 (r(96.0, 0.0, 100.0, 10.0), r(4.0, 5.0, 0.0, 15.0)),
             ]
         );
+    }
+
+    // ZoneCompletion's `GrabberFrame` turns the zone map's right handle over for the left side.
+    #[test]
+    fn a_pixie_turns_about_its_centre() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites><Sprite Name="G"><Frame Texture="g.tga" x1="75" x2="75" x3="75" x4="75" x5="75" y2="4" y3="96" y4="100" y5="100"/></Sprite></Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let xml = r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+            <Pixie RAnchorOffset="75" BAnchorPoint="1" Sprite="G" BGColor="white" Rotation="180"/></Form></Forms>"#;
+        let mut tree = WindowTree::default();
+        tree.create_form(&FormDoc::parse(xml).unwrap().forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        // The top left corner of the art lands at the bottom right.
+        let TexRef::Polygon(p) = &list.quads[0].tex else { panic!("{:?}", list.quads) };
+        let (at, uv) = p.points[0];
+        assert!((at[0] - 75.0).abs() < 0.01 && (at[1] - 100.0).abs() < 0.01 && uv == [0.0, 0.0], "{:?}", p.points);
     }
 
     #[test]

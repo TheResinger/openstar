@@ -1,0 +1,201 @@
+---
+title: The Zone Map Window (what it draws, in which order and from what)
+status: partial
+date: 2026-12-22
+client_functions:
+  - FUN_14052bd40
+  - FUN_14052b440
+  - FUN_14052b810
+  - FUN_14052b130
+  - FUN_14052b1a0
+  - FUN_14052ab00
+  - FUN_14052d5c0
+  - FUN_14052d8a0
+  - FUN_14052db00
+  - FUN_14052de20
+  - FUN_1405286f0
+  - FUN_140773080
+  - FUN_140773320
+  - FUN_140773a90
+tables:
+  - MapZone.tbl
+  - MapContinent.tbl
+  - MapZoneHex.tbl
+  - MapZonePOI.tbl
+  - MapZoneSprite.tbl
+---
+
+# The Zone Map Window (`WildStar64.exe` Build 16042)
+
+The `ZoneMapWindow` control of the ZoneMap and TaxiMap addons. `FUN_14052bd40` is its paint. Which zone it shows is in
+[map-zones.md](map-zones.md). Openstar: `openstar-ui`'s `zone_map` (what is drawn), `openstar-lua`'s `zone_map` and
+`window` (from what), and `ui_zone_map.rs` / `ui_zone_map.wgsl` in the client (the hexes).
+
+`[capture]` below is one screenshot of the unmodified client: Northern Wilds (zone 1) in the Scaled mode, in a window
+of 1758 x 971 pixels.
+
+## 1. The window's fields `[code]`
+
+| Offset | Field |
+|-------:|-------|
+| `+0x2cc`..`+0x2d8` | the client rect |
+| `+0x408` | the player arrow's sprite (`SetPlayerArrowSprite`) |
+| `+0x438` | the sprite behind a label |
+| `+0x470` | the labels' colour (`SetLabelTextColor`) |
+| `+0x480` / `+0x4a8` | the loaded map zone / its continent |
+| `+0x4b0` | the sprites of the points of interest |
+| `+0x4c0` | ghost mode (`SetGhostWindow`) |
+| `+0x4e0` / `+0x4e4` | the pan, in map pixels |
+| `+0x4f0` | the display mode: SuperPanning 1, Panning 2, Scaled 3, Continent 4, World 5 |
+| `+0x500`..`+0x514` | the bounds of the world shown |
+| `+0x520` | the player's position |
+| `+0x530` / `+0x534` / `+0x538` / `+0x53c` | show the labels (`ShowLabels`) / the player / the level bands' labels (`ShowLevelBandLabels`) / the points of interest |
+| `+0x548` | a byte per hex; a point of interest needs its hex's to be set |
+| `+0x560` | the objects and regions of each zone, by zone id |
+| `+0x580` | the number of overlay types, 5 before `CreateOverlayType` adds any |
+| `+0x588` / `+0x590` / `+0x598` / `+0x5a8` | the textures: the zone's art, the zone's hexes, the palette, the overlay's hexes |
+| `+0x5c0` / `+0x5f0` | the sprites left and right of a continent |
+| `+0x620` | the overlay's hexes are to be written again |
+
+Setter names are matched by their use in the stock addon where the setter itself was not read.
+
+## 2. The projection `[code]`
+
+- The zone's edges are those of `FUN_14044a3b0` ([map-zones.md](map-zones.md) §4), `W` by `D` world units.
+- `FUN_14052b130`: a map pixel is `max(W, D) / 2048` world units.
+- `FUN_14052b810`: the zone covers `[mx, my, 2048 - mx, 2048 - my)` of its art, `mx = (int)((2048 - W / scale) / 2)` and
+  `my` likewise.
+- `FUN_14052b440`, the drawn rect. In the panning modes, or when the map's size fits the client rect both ways: centred
+  on each axis it fits, the client's edges on the other. Otherwise the client rect letterboxed to the map's aspect. In
+  the Continent mode the map's size is the continent's image (`+0x40`, `+0x44`: `imageWidth`, `imageHeight`).
+- `FUN_14052ab00`, a world position's pixel: `(int)((x - west) / s + 0.5) + left`, the same for z. `s` is `scale`,
+  halved in SuperPanning; in the Scaled mode it is multiplied by 2048 over the drawn rect's longer side. The callers take
+  the pan off in the panning modes, truncated.
+
+`[capture]` The hexes of `MapZoneHex.tbl` projected this way fall on the shot's hexes to the pixel.
+
+## 3. The hexes
+
+Two passes over the drawn rect, the second one depth higher: `FUN_14052db00` for the zone's hexes and `FUN_14052de20` for
+the overlay's `[code]`. The source rect is that of `FUN_14052b810`; in the panning modes it starts at its corner plus the
+pan and is as large as the drawn rect, both halved in SuperPanning.
+
+### 3.1 The hex textures `[code]`
+
+- `FUN_14052d5c0` writes one texel per hex of the zone's bounds, as a number of palette row: with `n` overlay types
+  (`+0x580`), `n` for a hex whose `MapZoneHex` `flags` have bit 0, else `n + 1` for one with neither bit 1 nor
+  explored (slot `0x88`), else `n + 2`.
+- `FUN_14052d8a0` does the same for the overlay when it is dirty: every hex is cleared to `n + 2`, then `FUN_140772c80`
+  writes the regions' hexes over it. That function is not read, so which row a region's hex gets, and what highlighting it
+  does, is unknown.
+- The palette (`+0x598`) has `n + 3` rows. A quarter in from the left is a row's fill, three quarters in its edge
+  colour.
+
+### 3.2 The shader `[data]`
+
+`Shaders/ZoneMapPS` in the game's archives. Variants 0 and 2 draw the first and the second pass, 1 and 3 the same with
+ghost mode's alpha (`DAT_140c4a0b0`, by a setting). Per pixel, with the world position `p` from the art's coordinate
+`uv`:
+
+1. The hex under `p`, by the formula of [map-zones.md](map-zones.md) §2, gives the row.
+2. The rows of the eight points one screen pixel around `p`. Each that differs adds to the edge weight, 1 for a side
+   neighbour and 0.5 for a corner one, up to 1. The edge has the colour of the lowest of the nine rows.
+3. First pass only: the fill is lit. Each hex is a flat-topped bump lit from the north west: with `d` from the hex's
+   centre, the slope is that of `(d / 32, 6)` normalised in the middle and goes to `(0, 0.75)` over the outer sixth, and
+   the light is `0.707107 * (slope.y - slope.x)`. The whole falls off as `0.125 / |(0.5 - u, 0.25, 0.5 - v)|²`.
+4. The colour is the fill mixed with the edge by the weight, then laid over the art by its alpha.
+
+A texel past the texture reads 0, so outside the zone's bounds the second pass takes row 0.
+
+### 3.3 The colours
+
+**PROVISIONAL**: the function that fills the palette is not read. The values are measured in the `[capture]`: divided by
+the shader's light and falloff, each fill is the same everywhere to within a grey level.
+
+| Row | Fill | Edge |
+|-----|------|------|
+| `n`, not in the zone | 38, 38, 38 | 89, 255, 255 |
+| `n + 1`, unexplored | 26, 64, 64 | 0, 0, 0 |
+| `n + 2`, explored | clear | not visible, nothing is higher |
+| 0, outside the bounds (second pass) | 0, 0, 0 | clear |
+
+So the bright line is the border of the zone, and the black one that between explored and unexplored hexes.
+
+## 4. The art `[data]`
+
+- A zone: `UI/Maps/<MapZone.folder>/UI_CRB_Revealed.tex`, 2048 x 2048.
+- A continent: `UI/Maps/<MapContinent.imagePath>/UI_CRB_Revealed_0.tex`. Continents without an `imagePath` have none.
+
+## 5. The order `[code]`
+
+`FUN_14052bd40` draws, raising the depth by 1 before each step:
+
+1. An empty drawn rect or bounds: the renderer's default sprite, and nothing else.
+2. In the Continent mode with a texture: the side sprites `+0x5c0` and `+0x5f0`, then the continent's art stretched to the
+   drawn rect (`FUN_1405286f0`). Otherwise the hexes and art of §3.
+3. The regions' markers (`FUN_140773080`): for each visible region (`+0xd8`) the object at `+0x60`, or `+0x68` while it is
+   highlighted (`+0xdc`).
+4. The objects (`FUN_140773320`, §6), then the lines (`FUN_140773a90`). In the Continent mode those of all the
+   continent's zones.
+5. The points of interest (§7), not in the Continent mode.
+6. The level bands' labels, "%u - %u". `MapZoneLevelBand.tbl` is empty in build 16042 `[data]`.
+7. The player: with `+0x534` set and a continent that holds the current world (slot `0x40`), the sprite `+0x408` by its
+   hotspot at the pixel of `+0x520`, turned by `2 * DAT_140c46348 - facing` (unit `+0x12c0`), in white.
+   **PROVISIONAL**: the constant is taken as pi.
+
+The control draws no text of its own: the form's `TextId="OK"` never shows.
+
+## 6. Objects and regions `[code]`
+
+Objects are kept in groups; of each group only the first one not hidden (`+0x178`) is drawn, objects "above the overlay"
+(flag `0x20`) in a pass of their own. The flags at `+0x158`:
+
+| Bit | Meaning |
+|----:|---------|
+| `0x1` | not drawn when it is off the map (`bNeverShowOnEdge`) |
+| `0x2` | off the map, no turned edge sprite |
+| `0x4` / `0x8` / `0x10` | a fixed size, small / medium / large: a square of half the side `DAT_140b4f258[0..2]` |
+| `0x20` | in the pass above the overlay |
+| `0x40` | a radius: a square of half the side `+0xb0` over the scale |
+
+Without a size bit the sprite is drawn at its hotspot, or centred when that is (0, 0). A region's marker needs one of the
+fixed sizes. The tint is `+0x90`, or `+0xa0` when `+0x150` is set. The text `+0x20` is centred in white.
+
+Not read: the natives that fill these (`AddObject`, `AddUnit`, `AddRegion`), where an object off the map goes
+(`FUN_1407711c0`, `FUN_140770fc0`), which sprite it then has (`FUN_140770e90`) and the three sizes.
+
+## 7. Points of interest `[code]`
+
+The zone's rows of `MapZonePOI.tbl` (slots `0x78`, `0x80`): `pos0` and `pos2` are the world x and z as signed integers,
+`localizedTextId` the label, and `mapZoneSpriteId` the row of `MapZoneSprite.tbl` whose `spriteName` is the sprite.
+
+- One is drawn when its pixel is in the client rect, its hex is explored and inside the bounds, and the hex's byte at
+  `+0x548` is set. What sets those bytes is not read.
+- The sprite is drawn in white by its hotspot.
+- The label shows with `+0x530`, or while the mouse is on the sprite: a box of the text's width + 40 by the font's line
+  height + 15, its top at the point and centred on it, kept inside the client rect. The sprite `+0x438` is stretched over
+  the box and the text centred in it in the colour `+0x470`, in the window's font.
+
+`[capture]` "Crash Site" and "Landing Site" match in place, box and sprite. **PROVISIONAL**: the box's sprite is taken as
+`CRB_MegamapSprites:sprMap_LabelBacker`; the constructor that sets it is not read.
+
+## 8. Openstar
+
+Built: the art and the hexes in the modes 1 to 3, the continent's art, the points of interest and their labels, and the
+player.
+
+**PROVISIONAL**
+
+- The player shows when the zone is joined to the current world and holds the player's hex. `FUN_140529ff0`, which sets
+  `+0x534`, is not read. The arrow is not confirmed: the `[capture]` has a small yellow-green arrow in a cyan ring
+  where the player may be, not the white arrow of the stock addon's `sprMap_PlayerArrow`.
+- The byte at `+0x548` is taken as set.
+- `GetZoneInfo`, `GetContinentInfo`, `GetAllSubZoneInfo`, `CanZoomZone` and `IsShowPlayerOn` are not read; they answer
+  what the stock addons do with them asks for. `GetContinentInfo`'s `bCanDisplay` is bit 2 of `MapContinent.flags`.
+  `CanZoomZone` is whether the map is larger than the client rect.
+- `GetAllSubZoneInfo` leaves out the zones with bit 1 of `MapZone.flags`. All but six of the 384 zones with a parent have
+  it `[data]`. Northern Wilds' two do, and the `[capture]` has no subzone list; the TaxiMap addon takes any zone with
+  subzones for Farside, which has three of the six.
+
+Not built: objects, units and regions (§6), the sprites beside a continent, ghost mode, the player on a continent, and the
+map following the player in the panning modes (`FUN_14052e160`).

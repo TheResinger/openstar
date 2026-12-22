@@ -37,6 +37,7 @@ mod sound;
 mod spell_fx;
 mod spell_missile;
 mod ui_render;
+mod ui_zone_map;
 mod unit_sound;
 mod unit_track;
 mod units;
@@ -483,6 +484,7 @@ impl App {
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
+                game.units.set_player_yaw(session.yaw());
                 game.tick(session.position(), session.player_zone());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
                 if let Some(window) = self.window.as_ref() {

@@ -648,6 +648,11 @@ impl WorldSession {
         self.position.to_array()
     }
 
+    /// The way the player faces, in radians from north (-z) to the west.
+    pub fn yaw(&self) -> f32 {
+        self.yaw
+    }
+
     /// The `WorldZone.tbl` id under the player, from the streamed tile it stands on (`Area::zone_at`, as
     /// [`world::ZoneProbe`] reads it); `None` until that tile has loaded.
     pub fn player_zone(&self) -> Option<u32> {
