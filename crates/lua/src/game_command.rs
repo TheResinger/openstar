@@ -48,7 +48,7 @@ pub fn command_text_ids() -> impl Iterator<Item = u32> {
 }
 
 /// The slots `FUN_1405b3270` leaves empty.
-const EMPTY_SLOTS: [u32; 4] = [7, 22, 24, 25];
+pub(crate) const EMPTY_SLOTS: [u32; 4] = [7, 22, 24, 25];
 
 const GADGET: u32 = 0;
 const SPRINT: u32 = 5;
@@ -101,7 +101,7 @@ fn sprint_spell(u: &Units) -> u32 {
 }
 
 /// The object's `+0x114`: Sprint's spell, 0 for the others modelled.
-fn command_spell(u: &Units, id: u32) -> u32 {
+pub(crate) fn command_spell(u: &Units, id: u32) -> u32 {
     if id == SPRINT { sprint_spell(u) } else { 0 }
 }
 
@@ -129,6 +129,14 @@ pub fn command_icon(lua: &Lua, u: &Units, id: u32) -> String {
             Some(2) => GADGET_ICON,
             _ => DONUT_ICON,
         },
+        _ => fixed_icon(id),
+    };
+    icon.to_string()
+}
+
+/// The icons that depend on nothing but the command.
+pub(crate) fn fixed_icon(id: u32) -> &'static str {
+    match id {
         12 => "Icon_SkillMisc_UI_misc_dshfwd",
         13 => "Icon_SkillMisc_UI_misc_dshbck",
         14 => "Icon_SkillMisc_UI_misc_dshlft",
@@ -143,8 +151,7 @@ pub fn command_icon(lua: &Lua, u: &Units, id: u32) -> String {
         35 => "IconSprites:Icon_ItemMisc_UI_Item_Gears",
         // 0x1405b3b20 / 0x14077ebe0.
         _ => GADGET_ICON,
-    };
-    icon.to_string()
+    }
 }
 
 /// `FUN_140702c60`.

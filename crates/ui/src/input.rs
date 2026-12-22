@@ -94,7 +94,7 @@ impl WindowTree {
         }
         let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
         let in_client = inside && w.client.contains(x, y);
-        for &c in w.children().iter().rev() {
+        for &c in self.draw_order(w).iter().rev() {
             if let Some(hit) = self.find_under(c, x, y, in_client, f) {
                 return Some(hit);
             }

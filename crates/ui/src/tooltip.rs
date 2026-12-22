@@ -268,7 +268,7 @@ impl WindowTree {
         let (x, y) = self.mouse;
         let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
         if w.enabled {
-            for &c in w.children().iter().rev() {
+            for &c in self.draw_order(w).iter().rev() {
                 self.hovered(c, inside, out);
             }
         }

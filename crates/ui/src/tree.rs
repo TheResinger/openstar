@@ -9,6 +9,7 @@
 //!
 //! Behaviour not confirmed in the client is marked **PROVISIONAL**.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -302,6 +303,9 @@ pub struct Window {
     pub sizing_min: (f32, f32),
     pub sizing_max: (f32, f32),
     pub styles: HashSet<String>,
+    /// The form's `NewControlDepth`, 0 without one: what it is drawn above among its siblings
+    /// ([`WindowTree::draw_order`]).
+    pub control_depth: i32,
     /// Every attribute of the form node it came from.
     pub attrs: Arc<HashMap<String, String>>,
     /// A running `TransitionMove`.
@@ -372,6 +376,7 @@ impl Window {
             button: None,
             content_type: String::new(),
             content_id: 0,
+            control_depth: 0,
             shortcut_icon: String::new(),
             ability_id: 0,
             edit: None,
@@ -1240,6 +1245,41 @@ impl WindowTree {
         id
     }
 
+    /// `w`'s children back to front, as they are drawn and take the mouse: the child list's order, except that a
+    /// control with a `NewControlDepth` is drawn above any later background art of a lower depth (a childless
+    /// template background that ignores the mouse). The list itself keeps its order, which arranging and
+    /// `GetChildren` go by.
+    ///
+    /// **PROVISIONAL**: how the client orders controls by depth is not read. This is the least that fits two of its
+    /// forms as it shows them: `NonCombatSpellbook.xml`'s close button (depth 2) is above the `MainBG` frame that
+    /// follows it, and `MailForms.xml`'s header and title (no depth) are above the depth-1 frame before them, so a
+    /// sort of all siblings by depth is wrong.
+    pub(crate) fn draw_order<'a>(&self, w: &'a Window) -> Cow<'a, [WindowId]> {
+        let art = |c: &Window| c.ignore_mouse && c.template_bg && c.children.is_empty();
+        // The last later piece of art each child is lifted over, by its place in the list.
+        let lifted_over = |(i, id): (usize, &WindowId)| {
+            let c = self.get(*id).filter(|c| c.control_depth > 0 && !art(c))?;
+            w.children
+                .iter()
+                .skip(i + 1)
+                .rposition(|b| self.get(*b).is_some_and(|b| art(b) && b.control_depth < c.control_depth))
+                .map(|p| i + 1 + p)
+        };
+        let lifts: Vec<Option<usize>> = w.children.iter().enumerate().map(lifted_over).collect();
+        if lifts.iter().all(Option::is_none) {
+            return Cow::Borrowed(&w.children);
+        }
+        let mut order: Vec<(usize, bool, WindowId)> = w
+            .children
+            .iter()
+            .zip(lifts)
+            .enumerate()
+            .map(|(i, (id, lift))| (lift.unwrap_or(i), lift.is_some(), *id))
+            .collect();
+        order.sort_by_key(|&(place, lifted, _)| (place, lifted));
+        Cow::Owned(order.into_iter().map(|(_, _, id)| id).collect())
+    }
+
     /// Move `id` to the end of its sibling list (drawn last, on top).
     pub fn bring_to_top(&mut self, id: WindowId) {
         let Some(w) = self.get(id) else { return };
@@ -1724,6 +1764,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     // `ContentId` that is not a number reads as 0.
     w.content_type = a("ContentType").unwrap_or("").to_owned();
     w.content_id = a("ContentId").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+    w.control_depth = a("NewControlDepth").and_then(|v| v.trim().parse().ok()).unwrap_or(0);
     w.events = node.events.clone();
     w.handler = handler;
     w.attrs = Arc::new(node.attrs.clone());
