@@ -217,7 +217,8 @@ When `MatchingGameLib.IsInPVPGame()` is true, `death.lua` inspects the active ma
 `death.lua:67–71` registers handlers for `"ForceResurrect"`, `"ScriptResurrect"`, `"ShowIncapacitationBar"`, and `"HideIncapacitationBar"`. Exhaustive string scanning of `WildStar64.exe` proves:
 - `"ShowIncapacitationBar"` and `"HideIncapacitationBar"` **do not exist** anywhere in `WildStar64.exe` `[code]`.
 - `"ForceResurrect"` and `"ScriptResurrect"` appear **only** in localized combat-log/string token tables (`0x1409d2138`, `0x140affd58`, `0x1409d2148`, `0x140affd70`), never in `FUN_1400ea3e0` Apollo event dispatchers `[code]`.
-- Real resurrection dialog dismissal always occurs via **`0x01B3(is_dead = 0)`** (`ShowResurrectDialog`), **`0x01AB`** when `bIsDead == false`, or **`MatchExited`** (`0x05C0`) `[code][lua]`.
+- Real resurrection dialog dismissal always occurs via **`0x01B3(is_dead = 0)`** (`ShowResurrectDialog`) or **`MatchExited`** (`0x05C0`) `[code][lua]`.
+- **Where the two dialog events fire (checked 2026-12-22)** `[code]`: in `FUN_1403c1080` the dead branch `jmp`s and the alive branch (`0x1403c12c3`) falls through to the same `0x1403c1309`, which calls `FUN_140425850`, so `ShowResurrectDialog` fires for **every** `0x01B3` (not only when dying; only a death with no player unit, an assert, skips it). `0x01AB` (`0x1403ee11c`) does nothing without a player unit, and calls `FUN_140425910` (`UpdateResurrectDialog`) only when `player + 0x250 != 0`, so it never passes `bIsDead == false` to close the window.
 
 ---
 

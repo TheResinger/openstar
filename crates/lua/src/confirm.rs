@@ -15,6 +15,9 @@
 //!   the last with an optional destination. The clicks (`FUN_140516160`, `FUN_1405156d0`, `FUN_140516320`) send
 //!   0x0149, 0x015E or 0x0182 ([`crate::bag_window`]) and fire `DeleteItemRequested(iData)`,
 //!   `SalvageItemRequested(iData)` or `EquipItemRequested(iData)` on the button.
+//! - `WakeHereService` (34), no data: the click (`FUN_140520f80`), when the account holds the Service Token price
+//!   and the player has a unit, sends 0x015A with type 0x40 ([`crate::unit::Units::resurrect_with_service_tokens`])
+//!   and fires `WakeHereServiceTokenCompleted` on the button.
 //!
 //! Every other type is stored and its click logged, unbuilt. PROVISIONAL: the button also signals `ButtonSignal`
 //! like a push button; whether the client's class does is not traced (the stock forms bind none on it).
@@ -23,7 +26,7 @@ use mlua::{Lua, Table, Value};
 use openstar_ui::{EventArg, WindowId};
 
 use crate::keybinding::{Key, SavedBinding, SAVED_SLOTS};
-use crate::unit::units;
+use crate::unit::{units, ClientRequest};
 use crate::window::ui;
 
 /// `GameLib.CodeEnumConfirmButtonType.SaveKeyBinding`.
@@ -32,6 +35,8 @@ pub const CONFIRM_SAVE_KEY_BINDING: i64 = 35;
 const CONFIRM_DELETE_ITEM: i64 = 3;
 const CONFIRM_SALVAGE_ITEM: i64 = 4;
 const CONFIRM_EQUIP_ITEM: i64 = 5;
+/// `CodeEnumConfirmButtonType.WakeHereService`.
+const CONFIRM_WAKE_HERE_SERVICE: i64 = 34;
 
 /// What `SetActionData` stored on a button.
 #[derive(Debug, Clone)]
@@ -43,6 +48,7 @@ pub(crate) enum ActionData {
     SalvageItem(i64),
     /// The item's place and where it goes (0 for wherever it fits).
     EquipItem(i64, i64),
+    WakeHereService,
     /// A type not built yet.
     Other(i64),
 }
@@ -54,6 +60,7 @@ pub(crate) fn set_action_data(lua: &Lua, id: WindowId, kind: i64, data: Value, m
         CONFIRM_DELETE_ITEM => ActionData::DeleteItem(place(&data)),
         CONFIRM_SALVAGE_ITEM => ActionData::SalvageItem(place(&data)),
         CONFIRM_EQUIP_ITEM => ActionData::EquipItem(place(&data), place(&more)),
+        CONFIRM_WAKE_HERE_SERVICE => ActionData::WakeHereService,
         CONFIRM_SAVE_KEY_BINDING => ActionData::SaveKeyBinding(match data {
             Value::Table(t) => read_key_bindings(&t)?,
             _ => Vec::new(),
@@ -119,6 +126,12 @@ pub(crate) fn clicked(lua: &Lua, id: WindowId) -> mlua::Result<()> {
         ActionData::EquipItem(item, to) => {
             crate::bag_window::equip_confirmed(lua, item, to);
             ui.tree.borrow_mut().push_event("EquipItemRequested", id, vec![EventArg::Int(item)]);
+        }
+        ActionData::WakeHereService => {
+            if let Some((u, request)) = units(lua).and_then(|u| u.resurrect_with_service_tokens().map(|r| (u, r))) {
+                u.push_request(ClientRequest::Resurrect(request));
+                ui.tree.borrow_mut().push_event("WakeHereServiceTokenCompleted", id, Vec::new());
+            }
         }
         ActionData::Other(kind) => ui.warn_once(&format!("ActionConfirmButton type {kind}")),
     }
