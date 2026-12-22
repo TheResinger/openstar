@@ -31,12 +31,17 @@ The frame fields it reads:
 | `+0x08`..`+0x1c` | `x0`..`x5` |
 | `+0x20`..`+0x34` | `y0`..`y5` |
 | `+0x38` | stretch the pieces (`Stretchy`, see below) |
-| `+0x39` / `+0x3a` | take the rows / the columns in reverse order (`FlipY` / `FlipX`) |
+| `+0x39` / `+0x3a` | take the rows / the columns in reverse order (`FlipX` / `FlipY`) |
 | `+0x50` / `+0x54` | rotation at the start and end of the frame, about the target's centre |
 | `+0x58` / `+0x5c` | colours at the start and end |
 | `+0x60` | move between two anchored rects (`+0x70`, `+0xd0`) over the frame |
 
-Openstar does not act on the flips, the rotation or the anchored rects yet (3, 2 and 51 of the 8278 stock frames).
+`FlipX` turns a frame over top to bottom and `FlipY` left to right `[data]`: only the `PrimalMatrix` sheet has them, on
+four pictures of a sector's ring. Of the four that share a texture cell, `Connector_SectorBottomRight_Active` has
+neither, `Connector_SectorTopRight_Active` has `FlipX`, `Connector_SectorBottomLeft_Active` `FlipY` and
+`Connector_SectorTopLeft_Active` both; `Connector_SectorWideLeft_Active` is the wide right one with `FlipY`. The frame parser that stores them is not read.
+
+Openstar does not act on the rotation or the anchored rects yet (2 and 51 of the 8278 stock frames).
 
 ## 2. Stretching and tiling
 
