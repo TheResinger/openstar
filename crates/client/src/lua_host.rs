@@ -40,9 +40,9 @@ use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::{
-    AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, PreGameLib, PreGameRequest, SoundLib,
-    SoundRequest,
-    Units,
+    AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, Placing, PreGameLib, PreGameRequest,
+    SoundLib, SoundRequest,
+    Units, WorldView,
 };
 use openstar_net::Character;
 use openstar_vfs::FileSystem;
@@ -453,7 +453,10 @@ impl LuaHost {
             return;
         };
         log::info!(target: "lua", "reloading the UI");
+        let known = Rc::clone(&units);
         self.start_world(units, info, items, &mut |line| log::info!(target: "lua", "{line}"));
+        // The new addons know none of the units (`0x14053957f`, `spec/rules/ui-lifecycle.md` §1.1).
+        known.announce_units();
     }
 
     fn start_world(
@@ -642,7 +645,8 @@ impl LuaHost {
 
     /// Run the frame's UI work: Lua timers, window animations, event
     /// dispatch, layout, and the draw list for a `width`×`height` screen.
-    pub fn frame(&mut self, width: f32, height: f32) {
+    /// `world`: in the world, once it is loaded, what the windows that follow units are placed by.
+    pub fn frame(&mut self, width: f32, height: f32, world: Option<&dyn WorldView>) {
         // FUN_14053a990 checks `RequestReloadUI`'s flag first: it reloads the UI and skips the frame's other UI
         // work (the draw list keeps the last frame's quads for this one frame).
         if self.screen == Screen::InGame && self.runtime.as_ref().is_some_and(|rt| rt.take_reload_request()) {
@@ -674,8 +678,15 @@ impl LuaHost {
         }
         if let Some(rt) = &self.runtime {
             rt.set_key_mods(self.keys);
+            if let Some(world) = world {
+                rt.place_world_windows(world, Placing::All);
+            }
             rt.update(dt);
             rt.dispatch_ui_events();
+            // The ones the handlers and timers above bound, before their first frame is drawn.
+            if let Some(world) = world {
+                rt.place_world_windows(world, Placing::New);
+            }
         }
         // The store, whose requests the in-game UI's calls above queued.
         if let Some(store) = &self.store {

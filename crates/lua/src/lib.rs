@@ -147,6 +147,7 @@ mod stub;
 mod trading;
 pub mod unit;
 mod unit_identity;
+mod unit_presence;
 pub mod unit_property;
 mod unit_lib;
 mod unit_stats;
@@ -156,6 +157,7 @@ pub mod ui_event;
 mod vector;
 pub mod window;
 mod window_methods;
+mod world_window;
 pub mod bug_report;
 pub mod reward_property;
 pub mod loot;
@@ -189,7 +191,7 @@ pub use item::{Item2Row, ItemData, ItemDef, ItemInstance, ItemKindRow, ItemLib, 
 pub use money::{CurrencyData, CurrencyRow, Money, MoneyLib, Wallet};
 pub use cast::{Cast, CastEffect, CastState, CastTarget, CombatEvent};
 pub use ui_event::{CastResultRow, CcStateNames, EventArg, UiEvent};
-pub use unit::{stat, ClientRequest, LuaUnit, UnitState, Units};
+pub use unit::{stat, CcEntry, ClientRequest, LuaUnit, UnitState, Units};
 pub use unit_sync::creature_id as registered_creature_id;
 pub use path_episode::PathEpisodeLib;
 pub use quest_log::{EpisodeLib, QuestCategoryLib, QuestLogLib};
@@ -242,6 +244,7 @@ pub use unit_identity::UNKNOWN_NAME_TEXT;
 pub use catalog::CatalogLib;
 pub use quest::{LuaQuest, QuestLib};
 pub use unit_lib::{class_vital_names, UnitLib, CLASS_RESOURCES};
+pub use world_window::{Placing, ScreenPoint, WorldView};
 pub use window::{UiHost, WindowLib, WindowLocation, WindowLocationLib, Wnd, XmlDoc, XmlDocLib};
 
 /// Re-exported: the window system the `Window` API drives.

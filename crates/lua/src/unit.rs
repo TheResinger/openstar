@@ -30,7 +30,7 @@ use openstar_wire::{ResurrectRequest, TargetUnitChanged};
 ///
 /// Field comments name the `CUnit` offset each mirrors (`spec/protocol/0x0262-RegisterWorldUnit.md`,
 /// `0x0938-UnitStatInteger.md`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnitState {
     pub props: UnitProperties,
     /// `unit + 0x38`.
@@ -131,6 +131,8 @@ pub struct UnitState {
     pub riding: (u32, u32, u32),
     /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
     pub seats: Vec<(u32, u32, u32)>,
+    /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
+    pub stealthed: bool,
 }
 
 /// One cause of a crowd-control state on a unit (the entry `FUN_14045d440` builds).
@@ -1267,8 +1269,9 @@ impl Units {
         self.units.borrow().is_empty()
     }
 
-    /// Forgets every unit and cast (a world change).
+    /// Forgets every unit and cast (a world change). Each unit is announced as destroyed ([`crate::unit_presence`]).
     pub fn clear(&self) {
+        self.all_units_destroyed();
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
         self.buffs.borrow_mut().clear();
@@ -1299,8 +1302,10 @@ impl Units {
         }
     }
 
-    /// Removes unit `id`; Lua handles on it then return nil.
+    /// Removes unit `id` (`FUN_1403d9590`), which announces it as destroyed ([`crate::unit_presence`]); Lua handles
+    /// on it then return nil.
     pub fn remove(&self, id: u32) {
+        self.unit_destroyed(id);
         self.leave_cluster(id);
         self.units.borrow_mut().remove(&id);
         self.buffs.borrow_mut().remove(&id);
@@ -1647,6 +1652,32 @@ impl UserData for LuaUnit {
         crate::item::add_inventory_methods(m);
         crate::tradeskill::add_satchel_methods(m);
         crate::unit_tooltip::add_methods(m);
+        // 0x140651c90: where the unit is (`unit + 0x11e0`), nil for one the client does not know. PROVISIONAL: a plain
+        // table; the addons read `x`, `y` and `z`.
+        m.add_method("GetPosition", |lua, this, ()| {
+            let Some(at) = units(lua).filter(|u| u.get(this.0).is_some()).and_then(|u| u.unit_position(this.0)) else {
+                return Ok(None);
+            };
+            let t = lua.create_table()?;
+            for (k, v) in ["x", "y", "z"].into_iter().zip(at) {
+                t.set(k, v)?;
+            }
+            Ok(Some(t))
+        });
+        // 0x140656be0: a table with an entry for each active slot of the unit's activation table (`unit + 0x1914`,
+        // spec/rules/creature-presentation.md §3.5). PROVISIONAL: the slots are not modelled, so no unit has any.
+        m.add_method("GetActivationState", |lua, this, ()| {
+            let known = units(lua).is_some_and(|u| u.get(this.0).is_some());
+            known.then(|| lua.create_table()).transpose()
+        });
+        // 0x140661590 and 0x1406586f0, which MiniMap and ZoneMap ask of every unit `UnitCreated` names. PROVISIONAL:
+        // the first was not read, so a known unit passes it; the second lists the `MiniMapMarker.tbl` names of the
+        // unit's marker (`FUN_14047a890`, spec/protocol/0x088A), its quests and services, none of which is kept, and
+        // says nil, which leaves the unit off the maps.
+        m.add_method("IsVisibleOnCurrentZoneMinimap", |lua, this, ()| {
+            Ok(units(lua).filter(|u| u.get(this.0).is_some()).map(|_| true))
+        });
+        m.add_method("GetMiniMapMarkers", |_, _, ()| Ok(Value::Nil));
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.
         m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {

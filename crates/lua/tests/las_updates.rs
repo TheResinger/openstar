@@ -93,8 +93,9 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
             .collect(),
     }));
     units.apply(&AnyMessage::AbilityPoints(AbilityPoints { available_points: 4, total_points: 10 }));
-    // 0x025E also asks for the keyset.
+    // 0x025E also asks for the keyset, and the registration raises `UnitCreated`.
     units.drain_requests();
+    units.drain_ui_events();
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(AbilityBookLib).unwrap();

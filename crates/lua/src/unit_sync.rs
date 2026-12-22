@@ -37,6 +37,7 @@ impl Units {
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            AnyMessage::UnitStealth(m) => self.unit_stealth(m.unit_id, m.stealthed),
             AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
             AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
             AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
@@ -276,7 +277,9 @@ impl Units {
 
     /// 0x0262 (`FUN_1403d9760` -> `FUN_140456960`): the server's stats first (`FUN_140458140`), then the unit's
     /// base properties (`FUN_1404584b0`: synthesized from its `Creature2` row at its effective level, or the
-    /// defaults), then the server's property overrides. A unit already known under the id is replaced.
+    /// defaults), then the server's property overrides, and `UnitCreated` at the end (`FUN_140456880`, `0x140457f6e`).
+    /// A unit already known under the id is replaced without the event, where the client drops the message
+    /// (`FUN_1403d9760`).
     fn register(&self, m: &RegisterWorldUnit) {
         let mut u = UnitState::with_props(UnitProperties::zeroed());
         u.kind = m.kind_body_08.tag();
@@ -305,11 +308,15 @@ impl Units {
                 u.prop_bases.insert(p.property.into(), p.base);
             }
         }
+        let known = self.get(m.unit_id).is_some();
         self.leave_cluster(m.unit_id);
         self.insert(m.unit_id, u);
         // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
         if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
             self.set_cluster(m.unit_id, t.value_0);
+        }
+        if !known {
+            self.unit_created(m.unit_id);
         }
     }
 }

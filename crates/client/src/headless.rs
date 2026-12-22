@@ -1510,6 +1510,8 @@ impl IngameUi {
         drop(store);
         drop(runtime);
         let ui = load_ingame_ui(&fs, units, info, res, cvars, options)?;
+        // The new addons know none of the units (`0x14053957f`, `spec/rules/ui-lifecycle.md` §1.1).
+        ui.units.announce_units();
         ui.print_report(false);
         Some(ui)
     }

@@ -600,7 +600,13 @@ impl App {
                     log::warn!(target: "cvars", "graphics settings: {e:#}");
                 }
             }
-            self.lua.frame(size.width as f32, size.height as f32);
+            let scene = gfx.scene_mut();
+            let view = match (&self.world, scene.as_deref()) {
+                (Some(session), Some(scene)) => session.world_view(scene, (size.width, size.height)),
+                _ => None,
+            };
+            let view = view.as_ref().map(|v| v as &dyn openstar_lua::WorldView);
+            self.lua.frame(size.width as f32, size.height as f32, view);
             for request in self.lua.take_sounds() {
                 if let Some(sound) = &self.sound {
                     sound.play_request(request);
