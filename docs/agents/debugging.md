@@ -60,6 +60,7 @@ The renderer can be checked without anyone looking at the screen:
   server's `!where` command (exit code 1 on failure). Credentials can come from
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
+  `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it

@@ -137,6 +137,18 @@ impl WindowTree {
             }
             text_rect = text_rect.inset(b.text_margin.0, b.text_margin.1, b.text_margin.0, b.text_margin.1);
         }
+        // With `UseBaseButtonArt` an ActionBarButton's paint is the plain button's (`FUN_140130420`): its `Base` art.
+        // PROVISIONAL: it has no button data here, so it shows no pressed state.
+        if w.class == "ActionBarButton" && uses_base_button_art(w) {
+            if let Some(base) = w.attrs.get("Base").filter(|b| !b.is_empty()) {
+                let state = match (self.enabled_in_tree(id), self.hover == Some(id)) {
+                    (false, _) => ButtonState::Disabled,
+                    (true, true) => ButtonState::Flyby,
+                    (true, false) => ButtonState::Normal,
+                };
+                draw_sprite(res, base, rect, w.bg_color, bg_alpha, t, Some(state), &own_clip, out);
+            }
+        }
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
         }
@@ -596,8 +608,14 @@ fn draw_sprite_at(
     }
 }
 
+/// Whether an ActionBarButton paints as a plain button only (`UseBaseButtonArt`, class flag bit 11): its paint
+/// (`FUN_1406c7400`) then draws no icon, key or count.
+fn uses_base_button_art(w: &Window) -> bool {
+    w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1")
+}
+
 /// An ActionBarButton's shortcut icon, as its paint (`FUN_1406c7400`) draws it when the button has a shortcut and no
-/// `UseBaseButtonArt` (class flag bit 11): the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
+/// `UseBaseButtonArt`: the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
 /// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`).
 ///
 /// **PROVISIONAL**:
@@ -607,6 +625,9 @@ fn draw_sprite_at(
 ///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the count text (`FUN_1406c6db0`) are not drawn.
 fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
+    if uses_base_button_art(w) {
+        return;
+    }
     let (rect, _) = shortcut_rects(w, res);
     let tint = if w.enabled { Color::WHITE } else { DISABLED };
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
@@ -678,7 +699,7 @@ fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad
 /// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
-    if w.shortcut_hotkey.is_empty() || w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1") {
+    if w.shortcut_hotkey.is_empty() || uses_base_button_art(w) {
         return None;
     }
     let (strip, font) = shortcut_rects(w, res).1?;
@@ -1248,19 +1269,25 @@ mod tests {
                 <Control Class="ActionBarButton" Name="B" LAnchorOffset="50" RAnchorOffset="90" BAnchorOffset="40"
                     DrawShortcutBottom="1" ShortHotkeyFontAttribute="CRB_Pixel_O"/>
                 <Control Class="ActionBarButton" Name="Empty" LAnchorOffset="100" RAnchorOffset="140" BAnchorOffset="40"/>
+                <Control Class="ActionBarButton" Name="Plain" LAnchorOffset="150" RAnchorOffset="190" BAnchorOffset="40"
+                    UseBaseButtonArt="1" Base="IconSprites:Icon"/>
             </Form></Forms>"#,
         )
         .unwrap();
         let mut tree = WindowTree::default();
         let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
         let (a, b) = (tree.find_child(p, "A").unwrap(), tree.find_child(p, "B").unwrap());
-        for id in [a, b] {
+        // The loot prompt's button: its shortcut has an icon, which the base button's art replaces.
+        let plain = tree.find_child(p, "Plain").unwrap();
+        for id in [a, b, plain] {
             tree.get_mut(id).unwrap().shortcut_icon = "IconSprites:Icon".into();
         }
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
-        // One icon each over the client rect, none for the button without a shortcut.
-        assert_eq!(list.quads.len(), 2, "{:#?}", list.quads);
+        // One icon each over the client rect, none for the button without a shortcut. The one with the base button's art
+        // draws its `Base` (the same sprite here), once, and no shortcut icon over it.
+        assert_eq!(list.quads.len(), 3, "{:#?}", list.quads);
+        assert_eq!(list.quads[2].dst, Rect::new(150.0, 0.0, 190.0, 40.0));
         assert_eq!(list.quads[0].dst, Rect::new(0.0, 0.0, 40.0, 40.0));
         assert_eq!(list.quads[0].color, [1.0; 4]);
         // DrawShortcutBottom leaves the hotkey font's line below the icon.

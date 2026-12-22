@@ -31,6 +31,8 @@ The control draws the key under its icon itself. The stock ActionBarFrame addon 
 ## 1. Order (`FUN_1406c7400`) `[code]`
 
 - With `UseBaseButtonArt` (class flags `+0x298`, bit 11) the plain button paint `FUN_140130420` runs and nothing below.
+  Stock users are the pet bar (ClassResources, ContextMenuPlayer), the loot and interact prompts, the crowd control
+  progress button and the recall buttons (HousingDatachron, RecallFrame), whose `Base` art is then the button's.
 - Without a shortcut (`FUN_1406c5440`) only `FUN_1406c72a0` runs: no icon, key or count.
 - Otherwise: the icon (`+0x708`) and its overlays over the content rect, then `FUN_1406c6db0` (§3, §4),
   `FUN_1406c7370` and `FUN_1406c72a0`.
