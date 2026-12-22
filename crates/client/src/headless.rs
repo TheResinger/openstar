@@ -610,6 +610,10 @@ impl Session {
                     for r in ui.sound.drain() {
                         log::debug!("sound {r:?}");
                     }
+                    for f in ui.floaters.drain_text() {
+                        log::debug!("floater on unit {}: {}", f.unit, f.text);
+                    }
+                    ui.floaters.discard();
                 }
                 None => drop(self.units.drain_ui_events()),
             }
@@ -1436,6 +1440,8 @@ struct IngameUi {
     units: Rc<Units>,
     /// `Sound`'s requests, logged as they come: headless plays no sound.
     sound: openstar_lua::SoundLib,
+    /// `CombatFloater`'s requests, logged and dropped: headless draws none.
+    floaters: Rc<openstar_lua::combat_floater::Floaters>,
     tree: Rc<RefCell<WindowTree>>,
     load_time: Duration,
     /// The session the addons' saved data belongs to.
@@ -1464,7 +1470,7 @@ fn load_ingame_ui(
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
     let items = Rc::new(crate::units::items(Some(fs)));
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
+    let libs = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
@@ -1491,7 +1497,8 @@ fn load_ingame_ui(
         cvars,
         fs: Arc::clone(fs),
         units,
-        sound,
+        sound: libs.sound,
+        floaters: libs.floaters,
         tree,
         load_time: t.elapsed(),
         info,

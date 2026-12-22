@@ -677,6 +677,23 @@ impl Scene {
         Some(pose.world * anim.point(&pose.skin, id, item)?)
     }
 
+    /// Where attachment point `id` of `unit` is, as [`unit_attachment`](Self::unit_attachment) says, but turned with
+    /// the billboard bone it hangs from for a camera at `eye` with screen-up `up` ([`Billboard`]).
+    pub fn unit_attachment_facing(&self, unit: u32, player: Option<u32>, id: u16, eye: Vec3, up: Vec3) -> Option<Vec3> {
+        let w = self.world.as_ref()?;
+        let (anim, skin, world) = if Some(unit) == player {
+            (self.character.as_ref()?.animator.as_ref()?, &self.character_skin, w.player?)
+        } else {
+            let pose = w.poses.get(&unit)?;
+            let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.skin, pose.world)
+        };
+        match anim.billboards.get(&id) {
+            Some(b) => b.point(skin, world, eye, up),
+            None => Some((world * anim.point(skin, id, (0, 0))?).w_axis.truncate()),
+        }
+    }
+
     /// The render state of attachment point `id`'s bone on `unit`'s figure or model as it plays now
     /// ([`Animator::point_state`]); `player` is the shown character. With an `item` slot and side, of the item model
     /// held there ([`HeldState`]). `None` for a unit not drawn or a point it lacks.

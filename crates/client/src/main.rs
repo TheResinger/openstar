@@ -54,6 +54,7 @@ mod telegraph;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
+use openstar_lua::floater::FloaterStage;
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
 use openstar_vfs::{area, tbl::Tbl, FileSystem};
 use renderer::GfxContext;
@@ -312,6 +313,11 @@ impl App {
                     game.info.world_id.set(id as u32);
                     game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
+                    // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, for a script to use.
+                    if std::env::var_os("OPENSTAR_WORLD_UNIT").is_some() {
+                        game.units.insert(play::OFFLINE_PLAYER, openstar_lua::UnitState::default());
+                        game.units.set_player(Some(play::OFFLINE_PLAYER));
+                    }
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
                         *game.info.character_name.borrow_mut() = ch.name.clone();
                     }
@@ -600,13 +606,15 @@ impl App {
                     log::warn!(target: "cvars", "graphics settings: {e:#}");
                 }
             }
+            let screen = (size.width as f32, size.height as f32);
             let scene = gfx.scene_mut();
             let view = match (&self.world, scene.as_deref()) {
                 (Some(session), Some(scene)) => session.world_view(scene, (size.width, size.height)),
                 _ => None,
             };
             let view = view.as_ref().map(|v| v as &dyn openstar_lua::WorldView);
-            self.lua.frame(size.width as f32, size.height as f32, view);
+            let stage = self.world.as_ref().zip(scene.as_deref()).and_then(|(w, scene)| w.floater_view(scene, screen));
+            self.lua.frame(screen.0, screen.1, view, stage.as_ref().map(|s| s as &dyn FloaterStage));
             for request in self.lua.take_sounds() {
                 if let Some(sound) = &self.sound {
                     sound.play_request(request);

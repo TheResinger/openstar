@@ -63,6 +63,8 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `cluster`: The unit clusters from 0x0262 and `Unit:GetClusterUnits`.
 - `collectibles`: `CollectiblesLib.GetMountList` over the tag-5 spells and the Ability Book, `GetVanityPetList` and `HasPurchasedAllStorePets` over the tag-10 ones, `PetCustomizationLib.CanCustomize`, `GetUnlockedPetFlairByType` and `GetCustomization`, the unlocked pet flair from 0x012E / 0x068D / 0x023B, and the `Game.PetCustomization` and `Game.PetFlair` objects with the 0x07ED flair requests.
 - `combat_floater`: The `CombatFloater` library and the floater requests it queues.
+- `floater`: The text floaters being shown (`FloaterLayer`): their life, key frames, motion, collision and place on the
+  screen, written into the UI's draw list. The host gives it the world through `FloaterStage`.
 - `commodity_order`: The `Game.CommodityOrder` object, its tax and count cap, the owned orders from 0x064C and the 0x0093 cancel request.
 - `communicator`: The communicator's messages from 0x0757 and `CommunicatorLib`, with the triggers that offer them by zone, level, reputation and quests.
 - `confirm`: The `ActionConfirmButton`'s `SetActionData` and click, so far the `SaveKeyBinding`, `DeleteItem`, `SalvageItem`, `EquipItem` and `WakeHereService` types.

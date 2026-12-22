@@ -1,8 +1,8 @@
 //! `CombatFloater` (preloaded, `FUN_140752690`): the floating combat text and particle effects the FloatText addon
 //! shows over units, its digit and backer sprite registries, and the floater enums.
 //!
-//! Nothing draws floaters yet. The natives read their arguments as the client does and record the requests in a
-//! [`Floaters`] queue for a renderer to drain. The enums are all set one by one in `FUN_140752690`; they come from the generated catalogue ([`crate::catalog`]).
+//! The natives read their arguments as the client does and record the requests in a [`Floaters`] queue. The window
+//! client shows the text ones ([`crate::floater`]); nothing plays the particle effects yet. The enums are all set one by one in `FUN_140752690`; they come from the generated catalogue ([`crate::catalog`]).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -84,7 +84,7 @@ pub struct TextFloater {
     pub frames: Vec<FloaterFrame>,
     /// `nDuration` / `fDuration`, the fades and `n/fEndHoldDuration`, in milliseconds. The client reads them only
     /// without `arFrames`, and turns them into extra keyframes (`FUN_140750940`, `FUN_140750a60`,
-    /// `FUN_140750bb0`); **PROVISIONAL**: those frames are not built here.
+    /// `FUN_140750bb0`); **PROVISIONAL**: [`crate::floater`] builds its own, as those functions are not read.
     pub duration_ms: i32,
     pub fade_in_ms: i32,
     pub fade_out_ms: i32,
@@ -177,6 +177,14 @@ impl Floaters {
         std::mem::take(&mut self.state.borrow_mut().hides)
     }
 
+    /// Forget every request, for a host that shows none.
+    pub fn discard(&self) {
+        let mut state = self.state.borrow_mut();
+        state.text.clear();
+        state.particles.clear();
+        state.hides.clear();
+    }
+
     /// The sprite names `AddDigitSpriteSet` registered, by the index it returned.
     pub fn digit_sprite_sets(&self) -> Vec<String> {
         self.state.borrow().digit_sprite_sets.clone()
@@ -228,16 +236,20 @@ impl ApiModule for CombatFloaterLib {
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
 
-        // FUN_140750ce0: `ShowTextFloater(unit, text, tOptions)`. Returns nil when the client does not know the
-        // unit, otherwise a light userdata naming the floater.
+        // FUN_140750ce0: `ShowTextFloater(unit, text, tOptions)`, or `ShowTextFloater(unit, number, number,
+        // tOptions)` as the stock FloatText shows damage and the shield's part of it. Returns nil when the client does
+        // not know the unit, otherwise a light userdata naming the floater. **PROVISIONAL**: that the options are the
+        // fourth argument whenever a number's third is no table is taken from the addon, not from the function.
         let f = Rc::clone(&self.floaters);
         t.set(
             "ShowTextFloater",
             lua.create_function(move |lua, args: MultiValue| {
                 let Some(unit) = args.front().and_then(|v| known_unit(lua, v)) else { return Ok(Value::Nil) };
                 let text = floater_text(args.get(1), args.get(2))?;
-                let options = match args.get(2) {
-                    Some(Value::Table(t)) => Some(t.clone()),
+                let number = matches!(args.get(1), Some(Value::Integer(_) | Value::Number(_)));
+                let options = match (args.get(2), args.get(3)) {
+                    (Some(Value::Table(t)), _) => Some(t.clone()),
+                    (_, Some(Value::Table(t))) if number => Some(t.clone()),
                     _ => None,
                 };
                 let mut state = f.state.borrow_mut();
@@ -256,7 +268,9 @@ impl ApiModule for CombatFloaterLib {
             "HideTextFloater",
             lua.create_function(move |lua, args: MultiValue| {
                 if let Some(unit) = args.front().and_then(|v| known_unit(lua, v)) {
-                    f.state.borrow_mut().hides.push(unit);
+                    let mut state = f.state.borrow_mut();
+                    state.text.retain(|t| t.unit != unit);
+                    state.hides.push(unit);
                 }
                 Ok(())
             })?,

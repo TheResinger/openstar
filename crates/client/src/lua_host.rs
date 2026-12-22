@@ -39,6 +39,8 @@ use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
+use openstar_lua::combat_floater::Floaters;
+use openstar_lua::floater::{FloaterLayer, FloaterStage};
 use openstar_lua::{
     AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, Placing, PreGameLib, PreGameRequest,
     SoundLib, SoundRequest,
@@ -200,6 +202,9 @@ pub struct LuaHost {
     version: String,
     /// In game and on the character screen: `Sound`, for its play requests.
     sound: Option<SoundLib>,
+    /// In game: the text floaters the addons asked `CombatFloater` for, and the ones shown.
+    floater_queue: Option<Rc<Floaters>>,
+    floaters: FloaterLayer,
     /// In game: the session the addons save their data for when the in-game UI closes.
     ingame_info: Option<Rc<GameInfo>>,
     /// In game: the unit store the in-game UI was built over, for `RequestReloadUI` to build it again.
@@ -261,6 +266,8 @@ impl LuaHost {
             }),
             version: format!("Openstar {}", env!("CARGO_PKG_VERSION")),
             sound: None,
+            floater_queue: None,
+            floaters: FloaterLayer::default(),
             ingame_info: None,
             ingame_units: None,
             ingame_items: None,
@@ -294,6 +301,8 @@ impl LuaHost {
         self.screen = screen;
         self.caps_indicator = None;
         self.sound = None;
+        self.floater_queue = None;
+        self.floaters.clear();
 
         let mut runtime = match LuaRuntime::with_console_variables(Rc::clone(&self.cvars)) {
             Ok(rt) => rt,
@@ -472,8 +481,8 @@ impl LuaHost {
         };
         let (store_fs, store_units, store_info, store_items) =
             (Arc::clone(&fs), Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
-        let sound = Rc::new(RefCell::new(None));
-        let slot = Rc::clone(&sound);
+        let libs = Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&libs);
         let session = Rc::clone(&info);
         let unit_store = Rc::clone(&units);
         let item_data = Rc::clone(&items);
@@ -487,7 +496,10 @@ impl LuaHost {
             },
             log_line,
         );
-        self.sound = sound.take();
+        if let Some(libs) = libs.take() {
+            self.sound = Some(libs.sound);
+            self.floater_queue = Some(libs.floaters);
+        }
         // FUN_140139ae0 hands the addons their saved data right after their `OnLoad`s.
         if let Some(rt) = &self.runtime {
             crate::user_data::restore(rt, &session);
@@ -645,8 +657,15 @@ impl LuaHost {
 
     /// Run the frame's UI work: Lua timers, window animations, event
     /// dispatch, layout, and the draw list for a `width`×`height` screen.
-    /// `world`: in the world, once it is loaded, what the windows that follow units are placed by.
-    pub fn frame(&mut self, width: f32, height: f32, world: Option<&dyn WorldView>) {
+    /// `world`: in the world, once it is loaded, what the windows that follow units are placed by. `stage` is the
+    /// world the floaters are in; without it (the world still loading) they wait.
+    pub fn frame(
+        &mut self,
+        width: f32,
+        height: f32,
+        world: Option<&dyn WorldView>,
+        stage: Option<&dyn FloaterStage>,
+    ) {
         // FUN_14053a990 checks `RequestReloadUI`'s flag first: it reloads the UI and skips the frame's other UI
         // work (the draw list keeps the last frame's quads for this one frame).
         if self.screen == Screen::InGame && self.runtime.as_ref().is_some_and(|rt| rt.take_reload_request()) {
@@ -730,7 +749,24 @@ impl LuaHost {
         let mut tree = self.tree.borrow_mut();
         tree.layout(&res);
         self.draw.clear();
+        let screen = (width, height);
+        let floating = match (&self.floater_queue, stage) {
+            (Some(queue), Some(stage)) => {
+                self.floaters.tick(queue, dt);
+                // Nothing plays the particle effects yet.
+                queue.drain_particles();
+                self.floaters.place(stage, screen, &mut |text, font| res.fonts.measure(text, font));
+                true
+            }
+            _ => false,
+        };
+        if floating {
+            self.floaters.draw(false, &mut res, screen, &mut self.draw);
+        }
         tree.draw(&mut res, &mut self.draw);
+        if floating {
+            self.floaters.draw(true, &mut res, screen, &mut self.draw);
+        }
         // The store over the game while it is open. PROVISIONAL: the client blurs the game behind it.
         if let Some(store) = self.store.as_ref().filter(|s| s.visible()) {
             store.tree.borrow_mut().draw(&mut res, &mut self.draw);
