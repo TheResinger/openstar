@@ -1743,7 +1743,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
-        match self.build_character(costume, fs, pool) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None) {
             Ok(c) => {
                 self.character = Some(c);
                 Ok(())
@@ -1762,16 +1762,13 @@ impl Scene {
     fn build_character(
         &self,
         costume: &Costume,
-        fs: Option<&FileSystem>,
+        fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
+        animator: Option<FigureAnimator>,
     ) -> Result<Character> {
         let model = &costume.body;
 
-        let mut animator = if is_skinned(model) {
-            Animator::new(model)
-        } else {
-            None
-        };
+        let FigureAnimator(mut animator, body_bones) = animator.unwrap_or_else(|| FigureAnimator::of(model));
         // Build it at the first idle frame (or bind pose) so it stands correctly
         // from the very first rendered frame.
         let pose: Option<Vec<Mat4>> = if is_skinned(model) {
@@ -1873,7 +1870,7 @@ impl Scene {
         Ok(Character {
             mesh,
             animator,
-            body_bones: model.bones.clone(),
+            body_bones,
             attachments,
             skin_atlas,
             armor_atlas,
@@ -1890,7 +1887,7 @@ impl Scene {
         model: &Model,
         pose: Option<&[Mat4]>,
         atlas_set: Option<CharacterAtlas>,
-        fs: Option<&FileSystem>,
+        fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
         let shared = SharedSets {
@@ -1911,7 +1908,7 @@ impl Scene {
             pool,
             &shared,
             model,
-            fs.map(|f| f as &dyn TextureSource),
+            fs,
             false,
             Mat4::IDENTITY,
             Vec4::ONE,
@@ -3358,6 +3355,16 @@ impl Clip {
     /// Whether a one-shot clip has played through by `now_ms`.
     fn finished(&self, now_ms: f32) -> bool {
         !self.loops && (now_ms - self.offset_ms) * self.speed >= self.duration_ms
+    }
+}
+
+/// A figure's animator and its copy of the body's bones, made ahead of its upload, off the render thread: each
+/// copies the body model's bones with all their keyframes, about 10 ms apiece for a player's body.
+pub(crate) struct FigureAnimator(Option<Animator>, Vec<Bone>);
+
+impl FigureAnimator {
+    pub(crate) fn of(body: &Model) -> FigureAnimator {
+        FigureAnimator(if is_skinned(body) { Animator::new(body) } else { None }, body.bones.clone())
     }
 }
 

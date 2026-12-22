@@ -944,7 +944,13 @@ impl Scene {
     /// Upload a humanoid unit's costume as the figure every unit placed under
     /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
     /// world or when `key` already has one.
-    pub fn world_add_character(&mut self, key: String, costume: &Costume, fs: &FileSystem) {
+    pub fn world_add_character(
+        &mut self,
+        key: String,
+        costume: &Costume,
+        fs: &dyn TextureSource,
+        animator: FigureAnimator,
+    ) {
         if self.world.as_ref().is_none_or(|w| w.characters.contains_key(&key)) {
             return;
         }
@@ -955,7 +961,7 @@ impl Scene {
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator)) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1069,7 +1075,7 @@ impl Scene {
     /// key `key` poses (see [`Scene::set_world_units`]). Each is held at its attachment point of the creature's model;
     /// one the model lacks is left out, as a figure's is. Returns `false` while the creature's model is not uploaded
     /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
-    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &FileSystem) -> bool {
+    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &dyn TextureSource) -> bool {
         let Some(w) = &self.world else { return true };
         if w.held.contains_key(&key) {
             return true;

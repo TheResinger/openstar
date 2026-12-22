@@ -1416,10 +1416,12 @@ impl WorldSession {
             let Some(scene) = gfx.scene_mut() else { continue };
             let _s = crate::frame_profile::span("stream: figure upload");
             match assembled {
-                entities::Assembled::Figure(costume) => scene.world_add_character(key.clone(), &costume, &self.fs),
-                entities::Assembled::Held { model, pieces } => {
-                    if !scene.world_add_held(key.clone(), &model, &pieces, &self.fs) {
-                        waiting.push((key, entities::Assembled::Held { model, pieces }));
+                entities::Assembled::Figure(costume, textures, animator) => {
+                    scene.world_add_character(key.clone(), &costume, &textures, animator);
+                }
+                entities::Assembled::Held { model, pieces, textures } => {
+                    if !scene.world_add_held(key.clone(), &model, &pieces, &textures) {
+                        waiting.push((key, entities::Assembled::Held { model, pieces, textures }));
                         continue;
                     }
                 }

@@ -70,6 +70,8 @@ use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 pub(crate) const BODY_TURN_RATE: f32 = 32.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
+use crate::scene::FigureAnimator;
+use crate::world::DecodedTextures;
 use crate::preview::Look;
 use openstar_lua::openstar_ui::{CostumeItem, CostumeLook, CostumeSource};
 
@@ -493,9 +495,12 @@ enum Job {
 
 /// What the costume worker hands back.
 pub enum Assembled {
-    Figure(Box<Costume>),
-    /// The item models a creature of display key `model` ([`model_key`]) holds.
-    Held { model: String, pieces: Vec<costume::Piece> },
+    /// A figure, and its models' textures decoded here so that the upload on the render thread reads no archive
+    /// (decoding them there took about 3 ms a piece, 20 ms and more a figure).
+    /// Its animator is made here too ([`FigureAnimator`]).
+    Figure(Box<Costume>, DecodedTextures, FigureAnimator),
+    /// The item models a creature of display key `model` ([`model_key`]) holds, with their textures decoded.
+    Held { model: String, pieces: Vec<costume::Piece>, textures: DecodedTextures },
 }
 
 /// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
@@ -518,10 +523,17 @@ impl CostumeWorker {
                         if costume.is_none() {
                             log::warn!("entities: no figure for race {} sex {}", appearance.race, appearance.sex);
                         }
-                        costume.map(|c| Assembled::Figure(Box::new(c)))
+                        costume.map(|c| {
+                            let models = std::iter::once(&c.body).chain(c.pieces.iter().map(|p| &p.model));
+                            let textures = DecodedTextures::decode_all(fs.clone(), models);
+                            let animator = FigureAnimator::of(&c.body);
+                            Assembled::Figure(Box::new(c), textures, animator)
+                        })
                     }
                     Job::Held { model, visuals } => {
-                        Some(Assembled::Held { model, pieces: costume::held_pieces(&fs, &visuals) })
+                        let pieces = costume::held_pieces(&fs, &visuals);
+                        let textures = DecodedTextures::decode_all(fs.clone(), pieces.iter().map(|p| &p.model));
+                        Some(Assembled::Held { model, pieces, textures })
                     }
                 };
                 if tx.send((key, assembled)).is_err() {
