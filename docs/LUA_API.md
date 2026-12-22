@@ -901,6 +901,10 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   rect (`FUN_1400cf460`). In the hit test (`FUN_1400d0f30`) a window has the
   mouse only when it is inside its rect and the mouse is in its parent's
   client rect, unless the window is NoClip.
+- **Which window covers which.** A window's contents lie over its later
+  siblings unless `NewControlDepth` raises those higher (it raises a window and
+  the siblings after it, and adds up); a `NewWindowDepth="1"`
+  window lies over all its later siblings (`spec/rules/window-drawing.md` §5).
 - **Scroll bars** (`openstar_ui::scroll`, which cites the client's functions).
   A window with `VScroll` or `HScroll` draws its template's bar and gives it a
   strip of its client rect, at the right (`VScrollLeftSide`: the left) and the

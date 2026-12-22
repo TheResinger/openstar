@@ -225,6 +225,11 @@ pub struct Window {
     /// The template's own rects for some sizing handles, as anchor points and offsets in the window (`+0x138`).
     pub sizing_rects: [Option<([f32; 4], [f32; 4])>; 8],
     pub no_clip: bool,
+    /// `NewWindowDepth` (flag bit 27): drawn over everything drawn before, and over its later siblings.
+    pub new_window_depth: bool,
+    /// `NewControlDepth` (`+0x2a0`): how much it and its later siblings are raised over the ones before
+    /// ([`crate::render`]).
+    pub control_depth: i32,
     pub escapable: bool,
     pub opacity: f32,
     pub bg_opacity: f32,
@@ -348,6 +353,8 @@ impl Window {
             sizing_handles: 0xff,
             sizing_rects: [None; 8],
             no_clip: false,
+            new_window_depth: false,
+            control_depth: 0,
             escapable: false,
             opacity: 1.0,
             bg_opacity: 1.0,
@@ -402,6 +409,7 @@ impl Window {
             "RequireMetaKeyToMove" => self.require_meta_key_to_move,
             "Escapable" => self.escapable,
             "NoClip" => self.no_clip,
+            "NewWindowDepth" => self.new_window_depth,
             "Picture" => self.draw_sprite,
             "Border" => self.border,
             "UseTemplateBG" => self.template_bg,
@@ -1700,6 +1708,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     w.sizable = flag("Sizable");
     w.require_meta_key_to_move = flag("RequireMetaKeyToMove");
     w.no_clip = flag("NoClip");
+    let int = |k: &str| a(k).and_then(|v| v.trim().parse::<i32>().ok()).unwrap_or(0);
+    // PROVISIONAL: some forms give the flag a number above 1, taken as on.
+    w.new_window_depth = int("NewWindowDepth") != 0;
+    w.control_depth = int("NewControlDepth");
     w.escapable = flag("Escapable");
     w.vscroll_enabled = flag("VScroll");
     w.hscroll_enabled = flag("HScroll");

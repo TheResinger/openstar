@@ -20,6 +20,13 @@
 //! `RelativeToClient`, are clipped to its client rect too, which leaves the
 //! scroll bars free (FUN_1400cf460).
 //!
+//! What covers what is by depth, not by that order alone
+//! (`spec/rules/window-drawing.md`): a window raises the depth by twice its
+//! `NewControlDepth`, for itself and the siblings after it. It raises it further
+//! as it draws, and undoes only that when it is done. So what is inside a window
+//! lies over a later sibling that starts no higher. A top-level or
+//! `NewWindowDepth` window starts a layer of its own over everything before it.
+//!
 //! `Opacity` multiplies down the tree; `BGOpacity` applies to 2–4 and
 //! `NCOpacity` to the border and the scroll bars.
 
@@ -49,8 +56,13 @@ impl WindowTree {
                 self.draw_window(r, res, out, screen, 1.0);
             }
         }
+        let depth = out.depth();
+        out.new_layer();
         self.draw_tooltip(res, out);
+        out.new_layer();
         self.draw_drag(res, out);
+        out.set_depth(depth);
+        out.sort();
     }
 
     pub(crate) fn draw_window(
@@ -80,6 +92,13 @@ impl WindowTree {
         }
         let bg_alpha = opacity * w.bg_opacity;
         let t = (self.time - w.sprite_start) as f32;
+        // FUN_1400d0a00 raises the depth before it saves it, so the raise stays for the siblings that follow.
+        // FUN_1400cf460 starts the layer.
+        out.raise(w.control_depth.saturating_mul(2));
+        let outer_depth = out.depth();
+        if w.parent().is_none() || w.new_window_depth {
+            out.new_layer();
+        }
 
         // 1. Template.
         draw_template(w, res, opacity, t, &own_clip, out);
@@ -87,10 +106,18 @@ impl WindowTree {
             self.draw_tabs(id, w, res, opacity, t, &own_clip, out);
         }
         // 2. Window sprite.
+        if w.draw_sprite && w.template_bg {
+            out.raise(1);
+        }
         if w.draw_sprite && !w.sprite.is_empty() {
             draw_sprite(res, &w.sprite, w.client, w.bg_color, bg_alpha, t, None, &own_clip, out);
         }
+        // The scroll bars are at the depth of what the window's class draws next.
+        let depth = out.depth();
+        out.raise(1);
         self.draw_scroll_bars(id, w, res, opacity * w.nc_opacity, &own_clip, out);
+        out.set_depth(depth);
+        out.raise(1);
         let client_clip = own_clip.intersect(&w.client);
         // 3. Button skin.
         let state = self.button_state(id, w);
@@ -129,6 +156,7 @@ impl WindowTree {
         }
         // 4. Pixies.
         for p in &w.pixies {
+            out.raise(1);
             let pr = anchor_rect(rect, p.points, p.offsets);
             if !p.sprite.is_empty() {
                 draw_sprite(res, &p.sprite, pr, p.bg_color, bg_alpha, t, None, &own_clip, out);
@@ -200,6 +228,7 @@ impl WindowTree {
             let relative = self.get(c).is_some_and(|cw| cw.relative_to_client);
             self.draw_window(c, res, out, if relative { client_clip } else { own_clip }, opacity);
         }
+        out.set_depth(outer_depth);
     }
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).
@@ -401,6 +430,7 @@ pub(crate) fn draw_template(w: &Window, res: &UiResources, opacity: f32, t: f32,
         }
     }
     for a in &template.adornments {
+        out.raise(1);
         if !a.sprite.is_empty() && a.flags.iter().all(|f| w.has_flag(f)) {
             draw_sprite(res, &a.sprite, anchor_rect(rect, a.points, a.offsets), white, opacity, t, None, clip, out);
         }
@@ -447,7 +477,8 @@ fn draw_sprite_at(
             let skin = state
                 .filter(|_| sprite.icon_button)
                 .and_then(|s| res.sprites.get(&format!("{name}{}", STATE_NAMES[s as usize])));
-            for layer in &skin.as_ref().unwrap_or(&sprite).layers {
+            for (i, layer) in skin.as_ref().unwrap_or(&sprite).layers.iter().enumerate() {
+                out.raise((i > 0) as i32);
                 draw_sprite_at(res, layer, dst, tint, alpha, t, state, hollow, clip, out, depth + 1);
             }
         }
@@ -965,6 +996,57 @@ mod tests {
         // Clipped to the panel (past the dialog's bottom at 100), not beyond it.
         assert_eq!(list.quads.len(), 1, "{:#?}", list.quads);
         assert_eq!(list.quads[0].dst, Rect::new(0.0, 50.0, 100.0, 150.0));
+    }
+
+    /// The tops of the quads drawn, back to front, for a form of boxes told apart by their top.
+    fn drawn_order(controls: &str) -> Vec<i32> {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let xml = format!(r#"<Forms><Form Name="P" RAnchorOffset="100" BAnchorOffset="100">{controls}</Form></Forms>"#);
+        let xml = xml.replace("Box=", r#"Sprite="S:Box" Picture="1" RAnchorOffset="50" BAnchorOffset="90" TAnchorOffset="#);
+        let mut tree = WindowTree::default();
+        tree.create_form(&FormDoc::parse(&xml).unwrap().forms[0], Parent::Default, None, &res);
+        let mut list = DrawList::default();
+        tree.draw(&mut res, &mut list);
+        list.quads.iter().map(|q| q.dst.top as i32).collect()
+    }
+
+    #[test]
+    fn windows_are_drawn_by_depth() {
+        // Plain siblings: in order.
+        assert_eq!(drawn_order(r#"<Control Box="1"/><Control Box="2"/>"#), [1, 2]);
+        // What is inside the first lies over the second, which starts where the first did.
+        let nested = |second: &str| {
+            format!(r#"<Control Box="1"><Control Box="0"/></Control><Control Box="2" {second}/>"#)
+        };
+        assert_eq!(drawn_order(&nested("")), [1, 2, 1]);
+        assert_eq!(drawn_order(&nested(r#"NewControlDepth="1""#)), [1, 1, 2]);
+
+        // The Codex: a divider in the page, NewWindowDepth, over the frame that follows the page.
+        let codex = |divider: &str| {
+            format!(r#"<Control Box="1"><Control Box="4" NoClip="1" {divider}/></Control><Control Box="2" NewControlDepth="20"/>"#)
+        };
+        assert_eq!(drawn_order(&codex("")), [1, 5, 2]);
+        assert_eq!(drawn_order(&codex(r#"NewWindowDepth="1""#)), [1, 2, 5]);
+
+        // Contracts: in the list, a reward track raised by 15 and then a tab raised by 1; after it the frame. The
+        // raises of siblings add up, so the tab covers the track, and the track's raise puts it over the frame.
+        let contracts = |track: &str| {
+            format!(
+                r#"<Control Box="1" NewControlDepth="2">{track}<Control Box="4" NewControlDepth="1" NoClip="1"/></Control>
+                <Control Box="2" NewControlDepth="2"/>"#
+            )
+        };
+        assert_eq!(drawn_order(&contracts(r#"<Control Box="3" NewControlDepth="15"/>"#)), [1, 2, 4, 5]);
+        assert_eq!(drawn_order(&contracts("")), [1, 5, 2]);
+        // The Character window: the raises before a frame carry on to the divider after it, not out of their parent.
+        let character = r#"<Control Box="1"><Control Box="4" NewControlDepth="9"/></Control>
+            <Control Box="2" NewControlDepth="10"/><Control Box="3" NewControlDepth="4"/>"#;
+        assert_eq!(drawn_order(character), [1, 5, 2, 3]);
+        // The next layer goes over the one before, whatever its depth.
+        let layers = r#"<Control Box="1" NewWindowDepth="1" NewControlDepth="9"/><Control Box="2" NewWindowDepth="1"/>"#;
+        assert_eq!(drawn_order(layers), [1, 2]);
     }
 
     /// A frame with 4-pixel corners, a `ClientFrame` box and an adornment for `Sizable` windows.
