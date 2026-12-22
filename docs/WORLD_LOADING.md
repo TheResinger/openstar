@@ -284,6 +284,8 @@ What is ours, not the client's (**PROVISIONAL**):
   no `_Low` terrain is drawn past it.
 - The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
   world's clock, `Units::time_of_day` from 0x0845, does not reach it yet).
+  The client blends the cell corners' skies; only the weather does so here
+  (`weather.rs`, `spec/rules/weather.md`).
 - Terrain shading: the four layer colour maps blended and tinted as below
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).

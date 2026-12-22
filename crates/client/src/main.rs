@@ -44,6 +44,7 @@ mod unit_track;
 mod units;
 mod user_data;
 mod video;
+mod weather;
 mod wall_clock;
 mod world;
 mod world_camera;

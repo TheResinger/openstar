@@ -6,6 +6,10 @@ client_functions:
   - FUN_1407d24d0
   - FUN_1407d6820
   - FUN_1407d5df0
+  - FUN_1407cec10
+  - FUN_1407d3510
+  - FUN_140356560
+  - FUN_140388a30
 ---
 
 # Weather: the sky files' particulate models
@@ -35,15 +39,53 @@ rate 1; an empty path or a failed load leaves the slot empty `[code]`. `FUN_1407
 
 ## 3. Each frame (`FUN_1407d6820(instance, position)`)
 
-The sky manager's draw walks its active sky instances (`manager + 0x530`, linked by `+0x88`) and calls this on
+The sky manager's draw (`FUN_1407cec10`, slot `0x60` of the vtable at `0x140b79930`) walks its active sky instances (`manager + 0x530`, linked by `+0x88`) and calls this on
 each with the same position. For an instance whose weight (`+0x100`) is above 0, each loaded particulate model is
 given the transform at `0x140c78410` (three rows, taken to be the identity) with the position as its translation
 and a scale of 1, an opacity equal to the instance's weight (`vtable + 0x70`), and two switches set to 1
 (`vtable + 0x128`, `+0x140`) `[code]`.
 
 So the weather follows the viewer rather than sitting in the world, and while one sky blends into another both
-skies' particulates draw, each as strong as its sky's weight.
+skies' particulates draw, each as strong as its sky's weight. The opacity multiplies the particles' alpha
+(`spec/rules/particles.md` §9), not their colour.
 
-**PROVISIONAL**: the position is the fifth argument of the sky manager's draw (around `0x1407cec00`); its caller
-was not read, so that it is the camera's position is assumed. What the two switches do was not read. That the
-model's own emitters need nothing beyond playing sequence 150 is not checked against a capture.
+**PROVISIONAL**: the position is the fifth argument of the sky manager's draw; its caller was not found, so that it
+is the camera's position is assumed. What the two switches do was not read.
+
+## 4. The weights
+
+**Which skies.** `FUN_140356560` asks the world object (vtable `+0x1B8`, `FUN_14036d040`) for the skies at a place: up
+to four `WorldSky.tbl` ids and weights, which the `.area` object fills from the position as a fraction of its tile
+(`FUN_140388a30`, vtable `+0xC0`). Each loaded one is given to the sky manager as its weight over the sum of the loaded
+ones; with a sum of 1e-5 or less the world's default sky (world `+0xA10`) gets a weight of 1. `[code]`
+
+**The cells' skies** `[data]`. A terrain cell's 16 sky ids and 16 weights are four groups of four, one group per corner
+of the cell: corner `x + 2z`, so 0 is the low x, low z one, 1 the +x, 2 the +z and 3 the far one. A corner's weights are
+out of 255 (4,315,078 corners of the shipped `.area` files add up to 255; 259,122 do not). Every pair of neighbouring
+cells whose skies vary agrees on the corners they share (15,929 pairs along x and 15,809 along z). Most cells
+(963,382) name one sky; 158,739 name two, 21,192 three to six.
+
+**PROVISIONAL**: the function that reduces a cell's 16 to four was not found. The corners' weights are taken to blend
+bilinearly over the cell, summed per id, with the four heaviest kept.
+
+**Groups.** An instance holds a raw weight in each of three groups (`+0x50`, `+0x54`, `+0x58`; `FUN_1407d3510(group,
+weight)` adds to one). The terrain's skies are group 0; groups 1 and 2 are the overriding skies, which cross-fade over it
+(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). `[code]`
+
+**A sky's share of the weather** (`+0x100`, `0x1407c6dc9..0x1407c6e17`) is, summed over the groups, its raw weight ×
+the inverse of the group's total × the group's own share. The total counts only the skies that list a particulate
+(`FUN_1407d5df0`, vtable `+0x170`), and its inverse is 0 at 1e-5 or less (`0x1407c9ad0`). A sky without a list therefore
+does not thin its neighbours' weather, and one that clears it lists `None.m3`, as 82 do. `[code]`
+
+## 5. The models `[data]`
+
+The skies name 65 different models. Their 111 emitters are 80 of kind 2, the environment particles that fill a box
+around the emitter (`spec/rules/particles.md` §7.4), and 31 of kind 0. All of them are fogged, none follows its emitter
+or inherits its motion, and 41 feel the wind (snow 2, rain 0.1, fireflies 0.04). Four models have meshes of their own.
+Four emitters, `Dust_Dirt_BRN`'s and `Mist_Light_BLU`'s among them, have an "on" switch that is always 0, so they never
+spawn as the simulation reads.
+
+## 6. What is not built
+
+Openstar draws group 0 only: no overriding skies and no default sky where a cell names none. The particles feel no wind
+and take no light or fog (`spec/rules/particles.md` §10). The result has not been compared with a capture of the client.
