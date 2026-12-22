@@ -20,6 +20,9 @@ pub struct Quad {
     /// Source rectangle in texels of `tex`. The renderer divides by the
     /// texture's size.
     pub src: Rect,
+    /// The part of `tex` that repeats over the quad, in texels: `src` may then reach past it, and a texel of `src`
+    /// is looked up modulo this rect. `None` samples `src` as it is.
+    pub tile: Option<Rect>,
     pub tex: TexRef,
     /// Straight RGBA multiplied with the texel.
     pub color: [f32; 4],
@@ -65,6 +68,7 @@ impl DrawList {
             Quad {
                 dst,
                 src: SOLID_SRC,
+                tile: None,
                 tex: TexRef::Glyphs,
                 color,
             },
@@ -84,6 +88,7 @@ mod tests {
             Quad {
                 dst: Rect::new(0.0, 0.0, 100.0, 50.0),
                 src: Rect::new(0.0, 0.0, 10.0, 10.0),
+                tile: None,
                 tex: TexRef::Texture("a.tex".into()),
                 color: [1.0; 4],
             },

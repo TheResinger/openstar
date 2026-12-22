@@ -37,6 +37,8 @@ struct UiVertex {
     pos: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+    /// The part of the texture that repeats: its corner and size in UV, size 0 for none.
+    tile: [f32; 4],
 }
 
 #[repr(C)]
@@ -262,10 +264,12 @@ impl UiRenderer {
             let (u0, v0, u1, v1) = (q.src.left / w, q.src.top / h, q.src.right / w, q.src.bottom / h);
             let (x0, y0, x1, y1) = (q.dst.left, q.dst.top, q.dst.right, q.dst.bottom);
             let c = q.color;
+            let tile = q.tile.map_or([0.0; 4], |t| [t.left / w, t.top / h, t.width() / w, t.height() / h]);
             let v = |x, y, u, v| UiVertex {
                 pos: [x, y],
                 uv: [u, v],
                 color: c,
+                tile,
             };
             let first = verts.len() as u32;
             verts.extend_from_slice(&[
@@ -748,6 +752,11 @@ fn build_pipeline(
             .binding(0)
             .format(vk::Format::R32G32B32A32_SFLOAT)
             .offset(16),
+        vk::VertexInputAttributeDescription::default()
+            .location(3)
+            .binding(0)
+            .format(vk::Format::R32G32B32A32_SFLOAT)
+            .offset(32),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)

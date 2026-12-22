@@ -31,7 +31,7 @@ use crate::geom::Rect;
 use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
-use crate::sprite::{slice, ButtonState, STATE_NAMES};
+use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
 use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
@@ -453,24 +453,26 @@ fn draw_sprite_at(
         }
         return;
     }
-    let (x, y, texture, frame_color) = match state.filter(|_| sprite.button.is_some()) {
+    let (x, y, texture, frame_color, stretchy) = match state.filter(|_| sprite.button.is_some()) {
         Some(s) => {
             let Some((x, y)) = sprite.button_cell(s) else { return };
             let f = &sprite.frames[0];
-            (x, y, f.texture.clone(), f.start_color)
+            (x, y, f.texture.clone(), f.start_color, f.stretchy)
         }
         None => {
             let Some(f) = sprite.frame_at(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.start_color)
+            (f.x, f.y, f.texture.clone(), f.start_color, f.stretchy)
         }
     };
     let c = tint.tint(frame_color);
     let color = [c.r, c.g, c.b, c.a * alpha];
-    for (d, s) in slice(&x, &y, dst, hollow) {
+    for (d, piece) in slice(&x, &y, dst, hollow) {
+        let (src, tile) = piece_source(piece, d, stretchy);
         out.push_clipped(
             Quad {
                 dst: d,
-                src: s,
+                src,
+                tile,
                 tex: TexRef::Texture(texture.clone()),
                 color,
             },
@@ -679,6 +681,7 @@ pub(crate) fn emit_layout(
                 Quad {
                     dst: dst.translate(dx, dy),
                     src,
+                    tile: None,
                     tex: TexRef::Glyphs,
                     color,
                 },
@@ -773,7 +776,7 @@ mod tests {
         res.sprites
             .load_sheet(
                 "S",
-                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite>
+                r#"<Sprites><Sprite Name="Box"><Frame Texture="box.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10" Stretchy="1"/></Sprite>
                 <AutoButton Name="Btn" Texture="btn.tga" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10" StateBits="31" Direction="Across"/></Sprites>"#,
                 &res.colors.clone(),
             )
@@ -798,6 +801,45 @@ mod tests {
         assert_eq!(list.quads[1].src, Rect::new(0.0, 0.0, 5.0, 5.0));
         // Disabled state is the fifth cell.
         assert_eq!(list.quads[2].src.left, 40.0);
+    }
+
+    // The stock `CRB_Basekit:kitAccent_Scanlines` (the holo panes' scanlines) and `BK3:UI_BK3_Holo_InsetDividerStripe`
+    // (the Welcome window's hatch).
+    #[test]
+    fn frames_without_stretchy_repeat_their_pieces() {
+        let mut res = UiResources::empty();
+        let sheet = r#"<Sprites>
+            <Sprite Name="Scanlines"><Frame Texture="scan.tga" x0="0" x1="9" x2="19" x3="19" x4="19" x5="30" y0="0" y1="10" y2="13" y3="13" y4="13" y5="30"/></Sprite>
+            <Sprite Name="Stripe"><Frame Texture="stripe.tga" x0="0" x1="0" x2="0" x3="0" x4="20" x5="20" y0="0" y1="0" y2="0" y3="0" y4="0" y5="13"/></Sprite>
+        </Sprites>"#;
+        res.sprites.load_sheet("S", sheet, &res.colors.clone()).unwrap();
+        let draw = |name: &str, dst: Rect, clip: Rect| {
+            let mut list = DrawList::default();
+            draw_sprite(&res, name, dst, Color::WHITE, 1.0, 0.0, None, &clip, &mut list);
+            list.quads
+        };
+        let screen = Rect::new(0.0, 0.0, 500.0, 500.0);
+
+        let quads = draw("Scanlines", Rect::new(0.0, 0.0, 120.0, 87.0), screen);
+        assert_eq!(quads.len(), 9);
+        // The corners keep their size, so nothing repeats in them.
+        assert_eq!((quads[0].src, quads[0].tile), (Rect::new(0.0, 0.0, 9.0, 10.0), None));
+        // The middle runs on at its own size and repeats in its 10 x 3 piece.
+        let middle = &quads[4];
+        assert_eq!(middle.dst, Rect::new(9.0, 10.0, 109.0, 70.0));
+        assert_eq!(middle.src, Rect::new(9.0, 10.0, 109.0, 70.0));
+        assert_eq!(middle.tile, Some(Rect::new(9.0, 10.0, 19.0, 13.0)));
+
+        // 64 pixels are three tiles and a bit, whatever part of them shows.
+        let quads = draw("Stripe", Rect::new(100.0, 0.0, 164.0, 13.0), Rect::new(132.0, 0.0, 500.0, 500.0));
+        assert_eq!(quads.len(), 1);
+        assert_eq!(quads[0].dst, Rect::new(132.0, 0.0, 164.0, 13.0));
+        assert_eq!(quads[0].src, Rect::new(32.0, 0.0, 64.0, 13.0));
+        assert_eq!(quads[0].tile, Some(Rect::new(0.0, 0.0, 20.0, 13.0)));
+
+        // A place smaller than the piece cuts it rather than shrinking it.
+        let quads = draw("Stripe", Rect::new(0.0, 0.0, 12.0, 6.0), screen);
+        assert_eq!((quads[0].src, quads[0].tile), (Rect::new(0.0, 0.0, 12.0, 6.0), None));
     }
 
     #[test]

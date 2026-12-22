@@ -37,8 +37,14 @@
 //! their size; 1 and 3 stretch. Ordinary frames have x3 = x4 = x5 (a 9-slice);
 //! the general form allows a fixed centre piece between two stretching gaps
 //! (`CRB_Basekit:kitBtn_Holo_IconBaseStretch`: 10 | 2 | 28 | 2 | 9).
-//! [`slice_axis`] is FUN_1400ff280. **PROVISIONAL**: `Stretchy="0"`
-//! (tiling?) is drawn stretched.
+//! [`slice_axis`] is FUN_1400ff280.
+//!
+//! # Stretching and tiling
+//!
+//! Each piece of a `Stretchy="1"` frame is scaled into its place; a frame
+//! without the attribute repeats each piece at its own size from the place's
+//! top left, cutting the last tile (the byte at frame `+0x38` in
+//! FUN_140100010, `spec/rules/sprites.md`). [`piece_source`] is the choice.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,6 +59,7 @@ pub struct Frame {
     pub texture: Arc<str>,
     pub x: [f32; 6],
     pub y: [f32; 6],
+    /// `Stretchy="1"`: the pieces are scaled into their places; otherwise they repeat ([`piece_source`]).
     pub stretchy: bool,
     pub hotspot: (f32, f32),
     /// Seconds.
@@ -204,6 +211,19 @@ pub fn slice(x: &[f32; 6], y: &[f32; 6], dst: Rect, hollow: bool) -> Vec<(Rect, 
     out
 }
 
+/// How a piece fills its place `dst` (both from [`slice`]): the source rect mapped onto `dst` and, when the piece
+/// repeats, the tile it repeats in. A frame that is not `stretchy` is drawn at its own size, so the source spans as
+/// many texels as `dst` has pixels: past the piece when the place is larger, only its first part when it is smaller
+/// (FUN_140100010: the piece mapped onto a rect of its own size at the place's corner, drawn over the place).
+pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rect>) {
+    if stretchy {
+        return (piece, None);
+    }
+    let src = Rect::new(piece.left, piece.top, piece.left + dst.width(), piece.top + dst.height());
+    let repeats = src.right > piece.right || src.bottom > piece.bottom;
+    (src, repeats.then_some(piece))
+}
+
 /// All loaded sheets.
 #[derive(Debug, Default)]
 pub struct SpriteLibrary {
@@ -331,7 +351,9 @@ impl SpriteLibrary {
                     composite(name.to_owned(), layers(STATE_NAMES[0]), true)
                 }
                 "AutoButton" => {
-                    let Some(frame) = parse_frame(&node, colors) else {
+                    // PROVISIONAL: no sheet gives a button `Stretchy`, and the buttons are taken as stretching
+                    // (FUN_1401054f0 is not read for it).
+                    let Some(frame) = parse_frame(&node, colors).map(|f| Frame { stretchy: true, ..f }) else {
                         continue;
                     };
                     let sprite = Sprite {
@@ -547,7 +569,8 @@ fn parse_frame(node: &roxmltree::Node, colors: &ColorTable) -> Option<Frame> {
         texture: texture_path(texture).into(),
         x: coord('x'),
         y: coord('y'),
-        stretchy: node.attribute("Stretchy") != Some("0"),
+        // Absent on every frame that tiles: the sheets only ever write "1".
+        stretchy: node.attribute("Stretchy").is_some_and(|v| v.trim() == "1"),
         hotspot: (num("HotspotX", 0.0), num("HotspotY", 0.0)),
         duration: num("Duration", 1.0),
         start_color: color("StartColor"),

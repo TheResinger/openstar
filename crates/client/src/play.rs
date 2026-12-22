@@ -1313,6 +1313,7 @@ impl WorldSession {
                 Quad {
                     dst,
                     src: Rect::new(0.0, 0.0, *tw, *th),
+                    tile: None,
                     tex: TexRef::Texture(path.clone()),
                     color: [1.0; 4],
                 },
