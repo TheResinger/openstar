@@ -1,7 +1,8 @@
 //! The local player's death and resurrection state (`spec/rules/death-and-resurrection.md`): what the client keeps
 //! in `CWorld + 0x1b48..0x1b88` from 0x01B3 PlayerControlState, 0x01AB ResurrectOptions, 0x015B
 //! CasterResurrectedPlayer and 0x0555 InstanceSetBusy, what `GameLib.GetPlayerDeathState` (`FUN_14050e830`) reads
-//! of it, and the 0x015A ResurrectRequest `Unit:Resurrect` (`FUN_140659070`) sends.
+//! of it, the `ShowResurrectDialog` / `UpdateResurrectDialog` events that open the Death addon's window
+//! (`FUN_140425850` / `FUN_140425910`), and the 0x015A ResurrectRequest `Unit:Resurrect` (`FUN_140659070`) sends.
 //!
 //! The client keeps its timers as wall-clock deadlines (`ms * 10000 + FILETIME`); here they run on the store's
 //! millisecond clock. None of them expire with a message: the client only stops counting (`FUN_1403c9740`,
@@ -12,6 +13,7 @@ use openstar_wire::{AnyMessage, PlayerControlState, ResurrectRequest};
 use mlua::UserDataMethods;
 
 use crate::cast::CombatEvent;
+use crate::ui_event::EventArg;
 use crate::unit::ClientRequest;
 use crate::unit::{units, LuaUnit, Units};
 
@@ -106,11 +108,19 @@ impl Units {
     pub(crate) fn apply_death(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::PlayerControlState(m) => self.player_control_state(m),
-            // World dispatcher (spec 0x01AB): the offer and the pending request only; the timers are kept.
+            // World dispatcher (0x1403ee11c): nothing without the player's unit. The offer and the pending request
+            // only; the timers are kept. Then, if that unit is dead (`player + 0x250`), `FUN_140425910`.
             AnyMessage::ResurrectOptions(m) => {
-                let mut d = self.death.borrow_mut();
-                d.options = m.option_flags;
-                d.has_caster_rez_request = m.unknown_4;
+                if let Some(dead) = self.player().and_then(|id| self.get(id)).map(|u| u.dead) {
+                    {
+                        let mut d = self.death.borrow_mut();
+                        d.options = m.option_flags;
+                        d.has_caster_rez_request = m.unknown_4;
+                    }
+                    if dead {
+                        self.fire_resurrect_dialog("UpdateResurrectDialog");
+                    }
+                }
             }
             // Inline at 0x1403ef871: a pending request; the rest of the message is not read.
             AnyMessage::CasterResurrectedPlayer(m) => {
@@ -130,8 +140,17 @@ impl Units {
 
     /// 0x01B3 (`FUN_1403c1080`). The flags, options, cost and pending request are always taken; dying also binds
     /// the camera unit and starts the timers, which needs the player's unit, while coming back gives the camera
-    /// back to the player and leaves the timers to run out.
+    /// back to the player and leaves the timers to run out. Both ways end in `FUN_140425850` (0x1403c1310), so
+    /// `ShowResurrectDialog` also reports the revive: the Death addon closes its window on `bIsDead` false.
     fn player_control_state(&self, m: &PlayerControlState) {
+        // The client stops short of the event (an assert) when it dies with no player unit.
+        if self.take_control_state(m) {
+            self.fire_resurrect_dialog("ShowResurrectDialog");
+        }
+    }
+
+    /// What 0x01B3 stores; whether the handler reaches the event.
+    fn take_control_state(&self, m: &PlayerControlState) -> bool {
         let clock = self.clock();
         let is_dead = m.control_flag != 0;
         let mut d = self.death.borrow_mut();
@@ -142,11 +161,11 @@ impl Units {
         if !is_dead {
             d.camera_unit = None;
             d.caster = None;
-            return;
+            return true;
         }
         // The client stops here (an assert) when it has no player unit.
         if self.player().is_none() {
-            return;
+            return false;
         }
         if self.get(m.unit_id).is_some() {
             d.camera_unit = Some(m.unit_id);
@@ -154,6 +173,14 @@ impl Units {
         d.penalty = Countdown { started_ms: clock, duration_ms: m.delay_8_ms };
         d.wake_here = Countdown { started_ms: clock, duration_ms: m.delay_18_ms };
         d.force_rez = Countdown { started_ms: clock, duration_ms: m.delay_1c_ms };
+        true
+    }
+
+    /// `FUN_140425850` (`ShowResurrectDialog`) and `FUN_140425910` (`UpdateResurrectDialog`): the event with
+    /// `GameLib.GetPlayerDeathState`'s table ("T", `FUN_14050e830`), taken now.
+    fn fire_resurrect_dialog(&self, event: &'static str) {
+        let state = self.death_state();
+        self.fire(event, vec![EventArg::DeathState(state)]);
     }
 
     /// 0x0919 type 29 (`world + 0x1b58/0x1b60`): the Wake Here cooldown restarts at `ms`.
@@ -203,8 +230,8 @@ impl Units {
         self.resurrect_request(rez, value)
     }
 
-    /// The Service Token wake-up the confirm button sends (`FUN_140520f80`, 0x015A with type 0x40 and value 0),
-    /// which it sends only when the account holds the price ([`DeathState::service_token_cost`]).
+    /// The Service Token wake-up the confirm button sends (`FUN_140520f80`, [`crate::confirm`]): 0x015A with type
+    /// 0x40 and value 0, only when the account holds the price ([`DeathState::service_token_cost`]).
     pub fn resurrect_with_service_tokens(&self) -> Option<ResurrectRequest> {
         let cost = self.death_state().service_token_cost;
         if self.wallet().account_currency(SERVICE_TOKENS) < u64::from(cost) {

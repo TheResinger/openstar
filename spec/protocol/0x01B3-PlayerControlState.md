@@ -26,6 +26,10 @@ Updates the local player's **death and resurrection dialog state** (`ShowResurre
 | 6 | 32 | u32 | `wake_here_cooldown_ms` | Wake-here cooldown in milliseconds (`+0x18` -> `world + 0x1b58`/`+0x1b60` via `FUN_1403c9800`, Lua `fWakeHereCooldown` in seconds) |
 | 7 | 32 | u32 | `force_rez_timer_ms` | Automatic force-resurrect countdown in milliseconds (`+0x1c` -> `world + 0x1b78` via `FUN_1403c98c0`, Lua `fForceRezTimer` in seconds) |
 
+## Behaviour
+
+- Dead and alive alike, `FUN_1403c1080` ends by calling `FUN_140425850` (`0x1403c1310`), which fires `ShowResurrectDialog(tDeathState)` (`"T"`); with `bIsDead` false, `death.lua` closes its window. The one exit before it is the assert on dying with no player unit `[code]`.
+
 ## Second-reading verification
 
 Independent binary re-derivation (`FUN_14006c290` at `0x140072129`, `FUN_14008def0`, `FUN_1403c1080`, `FUN_140425850`, `FUN_14050e830`) confirmed all 8 wire bit widths (`32, 32, 32, 1, 8, 1, 32, 32`) and corrected the message's identification and field meanings in place from generic `PlayerControlState` (`unknown_4`, `delay_8_ms`, `control_flag`, `unknown_10`, `unknown_14`, `delay_18_ms`, `delay_1c_ms`) to the player death/resurrect state driving `ShowResurrectDialog` (`death.lua`). Left `status: derived` because bits `0x08`, `0x10`, and `0x80` of `rez_options_mask` are unread in the client binary.

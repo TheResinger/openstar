@@ -13,6 +13,8 @@
 //! - `ApplyCCState` / `RemoveCCState` (`FUN_14045d440` / `FUN_14045d9c0`), `TargetThreatListUpdated`
 //!   (`FUN_14042e1f0`), `UnitEnteredCombat` / `EnteredCombat` (`FUN_14042e120`), `CasterResurrectedPlayer`
 //!   (0x015B, `0x1403ef871`);
+//! - `ShowResurrectDialog` (`FUN_140425850`, 0x01B3, dying and coming back) / `UpdateResurrectDialog`
+//!   (`FUN_140425910`, 0x01AB while the player is dead; both [`crate::death`]);
 //! - `BuffAdded` / `BuffUpdated` / `BuffRemoved` (`FUN_1405bbc70` / `FUN_1405bc0d0` / `FUN_1405bbef0`).
 
 use std::collections::HashMap;
@@ -21,6 +23,7 @@ use mlua::{IntoLua, Lua, MultiValue, Value};
 
 use crate::buff::{Buff, LuaSpell};
 use crate::cast::CombatEvent;
+use crate::death::DeathState;
 use crate::item::LuaItem;
 use crate::unit::{LuaUnit, Units};
 
@@ -62,6 +65,8 @@ pub enum EventArg {
     PathMission(u32),
     /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
     SoldierEvent(u32),
+    /// The `tDeathState` table (`FUN_14050e830`), over the state as it was when queued.
+    DeathState(DeathState),
     /// A table with string keys; `Nil` values are left out.
     Table(Vec<(&'static str, EventArg)>),
     /// A list (`{ [1] = ..., [2] = ... }`).
@@ -109,6 +114,7 @@ impl EventArg {
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
             }
+            EventArg::DeathState(d) => Value::Table(crate::gamelib::death_state_table(lua, &d)?),
             EventArg::CommodityOrder(o) => crate::commodity_order::order_value(lua, *o)?,
             EventArg::Table(fields) => {
                 let t = lua.create_table()?;

@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::death::{rez_type, SERVICE_TOKENS};
+use crate::death::{rez_type, DeathState, SERVICE_TOKENS};
 use crate::money::{currency_type, Money, WAR_COINS};
 use crate::module::ApiModule;
 use crate::unit::{units, LuaUnit, Units};
@@ -114,9 +114,8 @@ fn player(units: &Units) -> Option<u32> {
     units.player().filter(|&id| units.get(id).is_some())
 }
 
-/// `tDeathState` (`FUN_14050e830`).
-fn death_state(lua: &Lua, units: &Units) -> mlua::Result<Table> {
-    let d = units.death_state();
+/// `tDeathState` (`FUN_14050e830`): what `GameLib.GetPlayerDeathState` returns and the resurrect dialog's events pass.
+pub(crate) fn death_state_table(lua: &Lua, d: &DeathState) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("bIsDead", d.is_dead)?;
     t.set("bHasCasterRezRequest", d.has_caster_rez_request)?;
@@ -325,7 +324,7 @@ impl ApiModule for GameLib {
         t.set(
             "GetPlayerDeathState",
             lua.create_function(|lua, ()| match units(lua) {
-                Some(units) => death_state(lua, &units).map(Value::Table),
+                Some(units) => death_state_table(lua, &units.death_state()).map(Value::Table),
                 None => Ok(Value::Nil),
             })?,
         )?;
