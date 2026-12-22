@@ -8,7 +8,8 @@
 
 struct Push {
     mvp: mat4x4<f32>,
-    // xyz: world-space light direction. w: 1 = unlit (emissive skybox), 0 = lit.
+    // xyz: world-space light direction (a layered effect draw has its skin's block in x, see `layered`). w: 1 =
+    // unlit (emissive skybox), 0 = lit.
     light_dir: vec4<f32>,
     // RGBA tint multiplied into the sampled texel (sky time-of-day tint; white
     // for the planet).
@@ -134,6 +135,9 @@ struct Material {
 @group(2) @binding(6) var mask2: texture_2d<f32>;
 @group(2) @binding(7) var mask3: texture_2d<f32>;
 @group(2) @binding(8) var<uniform> mat: Material;
+// A skin's mask and ramp (`ModelPS` t12, t13), white without one.
+@group(2) @binding(9) var skin_mask: texture_2d<f32>;
+@group(2) @binding(10) var skin_ramp: texture_2d<f32>;
 
 // Scene lighting (set 3, `scene.rs` `SceneLighting`): the shown sky's model
 // SH, one RGB triple per coefficient in sh[0..9], the direction toward the sun
@@ -355,6 +359,27 @@ fn layer_weight(l: Layer, i: i32, v5: vec4<f32>) -> f32 {
     return (l.height * mat.height_scale[i] + mat.height_offset[i]) * v5[i];
 }
 
+// What a skin's pass reads off its ramp (rgb and alpha), and how much it applies here.
+struct SkinPass {
+    ramp: vec4<f32>,
+    gate: f32,
+}
+
+// A model skin (`scene.rs` `skin_block`, `spec/rules/spell-animation.md` §5.2), as the `ModelPS` permutations with
+// cb3 read it (forward shaders 10025 and 10028, keys 0x9DB0 and 0x9DD0). The mask takes layer 3's coordinates.
+fn skin_pass(in: VsOut, k: mat4x4<f32>) -> SkinPass {
+    let mask = textureSample(skin_mask, samp, animated_uv(in, 3u));
+    let m = dot(mask, k[1]) * k[2].x + k[2].y;
+    var out: SkinPass;
+    out.gate = select(0.0, select(1.0, mask.a, k[0].z > 0.5), m >= k[0].y);
+    // **PROVISIONAL**: the ramp is held at its ends (its sampler, s13, is not traced; a dissolve run to its end
+    // reads twice the ramp's length, which would bring the mesh back if it wrapped).
+    let size = vec2<f32>(textureDimensions(skin_ramp));
+    let u = clamp(k[0].x - m, 0.5 / size.x, 1.0 - 0.5 / size.x);
+    out.ramp = textureSampleLevel(skin_ramp, samp, vec2<f32>(u, (k[0].w + 0.5) / size.y), 0.0);
+    return out;
+}
+
 // The client's layer combine. The forward `ModelPS` permutation is keyed by
 // the material's combine family (`m3::Material::combine_family`, material
 // +0x10 through `DAT_140b64088`) and one bit per layer that reads its
@@ -445,6 +470,27 @@ fn layered(in: VsOut) -> vec4<f32> {
         }
     }
 
+    // An effect submesh's skin (light_dir.x: one more than its block's index in set 3, 0 for none). A dissolve
+    // (kind 1) scales the opacity of what is blended by the ramp's alpha, and cuts the rest out where that is under
+    // 1/255 (the deferred shader 1469); a glow (kind 2) replaces the colour, below.
+    var glow = false;
+    if (pc.glow.w > 0.5 && pc.light_dir.x > 0.5) {
+        let k = lighting.items[u32(pc.light_dir.x + 0.5) - 1u].world;
+        let s = skin_pass(in, k);
+        glow = k[2].z > 1.5;
+        if (glow) {
+            diffuse = vec3<f32>(0.0);
+            emissive = s.gate * s.ramp.a * k[3].a * s.ramp.rgb * k[3].rgb;
+        } else if (s.gate > 0.5) {
+            let blended = mat.info.y > 0.5 || lighting.items[u32(pc.glow.w + 0.5) - 1u].world[2].y > 0.5;
+            if (blended) {
+                opacity *= s.ramp.a;
+            } else if (s.ramp.a < 1.0 / 255.0) {
+                discard;
+            }
+        }
+    }
+
     // The push tint is the sky model's time-of-day tint (white for props).
     let alpha = opacity * in.colour.a * pc.tint.a;
     var tested = alpha;
@@ -499,7 +545,8 @@ fn layered(in: VsOut) -> vec4<f32> {
     if (pc.glow.w > 0.5) {
         let state = lighting.items[u32(pc.glow.w + 0.5) - 1u].world;
         diffuse *= tint_rgb;
-        emissive = emissive * tint_rgb + state[0].xyz;
+        // A glow is drawn as blend 4 (`FUN_140328ba4`), for which the added colour is zeroed.
+        emissive = emissive * tint_rgb + select(state[0].xyz, vec3<f32>(0.0), glow);
         tint_rgb = vec3<f32>(1.0);
         let axis = normalize((world * vec4<f32>(pc.glow.xyz, 0.0)).xyz);
         let nz = clamp(dot(world_normal, -axis), 0.0, 1.0);

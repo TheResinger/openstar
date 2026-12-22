@@ -195,9 +195,9 @@ impl Playing {
 
     /// Its model time, ms: past its end a looping sequence wraps and any other holds its last frame
     /// (`FUN_1402f1780`). The layer plays on either way.
-    pub(crate) fn time(&self) -> u32 {
-        let (t, n) = (self.clock_ms.max(0.0) as u32, self.length());
-        self.window.0 + if self.loops && n > 0 && t > n { t % n } else { t.min(n) }
+    pub(crate) fn time(&self) -> f32 {
+        let (t, n) = (self.clock_ms.max(0.0), self.length() as f32);
+        self.window.0 as f32 + if self.loops && n > 0.0 && t > n { t % n } else { t.min(n) }
     }
 
     /// Its weight, rising linearly from 0 to 1 over its blend (`FUN_1402f1780`; the effect plays at speed 1, so the
@@ -326,7 +326,7 @@ impl Life {
         if let Some(i) = self.playing.iter().rposition(|p| p.weight() >= 1.0) {
             self.playing.drain(..i);
         }
-        Some(self.playing.last()?.time())
+        Some(self.playing.last()?.time() as u32)
     }
 }
 
@@ -549,6 +549,7 @@ impl SpellEffects {
                 world: r.world,
                 skin: r.skin.clone(),
                 states: r.fx.submesh_states(&r.layers, r.tint, r.root),
+                skins: r.fx.skin_values(&r.layers),
             })
             .collect();
         (particles, meshes)
@@ -818,24 +819,24 @@ pub(crate) mod tests {
         let m = Model { birth: true, blend: 200, loops: false };
         let mut life = Life::new(&play(None), &m);
         assert_eq!(life.advance(100.0, &m), Some(5100));
-        assert_eq!(life.layers(), [(5100, 0.5)]);
+        assert_eq!(life.layers(), [(5100.0, 0.5)]);
         // The birth's end comes, and the sequence starts fading in over it, held at its end.
         assert_eq!(life.advance(500.0, &m), Some(1000));
-        assert_eq!(life.layers(), [(5500, 1.0), (1000, 0.0)]);
+        assert_eq!(life.layers(), [(5500.0, 1.0), (1000.0, 0.0)]);
         assert_eq!(life.advance(100.0, &m), Some(1100));
-        assert_eq!(life.layers(), [(5500, 1.0), (1100, 0.5)]);
+        assert_eq!(life.layers(), [(5500.0, 1.0), (1100.0, 0.5)]);
         // Fully in, it is all that is left.
         assert_eq!(life.advance(100.0, &m), Some(1200));
-        assert_eq!(life.layers(), [(1200, 1.0)]);
+        assert_eq!(life.layers(), [(1200.0, 1.0)]);
         // Played again at its end, a new layer fades in over it as well.
         assert_eq!(life.advance(1800.0, &m), Some(1000));
-        assert_eq!(life.layers(), [(3000, 1.0), (1000, 0.0)]);
+        assert_eq!(life.layers(), [(3000.0, 1.0), (1000.0, 0.0)]);
         assert_eq!(life.advance(200.0, &m), Some(1200));
-        assert_eq!(life.layers(), [(1200, 1.0)]);
+        assert_eq!(life.layers(), [(1200.0, 1.0)]);
         // The death fades in over it.
         assert!(life.end(&m));
         assert_eq!(life.advance(50.0, &m), Some(6050));
-        assert_eq!(life.layers(), [(1250, 1.0), (6050, 0.25)]);
+        assert_eq!(life.layers(), [(1250.0, 1.0), (6050.0, 0.25)]);
     }
 
     #[test]
@@ -845,14 +846,14 @@ pub(crate) mod tests {
         assert_eq!(life.advance(1000.0, &m), Some(2000));
         // Played again before its end: nothing changes.
         life.start(SEQ_STAND, Phase::Main, &m);
-        assert_eq!(life.layers(), [(2000, 1.0)]);
+        assert_eq!(life.layers(), [(2000.0, 1.0)]);
         // At its end the replay fades in over it, and a looping one wraps under it.
         assert_eq!(life.advance(1000.0, &m), Some(1000));
         assert_eq!(life.advance(100.0, &m), Some(1100));
-        assert_eq!(life.layers(), [(1100, 1.0), (1100, 0.5)]);
+        assert_eq!(life.layers(), [(1100.0, 1.0), (1100.0, 0.5)]);
         // A sequence of no length ends when it has faded in.
         let none = Playing { window: (10, 10), ..life.playing[1].clone() };
-        assert_eq!((none.end_ms(), none.time()), (200.0, 10));
+        assert_eq!((none.end_ms(), none.time()), (200.0, 10.0));
     }
 
     #[test]

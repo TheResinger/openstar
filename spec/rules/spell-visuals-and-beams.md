@@ -596,6 +596,8 @@ one from the flight's start to the target (`FUN_140621f70` was not read).
   `deathAnchorSpace == 1` and the target model holding `modelAttachmentIdTarget`, the anchor rides that bone (local =
   frame × inverse(bone point)). It plays `150` and at its end (`FUN_1406247e0`) the missile dies unless it has
   `2018`. The projectile moves onto the anchor's attachment 67 keeping its world transform. Losing the bone kills it.
+  *Mind Burst*'s `Esper_Finisher_2.m3` loops its `150` `[data]`, so Openstar ends the missile before placing it by the
+  wrapped sequence, which would throw it 71 m back to the target for its last frame.
 - **What carries it on after arrival** `[data]`: a moving death anchor, as the bird's (§6.6), or the projectile's own
   `2016`: *Telekinetic Strike*'s `FollowThrough\Esper_Sword_1o5S_02..06FT_BLU.m3` slide a bone forward
   (02 at 30 m/s, 03 at 18) with the mesh on a child of it, while the opacity falls to 0 between 66 and 466 ms. In the real

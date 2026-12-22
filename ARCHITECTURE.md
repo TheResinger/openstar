@@ -381,6 +381,9 @@ Known gaps:
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
   `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
+- **Skins.** Submesh `+0x1C` names a record of header slot `0x560` (`m3::Skin`): a pass that dissolves the submesh
+  through a mask and a ramp, or draws a glow over it. Only the spell effect models draw theirs so far
+  (`spec/rules/spell-animation.md` §5.2).
 - **Texture animations.** Submesh `+0x30` holds a `u16` per layer
   (`FUN_1403283c0`): `0xFFFF`, or an index into header slot `0x1E0`
   (152-byte records, `m3::TextureAnimation`). Those records carry scale

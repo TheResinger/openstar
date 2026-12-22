@@ -98,9 +98,9 @@ impl Seq {
     }
 
     /// Its model time: past its end a looping sequence wraps, any other holds its last frame.
-    fn time(&self) -> u32 {
-        let (t, n) = (self.clock_ms.max(0.0) as u32, self.length());
-        self.window.0 + if self.loops && n > 0 && t > n { t % n } else { t.min(n) }
+    fn time(&self) -> f32 {
+        let (t, n) = (self.clock_ms.max(0.0), self.length() as f32);
+        self.window.0 as f32 + if self.loops && n > 0.0 && t > n { t % n } else { t.min(n) }
     }
 }
 
@@ -357,6 +357,7 @@ impl SpellMissiles {
                         world: part.world,
                         skin: part.skin.clone(),
                         states: part.fx.submesh_states(&layers, part.tint, StateValue::DEFAULT),
+                        skins: part.fx.skin_values(&layers),
                     });
                 }
             }
@@ -755,11 +756,18 @@ impl Missile {
                     }
                     _ => None,
                 };
-                let mut die = false;
                 let mut point = None;
                 if let Some(d) = &mut self.death {
                     let world = frame.unwrap_or(d.world);
-                    die = d.step(dt_ms) && !self.projectile.as_ref().is_some_and(|p| p.has(missile::SEQ_MISSILE_DEATH_END));
+                    let ended = d.step(dt_ms);
+                    let die = ended && !self.projectile.as_ref().is_some_and(|p| p.has(missile::SEQ_MISSILE_DEATH_END));
+                    if die {
+                        // Its models stop where they were: the anchor's sequence loops (`Esper_Finisher_2.m3`'s does),
+                        // so past its end it stands at its start, and the projectile's particles would streak back
+                        // the whole way to the target.
+                        self.die();
+                        return;
+                    }
                     d.place(dt_ms, world);
                     point = d.point(missile::ANCHOR_POINT);
                 }
@@ -768,7 +776,7 @@ impl Missile {
                     (Some(p), Some(local)) => p * local,
                     _ => held,
                 };
-                if self.place_arrived(dt_ms, world) || die {
+                if self.place_arrived(dt_ms, world) {
                     self.die();
                 }
             }
@@ -974,7 +982,7 @@ mod tests {
         });
         model.attachments.push(Attachment { id: missile::ANCHOR_POINT, bone: 0 });
         model.animations.push(Animation {
-            sequence_id: missile::SEQ_STAND, flags: 0, ground_align: 0, region: 0, weight: 0, blend_ms: 0, start_ms: 0,
+            sequence_id: missile::SEQ_STAND, flags: 1, ground_align: 0, region: 0, weight: 0, blend_ms: 0, start_ms: 0,
             end_ms: 1000,
         });
         FxModel::bare(model)
@@ -1004,7 +1012,12 @@ mod tests {
         // From there it goes on along the anchor's path, ahead and up, and is gone at its end.
         m.tick(0.5, &Two);
         assert!((tip(&m) - Vec3::new(60.0, 10.0, 0.0)).length() < 1e-2, "{}", tip(&m));
+        // A part of a millisecond moves it too.
+        m.tick(0.0005, &Two);
+        assert!((tip(&m) - Vec3::new(60.04, 10.01, 0.0)).length() < 1e-3, "{}", tip(&m));
+        // The anchor's sequence loops: past its end the missile stops where it was, not back at the target.
         m.tick(0.6, &Two);
+        assert!((tip(&m) - Vec3::new(60.04, 10.01, 0.0)).length() < 1e-3, "{}", tip(&m));
         m.tick(0.0, &Two);
         assert!(m.missiles.is_empty());
     }
