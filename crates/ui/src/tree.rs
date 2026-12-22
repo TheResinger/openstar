@@ -252,6 +252,11 @@ pub struct Window {
     /// its shortcut's icon name, which its paint (`FUN_1406c7400`) draws. Empty without a shortcut. An
     /// AbilityItemWindow's ability icon (`+0x410`) is kept here too.
     pub shortcut_icon: String,
+    /// The key an ActionBarButton's shortcut is bound to, as its paint writes it under the icon (`+0x5e8`,
+    /// `FUN_1406c5f80`). Empty without a shortcut, an input action or a key.
+    pub shortcut_hotkey: String,
+    /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
+    pub shortcut_unusable: bool,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
@@ -363,6 +368,8 @@ impl Window {
             content_type: String::new(),
             content_id: 0,
             shortcut_icon: String::new(),
+            shortcut_hotkey: String::new(),
+            shortcut_unusable: false,
             ability_id: 0,
             edit: None,
             tabs: None,

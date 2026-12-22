@@ -1,6 +1,6 @@
 //! The ActionBarButton's shortcut: `ContentType` / `ContentId` from the form and `SetContentId` (FUN_1406ca350),
 //! the shortcut lookup (FUN_1406c5440) over the current action set, the icon its frame update loads
-//! (FUN_1406c7e60) and `GetContent` (FUN_1406ca170).
+//! (FUN_1406c7e60), the key its paint writes under it and `GetContent` (FUN_1406ca170).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,6 +10,7 @@ use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::gc_bar::DEFAULT_ICON;
 use openstar_lua::innate::ClassInnate;
+use openstar_lua::keybinding::{InputAction, Key, KeyBindings, KeyTexts, SavedBinding, DEVICE_KEYBOARD, MOD_CTRL};
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
     ItemRecord, RegisterWorldUnit, StanceChanged,
@@ -57,11 +58,21 @@ const FORMS: &str = r#"<Forms>
   </Form>
 </Forms>"#;
 
+/// `UI/InputMap_Base.xml`'s bindings of the actions the test's buttons press; the gadget's is unbound here.
+const INPUT_MAP: &str = r#"<InputMap>
+  <Input Name="LimitedActionSet1"><Key Order="0" Device="Keyboard" Code="2" EventType="Raw" MetaKeys=""/></Input>
+  <Input Name="LimitedActionSet2"><Key Order="0" Device="Keyboard" Code="3" EventType="Raw" MetaKeys=""/></Input>
+  <Input Name="CastGadgetAbility"/>
+  <Input Name="ActionBar1_Slot2"><Key Order="0" Device="Keyboard" Code="3" EventType="Raw" MetaKeys="CTRL"/></Input>
+  <Input Name="CastInnateAbility"><Key Order="0" Device="Keyboard" Code="19" EventType="Raw" MetaKeys=""/></Input>
+</InputMap>"#;
+
 fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
     let spell = |base_id, spell_type| SpellCast { base_id, tier: 1, spell_type, ..Default::default() };
     let mut spells = SpellCasts::from_spells([
         (STRIKE, spell(STRIKE_BASE, 5)),
-        (SHIELD, spell(SHIELD_BASE, 5)),
+        // Costs one of class resource 1 (`Vital.tbl` 6), as Mind Burst does.
+        (SHIELD, SpellCast { innate_costs: [(6, 1), (0, 0)], ..spell(SHIELD_BASE, 5) }),
         (GADGET, spell(GADGET_BASE, 6)),
         (UNKNOWN, spell(UNKNOWN_BASE, 5)),
         (INNATE[0], spell(INNATE_BASE[0], 5)),
@@ -83,8 +94,14 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         spells.set_icon(base, icon);
     }
     let innate = ClassInnate::from_row([INNATE[0], INNATE[1], 0], [PASSIVE[0], PASSIVE[1], 0], [0; 3]);
+    let mut bindings = KeyBindings::from_input_map(INPUT_MAP, KeyTexts::from_lookup(|id| format!("<{id}>"))).unwrap();
+    bindings.list = [(49, "LimitedActionSet1"), (50, "LimitedActionSet2"), (57, "CastGadgetAbility"), (62, "ActionBar1_Slot2"),
+        (123, "CastInnateAbility")]
+    .map(|(id, name)| InputAction { id, name: name.into(), category: 4, ..Default::default() })
+    .into();
     let units = Rc::new(
         Units::new(Formulas::from_rows([]))
+            .with_key_bindings(bindings)
             .with_spells(spells)
             .with_class_innates(HashMap::from([(CLASS, innate)])),
     );
@@ -207,6 +224,58 @@ fn the_frame_update_loads_each_buttons_icon() {
     rt.update(0.0);
     let got = icons(&tree);
     assert!(got.iter().filter(|(k, _)| *k != "Innate").all(|(_, v)| v.is_empty()));
+}
+
+/// Each ActionBarButton's key and whether it is red, by name.
+fn hotkeys(tree: &RefCell<WindowTree>) -> HashMap<String, (String, bool)> {
+    let mut out = HashMap::new();
+    tree.borrow_mut().for_each_window_mut(|_, w| {
+        if w.class == "ActionBarButton" {
+            out.insert(w.name.clone(), (w.shortcut_hotkey.clone(), w.shortcut_unusable));
+        }
+    });
+    out
+}
+
+#[test]
+fn the_frame_update_gives_each_button_its_key() {
+    let (rt, tree, units) = runtime();
+    rt.exec("Test", "t.lua", b"W:FindChild('Small'):SetContentId(13)").unwrap();
+    rt.update(0.0);
+    let got = hotkeys(&tree);
+    let key = |name: &str| got[name].0.as_str();
+    assert_eq!(key("Big"), "1");
+    assert_eq!(key("Wrapped"), "2");
+    assert_eq!(key("Innate"), "R");
+    // ABar 13 is ActionBar1_Slot2, Ctrl+2 (0xb3d95 is "C").
+    assert_eq!(key("Small"), format!("<{}>-2", 0xb3d95));
+    // An unbound action, and slots without a shortcut, show none.
+    assert_eq!(key("Gadget"), "");
+    assert_eq!(key("Empty"), "");
+    assert_eq!(key("Unknown"), "");
+
+    // A rebind shows on the next frame.
+    let keys = [Key { device: DEVICE_KEYBOARD, code: 34, modifiers: MOD_CTRL }, Key::default(), Key::default()];
+    units.save_key_bindings(&[SavedBinding { action_id: 49, keys }]);
+    rt.update(0.0);
+    assert_eq!(hotkeys(&tree)["Big"].0, format!("<{}>-G", 0xb3d95));
+
+    // Without a player the action set's shortcuts go, and their keys with them.
+    units.set_player(None);
+    rt.update(0.0);
+    assert_eq!(hotkeys(&tree)["Big"].0, "");
+}
+
+#[test]
+fn a_button_whose_cost_the_player_lacks_is_unusable() {
+    let (rt, tree, units) = runtime();
+    rt.update(0.0);
+    let got = hotkeys(&tree);
+    assert!(got["Wrapped"].1, "costs a resource the player has none of");
+    assert!(!got["Big"].1, "costs nothing");
+    units.update(PLAYER, |u| u.resources[1] = 1.0);
+    rt.update(0.0);
+    assert!(!hotkeys(&tree)["Wrapped"].1);
 }
 
 #[test]

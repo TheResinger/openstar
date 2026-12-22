@@ -42,6 +42,14 @@ use crate::unit::{ClientRequest, Units};
 
 /// `InputAction.tbl` 49..=96: the action bar slots 0..=47.
 pub const FIRST_SLOT_ACTION: u32 = 49;
+/// `InputAction.tbl` 33, SprintModifier, and 123, CastInnateAbility.
+const SPRINT_ACTION: u32 = 33;
+const INNATE_ACTION: u32 = 123;
+/// `FUN_1406c7400`'s `GCBar` ids for them.
+const GC_SPRINT: i32 = 5;
+const GC_INNATE: i32 = 2;
+/// `Vital.tbl` 15, Focus.
+const VITAL_FOCUS: u32 = 15;
 /// Slots per action set.
 const SLOTS: u32 = 48;
 /// `GameFormula.tbl` row whose `dataint0` is the debounce in ms (`FUN_140200220(0x472)`).
@@ -89,7 +97,46 @@ pub fn slot_of_action(action: u32) -> Option<u8> {
     action.checked_sub(FIRST_SLOT_ACTION).filter(|&s| s < SLOTS).map(|s| s as u8)
 }
 
+/// The input action whose key an ActionBarButton with `content_type` and `content_id` shows, as `FUN_1406c7400` picks
+/// the action it tests for being held (`spec/rules/action-bar-button.md` §3).
+///
+/// **PROVISIONAL**: the label's own lookup (`FUN_1406c69b0`) is not read and is taken to agree. The bars Openstar
+/// finds no shortcut for (`SBar`, `RMSBar`, the `TS*Bar`s) are left out.
+pub fn button_action(content_type: &str, content_id: i32) -> Option<u32> {
+    let id = content_id as u32;
+    match content_type {
+        "LASBar" => Some(FIRST_SLOT_ACTION + id % 12),
+        "ABar" => (id < SLOTS).then(|| FIRST_SLOT_ACTION + id),
+        "GCBar" => match content_id {
+            GC_INNATE => Some(INNATE_ACTION),
+            GC_SPRINT => Some(SPRINT_ACTION),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Units {
+    /// Whether the player cannot pay `spell4_id`'s costs (`Spell4.innateCostType0/1`, `innateCost0/1`) from their
+    /// Focus and class resources, which turns the button's key red.
+    ///
+    /// **PROVISIONAL**: the client's rule is not read. On the real client an Esper's Mind Burst (one Psi Point) is red
+    /// with none and the free abilities beside it are white. The innate is red there too, for a reason not known, and
+    /// range, cooldowns, crowd control and prerequisites are not looked at.
+    pub(crate) fn cannot_afford(&self, spell4_id: u32) -> bool {
+        let Some(spell) = self.spells.get(spell4_id) else { return false };
+        let Some(player) = self.player().and_then(|p| self.get(p)) else { return false };
+        spell.innate_costs.iter().filter(|&&(_, cost)| cost != 0).any(|&(vital, cost)| {
+            if vital == VITAL_FOCUS {
+                let modifier = openstar_rules::combat::focus_cost_modifier(self.formulas(), &*player);
+                return player.focus < (cost as f32 * modifier).trunc();
+            }
+            crate::unit_lib::vital_resource(vital)
+                .and_then(|r| player.resources.get(r))
+                .is_some_and(|&have| have < cost as f32)
+        })
+    }
+
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
     pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
         self.activate_slot(slot, u8::from(down), settings, now);
@@ -280,6 +327,18 @@ impl Units {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buttons_take_their_slots_action() {
+        assert_eq!(button_action("LASBar", 0), Some(49));
+        assert_eq!(button_action("LASBar", 13), Some(50), "wraps at 12");
+        assert_eq!(button_action("ABar", 12), Some(61), "ActionBar1_Slot1");
+        assert_eq!(button_action("ABar", 48), None);
+        assert_eq!(button_action("GCBar", 2), Some(123), "CastInnateAbility");
+        assert_eq!(button_action("GCBar", 5), Some(33), "SprintModifier");
+        assert_eq!(button_action("GCBar", 18), None);
+        assert_eq!(button_action("", 0), None);
+    }
 
     #[test]
     fn slots_follow_the_action_ids() {

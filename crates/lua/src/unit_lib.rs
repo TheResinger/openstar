@@ -22,7 +22,7 @@ const FIXED_RESOURCE_TEXTS: [(u32, [u32; 2]); 2] = [(1, [0x109c, 0x80f2]), (2, [
 
 /// The class resource a vital is (`FUN_1406621f0`). Vitals 27 to 29 are resources 8 to 10, past the columns: the
 /// client reads the `localizedTextIdResourceAlert` ids there, which are no vital, so they keep their own names.
-fn vital_resource(vital: u32) -> Option<usize> {
+pub(crate) fn vital_resource(vital: u32) -> Option<usize> {
     match vital {
         5..=11 => Some(vital as usize - 5),
         16 => Some(7),

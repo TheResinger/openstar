@@ -468,6 +468,14 @@ impl KeyBindings {
         }
     }
 
+    /// The key an ActionBarButton writes for action `id`: slot 0 named short, `None` for an unknown or unbound
+    /// action. PROVISIONAL: `FUN_1406c5f80`, which writes it, is not read (`spec/rules/action-bar-button.md`); the
+    /// stock main bar only shows plain keys, so the short name of one with modifiers is not checked.
+    pub fn button_label(&self, id: u32) -> Option<String> {
+        let key = self.key(&self.action_by_id(id)?.name, 0)?;
+        matches!(key.device, DEVICE_KEYBOARD | DEVICE_MOUSE).then(|| self.key_text(key))
+    }
+
     /// `$(keybinding=id)` (`FUN_1404de480`): the action's slot 0 named long, else its slot 1; `None` for an unknown
     /// action. PROVISIONAL: slot 1 is taken when slot 0 is not bound (when `vtable+0xf8` returns 0).
     pub fn token_text(&self, id: u32) -> Option<String> {
