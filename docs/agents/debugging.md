@@ -79,6 +79,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_HIDE_WEATHER=1`.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
+  `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0
+  stun, 1 sleep, 8 knockdown), or those that spell effect shows instead (`crates/client/src/cast_anim.rs`).
   An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
   name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.

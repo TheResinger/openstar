@@ -1174,6 +1174,9 @@ impl WorldSession {
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
+            if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
+                self.casts.hold_demo_cc(&stage);
+            }
             if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
                 scene.set_world_bones(bones);
                 if let (Some(id), true) = (death, self.was_dead != Some(true)) {

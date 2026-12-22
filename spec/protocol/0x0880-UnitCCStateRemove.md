@@ -27,6 +27,10 @@ Removes a crowd-control state (or one causing effect instance) from a unit and f
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; nested `struct`s are in `_STRUCTS.md`. Offsets in the `unknown_<hex>` names are the field's offset in the client's in-memory struct.
 
+## Behaviour
+
+- Each record removed takes the visual effects it holds (`record + 0x30..0x40`, started by `FUN_14045d440`, see [0x087F](0x087F-UnitCCStateSet.md)) with it; those of the state's other causes play on. **PROVISIONAL**: neither `FUN_14045d9c0` nor the record's destructor (vtable `0x140b66fc8`) was read for this. The effects are taken to end as a cast's do (a sequence effect goes on to its death, an effect model is released or plays its death), the ones with a duration of their own as well, since the record holds the handle of each.
+
 ## Evidence
 
 - Registry entry: opcode 2176 (`struct_size = 20`, `read = FUN_140097fe0`), from `FUN_14006c290` `[code]`.

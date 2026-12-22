@@ -65,6 +65,9 @@ client_functions:
   - FUN_14031bca0
   - FUN_1401e6bf0
   - FUN_1402f6c40
+  - FUN_140578770
+  - FUN_1405787d0
+  - FUN_14045d440
 ---
 
 # Spell animations
@@ -125,6 +128,25 @@ non-zero one of the primary effect, `cast + 0x58`). A row or effect whose `prere
   `Spell4Base.modelSequencePriorityCaster` on the caster and `modelSequencePriorityTarget` on others.
 - **Variants** (`FUN_1402f6c40`): among a model's records of one sequence id, `sum * seed >> 16` picks by weight
   (the M3 record's `u16@8`), with one seed for the whole cast.
+
+### 3.1 An effect played without a cast
+
+`FUN_1405787d0` (through `FUN_140578770`) starts one `VisualEffect` row on a unit by itself. A crowd-control state's
+effects start this way (`FUN_14045d440`, [0x087F](../protocol/0x087F-UnitCCStateSet.md)). Nothing plays when the row's
+`prerequisiteId` fails. By `visualType`, against §3 and §5: `[code]`
+
+- **0**: the same record, with the row's own `modelSequencePriority` (row `+0x24`) as its priority instead of
+  `FUN_140542e20`'s. The channel is 4 when the unit is moved by the server (unit `+0xd58`, set as a unit is made,
+  `FUN_1404586e0`, and by 0x0638's `server_controlled`, `FUN_14057a830`) and the row has no flag 0x800, or with flag
+  0x400; else 5. So a creature's stun is on its own channel, the player's own on 5. Flag 0x1000 is as in §1.
+- **5**: the record of §5 with the row's own scale and rotation, no offset, no other unit and no attach mode.
+- **6** plays only with a place given; a crowd-control state gives none **PROVISIONAL** (the decompiled call has lost
+  its arguments), so its rows of type 6 play nothing.
+- The other types were not followed. Openstar plays their sounds only.
+
+Openstar takes the unit it controls for the one with `+0xd58` 0 (**PROVISIONAL**: that flag is not kept, so the player's
+figure while the server moves it stays on channel 5). A state that starts on a unit not drawn yet gets its models once it
+is, but not its sequence (**PROVISIONAL**: what the client does then was not read).
 
 ## 4. Which bones it moves
 
@@ -455,5 +477,11 @@ under them fades to full by 1467 ms and holds until its death.
   `OPENSTAR_WORLD_FX` with `Generic_Heal_Aura_7M.m3`: the aura's swirls draw yellow around the player and fade with
   their opacity tracks. Not compared against the real client.
 
-Implemented in `openstar-rules` (`spell_visual`, and `locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
+- Crowd-control states, offline (`OPENSTAR_WORLD_CC=0`, 1 and 8, a Human male): stun slumps
+  the figure, head hanging and arms loose, with yellow stars around the head and shoulders; sleep is the same pose
+  with green Zs; knockdown lays it on its back with small stars over the head. Not compared against the real client,
+  and not seen on a creature or another player.
+
+Implemented in `openstar-rules` (`spell_visual`, `cc_visual` for the crowd-control states' effects, and
+`locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
 `spell_fx.rs` for type 5, with `particles.rs` for the effect models' particles).

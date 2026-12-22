@@ -8,6 +8,7 @@
 //!
 //! - [`SpellVisuals::start`]: 0x07FF SpellStart / 0x07FD SpellStartOwn (`FUN_140540c10`).
 //! - [`SpellVisuals::go`]: 0x07F4 SpellGo (`FUN_140541130`).
+//! - [`SpellVisuals::effect_on`]: a `VisualEffect` played by itself, not by a cast (`FUN_1405787d0`).
 //! - [`SequenceRemap`]: the sequence a unit plays for one asked for, by its movement mode and weapon
 //!   (`FUN_1401db470`).
 //! - [`BonePriorities`]: which of several sequences playing at once moves each bone (`ModelBonePriority.tbl`,
@@ -80,6 +81,8 @@ struct SequenceEffect {
     duration_ms: i32,
     /// `modelSequenceIdTarget00..02`: the birth, the loop and the death.
     sequences: [u16; 3],
+    /// `modelSequencePriority`, for one played by itself; a cast's have the spell's.
+    priority: u32,
     flags: u32,
 }
 
@@ -331,6 +334,9 @@ pub struct SpellVisuals {
     /// `Spell4` id → (group, `modelSequencePriorityCaster`, `modelSequencePriorityTarget`), for the spells whose
     /// group plays a sequence, a model or a sound.
     spells: HashMap<u32, (u32, u32, u32)>,
+    /// The `VisualEffect` rows by id, for those played by themselves ([`SpellVisuals::effect_on`]).
+    effects: HashMap<u32, Effect>,
+    sound_effects: HashMap<u32, SoundEffect>,
 }
 
 /// Every `VisualEffect` row's times and sounds by its id. **PROVISIONAL**: but for those with a `prerequisiteId`.
@@ -397,6 +403,7 @@ impl SpellVisuals {
             column(e, "modelSequenceIdTarget01")?,
             column(e, "modelSequenceIdTarget02")?,
         ];
+        let sequence_priority = e.column_index("modelSequencePriority");
         let (path, attachment, scale) =
             (column(e, "modelAssetPath")?, column(e, "modelAttachmentId")?, column(e, "modelScale")?);
         let rotation = [column(e, "modelRotationX")?, column(e, "modelRotationY")?, column(e, "modelRotationZ")?];
@@ -410,6 +417,7 @@ impl SpellVisuals {
                         start_delay_ms: e.u32(r, delay),
                         duration_ms: e.u32(r, duration) as i32,
                         sequences: targets.map(|c| e.u32(r, c) as u16),
+                        priority: sequence_priority.map_or(0, |c| e.u32(r, c)),
                         flags: e.u32(r, flags),
                     }),
                     TYPE_MODEL => Effect::Model(ModelEffect {
@@ -534,7 +542,7 @@ impl SpellVisuals {
                 (s.u32(r, id), (s.u32(r, group), caster, target))
             })
             .collect();
-        Ok(SpellVisuals { groups, spells })
+        Ok(SpellVisuals { groups, spells, effects, sound_effects })
     }
 
     /// How many spells play a sequence, a model or a sound.
@@ -579,6 +587,31 @@ impl SpellVisuals {
                 duration_ms: s.duration_ms,
             }));
         }
+    }
+
+    /// What `VisualEffect` `id` plays on `unit` when it is started by itself, not by a cast (`FUN_140578770` ->
+    /// `FUN_1405787d0`, for a crowd-control state's): a sequence at the row's own `modelSequencePriority`, a model at
+    /// its point with no offset, or neither for the other types, and its sounds. `controlled`: the unit is moved by
+    /// this client, not by the server (unit `+0xd58` 0). Nothing for an id with no row.
+    ///
+    /// **PROVISIONAL**: the types that are not 0 or 5 play their sounds only.
+    pub fn effect_on(&self, id: u32, unit: u32, controlled: bool) -> Vec<VisualPlay> {
+        let mut plays = Vec::new();
+        let cast = VisualCast::default();
+        match self.effects.get(&id) {
+            Some(Effect::Sequence(e)) => plays.push(VisualPlay::Sequence(SequencePlay {
+                own_channel: e.flags & EFFECT_OWN_CHANNEL != 0 || (!controlled && e.flags & EFFECT_NOT_OWN_CHANNEL == 0),
+                priority: e.priority,
+                // There is no cast whose bar the birth could fit.
+                fit_cast: false,
+                ..self.sequence_play(&cast, e, unit, 0, e.start_delay_ms, 0)
+            })),
+            Some(effect @ Effect::Model(_)) => plays.push(self.play(&cast, effect, (unit, 0), 0, None)),
+            _ => {}
+        }
+        let sounds = self.sound_effects.get(&id).and_then(SoundEffect::row_sounds);
+        self.add(&mut plays, &cast, (None, sounds.as_ref()), (unit, 0), 0, None);
+        plays
     }
 
     /// The play of `effect` on `unit` (`FUN_140543630`); `other` is the other unit an effect model's attach mode
@@ -925,6 +958,7 @@ pub(crate) mod tests {
         let sound_columns =
             ["soundEventId00", "soundEventOffset00", "soundEventId01", "soundEventOffset01", "soundEventIdStop"];
         columns.extend(sound_columns.map(|n| (n, ColType::U32)));
+        columns.push(("modelSequencePriority", ColType::U32));
         // The effects' sounds: two events with their offsets, and the stop event.
         let sounds = |id: u32| match id {
             10 => [500, 0, 0, 0, 501],
@@ -938,6 +972,7 @@ pub(crate) mod tests {
             cells.push(Cell::S(path.into()));
             cells.extend([scale, rotation[0], rotation[1], rotation[2]].map(|f| Cell::W(f.to_bits())));
             cells.extend(sounds(v[0]).map(Cell::W));
+            cells.push(Cell::W(if v[0] == 10 { 100 } else { 0 }));
             cells
         };
         let sequence = |v: [u32; 9]| {
@@ -1085,6 +1120,26 @@ pub(crate) mod tests {
             tint: 0xFF00_FF00,
         };
         assert_eq!(models, [&shield]);
+    }
+
+    #[test]
+    fn an_effect_plays_by_itself() {
+        let v = visuals();
+        // Another unit's plays on its own channel, the controlled one's on the one others' spells use.
+        for (controlled, own_channel) in [(false, true), (true, false)] {
+            let plays = v.effect_on(10, 7, controlled);
+            let p = sequences(&plays)[0];
+            assert_eq!((p.unit, p.sequences, p.duration_ms, p.priority), (7, [100, 101, 102], None, 100));
+            assert_eq!((p.own_channel, p.delay_ms, p.event), (own_channel, 0, 0));
+            assert_eq!(sounds(&plays)[0].sounds.stop, 501);
+        }
+        let plays = v.effect_on(16, 7, false);
+        let [VisualPlay::Model(m)] = &plays[..] else { panic!("{plays:?}") };
+        assert_eq!((m.unit, m.attachment, m.scale, m.offset, m.attach), (7, 180, 1.2, [0.0; 3], Attach::Point));
+        assert_eq!((m.duration_ms, m.other, m.target), (None, 0, 0));
+        // A type that is only heard, one with a prerequisite, and no row at all.
+        assert!(matches!(&v.effect_on(14, 7, false)[..], [VisualPlay::Sound(_)]));
+        assert!(v.effect_on(15, 7, false).is_empty() && v.effect_on(99, 7, false).is_empty());
     }
 
     #[test]
