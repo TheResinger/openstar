@@ -44,6 +44,7 @@ use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
+use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
@@ -53,7 +54,7 @@ use openstar_vfs::FileSystem;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
-use openstar_lua::{ScreenPoint, WorldView};
+use openstar_lua::{ScreenPoint, Units, WorldView};
 use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
@@ -444,6 +445,11 @@ pub struct WorldSession {
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
+    /// The colour of the outline around the marked unit, and the disposition `OPENSTAR_WORLD_OUTLINE` gives the player.
+    outline: Outline,
+    /// How long the last tick moved on by, seconds.
+    frame_dt: f32,
+    debug_outline: Option<u32>,
     /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
     fx: Option<(crate::particles::FxInstance, f32)>,
 }
@@ -688,6 +694,9 @@ impl WorldSession {
             ),
             was_dead: None,
             offline,
+            outline: Outline::load(&fs_for_tables),
+            frame_dt: 0.0,
+            debug_outline: crate::outline::debug_disposition(),
             fx: world_fx(&fs_for_tables),
             entities: Entities::new(fs_for_tables),
         }
@@ -786,6 +795,22 @@ impl WorldSession {
             }
         }
         best.map_or((0, String::new()), |(_, id, key)| (id, key))
+    }
+
+    /// Outline the unit `units` marks this frame (`spec/rules/unit-highlight.md`), once its mouse-over unit is set; none
+    /// while the mouse is over a window (`over_window`) or the world loads.
+    pub fn mark_unit(&mut self, units: &Units, over_window: bool, scene: &mut Scene) {
+        let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+        let marked = match (self.debug_outline, player) {
+            _ if self.loading => None,
+            (Some(disposition), Some(unit)) => Some(Marked { unit, disposition: Some(disposition), models: vec![unit] }),
+            _ => Some(units.marked_unit(over_window)).filter(|&u| u != 0).map(|unit| Marked {
+                unit,
+                disposition: units.marked_disposition(unit),
+                models: units.marked_models(unit),
+            }),
+        };
+        scene.set_outline(self.outline.tick(self.frame_dt, marked), player);
     }
 
     /// The world as the windows that follow units see it ([`openstar_lua::WorldView`]), on a screen of `size` pixels:
@@ -983,6 +1008,7 @@ impl WorldSession {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
+        self.frame_dt = dt;
         let was = self.motion;
         self.speed_scale = {
             use openstar_lua::openstar_rules::CombatUnit;

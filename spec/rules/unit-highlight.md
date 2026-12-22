@@ -80,11 +80,13 @@ colour and its scalar `[8]`. Read from the file `[data]`, with the colour's byte
 
 | Disposition | Sequence | Colour (RGB) | Alpha |
 |-------------|----------|--------------|-------|
-| hostile | 0x4C9 (1225) | 255, 55, 32 | the state's scalar track at `+0x38`: 191 / 255 at the start of the sequence, rising to 1 within about a quarter of a second (keys at 0, 33, 100, 200 ms: 191, 193, 205, 233) |
-| friendly | 0x4CA (1226) | 102, 255, 76 | the same |
-| neutral | 0x4CB (1227) | 255, 204, 0 | the same |
+| hostile | 0x4C9 (1225) | 255, 55, 32 | the state's scalar track at `+0x38`: 191 / 255 at the start of the sequence, rising to 1 at 333 ms (keys at 0, 33, 100, 200 ms: 191, 193, 205, 233), down to 64 / 255 at 1467 ms and back to 1 at its end |
+| friendly | 0x4CA (1226) | 102, 255, 76 | the same rise (its keys differ a little: 241 at 233 ms), down to 128 / 255 at 967 ms and back to 1 |
+| neutral | 0x4CB (1227) | 255, 204, 0 | as hostile |
 
-The sequences are 2 s long and do not loop (flags 0).
+The sequences are 2 s long, do not loop (flags 0) and have no blend time, so the colour changes at once. `edgePS` does
+not read the alpha (§3.3), so none of its rise and fall shows in the outline unless the code that fills `cb0[1]` works it
+into the colour, which was not looked at.
 
 ### 3.3 The pass (`FUN_14035eff0`) `[code]`
 
@@ -107,7 +109,8 @@ The terrain renderer runs it when the draw's parameters name a marked model (`re
 - For a pixel inside it, each of the eight neighbours one texel away counts when the neighbour is outside the
   mask **and** lies more than 0.01 further from the camera than the pixel. The four corner neighbours weigh 0.25
   each and the four edge neighbours 0.5 each; the sum is capped at 1.
-- The output is the colour's RGB times that value, with the value as alpha.
+- The output is the colour's RGB times that value, with the value as alpha. The colour's own alpha (`cb0[1].w`) is not
+  read, in either variant's branch for a pixel inside the mask.
 
 So the outline is one pixel wide, drawn on the inside of the silhouette, in the disposition's colour, and only
 where the unit is in front of what is next to it: nothing is drawn where the unit goes behind something nearer,

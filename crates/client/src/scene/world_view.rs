@@ -472,6 +472,7 @@ impl Scene {
     pub fn leave_world(&mut self) {
         let Some(mut w) = self.world.take() else { return };
         self.telegraphs = None;
+        self.outline = None;
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
         for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired) {
@@ -1220,7 +1221,15 @@ impl WorldView {
 
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
-    pub(super) fn frame<'a>(&'a self, character: Option<&'a Character>, aspect: f32, slot: usize) -> Frame<'a> {
+    ///
+    /// `marked` are the units outlined, and the unit the player's figure stands for ([`Scene::set_outline`]).
+    pub(super) fn frame<'a>(
+        &'a self,
+        character: Option<&'a Character>,
+        marked: (&[u32], Option<u32>),
+        aspect: f32,
+        slot: usize,
+    ) -> Frame<'a> {
         let camera = self.camera;
         let far = self.view_distance;
         // Terrain and props wholly outside the view are not drawn.
@@ -1233,6 +1242,8 @@ impl WorldView {
                 added.extend(items.map(|i| (i, colour)));
             }
         };
+        let mut outlined = Vec::new();
+        let is_marked = |unit: u32| marked.0.contains(&unit);
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
             items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
@@ -1242,6 +1253,9 @@ impl WorldView {
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
             tint(&mut added, 0..items.len(), self.player_added);
+            if marked.1.is_some_and(is_marked) {
+                outlined.extend(0..items.len());
+            }
         }
         let ground_start = items.len();
         for (id, mesh) in &self.terrain {
@@ -1279,11 +1293,15 @@ impl WorldView {
             let first = items.len();
             items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
             // The items it holds, culled with it, from its own pose only.
-            if let Some((pose, held)) = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?))) {
+            let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
+            if let Some((pose, held)) = held {
                 for (att, piece) in held.attachments.iter().zip(&pose.pieces) {
                     let Some(piece) = piece else { continue };
                     items.push((&att.mesh, u.world, vk::CullModeFlags::BACK, Some(piece.binding())));
                 }
+            }
+            if is_marked(u.unit) {
+                outlined.extend(first..items.len());
             }
             tint(&mut added, first..items.len(), u.added);
         }
@@ -1307,10 +1325,14 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
             tint(&mut added, first..items.len(), u.added);
+            if is_marked(u.unit) {
+                outlined.extend(first..items.len());
+            }
         }
         // The spell effect models' own meshes, each from its play's pose, each submesh drawn with its render state,
         // whose block goes into set 3 after the skies' matrices. **PROVISIONAL**: not culled, and with no back-face
-        // culling, as for props.
+        // culling, as for props; nor outlined with the unit that holds them, although the client marks every model
+        // attached to a marked one (`FUN_1402f63f0`): their draws do not name the unit.
         let mut effect_items = Vec::new();
         for pose in self.effect_poses.values() {
             effect_items.push((items.len(), &pose.states));
@@ -1344,7 +1366,9 @@ impl WorldView {
             let offset = lighting.write(&self.light, &worlds, &added, slot);
             ((lighting.set, offset), submeshes)
         };
-        Frame { camera, items, ground, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far }
+        Frame {
+            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far,
+        }
     }
 
     /// [`Scene::event_time`], `character` being the player's.

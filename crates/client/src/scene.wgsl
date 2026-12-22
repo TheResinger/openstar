@@ -31,7 +31,8 @@ var<immediate> pc: Push;
 @group(1) @binding(0) var<storage, read> skin: array<mat4x4<f32>>;
 
 struct VsOut {
-    @builtin(position) clip_pos: vec4<f32>,
+    // Invariant: the outline's mask is drawn again at the depths the scene left.
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     // Vertex colour with RGB doubled, as `ModelVS` passes it (128 = neutral).
@@ -552,6 +553,18 @@ const GLOW_BOOST: f32 = 1.2;
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+// The outline's mask (`scene/outline.rs`): 1 wherever `fs_main` leaves a pixel.
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
+    let drawn = shade(in);
+    // Read, so that the shading, and what it discards, is not dropped as unused.
+    return vec4<f32>(1.0, 1.0, 1.0, max(drawn.a, 1.0));
+}
+
+fn shade(in: VsOut) -> vec4<f32> {
     // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
     // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
     // (colour0..3, tiled over world X/Z by mat.uv_scale = 1 / meters per

@@ -505,7 +505,7 @@ impl ParticlePass {
     }
 }
 
-fn write_image(
+pub(super) fn write_image(
     device: &ash::Device,
     set: vk::DescriptorSet,
     binding: u32,
