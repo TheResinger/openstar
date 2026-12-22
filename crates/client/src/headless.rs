@@ -510,6 +510,9 @@ impl Session {
                     AnyMessage::UnitDestroy(d) => {
                         self.positions.remove(&d.unit_id);
                     }
+                    AnyMessage::UnitDestroyedByEvent(d) => {
+                        self.positions.remove(&d.info.removed_unit_id);
+                    }
                     // 0x01C8: printed, and the `!where` reply (System channel) read.
                     AnyMessage::ChatMessage(c) => {
                         let text = c.text.text.to_string_lossy();
