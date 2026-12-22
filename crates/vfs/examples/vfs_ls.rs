@@ -354,6 +354,17 @@ fn main() -> ExitCode {
                         m.aabb_max[1],
                         m.aabb_max[2],
                     );
+                    println!("  collision: {} meshes, bounds {:?}..{:?}", m.collision.len(), m.collision_min, m.collision_max);
+                    for (ci, c) in m.collision.iter().enumerate() {
+                        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                        for v in &c.vertices {
+                            for a in 0..3 {
+                                lo[a] = lo[a].min(v[a]);
+                                hi[a] = hi[a].max(v[a]);
+                            }
+                        }
+                        println!("    mesh {ci}: {} verts, {} tris, {} trees, {:.2?}..{:.2?}", c.vertices.len(), c.indices.len() / 3, c.trees.len(), lo, hi);
+                    }
                     for (i, s) in m.submeshes.iter().enumerate() {
                         let tex = s
                             .material
