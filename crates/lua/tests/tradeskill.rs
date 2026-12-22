@@ -703,3 +703,64 @@ mod additives_and_catalysts {
         assert!(units.drain_requests().is_empty());
     }
 }
+
+#[test]
+fn the_supply_satchel_lists_materials_by_category() {
+    use openstar_lua::openstar_wire::{
+        RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, RewardProperties, RewardPropertyEntry,
+    };
+    use openstar_lua::LuaUnit;
+    const PLAYER: u32 = 0x10;
+    let mut t = tables();
+    // Material 9 has category 0; 11's category has no name; 12's item has no record.
+    t.materials = vec![(7, 601), (8, 602), (9, 603), (10, 604), (11, 605), (12, 999)];
+    t.material_categories = [(7, 1), (8, 1), (9, 0), (10, 2), (11, 3), (12, 2)].into();
+    t.material_category_names = [(1, "Metals".to_string()), (2, "Gems".to_string())].into();
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([]))
+            .with_crafting_tables(CraftingTables { tradeskill: t, ..CraftingTables::default() }),
+    );
+    let mut d = items();
+    for id in 601..=605 {
+        d.items.insert(id, ItemDef { id, name_text: id, ..ItemDef::default() });
+    }
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.attach_items(Rc::new(d));
+    rt.register(CraftingLib).unwrap();
+    let player = RegisterWorldUnit {
+        unit_id: PLAYER,
+        kind_body_08: RegisterUnitKindBody::PlayerCandidate(RegisterUnitKind20::default()),
+        ..Default::default()
+    };
+    assert!(units.apply(&AnyMessage::RegisterWorldUnit(player)));
+    let entry = RewardPropertyEntry { property_id: 25, object_id: 0, value_type: 1, value: 250, ..Default::default() };
+    units.apply(&AnyMessage::RewardProperties(RewardProperties { entries: vec![entry] }));
+    for (material, count) in [(7, 3), (9, 2), (10, 1), (11, 5), (12, 4)] {
+        satchel(&units, material, count);
+    }
+    rt.lua().globals().set("U", LuaUnit(PLAYER)).unwrap();
+    rt.lua().globals().set("Other", LuaUnit(0x99)).unwrap();
+    let list = |call: &str| {
+        let code = format!(
+            "local out = {{}} for category, list in pairs({call}) do local s = category .. ':' \
+             for _, e in ipairs(list) do s = s .. ' ' .. e.itemMaterial:GetItemId() .. '/' .. e.nCount .. '/' \
+             .. e.nMaxStackCount .. '/' .. e.idLocation end out[#out + 1] = s end table.sort(out) \
+             return table.concat(out, ' | ')"
+        );
+        format!("{:?}", rt.eval("t", &code).unwrap())
+    };
+    // Nothing is a player's until the player is known.
+    assert_eq!(list("U:GetSupplySatchelItems(0)"), "MultiValue([String(\"\")])");
+    units.set_player(Some(PLAYER));
+    let held = "Gems: 603/2/250/132617 604/1/250/67082 | Metals: 601/3/250/198151";
+    for call in ["U:GetSupplySatchelItems()", "U:GetSupplySatchelItems(nil)", "U:GetSupplySatchelItems(1)"] {
+        assert_eq!(list(call), format!("MultiValue([String({held:?})])"));
+    }
+    assert_eq!(
+        list("U:GetSupplySatchelItems(0)"),
+        "MultiValue([String(\"Gems: 603/2/250/132617 604/1/250/67082 | Metals: 601/3/250/198151 602/0/250/1544\")])"
+    );
+    assert_eq!(list("U:GetSupplySatchelItems('3')"), "MultiValue([String(\"Metals: 601/3/250/198151\")])");
+    assert_eq!(list("Other:GetSupplySatchelItems(0)"), "MultiValue([String(\"\")])");
+}

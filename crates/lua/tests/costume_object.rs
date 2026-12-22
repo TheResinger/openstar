@@ -29,6 +29,7 @@ fn items() -> ItemData {
         item_display,
         max_stack: 1,
         icon: format!("Icon_{id}"),
+        power_level: 10,
         ..Item2Row::default()
     };
     let rows = [row(CHEST, 1, 500), row(LEGS, 2, 501), row(HAT, 3, 503), row(GUN, 20, 502)];
@@ -133,6 +134,48 @@ fn send_records(units: &Units) {
         record(0, 2, [HAT, 0, 0, 0, 0, 0, 0], [0; 7], 0),
     ];
     assert!(units.apply(&AnyMessage::CostumeList(CostumeList { costumes })));
+}
+
+#[test]
+fn an_items_dye_channels_are_its_displays_flag_bits() {
+    let (mut rt, _units) = runtime(false);
+    rt.register(openstar_lua::ItemLib).unwrap();
+    let channels = |id: u32| {
+        let code = format!(
+            "local d = require('Item').GetDataFromId({id}):GetAvailableDyeChannel() \
+             return d and d.bDyeChannel1, d and d.bDyeChannel2, d and d.bDyeChannel3"
+        );
+        eval(&rt, &code)
+    };
+    assert_eq!(channels(CHEST), "Boolean(true) Boolean(true) Boolean(false)");
+    assert_eq!(channels(LEGS), "Boolean(true) Boolean(true) Boolean(true)");
+    // An equipped item, the item ID as a number, and nothing without an item.
+    let by_instance = "local Item = require('Item') local e = require('Item').GetItemFromInventoryLoc(0) \
+                       return e:GetAvailableDyeChannel().bDyeChannel3, Item.GetAvailableDyeChannel(11).bDyeChannel3, \
+                         Item.GetAvailableDyeChannel(999), Item.GetAvailableDyeChannel(nil)";
+    assert_eq!(eval(&rt, by_instance), "Boolean(false) Boolean(true) Nil Nil");
+}
+
+#[test]
+fn an_items_unlock_info_is_the_wardrobes_view_of_it() {
+    let (mut rt, units) = runtime(false);
+    rt.register(openstar_lua::ItemLib).unwrap();
+    units.apply(&AnyMessage::CostumeUnlockedItemsSnapshot(CostumeUnlockedItemsSnapshot { item_ids: vec![CHEST] }));
+    let info = |item: &str| {
+        let code = format!(
+            "local Item = require('Item') local i = {item}:GetCostumeUnlockInfo() \
+             return i.bCanUnlock, i.bUnlocked, i.bCanUseInCostume, i.strCanUseFailReason, \
+               i.monUnlockCost and i.monUnlockCost:GetAmount()"
+        );
+        eval(&rt, &code)
+    };
+    // Only an instance has a price: its level times `GameFormula` 1204, 75 without the row.
+    assert_eq!(info("Item.GetItemFromInventoryLoc(0)"), "Boolean(true) Boolean(true) Boolean(true) Nil Integer(750)");
+    assert_eq!(
+        info(&format!("Item.GetDataFromId({LEGS})")),
+        "Boolean(true) Boolean(false) Boolean(true) Nil Nil"
+    );
+    assert_eq!(eval(&rt, "return require('Item').GetCostumeUnlockInfo(999)"), "Nil");
 }
 
 #[test]

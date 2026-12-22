@@ -123,6 +123,8 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
                 None => Ok(MultiValue::new()),
             }
         })?,
+        // FUN_14050dfb0: the name of a `Creature2` row (`crate::unit_identity`).
+        "Creature_GetName" => lua.create_function(crate::unit_identity::creature_name)?,
         // FUN_14050c1d0: the unit under the mouse (`world + 0x64c4`, `crate::targeting`), nothing when none is.
         "GetMouseOverUnit" => lua.create_function(|lua, _: MultiValue| {
             match units(lua).map(|u| u.mouse_over()).filter(|&id| id != 0) {

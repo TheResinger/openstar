@@ -411,6 +411,7 @@ Two layers hold episodes `[code]`:
 | `PathMission:IsComplete` | `FUN_14067c220` | The record's complete flag (vtable `+0x38`); false without a record |
 | `PathMission:IsStarted` | `FUN_14067c4e0` | Whether the state is `3`; false without a record |
 | `PathMission:GetDistance` | `FUN_14067c090` | `FLT_MAX` (`3.4028234663852886e38`) without a record or player (`DAT_140c65898 + 0x78`) or below state `2`; else the distance to the mission's map location, see below |
+| `PathMission:GetSpell` | `FUN_140680ec0` | With a record in state `2` or more, the `Game.Spell` of the mission's [0x0176](../protocol/0x0176-ContextSpellShortcut.md) shortcut (owner type `0`, owner ID the mission's; `FUN_1403ba420`, the first such entry); nil without one, when its spell is `0`, or below state `2` |
 
 **`PathMission:GetDistance`** `[code][table]`. `FUN_14056c2b0` picks the location: `0` when the mission is complete (vtable `+0x38`), else the first ID of `FUN_14056c320(mission, list, 1)`. With a location whose `WorldLocation2.tbl` row exists (`FUN_14024b980`), the result is `sqrt(|row.position (+0x0c..+0x14) - unit + 0x11e0|²) - row.radius (+0x04)` in `f32`; otherwise `FLT_MAX`.
 
