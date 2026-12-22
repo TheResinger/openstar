@@ -458,7 +458,7 @@ fn world_fx(fs: &Arc<FileSystem>) -> Option<(crate::particles::FxInstance, f32)>
 }
 
 /// The player's unit id in an offline world, where no server names one (for `OPENSTAR_WORLD_CAST`).
-const OFFLINE_PLAYER: u32 = u32::MAX;
+pub const OFFLINE_PLAYER: u32 = u32::MAX;
 
 impl cast_anim::Stage for WorldStage<'_> {
     fn weapon_class(&self, unit: u32) -> u32 {
@@ -519,6 +519,36 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
     fn state(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<crate::particles::StateValue> {
         self.scene.unit_point_state(unit, self.stage.player, id, item)
+    }
+}
+
+/// The world as the text floaters see it, through this frame's camera.
+pub struct FloaterView<'a> {
+    scene: &'a crate::scene::Scene,
+    entities: &'a Entities,
+    player: Option<u32>,
+    position: Vec3,
+    camera: CameraPose,
+    view_proj: glam::Mat4,
+    size: (f32, f32),
+}
+
+impl openstar_lua::floater::FloaterStage for FloaterView<'_> {
+    fn anchor(&self, unit: u32, attachment: i32) -> Option<[f32; 3]> {
+        let stands = if Some(unit) == self.player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
+        let point = u16::try_from(attachment)
+            .ok()
+            .and_then(|id| self.scene.unit_attachment_facing(unit, self.player, id, self.camera.eye, self.camera.up));
+        // The model of a unit that is gone may still be posed.
+        stands.map(|at| point.unwrap_or(at).to_array())
+    }
+
+    fn project(&self, at: [f32; 3], [right, up]: [f32; 2]) -> Option<(f32, f32)> {
+        let side = self.camera.forward.cross(self.camera.up).normalize_or(Vec3::X);
+        let above = side.cross(self.camera.forward).normalize_or(Vec3::Y);
+        let clip = self.view_proj * (Vec3::from_array(at) + side * right + above * up).extend(1.0);
+        let ndc = (clip.x / clip.w, clip.y / clip.w);
+        (clip.w > 0.0).then(|| ((ndc.0 + 1.0) / 2.0 * self.size.0, (1.0 - ndc.1) / 2.0 * self.size.1))
     }
 }
 
@@ -747,6 +777,25 @@ impl WorldSession {
             }
         }
         best.map_or((0, String::new()), |(_, id, key)| (id, key))
+    }
+
+    /// The world for the text floaters on a screen of `size` pixels; `None` while it loads.
+    pub fn floater_view<'a>(&'a self, scene: &'a crate::scene::Scene, size: (f32, f32)) -> Option<FloaterView<'a>> {
+        if self.loading || size.0 <= 0.0 || size.1 <= 0.0 {
+            return None;
+        }
+        let camera = self.camera();
+        let aspect = size.0 / size.1;
+        let proj = glam::Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, 0.1, 1000.0);
+        Some(FloaterView {
+            scene,
+            entities: &self.entities,
+            player: self.unit.or(self.offline.then_some(OFFLINE_PLAYER)),
+            position: self.position,
+            view_proj: proj * camera.view(),
+            camera,
+            size,
+        })
     }
 
     /// The drawn units `keep` accepts within the tab range of the player, in camera space, and the player's own
