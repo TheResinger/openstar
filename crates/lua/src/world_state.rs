@@ -64,8 +64,8 @@
 //!   nothing. It fires `StoreClosed` (`FUN_1404351e0`) when the store's screen state machine (world `+0x7fe0`) is
 //!   not in state 4 and none of its child states is anything but 4, then, when the controlled unit's `+0x2ac` is 0
 //!   (or there is none) and the Fortunes manager (`DAT_140c65a48`) exists with nothing at `+0x18`, switches the
-//!   screen to the Fortunes one (0xcd) and starts it (`FUN_1404d6290`). **PROVISIONAL:** neither the store screen
-//!   nor the Fortunes manager exists here, so it does nothing; what state 4 means is not known.
+//!   screen to the Fortunes one (0xcd) and starts it (`FUN_1404d6290`). State 4 is a closed screen, so an open store
+//!   closes ([`crate::store_ui`]). **PROVISIONAL:** no Fortunes manager exists here, so no screen opens.
 //! - `CanSetNavPoint` (`FUN_140704e20`) is false with no player; `SetNavPoint` (`FUN_140704e90`) reads the table
 //!   argument's `x`, `y`, `z` (`FUN_140062650`) and the optional map zone id (argument 2), stores them at world
 //!   `+0x7ee0` / `+0x7ef0`, sets the flag and fires `NavPointSet`.
@@ -655,11 +655,19 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
             Ok(units(lua).is_some_and(|u| u.mark_city_direction(id)))
         })?,
     )?;
-    // FUN_1407086a0 -> FUN_1403fa280: closes the store screen (`StoreClosed`, FUN_1404351e0) when its state machine
-    // (world +0x7fe0) is in a state other than 4 with no child state but 4, then opens the Fortunes screen (0xcd)
-    // when the player controls no vehicle-like unit (+0x6490 +0x2ac) and the Fortunes manager (DAT_140c65a48)
-    // exists and is idle. Neither the store screen nor the Fortunes manager exists here, so it does nothing.
-    t.set("OpenFortunes", lua.create_function(|_, ()| Ok(()))?)?;
+    // FUN_1407086a0 -> FUN_1403fa280: closes the store screen (`StoreClosed`, FUN_1404351e0) when it is open (world
+    // +0x7fe0 in a state other than 4) with nothing over it, then opens the Fortunes screen (0xcd) when the
+    // controlled unit is out of combat (+0x6490 +0x2ac) and the Fortunes manager (DAT_140c65a48) exists and is
+    // idle. No Fortunes manager exists here, so only the store closes.
+    t.set(
+        "OpenFortunes",
+        lua.create_function(|lua, ()| {
+            if let Some(u) = units(lua).filter(|u| u.store_is_open()) {
+                u.request_store(crate::store_ui::StoreRequest::Close);
+            }
+            Ok(())
+        })?,
+    )?;
     t.set(
         "ShowNavPointHintArrow",
         lua.create_function(|lua, ()| {

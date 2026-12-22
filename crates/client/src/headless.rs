@@ -180,6 +180,8 @@ commands:
   unbuilt               the library natives not implemented yet
   lua <code>            run Lua in the in-game UI state
   options               open the Options screen (as InvokeOptionsScreen does)
+  store                 whether the in-game store is open, and its addons' states and errors
+  slua <code>           run Lua in the store's environment
   olua <code>           run Lua in the Options screen's state
   help                  this text
   quit                  log out and exit";
@@ -228,6 +230,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
     info.character_id.set(ch.id);
+    *info.character_names.borrow_mut() = characters.iter().map(|c| c.name.clone()).collect();
     *info.account_name.borrow_mut() = opts.email.clone();
     if let Some((name, token)) = realm {
         *info.realm_name.borrow_mut() = Some(name);
@@ -623,6 +626,10 @@ impl Session {
                 ui.tree.borrow_mut().advance(dt);
                 ui.runtime.update(dt);
                 ui.runtime.dispatch_ui_events();
+                if let Some(store) = &ui.store {
+                    store.tree.borrow_mut().advance(dt);
+                    store.update(dt, ui.options.as_ref().is_some_and(|o| o.visible()));
+                }
                 if let Some(options) = &ui.options {
                     options.update(dt);
                     let outcome = options.handle_requests(Some(&ui.runtime));
@@ -889,6 +896,27 @@ impl Session {
                     println!("Options screen open: {}", options.visible());
                 }
                 None => println!("the Options screen is not loaded"),
+            },
+            "store" => match ui.and_then(|ui| ui.store.as_ref()) {
+                Some(store) => {
+                    println!("store open: {}, catalog ready: {}", store.visible(), self.units.store_ready());
+                    for a in store.runtime.addons() {
+                        println!("  {:28} {:?}{}", a.name, a.status, a.errors.iter().map(|e| format!("\n    {e}")).collect::<String>());
+                    }
+                }
+                None => println!("the store is not loaded"),
+            },
+            "slua" => match ui.and_then(|ui| ui.store.as_ref()) {
+                Some(store) => match store.runtime.eval("headless", rest) {
+                    Ok(values) => {
+                        let out: Vec<String> = values.iter().map(|v| format!("{v:?}")).collect();
+                        if !out.is_empty() {
+                            println!("{}", out.join(", "));
+                        }
+                    }
+                    Err(e) => println!("store Lua error: {e}"),
+                },
+                None => println!("the store is not loaded"),
             },
             "olua" => match ui.and_then(|ui| ui.options.as_ref()) {
                 Some(options) => match options.runtime.eval("headless", rest) {
@@ -1385,6 +1413,8 @@ struct IngameUi {
     /// The Options screen, which outlives the in-game UI's reloads, and whether it asked for one.
     options: Option<crate::options_ui::OptionsUi>,
     options_reload: bool,
+    /// The in-game store's environment, built with this one.
+    store: Option<crate::store_ui::StoreUi>,
     res: Rc<RefCell<UiResources>>,
     cvars: openstar_lua::ConsoleVariables,
     fs: Arc<FileSystem>,
@@ -1418,7 +1448,8 @@ fn load_ingame_ui(
     let tree = Rc::new(RefCell::new(WindowTree::new(crate::ingame_ui::INGAME_STRATA)));
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
-    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::new(crate::units::items(Some(fs))));
+    let items = Rc::new(crate::units::items(Some(fs)));
+    let sound = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");
     runtime.load_addons();
@@ -1427,8 +1458,18 @@ fn load_ingame_ui(
     if let Some(options) = &options {
         options.attach_world(Some(&runtime));
     }
+    let store = crate::store_ui::StoreUi::new(
+        fs,
+        Rc::clone(&res),
+        Rc::clone(&cvars),
+        Rc::clone(&units),
+        Rc::clone(&info),
+        items,
+        &mut |line| println!("{line}"),
+    );
     Some(IngameUi {
         runtime,
+        store,
         options,
         options_reload: false,
         res,
@@ -1454,7 +1495,8 @@ impl IngameUi {
     fn reload(self) -> Option<IngameUi> {
         println!("reloading the UI");
         self.close();
-        let IngameUi { runtime, fs, units, info, res, cvars, options, .. } = self;
+        let IngameUi { runtime, fs, units, info, res, cvars, options, store, .. } = self;
+        drop(store);
         drop(runtime);
         let ui = load_ingame_ui(&fs, units, info, res, cvars, options)?;
         ui.print_report(false);

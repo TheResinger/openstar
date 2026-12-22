@@ -300,6 +300,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut challenges = openstar_lua::challenge::ChallengeTables::default();
     let mut reward_rotations = openstar_lua::reward_rotation::RewardRotationTables::default();
     let mut crafting = None;
+    let mut reward_tracks = None;
     let mut datacubes = openstar_lua::datacube::DatacubeTables::default();
     let mut achievement_categories = Vec::new();
     let mut public_event_votes = HashMap::new();
@@ -366,6 +367,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 challenges = challenge_tables(fs, &text);
                 reward_rotations = reward_rotation_tables(fs, &text);
                 crafting = Some(crafting_tables(fs, &text));
+                reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
@@ -500,7 +502,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 names: reward_property_names,
                 ..fs.map(static_reward_tables).unwrap_or_default()
             })
-            .with_reward_track_tables(fs.map(reward_track_tables).unwrap_or_default())
+            .with_reward_track_tables(reward_tracks.or_else(|| fs.map(|fs| reward_track_tables(fs, &|_| String::new()))).unwrap_or_default())
             .with_reward_rotation_tables(reward_rotations)
             .with_challenge_tables(challenges)
             .with_crafting_tables(crafting.or_else(|| fs.map(|fs| crafting_tables(fs, &|_| String::new()))).unwrap_or_default())
@@ -2531,7 +2533,7 @@ fn primal_matrix(fs: &FileSystem) -> openstar_lua::primal_matrix::PrimalMatrixTa
     PrimalMatrixTables::new(nodes, rewards)
 }
 
-fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTrackTables {
+fn reward_track_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::reward_track::RewardTrackTables {
     let mut out = openstar_lua::reward_track::RewardTrackTables::default();
     if let Some(t) = table(fs, REWARD_TRACK) {
         let names = ["ID", "rewardTrackTypeEnum"];
@@ -2543,6 +2545,23 @@ fn reward_track_tables(fs: &FileSystem) -> openstar_lua::reward_track::RewardTra
                 let raw: Vec<u32> = costs.iter().map(|&c| t.u32(r, c)).collect();
                 out.add_track(t.u32(r, id), t.u32(r, kind), &raw);
             }
+        }
+        let names = [
+            "ID", "localizedTextId", "localizedTextIdSummary", "assetPathImage", "assetPathButtonImage",
+            "rewardTrackIdParent", "flags",
+        ];
+        if let Some([id, name, summary, image, button, parent, flags]) = columns(&t, REWARD_TRACK, names) {
+            let rows: Vec<_> = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, parent), t.u32(r, flags))).collect();
+            for r in 0..t.row_count {
+                let texts = openstar_lua::reward_track::RewardTrackTexts {
+                    name: text(t.u32(r, name)),
+                    summary: text(t.u32(r, summary)),
+                    image: t.str(r, image),
+                    button_image: t.str(r, button),
+                };
+                out.texts.insert(t.u32(r, id), texts);
+            }
+            out.link_parents(&rows);
         }
     }
     if let Some(t) = table(fs, REWARD_TRACK_REWARDS) {

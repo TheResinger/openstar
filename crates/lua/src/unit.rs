@@ -413,8 +413,10 @@ pub struct Units {
     pub(crate) trade: RefCell<Option<crate::trading::Trade>>,
     /// The store manager's flags (`storefront`).
     pub(crate) store: crate::storefront::StoreCell,
-    /// The store link `StorefrontLib.OpenLink` opened (`crate::storefront`), until the host takes it.
-    pub(crate) store_open: Cell<Option<i32>>,
+    /// The store's catalog header, from 0x0988 (`storefront`).
+    pub(crate) store_catalog: RefCell<openstar_wire::StoreCatalogHeader>,
+    /// The store's window, its requests and the events its environment gets (`store_ui`).
+    pub(crate) store_ui: crate::store_ui::StoreUi,
     /// The daily login counters (`daily_login`) and `DailyLoginReward.tbl`.
     pub(crate) daily_login: crate::daily_login::DailyLoginCell,
     pub(crate) daily_login_rewards: Vec<crate::daily_login::DailyLoginRewardRow>,
@@ -597,6 +599,10 @@ pub enum ClientRequest {
     RequestRewardUpdate(openstar_wire::RequestRewardRotationUpdate),
     /// 0x012B, from `GameLib.SetSharedChallengePreference` (`FUN_1407055b0`).
     PlayerPreference(openstar_wire::SetPlayerPreferenceOption),
+    /// 0x082D, as the store's environment is built and from its `StorefrontLib.RequestCatalog` (`FUN_1404eae10`).
+    StorefrontCatalog(openstar_wire::StorefrontCatalogRequest),
+    /// 0x082E, from the store's `StorefrontLib.RequestHistory` (`FUN_1404f1d50`).
+    StorefrontHistory(openstar_wire::StorefrontHistoryRequest),
     /// 0x0170, from `GameLib.SetIgnoreDuelRequests` (`FUN_140701290`).
     IgnoreDuels(openstar_wire::SetIgnoreDuelRequests),
     /// 0x015D, from `GameLib.RollOnLoot` / `PassOnLoot` (`FUN_1406ff680` / `FUN_1406ff820`).
@@ -980,7 +986,8 @@ impl Units {
             mail: RefCell::default(),
             trade: RefCell::new(None),
             store: Default::default(),
-            store_open: Cell::new(None),
+            store_ui: Default::default(),
+            store_catalog: Default::default(),
             daily_login: Cell::default(),
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),

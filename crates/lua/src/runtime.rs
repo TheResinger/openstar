@@ -766,13 +766,24 @@ impl LuaRuntime {
     /// event of a unit outside the player's group fires only while a `BuffContainerWindow` shows that unit.
     pub fn fire_unit_events(&self) -> usize {
         let Some(units) = self.units() else { return 0 };
+        self.fire_queued(units.drain_ui_events())
+    }
+
+    /// [`Self::fire_unit_events`] for the store's environment, with the events the client fires on its UI manager
+    /// ([`Units::drain_store_events`](crate::Units::drain_store_events)).
+    pub fn fire_store_events(&self) -> usize {
+        let Some(units) = self.units() else { return 0 };
+        self.fire_queued(units.drain_store_events())
+    }
+
+    fn fire_queued(&self, events: Vec<crate::ui_event::UiEvent>) -> usize {
         // The documents' ready callbacks come first: they register the handlers (ChatLog's `ChatJoin`).
         if let Err(e) = crate::window::run_doc_callbacks(&self.lua) {
             log::warn!("document callbacks: {e}");
         }
         let windows = crate::window::ui(&self.lua).ok();
         let mut fired = 0;
-        for e in units.drain_ui_events() {
+        for e in events {
             if let Some(unit) = e.buff_window_unit {
                 if !windows.as_ref().is_some_and(|w| w.shows_buffs_of(unit)) {
                     continue;

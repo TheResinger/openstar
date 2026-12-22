@@ -119,13 +119,14 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `resource_conversion`: The resource conversions of `ResourceConversion.tbl` / `ResourceConversionGroup.tbl` and `MatrixWindow:GetResourceConversions`.
 - `reward_property`: 0x092C's reward properties and their modifiers, the static per-tier ones from `RewardPropertyPremiumModifier.tbl`, `GameLib.GetOmnibitsBonusInfo`, `HasXPBonus` and `GetXpBonusData`.
 - `reward_rotation`: The reward rotations from 0x07CA and their grants from 0x07C7 / 0x07C8 / 0x07C9 / 0x07CB, `GameLib.GetRewardRotation` / `GetRewardRotations`, and `GameLib.RequestRewardUpdate` with its per-type send limit.
-- `reward_track`: The reward tracks from 0x07D3 / 0x07CD / 0x07D5, the active track per type, the track and reward templates, `RewardTrackLib.GetActiveRewardTracks` / `GetActiveRewardTrackByType` and the `Game.RewardTrack` object with `GetAllRewards`.
+- `reward_track`: The reward tracks from 0x07D3 / 0x07CD / 0x07D5, the active track per type, the track and reward templates, `RewardTrackLib.GetActiveRewardTracks` / `GetActiveRewardTrackByType` and the `Game.RewardTrack` object with `GetAllRewards`, its texts, sprites, parent and children.
 - `runecrafting`: The rune schematics, levels, sets and element masks with the runecrafting lists, filters and property ids, and the items' rune slots (layout and socketed runes from 0x056B / 0x056D, kept in `item`) with `GetItemsWithRuneSlots`, `GetValidRuneItems`, `GetEngravingInfo` and `InstallRuneIntoSlot`'s 0x085B.
 - `shortcut`: The mount and potion shortcuts.
 - `soldier_event`: The Soldier holdouts' statuses from 0x067B / 0x0679 / 0x067C / 0x0678 / 0x067A / 0x0680 / 0x0681, the active set behind a holdout mission's state and the `Game.SoldierEvent` object.
 - `sound`: The `Sound` library's play requests.
 - `spell_lib`: The `Spell` library and its enums.
-- `storefront`: The store-link check, the catalog-ready flag from 0x0987 / 0x0989 and the (empty) store banners in `StorefrontLib`.
+- `storefront`: The store-link check, the catalog's header and ready flag from 0x0987..0x098A and the (empty) store banners in `StorefrontLib`.
+- `store_ui`: The in-game store's own environment beside the in-game one: its state and requests (`StoreRequest`), which events reach it, its globals and its longer `StorefrontLib` and `AccountItemLib`, asking for the catalog (0x082D) and the purchase history (0x082E).
 - `target_marker`: `TargetMarker.tbl`, `GameLib.GetAvailableTargetMarkers`, `GetTargetMarkerIcon` and `ClearAllTargetMarkers` with its 0x0432 requests.
 - `taxi`: `TaxiNode.tbl` and `GameLib.GetRapidTransportDestinationsForWorld` with its prices, `GetTaxisForWorld` over the unlocked taxi nodes from 0x0188 / 0x0186 / 0x0187 and `GetNearestRapidTransportNodeForWorldLocation`.
 - `tooltip`: The `Tooltip` library's placeholder form natives.
