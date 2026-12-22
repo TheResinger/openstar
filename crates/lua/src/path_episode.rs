@@ -1009,7 +1009,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("GetSettlerResourceRegions", 0x140680ad0),
     ("ShowHintArrow", 0x140680f60),
     ("ShowPathChecklistHintArrow", 0x14067dca0),
-    ("GetSpell", 0x140680ec0),
 ];
 
 /// Appends to `t` one `{ tHexes = { Vector2, ... }, tIndicator = Vector3 }` per `WorldLocation2` ID with a row, in
@@ -1162,6 +1161,13 @@ impl UserData for LuaPathMission {
                 return Ok(Value::Nil);
             }
             Ok(Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(event))?))
+        });
+        // FUN_140680ec0: once the mission shows (state 2 or more), the spell of its 0x0176 shortcut (owner type 0,
+        // `FUN_1403ba420`) as a `Game.Spell`; nil without one.
+        m.add_function("GetSpell", |lua, this: Value| {
+            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(None) };
+            let spell = if s < 2 { 0 } else { u.context_spell(0, id) };
+            Ok((spell != 0).then_some(crate::buff::LuaSpell(spell)))
         });
         // FUN_14067c220: the record's complete flag (vtable `+0x38`), false without a record.
         m.add_function("IsComplete", |lua, this: Value| {

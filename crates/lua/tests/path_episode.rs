@@ -445,6 +445,37 @@ fn only_a_holdout_has_a_soldier_holdout() {
 }
 
 #[test]
+fn get_spell_is_the_mission_s_context_shortcut() {
+    use openstar_lua::openstar_wire::ContextSpellShortcut;
+    let (mut rt, units) = runtime();
+    rt.register(openstar_lua::GameLib::new(Rc::default())).unwrap();
+    player(&rt, &units);
+    // 36 is a scan checklist: hidden (state 1) until its state bit 0 is set.
+    snapshot(&units, 8, vec![record(33, false, 0), record(36, false, 0)]);
+    current(&units, 8);
+    let shortcut = |owner_type: u8, owner_id: u32, spell4_id: u32, add: bool| {
+        let m = ContextSpellShortcut { spell4_id, owner_type, owner_id, add };
+        units.apply(&AnyMessage::ContextSpellShortcut(m));
+    };
+    let spells = "require 'GameLib' local m = {} for _, x in ipairs(PlayerPathLib.GetCurrentEpisode():GetMissions()) do m[x:GetId()] = x end \
+                  local out = {} for _, id in ipairs({33, 35, 36}) do local s = m[id]:GetSpell() \
+                  local n = s and '?' or '-' \
+                  for _, spell in ipairs({4321, 4322, 4323}) do if s == GameLib.GetSpell(spell) then n = spell end end \
+                  out[#out + 1] = n end return table.concat(out, ' ')";
+    assert_eq!(eval(&rt, spells), ["String(\"- - -\")"]);
+    // A quest's shortcut with the same ID is not the mission's; 35 has no record.
+    shortcut(1, 33, 100, true);
+    shortcut(0, 33, 4321, true);
+    shortcut(0, 35, 4322, true);
+    shortcut(0, 36, 4323, true);
+    assert_eq!(eval(&rt, spells), ["String(\"4321 - -\")"]);
+    snapshot(&units, 8, vec![record(36, false, 1)]);
+    assert_eq!(eval(&rt, spells), ["String(\"- - 4323\")"]);
+    shortcut(0, 36, 4323, false);
+    assert_eq!(eval(&rt, spells), ["String(\"- - -\")"]);
+}
+
+#[test]
 fn map_regions_are_the_hexes_around_the_shown_locations() {
     use openstar_lua::path_episode::WorldLocation;
     use openstar_lua::{GameInfo, GameLib};

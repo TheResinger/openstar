@@ -904,7 +904,7 @@ impl Units {
     }
 
     /// The spell of the first shortcut the owner has (`FUN_1403ba420`), 0 for none.
-    fn context_spell(&self, owner_type: u8, owner_id: u32) -> u32 {
+    pub(crate) fn context_spell(&self, owner_type: u8, owner_id: u32) -> u32 {
         let log = self.quest_log.borrow();
         log.context_spells.iter().find(|s| s.owner_type == owner_type && s.owner_id == owner_id).map_or(0, |s| s.spell)
     }
