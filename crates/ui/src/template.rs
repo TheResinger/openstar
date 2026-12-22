@@ -12,7 +12,8 @@
 //!   ([`crate::resources::UiResources::template_margins`]).
 //! - `Adornment`s: sprites anchored to the window, drawn when the window has
 //!   the flags the adornment names.
-//! - `HScroll`'s `Thumb`, `DecButton` and `IncButton`: a SliderBar's skins.
+//! - `VScroll` and `HScroll`: the scroll bars' skins ([`crate::scroll`]); a
+//!   SliderBar starts with `HScroll`'s.
 //! - `BlankButton`, `CheckButton`, `RadioButton`: a button's skin when its
 //!   `Base` is empty.
 //!
@@ -20,8 +21,7 @@
 //! every file there to both loaders (FUN_1400e4e80), and
 //! `UI/SpriteDocs/CRB_WindowTemplates.xml` holds the `CRB_*` templates.
 //!
-//! **PROVISIONAL**: scroll-bar skins and the adornments' resize handles are
-//! not drawn or acted on.
+//! **PROVISIONAL**: the scroll bars' `ButtonSoundTemplate`s are not read.
 
 use std::collections::HashMap;
 
@@ -63,6 +63,18 @@ pub struct Adornment {
     pub resize_handle: Option<usize>,
 }
 
+/// A scroll bar's sprites, by the template's elements (FUN_14010b980).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScrollSkin {
+    /// `Internal` (`+0xe8` of the block): the track.
+    pub track: Option<String>,
+    /// `DecButton` (`+0x10`), `IncButton` (`+0x58`) and `Thumb` (`+0xa0`). **PROVISIONAL**: only `Auto` is read, the
+    /// one attribute the stock templates use; `FUN_14010b160` also takes a sprite per state.
+    pub dec: Option<String>,
+    pub inc: Option<String>,
+    pub thumb: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowTemplate {
     pub name: String,
@@ -73,15 +85,10 @@ pub struct WindowTemplate {
     pub adornments: Vec<Adornment>,
     /// Left, top, right, bottom.
     pub margins: Option<[f32; 4]>,
-    /// `<VScroll><Thumb Auto=...>`: the scroll thumb button skin.
-    pub vscroll_thumb: Option<String>,
-    /// `<HScroll>`'s `Thumb`, `DecButton` and `IncButton` skins, which a
-    /// SliderBar starts with (FUN_140174660 copies the template's +0x238,
-    /// +0x1a8 and +0x1f0 buttons, inside the HScroll block the parser at
-    /// 0x14010c449 fills at +0x198; **PROVISIONAL** which of the three is which).
-    pub hscroll_thumb: Option<String>,
-    pub hscroll_dec: Option<String>,
-    pub hscroll_inc: Option<String>,
+    /// `<VScroll>` (`+0xa8`) and `<HScroll>` (`+0x198`). A SliderBar starts with
+    /// `HScroll`'s buttons (FUN_140174660 copies `+0x238`, `+0x1a8` and `+0x1f0`).
+    pub vscroll: ScrollSkin,
+    pub hscroll: ScrollSkin,
     /// `<BlankButton>`, `<CheckButton>`, `<RadioButton>` (template + 0x288,
     /// + 0x318, + 0x2d0): the skins of a button whose `Base` is empty.
     pub blank_button: Option<String>,
@@ -123,13 +130,17 @@ impl Templates {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             };
-            let skin = |bar: &str, button: &str| {
-                node.children()
-                    .find(|c| c.has_tag_name(bar))
-                    .and_then(|v| v.children().find(|c| c.has_tag_name(button)))
-                    .and_then(|t| t.attribute("Auto"))
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
+            let skin = |bar: &str| {
+                let Some(bar) = node.children().find(|c| c.has_tag_name(bar)) else { return ScrollSkin::default() };
+                let name = |v: Option<&str>| v.filter(|s| !s.is_empty()).map(str::to_owned);
+                let button =
+                    |tag: &str| name(bar.children().find(|c| c.has_tag_name(tag)).and_then(|t| t.attribute("Auto")));
+                ScrollSkin {
+                    track: name(bar.attribute("Internal")),
+                    dec: button("DecButton"),
+                    inc: button("IncButton"),
+                    thumb: button("Thumb"),
+                }
             };
             let sprite = |a: &str| node.attribute(a).filter(|s| !s.is_empty()).map(str::to_owned);
             self.map.insert(
@@ -145,10 +156,8 @@ impl Templates {
                         .map(|a| parse_adornment(&a))
                         .collect(),
                     margins,
-                    vscroll_thumb: skin("VScroll", "Thumb"),
-                    hscroll_thumb: skin("HScroll", "Thumb"),
-                    hscroll_dec: skin("HScroll", "DecButton"),
-                    hscroll_inc: skin("HScroll", "IncButton"),
+                    vscroll: skin("VScroll"),
+                    hscroll: skin("HScroll"),
                     blank_button: auto("BlankButton"),
                     check_button: auto("CheckButton"),
                     radio_button: auto("RadioButton"),
@@ -213,10 +222,12 @@ mod tests {
         let h = t.get("holo_inputbox").unwrap();
         assert_eq!(h.single_border_frame.as_deref(), Some("BK3:UI_BK3_Holo_Snippet"));
         assert_eq!(h.margins, Some([10.0, 9.0, 10.0, 8.0]));
-        assert_eq!(h.vscroll_thumb.as_deref(), Some("CRB_Basekit:kitBtn_ScrollHolo_VertBarSmall"));
-        assert_eq!(h.hscroll_thumb.as_deref(), Some("CRB_CharacterCreateSprites:btnCharC_ScrollkitScroller"));
-        assert_eq!(h.hscroll_dec.as_deref(), Some("BK3:btnHolo_Options_DragLeft"));
-        assert_eq!(h.hscroll_inc.as_deref(), Some("BK3:btnHolo_Options_DragRight"));
+        assert_eq!(h.vscroll.thumb.as_deref(), Some("CRB_Basekit:kitBtn_ScrollHolo_VertBarSmall"));
+        assert_eq!(h.vscroll.track.as_deref(), Some("BK3:UI_BK3_Holo_InsetSimple"));
+        assert_eq!((h.vscroll.dec.as_ref(), h.hscroll.track.as_ref()), (None, None));
+        assert_eq!(h.hscroll.thumb.as_deref(), Some("CRB_CharacterCreateSprites:btnCharC_ScrollkitScroller"));
+        assert_eq!(h.hscroll.dec.as_deref(), Some("BK3:btnHolo_Options_DragLeft"));
+        assert_eq!(h.hscroll.inc.as_deref(), Some("BK3:btnHolo_Options_DragRight"));
         assert_eq!(h.check_button.as_deref(), Some("Basekit3:btnHolo_Check"));
         assert_eq!(h.radio_button.as_deref(), Some("Basekit3:btnHolo_Radio_Big"));
         assert_eq!(h.blank_button.as_deref(), Some("Basekit3:btnHolo_Blue_Small"));

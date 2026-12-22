@@ -893,10 +893,25 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   (window flag bit 16 at `+0x290`) replaces that clip with its own rect
   (`FUN_1400d0a00`: renderer `+0x60` rather than `+0x68`'s intersection),
   but its children are still clipped to it. The Video page's `ScrollPanel`
-  is NoClip and clips its 1160-pixel control list to itself. The hit test
-  (`FUN_1400d0f30`) matches the drawing: a window has the mouse only when it
-  is inside its rect and its parent has the mouse, unless the window is
-  NoClip.
+  is NoClip and clips its 1160-pixel control list to itself. A window's own
+  text and its `RelativeToClient` children are also clipped to its client
+  rect (`FUN_1400cf460`). In the hit test (`FUN_1400d0f30`) a window has the
+  mouse only when it is inside its rect and the mouse is in its parent's
+  client rect, unless the window is NoClip.
+- **Scroll bars** (`openstar_ui::scroll`, which cites the client's functions).
+  A window with `VScroll` or `HScroll` draws its template's bar and gives it a
+  strip of its client rect, at the right (`VScrollLeftSide`: the left) and the
+  bottom, even with nothing to scroll: then the arrows are in their Disabled
+  state and there is no thumb. `AutoHideScroll` leaves such a bar undrawn but
+  keeps its strip. The bars take the mouse on `IgnoreMouse` windows too.
+  `Get(V|H)ScrollRange` is what the shown children need beyond the client's
+  size, measured from the window's corner, so a border's top margin counts;
+  `Set(V|H)ScrollPos` is kept within it, and a position does nothing without
+  the flag. `ArrangeChildrenTiles` scrolls to the top. An MLWindow that is at
+  its end stays there when its text changes, so one whose text first overflows
+  starts at its end. **PROVISIONAL**: we work the range out on every layout,
+  the client on some events. Not built: `Set(V|H)ScrollInfo` (no stock addon
+  calls them) and a BagWindow's own range.
 - **Attached windows.** `Button:AttachWindow(wnd)` (`FUN_140131e90`) only
   records the window (`+0x618`). Every write of the check state then calls
   `Show(bChecked)` on it, even when the state does not change: `SetCheck`
