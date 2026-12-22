@@ -307,6 +307,8 @@ pub struct Window {
     pub spinner: Option<crate::spinner::SpinnerData>,
     /// A `BagWindow`'s cells ([`crate::bag`]).
     pub bag: Option<crate::bag::BagData>,
+    /// An `ItemSlotWindow`'s equipped slot ([`crate::item_slot`]).
+    pub item_slot: Option<crate::item_slot::ItemSlotData>,
     /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
     pub zone_map: Option<crate::zone_map::ZoneMapData>,
     /// A `MatrixWindow`'s graph ([`crate::matrix`]).
@@ -425,6 +427,7 @@ impl Window {
             cash: None,
             grid: None,
             bag: None,
+            item_slot: None,
             zone_map: None,
             matrix: None,
             costume: None,
@@ -601,7 +604,7 @@ pub struct WindowTree {
     pub(crate) drag_actions: Vec<crate::drag::DragAction>,
     /// `QueryBeginDragDrop` was queued for the current left press.
     pub(crate) drag_query_sent: bool,
-    /// The button held on a bag's cell, and what the mouse did to bags' items ([`crate::bag`]).
+    /// The button held on a bag's cell or an item slot, and what the mouse did to their items ([`crate::bag`]).
     pub(crate) bag_pressed: Option<crate::bag::BagPress>,
     pub(crate) bag_actions: Vec<crate::bag::BagAction>,
     /// The tooltip showing ([`crate::tooltip`]).
@@ -1878,6 +1881,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             });
         }
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
+        "ItemSlotWindow" => w.item_slot = Some(crate::item_slot::ItemSlotData::from_node(node)),
         "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
         "MatrixWindow" => w.matrix = Some(Box::default()),
         "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),

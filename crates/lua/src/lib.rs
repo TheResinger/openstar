@@ -20,6 +20,7 @@ pub mod account_item;
 pub mod entitlement;
 pub mod confirm;
 mod bag_window;
+mod item_slot_window;
 mod costume_window;
 pub mod escape;
 pub mod targeting;

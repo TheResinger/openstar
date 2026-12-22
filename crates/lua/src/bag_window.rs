@@ -27,6 +27,7 @@ use crate::item::{
     active_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
     EQUIPPED_LOCATION, INVENTORY_LOCATION,
 };
+use crate::item_slot_window;
 use crate::item_tooltip::{auto_salvage, can_salvage};
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
@@ -58,17 +59,17 @@ pub(crate) struct BagState {
 }
 
 /// `(location << 8) + slot`, as the drags and natives carry it.
-fn packed(location: u16, slot: u32) -> i64 {
+pub(crate) fn packed(location: u16, slot: u32) -> i64 {
     i64::from(location) << 8 | i64::from(slot & 0xff)
 }
 
 /// A container and a slot in it.
-type Place = (u16, u32);
+pub(crate) type Place = (u16, u32);
 /// No place (`FUN_1403998e0`).
 const NOWHERE: Place = (300, u32::MAX);
 
 /// The place in a drag's or native's integer.
-fn unpacked(data: i64) -> Place {
+pub(crate) fn unpacked(data: i64) -> Place {
     ((data >> 8 & 0xff) as u16, (data & 0xff) as u32)
 }
 
@@ -252,7 +253,7 @@ fn merge_sort<T>(mut v: Vec<T>, after: &mut impl FnMut(&T, &T) -> bool) -> Vec<T
     out
 }
 
-/// Acts on what the mouse did to the bags' items. Returns the number of handler calls.
+/// Acts on what the mouse did to the bags' and the item slots' items. Returns the number of handler calls.
 pub(crate) fn run_actions(lua: &Lua) -> mlua::Result<usize> {
     let ui = ui(lua)?;
     let actions = ui.tree.borrow_mut().take_bag_actions();
@@ -261,7 +262,18 @@ pub(crate) fn run_actions(lua: &Lua) -> mlua::Result<usize> {
         let (BagAction::BeginDrag { window, slot }
         | BagAction::Click { window, slot, .. }
         | BagAction::Wheel { window, slot, .. }) = action;
-        let (Some(u), Some(loc)) = (units(lua), location(lua, window)) else { continue };
+        let Some(u) = units(lua) else { continue };
+        if item_slot_window::equipped_slot(lua, window).is_some() {
+            match (action, item_slot_window::item(lua, window)) {
+                (BagAction::BeginDrag { .. }, Some(i)) => item_slot_window::drag_item(lua, window, &i)?,
+                (BagAction::Click { button, modifiers, .. }, Some(i)) => {
+                    item_slot_window::click(lua, window, &u, &i, button, modifiers)?
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Some(loc) = location(lua, window) else { continue };
         let item = u.item_at(loc, slot);
         match (action, item) {
             (BagAction::BeginDrag { .. }, Some(i)) => drag_item(lua, window, &i, BAG_ITEM, i.stack_count.max(1), false)?,
@@ -385,10 +397,14 @@ fn wheel(lua: &Lua, window: WindowId, slot: u32, item: Option<&ItemInstance>, up
     Ok(0)
 }
 
-/// `FUN_1406d48c0`: what bag window `window` answers drag `d`; `None` for a window of another class.
+/// `FUN_1406d48c0`: what bag window `window` answers drag `d`, or an item slot window; `None` for a window of
+/// another class.
 /// **PROVISIONAL**: a shared realm bank takes any item, where the client refuses the soulbound ones, and
 /// `DDUseItemWithInventory` is taken on any item, for the server to refuse.
 pub(crate) fn query(lua: &Lua, window: WindowId, d: &DragDrop) -> Option<DragResult> {
+    if item_slot_window::equipped_slot(lua, window).is_some() {
+        return Some(item_slot_window::query(d));
+    }
     let loc = location(lua, window)?;
     let ui = ui(lua).ok()?;
     let slot = ui.tree.borrow().bag_cell(window).map(|c| c.slot);
@@ -408,8 +424,12 @@ pub(crate) fn query(lua: &Lua, window: WindowId, d: &DragDrop) -> Option<DragRes
     })
 }
 
-/// `FUN_1406d50f0`: drag `d` is dropped on bag window `window`.
+/// `FUN_1406d50f0`: drag `d` is dropped on bag window `window`, or on an item slot window.
 pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result<()> {
+    if let Some(slot) = item_slot_window::equipped_slot(lua, window) {
+        item_slot_window::drop_on(lua, slot, d);
+        return Ok(());
+    }
     let (Some(loc), Some(u)) = (location(lua, window), units(lua)) else { return Ok(()) };
     let Some(slot) = ui(lua)?.tree.borrow().bag_cell(window).map(|c| c.slot) else { return Ok(()) };
     let to = (loc, slot);
@@ -458,7 +478,7 @@ pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result
 ///
 /// **PROVISIONAL**: of the client's checks (`FUN_1403ad100`) these are made: the places differ, the slot exists, no
 /// gear changes in combat, and the gear fits its slot and can be used; the rest is left to the server.
-fn move_item(lua: &Lua, u: &Units, from: Place, to: Place) -> bool {
+pub(crate) fn move_item(lua: &Lua, u: &Units, from: Place, to: Place) -> bool {
     let d = data(lua);
     let Some(item) = u.item_at(from.0, from.1).filter(|_| from != to) else { return false };
     let on = u.item_at(to.0, to.1);
@@ -503,7 +523,7 @@ fn send_move(u: &Units, from: Place, to: Place) {
 
 /// `FUN_140399de0` with no place given: where the item goes. Worn items go to the first empty inventory slot, bags
 /// to the first empty bag slot, gear to the first empty slot it fits, else the first it fits.
-fn equip_slot(lua: &Lua, u: &Units, item: &ItemInstance, def: &ItemDef) -> Option<Place> {
+pub(crate) fn equip_slot(lua: &Lua, u: &Units, item: &ItemInstance, def: &ItemDef) -> Option<Place> {
     let free = |location: u16, slot: u32| u.item_at(location, slot).is_none();
     if item.location == EQUIPPED_LOCATION {
         let slot = (0..active_slots(lua, INVENTORY_LOCATION)).find(|&s| free(INVENTORY_LOCATION, s))?;
@@ -636,8 +656,12 @@ pub(crate) fn add_bag_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetBagId", |lua, this, ()| Ok(location(lua, this.0)));
     // FUN_1406d6090 only lays the window out again.
     m.add_method("SetBagId", |_, _, _: Variadic<Value>| Ok(()));
-    // FUN_1406d6160: the item at a place packed as `GetInventoryId` gives it.
+    // FUN_1406d6160: the item at a place packed as `GetInventoryId` gives it. An ItemSlotWindow's (FUN_1406d9410)
+    // takes no argument: its slot's item.
     m.add_method("GetItem", |lua, this, args: Variadic<Value>| {
+        if let Some(i) = item_slot_window::item(lua, this.0) {
+            return Ok(Some(LuaItem::Instance(i.guid)));
+        }
         if location(lua, this.0).is_none() {
             return Ok(None);
         }
