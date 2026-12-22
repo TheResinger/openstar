@@ -60,8 +60,11 @@
 //! - A prerequisite with a condition `crate::prerequisite` does not build fails.
 //! - No player unit fails every row that needs the player (level, faction, race, class, prerequisite).
 //! - `FUN_140552550` (the accept checks the inactive-quest delivery check runs with mask `0xfffffdff`) is built for
-//!   the player (code 1), already active / completed (bit 0, code 2), `preq_level` (bit 1, code 3, without the
-//!   `preq_flags` OR) and the active-quest cap (bit 13, `GameFormula` 655, code 15); its other checks pass.
+//!   the player (code 1), already active / completed (bit 0, code 2), faction (bit 12, code 14), race and class (bits
+//!   2 and 3, codes 4 and 5), `preq_level` and `preq_quest0..02` with `preq_flags` (bits 1 and 6, codes 3 and 8), the
+//!   prerequisite (bit 10, code 12), the path (bit 11, code 13) and the active-quest cap (bit 13, `GameFormula` 655,
+//!   code 15); its other checks (episode unlock, exclusions, reputation, housing, the daily and contract pools and the
+//!   entitlement) pass.
 //! - The scan indexes (`FUN_14043add0`, flag-1 rows left out): `worldZoneId` (`DAT_140c7ccb0`, the zone hook walks
 //!   the zone and its parents), `minLevel` (`DAT_140c7ccd0`, the level hook looks up the new level),
 //!   `factionIdReputation` (`DAT_140c7ccf0`, the reputation hook in 0x01A5's `FUN_1403cae70`,
@@ -439,7 +442,7 @@ impl Units {
     /// `FUN_140552550(quest, mask)`: 0 when the player may take the quest, else the first failing check's code
     /// (module docs: only part is built).
     pub fn quest_accept_check(&self, quest: u32, mask: u32) -> u32 {
-        let Some((level, ..)) = self.player_traits() else { return 1 };
+        let Some((level, faction, race, class)) = self.player_traits() else { return 1 };
         let Some(row) = self.quest_data.quests.get(&quest).copied() else { return 1 };
         let state = self.quest_state(quest);
         // Bit 0 (FUN_140552490): already active, or completed and neither repeatable nor periodic.
@@ -448,9 +451,47 @@ impl Units {
         {
             return 2;
         }
-        // Bit 1: `preq_level`. PROVISIONAL: `preq_flags` 0x2 (level OR prerequisite quests) is not read.
-        if mask & 0x2 != 0 && level < row.min_level {
+        let gates = row.gates;
+        // Bit 12 (FUN_1405529c0): the player's faction.
+        let faction_ok = match gates.faction {
+            0 => faction == FACTION_EXILE,
+            1 => faction == FACTION_DOMINION,
+            _ => true,
+        };
+        if mask & 0x1000 != 0 && !faction_ok {
+            return 14;
+        }
+        // Bits 2 and 3: race and class.
+        if mask & 0x4 != 0 && gates.race != 0 && race != gates.race {
+            return 4;
+        }
+        if mask & 0x8 != 0 && gates.class != 0 && class != gates.class {
+            return 5;
+        }
+        // Bits 1 and 6 (FUN_140552a70): the level and the quests to have done first, all of them or any with
+        // `preq_flags` 0x1. With 0x2 either of the two checks is enough.
+        let mut needed = gates.quests.into_iter().filter(|&q| q != 0).peekable();
+        let done = |q: u32| matches!(self.quest_state(q), 2 | 3);
+        let quests_ok =
+            needed.peek().is_none() || if gates.flags & 0x1 != 0 { needed.any(done) } else { needed.all(done) };
+        let level_ok = level >= row.min_level;
+        let either = gates.flags & 0x2 != 0 && (level_ok || quests_ok);
+        if mask & 0x2 != 0 && !level_ok && !either {
             return 3;
+        }
+        if mask & 0x40 != 0 && !quests_ok && !either {
+            return 8;
+        }
+        // Bit 10: `Prerequisite.tbl`. PROVISIONAL: a condition the checker here cannot evaluate passes.
+        if mask & 0x400 != 0 && gates.prerequisite != 0 {
+            let met = self.player().and_then(|p| self.check_prerequisite(p, gates.prerequisite));
+            if met == Some(false) {
+                return 12;
+            }
+        }
+        // Bit 11: the player's active path. PROVISIONAL: passes while the paths have not arrived.
+        if mask & 0x800 != 0 && gates.path < 4 && self.paths.borrow().as_ref().is_some_and(|p| p.active != gates.path) {
+            return 13;
         }
         // Bit 13: the non-contract cap (GameFormula 655).
         if mask & 0x2000 != 0 && row.flags & QUEST_CONTRACT == 0 {

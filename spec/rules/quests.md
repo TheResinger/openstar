@@ -280,6 +280,21 @@ Callers mask out specific bits when appropriate: e.g. `Quest:GetContactInfo` (`F
 Either takes the first creature whose `Creature2.factionId` the player's faction object (`unit + 0x118`, vtable `+0x30`,
 `FUN_140787830`) is not hostile to. Quest 3480 (`flags` 0x4, giver 11061) shows Commander Durek while Mentioned (5).
 
+### 1.4 The Content Finder's Suggested Quest (`FUN_140764a20`) `[code]`
+
+`ContentFinderLib.GetSuggestedContent` (`FUN_140765b00`) returns `tQuestInfo` for one episode, which the Welcome window
+shows as "Quest Hub". `FUN_140764640` looks at the episodes on the episode manager's (`DAT_140c665d8`) state lists `+0x38`,
+`+0x58` and `+0x68`, and keeps one when:
+
+- its level (vtable `+0x18`) is within `GameFormula` `0x4cc` `dataint0` (`2`, also the fallback) of the player's;
+- its hub for the player's faction (vtable `+0x80`) has a `WorldLocation2` row;
+- it has a quest with `questContentFinderTypeEnum` (`+0x1b8`) `0`, in state 0, 1 or 5, with `reqLevel` at most the
+  player's level plus that margin, and `FUN_140552550(quest, 0xffffddfc) == 0` (all checks but bits 0, 1, 9 and 13).
+
+The candidates are sorted by `FUN_140766060` and the first is taken. **PROVISIONAL**: the order is the distance from the
+player to the hub. For a level 3 Exile at (4100, -666, -5166) in Northern Wilds that gives episode 314's hub 22, "Crash
+Site", which the unmodified client shows there.
+
 ### 1.4 Quest Wire Message Summary `[code]`
 
 | Opcode | Dir | Name | Role in Quest Lifecycle |

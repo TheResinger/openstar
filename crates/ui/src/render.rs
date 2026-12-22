@@ -460,8 +460,8 @@ fn draw_sprite_at(
             (x, y, f.texture.clone(), f.start_color)
         }
         None => {
-            let Some(f) = sprite.frame_at(t) else { return };
-            (f.x, f.y, f.texture.clone(), f.start_color)
+            let Some((f, progress)) = sprite.frame_progress(t) else { return };
+            (f.x, f.y, f.texture.clone(), f.color_at(progress))
         }
     };
     let c = tint.tint(frame_color);

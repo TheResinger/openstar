@@ -93,8 +93,39 @@ pub struct QuestRow {
     pub xp_override: u32,
     /// `questShareEnum` (`+0x128`): 0 when the quest cannot be shared.
     pub share: u32,
-    /// `subMissionPathType` (`+0x12c`): `QuestTrackedChanged`'s third argument is whether it is below 4.
-    pub sub_mission_path_type: u32,
+    /// What the player must be or have done to take it.
+    pub gates: QuestGates,
+    /// `questContentFinderTypeEnum` (`+0x1b8`): the content finder suggests only quests with 0.
+    pub content_finder_type: u32,
+    /// `groupSize` (`+0x1bc`).
+    pub group_size: u32,
+}
+
+/// The `Quest2.tbl` columns `FUN_140552550`'s checks read ([`Units::quest_accept_check`], `quests.md` §1.3). The
+/// default gates nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestGates {
+    /// `preq_flags` (`+0x1c`): 0x1 any of the quests is enough, 0x2 the level or the quests are enough.
+    pub flags: u32,
+    /// `preq_quest0..02` (`+0x20..+0x28`), 0 for none.
+    pub quests: [u32; 3],
+    /// `preq_race` (`+0x2c`), 0 for any.
+    pub race: u32,
+    /// `questPlayerFactionEnum` (`+0x34`): 0 Exile, 1 Dominion, 2 both.
+    pub faction: u32,
+    /// `preq_class` (`+0xa8`), 0 for any.
+    pub class: u32,
+    /// `prerequisiteId` (`+0x124`), 0 for none.
+    pub prerequisite: u32,
+    /// `subMissionPathType` (`+0x12c`): the path it needs, 4 and up for any. `QuestTrackedChanged`'s third argument
+    /// is whether it is below 4.
+    pub path: u32,
+}
+
+impl Default for QuestGates {
+    fn default() -> Self {
+        QuestGates { flags: 0, quests: [0; 3], race: 0, faction: 2, class: 0, prerequisite: 0, path: u32::MAX }
+    }
 }
 
 /// A `Quest2Reward.tbl` row (the quest's reward list, `quest + 0x50`).
@@ -1012,7 +1043,7 @@ impl Units {
             tracked,
         }));
         if let Some(row) = self.quest_data.quests.get(&quest) {
-            let from_path = row.sub_mission_path_type < 4;
+            let from_path = row.gates.path < 4;
             self.fire("QuestTrackedChanged", vec![EventArg::Quest(quest), EventArg::Bool(tracked), EventArg::Bool(from_path)]);
         }
     }
@@ -1294,7 +1325,7 @@ impl Units {
 
     /// Episode vtable `+0x80` (`0x140787ce0`) for the player's faction: `questHubIdDominion` for 166,
     /// `questHubIdExile` for 167, 0 for any other.
-    fn episode_hub(&self, episode: u32) -> u32 {
+    pub(crate) fn episode_hub(&self, episode: u32) -> u32 {
         let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
         let (exile, dominion) = self.quest_data.episode_hubs.get(&episode).copied().unwrap_or_default();
         match faction {
@@ -1343,6 +1374,18 @@ impl Units {
             }));
         }
         out
+    }
+
+    /// The episodes the content finder walks (`FUN_140764a20`): the state lists `mgr + 0x38`, `+0x58` and `+0x68`.
+    pub(crate) fn suggestable_episodes(&self) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        [2, 1, 0].iter().flat_map(|&s: &usize| log.state_lists[s].iter().copied()).collect()
+    }
+
+    /// The episode's quests, in its order.
+    pub(crate) fn quests_of_episode(&self, episode: u32) -> Vec<u32> {
+        let log = self.quest_log.borrow();
+        log.episode_quests.get(&episode).map(|l| l.iter().map(|q| q.quest).collect()).unwrap_or_default()
     }
 
     /// The categories with a known episode (`FUN_1405a94b0`), by ID.
@@ -1606,9 +1649,13 @@ impl UserData for LuaQuestHub {
             t.set("z", p[2])?;
             Ok(Some(t))
         });
-        // FUN_140741b30 reads a zone through `FUN_140448be0` (`DAT_140c658f8`), not the hub's location; not traced.
-        m.add_function("GetSubZoneId", |_, _: MultiValue| -> mlua::Result<()> {
-            Err(mlua::Error::runtime("QuestHub:GetSubZoneId is not implemented (client FUN_140741b30)"))
+        // FUN_140741b30: a map zone from the map zone search (`FUN_140448be0`, `DAT_140c658f8`). `SuggestedContent.lua`
+        // and `MatchMaker.lua` pass it to `GameLib.SetNavPoint` as its map zone id. **PROVISIONAL**: that the search
+        // runs at the hub's location, in its world and zone, and 0 when it finds none.
+        m.add_function("GetSubZoneId", |lua, this: Value| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let Some(hub) = hub_of(&this).and_then(|h| u.quest_data.hubs.get(&h)) else { return Ok(None) };
+            Ok(Some(u.location_map_zone(hub.location)))
         });
     }
 }

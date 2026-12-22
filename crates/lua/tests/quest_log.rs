@@ -853,7 +853,7 @@ fn the_highlight_and_the_tracked_flag() {
     use openstar_lua::unit::ClientRequest;
     use openstar_lua::{GameInfo, GameLib, LuaQuest, QuestLib};
     let mut d = data();
-    d.quests.get_mut(&102).unwrap().sub_mission_path_type = 4;
+    d.quests.get_mut(&100).unwrap().gates.path = 0;
     let (mut rt, units) = runtime_with(d);
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = "Aurin".into();

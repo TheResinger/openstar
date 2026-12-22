@@ -61,6 +61,16 @@ pub struct Frame {
     pub end_color: Color,
 }
 
+impl Frame {
+    /// The frame's colour at a progress of 0 to 1: `(end - start) * progress + start` per channel, which the client
+    /// multiplies the tint by (`FUN_140100010`, frame `+0x58` and `+0x5c`).
+    pub fn color_at(&self, progress: f32) -> Color {
+        let (a, b) = (self.start_color, self.end_color);
+        let mix = |a: f32, b: f32| (b - a) * progress + a;
+        Color::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
+    }
+}
+
 /// How an AutoButton's states are laid out in its texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ButtonLayout {
@@ -107,21 +117,25 @@ impl Sprite {
 
     /// The frame shown `t` seconds after the animation started.
     pub fn frame_at(&self, t: f32) -> Option<&Frame> {
-        if self.frames.len() <= 1 {
-            return self.frames.first();
-        }
+        self.frame_progress(t).map(|(f, _)| f)
+    }
+
+    /// The frame shown `t` seconds after the animation started and how far through it that is, 0 to 1
+    /// (`FUN_140101260`, called by `FUN_1401039e0`). **PROVISIONAL**: a sprite that does not loop holds the end of its
+    /// last frame; `FUN_140101260` itself is not read.
+    pub fn frame_progress(&self, t: f32) -> Option<(&Frame, f32)> {
         let len = self.cycle_length();
         if len <= 0.0 {
-            return self.frames.first();
+            return self.frames.first().map(|f| (f, 0.0));
         }
-        let mut t = if self.cycle { t.rem_euclid(len) } else { t.min(len - 1e-4) };
-        for f in &self.frames {
+        let mut t = if self.cycle { t.rem_euclid(len) } else { t.max(0.0) };
+        for f in self.frames.iter().filter(|f| f.duration > 0.0) {
             if t < f.duration {
-                return Some(f);
+                return Some((f, t / f.duration));
             }
             t -= f.duration;
         }
-        self.frames.last()
+        self.frames.last().map(|f| (f, 1.0))
     }
 
     /// The source cell for an AutoButton state: frame 0 offset by the state's
@@ -723,5 +737,39 @@ mod tests {
         assert_eq!(&*s.frame_at(0.2).unwrap().texture, "a.tex");
         assert_eq!(&*s.frame_at(0.7).unwrap().texture, "b.tex");
         assert_eq!(&*s.frame_at(1.2).unwrap().texture, "a.tex");
+    }
+
+    #[test]
+    fn a_frame_fades_from_its_start_to_its_end_colour() {
+        let colors = ColorTable::new();
+        let mut lib = SpriteLibrary::new();
+        // The daily reward's burst: a quick fade in, a slow fade out, played once.
+        let frame = |start: &str, end: &str, time: &str| {
+            format!(
+                r#"<Frame Texture="a.tga" x0="0" x1="0" x2="8" x3="8" x4="8" x5="8" y0="0" y1="0" y2="8" y3="8" y4="8"
+                   y5="8" StartColor="{start}" EndColor="{end}" Duration="{time}"/>"#
+            )
+        };
+        let burst = frame("00ffffff", "ffffffff", "0.5") + &frame("ffffffff", "00ffffff", "2.0");
+        let glow = frame("00ffffff", "ffffffff", "1.0");
+        let sheet = format!(
+            r#"<Sprites><Sprite Name="Burst" Cycle="0">{burst}</Sprite><Sprite Name="Glow" Cycle="1">{glow}</Sprite></Sprites>"#
+        );
+        lib.load_sheet("Anim", &sheet, &colors).unwrap();
+        let alpha = |name: &str, t: f32| {
+            let sprite = lib.get(name).unwrap();
+            let (f, progress) = sprite.frame_progress(t).unwrap();
+            f.color_at(progress).a
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} is not {b}");
+        near(alpha("Anim:Burst", 0.0), 0.0);
+        near(alpha("Anim:Burst", 0.25), 0.5);
+        near(alpha("Anim:Burst", 0.5), 1.0);
+        near(alpha("Anim:Burst", 1.5), 0.5);
+        // Done: it stays at the end of its last frame.
+        near(alpha("Anim:Burst", 60.0), 0.0);
+        // A single frame fades too, and starts over when it loops.
+        near(alpha("Anim:Glow", 0.25), 0.25);
+        near(alpha("Anim:Glow", 1.25), 0.25);
     }
 }
