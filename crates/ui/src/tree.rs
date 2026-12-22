@@ -88,6 +88,7 @@ pub struct ButtonData {
     pub checkbox_right: bool,
     /// Normal, Pressed, Flyby, PressedFlyby, Disabled.
     pub text_colors: [Option<Color>; 5],
+    /// `ButtonTextXMargin` (5 when absent) and `ButtonTextYMargin`: the label's inset on each side.
     pub text_margin: (f32, f32),
     pub process_right_click: bool,
     /// `AttachWindow`'s window (button + 0x618, FUN_140131e90), shown and
@@ -95,6 +96,9 @@ pub struct ButtonData {
     /// back as the check state by [`WindowTree::is_checked`].
     pub attached: Option<WindowId>,
 }
+
+/// An edit box's prompt with no `PromptColor`.
+const PROMPT_COLOR: Color = Color::rgba(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0);
 
 #[derive(Debug, Clone, Default)]
 pub struct EditData {
@@ -107,7 +111,8 @@ pub struct EditData {
     pub password: bool,
     pub max_len: Option<usize>,
     pub prompt: String,
-    pub prompt_color: Option<Color>,
+    /// `PromptColor`, `ff808080` when absent (`spec/rules/ui-controls.md` §3).
+    pub prompt_color: Color,
     pub prompt_font: String,
     pub read_only: bool,
     pub multi_line: bool,
@@ -261,6 +266,9 @@ pub struct Window {
     pub tabs: Option<crate::tab::TabData>,
     /// MLWindow content.
     pub ml: Option<Vec<Paragraph>>,
+    /// The content is a document from `SetAML` or `SetDoc`: what names no colour is white, not `TextColor`
+    /// (`spec/rules/ui-controls.md` §5).
+    pub ml_document: bool,
     pub ml_source: String,
     pub progress: Option<ProgressData>,
     /// CashWindow state.
@@ -369,6 +377,7 @@ impl Window {
             edit: None,
             tabs: None,
             ml: None,
+            ml_document: false,
             ml_source: String::new(),
             progress: None,
             cash: None,
@@ -1751,7 +1760,10 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                     tc("PressedFlybyTextColor"),
                     tc("DisabledTextColor"),
                 ],
-                text_margin: (num("ButtonTextXMargin"), num("ButtonTextYMargin")),
+                text_margin: (
+                    a("ButtonTextXMargin").and_then(|v| v.trim().parse().ok()).unwrap_or(5.0),
+                    num("ButtonTextYMargin"),
+                ),
                 process_right_click: flag("ProcessRightClick"),
                 attached: None,
             });
@@ -1768,7 +1780,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
                     .map(str::to_owned)
                     .or_else(|| a("Prompt").map(str::to_owned))
                     .unwrap_or_default(),
-                prompt_color: color("PromptColor"),
+                prompt_color: color("PromptColor").unwrap_or(PROMPT_COLOR),
                 prompt_font: a("PromptFont").unwrap_or("").to_owned(),
                 read_only: flag("ReadOnly"),
                 multi_line: flag("MultiLine"),

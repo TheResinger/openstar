@@ -468,6 +468,7 @@ fn set_text(w: &mut Window, text: String) {
         e.anchor = n;
     }
     if w.ml.is_some() {
+        w.ml_document = false;
         // An MLWindow's SetText takes markup too: CharacterSelect.lua:306
         // builds the realm label as `<P Align="Center"><T ...>` and passes it
         // to `RealmLabel:SetText` (RealmLabel is an MLWindow).
@@ -2784,7 +2785,7 @@ fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetPromptColor", |lua, this, c: Value| {
         let c = color_arg(lua, &c);
         write(lua, this.0, |w| {
-            if let Some(e) = &mut w.edit {
+            if let (Some(e), Some(c)) = (&mut w.edit, c) {
                 e.prompt_color = c;
             }
         })
@@ -2821,6 +2822,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let s = s.unwrap_or_default();
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&s));
+            w.ml_document = true;
             w.text = aml::plain_text(&s);
             w.ml_source = s;
         })
@@ -2836,6 +2838,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         };
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&text));
+            w.ml_document = true;
             w.text = aml::plain_text(&text);
             w.ml_source = text;
         })

@@ -952,6 +952,11 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   Sound page's "Mute All" box).
 - **MLWindow `SetText`** parses markup: CharacterSelect.lua:306 passes
   `<P Align="Center"><T ...>` to `RealmLabel:SetText`.
+- **Text colours** (`spec/rules/ui-controls.md`). A button's label has its
+  state's `*TextColor`, but the window's `TextColor` with `DrawAsCheckbox`; it
+  is inset by `ButtonTextXMargin`, 5 when absent. An edit box's prompt without
+  a `PromptColor` is `ff808080`. An MLWindow's `SetAML` text that names no
+  colour is white; its `SetText` text has the window's `TextColor`.
 - **Grids** (`openstar_ui::grid`). Loaded as FUN_140163d90 reads the form:
   the class flags MultiColumn, HeaderRow, VariableHeight, SelectWholeRow,
   MultiSelect, FocusOnMouseOver, AutoSizeX, AutoSizeY and FocusOnClick
@@ -963,14 +968,15 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   above the rows and scrolls only sideways. The rows are clipped below it.
   With SelectWholeRow one skin spans the row; otherwise each cell draws its
   own. The state is Disabled for a disabled row; otherwise it comes from
-  selected and focus: Pressed, Flyby or PressedFlyby. A cell's image is
+  selected and focus: Pressed, Flyby or PressedFlyby. A cell's text has the
+  grid's `Text*Color` for the state, and only the header its column's
+  `TextColor`. A cell's image is
   fitted at its left, and its text follows after `ImageTextSpacing`. The
   only column, or the first one without MultiColumn, spans the client area.
   The "focus" cell is set by a click. A mouse move over a cell sets it only
   with FocusOnMouseOver, and a move over no cell clears it. **PROVISIONAL**:
   - the default row and header heights;
   - the colours without a `CellBGBase`;
-  - a cell's own text colour, taken as its column's `TextColor`;
   - the hit test (FUN_140161cd0 not read).
   Not built: sorting, the header's sort arrows, `MultiSelect` clicks, cell
   docs, and `AutoSize*`.
