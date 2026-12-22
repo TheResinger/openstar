@@ -9,8 +9,7 @@
 //!
 //! Not modelled (**PROVISIONAL**): `cmbtlog.disableOtherPlayers` (world + 0x7ba4, off by default, and its unit +
 //! 0xd50 test); unit owners (unit + 0x2b0), so `unitCasterOwner` / `unitTargetOwner` are never set and a pet counts
-//! as involved only through its own kind; `strTriggerCapCategory` (`CCStateDiminishingReturns`); kind 30, whose
-//! emitter fires `ChannelUpdate_Loot` with a loot record; `floattext.disableOtherPlayers` (off by default).
+//! as involved only through its own kind; `strTriggerCapCategory` (`CCStateDiminishingReturns`); `floattext.disableOtherPlayers` (off by default).
 
 use openstar_rules::unit::kind;
 use openstar_wire::{
@@ -250,7 +249,9 @@ impl Units {
                 vec![("nAmount", EventArg::Float(b.amount.into()))],
             ),
             B::ItemDestroyed(b) => {
-                log::debug!("CombatLog kind 30 (item {} destroyed): ChannelUpdate_Loot is not modelled", b.item_id)
+                if self.log_gate(30, b.unit_id) && self.player_kind(b.unit_id) {
+                    self.tell_item_destroyed(b.item_id);
+                }
             }
             B::ActionSetChanged(b) => self.log_unit(31, "CombatLogLAS", b.unit_id, Vec::new()),
             B::BuildSwitch(b) => {

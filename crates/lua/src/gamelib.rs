@@ -180,6 +180,13 @@ impl ApiModule for GameLib {
 
         // 0x1406f6560: nil without a player unit.
         t.set("GetPlayerUnit", lua.create_function(|lua, ()| unit_value(lua, units(lua).and_then(|u| player(&u))))?)?;
+        // 0x1406f8cc0: `world + 0x6720`, the unit the Interact key acts on (`crate::interaction`).
+        t.set(
+            "GetInteractiveUnit",
+            lua.create_function(|lua, ()| {
+                unit_value(lua, units(lua).map(|u| u.interact_target()).filter(|&unit| unit != 0))
+            })?,
+        )?;
         // 0x1406f6700: `world + 0x6490`, the corpse or ghost while dead.
         t.set(
             "GetControlledUnit",

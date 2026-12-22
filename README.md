@@ -116,16 +116,18 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 ## Not done yet
 
-- **Interacting with the world.** Clicking a unit only targets it: talking to
-  NPCs, opening objects, using vendors and looting from the world are not built. Nor are
-  mounting, sitting, dodging and dashing
+- **Interacting with the world**, in part. A click or the Interact key talks to
+  NPCs, opens their windows, buys, sells and repairs at vendors, uses objects
+  and asks for loot, but only from close by: the character does not walk to a
+  unit out of reach, and none of it is checked against a live server yet. Settler and Soldier
+  builds, mounting, sitting, dodging and dashing are not built
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
 - **In-game UI.** Much of the state behind the addons only fills in as the
   server sends it, and some natives are partial. The minimap has no map yet,
   the store lists no offers, chat bubbles are not drawn, and some events the
   addons wait for are never fired.
 - **Character create, delete and rename**, and realm selection.
-- **Most gameplay requests.** 163 of the 386 client→server messages are
+- **Most gameplay requests.** 181 of the 386 client→server messages are
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** Voices, reverb and underwater ambience.
@@ -134,9 +136,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - water;
   - terrain normal maps;
   - low-detail distant terrain and fog;
-  - shadows, ground clutter and weather;
+  - shadows and ground clutter; wind, light and fog on the weather's particles;
   - the sky at the server's time of day (it stays at 06:00);
-  - outlines around the unit under the mouse;
   - swimming;
   - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open

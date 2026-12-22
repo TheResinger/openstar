@@ -172,6 +172,12 @@ commands:
   approach [<m>]        walk to within <m> metres (default 3) of our target
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
+  interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
+                        ...); list what the units nearby offer; end the open interaction
+  vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
+                        (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
+  loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
+                        rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
@@ -857,6 +863,54 @@ impl Session {
                     None => println!("no target, or its position is unknown; see `target`"),
                 }
             }
+            "interact" => match rest {
+                "" => {
+                    println!("interact target: {}", self.fmt_target(self.units.interact_target()));
+                    self.units.interact(true);
+                    self.print_interaction();
+                }
+                "list" => self.print_activations(),
+                "end" => {
+                    let (unit, _) = self.units.interaction();
+                    if unit != 0 {
+                        self.units.end_interaction();
+                    }
+                    self.print_interaction();
+                }
+                s => match parse_unit_id(s) {
+                    Some(id) => {
+                        let row = self.units.primary_activation(id);
+                        let done = self.units.act_on(id);
+                        println!("{} {:?}: {}", row.id, row.name, if done { "done" } else { "refused" });
+                        self.print_interaction();
+                    }
+                    None => println!("usage: interact [<id>|list|end]"),
+                },
+            },
+            "vendor" => {
+                let n = |i: usize| args.get(i).and_then(|a| a.parse::<u32>().ok());
+                match (args.first().copied(), n(1), n(2)) {
+                    (None, ..) => self.print_vendor(),
+                    (Some("buy"), Some(id), count) => self.units.buy_from_vendor(id, count.unwrap_or(1)),
+                    (Some("sell"), Some(location), Some(slot)) => {
+                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1));
+                    }
+                    (Some("junk"), ..) => self.units.sell_junk(),
+                    (Some("back"), Some(id), _) => self.units.buy_back(id),
+                    _ => println!("usage: vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]"),
+                }
+            }
+            "loot" => match (args.first().copied(), args.get(1).and_then(|a| parse_unit_id(a))) {
+                (None, _) => self.print_loot(),
+                (Some("vacuum"), _) if !self.units.vacuum_loot() => println!("no loot to vacuum"),
+                (Some("vacuum"), _) => {}
+                (Some("take"), Some(id)) => {
+                    if !self.units.request_loot(id, args.get(2) == Some(&"yes")) {
+                        println!("no drop {id}");
+                    }
+                }
+                _ => println!("usage: loot [take <id> [yes]|vacuum]"),
+            },
             "bar" => match args.first().and_then(|a| a.parse::<u8>().ok()).filter(|&s| s < 48) {
                 Some(slot) => {
                     let bar = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars);
@@ -1184,6 +1238,61 @@ impl Session {
             .collect();
         near.sort_by(|a, b| a.1.total_cmp(&b.1));
         near
+    }
+
+    /// The open vendor's stock, and what can be bought back.
+    fn print_vendor(&self) {
+        let Some(vendor) = self.units.open_vendor() else {
+            println!("no vendor is open; see `interact`");
+            return;
+        };
+        let stock = self.units.vendor_stock(vendor);
+        println!("{}: buys x{}, sells x{}", self.fmt_target(vendor), stock.buy_multiplier, stock.sell_multiplier);
+        for i in &stock.items {
+            let costs: Vec<String> = i.costs.iter().filter(|c| c.kind != 0).map(|c| format!("{c:?}")).collect();
+            println!(
+                "  {}: type {} id {} group {} stock {} {}",
+                i.index, i.item_type, i.item_id, i.group_id, i.stock_count, costs.join(" ")
+            );
+        }
+        for b in self.units.buyback() {
+            println!("  back {}: item {} x{} for {}", b.buyback_id, b.item_id, b.quantity, b.price1_amount);
+        }
+    }
+
+    /// The drops the server told of.
+    fn print_loot(&self) {
+        println!("can vacuum: {}", self.units.can_vacuum());
+        for (id, d, rolled) in self.units.loot_drops() {
+            let state = match (rolled, d.can_loot) {
+                (true, _) => "being rolled for",
+                (false, true) => "free to take",
+                (false, false) => "not ours",
+            };
+            println!("  {id}: type {} id {} x{} from {}, {state}", d.kind, d.static_id, d.count, self.fmt_target(d.owner));
+        }
+    }
+
+    /// The player's open interaction.
+    fn print_interaction(&self) {
+        match self.units.interaction() {
+            (0, _) => println!("no interaction"),
+            (unit, kind) => println!("interaction {kind:#04x} with {}", self.fmt_target(unit)),
+        }
+    }
+
+    /// The units that offer something, nearest first, with their activation rows.
+    fn print_activations(&self) {
+        let mut near: Vec<_> = self.positions.iter().map(|(&id, &at)| (id, dist(at, self.position))).collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (id, distance) in near {
+            let rows = self.units.activation_rows(id);
+            if rows.is_empty() {
+                continue;
+            }
+            let rows: Vec<String> = rows.iter().map(|r| format!("{} {}", r.id, r.name)).collect();
+            println!("  {distance:6.1} m  {}: {}", self.fmt_target(id), rows.join(", "));
+        }
     }
 
     /// `units near`: the nearest units with health.

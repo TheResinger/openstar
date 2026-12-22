@@ -12,7 +12,7 @@
 //! ItemDurability and 0x0569 ItemMove, with each item's rune layout and socketed runes from 0x056B ItemInstanceData
 //! and 0x056D ItemSlotValues ([`RuneLayout`], [`ItemLevels`]; read by `runecrafting`).
 //!
-//! Not here: prices (`GetBuyPrice`, `GetSellPrice`), item power (`GetItemPower`, curve `FUN_14040f660`), the rune
+//! Not here: item power (`GetItemPower`, curve `FUN_14040f660`), the rune
 //! getters of `Game.ItemData`, imbuements and the other ~40 methods, and template items (`Item2.flags & 0x4000`, whose
 //! data comes from a per-character row picked through `GameFormula` 0x4be): those use their own row (PROVISIONAL).
 //! `GetDetailedInfo`, `GetRuneSlots` and the other getters item tooltips use are in [`crate::item_tooltip`].
@@ -26,6 +26,7 @@ use openstar_wire::{AnyMessage, ItemRecord};
 use openstar_rules::item::StatProperty;
 
 use crate::module::ApiModule;
+use crate::money::{currency_type, Money};
 use crate::ui_event::EventArg;
 use crate::ui_throttle::Throttled;
 use crate::unit::{units, Units};
@@ -140,6 +141,8 @@ pub struct Item2Row {
     pub buy_currency: [u32; 2],
     /// `currencyAmount0` / `currencyAmount1`.
     pub buy_amount: [u32; 2],
+    /// `buyFromVendorStackCount`: how many a vendor sells at a time.
+    pub buy_stack: u32,
 }
 
 /// An `Item2Type.tbl`, `Item2Category.tbl` or `Item2Family.tbl` row: its name and flags, for a type its
@@ -249,6 +252,8 @@ pub struct ItemDef {
     pub buy_currency: [u32; 2],
     /// `Item2.currencyAmount0` / `1`.
     pub buy_amount: [u32; 2],
+    /// `+0x1ac`: `Item2.buyFromVendorStackCount`.
+    pub buy_stack: u32,
 }
 
 impl ItemDef {
@@ -320,6 +325,7 @@ impl ItemDef {
             tooltip_text: row.tooltip_text,
             buy_currency: row.buy_currency,
             buy_amount: row.buy_amount,
+            buy_stack: row.buy_stack,
         }
     }
 
@@ -427,6 +433,25 @@ impl ItemDef {
         };
         let unsellable = self.kind_flags & 0x20 == 0 || self.family == UNSELLABLE_FAMILY;
         if unsellable && amount != 0 && currency < 15 { (15, 0) } else { (currency, amount) }
+    }
+
+    /// What a vendor asks for one of it, before the vendor's multiplier: the base value in credits when the row names
+    /// no currency, else the row's two amounts, in group currencies with `flags & 0x200`. An amount of 0 is no price
+    /// (money type 0).
+    pub fn buy_prices(&self, f: &openstar_rules::Formulas) -> [Money; 2] {
+        if self.buy_currency == [0, 0] {
+            return [Money::credits(i64::from(self.base_value(f))), Money::new(0)];
+        }
+        [0, 1].map(|i| {
+            let (currency, amount) = (self.buy_currency[i] as i32, i64::from(self.buy_amount[i]));
+            if amount == 0 {
+                Money::new(0)
+            } else if self.flags & 0x200 != 0 {
+                Money { amount, alt_type: currency, ..Money::new(currency_type::GROUP_CURRENCY) }
+            } else {
+                Money { amount, ..Money::new(currency) }
+            }
+        })
     }
 }
 
@@ -902,8 +927,8 @@ impl Units {
     /// 0x0111 (`FUN_1403b8380`): the new item, then `ItemAdded(itemData, nCount, eReason, itemInstance)`
     /// (`FUN_1403b8060`, `"oiiO"`) unless the reason is [`SILENT_REASON`], and `UpdateInventory`. An ability record
     /// is not an item and fires `AbilityBookChange` instead. What the new item replaces goes without an event.
-    /// **PROVISIONAL**: the fourth argument is taken to be the instance (no stock handler reads it), and the
-    /// `ChannelUpdate_Loot` / `ChannelUpdate_Crafting` some reasons add are not fired.
+    /// **PROVISIONAL**: the fourth argument is taken to be the instance (no stock handler reads it). Some
+    /// reasons add `ChannelUpdate_Loot` or `ChannelUpdate_Crafting` ([`crate::loot`]).
     pub(crate) fn item_added(&self, r: &ItemRecord, reason: u8) {
         self.add_item_record(r);
         if r.location.location == ABILITY_LOCATION {
@@ -927,6 +952,7 @@ impl Units {
                 EventArg::ItemInstance(guid),
             ];
             self.fire("ItemAdded", args);
+            self.tell_item_gained(EventArg::ItemInstance(guid), count, reason);
         }
     }
 
@@ -974,20 +1000,20 @@ impl Units {
                     self.fire("ItemDurabilityUpdate", args);
                 }
             }
-            // The buyback entries (`world + 0x6330`); an unknown id in 0x00BD fires nothing. PROVISIONAL: only their
-            // ids are kept, and an entry whose item `Item2.tbl` lacks is kept too.
+            // The buyback entries (`world + 0x6330`, `crate::vendor`); an unknown id in 0x00BD fires nothing.
+            // PROVISIONAL: an entry whose item `Item2.tbl` lacks is kept, and left out when they are listed.
             AnyMessage::BuybackItemList(m) => {
-                *self.buyback.borrow_mut() = m.items.iter().map(|i| i.buyback_id).collect();
+                self.vending.borrow_mut().buyback = m.items.clone();
                 self.fire("BuybackItemsUpdated", Vec::new());
             }
             AnyMessage::BuybackItemAdded(m) => {
-                self.buyback.borrow_mut().push(m.item.buyback_id);
+                self.vending.borrow_mut().buyback.push(m.item.clone());
                 self.fire("BuybackItemsUpdated", Vec::new());
             }
             AnyMessage::BuybackItemRemoved(m) => {
-                let mut entries = self.buyback.borrow_mut();
-                if let Some(at) = entries.iter().position(|&id| id == m.buyback_id) {
-                    entries.remove(at);
+                let mut vending = self.vending.borrow_mut();
+                if let Some(at) = vending.buyback.iter().position(|i| i.buyback_id == m.buyback_id) {
+                    vending.buyback.remove(at);
                     self.fire("BuybackItemsUpdated", Vec::new());
                 }
             }
@@ -1154,6 +1180,10 @@ impl UserData for LuaItem {
         m.add_function("GetName", |lua, this: Value| {
             Ok(with_def(lua, &this, String::new(), |d, i| crate::weasel::plain_name(d.text(i.name_text))))
         });
+        // 0x14041cc50, PROVISIONAL (not read): the auction browse tree's filter, whatever the item is bound to.
+        m.add_function("IsAuctionable", |lua, this: Value| {
+            Ok(with_def(lua, &this, false, |_, i| crate::marketplace::auctionable(i)))
+        });
         m.add_function("GetIcon", |lua, this: Value| Ok(with_def(lua, &this, String::new(), |_, i| i.icon.clone())));
         m.add_function("GetItemType", |lua, this: Value| Ok(with_def(lua, &this, None, |_, i| Some(i.item_type))));
         m.add_function("GetItemTypeName", |lua, this: Value| {
@@ -1178,6 +1208,7 @@ impl UserData for LuaItem {
             Ok(with_def(lua, &this, None, |_, i| Some(i.power_level)))
         });
         crate::item_tooltip::add_methods(m);
+        crate::vendor::add_item_methods(m);
         // FUN_14041c210: what the Holo-Wardrobe makes of the item; nil for no item. `bCanUnlock` is a costume slot
         // (1..6 and 20), `bCanUseInCostume` `FUN_14041f750` ([`crate::costume::wardrobe_error`]), with the
         // prerequisite's failure text when that fails it. Only an instance has `monUnlockCost`: its effective level
@@ -1469,6 +1500,21 @@ pub(crate) fn add_inventory_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m:
             let e = lua.create_table()?;
             e.set("itemInBag", LuaItem::Instance(i.guid))?;
             list.raw_push(e)?;
+        }
+        Ok(list)
+    });
+    // PROVISIONAL (not read): the local player's inventory items the auction house takes.
+    m.add_method("GetAuctionableItems", |lua, this, ()| {
+        let list = lua.create_table()?;
+        let Some(u) = units(lua) else { return Ok(list) };
+        if u.player() != Some(this.0) || u.get(this.0).is_none() {
+            return Ok(list);
+        }
+        let data = data(lua);
+        for i in u.items().into_iter().filter(|i| i.location == INVENTORY_LOCATION) {
+            if data.items.get(&i.item_id).is_some_and(crate::marketplace::auctionable) {
+                list.raw_push(LuaItem::Instance(i.guid))?;
+            }
         }
         Ok(list)
     });

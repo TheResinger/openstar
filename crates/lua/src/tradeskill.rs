@@ -372,17 +372,20 @@ impl Units {
     /// 0x0856, 0x0860, 0x085F, 0x085E, 0x0861, 0x0854, 0x0853 and 0x0199, else the next message handler.
     pub(crate) fn apply_tradeskill(&self, msg: &AnyMessage) -> bool {
         match msg {
-            // FUN_1403c0d70: a material row below 512 takes the new count, and `UpdateInventory` is asked for.
-            // PROVISIONAL: the `ChannelUpdate_Loot` it raises on a rise is not fired.
+            // FUN_1403c0d70: a material row below 512 takes the new count, a rise is told on the loot channel, and
+            // `UpdateInventory` is asked for.
             AnyMessage::SupplySatchelCount(m) => {
                 let id = usize::from(m.material_id);
-                let known = self.tradeskill_tables().materials.iter().any(|&(row, _)| row as usize == id);
-                if id < 512 && known {
+                let row = self.tradeskill_tables().materials.iter().find(|&&(row, _)| row as usize == id).copied();
+                if let Some((_, item)) = row.filter(|_| id < 512) {
                     let mut pr = self.professions.borrow_mut();
                     if pr.satchel.len() < 512 {
                         pr.satchel.resize(512, 0);
                     }
-                    pr.satchel[id] = m.count;
+                    let before = std::mem::replace(&mut pr.satchel[id], m.count);
+                    if m.count > before {
+                        self.tell_material_gained(item, u32::from(m.count - before));
+                    }
                     self.request_event(crate::ui_throttle::Throttled::UpdateInventory);
                 }
                 true
@@ -547,6 +550,29 @@ const SATCHEL_STACK_PROPERTY: u32 = 0x19;
 pub(crate) fn add_satchel_methods<M: UserDataMethods<crate::unit::LuaUnit>>(m: &mut M) {
     m.add_method("GetSupplySatchelItems", |lua, this, args: MultiValue| {
         supply_satchel_items(lua, this.0, args.front())
+    });
+    // FUN_14065efc0: `{ { eTradeskillId } }`, the tradeskill `Creature2.tradeSkillIdTrainer` names, or for -1 every
+    // one that is neither a hobby nor learned by itself, in id order (`spec/rules/tradeskills.md` §1.3).
+    m.add_method("GetTrainerTradeskills", |lua, this, ()| {
+        const EVERY: u32 = u32::MAX;
+        const HOBBY_OR_AUTO_LEARN: u32 = 0x11;
+        let list = lua.create_table()?;
+        let Some(u) = crate::unit::units(lua) else { return Ok(list) };
+        let mut taught: Vec<u32> = match u.creature_activation(this.0).tradeskill_trainer {
+            0 => Vec::new(),
+            EVERY => {
+                let all = &u.tradeskill_tables().tradeskills;
+                all.iter().filter(|(_, d)| d.flags & HOBBY_OR_AUTO_LEARN == 0).map(|(&id, _)| id).collect()
+            }
+            id => vec![id],
+        };
+        taught.sort_unstable();
+        for id in taught {
+            let t = lua.create_table()?;
+            t.set("eTradeskillId", id)?;
+            list.raw_push(t)?;
+        }
+        Ok(list)
     });
 }
 

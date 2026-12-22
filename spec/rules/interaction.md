@@ -148,15 +148,40 @@ row that currently stands for the unit, the last row (101, no name) when it offe
 | 100 | `InstanceLockbox` | 0 |  |  | - | `000001000` |
 | 101 | `` | 0 |  |  | - | `000001000` |
 
-`creature-presentation.md` §3.5 lists rows `0x01..0x07` as the spell activations; by this table the creature's
-activate spells are row 50 `Spell`, and rows 1..7 are the chest, doors, bind point and housing rows. That section's
-other row numbers agree with the names here.
-
 `FUN_14046c300(unit, force, quiet)` rebuilds the unit's rows when forced or when `unit + 0x18a8` is set, and fires
 `UnitActivationTypeChanged` (`U`) when the row at `unit + 0x1908` differs from the one before (a 0x48-byte
 compare), unless `quiet`. `FUN_140478fd0` then loads the overhead icon: the creature row's own model
 (`def + 0x100`) if any, else the row's `+0x18`; with flag `+0x0c` it is picked from one of two lists of four models (rows 51..53, 57..59
 and 62 use the second) by the value at `DAT_140c65970 + 8` (0..3), which was not identified.
+
+### 1.1 Which `Creature2.activationFlags` bit is which row
+
+Read off the creatures that carry each bit (their names and descriptions in `Creature2.tbl`), not off
+`FUN_140479560` `[table]`:
+
+| Bit | Row | Bit | Row |
+|-----|-----|-----|-----|
+| `0x1` | 66 `Bank` | `0x100000` | 80 `HousingMannequin` |
+| `0x2` | 5 `HousingBroker` | `0x200000` | 78 `Chair` |
+| `0x4` | 6 `HousingDoor` | `0x400000` | 79 `EngravingStation` |
+| `0x8` | 7 `HousingVendor` | `0x800000` | 81 `CityDirections` |
+| `0x10` | 42 `Trainer` | `0x1000000` | 88 `Fortune` |
+| `0x100` | 70 `GuildRegistrar` | `0x2000000` | 82 `CREDDExchange` |
+| `0x800` | none: neither 37 `TalkTo` nor 39 `Interact` | `0x4000000` | 84 `CommunityRegistrar` |
+| `0x1000` | 69 `Dye` | `0x8000000` | 85 `ContractBoard` |
+| `0x2000` | 8 `HousingGuildBroker` | `0x10000000` | 67 `SharedRealmBank` |
+| `0x4000` | 9 `HousingUpkeep` | `0x20000000` | 86 `Barber` (**PROVISIONAL**) |
+| `0x8000` | 72 `GuildBank` | `0x40000000` | 87 `MasterCraftsman` |
+| `0x20000` | 75 `CommodityMarketplace` | `0x80000000` | 99 `Discovery` |
+| `0x40000` | 76 `ItemAuctionhouse` | `0x80000` | 73 `WarPartyBank` |
+
+The bits `0x20`, `0x40`, `0x80`, `0x200`, `0x400` and `0x10000` were not identified.
+
+### 1.2 Prompt texts
+
+The rows' text ids (`+0x30`) were not read. By their wording in the text tables, five are 166604 "Talk to $n" (37), 166606
+"Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text is
+`localizedTextIdActivateSpellText`.
 
 ## 2. The interact target (`world + 0x6720`)
 

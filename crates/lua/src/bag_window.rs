@@ -8,8 +8,8 @@
 //! (0x0182, 0x0943, 0x012A, 0x00B6, 0x015E, 0x04E7).
 //!
 //! **PROVISIONAL**, not built:
-//! - what a right click does while a vendor, the bank, a mailbox, a guild bank or a trade is open (`world+0x6644`,
-//!   the interaction type, is not kept), and the quest-start and generic unlock items (`FUN_1403998e0`);
+//! - what a right click does while the bank, a mailbox, a guild bank or a trade is open, and that it sells the whole
+//!   stack with a vendor open (not read); the quest-start and generic unlock items (`FUN_1403998e0`);
 //! - the click-stick for an activation spell that needs a unit when the target is not one (`DDUseItemWithTarget`);
 //!   the item is used on the current target instead, for the server to refuse;
 //! - the server's 10 second lock after a move (cooldown 0x309), and the errors a refused move shows;
@@ -323,7 +323,9 @@ fn right_click(lua: &Lua, window: WindowId, u: &Units, item: &ItemInstance, modi
     let Some(item) = u.item(item.guid).filter(|_| !window::returned_true(&out)) else { return Ok(calls) };
     let d = data(lua);
     let Some(def) = d.items.get(&item.item_id) else { return Ok(calls) };
-    if matches!(item.location, BANK_LOCATION | REALM_BANK_LOCATION) {
+    if u.open_vendor().is_some() {
+        u.sell_to_vendor(item.location, item.slot, item.stack_count.max(1));
+    } else if matches!(item.location, BANK_LOCATION | REALM_BANK_LOCATION) {
         u.push_request(ClientRequest::BankQuickMove(openstar_wire::BankQuickMoveRequest {
             item_guid: item.guid,
             to_bank: false,

@@ -49,10 +49,12 @@
 //! ([`crate::ui_event::fire_now`]); a message's events wait for the host, as every other message's do.
 //!
 //! **PROVISIONAL / not built:**
-//! - The NPC range check of `FUN_140554470` is not made (only that the NPC and the player are known and alive); the
-//!   vendor / trainer / service topics (types 0..5, from the unit's flags) are not built, so states 5..10 are never
-//!   entered (they hand off with 0x07EA SetInteraction and close in the client) and no 0x07EA is sent. The NPC is
-//!   not turned and no talk emote plays.
+//! - The NPC range check of `FUN_140554470` is not made (only that the NPC and the player are known and alive). The
+//!   NPC is not turned and no talk emote plays.
+//! - The service topics (types 0..5, states 5..10) stand after the quests, for each of their activation rows the NPC
+//!   has on ([`SERVICE_ROWS`]); the client reads the unit's flags. Only "Buy / Sell" (0x50d2) and "Training" (0x50d1)
+//!   are given a text, by their wording. Choosing one opens that interaction ([`crate::interaction`]), which ends the
+//!   dialog.
 //! - Ending an open dialog before a communicator one opens (`FUN_1405548f0`) fires nothing here.
 //! - A creature's quests are listed in quest id order (the client walks its `Creature2` columns); the TopicChoice
 //!   list keeps that order (`FUN_140558e90`'s comparator `LAB_140555320` is not read).
@@ -78,14 +80,14 @@
 //!   not sent again.
 //! - More info clears the NPC text after `Dialog_ShowState` has fired (the order of the decompile), so a handler
 //!   still reads it.
-//! - `IsItemQuestGiver` reads false (the unit flag at `+0x28` is not kept); no interaction is tracked, so ending an
-//!   NPC dialog never sends 0x07EA `{0, 0x65}`.
+//! - `IsItemQuestGiver` reads false (the unit flag at `+0x28` is not kept).
 
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{DialogOpened, DialogStart, ItemLocation, QuestAccept, QuestComplete, QuestRetry};
 
+use crate::activation::rows;
 use crate::module::ApiModule;
 use crate::ui_event::{fire_now, EventArg};
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
@@ -113,6 +115,7 @@ pub mod dialog_state {
 /// The `DialogResponse.DialogResponseType_*` values (`FUN_14072ee90`), and text kind 14 (`FUN_1405582b0`).
 pub mod response_type {
     pub const VIEW_VENDING: u32 = 0;
+    pub const VIEW_TRAINING: u32 = 1;
     pub const VIEW_QUEST_ACCEPT: u32 = 6;
     pub const VIEW_QUEST_COMPLETE: u32 = 7;
     pub const VIEW_QUEST_INCOMPLETE: u32 = 8;
@@ -148,6 +151,8 @@ const COMM_CHECK_MASK: u32 = !0x200;
 
 /// Texts `FUN_1405582b0` falls back on, and the accept refusals of `FUN_140556b20`.
 const TEXT_GOODBYE: u32 = 0x50c7;
+const TEXT_TRAINING: u32 = 0x50d1;
+const TEXT_VENDING: u32 = 0x50d2;
 const TEXT_COMPLETE: u32 = 0x50ce;
 const TEXT_ACCEPT: u32 = 0x50cf;
 const TEXT_MORE_INFO: u32 = 0x2ee4b;
@@ -155,6 +160,17 @@ const TEXT_DECLINE: u32 = 0x5d9e;
 const TEXT_REFUSE_LEVEL: u32 = 0x1860c;
 const TEXT_REFUSE_CAP: u32 = 0x54007;
 const TEXT_REFUSE: u32 = 0x1860d;
+
+/// The activation row of each service topic, by its response type 0..5: vendor, trainer, tradeskill trainer, crafting
+/// station, guild registrar and war party registrar.
+const SERVICE_ROWS: [u32; 6] = [
+    rows::VENDOR,
+    rows::TRAINER,
+    rows::TRADESKILL_TRAINER,
+    rows::CRAFTING_STATION,
+    rows::GUILD_REGISTRAR,
+    rows::WAR_PARTY_REGISTRAR,
+];
 
 /// `GameFormula` row of the visual effect a communicator dialog plays when it opens.
 const OPEN_EFFECT_FORMULA: u32 = 562;
@@ -199,6 +215,9 @@ pub struct CreatureDialogText {
     /// `randomTextLineIdReturn00..09` (`+0x128`).
     pub return_lines: [u32; 10],
 }
+
+/// The quests each creature gives and receives, by `Creature2` id.
+pub(crate) type CreatureQuests = HashMap<u32, (Vec<u32>, Vec<u32>)>;
 
 /// The dialog's static data.
 #[derive(Clone, Default)]
@@ -314,9 +333,18 @@ impl Units {
 
     /// `FUN_14050f770` / `FUN_140554ea0` without the event: empties the response text, sets the state to `Inactive`
     /// and forgets the NPC, the creature, the filter, the NPC text and the responses. With the dialog's NPC still
-    /// known, the client also turns it back (`unit + 0xef0 = 3`) and, if the player's interaction
-    /// (`world + 0x6644`) is `0x25` TalkTo, sends 0x07EA `{0, 0x65}` (module docs: not done).
+    /// known, the client also turns it back (`unit + 0xef0 = 3`, not done) and, if the player's interaction
+    /// (`world + 0x6644`) is `0x25` TalkTo, ends it with 0x07EA `{0, 0x65}`.
     pub(crate) fn end_dialog(&self) {
+        let npc = self.dialog.borrow().npc_unit;
+        self.reset_dialog();
+        if npc != 0 && self.interaction().1 == rows::TALK_TO {
+            self.interaction_dropped();
+        }
+    }
+
+    /// [`Self::end_dialog`] leaving the interaction.
+    fn reset_dialog(&self) {
         let mut d = self.dialog.borrow_mut();
         if let Some(text) = d.response_text.as_mut() {
             text.clear();
@@ -382,17 +410,25 @@ impl Units {
 
     /// The quests a creature gives (`creatureInfo + 0x58`) and receives (`+ 0x60`), in quest id order (module
     /// docs).
-    fn creature_quests(&self, creature: u32) -> (Vec<u32>, Vec<u32>) {
-        let data = &self.communicator_data;
-        let of = |m: &HashMap<u32, Vec<u32>>| {
-            let mut v: Vec<u32> = m.iter().filter(|(_, c)| c.contains(&creature)).map(|(&q, _)| q).collect();
-            v.sort_unstable();
-            v
-        };
-        if creature == 0 {
-            return (Vec::new(), Vec::new());
-        }
-        (of(&data.givers), of(&data.receivers))
+    pub(crate) fn creature_quests(&self, creature: u32) -> (Vec<u32>, Vec<u32>) {
+        let index = self.creature_quests.get_or_init(|| {
+            let data = &self.communicator_data;
+            let mut by_creature: HashMap<u32, (Vec<u32>, Vec<u32>)> = HashMap::new();
+            for (&quest, creatures) in &data.givers {
+                creatures.iter().for_each(|&c| by_creature.entry(c).or_default().0.push(quest));
+            }
+            for (&quest, creatures) in &data.receivers {
+                creatures.iter().for_each(|&c| by_creature.entry(c).or_default().1.push(quest));
+            }
+            for (gives, receives) in by_creature.values_mut() {
+                gives.sort_unstable();
+                gives.dedup();
+                receives.sort_unstable();
+                receives.dedup();
+            }
+            by_creature
+        });
+        index.get(&creature).filter(|_| creature != 0).cloned().unwrap_or_default()
     }
 
     fn quest_flags(&self, quest: u32) -> u32 {
@@ -406,6 +442,8 @@ impl Units {
         let id = match kind {
             rt::VIEW_QUEST_ACCEPT | rt::VIEW_QUEST_COMPLETE | rt::VIEW_QUEST_INCOMPLETE => q.title,
             rt::GOODBYE => TEXT_GOODBYE,
+            rt::VIEW_VENDING => TEXT_VENDING,
+            rt::VIEW_TRAINING => TEXT_TRAINING,
             rt::QUEST_COMPLETE => or(q.complete_response, TEXT_COMPLETE),
             rt::QUEST_ACCEPT => or(q.accept_response, TEXT_ACCEPT),
             rt::QUEST_INCOMPLETE => {
@@ -552,6 +590,15 @@ impl Units {
             self.add_response((st::TOPIC_CHOICE, rt::VIEW_QUEST_INCOMPLETE, false), rt::VIEW_QUEST_INCOMPLETE, q, 0, 0);
             self.add_response((st::QUEST_INCOMPLETE, rt::QUEST_INCOMPLETE, false), rt::GOODBYE, q, 0, 0);
         }
+        // The NPC's services (module docs).
+        let npc = self.dialog.borrow().npc_unit;
+        if !comm && filter == 0 {
+            for (kind, &row) in (rt::VIEW_VENDING..).zip(&SERVICE_ROWS) {
+                if self.activation_on(npc, row) {
+                    self.add_response((st::TOPIC_CHOICE, kind, false), kind, 0, 0, 0);
+                }
+            }
+        }
         if !self.dialog.borrow().lists[st::TOPIC_CHOICE as usize].is_empty() {
             self.add_response((st::TOPIC_CHOICE, rt::GOODBYE, false), rt::GOODBYE, 0, 0, 0);
         }
@@ -590,7 +637,7 @@ impl Units {
         if !alive(m.unit_id) || !self.player().is_some_and(alive) {
             return;
         }
-        self.end_dialog();
+        self.reset_dialog();
         {
             let mut d = self.dialog.borrow_mut();
             d.npc_unit = m.unit_id;
@@ -797,10 +844,12 @@ impl Units {
                 self.fire_show_state(state, quest);
             }
             _ => {
-                // States 5..10 hand off to the NPC's service (0x07EA) and close: no service topic is built (module
-                // docs), so none is reached.
-                log::debug!(target: "lua", "dialog: service state {state} is not built; closing");
-                self.close_dialog();
+                // States 5..10 hand off to the NPC's service (0x07EA), which takes the dialog's place.
+                let npc = self.dialog.borrow().npc_unit;
+                let row = SERVICE_ROWS.get(state.wrapping_sub(st::VENDING) as usize).copied();
+                if !row.is_some_and(|r| self.open_interaction(npc, r)) || self.dialog.borrow().npc_unit != 0 {
+                    self.close_dialog();
+                }
             }
         }
     }

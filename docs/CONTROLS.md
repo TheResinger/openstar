@@ -69,6 +69,8 @@ The chain from a physical key to an input action follows the client and uses the
      client's order (depth bands, then left to right), and F1–F5 the player and the party. The previous-target,
      nearest-target and Assist actions work too but have no key in the base map. Every change goes through the client's `SetTarget`: 0x0185 to the server and
      `TargetUnitChanged` to the addons.
+   - VacuumLoot (34) asks for the loot around the player (0x01AD) while there is some to vacuum
+     ([loot.rs](../crates/lua/src/loot.rs)).
    - ToggleInterface (109) and `GameLib.ShowUI` hide the in-game UI's draw
      ([interface.rs](../crates/lua/src/interface.rs)). The scene is still drawn.
 6. **The Keybinding addon** can read the bindings (`GameLib.GetKeyBindings`) and check keys (`IsKeyBindable`). It
@@ -85,10 +87,9 @@ today, but nothing acts on them:
 |---|---|---|
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
 | 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
-| 12 Interact, and what clicks start after targeting | activate the interact target; game commands 1 DefaultAttack and 3 ActivateTarget (§6.10.4) | the units' activation table (creature-presentation §3.5) and the game commands |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
-| 34 VacuumLoot, 35 PathAction, 48 CastObjectiveAbility | loot, the path ability, the objective ability | the matching requests |
+| 35 PathAction, 48 CastObjectiveAbility | the path ability, the objective ability | the matching requests |
 | 168 ChatReply, 169 ChatReWhisper (on release) | reply and re-whisper in chat | the chat input |
 
 The client also drops every action but Escape while `FUN_1405ccde0(world + 0x7198)` reports a modal state. We do
@@ -131,12 +132,14 @@ built (spec §6.9, §6.10). What is left:
 
 - **The unit under the cursor** is found against each drawn unit's model triangles (a box a metre wide and two
   high for a figure), as placed but not posed. The client casts into its physics world against the units'
-  collision shapes (**PROVISIONAL**). Its filter (`FUN_1403a2290`, spec §6.10.3) is built, except that with no
-  activations every unit with `uiFlags` 0x80 (the Settler torches and other props) is left out, and stealth is
-  not tested. A click
+  collision shapes (**PROVISIONAL**). Its filter (`FUN_1403a2290`, spec §6.10.3) is built, except that stealth is not tested. A click
   on the ground or sky does not reach the world yet (`GameClickSky`).
-- **Activation.** Every unit's activation is None here, so `MouseOverInteractive` never sets, and the interact
-  clicks only target. ActivateTarget (0x0097), DefaultAttack and Interact are not sent.
+- **Interacting** (built, `openstar-lua`'s `activation` and `interaction`, `spec/rules/interaction.md`). Each unit's
+  activation rows come from its `Creature2` row, the quest log and the player's path, unlocks and loot, and set
+  `MouseOverInteractive`. Interact (12) acts on the interact target, and a click's ActivateTarget on the target: the
+  service windows (0x07EA), the dialog, spells (0x0097, 0x00B3), loot (0x014F), taxis, vehicles, chairs and gathering
+  nodes. DefaultAttack sends 0x00E3 as is. Left: walking to a unit out of reach, the path missions' rows (2, 28..35,
+  74), the prompts Interact answers with no unit, and the class's basic attack spell and its range.
 - **Unknown tests.** The visibility test `FUN_140466b90`, a few unit flags and the actor test of the tab target
   are skipped, as is the mount redirect of `SetTarget`. Automatic mouse mode is always off.
 - **The drop range.** With `player.stickyTargeting` off the client drops a target past GameFormula 1009's range.

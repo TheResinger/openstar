@@ -34,6 +34,8 @@ pub(crate) const CLASS: &str = "WorldFixedWindow";
 const DEPTH_STRATUM: &str = "InWorldHudStratum";
 /// `ModelAttachment.tbl` 1, `NAME`: the point used when `SetUnit` names none.
 const ATTACHMENT_NAME: u32 = 1;
+/// `ModelAttachment.tbl` 25, `TEXT`: the speech bubble's point.
+const ATTACHMENT_TEXT: u32 = 25;
 /// `CCStates.tbl` 15, `Blind`.
 const CC_BLIND: u8 = 15;
 /// The unit kind of a mount.
@@ -127,11 +129,33 @@ fn carrier(units: &Units, unit: u32, use_mount: bool) -> u32 {
     if rides { mount } else { unit }
 }
 
+/// `Unit:GetOverheadAnchor` (0x140659ce0 -> `FUN_1404775f0`): `{x, y}`, where the unit's `TEXT` point, else its
+/// `NAME` one, is on the screen. **PROVISIONAL**: kept for the dialog's NPC only, the one unit the addons ask for; the
+/// screen's corner for the others and until the host has drawn a frame.
+pub(crate) fn add_overhead_anchor<M: mlua::UserDataMethods<LuaUnit>>(m: &mut M) {
+    m.add_method("GetOverheadAnchor", |lua, this, ()| {
+        let Some(u) = crate::unit::units(lua).filter(|u| u.get(this.0).is_some()) else { return Ok(None) };
+        let (unit, at) = u.overhead_anchor.get();
+        let [x, y] = if unit == this.0 { at } else { [0.0; 2] };
+        let t = lua.create_table()?;
+        t.set("x", x)?;
+        t.set("y", y)?;
+        Ok(Some(t))
+    });
+}
+
 impl LuaRuntime {
     /// Moves the `WorldFixedWindow`s to where their units are on the screen (`FUN_1406c3500` -> `FUN_1406c2fc0`) and
     /// orders them by depth. Not while the world loads, when the client leaves them where they are.
     pub fn place_world_windows(&self, view: &dyn WorldView, which: Placing) {
         let (Ok(ui), Some(units)) = (ui(self.lua()), self.units()) else { return };
+        // The dialog's NPC, for `Unit:GetOverheadAnchor`.
+        let npc = units.dialog_npc();
+        let point = view.attachment(npc, ATTACHMENT_TEXT).or_else(|| view.attachment(npc, ATTACHMENT_NAME));
+        if let Some(at) = point.or_else(|| units.unit_position(npc)).filter(|_| npc != 0) {
+            let p = view.project(at);
+            units.overhead_anchor.set((npc, [p.x, p.y]));
+        }
         let mut windows = ui.world_windows.borrow_mut();
         if windows.is_empty() {
             return;

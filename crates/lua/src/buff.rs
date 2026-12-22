@@ -333,6 +333,8 @@ impl UserData for LuaSpell {
         m.add_method("GetName", |lua, this, ()| {
             with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.name_text_id).to_string()))
         });
+        // 0x1405e9900, PROVISIONAL (not read): nil, as for a spell that teaches no schematic.
+        m.add_method("GetTradeskillRequirements", |_, _, ()| Ok(Value::Nil));
         // 0x1405edef0: `Spell4Base.icon` (`FUN_1405645b0`).
         m.add_method("GetIcon", |lua, this, ()| {
             with_spell(lua, this.0, None, |u, _| Some(u.spells.icon(this.0).to_string()))

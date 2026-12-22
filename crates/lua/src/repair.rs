@@ -11,24 +11,35 @@
 
 use mlua::{Lua, Table};
 
-use crate::item::{data, needs_repair, repair_cost, ItemDef, DURABILITY_FORMULA};
-use crate::unit::units;
+use crate::item::{data, needs_repair, repair_cost, ItemData, ItemDef, ItemInstance, DURABILITY_FORMULA};
+use crate::unit::{units, Units};
 
 /// The item locations the repair natives look in (world `+0xa0`, `+0xb8`, `+0x118`, `+0x130`).
 const REPAIR_LOCATIONS: [u16; 4] = [0, 1, 8, 9];
 
-/// For each of the player's items in [`REPAIR_LOCATIONS`] that needs a repair, its definition, maximum durability
-/// and the fraction left.
-fn damaged(lua: &Lua) -> Vec<(ItemDef, i32, f32)> {
+/// One of the player's items that needs a repair, and what that costs in copper.
+pub(crate) struct Damaged {
+    pub instance: ItemInstance,
+    pub cost: u64,
+}
+
+/// `FUN_1403b54a0` for one of the player's items.
+pub(crate) fn cost(u: &Units, d: &ItemData, def: &ItemDef, i: &ItemInstance) -> u64 {
+    let (f, max) = (u.formulas(), def.max_durability(d.durability_bonus));
+    repair_cost(max, i.durability, def.base_value(f), f.float(DURABILITY_FORMULA, 3, 0.0))
+}
+
+/// The player's items in [`REPAIR_LOCATIONS`] that need a repair.
+pub(crate) fn damaged(lua: &Lua) -> Vec<Damaged> {
     let Some(u) = units(lua) else { return Vec::new() };
     let d = data(lua);
     u.items()
         .into_iter()
         .filter(|i| REPAIR_LOCATIONS.contains(&i.location))
-        .filter_map(|i| {
-            let def = d.items.get(&i.item_id)?;
-            let max = def.max_durability(d.durability_bonus);
-            needs_repair(max, i.durability).then(|| (def.clone(), max, i.durability))
+        .filter_map(|instance| {
+            let def = d.items.get(&instance.item_id)?;
+            needs_repair(def.max_durability(d.durability_bonus), instance.durability)
+                .then(|| Damaged { cost: cost(&u, &d, def, &instance), instance })
         })
         .collect()
 }
@@ -39,14 +50,7 @@ pub(crate) fn add_repair_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
         "GetRepairAllCost",
         lua.create_function(|lua, ()| {
-            let Some(u) = units(lua) else { return Ok(0.0) };
-            let f = u.formulas();
-            let factor = f.float(DURABILITY_FORMULA, 3, 0.0);
-            let total = damaged(lua)
-                .iter()
-                .fold(0u32, |sum, (def, max, left)| {
-                    sum.wrapping_add(repair_cost(*max, *left, def.base_value(f), factor) as u32)
-                });
+            let total = damaged(lua).iter().fold(0u32, |sum, d| sum.wrapping_add(d.cost as u32));
             Ok(f64::from(total))
         })?,
     )?;

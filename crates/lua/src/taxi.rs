@@ -55,6 +55,14 @@
 //! `monCostRapidTransport`, the credits price is `monAltCostRapidTransport`. So on cooldown the node costs account
 //! currency with credits as the alternative.
 //!
+//! **The kiosk's `Unit` methods** (`spec/protocol/_TAXI.md` §3): the unit's node is its creature's `taxiNodeId`.
+//! `GetFlightPaths` (`FUN_14065d8f0`) lists the nodes of its world as `GetTaxisForWorld` does, with `bOrigin` on its
+//! own; from a Settler node (`flags` bit 2) the Settler nodes, all unlocked. `GetFlightPathToPoint(idNode)` gives the
+//! route's nodes (`tRoute`) and price (`tPriceInfo.monPrice1`), `PurchaseFlightPath(idNode)` (`FUN_14065e6c0`) sends
+//! 0x00FF with its legs and `TakeShuttle()` (`FUN_14065e720`) the one leg out of a shuttle's node, whose
+//! destination's name is `GetTransferDestination()` (`FUN_14065e760`). A route is the direct leg, else the cheapest
+//! chain (`FUN_1404ad310`, `FUN_1404ad660`), a leg costing `contentTier^2 * GF952.datafloat0` of its destination.
+//!
 //! Not yet: the kiosk refresh the unlock messages ask for (`world + 0x6F98`).
 //!
 //! **PROVISIONAL**: the player's faction (`world + 0x1bf0`, vtable `+0x18`) is taken to be the player's initial
@@ -65,7 +73,7 @@ use openstar_wire::AnyMessage;
 
 use crate::money::Money;
 use crate::path_episode::WorldLocation;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
 /// `GameFormula` rows the prices and distance check read.
 const COST_SPELLS: u32 = 1307;
@@ -79,6 +87,11 @@ const COST_CURRENCY: i32 = 9;
 /// The factions `taxiNodeFactionEnum` 1 and 2 require.
 const EXILE: u32 = 167;
 const DOMINION: u32 = 166;
+
+/// `flightPathTypeEnum` of a shuttle.
+const SHUTTLE: u32 = 1;
+/// `flags` bit 2: a node of the Settlers' network.
+const SETTLER_NODE: u32 = 0x4;
 
 /// A `TaxiNode.tbl` row (`FUN_1402413c0`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -107,6 +120,76 @@ pub struct TaxiNodeRow {
 }
 
 impl Units {
+    /// `TaxiRoute.tbl`: each leg's `ID`, `taxiNodeIdSource` and `taxiNodeIdDestination`.
+    pub fn with_taxi_routes(mut self, legs: impl IntoIterator<Item = (u32, u32, u32)>) -> Units {
+        self.taxi_routes = legs.into_iter().collect();
+        self
+    }
+
+    /// `unit`'s taxi node, if its creature has one.
+    fn taxi_of(&self, unit: u32) -> Option<&TaxiNodeRow> {
+        self.in_taxi_map(self.creature_activation(unit).taxi_node)
+    }
+
+    /// The activation row a creature with taxi node `id` has on (`spec/protocol/_TAXI.md` §3.1).
+    pub(crate) fn taxi_row(&self, id: u32) -> Option<u32> {
+        use crate::activation::rows;
+        let node = self.in_taxi_map(id)?;
+        if node.flight_path_type == SHUTTLE {
+            return Some(rows::SHUTTLE);
+        }
+        if node.flags & SETTLER_NODE != 0 {
+            return Some(rows::FLIGHT_PATH_SETTLER);
+        }
+        let row = if self.taxi_known(node) { rows::FLIGHT_PATH } else { rows::FLIGHT_PATH_NEW };
+        self.taxi_faction_ok(node).then_some(row)
+    }
+
+    /// The legs from node `from` to `to` and their price in copper (`FUN_1404ad310`), `None` without a way there.
+    fn taxi_route(&self, from: u32, to: u32) -> Option<(Vec<(u32, u32)>, i64)> {
+        let world = self.taxi_location(self.in_taxi_map(from)?)?.world;
+        let node = |id: u32| {
+            self.in_taxi_map(id).filter(|n| self.taxi_location(n).is_some_and(|l| l.world == world))
+        };
+        let scale = self.formulas().float(COST_SCALE, 0, 0.0);
+        let price = |n: &TaxiNodeRow| ((n.content_tier * n.content_tier) as f32 * scale) as i64;
+        let target = node(to).filter(|_| from != to)?;
+        if let Some(&(id, ..)) = self.taxi_routes.iter().find(|r| (r.1, r.2) == (from, to)) {
+            return Some((vec![(id, to)], price(target)));
+        }
+        // The cheapest chain, by the node reached, over nodes the player may pass through.
+        let mut open = std::collections::BTreeSet::from([(0i64, from)]);
+        let mut reached = std::collections::HashMap::from([(from, (0i64, 0u32, 0u32))]);
+        while let Some((cost, at)) = open.pop_first() {
+            if at == to {
+                break;
+            }
+            if at != from && !node(at).is_some_and(|n| self.taxi_known(n) && self.taxi_faction_ok(n)) {
+                continue;
+            }
+            for &(id, _, next) in self.taxi_routes.iter().filter(|r| r.1 == at) {
+                let Some(n) = node(next) else { continue };
+                let total = cost + price(n);
+                if reached.get(&next).is_none_or(|r| total < r.0) {
+                    if let Some(old) = reached.insert(next, (total, id, at)) {
+                        open.remove(&(old.0, next));
+                    }
+                    open.insert((total, next));
+                }
+            }
+        }
+        let total = reached.get(&to)?.0;
+        let mut legs = Vec::new();
+        let mut at = to;
+        while at != from {
+            let (_, id, before) = reached[&at];
+            legs.push((id, at));
+            at = before;
+        }
+        legs.reverse();
+        Some((legs, total))
+    }
+
     /// `TaxiNode.tbl`; only the rows the manager keeps (module docs) are listed.
     pub fn with_taxi_nodes(mut self, rows: impl IntoIterator<Item = TaxiNodeRow>) -> Units {
         self.taxi_nodes = rows.into_iter().filter(|r| r.id != 0).map(|r| (r.id, r)).collect();
@@ -169,7 +252,7 @@ impl Units {
     }
 
     /// `FUN_1404ad9b0`: whether the player knows the taxi node (module docs).
-    fn taxi_known(&self, node: &TaxiNodeRow) -> bool {
+    pub(crate) fn taxi_known(&self, node: &TaxiNodeRow) -> bool {
         if node.id == 0 {
             return false;
         }
@@ -192,7 +275,7 @@ impl Units {
         self.player().and_then(|id| self.get(id)).map_or(0, |p| p.initial_faction)
     }
 
-    fn taxi_faction_ok(&self, node: &TaxiNodeRow) -> bool {
+    pub(crate) fn taxi_faction_ok(&self, node: &TaxiNodeRow) -> bool {
         let faction = self.player_faction();
         node.faction == 0 || (node.faction == 1 && faction == EXILE) || (node.faction == 2 && faction == DOMINION)
     }
@@ -317,6 +400,80 @@ fn node_table(
     let zone = u.map_zones().find(loc.world, loc.zone, hex, None, |a, b| u.zone_within(a, b)).map_or(0, |z| z.id);
     t.set("idMapZone", zone)?;
     Ok(t)
+}
+
+/// The taxi kiosks' `Unit` methods (module docs).
+pub(crate) fn add_taxi_methods<M: mlua::UserDataMethods<LuaUnit>>(m: &mut M) {
+    m.add_method("GetFlightPaths", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(origin) = u.taxi_of(this.0) else { return Ok(None) };
+        let Some(world) = u.taxi_location(origin).map(|l| l.world) else { return Ok(None) };
+        let settler = origin.flags & SETTLER_NODE != 0;
+        let out = lua.create_table()?;
+        for node in u.taxi_route_nodes_in(world) {
+            let listed = if settler {
+                let near = node.flags & SETTLER_NODE != 0 && u.taxi_faction_ok(node);
+                near && (node.id == origin.id || u.taxi_route(origin.id, node.id).is_some())
+            } else {
+                u.taxi_listed(node).is_some() || node.id == origin.id
+            };
+            let Some(loc) = u.taxi_location(node).filter(|_| listed) else { continue };
+            let t = node_table(lua, &u, node, loc, world, true)?;
+            if settler {
+                t.set("bUnlocked", true)?;
+            }
+            if node.id == origin.id {
+                t.set("bOrigin", true)?;
+            }
+            out.raw_push(t)?;
+        }
+        Ok(Some(out))
+    });
+    m.add_method("GetFlightPathToPoint", |lua, this, id: Option<f64>| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(origin) = u.taxi_of(this.0) else { return Ok(None) };
+        let Some((legs, price)) = u.taxi_route(origin.id, id.unwrap_or(0.0) as i64 as u32) else { return Ok(None) };
+        let route = lua.create_table()?;
+        route.raw_push(origin.id)?;
+        for (_, node) in legs {
+            route.raw_push(node)?;
+        }
+        let prices = lua.create_table()?;
+        prices.set("monPrice1", Money::credits(price))?;
+        let t = lua.create_table()?;
+        t.set("tRoute", route)?;
+        t.set("tPriceInfo", prices)?;
+        Ok(Some(t))
+    });
+    // FUN_1404acfa0. PROVISIONAL: whether the player can pay is left to the server.
+    m.add_method("PurchaseFlightPath", |lua, this, id: Option<f64>| {
+        let Some(u) = units(lua) else { return Ok(()) };
+        let Some(origin) = u.taxi_of(this.0) else { return Ok(()) };
+        let to = id.unwrap_or(0.0) as i64 as u32;
+        let settler = |n: &TaxiNodeRow| n.flags & SETTLER_NODE != 0;
+        let usable = |n: &TaxiNodeRow| u.taxi_known(n) && u.taxi_faction_ok(n);
+        let allowed = u.in_taxi_map(to).is_some_and(|d| settler(origin) && settler(d) || usable(origin) && usable(d));
+        if let Some((legs, _)) = u.taxi_route(origin.id, to).filter(|_| allowed) {
+            let taxi_route_ids = legs.into_iter().map(|(id, _)| id).collect();
+            u.push_request(ClientRequest::TaxiTravel(openstar_wire::TaxiTravel { taxi_route_ids }));
+        }
+        Ok(())
+    });
+    // FUN_1404ad250: the leg out of the shuttle's node, in its world or another.
+    m.add_method("TakeShuttle", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(()) };
+        let Some(origin) = u.taxi_of(this.0) else { return Ok(()) };
+        if let Some(&(id, ..)) = u.taxi_routes.iter().find(|r| r.1 == origin.id) {
+            u.push_request(ClientRequest::TaxiTravel(openstar_wire::TaxiTravel { taxi_route_ids: vec![id] }));
+        }
+        Ok(())
+    });
+    m.add_method("GetTransferDestination", |lua, this, ()| {
+        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(origin) = u.taxi_of(this.0) else { return Ok(None) };
+        let leg = u.taxi_routes.iter().find(|r| r.1 == origin.id);
+        Ok(leg.and_then(|r| u.in_taxi_map(r.2)).map(|n| n.name.clone()))
+    });
 }
 
 /// Adds `GetRapidTransportDestinationsForWorld`, `GetRapidTransportCooldown`, `GetTaxisForWorld` and

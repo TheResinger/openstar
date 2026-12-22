@@ -63,6 +63,8 @@ pub struct ArticleRow {
     pub world_zone: u32,
     /// `characterTitleIdReward` (`+0x84`).
     pub title_reward: u32,
+    /// `archiveArticleFlags`: bit 0 keeps the client from asking for it ([`Units::archive_requestable`]).
+    pub flags: u32,
 }
 
 /// One `ArchiveEntry.tbl` row.
@@ -116,6 +118,12 @@ impl Units {
     /// The article `id`'s masks, if the server has sent it.
     pub fn archive_article(&self, id: u32) -> Option<ArchiveState> {
         self.archive.borrow().get(&id).copied()
+    }
+
+    /// `FUN_14049aa10`: whether 0x0103 may ask for the article `id`: known, without flag 0x1, and not yet unlocked.
+    pub(crate) fn archive_requestable(&self, id: u32) -> bool {
+        let known = self.archive_tables.articles.get(&id).is_some_and(|a| a.flags & 1 == 0);
+        known && self.archive_article(id).is_none_or(|a| a.unlocked & ARTICLE_UNLOCKED == 0)
     }
 
     /// 0x0104 and 0x0102, else the next message handler.
