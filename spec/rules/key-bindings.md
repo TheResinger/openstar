@@ -437,6 +437,17 @@ flags into a move `[code]`:
   to the camera's base yaw (camera `world + 0x71a0`, `+0x34`), on the ground and in the air. The move is then turned
   by that facing. How the camera's base and look offset come about, and what `camera.reorient` does, is in
   [`camera.md`](camera.md).
+- **What is sent.** The batch the function ends with holds the position (command 2), the velocity (8), the move
+  (11) and, unless unit `+0x1620` is set, a rotation whose yaw is that facing less the platform's (`local_428 −
+  platform + 0x12c0`), then the state and mode (`FUN_14079a780`, `FUN_14079a810`, `FUN_14079a990`); it is applied
+  to the unit (`FUN_1405b3b80`) and queued for 0x0637 (`FUN_14057a190`) `[code]`. The body's turn toward the move
+  (unit `+0x12c8`, [`locomotion.md`](locomotion.md) §5.2) is not in it: `FUN_1405b5070` derives it from the move
+  and the facing on every client that draws the unit, the player's own included, so a strafe or a diagonal changes
+  only the move the server gets, never the facing.
+- **Speed.** `FUN_1405b45e0` ends by multiplying the gear's speed by `prop[100]` (`MoveSpeedMultiplier`, unit
+  `+0x8e4`, [`locomotion.md`](locomotion.md) §4.1), so a snare or haste the server applies with 0x093A changes
+  the move at once. **PROVISIONAL**: whether a channelled cast slows the caster through that property or by some
+  other rule has not been read.
 - **The controller's inputs.** The physics controller is the object `FUN_1407b6140` makes (vtable `0x140b795f0`,
   stepped by `vt + 0x28`, `FUN_1407ba850`); `vt + 0x18` returns its state at `+0x20` (the offsets above are
   relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target

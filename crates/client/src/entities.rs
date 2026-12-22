@@ -62,7 +62,7 @@ use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 
 /// Halvings a second of the body's turn toward its move (`FUN_1405b5070`'s `exp(−dt · ln 2 · 4)`). PROVISIONAL: the
 /// register passed at `0x1405b75ef` was traced only on the land path.
-const BODY_TURN_RATE: f32 = 4.0;
+pub(crate) const BODY_TURN_RATE: f32 = 4.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
 

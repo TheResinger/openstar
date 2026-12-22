@@ -44,7 +44,8 @@ use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
-use crate::entities::{self, Entities};
+use crate::entities::{self, Entities, BODY_TURN_RATE};
+use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use openstar_lua::input_dispatch::ActionEvent;
@@ -56,7 +57,7 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::UnitDraw;
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
-use openstar_lua::openstar_rules::locomotion::{ready_one_shot, ready_sequence};
+use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
@@ -127,6 +128,8 @@ const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling ba
 const AIR_DRAG: f32 = 0.25;
 /// The rate the controller brings the velocity to the move on the ground (`(m - v) * 10`, `DAT_140c54a08`).
 const GROUND_RATE: f32 = 10.0;
+/// `UnitProperty2` 100, `MoveSpeedMultiplier` (`spec/rules/locomotion.md` §4.1).
+const PROP_MOVE_SPEED: u32 = 100;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -404,6 +407,12 @@ pub struct WorldSession {
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
+    /// How far the figure's body is turned from its facing toward its move (unit `+0x12c8`, positive to the left).
+    /// Only drawn: the facing the server gets is `yaw`.
+    body_turn: f32,
+    /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
+    /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
+    speed_scale: f32,
     /// The other units the server registers, drawn with their creature models.
     entities: Entities,
     /// What the units' spells play on them.
@@ -617,6 +626,8 @@ impl WorldSession {
             transitions: sequence_transitions(&fs_for_tables),
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
+            body_turn: 0.0,
+            speed_scale: 1.0,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
@@ -877,6 +888,11 @@ impl WorldSession {
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
         let was = self.motion;
+        self.speed_scale = {
+            use openstar_lua::openstar_rules::CombatUnit;
+            let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.prop(PROP_MOVE_SPEED)));
+            player.unwrap_or(1.0).max(0.0)
+        };
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input),
@@ -891,7 +907,7 @@ impl WorldSession {
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
-            scene.set_world_player(self.position, self.yaw);
+            scene.set_world_player(self.position, self.yaw + self.body_turn);
             scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
@@ -1240,7 +1256,7 @@ impl WorldSession {
     /// behind it; held together, the keys strafe. Moving, it faces where the
     /// camera does, but for free look: it runs forward (and diagonally forward), walks backwards, and
     /// strafes sideways, or turns and runs when its model has no strafe
-    /// sequences. Its speed ramps to the move on the ground and is carried
+    /// sequences; its body turns toward a diagonal move while the facing stays ([`ground_motion`]). Its speed ramps to the move on the ground and is carried
     /// through the air.
     /// Autorun moves forward as MoveForward does, and the jump flag jumps
     /// from the ground and once more in the air (`FUN_1403a25c0`).
@@ -1276,7 +1292,7 @@ impl WorldSession {
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
-        let speed = move_speed(backward, walking);
+        let speed = move_speed(backward, walking) * self.speed_scale;
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
@@ -1339,26 +1355,13 @@ impl WorldSession {
         let moving = ahead != 0 || side != 0;
         self.move_target = target;
         self.move_input = moving;
+        // The body turns toward the move, eased, while the facing stays (`FUN_1405b5070`, unit `+0x12c8`).
+        let (turn, motion) = ground_motion(ahead, side, walking, self.can_strafe != Some(false));
+        self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
         if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
             return Motion::Jump;
         }
-        if !moving {
-            return Motion::Stand;
-        }
-        match ahead {
-            1 if walking => Motion::Walk,
-            1 => Motion::Run,
-            -1 => Motion::Backward,
-            _ if self.can_strafe != Some(false) => {
-                if side < 0 { Motion::StrafeLeft } else { Motion::StrafeRight }
-            }
-            _ => {
-                // A figure with no strafe sequences turns and runs sideways.
-                // yaw = atan2(−dx, −dz) faces along (dx, dz) (`headless::yaw_towards`).
-                self.yaw = (-dir.x).atan2(-dir.z);
-                Motion::Run
-            }
-        }
+        motion
     }
 
     /// Send our position and facing at the server's interval when they
@@ -1461,6 +1464,27 @@ fn movement_state(
     state
 }
 
+/// How far the body turns from the facing (radians, positive to the left) and what the legs do on the ground, for a
+/// move of `ahead` (1 forward, −1 back) and `side` (1 right, −1 left) in the facing's frame (`FUN_1405b5070`,
+/// `spec/rules/locomotion.md` §5.2): a sideways move strafes with the body as it faces, or on a model with no strafe
+/// sequences turns the body a quarter and runs; a forward diagonal runs with the body turned 45° toward it, and a
+/// backward one walks backwards turned 45° the other way. The gear is read in the body's frame, so only a move
+/// behind it is a backward one.
+fn ground_motion(ahead: i32, side: i32, walking: bool, can_strafe: bool) -> (f32, Motion) {
+    if ahead == 0 && side == 0 {
+        return (0.0, Motion::Stand);
+    }
+    let (turn, strafe) = locomotion::body_turn(side as f32, ahead as f32, can_strafe);
+    let motion = match strafe {
+        Some(true) => Motion::StrafeRight,
+        Some(false) => Motion::StrafeLeft,
+        None if ahead < 0 => Motion::Backward,
+        None if walking => Motion::Walk,
+        None => Motion::Run,
+    };
+    (turn, motion)
+}
+
 /// The player's speed on land for the gear `FUN_1403a25c0` picks: walking (`player.moveSpeed` 0) or running, going
 /// backwards or not.
 fn move_speed(backward: bool, walking: bool) -> f32 {
@@ -1552,6 +1576,49 @@ mod tests {
         assert!(legs(true).one_shot(SEQ_RUN_START).is_empty());
         assert_eq!(legs(false).one_shot(SEQ_RUN_START), [1589]);
         assert_eq!(legs(true).one_shot(SEQ_JUMP_LAND), [160, 159]);
+    }
+
+    #[test]
+    fn the_body_turns_toward_a_diagonal_and_strafes_sideways() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let check = |ahead, side, strafes, turn: f32, motion| {
+            let (t, m) = ground_motion(ahead, side, false, strafes);
+            assert!(near(t, turn) && m == motion, "{ahead} {side}: {t} {m:?}");
+        };
+        check(0, 0, true, 0.0, Motion::Stand);
+        check(1, 0, true, 0.0, Motion::Run);
+        check(-1, 0, true, 0.0, Motion::Backward);
+        // Sideways strafes with the body as it faces; a model with no strafes turns a quarter and runs.
+        check(0, -1, true, 0.0, Motion::StrafeLeft);
+        check(0, 1, true, 0.0, Motion::StrafeRight);
+        check(0, -1, false, FRAC_PI_2, Motion::Run);
+        check(0, 1, false, -FRAC_PI_2, Motion::Run);
+        // A forward diagonal runs turned 45° toward it (left is positive); a backward one backs turned the other way.
+        check(1, -1, true, FRAC_PI_4, Motion::Run);
+        check(1, 1, true, -FRAC_PI_4, Motion::Run);
+        check(-1, -1, true, -FRAC_PI_4, Motion::Backward);
+        check(-1, 1, true, FRAC_PI_4, Motion::Backward);
+        assert_eq!(ground_motion(1, 1, true, true).1, Motion::Walk);
+    }
+
+    #[test]
+    fn the_body_turn_eases_in_and_back_out() {
+        // `exp(−dt · ln 2 · 4)`: half the way in a quarter second, and as fast back to the facing on stopping.
+        let target = ground_motion(1, -1, false, true).0;
+        let mut turn = 0.0;
+        for _ in 0..15 {
+            turn = ease_angle(turn, target, 1.0 / 60.0, BODY_TURN_RATE);
+        }
+        assert!((turn - target * 0.5).abs() < 1e-3, "{turn}");
+        for _ in 0..60 {
+            turn = ease_angle(turn, target, 1.0 / 60.0, BODY_TURN_RATE);
+        }
+        assert!(turn > target * 0.96 && turn < target);
+        for _ in 0..15 {
+            turn = ease_angle(turn, 0.0, 1.0 / 60.0, BODY_TURN_RATE);
+        }
+        assert!(turn < target * 0.5 && turn > target * 0.45);
     }
 
     #[test]
