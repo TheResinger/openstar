@@ -17,10 +17,9 @@
 //! - [`item`]: `spec/rules/item-data.md` §6: an item's stats from its level, stat and budget rows and slot.
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
-//!   and their flight's speed, arc, scale and pose weight.
+//!   their flight's speed, arc, scale and pose weight, and their sounds (`spec/rules/audio.md` §8.7).
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
-//! - [`spell_missile`]: `spec/rules/audio.md` §8.7: the missiles and beams a spell launches, their flight and sounds.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
 //!   and targets, by weapon, and which of several sequences playing at once moves each bone.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
@@ -39,7 +38,6 @@ pub mod item;
 pub mod locomotion;
 pub mod missile;
 pub mod spell;
-pub mod spell_missile;
 pub mod spell_visual;
 pub mod telegraph;
 pub mod tooltip_data;

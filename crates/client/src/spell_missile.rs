@@ -4,11 +4,17 @@
 //! [`openstar_rules::missile`]); the models load on a worker thread ([`FxLoader`]) and play for their particles and
 //! meshes as [`crate::spell_fx`]'s do, each frame following the units' points as the scene last posed them.
 //!
-//! Not built (**PROVISIONAL** or not traced): beams (type 1, and the `beamPath` of a type 2, `Art\Dev\BeamScale.m3`),
-//! revolvers (type 3), the type-0 missiles of `0x07F4.missiles[]`, the relaunch every `frequency` ms, the
-//! `duration` timer, flag 0x80's turn under the birth anchor, flag 0x2000's birth over the cast time, flag
+//! A missile has a sound emitter of its own (`spec/rules/audio.md` §8.7): its birth and loop are posted on it when
+//! it starts, its death where it hits, and its loop's stop when it ends ([`SpellMissiles::take_sounds`],
+//! [`SpellMissiles::sound_places`]).
+//!
+//! Not built (**PROVISIONAL** or not traced): beams (type 1, and the `beamPath` of a type 2, `Art\Dev\BeamScale.m3`)
+//! and revolvers (type 3) are not drawn, the type-0 missiles of `0x07F4.missiles[]`, the relaunch every `frequency`
+//! ms, flag 0x80's turn under the birth anchor, flag 0x2000's birth over the cast time, flag
 //! 0x20000's unit scale, the model switches 61..64, and the death anchor's exact turn (§6.6: here it faces back along
-//! the flight, rolled by its angle).
+//! the flight, rolled by its angle). A missile that is not drawn but has sounds is still flown, for them: its tip
+//! goes from its start to its target as a projectile would, and a beam is heard from the point between its start and
+//! its tip nearest the listener (**PROVISIONAL** for a revolver, whose circling is not traced).
 
 use std::sync::Arc;
 
@@ -19,11 +25,15 @@ use openstar_vfs::FileSystem;
 use crate::particles::{FxModel, FxSims, Layer, StateValue};
 use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw, NO_TINT};
 use crate::spell_fx::{FxLoader, FxUnits, Slot};
+use crate::unit_sound::UnitSoundCommand;
 
 /// How long a missile waits for its models and units, ms (as [`crate::spell_fx`]'s effects, **PROVISIONAL**).
 const MAX_WAIT_MS: f32 = 10_000.0;
 /// The effect-mesh ids missiles draw under, apart from the spell effects' (which count up from 1).
 const ID_BASE: u64 = 1 << 62;
+/// How long a missile's sound emitter stays once the missile is gone, for what it still plays. **PROVISIONAL**: the
+/// client releases it with the missile (`+0x658`); what that does to its sounds is not traced.
+const EMITTER_LINGER_MS: f32 = 5000.0;
 
 /// One end of a missile's flight.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,9 +202,18 @@ struct Missile {
     /// The cast it is linked to, until the cast ends.
     cast: Option<u32>,
     row: Arc<MissileRow>,
+    /// Whether its models are drawn: a type 2 with a projectile. One that is not is flown for its sounds alone.
+    drawn: bool,
     from: Anchor,
     to: Anchor,
     seed: u64,
+    /// What is left of its `duration`, for one with a beam (`FUN_140623150`).
+    timer_ms: Option<f32>,
+    /// Its sounds started, and its loop stopped.
+    voiced: bool,
+    silenced: bool,
+    /// What its sounds ask for, until [`SpellMissiles::tick`] takes it.
+    sounds: Vec<UnitSoundCommand>,
     wait_ms: f32,
     waited_ms: f32,
     phase: Phase,
@@ -209,7 +228,7 @@ struct Missile {
     aim: Vec3,
     /// Where it is (`+0x1b0`) and where it was drawn the two frames before (`+0x1c0`, `+0x1d0`).
     pos: Vec3,
-    drawn: [Vec3; 2],
+    drawn_at: [Vec3; 2],
     /// Seconds in flight (`+0x250`).
     t: f32,
     speed: f32,
@@ -232,16 +251,37 @@ pub struct SpellMissiles {
     loader: FxLoader,
     missiles: Vec<Missile>,
     launched: u64,
+    /// The emitters of the missiles that are gone, where they were last heard from and how long they stay, ms.
+    lingering: Vec<(u32, Vec3, f32)>,
+    sounds: Vec<UnitSoundCommand>,
 }
 
 impl SpellMissiles {
     pub fn new(fs: Arc<FileSystem>) -> SpellMissiles {
-        SpellMissiles { loader: FxLoader::new(fs, "spell-missiles"), missiles: Vec::new(), launched: 0 }
+        SpellMissiles::with_loader(FxLoader::new(fs, "spell-missiles"))
+    }
+
+    fn with_loader(loader: FxLoader) -> SpellMissiles {
+        SpellMissiles { loader, missiles: Vec::new(), launched: 0, lingering: Vec::new(), sounds: Vec::new() }
     }
 
     /// Forget every missile (a world change); the models stay loaded.
     pub fn clear(&mut self) {
-        self.missiles.clear();
+        let voiced = self.missiles.drain(..).filter(|m| m.voiced).map(|m| m.emitter());
+        let gone = voiced.chain(self.lingering.drain(..).map(|(id, ..)| id));
+        self.sounds.extend(gone.map(|missile| UnitSoundCommand::MissileGone { missile }));
+    }
+
+    /// What the missiles' sounds ask of the sound system since the last call.
+    pub fn take_sounds(&mut self) -> Vec<UnitSoundCommand> {
+        std::mem::take(&mut self.sounds)
+    }
+
+    /// Where each missile's emitter is, heard from `ear` (`FUN_14061b900`): where the missile's model is, or with only
+    /// a beam, the point of the beam nearest the listener.
+    pub fn sound_places(&self, ear: Vec3) -> Vec<(u32, [f32; 3])> {
+        let flying = self.missiles.iter().filter(|m| m.voiced).map(|m| (m.emitter(), m.heard_from(ear).to_array()));
+        flying.chain(self.lingering.iter().map(|&(id, at, _)| (id, at.to_array()))).collect()
     }
 
     /// Take what the casts did; `event_ms` is when a caster's animation event falls, ms.
@@ -249,19 +289,24 @@ impl SpellMissiles {
         for command in commands {
             match command {
                 MissileCommand::Launch { cast, row, from, to, event, seed } => {
-                    if row.projectile().is_none() || row.flies_as() != 2 {
+                    let drawn = row.projectile().is_some() && row.flies_as() == 2;
+                    if !drawn {
                         log::debug!("missile {}: type {} with no projectile is not drawn", row.id, row.kind);
-                        continue;
+                        if row.sounds.is_silent() {
+                            continue;
+                        }
                     }
-                    for path in [row.projectile(), Some(&row.fx), Some(&row.birth_anchor), Some(&row.death_anchor),
-                        Some(&row.trajectory_anchor)].into_iter().flatten().filter(|p| !p.is_empty())
-                    {
+                    let models = [row.projectile(), Some(&row.fx), Some(&row.birth_anchor), Some(&row.death_anchor),
+                        Some(&row.trajectory_anchor)];
+                    for path in models.into_iter().flatten().filter(|p| drawn && !p.is_empty()) {
                         self.loader.request(path);
                     }
                     let delay = row.delay_ms as f32 + event.as_ref().and_then(|e| event_ms(e, seed)).unwrap_or(0.0);
                     self.launched += 1;
                     let seed = (u64::from(seed) << 32) ^ self.launched.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                    self.missiles.push(Missile::new(self.launched, cast, row, from, to, seed, delay));
+                    let mut missile = Missile::new(self.launched, cast, row, from, to, seed, delay);
+                    missile.drawn = drawn;
+                    self.missiles.push(missile);
                 }
                 MissileCommand::End { cast } => {
                     for m in self.missiles.iter_mut().filter(|m| m.cast == Some(cast)) {
@@ -280,8 +325,23 @@ impl SpellMissiles {
     pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
         self.loader.poll();
         let dt_ms = (dt * 1000.0).max(0.0);
-        let loader = &self.loader;
-        self.missiles.retain_mut(|m| m.tick(dt_ms, units, loader));
+        let (loader, sounds, lingering) = (&self.loader, &mut self.sounds, &mut self.lingering);
+        lingering.retain_mut(|(missile, _, left)| {
+            *left -= dt_ms;
+            if *left <= 0.0 {
+                sounds.push(UnitSoundCommand::MissileGone { missile: *missile });
+            }
+            *left > 0.0
+        });
+        self.missiles.retain_mut(|m| {
+            let stays = m.tick(dt_ms, units, loader);
+            sounds.append(&mut m.sounds);
+            if !stays && m.voiced {
+                // Heard last from where it was, whoever listens.
+                lingering.push((m.emitter(), m.heard_from(m.pos), EMITTER_LINGER_MS));
+            }
+            stays
+        });
         let mut particles = Vec::new();
         let mut meshes = Vec::new();
         for m in &self.missiles {
@@ -327,10 +387,17 @@ impl Missile {
         Missile {
             id,
             cast: Some(cast),
+            // FUN_14061a840: the timer runs from when the missile is made, unless from its start.
+            timer_ms: row.timer_ms().filter(|_| row.flags & flags::TIMER_FROM_START == 0).map(|d| d as f32 + delay
+                - row.delay_ms as f32),
             row,
+            drawn: true,
             from,
             to,
             seed,
+            voiced: false,
+            silenced: false,
+            sounds: Vec::new(),
             wait_ms: delay,
             waited_ms: 0.0,
             phase: Phase::Waiting,
@@ -343,7 +410,7 @@ impl Missile {
             target: Vec3::ZERO,
             aim: Vec3::ZERO,
             pos: Vec3::ZERO,
-            drawn: [Vec3::ZERO; 2],
+            drawn_at: [Vec3::ZERO; 2],
             t: 0.0,
             speed: 0.0,
             acceleration: 0.0,
@@ -377,9 +444,33 @@ impl Missile {
         [&r.model, &r.fx, &r.birth_anchor, &r.death_anchor, &r.trajectory_anchor][k as usize]
     }
 
-    /// Die (`FUN_140622b70`): every model stops, and it goes once their particles have.
+    /// Its sound emitter's number.
+    fn emitter(&self) -> u32 {
+        self.id as u32
+    }
+
+    /// Where its emitter is for a listener at `ear` (`FUN_14061b900`): where its model is, or with only a beam, the
+    /// point of the beam, from its start to its tip, nearest the listener.
+    fn heard_from(&self, ear: Vec3) -> Vec3 {
+        if let Some(p) = &self.projectile {
+            return p.world.w_axis.truncate();
+        }
+        if !self.row.has_beam() {
+            return self.pos;
+        }
+        let along = self.pos - self.start;
+        let length2 = along.length_squared();
+        if length2 <= f32::EPSILON { self.start } else { self.start + along * ((ear - self.start).dot(along) / length2).clamp(0.0, 1.0) }
+    }
+
+    /// Die (`FUN_140622b70`): every model stops, and it goes once their particles have. Its loop's stop is posted.
     fn die(&mut self) {
         log::debug!("missile {} (row {}): dies from {:?}", self.id, self.row.id, self.phase);
+        let sounds = self.row.sounds;
+        if self.voiced && !self.silenced && sounds.loop_start != 0 && sounds.loop_stop != 0 {
+            self.sounds.push(UnitSoundCommand::MissilePost { missile: self.emitter(), event: sounds.loop_stop });
+        }
+        self.silenced = true;
         if self.phase == Phase::Waiting {
             self.phase = Phase::Dying;
         }
@@ -427,6 +518,14 @@ impl Missile {
 
     /// `false`: it is gone.
     fn tick(&mut self, dt_ms: f32, units: &impl FxUnits, loader: &FxLoader) -> bool {
+        if let Some(left) = &mut self.timer_ms {
+            *left -= dt_ms;
+            if *left <= 0.0 {
+                // FUN_140623150: its time is up.
+                self.timer_ms = None;
+                self.die();
+            }
+        }
         match self.phase {
             Phase::Waiting => {
                 self.wait_ms -= dt_ms;
@@ -463,8 +562,9 @@ impl Missile {
     /// when it cannot (no projectile, or its unit gone).
     fn start(&mut self, units: &impl FxUnits, loader: &FxLoader) -> Option<bool> {
         let row = self.row.clone();
+        let drawn = self.drawn;
         let model = |path: &str| -> Result<Option<Arc<FxModel>>, ()> {
-            match (path.is_empty(), loader.get(path)) {
+            match (path.is_empty() || !drawn, loader.get(path)) {
                 (true, _) | (false, Some(Slot::Failed) | None) => Ok(None),
                 (false, Some(Slot::Ready(fx))) => Ok(Some(fx.clone())),
                 (false, Some(Slot::Loading)) => Err(()),
@@ -479,7 +579,9 @@ impl Missile {
         ) else {
             return None;
         };
-        let Some(projectile) = projectile else { return Some(false) };
+        if drawn && projectile.is_none() {
+            return Some(false);
+        }
         let item = (row.item_slot, row.item_side);
         let start = Self::end(units, self.from, row.attachment_caster, item)?;
         self.start = start;
@@ -508,7 +610,7 @@ impl Missile {
                 Seq::new(fx, missile::SEQ_STAND, 1.0)
             }
         };
-        self.projectile = Some(Part::new(projectile.clone(), first(&projectile, true), pseed, tint));
+        self.projectile = projectile.map(|p| Part::new(p.clone(), first(&p, true), pseed, tint));
         self.fx = fx.map(|fx| Part::new(fx.clone(), first(&fx, false), pseed ^ 1, NO_TINT));
         self.death = death.filter(|d| d.window(missile::SEQ_STAND).is_some() && d.has_point(missile::ANCHOR_POINT))
             .map(|d| Part::new(d.clone(), Seq::new(&d, missile::SEQ_STAND, 1.0), pseed ^ 3, NO_TINT));
@@ -522,7 +624,15 @@ impl Missile {
             part
         });
         self.pos = self.start;
-        self.drawn = [self.start; 2];
+        self.drawn_at = [self.start; 2];
+        if row.flags & flags::TIMER_FROM_START != 0 {
+            self.timer_ms = row.timer_ms().map(|d| d as f32);
+        }
+        // Its birth, and its loop's start (`FUN_14061b900`, `FUN_14061a840`); they are not culled.
+        self.voiced = true;
+        let emitter = self.emitter();
+        let posts = [row.sounds.birth, row.sounds.loop_start].into_iter().filter(|&e| e != 0);
+        self.sounds.extend(posts.map(|event| UnitSoundCommand::MissilePost { missile: emitter, event }));
         match birth {
             Some(b) => {
                 let speed = speed_over(&b, missile::SEQ_STAND, row.birth_ms);
@@ -541,7 +651,7 @@ impl Missile {
         self.phase = Phase::Flight;
         self.t = 0.0;
         self.pos = self.start;
-        self.drawn = [self.start; 2];
+        self.drawn_at = [self.start; 2];
         self.update_target(units);
         self.aim = self.target;
         self.place_death(0.0);
@@ -592,7 +702,9 @@ impl Missile {
                 self.update_target(units);
                 self.place_death(dt_ms);
                 let to_aim = self.aim - self.pos;
-                let arrived = to_aim.length_squared() <= step * step;
+                // One flown for its sounds alone that does not move is there at once.
+                let still = !self.drawn && self.speed <= 0.0 && self.acceleration <= 0.0;
+                let arrived = still || to_aim.length_squared() <= step * step;
                 self.pos = if arrived { self.aim } else { self.pos + to_aim.normalize_or_zero() * step };
                 let (_, end_scale) = self.row.scales();
                 self.scale = missile::scale_at(self.scale, end_scale, self.per_metre, (self.aim - self.pos).length());
@@ -619,9 +731,9 @@ impl Missile {
                     None => {
                         let lift = if self.peak > 0.0 { missile::arc_lift(self.t, self.flight_s, self.peak) } else { 0.0 };
                         let at = self.pos + Vec3::Y * lift;
-                        let back = if self.peak > 0.0 { self.drawn[1] - at } else { self.pos - self.aim };
+                        let back = if self.peak > 0.0 { self.drawn_at[1] - at } else { self.pos - self.aim };
                         let back = if back.length_squared() > 1e-10 { back.normalize() } else { self.start - self.aim };
-                        self.drawn = [at, self.drawn[0]];
+                        self.drawn_at = [at, self.drawn_at[0]];
                         look(at, back.normalize_or_zero()) * own
                     }
                 };
@@ -717,6 +829,16 @@ impl Missile {
     fn arrive(&mut self, units: &impl FxUnits) {
         log::debug!("missile {} (row {}): arrives after {:.2} s", self.id, self.row.id, self.t);
         let cast_bound = self.row.cast_bound() && self.cast.is_some();
+        if self.row.sounds.death != 0 {
+            // FUN_14061b900: on the emitter of the unit hit, else on its own where it is.
+            let event = self.row.sounds.death;
+            self.sounds.push(match self.to {
+                Anchor::Unit(unit) => UnitSoundCommand::Post { unit, event, culled: false },
+                Anchor::Point(_) | Anchor::Along(..) => UnitSoundCommand::MissilePost { missile: self.emitter(), event },
+            });
+        }
+        // A beam stays until its time is up or its cast ends (§6.10).
+        let beam_stays = self.row.has_beam() && (self.timer_ms.is_some() || (self.row.ends_with_cast() && self.cast.is_some()));
         for p in [&mut self.projectile, &mut self.fx].into_iter().flatten() {
             if p.has(missile::SEQ_MISSILE_DEATH_BEGIN) {
                 p.play(missile::SEQ_MISSILE_DEATH_BEGIN, 1.0);
@@ -746,7 +868,7 @@ impl Missile {
                 let point = d.point(missile::ANCHOR_POINT).unwrap_or(d.world);
                 self.riding = Some(point.inverse() * projectile);
             }
-            None if cast_bound => self.phase = Phase::Arrived,
+            None if cast_bound || beam_stays => self.phase = Phase::Arrived,
             None => self.die(),
         }
     }
@@ -772,5 +894,100 @@ mod tests {
         assert_eq!(m.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
         // Straight down: unturned.
         assert_eq!(look(Vec3::ZERO, Vec3::NEG_Y), Mat4::IDENTITY);
+    }
+
+    /// Units 1 and 2, 20 m apart, neither drawn.
+    struct Two;
+
+    impl FxUnits for Two {
+        fn attachment(&self, _: u32, _: u16, _: (u16, u8)) -> Option<Mat4> {
+            None
+        }
+        fn position(&self, unit: u32) -> Option<Vec3> {
+            [None, Some(Vec3::ZERO), Some(Vec3::new(20.0, 0.0, 0.0))].get(unit as usize).copied().flatten()
+        }
+        fn reach(&self, _: u32) -> f32 {
+            0.0
+        }
+        fn mesh(&self, _: u32) -> Option<crate::spell_fx::UnitMesh> {
+            None
+        }
+        fn state(&self, _: u32, _: u16, _: (u16, u8)) -> Option<StateValue> {
+            None
+        }
+    }
+
+    /// A missile of `row` launched by cast 5 from unit 1 to unit 2.
+    fn launched(row: MissileRow) -> SpellMissiles {
+        let mut m = SpellMissiles::with_loader(FxLoader::idle());
+        let launch = MissileCommand::Launch {
+            cast: 5, row: Arc::new(row), from: Anchor::Unit(1), to: Anchor::Unit(2), event: None, seed: 0,
+        };
+        m.apply(vec![launch], |_, _| None);
+        m
+    }
+
+    fn sounds_after(m: &mut SpellMissiles, dt: f32) -> Vec<UnitSoundCommand> {
+        m.tick(dt, &Two);
+        m.take_sounds()
+    }
+
+    fn post(event: u32) -> UnitSoundCommand {
+        UnitSoundCommand::MissilePost { missile: 1, event }
+    }
+
+    #[test]
+    fn a_bolt_sounds_as_it_leaves_flies_and_hits() {
+        use missile::MissileSounds;
+        // No model: it is not drawn, and flown for its sounds.
+        let sounds = MissileSounds { birth: 11, loop_start: 12, loop_stop: 13, death: 14 };
+        let mut m = launched(MissileRow { kind: 2, delay_ms: 100, speed: 20.0, sounds, ..MissileRow::default() });
+        assert!(sounds_after(&mut m, 0.099).is_empty(), "not before its delay");
+        assert!(m.sound_places(Vec3::ZERO).is_empty());
+        assert_eq!(sounds_after(&mut m, 0.002), [post(11), post(12)]);
+        assert_eq!(m.sound_places(Vec3::ZERO), [(1, [0.0; 3])]);
+        assert!(sounds_after(&mut m, 0.5).is_empty());
+        assert_eq!(m.sound_places(Vec3::ZERO), [(1, [10.0, 0.0, 0.0])], "half way after half its flight");
+        // 20 m at 20 m/s: it hits the target after a second, and its loop stops.
+        let hit = UnitSoundCommand::Post { unit: 2, event: 14, culled: false };
+        assert_eq!(sounds_after(&mut m, 0.5), [hit, post(13)]);
+        // Its emitter stays where it ended for what it still plays.
+        assert!(sounds_after(&mut m, 0.0).is_empty());
+        assert_eq!(m.sound_places(Vec3::ZERO), [(1, [20.0, 0.0, 0.0])]);
+        assert_eq!(sounds_after(&mut m, EMITTER_LINGER_MS / 1000.0), [UnitSoundCommand::MissileGone { missile: 1 }]);
+        assert!(m.sound_places(Vec3::ZERO).is_empty());
+    }
+
+    #[test]
+    fn a_beam_is_heard_nearest_the_listener_until_its_cast_ends() {
+        use missile::MissileSounds;
+        let sounds = MissileSounds { loop_start: 12, loop_stop: 13, ..MissileSounds::default() };
+        let mut m = launched(MissileRow { kind: 1, model: "beam.m3".into(), sounds, ..MissileRow::default() });
+        assert_eq!(sounds_after(&mut m, 0.0), [post(12)]);
+        // With no speed of its own its tip gains 5 m/s a second: 20 m take under 3 s. From then on a listener beside
+        // its middle hears it there.
+        let ear = Vec3::new(10.0, 1.0, 5.0);
+        for _ in 0..40 {
+            assert!(sounds_after(&mut m, 0.1).is_empty());
+        }
+        assert_eq!(m.sound_places(ear), [(1, [10.0, 0.0, 0.0])]);
+        m.apply(vec![MissileCommand::End { cast: 4 }], |_, _| None);
+        assert!(sounds_after(&mut m, 0.0).is_empty(), "another cast");
+        m.apply(vec![MissileCommand::End { cast: 5 }], |_, _| None);
+        assert_eq!(sounds_after(&mut m, 0.0), [post(13)]);
+    }
+
+    #[test]
+    fn a_beams_time_ends_it() {
+        use missile::MissileSounds;
+        let sounds = MissileSounds { loop_start: 12, loop_stop: 13, ..MissileSounds::default() };
+        let row = MissileRow { kind: 2, beam: "beam.m3".into(), duration_ms: 1500, sounds, ..MissileRow::default() };
+        let mut m = launched(row);
+        assert_eq!(sounds_after(&mut m, 0.0), [post(12)]);
+        assert!(sounds_after(&mut m, 1.4).is_empty());
+        assert_eq!(sounds_after(&mut m, 0.2), [post(13)]);
+        // A silent one that is not drawn is not kept at all.
+        let mut m = launched(MissileRow { kind: 1, model: "beam.m3".into(), ..MissileRow::default() });
+        assert!(m.missiles.is_empty() && sounds_after(&mut m, 0.0).is_empty());
     }
 }

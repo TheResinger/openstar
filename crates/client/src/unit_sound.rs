@@ -1,6 +1,6 @@
 //! The sounds of the units in the world (`spec/rules/audio.md` §8): what their spells' effects play
 //! ([`crate::cast_anim::CastSound`]), the steps and other moments of their models' sequences on the ground they stand
-//! on, and their battle cries (0x0876, 0x0879). Each unit is a game object of the sound system, with the switches of
+//! on, and their battle cries (0x0876, 0x0879); the missiles' own sounds are [`crate::spell_missile`]'s. Each unit is a game object of the sound system, with the switches of
 //! its sex, race and creature and its health as a parameter. [`openstar_rules::unit_sound`] has the tables; here they
 //! are timed, and [`crate::sound::Sound::play_units`] posts what comes due.
 //!
@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use openstar_audio::Listener;
-use openstar_lua::openstar_rules::spell_missile::Launch;
 use openstar_lua::openstar_rules::spell_visual::{EffectSounds, SoundSource};
 use openstar_lua::openstar_rules::unit_sound::{
     ImpactSounds, ModelEventSounds, UnitLook, UnitVoice, UnitVoiceTables, UnitVoices,
@@ -29,12 +28,6 @@ const FEMALE_CONTEXT: u32 = 0x3c;
 const NO_STEPS: u32 = 22;
 /// How often the units' looks are read again, for a change of weapon or armour.
 const LOOK_AGAIN_MS: f32 = 1000.0;
-/// How far above a unit's feet its missiles leave and land. **PROVISIONAL**: the client flies them between the
-/// model attachments `modelAttachmentIdCaster` / `Target`, which are not followed here.
-const MISSILE_HEIGHT: f32 = 1.0;
-/// How long an ended missile's emitter stays, for what it still plays. **PROVISIONAL**: the client releases it with
-/// the missile; what that does to its sounds is not traced.
-const MISSILE_LINGER_MS: f32 = 5000.0;
 
 /// What the sound system is asked to do for the units, by `SoundSwitch` and `SoundEvent` id.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +38,8 @@ pub enum UnitSoundCommand {
     /// `culled`: not started from beyond the event's `radius` (post flag 0x100000).
     Post { unit: u32, event: u32, culled: bool },
     Gone { unit: u32 },
-    /// On a missile's own emitter (`CSpellMissile` `+0x658`); its posts are not culled (`FUN_14061b900`).
+    /// On a missile's own emitter (`CSpellMissile` `+0x658`), which [`crate::spell_missile`] flies; its posts are not
+    /// culled (`FUN_14061b900`).
     MissilePost { missile: u32, event: u32 },
     MissileGone { missile: u32 },
 }
@@ -141,50 +135,12 @@ impl Live {
     }
 }
 
-/// A missile in flight, or a beam, and its sounds (`CSpellMissile`, `spec/rules/audio.md` §8.7). Times are in ms on
-/// [`UnitSounds`]' clock.
-#[derive(Debug, Clone)]
-struct Flying {
-    /// Its game object.
-    id: u32,
-    cast: u32,
-    launch: Launch,
-    launch_at: f32,
-    launched: bool,
-    /// When it reaches its target, once launched.
-    impact_at: Option<f32>,
-    hit: bool,
-    /// When its time is up.
-    ends_at: Option<f32>,
-    /// When it ended, its loop stopped.
-    ended_at: Option<f32>,
-    /// Where it is heard from.
-    at: [f32; 3],
-}
-
-/// The point of the segment `a`..`b` nearest `p`.
-fn nearest_on_segment(a: [f32; 3], b: [f32; 3], p: [f32; 3]) -> [f32; 3] {
-    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let length2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    if length2 <= f32::EPSILON {
-        return a;
-    }
-    let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1] + (p[2] - a[2]) * d[2]) / length2).clamp(0.0, 1.0);
-    [a[0] + d[0] * t, a[1] + d[1] * t, a[2] + d[2] * t]
-}
-
-fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-}
-
 /// The units' sounds and the effects playing them.
 pub struct UnitSounds {
     tables: Option<Tables>,
     pending: Option<Receiver<Option<Tables>>>,
     heard: HashMap<u32, Heard>,
     live: Vec<Live>,
-    flying: Vec<Flying>,
-    next_missile: u32,
     commands: Vec<UnitSoundCommand>,
     started: Instant,
     looked_at: f32,
@@ -205,8 +161,6 @@ impl UnitSounds {
             pending: Some(rx),
             heard: HashMap::new(),
             live: Vec::new(),
-            flying: Vec::new(),
-            next_missile: 0,
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: f32::NEG_INFINITY,
@@ -222,8 +176,6 @@ impl UnitSounds {
         let gone = self.heard.drain().map(|(unit, _)| UnitSoundCommand::Gone { unit });
         self.commands.extend(gone);
         self.live.clear();
-        let missiles = self.flying.drain(..).map(|f| UnitSoundCommand::MissileGone { missile: f.id });
-        self.commands.extend(missiles);
     }
 
     /// Play or end a cast's sounds, `event_ms` after their own delay. `player` is the local player's unit.
@@ -235,30 +187,6 @@ impl UnitSounds {
                 for i in ending.into_iter().rev() {
                     self.end(i, now);
                 }
-                // FUN_1406008c0 from 0x07FE: the cast's missiles that end with it.
-                for f in self.flying.iter_mut().filter(|f| f.cast == *cast && f.launch.missile.ends_with_cast()) {
-                    Self::land(f, now, &mut self.commands);
-                }
-            }
-            CastSound::Missile { cast, launch } => {
-                let id = self.next_missile;
-                self.next_missile = self.next_missile.wrapping_add(1);
-                let made_at = now + event_ms;
-                let missile = &launch.missile;
-                // FUN_14061a840: a beam's time counts from when it is made, unless from its launch.
-                let ends_at = missile.lasts_ms().filter(|_| !missile.duration_from_launch).map(|d| made_at + d as f32);
-                self.flying.push(Flying {
-                    id,
-                    cast: *cast,
-                    launch: *launch,
-                    launch_at: made_at + missile.delay_ms as f32,
-                    launched: false,
-                    impact_at: None,
-                    hit: false,
-                    ends_at,
-                    ended_at: None,
-                    at: [0.0; 3],
-                });
             }
             CastSound::Play(f) => {
                 let impact = |unit: u32, of: fn(&UnitVoice) -> u32| self.heard.get(&unit).map_or(0, |h| of(&h.voice));
@@ -360,9 +288,9 @@ impl UnitSounds {
         }
     }
 
-    /// Follow the units this frame and play what comes due. `ear` is where the listener is, `look` tells what a unit
-    /// looks like, asked of the units not known yet and now and then of all.
-    pub fn tick(&mut self, units: &[UnitHere], ear: [f32; 3], look: impl Fn(u32) -> UnitLook) {
+    /// Follow the units this frame and play what comes due. `look` tells what a unit looks like, asked of the units
+    /// not known yet and now and then of all.
+    pub fn tick(&mut self, units: &[UnitHere], look: impl Fn(u32) -> UnitLook) {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(t) => (self.tables, self.pending) = (t, None),
@@ -371,7 +299,6 @@ impl UnitSounds {
             }
         }
         let now = self.now_ms();
-        self.fly(now, units, ear);
         let Some(tables) = &self.tables else { return };
         let look_again = now - self.looked_at >= LOOK_AGAIN_MS;
         if look_again {
@@ -448,84 +375,6 @@ impl UnitSounds {
         }
     }
 
-    /// Fly the missiles (`FUN_14061b900`): launch them after their delay with their birth and loop, move their emitters
-    /// (along the flight, or a beam's point nearest `ear`), post their death where they hit, and end them.
-    fn fly(&mut self, now: f32, units: &[UnitHere], ear: [f32; 3]) {
-        let place = |unit: u32| units.iter().find(|h| h.unit == unit).map(|h| [h.at[0], h.at[1] + MISSILE_HEIGHT, h.at[2]]);
-        let commands = &mut self.commands;
-        for f in &mut self.flying {
-            if f.ended_at.is_some() {
-                continue;
-            }
-            let (Some(from), Some(to)) = (place(f.launch.from), place(f.launch.to)) else {
-                // A unit at one of its ends is gone.
-                Self::land(f, now, commands);
-                continue;
-            };
-            let missile = f.launch.missile;
-            let length = distance(from, to);
-            if !f.launched {
-                f.at = from;
-                if now < f.launch_at {
-                    continue;
-                }
-                f.launched = true;
-                f.impact_at = Some(f.launch_at + missile.flight_ms(length));
-                if missile.duration_from_launch {
-                    f.ends_at = missile.lasts_ms().map(|d| f.launch_at + d as f32);
-                }
-                for event in [missile.sounds.birth, missile.sounds.loop_start] {
-                    if event != 0 {
-                        commands.push(UnitSoundCommand::MissilePost { missile: f.id, event });
-                    }
-                }
-            }
-            // How far it has come: v t + a t² / 2, up to its target.
-            let t = ((now - f.launch_at) / 1000.0).max(0.0);
-            let travelled = missile.speed * t + missile.acceleration * t * t / 2.0;
-            let reached = (missile.speed <= 0.0 && missile.acceleration <= 0.0) || travelled >= length;
-            let share = if reached || length <= f32::EPSILON { 1.0 } else { travelled / length };
-            let tip = [from[0] + (to[0] - from[0]) * share, from[1] + (to[1] - from[1]) * share, from[2] + (to[2] - from[2]) * share];
-            f.at = if missile.beam { nearest_on_segment(from, tip, ear) } else { tip };
-            if !f.hit && f.impact_at.is_some_and(|at| now >= at) {
-                f.hit = true;
-                if missile.sounds.death != 0 {
-                    // On the emitter of the unit hit (unit `+0x1588`).
-                    commands.push(UnitSoundCommand::Post { unit: f.launch.to, event: missile.sounds.death, culled: false });
-                }
-                if !missile.beam {
-                    Self::land(f, now, commands);
-                    continue;
-                }
-            }
-            if f.ends_at.is_some_and(|at| now >= at) {
-                Self::land(f, now, commands);
-            }
-        }
-        let gone = |f: &Flying| f.ended_at.is_some_and(|at| now >= at + MISSILE_LINGER_MS);
-        for f in self.flying.iter().filter(|f| gone(f)) {
-            commands.push(UnitSoundCommand::MissileGone { missile: f.id });
-        }
-        self.flying.retain(|f| !gone(f));
-    }
-
-    /// A missile ends (`FUN_140622b70`): its loop's stop is posted.
-    fn land(f: &mut Flying, now: f32, commands: &mut Vec<UnitSoundCommand>) {
-        if f.ended_at.is_some() {
-            return;
-        }
-        f.ended_at = Some(now);
-        let sounds = f.launch.missile.sounds;
-        if f.launched && sounds.loop_start != 0 && sounds.loop_stop != 0 {
-            commands.push(UnitSoundCommand::MissilePost { missile: f.id, event: sounds.loop_stop });
-        }
-    }
-
-    /// Where each missile is heard from.
-    pub fn missile_places(&self) -> Vec<(u32, [f32; 3])> {
-        self.flying.iter().map(|f| (f.id, f.at)).collect()
-    }
-
     /// What to ask of the sound system since the last call.
     pub fn take(&mut self) -> Vec<UnitSoundCommand> {
         std::mem::take(&mut self.commands)
@@ -539,8 +388,6 @@ impl UnitSounds {
             pending: None,
             heard: HashMap::new(),
             live: Vec::new(),
-            flying: Vec::new(),
-            next_missile: 0,
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: 0.0,
@@ -613,58 +460,6 @@ mod tests {
         assert_eq!(posts(&mut s, 20.0), [21, 20]);
     }
 
-    fn missile(launch: Launch) -> (UnitSounds, f32) {
-        let mut s = known(&[1, 2]);
-        s.cast_sound(&CastSound::Missile { cast: 5, launch }, 0.0, None);
-        let start = s.flying[0].launch_at;
-        (s, start)
-    }
-
-    /// The two units, 20 m apart, and the listener beside the middle of the line between them.
-    fn fly(s: &mut UnitSounds, now: f32) -> Vec<UnitSoundCommand> {
-        let units = [UnitHere { unit: 1, at: [0.0; 3], health: 1.0 }, UnitHere { unit: 2, at: [20.0, 0.0, 0.0], health: 1.0 }];
-        s.fly(now, &units, [10.0, 1.0, 5.0]);
-        s.take()
-    }
-
-    fn missile_post(missile: u32, event: u32) -> UnitSoundCommand {
-        UnitSoundCommand::MissilePost { missile, event }
-    }
-
-    #[test]
-    fn a_bolt_sounds_as_it_leaves_flies_and_hits() {
-        use openstar_lua::openstar_rules::spell_missile::{Missile, MissileSounds};
-        let sounds = MissileSounds { birth: 11, loop_start: 12, loop_stop: 13, death: 14 };
-        let bolt = Missile { delay_ms: 100, speed: 20.0, phases: u32::MAX, sounds, ..Missile::default() };
-        let (mut s, start) = missile(Launch { missile: bolt, from: 1, to: 2 });
-        assert!(fly(&mut s, start - 1.0).is_empty(), "not before its delay");
-        assert_eq!(fly(&mut s, start), [missile_post(0, 11), missile_post(0, 12)]);
-        assert_eq!(s.missile_places(), [(0, [0.0, MISSILE_HEIGHT, 0.0])]);
-        assert!(fly(&mut s, start + 500.0).is_empty());
-        assert_eq!(s.missile_places()[0].1[0], 10.0, "half way after half its flight");
-        // 20 m at 20 m/s: it hits the target after a second, and its loop stops.
-        let hit = UnitSoundCommand::Post { unit: 2, event: 14, culled: false };
-        assert_eq!(fly(&mut s, start + 1000.0), [hit, missile_post(0, 13)]);
-        assert_eq!(fly(&mut s, start + 1000.0 + MISSILE_LINGER_MS), [UnitSoundCommand::MissileGone { missile: 0 }]);
-        assert!(s.flying.is_empty());
-    }
-
-    #[test]
-    fn a_beam_is_heard_nearest_the_listener_until_its_cast_ends() {
-        use openstar_lua::openstar_rules::spell_missile::{Missile, MissileSounds};
-        let sounds = MissileSounds { loop_start: 12, loop_stop: 13, ..MissileSounds::default() };
-        let beam = Missile { beam: true, cast_bound: true, acceleration: 5.0, phases: u32::MAX, sounds, ..Missile::default() };
-        let (mut s, start) = missile(Launch { missile: beam, from: 1, to: 2 });
-        assert_eq!(fly(&mut s, start), [missile_post(0, 12)]);
-        // Reaching 20 m at 5 m/s² takes 2√2 s; then the listener's nearest point is the middle.
-        fly(&mut s, start + 3000.0);
-        assert_eq!(s.missile_places()[0].1, [10.0, MISSILE_HEIGHT, 0.0]);
-        s.cast_sound(&CastSound::Stop { cast: 4 }, 0.0, None);
-        assert!(s.take().is_empty(), "another cast");
-        s.cast_sound(&CastSound::Stop { cast: 5 }, 0.0, None);
-        assert_eq!(s.take(), [missile_post(0, 13)]);
-    }
-
     #[test]
     fn a_cast_plays_on_its_unit_after_its_event() {
         let mut s = known(&[1, 2]);
@@ -674,7 +469,7 @@ mod tests {
         let at = s.live[0].starts_at - s.now_ms();
         assert!((140.0..=150.0).contains(&at), "{at}");
         assert!(s.live[0].local);
-        s.tick(&[UnitHere { unit: 2, at: [0.0; 3], health: 0.5 }], [0.0; 3], |_| UnitLook::default());
+        s.tick(&[UnitHere { unit: 2, at: [0.0; 3], health: 0.5 }], |_| UnitLook::default());
         // Unit 1 left, unit 2's health changed.
         let commands = s.take();
         assert!(commands.contains(&UnitSoundCommand::Gone { unit: 1 }));

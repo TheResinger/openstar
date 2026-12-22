@@ -84,6 +84,12 @@ impl FxLoader {
         FxLoader { models: HashMap::new(), requests, loaded }
     }
 
+    /// One with no worker thread, which loads nothing (tests).
+    #[cfg(test)]
+    pub fn idle() -> FxLoader {
+        FxLoader { models: HashMap::new(), requests: None, loaded: mpsc::channel().1 }
+    }
+
     /// Start loading `path` unless it is loaded or loading.
     pub fn request(&mut self, path: &Arc<str>) {
         if !self.models.contains_key(path) {

@@ -4,7 +4,7 @@
 //! here they are fitted to each unit (its weapon, the attacker's side), and [`crate::scene::Scene::play_actions`]
 //! plays them. The effect models it holds at the units' attachment points go to [`crate::spell_fx`], and the
 //! missiles it launches ([`openstar_rules::missile`]) to [`crate::spell_missile`].
-//! The sounds go with them ([`CastSound`]), which [`crate::unit_sound`] plays.
+//! The effects' sounds go with them ([`CastSound`]), which [`crate::unit_sound`] plays; the missiles sound as they fly.
 //!
 //! `OPENSTAR_WORLD_CAST=<Spell4 id>` casts that spell on the player over and over in an offline world.
 //!
@@ -22,7 +22,6 @@ use openstar_lua::openstar_rules::spell_visual::{
     VisualCast, VisualPlay,
 };
 use openstar_lua::openstar_rules::missile::{self, CastStage, End, LaunchCast, SpellMissiles};
-use openstar_lua::openstar_rules::spell_missile::{Launch, MissileCast, SpellMissiles as SoundMissiles};
 use openstar_lua::openstar_rules::{SpellCast, SpellCasts};
 use openstar_lua::Units;
 use openstar_protocol::wire::AnyMessage;
@@ -54,8 +53,6 @@ struct Tables {
     visuals: SpellVisuals,
     remap: SequenceRemap,
     bones: BonePriorities,
-    /// The missiles that make a sound.
-    sound_missiles: SoundMissiles,
     /// `ModelSequence.flag` by id, where not 0.
     flags: HashMap<u16, u32>,
     /// The missiles the spells launch.
@@ -87,7 +84,6 @@ impl Tables {
                 bones: BonePriorities::from_tbl(&priorities)?,
                 flags: HashMap::new(),
                 missiles: SpellMissiles::default(),
-                sound_missiles: SoundMissiles::default(),
                 demo,
             })
         };
@@ -100,9 +96,6 @@ impl Tables {
         }
         tables.missiles = table(fs, CLIENT_MISSILE)
             .and_then(|rows| SpellMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missiles: {e}")).ok())
-            .unwrap_or_default();
-        tables.sound_missiles = table(fs, CLIENT_MISSILE)
-            .and_then(|rows| SoundMissiles::from_tbls(&spell4, &rows).map_err(|e| log::warn!("spell missile sounds: {e}")).ok())
             .unwrap_or_default();
         log::info!("spell animations: {} spells play a sequence, a model or a sound, {} launch missiles, read in {:.1?}",
             tables.visuals.len(), tables.missiles.len(), started.elapsed());
@@ -138,8 +131,6 @@ struct Live {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CastSound {
     Play(Box<FittedSound>),
-    /// A missile it launches ([`crate::unit_sound`] flies it).
-    Missile { cast: u32, launch: Launch },
     /// Ends what it plays until it is stopped.
     Stop { cast: u32 },
 }
@@ -287,9 +278,8 @@ impl CastAnimations {
         let plays = t.visuals.start(&spell, &cast);
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
-        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects, &mut self.sounds);
+        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
         t.launch(casting_id, &live, CastStage::Start, &[], stage, &mut self.missiles);
-        t.launch_sounds(casting_id, &live, true, None, &[], stage, &mut self.sounds);
     }
 
     fn go(&mut self, casting_id: u32, phase: u8, targets: &[HitTarget], stage: &dyn Stage) {
@@ -304,10 +294,9 @@ impl CastAnimations {
         let Some(t) = &self.tables else { return };
         let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
-        t.dispatch(casting_id, &live, plays, stage, &mut self.commands, &mut self.effects, &mut self.sounds);
+        t.dispatch(casting_id, &live, plays, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
         let units: Vec<u32> = targets.iter().map(|t| t.unit).collect();
         t.launch(casting_id, &live, CastStage::Go, &units, stage, &mut self.missiles);
-        t.launch_sounds(casting_id, &live, false, Some(phase), &units, stage, &mut self.sounds);
     }
 
     fn unit_changed(&mut self, unit: u32, units: &Units) {
@@ -400,9 +389,7 @@ impl Tables {
         live: &Live,
         plays: Vec<VisualPlay>,
         stage: &dyn Stage,
-        commands: &mut Vec<ActionCommand>,
-        effects: &mut Vec<EffectCommand>,
-        sounds: &mut Vec<CastSound>,
+        (commands, effects, sounds): (&mut Vec<ActionCommand>, &mut Vec<EffectCommand>, &mut Vec<CastSound>),
     ) {
         for play in plays {
             match play {
@@ -417,34 +404,6 @@ impl Tables {
                     effects.push(EffectCommand::Play { cast: casting_id, play, event, seed: live.seed });
                 }
             }
-        }
-    }
-
-    /// The sounds of the missiles the cast launches as it starts or goes off (`FUN_140546060`), for
-    /// [`crate::unit_sound`], which flies them itself apart from [`crate::spell_missile`]'s.
-    #[allow(clippy::too_many_arguments)]
-    fn launch_sounds(
-        &self,
-        casting_id: u32,
-        live: &Live,
-        at_start: bool,
-        phase: Option<u8>,
-        hit: &[u32],
-        stage: &dyn Stage,
-        sounds: &mut Vec<CastSound>,
-    ) {
-        let cast = MissileCast {
-            spell4_id: live.cast.spell4_id,
-            caster: live.cast.caster,
-            target: live.cast.target,
-            phase,
-            hit,
-            player: stage.player(),
-            hits_caster: false,
-        };
-        for launch in self.sound_missiles.launches(&cast, at_start) {
-            log::debug!("cast {casting_id}: missile {} sounds from {} to {}", launch.missile.id, launch.from, launch.to);
-            sounds.push(CastSound::Missile { cast: casting_id, launch });
         }
     }
 

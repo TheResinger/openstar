@@ -630,8 +630,8 @@ are launched, and only when `phaseFlags` is `0xFFFFFFFF` or has the bit of the c
 (`originUnitEnum` 0) or the cast's target (1); by `targetFlags`, 1 to the caster, 2 to the cast's target, 4 to each unit
 the cast hit but the origin, the cast's target when flag 2 went there, and the caster (unless bit 0x20000000 of the
 spell's runtime data at `+0x10c`, which is no table column, not traced). Row flags: 0x800 launches only when the local
-player is at one of its ends; 0x1000 (from places the cast holds) and 0x400 (at the ground) are other paths, not
-followed. Types 1 and 3 get flag 8.
+player is at one of its ends; 0x1000 (one for each telegraph of the cast) and 0x400 (to a point ahead of the origin
+unit) are other paths ([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §6.2, §6.3). Types 1 and 3 get flag 8.
 
 `FUN_1406008c0` copies the row into the missile (at `+0x2d0`), remapping the flags (`+0x380`): row flag 0x10000 becomes
 0x400, 0x40 becomes 8. The sounds land at `+0x40c` loop start, `+0x410` loop stop, `+0x414` death, `+0x418` birth.
@@ -652,9 +652,12 @@ followed. Types 1 and 3 get flag 8.
 its cast (row flag 8, `FUN_1406008c0` from `FUN_14053e1b0`). Other missiles end at their impact. A beam with no speed
 and no acceleration gets 5 m/s² (`FUN_14061a840`).
 
-Ours flies a straight line at `speedMps` growing by `accMpss`, between points 1 m above the two units' feet, and ends a
-beam with no timer when its cast ends: **PROVISIONAL**. The trajectories, the model attachments and the speeds of
-missiles timed to the cast (row flag 0x40) are not followed. Ours keeps an ended missile's emitter 5 s for what it still
-plays.
+Ours posts these from the missiles it flies ([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §6: their
+launch, routes, attachment points, trajectories and speeds). Beams and revolvers are not drawn yet; one with sounds is
+still flown for them, its tip going from its start to its target as a projectile's would, and is heard from the point
+between its start and its tip nearest the listener: **PROVISIONAL** for a revolver, whose circling is not traced. The
+death sound is posted on the unit hit whenever the missile flies to a unit, without asking whether it landed on the
+target's bone: **PROVISIONAL**. Ours keeps an ended missile's emitter 5 s for what it still plays: **PROVISIONAL**, the
+client releases it with the missile and what that does to its sounds is not traced.
 
 Not done: `SoundCombatLoop` (§7.5), voices and the `Race.soundEventId*HealthStart` / `Stop` low-health loops.

@@ -994,7 +994,7 @@ impl WorldSession {
                     cast_anim::CastSound::Play(f) => {
                         f.event.as_ref().map_or(0.0, |delay| scene.event_time(delay, player, f.seed))
                     }
-                    cast_anim::CastSound::Stop { .. } | cast_anim::CastSound::Missile { .. } => 0.0,
+                    cast_anim::CastSound::Stop { .. } => 0.0,
                 };
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
@@ -1089,10 +1089,12 @@ impl WorldSession {
             top: camera.up.to_array(),
             unit: player.map(|_| self.position.to_array()),
         };
-        self.sounds.tick(&here, listener.camera, look);
+        self.sounds.tick(&here, look);
         let places = here.iter().map(|h| (h.unit, h.at)).collect();
-        let missiles = self.sounds.missile_places();
-        self.audio = Some(UnitAudio { listener, places, missiles, commands: self.sounds.take() });
+        let missiles = self.missiles.sound_places(camera.eye);
+        let mut commands = self.sounds.take();
+        commands.extend(self.missiles.take_sounds());
+        self.audio = Some(UnitAudio { listener, places, missiles, commands });
     }
 
     /// The `materialType` of the ground at `at`, the heaviest of its layers but those of none; `None` off the
