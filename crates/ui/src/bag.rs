@@ -514,7 +514,7 @@ mod tests {
         let b = w.bag.as_ref().unwrap();
         assert_eq!((b.location, b.columns, b.square), (2, 4, (20, 20)));
         assert_eq!((b.new_item_sprite.as_str(), b.new_quest_sprite.as_str()), ("New", "QuestNew"));
-        assert_eq!(w.content.1, 20.0);
+        assert_eq!(b.content_height(w.client), 20.0);
     }
 
     #[test]

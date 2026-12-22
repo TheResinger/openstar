@@ -58,7 +58,8 @@ impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
-            if let Some(hit) = self.find_under(id, x, y, true, &|id, w| (!w.ignore_mouse || self.bag_takes_mouse(w, x, y)).then_some(id)) {
+            let takes = |id, w: &crate::tree::Window| (!w.ignore_mouse || self.bag_takes_mouse(w, x, y)).then_some(id);
+            if let Some(hit) = self.find_under(id, x, y, true, &takes) {
                 return Some(hit);
             }
         }
