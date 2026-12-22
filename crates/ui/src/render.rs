@@ -39,7 +39,7 @@ use crate::grid::{fit_image, GridData};
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{piece_source, slice, ButtonState, STATE_NAMES};
-use crate::tree::{anchor_rect, TextFlags, Window, WindowId, WindowTree};
+use crate::tree::{anchor_rect, ButtonData, TextFlags, Window, WindowId, WindowTree};
 
 /// Caret blink half-period in seconds.
 const CARET_BLINK: f64 = 0.5;
@@ -125,21 +125,10 @@ impl WindowTree {
         if let Some(b) = &w.button {
             if !b.base.is_empty() {
                 let skin_rect = if b.draw_as_checkbox {
-                    // The box keeps its cell size, at the left (or right) edge,
-                    // vertically centred; the text goes beside it.
-                    let (cw, ch) = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
-                    let top = rect.top + (rect.height() - ch) / 2.0;
-                    let r = if b.checkbox_right {
-                        Rect::new(rect.right - cw, top, rect.right, top + ch)
-                    } else {
-                        Rect::new(rect.left, top, rect.left + cw, top + ch)
-                    };
-                    if b.checkbox_right {
-                        text_rect.right = r.left - 4.0;
-                    } else {
-                        text_rect.left = r.right + 4.0;
-                    }
-                    r
+                    let cell = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
+                    let (skin, beside) = checkbox_rects(b, rect, w.client, cell);
+                    text_rect = beside;
+                    skin
                 } else {
                     rect
                 };
@@ -203,10 +192,7 @@ impl WindowTree {
         }
 
         // 5. Text.
-        let text_color = match (&w.button, state) {
-            (Some(b), Some(s)) => b.text_colors[s as usize].unwrap_or(w.text_color),
-            _ => w.text_color,
-        };
+        let text_color = default_text_color(w, state);
         // A scrolled text (`FUN_1401107e0`, `FUN_140116a00`) starts at the top once it overflows.
         let mut text_flags = w.flags;
         if w.vbar.range > 0 && w.vscroll_enabled {
@@ -236,13 +222,13 @@ impl WindowTree {
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).
     fn button_state(&self, id: WindowId, w: &Window) -> Option<ButtonState> {
-        let b = w.button.as_ref()?;
+        w.button.as_ref()?;
         if !self.enabled_in_tree(id) {
             return Some(ButtonState::Disabled);
         }
         let hover = self.hover == Some(id);
         let pressed = self.pressed.is_some_and(|(p, _)| p == id) && hover;
-        Some(match (pressed || b.checked, hover) {
+        Some(match (pressed || self.is_checked(id), hover) {
             (true, true) => ButtonState::PressedFlyby,
             (true, false) => ButtonState::Pressed,
             (false, true) => ButtonState::Flyby,
@@ -335,7 +321,7 @@ impl WindowTree {
             let font = if e.prompt_font.is_empty() { &w.font } else { &e.prompt_font };
             let style = TextStyle {
                 font: res.fonts.table.resolve(font),
-                color: e.prompt_color.unwrap_or(color.with_alpha(color.a * 0.5)),
+                color: e.prompt_color,
             };
             draw_text(res, &[(&e.prompt, &style)], rect, flags, opacity, clip, out);
             return;
@@ -604,6 +590,29 @@ fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)
     Some((strip, TextStyle { font, color: if w.shortcut_unusable { UNUSABLE } else { Color::WHITE } }))
 }
 
+/// Where a `DrawAsCheckbox` button's box and label go: the box keeps its cell size, at the left (or right) edge,
+/// vertically centred, and the label starts at its edge, before the button's text margin.
+fn checkbox_rects(b: &ButtonData, rect: Rect, client: Rect, (cw, ch): (f32, f32)) -> (Rect, Rect) {
+    let top = rect.top + (rect.height() - ch) / 2.0;
+    if b.checkbox_right {
+        let left = rect.right - cw;
+        (Rect::new(left, top, rect.right, top + ch), Rect::new(client.left, client.top, left, client.bottom))
+    } else {
+        let right = rect.left + cw;
+        (Rect::new(rect.left, top, right, top + ch), Rect::new(right, client.top, client.right, client.bottom))
+    }
+}
+
+/// The colour of a window's text where the text names none (`spec/rules/ui-controls.md` §2, §5): a button's for its
+/// state, but the window's `TextColor` beside a check box, and white in an MLWindow's document.
+fn default_text_color(w: &Window, state: Option<ButtonState>) -> Color {
+    match (&w.button, state) {
+        (Some(b), Some(s)) if !b.draw_as_checkbox => b.text_colors[s as usize].unwrap_or(w.text_color),
+        _ if w.ml_document => Color::WHITE,
+        _ => w.text_color,
+    }
+}
+
 /// A Grid's header and rows (see [`crate::grid`]).
 fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     let client = w.client;
@@ -669,10 +678,7 @@ fn draw_grid(w: &Window, g: &GridData, res: &mut UiResources, opacity: f32, t: f
                     inner.left += g.horz_row_margin;
                 }
                 let col = &g.columns[c];
-                // PROVISIONAL: a cell's own colour (`cell + 0xa0`) is its
-                // column's TextColor, else TextNormalColor.
-                let own = col.text_color.unwrap_or(g.text_colors[0]);
-                let style = TextStyle { font: font.clone(), color: g.text_color(r, c, own) };
+                let style = TextStyle { font: font.clone(), color: g.text_color(r, c) };
                 let image_color = cell.image_color.unwrap_or(Color::WHITE);
                 let (text, image) = (&cell.text, &cell.image);
                 grid_content(res, inner, image, image_color, text, &style, col.flags, g, opacity, t, &rows_clip, out);
@@ -1214,6 +1220,44 @@ mod tests {
         let (_, _, list) = templated(r#"Template="Client" Border="1" UseTemplateBG="1""#);
         assert_eq!(list.quads.len(), 9);
         assert_eq!(list.quads[8].dst, Rect::new(4.0, 4.0, 96.0, 96.0));
+    }
+
+    #[test]
+    fn labels_and_prompts_take_the_forms_colours_and_margins() {
+        // Shaped like the Quest Log's FINISHED, the satchel's check box and an ordinary tab.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Class="Button" Name="Radio" ButtonType="Check" DrawAsCheckbox="1" ButtonTextXMargin="2" TextColor="ff102030"
+                    NormalTextColor="ff000001" PressedTextColor="ff000002" RAnchorOffset="100" BAnchorOffset="30"/>
+                <Control Class="Button" Name="Plain" ButtonType="Check" DrawAsCheckbox="1" CheckboxRight="1" RAnchorOffset="100" BAnchorOffset="30"/>
+                <Control Class="Button" Name="Tab" ButtonType="Check" TextColor="ff102030" NormalTextColor="ff000001" PressedTextColor="ff000002"/>
+                <Control Class="EditBox" Name="Search" Prompt="Search" TextColor="ff102030"/>
+                <Control Class="EditBox" Name="Chat" Prompt="Say" PromptColor="ff000003"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let res = UiResources::empty();
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        let window = |name: &str| tree.get(tree.find_child(p, name).unwrap()).unwrap();
+        let color = |name: &str, s| default_text_color(window(name), Some(s));
+        let hex = |s: &str| res.colors.resolve(s).unwrap();
+        for state in [ButtonState::Normal, ButtonState::Pressed] {
+            assert_eq!(color("Radio", state), hex("ff102030"));
+        }
+        assert_eq!(color("Tab", ButtonState::Normal), hex("ff000001"));
+        assert_eq!(color("Tab", ButtonState::Pressed), hex("ff000002"));
+
+        let button = |name: &str| window(name).button.as_ref().unwrap();
+        assert_eq!((button("Radio").text_margin, button("Plain").text_margin), ((2.0, 0.0), (5.0, 0.0)));
+        let rect = Rect::new(0.0, 0.0, 100.0, 30.0);
+        let left = checkbox_rects(button("Radio"), rect, rect, (20.0, 20.0));
+        assert_eq!(left, (Rect::new(0.0, 5.0, 20.0, 25.0), Rect::new(20.0, 0.0, 100.0, 30.0)));
+        let right = checkbox_rects(button("Plain"), rect, rect, (20.0, 20.0));
+        assert_eq!(right, (Rect::new(80.0, 5.0, 100.0, 25.0), Rect::new(0.0, 0.0, 80.0, 30.0)));
+
+        let prompt = |name: &str| window(name).edit.as_ref().unwrap().prompt_color;
+        assert_eq!((prompt("Search"), prompt("Chat")), (hex("ff808080"), hex("ff000003")));
     }
 
     #[test]

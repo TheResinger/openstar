@@ -29,8 +29,7 @@ pub struct GridColumn {
     pub max_width: f32,
     /// `col + 1`: the header cell joins the column to its left's.
     pub merge_left: bool,
-    /// `TextColor`. **PROVISIONAL**: used for the header text (`col + 0x4c`)
-    /// and as the cells' own text colour (`cell + 0xa0`).
+    /// `TextColor`: the header text's (`col + 0x4c`), not the cells'.
     pub text_color: Option<Color>,
     /// `Image`: drawn in the header cell, before its title.
     pub image: String,
@@ -125,7 +124,8 @@ pub struct GridData {
     pub cell_bg_colors: [Color; GRID_STATES],
     /// `Text{Normal,Selected,NormalFocus,SelectedFocus,Disabled}Color`, the
     /// same order (`+0x8a0`, `+0x8a4`, `+0x8a8`, `+0x8ac`, `+0x8b0`). A cell
-    /// in the Normal state uses its own colour instead.
+    /// in the Normal state uses its own colour (`cell + 0xa0`) instead, which
+    /// starts as the Normal one and which nothing here changes.
     pub text_colors: [Color; GRID_STATES],
     /// `HorzRowMargin` (`+0x43c`): the first column's extra left margin.
     pub horz_row_margin: f32,
@@ -284,13 +284,9 @@ impl GridData {
         }
     }
 
-    /// A cell's text colour (FUN_1401610d0): the state's `Text*Color`, but a
-    /// cell in the Normal state keeps its own.
-    pub fn text_color(&self, row: usize, col: usize, own: Color) -> Color {
-        match self.state(row, col) {
-            ButtonState::Normal => own,
-            s => self.text_colors[s as usize],
-        }
+    /// A cell's text colour (FUN_1401610d0): the state's `Text*Color`.
+    pub fn text_color(&self, row: usize, col: usize) -> Color {
+        self.text_colors[self.state(row, col) as usize]
     }
 
     /// Clear the rows and what pointed into them.
@@ -400,8 +396,13 @@ mod tests {
         assert_eq!(g.state(0, 1), ButtonState::PressedFlyby);
         g.rows[0].enabled = false;
         assert_eq!(g.state(0, 1), ButtonState::Disabled);
-        let own = Color::rgba(0.5, 0.5, 0.5, 1.0);
-        assert_eq!(g.text_color(2, 0, own), own);
+        // The rows take the grid's colours, whatever their column's (the header's) is.
+        let [normal, selected] = [0.5, 0.25].map(|v| Color::rgba(v, v, v, 1.0));
+        g.text_colors[ButtonState::Normal as usize] = normal;
+        g.text_colors[ButtonState::PressedFlyby as usize] = selected;
+        g.columns[0].text_color = Some(Color::BLACK);
+        g.rows[0].enabled = true;
+        assert_eq!((g.text_color(2, 0), g.text_color(0, 0)), (normal, selected));
         // Without SelectWholeRow the focus is one cell.
         g.select_whole_row = false;
         g.rows[0].enabled = true;

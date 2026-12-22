@@ -479,6 +479,7 @@ fn set_text(w: &mut Window, text: String) {
         e.anchor = n;
     }
     if w.ml.is_some() {
+        w.ml_document = false;
         // An MLWindow's SetText takes markup too: CharacterSelect.lua:306
         // builds the realm label as `<P Align="Center"><T ...>` and passes it
         // to `RealmLabel:SetText` (RealmLabel is an MLWindow).
@@ -1740,10 +1741,7 @@ fn radio_buttons(t: &WindowTree, scope: WindowId, group: &str, global: bool) -> 
 
 fn radio_sel(t: &WindowTree, buttons: &[WindowId]) -> Option<(usize, WindowId)> {
     buttons.iter().enumerate().find_map(|(i, id)| {
-        t.get(*id)
-            .and_then(|w| w.button.as_ref())
-            .filter(|b| b.checked)
-            .map(|_| (i + 1, *id))
+        t.is_checked(*id).then_some((i + 1, *id))
     })
 }
 
@@ -2583,8 +2581,8 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     });
     // FUN_140131880: the state, then the attached window shown to match.
     m.add_method("SetCheck", |lua, this, on: bool| with_tree(lua, |t, _| t.set_checked(this.0, on)));
-    // FUN_140131e90: a different window replaces the attached one; nothing
-    // else changes until the check state is next set.
+    // FUN_140131e90: a different window replaces the attached one. From then on the button is checked while that
+    // window is shown ([`WindowTree::is_checked`]).
     m.add_method("AttachWindow", |lua, this, wnd: Value| {
         let Some(other) = wnd_arg(&wnd).filter(|o| *o != this.0) else { return Ok(()) };
         write(lua, this.0, |w| {
@@ -2594,7 +2592,7 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         })
     });
     m.add_method("IsChecked", |lua, this, ()| {
-        Ok(read(lua, this.0, |w| w.button.as_ref().is_some_and(|b| b.checked))?.unwrap_or(false))
+        with_tree(lua, |t, _| t.is_checked(this.0))
     });
     for (name, i) in [
         ("SetNormalTextColor", 0usize),
@@ -2799,7 +2797,7 @@ fn add_edit_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetPromptColor", |lua, this, c: Value| {
         let c = color_arg(lua, &c);
         write(lua, this.0, |w| {
-            if let Some(e) = &mut w.edit {
+            if let (Some(e), Some(c)) = (&mut w.edit, c) {
                 e.prompt_color = c;
             }
         })
@@ -2836,6 +2834,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         let s = s.unwrap_or_default();
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&s));
+            w.ml_document = true;
             w.text = aml::plain_text(&s);
             w.ml_source = s;
         })
@@ -2851,6 +2850,7 @@ fn add_ml_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         };
         write(lua, this.0, |w| {
             w.ml = Some(aml::parse(&text));
+            w.ml_document = true;
             w.text = aml::plain_text(&text);
             w.ml_source = text;
         })
