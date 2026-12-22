@@ -3,15 +3,25 @@ title: The Matrix Window (the Primal Matrix's hex graph)
 status: derived
 date: 2026-12-22
 client_functions:
+  - FUN_1406dfad0
+  - FUN_1406df690
   - FUN_1406e3490
+  - FUN_1406e2510
+  - FUN_1406e4720
+  - FUN_1406e4a80
+  - FUN_1406e4c60
+  - FUN_1406e4e90
+  - FUN_1406e6b70
+  - FUN_1406e70a0
+  - FUN_1406e73e0
+  - FUN_1406e7ec0
 ---
 
 # The matrix window
 
 `Apollo.MatrixWindow` (vtable `0x140b720d0`, method table `0x140c5e970`, constructor `FUN_1406dfad0`) shows the player's
-Primal Matrix as a graph of hexes. This is what its paint, `FUN_1406e3490`, does in build 16042. Only the paint is
-read: what fills the fields it reads is marked where it is known from the tables or the real client's window instead.
-Openstar: `crates/ui/src/matrix.rs` (layout, drawing) and `crates/lua/src/primal_matrix.rs` (contents, natives).
+Primal Matrix as a graph of hexes, which the player zooms, drags and gives ranks to. Build 16042.
+Openstar: `crates/ui/src/matrix.rs` (layout, drawing, input) and `crates/lua/src/primal_matrix.rs` (contents, natives).
 
 `DAT_140c65680` is the renderer, as in [`window-drawing.md`](window-drawing.md); "raise" is its depth step.
 
@@ -21,34 +31,43 @@ Openstar: `crates/ui/src/matrix.rs` (layout, drawing) and `crates/lua/src/primal
 |---|---|
 | `+0x1c` bit 3 | the window is enabled |
 | `+0x2cc..+0x2d8` | the client rect |
+| `+0x400..+0x40c` | the graph's bounds, from every node's and sector's box |
 | `+0x410` | the matrix from graph space to the screen: zoom and pan |
-| `+0x470` | the zoom |
+| `+0x450` / `+0x454` | where graph space's origin is: at first the middle of the client rect, `(left + right) >> 1` |
+| `+0x460`, `+0x468` | where the mouse last was in a drag, and whether there is one |
+| `+0x470` / `+0x474` | the zoom, and the one it moves towards; both start as `DAT_140c53ad0` |
 | `+0x478` / `+0x4a8` / `+0x4d8` | a sector's picture: locked, unlocked, completed |
 | `+0x538` / `+0x568` | a link's picture: not lit, lit |
 | `+0x598 + side * 0x30` | a sector path's picture, by side (§5) |
 | `+0x778` / `+0x7a8` | the rank's backing and its font |
 | `+0x850 + visual * 0x30` | the picture over a node whose rank is not saved, by visual type |
+| `+0x940` | the starter node: the last one whose row has `flags` bit 0 |
 | `+0x998` / `+0x9a0` | the nodes and their count |
 | `+0x9f8` / `+0xa00` | the sectors and their count |
 | `+0xa08` / `+0xa10` | the links and their count |
+| `+0xa18` | the node under the mouse |
 | `+0xa20` | the picture of a highlighted node |
 | `+0xa50`, `+0xa58` / `+0xa60` | whether a path is shown, its nodes and their count |
 | `+0xa68` / `+0xa70` | the nodes `HighlightRewardNodes` marks and their count |
 | `+0xa90..+0xa9c` | the pending costs: red, blue, green, purple |
-| `+0xee8` | a texture behind the graph |
+| `+0xa8c` | when the links being lit are done |
+| `+0xac8` | the sound of a sector completed, `PlayUIPrimalMatrixSFXVectorComplete` |
+| `+0xed0` / `+0xed8` / `+0xee8` | the scene behind the graph, its model and the texture it is drawn into (§9) |
 
 A node:
 
 | Offset | Content |
 |---|---|
 | `+0x10` / `+0x14` | its centre |
-| `+0x20` / `+0x24` / `+0x30` / `+0x34` | its box: left, top, right, bottom |
+| `+0x20` / `+0x24` / `+0x30` / `+0x34` | its box: left, top, right, bottom; the whole hex, 64 and 55.42562 to each side |
 | `+0x40` / `+0x44` | its state (`CodeEnumPrimalMatrixNodeState`) and its rank in the window |
 | `+0x48 + cell * 0x30` | its button's cells (§6) |
 | `+0x1e4` | flags: 0x10 enabled, 0x40 pressed, 0x80 under the mouse |
 | `+0x1e6` bit 0 | focused |
 | `+0x1e8` | its visual type (`CodeEnumPrimalMatrixNodeVisualType`) |
-| `+0x1f0` | its reward's icon |
+| `+0x1f0` | its reward's icon (§6) |
+
+Its button lies in its box less 2 on each side, cut to whole numbers.
 
 A link and a sector's path are alike: the two nodes (`+0x00`, `+0x08`), whether it is lit (`+0x18`), the end it grows from
 (`+0x1c`) and when that ends (`+0x24`); a link has its angle at `+0x10`, a path its side at `+0x14`. A sector has its centre
@@ -69,7 +88,11 @@ hex (0, 0) in the middle of the window at the zoom it opens with, 1. The neighbo
 above, are at (0, -1), (1, -1), (1, 0), (0, 1), (-1, 1), (-1, 0), the order of `DAT_140c49e40`.
 
 `primalMatrixNodeTypeEnum` is 0 for a node on a sector's ring, 1 for a sector and 2 for a bridge between sectors
-`[table]`: each sector's six neighbours are nodes of type 0, and the purple nodes are the ones of type 2.
+`[table]`.
+
+Two neighbouring nodes on the same sector's ring are joined by that sector's path between them, any other two
+neighbours by a link `[code]` (`FUN_1406dfad0`). In the stock table that is 96 paths, six round each of 16 sectors, and
+48 links, all of them at a type 2 node `[table]`.
 
 ## 3. Order of the paint `[code]`
 
@@ -83,25 +106,25 @@ above, are at (0, -1), (1, -1), (1, 0), (0, 1), (-1, 1), (-1, 0), the order of `
 
 ## 4. Links `[code]`
 
-A link is drawn turned by its angle about its first node's centre, from there to the second one's, a tunable high
-(`DAT_140c53cb0`) and centred on the line. A lit one takes the picture at `+0x568`, another the one at `+0x538`. One that
+A link is drawn turned by its angle about its first node's centre, from there to the second one's, 23 high (`DAT_140c53cb0`)
+and centred on the line. A lit one takes `Connector_Bridge_Active`, another `Connector_Bridge_Inactive`. One that
 is being lit draws the unlit picture and, a raise above, the lit one clipped to the share of the time gone by
-(`(duration - (end - now)) / duration`, `DAT_140c53d10`), from its first node (direction 0) or its second (1).
+(`(duration - (end - now)) / duration`, the duration `DAT_140c53d10` being 200 ms), from its first node (direction 0) or its second (1).
 
 ## 5. Sectors `[code]`
 
 A sector's picture covers 192 to each side of its centre and 166.27686 above and below (three hexes each way), by its
-state: 0 locked, 1 unlocked, 2 completed. Unless it is completed its paths follow, a raise higher. For the path from
+state: `Sector_Base_Locked` (0), `_Unlocked` (1) or `_Completed` (2). Unless it is completed its paths follow, a raise higher. For the path from
 node `A` to node `B`:
 
-| Side | From, to | left, top, right, bottom |
-|---:|---|---|
-| 0 | top, upper right | `A.x`, `A.top`, `B.right`, `B.y` |
-| 1 | upper right, lower right | `A.x`, `A.y`, `B.right`, `B.y` |
-| 2 | bottom, lower right | `A.x`, `B.y`, `B.right`, `A.bottom` |
-| 3 | lower left, bottom | `A.left`, `A.y`, `B.x`, `B.bottom` |
-| 4 | upper left, lower left | `A.left`, `A.y`, `B.x`, `B.y` |
-| 5 | upper left, top | `A.left`, `B.top`, `B.x`, `A.y` |
+| Side | From, to | left, top, right, bottom | `Connector_Sector..._Active` |
+|---:|---|---|---|
+| 0 | top, upper right | `A.x`, `A.top`, `B.right`, `B.y` | `TopRight` |
+| 1 | upper right, lower right | `A.x`, `A.y`, `B.right`, `B.y` | `WideRight` |
+| 2 | bottom, lower right | `A.x`, `B.y`, `B.right`, `A.bottom` | `BottomRight` |
+| 3 | lower left, bottom | `A.left`, `A.y`, `B.x`, `B.bottom` | `BottomLeft` |
+| 4 | upper left, lower left | `A.left`, `A.y`, `B.x`, `B.y` | `WideLeft` |
+| 5 | upper left, top | `A.left`, `B.top`, `B.x`, `A.y` | `TopLeft` |
 
 A lit path is drawn whole, one being lit through a growing triangle mask (renderer `+0x78`), any other not at all.
 
@@ -109,35 +132,100 @@ A lit path is drawn whole, one being lit through a growing triangle mask (render
 
 In order, for each node:
 
-1. its reward's icon, if it has one, 20 to each side of its centre, then a raise;
-2. its button over its box. The cell is Disabled (4) when the window or the node is disabled; else PressedFlyby (3),
+1. its reward's icon, if it has one, 20 to each side of its centre, then a raise. Of the four slots of the class's
+   `PrimalMatrixReward` row the icon is the unlocked ability's (type 4, the last slot winning) when the Ability Book has
+   it, else `IconSprites:Icon_ItemMisc_PrimalMatrix_AP` with an ability point (2), else `..._AMP` with an AMP point (3),
+   else none;
+2. its button. The cell is Disabled (4) when the window or the node is disabled; else PressedFlyby (3),
    Flyby (2) or Pressed (1) by the flags; else Focused (5) or Normal (0);
-3. when its rank is not the saved one, a raise and the pending picture of its visual type over the box;
-4. when the zoom is at least a tunable (`DAT_140c53c50`) and the node is not locked, a raise and the rank's backing from
-   (`x - 10`, `bottom - 25.5`) to (`x + 10`, `bottom - 2.5`), then a raise and the rank as `%d`, centred both ways. Its colour
+3. when its rank is not the saved one, a raise and `Node_Red_Pending`, `Node_Green_Pending`, `Node_Blue_Pending` or
+   `Node_Purple_Pending` over the box, by its visual type; a Mixed node takes the green one;
+4. when the zoom is at least 1 (`DAT_140c53c50`) and the node is not locked, a raise and `NodeRank_Base` from
+   (`x - 10`, `bottom - 25.5`) to (`x + 10`, `bottom - 2.5`) of the button's rect, then a raise and the rank as `%d` in
+   `CRB_Header9`, centred both ways. Its colour
    is `DAT_140c53ff0` at the row's `maxAllocations`; `DAT_140c53f30` when a cost of the row plus the window's pending cost
    is more than the player holds of that essence (`world + 0x1648` red, `+0x1650` blue, `+0x1658` green, `+0x1660`
    purple); else `DAT_140c53e70`.
 
-The stock addon gives each visual type and state its button with `SetNodeButtonTemplate`.
+The buttons start as `PrimalMatrix:Node_Blue_Button`; `SetNodeButtonTemplate` gives each visual type and state its own.
+All picture names in §4 to §6 are the `PrimalMatrix` sheet's. The three rank colours are 0 in the file and filled in at run
+time by code not read: Openstar's green, red and white are **PROVISIONAL**.
 
-**PROVISIONAL**, until the functions that fill the window are read:
+## 7. Ranks and states `[code]`
 
-- The pictures are the ones the `PrimalMatrix` sheet names for these parts: `Sector_Base_*`, `Connector_Bridge_*`,
-  `Connector_Sector*_Active`, `Node_Pathfinding`, `Node_*_Pending` (`Prismatic` for the Mixed type), `NodeRank_Base`.
-- A node's box is 62 to each side of its centre and 53.69 above and below: on the real client the nodes are 0.97 of a
-  full hex, within 0.01 `[capture]`.
-- Links join a type 2 node to each of its neighbours `[table]` `[capture]`. Links and paths are taken as lit between two
-  nodes with a rank.
-- A sector is taken as completed when all six nodes are, and as locked while all are.
-- The icon is the unlocked ability's for an AbilityUnlock reward, `PrimalMatrix_AP` and `PrimalMatrix_AMP` for ability and
-  AMP points and none for the others `[capture]`.
-- The link's height, the zoom that shows ranks, their font and their colours are Openstar's own.
-- What `+0xee8` holds is not known. The real client shows drifting particles and a net of lit triangles there
-  `[capture]`, which is none of the sheet's `Background_1` to `Background_3`. Openstar draws nothing.
+The ranks are the window's own. `Revert` (`FUN_1406e6b70`), which the stock addon calls on `PrimalMatrixUpdated`, takes the
+saved ones back, sets the pending costs to 0 and works every state out again:
 
-## 7. Not read
+- a node with a rank is started (2) below its `maxAllocations` and completed (3) at it; one without is unlocked (1) when it
+  is the starter or a neighbour has a rank, else locked (0);
+- a link or path is lit when both its nodes are in state 2 or 3.
 
-The input handlers (`FUN_1406e6b70`, `FUN_1406e73e0`): zooming with the wheel, panning by dragging and allocating by
-clicking. Openstar does none of them. It takes the form's `IgnoreMouse` as not keeping the mouse from the window, since
-the paint has a cell for the node under the mouse and the stock addon fills its tooltip from the window's `MouseMove`.
+A click, the release of a button over the node it went down on (`FUN_1406e73e0`), does nothing while links are being lit.
+Otherwise:
+
+| State | Button | Effect |
+|---|---|---|
+| 1, 2 | left | `CantAffordNodeAllocation(id)` when the next rank costs too much, else one rank more |
+| 2, 3 | others | one rank less, not below the saved one; if the tree would break the rank stays, with `NodeDeallocationPrevented(id)` |
+
+A changed rank adds to or takes from the pending costs (`FUN_1406e4e90`) and fires
+`NodeAllocationChanged(id, old, new)` at once. The first rank of a node lights the links and paths from its neighbours in
+state 2 or 3 for 200 ms, growing towards it, and only then changes the states round it (`FUN_1406e2510`); without such a
+neighbour they change at once. A sector completed then plays the sound at `+0xac8`. A node back at rank 0 puts its links
+out.
+
+**PROVISIONAL**, the functions not being read:
+
+- A sector is completed when all six nodes are, and locked while all are (`FUN_1406e51a0`, `FUN_1406e5110`).
+- "Too much" is the test of the rank's colour (§6) (`FUN_1406e4e00`).
+- The tree breaks when a node with a rank is no longer joined to the starter through others (`FUN_1406e6800`).
+
+## 8. View and input `[code]`
+
+- **Drag** (`FUN_1406e70a0`, `FUN_1406e4c60`): any button takes hold of the graph wherever it goes down, and the pan follows
+  the mouse. The window gets no `MouseMove` meanwhile and its buttons do not see the mouse. The press also presses the
+  node under it, but not the left button a locked one.
+- **Wheel** (`FUN_1406e7ec0`): the zoom to move towards goes a step (`DAT_140c53b30`) up or down, between
+  `DAT_140c53b90` and `DAT_140c53bf0`. There is no `MouseWheel` event. `FUN_1406e2510` moves the zoom four steps a second.
+- **Keys** (`FUN_1406e4a80`): Home puts the origin back in the middle, the arrows move it by 10, End is only swallowed.
+  Openstar does not have these.
+- **Right click on a locked node**: shows a path to it (`+0xa50`, `FUN_1406e66a0`), the stock tooltip's "Map Path".
+  Openstar does not have it.
+
+The natives:
+
+| Native | Effect |
+|---|---|
+| `GetZoom` (`FUN_1406ea5f0`) | the zoom at `+0x470` |
+| `SetZoom(zoom)` (`FUN_1406ea630`), `ResetZoom()` (`FUN_1406ea6f0`) | `FUN_1406e47a0` with the zoom, or with `DAT_140c53ad0`; the pan stays |
+| `GetPan` (`FUN_1406ea730`), `SetPan(x, y)` (`FUN_1406ea9b0`) | a table of `+0x450` and `+0x454`; `FUN_1406e4880` with the two |
+| `GetMousePointToHexCoord(x, y)` (`FUN_1406ea2b0`) | `{ nX, nY }` |
+| `GetNodeAtHexCoord(x, y)` (`FUN_1406e99b0`) | the node's table with the window's own rank, or nil |
+| `SetNodeButtonTemplate(type, state, sprite)` (`FUN_1406eaad0`) | an error "Invalid node type" above 5 or "Invalid node state" above 3; one left out counts as 6 or 4 |
+| `HighlightRewardNodes(type, id)` / `UnhighlightRewardNodes()` (`FUN_1406ed970` / `FUN_1406eda20`) | `FUN_1406e6ed0`; the count at `+0xa70` to 0 |
+| `AttachWindowToNode(id, window)` / `DetachWindowFromNode(id)` (`FUN_1406ed830` / `FUN_1406ed8e0`) | `FUN_1406e52a0` / `FUN_1406e5380` |
+
+**PROVISIONAL**, the values and functions not being read:
+
+- The zoom opens at 1 `[capture]`. Openstar's step is 0.1 and its limits 0.5 and 1.5.
+- `SetZoom` changes the zoom at once, within the limits, and nothing keeps the pan to the graph's bounds.
+- The two fields of `GetPan`'s table are `x` and `y` (the strings at `0x140b3f634` and `0x140b3f62c`).
+- `HighlightRewardNodes` marks the nodes with that reward type and object for the player's class; an attached window is
+  centred on its node.
+- The node under the mouse is the one whose hex holds it (`FUN_1406df8a0`, `FUN_1400c3f20`).
+- The form's `IgnoreMouse` does not keep the mouse from the window: the paint has a cell for the node under it and the
+  stock addon fills its tooltip from the window's `MouseMove`.
+
+## 9. Behind the graph `[code]`
+
+The texture at `+0xee8` is a 3D scene of the client's own, the window's size, not a sprite: the model
+`Art\Prop\BackgroundUI\Parallax\PRP_Parallax_UI_Fractal_000.m3` playing sequence 150, seen with a field of view of 24.75
+degrees from a camera set by `DAT_140c54170`, `DAT_140c54230` and `DAT_140c540b0`, lit by `DAT_140c542f0`,
+`DAT_140c543b0` and `DAT_140c54470`. A click on a node and `Revert` play one of four further animations (`DAT_140b3fc00`,
+by the node's id & 3). It is the drifting particles and the net of triangles of the real client's window `[capture]`. The
+sheet's `Background_1` to `Background_3` are loaded too, but the paint does not draw them. Openstar draws nothing there.
+
+## 10. Not known
+
+Saving the ranks: the stock addon gives an `ActionConfirmButton` the type `SavePrimalMatrix` (41). What it sends has no spec
+yet, and Openstar sends nothing.

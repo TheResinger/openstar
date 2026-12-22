@@ -7,29 +7,25 @@
 //! by id and by its hex position (`positionX`, `positionY`); a second row at a position fails the whole store. Each
 //! node's six neighbours are the nodes at the offsets `DAT_140c49e40` lists.
 //!
-//! The window constructor (`FUN_1406dfad0`) makes one record per node (`FUN_1406df690`): its rank starts at the
-//! saved one, its visual type comes from which essence costs it has, and its state is Started (2) or Completed (3)
-//! once ranked, else Unlocked (1) for the starter node (`flags` bit 0, also the window's `+0x940`) and Locked (0)
-//! for the rest; then a Locked node next to a Started or Completed one becomes Unlocked (`FUN_1406e4720`).
+//! The window constructor (`FUN_1406dfad0`) makes one record per node (`FUN_1406df690`), which [`Units::matrix_nodes`]
+//! gives: its visual type comes from which essence costs it has, and it starts at the saved rank. The records, their
+//! ranks and states are the window's own after that (`openstar_ui::matrix`, `spec/rules/matrix-window.md`); [`graph`]
+//! makes them when a window is first used and keeps what they read of the store and the player's essence up to date.
 //!
-//! [`update`] hands each shown window its graph to draw (`openstar_ui::matrix`, `spec/rules/matrix-window.md`).
-//!
-//! **PROVISIONAL:** the window builds its records once, when it is made, and later only its own input changes
-//! them; here they are rebuilt from the store on each call, which is the same while nothing is allocated in the
-//! window (nothing here allocates). The AMP power bonus 0x06DF carries (`world + 0x6e68`) is not kept, and
-//! AbilityUnlock (4) rewards are left out of a node's reward lists (`FUN_1406e8a60` checks them against the
-//! Ability Book, `FUN_1403acd90`).
+//! **PROVISIONAL:** the AMP power bonus 0x06DF carries (`world + 0x6e68`) is not kept, and AbilityUnlock (4) rewards are
+//! left out of a node's reward lists (`FUN_1406e8a60` checks them against the Ability Book, `FUN_1403acd90`). Saving
+//! the ranks (the `SavePrimalMatrix` confirm button) is not built: its message is not known.
 
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, Table, UserDataMethods, Value, Variadic};
-use openstar_ui::{MatrixLink, MatrixNode, MatrixPath, MatrixSector, WindowId};
+use openstar_ui::{MatrixData, MatrixNode, WindowId};
 use openstar_wire::AnyMessage;
 
 use crate::buff::LuaSpell;
 use crate::money::Money;
 use crate::unit::{units, Units};
-use crate::window::{number_arg, read, ui, wnd_arg, write, Wnd};
+use crate::window::{laid_out, number_arg, ui, wnd_arg, Wnd};
 
 /// A `PrimalMatrixNode.tbl` row.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -74,9 +70,6 @@ pub struct PrimalMatrixTables {
     sectors: Vec<(i32, i32)>,
 }
 
-/// `DAT_140c49e40`: the six neighbouring hexes' offsets, clockwise from the one above.
-const NEIGHBOURS: [(i32, i32); 6] = [(0, -1), (1, -1), (1, 0), (0, 1), (-1, 1), (-1, 0)];
-
 impl PrimalMatrixTables {
     /// `FUN_1404d64d0`: the store from the node rows in table order, and the reward rows by `ID`. Empty when two
     /// nodes share a position (the store then fails to build, `FUN_1404d6c40`).
@@ -105,40 +98,6 @@ impl PrimalMatrixTables {
         &self.nodes
     }
 
-    fn neighbours(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
-        let (x, y) = self.nodes[i].position;
-        NEIGHBOURS
-            .iter()
-            .filter_map(move |&(dx, dy)| self.by_position.get(&(x + dx, y + dy)).copied())
-    }
-
-    /// The lines the window draws between nodes: a bridge to each of its neighbours. The other neighbours are on one
-    /// sector's ring, whose picture joins them. **PROVISIONAL**: read off the table and the real client's window.
-    fn links(&self) -> Vec<(usize, usize)> {
-        let bridge = |i: usize| self.nodes[i].kind == 2;
-        let pairs = (0..self.nodes.len()).flat_map(|i| self.neighbours(i).map(move |n| (i, n)));
-        pairs.filter(|&(a, b)| a < b && (bridge(a) || bridge(b))).collect()
-    }
-
-    /// The nodes round a sector, clockwise from the one above it.
-    fn ring(&self, (x, y): (i32, i32)) -> [Option<usize>; 6] {
-        NEIGHBOURS.map(|(dx, dy)| self.by_position.get(&(x + dx, y + dy)).copied())
-    }
-}
-
-/// A window's record of one node (`FUN_1406df690`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WindowNode {
-    /// The node's index in the store.
-    pub index: usize,
-    /// `+0x1e8`: `CodeEnumPrimalMatrixNodeVisualType`.
-    pub visual: u32,
-    /// `+0x40`: `CodeEnumPrimalMatrixNodeState`.
-    pub state: u32,
-    /// `+0x44`: the rank, saved plus pending.
-    pub allocations: u32,
-    /// The store record's saved rank (`+0x40`).
-    pub saved: u32,
 }
 
 /// `FUN_1406df690`: the visual type from the essence costs: the colour of the only cost, Mixed (4) for none or
@@ -184,37 +143,26 @@ impl Units {
         self.primal_matrix_ranks.borrow().get(&id).copied().map_or(0, u32::from)
     }
 
-    /// The window's node records (`FUN_1406dfad0`'s node loops).
-    pub fn matrix_window_nodes(&self) -> Vec<WindowNode> {
-        let t = &self.primal_matrix;
-        let mut nodes: Vec<WindowNode> = t
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let saved = self.primal_matrix_rank(row.id);
-                let state = if saved == 0 {
-                    row.flags & 1
-                } else if saved < row.max_allocations {
-                    2
-                } else {
-                    3
-                };
-                WindowNode {
-                    index,
-                    visual: visual_type(row.costs),
-                    state,
-                    allocations: saved,
-                    saved,
-                }
-            })
-            .collect();
-        for i in 0..nodes.len() {
-            if nodes[i].state == 0 && t.neighbours(i).any(|n| matches!(nodes[n].state, 2 | 3)) {
-                nodes[i].state = 1;
-            }
-        }
-        nodes
+    /// A window's node records at the saved ranks, in the store's order (`FUN_1406dfad0`'s node loop).
+    pub fn matrix_nodes(&self) -> Vec<MatrixNode> {
+        let node = |row: &MatrixNodeRow| MatrixNode {
+            id: row.id,
+            hex: row.position,
+            visual: visual_type(row.costs),
+            starter: row.flags & 1 != 0,
+            max: row.max_allocations,
+            costs: row.costs,
+            icon: self.matrix_reward(row).map(|r| reward_icon(self, r)).unwrap_or_default(),
+            saved: self.primal_matrix_rank(row.id),
+            ..MatrixNode::default()
+        };
+        self.primal_matrix.nodes.iter().map(node).collect()
+    }
+
+    /// The red, blue, green and purple essence the player holds (`world + 0x1648..0x1660`).
+    fn essences(&self) -> [u64; 4] {
+        let wallet = self.wallet();
+        [11, 12, 13, 14].map(|c| wallet.currency(c))
     }
 
     /// The player's `PrimalMatrixReward.tbl` row for a node (`FUN_1406dfa40`).
@@ -255,135 +203,132 @@ impl Units {
     }
 }
 
-/// The picture of a node's reward (`+0x1f0`): the ability it unlocks, or the ability or AMP point's. The other
-/// rewards have none, their node's button shows them. **PROVISIONAL**: seen on the real client; `FUN_1406df690` is not
-/// read for it.
+/// The picture of a node's reward (`+0x1f0`): the ability it unlocks, the last one when there are several, else the
+/// ability point's, else the AMP point's. The other rewards have none, their node's button shows them. **PROVISIONAL**:
+/// the client shows an ability only if its Ability Book has it (`FUN_1403acd90`).
 fn reward_icon(u: &Units, slots: &[MatrixRewardSlot; 4]) -> String {
-    let icon = |s: &MatrixRewardSlot| match s.kind {
-        2 => Some("IconSprites:Icon_ItemMisc_PrimalMatrix_AP".to_owned()),
-        3 => Some("IconSprites:Icon_ItemMisc_PrimalMatrix_AMP".to_owned()),
-        4 => Some(u.spells.icon(s.object).to_owned()),
-        _ => None,
-    };
-    slots.iter().find_map(icon).unwrap_or_default()
-}
-
-impl Units {
-    /// The nodes, links and sectors a matrix window draws.
-    ///
-    /// **PROVISIONAL** (`FUN_1406e4720` is not read for the links and sectors): a link or path is lit when both its
-    /// nodes have a rank; a sector is completed when all its nodes are, and locked while all of them are.
-    pub fn matrix_graph(&self) -> (Vec<MatrixNode>, Vec<MatrixLink>, Vec<MatrixSector>) {
-        let t = &self.primal_matrix;
-        let wallet = self.wallet();
-        // Red, blue, green and purple essence, as the costs are ordered (`world + 0x1648..0x1660`).
-        let held = [11, 12, 13, 14].map(|c| wallet.currency(c));
-        let nodes: Vec<MatrixNode> = self
-            .matrix_window_nodes()
-            .iter()
-            .map(|n| {
-                let row = &t.nodes[n.index];
-                MatrixNode {
-                    id: row.id,
-                    hex: row.position,
-                    visual: n.visual,
-                    state: n.state,
-                    rank: n.allocations,
-                    saved: n.saved,
-                    max: row.max_allocations,
-                    too_dear: row.costs.iter().zip(held).any(|(&cost, held)| u64::from(cost) > held),
-                    icon: self.matrix_reward(row).map(|r| reward_icon(self, r)).unwrap_or_default(),
-                }
-            })
-            .collect();
-        let lit = |from: usize, to: usize| nodes[from].rank != 0 && nodes[to].rank != 0;
-        let links = t.links().into_iter().map(|(from, to)| MatrixLink { from, to, lit: lit(from, to) }).collect();
-        let sector = |&hex: &(i32, i32)| {
-            let ring = t.ring(hex);
-            let mut states = ring.iter().flatten().map(|&i| nodes[i].state);
-            let state = if states.clone().all(|s| s == 3) { 2 } else { u32::from(states.any(|s| s != 0)) };
-            // The paths' first nodes, as the paint takes them (`FUN_1406e3490`): the right side goes from the top node
-            // out and from the bottom node out, the left side from the left nodes.
-            let ends = [(0, 1), (1, 2), (3, 2), (4, 3), (5, 4), (5, 0)];
-            let paths = ends.iter().enumerate().filter_map(|(side, &(a, b))| {
-                let (from, to) = (ring[a]?, ring[b]?);
-                Some(MatrixPath { from, to, side, lit: lit(from, to) })
-            });
-            MatrixSector { hex, state, paths: paths.collect() }
-        };
-        let sectors = t.sectors.iter().map(sector).collect();
-        (nodes, links, sectors)
+    let has = |kind| slots.iter().rev().find(|s| s.kind == kind);
+    let ability = has(4).map(|s| u.spells.icon(s.object)).filter(|i| !i.is_empty());
+    match ability {
+        Some(icon) => icon.to_owned(),
+        None if has(2).is_some() => "IconSprites:Icon_ItemMisc_PrimalMatrix_AP".to_owned(),
+        None if has(3).is_some() => "IconSprites:Icon_ItemMisc_PrimalMatrix_AMP".to_owned(),
+        None => String::new(),
     }
 }
 
-/// Hands the matrix windows on the screen their graph and keeps the windows attached to nodes at them.
-pub(crate) fn update(lua: &Lua) {
-    let (Some(u), Ok(ui)) = (units(lua), ui(lua)) else { return };
+/// Matrix window `id`'s graph, filled on its first use, with the saved ranks and the player's essence as they are now.
+/// The window's own ranks stay until `Revert`.
+pub(crate) fn graph<R>(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MatrixData) -> R) -> mlua::Result<Option<R>> {
+    let (Some(u), ui) = (units(lua), ui(lua)?) else { return Ok(None) };
     let mut tree = ui.tree.borrow_mut();
-    let shown = tree.shown_matrices();
-    if shown.is_empty() {
-        return;
+    let Some(m) = tree.matrix_mut(id) else { return Ok(None) };
+    if m.nodes.is_empty() {
+        m.set_nodes(u.matrix_nodes(), u.primal_matrix.sectors.clone());
     }
-    let (nodes, links, sectors) = u.matrix_graph();
+    for n in &mut m.nodes {
+        n.saved = u.primal_matrix_rank(n.id);
+    }
+    m.held = u.essences();
+    Ok(Some(f(m)))
+}
+
+/// Keeps the matrix windows on the screen up to date and the windows attached to their nodes at them.
+pub(crate) fn update(lua: &Lua) {
+    let Ok(ui) = ui(lua) else { return };
+    let shown = ui.tree.borrow().shown_matrices();
     for id in shown {
-        tree.set_matrix_graph(id, nodes.clone(), links.clone(), sectors.clone());
+        let completed = graph(lua, id, |m| std::mem::take(&mut m.sector_completed));
+        ui.tree.borrow_mut().place_matrix_windows(id);
+        // The window's `+0xac8`.
+        if matches!(completed, Ok(Some(true))) {
+            let play = "if Sound and Sound.PlayUIPrimalMatrixSFXVectorComplete then \
+                        Sound.Play(Sound.PlayUIPrimalMatrixSFXVectorComplete) end";
+            if let Err(e) = lua.load(play).exec() {
+                log::warn!(target: "lua", "the Primal Matrix's sector sound: {e}");
+            }
+        }
     }
 }
 
-/// The `MatrixWindow` methods for its view and its nodes' looks. **PROVISIONAL**: their argument handling is taken
-/// from the stock addon's calls; none of the natives is read.
+/// The `MatrixWindow` methods for its view, its nodes and their looks.
 pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
-    use openstar_ui::MatrixData;
-
-    fn with(lua: &Lua, id: WindowId, f: impl FnOnce(&mut MatrixData)) -> mlua::Result<()> {
-        write(lua, id, |w| {
-            if let Some(m) = w.matrix.as_mut() {
-                f(m);
-            }
-        })
+    fn number(args: &[Value], i: usize) -> f64 {
+        args.get(i).and_then(number_arg).unwrap_or_default()
     }
     fn int(args: &[Value], i: usize) -> i64 {
-        args.get(i).and_then(number_arg).map_or(0, |n| n as i64)
+        number(args, i) as i64
+    }
+    /// From the window's top left, as the mouse events count, to the client area's.
+    fn client(lua: &Lua, id: WindowId) -> mlua::Result<(openstar_ui::Rect, (f32, f32))> {
+        let at = laid_out(lua, id, |_, w| (w.client, (w.client.left - w.rect.left, w.client.top - w.rect.top)))?;
+        Ok(at.unwrap_or_default())
+    }
+    fn pair(lua: &Lua, (x, y): (impl mlua::IntoLua, impl mlua::IntoLua), names: [&str; 2]) -> mlua::Result<Value> {
+        let t = lua.create_table()?;
+        t.set(names[0], x)?;
+        t.set(names[1], y)?;
+        Ok(Value::Table(t))
     }
 
-    // 0x1406ea6f0.
-    m.add_method("ResetZoom", |lua, this, _args: Variadic<Value>| {
-        with(lua, this.0, |m| (m.zoom, m.pan) = (1.0, (0.0, 0.0)))
+    // FUN_1406ea5f0: the zoom as it is (`+0x470`), on its way or not.
+    m.add_method("GetZoom", |lua, this, _args: Variadic<Value>| Ok(graph(lua, this.0, |m| m.zoom)?.unwrap_or(1.0)));
+    // FUN_1406ea630: 0 without a number.
+    m.add_method("SetZoom", |lua, this, args: Variadic<Value>| {
+        graph(lua, this.0, |m| m.set_zoom(number(&args, 0) as f32)).map(drop)
     });
-    // 0x1406eaad0: (visual type, state, button sprite).
+    // FUN_1406ea6f0: `SetZoom` with the zoom the window opens with; the pan stays.
+    m.add_method("ResetZoom", |lua, this, _args: Variadic<Value>| graph(lua, this.0, |m| m.reset_zoom()).map(drop));
+    // FUN_1406ea730: the graph's origin (`+0x450`). PROVISIONAL: the names of its two fields (0x140b3f634,
+    // 0x140b3f62c) are not read, and no stock addon calls it.
+    m.add_method("GetPan", |lua, this, _args: Variadic<Value>| {
+        let (rect, inset) = client(lua, this.0)?;
+        let (x, y) = graph(lua, this.0, |m| m.pan(rect))?.unwrap_or_default();
+        pair(lua, (x + inset.0, y + inset.1), ["x", "y"])
+    });
+    // FUN_1406ea9b0: two numbers, 0 for one not given.
+    m.add_method("SetPan", |lua, this, args: Variadic<Value>| {
+        let (_, inset) = client(lua, this.0)?;
+        let to = (number(&args, 0) as f32 - inset.0, number(&args, 1) as f32 - inset.1);
+        graph(lua, this.0, |m| m.set_pan(to)).map(drop)
+    });
+    // FUN_1406eb140.
+    m.add_method("Revert", |lua, this, _args: Variadic<Value>| graph(lua, this.0, |m| m.revert()).map(drop));
+    // FUN_1406eaad0: (visual type, state, button sprite); a type or state left out is one past the last.
     m.add_method("SetNodeButtonTemplate", |lua, this, args: Variadic<Value>| {
+        let arg = |i: usize, none: i64| args.get(i).and_then(number_arg).map_or(none, |n| n as i64);
+        let (visual, state) = (arg(0, 6), arg(1, 4));
+        let bad = |arg: u32, what: &str| {
+            Err(mlua::Error::runtime(format!("bad argument #{arg} to 'SetNodeButtonTemplate' (Invalid node {what})")))
+        };
+        if visual > 5 {
+            return bad(1, "type");
+        }
+        if state > 3 {
+            return bad(2, "state");
+        }
         let name = args.get(2).and_then(Value::as_string).map(|s| s.to_string_lossy()).unwrap_or_default();
-        let (visual, state) = (int(&args, 0) as usize, int(&args, 1) as usize);
-        with(lua, this.0, |m| {
-            if let Some(b) = m.buttons.get_mut(visual).and_then(|b| b.get_mut(state)) {
+        graph(lua, this.0, |m| {
+            if let Some(b) = m.buttons.get_mut(visual as usize).and_then(|b| b.get_mut(state as usize)) {
                 *b = name;
             }
         })
+        .map(drop)
     });
-    // 0x1406ea2b0: the hex under a point of the window, `{ nX, nY }`.
+    // FUN_1406ea2b0: the hex under a point of the window, `{ nX, nY }`. PROVISIONAL: how FUN_1406df8a0 rounds.
     m.add_method("GetMousePointToHexCoord", |lua, this, args: Variadic<Value>| {
-        let point = |i: usize| args.get(i).and_then(number_arg).unwrap_or_default() as f32;
-        let hex = read(lua, this.0, |w| {
-            let at = (point(0) + w.rect.left - w.client.left, point(1) + w.rect.top - w.client.top);
-            w.matrix.as_ref().map(|m| m.hex_at_point(w.client, at))
-        })?;
-        let Some((x, y)) = hex.flatten() else { return Ok(Value::Nil) };
-        let t = lua.create_table()?;
-        t.set("nX", x)?;
-        t.set("nY", y)?;
-        Ok(Value::Table(t))
+        let (rect, inset) = client(lua, this.0)?;
+        let at = (number(&args, 0) as f32 - inset.0, number(&args, 1) as f32 - inset.1);
+        pair(lua, graph(lua, this.0, |m| m.hex_at_point(rect, at))?.unwrap_or_default(), ["nX", "nY"])
     });
-    // 0x1406e99b0: the table of the node at a hex (FUN_1406e9330), nil without one.
-    m.add_method("GetNodeAtHexCoord", |lua, _this, args: Variadic<Value>| {
-        let Some(u) = units(lua) else { return Ok(Value::Nil) };
+    // FUN_1406e99b0: the table of the node at a hex (FUN_1406e9330), nil without one.
+    m.add_method("GetNodeAtHexCoord", |lua, this, args: Variadic<Value>| {
         let hex = (int(&args, 0) as i32, int(&args, 1) as i32);
-        match u.primal_matrix.by_position.get(&hex) {
-            Some(&i) => Ok(Value::Table(node_table(lua, &u, &u.matrix_window_nodes()[i])?)),
-            None => Ok(Value::Nil),
-        }
+        let node = graph(lua, this.0, |m| m.node_at(hex).map(|i| m.nodes[i].clone()))?.flatten();
+        node_value(lua, node)
     });
-    // 0x1406ed970: (reward type, object id): the nodes with that reward for the player's class. The addon passes
-    // object 0 for ability and AMP points, whose rows name none.
+    // FUN_1406ed970: (reward type, object id): the nodes with that reward for the player's class. The addon passes
+    // object 0 for ability and AMP points, whose rows name none. PROVISIONAL: FUN_1406e6ed0 is not read.
     m.add_method("HighlightRewardNodes", |lua, this, args: Variadic<Value>| {
         let (kind, object) = (int(&args, 0) as u32, int(&args, 1) as u32);
         let Some(u) = units(lua) else { return Ok(()) };
@@ -391,22 +336,55 @@ pub(crate) fn add_graph_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             kind != 0 && u.matrix_reward(r).is_some_and(|s| s.iter().any(|s| (s.kind, s.object) == (kind, object)))
         };
         let nodes = u.primal_matrix.nodes.iter().enumerate().filter(|(_, r)| has(r)).map(|(i, _)| i).collect();
-        with(lua, this.0, |m| m.highlighted = nodes)
+        graph(lua, this.0, |m| m.highlighted = nodes).map(drop)
     });
-    // 0x1406eda20.
+    // FUN_1406eda20.
     m.add_method("UnhighlightRewardNodes", |lua, this, _args: Variadic<Value>| {
-        with(lua, this.0, |m| m.highlighted.clear())
+        graph(lua, this.0, |m| m.highlighted.clear()).map(drop)
     });
-    // 0x1406ed830 / 0x1406ed8e0: (node id, window) and (node id).
+    // FUN_1406ed830 / FUN_1406ed8e0: (node id, window) and (node id). PROVISIONAL: FUN_1406e52a0 and FUN_1406e5380,
+    // which do it, are not read.
     m.add_method("AttachWindowToNode", |lua, this, args: Variadic<Value>| {
         let Some(wnd) = args.get(1).and_then(wnd_arg) else { return Ok(()) };
-        with(lua, this.0, |m| {
+        graph(lua, this.0, |m| {
             m.attached.retain(|a| a.1 != wnd);
             m.attached.push((int(&args, 0) as u32, wnd));
         })
+        .map(drop)
     });
     m.add_method("DetachWindowFromNode", |lua, this, args: Variadic<Value>| {
-        with(lua, this.0, |m| m.attached.retain(|a| a.0 != int(&args, 0) as u32))
+        graph(lua, this.0, |m| m.attached.retain(|a| a.0 != int(&args, 0) as u32)).map(drop)
+    });
+    // FUN_1406eb390: `{ nRed, nGreen, nBlue, nPurple }`, what the ranks not saved cost (`+0xa90..+0xa9c`).
+    m.add_method("GetTotalPendingCosts", |lua, this, _args: Variadic<Value>| {
+        let [red, blue, green, purple] = graph(lua, this.0, |m| m.pending_costs)?.unwrap_or_default();
+        let t = lua.create_table()?;
+        for (key, cost) in [("nRed", red), ("nGreen", green), ("nBlue", blue), ("nPurple", purple)] {
+            t.set(key, cost)?;
+        }
+        Ok(t)
+    });
+    // FUN_1406eb570: whether a pending cost is not 0 or a node's rank (`+0x44`) is above its saved one.
+    m.add_method("HasPendingChanges", |lua, this, _args: Variadic<Value>| {
+        Ok(graph(lua, this.0, |m| m.has_pending_changes())?.unwrap_or_default())
+    });
+    // FUN_1406eb160 / FUN_1406eb230 / FUN_1406eb2c0: the nodes' saved ranks, their ranks above those, and their highest
+    // ranks, summed.
+    type Count = fn(&MatrixNode) -> u32;
+    let counts: [(&str, Count); 3] = [
+        ("GetAllocationCount", |n| n.saved),
+        ("GetPendingAllocationCount", |n| n.rank.saturating_sub(n.saved)),
+        ("GetTotalAllocationCount", |n| n.max),
+    ];
+    for (name, count) in counts {
+        m.add_method(name, move |lua, this, _args: Variadic<Value>| {
+            Ok(graph(lua, this.0, |m| m.nodes.iter().map(count).sum::<u32>())?.unwrap_or_default())
+        });
+    }
+    // FUN_1406e9b70: the starter node's table, the last node's with `flags` bit 0 (`+0x940`), nil without one.
+    m.add_method("GetStarterNode", |lua, this, _args: Variadic<Value>| {
+        let node = graph(lua, this.0, |m| m.nodes.iter().rfind(|n| n.starter).cloned())?.flatten();
+        node_value(lua, node)
     });
 }
 
@@ -450,14 +428,21 @@ fn rewards_at(lua: &Lua, u: &Units, slots: &[MatrixRewardSlot; 4], rank: u32) ->
     Ok(list)
 }
 
+fn node_value(lua: &Lua, node: Option<MatrixNode>) -> mlua::Result<Value> {
+    match (units(lua), node) {
+        (Some(u), Some(n)) => Ok(Value::Table(node_table(lua, &u, &n)?)),
+        _ => Ok(Value::Nil),
+    }
+}
+
 /// `FUN_1406e9330`: a node's table.
-pub(crate) fn node_table(lua: &Lua, u: &Units, node: &WindowNode) -> mlua::Result<Table> {
-    let row = &u.primal_matrix.nodes[node.index];
+fn node_table(lua: &Lua, u: &Units, node: &MatrixNode) -> mlua::Result<Table> {
+    let row = &u.primal_matrix.nodes[u.primal_matrix.by_id[&node.id]];
     let t = lua.create_table()?;
     t.set("id", row.id)?;
     t.set("eVisualType", node.visual)?;
     t.set("eState", node.state)?;
-    t.set("nAllocations", node.allocations)?;
+    t.set("nAllocations", node.rank)?;
     t.set("nMaxAllocations", row.max_allocations)?;
     t.set("nSavedAllocations", node.saved)?;
     let price = lua.create_table()?;
@@ -469,38 +454,14 @@ pub(crate) fn node_table(lua: &Lua, u: &Units, node: &WindowNode) -> mlua::Resul
     t.set("tPrice", price)?;
     if u.player().is_some() {
         let slots = u.matrix_reward(row).copied().unwrap_or_default();
-        if node.allocations != 0 {
-            t.set("arCurrentRewards", rewards_at(lua, u, &slots, node.allocations)?)?;
+        if node.rank != 0 {
+            t.set("arCurrentRewards", rewards_at(lua, u, &slots, node.rank)?)?;
         }
-        if node.allocations < row.max_allocations {
-            t.set("arNextRewards", rewards_at(lua, u, &slots, node.allocations + 1)?)?;
+        if node.rank < row.max_allocations {
+            t.set("arNextRewards", rewards_at(lua, u, &slots, node.rank + 1)?)?;
         }
     }
     Ok(t)
-}
-
-/// `MatrixWindow:GetStarterNode` (`FUN_1406e9b70`): the last node with `flags` bit 0, nil when there is none.
-pub(crate) fn starter_node(lua: &Lua) -> mlua::Result<Value> {
-    let Some(u) = units(lua) else { return Ok(Value::Nil) };
-    let nodes = u.matrix_window_nodes();
-    match nodes
-        .iter()
-        .rev()
-        .find(|n| u.primal_matrix.nodes[n.index].flags & 1 != 0)
-    {
-        Some(n) => Ok(Value::Table(node_table(lua, &u, n)?)),
-        None => Ok(Value::Nil),
-    }
-}
-
-/// `GetAllocationCount` / `GetPendingAllocationCount` / `GetTotalAllocationCount` (`FUN_1406eb160` /
-/// `FUN_1406eb230` / `FUN_1406eb2c0`): the saved ranks, the ranks above them, and the maximum ranks, summed.
-pub(crate) fn allocation_counts(lua: &Lua) -> [u32; 3] {
-    let Some(u) = units(lua) else { return [0; 3] };
-    u.matrix_window_nodes().iter().fold([0; 3], |[a, p, t], n| {
-        let max = u.primal_matrix.nodes[n.index].max_allocations;
-        [a + n.saved, p + n.allocations.saturating_sub(n.saved), t + max]
-    })
 }
 
 /// `MatrixWindow:GetAllRewards` (`FUN_1406eb610`): nil without a player; else each reward type's sums over the
@@ -514,10 +475,9 @@ pub(crate) fn all_rewards(lua: &Lua) -> mlua::Result<Value> {
     let mut reward_props: BTreeMap<u32, [f32; 2]> = BTreeMap::new();
     let mut unit_props: BTreeMap<u32, [f32; 2]> = BTreeMap::new();
     let mut abilities: BTreeMap<u32, [u32; 2]> = BTreeMap::new();
-    for n in u.matrix_window_nodes() {
-        let row = &u.primal_matrix.nodes[n.index];
+    for row in &u.primal_matrix.nodes {
         let Some(slots) = u.matrix_reward(row) else { continue };
-        let (saved, max) = (n.saved, row.max_allocations);
+        let (saved, max) = (u.primal_matrix_rank(row.id), row.max_allocations);
         for s in slots {
             match s.kind {
                 1 if u.matrix_reward_property(s.object) => {

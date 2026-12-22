@@ -697,6 +697,9 @@ impl WindowTree {
         let mut moved = Vec::new();
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let Some(w) = slot.window.as_mut() else { continue };
+            if let Some(m) = w.matrix.as_mut() {
+                m.advance(now, dt);
+            }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
                 1.0

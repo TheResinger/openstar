@@ -95,6 +95,8 @@ pub struct DrawList {
     /// The last layer given out.
     layers: u32,
     transform: Option<Transform>,
+    /// A convex polygon on the screen that what follows shows through ([`set_mask`](Self::set_mask)).
+    mask: Option<Vec<(f32, f32)>>,
     /// The corners of the turned quads by their index in `quads`, in rising order ([`corners`](Self::corners)).
     turned: Vec<(usize, Vec<Corner>)>,
 }
@@ -104,7 +106,7 @@ impl DrawList {
         self.quads.clear();
         self.keys.clear();
         (self.current, self.layers) = (Depth::default(), 0);
-        self.transform = None;
+        (self.transform, self.mask) = (None, None);
         self.turned.clear();
     }
 
@@ -120,7 +122,14 @@ impl DrawList {
         self.transform = t;
     }
 
-    /// The corners of quad `i` when it was turned, a convex polygon already clipped; its `dst` is then only the box
+    /// Show what follows only inside a convex polygon, given under the transform in force (renderer `+0x68` for a rect,
+    /// `+0x78` for points), or everywhere again.
+    pub fn set_mask(&mut self, polygon: Option<&[(f32, f32)]>) {
+        let t = self.transform.unwrap_or(Transform::new(1.0, 0.0, (0.0, 0.0)));
+        self.mask = polygon.map(|p| p.iter().map(|&p| t.apply(p)).collect());
+    }
+
+    /// The corners of quad `i` when it was turned or masked, a convex polygon already clipped; its `dst` is then only the box
     /// around them. `None` for the others, which are their `dst`.
     pub fn corners(&self, i: usize) -> Option<&[Corner]> {
         let at = self.turned.binary_search_by_key(&i, |t| t.0).ok()?;
@@ -175,6 +184,10 @@ impl DrawList {
         if q.color[3] <= 0.0 {
             return;
         }
+        if self.mask.is_some() {
+            let t = self.transform.unwrap_or(Transform::new(1.0, 0.0, (0.0, 0.0)));
+            return self.push_turned(q, &t, clip);
+        }
         if let Some(t) = self.transform {
             if t.b != 0.0 || t.c != 0.0 {
                 return self.push_turned(q, &t, clip);
@@ -213,6 +226,7 @@ impl DrawList {
                 corner(d.left, d.bottom, s.left, s.bottom),
             ],
             clip,
+            self.mask.as_deref().unwrap_or_default(),
         );
         let Some(first) = corners.first().filter(|_| corners.len() > 2) else { return };
         let point = Rect::new(first.pos.0, first.pos.1, first.pos.0, first.pos.1);
@@ -239,16 +253,27 @@ impl DrawList {
     }
 }
 
-/// The part of a convex polygon inside `clip`, side by side (Sutherland-Hodgman).
-fn clip_corners(mut poly: Vec<Corner>, clip: &Rect) -> Vec<Corner> {
-    // How far inside each side a corner is.
-    let sides: [&dyn Fn(&Corner) -> f32; 4] = [
-        &|c| c.pos.0 - clip.left,
-        &|c| clip.right - c.pos.0,
-        &|c| c.pos.1 - clip.top,
-        &|c| clip.bottom - c.pos.1,
+/// The part of a convex polygon inside `clip` and the convex polygon `mask` (none for no points), side by side
+/// (Sutherland-Hodgman).
+fn clip_corners(mut poly: Vec<Corner>, clip: &Rect, mask: &[(f32, f32)]) -> Vec<Corner> {
+    // Each side as a point on it and the way in.
+    let mut sides = vec![
+        ((clip.left, clip.top), (1.0, 0.0)),
+        ((clip.right, clip.top), (-1.0, 0.0)),
+        ((clip.left, clip.top), (0.0, 1.0)),
+        ((clip.left, clip.bottom), (0.0, -1.0)),
     ];
-    for inside in sides {
+    let edges = || mask.iter().zip(mask.iter().cycle().skip(1));
+    // Twice the area, below 0 when the points go round the other way.
+    let area: f32 = edges().map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum();
+    if !mask.is_empty() && area == 0.0 {
+        return Vec::new();
+    }
+    let turn = area.signum();
+    sides.extend(edges().map(|(a, b)| (*a, (turn * (a.1 - b.1), turn * (b.0 - a.0)))));
+    for (at, way) in sides {
+        // How far inside a corner is.
+        let inside = |c: &Corner| (c.pos.0 - at.0) * way.0 + (c.pos.1 - at.1) * way.1;
         let mut out = Vec::with_capacity(poly.len() + 1);
         for (i, a) in poly.iter().enumerate() {
             let b = &poly[(i + 1) % poly.len()];
@@ -320,6 +345,29 @@ mod tests {
         let half = list.corners(2).unwrap();
         assert!((list.quads[2].dst.bottom - 60.0).abs() < 1e-3);
         assert!(half.iter().all(|c| c.texel.0 <= 5.001), "{half:?}");
+    }
+
+    #[test]
+    fn a_mask_cuts_what_is_drawn_through_it() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        list.push_transform(Transform::new(2.0, 0.0, (10.0, 0.0)));
+        // The lower left half, given in both directions.
+        for mask in [[(0.0, 0.0), (10.0, 10.0), (0.0, 10.0)], [(0.0, 0.0), (0.0, 10.0), (10.0, 10.0)]] {
+            list.set_mask(Some(&mask));
+            list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        }
+        list.set_mask(Some(&[(0.0, 0.0), (0.0, 0.0), (0.0, 10.0)]));
+        list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        list.set_mask(None);
+        list.push_clipped(quad(Rect::new(0.0, 0.0, 10.0, 10.0)), &screen);
+        assert_eq!(list.quads.len(), 3, "a mask with nothing in it shows nothing");
+        assert!(list.corners(2).is_none());
+        for i in 0..2 {
+            let corners = list.corners(i).unwrap();
+            assert!(corners.iter().all(|c| c.texel.1 >= c.texel.0 - 1e-3), "{corners:?}");
+            assert!(corners.iter().any(|c| c.pos == (30.0, 20.0) && c.texel == (10.0, 10.0)), "{corners:?}");
+        }
     }
 
     #[test]
