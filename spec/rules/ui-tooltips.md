@@ -104,6 +104,7 @@ Window event 0x38, sent through vtable `+0x78` (`FUN_1400cde00`).
 | the same, a built-in shortcut with no spell (`FUN_1405b31f0`) | 5 GameCommand | id, name (`FUN_1405b2fe0`) | |
 | CashWindow (`FUN_140505e40`) | 10 Money | both amounts | once, until flag `+0x434` is cleared |
 | BagWindow (`FUN_1406d31c0`, `bag-window.md`) | 3 ItemInstance | the item | when the mouse enters a cell with another item |
+| ItemSlotWindow (`FUN_1406d9120`, `item-slot-window.md`) | 3 ItemInstance | the item or nil, then 0 | at every move in its client rect, then type 0 while it has no tooltip |
 | BuffContainerWindow (`FUN_1405b9fa0`) | 4 Spell | the buff's spell | |
 | vtable `0x140b70e40` (`FUN_1406cde90`) | 2, 10, 4, 12 Xp, 11 TradeSkill, 9 Reputation | by what it shows | at most once a second |
 | AbilityItemWindow (vtable `0x140b717b0`, `FUN_1406da6a0`) | 4 Spell | its ability's `Spell4` at the current tier (`FUN_1403bad30`), tier 1 when not in the action set | also with a tooltip; nothing without an ability |

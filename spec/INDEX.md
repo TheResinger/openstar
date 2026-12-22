@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **60** | |
+| Game rule specs (`spec/rules/`) | **61** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -58,7 +58,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/public-events.md`](rules/public-events.md) | Client Public Events, Live Events, Objective Types, Timers, Scoring, Medals, Scoreboards, and UI Presentation (Phase 1) | `derived` | 731 | 158 | Achievement.tbl, GameFormula.tbl, LiveEvent.tbl ... | `0x0001`, `0x00D6`, `0x00F1`, `0x0100`, `0x0112`, `0x0113` ... |
 | [`rules/quests.md`](rules/quests.md) | Client Quest System, Objective Types, Tracker, Checklists, Timers, Escorts, Communicator, Share, and Abandon (Phase 1) | `derived` | 692 | 116 | Quest2.tbl, QuestObjective.tbl, QuestObjectiveChecklistItem.tbl ... | `0x0001`, `0x0002`, `0x0098`, `0x0100`, `0x012C`, `0x0171` ... |
 | [`rules/regen-and-resources.md`](rules/regen-and-resources.md) | Regeneration, Shields, Focus, Cooldowns, Innate Class Resources, and Sprint | `derived` | 153 | 12 | UnitProperty2.tbl, GameFormula.tbl, Class.tbl ... | `0x016F`, `0x019F`, `0x0262`, `0x07F8`, `0x0935`, `0x0937` ... |
-| [`rules/spell-animation.md`](rules/spell-animation.md) | Spell Animations (VisualEffect type 0 on casters and targets) | `derived` | 106 | 19 | Spell4Visual.tbl, Spell4VisualGroup.tbl, VisualEffect.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` |
+| [`rules/spell-animation.md`](rules/spell-animation.md) | Spell Animations (VisualEffect types 0, 5 and 6: sequences and models on units and in the world) | `derived` | 106 | 19 | Spell4Visual.tbl, Spell4VisualGroup.tbl, VisualEffect.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` |
 | [`rules/spell-effects.md`](rules/spell-effects.md) | Client Spell Effects, Crowd Control, Forced Movement, Shields/Absorbs, Stealth, Auras, and Combat Floaters (Phase 1) | `derived` | 582 | 87 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x00C3`, `0x00C4`, `0x00DE`, `0x0109`, `0x015C`, `0x0169` ... |
 | [`rules/spell-tooltips.md`](rules/spell-tooltips.md) | Spell Tooltip Getters (Game.Spell) | `derived` | 302 | 26 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0914` |
 | [`rules/spell-visuals-and-beams.md`](rules/spell-visuals-and-beams.md) | Aura Spell4Visual Attachment, Late-Viewer 0x0262.entries_c8, Caster-to-Target Channel Beams, and InvisibleMan.m3 Visual Carriers | `derived` | 354 | 46 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0262`, `0x0355`, `0x0638`, `0x07F4`, `0x07FE`, `0x07FF` ... |
@@ -69,6 +69,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/ui-lifecycle.md`](rules/ui-lifecycle.md) | UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) Action-Bar Button | `derived` | 371 | 75 | Class.tbl, GameFormula.tbl, Prerequisite.tbl ... | `0x0061`, `0x00AD`, `0x00F2`, `0x0111`, `0x016F`, `0x0176` ... |
 | [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
+| [`rules/item-slot-window.md`](rules/item-slot-window.md) | The Item Slot Window (one equipped slot) | `derived` | 138 | 24 |  | `0x0182` |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
 | [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |

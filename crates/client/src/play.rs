@@ -431,7 +431,7 @@ pub struct WorldSession {
     casts: CastAnimations,
     /// The colours added to the units' models: the flash of a unit that is hit.
     highlights: Highlights,
-    /// The effect models those spells hold at the units' attachment points.
+    /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
@@ -454,6 +454,8 @@ pub struct WorldSession {
     debug_outline: Option<u32>,
     /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
     fx: Option<(crate::particles::FxInstance, f32)>,
+    /// `OPENSTAR_WORLD_CREATURE`: the creature still to be stood before the player, and how far.
+    creature: Option<(u32, f32)>,
 }
 
 /// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
@@ -472,8 +474,23 @@ fn world_fx(fs: &Arc<FileSystem>) -> Option<(crate::particles::FxInstance, f32)>
     }
 }
 
+/// `OPENSTAR_WORLD_CREATURE=<Creature2 id> [<distance>]` stands that creature so many metres before the player (6 by
+/// default), facing it, in an offline world.
+fn world_creature() -> Option<(u32, f32)> {
+    let value = std::env::var("OPENSTAR_WORLD_CREATURE").ok()?;
+    let mut words = value.split_whitespace();
+    let creature = words.next().and_then(|id| id.parse().ok());
+    if creature.is_none() {
+        log::warn!("OPENSTAR_WORLD_CREATURE={value}: expected <Creature2 id> [<distance>]");
+    }
+    Some((creature?, words.next().and_then(|d| d.parse().ok()).unwrap_or(6.0)))
+}
+
 /// The player's unit id in an offline world, where no server names one (for `OPENSTAR_WORLD_CAST`).
 pub const OFFLINE_PLAYER: u32 = u32::MAX;
+
+/// The unit id of `OPENSTAR_WORLD_CREATURE`'s creature.
+const OFFLINE_CREATURE: u32 = OFFLINE_PLAYER - 1;
 
 impl cast_anim::Stage for WorldStage<'_> {
     fn weapon_class(&self, unit: u32) -> u32 {
@@ -528,6 +545,17 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
         // The player's figure is drawn from its race, at its own size.
         let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.reach(unit)).flatten();
         other.unwrap_or(crate::telegraph::HIT_RADIUS)
+    }
+    fn size(&self, unit: u32) -> f32 {
+        let other = (Some(unit) != self.stage.player).then(|| self.stage.entities.size(unit)).flatten();
+        other.unwrap_or(1.0)
+    }
+    fn frame(&self, unit: u32) -> Option<glam::Mat4> {
+        let (at, yaw) = cast_anim::Stage::place(self.stage, unit)?;
+        Some(glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(yaw), at))
+    }
+    fn ground_normal(&self, at: Vec3) -> Vec3 {
+        cast_anim::Stage::ground_normal(self.stage, at)
     }
     fn mesh(&self, unit: u32) -> Option<crate::spell_fx::UnitMesh> {
         self.scene.unit_mesh(unit, self.stage.player)
@@ -701,6 +729,7 @@ impl WorldSession {
             frame_dt: 0.0,
             debug_outline: crate::outline::debug_disposition(),
             fx: world_fx(&fs_for_tables),
+            creature: world_creature().filter(|_| offline),
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -1156,6 +1185,9 @@ impl WorldSession {
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
+            if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
+                self.casts.hold_demo_cc(&stage);
+            }
             if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
                 scene.set_world_bones(bones);
                 if let (Some(id), true) = (death, self.was_dead != Some(true)) {
@@ -1215,7 +1247,8 @@ impl WorldSession {
         if self.loading {
             let (tiles, _) = self.streamer.queued();
             let ground = self.spawn_tiles.iter().all(|t| self.areas.contains_key(t));
-            let props = self.models.is_empty() && self.streamer.models_outstanding() == 0;
+            let props =
+                self.models.is_empty() && self.streamer.models_outstanding() == 0 && self.creature.is_none();
             let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
             // The first sky is shown before the loading screen goes.
             let sky = self.sky_job.is_none();
@@ -1355,6 +1388,7 @@ impl WorldSession {
         if self.entities.poll_tables() {
             log::info!("world: creature displays read; {} units registered so far", self.entities.len());
         }
+        self.place_offline_creature();
         for (key, path, mesh_keys) in self.entities.models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
@@ -1382,10 +1416,12 @@ impl WorldSession {
             let Some(scene) = gfx.scene_mut() else { continue };
             let _s = crate::frame_profile::span("stream: figure upload");
             match assembled {
-                entities::Assembled::Figure(costume) => scene.world_add_character(key.clone(), &costume, &self.fs),
-                entities::Assembled::Held { model, pieces } => {
-                    if !scene.world_add_held(key.clone(), &model, &pieces, &self.fs) {
-                        waiting.push((key, entities::Assembled::Held { model, pieces }));
+                entities::Assembled::Figure(costume, textures, animator) => {
+                    scene.world_add_character(key.clone(), &costume, &textures, animator);
+                }
+                entities::Assembled::Held { model, pieces, textures } => {
+                    if !scene.world_add_held(key.clone(), &model, &pieces, &textures) {
+                        waiting.push((key, entities::Assembled::Held { model, pieces, textures }));
                         continue;
                     }
                 }
@@ -1420,6 +1456,19 @@ impl WorldSession {
                 }
                 Err(_) => log::warn!("world: reading sky {id} panicked"),
             }
+        }
+    }
+
+    /// Stand `OPENSTAR_WORLD_CREATURE`'s creature before the player, once the displays and the ground there are read.
+    fn place_offline_creature(&mut self) {
+        let Some((creature, distance)) = self.creature else { return };
+        // yaw 0 faces −z.
+        let at = self.position - distance * Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
+        let Some(ground) = self.height_at(at.x, at.z).filter(|_| self.entities.has_tables()) else { return };
+        self.creature = None;
+        let facing = self.yaw + std::f32::consts::PI;
+        if !self.entities.place_creature(OFFLINE_CREATURE, creature, at.with_y(ground), facing) {
+            log::warn!("OPENSTAR_WORLD_CREATURE: creature {creature} has no display");
         }
     }
 

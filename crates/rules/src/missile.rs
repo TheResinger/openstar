@@ -127,6 +127,8 @@ pub struct MissileRow {
     pub scale: f32,
     pub end_scale: f32,
     pub phase_flags: u32,
+    /// `telegraphDamageIdAttach`: the one telegraph a flag-0x1000 missile is launched for, 0 for any.
+    pub telegraph: u32,
     /// `beamDiffuseColor` / `missileDiffuseColor`, ARGB.
     pub beam_tint: u32,
     pub tint: u32,
@@ -212,9 +214,10 @@ pub enum CastStage {
 struct SpellRows {
     /// Types 1..3, launched on start and go (descriptor `+0x54`).
     launched: Vec<Arc<MissileRow>>,
-    /// The distance ahead of the origin unit a flag-0x400 missile flies to: **PROVISIONAL**, `Spell4.targetMaxRange`
-    /// (the client reads a float of the cooked spell whose column was not found, §6.2).
-    ahead: f32,
+    /// The distance ahead of the origin unit a flag-0x400 missile flies to, `None` without an AoE-constraint row, when
+    /// none is launched: **PROVISIONAL**, `Spell4AoeTargetConstraints.maxRange` (the client reads the float at `+4` of
+    /// that row's cooked record, whose column was not traced, §6.2).
+    ahead: Option<f32>,
 }
 
 /// Every spell's missiles, by `Spell4` id.
@@ -224,13 +227,16 @@ pub struct SpellMissiles {
 }
 
 impl SpellMissiles {
-    /// Read `Spell4.tbl` and `Spell4ClientMissile.tbl`.
-    pub fn from_tbls(spell4: &Tbl, missile: &Tbl) -> Result<SpellMissiles, Error> {
+    /// Read `Spell4.tbl`, `Spell4ClientMissile.tbl` and `Spell4AoeTargetConstraints.tbl`.
+    pub fn from_tbls(spell4: &Tbl, missile: &Tbl, constraints: &Tbl) -> Result<SpellMissiles, Error> {
         let rows = read_rows(missile)?;
         let m = |i: usize| column(spell4, ["spell4ClientMissileId00", "spell4ClientMissileId01", "spell4ClientMissileId02",
             "spell4ClientMissileId03", "spell4ClientMissileId04", "spell4ClientMissileId05"][i]);
         let ids = [m(0)?, m(1)?, m(2)?, m(3)?, m(4)?, m(5)?];
-        let (id, range) = (column(spell4, "ID")?, column(spell4, "targetMaxRange")?);
+        let (id, constraint) = (column(spell4, "ID")?, column(spell4, "spell4AoeTargetConstraintsId")?);
+        let (constraint_id, range) = (column(constraints, "ID")?, column(constraints, "maxRange")?);
+        let ranges: HashMap<u32, f32> =
+            (0..constraints.row_count).map(|r| (constraints.u32(r, constraint_id), constraints.f32(r, range))).collect();
         let mut spells = HashMap::new();
         for r in 0..spell4.row_count {
             // FUN_140568540: the type-0 rows go to the descriptor's other list (§6.2.1, not launched here).
@@ -243,7 +249,7 @@ impl SpellMissiles {
             if launched.is_empty() {
                 continue;
             }
-            let ahead = spell4.f32(r, range);
+            let ahead = ranges.get(&spell4.u32(r, constraint)).copied();
             spells.insert(spell4.u32(r, id), SpellRows { launched, ahead });
         }
         Ok(SpellMissiles { spells })
@@ -255,7 +261,7 @@ impl SpellMissiles {
             .into_iter()
             .map(|(id, rows, ahead)| {
                 let launched = rows.into_iter().filter(|r| r.kind != 0).map(Arc::new).collect();
-                (id, SpellRows { launched, ahead })
+                (id, SpellRows { launched, ahead: Some(ahead) })
             })
             .collect();
         SpellMissiles { spells }
@@ -279,9 +285,10 @@ impl SpellMissiles {
             .collect()
     }
 
-    /// How far ahead of the origin unit a flag-0x400 missile of `spell4_id` flies (**PROVISIONAL**, §6.2).
-    pub fn ahead(&self, spell4_id: u32) -> f32 {
-        self.spells.get(&spell4_id).map_or(0.0, |s| s.ahead)
+    /// How far ahead of the origin unit a flag-0x400 missile of `spell4_id` flies (**PROVISIONAL**, §6.2), `None` when the
+    /// spell has no AoE-constraint row and launches none (`FUN_1405458e0`).
+    pub fn ahead(&self, spell4_id: u32) -> Option<f32> {
+        self.spells.get(&spell4_id)?.ahead
     }
 }
 
@@ -304,6 +311,7 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
         (c("trajPoseFullBlendDistance")?, c("trajAnchorPlaySpeed")?, c("parabolaHeightScale")?);
     let rotation = [c("rotateX")?, c("rotateY")?, c("rotateZ")?];
     let (scale, end_scale, phase) = (c("scale")?, c("endScale")?, c("phaseFlags")?);
+    let telegraph = c("telegraphDamageIdAttach")?;
     let (beam_tint, tint) = (c("beamDiffuseColor")?, c("missileDiffuseColor")?);
     let sounds =
         [c("soundEventIdBirth")?, c("soundEventIdLoopStart")?, c("soundEventIdLoopStop")?, c("soundEventIdDeath")?];
@@ -345,6 +353,7 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
                 scale: t.f32(r, scale),
                 end_scale: t.f32(r, end_scale),
                 phase_flags: t.u32(r, phase),
+                telegraph: t.u32(r, telegraph),
                 beam_tint: t.u32(r, beam_tint),
                 tint: t.u32(r, tint),
                 sounds: MissileSounds {
@@ -365,6 +374,18 @@ pub enum End {
     Unit(u32),
     /// The point the origin unit faces at the spell's distance ahead (flag 0x400).
     Ahead(u32),
+    /// The place the cast put a telegraph at (flag 0x1000), by its index in [`LaunchCast::telegraphs`].
+    Telegraph(usize),
+}
+
+/// A telegraph the cast placed (`SpellPositionB`, `cast + 0x378`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TelegraphPlace {
+    /// Its `TelegraphDamage` row.
+    pub id: u32,
+    /// Matched against `targetFlags`.
+    pub flags: u32,
+    pub at: [f32; 3],
 }
 
 /// One missile a row launches: from where to where (`FUN_140545d40`'s origin and target).
@@ -382,17 +403,17 @@ pub struct LaunchCast<'a> {
     pub target: u32,
     /// The cast's target nodes (`cast + 0x48`).
     pub targets: &'a [u32],
+    /// Where it put its telegraphs.
+    pub telegraphs: &'a [TelegraphPlace],
     /// The local player.
     pub player: Option<u32>,
 }
 
 /// The missiles `row` launches for `cast` (`FUN_1405458e0`, `FUN_140545760`), those of units that exist (`exists`).
-/// Flag 0x1000 (one per telegraph) launches none here: **PROVISIONAL**, the telegraphs are not handed over.
+/// Flag 0x1000 launches one for each telegraph the cast placed whose flags match (**PROVISIONAL**: the telegraph's own
+/// `phaseFlags`, which the client checks in a multi-phase cast, are not).
 pub fn routes(row: &MissileRow, cast: &LaunchCast, exists: impl Fn(u32) -> bool) -> Vec<Route> {
     let mut out = Vec::new();
-    if row.flags & flags::PER_TELEGRAPH != 0 {
-        return out;
-    }
     let origin = match row.origin {
         0 => Some(cast.caster),
         1 => Some(cast.target),
@@ -400,7 +421,12 @@ pub fn routes(row: &MissileRow, cast: &LaunchCast, exists: impl Fn(u32) -> bool)
     }
     .filter(|&u| u != 0 && exists(u));
     let tf = row.target_flags;
-    if row.flags & flags::AHEAD != 0 {
+    if row.flags & flags::PER_TELEGRAPH != 0 {
+        let Some(origin) = origin else { return out };
+        let wanted = |t: &TelegraphPlace| tf & t.flags != 0 && (row.telegraph == 0 || row.telegraph == t.id);
+        let placed = cast.telegraphs.iter().enumerate().filter(|(_, t)| wanted(t));
+        out.extend(placed.map(|(i, _)| Route { from: End::Unit(origin), to: End::Telegraph(i) }));
+    } else if row.flags & flags::AHEAD != 0 {
         let Some(origin) = origin else { return out };
         if tf & target_flags::CASTER != 0 {
             // Flies back from the point to the origin unit.
@@ -457,9 +483,10 @@ fn unit_targets(row: &MissileRow, cast: &LaunchCast, origin: u32, to_self: bool,
 fn local_only(row: &MissileRow, cast: &LaunchCast, mut out: Vec<Route>) -> Vec<Route> {
     if row.flags & flags::LOCAL_ONLY != 0 {
         let unit = |e: End| match e {
-            End::Unit(u) | End::Ahead(u) => u,
+            End::Unit(u) | End::Ahead(u) => Some(u),
+            End::Telegraph(_) => None,
         };
-        out.retain(|r| cast.player.is_some_and(|p| unit(r.from) == p || unit(r.to) == p));
+        out.retain(|r| cast.player.is_some_and(|p| unit(r.from) == Some(p) || unit(r.to) == Some(p)));
     }
     out
 }
@@ -540,9 +567,22 @@ mod tests {
     }
 
     #[test]
+    fn one_missile_flies_to_each_telegraph_placed() {
+        let place = |id, flags| TelegraphPlace { id, flags, at: [0.0; 3] };
+        let telegraphs = [place(133, 2), place(125, 1), place(2169, 2)];
+        let cast = LaunchCast { caster: 1, target: 1, telegraphs: &telegraphs, ..LaunchCast::default() };
+        // As row 3998: with flag 0x400 too, still only to the telegraphs.
+        let each = MissileRow { flags: flags::PER_TELEGRAPH | flags::AHEAD, ..row(2, 0) };
+        let to = |r: &MissileRow, cast| routes(r, cast, |_| true).iter().map(|r| r.to).collect::<Vec<_>>();
+        assert_eq!(to(&each, &cast), [End::Telegraph(0), End::Telegraph(2)]);
+        assert_eq!(to(&MissileRow { telegraph: 2169, ..each.clone() }, &cast), [End::Telegraph(2)]);
+        assert!(to(&each, &LaunchCast { telegraphs: &[], ..cast }).is_empty());
+    }
+
+    #[test]
     fn routes_follow_the_target_flags() {
         let all = |_| true;
-        let cast = LaunchCast { caster: 1, target: 2, targets: &[2, 3, 1], player: Some(1) };
+        let cast = LaunchCast { caster: 1, target: 2, targets: &[2, 3, 1], telegraphs: &[], player: Some(1) };
         let to = |r: &[Route]| r.iter().map(|r| r.to).collect::<Vec<_>>();
         assert_eq!(to(&routes(&row(2, 1), &cast, all)), [End::Unit(2)]);
         let wide = MissileRow { target_flags: 1 | 4, ..row(2, 1) };

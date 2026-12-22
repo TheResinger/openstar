@@ -55,7 +55,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
   `video.windowMaximized`.
 - **Vertical sync.** `video.verticalSync` rebuilds the swapchain with FIFO; with it off, mailbox, or immediate where
   mailbox is missing.
-- **Frame cap.** `video.framerateMax` caps the frame rate.
+- **Frame cap.** `video.framerateMax` caps the frame rate. The loop sleeps until 1.5 ms before a frame is due and
+  spins the rest, since a sleep alone wakes late and leaves the frame times uneven.
 - **Mode list.** `EnumerateDisplayModes` lists the window's monitor's modes, with the current one marked.
 - **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window and leave these settings
   alone.

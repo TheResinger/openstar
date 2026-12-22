@@ -560,10 +560,10 @@ impl DecodedTextures {
 
     /// Decode every texture `models` name, plus the flat normal map, sharing nothing with the streamer: for
     /// meshes that do not keep their textures in the world's cache, such as the sky's.
-    pub(crate) fn decode_all(fs: Arc<FileSystem>, models: &[Model]) -> DecodedTextures {
+    pub(crate) fn decode_all<'a>(fs: Arc<FileSystem>, models: impl IntoIterator<Item = &'a Model>) -> DecodedTextures {
         let mut by_path = HashMap::new();
         let paths = models
-            .iter()
+            .into_iter()
             .flat_map(|m| m.textures.iter().map(|t| t.path.as_str()))
             .chain(std::iter::once(r"Art\Dev\BLANK_Normal.tex"));
         for path in paths.filter(|p| !p.is_empty()) {

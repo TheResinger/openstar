@@ -55,6 +55,8 @@ pub enum ActionCommand {
     Play(ActionPlay),
     /// End what cast plays until it is stopped: on to its death, after the birth if that still plays.
     Stop { cast: u32 },
+    /// End all it plays, what has a duration of its own too.
+    End { cast: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +198,14 @@ impl Actions {
     pub(super) fn stop(&mut self, cast: u32) {
         self.list.retain(|a| !(a.persistent && a.cast == cast && a.phase == Phase::Waiting));
         for a in self.list.iter_mut().filter(|a| a.persistent && a.cast == cast) {
+            a.stopped = true;
+        }
+    }
+
+    /// Ends all `cast` plays. One still waiting for its time never plays.
+    pub(super) fn end_all(&mut self, cast: u32) {
+        self.list.retain(|a| !(a.cast == cast && a.phase == Phase::Waiting));
+        for a in self.list.iter_mut().filter(|a| a.cast == cast) {
             a.stopped = true;
         }
     }
@@ -511,7 +521,7 @@ mod tests {
             bind_position: [0.0; 3],
         };
         let seq = |sequence_id, flags, region, start_ms, end_ms| Animation {
-            sequence_id, flags, region, weight: 100, blend_ms: 0, start_ms, end_ms,
+            sequence_id, flags, region, weight: 100, blend_ms: 0, start_ms, end_ms, ..Default::default()
         };
         let sequences = vec![
             seq(150, 1, 0, 0, 1000),
@@ -670,6 +680,20 @@ mod tests {
         let mut a = figure();
         a.die(&[SWING], 0, 10.0, true, &table());
         assert_eq!(a.current().track_time(10.0), 3600.0);
+    }
+
+    #[test]
+    fn a_state_that_is_over_ends_its_timed_sequence() {
+        let mut a = figure();
+        a.start_action(&play(5, [0, LOOP, DEATH], Some(60_000.0), 1), 0.0, 0.0, &table());
+        assert_eq!(at(&mut a, 0.0), [30.0; 3]);
+        // A cast's end leaves it its time.
+        a.actions.stop(5);
+        assert_eq!(at(&mut a, 100.0), [30.0; 3]);
+        a.actions.end_all(5);
+        assert_eq!(at(&mut a, 200.0), [40.0; 3]);
+        at(&mut a, 400.0);
+        assert_eq!(at(&mut a, 600.0), [0.0; 3]);
     }
 
     #[test]

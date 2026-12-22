@@ -203,7 +203,10 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     }
     let column = frame - floor(frame / sheet2.x) * sheet2.x;
     let row = floor(frame / sheet2.x);
-    uv = (uv + vec2<f32>(column, row)) * sheet.xy;
+    // A frame past the texture's edge comes round again: the stun stars (Stun_15.m3) have one frame, the whole
+    // texture, and a first frame of 1. PROVISIONAL: taken as a repeating sampler, whose state is not traced.
+    let cell = vec2<f32>(column, row) * sheet.xy;
+    uv = uv * sheet.xy + cell - floor(cell + vec2<f32>(0.0001));
 
     var out: VsOut;
     out.clip = params.projection * vec4<f32>(view, 1.0);

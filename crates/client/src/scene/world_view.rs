@@ -106,6 +106,12 @@ pub(super) struct WorldView {
     poses: HashMap<u32, UnitPose>,
     /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
     updated_ms: f32,
+    /// The last frame's aspect ratio, for [`update`](Self::update) to tell which units are in view.
+    aspect: std::cell::Cell<f32>,
+    /// The models (by index in `meshes`) the last frame drew, and how many times each was posed, up to
+    /// [`FIRST_POSES`]: a model no frame draws is not animated.
+    model_seen: std::cell::RefCell<Vec<bool>>,
+    model_posed: Vec<u8>,
     events: Vec<(u32, u32)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
@@ -228,6 +234,8 @@ pub struct EffectMeshDraw {
     /// What each submesh is drawn with from its render state, `None` for one not drawn
     /// ([`crate::particles::FxModel::submesh_states`]).
     pub states: Vec<Option<crate::particles::EffectSubmesh>>,
+    /// Its model's skins ([`crate::particles::FxModel::skin_values`]).
+    pub skins: Vec<crate::particles::SkinValue>,
 }
 
 /// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
@@ -239,6 +247,7 @@ struct EffectPose {
     world: Mat4,
     matrices: Vec<Mat4>,
     states: Vec<Option<crate::particles::EffectSubmesh>>,
+    skins: Vec<crate::particles::SkinValue>,
 }
 
 impl EffectPose {
@@ -319,6 +328,12 @@ const SEQ_STAND: u16 = 150;
 /// model's own.
 const FIGURE_CENTRE_Y: f32 = 1.0;
 const FIGURE_RADIUS: f32 = 2.0;
+/// How much wider than its culling sphere a unit is still posed, so that what hangs on it (effect models, held
+/// items) and its first frame back in view are right.
+const POSE_MARGIN: f32 = 2.0;
+/// How many frames a newly loaded model is posed whether or not it is drawn, so that each frame in flight's copy
+/// of its skin buffer holds a pose before it first shows.
+const FIRST_POSES: u8 = 4;
 
 /// A pose of figure `key` for one unit, played by `anim`, with skin buffers of `body` bones and of each of `pieces`'
 /// (`None`: not skinned).
@@ -456,6 +471,9 @@ impl Scene {
             held: HashMap::new(),
             poses: HashMap::new(),
             updated_ms: 0.0,
+            aspect: std::cell::Cell::new(16.0 / 9.0),
+            model_seen: std::cell::RefCell::new(Vec::new()),
+            model_posed: Vec::new(),
             events: Vec::new(),
             retired: Vec::new(),
             effect_models: HashMap::new(),
@@ -793,6 +811,15 @@ impl Scene {
                     }
                     continue;
                 }
+                ActionCommand::End { cast } => {
+                    for pose in w.poses.values_mut() {
+                        pose.state.actions.end_all(*cast);
+                    }
+                    if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
+                        anim.actions.end_all(*cast);
+                    }
+                    continue;
+                }
                 ActionCommand::Play(play) => play,
             };
             let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));
@@ -926,7 +953,13 @@ impl Scene {
     /// Upload a humanoid unit's costume as the figure every unit placed under
     /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
     /// world or when `key` already has one.
-    pub fn world_add_character(&mut self, key: String, costume: &Costume, fs: &FileSystem) {
+    pub fn world_add_character(
+        &mut self,
+        key: String,
+        costume: &Costume,
+        fs: &dyn TextureSource,
+        animator: FigureAnimator,
+    ) {
         if self.world.as_ref().is_none_or(|w| w.characters.contains_key(&key)) {
             return;
         }
@@ -937,7 +970,7 @@ impl Scene {
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator)) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -995,8 +1028,8 @@ impl Scene {
                     });
                     match made {
                         Ok((pool, skin)) => {
-                            let (world, matrices, states) = (d.world, Vec::new(), Vec::new());
-                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states })
+                            let (world, matrices, states, skins) = (d.world, Vec::new(), Vec::new(), Vec::new());
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins })
                         }
                         Err(e) => {
                             log::warn!("world: effect {}: {e}", d.path);
@@ -1008,6 +1041,7 @@ impl Scene {
             pose.world = d.world;
             pose.matrices = d.skin;
             pose.states = d.states;
+            pose.skins = d.skins;
         }
         let gone: Vec<u64> = w.effect_poses.keys().copied().filter(|id| !seen.contains(id)).collect();
         for id in gone {
@@ -1021,12 +1055,13 @@ impl Scene {
     fn upload_effect_model(&mut self, d: &EffectMeshDraw) -> Option<usize> {
         let model = d.fx.model();
         let textures = d.fx.mesh_textures()?;
-        let pool = self.world_pool(sets_needed(model))?;
+        let skins: usize = model.submeshes.iter().map(|sm| model.submesh_skins(sm).count()).sum();
+        let pool = self.world_pool(sets_needed(model) + skins as u32)?;
         let shared = self.shared_sets();
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
             Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&d.skin), None,
-            LayeredMaterials::All, self.world.as_ref().map(|w| &w.textures),
+            LayeredMaterials::Effect, self.world.as_ref().map(|w| &w.textures),
         );
         let w = self.world.as_mut()?;
         match mesh {
@@ -1049,7 +1084,7 @@ impl Scene {
     /// key `key` poses (see [`Scene::set_world_units`]). Each is held at its attachment point of the creature's model;
     /// one the model lacks is left out, as a figure's is. Returns `false` while the creature's model is not uploaded
     /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
-    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &FileSystem) -> bool {
+    pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &dyn TextureSource) -> bool {
         let Some(w) = &self.world else { return true };
         if w.held.contains_key(&key) {
             return true;
@@ -1232,6 +1267,7 @@ impl WorldView {
     ) -> Frame<'a> {
         let camera = self.camera;
         let far = self.view_distance;
+        self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
@@ -1257,6 +1293,8 @@ impl WorldView {
                 outlined.extend(0..items.len());
             }
         }
+        let mut seen = self.model_seen.borrow_mut();
+        seen.resize(self.meshes.len(), false);
         let ground_start = items.len();
         for (id, mesh) in &self.terrain {
             if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
@@ -1275,6 +1313,7 @@ impl WorldView {
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
+            seen[i] = true;
             items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
         }
         let ground = ground_start..items.len();
@@ -1288,6 +1327,7 @@ impl WorldView {
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
+            seen[i] = true;
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
@@ -1335,7 +1375,7 @@ impl WorldView {
         // attached to a marked one (`FUN_1402f63f0`): their draws do not name the unit.
         let mut effect_items = Vec::new();
         for pose in self.effect_poses.values() {
-            effect_items.push((items.len(), &pose.states));
+            effect_items.push((items.len(), &pose.states, &pose.skins));
             items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
         }
         let (lighting_set, submeshes) = {
@@ -1348,19 +1388,22 @@ impl WorldView {
             let capacity = lighting.capacity;
             let submeshes = effect_items
                 .into_iter()
-                .map(|(item, states)| {
+                .map(|(item, states, skins)| {
+                    // A block past the buffer's room is left out (0: no added colour, no rim, no skin).
+                    let mut push = |block| {
+                        if worlds.len() >= capacity {
+                            return 0;
+                        }
+                        worlds.push(block);
+                        worlds.len() as u32
+                    };
                     let draws = states.iter().map(|s| {
                         let s = s.as_ref()?;
-                        // A block past the buffer's room is left out (state 0: no added colour, no rim).
-                        let state = if worlds.len() < capacity {
-                            worlds.push(effect_state_block(s));
-                            worlds.len() as u32
-                        } else {
-                            0
-                        };
-                        Some(SubmeshDraw { tint: s.tint, state })
+                        let state = push(effect_state_block(s));
+                        Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && super::fades(s) })
                     });
-                    (item, draws.collect())
+                    let submeshes = draws.collect();
+                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(skin_block(s))).collect() }
                 })
                 .collect();
             let offset = lighting.write(&self.light, &worlds, &added, slot);
@@ -1407,7 +1450,17 @@ impl WorldView {
                 unit_placement.entry(i).or_insert(u.world);
             }
         }
+        let span = crate::frame_profile::span("    update: models");
+        // A model the last frame did not draw is left as it was, once it has been posed: animating every loaded
+        // model took about 4 ms a frame with 700 of them.
+        let seen = self.model_seen.get_mut();
+        seen.resize(self.meshes.len(), false);
+        self.model_posed.resize(self.meshes.len(), 0);
         for (i, pm) in self.meshes.iter_mut().enumerate() {
+            if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
+                continue;
+            }
+            self.model_posed[i] = self.model_posed[i].saturating_add(1).min(FIRST_POSES);
             pm.mesh.animate_textures(elapsed_ms, slot);
             let stride = pm.mesh.skin_stride;
             if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
@@ -1415,7 +1468,19 @@ impl WorldView {
                 write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
             }
         }
-        for c in self.characters.values_mut() {
+        drop(span);
+        let span = crate::frame_profile::span("    update: figures");
+        // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.
+        let shared: std::collections::HashSet<&str> = self
+            .units
+            .iter()
+            .filter(|u| !self.poses.get(&u.unit).is_some_and(|p| p.key == u.key && p.body.is_some()))
+            .map(|u| u.key.as_str())
+            .collect();
+        for (key, c) in &mut self.characters {
+            if !shared.contains(key.as_str()) {
+                continue;
+            }
             let Some(anim) = &mut c.animator else { continue };
             anim.advance(elapsed_ms);
             let body_skin = anim.pose(elapsed_ms);
@@ -1423,8 +1488,25 @@ impl WorldView {
         }
         // Each unit's own pose: its play state swapped into its figure's animator for the play, advance and pose.
         // A one-shot plays first (its transition row, if any, before it), or again over the loop for a replay.
+        drop(span);
+        let span = crate::frame_profile::span("    update: units");
+        if crate::frame_profile::enabled() && (elapsed_ms as u64 / 5000) != (self.updated_ms as u64 / 5000) {
+            log::info!(target: "perf", "scene update: {} models, {} figures, {} creatures, {} unit poses, {} effect poses",
+                self.meshes.len(), self.characters.len(), self.creatures.len(), self.poses.len(), self.effect_poses.len());
+        }
         let from_ms = std::mem::replace(&mut self.updated_ms, elapsed_ms);
+        // A unit out of view keeps its animation going (its state, and the events its sounds come from) but is not
+        // posed: posing every unit the server told of cost about 20 ms a frame in a starting zone.
+        let far = self.view_distance;
+        let frustum = Frustum::new(view_projection(&self.camera, self.aspect.get(), WORLD_NEAR, far));
         for (&unit, pose) in &mut self.poses {
+            let scale = pose.world.x_axis.truncate().length();
+            let (centre, radius) = match self.models.get(&pose.key) {
+                Some(&Some(i)) => (pose.world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
+                _ => (pose.world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y), FIGURE_RADIUS * scale),
+            };
+            let radius = radius * POSE_MARGIN;
+            let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius);
             let (anim, attachments) = match self.characters.get_mut(&pose.key) {
                 Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
                 None => {
@@ -1455,6 +1537,11 @@ impl WorldView {
                 pose.was_dead = Some(false);
             }
             anim.advance_hearing(from_ms, elapsed_ms, |event| self.events.push((unit, event)));
+            // The first pose is always made: the unit's attachment points are read from it.
+            if !in_view && !pose.skin.is_empty() {
+                anim.swap_state(&mut pose.state);
+                continue;
+            }
             let mut body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);
             if anim.full_matrices {
@@ -1470,9 +1557,12 @@ impl WorldView {
             }
             pose.skin = body_skin;
         }
+        drop(span);
+        let span = crate::frame_profile::span("    update: effects");
         for pose in self.effect_poses.values_mut() {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
+        drop(span);
         for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
             mesh.animate_textures(elapsed_ms, slot);
             let stride = mesh.skin_stride;
@@ -1552,7 +1642,7 @@ impl Scene {
         let mut uniforms = vec![0u8; combos.len() * MATERIAL_UNIFORM_STRIDE];
         let mut sets = Vec::with_capacity(combos.len());
         for (i, combo) in combos.iter().enumerate() {
-            let mut views = [shared.white_view; 8];
+            let mut views = [shared.white_view; MATERIAL_VIEWS];
             let mut material = MaterialUniform::LEGACY;
             for (k, id) in combo.iter().enumerate() {
                 let Some(g) = w.ground.get(id) else { continue };
@@ -1601,6 +1691,7 @@ impl Scene {
                 uv_scale: 1.0,
                 two_sided: false,
                 submesh: 0,
+                skin: None,
                 material_set: sets[combos.iter().position(|c| *c == cell.layers).unwrap_or(0)],
                 layered: false,
             })

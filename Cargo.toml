@@ -74,10 +74,15 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse",
 cpal = "0.18"     # the sound device (WASAPI on Windows, ALSA on Linux)
 lewton = { version = "0.10", default-features = false }   # pure-Rust Vorbis; openstar-audio rebuilds standard packets for it
 
+# Debug builds: our own crates at opt-level 1. Unoptimised, a frame at the Landing Site spent about 11 ms
+# recording the scene and 3 ms in the UI (61 fps); at level 1 that is about 2 ms and 0.7 ms, and a rebuild after
+# an edit takes as long as before (about 10 s). Debug assertions and overflow checks stay on.
+[profile.dev]
+opt-level = 1
+
 # Debug builds: optimise dependencies and the asset crate. Character loading is
 # dominated by LZMA decompression + DCT texture decoding (openstar-vfs, lzma-rust2),
-# which run ~10x slower at opt-level 0 (8.8 s vs 0.75 s per costume). Our own
-# client/net code stays unoptimised for fast rebuilds and good debugging.
+# which run ~10x slower at opt-level 0 (8.8 s vs 0.75 s per costume).
 [profile.dev.package."*"]
 opt-level = 3
 

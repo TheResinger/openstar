@@ -371,6 +371,24 @@ struct DrawCall {
     /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh draw
     /// ([`Frame::submeshes`]) is looked up by.
     submesh: u32,
+    /// The model's skin it draws with, whose block [`ItemDraw::skins`] gives.
+    skin: Option<DrawSkin>,
+}
+
+/// The skin of a [`DrawCall`], by its index in [`openstar_vfs::m3::Model::skins`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DrawSkin {
+    /// Dissolves the submesh.
+    Dissolve(usize),
+    /// The draw is the glow over the submesh and nothing else.
+    Glow(usize),
+}
+
+/// The images of set 2: the layers' four colour maps and four mask maps, then a skin's mask and ramp.
+const MATERIAL_VIEWS: usize = 10;
+/// Set 2's binding of image `i` of [`MATERIAL_VIEWS`]; binding 8 is the constants.
+fn material_binding(i: usize) -> u32 {
+    i as u32 + u32::from(i >= 8)
 }
 
 /// The sky dome (`SkyVS`/`SkyPS`): a camera-centred cube whose fragments
@@ -418,6 +436,7 @@ fn build_dome_mesh(
         uv_scale: 1.0,
         two_sided: true,
         submesh: 0,
+        skin: None,
         material_set: shared.legacy_material_set,
         layered: false,
     };
@@ -453,6 +472,9 @@ enum LayeredMaterials {
     None,
     /// Every material (map props, actors and sky models).
     All,
+    /// Every material, and the model's skins ([`openstar_vfs::m3::Skin`]) with them. **PROVISIONAL**: only the spell
+    /// effect models draw theirs so far; about a thousand props, structures and creatures have some too.
+    Effect,
 }
 
 /// A GPU buffer plus its allocation.
@@ -1274,11 +1296,11 @@ impl Scene {
         };
 
         // --- descriptor set 2: layered material: 4 colour + 4 mask maps, then
-        // the constants (binding 8) ---------------------------------------------
-        let material_bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..8)
+        // the constants (binding 8), then a skin's mask and ramp ------------------
+        let material_bindings: Vec<vk::DescriptorSetLayoutBinding> = (0..MATERIAL_VIEWS)
             .map(|b| {
                 vk::DescriptorSetLayoutBinding::default()
-                    .binding(b)
+                    .binding(material_binding(b))
                     .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                     .descriptor_count(1)
                     .stage_flags(vk::ShaderStageFlags::FRAGMENT)
@@ -1410,7 +1432,7 @@ impl Scene {
         )?;
         let legacy_material_set = allocate_material_set(
             device, descriptor_pool, material_set_layout, legacy_material.buffer, 0,
-            [white.view; 8],
+            [white.view; MATERIAL_VIEWS],
         )?;
 
         let shared = SharedSets {
@@ -1721,7 +1743,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
-        match self.build_character(costume, fs, pool) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None) {
             Ok(c) => {
                 self.character = Some(c);
                 Ok(())
@@ -1740,16 +1762,13 @@ impl Scene {
     fn build_character(
         &self,
         costume: &Costume,
-        fs: Option<&FileSystem>,
+        fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
+        animator: Option<FigureAnimator>,
     ) -> Result<Character> {
         let model = &costume.body;
 
-        let mut animator = if is_skinned(model) {
-            Animator::new(model)
-        } else {
-            None
-        };
+        let FigureAnimator(mut animator, body_bones) = animator.unwrap_or_else(|| FigureAnimator::of(model));
         // Build it at the first idle frame (or bind pose) so it stands correctly
         // from the very first rendered frame.
         let pose: Option<Vec<Mat4>> = if is_skinned(model) {
@@ -1851,7 +1870,7 @@ impl Scene {
         Ok(Character {
             mesh,
             animator,
-            body_bones: model.bones.clone(),
+            body_bones,
             attachments,
             skin_atlas,
             armor_atlas,
@@ -1868,7 +1887,7 @@ impl Scene {
         model: &Model,
         pose: Option<&[Mat4]>,
         atlas_set: Option<CharacterAtlas>,
-        fs: Option<&FileSystem>,
+        fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
         let shared = SharedSets {
@@ -1889,7 +1908,7 @@ impl Scene {
             pool,
             &shared,
             model,
-            fs.map(|f| f as &dyn TextureSource),
+            fs,
             false,
             Mat4::IDENTITY,
             Vec4::ONE,
@@ -2123,7 +2142,7 @@ impl Scene {
                     if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
                         continue;
                     }
-                    let submeshes = frame.submeshes.iter().find(|t| t.0 == item).map(|t| t.1.as_slice());
+                    let submeshes = frame.submeshes.iter().find(|d| d.item == item);
                     let item = item as u32;
                     self.draw_mesh(
                         cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes, None,
@@ -2323,7 +2342,7 @@ impl Scene {
         // Skinning matrices to bind in place of the mesh's own (a unit's pose of a shared figure).
         skin: Option<SkinBinding>,
         // Per-submesh draws ([`Frame::submeshes`]).
-        submeshes: Option<&[Option<SubmeshDraw>]>,
+        submeshes: Option<&ItemDraw>,
         // Drawn with this pipeline in place of the blend group's.
         pipeline: Option<vk::Pipeline>,
     ) {
@@ -2333,7 +2352,12 @@ impl Scene {
             Blend::Additive => &mesh.additive_draws,
             Blend::Modulate => &mesh.modulate_draws,
         };
-        if draws.is_empty() {
+        // An effect's opaque and cut-out submeshes are blended while their render state fades them.
+        let fading = |d: &DrawCall| d.layered && submeshes.is_some_and(|s| matches!(s.submeshes.get(d.submesh as usize), Some(Some(s)) if s.fades));
+        let faded = if blend == Blend::Alpha && submeshes.is_some() { &mesh.opaque_draws[..] } else { &[] };
+        let draws = draws.iter().filter(|d| blend != Blend::Opaque || !fading(d)).chain(faded.iter().filter(|d| fading(d)));
+        let mut draws = draws.peekable();
+        if draws.peek().is_none() {
             return;
         }
         let device = &self.device;
@@ -2376,9 +2400,19 @@ impl Scene {
         for d in draws {
             let mut state = 0;
             if let Some(submeshes) = submeshes {
-                let Some(Some(s)) = submeshes.get(d.submesh as usize) else { continue };
+                let Some(Some(s)) = submeshes.submeshes.get(d.submesh as usize) else { continue };
                 push.tint = (mesh.tint * Vec4::from_array(s.tint)).to_array();
                 state = s.state;
+                let block = |i: usize| submeshes.skins.get(i).copied().unwrap_or(0);
+                // The layered path reads the skin's block where the legacy one has its light; without a state it
+                // takes none.
+                push.light_dir[0] = match d.skin {
+                    Some(DrawSkin::Dissolve(i)) => block(i) as f32,
+                    Some(DrawSkin::Glow(i)) if state != 0 && block(i) != 0 => block(i) as f32,
+                    Some(DrawSkin::Glow(_)) => continue,
+                    None if d.layered => 0.0,
+                    None => light.x,
+                };
             }
             if d.layered {
                 // The layered path has no use for params/glow; they carry the
@@ -2437,6 +2471,15 @@ pub enum Part {
     Rest,
 }
 
+/// How an item with render states is drawn: a spell effect model's mesh ([`Frame::submeshes`]).
+struct ItemDraw {
+    item: usize,
+    /// By submesh, `None` for one not drawn.
+    submeshes: Vec<Option<SubmeshDraw>>,
+    /// By skin of its model, one more than the index in set 3's `worlds` of its block ([`skin_block`]), 0 for none.
+    skins: Vec<u32>,
+}
+
 /// How one submesh of an item is drawn ([`Frame::submeshes`]).
 #[derive(Debug, Clone, Copy)]
 struct SubmeshDraw {
@@ -2445,17 +2488,37 @@ struct SubmeshDraw {
     /// One more than the index in set 3's `worlds` of its render state's block ([`effect_state_block`]), 0 for
     /// none. The layered draw takes it in `glow.w`.
     state: u32,
+    /// Its state's opacity makes it translucent whatever its material's blend ([`fades`]).
+    fades: bool,
+}
+
+/// Whether a render state's opacity makes an opaque submesh translucent (`FUN_140328ba4`: below 254/255 the draw's
+/// alpha floor goes).
+fn fades(s: &crate::particles::EffectSubmesh) -> bool {
+    s.tint[3] < 254.0 / 255.0
 }
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
-/// added colour, the rim's colour and strength, and the rim's exponent, as the columns of one matrix.
+/// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
+/// matrix.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, 0.0, 0.0, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, 0.0, 0.0),
         Vec4::ZERO,
+    )
+}
+
+/// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the
+/// client's `cb3` (`FUN_140328ba4`), with the ramp's row as it stands and the kind in the spare room.
+fn skin_block(s: &crate::particles::SkinValue) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::new(2.0 * s.value, s.threshold, if s.gated { 1.0 } else { 0.0 }, f32::from(s.row)),
+        Vec4::from_array(s.channels),
+        Vec4::new(s.scale[0], s.scale[1], f32::from(s.kind), 0.0),
+        Vec4::from_array(s.colour),
     )
 }
 
@@ -2471,7 +2534,7 @@ pub struct Frame<'a> {
     marked: Vec<usize>,
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
     /// `None` leaves a submesh undrawn.
-    submeshes: Vec<(usize, Vec<Option<SubmeshDraw>>)>,
+    submeshes: Vec<ItemDraw>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2747,7 +2810,7 @@ fn build_mesh(
         (0.0, end as f32)
     });
     // (blend group, index in it, layer views, offset into `uniforms`).
-    let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; 8], usize)> = Vec::new();
+    let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; MATERIAL_VIEWS], usize)> = Vec::new();
 
     for (submesh, sm) in model.submeshes.iter().enumerate() {
         if sm.index_count == 0 {
@@ -2758,7 +2821,7 @@ fn build_mesh(
             .map(|m| Blend::from_material(m.blend))
             .unwrap_or(Blend::Opaque);
 
-        if let Some(m) = material.filter(|m| layered == LayeredMaterials::All && atlas_set.is_none() && !m.layers.is_empty()) {
+        if let Some(m) = material.filter(|m| layered != LayeredMaterials::None && atlas_set.is_none() && !m.layers.is_empty()) {
             // Soft-particle materials (flag 0x2000) fade against the scene
             // depth (`ModelPS` t11), which this renderer doesn't copy yet, so
             // they draw unfaded. The one in the PreGame scenes is the login
@@ -2774,7 +2837,7 @@ fn build_mesh(
             // to be the same). `Art/Dev` fills are real inputs here.
             let blank_normal = load_view(BLANK_NORMAL, &mut textures);
             let mut views = [shared.white_view, shared.white_view, shared.white_view, shared.white_view,
-                blank_normal, blank_normal, blank_normal, blank_normal];
+                blank_normal, blank_normal, blank_normal, blank_normal, shared.white_view, shared.white_view];
             for (i, layer) in m.layers.iter().take(4).enumerate() {
                 for (k, tex) in [layer.texture_a, layer.texture_b].into_iter().enumerate() {
                     let path = tex.and_then(|t| model.textures.get(t)).map(|t| t.path.as_str());
@@ -2783,40 +2846,67 @@ fn build_mesh(
                     }
                 }
             }
-            let offset = uniforms.len();
-            uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m).with_uv_sets(sm)]));
-            uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
-            for (layer, &index) in sm.uv_animations.iter().enumerate().take(m.layers.len().min(4)) {
-                if let Some(animation) = model.texture_animations.get(usize::from(index)) {
-                    texture_animators.push(TextureAnimator {
-                        offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
-                        animation: animation.clone(),
-                        start_ms: sequence.0,
-                        length_ms: sequence.1,
-                    });
+            // The submesh itself, dissolved by the first dissolve among its skins, then each glow over it, a draw of
+            // its own with the glow's blend and no light ([`openstar_vfs::m3::Skin`]). **PROVISIONAL**: which of
+            // several dissolves counts, and that a kind 3 glow (a model light's colour) is left out.
+            let skins: Vec<usize> = match layered {
+                LayeredMaterials::Effect => model.submesh_skins(sm).collect(),
+                _ => Vec::new(),
+            };
+            let dissolve = skins.iter().copied().find(|&i| model.skins[i].kind == openstar_vfs::m3::Skin::DISSOLVE);
+            let mut passes = vec![(dissolve.map(DrawSkin::Dissolve), m.clone())];
+            passes.extend(skins.into_iter().filter(|&i| model.skins[i].kind == openstar_vfs::m3::Skin::GLOW).map(|i| {
+                let blend = u32::from(model.skins[i].blend);
+                // Flag 0x2 keeps it out of the deferred light.
+                (Some(DrawSkin::Glow(i)), openstar_vfs::m3::Material { blend, flags: m.flags | 0x2, ..m.clone() })
+            }));
+            for (skin, m) in &passes {
+                let blend = Blend::from_material(m.blend);
+                if let Some(DrawSkin::Dissolve(i) | DrawSkin::Glow(i)) = *skin {
+                    for (view, texture) in [(8, model.skins[i].mask), (9, model.skins[i].ramp)] {
+                        let path = texture.and_then(|t| model.textures.get(t)).map(|t| t.path.as_str());
+                        if let Some(p) = path.filter(|p| !p.is_empty()) {
+                            views[view] = load_view(p, &mut textures);
+                        }
+                    }
                 }
+                let offset = uniforms.len();
+                uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m).with_uv_sets(sm)]));
+                uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
+                // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates.
+                for (layer, &index) in sm.uv_animations.iter().enumerate() {
+                    if let Some(animation) = model.texture_animations.get(usize::from(index)) {
+                        texture_animators.push(TextureAnimator {
+                            offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
+                            animation: animation.clone(),
+                            start_ms: sequence.0,
+                            length_ms: sequence.1,
+                        });
+                    }
+                }
+                let draw = DrawCall {
+                    first_index: sm.start_index,
+                    index_count: sm.index_count,
+                    vertex_offset: sm.start_vertex as i32,
+                    descriptor_set: white_set,
+                    params: [0.0; 4],
+                    glow: [0.0; 2],
+                    uv_scale: 1.0,
+                    two_sided: m.is_two_sided(),
+                    submesh: submesh as u32,
+                    material_set: shared.legacy_material_set,
+                    layered: true,
+                    skin: *skin,
+                };
+                let list = match blend {
+                    Blend::Opaque => &mut opaque_draws,
+                    Blend::Alpha => &mut alpha_draws,
+                    Blend::Additive => &mut additive_draws,
+                    Blend::Modulate => &mut modulate_draws,
+                };
+                list.push(draw);
+                layered_draws.push((blend, list.len() - 1, views, offset));
             }
-            let draw = DrawCall {
-                first_index: sm.start_index,
-                index_count: sm.index_count,
-                vertex_offset: sm.start_vertex as i32,
-                descriptor_set: white_set,
-                params: [0.0; 4],
-                glow: [0.0; 2],
-                uv_scale: 1.0,
-                two_sided: m.is_two_sided(),
-                submesh: submesh as u32,
-                material_set: shared.legacy_material_set,
-                layered: true,
-            };
-            let list = match blend {
-                Blend::Opaque => &mut opaque_draws,
-                Blend::Alpha => &mut alpha_draws,
-                Blend::Additive => &mut additive_draws,
-                Blend::Modulate => &mut modulate_draws,
-            };
-            list.push(draw);
-            layered_draws.push((blend, list.len() - 1, views, offset));
             continue;
         }
         let path = material
@@ -2889,6 +2979,7 @@ fn build_mesh(
             submesh: submesh as u32,
             material_set: shared.legacy_material_set,
             layered: false,
+            skin: None,
         };
         match blend {
             Blend::Opaque => opaque_draws.push(draw),
@@ -3267,6 +3358,16 @@ impl Clip {
     }
 }
 
+/// A figure's animator and its copy of the body's bones, made ahead of its upload, off the render thread: each
+/// copies the body model's bones with all their keyframes, about 10 ms apiece for a player's body.
+pub(crate) struct FigureAnimator(Option<Animator>, Vec<Bone>);
+
+impl FigureAnimator {
+    pub(crate) fn of(body: &Model) -> FigureAnimator {
+        FigureAnimator(if is_skinned(body) { Animator::new(body) } else { None }, body.bones.clone())
+    }
+}
+
 impl Animator {
     /// Build an animator for the model's idle, or `None` if it has no usable
     /// looping sequence. M3 tracks share one global timeline across every
@@ -3378,8 +3479,8 @@ impl Animator {
             return None;
         }
         let shares: Vec<crate::particles::Layer> =
-            layers.iter().map(|l| (l.clip.track_time(now_ms) as u32, l.weight(now_ms))).collect();
-        let main = shares.last()?.0;
+            layers.iter().map(|l| (l.clip.track_time(now_ms), l.weight(now_ms))).collect();
+        let main = shares.last()?.0 as u32;
         let at = crate::particles::At { main, layers: &shares };
         let states = crate::particles::render_states(
             &self.render_states,
@@ -3770,7 +3871,12 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
 /// piece still gets a one-matrix skin to ride on.
 fn piece_driver(piece: &Model, body_bones: &[Bone]) -> Vec<Option<usize>> {
     if is_skinned(piece) {
-        return piece_drivers(&piece.bones, body_bones);
+        let drivers = piece_drivers(&piece.bones, body_bones);
+        // One hung whole on a bone of its own that the body lacks goes with the head too.
+        let used = |v: &openstar_vfs::m3::Vertex| drivers.get(v.bone_indices[0] as usize).copied().flatten().is_some();
+        if piece.vertices.iter().any(used) {
+            return drivers;
+        }
     }
     let head = body_bones.iter().position(|b| b.id == HEAD_BONE_ID);
     vec![head; piece.bones.len().max(1)]
@@ -4513,7 +4619,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
     let sizes = [
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLED_IMAGE)
-            .descriptor_count(count * 9),
+            .descriptor_count(count * MATERIAL_VIEWS as u32),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC)
             .descriptor_count(count),
@@ -4622,7 +4728,7 @@ fn allocate_material_set(
     layout: vk::DescriptorSetLayout,
     buffer: vk::Buffer,
     offset: vk::DeviceSize,
-    views: [vk::ImageView; 8],
+    views: [vk::ImageView; MATERIAL_VIEWS],
 ) -> Result<vk::DescriptorSet> {
     let layouts = [layout];
     let set = unsafe {
@@ -4650,7 +4756,7 @@ fn allocate_material_set(
         .map(|(b, info)| {
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
-                .dst_binding(b as u32)
+                .dst_binding(material_binding(b))
                 .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
                 .image_info(info)
         })
@@ -5052,6 +5158,33 @@ mod tests {
         // Without 150, the first sequence.
         assert_eq!(ItemPlay::new(&[seq(5, 300, 400)], 0.0).map(|p| p.time(150.0, 0.0)), Some(350));
         assert_eq!(ItemPlay::new(&[], 0.0), None);
+    }
+
+    #[test]
+    fn a_submesh_fades_below_full_opacity() {
+        let at = |opacity| crate::particles::EffectSubmesh {
+            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0,
+        };
+        assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
+        assert!(fades(&at(253.0 / 255.0)));
+        // The shader reads it beside the rim's exponent.
+        assert_eq!(effect_state_block(&at(0.5)).z_axis, Vec4::new(2.0, 1.0, 0.0, 0.0));
+        assert_eq!(effect_state_block(&at(1.0)).z_axis, Vec4::new(2.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_skins_block_is_the_clients_constants() {
+        let skin = crate::particles::SkinValue {
+            kind: 1, value: 0.35, threshold: 1.0 / 255.0, gated: true, row: 1, channels: [0.0, 1.0, 0.0, 0.0],
+            scale: [-1.0, 1.0], colour: [1.0, 0.5, 0.25, 1.0],
+        };
+        let block = skin_block(&skin);
+        assert_eq!(block.x_axis, Vec4::new(0.7, 1.0 / 255.0, 1.0, 1.0));
+        assert_eq!(block.y_axis, Vec4::Y);
+        assert_eq!(block.z_axis, Vec4::new(-1.0, 1.0, 1.0, 0.0));
+        assert_eq!(block.w_axis, Vec4::new(1.0, 0.5, 0.25, 1.0));
+        // Set 2's images leave binding 8 to the constants.
+        assert_eq!((0..MATERIAL_VIEWS).map(material_binding).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10]);
     }
 
     fn animator() -> Animator {

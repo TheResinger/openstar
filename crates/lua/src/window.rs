@@ -1151,7 +1151,9 @@ mod generate {
 /// - a grid's row and column from 0 when the mouse enters another cell (`FUN_1401625a0`); over the header its
 ///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
 /// - a CashWindow's two amounts, once for each (`FUN_140505e40`);
-/// - a BagWindow's item when the mouse enters its cell (`FUN_1406d31c0`); off the items its tooltips go.
+/// - a BagWindow's item when the mouse enters its cell (`FUN_1406d31c0`); off the items its tooltips go;
+/// - an ItemSlotWindow's item, nil without one, at every move in its client area (`FUN_1406d9120`), then the first
+///   event of this list if it still has no tooltip.
 ///
 /// **PROVISIONAL**: an item shortcut's and a pet command's tooltips, and those of the window classes
 /// that are not modelled (buffs), are not built.
@@ -1165,7 +1167,7 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         Bag(Option<u64>),
     }
     let ui = ui(lua)?;
-    let (kind, has, (x, y)) = {
+    let (kind, mut has, (x, y), item_slot) = {
         let t = ui.tree.borrow();
         let Some(w) = t.get(id) else { return Ok(0) };
         let kind = if w.class == "ActionBarButton" {
@@ -1184,14 +1186,22 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         } else {
             Kind::Plain
         };
-        (kind, t.has_tooltip(id), t.mouse_in(id))
+        (kind, t.has_tooltip(id), t.mouse_in(id), w.item_slot.is_some() && t.bag_cell(id).is_some())
     };
     let clear = |secondary: bool| {
         let gone = ui.tree.borrow_mut().set_tooltip_doc(id, secondary, None);
         ui.forget(&gone);
     };
+    let mut calls = 0;
+    if item_slot {
+        let item = crate::item_slot_window::item(lua, id).map(|i| crate::item::LuaItem::Instance(i.guid));
+        // Format `iOi`. PROVISIONAL: the last is the low half of the slot's place, its location, 0.
+        let args = vec![Value::Integer(generate::ITEM_INSTANCE), item.into_lua(lua)?, Value::Integer(0)];
+        calls += deliver(lua, id, "GenerateTooltip", args)?.0;
+        has = ui.tree.borrow().has_tooltip(id);
+    }
     let args = match kind {
-        Kind::Plain if has => return Ok(0),
+        Kind::Plain if has => return Ok(calls),
         Kind::Plain => {
             vec![Value::Integer(generate::DEFAULT), Value::Integer(x as i64), Value::Integer(y as i64)]
         }
@@ -1268,7 +1278,7 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
             args
         }
     };
-    Ok(deliver(lua, id, "GenerateTooltip", args)?.0)
+    Ok(calls + deliver(lua, id, "GenerateTooltip", args)?.0)
 }
 
 /// The in-game UI's world tooltip, each frame (`FUN_140425570`): while no window shows or blocks one, the container
@@ -1458,7 +1468,7 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
                 Some(Value::Number(f)) => DragResult::from_i64(*f as i64),
                 _ => None,
             };
-            // A BagWindow answers for itself (FUN_1406d48c0).
+            // A BagWindow answers for itself (FUN_1406d48c0), and so does an ItemSlotWindow (FUN_1406d8c90).
             let returned = returned.or_else(|| crate::bag_window::query(lua, id, &d));
             returned.unwrap_or(if ignore_mouse { DragResult::PassOn } else { DragResult::Ignore })
         } else {
@@ -1853,6 +1863,7 @@ impl UserData for Wnd {
         add_ability_methods(m);
         add_tab_methods(m);
         crate::bag_window::add_bag_methods(m);
+        crate::item_slot_window::add_item_slot_methods(m);
         crate::costume_window::add_costume_methods(m);
         // The CostumeWindow and the MatrixWindow both have these; each does nothing on a window of another class.
         m.add_method("SetZoom", |lua, this, args: Variadic<Value>| {
@@ -2686,6 +2697,10 @@ fn add_button_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             _ => None,
         };
         write(lua, this.0, |w| {
+            // 0x140001ba0 (`ItemSlotWindow:SetContentId`): nothing.
+            if w.item_slot.is_some() {
+                return;
+            }
             if w.class == "ActionBarButton" {
                 w.content_id = 0;
                 if let Some(n) = n.filter(|&n| w.content_type != "ABar" || n as u32 > 11) {

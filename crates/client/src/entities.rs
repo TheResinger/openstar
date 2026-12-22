@@ -55,8 +55,10 @@ use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::locomotion::{self, Motion};
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
+use openstar_protocol::commands::{set_position, set_rotation};
 use openstar_protocol::wire::{
-    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitEntriesB8, RegisterUnitKindBody, RegisterWorldUnit,
+    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntriesB8, RegisterUnitKindBody,
+    RegisterWorldUnit,
 };
 use openstar_vfs::FileSystem;
 
@@ -68,6 +70,8 @@ use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 pub(crate) const BODY_TURN_RATE: f32 = 32.0;
 
 use crate::costume::{self, Appearance, Costume, Visual};
+use crate::scene::FigureAnimator;
+use crate::world::DecodedTextures;
 use crate::preview::Look;
 use openstar_lua::openstar_ui::{CostumeItem, CostumeLook, CostumeSource};
 
@@ -322,13 +326,31 @@ impl DisplayTables {
     /// **PROVISIONAL**: the unit's own size at `+0x12c4` is taken to be its model's, with no size a command or a
     /// spell set.
     pub fn reach(&self, creature_id: u32, display_id: u32) -> f32 {
-        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
-        let display = self.displays.get(&display_id).map(|d| d.scale).or(self.humanoids.get(&display_id).map(|d| d.scale));
-        let size = creature * display.unwrap_or(1.0);
+        let size = self.size(creature_id, display_id);
+        let drawn = self.displays.contains_key(&display_id) || self.humanoids.contains_key(&display_id);
         match self.hit_radii.get(&display_id) {
-            Some(&radius) if display.is_some() => radius * size * size,
+            Some(&radius) if drawn => radius * size * size,
             _ => crate::telegraph::HIT_RADIUS * size,
         }
+    }
+
+    /// The display and outfit rows a creature draws from its groups with the random number `pick`, the outfit 0 for
+    /// none; `None` for a creature with no display.
+    fn draw_creature(&self, creature_id: u32, pick: u32) -> Option<(u32, u32)> {
+        let (displays, outfits) = self.creature_groups.get(&creature_id)?;
+        let display_id = self.display_groups.get(displays)?.draw(pick)?;
+        // Another number than the display's.
+        let pick = pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
+        let outfit_id = self.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
+        Some((display_id, outfit_id))
+    }
+
+    /// The size of a unit of `creature_id` with `display_id` (unit `+0x12c4`), as [`reach`](Self::reach) takes it.
+    pub fn size(&self, creature_id: u32, display_id: u32) -> f32 {
+        let creature = self.creature_scales.get(&creature_id).copied().unwrap_or(1.0);
+        let humanoid = || self.humanoids.get(&display_id).map(|d| d.scale);
+        let display = self.displays.get(&display_id).map(|d| d.scale).or_else(humanoid);
+        creature * display.unwrap_or(1.0)
     }
 
     /// The model key, path, mesh keys and scale a unit of `creature_id` with `display_id` is drawn with.
@@ -473,9 +495,12 @@ enum Job {
 
 /// What the costume worker hands back.
 pub enum Assembled {
-    Figure(Box<Costume>),
-    /// The item models a creature of display key `model` ([`model_key`]) holds.
-    Held { model: String, pieces: Vec<costume::Piece> },
+    /// A figure, and its models' textures decoded here so that the upload on the render thread reads no archive
+    /// (decoding them there took about 3 ms a piece, 20 ms and more a figure).
+    /// Its animator is made here too ([`FigureAnimator`]).
+    Figure(Box<Costume>, DecodedTextures, FigureAnimator),
+    /// The item models a creature of display key `model` ([`model_key`]) holds, with their textures decoded.
+    Held { model: String, pieces: Vec<costume::Piece>, textures: DecodedTextures },
 }
 
 /// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
@@ -498,10 +523,17 @@ impl CostumeWorker {
                         if costume.is_none() {
                             log::warn!("entities: no figure for race {} sex {}", appearance.race, appearance.sex);
                         }
-                        costume.map(|c| Assembled::Figure(Box::new(c)))
+                        costume.map(|c| {
+                            let models = std::iter::once(&c.body).chain(c.pieces.iter().map(|p| &p.model));
+                            let textures = DecodedTextures::decode_all(fs.clone(), models);
+                            let animator = FigureAnimator::of(&c.body);
+                            Assembled::Figure(Box::new(c), textures, animator)
+                        })
                     }
                     Job::Held { model, visuals } => {
-                        Some(Assembled::Held { model, pieces: costume::held_pieces(&fs, &visuals) })
+                        let pieces = costume::held_pieces(&fs, &visuals);
+                        let textures = DecodedTextures::decode_all(fs.clone(), pieces.iter().map(|p| &p.model));
+                        Some(Assembled::Held { model, pieces, textures })
                     }
                 };
                 if tx.send((key, assembled)).is_err() {
@@ -744,6 +776,24 @@ impl Entities {
         }
     }
 
+    /// Register `unit` as a non-player unit of `creature_id` standing at `at` with facing `yaw`, by the message a
+    /// server would send, for a world with none; the display and outfit are the first its groups draw. False for a
+    /// creature with no display, or before the tables are read.
+    pub fn place_creature(&mut self, unit: u32, creature_id: u32, at: Vec3, yaw: f32) -> bool {
+        let look = self.tables.as_ref().and_then(|t| t.draw_creature(creature_id, 0));
+        let Some((display_id, outfit_id)) = look else { return false };
+        let body = RegisterUnitCreature { creature_record_id: creature_id, ..Default::default() };
+        self.on_message(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: unit,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(body),
+            entries_98: vec![set_position(at.to_array(), false), set_rotation([yaw, 0.0, 0.0], false)],
+            field_118: display_id,
+            field_11c: outfit_id as u16,
+            ..Default::default()
+        }));
+        true
+    }
+
     /// The unit whose model or gear a message changes, the player too.
     fn dressed(&mut self, unit: u32) -> Option<&mut Entity> {
         if Some(unit) == self.player { Some(&mut self.player_look) } else { self.units.get_mut(&unit) }
@@ -765,11 +815,7 @@ impl Entities {
                 e
             }
             CostumeSource::Creature(creature_id) => {
-                let (displays, outfits) = tables.creature_groups.get(&creature_id)?;
-                let display_id = tables.display_groups.get(displays)?.draw(costume.pick)?;
-                // Another number than the display's.
-                let pick = costume.pick.wrapping_mul(0x9e37_79b1).rotate_left(16);
-                let outfit_id = tables.outfit_groups.get(outfits).and_then(|g| g.draw(pick)).unwrap_or(0);
+                let (display_id, outfit_id) = tables.draw_creature(creature_id, costume.pick)?;
                 Entity { creature_id, display_id, outfit_id, ..Entity::default() }
             }
             CostumeSource::Figure { race, sex } => Entity { race, sex, ..Entity::default() },
@@ -801,6 +847,14 @@ impl Entities {
             let worn = dressed.iter().find(|v| v.slot == slot).copied();
             worn.or_else(|| e.visuals.get(&slot).copied()).map_or(0, |v| v.display)
         })
+    }
+
+    /// How far `e` is from the player, infinite while either's place is not known: what is nearest is loaded first.
+    fn distance(&self, e: &Entity) -> f32 {
+        match (self.player_at, e.position) {
+            (Some(player), Some(at)) => player.distance(at),
+            _ => f32::INFINITY,
+        }
     }
 
     /// Where every unit but the player is, with its creature (0 for a player).
@@ -856,6 +910,17 @@ impl Entities {
         Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
     }
 
+    /// Whether the display tables are read.
+    pub fn has_tables(&self) -> bool {
+        self.tables.is_some()
+    }
+
+    /// `unit`'s size ([`DisplayTables::size`]), `None` as for [`reach`](Self::reach).
+    pub fn size(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.size(e.creature_id, e.display_id))
+    }
+
     /// Picks up the display tables once they are read; true when they just arrived.
     pub fn poll_tables(&mut self) -> bool {
         let Some(rx) = &self.pending_tables else { return false };
@@ -876,10 +941,13 @@ impl Entities {
     /// The display rows the drawn units use: `(key, path, mesh keys)`, one per display.
     pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
-        let mut ids: Vec<u32> = self.units.values().filter(|e| e.drawn()).map(|e| e.display_id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids.into_iter()
+        let mut nearest: HashMap<u32, f32> = HashMap::new();
+        for e in self.units.values().filter(|e| e.drawn()) {
+            let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
+            *near = near.min(self.distance(e));
+        }
+        nearest_first(nearest)
+            .into_iter()
             .filter_map(|id| tables.displays.get(&id).map(|d| (model_key(id), d.path.clone(), d.mesh_keys.clone())))
             .collect()
     }
@@ -924,24 +992,34 @@ impl Entities {
     pub fn appearances(&self) -> Vec<(String, Appearance)> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut out: HashMap<String, Appearance> = HashMap::new();
+        let mut nearest: HashMap<String, f32> = HashMap::new();
         for e in self.units.values().filter(|e| !UNDRAWN_KINDS.contains(&e.kind)) {
             if let Some((appearance, _)) = tables.appearance(e) {
-                out.entry(costume_key(&appearance)).or_insert(appearance);
+                let key = costume_key(&appearance);
+                let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
+                *near = near.min(self.distance(e));
+                out.entry(key).or_insert(appearance);
             }
         }
-        out.into_iter().collect()
+        nearest_first(nearest).into_iter().filter_map(|key| out.remove(&key).map(|a| (key, a))).collect()
     }
 
     /// The item sets the creature units hold: each one's key, its creature's model key and its visuals.
     pub fn held_sets(&self) -> Vec<(String, String, Vec<Visual>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut out: HashMap<String, (String, Vec<Visual>)> = HashMap::new();
+        let mut nearest: HashMap<String, f32> = HashMap::new();
         for e in self.units.values().filter(|e| e.drawn()) {
             if let Some((key, visuals)) = tables.held(e) {
+                let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
+                *near = near.min(self.distance(e));
                 out.entry(key).or_insert_with(|| (model_key(e.display_id), visuals));
             }
         }
-        out.into_iter().map(|(key, (model, visuals))| (key, model, visuals)).collect()
+        nearest_first(nearest)
+            .into_iter()
+            .filter_map(|key| out.remove(&key).map(|(model, visuals)| (key, model, visuals)))
+            .collect()
     }
 
     /// Queue the figures of the humanoid units and the items of the creature units seen so far for assembly (each
@@ -974,6 +1052,13 @@ impl Entities {
     pub fn len(&self) -> usize {
         self.units.len()
     }
+}
+
+/// The keys of `nearest` by their distance, the nearest first; ties by key, so the order is the same every run.
+fn nearest_first<K: Ord>(nearest: HashMap<K, f32>) -> Vec<K> {
+    let mut keys: Vec<(K, f32)> = nearest.into_iter().collect();
+    keys.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    keys.into_iter().map(|(k, _)| k).collect()
 }
 
 impl Entity {
@@ -1147,10 +1232,15 @@ impl Entity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openstar_protocol::commands::{set_position, set_rotation};
     use openstar_protocol::wire::{
         RegisterUnitKind20, RegisterUnitRecordOnly, RegisterWorldUnit, UnitCommands, UnitDestroy, UnitItemVisuals,
     };
+
+    #[test]
+    fn what_is_nearest_comes_first() {
+        let nearest = HashMap::from([(3u32, 40.0), (1, f32::INFINITY), (7, 2.5), (5, 40.0)]);
+        assert_eq!(nearest_first(nearest), vec![7, 3, 5, 1]);
+    }
 
     fn tables() -> DisplayTables {
         // A skin item (no object model) and a sword.
@@ -1481,6 +1571,17 @@ mod tests {
         assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Creature { .. })));
         e.units.get_mut(&8).unwrap().creature_id = 502;
         assert!(matches!(look(&e, CostumeSource::Unit(8)), Some(Look::Figure(_))));
+    }
+
+    #[test]
+    fn a_creature_placed_without_a_server_is_drawn_as_a_units() {
+        let mut e = Entities::with_tables(tables());
+        assert!(!e.place_creature(8, 777, Vec3::ZERO, 0.0));
+        assert!(e.place_creature(8, 500, Vec3::new(1.0, 2.0, 3.0), 0.5));
+        let placed = e.placements();
+        assert_eq!((placed.len(), placed[0].unit, placed[0].key.as_str()), (1, 8, "display:21312"));
+        assert_eq!(placed[0].world.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(e.models()[0].2, [74]);
     }
 
     #[test]

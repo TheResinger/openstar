@@ -35,7 +35,7 @@ const DRAG_DISTANCE: f32 = 48.0;
 /// The least distance between the backplate's edge and the icon's (`FUN_140109900`'s last argument).
 const ICON_INSET: f32 = 2.0;
 /// `UI_RarityBorder_*` by quality (1 to 7; `+0xa00`).
-const RARITY_BORDERS: [&str; 7] = ["Grey", "White", "Green", "Blue", "Purple", "Orange", "Pink"];
+pub(crate) const RARITY_BORDERS: [&str; 7] = ["Grey", "White", "Green", "Blue", "Purple", "Orange", "Pink"];
 /// An icon's tint while its item is dragged (`DAT_140c777f0`) or cannot be used (`DAT_140b7b0c0`).
 const DIMMED: Color = Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
 /// The tint of the icon drawn again under a cooldown's time (`DAT_140b7aca0`).
@@ -189,14 +189,9 @@ impl BagData {
     pub fn hit(&self, x: f32, y: f32, client: Rect, scroll: (f32, f32)) -> Option<usize> {
         (0..self.cells.len()).find(|&i| self.cell_rect(i, client, scroll).contains(x, y))
     }
-
-    /// The item in `slot`.
-    fn item(&self, slot: u32) -> Option<&BagItem> {
-        self.cells.iter().find(|c| c.slot == slot)?.item.as_ref()
-    }
 }
 
-/// The mouse button held on a cell (`+0x828` to `+0x830`).
+/// The mouse button held on a cell (`+0x828` to `+0x830`) or an item slot (`+0x400`, `+0x401`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BagPress {
     window: WindowId,
@@ -206,7 +201,7 @@ pub(crate) struct BagPress {
     time: f64,
 }
 
-/// What the mouse did to a bag's item, for the script host to act on.
+/// What the mouse did to a bag's or an item slot's item, for the script host to act on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BagAction {
     /// The item in `slot` is dragged off.
@@ -218,11 +213,14 @@ pub enum BagAction {
 }
 
 impl WindowTree {
-    /// The cell of bag window `id` under the mouse.
+    /// The cell of bag window `id` under the mouse; an item slot window's one cell is its client area.
     pub fn bag_cell(&self, id: WindowId) -> Option<&BagCell> {
         let w = self.get(id)?;
-        let b = w.bag.as_ref()?;
         let (x, y) = self.mouse;
+        if let Some(s) = &w.item_slot {
+            return w.client.contains(x, y).then_some(&s.cell);
+        }
+        let b = w.bag.as_ref()?;
         // A row scrolled out of the client area is not under the mouse.
         if !w.rect.contains(x, y) {
             return None;
@@ -232,21 +230,25 @@ impl WindowTree {
 
     /// Every bag window on the screen and its container: shown, as are its ancestors, and with some size.
     pub fn shown_bags(&self) -> Vec<(WindowId, u16)> {
-        let mut out = Vec::new();
-        for root in self.roots() {
-            self.collect_bags(root, &mut out);
-        }
-        out
+        self.shown_with(|w| w.bag.as_ref().map(|b| b.location))
     }
 
-    fn collect_bags(&self, id: WindowId, out: &mut Vec<(WindowId, u16)>) {
-        let Some(w) = self.get(id).filter(|w| w.shown) else { return };
-        if let Some(b) = w.bag.as_ref().filter(|_| !w.rect.is_empty()) {
-            out.push((id, b.location));
+    /// What `f` finds in the windows on the screen.
+    pub(crate) fn shown_with<T>(&self, f: impl Fn(&Window) -> Option<T>) -> Vec<(WindowId, T)> {
+        fn collect<T>(t: &WindowTree, id: WindowId, f: &dyn Fn(&Window) -> Option<T>, out: &mut Vec<(WindowId, T)>) {
+            let Some(w) = t.get(id).filter(|w| w.shown) else { return };
+            if !w.rect.is_empty() {
+                out.extend(f(w).map(|found| (id, found)));
+            }
+            for &c in w.children() {
+                collect(t, c, f, out);
+            }
         }
-        for &c in w.children() {
-            self.collect_bags(c, out);
+        let mut out = Vec::new();
+        for root in self.roots() {
+            collect(self, root, &f, &mut out);
         }
+        out
     }
 
     /// The size a cell of bag window `id` is drawn at.
@@ -284,7 +286,12 @@ impl WindowTree {
         if dx * dx + dy * dy <= DRAG_DISTANCE || self.time - p.time <= DRAG_DELAY {
             return;
         }
-        let item = self.get(p.window).and_then(|w| w.bag.as_ref()?.item(p.slot));
+        let cells = self.get(p.window).map_or(&[][..], |w| match (&w.bag, &w.item_slot) {
+            (Some(b), _) => &b.cells[..],
+            (None, Some(s)) => std::slice::from_ref(&s.cell),
+            (None, None) => &[],
+        });
+        let item = cells.iter().find(|c| c.slot == p.slot).and_then(|c| c.item.as_ref());
         if item.is_some_and(|i| !i.pending) {
             self.bag_pressed = None;
             self.bag_actions.push(BagAction::BeginDrag { window: p.window, slot: p.slot });
@@ -305,7 +312,7 @@ impl WindowTree {
 
     /// `FUN_1406d4370`: the wheel over bag window `id`. Whether the bag took it.
     pub(crate) fn bag_wheel(&mut self, id: WindowId, notches: f32, modifiers: u32) -> bool {
-        if modifiers != 1 || notches == 0.0 {
+        if modifiers != 1 || notches == 0.0 || self.get(id).is_none_or(|w| w.bag.is_none()) {
             return false;
         }
         let Some(slot) = self.bag_cell(id).map(|c| c.slot) else { return false };
@@ -369,11 +376,10 @@ impl WindowTree {
     }
 }
 
-/// `FUN_140109900`: `r` without the backplate's border, at most [`ICON_INSET`] on each side; all of it with no
-/// backplate.
-fn icon_rect(res: &UiResources, r: Rect) -> Rect {
-    let Some(f) = res.sprites.first_frame("UI_BK3_ItemIconBackplate") else { return r };
-    let edge = |a: f32, b: f32| (b - a).clamp(0.0, ICON_INSET);
+/// `FUN_140109900`: `r` without the border of `sprite`, at most `limit` on each side; all of it with no sprite.
+pub(crate) fn content_rect(res: &UiResources, sprite: &str, r: Rect, limit: f32) -> Rect {
+    let Some(f) = res.sprites.first_frame(sprite) else { return r };
+    let edge = |a: f32, b: f32| (b - a).clamp(0.0, limit);
     r.inset(edge(f.x[0], f.x[1]), edge(f.y[0], f.y[1]), edge(f.x[4], f.x[5]), edge(f.y[4], f.y[5]))
 }
 
@@ -393,7 +399,7 @@ fn draw_item(
 ) {
     let white = Color::WHITE;
     draw_sprite(res, "UI_BK3_ItemIconBackplate", cell, white, opacity, t, None, clip, out);
-    let icon = icon_rect(res, cell);
+    let icon = content_rect(res, "UI_BK3_ItemIconBackplate", cell, ICON_INSET);
     let tint = if item.pending { DIMMED } else { white };
     draw_sprite(res, &item.icon, icon, tint, opacity, t, None, clip, out);
     let border = format!("UI_RarityBorder_{}", RARITY_BORDERS[item.quality.clamp(1, 7) as usize - 1]);

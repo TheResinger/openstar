@@ -1045,6 +1045,13 @@ impl FxModel {
         Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None })
     }
 
+    /// `model` with no textures (tests).
+    #[cfg(test)]
+    pub fn bare(model: openstar_vfs::m3::Model) -> FxModel {
+        let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
+        FxModel { model, textures: Vec::new(), mesh: None, inverse_bind, mesh_textures: None }
+    }
+
     /// The model.
     pub fn model(&self) -> &openstar_vfs::m3::Model {
         &self.model
@@ -1072,7 +1079,8 @@ impl FxModel {
     /// the instance's ([`crate::scene::ParticleDraw::tint`]), whose colour replaces the states' own; `root` the
     /// state the records without a parent build on ([`render_states`]).
     pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
-        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+        let main = time as u32;
         let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
         let states = render_states(&self.model.render_states, At { main, layers }, tint, root);
         let default = StateValue::DEFAULT;
@@ -1084,6 +1092,14 @@ impl FxModel {
                 states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)
             })
             .collect()
+    }
+
+    /// The model's skins ([`openstar_vfs::m3::Model::skins`]) with the instance's sequences at `layers`, as
+    /// [`FxModel::submesh_states`] takes them, by record.
+    pub fn skin_values(&self, layers: &[Layer]) -> Vec<SkinValue> {
+        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+        let main = time as u32;
+        self.model.skins.iter().map(|s| SkinValue::at(s, At { main, layers })).collect()
     }
 
     /// Whether an emitter spawns on the mesh of the model the effect is attached to (shapes 10 and 11).
@@ -1099,8 +1115,7 @@ impl FxModel {
     /// Its bones' matrices in the model's space, posed from `layers` (oldest first, the main one last) as
     /// [`FxModel::advance`] poses them.
     pub fn bones(&self, layers: &[Layer]) -> Vec<Mat4> {
-        let poses = layers.iter().map(|&(t, w)| (t as f32, w));
-        crate::scene::blended_world_transforms(&self.model.bones, poses)
+        crate::scene::blended_world_transforms(&self.model.bones, layers.iter().copied())
     }
 
     /// Attachment point `id` (`ModelAttachment`) in the model's space, of `bones` from [`FxModel::bones`]: its bone's
@@ -1138,6 +1153,12 @@ impl FxModel {
         self.model.animations.iter().find(|a| a.sequence_id == id).map_or(0, |a| u32::from(a.blend_ms))
     }
 
+    /// How the model stands on sloping ground while it plays sequence `id` (`Animation::ground_align`), 0 if the model
+    /// lacks it.
+    pub fn ground_align(&self, id: u16) -> u16 {
+        self.model.animations.iter().find(|a| a.sequence_id == id).map_or(0, |a| a.ground_align)
+    }
+
     /// The first sequence's window, or two seconds from 0 for a model with none.
     pub fn first_window(&self) -> (u32, u32) {
         self.model.animations.first().map_or((0, 2000), |a| (a.start_ms, a.end_ms.max(a.start_ms + 1)))
@@ -1158,9 +1179,9 @@ impl FxModel {
         parent: Option<MeshPose>,
         trail: Option<&Trail>,
     ) -> Vec<Mat4> {
-        let Some(&(time_ms, _)) = layers.last() else { return Vec::new() };
-        let poses = layers.iter().map(|&(t, w)| (t as f32, w));
-        let bones = crate::scene::blended_world_transforms(&self.model.bones, poses);
+        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+        let time_ms = time as u32;
+        let bones = self.bones(layers);
         let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
             true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
             false => Vec::new(),
@@ -1190,7 +1211,8 @@ impl FxModel {
     /// row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's
     /// intensity multiplies.
     pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
-        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+        let main = time as u32;
         let at = At { main, layers };
         sims.iter()
             .filter(|(_, sim)| !sim.particles().is_empty())
@@ -1248,7 +1270,8 @@ impl FxInstance {
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
-        self.skin = self.fx.advance(&mut self.sims, dt_ms, &[(self.time_ms, 1.0)], world, None, None);
+        let layers = self.layers();
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None);
         self.world = world;
     }
 
@@ -1260,13 +1283,18 @@ impl FxInstance {
             fx: self.fx.clone(),
             world: self.world,
             skin: self.skin.clone(),
-            states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT, StateValue::DEFAULT),
+            states: self.fx.submesh_states(&self.layers(), crate::scene::NO_TINT, StateValue::DEFAULT),
+            skins: self.fx.skin_values(&self.layers()),
         })
+    }
+
+    fn layers(&self) -> [Layer; 1] {
+        [(self.time_ms as f32, 1.0)]
     }
 
     /// This frame's emitters to draw.
     pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
-        self.fx.draws(&self.sims, &[(self.time_ms, 1.0)], self.scale, crate::scene::NO_TINT)
+        self.fx.draws(&self.sims, &self.layers(), self.scale, crate::scene::NO_TINT)
     }
 }
 
@@ -1303,6 +1331,56 @@ pub struct EffectSubmesh {
     pub rim: [f32; 4],
     /// The rim's exponent (`cb2[10].x`).
     pub rim_power: f32,
+}
+
+/// A model's skin as evaluated for a frame: what `FUN_140328ba4` fills the pixel shader's `cb3` from
+/// (`spec/rules/spell-animation.md` §5.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkinValue {
+    /// [`openstar_vfs::m3::Skin::kind`].
+    pub kind: u16,
+    /// How far along the ramp it is: the shader reads the ramp at twice this less the mask.
+    pub value: f32,
+    /// The least mask value it touches.
+    pub threshold: f32,
+    /// Whether the mask's alpha gates it.
+    pub gated: bool,
+    /// The ramp's row.
+    pub row: u16,
+    /// The selector the mask is dotted with, then the scale and offset of what it picks.
+    pub channels: [f32; 4],
+    pub scale: [f32; 2],
+    /// A glow's colour (doubled) and strength.
+    pub colour: [f32; 4],
+}
+
+impl SkinValue {
+    /// `skin` with the instance's sequences `at`. **PROVISIONAL**: what a track without keys leaves (nearly every
+    /// one of the last three) is set where the states are evaluated (`FUN_140300fd0`, not read). Taken here: value and
+    /// row 0; the mask's red channel as it is, which the files that do key the selector and scale spell out
+    /// (`Test_SkinFX.m3`: `1, 0, 0, 0` and `1, 0`, and masks are grey); and the neutral grey and full strength that
+    /// file's colour track starts from.
+    fn at(skin: &openstar_vfs::m3::Skin, at: At) -> SkinValue {
+        let signed = |track: &[(u32, [i8; 4])]| match track {
+            [] => [1.0, 0.0, 0.0, 0.0],
+            keys => sample_step(keys, at.main).map(f32::from),
+        };
+        let scale = signed(&skin.scale);
+        let colour = match skin.colour.is_empty() {
+            true => glam::Vec4::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0),
+            false => colour_with_alpha_at(&skin.colour, at),
+        };
+        SkinValue {
+            kind: skin.kind,
+            value: at.blend(|t| sample(&skin.value, t, 0.0, lerp), lerp),
+            threshold: if skin.flags & 1 != 0 { 1.0 / 255.0 } else { 0.0 },
+            gated: skin.flags & 2 != 0,
+            row: sample_step(&skin.row, at.main),
+            channels: signed(&skin.channels),
+            scale: [scale[0], scale[1]],
+            colour: (colour.truncate() * 2.0).extend(colour.w).to_array(),
+        }
+    }
 }
 
 impl StateValue {
@@ -1638,8 +1716,10 @@ fn sample<T: Copy>(track: &[(u32, T)], time: u32, zero: T, mix: impl Fn(T, T, f3
     }
 }
 
-/// One of a model instance's playing sequences: its model time, ms, and its weight over the ones before it.
-pub type Layer = (u32, f32);
+/// One of a model instance's playing sequences: its model time, ms, and its weight over the ones before it. The bones
+/// are posed at the time as it stands, since a bone can move 11 cm in a millisecond (*Mind Burst*'s way out); the other
+/// tracks are sampled at the whole millisecond.
+pub type Layer = (f32, f32);
 
 /// The effect's intensity with the instance's sequences `at` (§3, record `+0x38`): the particle object's `+0x60`,
 /// which the draw multiplies the tint by (`FUN_140315e90`), all four parts. The update binds it to the track
@@ -1669,7 +1749,7 @@ impl<'a> At<'a> {
     /// sequence's sample alone (§4).
     fn blend<T: Copy>(&self, sample: impl Fn(u32) -> T, mix: impl Fn(T, T, f32) -> T) -> T {
         let Some(((first, _), newer)) = self.layers.split_first() else { return sample(self.main) };
-        newer.iter().fold(sample(*first), |v, &(t, w)| mix(sample(t), v, 1.0 - w))
+        newer.iter().fold(sample(*first as u32), |v, &(t, w)| mix(sample(t as u32), v, 1.0 - w))
     }
 
     fn f32(&self, track: &Track<f32>) -> f32 {
@@ -1899,20 +1979,20 @@ mod tests {
 
     /// The sequences at `layers`, the main one last.
     fn at(layers: &[Layer]) -> At<'_> {
-        At { main: layers.last().map_or(0, |l| l.0), layers }
+        At { main: layers.last().map_or(0, |l| l.0 as u32), layers }
     }
 
     #[test]
     fn the_intensity_is_the_half_float_track_sampled_linearly() {
         let mut fx = effect(Emitter::default());
-        assert_eq!(intensity(&fx, at(&[(100, 1.0)])), 0.0);
+        assert_eq!(intensity(&fx, at(&[(100.0, 1.0)])), 0.0);
         // 1.0 and 2.0 as half floats.
         fx.intensity = vec![(0, 0x3C00)];
-        assert_eq!(intensity(&fx, at(&[(500, 1.0)])), 1.0);
+        assert_eq!(intensity(&fx, at(&[(500.0, 1.0)])), 1.0);
         fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
-        assert_eq!(intensity(&fx, at(&[(0, 1.0)])), 1.0);
-        assert!((intensity(&fx, at(&[(200, 1.0)])) - 1.5).abs() < 1e-6);
-        assert_eq!(intensity(&fx, at(&[(900, 1.0)])), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0.0, 1.0)])), 1.0);
+        assert!((intensity(&fx, at(&[(200.0, 1.0)])) - 1.5).abs() < 1e-6);
+        assert_eq!(intensity(&fx, at(&[(900.0, 1.0)])), 2.0);
     }
 
     #[test]
@@ -1923,7 +2003,7 @@ mod tests {
         e.burst[0] = vec![(100, 1), (300, 5)];
         e.target = vec![(100, [0.0; 3]), (300, [4.0, 0.0, 0.0])];
         // The old sequence at 100 ms, the new one at 300 ms, half in.
-        let layers = [(100, 1.0), (300, 0.5)];
+        let layers = [(100.0, 1.0), (300.0, 0.5)];
         let p = Params::sample(&e, at(&layers));
         assert_eq!(p.speed, 2.0);
         assert_eq!(p.direction, Vec3::new(0.5, 0.5, 0.0));
@@ -1942,6 +2022,27 @@ mod tests {
     }
 
     #[test]
+    fn a_skin_runs_along_its_ramp() {
+        use openstar_vfs::m3::Skin;
+        // Keyed as `ZombieHand_arm_StartTarget.m3`'s glow is: a value and a row, nothing else.
+        let hand = Skin { kind: Skin::GLOW, value: vec![(0, 0.0), (1000, 1.0)], row: vec![(0, 1)], ..Skin::default() };
+        let s = SkinValue::at(&hand, at(&[(500.0, 1.0)]));
+        assert_eq!((s.kind, s.value, s.row, s.threshold, s.gated), (2, 0.5, 1, 0.0, false));
+        // Without keys: the mask's red as it is, and the ramp's own colours.
+        assert_eq!((s.channels, s.scale), ([1.0, 0.0, 0.0, 0.0], [1.0, 0.0]));
+        assert!(s.colour.iter().all(|c| (c - 1.0).abs() < 0.005), "{:?}", s.colour);
+        // As `Test_SkinFX.m3`: inverted, by blue.
+        let keyed = Skin {
+            channels: vec![(0, [0, 0, 1, 0])], scale: vec![(0, [-1, 1, 0, 0])], colour: vec![(0, [255, 128, 0, 255])],
+            flags: 3, ..hand
+        };
+        let s = SkinValue::at(&keyed, at(&[(3000.0, 1.0)]));
+        assert_eq!((s.value, s.channels, s.scale), (1.0, [0.0, 0.0, 1.0, 0.0], [-1.0, 1.0]));
+        assert_eq!((s.colour[0], s.colour[2], s.colour[3]), (0.0, 2.0, 1.0));
+        assert!(s.gated && s.threshold > 0.0);
+    }
+
+    #[test]
     fn render_states_build_on_their_parents() {
         // 0 is the instance's own child; 1 fades over 0 and takes a colour; 2 is hidden from 100 ms.
         let mut fade = state(0);
@@ -1950,16 +2051,16 @@ mod tests {
         let mut hidden = state(1);
         hidden.visible = vec![(0, 1), (100, 0)];
         let records = [state(u16::MAX), fade, hidden];
-        let s = render_states(&records, at(&[(50, 1.0)]), None, StateValue::DEFAULT);
+        let s = render_states(&records, at(&[(50.0, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!(s[0], StateValue::DEFAULT);
         // B, G, R bytes; the single key's alpha is read as 255.
         assert_eq!(s[1].colour, glam::Vec4::new(1.0, 128.0 / 255.0, 0.0, 1.0));
         assert!((s[1].opacity - 127.5 / 255.0).abs() < 1e-6);
         assert_eq!((s[2].colour, s[2].opacity, s[2].visible), (s[1].colour, s[1].opacity, true));
-        assert!(!render_states(&records, at(&[(100, 1.0)]), None, StateValue::DEFAULT)[2].visible);
+        assert!(!render_states(&records, at(&[(100.0, 1.0)]), None, StateValue::DEFAULT)[2].visible);
         // The instance's tint replaces the colour tracks.
         let tint = glam::Vec4::new(0.5, 0.5, 0.5, 1.0);
-        assert_eq!(render_states(&records, at(&[(50, 1.0)]), Some(tint), StateValue::DEFAULT)[1].colour, tint);
+        assert_eq!(render_states(&records, at(&[(50.0, 1.0)]), Some(tint), StateValue::DEFAULT)[1].colour, tint);
     }
 
     #[test]
@@ -1973,12 +2074,12 @@ mod tests {
         };
         let mut fade = state(0);
         fade.scalar_38 = vec![(0, 0), (100, 255)];
-        let s = render_states(&[state(u16::MAX), fade], at(&[(50, 1.0)]), None, bone);
+        let s = render_states(&[state(u16::MAX), fade], at(&[(50.0, 1.0)]), None, bone);
         assert_eq!(s[0], bone);
         assert_eq!((s[1].rim, s[1].rim_power), (bone.rim, 0.5));
         assert!((s[1].opacity - 0.25).abs() < 1e-3);
         let hidden = StateValue { visible: false, ..bone };
-        assert!(render_states(&[state(u16::MAX)], at(&[(0, 1.0)]), None, hidden)[0].tint().is_none());
+        assert!(render_states(&[state(u16::MAX)], at(&[(0.0, 1.0)]), None, hidden)[0].tint().is_none());
     }
 
     #[test]
@@ -1987,7 +2088,7 @@ mod tests {
         out.scalar_38 = vec![(0, 0)];
         let mut back = state(0);
         back.scalar_38 = vec![(0, 255)];
-        let s = render_states(&[out, back], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
+        let s = render_states(&[out, back], at(&[(0.0, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!((s[0].opacity, s[1].opacity), (0.0, 0.0));
         assert_eq!(s[1].tint(), None);
         let hidden = StateValue { visible: false, ..StateValue::DEFAULT };
@@ -2008,7 +2109,7 @@ mod tests {
         // Blue at half strength: a single key keeps its alpha.
         over.colour_98 = vec![(0, [255, 0, 0, 128])];
         over.value_b0 = 1.0;
-        let s = render_states(&[base, over], at(&[(0, 1.0)]), None, StateValue::DEFAULT);
+        let s = render_states(&[base, over], at(&[(0.0, 1.0)]), None, StateValue::DEFAULT);
         assert_eq!(s[1].add, glam::Vec4::new(0.2, 0.0, 0.2, 2.0));
         let k = 128.0 / 255.0;
         assert!((s[1].rim - glam::Vec4::new(1.0 - k, 0.0, k, 1.0)).abs().max_element() < 1e-6);
@@ -2026,7 +2127,7 @@ mod tests {
     fn render_state_tracks_blend_over_the_sequences() {
         let mut fade = state(u16::MAX);
         fade.scalar_38 = vec![(0, 0), (1000, 255)];
-        let s = render_states(&[fade], at(&[(0, 1.0), (1000, 0.25)]), None, StateValue::DEFAULT);
+        let s = render_states(&[fade], at(&[(0.0, 1.0), (1000.0, 0.25)]), None, StateValue::DEFAULT);
         assert!((s[0].opacity - 0.25).abs() < 1e-6);
     }
 
@@ -2036,14 +2137,14 @@ mod tests {
         // 1.0 up to 100 ms, 2.0 from 300 ms.
         fx.intensity = vec![(100, 0x3C00), (300, 0x4000)];
         // The old sequence at 1.0, the new one a quarter in at 2.0.
-        assert!((intensity(&fx, at(&[(0, 1.0), (900, 0.25)])) - 1.25).abs() < 1e-6);
+        assert!((intensity(&fx, at(&[(0.0, 1.0), (900.0, 0.25)])) - 1.25).abs() < 1e-6);
         // Fully in, the old one no longer counts; the oldest's weight is not read.
-        assert_eq!(intensity(&fx, at(&[(0, 0.0), (900, 1.0)])), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0.0, 0.0), (900.0, 1.0)])), 2.0);
         // Three: 2.0 under 1.0 at a half, then 2.0 at a half again.
-        assert!((intensity(&fx, at(&[(900, 1.0), (0, 0.5), (900, 0.5)])) - 1.75).abs() < 1e-6);
+        assert!((intensity(&fx, at(&[(900.0, 1.0), (0.0, 0.5), (900.0, 0.5)])) - 1.75).abs() < 1e-6);
         // A constant ignores the sequences.
         fx.intensity = vec![(0, 0x4000)];
-        assert_eq!(intensity(&fx, at(&[(0, 1.0), (900, 0.5)])), 2.0);
+        assert_eq!(intensity(&fx, at(&[(0.0, 1.0), (900.0, 0.5)])), 2.0);
     }
 
     fn effect(emitter: Emitter) -> Effect {
@@ -2435,7 +2536,7 @@ mod tests {
         }
         let (lo, hi) = sim.bounds().unwrap();
         assert!((lo - place).max_element() < -8.0 && (hi - place).min_element() > 8.0);
-        assert_eq!(sim.look(&fx, at(&[(10, 1.0)])).unwrap().near_fade, NEAR_FADE_ENVIRONMENT);
+        assert_eq!(sim.look(&fx, at(&[(10.0, 1.0)])).unwrap().near_fade, NEAR_FADE_ENVIRONMENT);
     }
 
     #[test]

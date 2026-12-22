@@ -307,6 +307,11 @@ legitimately differ from the reference shots. Only compare structure and texturi
 
 ### Recently fixed
 
+- [x] **Creatures drawn as a tangle of spikes and loose limbs** (the Rootbrute Grimspore, Creature2 13549; also
+  spiders, pell, falkrin and 28 more creature models, whole or in part). Their bone map holds more than one palette and
+  each submesh counts from its own (submesh `+0x10`); every vertex was counted from the first. Fixed in
+  `vfs::m3`; the format is in `ARCHITECTURE.md`, "Bone palettes". The geoset gating and the textures were right.
+  To look at any creature offline, use `OPENSTAR_WORLD_CREATURE` (`docs/agents/debugging.md`).
 - [x] **Black body across all females + both Mordesh.** Overlay skin maps ship
   opaque-black `Skin_Body`/`Skin_Arm` splits that were being composited over the
   torso; BodySkin color maps with alpha-0 were being skipped. Fixed in

@@ -36,6 +36,9 @@ pub const WINDOW_MAXIMIZED: &str = "video.windowMaximized";
 /// The variables whose change re-applies the window mode.
 const MODE_VARS: [&str; 3] = [FULLSCREEN, EXCLUSIVE, EXCLUSIVE_DISPLAY_MODE];
 
+/// How long before a frame is due the frame loop wakes to wait for it.
+const SLEEP_MARGIN: Duration = Duration::from_micros(1500);
+
 /// The window mode the variables ask for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WindowMode {
@@ -240,9 +243,14 @@ impl Video {
     /// Wait out the rest of the frame `video.framerateMax` allows, then start the next one.
     pub fn limit_frame(&mut self) {
         let period = Duration::from_secs_f64(1.0 / f64::from(self.settings.framerate_max));
-        let now = Instant::now();
-        if now < self.next_frame {
-            std::thread::sleep(self.next_frame - now);
+        // A sleep wakes up to a millisecond late, which made the frame times, and every step of what moves by them,
+        // uneven by a tenth at 120 frames a second: the last part is waited out awake.
+        let left = self.next_frame.saturating_duration_since(Instant::now());
+        if left > SLEEP_MARGIN {
+            std::thread::sleep(left - SLEEP_MARGIN);
+        }
+        while Instant::now() < self.next_frame {
+            std::hint::spin_loop();
         }
         // A frame that ran long starts the schedule again rather than rushing the next ones.
         let start = Instant::now();

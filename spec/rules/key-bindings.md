@@ -396,6 +396,18 @@ the action id `[code]`:
     - 0 releases: 0x04DB `pressed = 0` if the last state was 2, else 0x009A.
     - 1 and 3 are only remembered (`shortcut + 0x110`).
 
+  **The innate and gadget keys** `[code]`:
+  - 123 CastInnateAbility (`FUN_1404da2e0(world, down)`, dispatcher `FUN_1404d7a10` case `0x7b`) runs
+    `FUN_1403bdac0(world)`, stops the timer at `world + 0x14f0`, then makes the same two calls as the action bar key
+    on the innate built-in (`DAT_140c89d90`, `GCBar` slot 2, vtable `0x140b77af0`); the timer is `world + 0x14f0`.
+  - The built-in's activate (vtable `+0x40`, `0x14077e0b0` -> `FUN_1405c9b90`) reaches the ability shortcut's
+    `FUN_1405c9900` (vtable `+0x50`) for its type, which works by `shortcut + 0x118`: the `Spell4Base` id the
+    refresh `FUN_14077e040` bound from the innate record's current entry. It does nothing while the ability list
+    lacks that id.
+  - 57 CastGadgetAbility (`FUN_1404da3e0`) does the same on slot 0 (`DAT_140c89d80`), with its timer at
+    `world + 0x1538`. That built-in's activate is not read `[unproven]`, and Openstar does not handle the action.
+  - `[unproven]` What `FUN_1403bdac0` empties (the list at `world + 0x6358`, and a timer at `+0x1628`).
+
 After each handled action the world calls `FUN_1405df340(world + 0x6838)` `[code]`.
 
 ### 6.7 The player's movement update (`FUN_1403a25c0`)

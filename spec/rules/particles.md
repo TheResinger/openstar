@@ -303,7 +303,7 @@ The model is the emitter's own instance (object `+0x28`) for 8 and 9, and the in
 
 | Record | Type | Contents |
 |---|---|---|
-| `+0x80` / `+0x88` | count, offset | the submeshes (`0x70` bytes: `+0x00` first index, `+0x04` first vertex, `+0x10` the bone map's offset for the submesh) |
+| `+0x80` / `+0x88` | count, offset | the submeshes (`0x70` bytes: `+0x00` first index, `+0x04` first vertex, `+0x10` the bone map's offset for the submesh, `[data]` `+0x12` how many entries it has there and `+0x14` the most bones a vertex uses) |
 | `+0x90` | `u32` | the vertices the tables count (the last of `+0x98`) |
 | `+0x98` / `+0xA0` | count, offset | `u32` per submesh, the counted vertices before it, then their total (`submeshes + 1`) |
 | `+0xA8` / `+0xB0` | count, offset | `f16`, the triangles' running area from 0 to 1 over the counted triangles (`triangles + 1`) |
@@ -562,6 +562,9 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    by the variation's signs and multiplied by the frame size (`+0xE7C`, `+0xE80`). With an animated sheet (`0x800`),
    `frame = floor(age ms / +0xE78) + first frame`. That frame wraps by the frame count (with `0x1000`) or holds at the
    last. Its column is `frame mod 2^+0xE84` and its row `floor(frame / 2^+0xE84)`, added before the frame-size scale.
+   A cell past the texture's edge is taken to come round again, as with a repeating sampler (**PROVISIONAL**: the
+   sampler's state is not traced). `Art\FX\Model\OT\Stun\Stun_15.m3` needs it: its three emitters have no `0x800`, a
+   `1 × 1` frame, one frame and a first frame of 1.
 7. **Lighting** (`rec+0x18 = 1`): colour × (SH ambient (9 coefficients) + sun × `saturate(n · sun direction)`). The
    normal is the unit vector from the target point to the vertex with `+0xEC8 & 4`, otherwise the view axis.
 

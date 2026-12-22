@@ -616,7 +616,7 @@ A deflect, as the UI sees it, is not a `combat_result` value: the combat log has
 | 1 | 8 | u8 | `flags` | unit role mask (`+0x04`): bits `0..2` match `TelegraphDamage.targetTypeFlags` (`0x01` = caster, `0x02` = primary target [also matched when `targetTypeFlags == 0`], `0x04` = secondary hit target, `FUN_140546e60`); bit `2` (`0x04`) also plays impact visuals on `unit_id` when a target is added in `0x0818` (`FUN_14053f710`); bits `3..7` `[unproven]` `[code][table]` |
 | 2 | struct | Vector3 | `position` | world placement position (`+0x08..+0x13` -> `tel+0x60` in `FUN_140549e10`, and fallback origin in `FUN_140545d40` when `unit_id` is absent) `[code]` |
 | 3 | 32 | f32 | `yaw` | world placement yaw in radians (`+0x14` -> `tel+0x70` in `FUN_140549e10` when `telegraphDamageFlags & 0x1000`) `[code]` |
-| 4 | 32 | u32 | `unknown_18` | stored at `tel+0x7c` (`FUN_140549e10`) and passed as final argument of `FUN_140543630` -> `FUN_140545d40` -> `FUN_1406008c0` when `unit_id` is not in the world (`0` when live unit exists; `+0x18`) `[code][unproven]` |
+| 4 | 32 | u32 | `unknown_18` | the unit `position` is relative to, `0` for the world (`+0x18`): a world model placed at the entry has it as its anchor, whose matrix carries the position each frame (`FUN_140543630` case 6, `FUN_14071e3f0`; [spell-animation.md](../rules/spell-animation.md) §6). Also stored at `tel+0x7c` (`FUN_140549e10`) and passed as final argument of `FUN_140543630` -> `FUN_140545d40` -> `FUN_1406008c0` when `unit_id` is not in the world `[code]` |
 
 ## SpellPositionB
 

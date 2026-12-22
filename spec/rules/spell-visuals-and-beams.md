@@ -444,10 +444,15 @@ its missiles.
 - **`FUN_1405458e0(cast, row)`** (types 1..3 only; `phaseFlags` checked against the cast's phase):
   - origin unit: `originUnitEnum` 0 = caster (`cast+0x154`), 1 = target (`cast+0x158`);
   - row `flags & 0x1000`: one missile per telegraph of the cast (`cast+0x378`) whose damage flags match
-    `targetFlags` and whose id matches `telegraphDamageIdAttach`, aimed at the telegraph's position;
+    `targetFlags` and whose id matches `telegraphDamageIdAttach`, aimed at the telegraph's position. The records are
+    the messages' `positions_b` (`SpellPositionB`). With `0x400` too it flies along the origin unit's direction, as far
+    as the position is. **PROVISIONAL** in Openstar: the telegraph's own `phaseFlags`, checked for cast method 8 and
+    some of 1 and 3, are not;
   - row `flags & 0x400`: the target is a point `distance` ahead of the origin unit along its facing, the distance
-    the float at `cast+0x138 -> +0x48 -> +4`. **PROVISIONAL**: which column fills it was not found; it is not
-    `Spell4AoeTargetConstraints.angle` (360 for *Telekinetic Strike*), and `Spell4.targetMaxRange` is used instead.
+    the float at `cast+0x138 -> +0x48 -> +4`. `+0x48` is the spell's cooked `Spell4AoeTargetConstraints` record
+    (`spell-tooltips.md` §0.2, `FUN_1407a1260`); a spell without that row launches none. **PROVISIONAL**: which column
+    is at `+4`. Openstar takes `maxRange` by elimination: *Telekinetic Strike*'s row 345 has `angle` 360, `minRange` 0
+    and `maxRange` 30, and in the real client its swords stop flying within 0.4 s at 125 m/s;
     With `targetFlags & 1` the missile flies back from that point. With row `0x40` it first tries the unit targets
     (`FUN_140545760(cast, row, origin, 0)`) and flies to the point only when that launched none;
   - otherwise (`originUnitEnum` < 2): `targetFlags & 1` -> to the caster; then `FUN_140545760(cast, row, origin, 1)`:
@@ -554,7 +559,11 @@ At flight start, a death anchor that has sequence 150 and attachment 67 is place
 flight and turned by the two death angles (`FUN_140622590`, stored as a quaternion). The **aim point** (`+0x170`) is
 then the anchor's attachment 67 world point; without a death anchor it is the target point. While the missile flies,
 `FUN_140621f70` keeps the anchor at the (moving) target, turned with the flight direction, and updates the aim point.
-**PROVISIONAL:** the exact axes of the two death-angle rotations.
+Its sequence does not run in flight: the start (`FUN_14061fdb0`) and the flight's phase play nothing on it, and
+`FUN_14061b900` starts its `150` at arrival (§6.8). The anchor's motion is the projectile's way on from the target:
+`Death\Esper_Finisher\Esper_Finisher.m3` (*Mind Burst*'s bird) carries point 67 from (0, 0, −1.25) to (0, 18, −70) in
+967 ms. `[data]` **PROVISIONAL:** the exact axes of the two death-angle rotations, and that the flight direction is the
+one from the flight's start to the target (`FUN_140621f70` was not read).
 
 ### 6.7 Flight (`FUN_14061b900`, per frame, seconds) `[code]`
 
@@ -587,6 +596,12 @@ then the anchor's attachment 67 world point; without a death anchor it is the ta
   `deathAnchorSpace == 1` and the target model holding `modelAttachmentIdTarget`, the anchor rides that bone (local =
   frame × inverse(bone point)). It plays `150` and at its end (`FUN_1406247e0`) the missile dies unless it has
   `2018`. The projectile moves onto the anchor's attachment 67 keeping its world transform. Losing the bone kills it.
+  *Mind Burst*'s `Esper_Finisher_2.m3` loops its `150` `[data]`, so Openstar ends the missile before placing it by the
+  wrapped sequence, which would throw it 71 m back to the target for its last frame.
+- **What carries it on after arrival** `[data]`: a moving death anchor, as the bird's (§6.6), or the projectile's own
+  `2016`: *Telekinetic Strike*'s `FollowThrough\Esper_Sword_1o5S_02..06FT_BLU.m3` slide a bone forward
+  (02 at 30 m/s, 03 at 18) with the mesh on a child of it, while the opacity falls to 0 between 66 and 466 ms. In the real
+  client the swords drift on past the telegraph like that and are gone within half a second.
 - **Without a death anchor:** the projectile is placed at the aim frame and dies at once unless cast-bound.
 
 ### 6.9 Type 3 (revolver) `[code]`

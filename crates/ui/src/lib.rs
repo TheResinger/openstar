@@ -13,6 +13,7 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class; [`spinner`]: the Spinner;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
+//!   [`item_slot`]: the ItemSlotWindow class;
 //!   [`zone_map`]: the ZoneMapWindow class; [`matrix`]: the MatrixWindow class;
 //!   [`costume`]: the CostumeWindow class;
 //!   [`input`]: events; [`drag`]: drag and drop;
@@ -32,6 +33,7 @@ pub mod geom;
 pub mod glyph;
 pub mod grid;
 pub mod input;
+pub mod item_slot;
 pub mod matrix;
 pub mod render;
 pub mod resources;
@@ -54,6 +56,7 @@ pub use draw::{DrawList, PreviewMask, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
 pub use geom::Rect;
 pub use input::{Key, MouseButton};
+pub use item_slot::ItemSlotData;
 pub use matrix::{MatrixData, MatrixEvent, MatrixLink, MatrixNode, MatrixSector};
 pub use resources::{UiFiles, UiResources};
 pub use tooltip::{NavAnchor, TooltipDoc, TooltipType};

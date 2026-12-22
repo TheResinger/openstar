@@ -3,18 +3,20 @@
 //!
 //! `Spell4.spell4VisualGroupId` names a `Spell4VisualGroup`, whose `Spell4Visual` rows say when (a stage of the
 //! cast) and on whom (`targetTypeFlags`) each `VisualEffect` plays. The effects of `visualType` 0, a model sequence
-//! played on the unit itself, and 5, an effect model held at one of the unit's attachment points
-//! (§5), are kept here, and the sounds of every type: beams and the other types are not.
+//! played on the unit itself, 5, an effect model held at one of the unit's attachment points (§5), and 6, an effect
+//! model put in the world (§6), are kept here, and the sounds of every type: beams and the other types are not.
 //!
 //! - [`SpellVisuals::start`]: 0x07FF SpellStart / 0x07FD SpellStartOwn (`FUN_140540c10`).
 //! - [`SpellVisuals::go`]: 0x07F4 SpellGo (`FUN_140541130`).
+//! - [`SpellVisuals::effect_on`]: a `VisualEffect` played by itself, not by a cast (`FUN_1405787d0`).
 //! - [`SequenceRemap`]: the sequence a unit plays for one asked for, by its movement mode and weapon
 //!   (`FUN_1401db470`).
 //! - [`BonePriorities`]: which of several sequences playing at once moves each bone (`ModelBonePriority.tbl`,
 //!   `FUN_1402eb270`).
 //!
 //! **PROVISIONAL**: a row or effect with a `prerequisiteId` is left out (the client tests it, `FUN_140543630`);
-//! the finish stages (3 and 6) and 0x0818's added targets play nothing.
+//! the finish stages (3 and 6) and 0x0818's added targets play nothing. Of the rows that play at the cast's position
+//! (`targetTypeFlags` 8) only the world models do, and of those at its telegraphs (0x10) nothing.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,7 +42,8 @@ const SOUND_LOCAL_ONLY: u32 = 0x2;
 /// `Spell4Visual.stageFlags`: a stage 2 row left out of the ordinary hits, and of the critical ones.
 const STAGE_NOT_CRITICAL: u32 = 0x1;
 const STAGE_ONLY_CRITICAL: u32 = 0x2;
-/// `Spell4Visual.stageFlags`: the target row plays on the cast's target whether or not it was hit.
+/// `Spell4Visual.stageFlags`: the target row plays on the cast's target whether or not it was hit. A world model is
+/// put at the position the cast recorded for its unit ([`WorldAt::Recorded`]).
 const STAGE_ALWAYS_ON_TARGET: u32 = 0x200;
 /// `Spell4Visual.stageFlags`: only for the local player's casts.
 const STAGE_LOCAL_ONLY: u32 = 0x4000;
@@ -68,6 +71,11 @@ pub const SEQ_WOUND_L2R: u16 = 1473;
 /// `VisualEffect.visualType`: a sequence on the unit, an effect model on one of its attachment points.
 const TYPE_SEQUENCE: u32 = 0;
 const TYPE_MODEL: u32 = 5;
+/// `VisualEffect.visualType`: an effect model put in the world.
+const TYPE_WORLD_MODEL: u32 = 6;
+/// `VisualEffect.flags`: an effect model plays no birth and death around its sequence though it carries both
+/// (record `[0x10]`, `FUN_14071c4e0`).
+const EFFECT_NO_BIRTH: u32 = 0x40;
 /// `VisualEffect.flags`: the effect model keeps its own size whatever the size of the unit it is attached to; without
 /// it, it takes the unit's (`FUN_14054eb60`, record `[0xe]`; `FUN_14071cfe0`).
 const EFFECT_OWN_SIZE: u32 = 0x10;
@@ -80,10 +88,12 @@ struct SequenceEffect {
     duration_ms: i32,
     /// `modelSequenceIdTarget00..02`: the birth, the loop and the death.
     sequences: [u16; 3],
+    /// `modelSequencePriority`, for one played by itself; a cast's have the spell's.
+    priority: u32,
     flags: u32,
 }
 
-/// A `VisualEffect` row of type 5 (`FUN_140543630` → `FUN_140578460` → `FUN_140576bf0`).
+/// A `VisualEffect` row of type 5 (`FUN_140543630` → `FUN_140578460` → `FUN_140576bf0`) or 6 (→ `FUN_140576e50`).
 #[derive(Debug, Clone, PartialEq)]
 struct ModelEffect {
     start_delay_ms: u32,
@@ -106,13 +116,15 @@ struct ModelEffect {
 enum Effect {
     Sequence(SequenceEffect),
     Model(ModelEffect),
+    /// Type 6.
+    World(ModelEffect),
 }
 
 impl Effect {
     fn start_delay_ms(&self) -> u32 {
         match self {
             Effect::Sequence(e) => e.start_delay_ms,
-            Effect::Model(e) => e.start_delay_ms,
+            Effect::Model(e) | Effect::World(e) => e.start_delay_ms,
         }
     }
 }
@@ -219,9 +231,11 @@ pub struct ModelPlay {
     pub item_slot: u16,
     /// `modelItemCostumeSide` (`+0xd8`): which of the slot's item models, 0 the right hand's, 1 the left's.
     pub item_side: u8,
-    /// `modelSequenceIdTarget00`: the model's sequence, 0 for its birth and death (1334 and 165) when it carries
-    /// both, else `Default_Stand` (150) (`FUN_14071c4e0`).
+    /// `modelSequenceIdTarget00`: the model's sequence, 0 for `Default_Stand` (150) (`FUN_14071c0b0`).
     pub sequence: u16,
+    /// Whether the model plays its birth and death (1334 and 165) around it when it carries both: without
+    /// [`EFFECT_NO_BIRTH`] (`FUN_14071c4e0`).
+    pub birth: bool,
     pub delay_ms: u32,
     /// As [`SequencePlay::event`].
     pub event: u32,
@@ -256,6 +270,27 @@ pub struct ModelPlay {
     pub tint: u32,
 }
 
+/// One effect model to put in the world (`FUN_140576e50`, spec §6): placed once, it stays there whatever its unit does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldModelPlay {
+    /// What it plays, and on whom.
+    pub model: ModelPlay,
+    pub at: WorldAt,
+}
+
+/// Where a world model is put (`FUN_140543630`, case 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldAt {
+    /// At its unit's attachment point, as it stands when the effect starts.
+    Point,
+    /// At the position the cast started with, turned by the cast's yaw.
+    Cast,
+    /// At that position, turned as its unit stands: the target of a spell cast at a place.
+    CastAsUnit,
+    /// At the position the cast recorded for its unit (`SpellPositionA`, `cast + 0x350`); with none it plays nothing.
+    Recorded,
+}
+
 /// How an effect model stands at its unit's point (`FUN_14071cfe0`, record `+0xec`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Attach {
@@ -284,6 +319,7 @@ pub struct SoundPlay {
 pub enum VisualPlay {
     Sequence(SequencePlay),
     Model(ModelPlay),
+    World(WorldModelPlay),
     Sound(SoundPlay),
 }
 
@@ -331,6 +367,9 @@ pub struct SpellVisuals {
     /// `Spell4` id → (group, `modelSequencePriorityCaster`, `modelSequencePriorityTarget`), for the spells whose
     /// group plays a sequence, a model or a sound.
     spells: HashMap<u32, (u32, u32, u32)>,
+    /// The `VisualEffect` rows by id, for those played by themselves ([`SpellVisuals::effect_on`]).
+    effects: HashMap<u32, Effect>,
+    sound_effects: HashMap<u32, SoundEffect>,
 }
 
 /// Every `VisualEffect` row's times and sounds by its id. **PROVISIONAL**: but for those with a `prerequisiteId`.
@@ -397,6 +436,7 @@ impl SpellVisuals {
             column(e, "modelSequenceIdTarget01")?,
             column(e, "modelSequenceIdTarget02")?,
         ];
+        let sequence_priority = e.column_index("modelSequencePriority");
         let (path, attachment, scale) =
             (column(e, "modelAssetPath")?, column(e, "modelAttachmentId")?, column(e, "modelScale")?);
         let rotation = [column(e, "modelRotationX")?, column(e, "modelRotationY")?, column(e, "modelRotationZ")?];
@@ -410,21 +450,25 @@ impl SpellVisuals {
                         start_delay_ms: e.u32(r, delay),
                         duration_ms: e.u32(r, duration) as i32,
                         sequences: targets.map(|c| e.u32(r, c) as u16),
+                        priority: sequence_priority.map_or(0, |c| e.u32(r, c)),
                         flags: e.u32(r, flags),
                     }),
-                    TYPE_MODEL => Effect::Model(ModelEffect {
-                        start_delay_ms: e.u32(r, delay),
-                        duration_ms: e.u32(r, duration) as i32,
-                        path: e.str(r, path).into(),
-                        attachment: e.u32(r, attachment) as u16,
-                        item_slot: e.u32(r, item_slot) as u16,
-                        item_side: e.u32(r, item_side) as u8,
-                        sequence: e.u32(r, targets[0]) as u16,
-                        scale: e.f32(r, scale),
-                        rotation: rotation.map(|c| e.f32(r, c)),
-                        tint: e.u32(r, tint),
-                        flags: e.u32(r, flags),
-                    }),
+                    kind @ (TYPE_MODEL | TYPE_WORLD_MODEL) => {
+                        let model = ModelEffect {
+                            start_delay_ms: e.u32(r, delay),
+                            duration_ms: e.u32(r, duration) as i32,
+                            path: e.str(r, path).into(),
+                            attachment: e.u32(r, attachment) as u16,
+                            item_slot: e.u32(r, item_slot) as u16,
+                            item_side: e.u32(r, item_side) as u8,
+                            sequence: e.u32(r, targets[0]) as u16,
+                            scale: e.f32(r, scale),
+                            rotation: rotation.map(|c| e.f32(r, c)),
+                            tint: e.u32(r, tint),
+                            flags: e.u32(r, flags),
+                        };
+                        if kind == TYPE_MODEL { Effect::Model(model) } else { Effect::World(model) }
+                    }
                     _ => return None,
                 };
                 Some((e.u32(r, id), effect))
@@ -432,7 +476,7 @@ impl SpellVisuals {
             .filter(|(_, effect)| match effect {
                 Effect::Sequence(s) => s.sequences != [0; 3],
                 // `FUN_14071c0b0` gives up on a model with no path.
-                Effect::Model(m) => !m.path.is_empty(),
+                Effect::Model(m) | Effect::World(m) => !m.path.is_empty(),
             })
             .collect();
 
@@ -534,7 +578,7 @@ impl SpellVisuals {
                 (s.u32(r, id), (s.u32(r, group), caster, target))
             })
             .collect();
-        Ok(SpellVisuals { groups, spells })
+        Ok(SpellVisuals { groups, spells, effects, sound_effects })
     }
 
     /// How many spells play a sequence, a model or a sound.
@@ -581,6 +625,38 @@ impl SpellVisuals {
         }
     }
 
+    /// What `VisualEffect` `id` plays on `unit` when it is started by itself, not by a cast (`FUN_140578770` ->
+    /// `FUN_1405787d0`, for a crowd-control state's): a sequence at the row's own `modelSequencePriority`, a model at
+    /// its point with no offset, or neither for the other types, and its sounds. `controlled`: the unit is moved by
+    /// this client, not by the server (unit `+0xd58` 0). Nothing for an id with no row.
+    ///
+    /// **PROVISIONAL**: the types that are not 0 or 5 play their sounds only.
+    pub fn effect_on(&self, id: u32, unit: u32, controlled: bool) -> Vec<VisualPlay> {
+        let mut plays = Vec::new();
+        let cast = VisualCast::default();
+        match self.effects.get(&id) {
+            Some(Effect::Sequence(e)) => plays.push(VisualPlay::Sequence(SequencePlay {
+                own_channel: e.flags & EFFECT_OWN_CHANNEL != 0 || (!controlled && e.flags & EFFECT_NOT_OWN_CHANNEL == 0),
+                priority: e.priority,
+                // There is no cast whose bar the birth could fit.
+                fit_cast: false,
+                ..self.sequence_play(&cast, e, unit, 0, e.start_delay_ms, 0)
+            })),
+            Some(effect @ Effect::Model(_)) => plays.push(self.play(&cast, effect, (unit, 0), 0, None)),
+            _ => {}
+        }
+        let sounds = self.sound_effects.get(&id).and_then(SoundEffect::row_sounds);
+        self.add(&mut plays, &cast, (None, sounds.as_ref()), (unit, 0), 0, None);
+        plays
+    }
+
+    /// Adds `row`'s world model, on no unit; its sounds and any other effect need one.
+    fn add_world(&self, plays: &mut Vec<VisualPlay>, cast: &VisualCast, row: &VisualRow, stage: u32) {
+        if let Some(effect @ Effect::World(_)) = &row.effect {
+            plays.push(self.play(cast, effect, (0, cast.caster), stage, Some(row)));
+        }
+    }
+
     /// The play of `effect` on `unit` (`FUN_140543630`); `other` is the other unit an effect model's attach mode
     /// works from.
     fn play(
@@ -596,39 +672,16 @@ impl SpellVisuals {
         let flags = row.map_or(0, |r| r.stage_flags);
         match effect {
             Effect::Sequence(e) => VisualPlay::Sequence(self.sequence_play(cast, e, unit, stage, delay_ms, event)),
-            // Type 5 (`FUN_14054e950`): the duration is normalised by `FUN_140719ef0`, -1 or the persistent flag
-            // keeping it until its cast ends.
-            // The merged visual (`FUN_1405620a0`) multiplies the two scales and takes the offset from the
-            // `Spell4Visual` row; the primary effect has none.
-            Effect::Model(e) => VisualPlay::Model(ModelPlay {
-                unit,
-                path: e.path.clone(),
-                attachment: e.attachment,
-                item_slot: e.item_slot,
-                item_side: e.item_side,
-                sequence: e.sequence,
-                delay_ms,
-                event,
-                duration_ms: (e.flags & EFFECT_PERSISTENT == 0 && e.duration_ms != -1).then_some(e.duration_ms as u32),
-                scale: e.scale * row.map_or(1.0, |r| r.scale),
-                rotation: e.rotation,
-                unit_scale: e.flags & EFFECT_OWN_SIZE == 0,
-                offset: row.map_or([0.0; 3], |r| r.offset),
-                offset_local: flags & STAGE_OFFSET_LOCAL != 0,
-                attach: if flags & STAGE_ATTACH_TOWARD != 0 {
-                    Attach::Toward
-                } else if flags & STAGE_ATTACH_AWAY != 0 {
-                    Attach::Away
-                } else {
-                    Attach::Point
+            Effect::World(e) => VisualPlay::World(WorldModelPlay {
+                // Case 6 reads no item slot: the point is the unit's own model's.
+                model: ModelPlay {
+                    item_slot: 0,
+                    item_side: 0,
+                    ..model_play(cast, e, (unit, other), (delay_ms, event), row)
                 },
-                aim: flags & STAGE_AIM != 0,
-                face_target: flags & STAGE_FACE_TARGET != 0,
-                other,
-                other_attachment: row.map_or(0, |r| r.other_attachment),
-                target: cast.target,
-                tint: e.tint,
+                at: if flags & STAGE_ALWAYS_ON_TARGET != 0 { WorldAt::Recorded } else { WorldAt::Point },
             }),
+            Effect::Model(e) => VisualPlay::Model(model_play(cast, e, (unit, other), (delay_ms, event), row)),
         }
     }
 
@@ -675,7 +728,11 @@ impl SpellVisuals {
             // What plays on the target works from the caster (`FUN_140540c10`).
             for (bit, unit, other) in [(1, cast.caster, 0), (2, target, cast.caster)] {
                 if row.on & bit != 0 && unit != 0 {
+                    let from = plays.len();
                     self.add(&mut plays, cast, row.plays(), (unit, other), STAGE_START, Some(row));
+                    if bit == 2 {
+                        put_at_cast(spell, &mut plays[from..]);
+                    }
                 }
             }
         }
@@ -711,7 +768,7 @@ impl SpellVisuals {
         };
         let hit = targets.iter().find(|t| t.unit == cast.target);
         let stage = stage_of(hit.is_some_and(|t| t.hit_kind == 1));
-        let at_target = spell.cast_method == 3 || matches!(spell.target_type, 4 | 7 | 8);
+        let at_target = spell.cast_method == 3 || at_position(spell);
         let mut plays = Vec::new();
         for row in rows.iter().filter(|r| in_stage(r, stage)) {
             if row.on & 1 != 0 {
@@ -725,8 +782,23 @@ impl SpellVisuals {
                 } else {
                     0
                 };
+                let from = plays.len();
                 if unit != 0 {
                     self.add(&mut plays, cast, row.plays(), (unit, cast.caster), stage, Some(row));
+                } else if at_position(spell) {
+                    self.add_world(&mut plays, cast, row, stage);
+                }
+                put_at_cast(spell, &mut plays[from..]);
+            }
+            // The cast's position (`param_2` 3). **PROVISIONAL**: when `FUN_140541130` plays these rows, and that they
+            // work from the caster.
+            if row.on & 8 != 0 {
+                let from = plays.len();
+                self.add_world(&mut plays, cast, row, stage);
+                for play in &mut plays[from..] {
+                    if let VisualPlay::World(w) = play {
+                        w.at = WorldAt::Cast;
+                    }
                 }
             }
         }
@@ -747,6 +819,66 @@ impl VisualRow {
 
     fn shown(&self, cast: &VisualCast) -> bool {
         self.stage_flags & STAGE_LOCAL_ONLY == 0 || cast.local
+    }
+}
+
+/// Whether a spell is cast at a place: its target type is 4, 7 or 8 (`FUN_140543630`, case 6; `FUN_140541130`).
+fn at_position(spell: &SpellCast) -> bool {
+    matches!(spell.target_type, 4 | 7 | 8)
+}
+
+/// The world models among `plays`, what one row plays on the cast's target, stand at the cast's position instead of the
+/// target's point for a spell cast at a place (`FUN_140543630`, case 6: `param_2` 1 with such a target type).
+fn put_at_cast(spell: &SpellCast, plays: &mut [VisualPlay]) {
+    for play in plays.iter_mut().filter(|_| at_position(spell)) {
+        if let VisualPlay::World(w) = play {
+            if w.at == WorldAt::Point {
+                w.at = WorldAt::CastAsUnit;
+            }
+        }
+    }
+}
+
+/// The play of effect model `e` on `unit` (`FUN_14054e950`, `FUN_14054e9f0`): the duration is normalised by
+/// `FUN_140719ef0`, -1 or the persistent flag keeping it until its cast ends. The merged visual (`FUN_1405620a0`)
+/// multiplies the two scales and takes the offset from the `Spell4Visual` row; the primary effect has none.
+fn model_play(
+    cast: &VisualCast,
+    e: &ModelEffect,
+    (unit, other): (u32, u32),
+    (delay_ms, event): (u32, u32),
+    row: Option<&VisualRow>,
+) -> ModelPlay {
+    let flags = row.map_or(0, |r| r.stage_flags);
+    ModelPlay {
+        unit,
+        path: e.path.clone(),
+        attachment: e.attachment,
+        item_slot: e.item_slot,
+        item_side: e.item_side,
+        sequence: e.sequence,
+        birth: e.flags & EFFECT_NO_BIRTH == 0,
+        delay_ms,
+        event,
+        duration_ms: (e.flags & EFFECT_PERSISTENT == 0 && e.duration_ms != -1).then_some(e.duration_ms as u32),
+        scale: e.scale * row.map_or(1.0, |r| r.scale),
+        rotation: e.rotation,
+        unit_scale: e.flags & EFFECT_OWN_SIZE == 0,
+        offset: row.map_or([0.0; 3], |r| r.offset),
+        offset_local: flags & STAGE_OFFSET_LOCAL != 0,
+        attach: if flags & STAGE_ATTACH_TOWARD != 0 {
+            Attach::Toward
+        } else if flags & STAGE_ATTACH_AWAY != 0 {
+            Attach::Away
+        } else {
+            Attach::Point
+        },
+        aim: flags & STAGE_AIM != 0,
+        face_target: flags & STAGE_FACE_TARGET != 0,
+        other,
+        other_attachment: row.map_or(0, |r| r.other_attachment),
+        target: cast.target,
+        tint: e.tint,
     }
 }
 
@@ -925,6 +1057,7 @@ pub(crate) mod tests {
         let sound_columns =
             ["soundEventId00", "soundEventOffset00", "soundEventId01", "soundEventOffset01", "soundEventIdStop"];
         columns.extend(sound_columns.map(|n| (n, ColType::U32)));
+        columns.push(("modelSequencePriority", ColType::U32));
         // The effects' sounds: two events with their offsets, and the stop event.
         let sounds = |id: u32| match id {
             10 => [500, 0, 0, 0, 501],
@@ -938,6 +1071,7 @@ pub(crate) mod tests {
             cells.push(Cell::S(path.into()));
             cells.extend([scale, rotation[0], rotation[1], rotation[2]].map(|f| Cell::W(f.to_bits())));
             cells.extend(sounds(v[0]).map(Cell::W));
+            cells.push(Cell::W(if v[0] == 10 { 100 } else { 0 }));
             cells
         };
         let sequence = |v: [u32; 9]| {
@@ -963,6 +1097,8 @@ pub(crate) mod tests {
                 ),
                 // A model with no path plays nothing.
                 row([17, 5, 0, 0, 150, 0, 0, 0, 0, 180, 0, 0, 0], "", 1.0, [0.0; 3]),
+                // A model put in the world, with no birth; the item slot is not read.
+                row([18, 6, 166, 0, 0, 0, 0, 0x50, 0, 9, 0, 20, 1], r"Art\FX\Rock.m3", 1.0, [0.0; 3]),
             ],
         );
         let mut columns: Vec<(&str, ColType)> = [
@@ -1005,10 +1141,13 @@ pub(crate) mod tests {
                 plain([25, 1, 2, 0x4000, 11, 0, 0, 2, 0]),
                 row([26, 2, 1, 0x20A0, 16, 0, 30, 1, 0, 2], [0.0, 0.5, 0.0], 2.0),
                 plain([27, 2, 1, 0, 17, 0, 0, 1, 0]),
+                plain([28, 2, 2, 0, 18, 0, 0, 1, 0]),
+                plain([29, 4, 2, 0x200, 18, 0, 0, 1, 0]),
+                plain([30, 8, 2, 0, 18, 0, 0, 1, 0]),
             ],
         );
         let mut columns = vec!["ID".to_string(), "visualEffectIdPrimaryCaster".to_string()];
-        columns.extend((0..8).map(|i| format!("spell4VisualIdVisual{i:02}")));
+        columns.extend((0..11).map(|i| format!("spell4VisualIdVisual{i:02}")));
         let names: Vec<&str> = columns.iter().map(String::as_str).collect();
         SpellVisuals::from_tbls(SpellVisualTables {
             spell4: &tbl(
@@ -1021,7 +1160,7 @@ pub(crate) mod tests {
                 &["ID", "modelSequencePriorityCaster", "modelSequencePriorityTarget"],
                 &[&[5, 2, 0]],
             ),
-            visual_group: &tbl("Spell4VisualGroup", &names, &[&[30, 10, 20, 21, 22, 23, 24, 25, 26, 27]]),
+            visual_group: &tbl("Spell4VisualGroup", &names, &[&[30, 10, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]]),
             visual: &visual,
             effect: &effect,
         })
@@ -1068,6 +1207,7 @@ pub(crate) mod tests {
             item_slot: 20,
             item_side: 1,
             sequence: 150,
+            birth: true,
             delay_ms: 30,
             event: 0,
             duration_ms: None,
@@ -1088,6 +1228,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_effect_plays_by_itself() {
+        let v = visuals();
+        // Another unit's plays on its own channel, the controlled one's on the one others' spells use.
+        for (controlled, own_channel) in [(false, true), (true, false)] {
+            let plays = v.effect_on(10, 7, controlled);
+            let p = sequences(&plays)[0];
+            assert_eq!((p.unit, p.sequences, p.duration_ms, p.priority), (7, [100, 101, 102], None, 100));
+            assert_eq!((p.own_channel, p.delay_ms, p.event), (own_channel, 0, 0));
+            assert_eq!(sounds(&plays)[0].sounds.stop, 501);
+        }
+        let plays = v.effect_on(16, 7, false);
+        let [VisualPlay::Model(m)] = &plays[..] else { panic!("{plays:?}") };
+        assert_eq!((m.unit, m.attachment, m.scale, m.offset, m.attach), (7, 180, 1.2, [0.0; 3], Attach::Point));
+        assert_eq!((m.duration_ms, m.other, m.target), (None, 0, 0));
+        // A type that is only heard, one with a prerequisite, and no row at all.
+        assert!(matches!(&v.effect_on(14, 7, false)[..], [VisualPlay::Sound(_)]));
+        assert!(v.effect_on(15, 7, false).is_empty() && v.effect_on(99, 7, false).is_empty());
+    }
+
+    #[test]
     fn a_go_swings_and_wounds_by_the_hit() {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
@@ -1099,6 +1259,32 @@ pub(crate) mod tests {
         assert!(!plays[1].own_channel);
         // Stage 4 outranks stage 2 on a target.
         assert!(plays[2].priority > plays[1].priority);
+    }
+
+    #[test]
+    fn a_go_puts_its_world_models() {
+        let v = visuals();
+        let hit = |unit| HitTarget { unit, flags: 4, hit_kind: 0 };
+        let worlds = |spell: &SpellCast, cast: &VisualCast, targets: &[HitTarget]| -> Vec<WorldModelPlay> {
+            let plays = v.go(spell, cast, 0, targets).into_iter();
+            plays.filter_map(|p| if let VisualPlay::World(w) = p { Some(w) } else { None }).collect()
+        };
+        let seen = |w: &[WorldModelPlay]| w.iter().map(|w| (w.model.unit, w.at)).collect::<Vec<_>>();
+        // On the target at its point, on each unit hit where the cast recorded it, and at the cast's position.
+        let plays = worlds(&AT_ENEMY, &CAST, &[hit(8), hit(9)]);
+        assert_eq!(seen(&plays), [
+            (8, WorldAt::Point), (0, WorldAt::Cast), (8, WorldAt::Recorded), (9, WorldAt::Recorded),
+        ]);
+        let m = &plays[0].model;
+        assert_eq!((&*m.path, m.attachment, m.item_slot, m.delay_ms), (r"Art\FX\Rock.m3", 9, 0, 166));
+        assert_eq!((m.birth, m.unit_scale, m.other, m.duration_ms), (false, false, 7, Some(0)));
+        // A target that was not hit gets none.
+        assert_eq!(seen(&worlds(&AT_ENEMY, &CAST, &[])), [(0, WorldAt::Cast)]);
+        // A spell cast at a place puts the target's there, with or without a target.
+        let ground = SpellCast { target_type: 4, ..DEFAULT };
+        assert_eq!(seen(&worlds(&ground, &CAST, &[])), [(8, WorldAt::CastAsUnit), (0, WorldAt::Cast)]);
+        let nobody = VisualCast { target: 0, ..CAST };
+        assert_eq!(seen(&worlds(&ground, &nobody, &[])), [(0, WorldAt::CastAsUnit), (0, WorldAt::Cast)]);
     }
 
     #[test]

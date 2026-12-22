@@ -664,7 +664,10 @@ impl GfxContext {
                 // The scene is drawn at `lod.renderTargetScale` of the frame; the grade stretches it over the frame.
                 let target = scene_extent(extent, self.graphics.render_scale);
                 // This frame's items and lighting, shared by both passes.
-                let frame = scene.frame(target);
+                let frame = {
+                    let _t = crate::frame_profile::span("  scene frame");
+                    scene.frame(target)
+                };
                 // The sky environment cube the scene's lighting reflects.
                 scene.draw_env(cb, &frame);
                 gpu_mark("gpu env cube");
@@ -710,10 +713,14 @@ impl GfxContext {
                     gpu_mark("gpu telegraphs");
                     draw(Part::Rest, Load::LOAD, last_store);
                 } else {
-                    draw(Part::All, Load::CLEAR, last_store);
+                    {
+                        let _t = crate::frame_profile::span("  scene draw");
+                        draw(Part::All, Load::CLEAR, last_store);
+                    }
                 }
                 gpu_mark("gpu scene");
                 if particles {
+                    let _t = crate::frame_profile::span("  particles draw");
                     scene.draw_particles(cb, target, &frame, post.scene_view(), (self.depth_image, self.depth_view));
                     gpu_mark("gpu particles");
                 }
@@ -756,6 +763,7 @@ impl GfxContext {
 
             self.device.cmd_begin_rendering(cb, &rendering_info);
             if let Some(ui) = self.ui.as_ref().filter(|_| draw_ui) {
+                let _t = crate::frame_profile::span("  ui draw");
                 ui.draw(cb, extent);
             }
             self.egui

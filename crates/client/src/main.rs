@@ -573,7 +573,10 @@ impl App {
         {
             let _t = frame_profile::span("lua frame");
             // In game: the Apollo events the server's messages raised, before the timers and window events.
-            self.lua.fire_unit_events();
+            {
+                let _t = frame_profile::span("  lua: unit events");
+                self.lua.fire_unit_events();
+            }
             let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
             let changed = self.lua.follow_settings(&session);
             if let Some(sound) = self.sound.as_mut() {
@@ -1560,6 +1563,10 @@ fn world_action(
         game.units.action_bar_key(slot, ev.down, bar, now_ms);
     }
     match ev.action {
+        openstar_lua::action_bar::INNATE_ACTION => {
+            let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+            game.units.innate_key(ev.down, bar, now_ms);
+        }
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
         openstar_lua::loot::ACTION_VACUUM_LOOT if ev.down => {
             game.units.vacuum_loot();

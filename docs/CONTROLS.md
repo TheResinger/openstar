@@ -33,6 +33,9 @@ The chain from a physical key to an input action follows the client and uses the
      ([action_bar.rs](../crates/lua/src/action_bar.rs)). It sends 0x04DB AbilityButton on the press and the release,
      or 0x009A CastAbilitySlot for reticle and tagged spells, through the client's per-ability debounce. The headless
      `bar <slot>` command takes the same path. A live check showed the server casting the slot's spell.
+   - CastInnateAbility (123) does the same for the class innate's ability (`Units::innate_key`, the headless
+     `innate` command). CastGadgetAbility (57) is not handled. Clicking an ActionBarButton does not activate its
+     shortcut yet.
    - The 33 window toggles fire their Apollo events (`input_dispatch::apollo_event`), so the addons open their
      windows. Examples are `ToggleInventory`, `InvokeOptionsDialog` and `ToggleZoneMap`.
    - Movement (actions 24–29), mouse turn (32), mouse look (47) and camera zoom (45, 46) are handled in
