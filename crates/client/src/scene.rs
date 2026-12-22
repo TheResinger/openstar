@@ -3770,7 +3770,12 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
 /// piece still gets a one-matrix skin to ride on.
 fn piece_driver(piece: &Model, body_bones: &[Bone]) -> Vec<Option<usize>> {
     if is_skinned(piece) {
-        return piece_drivers(&piece.bones, body_bones);
+        let drivers = piece_drivers(&piece.bones, body_bones);
+        // One hung whole on a bone of its own that the body lacks goes with the head too.
+        let used = |v: &openstar_vfs::m3::Vertex| drivers.get(v.bone_indices[0] as usize).copied().flatten().is_some();
+        if piece.vertices.iter().any(used) {
+            return drivers;
+        }
     }
     let head = body_bones.iter().position(|b| b.id == HEAD_BONE_ID);
     vec![head; piece.bones.len().max(1)]

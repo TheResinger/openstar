@@ -1179,7 +1179,7 @@ fn read_bones(bytes: &[u8]) -> Result<Vec<Bone>> {
 /// Decode a vertex's skin: four packed bone indices (resolved through its
 /// submesh's palette, which starts at `palette` in the bone map) and their
 /// weights. A missing weight
-/// field means the vertex is rigid to its first bone. Offsets that run past the
+/// field means the vertex is rigid to its first bone, and a missing index field that this is the palette's first. Offsets that run past the
 /// vertex contribute a zero byte rather than panicking.
 fn read_skin(
     vertex: &[u8],
@@ -1547,7 +1547,9 @@ fn read_geometry(
     let bone_wt = fields[SLOT_BONE_WEIGHTS];
     let colour = fields[SLOT_COLOUR];
     let blend_weights = fields[SLOT_BLEND_WEIGHTS];
-    let skinned = bone_idx.offset.is_some() && bone_count != 0;
+    // A mesh with no index field still hangs on a bone: its submeshes' palettes hold the one bone it follows (all 10,902
+    // such models of the archives, `ARCHITECTURE.md` "Bone palettes").
+    let skinned = bone_count != 0;
 
     let mut vertices = Vec::with_capacity(vertex_count);
     for i in 0..vertex_count {
@@ -2095,6 +2097,31 @@ mod tests {
         assert_eq!(model.submeshes.len(), 2);
         assert_eq!(model.vertices.iter().map(|v| v.bone_indices[0]).collect::<Vec<_>>(), [2, 4]);
         assert_eq!(model.vertices[1].bone_weights, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_mesh_without_bone_indices_hangs_on_its_palettes_bone() {
+        // As `Esper_Sword_1o5S_02FT_BLU.m3`: no index or weight field, and a palette of the one bone that moves it.
+        let (mut buf, map) = model_with_bones(8, 0x400);
+        let geometry = map + 0x10;
+        let nested = geometry + align_up_16(GEOMETRY_RECORD_SIZE);
+        write_u32(&mut buf, SLOT_BONE_IDS, 1);
+        write_i64(&mut buf, SLOT_BONE_IDS + 8, (map - HEADER_SIZE) as i64);
+        write_u16(&mut buf, map, 7);
+        write_u32(&mut buf, SLOT_GEOMETRY, 1);
+        write_i64(&mut buf, SLOT_GEOMETRY + 8, (geometry - HEADER_SIZE) as i64);
+        write_u32(&mut buf, geometry + GEO_VERTEX_COUNT, 1);
+        buf[geometry + GEO_STRIDE] = 16;
+        write_u16(&mut buf, geometry + GEO_SLOT_MASK, 1);
+        buf[geometry + GEO_TYPES + SLOT_POSITION] = 2;
+        write_u32(&mut buf, geometry + GEO_VERTEX_BLOB, 16);
+        write_u32(&mut buf, geometry + GEO_SUBMESHES, 1);
+        write_i64(&mut buf, geometry + GEO_SUBMESHES + 8, 0x10);
+        write_u32(&mut buf, nested + 0x10 + 0x0C, 1);
+
+        let model = Model::parse(&buf).unwrap();
+        assert_eq!(model.vertices[0].bone_indices[0], 7);
+        assert_eq!(model.vertices[0].bone_weights, [1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

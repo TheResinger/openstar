@@ -144,7 +144,9 @@ where the map does, and no vertex belongs to submeshes of two palettes. 241
 models have more than one palette (173 cinematics, 32 creatures, 26 props), among
 them `Rootbrute.m3` (158 bones, palettes of 62 and 79). Counting every vertex from the
 map's start is right only for the first palette and pulls the rest of the mesh to
-unrelated bones.
+unrelated bones. A model whose vertices have no index field (10,902 of the archives' 34,712) always has a single
+palette of one bone, with `+0x14` 1: the whole mesh hangs on that bone. In 2,892 of them it is not
+the first bone (the client uploads the submesh's palette matrices for every draw, `FUN_140328ba4`).
 
 At startup the client mounts `data_path` (default: `Patch` next to the exe), and
 exits with an error if no archives mount there. The login form is the game's own:
