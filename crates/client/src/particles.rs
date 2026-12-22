@@ -1093,6 +1093,13 @@ impl FxModel {
             .collect()
     }
 
+    /// The model's skins ([`openstar_vfs::m3::Model::skins`]) with the instance's sequences at `layers`, as
+    /// [`FxModel::submesh_states`] takes them, by record.
+    pub fn skin_values(&self, layers: &[Layer]) -> Vec<SkinValue> {
+        let Some(&(main, _)) = layers.last() else { return Vec::new() };
+        self.model.skins.iter().map(|s| SkinValue::at(s, At { main, layers })).collect()
+    }
+
     /// Whether an emitter spawns on the mesh of the model the effect is attached to (shapes 10 and 11).
     pub fn wants_parent(&self) -> bool {
         self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| matches!(e.shape, 10 | 11)))
@@ -1274,6 +1281,7 @@ impl FxInstance {
             world: self.world,
             skin: self.skin.clone(),
             states: self.fx.submesh_states(&[(self.time_ms, 1.0)], crate::scene::NO_TINT, StateValue::DEFAULT),
+            skins: self.fx.skin_values(&[(self.time_ms, 1.0)]),
         })
     }
 
@@ -1316,6 +1324,56 @@ pub struct EffectSubmesh {
     pub rim: [f32; 4],
     /// The rim's exponent (`cb2[10].x`).
     pub rim_power: f32,
+}
+
+/// A model's skin as evaluated for a frame: what `FUN_140328ba4` fills the pixel shader's `cb3` from
+/// (`spec/rules/spell-animation.md` §5.2).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkinValue {
+    /// [`openstar_vfs::m3::Skin::kind`].
+    pub kind: u16,
+    /// How far along the ramp it is: the shader reads the ramp at twice this less the mask.
+    pub value: f32,
+    /// The least mask value it touches.
+    pub threshold: f32,
+    /// Whether the mask's alpha gates it.
+    pub gated: bool,
+    /// The ramp's row.
+    pub row: u16,
+    /// The selector the mask is dotted with, then the scale and offset of what it picks.
+    pub channels: [f32; 4],
+    pub scale: [f32; 2],
+    /// A glow's colour (doubled) and strength.
+    pub colour: [f32; 4],
+}
+
+impl SkinValue {
+    /// `skin` with the instance's sequences `at`. **PROVISIONAL**: what a track without keys leaves (nearly every
+    /// one of the last three) is set where the states are evaluated (`FUN_140300fd0`, not read). Taken here: value and
+    /// row 0; the mask's red channel as it is, which the files that do key the selector and scale spell out
+    /// (`Test_SkinFX.m3`: `1, 0, 0, 0` and `1, 0`, and masks are grey); and the neutral grey and full strength that
+    /// file's colour track starts from.
+    fn at(skin: &openstar_vfs::m3::Skin, at: At) -> SkinValue {
+        let signed = |track: &[(u32, [i8; 4])]| match track {
+            [] => [1.0, 0.0, 0.0, 0.0],
+            keys => sample_step(keys, at.main).map(f32::from),
+        };
+        let scale = signed(&skin.scale);
+        let colour = match skin.colour.is_empty() {
+            true => glam::Vec4::new(128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0),
+            false => colour_with_alpha_at(&skin.colour, at),
+        };
+        SkinValue {
+            kind: skin.kind,
+            value: at.blend(|t| sample(&skin.value, t, 0.0, lerp), lerp),
+            threshold: if skin.flags & 1 != 0 { 1.0 / 255.0 } else { 0.0 },
+            gated: skin.flags & 2 != 0,
+            row: sample_step(&skin.row, at.main),
+            channels: signed(&skin.channels),
+            scale: [scale[0], scale[1]],
+            colour: (colour.truncate() * 2.0).extend(colour.w).to_array(),
+        }
+    }
 }
 
 impl StateValue {
@@ -1952,6 +2010,27 @@ mod tests {
 
     fn state(parent: u16) -> openstar_vfs::m3::RenderState {
         openstar_vfs::m3::RenderState { parent, ..Default::default() }
+    }
+
+    #[test]
+    fn a_skin_runs_along_its_ramp() {
+        use openstar_vfs::m3::Skin;
+        // Keyed as `ZombieHand_arm_StartTarget.m3`'s glow is: a value and a row, nothing else.
+        let hand = Skin { kind: Skin::GLOW, value: vec![(0, 0.0), (1000, 1.0)], row: vec![(0, 1)], ..Skin::default() };
+        let s = SkinValue::at(&hand, at(&[(500, 1.0)]));
+        assert_eq!((s.kind, s.value, s.row, s.threshold, s.gated), (2, 0.5, 1, 0.0, false));
+        // Without keys: the mask's red as it is, and the ramp's own colours.
+        assert_eq!((s.channels, s.scale), ([1.0, 0.0, 0.0, 0.0], [1.0, 0.0]));
+        assert!(s.colour.iter().all(|c| (c - 1.0).abs() < 0.005), "{:?}", s.colour);
+        // As `Test_SkinFX.m3`: inverted, by blue.
+        let keyed = Skin {
+            channels: vec![(0, [0, 0, 1, 0])], scale: vec![(0, [-1, 1, 0, 0])], colour: vec![(0, [255, 128, 0, 255])],
+            flags: 3, ..hand
+        };
+        let s = SkinValue::at(&keyed, at(&[(3000, 1.0)]));
+        assert_eq!((s.value, s.channels, s.scale), (1.0, [0.0, 0.0, 1.0, 0.0], [-1.0, 1.0]));
+        assert_eq!((s.colour[0], s.colour[2], s.colour[3]), (0.0, 2.0, 1.0));
+        assert!(s.gated && s.threshold > 0.0);
     }
 
     #[test]

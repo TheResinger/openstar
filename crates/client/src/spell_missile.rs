@@ -357,6 +357,7 @@ impl SpellMissiles {
                         world: part.world,
                         skin: part.skin.clone(),
                         states: part.fx.submesh_states(&layers, part.tint, StateValue::DEFAULT),
+                        skins: part.fx.skin_values(&layers),
                     });
                 }
             }

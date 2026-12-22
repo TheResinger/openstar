@@ -57,6 +57,7 @@ client_functions:
   - FUN_1403069d0
   - FUN_140310f70
   - FUN_1403283c0
+  - FUN_140328ba4
   - FUN_140300dd0
   - FUN_140305b60
   - FUN_1402f22e0
@@ -460,6 +461,56 @@ only an exponent of 1 (`Grund` and six pets), and none a distortion.
 `[data]` `Generic_Heal_Aura_7M` (Heal Aura, spell 6447) colours its records yellow through single colour keys. Its
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc
 under them fades to full by 1467 ms and holds until its death.
+
+### 5.2 Skins: dissolves and glows over a submesh
+
+**Header slot `0x560`** holds `0xA0`-byte records, each a masked pass over a submesh. 1273 of the game's 34712 models
+have some, 2685 records in all. `[data]` The pixel shader draws one from a mask (`t12`) and a colour ramp (`t13`) with
+the constants `cb3`, which `FUN_140328ba4` fills from the record and its evaluated tracks. `[code]`
+
+| Record | Values |
+|---|---|
+| `+0x04` | `u16` mask texture |
+| `+0x06` | `u16` kind: 1 a dissolve, 2 a glow, 3 a glow in the colour of the model light at `+0x0E`, 0 nothing |
+| `+0x0A` | `u16` ramp texture |
+| `+0x12` | `u16` flags: bit 0 needs a mask of 1/255 or more, bit 1 gates the pass by the mask's alpha |
+| `+0x14` | `u16` group |
+| `+0x16` | `u16` blend a glow is drawn with |
+| `+0x28` | half float track: `value`, how far along the ramp it is |
+| `+0x40` | `u16` track: the ramp's row |
+| `+0x58` | packed colour track, a glow's (doubled) colour and its strength |
+| `+0x70` | four signed bytes: the selector the mask is dotted with |
+| `+0x88` | signed bytes: scale and offset of that |
+
+`+0x02` (0 to 2), `+0x08` (0 to 5), `+0x0C` (0 to 3) and `+0x10` (always 1) are not understood.
+
+**The pass** (`ModelPS.ps_4_0.sho`, forward shaders 10025 and 10028, keys `0x9DB0` and `0x9DD0`; deferred 1469)
+`[code]`:
+
+- the mask is read at the vertex shader's `o4.zw`, material layer 3's coordinates with that layer's UV set and
+  animation, though the material may have fewer layers;
+- `m = dot(mask, selector) · scale + offset`, and the ramp is read at `u = 2 · value − m` in its row;
+- a dissolve multiplies the opacity by the ramp's alpha when the submesh is blended, and discards the pixel where that
+  is under 1/255 when it is opaque;
+- a glow is a draw of its own with no light: `gate · ramp alpha · strength · ramp colour · colour`.
+
+`[data]` *Crush*'s hand (`ZombieHand_arm_StartTarget.m3`) ends this way and in no other: its sequence 150 leaves the
+hand open and still at full opacity. Its dissolve and its glow share the mask `zombieHandDeath01.tex` and the ramp
+`Death_Flux_BLU.tex`, whose row 0 is opaque for half its length and then clear, and whose row 1 is a cyan band at that
+edge. The hand turns white from the wrist down as it lifts and is gone about 780 ms into the sequence, as in captures
+of the client.
+
+**PROVISIONAL:**
+- which skins a submesh takes, from the data: those of the group of the skin its `+0x1C` names, or of group 0 when it
+  names none. No submesh names a skin of group 0, and models that are one unnamed mesh with one pair in group 0
+  (`SwordDisolve_BLU_01.m3`) have no other use for it. `FUN_140310f70`, which queues the draws, was not read for it,
+  nor for which of several dissolves counts (Openstar takes the first);
+- what a track with no keys leaves, set in `FUN_140300fd0`: value and row 0, the mask's red channel at scale 1 and
+  offset 0, a neutral colour at full strength;
+- the ramp is held at its ends (sampler `s13` was not traced).
+
+Openstar draws them on the spell effect models only, and leaves out kind 3. Props, structures and creatures have
+skins too.
 
 ## 6. Effect models in the world (type 6)
 

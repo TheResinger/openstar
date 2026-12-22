@@ -81,6 +81,45 @@ pub struct Model {
     /// Header slot `0x0F0`'s records in full: the animated render states the submeshes (`+0x18`) and bones (`+0x06`)
     /// take, each evaluated over its parent's (`FUN_140300fd0`, see [`RenderState`]).
     pub render_states: Vec<RenderState>,
+    /// The skins that dissolve the submeshes or draw a glow over them (header slot `0x560`, see [`Skin`]).
+    pub skins: Vec<Skin>,
+}
+
+/// One `0xA0`-byte record of header slot `0x560`: a masked pass over a submesh ([`Model::submesh_skins`]), which
+/// `ModelPS` draws from a mask (`t12`) and a colour ramp (`t13`) with the constants `cb3` that `FUN_140328ba4` fills
+/// from the record and its evaluated tracks (`spec/rules/spell-animation.md` §5.2).
+///
+/// Not read: `+0x02` (0 to 2), `+0x08` (0 to 5), `+0x0C` (0 to 3) and `+0x10` (always 1), whose meaning is open, and
+/// `+0x0E`, the model light that colours a kind 3 pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Skin {
+    /// `+0x04`, `+0x0A`: the mask and the ramp, indices into [`Model::textures`].
+    pub mask: Option<usize>,
+    pub ramp: Option<usize>,
+    /// `+0x06`: 1 dissolves the submesh ([`Skin::DISSOLVE`]), 2 draws a glow over it ([`Skin::GLOW`]), 3 is a glow
+    /// in the colour of a model light, 0 nothing.
+    pub kind: u16,
+    /// `+0x12`: bit 0 needs the mask at 1/255 or more, bit 1 gates the pass by the mask's alpha.
+    pub flags: u16,
+    /// `+0x14`: the skins with the same group go together ([`Model::submesh_skins`]).
+    pub group: u16,
+    /// `+0x16`: the material blend a glow pass is drawn with.
+    pub blend: u16,
+    /// `+0x28`: how far along the ramp the pass is (half floats).
+    pub value: Vec<(u32, f32)>,
+    /// `+0x40`: the ramp's row.
+    pub row: Vec<(u32, u16)>,
+    /// `+0x58`: a glow's colour (packed `u32`, bytes B, G, R, A).
+    pub colour: Vec<(u32, [u8; 4])>,
+    /// `+0x70`: the selector (signed bytes) the mask is dotted with.
+    pub channels: Vec<(u32, [i8; 4])>,
+    /// `+0x88`: the scale and offset (signed bytes 0 and 1) of what the selector picks.
+    pub scale: Vec<(u32, [i8; 4])>,
+}
+
+impl Skin {
+    pub const DISSOLVE: u16 = 1;
+    pub const GLOW: u16 = 2;
 }
 
 /// One `0xB8`-byte record of header slot `0x0F0`: an animated render state, evaluated each frame over its parent's
@@ -141,6 +180,16 @@ pub struct TextureAnimation {
 }
 
 impl Model {
+    /// The skins drawn on `submesh`, as indices into [`Model::skins`]: those of the group of the skin it names, or of
+    /// group 0 when it names none. **PROVISIONAL**, from the data: a submesh names one skin although most groups are a
+    /// dissolve and its glow, no submesh names a skin of group 0, and the models that are one unnamed mesh with one
+    /// group 0 pair (`SwordDisolve_BLU_01.m3`) have no other use for it. `FUN_140310f70`, which queues the draws, is
+    /// not read.
+    pub fn submesh_skins<'a>(&'a self, submesh: &Submesh) -> impl Iterator<Item = usize> + 'a {
+        let group = submesh.skin.map_or(Some(0), |i| self.skins.get(i).map(|s| s.group));
+        (0..self.skins.len()).filter(move |&i| Some(self.skins[i].group) == group && self.skins[i].mask.is_some())
+    }
+
     /// The gating key of a geoset id: `None` = ungated (always drawn: the id is out
     /// of the table, e.g. `0xFFFF`), `Some(0)` = no key, `Some(k)` = drawn only when
     /// key `k` is active. An `ItemDisplay`'s `modelMeshId00..03` are such keys.
@@ -381,6 +430,9 @@ pub struct Submesh {
     /// 1 = the first set, 2 = the second, 3 = the default (the first). See
     /// [`Submesh::layer_uses_uv1`].
     pub layer_uv_sets: [u16; 4],
+    /// Record `+0x1C`: the skin it names, an index into [`Model::skins`] (`0xFFFF`: none). See
+    /// [`Model::submesh_skins`].
+    pub skin: Option<usize>,
 }
 
 impl Submesh {
@@ -632,6 +684,9 @@ const SLOT_GEOMETRY: usize = 0x250;
 /// `0xB8`-byte records each submesh's `+0x18` indexes ([`Model::flags_0f0`]).
 const SLOT_0F0: usize = 0x0F0;
 const RECORD_0F0_SIZE: usize = 0xB8;
+/// Masked passes over submeshes (`0xA0`-byte records; see [`Skin`]).
+const SLOT_SKINS: usize = 0x560;
+const SKIN_RECORD_SIZE: usize = 0xA0;
 const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
 const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
@@ -830,6 +885,10 @@ impl Model {
             }),
             render_states: read_render_states(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: render states: {e}");
+                Vec::new()
+            }),
+            skins: read_skins(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: skins: {e}");
                 Vec::new()
             }),
             flags_0f0: read_flags_0f0(bytes).unwrap_or_else(|e| {
@@ -1443,6 +1502,37 @@ fn read_render_states(bytes: &[u8]) -> Result<Vec<RenderState>> {
         .collect()
 }
 
+/// Header slot `0x560`'s records ([`Skin`]).
+fn read_skins(bytes: &[u8]) -> Result<Vec<Skin>> {
+    let (n, at) = resolve_array(bytes, SLOT_SKINS, HEADER_SIZE, SKIN_RECORD_SIZE)?;
+    let nested = at + align_up_16(n * SKIN_RECORD_SIZE);
+    let texture = |i: u16| (i != 0xFFFF).then_some(usize::from(i));
+    let bytes4 = |desc: usize| -> Result<Vec<(u32, [u8; 4])>> {
+        let (times, values) = read_track_header(bytes, nested, desc, 4)?;
+        Ok(times.iter().zip(bytes[values..].as_chunks::<4>().0).map(|(&t, &b)| (t, b)).collect())
+    };
+    let signed = |desc| Ok(bytes4(desc)?.into_iter().map(|(t, b)| (t, b.map(|b| b as i8))).collect());
+    (0..n)
+        .map(|i| {
+            let r = at + i * SKIN_RECORD_SIZE;
+            let (times, rows) = read_track_header(bytes, nested, r + 0x40, 2)?;
+            Ok(Skin {
+                mask: texture(u16_at(bytes, r + 0x04)?),
+                kind: u16_at(bytes, r + 0x06)?,
+                ramp: texture(u16_at(bytes, r + 0x0A)?),
+                flags: u16_at(bytes, r + 0x12)?,
+                group: u16_at(bytes, r + 0x14)?,
+                blend: u16_at(bytes, r + 0x16)?,
+                value: read_half_track(bytes, nested, r + 0x28)?,
+                row: times.iter().enumerate().map(|(i, &t)| (t, u16_le(bytes, rows + i * 2))).collect(),
+                colour: bytes4(r + 0x58)?,
+                channels: signed(r + 0x70)?,
+                scale: signed(r + 0x88)?,
+            })
+        })
+        .collect()
+}
+
 /// The first geometry record's mesh spawn tables ([`SpawnTables`]).
 fn read_spawn_tables(bytes: &[u8]) -> Result<SpawnTables> {
     let (count, geometry) = resolve_array(bytes, SLOT_GEOMETRY, HEADER_SIZE, GEOMETRY_RECORD_SIZE)?;
@@ -1645,6 +1735,10 @@ fn read_geometry(
                 u16_at(bytes, r + 0x2C)?,
                 u16_at(bytes, r + 0x2E)?,
             ],
+            skin: match u16_at(bytes, r + 0x1C)? {
+                0xFFFF => None,
+                i => Some(usize::from(i)),
+            },
         });
     }
 
@@ -1666,6 +1760,7 @@ fn read_geometry(
             flags: 0,
             uv_animations: [0xFFFF; 4],
             layer_uv_sets: [0; 4],
+            skin: None,
         });
     }
 
@@ -2122,6 +2217,51 @@ mod tests {
         let model = Model::parse(&buf).unwrap();
         assert_eq!(model.vertices[0].bone_indices[0], 7);
         assert_eq!(model.vertices[0].bone_weights, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_submesh_takes_the_skins_of_its_group() {
+        // A dissolve and a glow of group 0, the same of group 1 with the last one keyed, and one with no mask.
+        let (mut buf, at) = model_with_bones(1, 0x400);
+        write_u32(&mut buf, SLOT_SKINS, 5);
+        write_i64(&mut buf, SLOT_SKINS + 8, (at - HEADER_SIZE) as i64);
+        let nested = at + align_up_16(5 * SKIN_RECORD_SIZE);
+        for (i, (kind, group, mask)) in [(1, 0, 4), (2, 0, 4), (1, 1, 6), (2, 1, 6), (0, 0, 0xFFFF)].into_iter().enumerate() {
+            let r = at + i * SKIN_RECORD_SIZE;
+            write_u16(&mut buf, r + 0x04, mask);
+            write_u16(&mut buf, r + 0x06, kind);
+            write_u16(&mut buf, r + 0x0A, 5);
+            write_u16(&mut buf, r + 0x12, 2);
+            write_u16(&mut buf, r + 0x14, group);
+            write_u16(&mut buf, r + 0x16, 3);
+        }
+        let last = at + 3 * SKIN_RECORD_SIZE;
+        for (track, values) in [(0x28, 0x10), (0x40, 0x20), (0x58, 0x30), (0x70, 0x40), (0x88, 0x50)] {
+            write_u32(&mut buf, last + track, if track == 0x28 { 2 } else { 1 });
+            write_i64(&mut buf, last + track + TRACK_VALUES_PTR, values);
+        }
+        write_u32(&mut buf, nested + 4, 1000);
+        write_u16(&mut buf, nested + 0x12, 0x3C00);
+        write_u16(&mut buf, nested + 0x20, 1);
+        buf[nested + 0x30..][..4].copy_from_slice(&[255, 128, 0, 255]);
+        buf[nested + 0x40..][..4].copy_from_slice(&[0, 0, 1, 0]);
+        buf[nested + 0x50..][..4].copy_from_slice(&[0xFF, 1, 0, 0]);
+
+        let model = Model::parse(&buf).unwrap();
+        assert_eq!(model.skins[3], Skin {
+            mask: Some(6), ramp: Some(5), kind: Skin::GLOW, flags: 2, group: 1, blend: 3,
+            value: vec![(0, 0.0), (1000, 1.0)], row: vec![(0, 1)], colour: vec![(0, [255, 128, 0, 255])],
+            channels: vec![(0, [0, 0, 1, 0])], scale: vec![(0, [-1, 1, 0, 0])],
+        });
+        assert!(model.skins[0].value.is_empty());
+        let submesh = |skin| Submesh {
+            start_index: 0, index_count: 3, start_vertex: 0, vertex_count: 3, material: None, group_id: -1, anatomy_id: 0,
+            field_18: 0xFFFF, geoset_id: 0xFFFF, flags: 0, uv_animations: [0xFFFF; 4], layer_uv_sets: [3; 4], skin,
+        };
+        // One names a skin and takes its whole group; one that names none takes group 0's, less those with no mask.
+        assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(model.submesh_skins(&submesh(None)).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 0);
     }
 
     #[test]
