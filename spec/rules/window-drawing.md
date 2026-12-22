@@ -140,8 +140,11 @@ far they are raised. All three show in the real client `[capture]`:
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.
 - `NewWindowDepth` has values above 1 in 23 places, taken as set.
-- `FUN_140108e80` looks a sprite's name up in one map for all sheets, whole and then from after the first `:`; the sheet
-  has no other part in it `[code]`. What fills the map is not read: Openstar takes the names in it as bare, the last
-  sheet loaded winning. The Primal Matrix's overlays name `ChatLogSprites:sprChatBackground`, and the real client shows
-  `CRB_ChatLogSprites`' dark glass there and not `ChatLogSprites`' opaque teal `[capture]`. In the stock sheets 14 names
-  differ between two sheets.
+- `FUN_140108e80` looks a sprite's name up in one map for all sheets, first whole and only when that finds nothing from
+  after the first `:` `[code]`. What fills the map is not read, so which sheet's sprite a bare name gives is
+  **PROVISIONAL**: Openstar takes the last sheet loaded.
+- One name is not its own sheet's sprite: for `ChatLogSprites:sprChatBackground`, on the Primal Matrix's overlays, the real
+  client shows `CRB_ChatLogSprites`' dark glass and not `ChatLogSprites`' opaque teal `[capture]`. Openstar has it as an
+  exception. The lookup above only gives that if the map's names are bare; 13 names of the stock sheets differ between
+  two sheets, but this is the only one the stock forms and scripts write with the sheet such a map would pass over
+  `[data]`.

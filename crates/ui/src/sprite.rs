@@ -275,13 +275,18 @@ pub fn piece_source(piece: Rect, dst: Rect, stretchy: bool) -> (Rect, Option<Rec
     (src, repeats.then_some(piece))
 }
 
+/// The one name whose own sheet's sprite is not what the client shows: the forms write the first for the dark glass over
+/// the Primal Matrix, and the real client draws the second, the first being an opaque teal. **PROVISIONAL**: an exception
+/// taken from a capture; the rule behind it is in what fills the client's sprite map, which is not read.
+const SHOWN_AS: (&str, &str) = ("chatlogsprites:sprchatbackground", "crb_chatlogsprites:sprchatbackground");
+
 /// All loaded sheets.
 #[derive(Debug, Default)]
 pub struct SpriteLibrary {
     /// Lower-case sheet name → its index in `order`.
     sheets: HashMap<String, usize>,
     /// Each sheet's lower-case sprite name → sprite, in the order the sheets were first loaded; the last one that
-    /// has a name wins ([`get`](Self::get)).
+    /// has a bare name wins ([`get`](Self::get)).
     order: Vec<HashMap<String, Arc<Sprite>>>,
 }
 
@@ -353,18 +358,20 @@ impl SpriteLibrary {
                     }
                 }
                 // FUN_140106740: `Name`, `Cycle` (default 1) and each `<Layer Name>`, a layer naming the
-                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first of its
-                // list that has one winning; names not found are dropped. PROVISIONAL: that list is taken to run
-                // against our load order, as `get` has it: `CRB_ChatLogSprites` and the older `ChatLogSprites` both
-                // name `sprChatTabUnselectedOverlay`, the old one opaque black, which the client's unselected chat
-                // tab is not.
+                // composite itself left out. FUN_140106d70 resolves the names in every sheet, the first
+                // sheet that has one winning; names not found are dropped.
                 "Composite" => {
                     let layers: Vec<String> = node
                         .children()
                         .filter(|c| c.has_tag_name("Layer"))
                         .filter_map(|l| l.attribute("Name"))
                         .filter(|l| !l.is_empty() && *l != name)
-                        .map(str::to_owned)
+                        // PROVISIONAL: a layer is looked up in the composite's own sheet first, then in every sheet.
+                        // `CRB_ChatLogSprites` and the older `ChatLogSprites` both name
+                        // `sprChatTabUnselectedOverlay`; the old one is opaque black, which the client's unselected
+                        // chat tab is not. How the client orders the sheet list FUN_140106d70 walks is not
+                        // confirmed.
+                        .map(|l| if l.contains(':') { l.to_owned() } else { format!("{sheet}:{l}") })
                         .collect();
                     // The composite's own `Cycle` (`+0x38`) is kept, but the draw goes by each layer's: FUN_140106d70
                     // does not carry it into the sprite it builds.
@@ -494,18 +501,28 @@ impl SpriteLibrary {
         n
     }
 
-    /// The sprite `"Sheet:Name"` or `"Name"`. FUN_140108e80 looks the whole string up in one map of all sheets'
-    /// sprites, then the part after the first `:`; the sheet has no other part in it.
+    /// The sprite `"Sheet:Name"`; when there is none, or for a name with no sheet, the part after the first `:` as a
+    /// bare name, as FUN_140108e80 looks a name up (`WindowTemplates.xml` names `Basekit3:btnHolo_Check`, and no
+    /// `Basekit3` sheet exists).
     ///
-    /// **PROVISIONAL** (what fills the map is not read): the names in it are bare, and of two sheets that have a name
-    /// the last one loaded wins. The client's own calls pass bare names; `WindowTemplates.xml` names
-    /// `Basekit3:btnHolo_Check` though there is no `Basekit3` sheet; and where the forms write
-    /// `ChatLogSprites:sprChatBackground`, which that sheet has as an opaque teal, the real client draws the dark glass
-    /// `CRB_ChatLogSprites` has under the name. 14 names of the stock sheets differ between two of them.
+    /// **PROVISIONAL** (what fills the client's map is not read): of the sheets that have a bare name the last one
+    /// loaded wins, and [`SHOWN_AS`] is the one name known to be another sheet's sprite.
     pub fn get(&self, full: &str) -> Option<Arc<Sprite>> {
         let full = full.trim();
-        let key = full.split_once(':').map_or(full, |(_, name)| name).to_ascii_lowercase();
-        self.order.iter().rev().find_map(|m| m.get(&key).cloned())
+        let mut key = full.to_ascii_lowercase();
+        if key == SHOWN_AS.0 && self.sheets.contains_key("crb_chatlogsprites") {
+            key = SHOWN_AS.1.to_owned();
+        }
+        let bare = match key.split_once(':') {
+            Some((sheet, name)) => {
+                if let Some(s) = self.sheets.get(sheet).and_then(|&i| self.order[i].get(name)) {
+                    return Some(s.clone());
+                }
+                name
+            }
+            None => &key,
+        };
+        self.order.iter().rev().find_map(|m| m.get(bare).cloned())
     }
 
     /// The size of `name`'s first frame (an AutoButton's one state); for a composite, its first layer that
@@ -657,29 +674,30 @@ mod tests {
         assert_eq!(&*s.frames[0].texture, "UI/Assets/Textures/UI_Login_Input_BG.tex");
         assert!(lib.get("PreGame:btnHolo_Blue_Med").unwrap().button.is_some());
         assert!(lib.get("btnHolo_Blue_Med").is_some());
-        // The sheet does not matter (FUN_140108e80).
+        // An unknown sheet falls back to the bare name (FUN_140108e80).
         assert!(lib.get("Basekit3:btnHolo_Blue_Med").is_some());
         assert!(lib.get("PreGame:NoSuchSprite").is_none());
     }
 
     #[test]
-    fn of_two_sheets_with_a_name_the_last_one_wins() {
+    fn a_name_s_own_sheet_comes_first_and_then_the_last_that_has_it() {
         let mut lib = SpriteLibrary::new();
         let frame = |texture: &str| {
             format!(r#"<Frame Texture="{texture}" x0="0" x1="4" x2="4" x3="4" x4="4" x5="4" y0="0" y1="4" y2="4" y3="4" y4="4" y5="4"/>"#)
         };
-        let old = format!(
-            r#"<Sprites><Sprite Name="Back">{}</Sprite><Sprite Name="Blue">{}</Sprite></Sprites>"#,
-            frame("old.tex"),
-            frame("blue.tex")
-        );
-        let new = format!(r#"<Sprites><Sprite Name="Back">{}</Sprite></Sprites>"#, frame("new.tex"));
+        let sheet = |texture: &str| {
+            let f = frame(texture);
+            format!(r#"<Sprites><Sprite Name="Back">{f}</Sprite><Sprite Name="sprChatBackground">{f}</Sprite></Sprites>"#)
+        };
+        let (old, new) = (sheet("old.tex"), sheet("new.tex"));
         lib.load_sheet("ChatLogSprites", &old, &ColorTable::default()).unwrap();
         lib.load_sheet("CRB_ChatLogSprites", &new, &ColorTable::default()).unwrap();
         let texture = |name: &str| lib.first_frame(name).unwrap().texture.to_string();
-        assert_eq!(texture("ChatLogSprites:Back"), "new.tex");
+        assert_eq!(texture("ChatLogSprites:Back"), "old.tex");
         assert_eq!(texture("CRB_ChatLogSprites:Back"), "new.tex");
-        assert_eq!(texture("ChatLogSprites:Blue"), "blue.tex", "only the older sheet has it");
+        assert_eq!(texture("Back"), "new.tex");
+        assert_eq!(texture("NoSuchSheet:Back"), "new.tex");
+        assert_eq!(texture("ChatLogSprites:sprChatBackground"), "new.tex", "what the real client shows");
     }
 
     #[test]

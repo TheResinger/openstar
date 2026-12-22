@@ -1190,9 +1190,9 @@ mod tests {
             .unwrap();
         let fill = res.sprites.get("S:Fill").unwrap();
         assert!(fill.frames.is_empty() && !fill.cycle);
-        // The self-reference is dropped when the sheet loads; the missing one when drawn. A layer is the last sheet's
-        // that has the name ("Base", which the sheet loaded before also names).
-        assert_eq!(fill.layers, ["Missing", "Base", "Edge"]);
+        // The self-reference is dropped when the sheet loads; the missing one when drawn. A layer is the composite's
+        // own sheet's first ("Base", which the sheet loaded before also names), else any sheet's ("Edge").
+        assert_eq!(fill.layers, ["S:Missing", "S:Base", "S:Edge"]);
         assert_eq!(res.sprites.cell_size("S:Fill"), Some((10.0, 20.0)));
         assert_eq!(res.sprites.cell_size("Loop"), None);
 
