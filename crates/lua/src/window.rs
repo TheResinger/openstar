@@ -509,6 +509,7 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
         "RequireMetaKeyToMove" => w.require_meta_key_to_move = on,
         "Escapable" => w.escapable = on,
         "NoClip" => w.no_clip = on,
+        "NewWindowDepth" => w.new_window_depth = on,
         "Picture" => w.draw_sprite = on,
         "Border" => w.border = on,
         "UseTemplateBG" => w.template_bg = on,

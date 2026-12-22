@@ -1,0 +1,131 @@
+---
+title: Drawing Windows (sprite pieces, clipping and depth)
+status: derived
+date: 2026-12-22
+client_functions:
+  - FUN_140100010
+  - FUN_1400ff280
+  - FUN_1401039e0
+  - FUN_1400d0a00
+  - FUN_1400cf460
+  - FUN_14010bca0
+---
+
+# Drawing Windows (`WildStar64.exe` Build 16042)
+
+Openstar: `openstar-ui`'s `sprite` and `render`, and `ui.wgsl` in the client.
+
+`DAT_140c65680` is the renderer every function here draws through; it is called by vtable offset (`+0xe8` below).
+
+## 1. A sprite frame's pieces `[code]`
+
+A frame has six x and six y coordinates bounding five columns and five rows of its texture. `FUN_1400ff280` lays one
+axis onto the target: segments 0, 2 and 4 keep their size, in that order, as far as there is room, and 1 and 3 share
+the rest. `FUN_140100010` then draws each piece (row by row) that has a size in the texture. Its last argument leaves
+out the pieces that are in neither the first nor the last row or column.
+
+The frame fields it reads:
+
+| offset | field |
+|-------:|-------|
+| `+0x08`..`+0x1c` | `x0`..`x5` |
+| `+0x20`..`+0x34` | `y0`..`y5` |
+| `+0x38` | stretch the pieces (`Stretchy`, see below) |
+| `+0x39` / `+0x3a` | take the rows / the columns in reverse order (`FlipY` / `FlipX`) |
+| `+0x50` / `+0x54` | rotation at the start and end of the frame, about the target's centre |
+| `+0x58` / `+0x5c` | colours at the start and end |
+| `+0x60` | move between two anchored rects (`+0x70`, `+0xd0`) over the frame |
+
+Openstar does not act on the flips, the rotation or the anchored rects yet (3, 2 and 51 of the 8278 stock frames).
+
+## 2. Stretching and tiling
+
+Each piece goes to the renderer's `+0xe8` as a texture rect, the rect it maps to and the area to draw `[code]`:
+
+- `+0x38` set: the texture piece maps to its place and the area is the place. The piece is scaled. A place with no
+  size is skipped.
+- `+0x38` clear: the piece maps to a rect **of the piece's own size** at the place's top left, and the area is still
+  the whole place. So the piece is drawn unscaled. Where the place is larger the piece repeats, starting at the top
+  left, and the last tile is cut; where it is smaller the piece is cut.
+
+`+0x38` is the frame's `Stretchy`, and a frame without the attribute tiles. The sheets write only `Stretchy="1"` (6901
+of the 7484 frames) or leave it out (583); none has `"0"` `[data]`. Two of those without it in the real client:
+
+- `CRB_Basekit:kitAccent_Scanlines`, an adornment of the `Holo_Background_General` template (30 x 30, middle piece
+  10 x 3 at 9, 10, in a 32 x 32 texture) shows as horizontal lines with a period of exactly 3 pixels down the whole
+  pane `[capture]`. So it is the piece that repeats and not the texture.
+- `BK3:UI_BK3_Holo_InsetDividerStripe` (one 20 x 13 piece) shows as a hatch repeating every 20 pixels across the
+  Welcome window `[capture]`.
+
+**PROVISIONAL**
+
+- The repeating itself happens inside the renderer's `+0xe8`, which is not read. It is concluded from its arguments
+  and the captures above.
+- An `<AutoButton>` never has `Stretchy`, and Openstar stretches its pieces (`FUN_1401054f0`, which builds its
+  frames, is not read for `+0x38`).
+
+## 3. The renderer's state `[code]`
+
+`+0x40` saves the parts of the state a mask names and `+0x48` puts them back. From what follows each save:
+
+| bit | state | set by |
+|----:|-------|--------|
+| 1 | transform | `+0x58` |
+| 2 | clip rect | `+0x60` replaces it, `+0x68` intersects it |
+| 4 | depth | `+0x90(n)` raises it by `n`, `+0x88` starts a new layer |
+| 0x10 | opacity | `+0xb8` |
+
+**PROVISIONAL**: the renderer's functions are not read. That `+0x90` adds to a depth, and that bit 4 is that depth,
+follows from the calls: `FUN_1401039e0` calls `+0x90(1)` between the layers of a composite sprite, and every painter
+between two things that overlap; `FUN_1400d0a00` saves 0x17 around a window that starts with `+0x90`.
+
+## 4. Clipping `[code]`
+
+`FUN_1400d0a00` draws a window. It clips to the window's rect, intersected with its ancestors' clip, or in place of it
+when the window has `NoClip` (flag bit 16) and its second argument is 0. In `FUN_1400cf460` the window's class paint
+and text, and the children with `RelativeToClient` (bit 8), are clipped to the client rect as well. The children of a
+`NoClip` window are clipped to it.
+
+## 5. Depth
+
+What covers what is decided by layer and then by depth, not by the order windows are drawn in alone.
+
+`FUN_1400d0a00` raises the depth by twice the window's `+0x2a0` (`NewControlDepth`), **then** saves the state, draws
+the window and its children, and restores it `[code]`. The parent saves only the clip (mask 2) around each child. So a
+window's own raise stays for the siblings after it, and their raises add up, until the parent restores its state; what
+is raised inside the window is undone. A window that is hidden or fully transparent returns before the raise.
+In between, `FUN_1400cf460` does in this order `[code]`:
+
+1. `+0x88`, a new layer, when the window has no parent or has `NewWindowDepth` (flag bit 27);
+2. the template's border and client frame, at the depth the window starts at;
+3. raise by 1 before each adornment of the first group (`+0x10` below 0), whether or not it then draws;
+4. with `Picture`: raise by 1 if the window has `UseTemplateBG`, then the window sprite;
+5. the other adornments as in 3;
+6. each scroll bar one higher, with the depth restored after it;
+7. raise by 1, then the class's own paint (vtable `+0xe8`);
+8. raise by 1 before each pixie, then the text (vtable `+0x48`);
+9. the children;
+10. the overlay pixies (`+0x150`), in a new layer.
+
+It follows that the contents of a window cover a later sibling, unless that one is raised above them, that a window
+raised less than an earlier sibling still covers it, and that a `NewWindowDepth` window covers later siblings however
+far they are raised. All three show in the real client `[capture]`:
+
+- The Codex's `BG_Frame` comes after the pages and has `NewControlDepth="20"`, and the end caps of the Quest Log's
+  `Divider` (`NoClip`, `NewWindowDepth="1"`, inside the first page) are drawn over it. The Achievements,
+  Challenge Log and Tradeskills dividers have the same sprite and flags.
+- The Contracts window's `MetalFraming` comes after `ContractContainer`, both with `NewControlDepth="2"`, and the
+  arrow tab of the contract in the container (`RewardListOpenBtn`, `NoClip`, `NewControlDepth="1"`) is drawn over it.
+  The tab's own 1 is not enough for that: the `RewardTrack` before it in the contract has `NewControlDepth="15"`,
+  which raises the tab too. The tab also covers that track.
+- The Character window's `WindowDivider` (`NewControlDepth="4"`) and its end caps cover `BGArt_OverallFrame`, the
+  sibling before it, which has `NewControlDepth="10"`.
+
+**PROVISIONAL**
+
+- `+0x2a0` is taken as `NewControlDepth`, and a layer as lying over all layers started before it.
+- Equal depths are drawn in the order they come.
+- Openstar has one group of pixies and draws the second group of adornments with the first. The raises inside the
+  class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
+  they only matter against a window's siblings.
+- `NewWindowDepth` has values above 1 in 23 places, taken as set.
