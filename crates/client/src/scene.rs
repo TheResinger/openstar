@@ -26,6 +26,7 @@ use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::world;
+use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::BonePriorities};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
@@ -39,6 +40,7 @@ use std::time::Instant;
 mod actions;
 mod outline;
 mod particle_pass;
+mod poses;
 mod preview;
 mod ribbon_pass;
 mod sheath;
@@ -3344,6 +3346,11 @@ struct Animator {
     queued: Option<(u16, Option<f32>)>,
     /// The bone priority class of the legs' target, when its sequence does not tell it (a weapon's own run).
     legs_class: Option<u32>,
+    /// The model's poses, and the ones laid over the layers and the actions ([`poses`]).
+    poses: Arc<openstar_vfs::m3::Poses>,
+    pose_layers: poses::PoseLayers,
+    /// How long its shuffles last, s, left then right, if it has both.
+    shuffles: Option<[f32; 2]>,
     /// The model's events, on the sequences' timeline.
     events: Vec<openstar_vfs::m3::ModelEvent>,
     /// Each bone's priority by sequence class, for the classes an action has needed.
@@ -3379,6 +3386,7 @@ struct AnimState {
     queued: Option<(u16, Option<f32>)>,
     legs_class: Option<u32>,
     actions: actions::Actions,
+    pose_layers: poses::PoseLayers,
 }
 
 /// How many sequences blend at once: the client's play function
@@ -3420,6 +3428,8 @@ struct Clip {
     speed: f32,
     /// Its bone priority class, when it is not the one its sequence has as the legs'.
     class: Option<u32>,
+    /// The sequence's M3 flags, which keep some poses off ([`poses`]).
+    flags: u16,
 }
 
 impl Clip {
@@ -3432,6 +3442,7 @@ impl Clip {
             loops,
             speed: 1.0,
             class: None,
+            flags: anim.flags,
         }
     }
 
@@ -3526,6 +3537,9 @@ impl Animator {
             layers: vec![Layer { clip: Clip::new(idle, 0.0, true), since: 0.0, blend_ms: 0.0 }],
             queued: None,
             legs_class: None,
+            poses: model.poses.clone(),
+            pose_layers: Default::default(),
+            shuffles: shuffle_seconds(anims),
             events: model.events.clone(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
@@ -3760,6 +3774,7 @@ impl Animator {
             queued: self.queued,
             legs_class: self.legs_class,
             actions: actions::Actions::default(),
+            pose_layers: Default::default(),
         }
     }
 
@@ -3770,12 +3785,14 @@ impl Animator {
         std::mem::swap(&mut self.queued, &mut state.queued);
         std::mem::swap(&mut self.legs_class, &mut state.legs_class);
         std::mem::swap(&mut self.actions, &mut state.actions);
+        std::mem::swap(&mut self.pose_layers, &mut state.pose_layers);
     }
 
     /// Advance to scene time `now_ms`: drop the layers under one that has
     /// fully faded in, and move on from a lead-in that has played through.
     fn advance(&mut self, now_ms: f32) {
         self.actions.advance(now_ms);
+        self.advance_poses(now_ms);
         if let Some(i) = self.layers.iter().rposition(|l| l.weight(now_ms) >= 1.0) {
             self.layers.drain(..i);
         }
@@ -3823,13 +3840,16 @@ impl Animator {
     /// `world(pose) * inverse(world(rest))` per bone. The layers' local
     /// poses are stacked oldest first, each blended in by its weight, before
     /// the hierarchy (as `FUN_140307280` folds rotations by slerp), and the
-    /// actions mixed in bone by bone ([`Animator::mixed_pose`]).
+    /// actions mixed in bone by bone ([`Animator::mixed_pose`]), with the poses laid over the whole ([`poses`]).
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
         if let Some(locals) = self.mixed_pose(elapsed_ms) {
             return self.skin(&self.compose(&locals));
         }
         let layers = self.layers.iter().map(|l| (l.clip.track_time(elapsed_ms), l.weight(elapsed_ms)));
-        let locals = stacked_pose(&self.bones, layers).expect("an animator always has a layer");
+        let mut locals = stacked_pose(&self.bones, layers).expect("an animator always has a layer");
+        let keeps_off = |(l, share): (&Layer, f32)| if l.clip.flags & KEEPS_LOOK_OFF != 0 { share } else { 0.0 };
+        let held_off: f32 = self.layers.iter().zip(self.shares(elapsed_ms)).map(keeps_off).sum();
+        self.lay_poses(&mut locals, |_| held_off, elapsed_ms);
         self.skin(&self.compose(&locals))
     }
 
@@ -3870,6 +3890,12 @@ impl Animator {
         }
         self.skin(&pose)
     }
+}
+
+/// How long the shuffles in `sequences` last, s, left then right; `None` without both (unit `+0x12e0`).
+fn shuffle_seconds(sequences: &[openstar_vfs::m3::Animation]) -> Option<[f32; 2]> {
+    let of = |id| sequences.iter().find(|a| a.sequence_id == id).map(|a| a.duration_ms() as f32 * 0.001);
+    Some([of(SEQ_SHUFFLE_LEFT)?, of(SEQ_SHUFFLE_RIGHT)?])
 }
 
 /// The centre and half-extents of a model once skinned by `pose` (or at its raw
@@ -5388,7 +5414,7 @@ mod tests {
         assert_eq!((0..MATERIAL_VIEWS).map(material_binding).collect::<Vec<_>>(), [0, 1, 2, 3, 4, 5, 6, 7, 9, 10]);
     }
 
-    fn animator() -> Animator {
+    pub(super) fn animator() -> Animator {
         let bone = Bone {
             id: 0,
             name_hash: 0,
@@ -5422,6 +5448,9 @@ mod tests {
             sequences,
             queued: None,
             legs_class: None,
+            poses: Default::default(),
+            pose_layers: Default::default(),
+            shuffles: None,
             events: Vec::new(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),

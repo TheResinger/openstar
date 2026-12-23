@@ -46,6 +46,8 @@ pub struct Model {
     pub bones: std::sync::Arc<Vec<Bone>>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
+    /// The poses that can be laid over the animations (header slot `0x080`), and the bones they move.
+    pub poses: std::sync::Arc<Poses>,
     /// The events on the animations' shared timeline (header slots `0x280` / `0x290`, see [`ModelEvent`]), by time.
     pub events: Vec<ModelEvent>,
     /// Cameras the model carries (header slot `0x328`): the PreGame camera rigs
@@ -254,6 +256,8 @@ pub struct Bone {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Animation {
     pub sequence_id: u16,
+    /// Bit 0: it loops. Bits 1, 2 and 3 keep the poses of `ModelPose.tbl` type 1, 2 and 3 off the bones it holds
+    /// (`FUN_1402f0c90`).
     pub flags: u16,
     /// How the model stands on sloping ground while it plays (`u16` at 0x04, the client's `groundAlignMode`,
     /// `spec/rules/launch-pads-and-model-poses.md` §3.2): 0 and 1 upright, 2 tilted along its facing, 3 square to the
@@ -284,6 +288,44 @@ impl Animation {
     pub fn duration_ms(&self) -> u32 {
         self.end_ms.saturating_sub(self.start_ms)
     }
+}
+
+/// A pose the model carries (header slot `0x080`, 48-byte records): a short window on the timeline of the bones' pose
+/// tracks ([`PoseBone`]), laid over the sequences playing (`FUN_1402f8960`, `spec/rules/spell-animation.md` §4.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pose {
+    /// `ModelPose.tbl` id.
+    pub id: u16,
+    /// How long (ms) it fades in (`u16` at 0x06).
+    pub blend_ms: u16,
+    pub start_ms: u32,
+    pub end_ms: u32,
+}
+
+/// A model's poses and the bones they move.
+#[derive(Debug, Clone, Default)]
+pub struct Poses {
+    pub list: Vec<Pose>,
+    pub bones: Vec<PoseBone>,
+}
+
+impl Poses {
+    /// Pose `id` (`ModelPose.tbl`), if the model carries it (the client's vtable `+0x1c0`).
+    pub fn get(&self, id: u16) -> Option<&Pose> {
+        self.list.iter().find(|p| p.id == id)
+    }
+}
+
+/// How the poses move one bone: its second set of tracks, each beside the sequences' own (`FUN_140300fd0`). The values
+/// are changes to what the sequences give the bone, in its own frame.
+#[derive(Debug, Clone, Default)]
+pub struct PoseBone {
+    /// Index into [`Model::bones`].
+    pub bone: usize,
+    pub scale: Vec<(u32, [f32; 3])>,
+    pub scale_divisor: Vec<(u32, [f32; 3])>,
+    pub rotation: Vec<(u32, [f32; 4])>,
+    pub translation: Vec<(u32, [f32; 3])>,
 }
 
 /// Something that happens at a moment of the model's animations (a footstep, a swing landing). The record is 8 bytes
@@ -704,6 +746,9 @@ const SLOT_UV1: usize = 9;
 
 // Header slot offsets.
 const SLOT_ANIMATIONS: usize = 0x010;
+/// The poses (see [`Pose`]).
+const SLOT_POSES: usize = 0x080;
+const POSE_RECORD_SIZE: usize = 48;
 /// Animation events and their times (see [`ModelEvent`]).
 const SLOT_EVENTS: usize = 0x280;
 const SLOT_EVENT_TIMES: usize = 0x290;
@@ -762,6 +807,8 @@ const BONE_SCALE_TRACK: usize = 0x10;
 const BONE_SCALE_DIVISOR_TRACK: usize = 0x40;
 const BONE_ROTATION_TRACK: usize = 0x70;
 const BONE_TRANSLATION_TRACK: usize = 0xA0;
+/// Each track's counterpart for the poses is the next descriptor ([`PoseBone`]).
+const BONE_POSE_TRACK: usize = 0x18;
 /// 4×4 bind-pose matrix (16 `f32`, row-major as stored).
 const BONE_BIND: usize = 0xD0;
 /// 4×4 inverse bind-pose matrix (the skinning offset).
@@ -898,6 +945,11 @@ impl Model {
             aabb_max,
             bones: std::sync::Arc::new(bones),
             animations,
+            // Without them the model plays its sequences alone.
+            poses: std::sync::Arc::new(read_poses(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: poses unreadable: {e}");
+                Poses::default()
+            })),
             cameras,
             attachments,
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
@@ -1142,6 +1194,39 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
         });
     }
     Ok(animations)
+}
+
+/// Read the poses (slot `0x080`) and the bones' tracks for them.
+fn read_poses(bytes: &[u8]) -> Result<Poses> {
+    if u32_at(bytes, SLOT_POSES)? == 0 || u32_at(bytes, SLOT_BONES)? == 0 {
+        return Ok(Poses::default());
+    }
+    let (count, records) = resolve_array(bytes, SLOT_POSES, HEADER_SIZE, POSE_RECORD_SIZE)?;
+    let mut poses = Poses::default();
+    for r in (0..count).map(|i| records + i * POSE_RECORD_SIZE) {
+        poses.list.push(Pose {
+            id: u16_at(bytes, r)?,
+            blend_ms: u16_at(bytes, r + 6)?,
+            start_ms: u32_at(bytes, r + 8)?,
+            end_ms: u32_at(bytes, r + 12)?,
+        });
+    }
+    let (count, records) = resolve_array(bytes, SLOT_BONES, HEADER_SIZE, BONE_RECORD_SIZE)?;
+    let nested = records + align_up_16(count * BONE_RECORD_SIZE);
+    for bone in 0..count {
+        let r = records + bone * BONE_RECORD_SIZE + BONE_POSE_TRACK;
+        let tracks = PoseBone {
+            bone,
+            scale: read_half3_track(bytes, nested, r + BONE_SCALE_TRACK)?,
+            scale_divisor: read_half3_track(bytes, nested, r + BONE_SCALE_DIVISOR_TRACK)?,
+            rotation: read_quat_track(bytes, nested, r + BONE_ROTATION_TRACK)?,
+            translation: read_vec3_track(bytes, nested, r + BONE_TRANSLATION_TRACK)?,
+        };
+        if !(tracks.scale.is_empty() && tracks.rotation.is_empty() && tracks.translation.is_empty()) {
+            poses.bones.push(tracks);
+        }
+    }
+    Ok(poses)
 }
 
 /// Read the animation events of kind 0 with their times (slots `0x280` / `0x290`).
@@ -2491,5 +2576,25 @@ mod tests {
         assert!(model.animations[0].loops());
         assert_eq!(model.animations[0].duration_ms(), 1000);
         assert_eq!(model.animations[0].blend_ms, 150);
+        assert!(model.poses.list.is_empty() && model.poses.bones.is_empty());
+
+        // A pose, with its own rotation track on the second bone beside the sequences'.
+        let pose = buf.len();
+        buf.resize(pose + POSE_RECORD_SIZE, 0);
+        write_u32(&mut buf, SLOT_POSES, 1);
+        write_i64(&mut buf, SLOT_POSES + 8, (pose - HEADER_SIZE) as i64);
+        write_u16(&mut buf, pose, 2);
+        write_u16(&mut buf, pose + 6, 150);
+        write_u32(&mut buf, pose + 8, 1000);
+        write_u32(&mut buf, pose + 12, 1033);
+        let track = b1 + BONE_ROTATION_TRACK + BONE_POSE_TRACK;
+        write_u32(&mut buf, track, 2);
+        write_i64(&mut buf, track + TRACK_KEYS_PTR, rot_keys as i64);
+        write_i64(&mut buf, track + TRACK_VALUES_PTR, rot_vals as i64);
+        let model = Model::parse(&buf).expect("model with a pose parses");
+        assert_eq!(model.poses.get(2), Some(&Pose { id: 2, blend_ms: 150, start_ms: 1000, end_ms: 1033 }));
+        assert_eq!(model.poses.get(3), None);
+        assert_eq!(model.poses.bones.len(), 1);
+        assert_eq!((model.poses.bones[0].bone, model.poses.bones[0].rotation.len()), (1, 2));
     }
 }

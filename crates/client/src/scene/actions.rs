@@ -150,7 +150,11 @@ impl ActionLayer {
 /// sequences that draw and sheathe the weapon (6).
 const HAND_CHANNELS: [usize; 2] = [2, 3];
 const SHEATH_CHANNEL: usize = 4;
-const CHANNELS: usize = 5;
+/// The feet stepping round under a turned body (the client's 7), and its bone priority class (`FUN_14046cdc0`): over
+/// the stand, under the actions.
+const SHUFFLE_CHANNEL: usize = 5;
+const SHUFFLE_CLASS: u32 = 14;
+const CHANNELS: usize = 6;
 
 #[derive(Debug, Clone, Default)]
 struct Channel {
@@ -188,6 +192,8 @@ pub(super) struct Actions {
     channels: [Channel; CHANNELS],
     list: Vec<Action>,
     next_id: u32,
+    /// How many sequences the unit's own channel has played, for [`Stance::plays`].
+    pub(super) own_plays: u32,
     pub(super) weapon: Weapon,
 }
 
@@ -234,7 +240,7 @@ impl Actions {
                 weapon.empty(i, now_ms);
             }
         }
-        Actions { weapon, ..Actions::default() }
+        Actions { weapon, own_plays: self.own_plays, ..Actions::default() }
     }
 
     /// Ends what `cast` plays until it is stopped. One still waiting for its time never plays.
@@ -281,6 +287,7 @@ impl Actions {
         let speed = action.speed_of(phase);
         let mut c = Clip::new(&clip.animation, now_ms, phase == Phase::Loop);
         c.speed = speed;
+        self.own_plays += u32::from(action.channel == 0);
         let channel = &mut self.channels[action.channel];
         channel.owner = Some(id);
         channel.layers.push(ActionLayer {
@@ -379,14 +386,17 @@ struct Part<'a> {
     /// By bone; `None` before any action played, when nothing needs them.
     priorities: Option<&'a Vec<i32>>,
     play: u32,
+    /// Its sequence's M3 flags.
+    flags: u16,
     pose: Vec<LocalTransform>,
 }
 
 /// Each bone's transform from the sequences playing (`FUN_1402f02e0`): the ones holding the bone most strongly take
-/// their share of it, and the next ones what those leave.
+/// their share of it, and the next ones what those leave. With each, how much of the bone the sequences that keep the
+/// look poses off hold ([`KEEPS_LOOK_OFF`]).
 ///
 /// **PROVISIONAL**: equals cover as much as the fullest of their channels does.
-fn mix(parts: &[Part], bones: usize) -> Vec<LocalTransform> {
+fn mix(parts: &[Part], bones: usize) -> (Vec<LocalTransform>, Vec<f32>) {
     let mut order: Vec<usize> = (0..parts.len()).collect();
     (0..bones)
         .map(|bone| {
@@ -394,7 +404,7 @@ fn mix(parts: &[Part], bones: usize) -> Vec<LocalTransform> {
             order.sort_by(|&a, &b| {
                 rank(&parts[b]).cmp(&rank(&parts[a])).then(parts[b].share.total_cmp(&parts[a].share))
             });
-            let (mut left, mut total) = (1.0f32, 0.0f32);
+            let (mut left, mut total, mut held_off) = (1.0f32, 0.0f32, 0.0f32);
             let mut out: Option<LocalTransform> = None;
             for run in order.chunk_by(|&a, &b| rank(&parts[a]) == rank(&parts[b])) {
                 let sum: f32 = run.iter().map(|&i| parts[i].share).sum();
@@ -410,13 +420,14 @@ fn mix(parts: &[Part], bones: usize) -> Vec<LocalTransform> {
                     }
                     let next = parts[i].pose[bone];
                     total += w;
+                    held_off += if parts[i].flags & KEEPS_LOOK_OFF != 0 { w } else { 0.0 };
                     out = Some(out.map_or(next, |o| blend_pose(&[o], &[next], w / total)[0]));
                 }
                 left *= 1.0 - cover;
             }
-            out.unwrap_or(parts[0].pose[bone])
+            (out.unwrap_or(parts[0].pose[bone]), held_off)
         })
-        .collect()
+        .unzip()
 }
 
 impl Animator {
@@ -511,7 +522,21 @@ impl Animator {
         });
     }
 
-    /// The local pose with the action channels over the legs', or `None` when they are empty.
+    /// Step the feet round to the right (`Some(true)`) or the left while the model has the sequence, or stop.
+    pub(super) fn shuffle(&mut self, right: Option<bool>, now_ms: f32, table: Option<&BonePriorities>) {
+        let id = right.map(|right| if right { SEQ_SHUFFLE_RIGHT } else { SEQ_SHUFFLE_LEFT });
+        let clip = id.and_then(|id| self.variant(id, 0)).map(|&animation| {
+            ActionClip { animation, class: SHUFFLE_CLASS, flags: 0 }
+        });
+        if let (Some(_), Some(table)) = (clip, table) {
+            self.prioritise([1, 2, SHUFFLE_CLASS], table);
+        }
+        if clip.is_some() || !self.actions.channels[SHUFFLE_CHANNEL].layers.is_empty() {
+            self.actions.channels[SHUFFLE_CHANNEL].show(clip, now_ms);
+        }
+    }
+
+    /// The local pose with the action channels over the legs' and the poses over both, or `None` when they are empty.
     pub(super) fn mixed_pose(&self, now_ms: f32) -> Option<Vec<LocalTransform>> {
         if !self.actions.showing() {
             return None;
@@ -522,7 +547,7 @@ impl Animator {
             let hand = channel > 0 && HAND_CHANNELS.contains(&(channel - 1));
             let wanted = |bone: usize| !hand || priorities.is_none_or(|p| p[bone] != 0);
             let pose = local_pose_of(&self.bones, Some(clip.track_time(now_ms)), wanted);
-            Part { channel, share, priorities, play, pose }
+            Part { channel, share, priorities, play, flags: clip.flags, pose }
         };
         let mut parts = Vec::new();
         for (layer, share) in self.layers.iter().zip(self.shares(now_ms)) {
@@ -540,7 +565,9 @@ impl Animator {
                 left *= 1.0 - w;
             }
         }
-        Some(mix(&parts, self.bones.len()))
+        let (mut locals, held_off) = mix(&parts, self.bones.len());
+        self.lay_poses(&mut locals, |bone| held_off[bone], now_ms);
+        Some(locals)
     }
 }
 
@@ -586,6 +613,9 @@ mod tests {
             sequences,
             queued: None,
             legs_class: None,
+            poses: Default::default(),
+            pose_layers: Default::default(),
+            shuffles: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],
             priorities: HashMap::new(),
             actions: Actions::default(),

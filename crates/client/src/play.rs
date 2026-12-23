@@ -61,7 +61,7 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
-use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
+use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
@@ -294,6 +294,15 @@ fn ready(units: Option<&openstar_lua::Units>, unit: u32, held: bool) -> bool {
     units.and_then(|u| u.get(unit).map(|u| u.in_combat || (held && u.kind == PLAYER))).unwrap_or(false)
 }
 
+/// How `unit` stands, of what the scene says of its figure ([`Scene::unit_stance`]).
+fn stance(units: Option<&openstar_lua::Units>, unit: u32, ready: bool, figure: Stance) -> Stance {
+    let casting = units.is_some_and(|u| {
+        let casting_id = u.get(unit).map_or(0, |unit| unit.casting_id);
+        casting_id != 0 && u.cast(casting_id).is_some()
+    });
+    Stance { ready, casting, ..figure }
+}
+
 /// What decides whether `unit`'s weapon, of `class`, is drawn ([`crate::scene::WeaponUse`]). `offline` is whether it
 /// fights in a world with no server, where units stand with their weapons sheathed, as if registered so (0x0262 stat
 /// 15).
@@ -466,11 +475,14 @@ pub struct WorldSession {
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
-    /// How far the figure's body is turned from its facing toward its move (unit `+0x12c8`, positive to the left).
-    /// Only drawn: the facing the server gets is `yaw`.
-    body_turn: f32,
-    /// Whether the figure was ready to fight on the last frame (`FUN_140482370`): only then does it strafe.
-    ready: bool,
+    /// How far the figure's body is turned from its facing, toward its move or by the turn it holds standing (unit
+    /// `+0x12c8`), and how the figure shows that. Only drawn: the facing the server gets is `yaw`.
+    body_turn: BodyTurn,
+    turn_pose: TurnPose,
+    /// How the figure stood on the last frame: only one ready to fight (`FUN_140482370`) strafes.
+    stance: Stance,
+    /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
+    turn_once: Option<f32>,
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
@@ -764,8 +776,10 @@ impl WorldSession {
             transitions: sequence_transitions(&fs_for_tables),
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
-            body_turn: 0.0,
-            ready: false,
+            body_turn: BodyTurn::default(),
+            turn_pose: TurnPose::default(),
+            turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
+            stance: Stance::default(),
             speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
@@ -1161,7 +1175,8 @@ impl WorldSession {
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
-            scene.set_world_player(self.position, self.yaw + self.body_turn);
+            scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
+            scene.set_world_player_turn(&self.turn_pose);
             scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
@@ -1174,7 +1189,10 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
-                self.entities.set_ready(|unit| fighting || ready(units, unit, scene.unit_ready(unit, player)));
+                self.entities.set_stance(|unit| {
+                    let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
+                    stance(units, unit, ready, scene.unit_stance(unit, player))
+                });
                 self.entities.set_held_in_place(|unit| units.is_some_and(|u| u.cc_hold(unit).no_move));
                 self.entities.set_player_position(self.position);
                 self.entities.tick();
@@ -1199,6 +1217,7 @@ impl WorldSession {
                         death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
+                        turn: p.turn,
                         added: self.highlights.other(p.unit),
                     }
                 });
@@ -1218,7 +1237,9 @@ impl WorldSession {
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
-            self.ready = legs.ready;
+            self.stance = player.map_or(Stance { ready: legs.ready, ..Stance::default() }, |p| {
+                stance(units, p, legs.ready, scene.unit_stance(p, player))
+            });
             let chain = legs.chain(self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
@@ -1603,9 +1624,13 @@ impl WorldSession {
             keys: if mouse_turn != 0 { 0.0 } else { (left - right) as f32 },
             moving,
         };
+        let faced = self.yaw;
         let turned = self.camera.steer(dt, steer, &self.settings.camera);
         if cc.faces_camera(moving, turned) {
             self.yaw = self.camera.facing();
+        }
+        if self.stance.shuffles.is_some() {
+            self.yaw += self.turn_once.take().unwrap_or(0.0);
         }
         let (sy, cy) = self.camera.facing().sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
@@ -1713,12 +1738,23 @@ impl WorldSession {
         // airborne (state 0x40); our mover's brief drops would flicker it.
         self.move_target = target;
         self.move_input = moving;
-        // The body turns toward the move, eased, while the facing stays (`FUN_1405b5070`, unit `+0x12c8`).
-        let (turn, motion) = ground_motion(ahead, side, walking, self.ready && self.can_strafe != Some(false));
-        self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
-        if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) {
-            return Motion::Jump;
+        // The body turns toward the move, eased, while the facing stays, and standing it stays while the facing turns
+        // (`FUN_1405b5070`, unit `+0x12c8`).
+        let strafes = self.stance.ready && self.can_strafe != Some(false);
+        let (turn, motion) = ground_motion(ahead, side, walking, strafes);
+        let motion = if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) { Motion::Jump } else { motion };
+        let held = if moving {
+            self.body_turn.moves(&self.stance);
+            false
+        } else {
+            self.body_turn.stand(self.yaw - faced, dt, motion == Motion::Stand && !dead, true, &self.stance)
+        };
+        if !held {
+            self.body_turn.offset = ease_angle(self.body_turn.offset, turn, dt, BODY_TURN_RATE);
         }
+        let twists = moving && strafes && self.stance.strafe_poses;
+        let diagonal = if twists { locomotion::diagonal_twist(side as f32, ahead as f32) } else { 0.0 };
+        self.turn_pose = TurnPose::of(&self.body_turn, diagonal, if moving { 0x2 } else { 0 }, true);
         motion
     }
 

@@ -221,6 +221,8 @@ pub struct UnitDraw {
     pub held: Option<String>,
     /// What decides whether its weapon is drawn.
     pub weapon: WeaponUse,
+    /// How it shows the turn of its body, which `world` has.
+    pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
 }
@@ -315,6 +317,8 @@ struct UnitPose {
     held_since_ms: f32,
     /// What decides whether its weapon is drawn, as last told.
     weapon: WeaponUse,
+    /// How it shows the turn of its body, as last told.
+    turn: TurnPose,
 }
 
 /// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
@@ -370,6 +374,7 @@ fn new_pose(
         held: None,
         held_since_ms: 0.0,
         weapon: WeaponUse::default(),
+        turn: TurnPose::default(),
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -593,6 +598,15 @@ impl Scene {
         }
     }
 
+    /// How the player's figure shows the turn of its body, which its placement has ([`Scene::set_world_player`]).
+    pub fn set_world_player_turn(&mut self, turn: &TurnPose) {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let bones = self.world.as_ref().and_then(|w| w.bones.as_ref());
+        if let Some(anim) = self.character.as_mut().and_then(|c| c.animator.as_mut()) {
+            anim.turn(turn, now_ms, bones);
+        }
+    }
+
     /// The colour added to the player's figure this frame ([`crate::highlight`]).
     pub fn set_world_player_added(&mut self, added: Vec3) {
         if let Some(w) = &mut self.world {
@@ -692,6 +706,7 @@ impl Scene {
                 pose.state.legs_class = Some(u.legs_class);
                 pose.blend_ms = u.blend_ms;
                 pose.weapon = u.weapon;
+                pose.turn = u.turn;
                 pose.death.clone_from(&u.death);
                 if !u.one_shot.is_empty() {
                     pose.one_shot = Some((u.one_shot.clone(), u.replay));
@@ -720,6 +735,26 @@ impl Scene {
             return self.character.as_ref().and_then(|c| c.animator.as_ref()).is_some_and(|a| a.actions.ready(now_ms));
         }
         self.world.as_ref().and_then(|w| w.poses.get(&unit)).is_some_and(|p| p.state.actions.ready(now_ms))
+    }
+
+    /// What `unit`'s figure or model says of the turn it holds standing; `player` is the shown character. Whether the
+    /// unit is ready or casts is not the scene's to say. A unit not drawn holds none.
+    pub fn unit_stance(&self, unit: u32, player: Option<u32>) -> Stance {
+        let found = if Some(unit) == player {
+            self.character.as_ref().and_then(|c| c.animator.as_ref()).map(|anim| (anim, &anim.actions))
+        } else {
+            self.world.as_ref().and_then(|w| {
+                let pose = w.poses.get(&unit)?;
+                let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+                Some((figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.actions))
+            })
+        };
+        found.map_or(Stance::default(), |(anim, actions)| Stance {
+            plays: actions.own_plays,
+            shuffles: anim.shuffles,
+            strafe_poses: anim.strafe_poses(),
+            ..Stance::default()
+        })
     }
 
     /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`
@@ -1715,6 +1750,7 @@ impl PoseGroup<'_> {
             if let Some(bones) = ctx.bones {
                 anim.tell_weapon(&pose.weapon, elapsed_ms, bones);
             }
+            anim.turn(&pose.turn, elapsed_ms, ctx.bones);
             let dead = !pose.death.is_empty();
             match pose.one_shot.take() {
                 // A unit first drawn dead lies there; one that dies plays it.

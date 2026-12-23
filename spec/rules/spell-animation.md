@@ -24,6 +24,10 @@ client_functions:
   - FUN_14046cdc0
   - FUN_1402eb270
   - FUN_1402f02e0
+  - FUN_1402f0c90
+  - FUN_1402f7320
+  - FUN_1402f8960
+  - FUN_1402f8f70
   - FUN_1402f6c40
   - FUN_1402f6fd0
   - FUN_14030dbb0
@@ -311,6 +315,33 @@ units' figures and (hands and sequences only) creature models; `scene/actions.rs
 sequence plays another weapon's it falls back to (`FallBackID`: a heavy gun's 7192 and 7332 to the two-handed gun's 773
 and 774), but not one that stands, as whether vtable `+0x198` follows the chain was not read; a sequence played through
 fades out over 150 ms, as an emptied action channel does; and the seed is always 0.
+
+### 4.3 Poses laid over the sequences
+
+A pose is a change to the figure that the sequences play under: the look of a turned body, the aim, a lean. `[code]`
+unless marked.
+
+- **The data.** `ModelPose.tbl` names them, with a type (`modelPoseTypeEnum`) and the pose they are measured from. In
+  the M3 they are the 48-byte records of header slot `0x080`: id `u16@0`, blend time `u16@6`, start and end `u32@8`,
+  `u32@0xc`. Each bone has a second set of tracks for them, each 0x18 after the sequences' own: scale `0x28`, its
+  divisor `0x58`, rotation `0x88`, translation `0xb8`.
+- **Playing one** (vtable `+0x258`, `FUN_1402f8960(model, channel, params)`; `+0x260`, `FUN_1402f8f70`, reads the one
+  playing; `+0x1c0`, `FUN_1402f7320`, asks whether the model has one). The parameters: id, seed, speed, offset (ms),
+  weight (`+0x10`), flags (`+0x14`), bone class (`+0x18`). The id already playing only takes the new weight, speed and
+  offset. Another fades in over the ones before it as a sequence does, id 0 clearing the channel over 150 ms. Flag 1:
+  at once, with no fade. Flag 2: over again though it plays. Flag 0x10: it holds the pose and no end is told of it (set
+  too when the speed is 0).
+- **On a bone** (`FUN_1402f0c90`). A pose's part is its fade times its weight, with class 0 on every bone (another class
+  leaves out the bones it gives priority 0). A pose of type 1, 2 or 3 is further scaled by what the sequences whose M3
+  flags (`u16@2`) have bit 2, 4 or 8 leave of the bone: they keep the aim, the look or the lean off. In the human male
+  body 150 `Default_Stand` has flags 3, the ready stances 15 `[data]`.
+- **Applied** (`FUN_140300fd0`, `0x14030202d..0x14030269c`), to what the sequences give the bone: the scale is
+  multiplied by `1 + w (s − 1)` for each pose, `w · t` is added to the local translation, and the rotations are summed
+  by weight (each on the side of the sum so far), normalised, slerped from the identity by the weights' total and
+  applied in the bone's own frame, `local · pose`.
+
+**In Openstar** `scene/poses.rs` plays the channels of the body's turn, 1 and 10 (`locomotion.md` §5.2). The others are
+not built: 2 to 4 the aim, 5 the lean, 6 the pitch, 8 and 9 the claws. Class 0 alone is supported.
 
 ## 5. Effect models on a unit (type 5)
 
