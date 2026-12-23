@@ -55,12 +55,12 @@ fn drain(units: &Units) -> Vec<(&'static str, Vec<EventArg>)> {
     units.drain_ui_events().into_iter().map(|e| (e.name, e.args)).collect()
 }
 
-/// The names of the events that go out once the throttled events' interval has passed.
+/// The names of the events queued now and of those the throttle's timers still give. The clock ends an interval past
+/// the longest of them, so the next request goes out at once.
 fn throttled(units: &Units) -> Vec<&'static str> {
-    units.set_clock(units.clock() + 199);
-    assert_eq!(drain(units), []);
-    units.set_clock(units.clock() + 1);
-    let names = drain(units).into_iter().map(|(name, _)| name).collect();
+    let mut names: Vec<_> = drain(units).into_iter().map(|(name, _)| name).collect();
+    units.set_clock(units.clock() + 1000);
+    names.extend(drain(units).into_iter().map(|(name, _)| name));
     units.set_clock(units.clock() + 1000);
     assert_eq!(drain(units), []);
     names
@@ -88,8 +88,10 @@ fn an_added_item_says_what_and_why() {
     // Reason 15 is loot, which the loot channel tells of too.
     let told = vec![("itemNew", EventArg::ItemInstance(7)), ("nCount", int(5))];
     let loot = ("ChannelUpdate_Loot", vec![int(1), EventArg::Table(told)]);
-    assert_eq!(fired(&units, add(7, POTION, 1, 0, 5, 15)), [("ItemAdded", gained), loot]);
-    // Many items in one interval, one refresh.
+    // The first refresh of an interval goes out at once.
+    let refresh = ("UpdateInventory", vec![]);
+    assert_eq!(fired(&units, add(7, POTION, 1, 0, 5, 15)), [("ItemAdded", gained), loot, refresh]);
+    // Many more items in that interval, one more refresh at its end.
     units.apply(&add(8, POTION, 1, 1, 1, 15));
     // Reason 49 is silent but still refreshes; so is the item a new one replaces.
     drain(&units);
@@ -113,7 +115,7 @@ fn a_stack_count_adds_or_removes_the_difference() {
     assert_eq!(throttled(&units), ["UpdateInventory"]);
     let count = |item_guid, stack_count, reason| AnyMessage::ItemStackCount(ItemStackCount { item_guid, stack_count, reason });
     let more = vec![EventArg::Item(POTION), int(3), int(7), EventArg::ItemInstance(7)];
-    assert_eq!(fired(&units, count(7, 8, 7)), [("ItemAdded", more)]);
+    assert_eq!(fired(&units, count(7, 8, 7)), [("ItemAdded", more), ("UpdateInventory", vec![])]);
     assert_eq!(fired(&units, count(7, 6, 1)), [("ItemRemoved", vec![EventArg::Item(POTION), int(2), int(1)])]);
     assert_eq!(fired(&units, count(7, 5, 24)), [("ItemSentToCrate", vec![EventArg::Item(POTION), int(1), int(24)])]);
     assert_eq!(throttled(&units), ["UpdateInventory"]);
@@ -127,9 +129,10 @@ fn a_removed_item_says_how_many() {
     let units = store();
     units.apply(&add(7, POTION, 1, 0, 5, 49));
     units.apply(&add(8, SWORD, 1, 1, 1, 49));
-    assert_eq!(throttled(&units), ["UpdateInventory"]);
+    assert_eq!(throttled(&units), ["UpdateInventory", "UpdateInventory"]);
     let remove = |item_guid, reason| AnyMessage::ItemRemove(ItemRemove { item_guid, reason });
-    assert_eq!(fired(&units, remove(7, 1)), [("ItemRemoved", vec![EventArg::Item(POTION), int(5), int(1)])]);
+    let removed = ("ItemRemoved", vec![EventArg::Item(POTION), int(5), int(1)]);
+    assert_eq!(fired(&units, remove(7, 1)), [removed, ("UpdateInventory", vec![])]);
     assert_eq!(fired(&units, remove(7, 1)), []);
     assert_eq!(fired(&units, remove(8, 24)), [("ItemSentToCrate", vec![EventArg::Item(SWORD), int(1), int(24)])]);
     assert_eq!(throttled(&units), ["UpdateInventory"]);
@@ -171,13 +174,13 @@ fn moving_items_refreshes_the_bags_and_the_character() {
     let units = store();
     units.apply(&add(7, POTION, 1, 0, 5, 49));
     units.apply(&add(8, SWORD, 1, 1, 1, 49));
-    assert_eq!(throttled(&units), ["UpdateInventory"]);
-    assert_eq!(fired(&units, AnyMessage::ItemMove(ItemMove { item_guid: 7, inventory_id: 0x105 })), []);
+    assert_eq!(throttled(&units), ["UpdateInventory", "UpdateInventory"]);
+    units.apply(&AnyMessage::ItemMove(ItemMove { item_guid: 7, inventory_id: 0x105 }));
     assert_eq!(throttled(&units), ["UpdateInventory", "PersonaUpdateCharacterStats"]);
     let mut swap = ItemSwap::default();
     (swap.placements[0].item_guid, swap.placements[0].inventory_id) = (7, 0x101);
     (swap.placements[1].item_guid, swap.placements[1].inventory_id) = (8, 0x105);
-    assert_eq!(fired(&units, AnyMessage::ItemSwap(swap)), []);
+    units.apply(&AnyMessage::ItemSwap(swap));
     assert_eq!(throttled(&units), ["UpdateInventory", "PersonaUpdateCharacterStats"]);
 }
 
@@ -187,8 +190,9 @@ fn a_supply_satchel_count_refreshes_the_bags() {
     let units = Units::new(Formulas::from_rows([])).with_crafting_tables(CraftingTables { tradeskill, ..Default::default() });
     let gained = EventArg::Table(vec![("itemNew", EventArg::Item(1)), ("nCount", int(4))]);
     let four = AnyMessage::SupplySatchelCount(SupplySatchelCount { material_id: 3, count: 4 });
-    assert_eq!(fired(&units, four), [("ChannelUpdate_Loot", vec![int(1), gained])]);
-    assert_eq!(throttled(&units), ["UpdateInventory"]);
+    let loot = ("ChannelUpdate_Loot", vec![int(1), gained]);
+    assert_eq!(fired(&units, four), [loot, ("UpdateInventory", vec![])]);
+    assert_eq!(throttled(&units), Vec::<&str>::new());
 }
 
 #[test]
@@ -209,15 +213,16 @@ fn the_buyback_list_changes() {
 fn money_changes_are_throttled() {
     let units = store();
     let counter = |r#type, value| AnyMessage::PlayerCounterUpdate(PlayerCounterUpdate { r#type, value, ..Default::default() });
-    for n in 0..10 {
+    assert_eq!(fired(&units, counter(0, 0)), [("PlayerCurrencyChanged", vec![])]);
+    for n in 1..10 {
         assert_eq!(fired(&units, counter(0, n)), []);
     }
     assert_eq!(throttled(&units), ["PlayerCurrencyChanged"]);
     units.apply(&counter(30, 500));
     assert_eq!(throttled(&units), ["MoneyTradeLimitChanged"]);
     let account = AccountCurrencyUpdate { currency_type: 9, total: 69, ..Default::default() };
-    assert_eq!(fired(&units, AnyMessage::AccountCurrencyUpdate(account)), []);
-    assert_eq!(throttled(&units), ["AccountCurrencyChanged"]);
+    assert_eq!(fired(&units, AnyMessage::AccountCurrencyUpdate(account)), [("AccountCurrencyChanged", vec![])]);
+    assert_eq!(throttled(&units), Vec::<&str>::new());
 }
 
 #[test]
@@ -232,8 +237,7 @@ fn a_known_guilds_money_is_a_currency_change() {
     let info = GuildInfo { guild_id: 4, ..Default::default() };
     units.apply(&AnyMessage::GuildJoined(GuildJoined { info, ..Default::default() }));
     drain(&units);
-    assert_eq!(fired(&units, guild(4)), []);
-    assert_eq!(throttled(&units), ["PlayerCurrencyChanged"]);
+    assert_eq!(fired(&units, guild(4)), [("PlayerCurrencyChanged", vec![])]);
 }
 
 #[test]
@@ -244,7 +248,7 @@ fn the_primary_groups_changes_are_throttled() {
     let group = GroupInfo { group_id: 7, max_size: 5, members: vec![member(1), member(2)], leader: who(2), ..Default::default() };
     units.apply(&AnyMessage::GroupJoined(GroupJoined { self_identity: who(1), group }));
     units.set_clock(1000);
-    drain(&units);
+    throttled(&units);
     let mut prime = GroupMemberPrimeLevels { group_id: 7, ..Default::default() };
     (prime.member.realm_id, prime.member.character_id) = (1, 2);
     for m in [
@@ -259,7 +263,7 @@ fn the_primary_groups_changes_are_throttled() {
         }),
     ] {
         let name = m.name();
-        assert_eq!(fired(&units, m), [], "{name}");
+        assert!(units.apply(&m), "{name}");
         assert_eq!(throttled(&units), ["Group_Updated"], "{name}");
     }
     // Another group's.
@@ -272,15 +276,14 @@ fn changed_reward_properties_are_listed_once() {
     let units = store();
     let entry = |property_id, object_id| RewardPropertyEntry { property_id, object_id, ..Default::default() };
     let update = |entries| AnyMessage::RewardProperties(RewardProperties { entries });
-    assert_eq!(fired(&units, update(vec![entry(11, 0), entry(5, 2)])), []);
-    assert_eq!(fired(&units, update(vec![entry(11, 0)])), []);
-    units.set_clock(200);
     let row = |p, o| EventArg::Table(vec![("eRewardProperty", int(p)), ("nObjectId", int(o))]);
-    let args = vec![EventArg::List(vec![row(5, 2), row(11, 0)])];
-    assert_eq!(drain(&units), [("UpdateRewardProperties", args)]);
-    units.apply(&update(vec![entry(1, 0)]));
-    units.set_clock(400);
-    assert_eq!(drain(&units), [("UpdateRewardProperties", vec![EventArg::List(vec![row(1, 0)])])]);
+    let listed = |rows| [("UpdateRewardProperties", vec![EventArg::List(rows)])];
+    // The first change goes out at once; those within its interval go together at its end.
+    assert_eq!(fired(&units, update(vec![entry(11, 0), entry(5, 2)])), listed(vec![row(5, 2), row(11, 0)]));
+    assert_eq!(fired(&units, update(vec![entry(11, 0)])), []);
+    assert_eq!(fired(&units, update(vec![entry(1, 0), entry(11, 0)])), []);
+    units.set_clock(200);
+    assert_eq!(drain(&units), listed(vec![row(1, 0), row(11, 0)]));
 }
 
 fn stat_int(unit_id: u32, stat: u8, value: u32) -> AnyMessage {

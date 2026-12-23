@@ -419,10 +419,16 @@ impl Units {
         }
     }
 
-    /// 0x0061 WorldEntered (`FUN_1403c74d0`): `PlayerEnteredWorld`. **PROVISIONAL**: the `ZoneCompletionUpdated` it
-    /// also fires is left out, as its argument was not read.
+    /// 0x0061 WorldEntered (`FUN_1403c74d0`): `ZoneCompletionUpdated(mapZoneId)` for the map zone the search
+    /// (`FUN_140448be0`, no hint) finds where the player stands, when there is one, then `PlayerEnteredWorld`. The
+    /// host gives the player's position and zone first.
     pub fn entered_world(&self) {
         self.in_world.set(true);
+        let world = self.communicator.borrow().world;
+        if let Some(zone) = self.player().and_then(|_| self.current_map_zone(world, None)) {
+            let id = i64::from(zone.id);
+            self.fire("ZoneCompletionUpdated", vec![EventArg::Int(id)]);
+        }
         self.fire("PlayerEnteredWorld", Vec::new());
     }
 

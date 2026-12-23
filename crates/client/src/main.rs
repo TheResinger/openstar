@@ -812,10 +812,6 @@ impl App {
                     self.lua.fire("NetworkStatus", network_status_text(&s));
                 }
                 self.login.push_log(format!("status: {s:?}"));
-                // FUN_140538fd0 loads the in-game addons once the player is in the world.
-                if s == Status::InWorld && self.lua.screen() != Screen::InGame {
-                    self.start_ingame_ui();
-                }
                 // A login tried again takes a new store: have one ready.
                 if matches!(s, Status::Failed(_)) {
                     self.tables_load.prepare();
@@ -870,6 +866,14 @@ impl App {
                 }
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
+                // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` ->
+                // `FUN_140538fd0`), before the player's unit is known: an addon that finds no player as its
+                // document becomes ready waits for `CharacterCreated`. A later 0x00AD keeps the UI.
+                if self.lua.screen() != Screen::InGame {
+                    self.start_ingame_ui();
+                    // With nothing queued, this runs the documents' ready callbacks.
+                    self.lua.fire_unit_events();
+                }
             }
             // In-world traffic: taken by the world session above.
             NetEvent::PlayerUnit(_)

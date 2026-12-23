@@ -119,9 +119,7 @@ fn each_event_goes_to_the_environments_the_client_fires_it_in() {
     // A balance that did not change fires nothing.
     let update = AnyMessage::AccountCurrencyUpdate(AccountCurrencyUpdate { currency_type: 9, total: 69, ..Default::default() });
     assert!(units.apply(&update));
-    // Throttled: it goes out after its interval.
-    assert_eq!(take(), pair("", ""));
-    units.set_clock(units.clock() + 200);
+    // Throttled: the first goes out at once.
     assert_eq!(take(), pair("AccountCurrencyChanged", "AccountCurrencyChanged"));
     assert_eq!(eval(&store, "return S.GetBalance(9):GetAmount()"), "Integer(69)");
     assert!(units.apply(&update));

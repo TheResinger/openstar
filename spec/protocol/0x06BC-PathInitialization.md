@@ -20,6 +20,9 @@ date: 2026-11-18
 | 2 | 4 | bits | `unlocked_path_mask` | Unlocked path bitmask (`FUN_14006be30(..., 4)`, bit `n` = path `n`, `+0x14` -> `mgr+0x0C`) `[code]` |
 | 3 | 32 | f32 | `last_change_offset_days` | Offset of last path change from the current wall clock, in days (`+0x18`, `FUN_14006c1c0` -> `mgr+0x30`) `[code]` |
 
+The dispatcher's case (`0x1403ecc9b`) runs only with a player unit: it calls `FUN_1404927d0` and then fires Apollo
+`SetPlayerPath` (no arguments, `0x1403eccc3`) `[code]`.
+
 The path indexes registered with the client Lua are 0 Soldier,
 1 Settler, 2 Scientist, and 3 Explorer (registration sequence
 `0x140679fd6–0x14067a0fa`) `[code]`.

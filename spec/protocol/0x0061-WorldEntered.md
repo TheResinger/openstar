@@ -30,7 +30,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 - Sets load bit `0x20` at `world + 0x7B48`, and also sets bit `0x40` when no entry cinematic is pending (`world + 0x7198` has `+0x24 == 0`, `+0x1C == 0`, and `+0x1F0 == 0`); otherwise the cinematic manager `FUN_1405cc090` sets `0x40` when finished (running while flags equal `0x3F`) `[code]`.
 - `GameLib.IsCharacterLoaded()` tests `*(uint *)(world + 0x7B48) == 0x7F`; the world tick `FUN_1403e85d0` runs its full in-world branch only at `0x7F` `[code]`.
-- Fires Apollo event `PlayerEnteredWorld`, and `ZoneCompletionUpdated` when the zone-completion object exists (reading `world + 0x78` local player, so send after [0x019B](0x019B-AssignLocalPlayer.md)) `[code]`.
+- Fires Apollo event `PlayerEnteredWorld`, and before it `ZoneCompletionUpdated(mapZoneId)` when the map-zone manager (`DAT_140c658f8`) finds a zone (`FUN_140448be0`, [map-zones.md](../rules/map-zones.md) §3) for the world, `world + 0x7150` and the position of the player (`world + 0x78`, so send after [0x019B](0x019B-AssignLocalPlayer.md)) `[code]`.
 - If `world + 0x6430` or `world + 0x6434` ([0x00F1 WorldSettings](0x00F1-WorldSettings.md) flags bits `3` / `2`) is set, starts the timer at `world + 0x6438` `[code]`.
 - Messages gated on bit `0x20`: `0x0174` (spec change); messages gated on `0x7F`: `0x03B7` (presence) `[code]`.
 

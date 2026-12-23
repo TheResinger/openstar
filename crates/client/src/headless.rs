@@ -252,8 +252,6 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.zones = fs.clone().map(crate::world::ZoneProbe::new);
-    session.wait_in_world()?;
-    info.loaded.set(true);
 
     // The console variables and their settings files: `Machine.ini` and `User.ini` first, then the Options
     // screen's environment, which the client builds once at startup (FUN_140042520) and whose documents are ready
@@ -280,7 +278,21 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     };
     settings.follow(&cvars, &info.save_identity());
     cvars.borrow_mut().take_changed();
-    let mut ui = ui_parts.and_then(|(fs, res, options)| load_ingame_ui(fs, units, info, res, Rc::clone(&cvars), options));
+    session.cvars = Rc::clone(&cvars);
+    // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` -> `FUN_140538fd0`),
+    // before the player's unit is known, and the documents' ready callbacks run then: an addon that finds no player
+    // waits for `CharacterCreated`.
+    let mut ui_parts = ui_parts;
+    let mut ui = None;
+    session.wait_in_world(&mut || {
+        let Some((fs, res, options)) = ui_parts.take() else { return };
+        ui = load_ingame_ui(fs, Rc::clone(&units), Rc::clone(&info), res, Rc::clone(&cvars), options);
+        if let Some(ui) = &ui {
+            // With nothing queued, this runs the documents' ready callbacks.
+            ui.runtime.fire_unit_events();
+        }
+    })?;
+    info.loaded.set(true);
     if let Some(ui) = &ui {
         ui.print_report(false);
     }
@@ -289,7 +301,6 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if opts.interactive {
         println!("type `help` for commands");
     }
-    session.cvars = Rc::clone(&cvars);
     let result = session.run(opts.commands, stdin, &mut ui);
     // Leaving the world closes the in-game UI, whose addons save their data (FUN_140539640).
     if let Some(ui) = &ui {
@@ -415,8 +426,8 @@ impl Session {
         }
     }
 
-    /// Pump events until `ServerPlayerEnteredWorld`.
-    fn wait_in_world(&mut self) -> anyhow::Result<()> {
+    /// Pump events until `ServerPlayerEnteredWorld`; `load_ui` is called once the first 0x00AD is taken.
+    fn wait_in_world(&mut self, load_ui: &mut dyn FnMut()) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if Instant::now() >= deadline {
@@ -424,9 +435,7 @@ impl Session {
             }
             match self.net.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(NetEvent::Status(Status::InWorld)) => {
-                    // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
-                    self.units.communicator_world_ready();
-                    self.units.entered_world();
+                    self.entered_world();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -435,7 +444,13 @@ impl Session {
                     );
                     return Ok(());
                 }
-                Ok(ev) => self.on_event(ev)?,
+                Ok(ev) => {
+                    let world = matches!(ev, NetEvent::ChangeWorld(_));
+                    self.on_event(ev)?;
+                    if world {
+                        load_ui();
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     anyhow::bail!("connection ended before entering the world")
@@ -444,14 +459,22 @@ impl Session {
         }
     }
 
+    /// 0x0061: the player's position and zone, which `ZoneCompletionUpdated` is found from, then the world events.
+    fn entered_world(&mut self) {
+        self.units.set_player_position(self.position);
+        if let Some(zones) = &mut self.zones {
+            self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
+        }
+        // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
+        self.units.communicator_world_ready();
+        self.units.entered_world();
+    }
+
     fn on_event(&mut self, ev: NetEvent) -> anyhow::Result<()> {
         match ev {
             NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
-            NetEvent::Status(Status::InWorld) => {
-                // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
-                self.units.communicator_world_ready();
-                self.units.entered_world();
-            }
+            // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
+            NetEvent::Status(Status::InWorld) => self.entered_world(),
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
