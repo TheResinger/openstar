@@ -16,6 +16,14 @@ const GRADIENT_DESCRIPTOR: usize = 0x1D8;
 const SKY_GRADIENT_DESCRIPTOR: usize = 0x140;
 pub(super) const GRADIENT_VALUE_SIZE: usize = 16 + 16 * FOG_BANDS;
 
+/// Header offset of the first of the liquids' colour tracks (`LiquidColor0..7`), one after the other: a record is the
+/// colour of the fog in the liquid and what it dims by, both RGBA (`FUN_1407d13d0`).
+const LIQUID_DESCRIPTOR: usize = 0x3E0;
+const LIQUID_DESCRIPTOR_SIZE: usize = 0x18;
+const LIQUID_VALUE_SIZE: usize = 32;
+/// Liquids a sky colours, by `WorldWaterFog.skyColorIndex`.
+pub const LIQUIDS: usize = 8;
+
 /// Rings of the client's dome mesh, the two poles among them.
 pub const FOG_BANDS: usize = 16;
 
@@ -34,6 +42,7 @@ pub struct FogTracks {
     pub horizon: FloatTrack,
     pub gradient: FloatTrack,
     pub sky_gradient: FloatTrack,
+    pub liquids: [FloatTrack; LIQUIDS],
 }
 
 /// A dome's bands at one time of day.
@@ -59,6 +68,16 @@ impl Gradient {
     }
 }
 
+/// How a sky colours one kind of liquid (`spec/rules/water.md` §6). Where none of the skies in effect says, it is all 0:
+/// the client has no default for it (`FUN_1407c4fc0`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Liquid {
+    /// The colour of the fog in it.
+    pub colour: [f32; 4],
+    /// What that, and what is seen through the liquid, is multiplied by with depth: 1 leaves it.
+    pub dim: [f32; 4],
+}
+
 /// A sky's fog at one time of day.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkyFog {
@@ -74,6 +93,7 @@ pub struct SkyFog {
     /// The third lighting block's SH: the fog's light.
     pub sh: ShRgb,
     pub gradient: Gradient,
+    pub liquids: [Liquid; LIQUIDS],
 }
 
 impl Default for SkyFog {
@@ -89,6 +109,7 @@ impl Default for SkyFog {
             horizon: [0.5; 4],
             sh: [[0.0; 3]; SH_COEFFICIENTS],
             gradient: Gradient::default(),
+            liquids: [Liquid::default(); LIQUIDS],
         }
     }
 }
@@ -96,11 +117,16 @@ impl Default for SkyFog {
 impl FogTracks {
     pub(super) fn read(bytes: &[u8]) -> Result<FogTracks> {
         let track = |at, size| read_float_track(bytes, HEADER_SIZE, at, size);
+        let mut liquids = <[FloatTrack; LIQUIDS]>::default();
+        for (i, liquid) in liquids.iter_mut().enumerate() {
+            *liquid = track(LIQUID_DESCRIPTOR + i * LIQUID_DESCRIPTOR_SIZE, LIQUID_VALUE_SIZE)?;
+        }
         Ok(FogTracks {
             distance: track(DISTANCE_DESCRIPTOR, DISTANCE_VALUE_SIZE)?,
             horizon: track(HORIZON_DESCRIPTOR, HORIZON_VALUE_SIZE)?,
             gradient: track(GRADIENT_DESCRIPTOR, GRADIENT_VALUE_SIZE)?,
             sky_gradient: track(SKY_GRADIENT_DESCRIPTOR, GRADIENT_VALUE_SIZE)?,
+            liquids,
         })
     }
 }
@@ -176,6 +202,17 @@ mod tests {
         buf.extend(keys.iter().flat_map(|k| k.to_le_bytes()));
         buf.extend(values.iter().flat_map(|v| v.to_le_bytes()));
         Sky::parse(&buf).expect("parses")
+    }
+
+    #[test]
+    fn a_sky_colours_its_liquids() {
+        let last = LIQUID_DESCRIPTOR + 7 * LIQUID_DESCRIPTOR_SIZE;
+        let sky = sky_with(last, &[0, 100], &[0.0, 0.2, 0.4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.4, 0.4, 1.0, 0.5, 0.0, 1.0, 1.0]);
+        let fog = sky.fog(50);
+        assert_eq!(fog.liquids[6], Liquid::default());
+        let (colour, dim) = (fog.liquids[7].colour, fog.liquids[7].dim);
+        assert!((colour[0] - 0.5).abs() < 1e-6 && (colour[1] - 0.3).abs() < 1e-6, "{colour:?}");
+        assert!((dim[0] - 0.75).abs() < 1e-6 && (dim[1] - 0.5).abs() < 1e-6, "{dim:?}");
     }
 
     #[test]

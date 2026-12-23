@@ -1592,7 +1592,7 @@ impl WorldSession {
                     let _s = crate::frame_profile::span("stream: collision tile");
                     self.collision.add_tile(tile.id, &tile.area);
                     self.areas.insert(tile.id, tile.area.clone());
-                    self.tiles.push_back(tile);
+                    self.tiles.push_back(*tile);
                 }
                 // Small enough to go in as it comes.
                 Loaded::Far(tile) => {

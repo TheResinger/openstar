@@ -96,6 +96,7 @@ defaults.
 | bloom and grade | `+0x2F8` | |
 | the colour correction | `+0x4B0` a string (`FUN_1407d5eb0`) | `+0x110`; [post-process.md](post-process.md) §4 |
 | the clouds' opacity | `+0x328` | |
+| each of the eight liquids' colours | `+0x3E0 + 0x18 i` (`FUN_1407d5e70`) | no default: 0 where no sky has one; [water.md](water.md) §6 |
 
 The winds and the clouds go by the sky's plain weight (`+0x5C`: its raw weight in each group × the group's share, whoever
 else has any; [clutter.md](clutter.md) §6, [clouds.md](clouds.md) §2).

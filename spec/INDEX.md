@@ -93,6 +93,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/unit-highlight.md`](rules/unit-highlight.md) | The unit under the mouse: the selection model, the outline switch and the models' highlight colours | `partial` | 102 | 17 |  |  |
 | [`rules/fog.md`](rules/fog.md) | The world's fog, and the land past the view distance | `derived` | 173 | 4 | WorldWaterFog.tbl |  |
 | [`rules/post-process.md`](rules/post-process.md) | Post Processing (bloom, grade, colour correction, gamma, FXAA) | `derived` | 166 | 15 |  |  |
+| [`rules/water.md`](rules/water.md) | Water: its sheets in the map, its layers, the passes that draw it, its shore, and the fog in it | `derived` | 232 | 24 | WorldWaterFog.tbl, WorldWaterLayer.tbl, WorldWaterType.tbl |  |
 | [`rules/weather.md`](rules/weather.md) | Weather: the sky files' particulate models | `derived` | 49 | 3 |  |  |
 | [`rules/clouds.md`](rules/clouds.md) | Clouds: the drifting cloud models, how they are shaded, and the shadows they cast | `derived` | 122 | 12 | SkyCloudSet.tbl, SkyTrackCloudSet.tbl |  |
 | [`rules/window-fade.md`](rules/window-fade.md) | Window Opacity Fades and the Auto-Fade Styles | `derived` | 102 | 15 |  |  |

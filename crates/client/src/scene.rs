@@ -51,6 +51,7 @@ mod sheath;
 mod skies;
 mod telegraphs;
 mod upload;
+mod water_pass;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
@@ -59,6 +60,7 @@ pub use ribbon_pass::{FxDraw, RibbonDraw};
 pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
+pub use water_pass::SceneTargets;
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
@@ -1286,6 +1288,8 @@ pub struct Scene {
     outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
     outline_pass: Option<outline::OutlinePass>,
     particle_draws: Vec<FxDraw>,
+    /// The world's water and what draws it (`scene/water_pass.rs`).
+    water_pass: Option<water_pass::WaterPass>,
     /// The full screen effects over the world (`scene/screen_pass.rs`).
     screen_pass: Option<screen_pass::ScreenPass>,
     /// The UI's costume windows (`scene/preview.rs`).
@@ -1922,6 +1926,7 @@ impl Scene {
             outline: None,
             outline_pass: None,
             particle_draws: Vec::new(),
+            water_pass: None,
             screen_pass: None,
             previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
@@ -2276,6 +2281,7 @@ impl Scene {
             self.clutter_pass.free_retired(&self.device, &self.allocator);
             w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
+            self.update_water();
             self.updated_ms = elapsed_ms;
             return;
         }
@@ -2379,7 +2385,8 @@ impl Scene {
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats). With telegraphs to draw, the frame is
-    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`].
+    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`]. With water in
+    /// view [`Scene::draw_water`] goes before [`Part::Blended`], which the last of those leaves out.
     /// `mark` labels the GPU time since the last mark (the frame profile's `gpu sky`, `gpu opaque`, ...).
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part, mark: &dyn Fn(&'static str)) {
         let device = &self.device;
@@ -2400,7 +2407,7 @@ impl Scene {
             set_viewport(device, cb, extent);
 
             // Sky first (unlit, no depth).
-            if part != Part::Rest {
+            if matches!(part, Part::All | Part::Ground | Part::Solid) {
                 self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
                 mark("gpu sky");
             }
@@ -2420,8 +2427,7 @@ impl Scene {
             // translucent surfaces land over all the opaque ones.
             for blend in Blend::DRAW_ORDER {
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
-                    let ground = blend == Blend::Opaque && frame.ground.contains(&item);
-                    if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
+                    if !part.has(blend == Blend::Opaque, frame.ground.contains(&item)) {
                         continue;
                     }
                     let submeshes = frame.submeshes.iter().find(|d| d.item == item);
@@ -2430,7 +2436,7 @@ impl Scene {
                         cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes, None,
                     );
                 }
-                if blend == Blend::Opaque && part != Part::Ground {
+                if blend == Blend::Opaque && part.has_clutter() {
                     mark("gpu opaque");
                     self.draw_clutter(cb, frame, view_proj);
                     self.bind_lighting(cb, frame);
@@ -2811,8 +2817,34 @@ pub enum Part {
     All,
     /// The sky and the opaque terrain and props, which telegraphs lie on.
     Ground,
-    /// The opaque units, then everything translucent.
+    /// The opaque units, the clutter, then everything translucent.
     Rest,
+    /// The sky, everything opaque and the clutter, which the water lies over.
+    Solid,
+    /// The opaque units and the clutter.
+    Units,
+    /// Everything translucent, over the water.
+    Blended,
+}
+
+impl Part {
+    /// Whether it has the opaque draws, or the others, of an item that is `ground` (terrain or a prop) or not.
+    fn has(self, opaque: bool, ground: bool) -> bool {
+        match self {
+            Part::All => true,
+            Part::Ground => opaque && ground,
+            Part::Rest => !(opaque && ground),
+            Part::Solid => opaque,
+            Part::Units => opaque && !ground,
+            Part::Blended => !opaque,
+        }
+    }
+
+    /// Whether the ground's clutter goes over what it has of the opaque: once a frame, before the water, which shows
+    /// it through as it does the ground (`spec/rules/water.md` §8).
+    fn has_clutter(self) -> bool {
+        matches!(self, Part::All | Part::Rest | Part::Solid | Part::Units)
+    }
 }
 
 /// How an item with render states is drawn: a spell effect model's mesh ([`Frame::submeshes`]).
@@ -2997,6 +3029,7 @@ impl Drop for Scene {
             self.telegraph_pass = None;
             self.particle_pass = None;
             self.outline_pass = None;
+            self.water_pass = None;
             self.screen_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
@@ -5638,6 +5671,22 @@ pub(crate) fn texture_barrier(
 mod tests {
     use super::*;
     use openstar_vfs::m3::Animation;
+
+    #[test]
+    fn a_frames_parts_draw_everything_once() {
+        let splits: [&[Part]; 4] = [
+            &[Part::All],
+            &[Part::Ground, Part::Rest],
+            &[Part::Solid, Part::Blended],
+            &[Part::Ground, Part::Units, Part::Blended],
+        ];
+        for parts in splits {
+            assert_eq!(parts.iter().filter(|p| p.has_clutter()).count(), 1, "{parts:?}");
+            for (opaque, ground) in [(true, true), (true, false), (false, true), (false, false)] {
+                assert_eq!(parts.iter().filter(|p| p.has(opaque, ground)).count(), 1, "{parts:?} {opaque} {ground}");
+            }
+        }
+    }
 
     #[test]
     fn path_cache_makes_each_texture_once() {

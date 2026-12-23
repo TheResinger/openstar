@@ -3,7 +3,7 @@
 //! and the others make up for it.
 
 use super::clouds::{CloudLight, RAMP_COLOURS};
-use super::fog::{Gradient, SkyFog, FOG_BANDS};
+use super::fog::{Gradient, Liquid, SkyFog, FOG_BANDS};
 use super::*;
 
 /// The groups of weights: the terrain's skies, and two that override them, the last over all.
@@ -101,6 +101,13 @@ pub fn blend(skies: &[(&Sky, Weights)], over: [f32; GROUPS - 1], time: u32) -> B
     let (tinted, untinted) = part(&|s| !s.fog.horizon.keys.is_empty());
     let horizon = sum::<4>(&tinted, |i| at(&skies[i].0.fog.horizon, time));
 
+    // Each liquid is a property of its own (`0x1407c7390`, which skies set it `FUN_1407d5e70`); there is no default.
+    let liquids = std::array::from_fn(|liquid| {
+        let (shares, _) = part(&|s| !s.fog.liquids[liquid].keys.is_empty());
+        let v = sum::<8>(&shares, |i| at(&skies[i].0.fog.liquids[liquid], time));
+        Liquid { colour: std::array::from_fn(|i| v[i]), dim: std::array::from_fn(|i| v[4 + i]) }
+    });
+
     let (shown, whole) = part(&|s| !s.clouds.opacity.keys.is_empty());
     let [opacity] = sum::<1>(&shown, |i| at(&skies[i].0.clouds.opacity, time));
     let bands = Gradient::from_record(&ramp).bands;
@@ -121,6 +128,7 @@ pub fn blend(skies: &[(&Sky, Weights)], over: [f32; GROUPS - 1], time: u32) -> B
             horizon: std::array::from_fn(|i| horizon[i] + default.horizon[i] * untinted),
             sh: fog_sh,
             gradient: Gradient::from_record(&fog_bands),
+            liquids,
         },
         dome: Gradient::from_record(&dome),
         clouds: CloudLight {
@@ -229,6 +237,29 @@ mod tests {
         assert_eq!((b.fog.start, b.fog.end, b.fog.cloud_fog, b.fog.sky_fog), (50.0, 400.0, 0.5, 0.5));
         // Only one of them has a gradient, which is whole.
         assert_eq!((b.fog.gradient.bands[0], b.fog.gradient.up), ([1.0; 4], [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn each_liquid_is_coloured_by_the_skies_that_colour_it() {
+        let (mut lake, mut river, mut dead) = (sky(), sky(), sky());
+        lake.fog.liquids[1] = track(&[0.2, 0.4, 0.6, 1.0, 0.5, 0.5, 0.5, 1.0]);
+        lake.fog.liquids[2] = track(&[1.0; 8]);
+        river.fog.liquids[1] = track(&[0.6, 0.0, 0.2, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        dead.fog.liquids[2] = FloatTrack { keys: vec![0, 100], values: [[0.0; 8], [0.5; 8]].concat(), width: 8 };
+        // Across a cell's border both colour the first, the lake's sky alone the second, and none the third.
+        let border = [(&lake, [0.75, 0.0, 0.0]), (&river, [0.25, 0.0, 0.0])];
+        let liquids = blend(&border, [0.0; 2], 0).fog.liquids;
+        near(liquids[1].colour[0], 0.3);
+        near(liquids[1].dim[0], 0.625);
+        assert_eq!(liquids[2], Liquid { colour: [1.0; 4], dim: [1.0; 4] });
+        assert_eq!(liquids[3], Liquid::default());
+        // The dead's sky goes over the one it colours, by how far it is in and by its own clock.
+        let over = [(&lake, [1.0, 0.0, 0.0]), (&dead, [0.0, 0.0, 1.0])];
+        let at = |share, time| blend(&over, [0.0, share], time).fog.liquids;
+        assert_eq!(at(1.0, 0)[1], lake.fog(0).liquids[1]);
+        near(at(0.5, 0)[2].colour[0], 0.5);
+        near(at(0.5, 100)[2].colour[0], 0.75);
+        near(at(1.0, 50)[2].dim[0], 0.25);
     }
 
     #[test]

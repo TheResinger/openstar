@@ -797,6 +797,18 @@ the view distance. We work it out in the shaders as each pixel is shaded:
   the sky's meshes.
 - The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
+### Water
+
+`spec/rules/water.md` has the client's: the sheets in the map's cells, their scrolling layers, the G-buffer they are drawn
+into and the shore. `scene/water_pass.rs` draws it between the opaque scene, with the sky and the clutter, and the
+translucent one (`Part::Solid` and `Part::Blended`):
+
+- that scene's colour and its depth in metres are copied, which the surface reads for what shows through it, for its
+  depth and for the mirror image of the screen;
+- `water.wgsl`, put after `scene.wgsl` for its light and fog, does the client's water, light and fog passes in one, with
+  a block, sets 0 and 1 and push constants of its own;
+- with the eye under water the scene is copied again and the water's fog laid over it.
+
 ### Ground clutter
 
 `spec/rules/clutter.md` has how the client strews grass and stones over the cells near the camera, draws them into its

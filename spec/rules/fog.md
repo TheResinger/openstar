@@ -150,13 +150,12 @@ the ring hangs is not read `[unproven]`.
 
 ## 6. Under and behind water
 
-Not built in Openstar, which draws no water. `FogPS` has variants (80 in all) that start or stop the air's fog at the
-water's surface and give the way through the water a fog of its own (`FUN_140261650`): its colour and its range from
-two small tables (t4, t5), twelve kinds of water across and two rows down: the first row's adds colour, the second's
-only dims. That range is `exp2(distance × x)`, linear in the distance where the air's is squared.
-`WorldWaterFog.tbl`'s row of the water the eye is in fills `+0x2C0` / `+0x2C4` (seen from above) and `+0x2C8` /
-`+0x2CC` (from under water) for the shaders of §4, which `FUN_140262750` turns into `−2 / (start + end)` and its scale.
-How the tables t4 and t5 are filled is not read `[unproven]`.
+`spec/rules/water.md` §6 has it. `FogPS` has variants (80 in all) that start or stop the air's fog at the water's surface and
+give the way through the water a fog of its own (`FUN_140261650`): its colour and its range from two small tables (t4, t5),
+twelve kinds of water across and two rows down: the first row's adds colour, the second's only dims. That range is
+`exp2(distance × x)`, linear in the distance where the air's is squared. `WorldWaterFog.tbl`'s row of the water the eye is in
+fills `+0x2C0` / `+0x2C4` (seen from above) and `+0x2C8` / `+0x2CC` (from under water) for the shaders of §4, which
+`FUN_140262750` turns into `−2 / (start + end)` and its scale.
 
 ## 7. In Openstar
 

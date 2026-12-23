@@ -819,6 +819,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            water: Vec::new(),
         }
     }
 

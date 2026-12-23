@@ -132,7 +132,6 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** Voices, reverb and underwater ambience.
 - **World detail:**
-  - water;
   - terrain normal maps;
   - wind on the weather's particles;
   - swimming;
