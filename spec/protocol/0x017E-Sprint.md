@@ -28,6 +28,8 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 
 - Start (`FUN_1403980a0`, world `+0x6820` clear): in combat (unit `+0x2ac`), or in state 3 or 8 of `world + 0x7258`, the spell is `GameFormula` 415's; out of combat it is `GameFormula` 1227's and only when `player.moveSpeed` is 1, else nothing is sent. The row's `dataint0..3` are picked by `FUN_1403982a0`. The spell is looked up for the player (`FUN_1403acd90`) and checked (`FUN_1403986f0`): on result 0 the client starts it locally (`FUN_14046afc0`), on `0x13d` it does not, on any other result nothing is sent. Then `0x017E{1}` and `+0x6820 = 1` `[code]`.
 - Stop (`FUN_1403981c0`): if the player's unit has a cast (`FUN_140561c30` of unit `+0x1600`, or the vehicle's) whose spell is either sprint spell, that cast is cancelled (`FUN_14039cce0(world, cast, 6)`); otherwise `0x017E{0}` and `+0x6820 = 0` `[code]`.
+- `SprintStateUpdated` follows the casts of these spells, not this message
+  ([`key-bindings.md`](../rules/key-bindings.md) §6.7).
 - What the server does with it is server-side `[unproven]`.
 
 ## Evidence

@@ -16,8 +16,10 @@ use openstar_wire::{AnyMessage, DamageDescription, SpellEffectBody, SpellTargetI
 use crate::ui_event::EventArg;
 use crate::unit::Units;
 
-/// The `GameFormula` rows whose `dataint0..3` are the sprint spells.
-const SPRINT_FORMULAS: [u32; 2] = [415, 1227];
+/// The `GameFormula` row whose `dataint0..3` are the in-combat sprint spells (tier 1, at a sprint energy cost).
+pub(crate) const SPRINT_FORMULA: u32 = 415;
+/// The row of the out-of-combat sprint spells (tier 2, free).
+pub(crate) const SPRINT_FORMULA_PEACE: u32 = 1227;
 
 /// `cast + 0x150`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,12 +374,15 @@ impl Units {
     }
 
     /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or is removed
-    /// (`FUN_140561ad0`). **PROVISIONAL**: which spells count was not read; the ones `GameFormula` rows
-    /// [`SPRINT_FORMULAS`] name are taken.
+    /// (`FUN_140561ad0`): for the spell `GameFormula` 415 names at the player's mount state, and for the one 1227
+    /// names only while `player.moveSpeed` is 1. **PROVISIONAL**: the spell the test server keeps on a player who is
+    /// out of combat at the default 2, moving or not, is taken to be 1227's; its id was not checked live.
     fn sprint_state(&self, cast: &Cast, on: bool) {
         let f = self.formulas();
+        let state = self.sprint_state_index();
+        let is = |row| f.int(row, state, 0) == cast.spell4_id;
         let sprint = cast.spell4_id != 0
-            && SPRINT_FORMULAS.iter().any(|&row| (0..4).any(|col| f.int(row, col, 0) == cast.spell4_id));
+            && (is(SPRINT_FORMULA) || (is(SPRINT_FORMULA_PEACE) && self.move_speed_setting.get() == 1));
         if sprint && Some(cast.caster) == self.player() {
             self.fire("SprintStateUpdated", vec![EventArg::Bool(on)]);
         }

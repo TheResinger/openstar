@@ -321,6 +321,8 @@ struct Session {
     net: NetHandle,
     /// The console variables (the action bar reads `spell.holdToContinueCasting`).
     cvars: openstar_lua::ConsoleVariables,
+    /// The `player.moveSpeed` the server was last told (0x063B), `None` before the first 0x00F1.
+    move_speed_sent: Option<u32>,
     /// Our unit (ServerPlayerChanged).
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
@@ -391,6 +393,7 @@ impl Session {
             positions: HashMap::new(),
             cast_target: 0,
             cvars: openstar_lua::new_console_variables(),
+            move_speed_sent: None,
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
@@ -483,7 +486,9 @@ impl Session {
                 self.units.world_settings(&s);
                 // `FUN_1403b67e0`: every 0x00F1 is answered with `player.moveSpeed` (0x063B), which the server's
                 // out-of-combat sprint hangs on.
-                self.net.send(&crate::play::move_speed_option(crate::play::move_speed_cvar(&self.cvars)));
+                let speed = crate::play::move_speed_cvar(&self.cvars);
+                self.net.send(&crate::play::move_speed_option(speed));
+                self.move_speed_sent = Some(speed);
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
@@ -610,6 +615,7 @@ impl Session {
                     None => {}
                 }
             }
+            self.tell_move_speed();
             self.print_combat();
             // The Apollo events the messages raised (`CombatLog*`, `DamageOrHealingDone`, buffs, ...); without
             // addons they are dropped.
@@ -1030,6 +1036,18 @@ impl Session {
             _ => println!("unknown command `{cmd}`; type `help`"),
         }
         Ok(None)
+    }
+
+    /// `FUN_1404dafb0`: a `player.moveSpeed` that changed in the world goes to the server (0x063B) and fires
+    /// `PlayerMovementSpeedUpdate`.
+    fn tell_move_speed(&mut self) {
+        let Some(sent) = self.move_speed_sent else { return };
+        let speed = crate::play::move_speed_cvar(&self.cvars);
+        if speed != sent {
+            self.net.send(&crate::play::move_speed_option(speed));
+            self.units.move_speed_changed(speed);
+            self.move_speed_sent = Some(speed);
+        }
     }
 
     /// Prints the combat events since the last call that [`CombatLog`] selects.

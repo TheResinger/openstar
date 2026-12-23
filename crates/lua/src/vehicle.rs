@@ -82,6 +82,23 @@ impl Units {
         self.get(unit).and_then(|u| self.get(u.riding.0)).is_some_and(|v| v.kind == kind)
     }
 
+    /// Which `dataint` of the sprint formulas is the player's (`FUN_1403982a0`): 1 on a hoverboard
+    /// (`FUN_14047be40`, `UnitVehicle.vehicleTypeEnum` 4), 2 in a vehicle of type 7 (`FUN_14039e1a0`), else 3 on a
+    /// mount (a unit of kind 7), else 0 (on foot).
+    ///
+    /// **PROVISIONAL**: the client reads the `UnitVehicle` row the unit was registered with (`unit + 0xb8`); here it
+    /// is the row of the vehicle's creature, known for the creatures the mount spells summon.
+    pub(crate) fn sprint_state_index(&self) -> usize {
+        let vehicle = self.player().and_then(|p| self.get(p)).and_then(|p| self.get(p.riding.0));
+        let Some(vehicle) = vehicle else { return 0 };
+        match self.mounts.vehicles.get(&vehicle.creature_id) {
+            Some(&(4, _)) => 1,
+            Some(&(7, _)) => 2,
+            _ if vehicle.kind == KIND_MOUNT => 3,
+            _ => 0,
+        }
+    }
+
     /// `FUN_14047b670`: the known unit in a vehicle's first seat of type 0, index 0 (the driver).
     pub fn driver(&self, vehicle: u32) -> Option<u32> {
         let rider = self.get(vehicle)?.seats.iter().find(|s| s.0 == 0 && s.1 == 0).map_or(0, |s| s.2);

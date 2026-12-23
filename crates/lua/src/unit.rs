@@ -611,6 +611,8 @@ pub struct Units {
     /// The world's built-in shortcuts (`GCBar`, `DAT_140c89d80`), which outlive the player's records (`gc_bar`).
     pub(crate) gc_bar: RefCell<crate::gc_bar::GcBar>,
     pub(crate) mounts: crate::collectibles::MountData,
+    /// `player.moveSpeed` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) move_speed_setting: Cell<u32>,
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
@@ -1181,6 +1183,7 @@ impl Units {
             innate_index: Cell::new(crate::innate::UNSELECTED),
             gc_bar: RefCell::default(),
             mounts: Default::default(),
+            move_speed_setting: Cell::new(2),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),

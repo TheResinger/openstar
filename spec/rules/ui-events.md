@@ -106,7 +106,7 @@ the interval, and takes 200 ms for the intervals not read.
 | `PlayerLevelChange` | `iii` | `FUN_1403d9a60` (0x0938 UnitStatInteger, stat 10), `FUN_14045edd0` | the player's level fell: at once; it rose: 2 s later, then 0x07A5 is sent. Level, `attributePointsPerLevel`, `abilityPointsPerLevel` |
 | `UI_EffectiveLevelChanged` | `i` | `FUN_140429cb0(uiManager, which, ...)`, called by `FUN_1403d9a60` for the player | stat 11: the scaled level |
 | `SprintEnergyUpdated`, `DashEnergyUpdated` | amount, maximum | the same function, which also fires `UI_HealthChanged` | stats 2 and 9. The maximum is the float at `unit + 0x60c` (property 9) and `unit + 0x6f4` (property 38), as `Unit:GetMaxResource(0)` / `(7)` |
-| `SprintStateUpdated` | `b` | `FUN_14053dd00`, `FUN_140561ad0` | called from the spell start and finish handlers *(by address)*; not read. **PROVISIONAL**: taken as the player's own cast of a spell `GameFormula` 415 or 1227 names (`spec/protocol/0x017E-Sprint.md`) |
+| `SprintStateUpdated` | `b` | `FUN_14053dd00`, `FUN_140561ad0` | the player's own cast of the spell `GameFormula` 415 names at the mount state starts or is removed; row 1227's spell only while `player.moveSpeed` is 1 (`key-bindings.md` §6.7) |
 | `PlayerMovementSpeedUpdate` | `i` | `FUN_1404dafb0`, by the 0x063B sender | `player.moveSpeed` changed in the world; its new value |
 | `AbilityBookChange` | no args | 0x01A0 AbilityBook *(by address)*, 0x017B AbilityUpdate, 0x0169 AbilityPoints, 0x00B2 ActionSetCacheClear, 0x0111 ItemAdd to location 4 (`0x1403b7894`; not for reason 49) | on the message |
 | `UpdateRewardProperties` | `T` | `0x140429c52`, throttled (§3) | a list of `{ eRewardProperty, nObjectId }` for what 0x092C changed |
