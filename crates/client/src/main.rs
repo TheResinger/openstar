@@ -766,14 +766,23 @@ impl App {
 
     /// Apply a network event to the client state and the UI.
     fn on_net_event(&mut self, ev: NetEvent) {
+        // With the frame profile on, a message that takes over a millisecond is named with where the time went.
+        let probe = frame_profile::enabled().then(std::time::Instant::now);
         if let Some(session) = &mut self.world {
             session.on_net_event(&ev);
         }
+        let in_world = probe.map(|p| p.elapsed());
         if let Some(game) = &mut self.game {
             game.on_net_event(&ev);
             // The animations follow the casts the units now have.
             if let (Some(session), NetEvent::Message(m)) = (&mut self.world, &ev) {
                 session.on_spell_message(m, &game.units);
+            }
+        }
+        if let (Some(p), Some(in_world), NetEvent::Message(m)) = (probe, in_world, &ev) {
+            let took = p.elapsed();
+            if took.as_micros() >= 1000 {
+                log::info!(target: "perf", "slow message {} (0x{:04X}): {:.1?}, {:.1?} of it in the world session", m.name(), m.opcode(), took, in_world);
             }
         }
         match ev {

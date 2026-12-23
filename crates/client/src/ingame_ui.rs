@@ -602,7 +602,7 @@ impl GameState {
     /// Takes the session's part of a network event, as `headless.rs`'s session does.
     pub fn on_net_event(&mut self, ev: &NetEvent) {
         // Messages start timers by this clock, also before the world's frames tick it (0x0845's time of day).
-        self.units.set_clock(self.started.elapsed().as_millis() as u32);
+        self.units.set_time(self.started.elapsed().as_millis() as u32);
         match ev {
             NetEvent::Characters(_) => self.pregame = false,
             NetEvent::Realm { account, name, token } => {
