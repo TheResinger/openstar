@@ -2044,6 +2044,15 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     for p in &node.pixies {
         let pa = |k: &str| p.get(k).map(String::as_str);
         let pn = |k: &str| pa(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        // A pixie with a `ResizeHandle` stands for that sizing handle, as a template's adornment does: an entry of
+        // the window's handles (`+0x138`) is an adornment or, without one, a second object (`FUN_1400df5a0`), which
+        // the stock MiniMap form shows to be a pixie (its `ResizeHandle="7"` pixie lies under its resize art).
+        // **PROVISIONAL**: where the form's pixies fill it is not read.
+        if let Some(i) = pa("ResizeHandle").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&i| i <= 7) {
+            let edge = |e: &str, k: &str| pn(&format!("{e}Anchor{k}"));
+            w.sizing_rects[i] =
+                Some((["L", "T", "R", "B"].map(|e| edge(e, "Point")), ["L", "T", "R", "B"].map(|e| edge(e, "Offset"))));
+        }
         let text_id = pa("TextId").unwrap_or("");
         let pixie = Pixie {
             id: 0,
