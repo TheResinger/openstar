@@ -522,6 +522,15 @@ flags into a move `[code]`:
   rides a unit of kind 7, else 0. It then sends `0x017E` with 1 and sets `+0x6820`; stopping (`FUN_1403981c0`)
   cancels that spell or sends `0x017E` with 0 `[code]` ([0x017E](../protocol/0x017E-Sprint.md)). Openstar
   sends the two requests; the spell lookup, its cast check and the local start are not built.
+- **Sprint meter.** `SprintStateUpdated(1)` is fired when a cast of the player's own starts (`FUN_14053dd00`) and
+  its spell (`cast + 0x130`) is the one `FUN_1403982a0(world, 1)` gives, or the one `FUN_1403982a0(world, 0)` gives
+  while `player.moveSpeed` (`DAT_140c45df0[min(*DAT_140c63750, DAT_140c45de0)]`, the variable block at
+  `0x140c45dd8`) is 1. `SprintStateUpdated(0)` is fired by the same test when the cast is removed
+  (`FUN_140561ad0`). Both read the player's mount state at that moment `[code]`. Row 415 (in combat) names the
+  tier 1 spells, which cost sprint energy: 1316 `Sprint`, 56621 `Hoverboard Sprint`, 45956 `Spaceship Boost`,
+  56476 `Mount Sprint` for states 0 to 3. Row 1227 (out of combat) names the free tier 2 spells: 80529, 80531,
+  none, 80530 `[table]`. The states are: 1 the player's vehicle has `UnitVehicle.vehicleTypeEnum` 4, 2 it has 7
+  (`FUN_14039e1a0`), 3 its unit is of kind 7, 0 otherwise `[code]`.
 
 ### 6.8 Escape (`FUN_1404d8a90`)
 

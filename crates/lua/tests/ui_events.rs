@@ -16,12 +16,12 @@ use openstar_lua::openstar_wire::{
     ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount, ItemSwap, LeaveWorld,
     PathInitialization, PlayerCounterUpdate, PlayerLevelUpBroadcastRequest, QuestObjectiveProgress, QuestState,
     RegisterWorldUnit, RewardProperties, RewardPropertyEntry, SpellFinish, SpellStart, SupplySatchelCount,
-    UnitProperties, UnitPropertyValue, UnitStatFloat, UnitStatInteger, VendorBuybackItem,
+    UnitMountLink, UnitProperties, UnitPropertyValue, UnitStatFloat, UnitStatInteger, VendorBuybackItem,
 };
 use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
 use openstar_lua::tradeskill::TradeskillTables;
-use openstar_lua::unit::ClientRequest;
-use openstar_lua::{EventArg, Item2Row, ItemData, ItemLib, LuaRuntime, Units};
+use openstar_lua::unit::{ClientRequest, UnitState};
+use openstar_lua::{EventArg, Item2Row, ItemData, ItemLib, LuaRuntime, MountData, Units};
 
 const PLAYER: u32 = 0x10;
 const SWORD: u32 = 1001;
@@ -340,19 +340,67 @@ fn the_effective_level_and_the_energies_are_the_players() {
     assert_eq!(fired(&units, stat_int(0x11, 11, 3)), []);
 }
 
+/// `GameFormula` 415 names 70 (on foot), 71 (hoverboard) and 73 (mount), 1227 names 80 and 83.
+fn sprint_store() -> Units {
+    let combat = FormulaRow { ints: [70, 71, 72, 73, 0], ..Default::default() };
+    let peace = FormulaRow { ints: [80, 81, 0, 83, 0], ..Default::default() };
+    with_player(Units::new(Formulas::from_rows([(415, combat), (1227, peace)])))
+}
+
+/// What starting and then finishing a cast of `spell4_id` by `caster_unit_id` says of the sprint.
+fn sprint_events(units: &Units, spell4_id: u32, caster_unit_id: u32) -> Vec<bool> {
+    let start = SpellStart { casting_id: 1, spell4_id, root_spell4_id: spell4_id, caster_unit_id, ..Default::default() };
+    let mut events = fired(units, AnyMessage::SpellStart(start));
+    events.extend(fired(units, AnyMessage::SpellFinish(SpellFinish { casting_id: 1 })));
+    events
+        .into_iter()
+        .map(|(name, args)| match (name, args.as_slice()) {
+            ("SprintStateUpdated", [EventArg::Bool(on)]) => *on,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn the_players_sprint_spell_turns_the_sprint_state() {
-    let row = FormulaRow { ints: [77, 0, 0, 0, 0], ..Default::default() };
-    let units = with_player(Units::new(Formulas::from_rows([(1227, row)])));
-    let start = |casting_id, spell4_id, caster_unit_id| {
-        AnyMessage::SpellStart(SpellStart { casting_id, spell4_id, root_spell4_id: spell4_id, caster_unit_id, ..Default::default() })
-    };
-    let finish = |casting_id| AnyMessage::SpellFinish(SpellFinish { casting_id });
-    assert_eq!(fired(&units, start(1, 77, PLAYER)), [("SprintStateUpdated", vec![EventArg::Bool(true)])]);
-    assert_eq!(fired(&units, finish(1)), [("SprintStateUpdated", vec![EventArg::Bool(false)])]);
-    for (spell, caster) in [(78, PLAYER), (77, 0x11)] {
-        assert_eq!(fired(&units, start(2, spell, caster)), []);
-        assert_eq!(fired(&units, finish(2)), []);
+    let units = sprint_store();
+    assert_eq!(sprint_events(&units, 70, PLAYER), [true, false]);
+    // Not another unit's, another spell, nor another mount state's.
+    for (spell, caster) in [(70, 0x11), (78, PLAYER), (73, PLAYER)] {
+        assert_eq!(sprint_events(&units, spell, caster), []);
+    }
+}
+
+#[test]
+fn the_out_of_combat_sprint_counts_only_while_the_sprint_key_setting_is_on() {
+    let units = sprint_store();
+    // `player.moveSpeed` 2, the default: the spell is on the player while standing still.
+    assert_eq!(sprint_events(&units, 80, PLAYER), []);
+    for (setting, shown) in [(1, vec![true, false]), (0, vec![]), (2, vec![])] {
+        units.move_speed_changed(setting);
+        drain(&units);
+        assert_eq!(sprint_events(&units, 80, PLAYER), shown, "{setting}");
+        assert_eq!(sprint_events(&units, 70, PLAYER), [true, false], "{setting}");
+    }
+}
+
+#[test]
+fn the_sprint_spell_follows_what_the_player_rides() {
+    const MOUNT: u32 = 0x20;
+    const BOARD: u32 = 0x21;
+    const BOARD_CREATURE: u32 = 900;
+    let mounts = MountData { vehicles: HashMap::from([(BOARD_CREATURE, (4, 0))]), ..Default::default() };
+    let units = sprint_store().with_mounts(mounts);
+    units.insert(MOUNT, UnitState { kind: 7, ..Default::default() });
+    units.insert(BOARD, UnitState { kind: 7, creature_id: BOARD_CREATURE, ..Default::default() });
+    for (vehicle, own) in [(MOUNT, 73), (BOARD, 71), (0, 70)] {
+        let link = UnitMountLink { unit_id: PLAYER, vehicle_unit_id: vehicle, unknown_8: 0, unknown_c: 0 };
+        units.apply(&AnyMessage::UnitMountLink(link));
+        drain(&units);
+        for spell in [70, 71, 73] {
+            let expected = if spell == own { vec![true, false] } else { vec![] };
+            assert_eq!(sprint_events(&units, spell, PLAYER), expected, "riding {vehicle}, spell {spell}");
+        }
     }
 }
 
