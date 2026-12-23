@@ -162,6 +162,19 @@ struct Item {
     // what is not a map's prop.
     light: vec4<f32>,
 };
+// How the clouds are lit and what they shade (`scene/skies.rs` `CloudBlock`,
+// `spec/rules/clouds.md`).
+struct Clouds {
+    // The clouds' own SH, one RGB triple per coefficient.
+    sh: array<vec4<f32>, 9>,
+    // The colours their textures' red channel looks up (`M3CloudPS` t5).
+    ramp: array<vec4<f32>, 16>,
+    // The point the camera looks at; w: how much of the sun a cloud takes
+    // from what lies under it, 0 where there are none.
+    focus: vec4<f32>,
+    // x: how much of the fog they take.
+    fog: vec4<f32>,
+};
 struct Lighting {
     sh: array<vec4<f32>, 22>,
     fog: Fog,
@@ -170,6 +183,7 @@ struct Lighting {
     // depth, then the eye and the fade's scale, then a texel's size (x) and
     // whether there is a map (w).
     shadow: array<vec4<f32>, 5>,
+    clouds: Clouds,
     items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -178,7 +192,7 @@ struct Lighting {
 // b | a << 16).
 @group(3) @binding(1) var<storage, read> light_tables: array<vec2<u32>>;
 // The sky rendered into a cube this frame (`env_map.rs`), in world axes: the
-// deferred light's t7.
+// deferred light's t7. Its alpha is the clouds' opacity.
 @group(3) @binding(2) var env_map: texture_cube<f32>;
 @group(3) @binding(3) var env_sampler: sampler;
 // The scene's textures' samplers: `lod.textureFilter` and `lod.texLodBias`
@@ -196,10 +210,32 @@ struct Lighting {
 // (`LightSunSkyPS`, the variants with t9; `spec/rules/sun-shadows.md`): the
 // mean of 3 × 3 comparisons a texel apart, giving way with the distance to
 // `baked`, what the G-buffer's o2.z holds: the shadow baked into the terrain,
-// or the prop's share of the sun (1 for other models). Without a map it is `baked` alone. **PROVISIONAL**: the shader
-// also takes 0.6 of the sky cube's alpha off it, a cloud's shadow, which our
-// cube does not hold.
+// or the prop's share of the sun (1 for other models). Without a map it is
+// `baked` alone. The clouds take their part off either.
 fn sun_shadow(p: vec3<f32>, baked: f32) -> f32 {
+    return solid_shadow(p, baked) * cloud_shadow(p);
+}
+
+// Toward the sun that casts shadows (`DAT_140b7a860`), and how high over the
+// point looked at the clouds' plane is (`DAT_140c403c0`).
+const SHADOW_SUN: vec3<f32> = vec3<f32>(-0.5, 0.70710677, -0.5);
+const CLOUD_PLANE: f32 = 500.0;
+
+// How much of the sun the clouds leave world position `p`: the alpha of the
+// sky's cube, which is their opacity, seen from the point the camera looks at
+// toward where the light that reaches `p` passes the clouds' plane
+// (`LightSunSkyPS`, cb0[13..14] of `FUN_14025e420`).
+fn cloud_shadow(p: vec3<f32>) -> f32 {
+    let strength = lighting.clouds.focus.w;
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+    let from_focus = p - lighting.clouds.focus.xyz;
+    let toward = from_focus + SHADOW_SUN * ((CLOUD_PLANE - from_focus.y) / SHADOW_SUN.y);
+    return 1.0 - strength * textureSampleLevel(env_map, env_sampler, toward, 0.0).a;
+}
+
+fn solid_shadow(p: vec3<f32>, baked: f32) -> f32 {
     let from_eye = p - lighting.shadow[3].xyz;
     let near = dot(from_eye, from_eye) * lighting.shadow[3].w;
     let fade = near * near;
@@ -230,24 +266,58 @@ fn sky_dome(d: vec3<f32>) -> vec3<f32> {
     return min(irradiance_sh(12u, n) + sky_band(n), vec3<f32>(1.5));
 }
 
+// A cloud (`M3CloudVS` and `M3CloudPS`, their variants 1): its texture's red
+// looks up the colour in the sky's ramp, its alpha is how thick it is there,
+// and its green how much of the sun shines through within 30 degrees of it.
+// It is lit by the clouds' own SH toward where it is, doubled, and takes its
+// part of the fog between.
+fn cloud(in: VsOut) -> vec4<f32> {
+    let at = (lighting.items[u32(pc.params.w + 0.5)].world * vec4<f32>(in.model_pos, 1.0)).xyz;
+    let d = normalize(at);
+    let t = textureSample(colour0, samp, in.uv);
+    let x = clamp(t.r, 0.0, 1.0) * 15.0;
+    let i = min(u32(x), 14u);
+    let colour = mix(lighting.clouds.ramp[i].rgb, lighting.clouds.ramp[i + 1u].rgb, x - f32(i));
+    let through = clamp(dot(lighting.sh[9].xyz, d) - 0.866025, 0.0, 1.0) * 7.464102 * t.g;
+    var rgb = colour * pc.tint.rgb * 2.0 * cloud_light(d) + through * lighting.sh[10].rgb;
+    if (lighting.fog.eye.w > 0.5) {
+        // The sky manager's constants have no far fade.
+        rgb = mix(rgb, fog_map(d).rgb, fog_curve(dot(at, at)) * lighting.clouds.fog.x);
+    }
+    let a = clamp(t.a * pc.tint.a, 0.0, 1.0);
+    return vec4<f32>(max(rgb, vec3<f32>(0.0)) * a, a);
+}
+
+fn cloud_light(n: vec3<f32>) -> vec3<f32> {
+    return irradiance(lighting.clouds.sh, n);
+}
+
 // The model SH as the deferred light pass evaluates it: the coefficients
 // packed by `FUN_140262d50` carry the irradiance (cosine-lobe) band weights
 // 1, 2/3 and 1/4 (its constants 0.325735 = 0.48860252 · 2/3, 0.27313712 =
 // 1.0925485 / 4, …), with no directional term.
 fn irradiance_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
+    let s = array<vec4<f32>, 9>(
+        lighting.sh[at], lighting.sh[at + 1u], lighting.sh[at + 2u], lighting.sh[at + 3u], lighting.sh[at + 4u],
+        lighting.sh[at + 5u], lighting.sh[at + 6u], lighting.sh[at + 7u], lighting.sh[at + 8u],
+    );
+    return irradiance(s, n);
+}
+
+fn irradiance(s: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     let x = n.x;
     let y = n.y;
     let z = n.z;
     let b1 = 0.48860252 * 2.0 / 3.0;
-    var c = lighting.sh[at].rgb * 0.2820948;
-    c += lighting.sh[at + 1u].rgb * (-b1 * y);
-    c += lighting.sh[at + 2u].rgb * (b1 * z);
-    c += lighting.sh[at + 3u].rgb * (-b1 * x);
-    c += lighting.sh[at + 4u].rgb * (0.27313712 * x * y);
-    c += lighting.sh[at + 5u].rgb * (-0.27313712 * z * y);
-    c += lighting.sh[at + 6u].rgb * (0.078847893 * (3.0 * z * z - 1.0));
-    c += lighting.sh[at + 7u].rgb * (-0.27313712 * x * z);
-    c += lighting.sh[at + 8u].rgb * (0.13656856 * (x * x - y * y));
+    var c = s[0].rgb * 0.2820948;
+    c += s[1].rgb * (-b1 * y);
+    c += s[2].rgb * (b1 * z);
+    c += s[3].rgb * (-b1 * x);
+    c += s[4].rgb * (0.27313712 * x * y);
+    c += s[5].rgb * (-0.27313712 * z * y);
+    c += s[6].rgb * (0.078847893 * (3.0 * z * z - 1.0));
+    c += s[7].rgb * (-0.27313712 * x * z);
+    c += s[8].rgb * (0.13656856 * (x * x - y * y));
     return c;
 }
 
@@ -623,6 +693,12 @@ fn layered(in: VsOut) -> vec4<f32> {
         }
         tested = opacity * in.colour.a;
         a = clamp(max(tested, least) * pc.tint.a, 0.0, 1.0);
+    } else if (pc.light_dir.w > 0.5 && pc.tint.a < 254.0 / 255.0 && mat.info.y < 0.5) {
+        // So does a sky's model while its sky gives way to another (`draw_mesh` blends it).
+        fades = true;
+        tested = opacity * in.colour.a;
+        a = clamp(tested * pc.tint.a, 0.0, 1.0);
+        cutoff = max(cutoff, 1.0 / 255.0);
     }
     if (tested < cutoff) {
         discard;
@@ -808,6 +884,9 @@ fn shadow_opacity(in: VsOut, i: u32, colour: texture_2d<f32>, mask: texture_2d<f
 }
 
 fn shade(in: VsOut) -> vec4<f32> {
+    if (pc.light_dir.w > 7.5) {
+        return cloud(in);
+    }
     // The fog over the sky (light_dir.w = 5, `scene/fog.rs` `build_sky_fog_mesh`): the client's `fogSkyPS` pass, the
     // fog map × the horizon's colour doubled, blended by its density and the sky's share of the fog.
     if (pc.light_dir.w > 4.5) {

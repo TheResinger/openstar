@@ -117,7 +117,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
-  world, to compare captures, and `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`). The weather takes some seconds
+  world, to compare captures, `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`) and `OPENSTAR_HIDE_CLOUDS=1` the
+  drifting clouds and their shadows (`clouds.rs`), which take some 3 s to come in (`OPENSTAR_CAPTURE_FRAME` 500 or so). The weather takes some seconds
   to fill: give `OPENSTAR_CAPTURE_FRAME` 300 or so, e.g. `OPENSTAR_WORLD="426 4118 -660 -5157"` for snow and
   `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance. The log target `openstar::weather` at debug names the models that play.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in

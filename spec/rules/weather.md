@@ -68,14 +68,35 @@ cells whose skies vary agrees on the corners they share (15,929 pairs along x an
 **PROVISIONAL**: the function that reduces a cell's 16 to four was not found. The corners' weights are taken to blend
 bilinearly over the cell, summed per id, with the four heaviest kept.
 
+**The place** is the point the camera looks at (scene `+0x360`). **PROVISIONAL**: in the last function read, `FUN_140388a30`, the
+cell object's vtable `+0xC0` gets the place as fractions of the cell of 32 units it is in, and gives four ids and weights at
+once, which fits the bilinear reading; the method itself was looked for by its flags and its writes and not found.
+
 **Groups.** An instance holds a raw weight in each of three groups (`+0x50`, `+0x54`, `+0x58`; `FUN_1407d3510(group,
 weight)` adds to one). The terrain's skies are group 0; groups 1 and 2 are the overriding skies, which cross-fade over it
 (world `+0xA40`, `+0xA60`, `FUN_1403726d0`). How fast an overriding sky comes and goes is `phasing.md` §6.3. `[code]`
 
-**A sky's share of the weather** (`+0x100`, `0x1407c6dc9..0x1407c6e17`) is, summed over the groups, its raw weight ×
-the inverse of the group's total × the group's own share. The total counts only the skies that list a particulate
-(`FUN_1407d5df0`, vtable `+0x170`), and its inverse is 0 at 1e-5 or less (`0x1407c9ad0`). A sky without a list therefore
-does not thin its neighbours' weather, and one that clears it lists `None.m3`, as 82 do. `[code]`
+**Shares** (`FUN_1407c4fc0`, `FUN_1407c8af0`, `0x1407c9ad0`) `[code]`. Each of 29 properties of a sky is blended with shares of
+its own: summed over the groups, a sky's raw weight × the inverse of the group's total × the group's own share, where the
+total counts only the skies that set the property and its inverse is 0 at 1e-5 or less. A group none of whose skies sets it
+has no share, and leaves the property whole to the groups under it. With `w1`, `w2` how far the overriding groups are in, the
+groups' shares are `(1 − w1)(1 − w2)`, `w1 (1 − w2)` and `w2`. What is left where no group has any goes to the client's
+defaults.
+
+| Property | Set when the header has | |
+|---|---|---|
+| each lighting block's SH and gradient | a light in the block or its gradient (`FUN_1407d5c50` and the next three) | the base SH alone does not count; raw SH counts in the first only |
+| the sun | `+0x2A0` | its two angles are added up in degrees |
+| the sunlight | `+0x288` | |
+| the fog's distances | `+0x2D0` | |
+| the horizon | `+0x3C8` | |
+| the sky's models | `+0x2E8` | the share (`+0xF8`) multiplies each model's opacity; forward, even an opaque model is blended |
+| the baked environment cube | `+0x358` a string | `+0xFC` |
+| the weather | `+0x340`, and its first string (`FUN_1407d5df0`) | `+0x100` |
+| bloom and grade | `+0x2F8` | |
+| the clouds' opacity | `+0x328` | |
+
+So a sky without a list does not thin its neighbours' weather, and one that clears it lists `None.m3`, as 82 do.
 
 ## 5. The models `[data]`
 
@@ -87,8 +108,10 @@ spawn as the simulation reads.
 
 ## 6. What is not built
 
-Openstar draws group 0, and in group 2 the sky a client event sets over it (`phasing.md` §6.3), without a fade between two
-of those; no default sky where a cell names none. The particles feel no wind (`spec/rules/particles.md` §10).
+Openstar (`vfs::sky::blend`, `world_sky.rs`, `scene/skies.rs`) blends groups 0 and 2, the latter being the sky a client event
+sets (`phasing.md` §6.3), without a fade between two of those. Where a cell names no sky the last ones stay; the client takes
+the world's default, whose source was not read. The skies' models are drawn sky by sky, the heaviest first, where the client
+sorts them all together. The place is the player's position. The particles feel no wind (`spec/rules/particles.md` §10).
 
 ## 7. Compared with the client
 

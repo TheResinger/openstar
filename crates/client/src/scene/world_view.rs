@@ -1,6 +1,6 @@
 //! The world the player is in, as [`Scene`] draws it: the terrain tiles and
-//! props [`crate::world::Streamer`] delivers, and the sky of the cell the
-//! camera is over. While a world is shown the PreGame backdrops are not drawn.
+//! props [`crate::world::Streamer`] delivers, and the skies over them
+//! (`scene/skies.rs`). While a world is shown the PreGame backdrops are not drawn.
 //!
 //! Terrain blends each cell's four `WorldLayer` textures by the cell's blend
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
@@ -10,9 +10,12 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
+use openstar_vfs::sky::blend::blend;
+use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
 use crate::shadow::{ShadowFit, ShadowSettings};
+use super::skies::{CloudBlock, Skies};
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
@@ -96,16 +99,11 @@ pub(super) struct WorldView {
     /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
     /// a frame does not look each prop's model up by its path.
     prop_list: Vec<ListedProp>,
-    sky_id: Option<u32>,
-    sky: Vec<Mesh>,
-    sky_animators: Vec<Option<PropAnimator>>,
-    /// The sky shown, each of `sky`'s meshes' model in it (`None` for the dome), and the time of day it was last
-    /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
-    sky_data: Option<Sky>,
-    /// A second sky and its share of the light and the fog, going over the first's ([`Scene::world_blend_sky`]).
-    sky_other: Option<(Arc<Sky>, f32)>,
-    sky_models: Vec<Option<usize>>,
-    sky_time: u32,
+    pub(super) skies: Skies,
+    /// The time of day the skies were last sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
+    pub(super) sky_time: u32,
+    /// How the clouds are lit then.
+    pub(super) cloud_light: CloudLight,
     pub(super) light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
@@ -302,14 +300,14 @@ struct HeldSet {
 }
 
 /// A skin buffer of a unit's own, and its set 1.
-struct SkinCopy {
-    buffer: GpuBuffer,
-    set: vk::DescriptorSet,
-    stride: u32,
+pub(super) struct SkinCopy {
+    pub buffer: GpuBuffer,
+    pub set: vk::DescriptorSet,
+    pub stride: u32,
 }
 
 impl SkinCopy {
-    fn binding(&self) -> SkinBinding {
+    pub fn binding(&self) -> SkinBinding {
         (self.set, self.stride)
     }
 }
@@ -511,12 +509,8 @@ impl Scene {
             props: HashMap::new(),
             placements: None,
             prop_list: Vec::new(),
-            sky_id: None,
-            sky_other: None,
-            sky: Vec::new(),
-            sky_animators: Vec::new(),
-            sky_data: None,
-            sky_models: Vec::new(),
+            skies: Skies::default(),
+            cloud_light: CloudLight { sh: [[0.0; 3]; SH_COEFFICIENTS], ramp: [[0.0; 4]; RAMP_COLOURS], opacity: 1.0 },
             sky_time: crate::backdrop::SCENE_TIME_OF_DAY,
             light: ModelLighting {
                 sh: [[0.3; 3]; SH_COEFFICIENTS],
@@ -564,9 +558,10 @@ impl Scene {
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
         let far = w.far_land.values_mut().map(|f| &mut f.mesh);
-        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired).chain(far) {
+        for mesh in w.terrain.values_mut().chain(retired).chain(far) {
             mesh.destroy(device, allocator);
         }
+        w.skies.destroy(device, allocator);
         for pm in &mut w.meshes {
             pm.mesh.destroy(device, allocator);
         }
@@ -610,11 +605,6 @@ impl Scene {
             props: w.props.len(),
             models: w.meshes.len(),
         })
-    }
-
-    /// The `WorldSky` id the world shows, if one was set.
-    pub fn world_sky(&self) -> Option<u32> {
-        self.world.as_ref().and_then(|w| w.sky_id)
     }
 
     /// What the world's sky multiplies the minimap's tiles by ([`minimap_tint`]); white without a world.
@@ -1276,76 +1266,6 @@ impl Scene {
         true
     }
 
-    /// Show the `WorldSky` read in `sky` (a no-op if it is already shown). The old sky's meshes are retired, so
-    /// no wait for the GPU is needed.
-    pub fn world_set_sky(&mut self, sky: &crate::world::PreparedSky) {
-        let sky_id = sky.id;
-        if self.world.as_ref().is_none_or(|w| w.sky_id == Some(sky_id)) {
-            return;
-        }
-        let Some(path) = sky.path.clone() else {
-            log::warn!("world: WorldSky {sky_id} not found");
-            if let Some(w) = &mut self.world {
-                w.sky_id = Some(sky_id);
-            }
-            return;
-        };
-        let Some(pool) = self.world_pool(256) else { return };
-        let shared = self.shared_sets();
-        let (device, allocator, queue, command_pool) = (&self.device, &self.allocator, self.queue, self.command_pool);
-        let upload = |m: &Model, r: Mat4, t: Vec4, b: bool, pose: Option<&[Mat4]>| {
-            build_mesh(
-                device, allocator, queue, command_pool, pool, &shared, m, Some(sky as &dyn TextureSource), b, r, t,
-                pose, None, LayeredMaterials::All, None,
-            )
-        };
-        let time = self.world.as_ref().map_or(crate::backdrop::SCENE_TIME_OF_DAY, |w| w.sky_time);
-        let loaded = load_sky_meshes(&|p| sky.read(p), &path, time, &upload);
-        let dome = build_dome_mesh(device, allocator, &shared);
-        let sky_fog = super::fog::build_sky_fog_mesh(device, allocator, &shared);
-        let Some(w) = &mut self.world else { return };
-        w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
-        w.sky_animators.clear();
-        w.sky_models.clear();
-        w.sky_data = None;
-        w.sky_id = Some(sky_id);
-        match loaded {
-            Ok((meshes, light, data)) => {
-                match dome {
-                    Ok(dome) => {
-                        w.sky.push(dome);
-                        w.sky_animators.push(None);
-                        w.sky_models.push(None);
-                    }
-                    Err(e) => log::warn!("world sky dome: {e}"),
-                }
-                for (mesh, animator, model) in meshes {
-                    w.sky.push(mesh);
-                    w.sky_animators.push(animator);
-                    w.sky_models.push(Some(model));
-                }
-                // Over all of the sky, as the client's sky pass ends with it (`FUN_1407cbe00`).
-                match sky_fog {
-                    Ok(mesh) => {
-                        w.sky.push(mesh);
-                        w.sky_animators.push(None);
-                        w.sky_models.push(None);
-                    }
-                    Err(e) => log::warn!("world sky fog: {e}"),
-                }
-                w.sky_data = Some(data);
-                w.relight();
-                log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
-            }
-            Err(e) => {
-                for mut mesh in dome.into_iter().chain(sky_fog) {
-                    mesh.destroy(device, allocator);
-                }
-                log::warn!("world: sky {path}: {e}");
-            }
-        }
-    }
-
     /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
     /// each frame (`FUN_1403e85d0`: the clock of 0x0845 truncated, to the scene's vtable `+0x70`). The sky's light
     /// and each sky model's place and tint are sampled again when it changes.
@@ -1355,28 +1275,14 @@ impl Scene {
             return;
         }
         w.sky_time = seconds;
-        let Some(sky) = &w.sky_data else { return };
-        for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
-            if let Some(model) = model.and_then(|m| sky.models.get(m)) {
-                (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
-            }
-        }
         w.relight();
     }
 
-    /// Light and fog the world by another sky for its share as well, `None` for the shown one's alone.
-    pub fn world_blend_sky(&mut self, other: Option<(&Arc<Sky>, f32)>) {
-        let Some(w) = &mut self.world else { return };
-        if other.is_some() || w.sky_other.is_some() {
-            w.sky_other = other.map(|(sky, share)| (sky.clone(), share));
-            w.relight();
-        }
-    }
 
     /// A descriptor pool of the world's with room for `sets` more sets,
     /// adding one when the current pool is short. Every set of a model's comes
     /// from one pool.
-    fn world_pool(&mut self, sets: u32) -> Option<vk::DescriptorPool> {
+    pub(super) fn world_pool(&mut self, sets: u32) -> Option<vk::DescriptorPool> {
         let w = self.world.as_mut()?;
         if w.sets_left < sets {
             let size = WORLD_POOL_SETS.max(sets);
@@ -1427,6 +1333,12 @@ impl WorldView {
                 self.retired_meshes.push((left - 1, mesh));
             }
         }
+        self.skies.free_retired(device, allocator);
+    }
+
+    /// The textures its models share.
+    pub(super) fn textures(&self) -> &RefCell<TextureCache> {
+        &self.textures
     }
 
     /// Set 3, for rewriting its texture sampler.
@@ -1593,12 +1505,14 @@ impl WorldView {
             effect_items.push((items.len(), &pose.states, &pose.skins));
             items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
         }
+        let (skies, clouds, sky_fog) = (self.skies.meshes(), self.skies.cloud_draws(), self.skies.fog_mesh());
         let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
             let mut worlds: Vec<Mat4> = items
                 .iter()
                 .map(|&(_, world, _, _)| world)
-                .chain(self.sky.iter().map(|m| m.rotation))
+                .chain(skies.iter().map(|m| m.rotation))
+                .chain(clouds.iter().map(|c| c.world))
                 .collect();
             let capacity = lighting.capacity;
             let submeshes = effect_items
@@ -1606,12 +1520,17 @@ impl WorldView {
                 .map(|(item, states, skins)| item_draw(item, states, skins, &mut worlds, capacity))
                 .collect();
             lighting.fog = fog;
+            lighting.clouds = if clouds.is_empty() {
+                CloudBlock::NONE
+            } else {
+                CloudBlock::new(&self.cloud_light, self.fog.cloud_fog, self.focus)
+            };
             let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &sunlight, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, shadow, lighting_set, near: WORLD_NEAR,
-            far: far_plane, fog,
+            camera, items, ground, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
+            near: WORLD_NEAR, far: far_plane, fog,
         }
     }
 
@@ -1880,27 +1799,20 @@ impl WorldView {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         drop(span);
-        for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
-            mesh.animate_textures(elapsed_ms, slot);
-            let stride = mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
-            }
-        }
+        self.skies.animate(elapsed_ms, up, slot);
     }
 
-    /// The light of the skies at the time of day, their fog and their dome's bands: the only place that sets them, as
-    /// both the clock and another sky's share change them. The client adds them all up by the skies' weights
-    /// (`FUN_1407c4fc0`, `spec/rules/fog.md` §1).
-    fn relight(&mut self) {
-        let Some(sky) = &self.sky_data else { return };
-        let time = self.sky_time;
-        (self.light, self.fog, self.gradient) = (sky.model_lighting(time), sky.fog(time), sky.dome_gradient(time));
-        if let Some((other, share)) = &self.sky_other {
-            self.light = self.light.blend(&other.model_lighting(time), *share);
-            self.fog = self.fog.blend(&other.fog(time), *share);
-            self.gradient = self.gradient.blend(&other.dome_gradient(time), *share);
+    /// The light of the skies at the time of day, their fog, their dome's bands, the clouds' light and their models' places:
+    /// the only place that sets them, as both the clock and the skies' weights change them. They add up as in the client
+    /// ([`blend`], `spec/rules/weather.md` §4).
+    pub(super) fn relight(&mut self) {
+        if self.skies.shown.is_empty() {
+            return;
         }
+        let skies: Vec<(&Sky, _)> = self.skies.shown.iter().map(|s| (&*s.sky, s.weights)).collect();
+        let sum = blend(&skies, self.skies.over, self.sky_time);
+        (self.light, self.fog, self.gradient, self.cloud_light) = (sum.light, sum.fog, sum.dome, sum.clouds);
+        self.skies.place(self.sky_time, &sum.models);
     }
 
     pub(super) fn post_process(&self) -> PostProcess {

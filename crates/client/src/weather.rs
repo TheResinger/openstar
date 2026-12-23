@@ -3,8 +3,8 @@
 //! ([`crate::particles::FxModel`]), whose emitters fill a box around the camera and wrap in it, so they follow the
 //! viewer while their particles stay where they were in the world.
 //!
-//! Several skies blend into each other ([`crate::world::skies_at`]), and each one's particulates draw as strong as its
-//! share among those that have a say in the weather ([`shares`]). The `.sky` files are read on a thread of their own
+//! Several skies blend into each other ([`crate::world_sky::WorldSkies::in_effect`]), and each one's particulates draw as strong as its
+//! share among those that have a say in the weather ([`blend::shares`]). The `.sky` files are read on a thread of their own
 //! and the models loaded on [`FxLoader`]'s.
 //!
 //! `OPENSTAR_HIDE_WEATHER=1` leaves the weather out, to compare captures.
@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use glam::Mat4;
+use openstar_vfs::sky::blend::{self, Weights};
 use openstar_vfs::sky::{Sky, MAX_PARTICULATES};
 use openstar_vfs::FileSystem;
 
@@ -84,9 +85,9 @@ impl Weather {
         self.playing.clear();
     }
 
-    /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, and
-    /// return what to draw.
-    pub fn tick(&mut self, dt: f32, view: View, skies: &[(u32, f32)]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
+    /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, the
+    /// overriding groups in by `over`, and return what to draw.
+    pub fn tick(&mut self, dt: f32, view: View, skies: &[(u32, Weights)], over: [f32; 2]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         if self.hidden {
             return Default::default();
         }
@@ -95,14 +96,14 @@ impl Weather {
             self.read(id);
         }
         // A sky still being read has no say yet, as one still loading has none in the client.
-        let known: Vec<(u32, f32, bool)> = skies
+        let known: Vec<(u32, Weights, bool)> = skies
             .iter()
             .filter_map(|&(id, w)| match self.skies.get(&id) {
                 Some(Listed::Ready(l)) => Some((id, w, l.counts)),
                 _ => None,
             })
             .collect();
-        let shares = shares(&known);
+        let shares = shares(&known, over);
         let share = |id: u32| shares.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
         self.playing.retain(|p| share(p.sky) > 0.0);
         for &(id, _) in shares.iter().filter(|s| s.1 > 0.0) {
@@ -227,13 +228,12 @@ fn listing(fs: &FileSystem, id: u32) -> Listing {
     }
 }
 
-/// Each sky's share of the weather, from its id, its weight and whether it has a say in it: its weight over the sum of
-/// those that have (`0x1407c6e17`, the totals of `0x1407c9ad0`), which a sky without a list is left out of. So a sky
-/// clears the weather by listing a model of nothing (`None.m3`), not by listing none.
-fn shares(skies: &[(u32, f32, bool)]) -> Vec<(u32, f32)> {
-    let total: f32 = skies.iter().filter(|s| s.2).map(|s| s.1).sum();
-    let share = |w: f32| if total > 1e-5 { w / total } else { 0.0 };
-    skies.iter().map(|&(id, w, counts)| (id, if counts { share(w) } else { 0.0 })).collect()
+/// Each sky's share of the weather, from its id, its weights and whether it has a say in it (`0x1407c6e17`). A sky
+/// without a list is left out, so it clears the weather by listing a model of nothing (`None.m3`), not by listing none.
+fn shares(skies: &[(u32, Weights, bool)], over: [f32; 2]) -> Vec<(u32, f32)> {
+    let weights: Vec<Weights> = skies.iter().map(|s| s.1).collect();
+    let (shares, _) = blend::shares(&weights, over, |i| skies[i].2);
+    skies.iter().map(|s| s.0).zip(shares).collect()
 }
 
 #[cfg(test)]
@@ -242,10 +242,17 @@ mod tests {
 
     #[test]
     fn two_blending_skies_share_the_weather_by_their_weights() {
-        assert_eq!(shares(&[(1, 0.75, true), (2, 0.25, true)]), [(1, 0.75), (2, 0.25)]);
+        let place = |skies: &[(u32, f32, bool)]| {
+            let skies: Vec<_> = skies.iter().map(|&(id, w, counts)| (id, [w, 0.0, 0.0], counts)).collect();
+            shares(&skies, [0.0; 2])
+        };
+        assert_eq!(place(&[(1, 0.75, true), (2, 0.25, true)]), [(1, 0.75), (2, 0.25)]);
         // A sky with no list leaves the others whole.
-        assert_eq!(shares(&[(1, 0.25, true), (2, 0.5, false), (3, 0.25, true)]), [(1, 0.5), (2, 0.0), (3, 0.5)]);
-        assert_eq!(shares(&[(1, 1.0, false)]), [(1, 0.0)]);
-        assert_eq!(shares(&[(1, 0.0, true)]), [(1, 0.0)]);
+        assert_eq!(place(&[(1, 0.25, true), (2, 0.5, false), (3, 0.25, true)]), [(1, 0.5), (2, 0.0), (3, 0.5)]);
+        assert_eq!(place(&[(1, 1.0, false)]), [(1, 0.0)]);
+        assert_eq!(place(&[(1, 0.0, true)]), [(1, 0.0)]);
+        // The dead's sky goes over the place's by its share, but not if it lists nothing.
+        let dead = |counts| shares(&[(1, [1.0, 0.0, 0.0], true), (97, [0.0, 0.0, 1.0], counts)], [0.0, 0.25]);
+        assert_eq!((dead(true), dead(false)), (vec![(1, 0.75), (97, 0.25)], vec![(1, 1.0), (97, 0.0)]));
     }
 }

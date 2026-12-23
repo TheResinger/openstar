@@ -353,12 +353,6 @@ fn cell_origin(tile: TileId, cell: &TerrainCell) -> (f32, f32) {
     )
 }
 
-/// The `WorldSky.tbl` id that weighs the most at world `(x, z)` of `area` (tile `tile`), of [`skies_at`]'s.
-/// **PROVISIONAL**: the client blends them; this takes the main one.
-pub fn sky_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<u32> {
-    skies_at(area, tile, x, z).first().map(|&(id, _)| id)
-}
-
 /// The skies the client blends at most at one place (`FUN_140356560`).
 const MAX_SKIES: usize = 4;
 
@@ -1161,8 +1155,9 @@ mod tests {
         (ids[2], weights[2]) = (0, 255);
         (c.sky_ids, c.sky_weights) = (Some(ids), Some(weights));
         let area = Area { props: Vec::new(), cells: vec![c] };
-        assert_eq!(sky_at(&area, (64, 64), 5.0, 5.0), Some(380));
-        assert_eq!(sky_at(&area, (64, 64), 40.0, 5.0), None);
+        let sky_at = |x, z| skies_at(&area, (64, 64), x, z).first().map(|s| s.0);
+        assert_eq!(sky_at(5.0, 5.0), Some(380));
+        assert_eq!(sky_at(40.0, 5.0), None);
     }
 
     #[test]
