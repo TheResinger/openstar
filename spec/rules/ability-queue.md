@@ -121,8 +121,8 @@ makes the check go on after a failure. The value it returns is then only:
 **A cast in progress, a cooldown, the global cooldown or a missing cost is listed but not returned.** It turns the key red
 (§5), but the press is sent all the same, and the server refuses it with `0x07FC`.
 
-**Openstar differs here**: it refuses such a press itself (`may_cast`), as the client does for `0x009A`. The player sees
-the same message, without the round trip, and the server gets no press it would refuse.
+Openstar does the same: the press goes out and the key is red. On the test server two presses of a builder 0.3 s apart
+both cast, the second held by the server (2026-12-23).
 
 ## 4. What replaces or clears a queued cast
 

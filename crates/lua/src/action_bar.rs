@@ -357,8 +357,8 @@ impl Units {
     /// spell and for a queued one alike: `Some` of whether it is queued. A refusal raises `SpellCastFailed`
     /// (`FUN_1403a12a0`) with the first failure, which is where the client's check stops when it casts.
     ///
-    /// **Openstar differs** for the 0x04DB press: the client's check only lists a timer or a cost that refuses there and
-    /// sends the press all the same, for the server to refuse (`spec/rules/ability-queue.md` §3). Here it is refused.
+    /// The 0x04DB press does not ask: the client's check only lists a timer or a cost that refuses there and sends
+    /// the press all the same (`spec/rules/ability-queue.md` §3).
     fn may_cast(&self, spell4_id: u32, settings: ActionBarSettings) -> Option<bool> {
         let check = self.cast_check(spell4_id, settings.queue_max_ms);
         let Some(&reason) = check.failures.first() else {
@@ -451,11 +451,9 @@ impl Units {
         let tagged = spell.tags.iter().any(|t| CAST_NOW_TAGS.contains(t));
         let last = self.action_bar.borrow().states.get(&shortcut).copied().unwrap_or(0);
         match state {
-            2 => {
-                if self.may_cast(spell4_id, settings).is_some() {
-                    self.press_ability(base_id, settings, now);
-                }
-            }
+            // The 0x04DB press goes out whatever the check lists: the server refuses it or holds it
+            // (`spec/rules/ability-queue.md` §3). The key is red meanwhile.
+            2 => self.press_ability(base_id, settings, now),
             0 => {
                 if !tagged && settings.hold_to_continue && last == 2 {
                     self.release_ability(base_id, now);

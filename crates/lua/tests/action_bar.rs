@@ -232,17 +232,18 @@ fn cooldown(r#type: u8, cooldown_id: u32, duration_ms: u32) -> AnyMessage {
 }
 
 #[test]
-fn a_press_near_a_cooldowns_end_goes_out_and_an_early_one_is_refused() {
-    // (kind, id, reason): the global cooldown, the spell's own and one of its groups.
-    for (kind, id, reason) in [(0, 0, 14), (1, STRIKE, 15), (2, STRIKE_GROUP, 16)] {
+fn a_press_goes_out_whatever_cooldown_runs() {
+    // (kind, id): the global cooldown, the spell's own and one of its groups. The 0x04DB press is the server's to
+    // refuse or to hold.
+    for (kind, id) in [(0, 0), (1, STRIKE), (2, STRIKE_GROUP)] {
         for queue in [0, 250, 500] {
             let units = store(None);
             units.set_clock(0);
             units.apply(&cooldown(kind, id, 1000));
             units.set_clock(1000 - queue - 1);
             tap(&units, 0, queue, 0);
-            assert_eq!(refused(&units), [reason], "kind {kind}, {} ms left with a queue of {queue}", queue + 1);
-            assert!(!sent(&units).contains(&("04DB", 3, true)));
+            assert!(refused(&units).is_empty(), "kind {kind}, {} ms left with a queue of {queue}", queue + 1);
+            assert!(sent(&units).contains(&("04DB", 3, true)));
             units.set_clock(1000 - queue);
             tap(&units, 0, queue, 1000);
             assert!(refused(&units).is_empty());
@@ -265,7 +266,7 @@ fn a_press_near_the_end_of_a_cast_goes_out() {
     units.apply(&AnyMessage::SpellStart(start));
     units.set_clock(1499);
     tap(&units, 0, 500, 0);
-    assert_eq!(refused(&units), [13], "SpellAlreadyCasting, 501 ms before its end");
+    assert!(refused(&units).is_empty(), "501 ms before its end the press goes out too");
     sent(&units);
     units.set_clock(1500);
     tap(&units, 0, 500, 1000);
@@ -337,11 +338,12 @@ fn a_0x009a_cast_starts_the_global_cooldown_and_holds_the_next_back() {
     units.action_bar_key(1, true, HOLD, 0);
     assert_eq!(sent(&units), [("009A", 4, true)]);
     assert_eq!(global_left(&units), Some(GLOBAL_MS));
-    // More than the queue left: refused. No more than it: sent, and queued, so it starts nothing.
+    // A 0x04DB press goes out all the same. A 0x009A cast with no more than the queue left is sent, and queued, so it
+    // starts nothing.
     units.set_clock(749);
     tap(&units, 0, 500, 1000);
-    assert_eq!(refused(&units), [14]);
-    assert!(!sent(&units).contains(&("04DB", 3, true)));
+    assert!(refused(&units).is_empty());
+    assert!(sent(&units).contains(&("04DB", 3, true)));
     units.set_clock(750);
     units.action_bar_key(1, true, HOLD, 2000);
     assert_eq!(sent(&units), [("009A", 4, true)]);
