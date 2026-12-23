@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **61** | |
+| Game rule specs (`spec/rules/`) | **64** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -67,7 +67,8 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/threat-and-aggro.md`](rules/threat-and-aggro.md) | Threat, Aggro, Leash/Evade & In-Combat Client Rules | `derived` | 386 | 50 | CCStateAdditionalData.tbl, CCStates.tbl, Creature2.tbl ... | `0x00B1`, `0x0151`, `0x0174`, `0x0183`, `0x0185`, `0x01A2` ... |
 | [`rules/tradeskills.md`](rules/tradeskills.md) | Tradeskills, Crafting Flows (Coordinate Grid, Additives, Circuit Overcharge), Gathering & Tier Progression (Tiers 1–2, Level <= 20) | `derived` | 651 | 104 | Tradeskill.tbl, TradeskillTier.tbl, TradeskillSchematic2.tbl ... | `0x00AE`, `0x00AF`, `0x00E3`, `0x0111`, `0x012A`, `0x0184` ... |
 | [`rules/ui-lifecycle.md`](rules/ui-lifecycle.md) | UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) Action-Bar Button | `derived` | 371 | 75 | Class.tbl, GameFormula.tbl, Prerequisite.tbl ... | `0x0061`, `0x00AD`, `0x00F2`, `0x0111`, `0x016F`, `0x0176` ... |
-| [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
+| [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 231 | 23 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
+| [`rules/ability-queue.md`](rules/ability-queue.md) | The Ability Queue (casting before a cast or a cooldown has ended) | `partial` | 124 | 8 | Spell4.tbl, Spell4CastResult.tbl | `0x0097`, `0x009A`, `0x009B`, `0x017E`, `0x04DB`, `0x07FC` ... |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
 | [`rules/item-slot-window.md`](rules/item-slot-window.md) | The Item Slot Window (one equipped slot) | `derived` | 138 | 24 |  | `0x0182` |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |

@@ -14,7 +14,7 @@ use openstar_lua::innate::ClassInnate;
 use openstar_lua::keybinding::{InputAction, Key, KeyBindings, KeyTexts, SavedBinding, DEVICE_KEYBOARD, MOD_CTRL};
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd, ItemLocation,
-    ItemRecord, RegisterWorldUnit, StanceChanged,
+    ItemRecord, RegisterWorldUnit, SpellCooldown, StanceChanged,
 };
 use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
 use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
@@ -297,6 +297,25 @@ fn a_button_whose_cost_the_player_lacks_is_unusable() {
 }
 
 #[test]
+fn a_button_on_cooldown_is_unusable_until_the_queue_covers_it() {
+    let (rt, tree, units) = runtime();
+    units.set_clock(0);
+    units.apply(&AnyMessage::SpellCooldown(SpellCooldown {
+        r#type: 1,
+        spell4_id: STRIKE,
+        cooldown_id: STRIKE,
+        duration_ms: 1000,
+    }));
+    let red_at = |clock| {
+        units.set_clock(clock);
+        rt.update(0.0);
+        hotkeys(&tree)["Big"].1
+    };
+    assert!(red_at(499));
+    assert!(!red_at(500));
+}
+
+#[test]
 fn an_innate_that_asks_for_combat_is_unusable_out_of_it() {
     let (rt, tree, units) = runtime();
     units.update(PLAYER, |u| u.class_id = CLASS);
@@ -404,7 +423,7 @@ fn laid_out() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
 
 /// Moves the action bar's clock past the last click's debounce.
 fn tick(units: &Units, now: u64) {
-    units.action_bar_tick(ActionBarSettings { hold_to_continue: true }, now);
+    units.action_bar_tick(ActionBarSettings::default(), now);
     sent(units);
 }
 
@@ -443,6 +462,11 @@ fn a_click_on_the_innate_button_casts_the_innate() {
     units.update(PLAYER, |u| u.class_id = CLASS);
     units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
     add_ability(&units, 2, INNATE_BASE[0]);
+    // It asks for combat: out of it the press is refused here.
+    let (down, _) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
+    assert_eq!(down, vec![]);
+    tick(&units, 1000);
+    units.update(PLAYER, |u| u.in_combat = true);
     let (down, up) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
     assert_eq!((down, up), (vec![("04DB", 2, true)], vec![("04DB", 2, false)]));
 }

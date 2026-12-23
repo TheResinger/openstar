@@ -113,7 +113,8 @@ pub enum CombatEvent {
     CastStarted { casting_id: u32, spell4_id: u32, caster: u32, target: u32, shows_bar: bool },
     /// A cast stopped before finishing (0x07F9 / 0x07FA) with this `Spell4CastResult`.
     CastStopped { casting_id: u32, spell4_id: u32, caster: u32, reason: u16 },
-    /// The server refused one of our casts (0x07FC): `SpellCastFailed`.
+    /// One of our casts was refused, by the server (0x07FC) or by the client's own check before anything was sent
+    /// (`client_cast_id` 0, [`crate::action_bar`]): `SpellCastFailed`.
     CastRefused { client_cast_id: u32, spell4_id: u32, reason: u16 },
     /// Damage or healing on a unit: on a SpellGo or SpellTargetAdded effect (`tick` false), a 0x07F8 tick (`tick`
     /// true), or reflected (0x07F6).
