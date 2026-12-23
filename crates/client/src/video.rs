@@ -204,11 +204,13 @@ impl Video {
     /// The variables that changed this frame: re-apply the window mode when one of its variables moved, and
     /// return whether vertical sync changed (the swapchain is to be rebuilt).
     pub fn on_changed(&mut self, changed: &[String], cvars: &ConsoleVariables, window: &Window) -> bool {
-        if self.fixed || changed.is_empty() {
+        if changed.is_empty() {
             return false;
         }
         let new = VideoSettings::read(cvars);
-        let mode_changed = changed.iter().any(|c| MODE_VARS.iter().any(|v| v.eq_ignore_ascii_case(c)));
+        // A dev switch fixes the window, not the frame cap or vertical sync.
+        let mode_changed =
+            !self.fixed && changed.iter().any(|c| MODE_VARS.iter().any(|v| v.eq_ignore_ascii_case(c)));
         let vsync_changed = new.vsync != self.settings.vsync;
         if mode_changed && new.mode != self.settings.mode {
             log::info!(target: "video", "window mode {:?} -> {:?}", self.settings.mode, new.mode);
