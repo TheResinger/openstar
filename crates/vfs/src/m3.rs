@@ -19,7 +19,7 @@ use std::convert::TryInto;
 mod collision;
 pub use collision::{CollisionMesh, CollisionNode, CollisionTree};
 mod particle;
-pub use particle::{Curve, Effect, Emitter, Ribbon, ShapeParams, Track, NO_TEXTURE};
+pub use particle::{Curve, Effect, Emitter, ForceField, Ribbon, ShapeParams, Track, NO_TEXTURE};
 
 /// A decoded M3 model: one shared vertex/index buffer carved into submeshes,
 /// each pointing at a material, each material pointing at textures by path.
@@ -73,6 +73,8 @@ pub struct Model {
     pub collision_max: [f32; 3],
     /// The particle emitters and ribbons (header slot `0x2F8`, `spec/rules/particles.md`).
     pub effects: Vec<Effect>,
+    /// The force fields those effects can feel (header slot `0x308`, `particles.md` §7.2).
+    pub force_fields: Vec<ForceField>,
     /// The tables the emitters' mesh spawn shapes pick from (geometry record `+0x98..+0xC0`, `particles.md` §6).
     pub spawn: SpawnTables,
     /// The first `u32` of each `0xB8`-byte record of header slot `0x0F0`, which [`Submesh::field_18`] indexes. Bit 4
@@ -881,6 +883,10 @@ impl Model {
             // Not needed to draw the mesh: a bad table is dropped.
             effects: particle::read_effects(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: particle effects unreadable: {e}");
+                Vec::new()
+            }),
+            force_fields: particle::read_force_fields(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: force fields unreadable: {e}");
                 Vec::new()
             }),
             render_states: read_render_states(bytes).unwrap_or_else(|e| {

@@ -20,6 +20,9 @@ pub type Track<T> = Vec<(u32, T)>;
 /// Header slot of the effect table.
 pub(super) const SLOT_EFFECTS: usize = 0x2F8;
 const EFFECT_RECORD_SIZE: usize = 0xA0;
+/// Header slot of the force fields, and a record's size.
+const SLOT_FORCE_FIELDS: usize = 0x308;
+const FORCE_FIELD_SIZE: usize = 0x50;
 /// The particle emitter block's size; its own data is measured from its end.
 const EMITTER_SIZE: usize = 0xED0;
 /// The ribbon block's size (`FUN_14030c3d0`).
@@ -335,16 +338,65 @@ impl Ribbon {
     pub const FLAG_STRETCH: u32 = 0x1;
     /// `+0x28` flag: the strip narrows as it is seen end on (cross-section 0).
     pub const FLAG_NARROWS: u32 = 0x2;
+    /// `+0x28` flag: the distortion map is stretched over the ribbon's length.
+    pub const FLAG_STRETCH_DISTORTION: u32 = 0x4;
     /// `+0x28` flag: extra sections round a turn off.
     pub const FLAG_SMOOTH: u32 = 0x8;
+    /// `+0x28` flag: a frame's time counts as at most 100 ms.
+    pub const FLAG_CLAMP_TIME: u32 = 0x10;
     /// `+0x28` flag: the second colour curve is used, across the ribbon.
     pub const FLAG_TWO_COLOURS: u32 = 0x20;
     /// `+0x28` flag: sections age faster with the model's speed.
     pub const FLAG_SPEED_AGES: u32 = 0x40;
+    /// `+0x28` flags: flip the texture's U, V.
+    pub const FLAG_FLIP: [u32; 2] = [0x80, 0x100];
     /// `+0x28` flag: the texture sheet animates.
     pub const FLAG_SHEET_ANIMATES: u32 = 0x200;
     /// `+0x28` flag: the texture sheet loops.
     pub const FLAG_SHEET_LOOPS: u32 = 0x400;
+    /// `+0x28` flag: the wave is a random mix of three sines.
+    pub const FLAG_WAVE_RANDOM: u32 = 0x800;
+    /// `+0x28` flag: the wave's phase runs over the ribbon once; without it, it is per metre.
+    pub const FLAG_WAVE_ONCE: u32 = 0x1000;
+    /// `+0x28` flags: the wave fades out toward the newest, the oldest end.
+    pub const FLAG_WAVE_FADES: [u32; 2] = [0x2000, 0x4000];
+    /// `+0x28` flag: mode 1, cross-section 0: the strip closes to a point at both ends.
+    pub const FLAG_POINTED: u32 = 0x8000;
+}
+
+/// A force field (§7.2): it pushes the particles and ribbon sections of the effects whose
+/// [`force_mask`](Effect::force_mask) has its bit.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ForceField {
+    /// `+0x00`: the bone it follows.
+    pub bone: u16,
+    /// `+0x02`: 0 = toward the bone's origin, 1 = toward the plane through it across its Y axis.
+    pub kind: u16,
+    /// `+0x08`: the acceleration inside the inner radius, half floats; negative pushes away.
+    pub strength: Track<f32>,
+    /// `+0x20`, `+0x38`: the distances within which it acts in full and past which it does not, half floats.
+    pub radii: [Track<f32>; 2],
+}
+
+/// Read the force fields (header slot `0x308`).
+pub(super) fn read_force_fields(b: &[u8]) -> Result<Vec<ForceField>> {
+    if u32_at(b, SLOT_FORCE_FIELDS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(b, SLOT_FORCE_FIELDS, HEADER_SIZE, FORCE_FIELD_SIZE)?;
+    let nested = data + align_up_16(count * FORCE_FIELD_SIZE);
+    (0..count)
+        .map(|i| {
+            let r = data + i * FORCE_FIELD_SIZE;
+            let half = |at: usize| read_half_track(b, nested, r + at);
+            Ok(ForceField {
+                bone: u16_at(b, r)?,
+                kind: u16_at(b, r + 0x02)?,
+                strength: half(0x08)?,
+                radii: [half(0x20)?, half(0x38)?],
+            })
+        })
+        .collect()
 }
 
 /// Read the effect table (header slot `0x2F8`).
@@ -697,6 +749,27 @@ mod tests {
         put(b, desc + 16, &((data + 4 - nested) as i64).to_le_bytes());
         put(b, data, &time.to_le_bytes());
         put(b, data + 4, value);
+    }
+
+    #[test]
+    fn reads_a_force_field() {
+        let mut b = vec![0u8; HEADER_SIZE + 0x200];
+        put(&mut b, SLOT_FORCE_FIELDS, &1u32.to_le_bytes());
+        let r = HEADER_SIZE;
+        let nested = r + FORCE_FIELD_SIZE;
+        put(&mut b, r, &[8, 0, 1, 0]);
+        one_key(&mut b, nested, r + 0x08, nested + 0x10, 0, &0xC600u16.to_le_bytes());
+        one_key(&mut b, nested, r + 0x20, nested + 0x20, 0, &0x3C00u16.to_le_bytes());
+        one_key(&mut b, nested, r + 0x38, nested + 0x30, 0, &0x4200u16.to_le_bytes());
+        let field = ForceField {
+            bone: 8,
+            kind: 1,
+            strength: vec![(0, -6.0)],
+            radii: [vec![(0, 1.0)], vec![(0, 3.0)]],
+        };
+        assert_eq!(read_force_fields(&b).unwrap(), [field]);
+        put(&mut b, SLOT_FORCE_FIELDS, &0u32.to_le_bytes());
+        assert!(read_force_fields(&b).unwrap().is_empty());
     }
 
     #[test]
