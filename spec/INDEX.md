@@ -81,7 +81,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/camera.md`](rules/camera.md) | The Player's Camera in the World | `derived` | 131 | 14 |  |  |
 | [`rules/generic-unlocks.md`](rules/generic-unlocks.md) | Generic Unlocks | `derived` | 111 | 19 | GenericUnlockEntry.tbl, GenericUnlockSet.tbl, Item2.tbl | `0x0400`, `0x0981`, `0x0982`, `0x0983`, `0x0984`, `0x0985` |
 | [`rules/interaction.md`](rules/interaction.md) | Interacting with units: the activation table, the interact target and what an activation sends | `derived` | 256 | 40 |  | `0x0097`, `0x0098`, `0x00B3`, `0x00E4`, `0x0103`, `0x014F` ... |
-| [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons (file layout) | `partial` | 602 | 69 |  |  |
+| [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons | `partial` | 1061 | 83 |  |  |
 | [`rules/prerequisites.md`](rules/prerequisites.md) | The Prerequisite Checker and the Level-Up Unlocks That Ask It | `partial` | 108 | 21 | Prerequisite.tbl, PrerequisiteType.tbl, LevelUpUnlock.tbl ... |  |
 | [`rules/store-ui.md`](rules/store-ui.md) | The In-Game Store's UI Environment | `partial` | 108 | 19 |  | `0x0966`, `0x0967`, `0x0988` |
 | [`rules/ui-events.md`](rules/ui-events.md) | Apollo events the client fires for units, items, money, death and loot | `derived` | 156 | 46 |  | `0x0061`, `0x00AD`, `0x00B2`, `0x00BA`, `0x00BC`, `0x00BD` ... |
