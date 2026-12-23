@@ -10,7 +10,7 @@ use openstar_lua::item::ItemSpecialRow;
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_ui::{MouseButton, UiFiles, UiResources, WindowId, WindowTree};
 use openstar_lua::openstar_wire::{
-    AnyMessage, BankQuickMoveRequest, ItemAdd, ItemFlags, ItemLocation, ItemMove, ItemMoveRequest, ItemOperationError,
+    AnyMessage, BankQuickMoveRequest, ItemAdd, ItemDeleteRequest, ItemFlags, ItemLocation, ItemMove, ItemMoveRequest, ItemOperationError,
     ItemPlacement, ItemRecord, ItemSalvageRequest, ItemSplitRequest, ItemSwap, P2PTradeAddItem, P2PTradeResult,
     RewardProperties, RewardPropertyEntry, SpellCooldown, SpellStart, VendorSell,
 };
@@ -28,6 +28,8 @@ const MEDISHOT: u32 = 5;
 const HEALING: u32 = 50;
 /// A bag of two slots, for equipped slots 17 to 20.
 const POUCH: u32 = 6;
+/// It cannot be deleted.
+const KEEPSAKE: u32 = 8;
 
 struct Files(HashMap<String, String>);
 
@@ -48,6 +50,7 @@ const FORMS: &str = r#"<Forms>
       <Event Name="ItemClick" Function="OnItemClick"/>
       <Event Name="DragDropCancel" Function="OnCancel"/>
     </Control>
+    <Control Class="ActionConfirmButton" Name="Delete" LAnchorOffset="300" RAnchorOffset="400" BAnchorOffset="50"/>
   </Form>
 </Forms>"#;
 
@@ -99,6 +102,7 @@ impl Setup {
             gear(HELMET, 0),
             gear(BINDING, 0x10),
             Item2Row { id: CRATE, item_type: 12, ..Item2Row::default() },
+            Item2Row { id: KEEPSAKE, item_type: 12, flags: 0x1_0000, ..Item2Row::default() },
             Item2Row { id: POUCH, item_type: 13, max_stack: 2, equipped_slot_flags: 0x1e_0000, ..Item2Row::default() },
             Item2Row { id: MEDISHOT, item_type: 10, special: 1, ..Item2Row::default() },
         ];
@@ -574,4 +578,26 @@ fn a_bag_goes_on_an_open_slot() {
     assert_eq!(s.sent(), [moved(at(1, 0), at(0, 17))]);
     s.units.apply(&AnyMessage::ItemMove(ItemMove { item_guid: 7, inventory_id: 17 }));
     assert_eq!(s.eval("return B:GetTotalBagSlots()"), "18");
+}
+
+#[test]
+fn deleting_through_the_confirm_button() {
+    let s = Setup::new();
+    s.add(7, POTION, 1, 0, 5);
+    s.add(8, KEEPSAKE, 1, 1, 1);
+    s.add(9, POUCH, 0, 17, 1);
+    let can = "local s = '' for _, id in ipairs({ 0x100, 0x101, 17 }) do s = s .. tostring(B:GetItem(id):CanDelete()) .. ' ' end return s";
+    assert_eq!(s.eval(can), "true false false ");
+    let confirm = |place: u32| {
+        s.eval(&format!("W:FindChild('Delete'):SetActionData(3, {place})"));
+        s.tree.borrow_mut().mouse_move(350.0, 20.0);
+        s.tree.borrow_mut().mouse_button(MouseButton::Left, true);
+        s.tree.borrow_mut().mouse_button(MouseButton::Left, false);
+        s.frame();
+        s.sent()
+    };
+    assert_eq!(confirm(0x100), [ClientRequest::ItemDelete(ItemDeleteRequest { location: 1, slot: 0 })]);
+    assert_eq!(confirm(0x101), []);
+    assert!(s.log().iter().any(|l| l.starts_with("error 156")));
+    assert_eq!(confirm(17), []);
 }

@@ -255,6 +255,9 @@ end the 0x309 entry (`FUN_1407a0390`).
 `FUN_140516320`) equips without asking again. Each then fires `DeleteItemRequested`, `SalvageItemRequested` or
 `EquipItemRequested` with the item's place on the button.
 
+`Item:CanDelete` (`FUN_140419dd0`), which the Inventory addon asks before its delete window, is true for one of the player's
+items without `Item2.flags & 0x10000` that is not an equipped bag.
+
 ## 11. Methods
 
 | Method | Result |

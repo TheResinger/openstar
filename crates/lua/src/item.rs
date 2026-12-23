@@ -881,6 +881,9 @@ const SCAN_MASK_LOCATIONS: [(u32, u16); 7] =
 /// The mask bits that also add the supply satchel's count of the item's material.
 const SCAN_MASK_SATCHEL: u32 = 0x42;
 
+/// `Item2.flags`: an item that cannot be deleted (`FUN_1403c1360`, `FUN_140419dd0`).
+pub(crate) const NOT_DELETABLE: u32 = 0x1_0000;
+
 /// The type and id of [`Units::lock_moves`]' cooldown entry.
 const MOVE_LOCK_KIND: u8 = 3;
 const MOVE_LOCK: u32 = 0x309;
@@ -1322,6 +1325,14 @@ impl UserData for LuaItem {
         // FUN_14041a130 plays the record's `soundEventIdEquip` (`+0x1e4`). PROVISIONAL: these sounds are not played.
         m.add_function("PlayEquipSound", |_, _: Value| Ok(()));
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
+        // FUN_140419dd0: only one of the player's items, but for a protected one or an equipped bag.
+        m.add_function("CanDelete", |lua, this: Value| {
+            let Some(i) = instance_of(lua, &this) else { return Ok(false) };
+            Ok(with_def(lua, &this, false, |_, def| {
+                let equipped_bag = def.kind_flags & 0x100 != 0 && i.location == EQUIPPED_LOCATION;
+                def.flags & NOT_DELETABLE == 0 && !equipped_bag
+            }))
+        });
         m.add_function("GetBagSlots", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| bag_slots(i))));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));

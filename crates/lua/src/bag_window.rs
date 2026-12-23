@@ -29,7 +29,7 @@ use crate::activation::rows;
 use crate::host::host;
 use crate::item::{
     active_slots, bag_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
-    EQUIPPED_LOCATION, INVENTORY_LOCATION,
+    EQUIPPED_LOCATION, INVENTORY_LOCATION, NOT_DELETABLE,
 };
 use crate::item_slot_window;
 use crate::item_tooltip::{auto_salvage, can_salvage};
@@ -46,8 +46,6 @@ const FIRST_BAG_SLOT: u32 = 17;
 const USE_WITH_INVENTORY: &str = "DDUseItemWithInventory";
 /// `Spell4TargetMechanics.targetType` of a spell cast on an item.
 const TARGET_ITEM: u32 = 6;
-/// `Item2.flags`: an item that cannot be deleted (`FUN_1403c1360`).
-const NOT_DELETABLE: u32 = 0x1_0000;
 /// `item2 + 0x150` (`bindFlags`): bound once equipped.
 const BIND_ON_EQUIP: u32 = 0x10;
 /// [`Units::item_count`]'s mask for the equipped items.
