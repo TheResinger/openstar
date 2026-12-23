@@ -1306,8 +1306,9 @@ impl PropAnimator {
 /// In `PRP_Planet_All_000` the atmosphere glow quads (material 11) hang on
 /// `0x1` bones 3, 11 and 18, and the limb shells of materials 7 and 8 on
 /// `0x80` bones 5 and 10: without the turn, the main planet's shell showed
-/// as a jagged band across its lower left. The other modes (0x2, 0x4, 0x8,
-/// 0x200, 0x4000) are not ported.
+/// as a jagged band across its lower left. The effect models' bones take the
+/// other modes too, and hand the turn down to their children
+/// ([`facing_world_transforms`]).
 fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up: Vec3) {
     let inverse_world = world.inverse();
     for (m, bone) in skin.iter_mut().zip(bones) {
@@ -1315,26 +1316,83 @@ fn billboard_bones(skin: &mut [Mat4], bones: &[Bone], world: Mat4, eye: Vec3, up
             continue;
         }
         let s = world * *m;
-        let to_bone = s.w_axis.truncate() - eye;
-        if to_bone.length_squared() < 1e-12 {
-            continue;
+        if let Some(facing) = turned(bone.flags & 0x81, s, Some(View { eye, up })) {
+            *m = inverse_world * facing;
         }
-        let e = -to_bone.normalize();
-        let a = up.cross(e).normalize_or_zero();
-        if a == Vec3::ZERO {
-            continue;
-        }
-        let b = e.cross(a);
-        let (y, z) = if bone.flags & 0x80 != 0 { (b, e) } else { (e, -b) };
-        let facing = Mat4::from_cols(
-            (a * s.x_axis.truncate().length()).extend(0.0),
-            (y * s.y_axis.truncate().length()).extend(0.0),
-            (z * s.z_axis.truncate().length()).extend(0.0),
-            s.w_axis,
-        );
-        *m = inverse_world * facing;
     }
 }
+
+/// Where the camera is and which way is up on its screen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct View {
+    pub eye: Vec3,
+    pub up: Vec3,
+}
+
+/// The skinning matrix `s`, in the world, of a bone with M3 flags `flags` turned as `FUN_140300fd0` turns it (from
+/// `0x14030290d`), each axis keeping its length, `None` for one left as it is. With `e` toward the camera:
+/// - `0x200`, before the others: upright, Y the world's up (the view's `+0x100`), Z ← X × Y and X ← Y × Z, so that it
+///   keeps only its heading. It needs no camera;
+/// - then the first of `0x80`, `0x1` ([`billboard_bones`]), `0x2` (about its own X: Y ← e × X, Z ← X × Y) and `0x4`
+///   (about its own Y: X ← Y × e, Z ← X × Y).
+///
+/// `0x8` (two bones of the spell effect models) and `0x4000` (none) are not ported.
+fn turned(flags: u16, s: Mat4, view: Option<View>) -> Option<Mat4> {
+    let axes = [s.x_axis, s.y_axis, s.z_axis].map(|a| a.truncate());
+    let lengths = axes.map(Vec3::length);
+    // A triad of unit axes, `None` when one has no direction (a bone scaled to nothing).
+    let unit = |v: Vec3| v.try_normalize();
+    let mut turned = None;
+    if flags & 0x200 != 0 {
+        turned = unit(axes[0].cross(Vec3::Y)).map(|z| [Vec3::Y.cross(z), Vec3::Y, z]);
+    }
+    let [x, y, _] = turned.unwrap_or(axes);
+    let facing = view.and_then(|view| {
+        let e = unit(view.eye - s.w_axis.truncate())?;
+        let screen = || unit(view.up.cross(e)).map(|a| (a, e.cross(a)));
+        match flags {
+            f if f & 0x80 != 0 => screen().map(|(a, b)| [a, b, e]),
+            f if f & 0x1 != 0 => screen().map(|(a, b)| [a, e, -b]),
+            f if f & 0x2 != 0 => {
+                let y = unit(e.cross(x))?;
+                Some([unit(x)?, y, unit(x.cross(y))?])
+            }
+            f if f & 0x4 != 0 => {
+                let x = unit(y.cross(e))?;
+                Some([x, unit(y)?, unit(x.cross(y))?])
+            }
+            _ => None,
+        }
+    });
+    let [x, y, z] = facing.or(turned)?;
+    let [a, b, c] = lengths;
+    Some(Mat4::from_cols((x * a).extend(0.0), (y * b).extend(0.0), (z * c).extend(0.0), s.w_axis))
+}
+
+/// [`blended_world_transforms`] of an effect model standing at `world`, with the bones that face the camera or stand
+/// upright turned ([`turned`]). Their children build on the turn: `FUN_140300fd0` drops a turned bone's pose, and takes
+/// it back from the skinning matrix (`FUN_1402f15d0`) for the first child that asks.
+pub(crate) fn facing_world_transforms(
+    bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>,
+) -> Vec<Mat4> {
+    let locals = stacked_pose(bones, layers).unwrap_or_else(|| local_pose(bones, None));
+    if bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
+        return compose_pose(bones, &locals);
+    }
+    let from_world = world.inverse();
+    compose_turned(bones, &locals, |bone, pose| {
+        if bone.flags & FACING_FLAGS == 0 {
+            return None;
+        }
+        let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
+        let bind = if inverse_bind.determinant() != 0.0 { inverse_bind.inverse() } else { return None };
+        let s = turned(bone.flags, world * pose * inverse_bind, view)?;
+        Some(from_world * s * bind)
+    })
+}
+
+/// The bone flags [`turned`] acts on.
+const FACING_FLAGS: u16 = 0x287;
 
 impl Scene {
     /// Build both PreGame backdrops from the mounted data: the map props near
@@ -4340,6 +4398,13 @@ fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTr
 /// Compose local transforms down the hierarchy into model-space bone
 /// matrices, honouring the bones' no-inherit flags.
 fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
+    compose_turned(bones, locals, |_, _| None)
+}
+
+/// [`compose_pose`], with what `turn` makes of a bone's matrix, if anything, in its place, for its children too.
+fn compose_turned(
+    bones: &[Bone], locals: &[LocalTransform], turn: impl Fn(&Bone, Mat4) -> Option<Mat4>,
+) -> Vec<Mat4> {
     let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
     let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
     let mut w_mat: Vec<Mat4> = Vec::with_capacity(bones.len());
@@ -4366,10 +4431,16 @@ fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
             None => (local_scale, local_rot, local_trans),
         };
 
-        let rot = rot.normalize();
+        let mut rot = rot.normalize();
+        let mut scale = scale;
+        let mut mat = Mat4::from_scale_rotation_translation(scale, rot, trans);
+        if let Some(m) = turn(bone, mat) {
+            mat = m;
+            (scale, rot, _) = m.to_scale_rotation_translation();
+        }
         w_scale.push(scale);
         w_rot.push(rot);
-        w_mat.push(Mat4::from_scale_rotation_translation(scale, rot, trans));
+        w_mat.push(mat);
     }
     w_mat
 }
@@ -5490,6 +5561,40 @@ mod tests {
                 assert!((point - Vec3::from_array(at)).length() < 1e-4, "{point}");
             }
         }
+    }
+
+    #[test]
+    fn an_effect_models_facing_bones_turn_with_their_children() {
+        let close = |a: Vec3, b: Vec3| assert!((a - b).length() < 1e-4, "{a} is not {b}");
+        // A bone a metre up and its child a metre along its z.
+        let mut bones = vec![animator().bones[0].clone(), animator().bones[0].clone()];
+        for (b, at) in bones.iter_mut().zip([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]) {
+            (b.parent, b.flags, b.translation) = (None, 0, vec![(0, at)]);
+            b.inverse_bind = Mat4::IDENTITY.to_cols_array();
+        }
+        bones[1].parent = Some(0);
+        let view = View { eye: Vec3::new(5.0, 1.0, 0.0), up: Vec3::Y };
+        let child = |bones: &[Bone], world: Mat4, view| {
+            let pose = facing_world_transforms(bones, [], world, view);
+            (world * pose[1]).w_axis.truncate()
+        };
+        // Its z to the camera, whichever way the model stands and at its size; as posed without a camera.
+        bones[0].flags = 0x80;
+        close(child(&bones, Mat4::IDENTITY, Some(view)), Vec3::new(1.0, 1.0, 0.0));
+        close(child(&bones, Mat4::from_rotation_y(2.0), Some(view)), Vec3::new(1.0, 1.0, 0.0));
+        close(child(&bones, Mat4::from_scale(Vec3::splat(2.0)), Some(View { eye: Vec3::new(5.0, 2.0, 0.0), up: Vec3::Y })),
+            Vec3::new(2.0, 2.0, 0.0));
+        close(child(&bones, Mat4::IDENTITY, None), Vec3::new(0.0, 1.0, 1.0));
+        // Upright, keeping its heading, with no camera.
+        bones[0].flags = 0x200;
+        close(child(&bones, Mat4::from_rotation_x(0.5), None), Vec3::new(0.0, 0.5f32.cos(), 1.0 + 0.5f32.sin()));
+        // About its own y: the camera's height does not tilt it.
+        bones[0].flags = 0x4;
+        close(child(&bones, Mat4::IDENTITY, Some(View { eye: Vec3::new(5.0, 9.0, 0.0), up: Vec3::Y })), Vec3::new(1.0, 1.0, 0.0));
+        // About its own x: it only tilts.
+        bones[0].flags = 0x2;
+        close(child(&bones, Mat4::IDENTITY, Some(View { eye: Vec3::new(5.0, 6.0, 5.0), up: Vec3::Y })),
+            Vec3::new(0.0, 1.0 + 0.5f32.sqrt(), 0.5f32.sqrt()));
     }
 
     fn x_at(animator: &mut Animator, now_ms: f32) -> f32 {

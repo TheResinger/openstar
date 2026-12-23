@@ -663,6 +663,29 @@ of the client.
 Openstar draws them on the spell effect models only, and leaves out kind 3. Props, structures and creatures have
 skins too.
 
+### 5.3 Bones that face the camera
+
+`FUN_140300fd0` turns a bone's skinning matrix by its flags (from `0x14030290d`, bone `+0x02 & 0x428f`), the translation
+and each axis's length kept. The matrix is in view space there; with `e` the way from the bone to the camera and `U` the
+screen's up: `[code]`
+
+| Flag | Axes | Under `Art\FX` `[data]` |
+|---|---|---|
+| `0x200`, before the others | upright: Y the **world's** up, Z = X × Y, X = Y × Z: only the heading stays | 167 models |
+| `0x80` | X = U × e, Y = e × X, Z = e | 727 |
+| `0x1` | X = U × e, Y = e, Z = X × Y | 23 |
+| `0x2` | about its own X: Y = e × X, Z = X × Y | 9 |
+| `0x4` | about its own Y: X = Y × e, Z = X × Y | 266 |
+| `0x8`, `0x4000` | not read | 2, 0 |
+
+The last six are tried in this order and the first set wins. A turned bone's own pose is dropped (instance bone `+0x18`
+= 0), and the first child that asks takes it back from the skinning matrix (`0x140301e79`, `FUN_1402f15d0`): the turn is
+handed down, to emitters and points too.
+
+Openstar does this for the effect models' meshes, emitters and ribbons, not for the points of a missile's anchor models
+(their poses are read before it is placed). Units, props and sky models turn only the `0x1` and `0x80` bones themselves
+(`billboard_bones`).
+
 ## 6. Effect models in the world (type 6)
 
 `FUN_140543630`'s case 6 fills a 400-byte record from the same merged visual as type 5 (§5) and `FUN_140578460(…, 6,
@@ -798,6 +821,12 @@ priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
   carry a blend time (150 ms in most), 602 none. Among the rows that last, 860 pairs loop with a blend (the old
   layer wraps under the new one at each end) and 1387 hold with one (the new one fades in over a held last frame).
   Of 262 birth paths, 261 have neither the birth nor the death looping.
+- Telekinetic Strike (32893), Mind Burst (32809) and Crush (42297), offline on the client's own test map at the hour of
+  the client's screenshots (`OPENSTAR_WORLD="1346 -3629.148 -910.995 -6216.758 -1.427"`): the swords' colours and the
+  glow around them match within a few levels, the bird is gone at 0.95 s (0.9 in the client) and the hand at 0.9 s
+  (before 1.1). The bird's rows name no sequence and play 150 once (`FUN_14071c0b0`: 0 becomes `0x96`; neither the unit's
+  sequence nor the model's 1356 is looked at). Not matched: in the screenshots, each of its own cast, the swords are also
+  rolled about their length by different amounts, which nothing in the model or the code read so far explains.
 - Own meshes (§5.1): offline, on a Human male (`OPENSTAR_FAKE_CHARACTERS=1:0`), `OPENSTAR_WORLD_CAST=6447` and
   `OPENSTAR_WORLD_FX` with `Generic_Heal_Aura_7M.m3`: the aura's swirls draw yellow around the player and fade with
   their opacity tracks. Not compared against the real client.

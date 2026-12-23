@@ -36,7 +36,7 @@ use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
 use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
-use crate::scene::{EffectMeshDraw, EventDelay, FxDraw};
+use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, View};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
 pub(crate) const SEQ_STAND: u16 = 150;
@@ -361,14 +361,14 @@ impl Run {
 
     /// Advance by `dt_ms` with the model at `world` and the model it is attached to posed as `parent`, with its
     /// weapon-trail points `trail`. `false`: the effect is gone.
-    fn advance(&mut self, dt_ms: f32, world: Mat4, parent: Option<&UnitMesh>, trail: Option<&Trail>) -> bool {
+    fn advance(&mut self, dt_ms: f32, world: Mat4, parent: Option<&UnitMesh>, trail: Option<&Trail>, view: Option<View>) -> bool {
         if self.life.advance(dt_ms, &*self.fx).is_none() {
             return false;
         }
         self.layers = self.life.layers();
         self.scale = world.row(0).truncate().length();
         let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
-        self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail, view);
         self.world = world;
         true
     }
@@ -512,7 +512,7 @@ impl SpellEffects {
                     None => world,
                 };
                 run.root = root;
-                return run.advance(dt_ms, world, parent.as_ref(), trail.as_ref());
+                return run.advance(dt_ms, world, parent.as_ref(), trail.as_ref(), units.view());
             }
             e.wait_ms -= dt_ms;
             if e.wait_ms > 0.0 {
@@ -527,7 +527,7 @@ impl SpellEffects {
                         Some(w) => w.settle(world, fx, run.life.top().id, units),
                         None => world,
                     };
-                    let alive = run.advance(0.0, world, parent.as_ref(), trail.as_ref());
+                    let alive = run.advance(0.0, world, parent.as_ref(), trail.as_ref(), units.view());
                     e.run = Some(run);
                     alive
                 }
@@ -583,6 +583,10 @@ pub trait FxUnits {
     }
     /// The turn and place of `unit` in the world (unit `+0x11b0`), which a place on a platform is relative to.
     fn frame(&self, _unit: u32) -> Option<Mat4> {
+        None
+    }
+    /// The camera, which some bones of the effect models face; `None` leaves those as posed.
+    fn view(&self) -> Option<View> {
         None
     }
     /// The normal of the ground under `at`, straight up where there is none.

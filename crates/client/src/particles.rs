@@ -25,7 +25,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use openstar_vfs::m3::{Curve, Effect, Emitter, Ribbon, Track};
 
 use crate::ribbons::{FieldPush, RibbonSim, Rig};
-use crate::scene::{FxDraw, ParticleDraw, RibbonDraw};
+use crate::scene::{FxDraw, ParticleDraw, RibbonDraw, View};
 
 /// The most particles one emitter keeps (`FUN_140314d80` caps the maximum-particles track at `0x400`).
 pub const MAX_PARTICLES: u32 = 1024;
@@ -1246,10 +1246,11 @@ impl FxModel {
         world: Mat4,
         parent: Option<MeshPose>,
         trail: Option<&Trail>,
+        view: Option<View>,
     ) -> Vec<Mat4> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let time_ms = time as u32;
-        let bones = self.bones(layers);
+        let bones = crate::scene::facing_world_transforms(&self.model.bones, layers.iter().copied(), world, view);
         let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
             true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
             false => Vec::new(),
@@ -1355,7 +1356,7 @@ impl FxInstance {
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
-    pub fn tick(&mut self, dt: f32, world: Mat4) {
+    pub fn tick(&mut self, dt: f32, world: Mat4, view: View) {
         let dt_ms = (dt * 1000.0).max(0.0);
         let (start, end) = self.window;
         let period = (end - start + FX_PAUSE_MS) as f32;
@@ -1364,7 +1365,7 @@ impl FxInstance {
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
         self.scale = world.row(0).truncate().length();
         let layers = self.layers();
-        self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None, Some(view));
         self.world = world;
     }
 
