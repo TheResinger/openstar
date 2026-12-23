@@ -86,6 +86,11 @@ pub(super) struct WorldView {
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
+    /// The sky shown, each of `sky`'s meshes' model in it (`None` for the dome), and the time of day it was last
+    /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
+    sky_data: Option<Sky>,
+    sky_models: Vec<Option<usize>>,
+    sky_time: u32,
     light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
@@ -466,6 +471,9 @@ impl Scene {
             sky_id: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
+            sky_data: None,
+            sky_models: Vec::new(),
+            sky_time: crate::backdrop::SCENE_TIME_OF_DAY,
             light: ModelLighting {
                 sh: [[0.3; 3]; SH_COEFFICIENTS],
                 dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
@@ -1234,25 +1242,31 @@ impl Scene {
                 pose, None, LayeredMaterials::All, None,
             )
         };
-        let loaded = load_sky_meshes(&|p| sky.read(p), &path, &upload);
+        let time = self.world.as_ref().map_or(crate::backdrop::SCENE_TIME_OF_DAY, |w| w.sky_time);
+        let loaded = load_sky_meshes(&|p| sky.read(p), &path, time, &upload);
         let dome = build_dome_mesh(device, allocator, &shared);
         let Some(w) = &mut self.world else { return };
         w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         w.sky_animators.clear();
+        w.sky_models.clear();
+        w.sky_data = None;
         w.sky_id = Some(sky_id);
         match loaded {
-            Ok((meshes, light)) => {
+            Ok((meshes, light, data)) => {
                 match dome {
                     Ok(dome) => {
                         w.sky.push(dome);
                         w.sky_animators.push(None);
+                        w.sky_models.push(None);
                     }
                     Err(e) => log::warn!("world sky dome: {e}"),
                 }
-                for (mesh, animator) in meshes {
+                for (mesh, animator, model) in meshes {
                     w.sky.push(mesh);
                     w.sky_animators.push(animator);
+                    w.sky_models.push(Some(model));
                 }
+                w.sky_data = Some(data);
                 w.light = light;
                 log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
             }
@@ -1261,6 +1275,24 @@ impl Scene {
                     d.destroy(device, allocator);
                 }
                 log::warn!("world: sky {path}: {e}");
+            }
+        }
+    }
+
+    /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
+    /// each frame (`FUN_1403e85d0`: the clock of 0x0845 truncated, to the scene's vtable `+0x70`). The sky's light
+    /// and each sky model's place and tint are sampled again when it changes.
+    pub fn world_set_time_of_day(&mut self, seconds: u32) {
+        let Some(w) = &mut self.world else { return };
+        if w.sky_time == seconds {
+            return;
+        }
+        w.sky_time = seconds;
+        let Some(sky) = &w.sky_data else { return };
+        w.light = sky.model_lighting(seconds);
+        for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
+            if let Some(model) = model.and_then(|m| sky.models.get(m)) {
+                (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
             }
         }
     }

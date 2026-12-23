@@ -483,6 +483,8 @@ pub struct WorldSession {
     stance: Stance,
     /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
     turn_once: Option<f32>,
+    /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
+    fixed_time: Option<u32>,
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
@@ -783,6 +785,7 @@ impl WorldSession {
             body_turn: BodyTurn::default(),
             turn_pose: TurnPose::default(),
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
+            fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
             speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
@@ -1179,6 +1182,11 @@ impl WorldSession {
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
+            // The sky and its light follow the server's clock (0x0845). **PROVISIONAL**: with no clock (offline, or
+            // before the message) the client's own runs from midnight; ours stays at the login scenes' 06:00, which
+            // keeps the offline captures as they were. `OPENSTAR_WORLD_TIME=<seconds>` sets it for captures.
+            let time = self.fixed_time.or_else(|| units.and_then(|u| u.time_of_day()).map(|t| t as u32));
+            scene.world_set_time_of_day(time.unwrap_or(crate::backdrop::SCENE_TIME_OF_DAY));
             scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
             scene.set_world_player_turn(&self.turn_pose);
             scene.hide_world_player(self.camera.first_person());

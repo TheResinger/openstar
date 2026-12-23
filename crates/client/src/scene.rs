@@ -1612,9 +1612,10 @@ impl Scene {
                 Some(path) => match load_sky_meshes(
                     &|p| Ok(std::borrow::Cow::Owned(fs.read(p)?)),
                     &path,
+                    backdrop::SCENE_TIME_OF_DAY,
                     &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All),
                 ) {
-                    Ok((meshes, light)) => {
+                    Ok((meshes, light, _)) => {
                         // The dome goes first: everything else draws over it.
                         match build_dome_mesh(device, allocator, &shared) {
                             Ok(dome) => {
@@ -1623,7 +1624,7 @@ impl Scene {
                             }
                             Err(e) => log::warn!("{b:?} sky dome: {e}"),
                         }
-                        for (mesh, animator) in meshes {
+                        for (mesh, animator, _) in meshes {
                             skies[i].push(mesh);
                             sky_animators[i].push(animator);
                         }
@@ -3224,21 +3225,23 @@ type SkyUpload<'a> = dyn Fn(&Model, Mat4, Vec4, bool, Option<&[Mat4]>) -> Result
 
 /// A loaded sky's meshes, each with its animator when skinned, and the SH it
 /// lights models with.
-type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>)>, ModelLighting);
+type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>, usize)>, ModelLighting, Sky);
 
 /// Load a sky: parse the `.sky` at `path`, then upload each model it names with
 /// `upload(model, rotation, tint, billboard, pose)`. Individual models that fail
 /// to load are skipped. Skinned sky models come back with the animator that
-/// loops their sequence. Also returns the SH the sky lights models with at the
-/// scene's time of day.
+/// loops their sequence and the index of their model in the sky. Also returns the
+/// SH the sky lights models with at `time` (seconds from midnight) and the sky
+/// itself, for a world whose clock runs ([`sky_placement`]).
 fn load_sky_meshes<'a>(
     read: &dyn Fn(&str) -> Result<std::borrow::Cow<'a, [u8]>>,
     path: &str,
+    time: u32,
     upload: &SkyUpload,
 ) -> Result<SkyMeshes> {
     let bytes = read(path)?;
     let sky = Sky::parse(&bytes)?;
-    let light = sky.model_lighting(backdrop::SCENE_TIME_OF_DAY);
+    let light = sky.model_lighting(time);
 
     // OPENSTAR_HIDE_SKY=<substr>,... drops sky models whose path contains any
     // of the substrings (case-insensitive), for isolating one layer.
@@ -3246,7 +3249,7 @@ fn load_sky_meshes<'a>(
         .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
     let mut meshes = Vec::new();
-    for sm in &sky.models {
+    for (index, sm) in sky.models.iter().enumerate() {
         let qualified = qualify_path(&sm.path);
         let lower = qualified.to_ascii_lowercase();
         if hidden.iter().any(|h| lower.contains(h.as_str())) {
@@ -3298,18 +3301,7 @@ fn load_sky_meshes<'a>(
             }
         }
 
-        // Per-model placement: each sky model carries a time-of-day track of a
-        // direction (where it sits on the sky dome) and a tint, sampled at the
-        // scripts' SetMapTimeOfDay (06:00). The direction is a rotation-only
-        // transform (no translation). An
-        // untracked model stays at identity with a white tint.
-        let (rotation, tint) = match sm.sample(backdrop::SCENE_TIME_OF_DAY) {
-            Some(v) => (
-                sky_model_rotation(v.elevation, v.azimuth),
-                Vec4::from_array(v.tint),
-            ),
-            None => (Mat4::IDENTITY, Vec4::ONE),
-        };
+        let (rotation, tint) = sky_placement(sm, time);
 
         // Guard against a genuinely degenerate shell: a non-billboard backdrop
         // is drawn camera-centred (rotation only), so a vertex *at* the origin
@@ -3349,11 +3341,21 @@ fn load_sky_meshes<'a>(
 
         let pose = animator.as_ref().map(|a| a.pose(0.0));
         match upload(&model, rotation, tint, billboard, pose.as_deref()) {
-            Ok(mesh) => meshes.push((mesh, animator)),
+            Ok(mesh) => meshes.push((mesh, animator, index)),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
         }
     }
-    Ok((meshes, light))
+    Ok((meshes, light, sky))
+}
+
+/// Where a sky model sits and its tint at `time` (seconds from midnight): each carries a time-of-day track of a
+/// direction (where it sits on the sky dome) and a tint. The direction is a rotation-only transform (no
+/// translation). An untracked model stays at identity with a white tint.
+fn sky_placement(model: &openstar_vfs::sky::SkyModel, time: u32) -> (Mat4, Vec4) {
+    match model.sample(time) {
+        Some(v) => (sky_model_rotation(v.elevation, v.azimuth), Vec4::from_array(v.tint)),
+        None => (Mat4::IDENTITY, Vec4::ONE),
+    }
 }
 
 /// Load and parse a model from the VFS, logging (and returning `None`) on error.
