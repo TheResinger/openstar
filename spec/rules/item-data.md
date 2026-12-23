@@ -217,7 +217,7 @@ a vendor's unique id. Each side (`FUN_14066e6d0`) has:
 | `bCantDelete`, `nBagSlots` | `flags & 0x10000`; kind flag 0x100 | `maxStackCount` |
 | `tBind` (`FUN_14066f750`) | always | `bOnPickup` for `bindFlags & 8`, `flags & 0xc0`, an expiry or no kind flag 0x80, else `bOnEquip` for `bindFlags & 0x10`; an instance's `bSoulbound` (the first, or instance flag 1) and `bNoTrade` (flag 0x80) |
 | `tUnique` | `bindFlags & 3` | `bUnique` with `nCount`, `bEquipped` |
-| `tCost` (`FUN_14066fb50`) | always | `arMonBuy`, `arMonSell` (credits less the repairs; none from containers 2 and 3, an equipped bag or instance flag 0x20), an instance's `monRepair` |
+| `tCost` (`FUN_14066fb50`) | always | `arMonBuy`, `arMonSell` (credits less the repairs; none from containers 2 and 3, an equipped bag or instance flag 0x20), an instance's `monRepair`; while its return window runs, `nRemainingReturnTimeSeconds` and `bHasRestockingFee` (`bag-window.md` §12) |
 | `tDurability` | it has any | `{ nMax, [nCurrent] }` |
 | `bSalvagable` (`FUN_1403d67d0`) | not `flags & 0x100`, a `Salvage` row of its type up to its level or a `SalvageException` row, and the player at `GameFormula[0x40a].dataint0` | |
 | `bAutoSalvage` (`FUN_1403ad020`) | not `flags & 0x100`, a `SalvageException` row with `flags & 1`, and with `flags & 2` the player at the item's required level | |

@@ -31,7 +31,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Behaviour
 
-- Sent only while the active interaction type is `0x31` (`Vendor`) and the vendor's `unit + 0x36D8` repair flag is set `[code]`. Single-item repair checks that the item is damaged (`FUN_140569f10`) and its repair cost (`FUN_1403b54a0`) fits available funds; repair-all sums repair cost across equipped, bag, and bank containers `[code]`.
+- Sent only while the active interaction type is `0x31` (`Vendor`) and the vendor's `unit + 0x36D8` repair flag is set, which it is for every registered unit (`FUN_140456960`) `[code]`. Single-item repair checks that the item is damaged (`FUN_140569f10`) and its repair cost (`FUN_1403b54a0`) fits available funds; repair-all sums repair cost across equipped, bag, and bank containers `[code]`.
 - Expected server replies: per-item `ItemDurabilityUpdate` and currency / guild-bank update `[code][lua]`.
 
 ## Evidence

@@ -7,12 +7,15 @@
 //! item onto another cell (0x0182) or part of a stack (0x017D); equipping, using and putting away by right click
 //! (0x0182, 0x0943, 0x012A, 0x00B6, 0x015E, 0x04E7).
 //!
+//! A right click with another window open does what that window does with an item: sells it, puts it in the bank,
+//! attaches it to a mail, offers it in the trade or asks to unlock it for the wardrobe ([`service_click`]). A move the
+//! client refuses says why ([`move_error`]), and no other goes out until the server answered (cooldown 0x309).
+//!
 //! **PROVISIONAL**, not built:
-//! - what a right click does while the bank, a mailbox, a guild bank or a trade is open, and that it sells the whole
-//!   stack with a vendor open (not read); the quest-start and generic unlock items (`FUN_1403998e0`);
+//! - what a right click does with a guild bank open (0x0473, `FUN_14057f0b0`): the open tab is not kept, so it does
+//!   nothing; the quest-start and generic unlock items (`FUN_1403998e0`);
 //! - the click-stick for an activation spell that needs a unit when the target is not one (`DDUseItemWithTarget`);
 //!   the item is used on the current target instead, for the server to refuse;
-//! - the server's 10 second lock after a move (cooldown 0x309), and the errors a refused move shows;
 //! - drops from the supply satchel (0x0184) and the guild banks.
 
 use std::cell::Cell;
@@ -22,9 +25,10 @@ use openstar_ui::bag::{BAG_ITEM, SPLIT_STACK};
 use openstar_ui::{BagAction, BagCell, BagItem, DragDrop, DragResult, MouseButton, WindowId};
 use openstar_wire::ItemLocation;
 
+use crate::activation::rows;
 use crate::host::host;
 use crate::item::{
-    active_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
+    active_slots, bag_slots, data, empty_slots, instance_of, use_error, ItemData, ItemDef, ItemInstance, LuaItem,
     EQUIPPED_LOCATION, INVENTORY_LOCATION,
 };
 use crate::item_slot_window;
@@ -46,6 +50,12 @@ const TARGET_ITEM: u32 = 6;
 const NOT_DELETABLE: u32 = 0x1_0000;
 /// `item2 + 0x150` (`bindFlags`): bound once equipped.
 const BIND_ON_EQUIP: u32 = 0x10;
+/// [`Units::item_count`]'s mask for the equipped items.
+const EQUIPPED_MASK: u32 = 0x1;
+/// `item2 + 0x150`: only one may be equipped.
+const UNIQUE_EQUIPPED: u32 = 2;
+/// `Item2.flags`: it can be mailed and put in the shared realm bank though it is bound (`FUN_14056a2b0`).
+const MAILABLE: u32 = 0x4_0000;
 
 /// The Lua side of one bag window.
 #[derive(Default)]
@@ -114,10 +124,17 @@ pub(crate) fn cooldown_text(ms: u32) -> String {
     }
 }
 
-/// What a cell shows of `i` (`FUN_1406d1da0`). **PROVISIONAL**: the mark of an item that cannot be used is drawn for
-/// gear, items of kind 0x4000 and items with a spell when [`use_error`] refuses them; for the last the client asks
-/// the whole cast check (`FUN_1403986f0`). A quest is taken to be offered when it is not in the log. The overlay of the
-/// global cooldown (`spec/rules/action-bar-button.md` §4a) is not drawn here.
+/// Whether an item's spell can be cast now, for the cannot-use mark (`FUN_14056a070` from `FUN_1406d1da0`): one cast on
+/// an item always can. **PROVISIONAL**: the check is as far built as the action bar's ([`Units::cast_check`]), without
+/// targets.
+fn can_cast(u: &Units, spell: u32) -> bool {
+    let queue_max_ms = u.action_bar.borrow().settings.queue_max_ms;
+    u.spells().get(spell).is_some_and(|s| s.target_type == TARGET_ITEM) || !u.cannot_cast(spell, queue_max_ms)
+}
+
+/// What a cell shows of `i` (`FUN_1406d1da0`). The mark of an item that cannot be used is drawn for gear and items of
+/// kind 0x4000 that [`use_error`] refuses, and for the others with a spell that [cannot be cast](can_cast).
+/// **PROVISIONAL**: a quest is taken to be offered when it is not in the log.
 fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>) -> BagItem {
     let count = i.stack_count.max(1);
     let pending = drag.is_some_and(|g| {
@@ -131,7 +148,12 @@ fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>)
     let quest = def.quest_activation;
     let spell = use_spell(u, d, def);
     let shown = spell.map(|s| u.shown_cooldown(s)).unwrap_or_default();
-    let checked = def.is_equippable() || def.kind_flags & 0x4000 != 0 || spell.is_some();
+    let casting = spell.is_some_and(|s| u.current_cast().is_some_and(|c| c.spell4_id == s));
+    let cannot_use = if def.is_equippable() {
+        use_error(u, d, def) != 0
+    } else {
+        def.kind_flags & 0x4000 != 0 && use_error(u, d, def) != 0 || spell.is_some_and(|s| !can_cast(u, s))
+    };
     BagItem {
         guid: i.guid,
         icon: def.icon.clone(),
@@ -139,10 +161,12 @@ fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>)
         count,
         begins_quest: quest != 0 && u.quest_known(quest) && !u.quest_log.borrow().active.contains_key(&quest),
         new,
-        cannot_use: checked && use_error(u, d, def) != 0,
+        cannot_use,
         pending,
-        // The global cooldown is shown without its time.
-        cooldown: if shown.global { String::new() } else { cooldown_text(shown.remaining_ms) },
+        casting,
+        // The item being cast shows no cooldown, and the global one is shown without its time.
+        cooldown: if shown.global || casting { String::new() } else { cooldown_text(shown.remaining_ms) },
+        global_cooldown: if shown.global && !casting { shown.fraction } else { 0.0 },
     }
 }
 
@@ -338,9 +362,10 @@ fn right_click(lua: &Lua, window: WindowId, u: &Units, item: &ItemInstance, modi
     let Some(item) = u.item(item.guid).filter(|_| !window::returned_true(&out)) else { return Ok(calls) };
     let d = data(lua);
     let Some(def) = d.items.get(&item.item_id) else { return Ok(calls) };
-    if u.open_vendor().is_some() {
-        u.sell_to_vendor(item.location, item.slot, item.stack_count.max(1));
-    } else if matches!(item.location, BANK_LOCATION | REALM_BANK_LOCATION) {
+    if item.location == INVENTORY_LOCATION && service_click(lua, u, def, &item) {
+        return Ok(calls);
+    }
+    if matches!(item.location, BANK_LOCATION | REALM_BANK_LOCATION) {
         u.push_request(ClientRequest::BankQuickMove(openstar_wire::BankQuickMoveRequest {
             item_guid: item.guid,
             to_bank: false,
@@ -368,6 +393,58 @@ fn right_click(lua: &Lua, window: WindowId, u: &Units, item: &ItemInstance, modi
         }
     }
     Ok(calls)
+}
+
+/// The first part of `FUN_1406d34c0`'s right click: what the open window (`world + 0x6644`, or a trade) does with an item
+/// of the inventory. Whether one was open; an item it does not take is left alone.
+fn service_click(lua: &Lua, u: &Units, def: &ItemDef, item: &ItemInstance) -> bool {
+    let place = packed(item.location, item.slot);
+    let trading = || u.reward_property_int(crate::reward_property::TRADING, 0) != 0;
+    match u.interaction().1 {
+        // Only the vendor's own buys (`FUN_1403c2630`); a conversion window takes the click for nothing.
+        rows::CONVERT_ITEM | rows::CONVERT_REP | rows::VENDOR => {
+            crate::vendor::sell(lua, item.location, item.slot, item.stack_count.max(1));
+        }
+        rows::BANK | rows::REALM_BANK => {
+            u.push_request(ClientRequest::BankQuickMove(openstar_wire::BankQuickMoveRequest {
+                item_guid: item.guid,
+                to_bank: true,
+            }));
+        }
+        rows::MAIL => {
+            let mailable = u.is_tradeable(def, item) || def.flags & MAILABLE != 0 || item.flags & 0x40 != 0;
+            if trading() && mailable {
+                let data = i64::from(item.stack_count.max(1) & 0xffff) << 16 | place;
+                u.fire("MailAddAttachment", vec![EventArg::Int(data)]);
+            }
+        }
+        // Module docs.
+        rows::GUILD_BANK | rows::WAR_PARTY_BANK => {}
+        _ => {
+            if let Some(trade) = u.trade() {
+                if trade.accepted && (u.is_tradeable(def, item) || soulbound_tradeable(def)) {
+                    u.add_trade_item(place as u32);
+                }
+                return true;
+            }
+            if !matches!(u.interaction().1, rows::DYE | rows::BARBER) {
+                return false;
+            }
+            if matches!(def.item_slot, 1..=6 | 20) && !u.costume_item_unlocked(def.id) {
+                u.fire("UnlockCostumeItem", vec![EventArg::ItemInstance(item.guid)]);
+            }
+        }
+    }
+    true
+}
+
+/// `FUN_140569a20`: an item that binds when picked up, which its owner may still trade to those who were there.
+fn soulbound_tradeable(def: &ItemDef) -> bool {
+    def.bind_flags & 8 != 0
+        && def.kind_flags & 4 == 0
+        && def.flags & 0xc0 == 0
+        && def.expiration_minutes == 0
+        && def.quest_activation == 0
 }
 
 /// `FUN_1406d4370`: Shift and the wheel. Down over a stack takes one off it, and one more each time while the drag
@@ -448,7 +525,7 @@ pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result
                 o.item_id == item.item_id && items.items.get(&o.item_id).is_some_and(|i| i.kind_flags & 4 != 0)
             });
             if !sorted || from.0 != loc || stacks {
-                move_item(lua, &u, from, to);
+                move_item(lua, &u, from, to, false);
             }
         }
         SPLIT_STACK => {
@@ -456,7 +533,7 @@ pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result
             let kind = |id: u32| items.items.get(&id).map(|i| i.item_type);
             match on {
                 None if count == item.stack_count.max(1) => {
-                    move_item(lua, &u, from, to);
+                    move_item(lua, &u, from, to, false);
                 }
                 Some(o) if kind(o.item_id) != kind(item.item_id) => {}
                 _ => u.push_request(ClientRequest::ItemSplit(openstar_wire::ItemSplitRequest {
@@ -476,37 +553,157 @@ pub(crate) fn drop_on(lua: &Lua, window: WindowId, d: &DragDrop) -> mlua::Result
     Ok(())
 }
 
-/// `FUN_1403c17d0`: asks for the item at `from` to go to `to`, whatever is there changing places with it. An item
-/// that binds when equipped first asks the player (`ItemConfirmSoulboundOnEquip`). Returns whether it was asked for.
+/// `GameLib.CodeEnumGenericError`s a move is refused with.
+mod refused {
+    pub const PARAMS: u32 = 1;
+    pub const BUSY: u32 = 2;
+    pub const INVENTORY_FULL: u32 = 0x1b;
+    pub const UNIQUE: u32 = 0x1e;
+    pub const NOT_FOR_SLOT: u32 = 0x1f;
+    pub const LOCKED: u32 = 0x20;
+    pub const BAG_NOT_EMPTY: u32 = 0x23;
+    pub const BAG_TOO_SMALL: u32 = 0x25;
+    pub const IN_COMBAT: u32 = 0x3f;
+}
+
+/// The equipped slots bags go in: the inventory's and the bank's.
+const BAG_SLOTS: std::ops::RangeInclusive<u32> = FIRST_BAG_SLOT..=20;
+const BANK_BAG_SLOTS: std::ops::RangeInclusive<u32> = 21..=30;
+
+/// `FUN_1403ad100`: why `item` cannot go to `to`, changing places with `on` there; 0 when it can.
 ///
-/// **PROVISIONAL**: of the client's checks (`FUN_1403ad100`) these are made: the places differ, the slot exists, no
-/// gear changes in combat, and the gear fits its slot and can be used; the rest is left to the server.
-pub(crate) fn move_item(lua: &Lua, u: &Units, from: Place, to: Place) -> bool {
+/// **PROVISIONAL**: the unique runes socketed in gear being equipped are not looked at (0x1e, `FUN_1403af9e0`).
+fn move_error(lua: &Lua, u: &Units, d: &ItemData, item: &ItemInstance, on: Option<&ItemInstance>, to: Place) -> u32 {
+    let from = (item.location, item.slot);
+    let open = u.interaction().1;
+    let either = |f: &dyn Fn(Place) -> bool| f(from) || f(to);
+    let equipped = |p: Place| p.0 == EQUIPPED_LOCATION;
+    if from == to {
+        return refused::PARAMS;
+    }
+    if either(&equipped) && u.player().and_then(|p| u.get(p).map(|s| s.in_combat)).unwrap_or(false) {
+        return refused::IN_COMBAT;
+    }
+    if either(&|p| p.0 == BANK_LOCATION || equipped(p) && BANK_BAG_SLOTS.contains(&p.1)) && open != rows::BANK {
+        return refused::BUSY;
+    }
+    if either(&|p| p.0 == REALM_BANK_LOCATION) && open != rows::REALM_BANK {
+        return refused::BUSY;
+    }
+    if to.0 == INVENTORY_LOCATION && to.1 >= active_slots(lua, INVENTORY_LOCATION) {
+        return refused::PARAMS;
+    }
+    if u.moves_locked() {
+        return refused::BUSY;
+    }
+    // One of each unique item may be worn, unless it takes the other's place.
+    let unique = |i: &ItemInstance, other: Option<&ItemInstance>| {
+        d.items.get(&i.item_id).is_some_and(|def| def.bind_flags & UNIQUE_EQUIPPED != 0)
+            && other.is_none_or(|o| o.item_id != i.item_id)
+            && u.item_count(EQUIPPED_MASK, i.item_id) != 0
+    };
+    if equipped(to) && !equipped(from) && unique(item, on) {
+        return refused::UNIQUE;
+    }
+    let error = place_error(lua, u, d, item, on, to);
+    let Some(on) = on.filter(|_| error == 0) else { return error };
+    if equipped(from) && !equipped(to) && unique(on, Some(item)) {
+        return refused::UNIQUE;
+    }
+    place_error(lua, u, d, on, Some(item), from)
+}
+
+/// `FUN_1403aecd0`: whether `item` can go to `to`, where `on` is.
+fn place_error(lua: &Lua, u: &Units, d: &ItemData, item: &ItemInstance, on: Option<&ItemInstance>, to: Place) -> u32 {
+    if u.trade().is_some_and(|t| t.items.iter().any(|e| e.item_unique_id == item.guid)) {
+        return refused::BUSY;
+    }
+    // A bag that is taken off leaves its slots, which must be free besides the ones its replacement has.
+    let size = |i: &ItemInstance| d.items.get(&i.item_id).map_or(0, bag_slots);
+    let lost = size(item).saturating_sub(on.map_or(0, size));
+    let leaves = |slots: &std::ops::RangeInclusive<u32>| {
+        item.location == EQUIPPED_LOCATION
+            && slots.contains(&item.slot)
+            && !(to.0 == EQUIPPED_LOCATION && slots.contains(&to.1))
+    };
+    if lost != 0 && leaves(&BAG_SLOTS) && lost >= empty_slots(lua, INVENTORY_LOCATION) {
+        return refused::BAG_NOT_EMPTY;
+    }
+    let taken = u32::from(on.is_none() && to.0 == BANK_LOCATION);
+    if lost != 0 && leaves(&BANK_BAG_SLOTS) && lost + taken > empty_slots(lua, BANK_LOCATION) {
+        return refused::BAG_NOT_EMPTY;
+    }
+    let def = d.items.get(&item.item_id);
+    match to.0 {
+        EQUIPPED_LOCATION => def.map_or(refused::NOT_FOR_SLOT, |def| wear_error(u, d, def, to.1)),
+        INVENTORY_LOCATION | BANK_LOCATION if to.1 > active_slots(lua, to.0) => refused::BAG_TOO_SMALL,
+        REALM_BANK_LOCATION => {
+            let may = |def: &ItemDef| {
+                u.is_tradeable(def, item)
+                    || u.reward_property_int(crate::reward_property::TRADING, 0) != 0
+                        && item.flags & 0x80 == 0
+                        && (def.flags & MAILABLE != 0 || item.flags & 0x40 != 0)
+            };
+            if def.is_some_and(may) { 0 } else { refused::LOCKED }
+        }
+        _ => 0,
+    }
+}
+
+/// `FUN_1403b11b0`: whether an item can be worn in equipped slot `slot`.
+fn wear_error(u: &Units, d: &ItemData, def: &ItemDef, slot: u32) -> u32 {
+    let bought = |property: u32, first: u32| u.reward_property_int(property, 0) > slot - first;
+    let open = match slot {
+        17..=20 => bought(crate::reward_property::BAG_SLOTS, FIRST_BAG_SLOT),
+        21..=30 => bought(crate::reward_property::BANK_SLOTS, 21),
+        _ => def.kind_flags & 0x100 == 0,
+    };
+    if !open || !def.is_equippable() || def.slot_flags >> slot & 1 == 0 {
+        return refused::NOT_FOR_SLOT;
+    }
+    use_error(u, d, def)
+}
+
+/// `FUN_1403c17d0`: asks for the item at `from` to go to `to`, whatever is there changing places with it. A refusal
+/// ([`move_error`]) shows as a generic error. Unless `confirmed`, gear that binds when equipped, or that would lose its
+/// return window, first asks the player (`ItemConfirmSoulboundOnEquip`, `ItemConfirmClearRestockOnEquip`). Returns
+/// whether it was asked for.
+///
+/// **PROVISIONAL**: the client also refuses, without a word, while the item at `to` is being dragged.
+pub(crate) fn move_item(lua: &Lua, u: &Units, from: Place, to: Place, confirmed: bool) -> bool {
+    if to.0 >= NOWHERE.0 || to.0 == EQUIPPED_LOCATION && to.1 >= 31 {
+        u.generic_error(refused::INVENTORY_FULL);
+        return false;
+    }
+    if u.player().and_then(|p| u.get(p).map(|s| s.dead)).unwrap_or(true) {
+        return false;
+    }
     let d = data(lua);
-    let Some(item) = u.item_at(from.0, from.1).filter(|_| from != to) else { return false };
+    let Some(item) = u.item_at(from.0, from.1) else {
+        u.item_error(refused::PARAMS);
+        return false;
+    };
     let on = u.item_at(to.0, to.1);
-    let equips = from.0 == EQUIPPED_LOCATION || to.0 == EQUIPPED_LOCATION;
-    if equips && u.player().and_then(|p| u.get(p).map(|s| s.in_combat)).unwrap_or(false) {
+    let error = move_error(lua, u, &d, &item, on.as_ref(), to);
+    if error != 0 {
+        u.item_error(error);
         return false;
     }
-    if matches!(to.0, EQUIPPED_LOCATION | INVENTORY_LOCATION) && to.1 >= active_slots(lua, to.0) {
-        return false;
-    }
-    // What ends up equipped, and where.
+    // What ends up equipped, where it is now and where it goes.
     let worn = match (to.0, from.0) {
-        (EQUIPPED_LOCATION, _) => Some((item, to.1)),
-        (_, EQUIPPED_LOCATION) => on.map(|o| (o, from.1)),
+        (EQUIPPED_LOCATION, _) => Some((item, from, to)),
+        (_, EQUIPPED_LOCATION) => on.map(|o| (o, to, from)),
         _ => None,
     };
-    if let Some((worn, slot)) = worn {
-        let Some(def) = d.items.get(&worn.item_id) else { return false };
-        let bag = def.kind_flags & 0x100 != 0 && slot >= FIRST_BAG_SLOT;
-        if !bag && (!def.is_equippable() || def.slot_flags >> slot & 1 == 0) || use_error(u, &d, def) != 0 {
-            return false;
-        }
-        if def.bind_flags & BIND_ON_EQUIP != 0 && worn.flags & 1 == 0 && worn.location != EQUIPPED_LOCATION {
-            let ids = [i64::from(slot), packed(from.0, from.1), packed(to.0, to.1)];
-            u.fire("ItemConfirmSoulboundOnEquip", ids.map(EventArg::Int).to_vec());
+    if let Some((worn, from, to)) = worn.filter(|_| !confirmed) {
+        let binds = d.items.get(&worn.item_id).is_some_and(|def| def.bind_flags & BIND_ON_EQUIP != 0 && !worn.is_bound(def));
+        let event = match binds {
+            true => Some("ItemConfirmSoulboundOnEquip"),
+            false => (worn.return_left_ms(u.clock()) != 0).then_some("ItemConfirmClearRestockOnEquip"),
+        };
+        if let Some(event) = event {
+            let ids = [i64::from(to.1), packed(from.0, from.1), packed(to.0, to.1)];
+            u.fire(event, ids.map(EventArg::Int).to_vec());
             return true;
         }
     }
@@ -514,13 +711,14 @@ pub(crate) fn move_item(lua: &Lua, u: &Units, from: Place, to: Place) -> bool {
     true
 }
 
-/// 0x0182, which also takes the new-item marks off both items (`FUN_1403c17d0`).
+/// 0x0182, which also takes the new-item marks off both items and holds other moves back (`FUN_1403c17d0`).
 fn send_move(u: &Units, from: Place, to: Place) {
     for at in [from, to] {
         if let Some(i) = u.item_at(at.0, at.1) {
             u.new_items.borrow_mut().remove(&i.guid);
         }
     }
+    u.lock_moves();
     u.push_request(ClientRequest::ItemMove(openstar_wire::ItemMoveRequest { source: wire(from), destination: wire(to) }));
 }
 
@@ -553,20 +751,24 @@ pub(crate) fn equip_confirmed(lua: &Lua, item: i64, destination: i64) {
         data(lua).items.get(&i.item_id).and_then(|def| equip_slot(lua, &u, &i, def))
     };
     if let Some(to) = to {
-        send_move(&u, from, to);
+        move_item(lua, &u, from, to, true);
     }
 }
 
 /// The `DeleteItem` confirm button's click (`FUN_1403c1360`): 0x0149, but not for an item that cannot be deleted
-/// or a bag that is equipped. **PROVISIONAL**: the errors these show and `FUN_1403a68e0`'s check are not built.
+/// (generic error 0x9c), a bag that is equipped or an item in the open trade (`FUN_1403a68e0`).
 pub(crate) fn delete_confirmed(lua: &Lua, item: i64) {
     let Some(u) = units(lua) else { return };
     let at = unpacked(item);
     let Some(i) = u.item_at(at.0, at.1) else { return };
-    let deletable = data(lua).items.get(&i.item_id).is_some_and(|d| {
-        d.flags & NOT_DELETABLE == 0 && (d.kind_flags & 0x100 == 0 || i.location != EQUIPPED_LOCATION)
-    });
-    if deletable {
+    let d = data(lua);
+    let Some(def) = d.items.get(&i.item_id) else { return u.generic_error(6) };
+    if def.flags & NOT_DELETABLE != 0 {
+        return u.generic_error(0x9c);
+    }
+    let equipped_bag = def.kind_flags & 0x100 != 0 && i.location == EQUIPPED_LOCATION;
+    let offered = u.trade().is_some_and(|t| t.items.iter().any(|e| e.item_unique_id == i.guid));
+    if !equipped_bag && !offered {
         u.push_request(ClientRequest::ItemDelete(openstar_wire::ItemDeleteRequest {
             location: at.0,
             slot: at.1,
@@ -583,11 +785,13 @@ pub(crate) fn salvage_confirmed(lua: &Lua, item: i64) {
     }
 }
 
-/// `FUN_1403c1460`: 0x015E, unless instance flag 0x10 or the item forbids it. Returns whether it was asked for.
+/// `FUN_1403c1460`: 0x015E, unless instance flag 0x10 or the item forbids it (generic error 0x48). Returns whether it
+/// was asked for.
 fn salvage(lua: &Lua, u: &Units, item: &ItemInstance) -> bool {
     let d = data(lua);
     let can = d.items.get(&item.item_id).is_some_and(|def| can_salvage(u, &d, def));
     if item.flags & 0x10 != 0 || !can {
+        u.generic_error(0x48);
         return false;
     }
     u.push_request(ClientRequest::ItemSalvage(openstar_wire::ItemSalvageRequest {
@@ -607,7 +811,7 @@ fn use_item(lua: &Lua, u: &Units, item: &ItemInstance) -> bool {
         return true;
     }
     if def.is_equippable() && item.location != EQUIPPED_LOCATION {
-        return equip_slot(lua, u, item, def).is_some_and(|to| move_item(lua, u, from, to));
+        return equip_slot(lua, u, item, def).is_some_and(|to| move_item(lua, u, from, to, false));
     }
     let player = u.player().unwrap_or(0);
     if def.prerequisite != 0 && u.check_prerequisite(player, def.prerequisite) == Some(false) {
@@ -697,7 +901,7 @@ pub(crate) fn add_bag_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("AssignBag", |lua, this, args: Variadic<Value>| {
         let (at, n) = (int(lua, &args, 0), int(lua, &args, 1));
         if let Some(u) = units(lua).filter(|_| location(lua, this.0).is_some() && (1..=4).contains(&n)) {
-            move_item(lua, &u, unpacked(at), (EQUIPPED_LOCATION, n as u32 + 0x10));
+            move_item(lua, &u, unpacked(at), (EQUIPPED_LOCATION, n as u32 + 0x10), false);
         }
         Ok(())
     });

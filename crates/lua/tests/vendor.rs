@@ -54,6 +54,7 @@ fn items() -> ItemData {
             category: 1,
             item_type: 2,
             power_level: 40,
+            budget: 1,
             buy_currency: [5, 0],
             buy_amount: [7, 0],
             ..Item2Row::default()
@@ -293,7 +294,7 @@ fn a_conversion_vendor_takes_the_item_as_a_conversion() {
         creatures: HashMap::from([(10, converter)]),
         ..Default::default()
     });
-    u.sell_to_vendor(1, 4, 2);
+    u.sell_to_vendor(1, 4, 2, None);
     let m = ConvertResource { conversion_id: 12, count: 2, item_guid: 77 };
     assert_eq!(u.drain_requests(), [ClientRequest::ConvertResource(m)]);
 }
@@ -318,9 +319,8 @@ fn what_was_sold_can_be_bought_back() {
 }
 
 #[test]
-fn a_repair_vendor_mends_for_less_than_the_players_cash() {
-    let c = CreatureActivation { flags: 0x400, ..Default::default() };
-    let (rt, u) = runtime(store(c));
+fn a_vendor_mends_for_less_than_the_players_cash() {
+    let (rt, u) = runtime(store(CreatureActivation::default()));
     // Level 40 of 40 durability: half gone, a quarter of the value for all of it.
     u.apply(&item(90, SWORD, 2, 0.5));
     open(&u);
@@ -372,11 +372,64 @@ fn a_repair_vendor_mends_for_less_than_the_players_cash() {
 }
 
 #[test]
-fn a_plain_vendor_mends_nothing() {
+fn no_repairs_without_the_vendor_open() {
     let (rt, u) = runtime(store(CreatureActivation::default()));
     u.apply(&item(90, SWORD, 2, 0.5));
-    open(&u);
     credits(&u, 1000);
-    rt.eval("t", "assert(not IsRepairVendor(V)) RepairAllItemsVendor()").unwrap();
+    rt.eval("t", "assert(IsRepairVendor(V)) RepairItemVendor(258) RepairAllItemsVendor()").unwrap();
     assert_eq!(u.drain_requests(), []);
+}
+
+#[test]
+fn refused_sales_say_why() {
+    let (rt, u) = runtime(store(CreatureActivation::default()));
+    u.apply(&item(77, POTION, 4, 1.0));
+    u.apply(&item(78, SWORD, 5, 1.0));
+    open(&u);
+    let refused = |code: &str| {
+        rt.eval("t", code).unwrap();
+        assert_eq!(u.drain_requests(), []);
+        u.drain_ui_events().into_iter().map(|e| format!("{} {:?}", e.name, e.args[0])).collect::<Vec<_>>()
+    };
+    assert_eq!(refused("SellItemToVendor(4, 0)"), ["GenericError Int(24)"]);
+    assert_eq!(refused("SellItemToVendor(4, 4)"), ["GenericError Int(19)"]);
+    // Swords do not stack.
+    assert_eq!(refused("SellItemToVendor(5, 2)"), ["GenericError Int(11)"]);
+}
+
+#[test]
+fn the_servers_refusals_have_their_texts() {
+    let texts = HashMap::from([(73752, "Not enough cash".to_string())]);
+    let u = store(CreatureActivation::default()).with_ui_texts(texts);
+    let error = |m: AnyMessage| {
+        u.apply(&m);
+        u.drain_ui_events().into_iter().map(|e| format!("{} {:?}", e.name, e.args)).collect::<Vec<_>>()
+    };
+    let generic = |error| AnyMessage::GenericError(GenericError { error });
+    assert_eq!(error(generic(20)), [r#"GenericError [Int(20), Str("Not enough cash")]"#]);
+    assert_eq!(error(generic(14)), [r#"GenericError [Int(14), Str("")]"#]);
+    let unhandled = r#"GenericError [Int(60), Str("(Unlocalized) Unhandled EGenericError Code (60)")]"#;
+    assert_eq!(error(generic(60)), [unhandled]);
+    // 0x0110 names the unit it is for.
+    let for_unit = |unit_id| AnyMessage::GenericErrorForUnit(GenericErrorForUnit { unit_id, error: 20, ..Default::default() });
+    assert_eq!(error(for_unit(VENDOR)), [""; 0]);
+    assert_eq!(error(for_unit(PLAYER)).len(), 1);
+}
+
+#[test]
+fn elder_gem_gear_has_a_restocking_fee_while_it_can_go_back() {
+    let (rt, u) = runtime(store(CreatureActivation::default()));
+    let bought = |guid, item_id, slot, return_time_ms| {
+        let location = ItemLocation { location: 1, slot };
+        let item = ItemRecord { item_guid: guid, item_id, location, return_time_ms, ..ItemRecord::default() };
+        u.apply(&AnyMessage::ItemAdd(ItemAdd { item, ..ItemAdd::default() }));
+    };
+    bought(80, SWORD, 0, 125_000);
+    bought(81, SWORD, 1, 0);
+    bought(82, POTION, 2, 125_000);
+    rt.eval("t", "Item = require 'Item' function I(n) return Item.GetItemFromInventoryLoc(256 + n) end").unwrap();
+    let code = "local a, b, c = I(0), I(1), I(2) local m, s = a:GetReturnTimeRemaining() \
+        return table.concat({ tostring(a:HasRestockingFee()), tostring(b:HasRestockingFee()), \
+            tostring(c:HasRestockingFee()), m, s, (b:GetReturnTimeRemaining()) }, ' ')";
+    assert_eq!(text(&rt, code), "true false false 2 5 0");
 }

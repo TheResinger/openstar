@@ -14,7 +14,8 @@ pub const CC_STATES: u8 = 28;
 /// One entry of the local player's cooldown list (`player + 0x1608`, 0x0804 SpellCooldown).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cooldown {
-    /// `entry + 0x04`: 0 = global cooldown, 1 = one spell, 2 = a cooldown group (`SpellCoolDown.tbl`).
+    /// `entry + 0x04`: 0 = global cooldown, 1 = one spell, 2 = a cooldown group (`SpellCoolDown.tbl`), 3 = the lock
+    /// after an item move ([`Units::lock_moves`]).
     pub kind: u8,
     /// `entry + 0x08`.
     pub spell4_id: u32,
@@ -287,7 +288,7 @@ impl Units {
     /// `FUN_14046a3d0` (0x0804, and [`Units::start_global_cooldown`]): matches on kind and (but for the global cooldown)
     /// the cooldown id; restarts it unless a shorter global cooldown would cut the running one; 0 removes it; a new one
     /// is added.
-    fn set_cooldown(&self, kind: u8, spell4_id: u32, cooldown_id: u32, duration_ms: u32) {
+    pub(crate) fn set_cooldown(&self, kind: u8, spell4_id: u32, cooldown_id: u32, duration_ms: u32) {
         let clock = self.clock();
         let mut list = self.cooldowns.borrow_mut();
         list.retain(|c| c.remaining_ms(clock) > 0);

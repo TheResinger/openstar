@@ -250,11 +250,17 @@ pub mod rows {
     pub const QUEST_RECEIVING: u32 = 61;
     pub const LOOT: u32 = 64;
     pub const MANNEQUIN: u32 = 65;
+    pub const BANK: u32 = 66;
+    pub const REALM_BANK: u32 = 67;
     pub const MAIL: u32 = 68;
+    pub const DYE: u32 = 69;
     pub const GUILD_REGISTRAR: u32 = 70;
     pub const WAR_PARTY_REGISTRAR: u32 = 71;
+    pub const GUILD_BANK: u32 = 72;
+    pub const WAR_PARTY_BANK: u32 = 73;
     pub const RESURRECT: u32 = 77;
     pub const TRADESKILL_NODE: u32 = 83;
+    pub const BARBER: u32 = 86;
 }
 
 /// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on (module docs).

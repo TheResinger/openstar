@@ -178,6 +178,8 @@ pub struct TradeskillTables {
     /// The one-use schematics (`flags & 4`) by their `item2IdMaterial00`, each list in table order (`+0xB0`,
     /// read by `FUN_1405be2c0`).
     pub one_use: HashMap<u32, Vec<u32>>,
+    /// The schematic a `Spell4` teaches: `dataBits00` of its first effect, when that is of type 38.
+    pub taught: HashMap<u32, u32>,
     /// `TradeskillAdditive.tbl` by id (`FUN_140243a00`).
     pub additives: HashMap<u32, AdditiveRow>,
     /// `TradeskillCatalyst.tbl` by id (`FUN_140244280`).

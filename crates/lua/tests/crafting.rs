@@ -6,7 +6,8 @@ use std::rc::Rc;
 use openstar_lua::crafting::CraftingTables;
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{AnyMessage, ItemAdd, ItemLocation, ItemRecord};
-use openstar_lua::{CraftingLib, ItemData, LuaRuntime, Units};
+use openstar_lua::tradeskill::{SchematicRow, TradeskillDef, TradeskillTables};
+use openstar_lua::{CraftingLib, GameInfo, GameLib, ItemData, LuaRuntime, Units};
 
 const BLUEPRINT: u32 = 50;
 const OTHER: u32 = 60;
@@ -60,4 +61,25 @@ fn no_station_is_near_while_no_unit_carries_one() {
         .eval("t", "local C = require('CraftingLib') return C.IsAtCraftingStation(), C.IsAtEngravingStation()")
         .unwrap();
     assert_eq!(format!("{r:?}"), "MultiValue([Boolean(false), Boolean(false)])");
+}
+
+#[test]
+fn a_recipes_spell_names_its_tradeskill() {
+    let mut tradeskill = TradeskillTables::default();
+    tradeskill.tradeskills.insert(1, TradeskillDef { name: "Weaponsmith".into(), ..TradeskillDef::default() });
+    tradeskill.index_schematics([(70, SchematicRow { tradeskill: 1, tier: 2, ..SchematicRow::default() })]);
+    tradeskill.taught.insert(500, 70);
+    let tables = CraftingTables { tradeskill, ..CraftingTables::default() };
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::new(Units::new(Formulas::from_rows([])).with_crafting_tables(tables)));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let r = rt
+        .eval(
+            "t",
+            "local G = require('GameLib') local t = G.GetSpell(500):GetTradeskillRequirements() \
+             return t.strName, t.eTier, t.bCanLearn, t.bIsKnown, G.GetSpell(501):GetTradeskillRequirements()",
+        )
+        .unwrap();
+    let r: Vec<String> = r.iter().map(|v| v.to_string().unwrap()).collect();
+    assert_eq!(r, ["Weaponsmith", "2", "false", "false", "nil"]);
 }

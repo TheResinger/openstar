@@ -182,6 +182,7 @@ commands:
   innate                press and release the class innate ability's key (CastInnateAbility)
   click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
                         at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
+  click bag <slot>      a right click on that inventory slot in the open Inventory window
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
@@ -900,7 +901,7 @@ impl Session {
                     (None, ..) => self.print_vendor(),
                     (Some("buy"), Some(id), count) => self.units.buy_from_vendor(id, count.unwrap_or(1)),
                     (Some("sell"), Some(location), Some(slot)) => {
-                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1));
+                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1), None);
                     }
                     (Some("junk"), ..) => self.units.sell_junk(),
                     (Some("back"), Some(id), _) => self.units.buy_back(id),
@@ -1597,16 +1598,15 @@ const CLICK_SCREEN: (f32, f32) = (1920.0, 1080.0);
 /// The `click` command: the left button down and up on the in-game UI, through the window tree as the window client's
 /// mouse goes, or with no argument the ActionBarButtons to click.
 fn click(ui: &IngameUi, args: &[&str]) {
+    if let ["bag", slot] = args {
+        return click_bag(ui, slot);
+    }
     let numbers: Vec<f32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     if numbers.len() != args.len() || !matches!(numbers.len(), 0 | 2 | 4) {
-        println!("usage: click [<x> <y> [<x2> <y2>]]");
+        println!("usage: click [<x> <y> [<x2> <y2>]] | click bag <slot>");
         return;
     }
-    {
-        let mut tree = ui.tree.borrow_mut();
-        tree.set_screen_size(CLICK_SCREEN.0, CLICK_SCREEN.1);
-        tree.layout(&ui.res.borrow());
-    }
+    lay_out_for_clicks(ui);
     if numbers.is_empty() {
         let tree = ui.tree.borrow();
         for id in tree.all_windows() {
@@ -1634,6 +1634,42 @@ fn click(ui: &IngameUi, args: &[&str]) {
         ui.runtime.dispatch_ui_events();
     }
     println!("clicked at {x:.0} {y:.0}, let go at {:.0} {:.0}", release.0, release.1);
+}
+
+fn lay_out_for_clicks(ui: &IngameUi) {
+    let mut tree = ui.tree.borrow_mut();
+    tree.set_screen_size(CLICK_SCREEN.0, CLICK_SCREEN.1);
+    tree.layout(&ui.res.borrow());
+}
+
+/// `click bag <slot>`: a right click on that inventory slot in the open Inventory window, which sells, equips or uses
+/// what is in it (`spec/rules/bag-window.md` §8).
+fn click_bag(ui: &IngameUi, slot: &str) {
+    lay_out_for_clicks(ui);
+    // The cells take the items.
+    ui.runtime.update(0.0);
+    let cell = {
+        let tree = ui.tree.borrow();
+        tree.shown_bags().into_iter().filter(|&(_, location)| location == 1).find_map(|(id, _)| {
+            let w = tree.get(id)?;
+            let bag = w.bag.as_ref()?;
+            let i = bag.cells.iter().position(|c| slot.parse() == Ok(c.slot))?;
+            Some(bag.cell_rect(i, w.client, (w.hscroll, w.vscroll)))
+        })
+    };
+    let Some(r) = cell else {
+        println!("no such slot in an open bag window; open it with `lua Event_FireGenericEvent(\"InterfaceMenu_ToggleInventory\")`");
+        return;
+    };
+    let (x, y) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    {
+        let mut tree = ui.tree.borrow_mut();
+        tree.mouse_move(x, y);
+        tree.mouse_button(openstar_lua::openstar_ui::MouseButton::Right, true);
+        tree.mouse_button(openstar_lua::openstar_ui::MouseButton::Right, false);
+    }
+    ui.runtime.dispatch_ui_events();
+    println!("right-clicked bag slot {slot} at {x:.0} {y:.0}");
 }
 
 struct IngameUi {

@@ -77,7 +77,7 @@ pub(crate) fn click(
         (_, 4) => u.fire("ToggleItemContextMenu", arg),
         _ => {
             if let Some(to) = def.and_then(|def| equip_slot(lua, u, item, def)) {
-                move_item(lua, u, (item.location, item.slot), to);
+                move_item(lua, u, (item.location, item.slot), to, false);
             }
         }
     }
@@ -100,7 +100,7 @@ pub(crate) fn query(d: &DragDrop) -> DragResult {
 /// `FUN_1406d8cd0`: drag `d` is dropped on the window of equipped slot `slot`.
 pub(crate) fn drop_on(lua: &Lua, slot: u32, d: &DragDrop) {
     if let Some(u) = units(lua).filter(|_| d.kind == BAG_ITEM) {
-        move_item(lua, &u, unpacked(d.data), (EQUIPPED_LOCATION, slot));
+        move_item(lua, &u, unpacked(d.data), (EQUIPPED_LOCATION, slot), false);
     }
 }
 

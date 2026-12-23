@@ -797,8 +797,10 @@ pub struct ItemInstance {
     pub charges: u32,
     /// A fraction of the maximum.
     pub durability: f32,
-    /// Bit 0: soulbound.
+    /// Bit 0: soulbound; bit 3: no return window (0x0567 rewrites them).
     pub flags: u8,
+    /// `item+0xEC`: the clock its return window ends at, 0 without one.
+    pub return_end: u32,
     /// `item+0x88`: the packed dye word (`ItemRecord.unknown_44`). With bit 31 set, bits 0-9, 10-19 and 20-29 are
     /// the three channels' `DyeColorRamp.rampIndex` (`FUN_14073f5c0` reads it for `Game.Costume`).
     pub dyes: u32,
@@ -825,7 +827,7 @@ fn place(inventory_id: u64) -> (u16, u32) {
 }
 
 impl ItemInstance {
-    fn from_record(r: &ItemRecord) -> ItemInstance {
+    fn from_record(r: &ItemRecord, clock: u32) -> ItemInstance {
         ItemInstance {
             rune_layout: r.unknown_30,
             runes: rune_list(&r.unknown_88),
@@ -837,8 +839,28 @@ impl ItemInstance {
             charges: r.charges,
             durability: r.durability,
             flags: r.flags,
+            return_end: if r.return_time_ms == 0 { 0 } else { clock.wrapping_add(r.return_time_ms) },
             dyes: r.unknown_44,
         }
+    }
+
+    /// `FUN_1403d8bc0`: what is left at `clock` of the time it can go back to the vendor for its price, in ms. None with
+    /// flag 8.
+    pub fn return_left_ms(&self, clock: u32) -> u32 {
+        if self.flags & 8 != 0 || self.return_end == 0 {
+            return 0;
+        }
+        (self.return_end.wrapping_sub(clock) as i32).max(0) as u32
+    }
+
+    /// `FUN_14056a3f0`: whether it is bound to its owner. `bindFlags & 8` binds from the start, and what expires, has
+    /// `Item2.flags & 0xc0` or is of kinds without flag 0x80 counts as bound; else flag 1.
+    pub(crate) fn is_bound(&self, def: &ItemDef) -> bool {
+        def.bind_flags & 8 != 0
+            || def.flags & 0xc0 != 0
+            || def.expiration_minutes != 0
+            || def.kind_flags & 0x80 == 0
+            || self.flags & 1 != 0
     }
 
     /// `GetInventoryId` (`FUN_14041a1d0`): location and slot packed in 16 bits, or -1 when nowhere.
@@ -858,6 +880,10 @@ const SCAN_MASK_LOCATIONS: [(u32, u16); 7] =
     [(0x1, 0), (0x2, 1), (0x4, 2), (0x400, 10), (0x20, 5), (0x100, 8), (0x200, 9)];
 /// The mask bits that also add the supply satchel's count of the item's material.
 const SCAN_MASK_SATCHEL: u32 = 0x42;
+
+/// The type and id of [`Units::lock_moves`]' cooldown entry.
+const MOVE_LOCK_KIND: u8 = 3;
+const MOVE_LOCK: u32 = 0x309;
 
 impl Units {
     /// `FUN_1403ac840`: the count of item `item_id` in the containers `mask` names ([`SCAN_MASK_LOCATIONS`]), an
@@ -909,7 +935,44 @@ impl Units {
         }
         let mut inv = self.inventory.borrow_mut();
         inv.retain(|_, i| !(i.location == r.location.location && i.slot == r.location.slot));
-        inv.insert(r.item_guid, ItemInstance::from_record(r));
+        inv.insert(r.item_guid, ItemInstance::from_record(r, self.clock()));
+    }
+
+    /// `FUN_14056b030`: whether `i` can go to another player: the vtable `+0x68` test (`FUN_14056a2b0`) for nobody in
+    /// particular. The account needs the `Trading` property, and `TradeskillMatTrading` for a crafting material
+    /// (`FUN_1403a69b0`).
+    pub(crate) fn is_tradeable(&self, def: &ItemDef, i: &ItemInstance) -> bool {
+        use crate::reward_property::{TRADESKILL_MAT_TRADING, TRADING};
+        let equipped_bag = i.location == EQUIPPED_LOCATION && (17..=20).contains(&i.slot);
+        self.reward_property_int(TRADING, 0) != 0
+            && !equipped_bag
+            && i.flags & 0x80 == 0
+            && !i.is_bound(def)
+            && (self.material_of(i.item_id) == 0 || self.reward_property_int(TRADESKILL_MAT_TRADING, 0) != 0)
+    }
+
+    /// The cooldown entry the client starts with each 0x0182 (`FUN_1403c17d0`): until the server answers, or for 10
+    /// seconds, no other item moves.
+    pub(crate) fn lock_moves(&self) {
+        self.set_cooldown(MOVE_LOCK_KIND, 0, MOVE_LOCK, 10_000);
+    }
+
+    /// `FUN_1407a0390` on that entry: 0x0568, 0x0569, 0x056A and 0x017F end it.
+    fn unlock_moves(&self) {
+        self.set_cooldown(MOVE_LOCK_KIND, 0, MOVE_LOCK, 0);
+    }
+
+    /// Whether the server still owes an answer to a move.
+    pub(crate) fn moves_locked(&self) -> bool {
+        self.cooldowns().iter().any(|c| c.kind == MOVE_LOCK_KIND && c.cooldown_id == MOVE_LOCK)
+    }
+
+    /// 0x056A (`FUN_1403b7770`): how a move or another item request went.
+    pub(crate) fn item_operation_done(&self, error: u32) {
+        if error != 0 {
+            self.item_error(error);
+        }
+        self.unlock_moves();
     }
 
     /// What 0x0568 and 0x0569 ask for besides `PlayerEquippedItemChanged`.
@@ -978,6 +1041,7 @@ impl Units {
             }
             AnyMessage::ItemStackCount(m) => {
                 if let Some(i) = inv.get_mut(&m.item_guid) {
+                    self.unlock_moves();
                     let old = std::mem::replace(&mut i.stack_count, m.stack_count);
                     if m.stack_count > old {
                         self.fire_item_gained(i.item_id, m.stack_count - old, m.reason, m.item_guid);
@@ -987,6 +1051,13 @@ impl Units {
                     self.request_event(Throttled::UpdateInventory);
                 }
             }
+            // 0x0567 (inline at 0x1403eeeac).
+            AnyMessage::ItemFlags(m) => {
+                if let Some(i) = inv.get_mut(&m.item_guid) {
+                    i.flags = m.flags;
+                }
+            }
+            AnyMessage::ItemOperationError(m) => self.item_operation_done(m.error),
             AnyMessage::ItemCharges(m) => {
                 if let Some(i) = inv.get_mut(&m.item_guid) {
                     i.charges = m.charges;
@@ -1025,6 +1096,7 @@ impl Units {
                 let from = (i.location, i.slot);
                 (i.location, i.slot) = to;
                 drop(inv);
+                self.unlock_moves();
                 self.items_moved();
                 // FUN_1403b7300: `PlayerEquippedItemChanged(eSlot, itemNew, itemOld)` for each equipped slot.
                 if to.0 == EQUIPPED_LOCATION {
@@ -1050,6 +1122,7 @@ impl Units {
                     }
                 }
                 drop(inv);
+                self.unlock_moves();
                 self.items_moved();
                 for (to, new, old) in [(to_a, a.item_guid, b.item_guid), (to_b, b.item_guid, a.item_guid)] {
                     if to.0 == EQUIPPED_LOCATION {
@@ -1249,6 +1322,7 @@ impl UserData for LuaItem {
         // FUN_14041a130 plays the record's `soundEventIdEquip` (`+0x1e4`). PROVISIONAL: these sounds are not played.
         m.add_function("PlayEquipSound", |_, _: Value| Ok(()));
         m.add_function("GetMaxStackCount", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_stack_count())));
+        m.add_function("GetBagSlots", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| bag_slots(i))));
         m.add_function("GetMaxCharges", |lua, this: Value| Ok(with_def(lua, &this, 0, |_, i| i.max_charges)));
         m.add_function("IsEquippable", |lua, this: Value| Ok(with_def(lua, &this, false, |_, i| i.is_equippable())));
         // FUN_140417fc0: false for no item; error 0x1f unless equippable, else `FUN_1403b4710` for the player
@@ -1404,8 +1478,8 @@ pub(crate) fn any_item_begins_quest(lua: &Lua, location: u16) -> bool {
 }
 
 /// A bag's slots (`Item:GetBagSlots`, `FUN_14041af50`): `item2 + 0x1a0` when the kinds have flag 0x100, else 0.
-fn bag_slots(d: &ItemData, item_id: u32) -> u32 {
-    d.items.get(&item_id).filter(|i| i.kind_flags & 0x100 != 0).map_or(0, |i| i.max_stack)
+pub(crate) fn bag_slots(def: &ItemDef) -> u32 {
+    if def.kind_flags & 0x100 != 0 { def.max_stack } else { 0 }
 }
 
 /// The active slots of the container for `location` (its descriptor's `+0x0c`, `spec/protocol/_BANK.md` §3.1):
@@ -1416,7 +1490,7 @@ pub(crate) fn active_slots(lua: &Lua, location: u16) -> u32 {
     let bags = |base: u32, slots: std::ops::RangeInclusive<u32>| {
         let d = data(lua);
         let Some(u) = units(lua) else { return base };
-        base + slots.filter_map(|s| u.item_at(EQUIPPED_LOCATION, s)).map(|i| bag_slots(&d, i.item_id)).sum::<u32>()
+        base + slots.filter_map(|s| u.item_at(EQUIPPED_LOCATION, s)).filter_map(|i| d.items.get(&i.item_id)).map(bag_slots).sum::<u32>()
     };
     match location {
         EQUIPPED_LOCATION => 31,
