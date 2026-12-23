@@ -480,6 +480,7 @@ the particles' positions grown by the bounding radius.
 |---|---|---|
 | `+0x00` | `u16` | bone the field follows |
 | `+0x02` | `u16` | type: 0 = point, 1 = plane |
+| `+0x08`, `+0x20`, `+0x38` | track, `f16` | strength, inner radius, outer radius `[data]` |
 
 Their animated parameters live on the instance (`+0x588`, `0x48` bytes each): `+0x08` strength, `+0x1C` inner and
 `+0x30` outer radius. The falloff `f` is 1 inside the inner radius, 0 past the outer, linear between (a step at the
@@ -487,7 +488,7 @@ inner radius when the two are equal).
 
 - **Point**: the bone's position. Distance `d` from the particle; the push is toward the point, `(p − x) / d`. A
   negative strength repels.
-- **Plane**: through the bone, `d = |n·x + w|`; the push is toward the plane (`−n` on its front, `n` behind).
+- **Plane**: the bone's own Y = 0 (the second row of its inverse matrix), `d = |n·x + w|`; the push is toward the plane (`−n` on its front, `n` behind).
 
 Each frame `v += strength × direction × f × dt` (seconds), for every field in the effect's force mask.
 
@@ -509,8 +510,9 @@ With `t = dt / 1000` and `age` as in §5.2:
 7. `remaining life −= dt`. A particle at 0 or below is removed (the last particle takes its slot).
 
 The arrived-axis count of step 6 is compared with the emitter's vtable `+0x80` `[unproven]`, presumably the number of
-kill axes on. The follow term's emitter motion is the object's `+0x120`; with mode 2 the object's `+0xC0` is taken off
-it `[unproven]` both.
+kill axes on. The follow term's emitter motion is the object's `+0x120`, the bone's motion this frame; with mode 2 the
+object's `+0xC0`, the model's (instance `+0xB0`, turned into the particles' space), is taken off it (`FUN_14032fe20`)
+`[code]`. Openstar's ribbons do so, its emitters do not yet.
 
 ### 7.4 Environment particles (kind 2)
 
@@ -641,7 +643,7 @@ values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 
   rotations with `+0x804 ≠ 0`, and velocity kind 1's frame and stretch (taken as the quad's V axis along the
   velocity on the screen, lengthened by `max(1, stretch × speed)`).
 - Emitter kind 1 (`FUN_140319e40`).
-- Ribbons: what §11.10 lists.
+- Ribbons: what §11.10 and §11.11 list.
 - The `0x318` records.
 - `VisualEffect.particle*` columns, and the wind.
 
@@ -651,7 +653,7 @@ A ribbon is a strip of cross-sections (**sections**). In mode 0 a moving point l
 die: a trail. In mode 1 a fixed number of them spans two bones: a beam. The object keeps the sections in a ring; each
 frame the update ages, moves and adds sections, and the draw turns them into triangles on the CPU. `[code]` unless
 marked. "block" is the file block of §11.1, "rec" the effect record (§3), "object" the `0x6B0`-byte object (§11.2).
-Openstar reads the block (`crates/vfs/src/m3/particle.rs`) and draws no ribbon (#419).
+What Openstar builds of it is in §11.11.
 
 ### 11.1 The ribbon block (`0x4B0` bytes, `FUN_14030c3d0`)
 
@@ -854,8 +856,11 @@ for cross-section 4, the render state of the effect's bone (bone `+0x06` → ins
 `+0x30`.
 
 - **The head** is filled again each frame at this frame's points: it is the ribbon's live end, joined to the emitter
-  between births. Its U is the last section's plus the step.
-- **When the switch goes on**, the tail is put there too, the birth history is cleared, and the last birth is set one
+  between births. Its U is the last section's plus the step. That step, as every one that U grows by in mode 0, runs
+  between the sections' first points of the point list through the bone, not their centres, in cross-section 0 too.
+  With fewer than two sections it takes neither U nor a direction. The laid length (`+0x570`) grows at every fill, so
+  also with the head's each frame; in mode 1 it is |A − B|.
+- **When the switch goes on**, the tail is put there too, with the full life left, the birth history is cleared, and the last birth is set one
   interval back, so a section is born at once.
 - **A birth** comes when `now − last ≥ (interval + 1) / 2`: at the frame nearest to its time. There is at most one a
   frame, and `last` becomes `now − min(interval / 2, (now − interval) − last)`, which keeps the average rate. So at 60
@@ -863,26 +868,32 @@ for cross-section 4, the render state of the effect's bone (bone `+0x06` → ins
   the tail and dropped.
 - **A new section** has this frame's points and centre, the full life, the curves' values at age 0 and no velocity.
 
-**Rounding turns off** (flag `0x8`), from the third birth after the switch goes on. The bend is the sum of two
-angles between the steps of the second point's path (index 1; in cross-section 0 the only one) through the last births
-and the current place: the angle between the newest step and the one before it, and another whose arguments Ghidra
-lost, by the code around it the one before that `[unproven]`. Then `n = ceil(bend × k)`, with `k` = 11.459156 (one
+**Rounding turns off** (flag `0x8`), from the fourth birth after the switch goes on, when three are in the history. The
+bend is the sum of two angles between steps of the second point's path (index 1) through the last births and the
+current place: one between `newest − older` and `now − older`, the other, whose arguments Ghidra lost, by the
+zero-length tests around it between `older − newest` and `oldest − newest` `[unproven]`. In cross-section 0 a birth
+writes only the history's index 0, though the history is sized by the point list, so index 1 keeps what its allocator
+(`FUN_1402626b0`, not read) left there: if that is 0 there is no bend, and the flag does nothing for the 379 trails of
+that kind that have it `[unproven]`. Then `n = ceil(bend × k)`, with `k` = 11.459156 (one
 section per 5°) for cross-section 4 and `DAT_140c79de4` for the rest: 3.8197186, one section per 15° (set at
 startup at `0x14093bda0` as `1 / (π × (1/180) × 15)`). `n` is at most 10, and at most `capacity − ceil(oldest's remaining / interval) − count − 16`. With
-`n > 1` the last section born is taken back and `n` are laid from there to the current place, on a Catmull-Rom spline
-(`FUN_1401adf30`) through the last three births and the current place at `t = j / n`. Of the two outer control points
+`n > 1` the last section born is taken back and `n` are laid from the one before it up to where the one taken back was,
+on a Catmull-Rom spline (`FUN_1401adf30`) at `t = j / n` whose control points are the last three births and the current
+place, so it runs between the second and the third; then the birth is laid at the current place as always. Of the two outer control points
 the farther one is pulled in, so that both outer chords are equally long. A sample is skipped when it is within
 `sqrt(0.001)` m of the last. The new sections' remaining lives step evenly from the previous section's up to the full
 life.
 
-**Mode 1.** A and B are block `+0x18` (the centre) through bones `+0x49C` and `+0x49E`. The centres lie on a Hermite
+**Mode 1.** A and B are the origins of bones `+0x49C` and `+0x49E`; the block's centre (`+0x18`) moves only the points
+of cross-sections 1 to 3, below. The centres lie on a Hermite
 curve, from `s = 1` for the oldest (at B) to `s = 0` for the newest (at A), in equal steps of `1 / (count − 1)`:
 
 `centre(s) = h00(s) A + h01(s) B + h10(s) T_A + h11(s) T_B`, `T = −direction × +0x498 × |A − B|`
 
 with `h00 = 2s³ − 3s² + 1`, `h01 = 3s² − 2s³`, `h10 = s³ − 2s² + s`, `h11 = s³ − s²`. The direction is the bone's Z
 axis (its matrix's third row) with the tangent kind 1, else that of A − B. The points of cross-sections 1 to 3 are the
-point list through both bones, blended by `s` and moved so that their centre is `centre(s)`. U starts at the oldest
+point list through both bones, blended by `s` and moved so that their centre is `centre(s)`:
+`centre(s) − lerp(c_A, c_B, s) + lerp(p_A, p_B, s)`, `c` being `+0x18` and `p` the point through each bone. U starts at the oldest
 section's U less its distance from B × `+0x3B4`, through `fmod` (`FUN_1408fde98`, §7.4; the modulus is lost, 1 would
 leave the texture where it was `[unproven]`), and grows with the length. Colour, opacity and width come from the
 curves at the fixed age of §11.2, so the chain does not fade over time; only the tracks and the on switch change it.
@@ -894,6 +905,7 @@ For each section, the oldest first, with `age = (life − remaining) / life`:
 
 1. It inherits the model's motion and follows the emitter by the record's shares (`FUN_14031ea00`, `rec+0x6C..+0x84`,
    the rules of §7.3) with its age. The offset goes to the centre and every point.
+   Before that its U goes back by 1, if the oldest's has left ±1 (below).
 2. If `age ≥ 1` it dies: it is copied whole to the tail and leaves the ring. The rest is for the living.
 3. **Move** (`FUN_14031e5e0`): centre and points += velocity × `dt`; U −= the length of that move × `+0x3B4`; then
    velocity += acceleration × `dt`.
@@ -905,7 +917,8 @@ For each section, the oldest first, with `age = (life − remaining) / life`:
    speed this frame ÷ `+0x3A8`. With the common values a model at 30 m/s ages its new sections 10 times faster.
 
 The head and tail get the same steps with their own remaining lives (the head's ageing uses `+0x3AC`, the tail's
-`+0x3B0`). A section's velocity starts at 0, so without acceleration, fields or motion shares a trail stays where it
+`+0x3B0`), the curves first and the motion shares last. They age only in mode 0 and while there are sections; a head
+that is not emitting stays where it was and ages out. A section's velocity starts at 0, so without acceleration, fields or motion shares a trail stays where it
 was laid. When the oldest U leaves ±1, 1 is taken from (added to) every U, which keeps the half floats of §11.6
 precise and the texture where it was.
 
@@ -1062,3 +1075,40 @@ depth write and `+0x150` the culling (none) `[unproven]`. Textures: t0 `+0x3C4`,
   interval (`+0x02`). Who calls it, and so when a ribbon is switched, is not read.
 - The device calls behind vtable `+0x150`, `+0x190` and `+0x198`, and the texture samplers' address mode (ribbons run
   U past 1, so it must repeat for them to show a texture at all).
+
+### 11.11 Openstar
+
+`crates/client/src/ribbons.rs` moves the ribbons and lays their vertices, `scene/ribbon_pass.rs` with `ribbon.wgsl`
+draws them, among the particles and in the effects' order. The effect models of spells, their missiles, the weather
+and `OPENSTAR_WORLD_FX` play them. Map props, mounts and gear do not play their effects at all, particles included.
+
+**Built**: both modes; cross-sections 0, 1, 2 and 4; the curves; U, the scrolls, the stretch, the flips, the turn and
+the sheet; the wave; acceleration, inherit, follow, the force fields and flag `0x40`; the extra sections round a turn;
+the narrowing end; the texture blends; the tint and intensity; the soft edge; the four blend modes and the sort.
+
+**Checked** against captures of the client: the swords of Telekinetic Strike (`Spell4` 32893) without a target. The
+streaks' colour, length and the way they narrow and fade behind the swords agree by eye; the two were not taken at the
+same moment, so nothing finer is measured. No capture of the client shows a beam or a weapon trail.
+
+**PROVISIONAL**, where this spec is `[unproven]` or silent:
+
+- Rounding: the second angle's arguments, and no rounding in cross-section 0 (§11.4).
+- The random wave's three factors multiply the sine's whole argument (§11.6).
+- The narrowing's weight is `exp(−50 × the seconds between the two sections)` (§11.6).
+- The modulus of the chain's first U is 1 (§11.4).
+- The model's motion and its speed for flag `0x40` are its place's change over the frame; the client reads the
+  instance's `+0xB0` and its vtable `+0x58`.
+- Sections are kept in the world for every `rec+0x08`. 41 ribbons have mode 1 and 7 mode 0 `[data]`, whose sections'
+  space may be another.
+- Stopping the effect ends the births, as if slot 9 said it is not active.
+- Cross-section 4: past the first attachment point the parent lacks, its last one stands in.
+- The texture sampler repeats, and the depth is always tested and never written, whatever `rec+0x20` and `rec+0x24`.
+
+**Not built**: cross-section 3 (no model has it); lighting, the normal and the distortion map (surfaces 1 and 2); fog
+and water; the wind; the snap to the ground; cross-section 4's test of the bone's render state (§11.4). Openstar's
+particles lack the ones they share.
+
+The chains of a unit-to-unit beam model (`Art\FX\Model\Channels\...`, bones 1 and 3 of 4) have both bones in one place
+until the missile that owns the model puts its ends on the two units
+([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §3.2). Openstar does not build those missiles yet, so these
+beams still do not show.

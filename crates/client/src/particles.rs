@@ -1,7 +1,7 @@
 //! The CPU particle emitter (`spec/rules/particles.md` §5..§9): spawning a model effect's particles and moving them
 //! each frame, as `FUN_140314d80` (the emitter object's update) does, and what the draw needs from the emitter: its 32
 //! per-particle variations (`FUN_1403135b0`) and its life curves baked to ten samples ([`EmitterSim::look`]).
-//! `scene/particle_pass.rs` draws them.
+//! `scene/particle_pass.rs` draws them. A model's ribbons are played beside its emitters ([`FxSim`], `ribbons.rs`).
 //!
 //! An [`EmitterSim`] belongs to one effect record of one model instance. Each frame the host passes the effect's bone
 //! in world space, the frame time and the model's animation time ([`Frame`]); the emitter samples its tracks at that
@@ -22,7 +22,10 @@
 use std::f32::consts::TAU;
 
 use glam::{Mat3, Mat4, Quat, Vec3};
-use openstar_vfs::m3::{Curve, Effect, Emitter, Track};
+use openstar_vfs::m3::{Curve, Effect, Emitter, Ribbon, Track};
+
+use crate::ribbons::{FieldPush, RibbonSim, Rig};
+use crate::scene::{FxDraw, ParticleDraw, RibbonDraw};
 
 /// The most particles one emitter keeps (`FUN_140314d80` caps the maximum-particles track at `0x400`).
 pub const MAX_PARTICLES: u32 = 1024;
@@ -73,14 +76,14 @@ pub struct Trail {
 /// to the first the parent lacks, as they stood then (object `+0x20`, count `+0x18`), and the running length to each
 /// over the whole (`+0x3DC`; 0 for the first).
 #[derive(Debug, Clone, PartialEq)]
-struct TrailPath {
-    points: Vec<Vec3>,
-    lengths: Vec<f32>,
+pub(crate) struct TrailPath {
+    pub(crate) points: Vec<Vec3>,
+    pub(crate) lengths: Vec<f32>,
 }
 
 impl TrailPath {
     /// `None` when the parent has not even the first point: the client then leaves its path as it was.
-    fn new(trail: &Trail) -> Option<TrailPath> {
+    pub(crate) fn new(trail: &Trail) -> Option<TrailPath> {
         let points: Vec<Vec3> = trail.points.iter().map_while(|p| *p).collect();
         if points.is_empty() {
             return None;
@@ -511,22 +514,10 @@ impl EmitterSim {
             std::array::from_fn(|i| curve_at(&points, i as f32 / (LOOK_SAMPLES - 1) as f32, empty))
         };
         let colour = |c: &Curve<u32>| -> [[f32; 3]; LOOK_SAMPLES] {
-            // FUN_140318300: each byte / 255, alpha forced to 0xFF; the samples' blue emitters put red in the third
-            // byte (0x00RRGGBB).
-            let n = (c.points as usize).min(c.values.len());
-            let points: Vec<(f32, [f32; 3])> = (0..n)
-                .map(|i| {
-                    let v = sample_step(&c.values[i], time_ms);
-                    let channel = |shift: u32| ((v >> shift) & 0xFF) as f32 / 255.0;
-                    (sample_f32(&c.positions[i], time_ms), [channel(16), channel(8), channel(0)])
-                })
-                .collect();
+            let channels = colour_points(c, time_ms);
             std::array::from_fn(|s| {
                 let age = s as f32 / (LOOK_SAMPLES - 1) as f32;
-                std::array::from_fn(|k| {
-                    let channel: Vec<(f32, f32)> = points.iter().map(|&(at, v)| (at, v[k])).collect();
-                    if channel.is_empty() { 1.0 } else { curve_at(&channel, age, 1.0) }
-                })
+                std::array::from_fn(|k| curve_at(&channels[k], age, 1.0))
             })
         };
         let pivot: [[f32; 2]; LOOK_SAMPLES] = if e.flags & Emitter::FLAG_PIVOT != 0 {
@@ -992,8 +983,8 @@ const NEAR_FADE: [f32; 2] = [1.0, 0.0];
 /// And for environment particles: whole up to 7 units away, gone at 10, the edge of their box.
 const NEAR_FADE_ENVIRONMENT: [f32; 2] = [-1.0 / 3.0, 10.0 / 3.0];
 
-/// An effect model loaded for its particles: the model and the textures its emitters use, decoded. Shared by every
-/// play of it.
+/// An effect model loaded for its particles and ribbons: the model and the textures they use, decoded. Shared by
+/// every play of it.
 pub struct FxModel {
     model: openstar_vfs::m3::Model,
     /// The model's textures, decoded, by index; `None` where one is not used or does not load.
@@ -1006,8 +997,37 @@ pub struct FxModel {
     mesh_textures: Option<crate::world::DecodedTextures>,
 }
 
-/// One play's emitters.
-pub type FxSims = Vec<(usize, EmitterSim)>;
+/// One effect of a play: a particle emitter or a ribbon.
+pub enum FxSim {
+    Emitter(Box<EmitterSim>),
+    Ribbon(Box<RibbonSim>),
+}
+
+impl FxSim {
+    fn new(effect: &Effect, seed: u64) -> Option<FxSim> {
+        let emitter = EmitterSim::new(effect, seed).map(|s| FxSim::Emitter(s.into()));
+        emitter.or_else(|| Some(FxSim::Ribbon(RibbonSim::new(effect, seed)?.into())))
+    }
+
+    /// Spawn no more; what is there lives out its life.
+    pub fn stop(&mut self) {
+        match self {
+            FxSim::Emitter(s) => s.stop(),
+            FxSim::Ribbon(s) => s.stop(),
+        }
+    }
+
+    /// Whether it has nothing left to draw.
+    fn is_empty(&self, effect: &Effect) -> bool {
+        match self {
+            FxSim::Emitter(s) => s.particles().is_empty(),
+            FxSim::Ribbon(s) => s.is_empty(effect),
+        }
+    }
+}
+
+/// One play's effects, by their record.
+pub type FxSims = Vec<(usize, FxSim)>;
 
 impl FxModel {
     /// Read and decode the model at `path` (a game path, qualified or not). Heavy: off the render thread.
@@ -1016,7 +1036,10 @@ impl FxModel {
         let used: std::collections::HashSet<usize> = model
             .effects
             .iter()
-            .filter_map(|fx| fx.emitter.as_ref().filter(|e| is_simulated(e.kind)).map(|e| e.texture as usize))
+            .flat_map(|fx| {
+                let emitter = fx.emitter.as_ref().filter(|e| is_simulated(e.kind)).map(|e| usize::from(e.texture));
+                emitter.into_iter().chain(fx.ribbon.iter().flat_map(ribbon_textures))
+            })
             .collect();
         let textures = model
             .textures
@@ -1107,9 +1130,13 @@ impl FxModel {
         self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| matches!(e.shape, 10 | 11)))
     }
 
-    /// Whether an emitter spawns along the weapon-trail points of the model the effect is attached to (shape 12).
+    /// Whether an emitter spawns along the weapon-trail points of the model the effect is attached to (shape 12), or a
+    /// ribbon is laid along them (cross-section 4).
     pub fn wants_trail(&self) -> bool {
-        self.model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| e.shape == SHAPE_TRAIL))
+        self.model.effects.iter().any(|fx| {
+            fx.emitter.as_ref().is_some_and(|e| e.shape == SHAPE_TRAIL)
+                || fx.ribbon.as_ref().is_some_and(|r| r.cross_section == 4)
+        })
     }
 
     /// Its bones' matrices in the model's space, posed from `layers` (oldest first, the main one last) as
@@ -1130,11 +1157,16 @@ impl FxModel {
         self.model.attachments.iter().any(|a| a.id == id)
     }
 
-    /// Fresh emitters for one play, drawn from `seed`.
+    /// Fresh emitters and ribbons for one play, drawn from `seed`.
     pub fn sims(&self, seed: u64) -> FxSims {
         let effects = self.model.effects.iter().enumerate();
-        effects.filter_map(|(i, fx)| EmitterSim::new(fx, seed ^ (i as u64).wrapping_mul(0x9E37_79B9))
+        effects.filter_map(|(i, fx)| FxSim::new(fx, seed ^ (i as u64).wrapping_mul(0x9E37_79B9))
             .map(|s| (i, s))).collect()
+    }
+
+    /// Whether nothing of `sims` is left to draw.
+    pub fn is_over(&self, sims: &FxSims) -> bool {
+        sims.iter().all(|(i, s)| s.is_empty(&self.model.effects[*i]))
     }
 
     /// Sequence `id`'s window of the animation timeline, ms, if the model carries it.
@@ -1187,6 +1219,12 @@ impl FxModel {
             false => Vec::new(),
         };
         let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
+        let at = At { main: time_ms, layers };
+        let field = |f: &openstar_vfs::m3::ForceField| {
+            FieldPush::new(f, world * bones.get(usize::from(f.bone)).copied().unwrap_or(Mat4::IDENTITY), at)
+        };
+        let fields: Vec<Option<FieldPush>> = self.model.force_fields.iter().map(field).collect();
+        let rig = Rig { world, bones: &bones, fields: &fields };
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
             let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
@@ -1201,32 +1239,51 @@ impl FxModel {
                 parent,
                 trail,
             };
-            sim.update(effect, &frame);
+            match sim {
+                FxSim::Emitter(sim) => sim.update(effect, &frame),
+                FxSim::Ribbon(sim) => sim.update(effect, &frame, &rig),
+            }
         }
         skin
     }
 
-    /// The emitters of `sims` to draw, with the instance's playing sequences at `layers` (their model times and
-    /// weights, oldest first, the main one last: [`intensity`]); `scale` is the length of the model matrix's first
-    /// row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's
-    /// intensity multiplies.
-    pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<crate::scene::ParticleDraw> {
+    /// The emitters and ribbons of `sims` to draw, in the model's order, with the instance's playing sequences at
+    /// `layers` (their model times and weights, oldest first, the main one last: [`intensity`]); `scale` is the length
+    /// of the model matrix's first row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]),
+    /// which each effect's intensity multiplies.
+    pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<FxDraw> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let main = time as u32;
         let at = At { main, layers };
+        let texture = |i: usize| self.textures.get(i).cloned().flatten();
         sims.iter()
-            .filter(|(_, sim)| !sim.particles().is_empty())
             .filter_map(|(i, sim)| {
                 let effect = &self.model.effects[*i];
-                let look = sim.look(effect, at)?;
-                let texture =
-                    effect.emitter.as_ref().and_then(|e| self.textures.get(e.texture as usize)).cloned().flatten();
-                let particles = sim.placed(effect);
                 let tint = tint.map(|c| c * intensity(effect, at));
-                Some(crate::scene::ParticleDraw { look, scale, tint, particles, texture })
+                match sim {
+                    FxSim::Emitter(sim) if sim.particles().is_empty() => None,
+                    FxSim::Emitter(sim) => {
+                        let look = sim.look(effect, at)?;
+                        let texture = effect.emitter.as_ref().and_then(|e| texture(usize::from(e.texture)));
+                        let particles = sim.placed(effect);
+                        Some(FxDraw::Particles(ParticleDraw { look, scale, tint, particles, texture }.into()))
+                    }
+                    FxSim::Ribbon(sim) => Some(FxDraw::Ribbon(Box::new(RibbonDraw {
+                        strip: sim.strip(effect, at, scale)?,
+                        blend: effect.blend,
+                        tint,
+                        soft_distance: if effect.depth_state != 0 { effect.soft_distance } else { 0.0 },
+                        textures: ribbon_textures(effect.ribbon.as_ref()?).map(texture),
+                    }))),
+                }
             })
             .collect()
     }
+}
+
+/// The textures a ribbon is drawn with: t0, t1 and t2.
+fn ribbon_textures(r: &Ribbon) -> [usize; 3] {
+    [r.texture, r.textures[0], r.textures[1]].map(usize::from)
 }
 
 /// A model's effects played on their own at a place in the world, for `OPENSTAR_WORLD_FX`: the model's first sequence
@@ -1292,8 +1349,8 @@ impl FxInstance {
         [(self.time_ms as f32, 1.0)]
     }
 
-    /// This frame's emitters to draw.
-    pub fn draws(&self) -> Vec<crate::scene::ParticleDraw> {
+    /// This frame's emitters and ribbons to draw.
+    pub fn draws(&self) -> Vec<FxDraw> {
         self.fx.draws(&self.sims, &self.layers(), self.scale, crate::scene::NO_TINT)
     }
 }
@@ -1653,7 +1710,7 @@ fn cone(rng: &mut Rng, v: Vec3, [a, b]: [f32; 2]) -> Vec3 {
 
 /// A life curve's used points this frame: `(position, value)`, positions `0..1`. `empty` stands in for a curve with
 /// no points. The positions are bytes, sampled at the main sequence's time; the values as `values` says.
-fn curve_points(c: &Curve<f32>, at: At, values: Values, empty: f32) -> Vec<(f32, f32)> {
+pub(crate) fn curve_points(c: &Curve<f32>, at: At, values: Values, empty: f32) -> Vec<(f32, f32)> {
     let n = (c.points as usize).min(c.values.len());
     if n == 0 {
         return vec![(0.0, empty)];
@@ -1665,8 +1722,19 @@ fn curve_points(c: &Curve<f32>, at: At, values: Values, empty: f32) -> Vec<(f32,
     (0..n).map(|i| (sample_f32(&c.positions[i], at.main), value(&c.values[i]))).collect()
 }
 
+/// A colour curve's used points at `time`, by channel (R, G, B): `(position, value)`, none for a curve without points.
+/// `FUN_140318300`: each byte / 255, alpha forced to `0xFF`; the samples' blue emitters put red in the third byte
+/// (`0x00RRGGBB`).
+pub(crate) fn colour_points(c: &Curve<u32>, time: u32) -> [Vec<(f32, f32)>; 3] {
+    let n = (c.points as usize).min(c.values.len());
+    [16u32, 8, 0].map(|shift| {
+        let channel = |i: usize| ((sample_step(&c.values[i], time) >> shift) & 0xFF) as f32 / 255.0;
+        (0..n).map(|i| (sample_f32(&c.positions[i], time), channel(i))).collect()
+    })
+}
+
 /// `FUN_140318840`: piecewise linear over the points, extended along the first and last segments outside them.
-fn curve_at(points: &[(f32, f32)], age: f32, empty: f32) -> f32 {
+pub(crate) fn curve_at(points: &[(f32, f32)], age: f32, empty: f32) -> f32 {
     let n = points.len();
     if n == 0 {
         return empty;
@@ -1692,7 +1760,7 @@ fn curve_at(points: &[(f32, f32)], age: f32, empty: f32) -> f32 {
     (b.1 - a.1) / (b.0 - a.0) * (age - a.0) + a.1
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     (b - a) * t + a
 }
 
@@ -1739,7 +1807,7 @@ pub struct At<'a> {
 }
 
 impl<'a> At<'a> {
-    fn of(frame: &Frame<'a>) -> At<'a> {
+    pub(crate) fn of(frame: &Frame<'a>) -> At<'a> {
         At { main: frame.time_ms, layers: frame.layers }
     }
 
@@ -1752,18 +1820,18 @@ impl<'a> At<'a> {
         newer.iter().fold(sample(*first as u32), |v, &(t, w)| mix(sample(t as u32), v, 1.0 - w))
     }
 
-    fn f32(&self, track: &Track<f32>) -> f32 {
+    pub(crate) fn f32(&self, track: &Track<f32>) -> f32 {
         self.blend(|t| sample_f32(track, t), lerp)
     }
 
-    fn vec3(&self, track: &Track<[f32; 3]>) -> Vec3 {
+    pub(crate) fn vec3(&self, track: &Track<[f32; 3]>) -> Vec3 {
         self.blend(|t| Vec3::from(sample_vec3(track, t)), |a, b, k| a.lerp(b, k))
     }
 }
 
 /// Whether a life curve's point values are half floats, blended over the sequences, or bytes, the main one's alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Values {
+pub(crate) enum Values {
     Half,
     Byte,
 }
@@ -1807,7 +1875,7 @@ fn sample_u32(track: &Track<u32>, time: u32) -> u32 {
     sample_step(track, time)
 }
 
-fn sample_u8(track: &Track<u8>, time: u32) -> u8 {
+pub(crate) fn sample_u8(track: &Track<u8>, time: u32) -> u8 {
     sample_step(track, time)
 }
 
@@ -1858,10 +1926,10 @@ fn f16_to_f32(h: u16) -> f32 {
 
 /// The emitter's random numbers (the client's generator is an object at emitter `+0x38`; its sequence is not
 /// reproduced). xorshift64*.
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Rng {
+    pub(crate) fn new(seed: u64) -> Rng {
         Rng(seed | 1)
     }
 
@@ -1873,13 +1941,13 @@ impl Rng {
     }
 
     /// Uniform in `[a, b)` (vtable `+0x38`).
-    fn range(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn range(&mut self, a: f32, b: f32) -> f32 {
         let u = (self.next() >> 40) as f32 / (1u64 << 24) as f32;
         a + (b - a) * u
     }
 
     /// Uniform in `[a, b]` (vtable `+0x40`; **PROVISIONAL** that `b` is included).
-    fn randi(&mut self, a: u32, b: u32) -> u32 {
+    pub(crate) fn randi(&mut self, a: u32, b: u32) -> u32 {
         if b <= a {
             return a;
         }
@@ -1893,10 +1961,21 @@ impl Rng {
 pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::Result<()> {
     let model = openstar_vfs::m3::Model::parse(&fs.read(&crate::scene::qualify_path(path))?)?;
     println!("{path}: {} effects", model.effects.len());
-    let mut sims: Vec<(usize, EmitterSim)> = Vec::new();
+    let mut sims: FxSims = Vec::new();
     for (i, fx) in model.effects.iter().enumerate() {
         let Some(e) = &fx.emitter else {
-            println!("  effect {i}: ribbon (not simulated)");
+            if let Some(r) = &fx.ribbon {
+                let texture = model.textures.get(usize::from(r.texture)).map_or("none", |t| t.path.as_str());
+                println!(
+                    "  effect {i}: ribbon, bone {} mode {} cross-section {} blend {} flags {:#x}",
+                    fx.bone, r.mode, r.cross_section, fx.blend, r.flags
+                );
+                println!(
+                    "    on {:?} interval {} life {} texture {texture} wave {} bones {:?}",
+                    fx.enabled, r.interval, r.life, r.wave, r.chain_bones
+                );
+                sims.extend(FxSim::new(fx, i as u64).map(|sim| (i, sim)));
+            }
             continue;
         };
         println!(
@@ -1927,9 +2006,7 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             .collect();
         let (orientation, sheet) = (e.orientation, e.sheet_frame_size);
         println!("    texture {texture} orientation {orientation} colours {colours:?} sheet {sheet:?}");
-        if let Some(sim) = EmitterSim::new(fx, 0x9E37_79B9_7F4A_7C15 ^ i as u64) {
-            sims.push((i, sim));
-        }
+        sims.extend(FxSim::new(fx, 0x9E37_79B9_7F4A_7C15 ^ i as u64).map(|sim| (i, sim)));
     }
     let sequences: Vec<(u16, u32, u32, u16)> =
         model.animations.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms, a.blend_ms)).collect();
@@ -1957,14 +2034,28 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
             trail: None,
         };
         for (i, sim) in &mut sims {
-            sim.update(&model.effects[*i], &frame);
+            let fx = &model.effects[*i];
+            match sim {
+                FxSim::Emitter(sim) => sim.update(fx, &frame),
+                FxSim::Ribbon(sim) => {
+                    let bone = bones.get(usize::from(fx.bone)).copied().unwrap_or(Mat4::IDENTITY);
+                    let rig = Rig { world: Mat4::IDENTITY, bones: &bones, fields: &[] };
+                    sim.update(fx, &Frame { bone, ..frame }, &rig);
+                }
+            }
         }
         if (f * dt) / 250 != ((f - 1) * dt) / 250 {
             let line: Vec<String> = sims
                 .iter()
-                .map(|(i, s)| match s.bounds() {
-                    Some((lo, hi)) => format!("#{i} {} [{:.2} .. {:.2}]", s.particles().len(), lo, hi),
-                    None => format!("#{i} 0"),
+                .map(|(i, s)| match s {
+                    FxSim::Emitter(s) => match s.bounds() {
+                        Some((lo, hi)) => format!("#{i} {} [{:.2} .. {:.2}]", s.particles().len(), lo, hi),
+                        None => format!("#{i} 0"),
+                    },
+                    FxSim::Ribbon(s) => {
+                        let strip = s.strip(&model.effects[*i], At { main: time_ms, layers: &[] }, 1.0);
+                        format!("#{i} {}", strip.map_or("no ribbon".into(), |s| s.describe()))
+                    }
                 })
                 .collect();
             println!("{:>5} ms: {}", f * dt, line.join("  "));

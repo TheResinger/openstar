@@ -1,5 +1,6 @@
 //! Draws the model effects' particles as the client does (`FUN_140315e90`, `spec/rules/particles.md` §9), with
-//! `particle.wgsl`: one instanced draw per emitter, 4 vertices a particle, after the rest of the scene.
+//! `particle.wgsl`: one instanced draw per emitter, 4 vertices a particle, after the rest of the scene. The effects'
+//! ribbons are drawn among them ([`super::ribbon_pass`]).
 //!
 //! The particle arrays go to the GPU as they are ([`Particle`], read in the shader from a storage buffer where the
 //! client binds them as a vertex stream), with each emitter's baked curves, variations and constants beside them. The
@@ -9,9 +10,9 @@
 //! factors are those the pixel shader's output implies, the depth test the scene's. The particles are drawn after all
 //! the translucent meshes, where the client sorts its transparents together.
 
+use super::ribbon_pass::{fx_pipeline, FxDraw, RibbonBatch, RibbonPass, RibbonRange};
 use super::*;
 use crate::particles::{Look, Particle, LOOK_SAMPLES, VARIATIONS};
-use crate::post::SCENE_FORMAT;
 
 const PARTICLE_WGSL: &str = include_str!("../particle.wgsl");
 /// Emitters drawn at most in a frame, and particles across them; any past either are left out.
@@ -154,6 +155,14 @@ pub(super) struct ParticlePass {
     /// The white stand-in for an emitter without a texture.
     white: Option<PassTexture>,
     textures: HashMap<String, PassTexture>,
+    /// The ribbons' own part, `None` only while the pass is made.
+    ribbons: Option<RibbonPass>,
+}
+
+/// One effect's place in what the frame's effects are written to.
+enum Range {
+    Particles { emitter: u32, first: u32, count: u32 },
+    Ribbon(RibbonRange),
 }
 
 impl ParticlePass {
@@ -174,6 +183,7 @@ impl ParticlePass {
             sets: Vec::new(),
             white: None,
             textures: HashMap::new(),
+            ribbons: None,
         };
         let info = vk::SamplerCreateInfo::default()
             .mag_filter(vk::Filter::LINEAR)
@@ -198,15 +208,21 @@ impl ParticlePass {
             binding(1, vk::DescriptorType::STORAGE_BUFFER, vertex),
             binding(2, vk::DescriptorType::SAMPLED_IMAGE, fragment),
             binding(3, vk::DescriptorType::SAMPLER, fragment),
+            // The ribbons' constants and their repeating sampler.
+            binding(4, vk::DescriptorType::STORAGE_BUFFER, vertex | fragment),
+            binding(5, vk::DescriptorType::SAMPLER, fragment),
         ];
         let texture_bindings = [binding(0, vk::DescriptorType::SAMPLED_IMAGE, fragment)];
         let frames = FRAMES_IN_FLIGHT as u32;
         let size = |ty, count: u32| vk::DescriptorPoolSize::default().ty(ty).descriptor_count(count);
         let sizes = [
-            size(vk::DescriptorType::STORAGE_BUFFER, 2 * frames),
+            size(vk::DescriptorType::STORAGE_BUFFER, 3 * frames),
             size(vk::DescriptorType::SAMPLED_IMAGE, frames + MAX_TEXTURES + 1),
-            size(vk::DescriptorType::SAMPLER, frames),
+            size(vk::DescriptorType::SAMPLER, 2 * frames),
         ];
+        let push = [vk::PushConstantRange::default()
+            .stage_flags(vertex | fragment)
+            .size(std::mem::size_of::<GpuPush>() as u32)];
         unsafe {
             pass.frame_layout = device.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&frame_bindings),
@@ -217,9 +233,6 @@ impl ParticlePass {
                 None,
             )?;
             let layouts = [pass.frame_layout, pass.texture_layout];
-            let push = [vk::PushConstantRange::default()
-                .stage_flags(vertex | fragment)
-                .size(std::mem::size_of::<GpuPush>() as u32)];
             pass.layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push),
                 None,
@@ -236,7 +249,17 @@ impl ParticlePass {
                 &vk::DescriptorSetAllocateInfo::default().descriptor_pool(pass.pool).set_layouts(&layouts),
             )?;
         }
-        for &set in &pass.sets {
+        let ribbons = RibbonPass::new(scene, depth_format, pass.frame_layout, pass.texture_layout, push[0])?;
+        let sampler = |set, binding, sampler| {
+            let info = [vk::DescriptorImageInfo::default().sampler(sampler)];
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(binding)
+                .descriptor_type(vk::DescriptorType::SAMPLER)
+                .image_info(&info);
+            unsafe { device.update_descriptor_sets(&[write], &[]) };
+        };
+        for (slot, &set) in pass.sets.iter().enumerate() {
             let params = upload_buffer(
                 device, &scene.allocator, &vec![0; PARAMS_SIZE], vk::BufferUsageFlags::STORAGE_BUFFER,
                 "particle params",
@@ -244,8 +267,8 @@ impl ParticlePass {
             let particles = upload_buffer(
                 device, &scene.allocator, &vec![0; PARTICLES_SIZE], vk::BufferUsageFlags::STORAGE_BUFFER, "particles",
             )?;
-            for (b, buffer) in [(0, &params), (1, &particles)] {
-                let info = [vk::DescriptorBufferInfo::default().buffer(buffer.buffer).range(vk::WHOLE_SIZE)];
+            for (b, buffer) in [(0, params.buffer), (1, particles.buffer), (4, ribbons.params(slot))] {
+                let info = [vk::DescriptorBufferInfo::default().buffer(buffer).range(vk::WHOLE_SIZE)];
                 let write = vk::WriteDescriptorSet::default()
                     .dst_set(set)
                     .dst_binding(b)
@@ -255,14 +278,10 @@ impl ParticlePass {
             }
             pass.params.push(params);
             pass.particles.push(particles);
-            let info = [vk::DescriptorImageInfo::default().sampler(pass.sampler)];
-            let write = vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(3)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&info);
-            unsafe { device.update_descriptor_sets(&[write], &[]) };
+            sampler(set, 3, pass.sampler);
+            sampler(set, 5, ribbons.sampler);
         }
+        pass.ribbons = Some(ribbons);
         let white = GpuImage::upload_rgba(
             device, &scene.allocator, scene.queue, scene.command_pool, 1, 1, &[255; 4], "particle white",
         )?;
@@ -358,11 +377,10 @@ impl Scene {
         }
     }
 
-    /// The particles to draw this frame. Textures seen for the first time are uploaded here.
-    pub fn set_particles(&mut self, draws: Vec<ParticleDraw>) {
+    /// The particles and ribbons to draw this frame. Textures seen for the first time are uploaded here.
+    pub fn set_particles(&mut self, draws: Vec<FxDraw>) {
         if let Some(pass) = self.particle_pass.as_mut() {
-            for draw in &draws {
-                let Some((key, tex)) = &draw.texture else { continue };
+            for (key, tex) in draws.iter().flat_map(FxDraw::textures) {
                 if pass.textures.contains_key(key) || pass.textures.len() >= MAX_TEXTURES as usize {
                     continue;
                 }
@@ -377,16 +395,16 @@ impl Scene {
                 }
             }
         }
-        self.particle_draws = draws.into_iter().filter(|d| !d.particles.is_empty()).collect();
+        self.particle_draws = draws;
     }
 
-    /// Whether this frame has particles to draw after the scene.
+    /// Whether this frame has particles or ribbons to draw after the scene.
     pub fn has_particles(&self) -> bool {
         self.world.is_some() && !self.particle_draws.is_empty() && self.particle_pass.is_some()
     }
 
-    /// Draw the particles over `target` (a colour attachment, left so), outside any rendering pass. `depth_image` /
-    /// `depth_view` is the scene's depth, a depth attachment before and after.
+    /// Draw the particles and ribbons over `target` (a colour attachment, left so), outside any rendering pass.
+    /// `depth_image` / `depth_view` is the scene's depth, a depth attachment before and after.
     pub fn draw_particles(
         &self,
         cb: vk::CommandBuffer,
@@ -407,14 +425,23 @@ impl Scene {
             depth: [frame.near, frame.far, 0.0, 0.0],
         };
 
-        // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0).
+        // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0). The
+        // ribbons are laid for this camera.
         let mut emitters = Vec::new();
         let mut particles: Vec<Particle> = Vec::new();
+        let mut ribbons = RibbonBatch::default();
         let mut ranges = Vec::new();
-        for draw in self.particle_draws.iter().take(MAX_EMITTERS) {
+        for fx in &self.particle_draws {
+            let draw = match fx {
+                FxDraw::Particles(draw) => draw,
+                FxDraw::Ribbon(draw) => {
+                    ranges.extend(ribbons.add(draw, camera.eye, camera.forward).map(|r| (Range::Ribbon(r), fx)));
+                    continue;
+                }
+            };
             let room = MAX_PARTICLES - particles.len();
-            if room == 0 {
-                break;
+            if room == 0 || emitters.len() >= MAX_EMITTERS {
+                continue;
             }
             let first = particles.len();
             let mut these: Vec<Particle> = draw.particles.iter().take(room).copied().collect();
@@ -423,10 +450,13 @@ impl Scene {
                 these.sort_by(|a, b| depth_of(b).total_cmp(&depth_of(a)));
             }
             particles.extend(these);
-            ranges.push((emitters.len() as u32, first as u32, (particles.len() - first) as u32, draw));
+            let count = (particles.len() - first) as u32;
+            ranges.push((Range::Particles { emitter: emitters.len() as u32, first: first as u32, count }, fx));
             emitters.push(GpuEmitter::new(&draw.look, draw.scale, draw.tint));
         }
         pass.write(self.slot, &params, &emitters, &particles);
+        let Some(ribbon_pass) = &pass.ribbons else { return };
+        ribbon_pass.write(self.slot, &ribbons);
 
         let range = vk::ImageSubresourceRange {
             aspect_mask: vk::ImageAspectFlags::DEPTH,
@@ -463,22 +493,32 @@ impl Scene {
         unsafe {
             device.cmd_begin_rendering(cb, &info);
             set_viewport(device, cb, extent);
-            let sets = [pass.sets[self.slot]];
-            device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.layout, 0, &sets, &[]);
-            for (emitter, first, count, draw) in ranges {
-                if count == 0 {
-                    continue;
-                }
-                let pipeline = pass.pipelines[draw.look.blend.min(3) as usize];
-                device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                let texture = [pass.texture(draw.texture.as_ref().map(|(k, _)| k.as_str()))];
-                device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, pass.layout, 1, &texture, &[]);
-                let push = GpuPush { emitter, first };
+            let bind = |layout, sets: &[vk::DescriptorSet], push: GpuPush| {
+                device.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, layout, 0, sets, &[]);
                 device.cmd_push_constants(
-                    cb, pass.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0,
+                    cb, layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0,
                     bytemuck_cast(std::slice::from_ref(&push)),
                 );
-                device.cmd_draw(cb, 4, count, 0, 0);
+            };
+            let frame_set = pass.sets[self.slot];
+            let texture = |t: &Option<(String, _)>| pass.texture(t.as_ref().map(|(k, _)| k.as_str()));
+            for (range, fx) in ranges {
+                match (range, fx) {
+                    (Range::Particles { emitter, first, count }, FxDraw::Particles(draw)) if count > 0 => {
+                        let pipeline = pass.pipelines[draw.look.blend.min(3) as usize];
+                        device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        let sets = [frame_set, texture(&draw.texture)];
+                        bind(pass.layout, &sets, GpuPush { emitter, first });
+                        device.cmd_draw(cb, 4, count, 0, 0);
+                    }
+                    (Range::Ribbon(range), FxDraw::Ribbon(draw)) => {
+                        let [t0, t1, t2] = &draw.textures;
+                        let sets = [frame_set, texture(t0), texture(t1), texture(t2)];
+                        bind(ribbon_pass.layout, &sets, GpuPush { emitter: range.ribbon, first: 0 });
+                        ribbon_pass.draw(cb, self.slot, draw.blend, range);
+                    }
+                    _ => {}
+                }
             }
             device.cmd_end_rendering(cb);
         }
@@ -540,7 +580,7 @@ fn particle_shader(device: &ash::Device) -> Result<vk::ShaderModule> {
 /// The colour blend of `rec+0x1C`, read from what `ParticlePS` writes for each (§9.3): 0 alpha, 1 multiply (the
 /// shader writes `1 + a × (c − 1)`), 2 additive (`src × alpha + dst`), 3 2× multiply (`0.5 + a × (c − 0.5)`). The
 /// target's alpha is kept.
-fn blend_state(blend: u32) -> vk::PipelineColorBlendAttachmentState {
+pub(super) fn blend_state(blend: u32) -> vk::PipelineColorBlendAttachmentState {
     use vk::BlendFactor as F;
     let (src, dst) = match blend {
         0 => (F::SRC_ALPHA, F::ONE_MINUS_SRC_ALPHA),
@@ -569,42 +609,8 @@ fn particle_pipeline(
     let stage = |stage, name| vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(name);
     let stages = [stage(vk::ShaderStageFlags::VERTEX, c"vs_main"), stage(vk::ShaderStageFlags::FRAGMENT, c"fs_main")];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
-    let input_assembly =
-        vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::TRIANGLE_STRIP);
-    let viewport_state = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-    let raster = vk::PipelineRasterizationStateCreateInfo::default()
-        .polygon_mode(vk::PolygonMode::FILL)
-        .cull_mode(vk::CullModeFlags::NONE)
-        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
-        .line_width(1.0);
-    let multisample =
-        vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-    let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default()
-        .depth_test_enable(true)
-        .depth_write_enable(false)
-        .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
-    let attachments = [blend_state(blend)];
-    let blend_info = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
-    let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let formats = [SCENE_FORMAT];
-    let mut rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&formats)
-        .depth_attachment_format(depth_format);
-    let info = vk::GraphicsPipelineCreateInfo::default()
-        .stages(&stages)
-        .vertex_input_state(&vertex_input)
-        .input_assembly_state(&input_assembly)
-        .viewport_state(&viewport_state)
-        .rasterization_state(&raster)
-        .multisample_state(&multisample)
-        .depth_stencil_state(&depth_stencil)
-        .color_blend_state(&blend_info)
-        .dynamic_state(&dynamic)
-        .layout(layout)
-        .push_next(&mut rendering);
-    let pipelines = unsafe { device.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None) };
-    Ok(pipelines.map_err(|(_, e)| anyhow!("create particle pipeline: {e}"))?[0])
+    let topology = vk::PrimitiveTopology::TRIANGLE_STRIP;
+    fx_pipeline(device, layout, &stages, &vertex_input, topology, depth_format, blend)
 }
 
 #[cfg(test)]

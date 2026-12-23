@@ -21,7 +21,7 @@ use openstar_vfs::sky::{Sky, MAX_PARTICULATES};
 use openstar_vfs::FileSystem;
 
 use crate::particles::{FxModel, FxSims, Layer, StateValue};
-use crate::scene::{EffectMeshDraw, ParticleDraw, NO_TINT};
+use crate::scene::{EffectMeshDraw, FxDraw, NO_TINT};
 use crate::spell_fx::{FxLoader, Playing, Slot, SEQ_STAND};
 
 /// What a `.sky` says of the weather.
@@ -86,7 +86,7 @@ impl Weather {
 
     /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, and
     /// return what to draw.
-    pub fn tick(&mut self, dt: f32, eye: Vec3, skies: &[(u32, f32)]) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
+    pub fn tick(&mut self, dt: f32, eye: Vec3, skies: &[(u32, f32)]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         if self.hidden {
             return Default::default();
         }
@@ -179,10 +179,13 @@ impl Playback {
     }
 
     /// Its emitters, faded by its opacity: the client multiplies the opacity curve's samples by the instance's.
-    fn draws(&self) -> Vec<ParticleDraw> {
+    fn draws(&self) -> Vec<FxDraw> {
         let mut draws = self.fx.draws(&self.sims, &self.layers(), 1.0, NO_TINT);
         for d in &mut draws {
-            d.look.opacity = d.look.opacity.map(|o| o * self.opacity);
+            match d {
+                FxDraw::Particles(d) => d.look.opacity = d.look.opacity.map(|o| o * self.opacity),
+                FxDraw::Ribbon(d) => d.strip.opacity *= self.opacity,
+            }
         }
         draws
     }

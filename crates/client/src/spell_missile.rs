@@ -23,7 +23,7 @@ use openstar_lua::openstar_rules::missile::{self, flags, MissileRow};
 use openstar_vfs::FileSystem;
 
 use crate::particles::{FxModel, FxSims, Layer, StateValue};
-use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw, NO_TINT};
+use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, NO_TINT};
 use crate::spell_fx::{FxLoader, FxUnits, Slot};
 use crate::unit_sound::UnitSoundCommand;
 
@@ -179,7 +179,7 @@ impl Part {
 
     /// Stopped and its last particle gone.
     fn finished(&self) -> bool {
-        self.stopped && self.sims.iter().all(|(_, s)| s.particles().is_empty())
+        self.stopped && self.fx.is_over(&self.sims)
     }
 }
 
@@ -322,7 +322,7 @@ impl SpellMissiles {
 
     /// Advance every missile by `dt` seconds with the units as `units` has them, and return their particles and
     /// meshes to draw.
-    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         self.loader.poll();
         let dt_ms = (dt * 1000.0).max(0.0);
         let (loader, sounds, lingering) = (&self.loader, &mut self.sounds, &mut self.lingering);

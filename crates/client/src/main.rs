@@ -34,6 +34,7 @@ mod play;
 mod post;
 mod preview;
 mod renderer;
+mod ribbons;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod sound;

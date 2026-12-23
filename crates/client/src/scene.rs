@@ -40,12 +40,14 @@ mod actions;
 mod outline;
 mod particle_pass;
 mod preview;
+mod ribbon_pass;
 mod telegraphs;
 mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use preview::PreviewView;
+pub use ribbon_pass::{FxDraw, RibbonDraw};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
@@ -1129,7 +1131,7 @@ pub struct Scene {
     /// (`scene/outline.rs`).
     outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
     outline_pass: Option<outline::OutlinePass>,
-    particle_draws: Vec<ParticleDraw>,
+    particle_draws: Vec<FxDraw>,
     /// The UI's costume windows (`scene/preview.rs`).
     previews: preview::PreviewPass,
     /// The shown character's skinning matrices last posed, for its attachment points.
