@@ -140,6 +140,7 @@ pub mod map_zone;
 pub mod path_episode;
 pub mod quest_direction;
 pub mod quest_log;
+pub mod quest_target;
 pub mod path;
 pub mod pet;
 pub mod primal_matrix;

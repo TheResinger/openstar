@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_ui::{MouseButton, UiFiles, UiResources, WindowTree};
 use openstar_lua::map_zone::{hex_corner, MapContinentRow, MapZonePoi, MapZoneRow, MapZones};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_ui::zone_map::{MapPicture, ZoneMapData};
@@ -230,8 +230,10 @@ impl Drawn {
             points: vec![point((1, 1), "Near"), point((3, 3), "Far")],
             ..Default::default()
         };
+        // The continent's other end.
+        let east = MapZoneRow { id: 10, continent: 6, name: "East".into(), hex_min: (8, 0), hex_lim: (15, 7), ..Default::default() };
         let child = |id, flags| MapZoneRow { id, continent: 6, parent: 7, flags, ..Default::default() };
-        let mut zones = MapZones::new(vec![row, child(8, 2), child(9, 0)], HashMap::from([(6, 4)]), HashMap::new());
+        let mut zones = MapZones::new(vec![row, child(8, 2), child(9, 0), east], HashMap::from([(6, 4)]), HashMap::new());
         zones.continent_rows = vec![MapContinentRow {
             id: 6,
             name: "Alizar".into(),
@@ -314,6 +316,41 @@ fn the_panning_modes_draw_the_part_from_the_pan_on() {
         src.push([s.left, s.top, s.right, s.bottom]);
     }
     assert_eq!(src, [[170.0, 0.0, 370.0, 200.0], [170.0, 0.0, 270.0, 100.0]]);
+}
+
+#[test]
+fn a_press_or_the_wheel_over_the_continent_enters_the_zone_under_the_mouse() {
+    let d = Drawn::new();
+    let code = "W:FindChild('Other'):Show(false) Log = {} local o = {} \
+        function o:Zone(strContinent, id) Log[#Log + 1] = strContinent .. ' ' .. id end \
+        function o:Mode(eMode) Log[#Log + 1] = 'mode ' .. eMode end \
+        Apollo.RegisterEventHandler('ZoneMapWindowChange', 'Zone', o) \
+        Apollo.RegisterEventHandler('ZoneMapWindowModeChange', 'Mode', o) M:SetDisplayMode(4)";
+    d.rt.eval("t", code).unwrap();
+    d.frame();
+    let at = |x: f32, act: &dyn Fn(&mut WindowTree)| -> String {
+        d.tree.borrow_mut().mouse_move(x, 70.0);
+        act(&mut d.tree.borrow_mut());
+        d.rt.dispatch_ui_events();
+        d.frame();
+        let code = "local s = table.concat(Log, ', ') .. ' in ' .. M:GetZoneInfo().id Log = {} return s";
+        d.rt.lua().load(code).eval().unwrap()
+    };
+    let press = |t: &mut WindowTree| {
+        t.mouse_button(MouseButton::Left, true);
+        t.mouse_button(MouseButton::Left, false);
+    };
+    let turn = |notches: f32| move |t: &mut WindowTree| _ = t.mouse_wheel(notches, 0);
+    // The continent's 16 hex columns lie on the pixels 20 to 180 and its 8 rows on 50 to 146; the first zone has
+    // the first four of both.
+    assert_eq!(at(137.0, &press), "Alizar 10, mode 3 in 10");
+    // The wheel does not tell of the zone.
+    assert_eq!(at(30.0, &turn(-1.0)), "mode 4 in 10");
+    assert_eq!(at(30.0, &turn(1.0)), "mode 3 in 7");
+    // A press on the loaded zone only changes the mode; one between the zones does nothing.
+    assert_eq!(at(30.0, &turn(-1.0)), "mode 4 in 7");
+    assert_eq!(at(80.0, &press), " in 7");
+    assert_eq!(at(30.0, &press), "mode 3 in 7");
 }
 
 #[test]

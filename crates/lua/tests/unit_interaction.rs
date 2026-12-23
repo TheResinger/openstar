@@ -129,12 +129,9 @@ fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
     assert_eq!(rows(&u), [0x25, 0x42, 0x55, 0x60]);
     assert_eq!(rows(&store(creature(|c| c.tradeskill_station = 2))), [0; 0]);
     assert_eq!(rows(&store(creature(|c| c.tradeskill_station = u32::MAX))), [0x2C]);
-    // activationFlags 0x800 takes its spell away.
-    let quiet = store(creature(|c| {
-        c.flags = 0x801;
-        c.spells[0] = (555, 0);
-    }));
-    assert_eq!(rows(&quiet), [0x42]);
+    // activationFlags 0x800 takes the Spell row away.
+    let casts = |flags| store(creature(|c| (c.flags, c.spells[0]) = (flags, (5, 0))));
+    assert_eq!((rows(&casts(0x1)), rows(&casts(0x801))), (vec![0x32, 0x42], vec![0x42]));
     // The player and a unit that offers nothing.
     assert_eq!(u.primary_activation(PLAYER).id, NONE);
     assert_eq!(store(CreatureActivation::default()).primary_activation(NPC).id, NONE);

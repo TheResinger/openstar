@@ -286,22 +286,28 @@ any other takes it one down, at least to the minimum `+0x4f4`. When that changes
 2. into a panning mode (below 3) the pan becomes that place's map pixel (`FUN_14052ab00`) less half the drawn rect
    (`FUN_14052b440`), the drift `+0x4e8` is zeroed and `FUN_14052e280` holds the pan;
 3. into the Scaled mode (3) the pan and the drift are zeroed; on a turn up with a continent (`+0x4a8`) the zone
-   under the mouse (`FUN_140449420`) is loaded (`FUN_140529b60`), and when it is another zone `ZoneMapWindowChange`
-   fires with the new zone's id and the old one's (-1 for none);
+   under the mouse (`FUN_140449420`) is loaded (`FUN_140529b60`). `ZoneMapWindowChange` does not fire: the client
+   compares the zone with the loaded one (`+0x480`) after loading it, when they are the same;
 4. `FUN_140529f90`, then `ZoneMapWindowModeChange` fires with the mode and `+0x400` is set to 1.
 
 It returns 0, so the window's `MouseWheel` does not fire. The stock addon's handler of `ZoneMapWindowModeChange`
 (`OnMouseScroll`) sets its buttons to the mode.
 
-The left button down (`FUN_14052e790`) in the Continent mode (4) does the same as step 3 when the minimum is under 4:
-it loads the zone under the mouse, sets the mode to 3 and fires the two events.
+The left button down (`FUN_14052e790`) in the Continent mode (4) with a minimum under 4 loads the zone under the mouse and
+sets the mode to 3. For another zone than the loaded one it fires `ZoneMapWindowChange` (`Si`) with the continent's name and
+the new zone's id, then `ZoneMapWindowModeChange`; for the loaded one it zeroes the pan and fires the second alone. Without a
+zone there nothing happens. Then the plain window gets the button. No stock addon listens to `ZoneMapWindowChange` `[lua]`.
+
+**The zone under the mouse** (`FUN_140449420(manager, continent, hex)`) `[code]`: of the continent's zones in the manager's
+order, those without a parent whose bounds hold the hex; the first whose `MapZoneHex` row there does not have flag 0x1
+([map-zones.md](map-zones.md) §1), else the last of them.
 
 **PROVISIONAL**: no attribute is known for class flag bit 0. `FUN_140529f90` is not read.
 
 ## 8. Openstar
 
-The wheel is built but for the zone under the mouse in step 3, which waits on `FUN_140449420`; the player indicator
-is worked out again in place of `FUN_140529f90`. The click of the Continent mode is not built.
+The wheel and the click of the Continent mode are built; the player indicator is worked out again in place of
+`FUN_140529f90`.
 
 Built: the art and the hexes in the modes 1 to 3, following the player, the continent's art with its sides, the objects, units and regions of §6, the points of
 interest and their labels, and the player.

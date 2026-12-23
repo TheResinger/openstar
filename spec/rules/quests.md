@@ -4,6 +4,9 @@ status: derived
 date: 2026-11-19
 client_functions:
   - FUN_140200220
+  - FUN_140223380
+  - FUN_1403b4a20
+  - FUN_1403b9620
   - FUN_1403ba420
   - FUN_14043b1b0
   - FUN_14043b3f0
@@ -27,6 +30,7 @@ client_functions:
   - FUN_1404dd4c0
   - FUN_14054f290
   - FUN_14054f3a0
+  - FUN_14054f710
   - FUN_140550c50
   - FUN_140550f70
   - FUN_1405510d0
@@ -58,6 +62,7 @@ client_functions:
   - FUN_140553750
   - FUN_140553790
   - FUN_140553890
+  - FUN_140553bd0
   - FUN_140554580
   - FUN_140556b20
   - FUN_140557000
@@ -74,6 +79,8 @@ client_functions:
   - FUN_1405fbc40
   - FUN_1405fbdc0
   - FUN_1405fc680
+  - FUN_1405fc800
+  - FUN_1405fc900
   - FUN_1405fca00
   - FUN_1405fcad0
   - FUN_1405fccb0
@@ -98,15 +105,18 @@ client_functions:
   - FUN_140665210
   - FUN_1406652e0
   - FUN_140667f00
+  - FUN_140667f70
   - FUN_140668040
   - FUN_1406683d0
   - FUN_140668420
   - FUN_140668470
   - FUN_140668520
+  - FUN_1406689f0
   - FUN_140668cc0
   - FUN_140669050
   - FUN_1406691b0
   - FUN_140669350
+  - FUN_14066a040
   - FUN_140723ce0
   - FUN_140724050
   - FUN_140724100
@@ -121,6 +131,7 @@ client_functions:
   - FUN_1407575a0
   - FUN_140787bd0
   - FUN_140787d10
+  - FUN_1407887c0
   - FUN_1407887c0
   - FUN_14079d700
   - FUN_14079f070
@@ -332,11 +343,11 @@ Site", which the unmodified client shows there.
 | `+0x0c` | `data` | `u32` | Foreign-key ID whose target `.tbl` depends on `type` (e.g. `Creature2`, `TargetGroup`, `Item2`, `WorldZone`, `Quest2`, `VirtualItem`, `TradeskillSchematic2`, `PathSoldierActivate`). |
 | `+0x10` | `count` | `u32` | Target count (`nNeeded`), or `100` on UI when raw-percentage kill mode applies (`§2.3`), or `0` for boolean/achievement-style objectives. |
 | `+0x14` | `localizedTextIdFull` | `u32` | Long description (`LocalizedText.tbl`), used by `FUN_140551d40(..., bShort=0)` in QuestTracker / QuestLog. |
-| `+0x18` | `worldLocationsIdIndicator0..3` | `u32[4]` | Up to 4 `WorldLocations2.tbl` pins for map/arrow fallback (`+0x18..+0x24`). *(Modern quests primarily use `Quest2.questDirectionId0..5` -> `QuestDirection.tbl`.)* |
+| `+0x18` | `worldLocationsIdIndicator0..3` | `u32[4]` | Up to 4 `WorldLocation2.tbl` pins for the map (`+0x18..+0x24`), and the candidates of `questDirectionId` (§4.4). |
 | `+0x28` | `maxTimeAllowedMS` | `u32` | Per-objective countdown timer in milliseconds (`0` = untimed; see `§6`). |
-| `+0x2c` | `localizedTextIdShort` | `u32` | Short tracker/floater label (`LocalizedText.tbl`), used by `FUN_140551d40(..., bShort=1)` with fallback to `localizedTextIdFull` and then auto-generated format strings. |
+| `+0x2c` | `localizedTextIdShort` | `u32` | Short tracker/floater label (`LocalizedText.tbl`), used by `FUN_140551d40(..., bShort=1)`. Without it the text by type (§4.2) follows, not `localizedTextIdFull`. |
 | `+0x30` | `targetGroupIdRewardPane` | `u32` | **Universal `TargetGroup.tbl` unit-indicator override**: when non-zero, `FUN_140550c50` highlights any matching world unit in `Unit:GetRewardInfo` regardless of `type`! |
-| `+0x34` | `splObjective` | `u32` | `Spell4.tbl` ID castable via the quest objective shortcut button (`Quest:GetSpell(idx)` `FUN_140668cc0`). |
+| `+0x34` | `questDirectionId` | `u32` | `QuestDirection.tbl` row that leads to the objective (`FUN_140553bd0`, §4.4), on 867 rows. The table has no spell column: what `Quest:GetSpell(idx)` gives comes from 0x0176. |
 
 ### 2.2 Complete `QuestObjective.type` Matrix (`WildStar64.exe` + `QuestObjective.tbl`) `[code][table]`
 
@@ -347,15 +358,15 @@ All **32 Phase-1 objective types** are listed first (marked **Yes** in the **P1*
 | **`2`** (`0x02`) | 598 / **249** | `Creature2.tbl` `[code][table]` | **Kill indicator** (`*is_kill=1`) when `unit.creature2Id == data` `[code]`. Fallback `0x4c2` (`"Kill $^$1# "`); `$objective.creature` `[code]`. | **Per-mille `0..1000`** if `count > 1` & `!(flags & 0x200)`, else discrete `0..count` `[code]`. Server increments on matching mob kill/assist `[unproven: credit split]`. | `Q6793` (*Scrapper Squasher*, `c=6`), `Q6735` (`flags=0x203` discrete `c=4`) |
 | **`3`** (`0x03`) | 350 / **169** | `Creature2.tbl` `[code][table]` | **Talk indicator** (`0x200208` mask + NPC talk icon `FUN_140553110`) when `unit.creature2Id == data` `[code]`. Fallback `0x4c3` (`"Talk to $^$1n"`); `$objective.creature` `[code]`. | Discrete (`0..1`, rarely `>1`). Server advances on NPC interaction / dialog (`0x07EA` -> `0x0357`) `[code][table]`. | `Q6791`, `Q7018` (*Seizing the Saboteur* slot 3) |
 | **`4`** (`0x04`) | 327 / **161** | `Item2.tbl` `[code][table]` | Fallback `0x4c4` (`"Collect $^$1# "`); `$objective.item`; crafting schematic lookup `FUN_1405e6da0`; plays item-tick sound `0x19` on partial progress (`FUN_1405512f0`) `[code]`. *(Unit highlight uses `targetGroupIdRewardPane` if set.)* | Discrete `0..count`. Server syncs with player bag count of `Item2[data]` `[table]`. | `Q6803` (*Salvage Right*, `c=6`), `Q7620` |
-| **`5`** (`0x05`) | 1,556 / **781** | `0` (most rows) or server event/script ID `[table]` | **Generic / Scripted Objective.** No `data` table lookup on client; plays completion sound `0x1b` (`FUN_1405512f0`); highlights units via `targetGroupIdRewardPane` and casts via `splObjective` `[code][table]`. | Discrete `0..count`. Server script increments on custom encounter/cutscene/escort/holdout event `[unproven]`. | `Q5101` (*Escort Duty*), `Q6588` (*Fair Trade*) |
+| **`5`** (`0x05`) | 1,556 / **781** | `0` (most rows) or server event/script ID `[table]` | **Generic / Scripted Objective.** No `data` table lookup on client; plays completion sound `0x1b` (`FUN_1405512f0`); highlights units via `targetGroupIdRewardPane` `[code][table]`. | Discrete `0..count`. Server script increments on custom encounter/cutscene/escort/holdout event `[unproven]`. | `Q5101` (*Escort Duty*), `Q6588` (*Fair Trade*) |
 | **`8`** (`0x08`) | 498 / **214** | `TargetGroup.tbl` `[code][table]` | **Kill indicator** (`*is_kill=1`) when `TargetGroup[data]` matches `unit` `[code]`. Fallback `0x4c2` (`"Kill $^$1# "`) `[code]`. | **Per-mille `0..1000`** if `count > 1` & `!(flags & 0x200)`, else discrete `0..count` `[code]`. Server increments on kill of any unit in `TargetGroup[data]` `[table]`. | `Q6794`, `Q6884` (`flags=0x204` discrete `c=8`) |
 | **`9`** (`0x09`) | 18 / **6** | `Creature2.tbl` `[code][table]` | **Deliver / Escort / Interact NPC indicator** (`0x200208` mask + `FUN_140553110` / `FUN_140553230` activation) when `unit.creature2Id == data`; `$objective.creature` `[code]`. | Discrete `0..count`. Server advances on item delivery / NPC interaction `[table]`. | `Q3965`, `Q4115` |
-| **`10`** (`0x0a`) | 52 / **18** | `TargetGroup.tbl` (or `0` when scripted) `[code][table]` | **Checklist** (`FUN_1405517a0 == true`). Highlights `unit` if `TargetGroup[data]` matches, `unit.checklistIdx >= 0`, and bit `(1 << checklistIdx)` is `0` in `tracker + 0x1c` `[code]`. | **32-bit checklist bitmask** in `0x0361`; `nCompleted = popcount32(mask)` `[code]`. | `Q4103`, `Q6818` |
-| **`11`** (`0x0b`) | 128 / **60** | `Spell4.tbl` (or server spell/event ID) `[candidate][table]` | Client does not dereference `data` directly; highlights targets via `targetGroupIdRewardPane` + `splObjective` `[code][table]`. | Discrete `0..count`. Server increments when player casts/lands target spell or triggers spell event `[candidate]`. | `Q6799`, `Q6948` |
+| **`10`** (`0x0a`) | 52 / **18** | `TargetGroup.tbl` (or `0` when scripted) `[code][table]` | **Checklist** (`FUN_1405517a0 == true`). Highlights `unit` if `TargetGroup[data]` matches and bit `(1 << (checklistIdx & 0x1f))` is `0` in `tracker + 0x1c` `[code]`. | **32-bit checklist bitmask** in `0x0361`; `nCompleted = popcount32(mask)` `[code]`. | `Q4103`, `Q6818` |
+| **`11`** (`0x0b`) | 128 / **60** | `Spell4.tbl` (or server spell/event ID) `[candidate][table]` | Client does not dereference `data` directly; highlights targets via `targetGroupIdRewardPane` `[code][table]`. | Discrete `0..count`. Server increments when player casts/lands target spell or triggers spell event `[candidate]`. | `Q6799`, `Q6948` |
 | **`12`** (`0x0c`) | 1,187 / **558** | `Creature2.tbl` `[code][table]` | **Interact / Use Unit indicator** when `unit.creature2Id == data` (`FUN_140550c50` line 1424) `[code]`. Fallback `0x4230` (`"Use $^$1n"`); `$objective.creature` `[code]`. | Discrete `0..count`. Server increments when player interacts (`0x07EA` / `0x0098`) or activates prop/creature `Creature2[data]` `[table]`. | `Q4749` (*Deliver the Supplies*), `Q6795` |
 | **`13`** (`0x0d`) | 3 / **1** | `TargetGroup.tbl` / scan group `[code][table]` | **Checklist** (`FUN_1405517a0 == true`). Unit highlight uses `TargetGroup[data]` + uncompleted `unit.checklistIdx` bit `[code]`. | **32-bit checklist bitmask** in `0x0361` `[code]`. | `Q3890` |
 | **`14`** (`0x0e`) | 426 / **162** | `TargetGroup.tbl` `[code][table]` | **Checklist (Interact / Collect)** (`FUN_1405517a0 == true`). Highlights `unit` when `TargetGroup[data]` matches and `unit.checklistIdx` bit is unset in `tracker + 0x1c` `[code]`. | **32-bit checklist bitmask** in `0x0361` `[code]`. Server sets bit `i` when checklist target `i` is activated `[table]`. | `Q6878`, `Q6921` |
-| **`15`** (`0x0f`) | 26 / **12** | Specific world spawn / object ID (`u32`) `[code]` | **Kill indicator** (`*is_kill=1`) when `*(uint64 *)(unit + 0x138) == (uint64)data` (`FUN_140550c50` line 1409) `[code]`. | **Per-mille `0..1000`** if `count > 1` & `!(flags & 0x200)`, else discrete `0..count` `[code]`. | `Q3952`, `Q4218` |
+| **`15`** (`0x0f`) | 26 / **12** | Specific world spawn / object ID (`u32`) `[code]` | **Kill indicator** (`*is_kill=1`) when `*(uint64 *)(unit + 0x138) == (uint64)data` (`FUN_140550c50`; that field is the unit's cluster key, whose upper half is its faction, so only a unit without a faction object can match) `[code]`. | **Per-mille `0..1000`** if `count > 1` & `!(flags & 0x200)`, else discrete `0..count` `[code]`. | `Q3952`, `Q4218` |
 | **`16`** (`0x10`) | 55 / **28** | `TargetGroup.tbl` `[code][table]` | **Kill indicator** (`*is_kill=1`) when `TargetGroup[data]` matches `unit` (`FUN_140550c50` line 1407); fallback `0x4c2` (`"Kill $^$1# "`) `[code]`. | **Per-mille `0..1000`** if `count > 1` & `!(flags & 0x200)`, else discrete `0..count` `[code]`. | `Q4122`, `Q6840` |
 | **`17`** (`0x11`) | 199 / **95** | `WorldZone.tbl` `[code][table]` | Fallback `0xad94` (`"Visit $^$1n"` -> `WorldZone[data].localizedTextIdName`) `[code][table]`. | Discrete (`0..1`). Server completes when player enters `WorldZone[data]` `[table]`. | `Q6485` (*Unstable Accelerite*), `Q6792` |
 | **`18`** (`0x12`) | 35 / **18** | `TargetGroup.tbl` `[code][table]` | **Checklist (Talk to NPCs)** (`FUN_1405517a0 == true` + NPC talk icon `FUN_140553110`). Matches `TargetGroup[data]` + uncompleted `unit.checklistIdx` bit `[code]`. *(Quirk: `$objective.creature` in `FUN_1404dd4c0` treats `data` as `Creature2`, so authored rows always supply explicit `localizedTextId`.)* | **32-bit checklist bitmask** in `0x0361` `[code]`. Server sets bit `i` on dialog/interaction with NPC `i` `[table]`. | `Q4312`, `Q6855` |
@@ -369,8 +380,8 @@ All **32 Phase-1 objective types** are listed first (marked **Yes** in the **P1*
 | **`31`** (`0x1f`) | 260 / **179** | Server random-objective pool ID (`38..621`; unread by client) `[code][table]` | **Dynamic Objective Placeholder** (`FUN_14054f290` records slot at `CQuest + 0x98`). Replaced at accept/login in `FUN_1405fbdc0` by `dynamic_objective_id` from `0x035C` / `0x035F` (swapping in e.g. one of the 2,412 dynamic Type `38` work-order rows; see [../protocol/_TRADESKILL-QUESTS.md](../protocol/_TRADESKILL-QUESTS.md) `§2.1`) `[code][table]`. | Server **must** send non-zero `dynamic_objective_id` in `0x035C`/`0x035F`, then update `0x0361` using the replacement row's rules `[code]`. | Capital & zone Work Order Board quests (`_TRADESKILL-QUESTS.md`) |
 | **`32`** (`0x20`) | 709 / **227** | `VirtualItem.tbl` `[code][table]` | **Virtual Item Collect.** Fallback `0x4c4` (`"Collect $^$1# "`); `$objective.item = VirtualItem[data]`; plays sound `0x19` on partial progress; **populates Quest Virtual Item Depot** (`Item.GetVirtualItems` `FUN_1405fcd70`, see `§2.4`) `[code][table]`. | Discrete `0..count`. Server increments when virtual quest item is looted/granted `[code][table]`. | `Q6809`, `Q6862` |
 | **`33`** (`0x21`) | 215 / **34** | `TradeskillSchematic2.tbl` `[code][table]` | **Craft Schematic.** Fallback `0x4c4` using `TradeskillSchematic2[data].item2IdOutput -> Item2`; `$objective.item`; returned by `Quest:GetTradeskillSchematicsRequired` (`FUN_1405e6da0`) `[code][table]`. | Discrete `0..count`. Server increments when player crafts `TradeskillSchematic2[data]` (`0x0850` / `0x0852`) `[table]`. | Crafting tutorial & tier-unlock quests (`_TRADESKILL-QUESTS.md`) |
-| **`35`** (`0x23`) | 10 / **2** | `Spell4.tbl` `[table]` | Highlights targets via `targetGroupIdRewardPane` + `splObjective` `[code][table]`. | Discrete `0..count`. Server increments on proxy spell cast `[table]`. | `Q6975` |
-| **`36`** (`0x24`) | 6 / **3** | `Spell4.tbl` `[table]` | Highlights targets via `targetGroupIdRewardPane` + `splObjective` `[code][table]`. | Discrete `0..count`. Server increments on targeted proxy spell hit `[table]`. | `Q6976` |
+| **`35`** (`0x23`) | 10 / **2** | `Spell4.tbl` `[table]` | Highlights targets via `targetGroupIdRewardPane` `[code][table]`. | Discrete `0..count`. Server increments on proxy spell cast `[table]`. | `Q6975` |
+| **`36`** (`0x24`) | 6 / **3** | `Spell4.tbl` `[table]` | Highlights targets via `targetGroupIdRewardPane` `[code][table]`. | Discrete `0..count`. Server increments on targeted proxy spell hit `[table]`. | `Q6976` |
 | **`37`** (`0x25`) | 4 / **4** | `0` (all 4 rows have `data = 0`, `count = 2`) `[table]` | `"Learn Two Tradeskills"` tutorial objective; highlights trainers via `targetGroupIdRewardPane` `[code][table]`. | Discrete `0..2`. Server sets count to number of learned primary tradeskills (`0x0857`) `[table]`. | `Q7482` / `Q7483` (*Learning the Trade*) |
 | **`38`** (`0x26`) | 2,520 / **60** (+dyn) | `TradeskillSchematic2.tbl` `[code][table]` | **Work Order Craft** (108 static quest refs + 2,412 dynamic pool rows swapped into Type `31` slots; all 2,520 set `flags = 0x400`). Clicking Hint Arrow (`FUN_140553890` line 3746) while `state != 2` fires Lua event **`WorkOrderLocate(data)`** instead of spawning a 3D world arrow `[code][table][lua]`. | Discrete `0..count`. Server increments when Work Order schematic `data`'s output item is crafted/acquired `[table]`. | Crafting Work Orders (`_TRADESKILL-QUESTS.md` `§2.3`) |
 | **`41`** (`0x29`) | 2 / **1** | PvP kill filter / `0` `[table]` | PvP player-kill objective `[table]`. | Discrete `0..count`. Server increments on enemy player kill/assist `[table]`. | Low-level Battleground intro / PvP |
@@ -382,7 +393,7 @@ All **32 Phase-1 objective types** are listed first (marked **Yes** in the **P1*
 | *`39`* (`0x27`) | 2 / *0* | `0` (`L50` only) `[table]` | Complete max-level quests (L50 Contract) `[table]`. | Discrete `0..count` (L50 only) `[table]`. | L50 Contracts |
 | *`40`* (`0x28`) | 2 / *0* | `0` (`L50` only) `[table]` | Earn Elder Gem / PvE / PvP contract points `[table]`. | Discrete `0..count` (L50 only) `[table]`. | L50 Contracts |
 | *`42`* (`0x2a`) | 2 / *0* | `CurrencyType.tbl` (`2`=Renown, `5`=Prestige) `[table]` | Earn currency (`L50` Contracts) `[table]`. | Discrete `0..count` (L50 only) `[table]`. | L50 Contracts |
-| *`46`* (`0x2e`) | 1 / *0* | `Creature2Difficulty` min rank (`L50` `Q9940`) `[code][table]` | **Kill indicator** (`*is_kill=1`) when `unit->GetDifficulty() >= data` and unit is hostile (`FUN_140550c50` line 1411); included in `0x400000018104` per-mille mask `[code]`. | `Q9940` sets `flags=0x600` -> discrete count `[code][table]`. | `Q9940` (L50 only) |
+| *`46`* (`0x2e`) | 1 / *0* | `Creature2Difficulty` min rank (`L50` `Q9940`) `[code][table]` | **Kill indicator** (`*is_kill=1`) when the unit's difficulty (`unit` vtable `+0x10`, `0x14045ba40`: its `creature2DifficultyId`, 25 for none) is at least `data` and the unit is hostile (`FUN_140550c50`); included in `0x400000018104` per-mille mask `[code]`. | `Q9940` sets `flags=0x600` -> discrete count `[code][table]`. | `Q9940` (L50 only) |
 | *`48`* (`0x30`) | 2 / *0* | Primal Matrix / Essence (`L50` only) `[table]` | L50 Primal Matrix endgame quests `[table]`. | Discrete `0..count` (L50 only) `[table]`. | L50 Primal Matrix |
 
 *(Note: `FUN_140551d40` and `FUN_1405512f0` also contain a legacy switch branch for `type == 34` (`0x22`, `"Collect $^$1# "` + sound `0x19`), which has **0 rows** in Build 16042 `QuestObjective.tbl` `[code][table]`.)*
@@ -399,16 +410,43 @@ Four client functions — `FUN_140551840` (`GetObjectiveNeeded`), `FUN_1405515c0
 2. **Discrete Wire Mode** (all other objective types, **or** `QuestObjective.count <= 1`, **or** `(QuestObjective.flags & 0x200) != 0`, except checklists in `§5`) `[code]`:
    - **Server wire contract**: `count` in `0x035F` and `0x0361` is the **raw integer count `0 .. QuestObjective.count`**.
    - If `QuestObjective.count > 1` and `(flags & 0x400) == 0`, `GetVisibleObjectiveData` (`FUN_1406652e0` -> `FUN_140551630`) still presents a `0..100%` progress bar to Lua by computing `nNeeded = 100` and `nCompleted = trunc(wire_count * (100.0f / QuestObjective.count))` (`DAT_140b7a0dc = 100.0f`) `[code]`.
-3. **What the scaling tests** `[code]`: `FUN_1405515c0` returns 0 without an active entry (`mgr + 0x08`), so a Completed quest's objectives read 0. It takes the count, or the set bits of a checklist (`FUN_1405517a0`), and applies `trunc(needed * value * 0.001f)` when the **value** is over 1, the type is in the mask and `flags & 0x200` is clear. It does not test `QuestObjective.count > 1`: a kill of one reads `1` at 1000 as at 1. `FUN_1406115a0` compares this result with `FUN_140551840`, so a per-mille objective completes at a wire count of 1000, not 100. `FUN_140551630` does test `count > 1` for its `* 0.1f`; otherwise it is 100 when nothing is needed, else `trunc(FUN_1406113b0(..) * (100.0f / needed))`. What `FUN_1406113b0` does with a checklist was not read `[unproven]`.
+3. **What the scaling tests** `[code]`: `FUN_1405515c0` returns 0 without an active entry (`mgr + 0x08`), so a Completed quest's objectives read 0. It takes the count, or the set bits of a checklist (`FUN_1405517a0`), and applies `trunc(needed * value * 0.001f)` when the **value** is over 1, the type is in the mask and `flags & 0x200` is clear. It does not test `QuestObjective.count > 1`: a kill of one reads `1` at 1000 as at 1. `FUN_1406115a0` compares this result with `FUN_140551840`, so a per-mille objective completes at a wire count of 1000, not 100. `FUN_140551630` does test `count > 1` for its `* 0.1f`; otherwise it is 100 when nothing is needed, else `trunc(FUN_1406113b0(..) * (100.0f / needed))`. `FUN_1406113b0` counts as `FUN_1405515c0` does: the set bits of a checklist, else the raw counter, scaled by the same test.
    - If `QuestObjective.count == 1` or `(flags & 0x400) != 0`, `GetVisibleObjectiveData` returns raw `nCompleted = wire_count` and `nNeeded = QuestObjective.count` `[code]`.
 
 ### 2.4 Unit Quest Indicators, Quest Spells, & Virtual Item Depot `[code][lua]`
 
-- **`Unit:GetRewardInfo()` (`FUN_140655100`) & Overhead Pins (`FUN_1405a8e40`, `FUN_1405a92c0`)** `[code][lua]`:
-  - For each active quest where `FUN_140552f50 != 0` and (when in a raid group `(*(group + 8) & 2) != 0`) `(Quest2.flags & 0x40000) != 0` (`IsAbleToAdvanceInRaid`), iterates objectives `0 .. count-1` that are incomplete (`FUN_1405510d0 == 0`), completable (`FUN_140553790 != 0`), and either visible (`FUN_140550f70(quest, idx, 1) != 0`) or explicitly flagged with `QuestObjective.flags & 0x80` (`FUN_1405a92c0`) `[code]`.
-  - When `FUN_140550c50` matches `unit`, `Unit:GetRewardInfo()` emits a `type = "Quest"` reward table (`idQuest`, `nCompleted`, `nNeeded`, `strTitle`, `iObjective`, `bIsKill`, `splObjective`), which `RewardIcons.lua`, `TargetFrame.lua`, and `Nameplates` render as quest badges/plates `[code][lua]`.
+- **`Unit:GetRewardInfo()` (`FUN_140655100`)** `[code][lua]`:
+  - For each active quest where `FUN_140552f50 != 0` and (when in a raid group `(*(group + 8) & 2) != 0`) `(Quest2.flags & 0x40000) != 0` (`IsAbleToAdvanceInRaid`), iterates objectives `0 .. count-1` that are incomplete (`FUN_1405510d0 == 0`), completable (`FUN_140553790 != 0`), and visible (`FUN_140550f70(quest, idx, 1) != 0`) `[code]`.
+  - When `FUN_140550c50` matches `unit`, it emits a `type = "Quest"` reward table (`idQuest`, `nCompleted`, `nNeeded`, `strTitle`, `iObjective`, `bIsKill`, `splObjective`), which `RewardIcons.lua`, `TargetFrame.lua`, and `Nameplates` render as quest badges/plates `[code][lua]`.
+- **The rows a quest turns on for a unit** ([interaction.md](interaction.md) §1; `FUN_140479560`) `[code]`. All three go through the active quests in the order of their ids, with the raid test above, and take the objectives that are incomplete and completable; a hidden one counts too:
+
+  | Row | Function | On for |
+  |---|---|---|
+  | 95 `QuestKill`, 96 `QuestTarget` | `FUN_1405a92c0` | the first objective **with `flags & 0x80`** that `FUN_140550c50` matches: 95 when it is to be killed, else 96. Contracts (`Quest2.flags & 0x80000`) do not count. The other objectives mark no unit on the maps; they show by their places |
+  | 37 `TalkTo` | `FUN_1405fc800` -> `FUN_140553110` | type 3 with the unit's creature as `data`; type 18 with `data` 0 or a group the unit is in, for a unit whose index is 0 or more and whose bit is clear |
+  | 39 `Interact` | `FUN_1405fc900` -> `FUN_140553230` | type 9 with the unit's creature as `data`. The row is also on by `questAnimStateId` (`FUN_1405a8b30`) and `prerequisiteIdAnimState` |
+
+  Rows 95 and 96 are set before the tests that hold a unit back (tagged by another, `uiFlags & 0x4000`, a failed animation condition, `FUN_14046c6a0`), so they stand without the others. Only the public events (`FUN_1405f5860`) turn row 37 on besides: a creature with a `gossipSetId` or a greeting alone has no row to talk to it by.
+- **What an objective matches (`FUN_140550c50(quest, unit, idx, &kill)`)** `[code]`: a unit with a creature row, when any of these holds:
+  - to kill (`kill` = 1): type 2 its creature; 8 and 16 a group it is in; 15 its cluster key; 46 its difficulty, if hostile;
+  - a checklist (§5.1) with a group it is in and the bit `unit + 0x35f8 & 0x1f` clear, which for a unit without an index (-1) is bit 31;
+  - types 3, 9, 12 and 21 its creature; 23 a group it is in;
+  - `targetGroupIdRewardPane` a group it is in, whatever the type.
+- **`TargetGroup.tbl` (`FUN_1403b4a20`)** `[code][table]`: `type` at `+0x08` says what `data0..6` (`+0x0c`, 0 for none) list. The unit's side comes through the vtable `0x140b66440`.
+
+  | `type` | Rows | In the group |
+  |---:|---:|---|
+  | 1, 2 | 7,980, 39 | a unit whose creature is listed; whose creature is not |
+  | 3, 4 | 224, 18 | its faction (`unit + 0x118`) is; is not |
+  | 5, 6 | 11, 0 | its race (`unit + 0xd8`) |
+  | 7, 8 | 7, 0 | its class (`unit + 0xdc`) |
+  | 9 | 314 | `unit + 0x140`, the 18-bit value of 0x0262's `variant_108` |
+  | 10, 11 | 22, 853 | it is in all of the listed groups; in any of them. The row's own id is skipped |
+  | 12, 13 | 173, 3 | its `UnitRace` row (`unit + 0xd0`, `Creature2.unitRaceId`) |
+
+  Openstar: `crates/lua/src/quest_target.rs`.
 - **Quest Spells (`Quest:GetSpell(idx)` `FUN_140668cc0` & `0x0176`)** `[code][lua]`:
-  - Objective-level spell: looked up via `FUN_1403ba420(2, obj.ID)` (`QuestObjective.splObjective`, active while `state != Achieved (2)`).
+  - Objective-level spell: looked up via `FUN_1403ba420(2, obj.ID)` (the shortcut 0x0176 gave the objective, active while `state != Achieved (2)`).
   - Quest-level spell: looked up via `FUN_1403ba420(1, quest.ID)` (active while `state != Achieved (2)` **or** `(Quest2.flags & 0x2000) != 0`).
   - Rendered as an inline cast button (`QuestItemBtn`) on the Quest Tracker row (`QuestTracker.lua`) and/or on the floating shortcut bar when the server sends [0x0176-ContextSpellShortcut.md](../protocol/0x0176-ContextSpellShortcut.md) (`which_bar = 1`) `[code][lua]`.
 - **Virtual Item Inventory (`Item.GetVirtualItems` `FUN_1405fcd70`)** `[code][table]`:
@@ -496,7 +534,8 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
      - Index **`idx == count`** emits the **synthetic turn-in row** (`bIsReward = true`, `bIsRequired = false`, `nCompleted = 0`, `nNeeded = 0`, description from `FUN_140550860`: `Quest2.localizedTextIdCompletionOverride`, else `"Talk to <Receiver>"`) iff `(Quest2.flags & 0x02) == 0` and every objective with a type and without `0x008` is visible by the same `FUN_140550f70(quest, idx, 1)`. A quest with no objectives emits only this row `[code]`.
      - With `QuestObjective.count > 1` and `(flags & 0x400) == 0`, `nNeeded = 100` and `nCompleted = FUN_140551630`; otherwise `FUN_140551840` and `FUN_1405515c0` (`§2.3`) `[code]`. For anything but a `Game.Quest` it returns the number `0` `[code]`.
      - The decompilation loses the name of the string field; `QuestTracker.lua`, `QuestLog.lua` and `ZoneMap.lua` read `strDescription` `[lua]`.
-     - **An objective's description** (`FUN_140551d40`) `[code]`: `localizedTextIdFull` (`obj + 0x14`) formatted with a blank argument, the player as `target`, the quest as `quest` (`FUN_1404dd130`), its objectives as `objective0..` (`FUN_1405518e0`) and this one as `objective` (`FUN_1404dd4c0`). No objective text of build 16042 names `quest` or `objective` `[table]`. Without that text, one by type with the name of `data` as its argument, which counts `QuestObjective.count` (`FUN_1404ddc40`); any other type gives an empty string:
+     - **The arguments** `[code]`: `quest` has the title as its name, `cash`, `giver0..`, `receiver0..` and one per reward (`choice..`, `given..`, `FUN_1404dc7f0`); `objective0..` count what the objective needs (`FUN_140551840`) and have the full text as their name, `questname`, `needed`, `completed` (`FUN_1406113b0`) and, by type, `creature` (2, 3, 9, 12, 18) or `item` (4, 32, 33).
+     - **An objective's description** (`FUN_140551d40`) `[code]`: `localizedTextIdFull` (`obj + 0x14`) formatted with a blank argument, the player as `target`, the quest as `quest` (`FUN_1404dd130`), its objectives as `objective0..` (`FUN_1405518e0`) and this one as `objective` (`FUN_1404dd4c0`). No objective text of build 16042 names `quest` or `objective` `[table]`. With its last argument set (`Quest:GetObjectiveShortDescription`, `FUN_1406689f0`, which gives `""` for the turn-in's slot) the text is `localizedTextIdShort` (`+0x2c`) instead, and the turn-in's `localizedTextIdCompletedObjectiveShort`; nothing else changes. Without the text asked for, one by type with the name of `data` as its argument, which counts `QuestObjective.count` (`FUN_1404ddc40`); any other type gives an empty string:
 
        | `type` | Text | Name |
        |---|---|---|
@@ -524,13 +563,26 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
   - The turn-in (`idx == count`), when the state is `Achieved (2)` and its row shows (`§4.2`): the locations of `FUN_14054f5e0`. That is `WorldLocation2IdReceiver` (`+0xe8`) if nonzero, then each nonzero `worldLocation2IdAltReceiver00..02` (`+0xec`) whose `prerequisiteIdAltReceiver00..02` (`+0xf8`) is 0 or passes for the player.
   - An objective of a quest with an active entry (`FUN_140552f50`) that is not complete (`FUN_1405510d0`) and is completable (`FUN_140553790`): its `worldLocationsIdIndicator00..03` (`+0x18`). Hidden (`0x008`) objectives count too.
   - Each location that passes `FUN_1403f8270` (current world and phase, [phasing.md](phasing.md) `§2.2`) and whose hex set (`FUN_140449b10`, [map-zones.md](map-zones.md) `§2.1`) is not empty gives `{ tRegions = { Vector2, .. }, tIndicator = Vector3, nWorldZoneId, nWorldId }`, the last two from the row's `+0x2c` and `+0x28`. The name `nWorldId` is taken from `ZoneMap.lua`, which reads it `[lua]`.
-- **Quest directions** `[code][table]` (which natives read them, other than `ShowHintArrow`, was not rechecked `[unproven]`):
-  - `Quest2.questDirectionId0..5` (for objectives `0..5`) and `Quest2.questDirectionIdCompletion` (`+0x54`, for turn-in `idx == count`) -> `QuestDirection.tbl` (**12,554** rows) -> `QuestDirectionEntry.tbl` (**23,310** rows), filtered by faction (`FUN_140551c60`: `entryFlags & 1` faction-specific entries checked against player race/class/zone).
-  - Combines static `WorldLocations2.tbl` points (filtered against `world + 0x674c` occupied phase mask from **S2C [0x0171-PlayerPhaseMasks.md](../protocol/0x0171-PlayerPhaseMasks.md)**; see [phasing.md](phasing.md) `§2.2`) + `QuestDirectionRegion.tbl` (**6,527** hex/radius overlays) with dynamic server coordinate overrides stored at `entry + 0x70` by **S2C [0x012C-QuestObjectiveLocationUpdate.md](../protocol/0x012C-QuestObjectiveLocationUpdate.md)** (`FUN_1405faee0`) and long-range tracked unit markers from **S2C [0x0849-MapTrackedUnitUpdate.md](../protocol/0x0849-MapTrackedUnitUpdate.md)** / **[0x0848-MapTrackedUnitDisable.md](../protocol/0x0848-MapTrackedUnitDisable.md)** (plus plane-mask refreshes via **S2C [0x0172-QuestWorldStateUpdate.md](../protocol/0x0172-QuestWorldStateUpdate.md)** `FUN_1405fbb10`) `[code][table]`.
+- **Quest directions** `[code][table]`: `QuestObjective.questDirectionId` (`+0x34`), `Quest2.questDirectionIdAltReceiver00..02` (`+0x104`) and `questDirectionIdCompletion` (`+0x190`) -> `QuestDirection.tbl` (1,255 rows) -> `QuestDirectionEntry.tbl` (2,520 rows), resolved as §11 says. §4.4 is what the distance makes of them.
 - **`Quest:ShowHintArrow(iObjective)` (`FUN_140553890`)** `[code][lua]`:
   - Suppressed in zones with `(WorldZone.flags & 0x10) != 0`.
   - If `state != Achieved (2)` and the target objective has **`type == 38` (`Work Order`)**, fires Lua event **`WorkOrderLocate(obj.data)`** instead of spawning a 3D arrow `[code]`.
   - Otherwise spawns `Destination_Arrow_01_BLU.m3` pointing to the nearest active `QuestDirection` / `0x012C` / `0x0171`-filtered `WorldLocation2` target `[code]`.
+
+### 4.4 Where a Quest Leads (`Quest:GetDistance`, `FUN_14066a040`) `[code]`
+
+`Quest:GetDistance()` is the distance in 3D from the player (`unit + 0x11e0`) to the `WorldLocation2` row the quest leads to, or the largest float when there is no player, the quest has no state, there is no such row or it is in another world. The row's radius and phase are not looked at. The episodes sort by the same places (`FUN_1407887c0`), without the test of the world.
+
+**While the quest is Achieved (2)** (`FUN_14054f710`):
+1. The candidates start with `WorldLocation2IdReceiver`, if any.
+2. For each `worldLocation2IdAltReceiver00..02` that is not 0 and whose `prerequisiteIdAltReceiver` is 0 or passes: `questDirectionIdAltReceiver` is resolved (§11: not inactive, no goals passed, no candidates, no fallback). A place it gives is the answer at once; else the receiver becomes a candidate.
+3. `questDirectionIdCompletion` is resolved with the candidates and the fallback.
+4. If that gives nothing, the nearest candidate (`FUN_1403f7e50`).
+
+**In any other state** (`FUN_140553bd0`), for a quest with an active entry: the first objective that is incomplete and completable and has an answer: the place 0x012C gave it (its object's `+0x38`, set by `FUN_1403b9620` only for a location in the world and phase), else its `questDirectionId` resolved with its counter as the goals passed, its four `worldLocationsIdIndicator` as candidates and the fallback.
+
+A `questDirectionId` that is 0 or has no row stands for the manager's empty object (`FUN_140487750` with its last argument set), which has the fallback only: the exits of the player's zones first, then the nearest candidate.
+
 
 ---
 
@@ -544,7 +596,7 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
 2. **`type == 13` (`0x0d`)** — Scan / spell `TargetGroup` checklist (6 rows, 1 in Phase 1).
 3. **`type == 14` (`0x0e`)** — Interact / collect `TargetGroup` checklist (378 rows, 162 in Phase 1).
 4. **`type == 18` (`0x12`)** — Talk-to-NPCs `TargetGroup` checklist (64 rows, 18 in Phase 1).
-5. **`type == 27` (`0x1b`) or `type == 28` (`0x1c`)** — **only when** `PathSoldierActivate.tbl[obj.data].soldierActivateModeEnum` (`row + 0x10`) is **`1` or `2`** (`*(int*)(row + 0x10) - 1U < 2`) `[code][table]`.
+5. **`type == 27` (`0x1b`) or `type == 28` (`0x1c`)** — **only when** `PathSoldierActivate.tbl[obj.data].soldierActivateModeEnum` (`row + 0x10`; `FUN_140223380` looks the row up in the table whose descriptor, `0x140a6c0e8`, is named `PathSoldierActivate`) is **`1` or `2`** (`*(int*)(row + 0x10) - 1U < 2`) `[code][table]`.
 
 `QuestObjectiveChecklistItem.tbl` (**1,026** rows: `ID`, `questObjectiveId`, `localizedTextId`) defines the ordered sub-item labels (`0 .. N-1`, up to 32 bits) displayed when expanding a checklist objective `[table]`.
 

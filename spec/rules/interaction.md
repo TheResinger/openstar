@@ -163,6 +163,10 @@ compare), unless `quiet`. `FUN_140478fd0` then loads the overhead icon: the crea
 and 62 use the second) by the player's path, `DAT_140c65970 + 8` (0 Soldier, 1 Settler, 2 Scientist, 3 Explorer:
 `FUN_1406586f0` names them by it).
 
+Which rows a unit has on is §1.1 to §1.1b, and which of them stands for it §1.3. What the quests' own rows (37, 39, 95, 96)
+ask of an objective is in [quests.md](quests.md) §2.4, and the public events' (25, 37, 97, 98) in
+[public-events.md](public-events.md) §5.1.
+
 ### 1.1 Which `Creature2.activationFlags` bit is which row
 
 `FUN_140479560`, on `unit + 0x2c` `[code]`:
@@ -208,9 +212,9 @@ In the order the function takes them; "ends" leaves the rows after it off:
    (`FUN_14045bd30`).
 5. Ends when `FUN_14046c6a0` holds the unit back; the path rows of step 4 are among those that let it through.
 6. The quest rows (`FUN_1405a8d40`, §1.1b). 37 `TalkTo` (`FUN_1405fc800`, `FUN_140553110`) only for the open objective of an
-   active quest that sends the player to talk to the unit: type 3 its creature, type 18 its target group while the unit's
-   own bit is not set. **No column of the creature turns 37 on**: `gossipSetId` and the greetings do not. 39 `Interact`
-   (`FUN_1405fc900`) for an open objective of type 9 with its creature.
+   active quest that sends the player to talk to the unit: type 3 its creature, type 18 its target group (any unit for
+   `data` 0) while the unit has a bit of its own and it is not set. **No column of the creature turns 37 on**: `gossipSetId`
+   and the greetings do not. 39 `Interact` (`FUN_1405fc900`) for an open objective of type 9 with its creature.
 7. 25, 97 and 98 of the public events (`FUN_1405f5860`; an event's objective can also give 37). 10 `ProgressClick` for `def + 0x130` while a CSI runs.
 8. 43 `TradeskillTrainer` for a player of level 10, 44 `CraftingStation` for one of level 10 with that tradeskill active
    (`FUN_1403a0e80`; a station of all ones takes any). 49 `Vendor`, its prerequisite passing. 45..48 by the taxi node.
@@ -237,14 +241,15 @@ it is active, 63 for a tradeskill quest (type 5).
 For each quest it gives, with the check `FUN_140552550(quest, 0xffffdfff)`:
 
 - Flag 0x800: 12 `QuestInstant` when the check passes, nothing otherwise.
-- Flag 0x400 and passing, but not in the quest manager's set at `+0x28`: nothing (what fills the set was not read).
+- Flag 0x400 and passing, but not in the inactive list (quest manager `+0x28`, [quests.md](quests.md)): nothing.
 - Active or achieved: by type 5 62, type 3 60; in an episode (other than 1, `FUN_1405533c0`) 57, 58 or 59; flag 0x20 52; else by
   `questRepeatPeriodEnum` 51, 53, 54, 55, 56.
 - Passing: the same way 17, 18, 13 (14, 15), 19, 16, 20, 21, 22, 23.
 - Failing, but within 5 levels of the player and passing with only the level left out (mask 0xfffffffd): 93 for type 5, 91 in
   an episode, else 92.
 
-A quest its giver also receives turns on both its rows.
+A quest its giver also receives turns on both its rows. A quest with `subMissionPathType` below 4 sets the row's path flag
+`+0x0c`. Openstar has all these rows, but neither the test of flag 0x400 nor the path flag.
 
 ### 1.2 Prompt texts
 
@@ -254,9 +259,11 @@ The rows' text ids (`+0x30`) were not read. By their wording in the text tables,
 
 ### 1.3 The row that stands for the unit (`FUN_14047a060`) `[code]`
 
-From the lowest row up: one that is on is turned off when the unit is dead (`+0x250`) and the row's `+0x05` is 0, or when the
-player's disposition to it is hostile and the row's `+0x06` is 0. The first left on is `unit + 0x1908`; the rows above it stay
-as they are. With one, a unit in combat (`+0x2ac`) or with `unit + 0x1e4` set gets row 0 `Busy` on and in its place.
+At the end of each rebuild, from the lowest row up: one that is on is turned off when the unit is dead (`+0x250`) and the row's
+`+0x05` is 0, or when the unit is hostile to the player (`FUN_14045a950` below 1) and the row's `+0x06` is 0. The first left
+on is `unit + 0x1908`; the rows above it stay as they are. With none it is row 101. With one, a unit in combat (`+0x2ac`) or
+with `unit + 0x1e4` set gets row 0 `Busy` on and in its place. So a dead or hostile NPC offers no quest, a hostile one can still
+be a `QuestKill`, and an NPC in combat offers nothing.
 
 ## 2. The interact target (`world + 0x6720`)
 
@@ -309,7 +316,7 @@ it becomes the target if it is not already, and on the press `FUN_14039d2c0` run
 | Handler | Rows | What it does |
 |---------|------|--------------|
 | service, `FUN_14039d5a0` | 8, 29, 30, 33, 40..43, 45..49, 65..73, 75, 76, 79..82, 84..88 | `FUN_1403a71f0(world, unitId, row, 1)` (§3.2) |
-| talk, `FUN_14039d5d0` | 11, 13..23, 37, 51..63 | `FUN_14047a140()`, then `FUN_1403a71f0(world, unitId, 0x25)`: every quest and gossip row opens as TalkTo |
+| talk, `FUN_14039d5d0` | 11, 13..23, 37, 51..63 | `FUN_14047a140()`, then `FUN_1403a71f0(world, unitId, 0x25)`: every quest and talk row opens as TalkTo |
 | spell, `FUN_14039d4a0` | 2, 3, 10, 12, 24, 25, 28, 31, 32, 34..36, 38, 39, 50, 74 | the activation spell from `FUN_14046c580`; with none, sends 0x00B3 `{unit id}`; else the unit becomes the target and `FUN_14039c430(world, spell)` sends 0x0097 ActivateTarget, a failure showing the cast error |
 | collect, `FUN_14039d640` | 26 | `FUN_14039d0f0`: `PendingLootInteract` (`U`) if the loot manager holds the unit back (`FUN_140396750`); else with no activation spell 0x014F LootRequest `{unit, unit, 0}`, with one the spell path above |
 | loot, `FUN_14039d620` | 64 | `FUN_14039cff0(unit, unitId)`, the 0x014F sender |
@@ -362,7 +369,8 @@ Seen on 2026-12-22 with Openstar headless in Northern Wilds (the trace log of th
 - A quest giver (creature 50668, row 16 `QuestNew`) opens in TopicChoice with its quest and a Goodbye. Choosing the
   quest and then its accept response sends 0x035B QuestAccept; 0x035C QuestState comes back and the unit's row
   becomes 57 `QuestGivingEpisode`.
-- A plain unit (creature 12537; row 37 as Openstar then took it from the gossip columns, §1.1a) has only the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
+- A plain unit (creature 12537, for which Openstar then had row 37 by its gossip columns; the client has none, §1.1a) has only
+  the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
   `0x0357-DialogStart.md`) and the closing 0x07EA `{0, 0x65}` goes out. No window shows; this is the client's rule,
   not a missing request.
 

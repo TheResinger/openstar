@@ -204,6 +204,13 @@ impl Units {
                 // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
                 self.dialog_quest_changed();
             }
+            AnyMessage::QuestObjectiveLocationUpdate(m) => self.quest_objective_moved(m),
+            // `FUN_1403dc280`: `unit + 0x35f8`, not for the local player.
+            AnyMessage::UnitAuxiliaryValueUpdate(m) => {
+                if Some(m.unit_id) != self.player() {
+                    self.update(m.unit_id, |u| u.checklist_index = m.reward_state_index);
+                }
+            }
             // FUN_1405fb830: the counter, then FUN_14043b4e0.
             AnyMessage::QuestObjectiveProgress(m) => {
                 self.quest_objective_progress(m);
@@ -247,6 +254,12 @@ impl Units {
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
+            AnyMessage::PublicEventObjectiveSnapshot(m) => self.public_event_objective(&m.objective),
+            AnyMessage::PublicEventObjectiveStateUpdate(m) => self.public_event_objective_state(m),
+            AnyMessage::PublicEventTimerUpdate(m) => self.public_event_timer(m),
+            AnyMessage::PublicEventTeamChange(m) => self.public_event_team(m),
+            AnyMessage::PublicEventUnitSnapshot(m) => self.public_event_unit(m),
+            AnyMessage::PublicEventUnitDelta(m) => self.public_event_unit_delta(m),
             AnyMessage::ActivePublicEventState(m) => self.active_public_event_state(m),
             AnyMessage::PublicEventVoteStart(m) => self.public_event_vote_start(m),
             AnyMessage::PublicEventVoteSync(m) => self.public_event_vote_sync(m),
@@ -344,6 +357,8 @@ impl Units {
         // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
         if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
             self.set_cluster(m.unit_id, t.value_0);
+            // 0x140457ec1.
+            self.update(m.unit_id, |u| u.cluster_group = t.value_1);
         }
         if !known {
             self.unit_created(m.unit_id);
@@ -431,13 +446,13 @@ fn owner(body: &RegisterUnitKindBody) -> u32 {
     }
 }
 
-/// `unit + 0x35f8`: which of a checklist's units it is, 0 for the kinds without one and for -1.
-fn checklist_index(body: &RegisterUnitKindBody) -> u32 {
+/// `unit + 0x35f8`: which of a checklist's units it is, -1 for none and for the kinds without one.
+fn checklist_index(body: &RegisterUnitKindBody) -> i32 {
     use RegisterUnitKindBody as K;
     match body {
         K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)
-        | K::SimpleCollidable(c) => u32::try_from(c.quest_objective_index).unwrap_or(0),
-        _ => 0,
+        | K::SimpleCollidable(c) => c.quest_objective_index.into(),
+        _ => -1,
     }
 }
 

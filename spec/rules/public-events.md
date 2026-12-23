@@ -538,6 +538,34 @@ Both `CPublicEventClient` (`FUN_1405f8180`) and `CPublicEventObjectiveClient` (`
 
 ---
 
+### 5.1 Which units an event marks (`FUN_1405f5860(manager, unit, set, &objective)`) `[code]`
+
+The activation rows ([interaction.md](interaction.md) §1) the player's events turn on for a unit with a creature row. It goes
+through the client manager's events (`mgr + 0x10`, the list of key 0): active (`event + 0x18`), its clock not stopped
+(`+0x1c`), the player's level at least `minPlayerLevel`. Of each, the objectives with status 1 that are not busy (`+0x28`).
+
+- The unit's events are the set at `unit + 0x3758`, its objectives the one at `+0x3778` (0x08BB, 0x08BC).
+- One of the unit's objectives with flag 0x1000 turns row 98 `PublicEventTarget` on.
+- *Shown* is flag 0x400. *Team* is that the row's `publicEventTeamId` or the player's team is 0, or both are the same.
+
+| Type | Row | When, for the player's team |
+|---|---|---|
+| 0, 14 | 97 `PublicEventKill` | shown, and the unit in the group `objectId` ([quests.md](quests.md) §2.4), or that is 0 |
+| 1, 15 | 97 | shown, and the event one of the unit's |
+| 3 | 25 `Public Event` | the unit in the group, or that is 0 |
+| 4 | 25 | the same, for a unit with an index (`+0x35f8` not -1) whose bit is clear in the count |
+| 8, 16, 20 | 97 | shown, and the objective one of the unit's |
+| 17, 18 | 37 `TalkTo` | as 3 and 4 |
+| 7 | 25 | the unit's creature is `PublicEventDepot` `+0x04` and the player holds what `+0x08` names (`FUN_1403ac840` with 0x303) |
+| 26 | 25 | by the `PublicEventObjectiveGatherResource` row: the team's creatures at `+0x08`, `+0x0c` and its parent's `+0x14`, and spells the player has or not |
+| 27, 30 | 25 | the unit in the group, for a point another team holds (or, 27, that is not back at its owner) |
+| 28 | 25 | the unit's creature is `PublicEventVirtualItemDepot` `+0x04` and an item is stored |
+
+Last, a shown objective of the team whose `targetGroupIdRewardPane` holds the unit turns row 98 on, whatever its type.
+
+Openstar: `crates/lua/src/quest_target.rs`, without the types 7, 26, 27, 28 and 30. **PROVISIONAL**: an event that 0x00D6 ended
+marks nothing.
+
 ## 6. How the Client Shows Public Events (`UI/*.lua`) `[code][lua]`
 
 1. **`ObjectiveTracker` & `PublicEventTracker.lua`:**

@@ -137,8 +137,14 @@ pub struct UnitState {
     pub seats: Vec<(u32, u32, u32)>,
     /// A vendor (`unit_flags_80 & 4` of 0x0262): the `Prerequisite.tbl` row it asks for, 0 for none.
     pub vendor: Option<u32>,
-    /// Which of a checklist's units it is (`unit + 0x35f8`).
-    pub checklist_index: u32,
+    /// Which of a checklist's units it is (`unit + 0x35f8`, 0x0262 and 0x093B), -1 for none.
+    pub checklist_index: i32,
+    /// The second value of 0x0262's `variant_108` (`unit + 0x140`), which `TargetGroup` rows of type 9 list, 0 for none.
+    pub cluster_group: u32,
+    /// The public events (`unit + 0x3758`) and public event objectives (`unit + 0x3778`) it is a unit of, from 0x08BB
+    /// and 0x08BC.
+    pub events: std::collections::BTreeSet<u32>,
+    pub event_objectives: std::collections::BTreeSet<u32>,
     /// The `MiniMapMarker.tbl` row that stands for the unit on the maps (`unit + 0x360c`, 0x0262 and 0x088A), 0 for
     /// none ([`crate::minimap_markers`]).
     pub minimap_marker: u32,
@@ -176,7 +182,7 @@ pub mod stat {
 impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
-        UnitState { props, path: crate::path::NO_PATH, race: 1, ..Default::default() }
+        UnitState { props, path: crate::path::NO_PATH, race: 1, checklist_index: -1, ..Default::default() }
     }
 
     /// Stat 15: the server sheathes the unit's weapon or lets it be drawn.
