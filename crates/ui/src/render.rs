@@ -653,7 +653,7 @@ const GLOBAL_COOLDOWN_OVERLAY: &str = "sprAS_GCD_OverlayFill";
 
 /// The part of a button's `content` rect the global cooldown's art covers with `gone` (0 to 1) of it over: the rect with
 /// its bottom raised by that part of its height, so it shrinks upwards (`FUN_1406c5a40`).
-fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
+pub(crate) fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
     Rect { bottom: content.bottom - content.height() * gone, ..content }
 }
 

@@ -12,7 +12,7 @@ use crate::font::TextStyle;
 use crate::form::FormNode;
 use crate::geom::Rect;
 use crate::input::MouseButton;
-use crate::render::{draw_sprite, draw_text};
+use crate::render::{draw_sprite, draw_text, global_cooldown_rect};
 use crate::resources::UiResources;
 use crate::tree::{TextFlags, Window, WindowId, WindowTree};
 
@@ -36,10 +36,13 @@ const DRAG_DISTANCE: f32 = 48.0;
 const ICON_INSET: f32 = 2.0;
 /// `UI_RarityBorder_*` by quality (1 to 7; `+0xa00`).
 pub(crate) const RARITY_BORDERS: [&str; 7] = ["Grey", "White", "Green", "Blue", "Purple", "Orange", "Pink"];
-/// An icon's tint while its item is dragged (`DAT_140c777f0`) or cannot be used (`DAT_140b7b0c0`).
+/// An icon's tint while its item is dragged (`DAT_140c777f0`) or its spell is being cast (`DAT_140b7b0c0`).
 const DIMMED: Color = Color { r: 0.5, g: 0.5, b: 0.5, a: 1.0 };
 /// The tint of the icon drawn again under a cooldown's time (`DAT_140b7aca0`).
 const COOLDOWN_TINT: Color = Color { r: 0.15, g: 0.15, b: 0.15, a: 0.75 };
+
+/// The art over an item while the global cooldown holds it back (`+0x9d0`, loaded by name in `FUN_1406d0410`).
+const GLOBAL_COOLDOWN_FILL: &str = "sprAS_GCD_Fill";
 
 /// What a cell draws of its item.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -58,8 +61,12 @@ pub struct BagItem {
     pub cannot_use: bool,
     /// It is being dragged, or waits for the server's answer (`FUN_14053bc30`).
     pub pending: bool,
+    /// Its spell is the player's current cast (display `+0x90` and `+0x94`).
+    pub casting: bool,
     /// The time left of its cooldown, as it is written over the icon; empty without one.
     pub cooldown: String,
+    /// The part of the global cooldown that is gone (display `+0x84`), 0 while it does not hold the item back.
+    pub global_cooldown: f32,
 }
 
 /// One slot of the container.
@@ -400,13 +407,16 @@ fn draw_item(
     let white = Color::WHITE;
     draw_sprite(res, "UI_BK3_ItemIconBackplate", cell, white, opacity, t, None, clip, out);
     let icon = content_rect(res, "UI_BK3_ItemIconBackplate", cell, ICON_INSET);
-    let tint = if item.pending { DIMMED } else { white };
+    let tint = if item.pending || item.casting { DIMMED } else { white };
     draw_sprite(res, &item.icon, icon, tint, opacity, t, None, clip, out);
     let border = format!("UI_RarityBorder_{}", RARITY_BORDERS[item.quality.clamp(1, 7) as usize - 1]);
     draw_sprite(res, &border, icon.inset(-2.0, -2.0, -2.0, -2.0), white, opacity, t, None, clip, out);
     let font = res.fonts.table.resolve(&w.font);
     let style = TextStyle { font, color: white };
-    if !item.cooldown.is_empty() {
+    if item.global_cooldown > 0.0 {
+        let left = global_cooldown_rect(icon, item.global_cooldown);
+        draw_sprite(res, GLOBAL_COOLDOWN_FILL, left, white, opacity, t, None, clip, out);
+    } else if !item.cooldown.is_empty() {
         draw_sprite(res, &item.icon, icon, COOLDOWN_TINT, opacity, t, None, clip, out);
         let flags = TextFlags { center: true, vcenter: true, ..TextFlags::default() };
         draw_text(res, &[(&item.cooldown, &style)], icon, flags, opacity, clip, out);

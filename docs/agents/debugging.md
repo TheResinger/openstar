@@ -69,7 +69,8 @@ The renderer can be checked without anyone looking at the screen:
   `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
-  showing, where each is and whether the mouse reaches it.
+  showing, where each is and whether the mouse reaches it. `click bag <slot>` right-clicks an inventory slot, with the
+  Inventory window open.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it

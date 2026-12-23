@@ -393,7 +393,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 reward_rotations = reward_rotation_tables(fs, &text);
-                crafting = Some(crafting_tables(fs, &text));
+                let mut tables = crafting_tables(fs, &text);
+                tables.tradeskill.taught = spell4_effects.as_ref().map(taught_schematics).unwrap_or_default();
+                crafting = Some(tables);
                 reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 activations = activation_tables(fs, creature2.as_ref(), &text);
@@ -445,13 +447,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
-                ui_texts.insert(openstar_lua::matching::QUEUE_ROLE_ERROR.1, text(openstar_lua::matching::QUEUE_ROLE_ERROR.1));
-                ui_texts.insert(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1, text(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1));
-                for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
+                for id in openstar_lua::generic_error::error_text_ids() {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
-                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT, openstar_lua::challenge::ACTIVATE_DEAD_ERROR_TEXT];
+                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT];
                 let presence_texts = openstar_lua::friendship::PRESENCE_TEXTS;
                 for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));
@@ -2215,6 +2215,21 @@ fn resource_conversions(fs: &FileSystem) -> openstar_lua::resource_conversion::R
         })
         .unwrap_or_default();
     ResourceConversions::new(rows, groups)
+}
+
+/// The schematic each `Spell4` teaches: `dataBits00` of its first effect, in table order, when that is of type 38.
+fn taught_schematics(effects: &Tbl) -> HashMap<u32, u32> {
+    const LEARN_SCHEMATIC: u32 = 38;
+    let Some([spell, kind, schematic]) = columns(effects, SPELL4_EFFECTS, ["spellId", "effectType", "dataBits00"]) else {
+        return HashMap::new();
+    };
+    let mut first = HashMap::new();
+    for r in 0..effects.row_count {
+        let taught = if effects.u32(r, kind) == LEARN_SCHEMATIC { effects.u32(r, schematic) } else { 0 };
+        first.entry(effects.u32(r, spell)).or_insert(taught);
+    }
+    first.retain(|_, taught| *taught != 0);
+    first
 }
 
 fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::crafting::CraftingTables {

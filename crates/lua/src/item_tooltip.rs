@@ -11,7 +11,7 @@
 //!   [`rune_info`] (`FUN_140674210`).
 //!
 //! **PROVISIONAL / not modelled:** an instance's own quality and level (`nPrimeTier`, `bScalable`), the random and
-//! crafted stats an instance picked, the vendor return timer, disabled runes, `arTradeskillReqs`, `tCatalyst`,
+//! crafted stats an instance picked, disabled runes, `arTradeskillReqs`, `tCatalyst`,
 //! `strMaterialCategory` and `arImbuements`. A spell's text is shown without the item level the client formats it with.
 
 use std::collections::BTreeMap;
@@ -325,7 +325,8 @@ fn binding(lua: &Lua, side: &Side) -> mlua::Result<Table> {
 }
 
 /// `FUN_14066fb50`: `arMonBuy`, what a vendor asks (the base value in credits when the row names no currency);
-/// `arMonSell`, what one pays, less the repairs it needs; and an instance's `monRepair`.
+/// `arMonSell`, what one pays, less the repairs it needs; an instance's `monRepair`, and while it can go back to the vendor
+/// `nRemainingReturnTimeSeconds` and `bHasRestockingFee`.
 fn cost(lua: &Lua, u: &Units, side: &Side) -> mlua::Result<Table> {
     let (def, f) = (side.def(), u.formulas());
     let t = lua.create_table()?;
@@ -347,8 +348,13 @@ fn cost(lua: &Lua, u: &Units, side: &Side) -> mlua::Result<Table> {
         sell.raw_push(Money { amount, ..Money::new(currency as i32) })?;
         t.set("arMonSell", sell)?;
     }
-    if side.instance.is_some() {
+    if let Some(i) = side.instance {
         t.set("monRepair", Money::credits(repair))?;
+        let left = i.return_left_ms(u.clock());
+        if left != 0 {
+            t.set("nRemainingReturnTimeSeconds", left as f32 * 0.001)?;
+            t.set("bHasRestockingFee", crate::vendor::has_restocking_fee(def, f))?;
+        }
     }
     Ok(t)
 }

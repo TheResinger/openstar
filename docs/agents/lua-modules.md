@@ -64,7 +64,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `action_bar`: The action bar keys and the ActionBarButtons' mouse clicks: a slot's or built-in's shortcut pressed and released, the cast check before it with the ability queue, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.
-- `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
+- `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, what a right click does with a vendor, bank, mail, trade or wardrobe window open, the refusals of a move, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
 - `bug_report`: The bug report categories, `GameLib.GetErrorCategories` and `GameLib.ReportBug`'s 0x0830, and the support ticket categories of `PlayerTicket_GetErrorTypeList` / `PlayerTicket_GetSubtype`.
 - `callouts`: The quest and settler callout toggles.
 - `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
@@ -104,6 +104,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `game_command`: The game commands of `GameLib.GetGameCommand`.
 - `game_exit`: The exit manager's logout countdown from 0x0092 and `GameLib.GetGameExitInfo`.
 - `gc_bar`: The world's 36 built-in shortcuts (`GCBar`) an `ActionBarButton` can show.
+- `generic_error`: The `GenericError` event of 0x0106, 0x0110 and 0x056A and of the client's own refusals, with the two code-to-text tables (`Units::generic_error`, `Units::item_error`).
 - `generic_unlock`: The generic unlocks from 0x0981..0x0985, `GameLib.GetUnlocksForType` and `GameLib.ConfirmPartialUnlock` with its 0x0400 request.
 - `group`: The primary and secondary groups and `GroupLib`'s getters and member tables.
 - `guild`: The guild list from 0x0497 / 0x0493 / 0x0495, the pending guild invite from 0x0491, `GuildLib.GetGuilds`, `GetPermissions`, `GetCreateCost`, the `Create` / `Accept` / `Decline` requests and the `Game.Guild` object.

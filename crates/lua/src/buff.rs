@@ -333,8 +333,24 @@ impl UserData for LuaSpell {
         m.add_method("GetName", |lua, this, ()| {
             with_spell(lua, this.0, None, |u, s| Some(u.spell_text(s.name_text_id).to_string()))
         });
-        // 0x1405e9900, PROVISIONAL (not read): nil, as for a spell that teaches no schematic.
-        m.add_method("GetTradeskillRequirements", |_, _, ()| Ok(Value::Nil));
+        // 0x1405e9900: `{ strName, eTier, bCanLearn, bIsKnown }` of the schematic it teaches, nil for a spell that
+        // teaches none: its tradeskill's name, its tier, whether the player's active tradeskill has that tier, and
+        // whether they know it.
+        m.add_method("GetTradeskillRequirements", |lua, this, ()| {
+            let Some(u) = units(lua) else { return Ok(None) };
+            let tables = u.tradeskill_tables();
+            let Some((id, row)) = tables.taught.get(&this.0).and_then(|id| Some((id, tables.schematics.get(id)?))) else {
+                return Ok(None);
+            };
+            let Some(def) = tables.tradeskills.get(&row.tradeskill) else { return Ok(None) };
+            let profession = u.profession(row.tradeskill);
+            let t = lua.create_table()?;
+            t.set("strName", def.name.as_str())?;
+            t.set("eTier", row.tier)?;
+            t.set("bCanLearn", profession.as_ref().is_some_and(|p| if p.active { p.tier } else { 0 } >= row.tier))?;
+            t.set("bIsKnown", profession.is_some_and(|p| p.known.contains(id)))?;
+            Ok(Some(t))
+        });
         // 0x1405edef0: `Spell4Base.icon` (`FUN_1405645b0`).
         m.add_method("GetIcon", |lua, this, ()| {
             with_spell(lua, this.0, None, |u, _| Some(u.spells.icon(this.0).to_string()))

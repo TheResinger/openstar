@@ -112,6 +112,7 @@ pub mod live_event;
 pub mod content_finder;
 pub mod tutorial;
 mod gamelib;
+pub mod generic_error;
 pub mod generic_unlock;
 pub mod item;
 pub mod item_tooltip;

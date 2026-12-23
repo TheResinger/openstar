@@ -1015,9 +1015,9 @@ impl Units {
     }
 }
 
-/// `GameLib.CodeEnumGenericError` 0x57 and its `LocalizedText` id (`FUN_1403cc530(world, 0x57)`): what `Queue` /
-/// `QueueAsGroup` raise with `MatchQueueResult.Role` (6).
-pub const QUEUE_ROLE_ERROR: (i64, u32) = (0x57, 0x4b204);
+/// `GameLib.CodeEnumGenericError.Matching_NoRoleSelected` (`FUN_1403cc530`): what `Queue` / `QueueAsGroup` raise with
+/// `MatchQueueResult.Role` (6).
+const QUEUE_ROLE_ERROR: u32 = 0x57;
 
 /// `tQueueOptions` as `FUN_1405bf1d0` reads it (every field 0 when missing or of another type).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1482,9 +1482,7 @@ fn queue_native(lua: &Lua, entries: Value, options: Value, as_group: bool) -> ml
     let (Some(u), false, Some(opts)) = (units(lua), list.is_empty(), opts) else { return Ok(INVALID_GAME) };
     let result = u.queue_for_match(list, opts, as_group);
     if result == ROLE {
-        let (code, text) = QUEUE_ROLE_ERROR;
-        let text = u.ui_texts.get(&text).cloned().unwrap_or_default();
-        u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text)]);
+        u.generic_error(QUEUE_ROLE_ERROR);
     }
     Ok(result)
 }

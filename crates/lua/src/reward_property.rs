@@ -71,6 +71,8 @@ use crate::unit::{units, Units};
 pub const BANK_SLOTS: u32 = 13;
 /// `RewardProperty.tbl` 26, `BagSlots`: the inventory bag slots (`GameLib.GetNumInventoryBagSlots`).
 pub const BAG_SLOTS: u32 = 26;
+/// `RewardProperty.tbl` 12, `TradeskillMatTrading`.
+pub const TRADESKILL_MAT_TRADING: u32 = 12;
 /// `RewardProperty.tbl` 14, `Trading`.
 pub const TRADING: u32 = 14;
 /// `RewardProperty.tbl` 20, `MoneyTradeLimit`: `GameLib.GetMoneyTradeLimit` answers only while it is set.
