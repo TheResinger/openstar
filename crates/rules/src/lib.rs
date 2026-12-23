@@ -13,6 +13,7 @@
 //! - [`cast`]: a cast's duration and whether it shows a cast bar (`spec/protocol/0x07FF-SpellStart.md`).
 //! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
 //!   buff bar lists it.
+//! - [`dash`]: `spec/rules/forced-movement.md` §3.4: the player's evade dash and the dash that breaks a knockdown.
 //! - [`death`]: `spec/rules/creature-presentation.md` §5.1: which units die and the sequence of a death.
 //! - [`highlight`]: `spec/rules/unit-highlight.md` §4: the flash on a unit that is hit and the pulse on one that can
 //!   be used.
@@ -38,6 +39,7 @@ pub mod cc_state;
 pub mod cc_visual;
 pub mod combat;
 pub mod creature;
+pub mod dash;
 pub mod death;
 pub mod faction;
 pub mod formula;

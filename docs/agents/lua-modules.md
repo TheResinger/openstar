@@ -49,6 +49,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
 - `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
 - `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
+- `dash`: the player's evade dash and knockdown break: the client's checks, 0x00DE / 0x015C and `DashCastSuccess` / `DashCastFail`.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
 - `ui_throttle`: the UI manager's throttled events (`UpdateInventory`, `PlayerCurrencyChanged`, `AccountCurrencyChanged`, `MoneyTradeLimitChanged`, `Group_Updated`, `PersonaUpdateCharacterStats`, `UpdateRewardProperties`), asked for with `Units::request_event` and fired by `Units::set_clock`.
 - `death`: the local player's death state, its `ShowResurrectDialog` / `UpdateResurrectDialog` events and its resurrect requests.

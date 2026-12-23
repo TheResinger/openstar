@@ -5,6 +5,7 @@
 //! and the moves; [`super::actions`] plays the sequences and the hands, and the scene hangs the models.
 
 use openstar_lua::openstar_rules::locomotion::SHEATHE_DELAY_MS;
+use openstar_lua::openstar_rules::spell_visual::LEGS_CLASSES;
 
 use super::actions::ActionClip;
 use super::{Animator, BonePriorities};
@@ -279,7 +280,7 @@ impl Animator {
         let weapon = &self.actions.weapon;
         let same = weapon.last.is_some_and(|l| (l.class, l.sequences) == (state.class, state.sequences));
         if !(same && weapon.fitted && self.priorities.contains_key(&SHEATH_CLASS)) {
-            self.prioritise([1, 2, SHEATH_CLASS].into_iter().chain(HAND_CLASSES), table);
+            self.prioritise(LEGS_CLASSES.into_iter().chain([SHEATH_CLASS]).chain(HAND_CLASSES), table);
             self.fit_weapon(state);
         }
         self.actions.tell_weapon(state, now_ms);

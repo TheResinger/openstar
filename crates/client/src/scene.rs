@@ -27,7 +27,7 @@ use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
-use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::BonePriorities};
+use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
@@ -3766,7 +3766,7 @@ impl Animator {
         let found = ids.iter().filter(|&&id| id != 150).find_map(|&id| self.variant(id, seed)).copied();
         let Some(a) = found.or_else(|| self.sequence(150).copied()) else { return };
         self.queued = None;
-        self.prioritise([1, 2, DEATH_CLASS], table);
+        self.prioritise(LEGS_CLASSES.into_iter().chain([DEATH_CLASS]), table);
         let mut clip = Clip::new(&a, now_ms, a.loops());
         clip.class = Some(DEATH_CLASS);
         if lying {

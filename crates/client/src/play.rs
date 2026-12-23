@@ -61,12 +61,15 @@ use winit::event::WindowEvent;
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
+use openstar_lua::openstar_rules::dash::{STATE_ROLL, STATE_ROLL_BACK, STATE_ROLL_RECOVERY};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
+
+mod dash;
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
 /// (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so the run is `DAT_140b21328[0]` and
@@ -157,19 +160,28 @@ pub struct PlaySettings {
     pub move_speed: u32,
     /// Whether the character walks to what is out of reach.
     pub walk: WalkSettings,
+    /// `player.doubleTapToDash` and `player.directionalDashBackward` (`play/dash.rs`).
+    pub double_tap_to_dash: bool,
+    pub dash_backward: bool,
 }
 
 impl Default for PlaySettings {
     /// The client's defaults.
     fn default() -> Self {
-        PlaySettings { camera: CameraSettings::default(), move_speed: MOVE_SPEED_RUN, walk: WalkSettings::default() }
+        PlaySettings {
+            camera: CameraSettings::default(),
+            move_speed: MOVE_SPEED_RUN,
+            walk: WalkSettings::default(),
+            double_tap_to_dash: true,
+            dash_backward: false,
+        }
     }
 }
 
 impl PlaySettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        const NAMES: [&str; 7] = [
+        const NAMES: [&str; 9] = [
             "camera.fovY",
             "camera.distanceMax",
             "camera.invertMouse",
@@ -177,6 +189,8 @@ impl PlaySettings {
             "player.turningSpeedKeyboard",
             "player.turningSpeedMouse",
             "player.moveSpeed",
+            "player.doubleTapToDash",
+            "player.directionalDashBackward",
         ];
         NAMES.iter().chain(&WalkSettings::NAMES).any(|n| n.eq_ignore_ascii_case(name))
     }
@@ -201,6 +215,8 @@ impl PlaySettings {
             },
             move_speed: num("player.moveSpeed", d.move_speed as f32) as u32,
             walk,
+            double_tap_to_dash: !matches!(cvars.value("player.doubleTapToDash"), Some(CVar::Bool(false))),
+            dash_backward: matches!(cvars.value("player.directionalDashBackward"), Some(CVar::Bool(true))),
         }
     }
 }
@@ -216,6 +232,8 @@ enum Motion {
     Jump,
     StrafeLeft,
     StrafeRight,
+    /// Dashing, or rolling out of a knockdown: the sequence it plays (`locomotion::dash_start`).
+    Dash(u16),
 }
 
 impl Motion {
@@ -228,7 +246,20 @@ impl Motion {
             Motion::Jump => SEQ_JUMP_LOOP,
             Motion::StrafeLeft => SEQ_STRAFE_LEFT,
             Motion::StrafeRight => SEQ_STRAFE_RIGHT,
+            Motion::Dash(start) => start,
         }
+    }
+
+    /// The one-shot between the dash or roll `start` and this motion, at a walk if `walking`.
+    fn after_dash(self, start: u16, walking: bool) -> Option<u16> {
+        let gear = match self {
+            Motion::Stand => locomotion::GEAR_IDLE,
+            Motion::Backward => 0,
+            Motion::Run | Motion::StrafeLeft | Motion::StrafeRight if !walking => 4,
+            Motion::Run | Motion::Walk | Motion::StrafeLeft | Motion::StrafeRight => 3,
+            Motion::Jump | Motion::Dash(_) => return None,
+        };
+        locomotion::dash_end(start, gear)
     }
 }
 
@@ -457,6 +488,8 @@ pub struct WorldSession {
     move_target: Vec3,
     move_input: bool,
     air_time: f32,
+    /// The evade dash or knockdown break under way.
+    dash: dash::PlayerDash,
     /// A move key or autorun is down, whether or not crowd control lets it move the figure.
     move_keys: bool,
 
@@ -583,6 +616,10 @@ impl cast_anim::Stage for WorldStage<'_> {
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
     }
+    fn rolling(&self, unit: u32) -> bool {
+        let state = if Some(unit) == self.player { self.state } else { self.entities.state(unit) };
+        state & (STATE_ROLL | STATE_ROLL_BACK | STATE_ROLL_RECOVERY) != 0
+    }
 }
 
 /// Terrain height under world `(x, z)` from the loaded tiles.
@@ -679,6 +716,8 @@ struct WorldStage<'a> {
     entities: &'a Entities,
     player: Option<u32>,
     place: (Vec3, f32),
+    /// The player's `SetState` bits of a dash.
+    state: u32,
     fallbacks: &'a HashMap<u16, u16>,
     areas: &'a HashMap<TileId, Arc<Area>>,
 }
@@ -774,6 +813,7 @@ impl WorldSession {
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
+            dash: dash::PlayerDash::new(offline),
             move_keys: false,
             unit: None,
             control: false,
@@ -1014,6 +1054,7 @@ impl WorldSession {
             entities: &self.entities,
             player: self.unit,
             place: (self.position, self.yaw),
+            state: self.dash.state,
             fallbacks: &self.fallbacks,
             areas: &self.areas,
         };
@@ -1052,6 +1093,9 @@ impl WorldSession {
             }
             NetEvent::MovementControl(m) => {
                 self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
+                if !self.control {
+                    self.dash.stop();
+                }
                 log::info!("world: movement control {}", if self.control { "ours" } else { "not ours" });
             }
             NetEvent::EntityCommand(c) if Some(c.unit_id) == self.unit => {
@@ -1081,7 +1125,8 @@ impl WorldSession {
             ACTION_MOVE_FORWARD | ACTION_MOVE_BACKWARD if ev.down => self.autorun = false,
             // Flipped on each dispatch, as the listener does: the action is bound Click, which has no release.
             ACTION_TOGGLE_AUTORUN => self.autorun = !self.autorun,
-            ACTION_JUMP => self.jump = ev.down,
+            // Neither down nor up is heard while a dash is under way (`FUN_1404d9f20`).
+            ACTION_JUMP if !self.dash.active() => self.jump = ev.down,
             ACTION_CAMERA_IN if ev.down => self.camera.zoom_in(),
             ACTION_CAMERA_OUT if ev.down => self.camera.zoom_out(self.settings.camera.distance_max),
             _ => {}
@@ -1175,6 +1220,9 @@ impl WorldSession {
         // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         let walk_span = crate::frame_profile::span("tick: walk");
+        if !self.loading {
+            self.dash.demo(dt, units);
+        }
         self.motion = match (self.loading, input) {
             (false, Some(input)) => self.walk(dt, input, cc, units),
             _ => Motion::Stand,
@@ -1269,21 +1317,23 @@ impl WorldSession {
             let lead_in = match (was, self.motion) {
                 // Crowd control goes to standing at once (`FUN_14046cdc0`, state 0x27).
                 _ if cc.no_move => None,
+                (Motion::Dash(start), to) => to.after_dash(start, self.settings.move_speed == MOVE_SPEED_WALK),
                 (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
                 (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
                 (Motion::Jump, Motion::Stand) => Some(SEQ_JUMP_LAND),
                 (Motion::Jump, Motion::Run) => Some(SEQ_JUMP_LAND_RUN),
                 _ => None,
             };
+            let dashed = matches!(was, Motion::Dash(_));
             let lead_in = match lead_in {
-                Some(id) if legs.ready => {
+                Some(id) if legs.ready || dashed => {
                     legs.one_shot(id).into_iter().find(|&id| scene.character_has_sequence(id) == Some(true))
                 }
                 plain => plain,
             };
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move)
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed)
                 .then_some(self.stand_blend_ms)
                 .flatten();
             let death = self.entities.player_death();
@@ -1302,6 +1352,7 @@ impl WorldSession {
                 entities: &self.entities,
                 player,
                 place: (self.position, self.yaw),
+                state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
@@ -1626,6 +1677,7 @@ impl WorldSession {
         let dead = self.entities.player_death().is_some();
         if dead {
             (self.autorun, self.jump) = (false, false);
+            self.dash.stop();
         }
         let held = |id: u32| (!dead && input.is_action_down(id)) as i32;
         let (mouse_turn, mouse_look) = (held(ACTION_MOUSE_TURN), held(ACTION_MOUSE_LOOK));
@@ -1645,7 +1697,9 @@ impl WorldSession {
         // The walk to a unit out of reach goes forward, like the key (`world + 0x70b8`).
         let ahead = if toward.is_some() { 1 } else { ahead };
         self.move_keys = ahead != 0 || side != 0;
-        let (ahead, side) = cc.direction(ahead, side);
+        // A dash moves the figure its own way, whatever the keys, the mouse and even the knockdown it breaks say.
+        let dash = self.dash.frame(dt, cc.no_move);
+        let (ahead, side) = dash.map_or_else(|| cc.direction(ahead, side), |f| (f.ahead, f.side));
         let moving = ahead != 0 || side != 0;
         // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
         self.jump &= !cc.no_move;
@@ -1657,11 +1711,11 @@ impl WorldSession {
             moving,
         };
         let faced = self.yaw;
-        let turned = self.camera.steer(dt, steer, &self.settings.camera);
-        if let Some(yaw) = toward {
+        let turned = self.camera.steer(dt, steer, &self.settings.camera) && dash.is_none();
+        if let Some(yaw) = toward.filter(|_| dash.is_none()) {
             self.camera.face(yaw);
         }
-        if cc.faces_camera(moving, turned) {
+        if cc.faces_camera(moving && (dash.is_none() || !cc.no_turn), turned) {
             self.yaw = self.camera.facing();
         }
         if self.stance.shuffles.is_some() {
@@ -1674,7 +1728,7 @@ impl WorldSession {
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
-        let speed = move_speed(backward, walking) * self.speed_scale;
+        let speed = dash.map_or(move_speed(backward, walking) * self.speed_scale, |f| f.speed);
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
@@ -1704,7 +1758,12 @@ impl WorldSession {
         // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
         // rise as well.
         let was_grounded = self.body.grounded;
-        let target = dir * speed;
+        // Held in place it asks for no move, a knockdown break neither (`0x1403a5649`).
+        let target = if cc.no_move { Vec3::ZERO } else { dir * speed };
+        // A dash starts at its full speed (`0x1403a4b2a`) and is steered along the ground from there.
+        if dash.is_some_and(|f| f.starts) {
+            self.velocity = target;
+        }
         let sliding = self.body.sliding;
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
@@ -1775,9 +1834,12 @@ impl WorldSession {
         self.move_input = moving;
         // The body turns toward the move, eased, while the facing stays, and standing it stays while the facing turns
         // (`FUN_1405b5070`, unit `+0x12c8`).
-        let strafes = self.stance.ready && self.can_strafe != Some(false);
+        let (ahead, side) = cc.direction(ahead, side);
+        let moving = ahead != 0 || side != 0;
+        let strafes = self.stance.ready && self.can_strafe != Some(false) && dash.is_none();
         let (turn, motion) = ground_motion(ahead, side, walking, strafes);
         let motion = if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) { Motion::Jump } else { motion };
+        let motion = Motion::dashing(self.dash.state).unwrap_or(motion);
         let held = if moving {
             self.body_turn.moves(&self.stance);
             false
@@ -1797,7 +1859,8 @@ impl WorldSession {
     /// changed (`ClientEntityCommand`, as `headless.rs` does).
     fn send_movement(&mut self, net: Option<&NetHandle>) {
         let Some(net) = net else { return };
-        if !self.control || self.last_send.elapsed() < self.interval {
+        // A frame of an evade dash goes out at once.
+        if !self.control || (!self.dash.told && self.last_send.elapsed() < self.interval) {
             return;
         }
         let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
@@ -1808,7 +1871,7 @@ impl WorldSession {
             moving_to: self.move_target.to_array(),
             yaw: self.yaw,
             state: movement_state(self.move_input, velocity, self.move_target, self.body.grounded, self.air_time,
-                self.jumping, self.double_jumped),
+                self.jumping, self.double_jumped) | self.dash.state,
             mode: 0,
             blend: !self.snap_next,
         };

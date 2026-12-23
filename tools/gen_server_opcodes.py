@@ -32,6 +32,8 @@ DONE = {
     0x0635,  # ControlAck: net acks every SetControlledUnit
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)
     0x063B,  # ClientOptionValue: player.moveSpeed after each 0x00F1 and on a change
+    0x00DE,  # Dash (the dash keys and a double-tapped move key / headless `dash`)
+    0x015C,  # KnockdownBreak (the same keys, knocked down)
     0x017E,  # Sprint (the sprint key in combat / headless `sprint`)
     0x009A,  # CastAbilitySlot (headless `cast`)
     0x04DB,  # AbilityButton (headless `press`)

@@ -368,10 +368,15 @@ impl Units {
             return Some(check.queued);
         };
         log::debug!(target: "action_bar", "spell {spell4_id}: refused here, reason {reason}");
+        self.cast_refused(spell4_id, reason);
+        None
+    }
+
+    /// `FUN_1403a12a0` for a cast refused here: `SpellCastFailed`.
+    pub(crate) fn cast_refused(&self, spell4_id: u32, reason: u16) {
         let refused = CombatEvent::CastRefused { client_cast_id: 0, spell4_id, reason };
         self.queue_for(std::slice::from_ref(&refused));
         self.events.borrow_mut().push(refused);
-        None
     }
 
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).

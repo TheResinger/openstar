@@ -1593,6 +1593,8 @@ fn world_action(
 ) {
     let input = game.units.key_bindings();
     session.input_action(&ev, input);
+    let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars()).queue_max_ms;
+    session.dash_action(&ev, &game.units, queue_max_ms);
     input.set_mouse_look(session.mouse_captured());
     if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
         let targeting = openstar_lua::targeting::TargetingSettings::read(lua.cvars());
@@ -1671,6 +1673,8 @@ fn target_action(
         ClickOutcome::Done => {}
         ClickOutcome::GameCommand(command) => units.run_game_command(command),
         // The key goes down and up; a click interacts as a press.
+        // Not heard during a dash (`FUN_1404d9450`).
+        ClickOutcome::Interact if session.dashing() => {}
         ClickOutcome::Interact => units.interact(down || action != TargetAction::Interact),
     }
 }

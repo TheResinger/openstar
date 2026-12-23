@@ -337,6 +337,9 @@ pub struct Units {
     pub(crate) cc_state_names: CcStateNames,
     /// `CCStates.flags` by state.
     pub(crate) cc_flags: openstar_rules::CcFlags,
+    /// How long each knockdown is refused a break, and the player's running: when it began and its ms ([`crate::dash`]).
+    pub(crate) knockdown_lockouts: openstar_rules::dash::KnockdownLockouts,
+    pub(crate) knockdown_lockout: Cell<Option<(u32, u32)>>,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
@@ -656,6 +659,10 @@ pub enum ClientRequest {
     AbilityButton(openstar_wire::AbilityButton),
     /// 0x009A, an action bar cast ([`crate::action_bar`]).
     CastAbilitySlot(openstar_wire::CastAbilitySlot),
+    /// 0x00DE, an evade dash ([`crate::dash`]).
+    Dash(openstar_wire::Dash),
+    /// 0x015C, the dash that breaks a knockdown ([`crate::dash`]).
+    KnockdownBreak(openstar_wire::KnockdownBreak),
     /// 0x015A, from `Unit:Resurrect`.
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
@@ -1053,6 +1060,8 @@ impl Units {
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cc_flags: Default::default(),
+            knockdown_lockouts: Default::default(),
+            knockdown_lockout: Cell::new(None),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
@@ -1216,6 +1225,12 @@ impl Units {
     /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
     pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
         self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these waits before a knockdown may be broken.
+    pub fn with_knockdown_lockouts(mut self, lockouts: openstar_rules::dash::KnockdownLockouts) -> Units {
+        self.knockdown_lockouts = lockouts;
         self
     }
 

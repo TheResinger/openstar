@@ -66,7 +66,7 @@ fn bindings() -> KeyBindings {
 }
 
 fn ev(action: u32, down: bool, event: EventType) -> ActionEvent {
-    ActionEvent { action, down, event }
+    ActionEvent { action, down, event, double: false }
 }
 
 #[test]
@@ -88,6 +88,15 @@ fn clicks_go_down_on_the_press_and_have_no_up() {
     assert!(b.is_action_down(3));
     assert!(b.release(DEVICE_KEYBOARD, 25, 0).is_empty());
     assert!(!b.is_action_down(3));
+}
+
+#[test]
+fn a_raw_binding_tells_a_double_press() {
+    let b = bindings();
+    let press = |at| b.press(DEVICE_KEYBOARD, 17, 0, 0, at)[0].double_hold();
+    let release = |at| b.release(DEVICE_KEYBOARD, 17, at)[0].double_hold();
+    // MoveForward tapped twice within 250 ms, and again too late.
+    assert_eq!([press(1000), release(1050), press(1250), release(1300), press(1551)], [false, false, true, false, false]);
 }
 
 #[test]
