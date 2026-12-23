@@ -13,6 +13,14 @@ client_functions:
   - FUN_14045a950
   - FUN_140483d20
   - FUN_140661590
+  - FUN_14043edc0
+  - FUN_1405a92c0
+  - FUN_1405fc800
+  - FUN_1405fc900
+  - FUN_1405f5860
+  - FUN_140722930
+  - FUN_1403d3950
+  - FUN_14047a060
 tables:
   - MiniMapMarker
   - TradeskillHarvestingInfo
@@ -76,8 +84,8 @@ A node whose tradeskill the player lacks falls back to the list of §1, where it
 
 ## 3. Whether the maps show the unit at all (`FUN_140661590`)
 
-`Unit:IsVisibleOnCurrentZoneMinimap()` is false for a unit that is gone, else whether `FUN_14043edc0` gives anything for the
-player's zone (`world + 0x7150`) and the unit's (`unit + 0x17e8`) `[code]`. What fills the unit's zone was not read
+`Unit:IsVisibleOnCurrentZoneMinimap()` is false for a unit that is gone, else whether `FUN_14043edc0`
+([minimap-window.md](minimap-window.md) §7) passes for the player's zone (`world + 0x7150`) and the unit's (`unit + 0x17e8`) `[code]`. What fills the unit's zone was not read
 `[unproven]`.
 
 ## 4. What makes the addon ask again
@@ -109,15 +117,17 @@ second a member out of range is not on the map.
 - A creature whose `instancePortalId` has no row gives no `InstancePortal`; the client reads the row without a check.
 - The names follow the activation rows Openstar turns on (`activation.rs`), which differ from `FUN_140479560` where it
   was not known when they were built:
-  - rows 95 `QuestKill` and 96 `QuestTarget` (`FUN_1405a92c0`), the public events' 97 and 98 (`FUN_1405f5860`, by its
-    place) and 94 `SoldierKill` are never on, so no quest target is marked by its unit;
-  - row 37 `TalkTo` is on for every creature with gossip or a greeting, where the client asks the quest manager
-    (`FUN_1405fc800`). Those creatures show the speech bubble the addon files under quest targets;
-  - row 39 `Interact` is on by `prerequisiteIdAnimState` alone, without the quest manager's `FUN_1405fc900`; row 30
-    `SettlerImprovement` (`FUN_1403d3950`) and row 100 `InstanceLockbox` are not on;
+  - rows 25, 37, 97 and 98 by a public event do not know the objectives of the types 7, 26, 27, 28 and 30
+    ([public-events.md](public-events.md) §5.1);
+  - row 94 `SoldierKill`, row 30 `SettlerImprovement` and row 100 `InstanceLockbox` are not on. Row 30 needs a Settler and the
+    improvement group of the unit's creature (`FUN_1403d3950`: the map at `+0x90` of the settler manager's object 0,
+    `DAT_140c65960 + 0x10`), which with `+0x24` bit 0 clear must have an improvement the player can build
+    (`FUN_1403d6310`); with the bit the row's path flag is cleared. Row 100 is on with `uiFlags & 0x300000`;
   - row 36 is on for any portal, which makes no difference to the list.
 
 ## Not read
 
-`FUN_14043edc0`, `FUN_1405a92c0`, `FUN_140550c50`, `FUN_1405fc800`, `FUN_1405fc900`, `FUN_14047a060`, `FUN_1405f5860`,
-`FUN_140722930`, `FUN_1403d3950`; what writes `unit + 0x17e8`.
+`FUN_1403d6400` (an improvement group with bit 0); what writes `unit + 0x17e8`.
+
+`FUN_140722930` is not about quests: it gives row 3 `Door` to a creature whose `CreationTypeEnum` is 4, or by the entry its
+creature has in the map at `DAT_140c65978 + 0x70`, and 101 otherwise. Openstar does not turn row 3 on.

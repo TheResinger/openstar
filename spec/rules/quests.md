@@ -5,6 +5,7 @@ date: 2026-11-19
 client_functions:
   - FUN_140200220
   - FUN_140223380
+  - FUN_1403b4a20
   - FUN_1403b9620
   - FUN_1403ba420
   - FUN_14043b1b0
@@ -78,6 +79,8 @@ client_functions:
   - FUN_1405fbc40
   - FUN_1405fbdc0
   - FUN_1405fc680
+  - FUN_1405fc800
+  - FUN_1405fc900
   - FUN_1405fca00
   - FUN_1405fcad0
   - FUN_1405fccb0
@@ -412,9 +415,36 @@ Four client functions — `FUN_140551840` (`GetObjectiveNeeded`), `FUN_1405515c0
 
 ### 2.4 Unit Quest Indicators, Quest Spells, & Virtual Item Depot `[code][lua]`
 
-- **`Unit:GetRewardInfo()` (`FUN_140655100`) & Overhead Pins (`FUN_1405a8e40`, `FUN_1405a92c0`)** `[code][lua]`:
-  - For each active quest where `FUN_140552f50 != 0` and (when in a raid group `(*(group + 8) & 2) != 0`) `(Quest2.flags & 0x40000) != 0` (`IsAbleToAdvanceInRaid`), iterates objectives `0 .. count-1` that are incomplete (`FUN_1405510d0 == 0`), completable (`FUN_140553790 != 0`), and either visible (`FUN_140550f70(quest, idx, 1) != 0`) or explicitly flagged with `QuestObjective.flags & 0x80` (`FUN_1405a92c0`) `[code]`.
-  - When `FUN_140550c50` matches `unit`, `Unit:GetRewardInfo()` emits a `type = "Quest"` reward table (`idQuest`, `nCompleted`, `nNeeded`, `strTitle`, `iObjective`, `bIsKill`, `splObjective`), which `RewardIcons.lua`, `TargetFrame.lua`, and `Nameplates` render as quest badges/plates `[code][lua]`.
+- **`Unit:GetRewardInfo()` (`FUN_140655100`)** `[code][lua]`:
+  - For each active quest where `FUN_140552f50 != 0` and (when in a raid group `(*(group + 8) & 2) != 0`) `(Quest2.flags & 0x40000) != 0` (`IsAbleToAdvanceInRaid`), iterates objectives `0 .. count-1` that are incomplete (`FUN_1405510d0 == 0`), completable (`FUN_140553790 != 0`), and visible (`FUN_140550f70(quest, idx, 1) != 0`) `[code]`.
+  - When `FUN_140550c50` matches `unit`, it emits a `type = "Quest"` reward table (`idQuest`, `nCompleted`, `nNeeded`, `strTitle`, `iObjective`, `bIsKill`, `splObjective`), which `RewardIcons.lua`, `TargetFrame.lua`, and `Nameplates` render as quest badges/plates `[code][lua]`.
+- **The rows a quest turns on for a unit** ([interaction.md](interaction.md) §1; `FUN_140479560`) `[code]`. All three go through the active quests in the order of their ids, with the raid test above, and take the objectives that are incomplete and completable; a hidden one counts too:
+
+  | Row | Function | On for |
+  |---|---|---|
+  | 95 `QuestKill`, 96 `QuestTarget` | `FUN_1405a92c0` | the first objective **with `flags & 0x80`** that `FUN_140550c50` matches: 95 when it is to be killed, else 96. Contracts (`Quest2.flags & 0x80000`) do not count. The other objectives mark no unit on the maps; they show by their places |
+  | 37 `TalkTo` | `FUN_1405fc800` -> `FUN_140553110` | type 3 with the unit's creature as `data`; type 18 with `data` 0 or a group the unit is in, for a unit whose index is 0 or more and whose bit is clear |
+  | 39 `Interact` | `FUN_1405fc900` -> `FUN_140553230` | type 9 with the unit's creature as `data`. The row is also on by `questAnimStateId` (`FUN_1405a8b30`) and `prerequisiteIdAnimState` |
+
+  Rows 95 and 96 are set before the tests that hold a unit back (tagged by another, `uiFlags & 0x4000`, a failed animation condition, `FUN_14046c6a0`), so they stand without the others. Only the public events (`FUN_1405f5860`) turn row 37 on besides: a creature with a `gossipSetId` or a greeting alone has no row to talk to it by.
+- **What an objective matches (`FUN_140550c50(quest, unit, idx, &kill)`)** `[code]`: a unit with a creature row, when any of these holds:
+  - to kill (`kill` = 1): type 2 its creature; 8 and 16 a group it is in; 15 its cluster key; 46 its difficulty, if hostile;
+  - a checklist (§5.1) with a group it is in and the bit `unit + 0x35f8 & 0x1f` clear, which for a unit without an index (-1) is bit 31;
+  - types 3, 9, 12 and 21 its creature; 23 a group it is in;
+  - `targetGroupIdRewardPane` a group it is in, whatever the type.
+- **`TargetGroup.tbl` (`FUN_1403b4a20`)** `[code][table]`: `type` at `+0x08` says what `data0..6` (`+0x0c`, 0 for none) list. The unit's side comes through the vtable `0x140b66440`.
+
+  | `type` | Rows | In the group |
+  |---:|---:|---|
+  | 1, 2 | 7,980, 39 | a unit whose creature is listed; whose creature is not |
+  | 3, 4 | 224, 18 | its faction (`unit + 0x118`) is; is not |
+  | 5, 6 | 11, 0 | its race (`unit + 0xd8`) |
+  | 7, 8 | 7, 0 | its class (`unit + 0xdc`) |
+  | 9 | 314 | `unit + 0x140`, the 18-bit value of 0x0262's `variant_108` |
+  | 10, 11 | 22, 853 | it is in all of the listed groups; in any of them. The row's own id is skipped |
+  | 12, 13 | 173, 3 | its `UnitRace` row (`unit + 0xd0`, `Creature2.unitRaceId`) |
+
+  Openstar: `crates/lua/src/quest_target.rs`.
 - **Quest Spells (`Quest:GetSpell(idx)` `FUN_140668cc0` & `0x0176`)** `[code][lua]`:
   - Objective-level spell: looked up via `FUN_1403ba420(2, obj.ID)` (the shortcut 0x0176 gave the objective, active while `state != Achieved (2)`).
   - Quest-level spell: looked up via `FUN_1403ba420(1, quest.ID)` (active while `state != Achieved (2)` **or** `(Quest2.flags & 0x2000) != 0`).

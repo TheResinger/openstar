@@ -9,6 +9,7 @@ use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_IN
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::*;
 use openstar_lua::path_episode::{PathData, WorldLocation};
+use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
 use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
 use openstar_lua::taxi::TaxiNodeRow;
 use openstar_lua::ui_event::EventArg;
@@ -32,6 +33,17 @@ fn store(c: CreatureActivation) -> Units {
     u.insert(NPC, UnitState { creature_id: 10, name: "Bob".into(), ..Default::default() });
     u.set_player(Some(PLAYER));
     place(&u, [0.0, 0.0, -2.0]);
+    u
+}
+
+/// The same with a quest that wants the player to talk to `NPC`'s creature.
+fn talker(c: CreatureActivation) -> Units {
+    let mut d = QuestData::default();
+    d.quests.insert(100, QuestRow { objectives: [900, 0, 0, 0, 0, 0], ..Default::default() });
+    d.objectives.insert(900, QuestObjectiveRow { kind: 3, data: 10, count: 1, ..Default::default() });
+    let u = store(c).with_quest_data(d);
+    u.apply(&AnyMessage::QuestState(QuestState { quest_id: 100, state: 1, ..Default::default() }));
+    u.drain_ui_events();
     u
 }
 
@@ -81,19 +93,15 @@ fn the_table_is_in_id_order() {
 
 #[test]
 fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
-    let u = store(creature(|c| {
+    let u = talker(creature(|c| {
         c.flags = 0x1 | 0x800_0000;
-        c.talks = true;
         c.tradeskill_station = 1;
     }));
     assert_eq!(rows(&u), [0x25, 0x2C, 0x42, 0x55]);
     assert_eq!(u.primary_activation(NPC).name, "TalkTo");
-    // activationFlags 0x800 takes TalkTo away.
-    let quiet = store(creature(|c| {
-        c.flags = 0x801;
-        c.talks = true;
-    }));
-    assert_eq!(rows(&quiet), [0x42]);
+    // activationFlags 0x800 takes the Spell row away.
+    let casts = |flags| store(creature(|c| (c.flags, c.spells[0]) = (flags, (5, 0))));
+    assert_eq!((rows(&casts(0x1)), rows(&casts(0x801))), (vec![0x32, 0x42], vec![0x42]));
     // The player and a unit that offers nothing.
     assert_eq!(u.primary_activation(PLAYER).id, NONE);
     assert_eq!(store(CreatureActivation::default()).primary_activation(NPC).id, NONE);
@@ -101,7 +109,7 @@ fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
 
 #[test]
 fn a_changed_row_fires_unit_activation_type_changed_once() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(CreatureActivation::default());
     u.set_clock(1);
     events(&u);
     u.update(NPC, |n| n.dead = true);
@@ -149,7 +157,7 @@ fn the_mouse_over_unit_is_interactive() {
 
 #[test]
 fn the_interact_target_follows_the_cones_the_mouse_and_the_target() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(CreatureActivation::default());
     u.set_clock(1);
     assert_eq!(u.interact_target(), NPC);
     assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Talk to Bob\"))"]);
@@ -184,10 +192,7 @@ fn the_interact_target_follows_the_cones_the_mouse_and_the_target() {
 
 #[test]
 fn a_creature_brings_its_own_prompt() {
-    let u = store(creature(|c| {
-        c.talks = true;
-        c.prompt = 7;
-    }));
+    let u = talker(creature(|c| c.prompt = 7));
     u.set_clock(1);
     assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Poke Bob\"))"]);
 }
@@ -508,10 +513,7 @@ fn a_shuttle_and_a_settler_taxi() {
 
 #[test]
 fn the_natives_read_the_rows_and_the_interact_target() {
-    let u = Rc::new(store(creature(|c| {
-        c.talks = true;
-        c.flags = 1;
-    })));
+    let u = Rc::new(talker(creature(|c| c.flags = 1)));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&u));
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
@@ -524,7 +526,7 @@ fn the_natives_read_the_rows_and_the_interact_target() {
 
 #[test]
 fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
-    let u = Rc::new(store(creature(|c| c.talks = true)));
+    let u = Rc::new(talker(CreatureActivation::default()));
     u.update(NPC, |n| n.vendor = Some(0));
     u.activations_changed();
     let mut rt = LuaRuntime::new().unwrap();
@@ -546,7 +548,7 @@ fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
 
 #[test]
 fn ending_the_dialog_ends_its_interaction() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(CreatureActivation::default());
     u.act_on(NPC);
     u.drain_requests();
     // An NPC with nothing to say closes at once.
@@ -558,7 +560,7 @@ fn ending_the_dialog_ends_its_interaction() {
 
 #[test]
 fn a_unit_event_argument_is_nil_for_no_unit() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(CreatureActivation::default());
     u.set_clock(1);
     u.drain_ui_events();
     u.remove(NPC);

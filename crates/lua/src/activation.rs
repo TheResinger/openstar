@@ -15,9 +15,9 @@
 //!   service ([`FLAG_ROWS`]) is read off the creatures that carry it `[table]`; the bits 0x20, 0x40, 0x80, 0x200, 0x400 and
 //!   0x10000 are left out, and with them the rows 2, 3, 30..35, 71 and 74 of the paths, the war party registrar
 //!   and the doors.
-//! - The rows nothing here decides: 10 `ProgressClick`, 12 `QuestInstant`, 24 `MissionGiver`, 25 `Public Event`,
-//!   28..35 but the Scientist's, the tradeskill quests (17, 62, 63), the "soon" quests (91..93) and the rows that only
-//!   mark a unit (89, 90, 94..98, 100).
+//! - The rows nothing here decides: 10 `ProgressClick`, 12 `QuestInstant`, 24 `MissionGiver`, 28..35 but the
+//!   Scientist's, the tradeskill quests (17, 62, 63), the "soon" quests (91..93) and of the rows that only mark a unit
+//!   89, 90, 94 and 100. The units that quests and public events are after are in [`crate::quest_target`].
 //! - Which quest row a quest is ([`Units::quest_rows`]): by its type, repeat period, flags and episode, from the
 //!   rows' names.
 //! - A prerequisite the store cannot check ([`Units::check_prerequisite`] `None`) counts as passed for an activation
@@ -25,9 +25,11 @@
 //! - `questAnimStateId` with `questAnimObjectiveIndex`: passed (2) while the quest is active and that objective is
 //!   not done, else failed (1).
 //! - 77 `Resurrect` is on for a dead friendly player.
+//! - Row 0 `Busy` is on for a unit in combat only, not for `unit + 0x1e4`, which is not known.
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::quest_target::OpenObjectives;
 use crate::ui_event::EventArg;
 use crate::unit::Units;
 
@@ -222,6 +224,7 @@ pub mod rows {
     pub const QUEST_NEW_PVP: u32 = 18;
     pub const QUEST_NEW_REPEATABLE: u32 = 19;
     pub const QUEST_NEW_DAILY: u32 = 20;
+    pub const PUBLIC_EVENT: u32 = 25;
     pub const COLLECT: u32 = 26;
     pub const VEHICLE: u32 = 27;
     pub const SCIENTIST_ACTIVATE: u32 = 29;
@@ -255,6 +258,10 @@ pub mod rows {
     pub const WAR_PARTY_REGISTRAR: u32 = 71;
     pub const RESURRECT: u32 = 77;
     pub const TRADESKILL_NODE: u32 = 83;
+    pub const QUEST_KILL: u32 = 95;
+    pub const QUEST_TARGET: u32 = 96;
+    pub const PUBLIC_EVENT_KILL: u32 = 97;
+    pub const PUBLIC_EVENT_TARGET: u32 = 98;
 }
 
 /// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on (module docs).
@@ -286,18 +293,19 @@ pub const FLAG_ROWS: [(u32, u32); 24] = [
 ];
 /// `Creature2.activationFlags` 0x80000000: 99 `Discovery`.
 const FLAG_DISCOVERY: u32 = 0x8000_0000;
-/// `Creature2.activationFlags` 0x800: neither `TalkTo` nor `Interact`.
-const FLAG_NO_TALK: u32 = 0x800;
+/// `Creature2.activationFlags` 0x800: no `Spell` row, and no `Interact` by the animation condition.
+const FLAG_NO_ACTIVATE: u32 = 0x800;
 /// `Creature2.uiFlags` 0x20000: 65 `Mannequin`.
 const UI_FLAG_MANNEQUIN: u32 = 0x2_0000;
 /// `Creature2.uiFlags` 0x80: held back unless one of [`GATE_ROWS`] is on (`FUN_14046c6a0`).
 const UI_FLAG_CONDITIONAL_INTERACT: u32 = 0x80;
+/// `Creature2.uiFlags` 0x4000: only the quests' marks.
+const UI_FLAG_NO_ACTIVATION: u32 = 0x4000;
 
 /// The u32 list at `0x140c593f0`.
 const GATE_ROWS: [u32; 11] = [0x02, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x59, 0x5a];
 
 /// Unit kinds (`unit + 0x80`).
-const KIND_NON_PLAYER: u32 = 0;
 const KIND_CHEST: u32 = 1;
 const KIND_HARVEST: u32 = 5;
 const KIND_COLLECTIBLE: u32 = 8;
@@ -360,8 +368,6 @@ pub struct CreatureActivation {
     /// `Creature2Affiliation.miniMapMarkerId` of `creature2AffiliationId` (`def + 0x108`), 0 for none
     /// ([`crate::minimap_markers`]).
     pub affiliation_marker: u32,
-    /// `gossipSetId` or `localizedTextIdDefaultGreeting` is set.
-    pub talks: bool,
     /// `archiveArticleIdInteractUnlock`.
     pub archive_article: u32,
     /// `item2IdMTXKey00..01`.
@@ -390,6 +396,8 @@ pub struct ActivationTables {
     pub creatures: HashMap<u32, CreatureActivation>,
     /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]), by id.
     pub prompts: HashMap<u32, String>,
+    /// `Creature2.unitRaceId` (`unit + 0xd0`) by creature, without the 0s ([`crate::quest_target`]).
+    pub unit_races: HashMap<u32, u32>,
     /// `BindPoint.bindPointFactionEnum` by id.
     pub bind_point_factions: HashMap<u32, u32>,
     /// `MiniMapMarker.luaName` by id ([`crate::minimap_markers`]).
@@ -436,7 +444,8 @@ impl Units {
         }
         let mut ids: Vec<u32> = self.units.borrow().keys().copied().collect();
         ids.sort_unstable();
-        let built: HashMap<u32, u128> = ids.iter().map(|&id| (id, self.build_rows(id))).collect();
+        let wants = self.quest_wants();
+        let built: HashMap<u32, u128> = ids.iter().map(|&id| (id, self.build_rows(id, &wants))).collect();
         let before = std::mem::replace(&mut self.activations.borrow_mut().rows, built.clone());
         for id in ids {
             if before.get(&id).is_some_and(|&old| primary(old) != primary(built[&id])) {
@@ -533,53 +542,90 @@ impl Units {
         c.spells.iter().find(|&&(spell, preq)| spell != 0 && passes(preq)).map_or(0, |s| s.0)
     }
 
-    /// `FUN_140479560`: the rows on for `unit` (module docs).
-    fn build_rows(&self, unit: u32) -> u128 {
+    /// `FUN_14046c300`: the rows on for `unit`: `FUN_140479560`'s, less those that do not go with its state
+    /// ([`Self::settle_rows`]).
+    fn build_rows(&self, unit: u32, wants: &OpenObjectives) -> u128 {
+        let mask = self.offered_rows(unit, wants);
+        self.settle_rows(unit, mask)
+    }
+
+    /// `FUN_14047a060`: goes through the rows that are on, lowest first, and turns off those without flag `+0x05` on a
+    /// dead unit and those without flag `+0x06` on a hostile one, up to the first that stays, which stands for the unit.
+    /// In combat [`rows::BUSY`] takes its place.
+    fn settle_rows(&self, unit: u32, mut mask: u128) -> u128 {
+        let (Some(player), Some((dead, in_combat))) = (self.player(), self.get(unit).map(|u| (u.dead, u.in_combat))) else {
+            return mask;
+        };
+        let hostile = self.disposition(player, unit) < 1;
+        while mask != 0 {
+            let row = &ACTIVATION_TABLE[primary(mask) as usize];
+            if (!dead || row.flag(0x05)) && (!hostile || row.flag(0x06)) {
+                return if in_combat { mask | 1 << rows::BUSY } else { mask };
+            }
+            mask &= mask - 1;
+        }
+        0
+    }
+
+    /// `FUN_140479560`: the rows `unit` has something for (module docs).
+    fn offered_rows(&self, unit: u32, wants: &OpenObjectives) -> u128 {
         let Some(player) = self.player().filter(|&p| p != unit) else { return 0 };
-        let (kind, dead, in_combat, ui_flags, vendor, checklist, seated) = {
+        let (kind, dead, ui_flags, vendor, checklist, seated) = {
             let Some(u) = self.get(unit) else { return 0 };
             let taken = u.seats.iter().filter(|s| s.2 != 0).count() as u32;
-            (u.kind, u.dead, u.in_combat, u.ui_flags, u.vendor, u.checklist_index, taken)
+            (u.kind, u.dead, u.ui_flags, u.vendor, u.checklist_index, taken)
         };
-        let disposition = self.disposition(player, unit);
         let mut rows = BTreeSet::new();
         if kind == KIND_PLAYER {
-            return if dead && disposition == 2 { 1 << rows::RESURRECT } else { 0 };
+            return if dead && self.disposition(player, unit) == 2 { 1 << rows::RESURRECT } else { 0 };
         }
-        if self.is_tagged(unit) && !self.is_tagged_by_me(unit) {
-            return 0;
+        // The quests' marks stand whatever else holds the unit back.
+        let marks = match self.quest_mark(wants, unit) {
+            Some(true) => 1 << rows::QUEST_KILL,
+            Some(false) => 1 << rows::QUEST_TARGET,
+            None => 0,
+        };
+        if ui_flags & UI_FLAG_NO_ACTIVATION != 0 || (self.is_tagged(unit) && !self.is_tagged_by_me(unit)) {
+            return marks;
         }
         let c = self.creature_activation(unit);
         let anim_state = self.anim_state(&c);
-        let serves = !dead && disposition >= 1;
-        if serves {
-            self.service_rows(&c, &mut rows);
-            if let Some(preq) = vendor {
-                if preq == 0 || self.check_prerequisite(player, preq) != Some(false) {
-                    rows.insert(rows::VENDOR);
-                }
-            }
-            if kind == KIND_MAILBOX {
-                rows.insert(rows::MAIL);
-            }
-            if ui_flags & UI_FLAG_MANNEQUIN != 0 {
-                rows.insert(rows::MANNEQUIN);
-            }
-            self.quest_rows(unit, &mut rows);
-            if c.talks && c.flags & FLAG_NO_TALK == 0 {
-                rows.insert(rows::TALK_TO);
+        self.service_rows(&c, &mut rows);
+        if let Some(preq) = vendor {
+            if preq == 0 || self.check_prerequisite(player, preq) != Some(false) {
+                rows.insert(rows::VENDOR);
             }
         }
-        if anim_state == 2 && c.flags & FLAG_NO_TALK == 0 {
-            rows.insert(rows::INTERACT);
+        if kind == KIND_MAILBOX {
+            rows.insert(rows::MAIL);
         }
+        if ui_flags & UI_FLAG_MANNEQUIN != 0 {
+            rows.insert(rows::MANNEQUIN);
+        }
+        self.quest_rows(unit, &mut rows);
+        let event = self.event_marks(unit);
+        let by_quest = c.quest_anim.0 != 0 && c.anim_prerequisite == 0;
+        rows.extend(
+            [
+                (self.quest_talks_to(wants, unit) || event.talk, rows::TALK_TO),
+                (self.quest_delivers_to(wants, unit), rows::INTERACT),
+                (anim_state == 2 && (by_quest || c.flags & FLAG_NO_ACTIVATE == 0), rows::INTERACT),
+                (event.use_it, rows::PUBLIC_EVENT),
+                (event.kill, rows::PUBLIC_EVENT_KILL),
+                (event.target, rows::PUBLIC_EVENT_TARGET),
+            ]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, r)| *r),
+        );
         if c.instance_portal != 0 {
             rows.insert(rows::INSTANCE_PORTAL);
         }
-        if (c.datacube != 0 || c.datacube_volume != 0) && !self.datacube_found(&c, checklist) {
+        if (c.datacube != 0 || c.datacube_volume != 0) && !self.datacube_found(&c, checklist.max(0) as u32) {
             rows.insert(rows::DATACUBE);
         }
-        if c.datacube == 0 && c.datacube_volume == 0 && c.bind_point == 0 && self.passing_spell(&c) != 0 {
+        let by_spell = c.datacube == 0 && c.datacube_volume == 0 && c.bind_point == 0 && c.flags & FLAG_NO_ACTIVATE == 0;
+        if by_spell && self.passing_spell(&c) != 0 {
             rows.insert(rows::SPELL);
         }
         if c.harvest.is_some() || kind == KIND_HARVEST {
@@ -594,17 +640,11 @@ impl Units {
         if kind == KIND_LOCKBOX {
             rows.insert(rows::MTX_CHEST);
         }
-        if self.boardable(player, kind, &c, seated) && serves {
+        if !dead && self.boardable(player, kind, &c, seated) {
             rows.insert(rows::VEHICLE);
         }
-        let mut mask = rows.iter().fold(0u128, |m, r| m | 1 << r);
-        if self.gate_holds(unit, anim_state, mask) {
-            return 0;
-        }
-        if in_combat && kind == KIND_NON_PLAYER && mask != 0 {
-            mask |= 1 << rows::BUSY;
-        }
-        mask
+        let mask = rows.iter().fold(0u128, |m, r| m | 1 << r);
+        if self.gate_holds(unit, anim_state, mask) { marks } else { marks | mask }
     }
 
     /// The rows the creature row alone names: the services, the taxi and the bind point.

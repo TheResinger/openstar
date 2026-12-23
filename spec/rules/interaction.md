@@ -156,6 +156,28 @@ compare), unless `quiet`. `FUN_140478fd0` then loads the overhead icon: the crea
 and 62 use the second) by the player's path, `DAT_140c65970 + 8` (0 Soldier, 1 Settler, 2 Scientist, 3 Explorer:
 `FUN_1406586f0` names them by it).
 
+**Which row stands for the unit** (`FUN_14047a060`, at the end of each rebuild) `[code]`. It goes through the rows that
+are on, from row 0. On a dead unit (`unit + 0x250`) one without flag `+0x05` is turned off, and on a unit hostile to the
+player (`FUN_14045a950` below 1) one without flag `+0x06`. The first one that stays becomes `unit + 0x1908`, and those
+behind it stay on as they are; with none it is row 101. Then, if the unit is in combat (`+0x2ac`) or `+0x1e4` is set, row 0
+`Busy` is turned on and takes its place. So a dead or hostile NPC offers no quest, a hostile one can still be a
+`QuestKill`, and an NPC in combat offers nothing.
+
+The quests' own rows (13..23, 37, 39, 51..63, 95, 96) are in [quests.md](quests.md) §2.4. Which `QuestNew` or `QuestGiving`
+row a quest is (`FUN_1405a8d40`) `[code]`, for each quest the creature gives:
+
+- `Quest2.flags & 0x800`: row 12 `QuestInstant` when it can be taken, else nothing. `flags & 0x400`: nothing while it can be
+  taken but is not in the inactive list.
+- Accepted or Achieved: 62 for `type` 5, 60 for 3; in an episode other than the tasks' (1): 59 for a world story, 58 for
+  a zone story, else 57; else 52 with `flags & 0x20`, else 51, 53, 54, 55 or 56 by `questRepeatPeriodEnum` 0..4.
+- It can be taken (`FUN_140552550` with `0xffffdfff`): 17, 18, 15, 14, 13, 19, or 16, 20, 21, 22 or 23, in the same order.
+- Not yet: with the player at most 5 levels short of `preq_level` and nothing else missing, 93 for `type` 5, 91 in an
+  episode, else 92.
+
+For each quest the creature takes: 11 `QuestReward` when it is Achieved, or with `flags & 0x1` when it can be taken; else 61,
+63 for `type` 5, when it is Accepted. A quest with `subMissionPathType` below 4 sets the row's path flag `+0x0c`.
+Openstar has these rows but 12, 17, 62, 63, 91..93 and the path flag, and leaves out a giver's row for a quest it also takes.
+
 ### 1.1 Which `Creature2.activationFlags` bit is which row
 
 Read off the creatures that carry each bit (their names and descriptions in `Creature2.tbl`), not off
@@ -169,7 +191,7 @@ Read off the creatures that carry each bit (their names and descriptions in `Cre
 | `0x8` | 7 `HousingVendor` | `0x800000` | 81 `CityDirections` |
 | `0x10` | 42 `Trainer` | `0x1000000` | 88 `Fortune` |
 | `0x100` | 70 `GuildRegistrar` | `0x2000000` | 82 `CREDDExchange` |
-| `0x800` | none: neither 37 `TalkTo` nor 39 `Interact` | `0x4000000` | 84 `CommunityRegistrar` |
+| `0x800` | none: neither 50 `Spell` nor 39 `Interact` by `prerequisiteIdAnimState` `[code]` | `0x4000000` | 84 `CommunityRegistrar` |
 | `0x1000` | 69 `Dye` | `0x8000000` | 85 `ContractBoard` |
 | `0x2000` | 8 `HousingGuildBroker` | `0x10000000` | 67 `SharedRealmBank` |
 | `0x4000` | 9 `HousingUpkeep` | `0x20000000` | 86 `Barber` (**PROVISIONAL**) |
@@ -231,7 +253,7 @@ it becomes the target if it is not already, and on the press `FUN_14039d2c0` run
 | Handler | Rows | What it does |
 |---------|------|--------------|
 | service, `FUN_14039d5a0` | 8, 29, 30, 33, 40..43, 45..49, 65..73, 75, 76, 79..82, 84..88 | `FUN_1403a71f0(world, unitId, row, 1)` (§3.2) |
-| talk, `FUN_14039d5d0` | 11, 13..23, 37, 51..63 | `FUN_14047a140()`, then `FUN_1403a71f0(world, unitId, 0x25)`: every quest and gossip row opens as TalkTo |
+| talk, `FUN_14039d5d0` | 11, 13..23, 37, 51..63 | `FUN_14047a140()`, then `FUN_1403a71f0(world, unitId, 0x25)`: every quest and talk row opens as TalkTo |
 | spell, `FUN_14039d4a0` | 2, 3, 10, 12, 24, 25, 28, 31, 32, 34..36, 38, 39, 50, 74 | the activation spell from `FUN_14046c580`; with none, sends 0x00B3 `{unit id}`; else the unit becomes the target and `FUN_14039c430(world, spell)` sends 0x0097 ActivateTarget, a failure showing the cast error |
 | collect, `FUN_14039d640` | 26 | `FUN_14039d0f0`: `PendingLootInteract` (`U`) if the loot manager holds the unit back (`FUN_140396750`); else with no activation spell 0x014F LootRequest `{unit, unit, 0}`, with one the spell path above |
 | loot, `FUN_14039d620` | 64 | `FUN_14039cff0(unit, unitId)`, the 0x014F sender |
@@ -284,7 +306,8 @@ Seen on 2026-12-22 with Openstar headless in Northern Wilds (the trace log of th
 - A quest giver (creature 50668, row 16 `QuestNew`) opens in TopicChoice with its quest and a Goodbye. Choosing the
   quest and then its accept response sends 0x035B QuestAccept; 0x035C QuestState comes back and the unit's row
   becomes 57 `QuestGivingEpisode`.
-- A plain unit (creature 12537, row 37) has only the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
+- A plain unit (creature 12537, for which Openstar then had row 37 by its greeting; the client has none, §1) has only the
+  Goodbye, so the build closes the dialog (`FUN_1405546b0`,
   `0x0357-DialogStart.md`) and the closing 0x07EA `{0, 0x65}` goes out. No window shows; this is the client's rule,
   not a missing request.
 

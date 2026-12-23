@@ -3,7 +3,8 @@
 //!
 //! Kept here: the joined events by `PublicEvent.tbl` id, with their team, from 0x0112 PublicEventJoin
 //! (`FUN_1405f2ae0`), until 0x0113 PublicEventLeave removes one; 0x00D6 PublicEventEnd records its result
-//! (`event + 0x1d0`).
+//! (`event + 0x1d0`). Of their objectives the status, count and busy flag are kept, from 0x0112, 0x0132 and 0x0134, with
+//! the units 0x08BB and 0x08BC bind to them: [`crate::quest_target`] marks units by them.
 //!
 //! The zone's active events (`CPublicEventDataManager`, `DAT_140c65988 + 0xd0`) come from 0x0700
 //! ActivePublicEventState (`FUN_140496b10`): `active` adds the id and fires `PublicEventStart(event)`, else it is
@@ -25,15 +26,17 @@
 //! `PublicEventVoteEnded(nWinner)`) when that vote was the front one or the list was empty, not for a later vote or
 //! a vote not listed. `PublicEvent.GetActiveVote`, `CanVote` and `CastVote` read the front vote.
 //!
-//! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), objectives, stats, timers, and
+//! Not yet: the `PublicEvent` object's other methods (`FUN_140432c80` pushes it), the objectives' objects, stats, timers, and
 //! the events the client fires (`PublicEventStart`, `PublicEventLeave`, `PublicEventEnd`, ...).
 
 use std::collections::BTreeMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    ActivePublicEventState, PublicEventCastVote, PublicEventEnd, PublicEventJoin, PublicEventLeave, PublicEventVoteEnd,
-    PublicEventVoteStart, PublicEventVoteSync, PublicEventVoteTallied,
+    ActivePublicEventState, PublicEventCastVote, PublicEventEnd, PublicEventJoin, PublicEventLeave,
+    PublicEventObjectiveEntry, PublicEventObjectiveStateUpdate, PublicEventTeamChange, PublicEventTimerUpdate,
+    PublicEventUnitDelta, PublicEventUnitSnapshot, PublicEventVoteEnd, PublicEventVoteStart, PublicEventVoteSync,
+    PublicEventVoteTallied,
 };
 
 use crate::module::ApiModule;
@@ -47,6 +50,38 @@ pub struct PublicEventState {
     pub team: u32,
     /// `event + 0x1d0`: the `PublicEventParticipantRemoveReason` from 0x00D6, once it ended.
     pub result: Option<u32>,
+    /// `event + 0x1c`: its clock is stopped (0x0112, 0x0136), which keeps every objective busy.
+    pub paused: bool,
+    /// `event + 0x58`: its objectives by `PublicEventObjective.tbl` id, as far as the server told of them.
+    pub objectives: BTreeMap<u32, PublicEventObjective>,
+}
+
+/// An objective of a joined event.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PublicEventObjective {
+    /// `objective + 0x10`: `PublicEventStatus`, 1 active.
+    pub status: u32,
+    /// `objective + 0x18`: its count, a bit mask for the checklists.
+    pub count: u32,
+    /// `objective + 0x28`.
+    pub busy: bool,
+}
+
+/// What [`crate::quest_target`] reads of a `PublicEventObjective.tbl` row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PublicEventObjectiveRow {
+    /// `publicEventId` (`+0x04`).
+    pub event: u32,
+    /// `publicEventObjectiveFlags` (`+0x08`).
+    pub flags: u32,
+    /// `publicEventTeamId` (`+0x14`).
+    pub team: u32,
+    /// `publicEventObjectiveTypeEnum` (`+0x28`).
+    pub kind: u32,
+    /// `objectId` (`+0x30`).
+    pub object: u32,
+    /// `targetGroupIdRewardPane` (`+0x38`).
+    pub marked_group: u32,
 }
 
 /// What the public event objects read of the tables.
@@ -61,6 +96,10 @@ pub struct PublicEventTables {
     pub types: std::collections::HashMap<u32, u32>,
     /// `PublicEvent.tbl` `liveEventIdLifetime` (`row + 0x24`) by id, for the rows whose id is a `LiveEvent.tbl` row.
     pub live_events: std::collections::HashMap<u32, u32>,
+    /// `PublicEvent.tbl` `minPlayerLevel` (`row + 0x20`) by id.
+    pub min_levels: std::collections::HashMap<u32, u32>,
+    /// `PublicEventObjective.tbl` rows by id.
+    pub objectives: std::collections::HashMap<u32, PublicEventObjectiveRow>,
     /// `PublicEventVote.tbl` rows by id.
     pub votes: std::collections::HashMap<u32, VoteRow>,
 }
@@ -137,8 +176,70 @@ impl Units {
 
     /// 0x0112: joins (or rejoins) the event.
     pub(crate) fn public_event_join(&self, m: &PublicEventJoin) {
-        let state = PublicEventState { team: m.joined_team_id.into(), result: None };
+        let state = PublicEventState { team: m.joined_team_id.into(), paused: m.timer_paused, ..Default::default() };
         self.public_events.borrow_mut().insert(m.public_event_id.into(), state);
+        m.objectives.iter().for_each(|o| self.public_event_objective(o));
+    }
+
+    /// Changes a joined event's objective, by its row's event.
+    fn with_event_objective(&self, id: u16, change: impl FnOnce(&mut PublicEventObjective)) {
+        let id = u32::from(id);
+        let Some(row) = self.public_event_tables.objectives.get(&id) else { return };
+        if let Some(event) = self.public_events.borrow_mut().get_mut(&row.event) {
+            change(event.objectives.entry(id).or_default());
+        }
+    }
+
+    /// 0x0112's entries and 0x0132 (`FUN_1405f3520`): an objective as it is.
+    pub(crate) fn public_event_objective(&self, o: &PublicEventObjectiveEntry) {
+        self.with_event_objective(o.objective_id, |s| {
+            *s = PublicEventObjective { status: o.state.status, count: o.state.count, busy: o.is_busy };
+        });
+    }
+
+    /// 0x0134 (`FUN_1405f3680`): its status and count.
+    pub(crate) fn public_event_objective_state(&self, m: &PublicEventObjectiveStateUpdate) {
+        self.with_event_objective(m.objective_id, |s| (s.status, s.count) = (m.state.status, m.state.count));
+    }
+
+    /// 0x0136: the event's clock stops or goes on.
+    pub(crate) fn public_event_timer(&self, m: &PublicEventTimerUpdate) {
+        if let Some(e) = self.public_events.borrow_mut().get_mut(&u32::from(m.public_event_id)) {
+            e.paused = m.timer_paused;
+        }
+    }
+
+    /// 0x013A: the player's team in the event. **PROVISIONAL**: the client also resets the team's own objectives.
+    pub(crate) fn public_event_team(&self, m: &PublicEventTeamChange) {
+        if let Some(e) = self.public_events.borrow_mut().get_mut(&u32::from(m.public_event_id)) {
+            e.team = m.team_id.into();
+        }
+    }
+
+    /// 0x08BB (`FUN_14047e7e0`, `FUN_14047e920`): the events (0) and objectives (2) the unit is one of.
+    pub(crate) fn public_event_unit(&self, m: &PublicEventUnitSnapshot) {
+        self.update(m.unit_id, |u| {
+            for r in &m.refs {
+                match r.ref_type {
+                    0 => _ = u.events.insert(r.target_id),
+                    2 => _ = u.event_objectives.insert(r.target_id),
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    /// 0x08BC: one of those comes (0, 2) or goes (1, 3).
+    pub(crate) fn public_event_unit_delta(&self, m: &PublicEventUnitDelta) {
+        self.update(m.unit_id, |u| {
+            _ = match m.op {
+                0 => u.events.insert(m.target_id),
+                1 => u.events.remove(&m.target_id),
+                2 => u.event_objectives.insert(m.target_id),
+                3 => u.event_objectives.remove(&m.target_id),
+                _ => false,
+            };
+        });
     }
 
     /// 0x0113 (`vtable + 0xe0`, `FUN_1405f2e90`): leaves the event.

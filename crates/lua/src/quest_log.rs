@@ -227,6 +227,8 @@ pub struct QuestObjectiveRow {
     pub locations: [u32; 4],
     /// `maxTimeAllowedMS` (`+0x28`), 0 for one without a time limit.
     pub max_time: u32,
+    /// `targetGroupIdRewardPane` (`+0x30`): the `TargetGroup` whose units it marks whatever its type, 0 for none.
+    pub marked_group: u32,
     /// `questDirectionId` (`+0x34`): the way to it.
     pub direction: u32,
 }
@@ -314,6 +316,8 @@ pub struct QuestData {
     pub objective_texts: HashMap<u32, String>,
     /// `localizedTextIdShort` (`+0x2c`) the same way.
     pub objective_short_texts: HashMap<u32, String>,
+    /// `TargetGroup.tbl` rows by ID ([`crate::quest_target`]).
+    pub target_groups: HashMap<u32, crate::quest_target::TargetGroupRow>,
     /// `TargetGroup.tbl` `localizedTextIdDisplayString` (`+0x04`) as text by ID, without the empty ones.
     pub target_group_names: HashMap<u32, String>,
     /// `Episode.tbl` texts by ID.
@@ -805,7 +809,7 @@ impl Units {
 
     /// `FUN_1405517a0`: whether the objective's counter is a bit mask: types 10, 13, 14 and 18, and 27 and 28 whose
     /// `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` 1 or 2.
-    fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
+    pub(crate) fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
         match o.kind {
             10 | 13 | 14 | 18 => true,
             27 | 28 => matches!(self.path_data.soldier_activate.get(&o.data), Some(1 | 2)),

@@ -123,6 +123,7 @@ const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
+const PUBLIC_EVENT_OBJECTIVE: &str = "ClientData://DB/PublicEventObjective.tbl";
 const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const LIVE_EVENT_ITEM: &str = "ClientData://DB/LiveEventDisplayItem.tbl";
@@ -1950,8 +1951,8 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
         .unwrap_or_default();
     let flagged = |live: u32| live_flags.get(&live).is_some_and(|f| f & 8 != 0);
     let Some(t) = table(fs, PUBLIC_EVENT) else { return out };
-    let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum"];
-    let Some([id, live, loc, kind]) = columns(&t, PUBLIC_EVENT, names) else { return out };
+    let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum", "minPlayerLevel"];
+    let Some([id, live, loc, kind, level]) = columns(&t, PUBLIC_EVENT, names) else { return out };
     out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged(t.u32(r, live)))).collect();
     out.live_events = (0..t.row_count)
         .map(|r| (t.u32(r, id), t.u32(r, live)))
@@ -1960,6 +1961,18 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
     out.types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+    out.min_levels = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, level))).collect();
+    let Some(t) = table(fs, PUBLIC_EVENT_OBJECTIVE) else { return out };
+    let names = [
+        "ID", "publicEventId", "publicEventObjectiveFlags", "publicEventTeamId", "publicEventObjectiveTypeEnum", "objectId",
+        "targetGroupIdRewardPane",
+    ];
+    let Some(cols) = columns(&t, PUBLIC_EVENT_OBJECTIVE, names) else { return out };
+    for r in 0..t.row_count {
+        let [id, event, flags, team, kind, object, marked_group] = cols.map(|c| t.u32(r, c));
+        let row = openstar_lua::public_event::PublicEventObjectiveRow { event, flags, team, kind, object, marked_group };
+        out.objectives.insert(id, row);
+    }
     out
 }
 
@@ -2311,7 +2324,7 @@ fn activation_tables(
         "ID", "activationFlags", "localizedTextIdActivateSpellText", "trainerClassIdMask", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
-        "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
+        "instancePortalId", "unitRaceId", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
     let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
@@ -2325,8 +2338,8 @@ fn activation_tables(
     for r in 0..t.row_count {
         let [
             id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
-            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
-            greeting, archive_article, harvest, vehicle, affiliation,
+            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal,
+            unit_race, archive_article, harvest, vehicle, affiliation,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
@@ -2346,7 +2359,6 @@ fn activation_tables(
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
-            talks: gossip != 0 || greeting != 0,
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
@@ -2358,6 +2370,9 @@ fn activation_tables(
         };
         if row != CreatureActivation::default() {
             out.creatures.insert(id, row);
+        }
+        if unit_race != 0 {
+            out.unit_races.insert(id, unit_race);
         }
     }
     let used: std::collections::HashSet<u32> =
@@ -4000,7 +4015,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
         let indicators = ["00", "01", "02", "03"].map(|n| t.column_index(&format!("worldLocationsIdIndicator{n}")));
-        let ways = columns(&t, QUEST_OBJECTIVE, ["maxTimeAllowedMS", "questDirectionId"]);
+        let ways = columns(&t, QUEST_OBJECTIVE, ["maxTimeAllowedMS", "targetGroupIdRewardPane", "questDirectionId"]);
         if let Some([id, kind, flags, object, count]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data", "count"]) {
             for r in 0..t.row_count {
                 let row = QuestObjectiveRow {
@@ -4009,10 +4024,20 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     data: t.u32(r, object),
                     count: t.u32(r, count),
                     locations: indicators.map(|c| c.map_or(0, |c| t.u32(r, c))),
-                    max_time: ways.map_or(0, |[c, _]| t.u32(r, c)),
-                    direction: ways.map_or(0, |[_, c]| t.u32(r, c)),
+                    max_time: ways.map_or(0, |[c, _, _]| t.u32(r, c)),
+                    marked_group: ways.map_or(0, |[_, c, _]| t.u32(r, c)),
+                    direction: ways.map_or(0, |[_, _, c]| t.u32(r, c)),
                 };
                 data.objectives.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, TARGET_GROUP) {
+        let cols = ["ID", "type", "data0", "data1", "data2", "data3", "data4", "data5", "data6"];
+        if let Some([id, kind, data0, data1, data2, data3, data4, data5, data6]) = columns(&t, TARGET_GROUP, cols) {
+            for r in 0..t.row_count {
+                let list = [data0, data1, data2, data3, data4, data5, data6].map(|c| t.u32(r, c));
+                data.target_groups.insert(t.u32(r, id), openstar_lua::quest_target::TargetGroupRow { kind: t.u32(r, kind), data: list });
             }
         }
     }

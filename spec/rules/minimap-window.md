@@ -22,6 +22,7 @@ client_functions:
   - FUN_140770fc0
   - FUN_140770b60
   - FUN_1403e70d0
+  - FUN_14043edc0
   - FUN_1406c0540
   - FUN_1406c02d0
   - FUN_1406c0270
@@ -199,6 +200,18 @@ Both indicators leave out a place whose zone does not pass `FUN_14043edc0(world,
 player's zone `world + 0x7150`, the test `Unit:IsVisibleOnCurrentZoneMinimap` (`FUN_140661590`) makes of a unit's zone.
 Each new object is laid out at once (`FUN_140770fc0`).
 
+**The zone test** (`FUN_14043edc0(world, zone, other)`) `[code]`. The same zone passes; an `other` without a node in the zone
+tree does not. Else, with `k` the bit `WorldZone.flags & 8` of `other`, it goes up from `other` as long as the parent has the
+same `k`, to a zone `top`. `zone` must be `top` or below it (`FUN_1403c9450`) and be reached from `top` down through zones that
+all have the same `k` (a search in breadth). So a zone with flag 8 (620 of the 3,436 rows) and what lies under it are a map of
+their own. A location without a zone (`worldZoneId` 0) shows nowhere.
+
+**What marks a quest's targets.** The window draws no indicator of its own: its update calls none of the quest functions.
+The places come from `AddQuestIndicator`, whose `strIconEdge` is the arrow at the edge, and the units from their
+activation rows 95 to 98, which `Unit:GetMiniMapMarkers` names ([minimap-markers.md](minimap-markers.md) §1) and the
+addon shows on the map only (`bNeverShowOnEdge`) `[lua]`. A public event's places come from `AddObject` with
+`PublicEvent:GetLocations()` and `PublicEventObjective:GetMapRegions()`.
+
 `tInfo` `[data]` (the stock MiniMap addon): `strIcon`, `crObject`, `strIconEdge`, `crEdge`, and for quests
 `strIconAbove` and `strIconBelow`.
 
@@ -242,7 +255,6 @@ Which units the stock addon puts on it, and with which icon, is in [minimap-mark
   coordinates `DAT_140c4ae28` and `+ DAT_140c4adc8` are 0 and 1.
 - The vector at `+0x90` of the light block is the directional light's colour. The block holds the harmonics before it
   and the sun's own colour at `+0xa0`, as the frame's lighting does (`FUN_1407c4fc0`).
-- `FUN_14043edc0` tests that both zones have the same zone at the top of their `parentZoneId` chains.
 - `strIconAbove` and `strIconBelow` are the sprites at `+0xb8` and `+0xe8`, by their names; the other `tInfo` keys as on the
   zone map (`FUN_140770630` is not read). No option is known to set flag 0x40, so an object's radius does not show.
 - The angle of a direction is taken clockwise from up; its arguments are lost in the pseudocode.
@@ -255,7 +267,7 @@ Which units the stock addon puts on it, and with which icon, is in [minimap-mark
 
 ## Not read
 
-`FUN_14043edc0`, `FUN_140775350` (`GetObjectsAtPoint`), `FUN_140770630` (`tInfo`), `FUN_140774a40` (a new line's result),
+`FUN_140775350` (`GetObjectsAtPoint`), `FUN_140770630` (`tInfo`), `FUN_140774a40` (a new line's result),
 the natives at `0x1406c0b80` to `0x1406c0d30`, `0x1406c21a0`,
 `0x1406c2880` to `0x1406c29c0` and `0x1406c2ac0` to `0x1406c2cd0`; what vtable `+0x138` (`FUN_1406bf980`) tells the
 script; `DAT_140c4ad08`, `DAT_140c777d0`, `DAT_140c4ae28` and `DAT_140c4adc8`.

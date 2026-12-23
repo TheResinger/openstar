@@ -195,6 +195,11 @@ impl CreatureStats {
         self.archetypes.contains_key(&id).then(|| (id, self.archetype_icons.get(&id).map_or("", String::as_str)))
     }
 
+    /// The creature record's `creature2DifficultyId` (`+0x14`): 25 for a row with none, 0 without the row.
+    pub fn difficulty(&self, creature_id: u32) -> u32 {
+        self.creatures.get(&creature_id).map_or(0, |c| if c.difficulty == 0 { 25 } else { c.difficulty })
+    }
+
     /// `Unit:GetRank` of a creature (`FUN_14045ba60`), `None` without its `Creature2` row (the client then has no
     /// creature record and ranks the unit 1). The record (`CCreatureDef`, `FUN_1404852b0`) keeps the row's
     /// `creature2DifficultyId` at `+0x14`, or 25 when it is 0 (the `FUN_140482720` default). With a

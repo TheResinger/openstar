@@ -20,6 +20,8 @@ const ZOOM_STEP: f32 = 0.25;
 const LEVEL_FORMULA: u32 = 0x46e;
 /// `GameFormula` 1039 (`FUN_1406c1040`): the largest radius of a mission's place that is marked. 5 without the row.
 const PATH_RADIUS_FORMULA: u32 = 0x40f;
+/// `WorldZone.flags` 0x8: the zone's places do not show on the minimap of the zones around it, nor theirs on its own.
+const ZONE_FLAG_OWN_MAP: u32 = 0x8;
 /// The overlay types of the indicators (`GameLib.CodeEnumMapOverlayType`).
 const PATH_OBJECTIVE: i32 = 2;
 const QUEST_OBJECTIVE: i32 = 3;
@@ -48,10 +50,22 @@ impl Units {
     }
 
     /// `FUN_14043edc0(world, zone, other)`: whether what lies in `zone` shows on the minimap of the zone the player is in
-    /// (`world + 0x7150`). **PROVISIONAL**: not read; taken as both lying in the same zone at the top.
+    /// (`world + 0x7150`): from `zone` up the parents, as far as they have `WorldZone.flags` 0x8 as it has, the player's
+    /// zone must be the topmost of those or lie below it, with no zone of the other kind on the way. Nothing in a zone
+    /// without a row shows, but in the player's own.
     fn zone_on_minimap(&self, zone: u32) -> bool {
         let current = self.zone_state().current;
-        zone == 0 || current == 0 || self.top_zone(zone) == self.top_zone(current)
+        if zone == current {
+            return true;
+        }
+        let Some(kind) = self.world_zones.get(&zone).map(|r| r.flags & ZONE_FLAG_OWN_MAP) else { return false };
+        // The zones from `from` up that are of the same kind.
+        let same_kind = |from: u32| {
+            let row = |id: u32| self.world_zones.get(&id).filter(|r| r.flags & ZONE_FLAG_OWN_MAP == kind).map(|r| (id, r.parent));
+            std::iter::successors(row(from), move |&(_, parent)| row(parent)).take(self.world_zones.len()).map(|(id, _)| id)
+        };
+        let top = same_kind(zone).last();
+        same_kind(current).any(|z| Some(z) == top)
     }
 }
 
