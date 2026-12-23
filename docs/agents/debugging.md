@@ -100,7 +100,8 @@ The renderer can be checked without anyone looking at the screen:
   item, `2:1:<copper>` money (`Item.CodeEnumLootItemType`). Captures do not wait for the drops' models: give
   `OPENSTAR_CAPTURE_FRAME` 300 or so.
   `OPENSTAR_WORLD_HEALTH=<percent>` leaves the player of `OPENSTAR_WORLD_UNIT=1` that much of their health once the world is
-  in, 0 being dead, to capture the low health effects (from 40 down). The figure does not fall.
+  in, 0 being dead, to capture the low health effects (from 40 down) and the dead world. It takes 2 s and 1.7 more to
+  turn: give `OPENSTAR_CAPTURE_FRAME` 600 or so. The figure does not fall.
   `OPENSTAR_WORLD_SCREEN=<FullScreenEffect id>` starts that full screen effect (2 a blinded player's, 3 to 5 a snare's, a
   root's and a hold's; `crates/client/src/screen_fx.rs`).
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the

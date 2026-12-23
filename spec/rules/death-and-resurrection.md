@@ -151,6 +151,7 @@ sequenceDiagram
    - Emits local combat-log event kind `0x16` (`Death`), plays UI sound `0x121` (`289`), and marks action/ability state dirty (`world + 0x6f98 = 1`) `[code]`.
    - Closes open vendor, bank, mail, crafting, or quest-giver windows via `FUN_1403a71f0(world, 0, 0x65, 1)` `[code]`.
    - Runs `FUN_140640f60` to check whether the corpse is below terrain floor `[code]`.
+   - Two seconds later the world turns to `Sky\Death.sky`: one colour, deep blue ([phasing.md](phasing.md) §6.3) `[code][table]`. The low health effects end with the player's life ([full-screen-effects.md](full-screen-effects.md) §5), and the action bar's abilities are red ([action-bar-button.md](action-bar-button.md) §3.3).
 
 ### 2.2 Ghost / Corpse Camera & `20.0 m` Tether (`0x01B3.dead_camera_unit_id`, `GF[570]`) `[code][table]`
 

@@ -130,4 +130,4 @@ opacity is at least 1/255 are drawn from the head of the list:
 
 So the effects of low health and what they take from the colour are for the living alone: a dead player's health is 0,
 but neither shows (§3), and the parameter is left out besides. What a dead player sees is not a full screen effect. It
-is the sky `Sky\Death.sky`, which the client's own event 16 sets over the world ([phasing.md](phasing.md) §6).
+is the sky `Sky\Death.sky`, which the client's own event 16 sets over the world ([phasing.md](phasing.md) §6.3).

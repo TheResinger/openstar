@@ -594,6 +594,8 @@ pub struct PreparedSky {
     pub id: u32,
     /// The `.sky`'s path from `WorldSky.tbl`; `None` when the row is missing.
     pub path: Option<String>,
+    /// The sky itself, for its light.
+    pub sky: Option<Arc<openstar_vfs::sky::Sky>>,
     files: HashMap<String, Vec<u8>>,
     textures: DecodedTextures,
 }
@@ -603,6 +605,7 @@ impl PreparedSky {
         let path = backdrop::sky_path(&fs, id);
         let mut files = HashMap::new();
         let mut models = Vec::new();
+        let mut parsed = None;
         if let Some(bytes) = path.as_deref().and_then(|p| fs.read(p).ok()) {
             if let Ok(sky) = openstar_vfs::sky::Sky::parse(&bytes) {
                 for sm in &sky.models {
@@ -617,11 +620,12 @@ impl PreparedSky {
                         files.insert(qualified, b);
                     }
                 }
+                parsed = Some(Arc::new(sky));
             }
             files.insert(path.clone().unwrap_or_default(), bytes);
         }
         let textures = DecodedTextures::decode_all(fs, &models);
-        PreparedSky { id, path, files, textures }
+        PreparedSky { id, path, sky: parsed, files, textures }
     }
 
     /// A file by its qualified path, read ahead or from the archives.

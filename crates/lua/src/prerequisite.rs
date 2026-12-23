@@ -60,6 +60,9 @@ fn equality(comparison: u32, holds: bool) -> bool {
     }
 }
 
+/// The unit kind of a ghost.
+const KIND_GHOST: u32 = 23;
+
 impl Units {
     /// Sets `Prerequisite.tbl`.
     pub fn with_prerequisites(mut self, rows: Prerequisites) -> Units {
@@ -120,8 +123,13 @@ impl Units {
                 let pass = self.check(unit, asked, e.object, depth + 1)?;
                 Some(if e.comparison == 2 { !pass } else { pass })
             }
-            // The unit is in combat; no unit fails. **PROVISIONAL**: the check is not read. `PrerequisiteType.tbl` 28's
-            // error text is "You must be in combat", and `value` is taken as unread, as with the other == / != types.
+            // FUN_14049c800 (`+0x80`): whether the unit is dead (`+0x250`) or a ghost, as 0 or 1, is `value`.
+            // **PROVISIONAL**: its `+0x254`, which counts as dead too, is not read; no unit fails (the client reads it
+            // without asking).
+            12 => Some(self.get(unit).is_some_and(|u| {
+                equality(e.comparison, u32::from(u.dead || u.kind == KIND_GHOST) == e.value)
+            })),
+            // The unit is in combat (`+0x2ac`, `0x1404a3045`), `value` unread; no unit fails.
             28 => Some(self.get(unit).is_some_and(|u| equality(e.comparison, u.in_combat))),
             // FUN_14049fd50 (`+0x478`): the path manager's active path (`DAT_140c65970 + 0x08`), whatever the unit;
             // without a path manager no path is active.

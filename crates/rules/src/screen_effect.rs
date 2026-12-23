@@ -5,7 +5,8 @@
 //! This module is the list ([`ScreenEffects`]): what is in it and in which order (`FUN_1403eb430`, `FUN_1403eb690`),
 //! and each frame how strong each one is (`FUN_1403eb750`). What draws it is the client's.
 //!
-//! The two of low health are for the living: a dead player's world has a sky of its own instead.
+//! The two of low health are for the living: a dead player's world has a sky of its own instead
+//! ([`crate::client_event`]).
 
 use std::collections::HashMap;
 

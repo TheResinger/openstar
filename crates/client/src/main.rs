@@ -54,6 +54,7 @@ mod wall_clock;
 mod world;
 mod world_camera;
 mod world_input;
+mod world_sky;
 mod zone_sound;
 mod scancode;
 mod telegraph;

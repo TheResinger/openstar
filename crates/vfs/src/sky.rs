@@ -407,6 +407,46 @@ pub struct ModelLighting {
     pub post: PostProcess,
 }
 
+impl ModelLighting {
+    /// Two skies' light, `share` of it the `other`'s, as the client adds its skies up by their weights
+    /// (`FUN_1407c4fc0`).
+    pub fn blend(&self, other: &ModelLighting, share: f32) -> ModelLighting {
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        fn each<const N: usize>(a: [f32; N], b: [f32; N], mix: impl Fn(f32, f32) -> f32) -> [f32; N] {
+            std::array::from_fn(|i| mix(a[i], b[i]))
+        }
+        let sh = |a: &ShRgb, b: &ShRgb| std::array::from_fn(|i| each(a[i], b[i], mix));
+        let (a, b) = (&self.post, &other.post);
+        ModelLighting {
+            sh: sh(&self.sh, &other.sh),
+            dome_sh: sh(&self.dome_sh, &other.dome_sh),
+            // A sky without a sun leaves the other's where it is.
+            light_dir: match (self.light_colour, other.light_colour) {
+                ([0.0, 0.0, 0.0], _) => other.light_dir,
+                (_, [0.0, 0.0, 0.0]) => self.light_dir,
+                _ => {
+                    let d = each(self.light_dir, other.light_dir, mix);
+                    let length = d.iter().map(|c| c * c).sum::<f32>().sqrt();
+                    if length > 1e-4 { d.map(|c| c / length) } else { other.light_dir }
+                }
+            },
+            light_colour: each(self.light_colour, other.light_colour, mix),
+            sun_colour: each(self.sun_colour, other.sun_colour, mix),
+            post: PostProcess {
+                tint: each(a.tint, b.tint, mix),
+                pivot_scale: mix(a.pivot_scale, b.pivot_scale),
+                saturation: mix(a.saturation, b.saturation),
+                contrast: mix(a.contrast, b.contrast),
+                brightness: mix(a.brightness, b.brightness),
+                exponent: mix(a.exponent, b.exponent),
+                bloom_threshold: mix(a.bloom_threshold, b.bloom_threshold),
+                bloom_intensity: mix(a.bloom_intensity, b.bloom_intensity),
+                bloom_power: mix(a.bloom_power, b.bloom_power),
+            },
+        }
+    }
+}
+
 /// One sample of a sky's post-processing track (header 760, 24 floats per
 /// key): the block the client hands, unchanged, to its bloom chain
 /// (`FUN_140258740`) and to the final `WorldPS` grade (`FUN_140258cc0`).
@@ -484,6 +524,9 @@ pub fn sun_direction(elevation_deg: f32, azimuth_deg: f32) -> [f32; 3] {
 #[derive(Debug, Clone)]
 pub struct Sky {
     pub models: Vec<SkyModel>,
+    /// How fast one sky gives way to an overriding one while this one shows, in shares a second (header `0x10`,
+    /// `FUN_1407d2f00`). 0.6 in most.
+    pub blend_rate: f32,
     /// The four lighting blocks (0 models, 1 sky dome, 2 fog, 3 clouds).
     pub blocks: Vec<SkyLightBlock>,
     /// RGBA colour track at header 648: the
@@ -569,6 +612,8 @@ const MODEL_RECORD_SIZE: usize = 48;
 const MODEL_TRACK_OFFSET: usize = 24;
 /// Size of one track value: Direction (elev f32, azim f32, 8 reserved) + Tint rgba.
 const MODEL_VALUE_SIZE: usize = 32;
+/// Header offset of [`Sky::blend_rate`].
+const BLEND_RATE_OFFSET: usize = 0x10;
 /// Header offset of the post-processing track descriptor.
 const POST_DESCRIPTOR: usize = 760;
 /// Size of one post-processing record: 24 floats.
@@ -600,7 +645,8 @@ impl Sky {
         let sun = read_float_track(bytes, HEADER_SIZE, 672, 32)?;
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
         let (particulates, sets_particulates) = read_particulates(bytes)?;
-        Ok(Sky { models, blocks, light_colour, sun, post, particulates, sets_particulates })
+        let blend_rate = f32_at(bytes, BLEND_RATE_OFFSET)?;
+        Ok(Sky { models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates })
     }
 }
 
@@ -886,6 +932,23 @@ mod tests {
         }
         buf.extend(strings);
         buf
+    }
+
+    #[test]
+    fn one_skys_light_goes_over_to_anothers() {
+        let mut sky = sky_with_particulates(&[]);
+        sky[0x10..0x14].copy_from_slice(&0.6f32.to_le_bytes());
+        let sky = Sky::parse(&sky).unwrap();
+        assert_eq!(sky.blend_rate, 0.6);
+        let day = ModelLighting { light_colour: [2.0; 3], light_dir: [1.0, 0.0, 0.0], ..sky.model_lighting(0) };
+        let mut dead = ModelLighting { light_colour: [0.0; 3], light_dir: [0.0, 1.0, 0.0], ..day };
+        dead.sh[0] = [4.0; 3];
+        dead.post.saturation = 0.0;
+        assert_eq!((day.blend(&dead, 0.0), day.blend(&dead, 1.0).sh), (day, dead.sh));
+        let half = day.blend(&dead, 0.5);
+        assert_eq!((half.sh[0], half.post.saturation, half.light_colour), ([2.0; 3], 0.5, [1.0; 3]));
+        // The sun stays where it is as it goes out.
+        assert_eq!(half.light_dir, day.light_dir);
     }
 
     #[test]

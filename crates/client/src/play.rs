@@ -425,13 +425,12 @@ pub struct WorldSession {
     pub def: WorldDef,
     /// The world's map files as the minimap names them ([`WorldDef::map_stem`]).
     pub map_stem: Arc<str>,
-    fs: Arc<FileSystem>,
     streamer: Streamer,
     /// Tiles read but not yet in the scene: one goes in per frame once loading is over, each costing several
     /// milliseconds of uploads.
     tiles: VecDeque<world::LoadedTile>,
-    /// The sky being read and decoded on its own thread, by `WorldSky` id, until the scene takes it.
-    sky_job: Option<(u32, std::thread::JoinHandle<world::PreparedSky>)>,
+    /// The skies, and what is read of them.
+    skies: crate::world_sky::WorldSkies,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
     /// The props' collision meshes placed around the player.
@@ -761,9 +760,8 @@ impl WorldSession {
             spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
             view_distance,
             map_stem: def.map_stem().into(),
+            skies: crate::world_sky::WorldSkies::new(fs.clone(), def.id),
             def,
-            fs,
-            sky_job: None,
             tiles: VecDeque::new(),
             streamer,
             areas: HashMap::new(),
@@ -1447,7 +1445,7 @@ impl WorldSession {
                 let here = area::tile_at(self.position.x, self.position.z);
                 let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
                 let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
-                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies.unwrap_or_default());
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &self.skies.weather(skies.unwrap_or_default()));
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
@@ -1463,7 +1461,7 @@ impl WorldSession {
                 self.models.is_empty() && self.streamer.models_outstanding() == 0 && self.creature.is_none();
             let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
             // The first sky is shown before the loading screen goes.
-            let sky = self.sky_job.is_none();
+            let sky = !self.skies.reading();
             if self.server_ready && ground && sky && (props || timed_out) {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
@@ -1648,29 +1646,8 @@ impl WorldSession {
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
         });
-        // Read on a thread of its own, then shown; the old sky stays until then.
-        let shown = gfx.scene_mut().and_then(|s| s.world_sky());
-        if let Some(sky) = sky.filter(|&s| shown != Some(s) && self.sky_job.as_ref().is_none_or(|(id, _)| *id != s)) {
-            let fs = self.fs.clone();
-            let job = std::thread::Builder::new().name("world-sky".into()).spawn(move || world::PreparedSky::load(fs, sky));
-            match job {
-                // A job for another sky still running is left to finish on its own.
-                Ok(job) => self.sky_job = Some((sky, job)),
-                Err(e) => log::warn!("world: sky thread: {e}"),
-            }
-        }
-        if self.sky_job.as_ref().is_some_and(|(_, job)| job.is_finished()) {
-            let (id, job) = self.sky_job.take().unwrap();
-            match job.join() {
-                Ok(prepared) => {
-                    if let Some(scene) = gfx.scene_mut() {
-                        let _s = crate::frame_profile::span("stream: sky");
-                        log::debug!("world: sky {id} at {:?}", self.position);
-                        scene.world_set_sky(&prepared);
-                    }
-                }
-                Err(_) => log::warn!("world: reading sky {id} panicked"),
-            }
+        if let Some(scene) = gfx.scene_mut() {
+            self.skies.tick(self.frame_dt, scene, sky, units);
         }
     }
 

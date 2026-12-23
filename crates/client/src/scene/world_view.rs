@@ -89,6 +89,8 @@ pub(super) struct WorldView {
     /// The sky shown, each of `sky`'s meshes' model in it (`None` for the dome), and the time of day it was last
     /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
     sky_data: Option<Sky>,
+    /// A second sky and its share of the light, going over the first's ([`Scene::world_blend_sky`]).
+    sky_other: Option<(Arc<Sky>, f32)>,
     sky_models: Vec<Option<usize>>,
     sky_time: u32,
     light: ModelLighting,
@@ -472,6 +474,7 @@ impl Scene {
             placements: None,
             prop_list: Vec::new(),
             sky_id: None,
+            sky_other: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
             sky_data: None,
@@ -1281,6 +1284,7 @@ impl Scene {
                 }
                 w.sky_data = Some(data);
                 w.light = light;
+                w.relight();
                 log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
             }
             Err(e) => {
@@ -1302,11 +1306,20 @@ impl Scene {
         }
         w.sky_time = seconds;
         let Some(sky) = &w.sky_data else { return };
-        w.light = sky.model_lighting(seconds);
         for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
             if let Some(model) = model.and_then(|m| sky.models.get(m)) {
                 (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
             }
+        }
+        w.relight();
+    }
+
+    /// Light the world by another sky for its share as well, `None` for the shown one's light alone.
+    pub fn world_blend_sky(&mut self, other: Option<(&Arc<Sky>, f32)>) {
+        let Some(w) = &mut self.world else { return };
+        if other.is_some() || w.sky_other.is_some() {
+            w.sky_other = other.map(|(sky, share)| (sky.clone(), share));
+            w.relight();
         }
     }
 
@@ -1718,6 +1731,16 @@ impl WorldView {
                 write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
             }
         }
+    }
+
+    /// The light of the skies at the time of day.
+    fn relight(&mut self) {
+        let Some(sky) = &self.sky_data else { return };
+        let own = sky.model_lighting(self.sky_time);
+        self.light = match &self.sky_other {
+            Some((other, share)) => own.blend(&other.model_lighting(self.sky_time), *share),
+            None => own,
+        };
     }
 
     pub(super) fn post_process(&self) -> PostProcess {
