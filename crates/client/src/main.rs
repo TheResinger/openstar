@@ -934,9 +934,13 @@ impl ApplicationHandler for App {
             .as_ref()
             .map(|h| h.events.try_iter().collect())
             .unwrap_or_default();
-        for ev in events {
-            self.on_net_event(ev);
+        if !events.is_empty() {
+            let _t = frame_profile::span("net events");
+            for ev in events {
+                self.on_net_event(ev);
+            }
         }
+        let input_span = (!matches!(event, WindowEvent::RedrawRequested)).then(|| frame_profile::span("input events"));
 
         // The world or the WildStar UI takes input first; egui only hosts
         // debug overlays.
@@ -988,11 +992,13 @@ impl ApplicationHandler for App {
             }
         }
 
+        drop(input_span);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
                 // `video.framerateMax`.
                 if let Some(video) = self.video.as_mut() {
+                    let _t = frame_profile::span("frame cap wait");
                     video.limit_frame();
                 }
                 self.draw_frame(event_loop)
