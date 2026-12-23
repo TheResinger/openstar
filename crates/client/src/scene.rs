@@ -29,7 +29,7 @@ use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
-use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
+use openstar_vfs::sky::{ColorLut, ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -58,7 +58,7 @@ pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
-pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
+pub use world_view::{terrain_vertices, EffectMeshDraw, OtherSky, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
 /// The scene's shader, its fog included (`scene/fog.rs`).
@@ -1896,6 +1896,11 @@ impl Scene {
         }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
+    }
+
+    /// The colour correction of the world's skies; `None` for a scene whose skies have none, as the PreGame ones'.
+    pub fn color_lut(&self) -> Option<&Arc<ColorLut>> {
+        self.world.as_ref()?.color_lut()
     }
 
     /// Whether `settings` differ from the texture sampler's, so that

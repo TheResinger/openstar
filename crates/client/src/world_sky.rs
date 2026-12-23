@@ -1,7 +1,8 @@
 //! Which sky the world is under: the one of the cell the player stands in, or one that a client event sets over it
 //! ([`openstar_rules::client_event`], `spec/rules/phasing.md` §6), as `Sky\Death.sky` over the dead. The other sky comes
-//! in and goes at the rate the skies' files give (`spec/rules/weather.md` §4), the world's light, its grade, its fog
-//! and the dome's colour going from one's to the other's. The skies are read on threads of their own.
+//! in and goes at the rate the skies' files give (`spec/rules/weather.md` §4), the world's light, its grade and
+//! colour correction, its fog and the dome's colour going from one's to the other's. The skies are read on threads of
+//! their own.
 //!
 //! **PROVISIONAL**: only one sky's models are drawn, those of the one with the larger share, where the client fades
 //! both. The neighbouring cells' skies do not blend at all yet.
@@ -18,7 +19,7 @@ use openstar_tables::format::Tbl;
 use openstar_vfs::sky::Sky;
 use openstar_vfs::FileSystem;
 
-use crate::scene::Scene;
+use crate::scene::{OtherSky, Scene};
 use crate::world::PreparedSky;
 
 const EVENTS: &str = "ClientData://DB/ClientEvent.tbl";
@@ -118,13 +119,17 @@ impl WorldSkies {
         }
         // Read what is to show, then what will.
         let shown = scene.world_sky();
-        let next = [due, wanted, cell.filter(|_| self.over.id != 0 && wanted.is_none())];
+        let next = [due, wanted, cell.filter(|_| self.over.id != 0)];
         if let Some(id) = next.into_iter().flatten().find(|&id| shown != Some(id)) {
             self.read(id);
         }
-        let share = if shown == Some(self.over.id) { 1.0 - self.over.share } else { self.over.share };
-        let other = if shown == Some(self.over.id) { cell } else { Some(self.over.id) };
-        scene.world_blend_sky(other.and_then(|id| self.skies.get(&id)).filter(|_| share > 0.0).map(|s| (s, share)));
+        let under = shown == Some(self.over.id);
+        let share = if under { 1.0 - self.over.share } else { self.over.share };
+        let other = if under { cell } else { Some(self.over.id) };
+        // The place's colour correction stays under a sky without one, so its sky is told even when nothing else is
+        // left of it.
+        let other = other.and_then(|id| self.skies.get(&id)).filter(|_| share > 0.0 || under);
+        scene.world_blend_sky(other.map(|s| OtherSky { sky: s.clone(), share, over: !under }));
         let over = self.over.id;
         self.skies.retain(|id, _| [Some(over), wanted, cell, shown].contains(&Some(*id)));
     }

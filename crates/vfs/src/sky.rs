@@ -17,7 +17,10 @@
 
 use std::convert::TryInto;
 
+pub mod color_lut;
 pub mod fog;
+
+pub use color_lut::{ColorLut, COLOR_LUT_SIZE};
 
 /// One sampled value from a [`SkyModel`]'s time-of-day track: where the model
 /// sits on the sky dome (a direction) and the colour it is tinted.
@@ -456,7 +459,8 @@ impl ModelLighting {
 /// Verified with Frida on the login screen: the live block equals
 /// `Planets_Character_Login.sky`'s key byte for byte. The field roles come
 /// from how those two functions place the floats in the shader constants.
-/// Floats 4, 5, 10–14 and 18–23 are not used by either pass (**PROVISIONAL**:
+/// Floats 4, 5 and 10–14 are not even blended between the skies
+/// (`FUN_1407c53a1`). 18–23 are not used by either pass (**PROVISIONAL**:
 /// the exe also names `LuminanceMin`, `StarBright`, `StarAttenuation`,
 /// `StarAdd`, `Decay`, `Weight` and `Exposure` near `BloomBright`, `BloomAdd`
 /// and `BloomExp`, which may be some of them).
@@ -485,8 +489,7 @@ pub struct PostProcess {
 }
 
 impl PostProcess {
-    /// No bloom and an identity grade, for a scene without a sky track.
-    /// **PROVISIONAL**: what the client does with an empty track is not traced.
+    /// No bloom and an identity grade, for a scene without a sky.
     pub const NEUTRAL: PostProcess = PostProcess {
         tint: [0.5; 3],
         pivot_scale: 1.0,
@@ -496,6 +499,21 @@ impl PostProcess {
         exponent: 1.0,
         bloom_threshold: 0.0,
         bloom_intensity: 0.0,
+        bloom_power: 1.0,
+    };
+
+    /// What a sky without the track has (`0x1407d3b51..0x1407d3cc0`, and `0x1407c7e0e..0x1407c8016` for the weight left
+    /// without one): the values of variables that no name sets, and `ppp.gamma` for the exponent. 40 of the 1290
+    /// skies, tests for the most part. **PROVISIONAL**: the exponent is that variable's default here, whatever it is.
+    pub const UNSET: PostProcess = PostProcess {
+        tint: [1.0; 3],
+        pivot_scale: 1.0,
+        saturation: 1.0,
+        contrast: 1.0,
+        brightness: 1.0,
+        exponent: 1.0,
+        bloom_threshold: 1.3,
+        bloom_intensity: 1.0,
         bloom_power: 1.0,
     };
 
@@ -549,6 +567,10 @@ pub struct Sky {
     pub sets_particulates: bool,
     /// The fog's tracks ([`Sky::fog`] samples them).
     pub fog: fog::FogTracks,
+    /// The archive path of the sky's colour correction (header `0x4b0`), empty in most.
+    pub color_lut_path: String,
+    /// The cube it names, once [`Sky::read_color_lut`] has read it.
+    pub color_lut: Option<ColorLut>,
 }
 
 /// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
@@ -588,7 +610,7 @@ impl Sky {
             .sample(time)
             .filter(|v| v.len() >= POST_VALUE_SIZE / 4)
             .map(|v| PostProcess::from_record(&v))
-            .unwrap_or(PostProcess::NEUTRAL);
+            .unwrap_or(PostProcess::UNSET);
         ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour, post }
     }
 }
@@ -627,6 +649,9 @@ const POST_VALUE_SIZE: usize = 96;
 const PARTICULATES_DESCRIPTOR: usize = 0x340;
 /// Size of one entry of it: a string's length in UTF-16 units with its terminator, and its offset (u64 each).
 const PARTICULATE_ENTRY_SIZE: usize = 16;
+/// Header offset of the colour correction's path (`FUN_1407d5eb0`, `0x1407d2e70`): its length and its offset from the
+/// header's end.
+const COLOR_LUT_DESCRIPTOR: usize = 0x4b0;
 
 impl Sky {
     /// Parse the model list from a `.sky` file's bytes.
@@ -652,7 +677,23 @@ impl Sky {
         let (particulates, sets_particulates) = read_particulates(bytes)?;
         let fog = fog::FogTracks::read(bytes)?;
         let blend_rate = f32_at(bytes, BLEND_RATE_OFFSET)?;
-        Ok(Sky { models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog })
+        let color_lut_path = read_utf16(bytes, HEADER_SIZE, COLOR_LUT_DESCRIPTOR)?;
+        Ok(Sky {
+            models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, color_lut_path,
+            color_lut: None,
+        })
+    }
+
+    /// Read the colour correction the sky names, if it names one, with `read` giving a file by its archive path.
+    pub fn read_color_lut<E: std::fmt::Display>(&mut self, read: impl FnOnce(&str) -> std::result::Result<Vec<u8>, E>) {
+        if self.color_lut_path.is_empty() {
+            return;
+        }
+        let lut = read(&self.color_lut_path).map_err(|e| e.to_string());
+        match lut.and_then(|b| ColorLut::from_tex(&b).map_err(|e| e.to_string())) {
+            Ok(lut) => self.color_lut = Some(lut),
+            Err(e) => log::warn!("sky colour correction {}: {e}", self.color_lut_path),
+        }
     }
 }
 
@@ -1019,14 +1060,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_sky_names_its_colour_correction() {
+        let mut buf = sky_with_particulates(&[]);
+        assert_eq!(Sky::parse(&buf).unwrap().color_lut_path, "");
+        let path: Vec<u16> = r"Art\Sky\Lut\A.tex".encode_utf16().chain([0]).collect();
+        buf[0x4b0..0x4b8].copy_from_slice(&(path.len() as u64).to_le_bytes());
+        buf[0x4b8..0x4c0].copy_from_slice(&8u64.to_le_bytes());
+        buf.extend(path.iter().flat_map(|u| u.to_le_bytes()));
+        let mut sky = Sky::parse(&buf).unwrap();
+        assert_eq!(sky.color_lut_path, r"Art\Sky\Lut\A.tex");
+        sky.read_color_lut(|_| Err::<Vec<u8>, _>("not there"));
+        assert_eq!(sky.color_lut, None);
+    }
+
     /// The post track's fields land where `FUN_140258740`/`FUN_140258cc0`
-    /// read them, using the login sky's record; no track is neutral.
+    /// read them, using the login sky's record; without a track they are the client's own.
     #[test]
     fn post_process_track_reads_bloom_and_grade() {
         let mut buf = vec![0u8; HEADER_SIZE + 16 + POST_VALUE_SIZE];
         buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
         buf[4..8].copy_from_slice(&VERSION.to_le_bytes());
-        assert_eq!(Sky::parse(&buf).unwrap().model_lighting(0).post, PostProcess::NEUTRAL);
+        assert_eq!(Sky::parse(&buf).unwrap().model_lighting(0).post, PostProcess::UNSET);
         let d = POST_DESCRIPTOR;
         buf[d..d + 4].copy_from_slice(&1u32.to_le_bytes());
         buf[d + 8..d + 16].copy_from_slice(&0u64.to_le_bytes());

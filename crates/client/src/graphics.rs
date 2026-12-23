@@ -12,6 +12,10 @@
 //!   each direction into. We work them out at each pixel, so it has nothing to change.
 //! - `ppp.gamma` (0.01..2, default 1): the gamma `WorldPS` raises the graded frame to. `FUN_140258cc0` copies the
 //!   variable's value (`DAT_140c40120`) into the first constant of the grade ([`crate::post`]).
+//! - `ppp.cc` (default on): `WorldPS` #1, the grade looked up in the skies' colour correction (`FUN_140258cc0` picks
+//!   the shader by `DAT_140c400e0`).
+//! - `fxaa.enable` (default on) and `fxaa.preset` (0..5, default 3): the smoothing of the graded frame's edges and
+//!   which of `FxaaPS.sho`'s variants does it (`FUN_14025a590`; `spec/rules/post-process.md` §5).
 //! - `lod.textureFilter` (0..2, default 2): the Options page's Texture Filtering list sets 0 for Bilinear, 1 for
 //!   Trilinear and 2 for Anisotropic (`OnTextureFilteringRadio`, labels `CRB_Bilinear` / `CRB_Trilinear` /
 //!   `CRB_Anisotropic`). The client passes it in the same LOD settings (`FUN_14043ddb0`, slot 7). **PROVISIONAL**:
@@ -20,23 +24,24 @@
 //!   largest anisotropy, at most 16.
 //! - `lod.texLodBias` (-10..10, default 0): **PROVISIONAL**: taken as the samplers' mip level bias.
 //! - `lod.renderTargetScale` (0.25..1, default 1): the Options page's Render Scale list sets 1, 0.75 or 0.5.
-//!   **PROVISIONAL**: taken as the scale of the 3D scene's target against the window, which the post chain then
+//!   **PROVISIONAL**: taken as the scale of the 3D scene's target against the window, which the post chain at last
 //!   stretches over the frame; the UI is drawn at full size.
 //! - `draw.shadows` (default on) and `lod.shadowMapSize` (1024..4096, default 2048): the land renderer's flag 0x20000
 //!   and the shadow map's side in texels (`FUN_14043ddb0`, slots 0 and 12). The map covers an area in proportion to
 //!   its side, so the size is how far the shadows go rather than how sharp they are ([`crate::shadow`]). The client
 //!   lowers the size only while virtual memory runs short.
-//!
-//! `ppp.cc` turns on `WorldPS` #1, the grade with the sky's 3D colour LUT (`FUN_140258cc0` picks the shader by
-//! `DAT_140c400e0`, the variable's value); we do not apply the LUT, so it changes nothing yet.
 
 use openstar_lua::{CVar, ConsoleVariables};
 
+use crate::post::PostOptions;
 use crate::shadow::ShadowSettings;
 
 pub const VIEW_DISTANCE: &str = "lod.viewDistance";
 pub const FAR_FOG_DISTANCE: &str = "lod.farFogDistance";
 pub const GAMMA: &str = "ppp.gamma";
+pub const COLOR_CORRECTION: &str = "ppp.cc";
+pub const FXAA: &str = "fxaa.enable";
+pub const FXAA_PRESET: &str = "fxaa.preset";
 pub const TEXTURE_FILTER: &str = "lod.textureFilter";
 pub const TEX_LOD_BIAS: &str = "lod.texLodBias";
 pub const RENDER_TARGET_SCALE: &str = "lod.renderTargetScale";
@@ -62,7 +67,7 @@ pub struct SamplerSettings {
 pub struct GraphicsSettings {
     pub view_distance: f32,
     pub far_fog_distance: f32,
-    pub gamma: f32,
+    pub post: PostOptions,
     pub sampler: SamplerSettings,
     pub render_scale: f32,
     pub shadows: ShadowSettings,
@@ -74,7 +79,7 @@ impl Default for GraphicsSettings {
         GraphicsSettings {
             view_distance: crate::world::LOAD_RADIUS,
             far_fog_distance: crate::world::FAR_RADIUS,
-            gamma: 1.0,
+            post: PostOptions { gamma: 1.0, color_correction: true, fxaa: Some(3) },
             sampler: SamplerSettings { filter: TextureFilter::Anisotropic, lod_bias: 0.0 },
             render_scale: 1.0,
             shadows: ShadowSettings::default(),
@@ -87,7 +92,7 @@ impl GraphicsSettings {
     pub fn affected_by(name: &str) -> bool {
         [
             VIEW_DISTANCE, FAR_FOG_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, RENDER_TARGET_SCALE, SHADOWS,
-            SHADOW_MAP_SIZE,
+            SHADOW_MAP_SIZE, COLOR_CORRECTION, FXAA, FXAA_PRESET,
         ]
             .iter()
             .any(|n| n.eq_ignore_ascii_case(name))
@@ -101,6 +106,10 @@ impl GraphicsSettings {
             Some(CVar::Number(n)) => *n as f32,
             _ => default,
         };
+        let on = |name: &str, default: bool| match cvars.value(name) {
+            Some(CVar::Bool(on)) => *on,
+            _ => default,
+        };
         let filter = match cvars.value(TEXTURE_FILTER) {
             Some(CVar::Number(n)) if *n < 0.5 => TextureFilter::Bilinear,
             Some(CVar::Number(n)) if *n < 1.5 => TextureFilter::Trilinear,
@@ -109,14 +118,15 @@ impl GraphicsSettings {
         GraphicsSettings {
             view_distance: num(VIEW_DISTANCE, d.view_distance),
             far_fog_distance: num(FAR_FOG_DISTANCE, d.far_fog_distance),
-            gamma: num(GAMMA, d.gamma),
+            post: PostOptions {
+                gamma: num(GAMMA, d.post.gamma),
+                color_correction: on(COLOR_CORRECTION, d.post.color_correction),
+                fxaa: on(FXAA, d.post.fxaa.is_some()).then(|| num(FXAA_PRESET, 3.0) as u32),
+            },
             sampler: SamplerSettings { filter, lod_bias: num(TEX_LOD_BIAS, d.sampler.lod_bias) },
             render_scale: num(RENDER_TARGET_SCALE, d.render_scale),
             shadows: ShadowSettings {
-                on: match cvars.value(SHADOWS) {
-                    Some(CVar::Bool(on)) => *on,
-                    _ => d.shadows.on,
-                },
+                on: on(SHADOWS, d.shadows.on),
                 map_size: num(SHADOW_MAP_SIZE, d.shadows.map_size as f32) as u32,
             },
         }
@@ -136,6 +146,8 @@ mod tests {
             c.set(VIEW_DISTANCE, CVar::Number(920.0));
             c.set(FAR_FOG_DISTANCE, CVar::Number(2000.0));
             c.set(GAMMA, CVar::Number(1.4));
+            c.set(COLOR_CORRECTION, CVar::Bool(false));
+            c.set(FXAA_PRESET, CVar::Number(5.0));
             c.set(TEXTURE_FILTER, CVar::Number(1.0));
             c.set(RENDER_TARGET_SCALE, CVar::Number(0.5));
             c.set(SHADOWS, CVar::Bool(false));
@@ -143,13 +155,15 @@ mod tests {
         }
         let g = GraphicsSettings::read(&cvars);
         assert_eq!((g.view_distance, g.far_fog_distance), (920.0, 2000.0));
-        assert!((g.gamma - 1.4).abs() < 1e-6);
+        assert_eq!(g.post, PostOptions { gamma: 1.4, color_correction: false, fxaa: Some(5) });
+        cvars.borrow_mut().set(FXAA, CVar::Bool(false));
+        assert_eq!(GraphicsSettings::read(&cvars).post.fxaa, None);
         assert_eq!(g.sampler.filter, TextureFilter::Trilinear);
         assert_eq!(g.render_scale, 0.5);
         assert_eq!(g.shadows, ShadowSettings { on: false, map_size: 4096 });
         cvars.borrow_mut().set(TEXTURE_FILTER, CVar::Number(0.0));
         assert_eq!(GraphicsSettings::read(&cvars).sampler.filter, TextureFilter::Bilinear);
-        assert!(GraphicsSettings::affected_by("LOD.viewDistance"));
+        assert!(GraphicsSettings::affected_by("LOD.viewDistance") && GraphicsSettings::affected_by("fxaa.enable"));
         assert!(!GraphicsSettings::affected_by("camera.fovY"));
     }
 }

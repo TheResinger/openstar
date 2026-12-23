@@ -796,12 +796,14 @@ the view distance. We work it out in the shaders as each pixel is shaded:
   the sky's meshes.
 - The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
-### Post chain: bloom and colour grade
+### Post chain: bloom, colour grade and smoothing
+
+`spec/rules/post-process.md` has the order of the whole chain, the colour correction, FXAA and the options.
 
 Traced 2026-12-11 (`FUN_140262400` → `FUN_140258740` bloom, `FUN_140258cc0`
 grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
 +0x8c0 `BrightPassPS`, +0x8c8 `GaussianBlurPS`, +0x8d0 `AccPS`, +0x8d8
-`WorldPS`). Implemented in `post.rs` / `post.wgsl`.
+`WorldPS`, +0x8e8 `FxaaPS`). Implemented in `post.rs` / `post.wgsl` / `fxaa.wgsl`.
 
 - **Source of the values (verified).** One 24-float record, the sky's
   post-processing track (header +760, descriptor count/keys/values like the
@@ -835,8 +837,12 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
   - `x = x^gamma`; gamma is the user setting `ppp.gamma` (`DAT_140c40120`, the slot at
     `min(DAT_140c40110, current layer)`), 1 by default, applied from `graphics.rs`
   - Variant #1 looks `x·15/16 + 1/32` up in a 3D LUT (texture at the block's
-    +0x60) before the gamma. It is enabled by the setting `ppp.cc`
-    (`DAT_140c400e0`), on by default, but **not implemented**.
+    +0x60) before the gamma, with the setting `ppp.cc` (`DAT_140c400e0`), on by
+    default. The texture is the sum of the cubes the skies name (79 of 1290 do):
+    `sky/color_lut.rs`, put together in `WorldView::relight`.
+- **Smoothing** (`FxaaPS`, `FUN_14025a590`): over the graded frame, with
+  `fxaa.enable`; `fxaa.preset` picks one of six sets of constants. The graded
+  and smoothed frames have the scene target's size, and a copy stretches them.
 - **Effect (Frida, verified).** Each part was turned off in the real client
   (bloom intensity 0; grade values forced to 1) for login screenshots.
   - With the bloom off, the ocean's upper left drops from about (107,149,113)
@@ -846,7 +852,9 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
   - With both off, the real ocean matches our pre-post render. The ocean's
     missing brightness and haze were the bloom, not the light pass.
 - **PROVISIONAL** in our port:
-  - Target formats: the scene is RGBA16F, the bloom targets RGBA8.
+  - Our scene target is RGBA16F, where the client's is 8-bit
+    (`0x1402548bd`, format 0 of `0x140ae8120`) and cuts colours off at 1
+    before the bloom and the grade.
   - The Gaussian tap function `FUN_1408fc7f0` is taken to be `exp(−x²/2σ²)`.
   - The minimum target size (`DAT_140c77768`) is taken to be 1.
   - The block's floats 4, 5, 10–14 and 18–23 are unused by these passes. The

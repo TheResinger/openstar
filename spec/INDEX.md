@@ -91,6 +91,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/ui-events.md`](rules/ui-events.md) | Apollo events the client fires for units, items, money, death and loot | `derived` | 156 | 46 |  | `0x0061`, `0x00AD`, `0x00B2`, `0x00BA`, `0x00BC`, `0x00BD` ... |
 | [`rules/unit-highlight.md`](rules/unit-highlight.md) | The unit under the mouse: the selection model, the outline switch and the models' highlight colours | `partial` | 102 | 17 |  |  |
 | [`rules/fog.md`](rules/fog.md) | The world's fog, and the land past the view distance | `derived` | 173 | 4 | WorldWaterFog.tbl |  |
+| [`rules/post-process.md`](rules/post-process.md) | Post Processing (bloom, grade, colour correction, gamma, FXAA) | `derived` | 166 | 15 |  |  |
 | [`rules/weather.md`](rules/weather.md) | Weather: the sky files' particulate models | `derived` | 49 | 3 |  |  |
 | [`rules/window-fade.md`](rules/window-fade.md) | Window Opacity Fades and the Auto-Fade Styles | `derived` | 102 | 15 |  |  |
 | [`rules/word-filter.md`](rules/word-filter.md) | Word Filter and the Chat Profanity Filter | `derived` | 99 | 10 | WordFilter.tbl |  |

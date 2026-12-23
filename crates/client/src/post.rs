@@ -17,7 +17,12 @@
 //!
 //! `WorldPS` (`FUN_140258cc0`) then writes the frame:
 //! `scene^exponent + bloom` → saturation → contrast → brightness → gamma.
-//! The UI is drawn over the result.
+//! With `ppp.cc` the result of the brightness is looked up in the skies'
+//! colour correction first ([`openstar_vfs::sky::ColorLut`]). With
+//! `fxaa.enable` the graded frame's edges are then smoothed (`fxaa.wgsl`,
+//! `FUN_14025a590`), at the scene target's size, which a last copy stretches
+//! over the frame if it is smaller. The UI is drawn over the result.
+//! `spec/rules/post-process.md` has the whole chain.
 //!
 //! The values come from the sky's post-processing track
 //! ([`openstar_vfs::sky::PostProcess`]). The login sky's live values were
@@ -25,34 +30,35 @@
 //! which visibly dims the planet's ocean haze and the nebula.
 //!
 //! **PROVISIONAL**:
-//! - The target formats are not traced. The scene target holds values above
-//!   1, which `Downsample1_2PS` #1's encode implies; the bloom targets are 8-bit.
+//! - The scene target holds values above 1 here. The client's is 8-bit like
+//!   all the others of the chain (`B8G8R8A8_UNORM`, `0x1402548bd`), so the
+//!   scene is cut off at 1 before the bloom and the grade: a departure.
 //! - The Gaussian's tap function (`FUN_1408fc7f0`) is taken to be
 //!   `exp(−x²/2σ²)`, and the bilinear pair offsets are the standard ones.
-//! - `WorldPS` #1's 3D colour LUT (sky +0x60, enabled at the login's quality
-//!   level) is not applied.
 //!
 //! The gamma is the user setting `ppp.gamma` (`DAT_140c40120`, default 1),
 //! which `FUN_140258cc0` writes into the grade's first constant
 //! ([`crate::graphics`]). The scene target may be smaller than the frame
-//! (`lod.renderTargetScale`); the bloom levels follow it and the grade
-//! stretches it over the frame.
+//! (`lod.renderTargetScale`); the bloom levels and the graded frame follow it.
 
 use anyhow::{anyhow, Result};
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 use gpu_allocator::MemoryLocation;
-use openstar_vfs::sky::PostProcess;
+use openstar_vfs::sky::{ColorLut, PostProcess, COLOR_LUT_SIZE};
 use std::sync::{Arc, Mutex};
 
 use crate::scene::texture_barrier;
 
 const SHADER_WGSL: &str = include_str!("post.wgsl");
+const FXAA_WGSL: &str = include_str!("fxaa.wgsl");
 
 /// The offscreen target the 3D scene is drawn into.
 pub const SCENE_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
 /// The bloom chain's targets.
 const BLOOM_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+/// The graded frame before the smoothing and the copy (the client's +0x670 and +0x678).
+const FRAME_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
 /// Blurred levels: 1/4 … 1/64 of the frame.
 const LEVELS: usize = 5;
 /// `FUN_140258740` blurs every level with 13 taps and σ 8/3 (`0x400aaaab`).
@@ -99,6 +105,81 @@ fn blur_kernel() -> (f32, [f32; 3], [f32; 3]) {
     (k, offsets, weights)
 }
 
+/// The options of the chain ([`crate::graphics`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostOptions {
+    /// `ppp.gamma`.
+    pub gamma: f32,
+    /// `ppp.cc`: look the grade up in the skies' colour correction.
+    pub color_correction: bool,
+    /// `fxaa.preset` while `fxaa.enable` is on.
+    pub fxaa: Option<u32>,
+}
+
+impl PostOptions {
+    /// Nothing but the grade.
+    pub const NONE: PostOptions = PostOptions { gamma: 1.0, color_correction: false, fxaa: None };
+}
+
+/// What tells `FxaaPS.sho`'s variants 0 to 5 apart, one for each value of `fxaa.preset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FxaaPreset {
+    /// A texel is smoothed from this contrast with its neighbours, as a share of the brightest of them, and from this.
+    threshold: f32,
+    threshold_min: f32,
+    /// The most a texel is blurred, and whether over nine texels or five.
+    blur: f32,
+    nine: bool,
+    /// The search along the edge, in texels: the first step, the others and how many.
+    first: f32,
+    step: f32,
+    steps: u32,
+}
+
+const FXAA_PRESETS: [FxaaPreset; 6] = {
+    const LOW: FxaaPreset = FxaaPreset {
+        threshold: 0.25, threshold_min: 1.0 / 12.0, blur: 2.0 / 3.0, nine: false, first: 2.5, step: 4.0, steps: 2,
+    };
+    const MID: FxaaPreset = FxaaPreset {
+        threshold: 0.125, threshold_min: 1.0 / 16.0, blur: 0.75, nine: true, first: 2.0, step: 3.0, steps: 4,
+    };
+    const HIGH: FxaaPreset = FxaaPreset { threshold_min: 1.0 / 24.0, first: 1.0, step: 1.0, steps: 16, ..MID };
+    [
+        LOW,
+        MID,
+        FxaaPreset { first: 1.5, step: 2.0, steps: 8, ..HIGH },
+        HIGH,
+        FxaaPreset { steps: 24, ..HIGH },
+        FxaaPreset { steps: 32, ..HIGH },
+    ]
+};
+
+/// `fxaa.wgsl`'s constants for a frame of `extent`.
+fn fxaa_push(preset: u32, extent: vk::Extent2D) -> Push {
+    let p = FXAA_PRESETS[(preset as usize).min(FXAA_PRESETS.len() - 1)];
+    Push {
+        step: [1.0 / extent.width as f32, 1.0 / extent.height as f32],
+        a: [p.threshold, p.threshold_min, p.blur, if p.nine { 1.0 } else { 0.0 }],
+        b: [p.first, p.step, p.steps as f32, 0.0],
+        ..Push::default()
+    }
+}
+
+/// Where the passes after the grade draw: the graded frame goes straight to the output when there is nothing left to
+/// do to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AfterGrade {
+    smooth: bool,
+    /// The scene is smaller than the output, so a copy stretches it.
+    stretch: bool,
+}
+
+impl AfterGrade {
+    fn of(options: &PostOptions, scene: vk::Extent2D, output: vk::Extent2D) -> AfterGrade {
+        AfterGrade { smooth: options.fxaa.is_some(), stretch: scene != output }
+    }
+}
+
 struct Target {
     image: vk::Image,
     view: vk::ImageView,
@@ -114,6 +195,9 @@ struct Targets {
     levels: Vec<Target>,
     temps: Vec<Target>,
     acc: Target,
+    /// The graded frame, and the smoothed one before it is stretched.
+    graded: Target,
+    smoothed: Target,
     set_down_encode: vk::DescriptorSet,
     set_down_quarter: vk::DescriptorSet,
     set_bright: vk::DescriptorSet,
@@ -123,6 +207,8 @@ struct Targets {
     set_down_level: Vec<vk::DescriptorSet>,
     set_acc: vk::DescriptorSet,
     set_final: vk::DescriptorSet,
+    set_graded: vk::DescriptorSet,
+    set_smoothed: vk::DescriptorSet,
 }
 
 struct Pipelines {
@@ -131,7 +217,22 @@ struct Pipelines {
     bright: vk::Pipeline,
     blur: vk::Pipeline,
     acc: vk::Pipeline,
-    final_: vk::Pipeline,
+    /// The grade without and with the colour correction, into the output and into the graded frame.
+    final_: [vk::Pipeline; 2],
+    final_graded: [vk::Pipeline; 2],
+    /// The smoothing into the output and into the smoothed frame, and the copy into the output.
+    fxaa: vk::Pipeline,
+    fxaa_smoothed: vk::Pipeline,
+    copy: vk::Pipeline,
+}
+
+impl Pipelines {
+    fn all(&self) -> impl Iterator<Item = vk::Pipeline> {
+        [self.down_encode, self.down, self.bright, self.blur, self.acc, self.fxaa, self.fxaa_smoothed, self.copy]
+            .into_iter()
+            .chain(self.final_)
+            .chain(self.final_graded)
+    }
 }
 
 pub struct PostChain {
@@ -143,11 +244,12 @@ pub struct PostChain {
     sampler: vk::Sampler,
     pipelines: Pipelines,
     targets: Option<Targets>,
+    correction: Correction,
 }
 
 /// Descriptor sets per [`Targets`]: encode, quarter, bright, 2 per level,
-/// one per level after the first, acc, final.
-const SETS: u32 = 3 + 2 * LEVELS as u32 + (LEVELS as u32 - 1) + 2;
+/// one per level after the first, acc, final, graded, smoothed.
+const SETS: u32 = 3 + 2 * LEVELS as u32 + (LEVELS as u32 - 1) + 4;
 
 impl PostChain {
     pub fn new(
@@ -182,7 +284,8 @@ impl PostChain {
             .stage_flags(vk::ShaderStageFlags::FRAGMENT)
             .offset(0)
             .size(std::mem::size_of::<Push>() as u32)];
-        let set_layouts = [set_layout];
+        let correction = Correction::new(device, allocator)?;
+        let set_layouts = [set_layout, correction.set_layout];
         let layout = unsafe {
             device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default()
@@ -219,8 +322,13 @@ impl PostChain {
             )?
         };
 
-        let module = compile(device)?;
-        let build = |entry: &std::ffi::CStr, format| build_pipeline(device, layout, module, entry, format);
+        let module = compile(device, "post", SHADER_WGSL)?;
+        let smoothing = compile(device, "fxaa", FXAA_WGSL)?;
+        let build = |entry: &std::ffi::CStr, format| build_pipeline(device, layout, module, module, entry, format);
+        let build_smooth =
+            |entry: &std::ffi::CStr, format| build_pipeline(device, layout, module, smoothing, entry, format);
+        let build_final =
+            |format| -> Result<_> { Ok([build(c"fs_final", format)?, build(c"fs_final_corrected", format)?]) };
         let pipelines = (|| -> Result<Pipelines> {
             Ok(Pipelines {
                 down_encode: build(c"fs_down_encode", BLOOM_FORMAT)?,
@@ -228,10 +336,17 @@ impl PostChain {
                 bright: build(c"fs_bright", BLOOM_FORMAT)?,
                 blur: build(c"fs_blur", BLOOM_FORMAT)?,
                 acc: build(c"fs_acc", BLOOM_FORMAT)?,
-                final_: build(c"fs_final", output_format)?,
+                final_: build_final(output_format)?,
+                final_graded: build_final(FRAME_FORMAT)?,
+                fxaa: build_smooth(c"fs_fxaa", output_format)?,
+                fxaa_smoothed: build_smooth(c"fs_fxaa", FRAME_FORMAT)?,
+                copy: build_smooth(c"fs_copy", output_format)?,
             })
         })();
-        unsafe { device.destroy_shader_module(module, None) };
+        unsafe {
+            device.destroy_shader_module(module, None);
+            device.destroy_shader_module(smoothing, None);
+        }
 
         let mut chain = PostChain {
             device: device.clone(),
@@ -242,6 +357,7 @@ impl PostChain {
             sampler,
             pipelines: pipelines?,
             targets: None,
+            correction,
         };
         chain.resize(extent)?;
         Ok(chain)
@@ -273,6 +389,8 @@ impl PostChain {
             temps.push(make(2 + k, BLOOM_FORMAT, "post.blur_temp")?);
         }
         let acc = make(2, BLOOM_FORMAT, "post.bloom")?;
+        let graded = make(0, FRAME_FORMAT, "post.graded")?;
+        let smoothed = make(0, FRAME_FORMAT, "post.smoothed")?;
 
         let layouts = vec![self.set_layout; SETS as usize];
         let mut sets = unsafe {
@@ -323,6 +441,8 @@ impl PostChain {
         let level_views: Vec<_> = levels.iter().map(|t| t.view).collect();
         let set_acc = write(&level_views);
         let set_final = write(&[scene.view, acc.view]);
+        let set_graded = write(&[graded.view]);
+        let set_smoothed = write(&[smoothed.view]);
 
         self.targets = Some(Targets {
             scene,
@@ -331,6 +451,8 @@ impl PostChain {
             levels,
             temps,
             acc,
+            graded,
+            smoothed,
             set_down_encode,
             set_down_quarter,
             set_bright,
@@ -338,6 +460,8 @@ impl PostChain {
             set_down_level,
             set_acc,
             set_final,
+            set_graded,
+            set_smoothed,
         });
         Ok(())
     }
@@ -354,16 +478,24 @@ impl PostChain {
         );
     }
 
-    /// After the scene pass: bloom, then the grade into `output` (a colour
-    /// attachment of `extent`, left in that layout for the UI pass).
+    /// After the scene pass: bloom, the grade and the smoothing into `output`
+    /// (a colour attachment of `extent`, left in that layout for the UI
+    /// pass). `lut` is the skies' colour correction, `None` for a scene
+    /// whose skies have none. `mark` is told as each part ends.
+    #[allow(clippy::too_many_arguments)]
     pub fn run(
-        &self,
+        &mut self,
         cb: vk::CommandBuffer,
         post: &PostProcess,
-        gamma: f32,
+        lut: Option<&Arc<ColorLut>>,
+        options: &PostOptions,
         output: vk::ImageView,
         extent: vk::Extent2D,
+        mark: &dyn Fn(&'static str),
     ) {
+        if options.color_correction {
+            self.correction.set(cb, lut);
+        }
         let t = self.targets.as_ref().expect("targets exist after new");
         let p = &self.pipelines;
         to_read(&self.device, cb, t.scene.image);
@@ -397,7 +529,7 @@ impl PostChain {
 
         let grade = Push {
             a: [post.saturation, post.contrast, post.brightness, post.exponent],
-            b: [post.tint[0], post.tint[1], post.tint[2], gamma],
+            b: [post.tint[0], post.tint[1], post.tint[2], options.gamma],
             c: [
                 post.tint[0] * post.pivot_scale,
                 post.tint[1] * post.pivot_scale,
@@ -406,7 +538,32 @@ impl PostChain {
             ],
             ..none
         };
-        self.draw(cb, output, extent, p.final_, t.set_final, &grade);
+        let corrected = usize::from(options.color_correction);
+        if options.color_correction {
+            unsafe {
+                self.device.cmd_bind_descriptor_sets(
+                    cb, vk::PipelineBindPoint::GRAPHICS, self.layout, 1, &[self.correction.descriptors], &[],
+                );
+            }
+        }
+        let after = AfterGrade::of(options, t.scene.extent, extent);
+        if after == (AfterGrade { smooth: false, stretch: false }) {
+            self.draw(cb, output, extent, p.final_[corrected], t.set_final, &grade);
+            mark("gpu post");
+            return;
+        }
+        self.pass(cb, &t.graded, p.final_graded[corrected], t.set_final, &grade);
+        mark("gpu post");
+        let smooth = fxaa_push(options.fxaa.unwrap_or_default(), t.graded.extent);
+        match (after.smooth, after.stretch) {
+            (true, false) => self.draw(cb, output, extent, p.fxaa, t.set_graded, &smooth),
+            (true, true) => {
+                self.pass(cb, &t.smoothed, p.fxaa_smoothed, t.set_graded, &smooth);
+                self.draw(cb, output, extent, p.copy, t.set_smoothed, &none);
+            }
+            (false, _) => self.draw(cb, output, extent, p.copy, t.set_graded, &none),
+        }
+        mark("gpu fxaa");
     }
 
     /// One full-screen draw into `target`, which is then left readable.
@@ -466,7 +623,7 @@ impl PostChain {
         unsafe {
             let _ = self.device.reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty());
         }
-        let all = [t.scene, t.half, t.quarter, t.acc].into_iter().chain(t.levels).chain(t.temps);
+        let all = [t.scene, t.half, t.quarter, t.acc, t.graded, t.smoothed].into_iter().chain(t.levels).chain(t.temps);
         let mut allocator = self.allocator.lock().unwrap();
         for mut target in all {
             unsafe {
@@ -483,15 +640,184 @@ impl PostChain {
 impl Drop for PostChain {
     fn drop(&mut self) {
         self.destroy_targets();
-        let p = &self.pipelines;
+        self.correction.destroy(&self.allocator);
         unsafe {
-            for pipeline in [p.down_encode, p.down, p.bright, p.blur, p.acc, p.final_] {
+            for pipeline in self.pipelines.all() {
                 self.device.destroy_pipeline(pipeline, None);
             }
             self.device.destroy_pipeline_layout(self.layout, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
             self.device.destroy_descriptor_pool(self.pool, None);
             self.device.destroy_sampler(self.sampler, None);
+        }
+    }
+}
+
+/// The skies' colour correction as a volume texture, rewritten when it changes.
+struct Correction {
+    device: ash::Device,
+    set_layout: vk::DescriptorSetLayout,
+    pool: vk::DescriptorPool,
+    descriptors: vk::DescriptorSet,
+    image: vk::Image,
+    view: vk::ImageView,
+    staging: vk::Buffer,
+    allocations: Vec<Allocation>,
+    /// The cube it holds; `None` before the first.
+    shown: Option<Arc<ColorLut>>,
+    identity: Arc<ColorLut>,
+}
+
+impl Correction {
+    fn new(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) -> Result<Correction> {
+        let side = COLOR_LUT_SIZE as u32;
+        let identity = Arc::new(ColorLut::identity());
+        let binding = [vk::DescriptorSetLayoutBinding::default()
+            .binding(0)
+            .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+            .descriptor_count(1)
+            .stage_flags(vk::ShaderStageFlags::FRAGMENT)];
+        let size =
+            [vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1)];
+        let mut allocations = Vec::new();
+        let mut allocate = |name, requirements, linear| -> Result<(vk::DeviceMemory, u64)> {
+            let a = allocator
+                .lock()
+                .unwrap()
+                .allocate(&AllocationCreateDesc {
+                    name,
+                    requirements,
+                    location: MemoryLocation::GpuOnly,
+                    linear,
+                    allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+                })
+                .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+            let at = (unsafe { a.memory() }, a.offset());
+            allocations.push(a);
+            Ok(at)
+        };
+        unsafe {
+            let image = device.create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_3D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .extent(vk::Extent3D { width: side, height: side, depth: side })
+                    .mip_levels(1)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )?;
+            let (memory, offset) = allocate("post.color_lut", device.get_image_memory_requirements(image), false)?;
+            device.bind_image_memory(image, memory, offset)?;
+            let staging = device.create_buffer(
+                &vk::BufferCreateInfo::default()
+                    .size(identity.rgba().len() as u64)
+                    .usage(vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC),
+                None,
+            )?;
+            let needs = device.get_buffer_memory_requirements(staging);
+            let (memory, offset) = allocate("post.color_lut_staging", needs, true)?;
+            device.bind_buffer_memory(staging, memory, offset)?;
+            let view = device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(image)
+                    .view_type(vk::ImageViewType::TYPE_3D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(colour_range()),
+                None,
+            )?;
+            let set_layout = device
+                .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&binding), None)?;
+            let pool = device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default().max_sets(1).pool_sizes(&size),
+                None,
+            )?;
+            let set_layouts = [set_layout];
+            let descriptors = device.allocate_descriptor_sets(
+                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&set_layouts),
+            )?[0];
+            let info = [vk::DescriptorImageInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
+            let write = vk::WriteDescriptorSet::default()
+                .dst_set(descriptors)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::SAMPLED_IMAGE)
+                .image_info(&info);
+            device.update_descriptor_sets(&[write], &[]);
+            Ok(Correction {
+                device: device.clone(),
+                set_layout,
+                pool,
+                descriptors,
+                image,
+                view,
+                staging,
+                allocations,
+                shown: None,
+                identity,
+            })
+        }
+    }
+
+    /// Hold `lut`, or the cube that changes nothing. Recorded outside a pass, after the frames that read the old one.
+    fn set(&mut self, cb: vk::CommandBuffer, lut: Option<&Arc<ColorLut>>) {
+        let lut = lut.unwrap_or(&self.identity);
+        if self.shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, lut)) {
+            return;
+        }
+        let (d, side) = (&self.device, COLOR_LUT_SIZE as u32);
+        let old = match self.shown {
+            Some(_) => vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            None => vk::ImageLayout::UNDEFINED,
+        };
+        let memory = |src, dst| [vk::MemoryBarrier::default().src_access_mask(src).dst_access_mask(dst)];
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_extent(vk::Extent3D { width: side, height: side, depth: side });
+        let transfer = vk::PipelineStageFlags::TRANSFER;
+        let flags = vk::DependencyFlags::empty();
+        let (read, written) = (vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::TRANSFER_WRITE);
+        unsafe {
+            d.cmd_pipeline_barrier(cb, transfer, transfer, flags, &memory(read, written), &[], &[]);
+            d.cmd_update_buffer(cb, self.staging, 0, lut.rgba());
+            d.cmd_pipeline_barrier(cb, transfer, transfer, flags, &memory(written, read), &[], &[]);
+            barrier(
+                d, cb, self.image,
+                old, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::AccessFlags::SHADER_READ, written,
+                vk::PipelineStageFlags::FRAGMENT_SHADER, transfer,
+            );
+            d.cmd_copy_buffer_to_image(cb, self.staging, self.image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[copy]);
+            barrier(
+                d, cb, self.image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                written, vk::AccessFlags::SHADER_READ,
+                transfer, vk::PipelineStageFlags::FRAGMENT_SHADER,
+            );
+        }
+        self.shown = Some(Arc::clone(lut));
+    }
+
+    fn destroy(&mut self, allocator: &Mutex<Allocator>) {
+        unsafe {
+            self.device.destroy_descriptor_pool(self.pool, None);
+            self.device.destroy_descriptor_set_layout(self.set_layout, None);
+            self.device.destroy_image_view(self.view, None);
+            self.device.destroy_image(self.image, None);
+            self.device.destroy_buffer(self.staging, None);
+        }
+        let mut allocator = allocator.lock().unwrap();
+        for a in self.allocations.drain(..) {
+            let _ = allocator.free(a);
         }
     }
 }
@@ -579,31 +905,32 @@ fn barrier(
     texture_barrier(device, cb, image, colour_range(), old, new, src_access, dst_access, src_stage, dst_stage);
 }
 
-fn compile(device: &ash::Device) -> Result<vk::ShaderModule> {
-    let module = naga::front::wgsl::parse_str(SHADER_WGSL).map_err(|e| anyhow!("post WGSL parse: {e}"))?;
+fn compile(device: &ash::Device, name: &str, wgsl: &str) -> Result<vk::ShaderModule> {
+    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| anyhow!("{name} WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
-        .map_err(|e| anyhow!("post WGSL validate: {e}"))?;
+        .map_err(|e| anyhow!("{name} WGSL validate: {e}"))?;
     let spv = naga::back::spv::write_vec(&module, &info, &naga::back::spv::Options::default(), None)
-        .map_err(|e| anyhow!("post SPIR-V emit: {e}"))?;
+        .map_err(|e| anyhow!("{name} SPIR-V emit: {e}"))?;
     Ok(unsafe { device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&spv), None)? })
 }
 
 fn build_pipeline(
     device: &ash::Device,
     layout: vk::PipelineLayout,
-    module: vk::ShaderModule,
+    vs_module: vk::ShaderModule,
+    fs_module: vk::ShaderModule,
     fs_name: &std::ffi::CStr,
     format: vk::Format,
 ) -> Result<vk::Pipeline> {
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
-            .module(module)
+            .module(vs_module)
             .name(c"vs_main"),
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(module)
+            .module(fs_module)
             .name(fs_name),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
@@ -661,5 +988,42 @@ mod tests {
         for (o, i) in offsets.iter().zip([1.0, 3.0, 5.0]) {
             assert!(*o > i && *o < i + 1.0);
         }
+    }
+
+    #[test]
+    fn the_shaders_are_valid() {
+        for wgsl in [SHADER_WGSL, FXAA_WGSL] {
+            let module = naga::front::wgsl::parse_str(wgsl).unwrap();
+            naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                .validate(&module)
+                .unwrap();
+        }
+    }
+
+    /// The constants of `FxaaPS.sho`'s variants.
+    #[test]
+    fn the_presets_are_the_shaders_variants() {
+        let e = vk::Extent2D { width: 1920, height: 1080 };
+        let push = fxaa_push(0, e);
+        assert_eq!((push.step, push.a), ([1.0 / 1920.0, 1.0 / 1080.0], [0.25, 1.0 / 12.0, 2.0 / 3.0, 0.0]));
+        let search: Vec<_> = (0..7).map(|p| fxaa_push(p, e).b).map(|b| (b[0], b[1], b[2])).collect();
+        let (last, first) = (search[6], &search[..6]);
+        assert_eq!(
+            first,
+            [(2.5, 4.0, 2.0), (2.0, 3.0, 4.0), (1.5, 2.0, 8.0), (1.0, 1.0, 16.0), (1.0, 1.0, 24.0), (1.0, 1.0, 32.0)]
+        );
+        assert_eq!(last, first[5]);
+        assert_eq!(fxaa_push(1, e).a, [0.125, 1.0 / 16.0, 0.75, 1.0]);
+        assert!((2..6).all(|p| fxaa_push(p, e).a == [0.125, 1.0 / 24.0, 0.75, 1.0]));
+    }
+
+    #[test]
+    fn a_smaller_scene_is_stretched_last() {
+        let (full, half) = (vk::Extent2D { width: 1920, height: 1080 }, vk::Extent2D { width: 960, height: 540 });
+        let smooth = PostOptions { fxaa: Some(3), ..PostOptions::NONE };
+        assert_eq!(AfterGrade::of(&PostOptions::NONE, full, full), AfterGrade { smooth: false, stretch: false });
+        assert_eq!(AfterGrade::of(&PostOptions::NONE, half, full), AfterGrade { smooth: false, stretch: true });
+        assert_eq!(AfterGrade::of(&smooth, full, full), AfterGrade { smooth: true, stretch: false });
+        assert_eq!(AfterGrade::of(&smooth, half, full), AfterGrade { smooth: true, stretch: true });
     }
 }
