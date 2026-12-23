@@ -294,6 +294,10 @@ every slot) `[code]`. For each group:
    - The type found is kept on the record (`+0xc`; a `Rapid` record is also linked at `mgr + 0x6a7a0`), and its
      action is dispatched down `[code]`.
 
+A `Raw` action's listeners are told a type too: `info + 0xc` is 4 (`DoubleHold`) when the press is a double and 2 (`Hold`)
+otherwise, whatever typed binding the key has (`0x1407ab880`, `0x1407ab935`; the mouse alike, `FUN_1407ab070`). So a move
+key, which the shipped map binds `Raw`, tells of its double tap (§6.6) `[code][data]`.
+
 Dispatching down (`FUN_1407ac2c0`) skips an action whose record `+0x90` is 0. The action is only marked down
 (`+0x17c = 1`, time at `+0x180`) and handed to the listeners (`vtable + 0x88`) if it is enabled
 (`vtable + 0x160`: `mgr + 0x6a888 + id * 4`) `[code]`.
@@ -361,8 +365,8 @@ the action id `[code]`:
   168 `ChatReply` and 169 `ChatReWhisper` fire only on the release (`info + 0x18 != 0 && !down`).
 - **Movement 24..29** (`FUN_1404d97a0` etc.):
   - Down: MoveForward (`FUN_1404d97a0`) and MoveBackward (`FUN_1404d9870`) clear autorun (`DAT_140c89aa0`); the
-    strafes and turns do not. With a `DoubleHold` binding each starts a dodge
-    (`FUN_14039eff0`). It then starts a timer of GameFormula 493's `dataint0` (250 ms) that sets the
+    strafes and turns do not. The move keys and the strafes (24..27), told a double press (type 4, §6.4), start a dash
+    (`FUN_14039eff0` with 1..4) while `player.doubleTapToDash` (`DAT_140c49e90`) is on; the turns do not. It then starts a timer of GameFormula 493's `dataint0` (250 ms) that sets the
     direction's held flag (world `+0x75dc` for MoveForward).
   - Up: clears the flag and stops the timer.
 
@@ -379,7 +383,11 @@ the action id `[code]`:
   0..47); 57 CastGadgetAbility (`FUN_1404da3e0`); 103..105 SetStance1..3; 109 ToggleInterface (flips
   `DAT_140c89bb4` on each dispatch; while it is set the world's frame `FUN_1403e9aa0` skips the UI layer, render
   pass `0x10`, at `0x1403e9fc2`, and `GameLib.ShowUI` (`0x140701380`) sets it for nil or false and clears it
-  otherwise); 154..161 and 162..165 dashes (`FUN_14039eff0`).
+  otherwise); 154..161 `SetTargetMark1..8` (`FUN_1406020b0(world + 0x6c10, id − 153, target)`, [0x0432](../protocol/0x0432-GroupSetTargetMarker.md));
+  162..165 `DashForward`, `DashBackward`, `DashLeft`, `DashRight` (`FUN_14039eff0(world, id − 161, 0)`) and 189
+  `DirectionalDash` (`FUN_14039eff0(world, 1, 1)`, or 2 with `player.directionalDashBackward`). They do not look at
+  `down`; `InputAction.tbl` has them without `canHaveUpDownState`, and the shipped map binds none `[code][table]`
+  ([`forced-movement.md`](forced-movement.md) §3.4).
 
   The action bar key (`FUN_1404da740`) presses a shortcut, not a window `[code]`:
   - **The shortcut.**
@@ -419,7 +427,8 @@ flags into a move `[code]`:
 - **Directions.** Forward is `autorun || FUN_1404daac0(world) || world + 0x70ac` (MoveForward held, or both mouse
   buttons); back is `FUN_1404dab80`, the strafes `FUN_1404dacf0` / `FUN_1404dad90`. Opposite directions whose weights
   (`+0x78fc` / `+0x7900`, `+0x7904` / `+0x7908`) are equal cancel. During a dash (`world + 0x78d8` or `+0x78ec`)
-  these are replaced by the dash's direction.
+  these are replaced by the dash's direction, and no key is read
+  ([`forced-movement.md`](forced-movement.md) §3.4.3).
 - **The gear and speed.** The move, at most unit length, is scaled by `FUN_1405b45e0(unit, mode, gear)`
   (`spec/rules/locomotion.md` §4.1). `local_450` ("backwards") is whether the move points more than 0.5 against
   the facing. Going forward or sideways, the gear is 3 (walk) when `player.moveSpeed` is 0, or when a bool console
@@ -513,7 +522,8 @@ flags into a move `[code]`:
   reads, at `0x1403a453d` and `0x1403a45a2`), so what sets bit 0 is not known and Openstar does not apply this
   factor. The speed a player has out of combat comes from `prop[100]`, which the gear's speed is multiplied by
   (`FUN_1405b45e0`, unit `+0x8e4`).
-  Bits 1 and 2 of the same field cut the turn rate by 0.25 and 0.5.
+  Bits 1 and 2 of the same field cut the gravity by 0.25 and 0.5 (the modifiers of the jump's `g` above). The factor
+  applies to a dash as to a run `[code]`.
 - **Sprint key.** Each frame `FUN_140398360` wants the sprint while a move key or autorun is down
   (`DAT_140c89aa0`, `FUN_1404daac0`, `FUN_1404dab80`, `FUN_1404dacf0`, `FUN_1404dad90`, `+0x70b8`) and either
   `+0x6824` is set or `SprintModifier` (action 33) is down. Starting it (`FUN_1403980a0`, `+0x6820` clear): in

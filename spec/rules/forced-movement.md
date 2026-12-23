@@ -239,10 +239,11 @@ Neither Evade Dash (`Spell4 25293..25296` foot, `45648..45651` spaceship; `innat
 | Direction enum (`1..4`) | **`1` Forward** (`GF 421` -> `25295` / `45650`), **`2` Backward** (`GF 422` -> `25296` / `45651`), **`3` Left** (`GF 419` -> `25293` / `45648`), **`4` Right** (`GF 420` -> `25294` / `45649`) `[code][table]` | **`1` Forward** (`GF 479` -> `28772`), **`2` Backward** (`GF 480` -> `28773`), **`3` Left** (`GF 477` -> `28770`), **`4` Right** (`GF 478` -> `28771`) `[code][table]` |
 | Base peak speed | `18.0 m/s` (`GF 267` `datafloat01` `+0x1c`, cached at `DAT_140dc21f4`; multiplied by `1.12` out-of-combat Sprint `GF 1072` `datafloat0` when active -> `20.16 m/s`) `[code][table]` | `11.6 m/s` (`GF 481` `datafloat00` `+0x18`, cached at `DAT_140dc21f8`; also multiplied by `1.12` if Sprint toggle is set out of combat) `[code][table]` |
 | Active dash duration | `500 ms` (`GF 268` `dataint01` `+0x08`, cached at `DAT_140dc21e4`) `[code][table]` | `600 ms` (`GF 482` `dataint00` `+0x04`, cached at `DAT_140dc21ec`) `[code][table]` |
-| Post-dash recovery lockout | **`0 ms`** (`GF 283`: `dataint00 = 500`, **`dataint01 = 0`** — `FUN_1403a25c0` at `0x1403a28f1` reads `[RAX + 0x08]` `dataint01` into `DAT_140dc21e8`, so Evade Dash has zero recovery lockout!) `[code][table]` | **`500 ms`** (`GF 483` `dataint00 = 500 ms`, read at `[RAX + 0x04]` into `DAT_140dc21f0`; `GF 614 = 900 ms` initial knockdown lockout before roll allowed) `[code][table]` |
+| Post-dash recovery lockout | **`0 ms`** (`GF 283`: `dataint00 = 500`, **`dataint01 = 0`** — `FUN_1403a25c0` at `0x1403a28f1` reads `[RAX + 0x08]` `dataint01` into `DAT_140dc21e8`, so Evade Dash has zero recovery lockout!) `[code][table]` | **`500 ms`** (`GF 483` `dataint00 = 500 ms`, read at `[RAX + 0x04]` into `DAT_140dc21f0`, the keys and the mouse unread all through it; `GF 614 = 900 ms` initial knockdown lockout before roll allowed) `[code][table]` |
 | Speed curve over $u \in [0, 1)$ | $v(u) = V_{\text{eff}} \cdot \bigl(1 - \operatorname{powf}(u,\, 4.0)\bigr)$ (`XMM6 = 4.0f` at `0x140b79fe8`, `FUN_1408fbfc0` at `0x1403a298a`), tapering smoothly to `0` at $u = 1$ `[code]` | Same $1 - u^4$ taper (`XMM6 = 4.0f` at `0x1403a2a19`) with $V_{\text{peak}} = 11.6\,\text{m/s}$ `[code]` |
 | Analytical distance ($\frac{4}{5} V_{\text{eff}} T$) | **`7.20 m`** in combat (`18.0 * 0.50 * 0.8`); **`8.064 m`** out of combat with Sprint active (`20.16 * 0.50 * 0.8`) `[code][table]` | **`5.568 m`** in combat (`11.6 * 0.60 * 0.8`) `[code][table]` |
-| `SetState` (`type 24`) bits streamed in `0x0637` | Active on ground: **`0x1102`** (`0x1000 \| 0x0100 \| 0x0002`, Fwd/Left/Right) or **`0x2102`** (`0x2000 \| 0x0100 \| 0x0002`, Back); recovery (`0 ms`): `0x4000`; flushes `FUN_14057a2c0` **every frame** while active and on completion `[code]` | Active on ground: **`0x8102`** (Fwd/Left/Right) or **`0x10102`** (Back); `500 ms` recovery: `0x20100` (`0x20000` blocks WASD); flushes `FUN_14057a2c0` every frame `[code]` |
+| `SetState` (`type 24`) bits streamed in `0x0637` | Active on ground: **`0x1102`** (`0x1000 \| 0x0100 \| 0x0002`, Fwd/Left/Right) or **`0x2102`** (`0x2000 \| 0x0100 \| 0x0002`, Back); recovery (`0 ms`): `0x4000`; flushes `FUN_14057a2c0` **every frame** while active and on completion `[code]` | Active on ground: **`0x8102`** (Fwd/Left/Right) or **`0x10102`** (Back), both without `0x0002` while the knockdown still holds the unit (§3.4.3); `500 ms` recovery: `0x20100`; sent at the usual interval, as the flush at the end of `FUN_1403a25c0` (`0x1403a6371`) tests `world + 0x78d8` alone `[code]` |
+| Global cooldown | `SpellCoolDown` 114 (`250 ms`), started with the request ([global-cooldown.md](global-cooldown.md)) `[code][table]` | the same, but for a break the ability queue covers (317) `[code][table]` |
 | Local visual | Plays `GF 508` (`0x1fc`) = `Spell4VisualGroup 4912` -> `SV 5098` -> `VE 6306` (`ModelSequence 5437` `Cam_Dash_FWD`) `[code][table]` | Handled by `SetState` `0x8000` / `0x10000` prone-roll animations `[code][table]` |
 
 *(Erratum note: an earlier revision of the table above listed `1..4` as `Left, Right, Forward, Back` by assuming linear indexing into `GameFormula[419..422]` / `[477..480]`. In the binary, `FUN_14039ef50` (`0x00DE`), `FUN_14039f590` (`0x015C`), keybind cases `0xA2..0xA5` in `FUN_1404d7a10`, WASD double-tap handlers `FUN_1404d97a0..1404d9a10`, and `FUN_1403a25c0` (`0x1403a2933..0x1403a2971`) all map `1 = Forward, 2 = Backward, 3 = Left, 4 = Right`, matching [0x00DE-Dash.md](../protocol/0x00DE-Dash.md).)* `[code]`
@@ -258,23 +259,70 @@ WildStar's world coordinate system is **right-handed with $+Y = (0, 1, 0)$ Up**:
   - **`2` Backward** (`local (0, 0, +1)`): $\mathbf{d}_2 = (+\sin\psi,\, 0,\, +\cos\psi) = (-f_x,\, 0,\, -f_z)$
   - **`3` Left** (`local (-1, 0, 0)`): $\mathbf{d}_3 = (-\cos\psi,\, 0,\, +\sin\psi) = (+f_z,\, 0,\, -f_x) = \mathbf{Up} \times \mathbf{f}$ (`+90°` counter-clockwise around $+Y$ when viewed from above)
   - **`4` Right** (`local (+1, 0, 0)`): $\mathbf{d}_4 = (+\cos\psi,\, 0,\, -\sin\psi) = (-f_z,\, 0,\, +f_x) = \mathbf{f} \times \mathbf{Up}$ (`-90°` clockwise around $+Y$ when viewed from above) `[code]`.
-- **Omnidirectional & diagonal dash (`0xBD Directional Dash`, `FUN_1404d7a10` -> `FUN_14039eff0(world, 0, 1)`):**
-  - When standing still, `FUN_14039eff0` (`param_3 = 1`) defaults to `1` (Forward), or `2` (Backward) if the *Directional Dash Backward* option (`DAT_140c49f10`, `en-US 479028`) is enabled `[code][table]`.
+- **Omnidirectional & diagonal dash (`0xBD Directional Dash`, `FUN_1404d7a10` -> `FUN_14039eff0(world, d, 1)`):**
+  - `d` is the default, `1` (Forward), or `2` (Backward) with `player.directionalDashBackward` (`DAT_140c49f10`, `en-US 479028`) on. It is used when no move key is held or the held ones cancel. `FUN_14039eff0` (`param_3 = 1`) reads forward from MoveForward, autorun, both mouse buttons and `world + 0x70b8` `[code][table]`.
+  - A knockdown break takes the one `direction` the server is told: it has no diagonal `[code]`.
   - When two orthogonal movement keys are held simultaneously (e.g. `W + A`), `FUN_14039eff0` stores both the longitudinal axis (`world + 0x78e8 = 1` or `2`) and lateral axis (`world + 0x78e4 = 3` or `4`), sends the longitudinal `direction` (`1` or `2`) in C2S `0x00DE`, and combines both axes in `FUN_1403a25c0` (`0x707f` at `0x140b79e78` followed by `rsqrtss` exact unit normalization) to execute a $45^\circ$ diagonal dash streamed via `0x0637` `[code]`.
 
 #### 3.4.2 Exact Dash Speed Curve, Physics Integration & Tooltip (`10 m` vs `8 m` vs `7.2 m`) Discrepancy `[code][table]`
 
-In `FUN_1403a25c0` (`0x1403a2883..0x1403a29aa`), while `now_ms < dash_end_ms` (`world + 0x78dc`, where `dash_end_ms = t_start + 500`):
+In `FUN_1403a25c0` (`0x1403a2883..0x1403a29aa`), while `now_ms < dash_end_ms`, where `dash_end_ms = t_start + 500` (`world + 0x78e0` keeps `t_start`, `+0x78f4` a break's; `+0x78dc` and `+0x78f0` are the flags as of the last frame):
 1. Normalized elapsed fraction $u = 1.0 - \frac{t_{\text{end}} - t}{500.0} = \frac{t - t_{\text{start}}}{500.0} \in [0, 1)$ is raised to the **4th power** via `FUN_1408fbfc0(u, 4.0f)` (`XMM6 = *(float *)0x140b79fe8 = 4.0f`), producing instantaneous speed:
    $$v_{\text{dash}}(t) = V_{\text{eff}} \cdot \left(1 - \left(\frac{t - t_{\text{start}}}{0.50}\right)^4\right)$$
-   The controller does not set the velocity to the move: on walkable ground `FUN_1407ba940` asks for the acceleration `(move − vel) · DAT_140c54a08` (decompiled lines `488..491`), so the velocity follows the dash's move about a tenth of a second behind ([key-bindings.md](key-bindings.md) §6.7) `[code]`.
+   The controller does not set the velocity to the move: on walkable ground `FUN_1407ba940` asks for the acceleration `(move − vel) · DAT_140c54a08` (decompiled lines `488..491`), so after the first frame (§3.4.3) the velocity follows the dash's move about a tenth of a second behind ([key-bindings.md](key-bindings.md) §6.7) `[code]`.
 2. **Out-of-combat Sprint multiplier (`GF 1072 = 1.12`):** Later in `FUN_1403a25c0`, if the unit is out of combat (`unit + 0x2ac == 0`), on dry land (`mode != 1 && mode != 3 && !flying`), and has the Sprint toggle active (`*(u8 *)(unit + 0x1778) & 1`), `move` (`puVar20 + 10`) is multiplied by `GameFormula[1072].datafloat0 = 1.12` **even during an active dash** (`V_eff = 18.0 * 1.12 = 20.16 m/s`) `[code][table]`.
-3. **Integrated distance (the client's combat dash covers `7.20 m`):**
+3. **Integrated distance (the client's combat dash asks for `7.20 m`):**
    - **In combat** ($V_{\text{eff}} = 18.0\,\text{m/s}$): $\int_0^{0.50} 18.0\bigl(1 - (2t)^4\bigr)\,dt = 18.0 \times 0.50 \times \frac{4}{5} = \mathbf{7.20\,\text{m}}$ (discrete forward-Euler stepping at `60 Hz` / `100 Hz` yields `7.35 m` / `7.29 m` because frame `0` evaluates $u = 0$) `[code]`.
    - **Out of combat with Sprint active** ($V_{\text{eff}} = 20.16\,\text{m/s}$): $7.20 \times 1.12 = \mathbf{8.064\,\text{m}}$ (`8.23 m` at `60 Hz`) `[code][table]`.
+   - These are the distances of the *move*. The unit covers more, as its velocity starts at the full speed and the ground
+     brings it down more slowly than the taper falls (§3.4.3): by the ground rule of [key-bindings.md](key-bindings.md)
+     §6.7, on the level, an evade dash has gone 8.2 to 8.5 m when it ends, still at about 10 m/s, and stands after
+     `9.7 m` with no key held; a knockdown break that is free from its first frame `6.3 m` and `6.75 m`. **PROVISIONAL**:
+     computed from that rule, not measured on the real client.
 4. **Why `Spell4` tooltips say `10m` while Sprint UI says `8m`:**
    - `Spell4[25293..25296].localizedTextIdActionBarTooltip` (`en-US` `125811..125814`) is a **static literal string** (`"Quickly moves you 10m..."`) containing no formula token. It reflects the unused legacy columns `GameFormula[267].datafloat00 = 20.0` $\times$ `GameFormula[268].dataint00 = 500 ms` ($20.0 \times 0.50 = 10.0\,\text{m}$) before Carbine tuned `datafloat01` to `18.0 m/s` and added the $1 - u^4$ taper `[code][table]`.
    - Newer Sprint/Dash HUD tooltips (`en-US` `490500`, `490506`) instead contain the static literal `"moving you 8m"`, matching the `8.064 m` out-of-combat sprint-dash distance `[table]`.
+
+#### 3.4.3 Starting, Holding and Ending `[code]`
+
+**What starts one.** `FUN_14039eff0` does nothing unless the player controls the unit (`unit + 0xd50`), and neither while
+an evade dash is under way (`world + 0x78d8`) nor while the jump flag is set (`+0x75d8`). Then:
+
+1. Under a crowd control state that stops moving (`FUN_14045e630`) it goes on to `FUN_14039f600` when Knockdown is one of
+   them (`unit + 0x358`) and its wait is over (`unit + 0x4c8`, the timer of
+   [spell-effects.md](spell-effects.md) §5.3), and else does nothing.
+2. Otherwise the unit must be on land (`+0x1088` 0) and on the ground (`+0x1070` bit `0x100`). A spaceship
+   (`FUN_14039e1a0`) needs neither, and dashes only when asked for `3` or `4`.
+3. The dash's spell goes through the cast check (`FUN_1403ae8c0`, then the caster's and target's prerequisites), which
+   refuses it for want of stamina. The check is skipped with no server (`world + 0x7928`, the connection). Its last
+   argument is 0, so the ability queue does not cover a dash. A refusal goes to `FUN_1403a12a0` (`SpellCastFailed`) and
+   fires `DashCastFail`; else `DashCastSuccess` is fired and 0x00DE sent.
+
+`FUN_14039f600` makes the same check with the queue allowed, and says nothing of a refusal: neither event is fired for a
+break. It tests neither the ground nor the mode.
+
+**Its start.** On the first frame (`+0x78dc`, `+0x78f0`: the flags as of the last frame) the controller's horizontal
+velocity is set to the move (`0x1403a4b2a`), so a dash is at its full speed at once. After that the velocity follows the
+move as in §3.4.2. The taper falls faster than the ground's grip allows, 144 m/s² at the end against 38, so a unit whose
+player lets go still slides on when the dash ends.
+
+**While it runs** no key and no mouse turn is read; the unit faces where the camera does, and the dash with it. The
+jump key is not heard, down or up (`FUN_1404d9f20`), nor Interact (`FUN_1404d9450`).
+
+**Crowd control.** `FUN_1403a6590` ends an evade dash under a state that stops moving. The break goes on, but
+`FUN_1403a25c0` has no exception for it: its step for a held unit (`0x1403a5649..0x1403a566d`) zeroes the velocity and the
+move of a unit that breaks out as well. **So the break does not move the unit while Knockdown is on it**: it sends the
+roll's state, its time running, and moves with what is left of it once the server has taken the state away (0x0880), from
+a standstill, as the first frame is past. The facing does not turn meanwhile either `[code]`.
+
+**PROVISIONAL**: read, not seen on the real client. Openstar's requests were checked on the test server on 2026-12-23
+(headless, a level 3 Mechari): an evade dash each way was answered with a cast of its spell and 100 less of resource 7,
+and `!where` gave the position it ended at. Knocked down by `Spell4` 27309 on itself, the break was refused by the
+client's own wait at first; 1 s later 0x015C was answered within 0.4 s by a cast of 28770 and 0x0880, and the rest of
+the dash moved the unit 2 m.
+
+Openstar: `openstar-rules` `dash` (directions, spells, speeds, bits), `openstar-lua` `dash` (the checks, events and
+requests), `play/dash.rs` and `play.rs` in the client; the headless `dash` command.
 
 ---
 
@@ -357,7 +405,9 @@ Every frame (and immediately at the end of `0x0638` handler `FUN_14057a830`), th
 ### 5.2 Dash, Roll, Charge & Knockdown `SetState` (`Type 24`) / Observer Side & Back Dash Contract `[code][table]`
 
 1. **Evade Dash & Knockdown Roll (`SetState` bits in `unit + 0x1070`, read by `FUN_14046cdc0` & `FUN_1405b5070`):**
-   - `ModelSequence.tbl` has **no** separate `Dash2Left` or `Dash2Right` clips — only `7423` (`Default_Dash2Front_Start`, anim state `6` from `state & 0x1000`) and `7427` (`Default_Dash2Back_Start`, anim state `11` from `state & 0x2000`), plus `6652` (`Default_ProneRoll_Forwards_Start`, anim state `8` from `state & 0x8000`) and `6646` (`Default_ProneRoll_Backwards_Start`, anim state `13` from `state & 0x10000`) `[code][table]`.
+   - `ModelSequence.tbl` has **no** separate `Dash2Left` or `Dash2Right` clips — only `7423` (`Default_Dash2Front_Start`, anim state `6` from `state & 0x1000`) and `7427` (`Default_Dash2Back_Start`, anim state `11` from `state & 0x2000`), plus `6652` (`Default_ProneRoll_Forwards_Start`, anim state `0x10` from `state & 0x8000`) and `6646` (`Default_ProneRoll_Backwards_Start`, anim state `0x12` from `state & 0x10000`) `[code][table]`. A body without the rolls, as the human male, falls back to the dashes (`ModelSequence.FallBackID`) `[data]`.
+   - These states come before every other in `FUN_14046cdc0`, crowd control's idle included, and play in `ModelBonePriority` class 43 (45 on every bone). What follows depends on the gear when the bits clear, and on the ready stance (`FUN_140482370`): from `6`, a stand `7424` / ready `7425`, gear 4 or 5 `7426` / `7674`; from `0xb`, a stand `7428` / `7429`, a backward gear `7430` / `7675`; from `0x10` and `0x12` a stand `6653` and `6649`; any other goes straight to its loop `[code][table]`.
+   - A crowd control state that ends while the unit rolls or waits after it (`0x38000`) ends its visual effects by the handle's vtable `+0x28(0, 1)` instead of `+0x20` (`FUN_14045d9c0`). **PROVISIONAL**: taken to cut them off, so that the figure does not play the knockdown's `5440` (getting up) over the roll `[code]`.
    - **How the client animates Side (`3` Left, `4` Right) and Back (`2` Backward) dashes (`FUN_1405b5070` at `0x1405b67d7..0x1405b7335`):**
      - `FUN_1405b5070` updates the unit's visual root yaw (`unit + 0x12c8`, driving model matrix `unit + 0x1240`) from Channel `3` (`move`, `unit + 0x1030`) **only when `(state & 0x0002) != 0` (`Moving`) and `‖move‖² >= 1e-4`** (`DAT_140c4a548`) `[code]`.
      - For **Left (`3`) and Right (`4`) dashes** (`state & 0x1000`): $\mathbf{f} \cdot \hat{\mathbf{m}} = 0 > -0.5$ (`DAT_140b7a228`), so `unit + 0x12c8` turns $\pm 90^\circ$ to face the world-space `move` vector, while `(state & 0x3000) != 0` (or `& 0x18000` for knockdown roll) **suppresses** the `7544`/`7545` (`Default_StrafeLeft`/`Right`) override (`0x1405b7264`). Consequently, the visual mesh turns $90^\circ$ sideways and plays `Default_Dash2Front_Start` (`7423`) along the side-dash vector while logical unit facing (`unit + 0x1140`) stays forward `[code][table]`.

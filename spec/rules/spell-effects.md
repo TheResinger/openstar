@@ -467,6 +467,7 @@ Arrival order is flexible (`0x087F` first queues a pending entry in `unit + 0x49
    - `GameFormula[1108]` (`i0 = 250` ms update tick, `f0 = 0.65`, `f1 = 0.75`) configures stun-breakout progress parameters; the exact server progress increment per valid tap is server-side (`[unproven]`). When progress completes, the server sends [0x0880](../protocol/0x0880-UnitCCStateRemove.md) (`cc_state = 0`) + [0x0811](../protocol/0x0811-SpellTargetsRemoved.md) + [0x0247](../protocol/0x0247-CombatLog.md) kind `2` (`CombatLogCCStateBreak`) (and optional [0x0919](../protocol/0x0919-PlayerCounterUpdate.md) `type = 28` `CCBreak`) `[code][table][lua]`.
 2. **Knockdown (`8`) Dash Breakout (`FUN_14039eff0` -> `FUN_14039f600`, C2S `0x015C`):**
    - Upon `Knockdown` application, directional Dash recovery is locked out for `CCStateAdditionalData.dataInt00` ms (`AD[16] = 900` ms standard, `AD[90] = 2000` ms heavy) or fallback `GameFormula[614].i0 = 900` ms `[code][table]`.
+   - The timer is `unit + 0x4b8` (`FUN_14045de60`, case 8; running while `+0x4c8` is set). Each knockdown that lands starts it again; `0` in the effect's row leaves none `[code]`.
    - After that lockout expires, pressing double-tap or directional Dash (`1`=Forward, `2`=Back, `3`=Left, `4`=Right) runs local Knockdown Dash (`FUN_14039f600`: speed `GameFormula[481].f0 = 11.6` m/s, duration `GF[482].i0 = 600` ms, post-dash lockout `GF[483].i0 = 500` ms, referencing `GF[477..480]` = `Spell4` `28770..28773`) and sends C2S [0x015C-KnockdownBreak.md](../protocol/0x015C-KnockdownBreak.md) (`3b direction 1..4`) `[code][table]`.
    - The server casts the corresponding recovery spell (`effectType 27` `CCStateBreak` `db0 = 8`) and clears `Knockdown` via `0x0880` `[table]`.
 3. **CC Combat-Log & Floater Results ([0x0247](../protocol/0x0247-CombatLog.md) kind `1` `CombatLogCCState`):**
@@ -517,9 +518,8 @@ the state `unit + 0x1344` at `0x27` (idle) whatever the gear, past the landing a
 effect plays its animation over that. Flag `0x10` also turns off the twist toward the target (`unit + 0x1354`).
 
 **PROVISIONAL**: whether the camera turns with the mouse and the turn keys while flags `0x02` and `0x10` hold the unit
-(its update was not read for this), and how the break dash moves the unit while `Knockdown` is still active, since step 4
-has no exception for it. Openstar has neither the evade dash nor the knockdown break dash yet, so a knocked down player
-waits for the state to end. In Openstar the rule is `openstar-rules` `cc_state`; the headless walk, which has no
+(its update was not read for this). The break dash is no exception to step 4: it moves the unit only once the server has
+ended `Knockdown` ([forced-movement.md](forced-movement.md) §3.4.3). In Openstar the rule is `openstar-rules` `cc_state`; the headless walk, which has no
 counterpart in the client, is dropped under flag `0x02`.
 
 ---
