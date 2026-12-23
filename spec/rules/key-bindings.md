@@ -370,7 +370,8 @@ the action id `[code]`:
 - 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control (on the release while `world + 0x70a4` is set, flips `+0x70a8`);
   10..23, 176 and 177, the targeting actions (§6.10.4); 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
-  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
+  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`, but for crowd control that stops moving,
+  [`spell-effects.md`](spell-effects.md) §5.4); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
   39 ToggleWalk (game command 6, `DAT_140c89db0`, activated with 0: `FUN_14077ef10` steps `player.moveSpeed` to
   `(value + 1) % 3` unless the player drives the vehicle at `player + 0xc0`); 40 ToggleAutoRun (flips
   `DAT_140c89aa0` on each dispatch); 45 / 46 camera zoom; 48 CastObjectiveAbility.

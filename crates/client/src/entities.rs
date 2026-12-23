@@ -446,6 +446,8 @@ struct Entity {
     /// Whether the unit is ready to fight (`FUN_140482370`), as [`Entities::set_ready`] last said: only then does
     /// a sideways move strafe.
     ready: bool,
+    /// Crowd control keeps the unit from moving (`FUN_14045e630`), as [`Entities::set_held_in_place`] last said.
+    no_move: bool,
     /// The last `SetState` (unit `+0x1070`) and `SetMove` (world, m/s), and the track's own speed for a unit that
     /// sends no state.
     state: Option<u32>,
@@ -621,6 +623,13 @@ impl Entities {
     pub fn set_ready(&mut self, ready: impl Fn(u32) -> bool) {
         for (&unit, e) in self.units.iter_mut() {
             e.ready = ready(unit);
+        }
+    }
+
+    /// Say which units crowd control keeps from moving: they stand in the next [`Entities::tick`], whatever their speed.
+    pub fn set_held_in_place(&mut self, held: impl Fn(u32) -> bool) {
+        for (&unit, e) in self.units.iter_mut() {
+            e.no_move = held(unit);
         }
     }
 
@@ -1201,7 +1210,9 @@ impl Entity {
         self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
         // The gear comes from the move in the body's frame, so a diagonal runs forward.
         let (right, ahead) = frame(self.yaw_target + turn);
-        Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe)
+        let motion = Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe);
+        // `FUN_14046cdc0`: a jump and a fall are told first, then crowd control puts the legs to idle (0x27).
+        if self.no_move && !motion.airborne() { Motion::Idle } else { motion }
     }
 
     /// Move on to `next`, noting the one-shot the change plays for this frame.
@@ -1212,6 +1223,10 @@ impl Entity {
             let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
             self.motion = next;
+            // Crowd control goes to idle at once, past the landing and the stop (states 0x18.., 0x28).
+            if self.no_move && next == Motion::Idle {
+                (self.one_shot, self.stopped) = (None, false);
+            }
         }
     }
 
@@ -1473,6 +1488,23 @@ mod tests {
         assert_eq!(send(&mut e, 0x146, ahead * 8.0, Some((166, false))), [167, 150]);
         assert_eq!(send(&mut e, 0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
         assert_eq!(send(&mut e, 0x101, Vec3::ZERO, Some((159, false))), [150]);
+    }
+
+    #[test]
+    fn a_unit_held_by_crowd_control_stands_whatever_its_speed() {
+        let mut e = Entity { state: Some(0x102), moving_to: Vec3::new(0.0, 0.0, -8.0), ..Default::default() };
+        let mut step = |state: u32, no_move: bool| {
+            (e.state, e.no_move) = (Some(state), no_move);
+            let motion = e.motion(locomotion::PLAYER_LAND_SPEEDS, 0.1);
+            e.set_motion(motion);
+            (e.motion.sequences()[0], e.one_shot, e.stopped)
+        };
+        assert_eq!(step(0x102, false), (152, Some((1589, false)), false));
+        assert_eq!(step(0x102, true), (150, None, false));
+        // In the air it keeps the jump, and comes down with no landing.
+        assert_eq!(step(0x142, true).0, 167);
+        assert_eq!(step(0x102, true), (150, None, false));
+        assert_eq!(step(0x102, false).0, 152);
     }
 
     #[test]

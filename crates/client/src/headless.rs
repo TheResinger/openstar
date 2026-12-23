@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
-use openstar_lua::openstar_rules::CombatUnit;
+use openstar_lua::openstar_rules::{CcHold, CombatUnit};
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
@@ -790,14 +790,12 @@ impl Session {
             }
             "turn" => {
                 if want(1, "turn <degrees>").is_some() {
-                    self.yaw = wrap_angle(self.yaw + nums[0].to_radians());
-                    self.send_movement(false);
+                    self.turn_to(self.yaw + nums[0].to_radians());
                 }
             }
             "face" => {
                 if want(1, "face <degrees>").is_some() {
-                    self.yaw = wrap_angle(nums[0].to_radians());
-                    self.send_movement(false);
+                    self.turn_to(nums[0].to_radians());
                 }
             }
             "stop" => {
@@ -1458,11 +1456,36 @@ impl Session {
         None
     }
 
+    /// What crowd control keeps our unit from.
+    fn cc_hold(&self) -> CcHold {
+        self.unit.map(|u| self.units.cc_hold(u)).unwrap_or_default()
+    }
+
+    /// Turn to `yaw` and tell the server, unless crowd control holds the facing.
+    fn turn_to(&mut self, yaw: f32) {
+        if self.cc_hold().no_turn {
+            println!("crowd control keeps us from turning");
+            return;
+        }
+        self.yaw = wrap_angle(yaw);
+        self.send_movement(false);
+    }
+
     /// One movement tick: walk toward the target and tell the server.
     fn step(&mut self, dt: f32) {
         let Some(target) = self.target else { return };
         if !self.control {
             return; // the server ignores movement until we hold control
+        }
+        // Crowd control stops the walk (`spec/rules/spell-effects.md` §5.4). Our own choice: it is dropped, not
+        // taken up again, so `waitmove` does not wait for it.
+        if self.cc_hold().no_move {
+            println!("crowd control stopped our walk at {}", fmt_pos(self.position));
+            self.target = None;
+            if self.verify.take().is_some() {
+                self.fail("verify: crowd control stopped the walk".into());
+            }
+            return;
         }
         let d = [
             target[0] - self.position[0],

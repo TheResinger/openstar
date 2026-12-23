@@ -288,6 +288,7 @@ In `FUN_14046cdc0` (`unit + 0x1344`), states `0x1b..0x1d` (at `gear == 4`) and `
   - `gear == 4` (Landing into Run): `0x1b` (`266` `Default_JumpLand_Run`), `0x1c` (`7803` `Default_Stealth_JumpLand_Run`), `0x1d` (`7673` `Default_JumpLand_Run_Combat`) -> advances to `0x24` (`MoveLoop`) `[code][table]`.
   - `gear == 5` (Landing into Sprint): `0x1e` (`7852` `Default_JumpLand_Sprint`), `0x1f` (`7863` `Default_Stealth_JumpLand_Sprint`), `0x20` (`7673` `Default_JumpLand_Run_Combat`) -> advances to `0x24` (`MoveLoop`) `[code][table]`.
   - `gear < 2` (Landing into Backpedal): `0x21` (`7805`), `0x22` (`7804`), `0x23` (`7833`) -> advances to `0x26` (`MoveBackward`) `[code][table]`.
+- **Crowd control** with `CCStates.flags` `0x02` puts any unit that is not in the air at `0x27`, whatever its gear ([spell-effects.md](spell-effects.md) §5.4) `[code]`.
 - **Normal Ground / Swim / Hover / Fly Locomotion States (`0x24..0x28`):**
   - **`0x27` (`IdleLoop`):** calls `FUN_14046e720` (`150` `Default_Stand` when sheathed/out-of-combat, `151` `Default_Ready` when unsheathed/in-combat, `5642` `Default_Stealth_Stand` when stealthed, or `0x093C` posture override) `[code][table]`.
   - **`0x25` (`MoveStart`, entered from `0x27`/`0x28` when `gear >= 3` and `(state & 0x80) == 0`):** plays one-shot start transition if sheathed (`7851` `Default_Walk_Start` -> fallback `153`; `1589` `Default_Run_Start` -> fallback `152`; `5614` `Default_Sprint_Start` -> fallback `282`), then advances on completion (`param_2 != 0`) to **`0x24` (`MoveLoop`)** `[code][table]`.
