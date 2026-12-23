@@ -519,7 +519,7 @@ fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer
 
 /// `rgba` (`width` × `height`) and its halvings down to 1 × 1, each texel
 /// the mean of the 2 × 2 above it (edges clamp on odd sizes).
-fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
+pub(crate) fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
     let (mut w, mut h) = (width.max(1) as usize, height.max(1) as usize);
     let mut levels = vec![rgba];
     while w > 1 || h > 1 {
@@ -1061,6 +1061,8 @@ mod tests {
             colour_map: None,
             zone_ids: None,
             zone_map: None,
+            blend_detail: None,
+            clutter_map: None,
         }
     }
 

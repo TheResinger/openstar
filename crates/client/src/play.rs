@@ -543,6 +543,9 @@ pub struct WorldSession {
     missiles: crate::spell_missile::SpellMissiles,
     /// The skies' snow, rain, dust and the like around the camera.
     weather: crate::weather::Weather,
+    /// The ground's clutter around the camera, `None` with `OPENSTAR_NO_CLUTTER`, and the wind that moves it.
+    clutter: Option<crate::clutter::Field>,
+    winds: crate::wind::Winds,
     /// The full screen effects: low health, crowd control.
     screen_fx: crate::screen_fx::ScreenFx,
     /// The telegraphs those spells draw on the ground.
@@ -856,6 +859,8 @@ impl WorldSession {
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             weather: crate::weather::Weather::new(fs_for_tables.clone()),
+            clutter: crate::clutter::Field::new(fs_for_tables.clone()),
+            winds: crate::wind::Winds::new(&fs_for_tables),
             screen_fx: crate::screen_fx::ScreenFx::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
@@ -1262,7 +1267,8 @@ impl WorldSession {
             // before the message) the client's own runs from midnight; ours stays at the login scenes' 06:00, which
             // keeps the offline captures as they were. `OPENSTAR_WORLD_TIME=<seconds>` sets it for captures.
             let time = self.fixed_time.or_else(|| units.and_then(|u| u.time_of_day()).map(|t| t as u32));
-            scene.world_set_time_of_day(time.unwrap_or(crate::backdrop::SCENE_TIME_OF_DAY));
+            let time = time.unwrap_or(crate::backdrop::SCENE_TIME_OF_DAY);
+            scene.world_set_time_of_day(time);
             scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
             scene.set_world_player_turn(&self.turn_pose);
             scene.hide_world_player(self.camera.first_person());
@@ -1459,6 +1465,11 @@ impl WorldSession {
                 scene.set_particles(particles);
                 scene.set_effect_meshes(meshes);
                 scene.set_screen_effects(self.screen_fx.tick(dt, units));
+                let size = 2.0 * scene.clutter_settings().distance;
+                let movers = self.entities.positions().map(|(unit, at, _)| (unit, at));
+                let movers = movers.chain([(player.unwrap_or(0), self.position)]);
+                let skies = self.skies.winds(scene.world_sky());
+                scene.set_wind(self.winds.tick(dt, self.position, size, &skies, time, movers));
             }
         }
         self.hear_units(units);
@@ -1470,7 +1481,8 @@ impl WorldSession {
             let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
             // The first sky is shown before the loading screen goes.
             let sky = !self.skies.reading();
-            if self.server_ready && ground && sky && (props || timed_out) {
+            let clutter = self.clutter.as_ref().is_none_or(|c| c.settled());
+            if self.server_ready && ground && sky && (props && clutter || timed_out) {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
@@ -1667,6 +1679,11 @@ impl WorldSession {
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
         });
+        let eye = self.camera().eye;
+        if let (Some(scene), Some(clutter)) = (gfx.scene_mut(), &mut self.clutter) {
+            let _s = crate::frame_profile::span("stream: clutter");
+            clutter.tick(eye, &self.areas, scene);
+        }
         if let Some(scene) = gfx.scene_mut() {
             self.skies.tick(self.frame_dt, scene, sky, units);
         }

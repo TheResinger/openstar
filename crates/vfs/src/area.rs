@@ -64,7 +64,8 @@
 //! of 153 tiles checked). The ones the land renderer uses, from that trace
 //! (layouts in docs/WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
 //! 13 the colour map (DXT5), 17 the blend map of the four layers (DXT1),
-//! 18 a second DXT1 map, 19/20/31 the same for the water layers, 22 four
+//! 18 what the blend map's DXT1 rounded off ([`TerrainCell::blend_detail`]), 27 which clutter each layer grows
+//! ([`TerrainCell::clutter_map`]), 19/20/31 the same for the water layers, 22 four
 //! `WorldWaterLayer` ids, 28 four zone ids. Until all bits are read, the
 //! cell's own size is what steps to the next one.
 //!
@@ -106,6 +107,8 @@ const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
 const FLAG_LOW_HEIGHTMAP: u32 = 1 << 9;
 const FLAG_COLOUR_MAP: u32 = 1 << 13;
 const FLAG_BLEND_MAP: u32 = 1 << 17;
+const FLAG_BLEND_DETAIL: u32 = 1 << 18;
+const FLAG_CLUTTER_MAP: u32 = 1 << 27;
 const FLAG_ZONE_MAP: u32 = 1 << 16;
 const FLAG_ZONES: u32 = 1 << 28;
 /// Samples along each side of a cell's zone map (bit 16): one every half unit.
@@ -242,8 +245,14 @@ pub struct TerrainCell {
     /// Bit 28: four `WorldZone.tbl` ids (unused slots 0).
     pub zone_ids: Option<[u32; 4]>,
     /// Bit 16: [`ZONE_MAP_SIDE`]² bytes, rows along Z, one sample every half unit; `(byte >> 3) & 3` picks the
-    /// [`zone_ids`](Self::zone_ids) slot there.
+    /// [`zone_ids`](Self::zone_ids) slot there, and bit 5 keeps the clutter off (`spec/rules/clutter.md` §3).
     pub zone_map: Option<Box<[u8]>>,
+    /// Bit 18: a DXT1 image like [`blend_map`](Self::blend_map), added to it to give back what its 5 and 6 bits a
+    /// channel lost: grey 15/31 (31/63 for green) is nothing (`FUN_1402da040`).
+    pub blend_detail: Option<Box<[u8]>>,
+    /// Bit 27: [`ZONE_MAP_SIDE`]² bytes as the zone map's: two bits a layer, layer 0's the lowest, saying which of the
+    /// layer's four `worldClutterId00..03` grows there (`FUN_1402da040`, flag 0x1000).
+    pub clutter_map: Option<Box<[u8]>>,
 }
 
 impl TerrainCell {
@@ -550,6 +559,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
     let blend_map = raw(FLAG_BLEND_MAP)?;
     let colour_map = raw(FLAG_COLOUR_MAP)?;
     let zone_map = raw(FLAG_ZONE_MAP)?;
+    let blend_detail = raw(FLAG_BLEND_DETAIL)?;
+    let clutter_map = raw(FLAG_CLUTTER_MAP)?;
     let zone_ids = match field(FLAG_ZONES) {
         Some(at) => {
             let mut ids = [0; 4];
@@ -571,6 +582,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         colour_map,
         zone_ids,
         zone_map,
+        blend_detail,
+        clutter_map,
     })
 }
 
@@ -1014,6 +1027,8 @@ mod tests {
             colour_map: None,
             zone_ids: None,
             zone_map: None,
+            blend_detail: None,
+            clutter_map: None,
         };
         // The centre weighs the flat diagonal (0 → 0) at 1 and the steep one
         // (0 → 4) at 1/17: (4/17 · 1/2) / (18/17) = 1/9.
@@ -1102,6 +1117,8 @@ mod tests {
             colour_map: None,
             zone_ids: Some([11, 22, 33, 0]),
             zone_map: Some(map.into_boxed_slice()),
+            blend_detail: None,
+            clutter_map: None,
         };
         assert_eq!(cell.zone_at(20.2, 1.7), 33);
         assert_eq!(cell.zone_at(19.9, 1.7), 11);

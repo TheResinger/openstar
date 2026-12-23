@@ -9,7 +9,8 @@
 //! make the directional term of model lighting, the post-processing
 //! track (bloom and colour grade) and the **particulates**, the particle
 //! models that are its weather (`spec/rules/weather.md`). [`fog`] reads the
-//! fog's tracks (`spec/rules/fog.md`). Clouds are not read yet.
+//! fog's tracks (`spec/rules/fog.md`) and [`wind`] the winds that blow under the sky (`spec/rules/clutter.md` §6).
+//! Clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
@@ -19,6 +20,7 @@ use std::convert::TryInto;
 
 pub mod color_lut;
 pub mod fog;
+pub mod wind;
 
 pub use color_lut::{ColorLut, COLOR_LUT_SIZE};
 
@@ -571,6 +573,8 @@ pub struct Sky {
     pub color_lut_path: String,
     /// The cube it names, once [`Sky::read_color_lut`] has read it.
     pub color_lut: Option<ColorLut>,
+    /// The winds that blow under it, each a kind and when it comes over the day ([`wind`]).
+    pub winds: Vec<wind::WindTrack>,
 }
 
 /// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
@@ -676,10 +680,11 @@ impl Sky {
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
         let (particulates, sets_particulates) = read_particulates(bytes)?;
         let fog = fog::FogTracks::read(bytes)?;
+        let winds = wind::read(bytes)?;
         let blend_rate = f32_at(bytes, BLEND_RATE_OFFSET)?;
         let color_lut_path = read_utf16(bytes, HEADER_SIZE, COLOR_LUT_DESCRIPTOR)?;
         Ok(Sky {
-            models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, color_lut_path,
+            models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, winds, color_lut_path,
             color_lut: None,
         })
     }

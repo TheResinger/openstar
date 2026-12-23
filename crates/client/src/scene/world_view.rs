@@ -123,7 +123,7 @@ pub(super) struct WorldView {
     sky_time: u32,
     pub(super) light: ModelLighting,
     lighting: Mutex<SceneLighting>,
-    camera: CameraPose,
+    pub(super) camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
@@ -580,6 +580,7 @@ impl Scene {
         }
         self.telegraphs = None;
         self.outline = None;
+        self.clutter_pass.leave_world(&self.device, &self.allocator);
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
         let far = w.far_land.values_mut().map(|f| &mut f.mesh);

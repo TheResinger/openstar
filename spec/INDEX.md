@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **65** | |
+| Game rule specs (`spec/rules/`) | **66** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -62,6 +62,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/spell-effects.md`](rules/spell-effects.md) | Client Spell Effects, Crowd Control, Forced Movement, Shields/Absorbs, Stealth, Auras, and Combat Floaters (Phase 1) | `derived` | 582 | 87 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x00C3`, `0x00C4`, `0x00DE`, `0x0109`, `0x015C`, `0x0169` ... |
 | [`rules/spell-tooltips.md`](rules/spell-tooltips.md) | Spell Tooltip Getters (Game.Spell) | `derived` | 302 | 26 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0914` |
 | [`rules/spell-visuals-and-beams.md`](rules/spell-visuals-and-beams.md) | Aura Spell4Visual Attachment, Late-Viewer 0x0262.entries_c8, Caster-to-Target Channel Beams, and InvisibleMan.m3 Visual Carriers | `derived` | 354 | 46 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0262`, `0x0355`, `0x0638`, `0x07F4`, `0x07FE`, `0x07FF` ... |
+| [`rules/clutter.md`](rules/clutter.md) | Ground clutter: which grass grows where, how it is drawn, and the wind that moves it | `derived` | 198 | 22 | WorldClutter.tbl, WorldLayer.tbl, Wind.tbl, WindSpawn.tbl | `0x050E` |
 | [`rules/sun-shadows.md`](rules/sun-shadows.md) | Sun shadows: the shadow map, what casts into it, how the light pass reads it, and the shadows baked into the map | `derived` | 177 | 11 |  |  |
 | [`rules/telegraphs.md`](rules/telegraphs.md) | Client Ground Telegraphs, Anchoring Modes & Multi-Phase Spells | `derived` | 302 | 37 | GameFormula.tbl, Race.tbl, Spell4.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` ... |
 | [`rules/text-formatter.md`](rules/text-formatter.md) | Text Formatter ("Weasel" strings) | `derived` | 246 | 47 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... |  |

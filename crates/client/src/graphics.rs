@@ -30,10 +30,15 @@
 //!   and the shadow map's side in texels (`FUN_14043ddb0`, slots 0 and 12). The map covers an area in proportion to
 //!   its side, so the size is how far the shadows go rather than how sharp they are ([`crate::shadow`]). The client
 //!   lowers the size only while virtual memory runs short.
+//! - `lod.clutterDistance` (32..128, default 64) and `lod.clutterDensity` (0..2, default 1): how far the ground's clutter
+//!   is drawn, in metres, and whether a quarter, half or all of it stands ([`crate::clutter`]; `spec/rules/clutter.md`
+//!   §7). `FUN_14043ddb0` packs them into slots 5 and 6. The client holds them to 64 and 1 only while virtual memory
+//!   runs short.
 
 use openstar_lua::{CVar, ConsoleVariables};
 
 use crate::post::PostOptions;
+use crate::clutter::ClutterSettings;
 use crate::shadow::ShadowSettings;
 
 pub const VIEW_DISTANCE: &str = "lod.viewDistance";
@@ -47,6 +52,8 @@ pub const TEX_LOD_BIAS: &str = "lod.texLodBias";
 pub const RENDER_TARGET_SCALE: &str = "lod.renderTargetScale";
 pub const SHADOWS: &str = "draw.shadows";
 pub const SHADOW_MAP_SIZE: &str = "lod.shadowMapSize";
+pub const CLUTTER_DENSITY: &str = "lod.clutterDensity";
+pub const CLUTTER_DISTANCE: &str = "lod.clutterDistance";
 
 /// `lod.textureFilter`'s three values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +78,7 @@ pub struct GraphicsSettings {
     pub sampler: SamplerSettings,
     pub render_scale: f32,
     pub shadows: ShadowSettings,
+    pub clutter: ClutterSettings,
 }
 
 impl Default for GraphicsSettings {
@@ -83,6 +91,7 @@ impl Default for GraphicsSettings {
             sampler: SamplerSettings { filter: TextureFilter::Anisotropic, lod_bias: 0.0 },
             render_scale: 1.0,
             shadows: ShadowSettings::default(),
+            clutter: ClutterSettings::default(),
         }
     }
 }
@@ -92,7 +101,7 @@ impl GraphicsSettings {
     pub fn affected_by(name: &str) -> bool {
         [
             VIEW_DISTANCE, FAR_FOG_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, RENDER_TARGET_SCALE, SHADOWS,
-            SHADOW_MAP_SIZE, COLOR_CORRECTION, FXAA, FXAA_PRESET,
+            SHADOW_MAP_SIZE, COLOR_CORRECTION, FXAA, FXAA_PRESET, CLUTTER_DENSITY, CLUTTER_DISTANCE,
         ]
             .iter()
             .any(|n| n.eq_ignore_ascii_case(name))
@@ -129,6 +138,10 @@ impl GraphicsSettings {
                 on: on(SHADOWS, d.shadows.on),
                 map_size: num(SHADOW_MAP_SIZE, d.shadows.map_size as f32) as u32,
             },
+            clutter: ClutterSettings {
+                density: num(CLUTTER_DENSITY, d.clutter.density as f32) as u32,
+                distance: num(CLUTTER_DISTANCE, d.clutter.distance),
+            },
         }
     }
 }
@@ -152,6 +165,8 @@ mod tests {
             c.set(RENDER_TARGET_SCALE, CVar::Number(0.5));
             c.set(SHADOWS, CVar::Bool(false));
             c.set(SHADOW_MAP_SIZE, CVar::Number(4096.0));
+            c.set(CLUTTER_DENSITY, CVar::Number(2.0));
+            c.set(CLUTTER_DISTANCE, CVar::Number(96.0));
         }
         let g = GraphicsSettings::read(&cvars);
         assert_eq!((g.view_distance, g.far_fog_distance), (920.0, 2000.0));
@@ -161,6 +176,7 @@ mod tests {
         assert_eq!(g.sampler.filter, TextureFilter::Trilinear);
         assert_eq!(g.render_scale, 0.5);
         assert_eq!(g.shadows, ShadowSettings { on: false, map_size: 4096 });
+        assert_eq!(g.clutter, ClutterSettings { density: 2, distance: 96.0 });
         cvars.borrow_mut().set(TEXTURE_FILTER, CVar::Number(0.0));
         assert_eq!(GraphicsSettings::read(&cvars).sampler.filter, TextureFilter::Bilinear);
         assert!(GraphicsSettings::affected_by("LOD.viewDistance") && GraphicsSettings::affected_by("fxaa.enable"));
