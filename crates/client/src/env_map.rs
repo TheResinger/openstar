@@ -276,7 +276,7 @@ impl EnvMap {
     }
 }
 
-fn bind(
+pub(crate) fn bind(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     image: vk::Image,
