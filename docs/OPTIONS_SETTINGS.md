@@ -58,8 +58,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Frame cap.** `video.framerateMax` caps the frame rate. The loop sleeps until 1.5 ms before a frame is due and
   spins the rest, since a sleep alone wakes late and leaves the frame times uneven.
 - **Mode list.** `EnumerateDisplayModes` lists the window's monitor's modes, with the current one marked.
-- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window and leave these settings
-  alone.
+- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window whatever the window mode
+  variables say; the frame cap and vertical sync still follow theirs.
 - **PROVISIONAL.** The windowed rectangle is taken as the outer one, and the time the client writes it is not
   traced. The renderer's own mode enumeration and its order are not traced either.
 
