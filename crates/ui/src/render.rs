@@ -120,10 +120,12 @@ impl WindowTree {
         out.set_depth(depth);
         out.raise(1);
         let client_clip = own_clip.intersect(&w.client);
-        // 3. Button skin.
-        let state = self.button_state(id, w);
+        // 3. Button skin. An ActionBarButton's own paint (`FUN_1406c7400`) draws no `Base` art and leaves its text to
+        // the window's colour; only with `UseBaseButtonArt` is it the plain button's (`FUN_140130420`).
+        let button = w.button.as_ref().filter(|_| w.class != "ActionBarButton" || uses_base_button_art(w));
+        let state = button.and_then(|_| self.button_state(id, w));
         let mut text_rect = w.client;
-        if let Some(b) = &w.button {
+        if let Some(b) = button {
             if !b.base.is_empty() {
                 let skin_rect = if b.draw_as_checkbox {
                     let cell = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
@@ -137,20 +139,9 @@ impl WindowTree {
             }
             text_rect = text_rect.inset(b.text_margin.0, b.text_margin.1, b.text_margin.0, b.text_margin.1);
         }
-        // With `UseBaseButtonArt` an ActionBarButton's paint is the plain button's (`FUN_140130420`): its `Base` art.
-        // PROVISIONAL: it has no button data here, so it shows no pressed state.
-        if w.class == "ActionBarButton" && uses_base_button_art(w) {
-            if let Some(base) = w.attrs.get("Base").filter(|b| !b.is_empty()) {
-                let state = match (self.enabled_in_tree(id), self.hover == Some(id)) {
-                    (false, _) => ButtonState::Disabled,
-                    (true, true) => ButtonState::Flyby,
-                    (true, false) => ButtonState::Normal,
-                };
-                draw_sprite(res, base, rect, w.bg_color, bg_alpha, t, Some(state), &own_clip, out);
-            }
-        }
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
-            draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
+            let held = self.hover == Some(id) && self.shortcut_pressed.iter().any(|p| p.0 == id);
+            draw_shortcut_icon(w, res, opacity, t, held, &own_clip, out);
         }
         if w.class == "ActionBarButton" {
             draw_shortcut_hotkey(w, res, opacity, &own_clip, out);
@@ -260,7 +251,7 @@ impl WindowTree {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
             };
-            if w.button.is_none() {
+            if button.is_none() {
                 let (x, y) = w.text_margin;
                 text_rect = text_rect.inset(x, y, x, y);
             }
@@ -617,16 +608,29 @@ fn uses_base_button_art(w: &Window) -> bool {
     w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1")
 }
 
+/// The pressed art an ActionBarButton draws over its icon (`+0x798`, loaded by name in `FUN_1406c3de0`).
+const PRESSED_OVERLAY: &str = "sprAS_ButtonPress";
+
 /// An ActionBarButton's shortcut icon, as its paint (`FUN_1406c7400`) draws it when the button has a shortcut and no
 /// `UseBaseButtonArt`: the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
-/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`).
+/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`), and [`PRESSED_OVERLAY`] over it while the
+/// button is `held` down with the mouse inside (the Button's pressed states).
 ///
 /// **PROVISIONAL**:
 /// - The rect's scale about its centre (the `+0x620` animation) and the jitter (`+0x6c0`) are taken as at rest.
-/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the pressed brightening
-///   (`+0x1c` bit 7) and the overlays drawn after the icon (`+0x798`, `+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
+/// - The pressed art of a key held down (the paint asks the input manager for the button's action) is not drawn.
+/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the mouse-over brightening
+///   (×1.4, `+0x1c` bit 7) and the other overlays drawn after the icon (`+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
 ///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the count text (`FUN_1406c6db0`) are not drawn.
-fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+fn draw_shortcut_icon(
+    w: &Window,
+    res: &mut UiResources,
+    opacity: f32,
+    t: f32,
+    held: bool,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
     const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
     if uses_base_button_art(w) {
         return;
@@ -634,6 +638,10 @@ fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, c
     let (rect, _) = shortcut_rects(w, res);
     let tint = if w.enabled { Color::WHITE } else { DISABLED };
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
+    if held {
+        out.raise(1);
+        draw_sprite(res, PRESSED_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
+    }
 }
 
 /// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
@@ -1303,6 +1311,51 @@ mod tests {
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
         assert_eq!(list.quads[0].color, [0.4, 0.4, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn a_held_action_bar_button_shows_its_pressed_art() {
+        let mut res = UiResources::empty();
+        let sheet = |name: &str, texture: &str| {
+            format!(
+                r#"<Sprites><Sprite Name="{name}"><Frame Texture="{texture}" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#
+            )
+        };
+        let colors = res.colors.clone();
+        res.sprites.load_sheet("IconSprites", &sheet("Icon", "icon.tga"), &colors).unwrap();
+        res.sprites.load_sheet("Bar", &sheet("sprAS_ButtonPress", "press.tga"), &colors).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="200">
+                <Control Class="ActionBarButton" Name="A" Base="IconSprites:Icon" RAnchorOffset="40" BAnchorOffset="40"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let a = tree.find_child(p, "A").unwrap();
+        tree.get_mut(a).unwrap().shortcut_icon = "IconSprites:Icon".into();
+        let drawn = |tree: &mut WindowTree, res: &mut UiResources| {
+            let mut list = DrawList::default();
+            tree.draw(res, &mut list);
+            let name = |t: &TexRef| match t {
+                TexRef::Texture(name) => name.to_string(),
+                other => format!("{other:?}"),
+            };
+            list.quads.iter().map(|q| name(&q.tex)).collect::<Vec<_>>()
+        };
+        // Its `Base` is not painted: only the icon, then the pressed art over it while held with the mouse inside.
+        tree.mouse_move(20.0, 20.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+        tree.mouse_button(crate::input::MouseButton::Left, true);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex", "press.tex"]);
+        tree.mouse_move(100.0, 100.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+        tree.mouse_move(20.0, 20.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex", "press.tex"]);
+        tree.mouse_button(crate::input::MouseButton::Left, false);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
     }
 
     #[test]

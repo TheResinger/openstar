@@ -55,7 +55,7 @@ pub use drag::{DragAction, DragDrop, DragResult};
 pub use draw::{DrawList, PreviewMask, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
 pub use geom::Rect;
-pub use input::{Key, MouseButton};
+pub use input::{Key, MouseButton, ShortcutSignal};
 pub use item_slot::ItemSlotData;
 pub use matrix::{MatrixData, MatrixEvent, MatrixLink, MatrixNode, MatrixSector};
 pub use resources::{UiFiles, UiResources};

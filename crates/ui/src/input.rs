@@ -40,6 +40,18 @@ pub enum MouseButton {
     Button5 = 4,
 }
 
+/// What the mouse did to an ActionBarButton, for the script host to activate its shortcut with: the signals the
+/// client's Button state machine gives `FUN_1406c5860` (`spec/rules/action-bar-button.md` §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutSignal {
+    /// `0x21`: a press with the mouse inside, by the left button (any, with `ProcessRightClick`).
+    Pressed,
+    /// `0x22`: that button let go with the mouse still inside.
+    ReleasedInside,
+    /// `0x23`: that button let go with the mouse outside.
+    ReleasedOutside,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Enter,
@@ -182,6 +194,10 @@ impl WindowTree {
     /// A mouse button went down or up at the current position. Returns true if
     /// a window took it (so the caller should not pass it to the 3D scene).
     pub fn mouse_button(&mut self, button: MouseButton, down: bool) -> bool {
+        // Each button keeps its own press (`button + 0x400`), so its release reaches it whatever else the mouse does.
+        if !down {
+            self.shortcut_release(button);
+        }
         if let Some(consumed) = self.drag_mouse_button(button, down) {
             return consumed;
         }
@@ -232,6 +248,7 @@ impl WindowTree {
                 self.bag_press(target, button);
                 self.matrix_press(target, button);
                 self.costume_press(target, button);
+                self.shortcut_press(target, button);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -291,6 +308,34 @@ impl WindowTree {
             }
             true
         }
+    }
+
+    /// The ActionBarButtons' presses and releases since the last call.
+    pub fn take_shortcut_signals(&mut self) -> Vec<(WindowId, ShortcutSignal)> {
+        std::mem::take(&mut self.shortcut_signals)
+    }
+
+    /// The Button's press (`FUN_140130ce0`) on an ActionBarButton, which sends signal `0x21`.
+    fn shortcut_press(&mut self, id: WindowId, button: MouseButton) {
+        let takes = self.get(id).filter(|w| w.class == "ActionBarButton").and_then(|w| w.button.as_ref());
+        if takes.is_some_and(|b| button == MouseButton::Left || b.process_right_click) {
+            self.shortcut_pressed.retain(|p| p.1 != button);
+            self.shortcut_pressed.push((id, button));
+            self.shortcut_signals.push((id, ShortcutSignal::Pressed));
+        }
+    }
+
+    /// The Button's release (`FUN_140130e00`): signal `0x22` with the mouse still inside, else `0x23`. A destroyed
+    /// button hears nothing.
+    fn shortcut_release(&mut self, button: MouseButton) {
+        let Some(at) = self.shortcut_pressed.iter().position(|p| p.1 == button) else { return };
+        let (id, _) = self.shortcut_pressed.remove(at);
+        if !self.contains(id) {
+            return;
+        }
+        let inside = self.hover.is_some_and(|h| h == id || self.is_ancestor(id, h));
+        let signal = if inside { ShortcutSignal::ReleasedInside } else { ShortcutSignal::ReleasedOutside };
+        self.shortcut_signals.push((id, signal));
     }
 
     /// A press on a slider (FUN_140175a00): a left press on a button steps the
@@ -939,6 +984,71 @@ mod tests {
         tree.mouse_move(300.0, 300.0);
         tree.mouse_button(MouseButton::Left, false);
         assert!(!names(&mut tree).iter().any(|(e, _)| e == "ButtonSignal"));
+    }
+
+    #[test]
+    fn an_action_bar_button_signals_its_press_and_release() {
+        use ShortcutSignal::{Pressed, ReleasedInside, ReleasedOutside};
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Bar" RAnchorOffset="300" BAnchorOffset="100">
+                <Control Class="ActionBarButton" Name="A" RAnchorOffset="50" BAnchorOffset="50">
+                    <Event Name="ButtonSignal" Function="OnA"/>
+                </Control>
+                <Control Class="ActionBarButton" Name="Right" ProcessRightClick="1" LAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="50"/>
+                <Control Class="Button" Name="Plain" LAnchorOffset="100" RAnchorOffset="150" BAnchorOffset="50"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let root = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let [a, right] = ["A", "Right"].map(|n| tree.find_child(root, n).unwrap());
+        // Press and let go inside: the press, then the release, and the button signals as any push button does.
+        tree.mouse_move(20.0, 20.0);
+        tree.mouse_button(MouseButton::Left, true);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed)]);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, ReleasedInside)]);
+        assert!(names(&mut tree).contains(&("ButtonSignal".into(), "A".into())));
+        // Let go outside, on nothing or on another button.
+        for x in [700.0, 70.0] {
+            tree.mouse_move(20.0, 20.0);
+            tree.mouse_button(MouseButton::Left, true);
+            tree.mouse_move(x, 20.0);
+            tree.mouse_button(MouseButton::Left, false);
+            assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedOutside)]);
+        }
+        // Out and back before letting go is inside.
+        tree.mouse_move(20.0, 20.0);
+        tree.mouse_button(MouseButton::Left, true);
+        tree.mouse_move(700.0, 20.0);
+        tree.mouse_move(30.0, 30.0);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedInside)]);
+        // Another mouse button in between does not lose the release.
+        tree.mouse_button(MouseButton::Left, true);
+        tree.mouse_button(MouseButton::Right, true);
+        tree.mouse_button(MouseButton::Right, false);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedInside)]);
+        // Only the left button, except with ProcessRightClick; a plain button has no shortcut to signal.
+        click_with(&mut tree, 20.0, 20.0, MouseButton::Right);
+        click_with(&mut tree, 120.0, 20.0, MouseButton::Left);
+        assert_eq!(tree.take_shortcut_signals(), []);
+        click_with(&mut tree, 70.0, 20.0, MouseButton::Right);
+        assert_eq!(tree.take_shortcut_signals(), [(right, Pressed), (right, ReleasedInside)]);
+        // A disabled button takes no press.
+        tree.get_mut(a).unwrap().enabled = false;
+        click_with(&mut tree, 20.0, 20.0, MouseButton::Left);
+        assert_eq!(tree.take_shortcut_signals(), []);
+    }
+
+    fn click_with(tree: &mut WindowTree, x: f32, y: f32, button: MouseButton) {
+        tree.mouse_move(x, y);
+        tree.mouse_button(button, true);
+        tree.mouse_button(button, false);
     }
 
     #[test]

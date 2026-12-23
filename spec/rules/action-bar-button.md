@@ -4,11 +4,16 @@ status: derived
 date: 2026-12-22
 client_functions:
   - FUN_14039a040
+  - FUN_140398400
+  - FUN_1404d9450
+  - FUN_1405c9900
+  - FUN_1405c9b90
   - FUN_1405c8ec0
   - FUN_1406c5440
   - FUN_1406c5d70
   - FUN_1406c5f80
   - FUN_1406c69b0
+  - FUN_1406c3de0
   - FUN_1406c6db0
   - FUN_1406c7400
   - FUN_1406c5860
@@ -19,6 +24,7 @@ client_functions:
   - FUN_140130e00
   - FUN_1400c3d70
   - FUN_1400c3e20
+  - FUN_1400c3f20
 tables:
   - InputAction.tbl
   - Prerequisite.tbl
@@ -26,13 +32,16 @@ tables:
   - Spell4.tbl
 files:
   - UI/ActionBarFrame/ActionBarFrame.xml
+  - UI/HUDAlerts/HUDAlerts.xml
+  - UI/HUDInteract/HUDInteract.xml
   - UI/InputMap_Base.xml
 ---
 
 # The ActionBarButton's Paint (`WildStar64.exe` Build 16042)
 
 Openstar: `openstar-ui`'s `render.rs` (`draw_shortcut_icon`, `draw_shortcut_hotkey`), fed each frame by
-`openstar-lua`'s `window.rs` (`update_action_buttons`) from `action_bar.rs` and `keybinding.rs`.
+`openstar-lua`'s `window.rs` (`update_action_buttons`) from `action_bar.rs` and `keybinding.rs`. The mouse (§5) is
+`openstar-ui`'s `input.rs` (`ShortcutSignal`), acted on by `action_bar.rs` (`action_bar_mouse`).
 
 The control draws the key under its icon itself. The stock ActionBarFrame addon never sets one.
 
@@ -163,10 +172,43 @@ table that follows it at `0x140b709c0` is another class's.
   The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 and 3 are only
   remembered. The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
   What sends `0x1f` was not found (no call of `+0x238` loads it as a constant) `[unproven]`.
+- **Outside the button.** With `spell.holdToContinueCasting` on, a release outside passes 3, which sends nothing
+  (`FUN_1405c9900`): the ability stays held until a later release reaches it `[code]`.
 - **Dragging** (`FUN_1406c8740`): while pressed, with `DAT_140c1d18f` clear or `+0xc20` set, once the mouse is more
   than `0x30` squared pixels from the press point and 125 ms have passed, a button whose `ContentType` is `ABar` or
   `GCBar` starts a drag of its shortcut (`FUN_1406c8fb0(button, 0)`, drag type `DDActionBar`) when `DAT_140c65c3c` is
   clear.
+
+### 5.1 The pressed art `[code]`
+
+The paint draws the overlay at `+0x798`, the sprite `sprAS_ButtonPress` (loaded by `FUN_1406c3de0`), over the content
+rect after the icon while the button's state (`FUN_1400c39e0`) is 1 or 3, and also while the shortcut's key is held
+(§3.1). `FUN_1400c39e0` is not read; 1 and 3 are taken to be the two pressed states `[inferred]`. While the button is
+held, the pressed bit follows the mouse-inside bit (`FUN_1400c3f20`), so the art goes when the mouse leaves. The icon's
+1.4 tint is for the mouse being inside (`+0x1c` bit 0x80), pressed or not.
+
+### 5.2 The built-ins' activates `[code]`
+
+A `GCBar` button's signal reaches the built-in's own vtable `+0x40` (read from the executable):
+
+| Built-in | `+0x40` | What it does |
+|---|---|---|
+| 2 innate | `0x14077e0b0` | jumps to `FUN_1405c9b90`, which reaches the ability shortcut's activate `FUN_1405c9900` |
+| 9 loot | `0x14077ebf0` | state 0 only: `FUN_140398400`, the vacuum |
+| 17 interact | `0x14077f810` | state 0 only: `FUN_1404d9450(world, 1)`, the Interact action |
+| 18, 19, 20, 28, 29 recalls | `FUN_1405c9b90` | the ability activate, for the bound spell |
+| 26 mount | `0x14077fc70` | binds the mount spell (`world + 0x7f6c`), then `FUN_1405c9b90` |
+| 27 potion | `0x14077fd20` | binds the potion item, then `FUN_1405c9b90` |
+
+The other built-ins have their own handlers, which were not read.
+
+### 5.3 The stock buttons `[table]`
+
+The mouse reaches the main bar's slot buttons (`LASBar`, `ABar`), the innate and potion buttons and the recall buttons.
+The mount button (ActionBarFrame `ActionBarMount`), the loot prompt (HUDAlerts `LootBtn`), the interact prompt
+(HUDInteract `InteractBtn`), the crowd control progress button and the `RMSBar` shortcuts have `IgnoreMouse="1"` in
+their forms, and no stock script changes it, so a click does not land on them. Whether the real client's prompts answer
+a click all the same was not checked.
 
 ## Open
 
@@ -176,4 +218,8 @@ table that follows it at `0x140b709c0` is another class's.
 - `[unproven]` The mouse sprites' names; Openstar writes the button's short name.
 - `[unproven]` The attributes behind `+0xc10` and `+0xc14`, and the hotkey fonts of a button that names none; Openstar
   writes no key in either case.
-- Not built: the mouse (§5: no click reaches a shortcut, #418), automatic mouse mode, the count, the recharge bar, and the bars whose shortcuts are not modelled.
+- `[unproven]` What sends signal `0x1f` (§5); Openstar sends nothing for it.
+- Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the pressed art while the key is held,
+  the mouse-over tint, the vacuum's sound, and the activates of the built-ins §5.2 does not list and of the potion.
+- Not built: automatic mouse mode, the count, the recharge bar, and the bars whose shortcuts are not modelled (a
+  click on one does nothing).

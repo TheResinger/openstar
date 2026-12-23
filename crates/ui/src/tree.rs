@@ -607,6 +607,10 @@ pub struct WindowTree {
     /// The button held on a bag's cell or an item slot, and what the mouse did to their items ([`crate::bag`]).
     pub(crate) bag_pressed: Option<crate::bag::BagPress>,
     pub(crate) bag_actions: Vec<crate::bag::BagAction>,
+    /// The ActionBarButtons held down, each with its mouse button, and what the mouse did to them since the script
+    /// host last asked ([`crate::input::ShortcutSignal`]).
+    pub(crate) shortcut_pressed: Vec<(WindowId, crate::input::MouseButton)>,
+    pub(crate) shortcut_signals: Vec<(WindowId, crate::input::ShortcutSignal)>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
@@ -681,6 +685,8 @@ impl WindowTree {
             drag_query_sent: false,
             bag_pressed: None,
             bag_actions: Vec::new(),
+            shortcut_pressed: Vec::new(),
+            shortcut_signals: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,
@@ -1832,7 +1838,8 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     match class {
         // PROVISIONAL: the `ActionConfirmButton` is taken as a push button (its forms give it `Base` and
         // `ButtonType` like one); its click runs its action (`openstar-lua`'s `confirm`).
-        "Button" | "ActionConfirmButton" => {
+        // The ActionBarButton's class is the Button's subclass (its vtable `0x140b70780` starts with the Button's).
+        "Button" | "ActionConfirmButton" | "ActionBarButton" => {
             let tc = |k: &str| color(k);
             w.button = Some(ButtonData {
                 base: button_base(node, &w.template, res),

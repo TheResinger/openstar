@@ -57,7 +57,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `account_inventory`: The account's pending and bound items, `AccountItemLib.GetPendingAccountItemGroups` and `GetAccountItems`.
 - `account_item`: The premium system, tier and account currencies in `AccountItemLib`.
 - `achievement`: The achievements from 0x00AE / 0x00AF, their points, the category tree and parents, the recent completions, `Game.Achievement`, the tradeskill achievement trees from `TradeskillAchievementLayout.tbl` and `GetCategoryForMatchingGame`.
-- `action_bar`: The action bar keys: a slot's shortcut pressed and released, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
+- `action_bar`: The action bar keys and the ActionBarButtons' mouse clicks: a slot's or built-in's shortcut pressed and released, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.
 - `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).

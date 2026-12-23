@@ -623,6 +623,10 @@ impl App {
             };
             let view = view.as_ref().map(|v| v as &dyn openstar_lua::WorldView);
             let stage = self.world.as_ref().zip(scene.as_deref()).and_then(|(w, scene)| w.floater_view(scene, screen));
+            if let Some(game) = &self.game {
+                // The frame's mouse clicks on the action bar act at this time.
+                game.units.set_action_bar_time(self.world_input.now_ms());
+            }
             self.lua.frame(screen.0, screen.1, view, stage.as_ref().map(|s| s as &dyn FloaterStage));
             for request in self.lua.take_sounds() {
                 if let Some(sound) = &self.sound {

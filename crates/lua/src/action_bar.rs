@@ -9,6 +9,9 @@
 //! - **Innate key** (`FUN_1404da2e0(world, down)`, input action 123): the same calls on the innate built-in
 //!   (`DAT_140c89d90`, [`crate::gc_bar::INNATE`]), whose activate reaches the ability shortcut's for the `Spell4Base`
 //!   id its refresh bound (`+0x118`).
+//! - **Mouse** (`FUN_1406c5860`, `spec/rules/action-bar-button.md` §5): a press on an ActionBarButton activates its
+//!   shortcut with 2 (1 with `spell.holdToContinueCasting` off), the release with 0 inside the button and 3 outside.
+//!   No timer is started. A built-in's activate is its own ([`Units::activate_builtin`]).
 //! - **Activate** (`FUN_1405c9900(shortcut, state)`, the ability shortcut's): finds the ability with the shortcut's
 //!   `Spell4Base` id in the ability list and its spell at the current tier, then by `state`:
 //!   - 2, the press: [press](Units::press_ability) (`FUN_1403bd3d0`) after the cast check `FUN_14039a040`;
@@ -41,6 +44,8 @@
 
 use std::collections::HashMap;
 
+use mlua::Lua;
+use openstar_ui::ShortcutSignal;
 use openstar_wire::AbilityButton;
 
 use crate::unit::{ClientRequest, Units};
@@ -92,6 +97,8 @@ pub(crate) struct ActionBarInput {
     held: Vec<u32>,
     /// `world + 0x6d28`: each ability's debounce state and when its timer fires (ms).
     debounce: HashMap<u32, (u8, u64)>,
+    /// The time last given ([`Units::set_action_bar_time`], ms), which a mouse signal acts at.
+    now: u64,
 }
 
 /// The settings the action bar reads.
@@ -140,7 +147,90 @@ pub fn button_action(content_type: &str, content_id: i32) -> Option<u32> {
     }
 }
 
+/// Activates the shortcuts of the ActionBarButtons the mouse pressed or let go since the last call, before the
+/// buttons' own handlers run (`FUN_1406c5860` calls the shortcut's activate, then the Button's handler).
+pub(crate) fn run_mouse_signals(lua: &Lua) -> mlua::Result<()> {
+    let ui = crate::window::ui(lua)?;
+    let signals = ui.tree.borrow_mut().take_shortcut_signals();
+    if signals.is_empty() {
+        return Ok(());
+    }
+    let Some(units) = crate::unit::units(lua) else { return Ok(()) };
+    let settings = ActionBarSettings::read(&crate::host::host(lua).cvars);
+    for (id, signal) in signals {
+        let button = ui.tree.borrow().get(id).map(|w| (w.content_type.clone(), w.content_id));
+        let Some((content_type, content_id)) = button else { continue };
+        units.action_bar_mouse(&content_type, content_id, signal, settings);
+    }
+    Ok(())
+}
+
+/// The action set slot an ActionBarButton with `content_type` and `content_id` shows: `content_id % 12` for `LASBar`,
+/// `content_id` for `ABar`, none for the other types or past the set.
+fn button_slot(content_type: &str, content_id: i32) -> Option<u8> {
+    let id = content_id as u32;
+    let slot = match content_type {
+        "LASBar" => id % 12,
+        "ABar" => id,
+        _ => return None,
+    };
+    u8::try_from(slot).ok().filter(|&s| u32::from(s) < SLOTS)
+}
+
 impl Units {
+    /// The time the action bar's mouse signals act at, `now` ms on the clock the keys and
+    /// [`Units::action_bar_tick`] are given.
+    pub fn set_action_bar_time(&self, now: u64) {
+        self.action_bar.borrow_mut().now = now;
+    }
+
+    /// `FUN_1406c5860`: a mouse `signal` on an ActionBarButton with `content_type` and `content_id`. Nothing happens
+    /// without a shortcut in the button, or with one of a kind not built.
+    ///
+    /// **PROVISIONAL**: the client also sends 2 on a signal `0x1f` (hold-to-continue off), whose sender is not known;
+    /// it is not sent here.
+    pub(crate) fn action_bar_mouse(
+        &self,
+        content_type: &str,
+        content_id: i32,
+        signal: ShortcutSignal,
+        settings: ActionBarSettings,
+    ) {
+        let state = match signal {
+            ShortcutSignal::Pressed if settings.hold_to_continue => 2,
+            ShortcutSignal::Pressed => 1,
+            ShortcutSignal::ReleasedInside => 0,
+            ShortcutSignal::ReleasedOutside => 3,
+        };
+        let now = self.action_bar.borrow().now;
+        if content_type == "GCBar" {
+            self.activate_builtin(content_id, state, settings, now);
+        } else if let Some(slot) = button_slot(content_type, content_id) {
+            self.activate_slot(slot, state, settings, now);
+        }
+    }
+
+    /// Built-in `id`'s activate (vtable `+0x40`) with `state`, for those built:
+    /// - 2 innate (`0x14077e0b0`), the recalls 18, 19, 28 and 29 and the housing recall 20 (`FUN_1405c9b90`), and
+    ///   26 mount (`FUN_14077fc70`, which first binds the mount its refresh also binds) reach the ability shortcut's
+    ///   activate for the spell they are bound to;
+    /// - 9 loot (`FUN_14077ebf0`) vacuums the loot on state 0 (`FUN_140398400`);
+    /// - 17 interact (`FUN_14077f810`) does the Interact key's press on state 0 (`FUN_1404d9450(world, 1)`).
+    ///
+    /// The others (gadget, sprint, walk, dismount, the potion, the dashes, ...) are not built.
+    fn activate_builtin(&self, id: i32, state: u8, settings: ActionBarSettings, now: u64) {
+        match id {
+            2 => self.activate_innate(state, settings, now),
+            18..=20 | 26 | 28 | 29 => self.activate_bound(id as usize, state, settings, now),
+            9 if state == 0 => {
+                self.vacuum_loot();
+            }
+            17 if state == 0 => self.interact(true),
+            9 | 17 => {}
+            _ => log::debug!(target: "action_bar", "built-in {id}: its activate is not built"),
+        }
+    }
+
     /// Whether the player cannot cast `spell4_id` now, which turns the button's key red. The client asks its cast
     /// check (`FUN_14039a040`, from the shortcut's refresh `FUN_1405c8ec0`) and the shortcut's vtable `+0x88` turns
     /// the failures into the colour.
@@ -193,6 +283,7 @@ impl Units {
     /// The debounce timers that fired by `now` (`FUN_1403a1840`): their records go, and a press held back is
     /// pressed again with hold-to-continue on.
     pub fn action_bar_tick(&self, settings: ActionBarSettings, now: u64) {
+        self.set_action_bar_time(now);
         let fired: Vec<(u32, u8)> = {
             let mut a = self.action_bar.borrow_mut();
             let fired: Vec<(u32, u8)> =
@@ -223,12 +314,17 @@ impl Units {
     fn activate_innate(&self, state: u8, settings: ActionBarSettings, now: u64) {
         // The built-in's refresh binds the spell; the client runs it each frame for the button that shows it.
         self.refresh_innate_shortcut();
-        let spell4_id = self.gc_bar_spell(crate::gc_bar::INNATE);
+        self.activate_bound(crate::gc_bar::INNATE, state, settings, now);
+    }
+
+    /// The ability shortcut's activate on built-in `id`, for the `Spell4Base` of the spell bound to it.
+    fn activate_bound(&self, id: usize, state: u8, settings: ActionBarSettings, now: u64) {
+        let spell4_id = self.gc_bar_spell(id);
         let Some(base_id) = self.spells.get(spell4_id).map(|s| s.base_id).filter(|&id| id != 0) else {
-            log::debug!(target: "action_bar", "innate: no spell bound ({spell4_id})");
+            log::debug!(target: "action_bar", "built-in {id}: no spell bound ({spell4_id})");
             return;
         };
-        self.activate_shortcut(Shortcut::Builtin(crate::gc_bar::INNATE), base_id, state, settings, now);
+        self.activate_shortcut(Shortcut::Builtin(id), base_id, state, settings, now);
     }
 
     /// `FUN_1405c9900`: `shortcut`, whose ability is `base_id`, activated with `state`.
@@ -349,13 +445,7 @@ impl Units {
     /// `TS*Bar`s) and the player's override spells (`world + 0x6d90`, `FUN_1405a5b90`) are not modelled.
     fn button_shortcut_spell(&self, content_type: &str, content_id: i32) -> Option<u32> {
         self.player()?;
-        let id = content_id as u32;
-        let slot = match content_type {
-            "LASBar" => id % 12,
-            "ABar" => id,
-            _ => return None,
-        };
-        let slot = u8::try_from(slot).ok().filter(|&s| u32::from(s) < SLOTS)?;
+        let slot = button_slot(content_type, content_id)?;
         let spec = self.current_spec();
         let base_id = crate::action_set::slot_base_id(self, spec, slot)?;
         match self.action_set_slot(spec, slot)? {
@@ -387,6 +477,8 @@ impl Units {
 
 #[cfg(test)]
 mod tests {
+    use openstar_wire::{AnyMessage, RegisterWorldUnit};
+
     use super::*;
 
     #[test]
@@ -409,6 +501,24 @@ mod tests {
             assert_eq!(button_action("SBar", id), want, "SBar {id}");
         }
         assert_eq!(button_action("", 0), None);
+    }
+
+    #[test]
+    fn the_loot_prompts_button_vacuums_on_a_release_inside() {
+        let units = Units::new(openstar_rules::Formulas::from_rows([]));
+        units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: 1, ..Default::default() }));
+        units.set_player(Some(1));
+        // A unit registered with no health is dead, and the vacuum is a living player's.
+        units.update(1, |u| u.dead = false);
+        units.can_vacuum.set(true);
+        let settings = ActionBarSettings::default();
+        let vacuums = |signal| {
+            units.action_bar_mouse("GCBar", 9, signal, settings);
+            units.drain_requests().iter().filter(|r| matches!(r, ClientRequest::LootVacuum(_))).count()
+        };
+        assert_eq!(vacuums(ShortcutSignal::Pressed), 0);
+        assert_eq!(vacuums(ShortcutSignal::ReleasedOutside), 0);
+        assert_eq!(vacuums(ShortcutSignal::ReleasedInside), 1);
     }
 
     #[test]
