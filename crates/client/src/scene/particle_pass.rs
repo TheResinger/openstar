@@ -35,6 +35,8 @@ pub struct ParticleDraw {
     pub particles: Vec<Particle>,
     /// The texture (t0), by its qualified path, decoded; white without one.
     pub texture: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+    /// The normal map (t4) of an emitter lit by one ([`crate::particles::Lighting::normal_map`]).
+    pub normal_map: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
 }
 
 /// The constant the draw uses for an instance with no tint (`FUN_140315e90`).
@@ -72,6 +74,9 @@ struct GpuEmitter {
     tint: [f32; 4],
     fade: [f32; 4],
     acceleration: [f32; 4],
+    light: [f32; 4],
+    specular: [f32; 4],
+    target: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -82,6 +87,8 @@ struct GpuParams {
     projection: Mat4,
     eye: [f32; 4],
     depth: [f32; 4],
+    /// The sky's light: its SH, the direction to the sun, the sun's colour and its specular's.
+    light: [[f32; 4]; SH_COEFFICIENTS + 3],
 }
 
 /// `particle.wgsl` `Push`.
@@ -95,8 +102,21 @@ struct GpuPush {
 const PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>() + MAX_EMITTERS * std::mem::size_of::<GpuEmitter>();
 const PARTICLES_SIZE: usize = MAX_PARTICLES * std::mem::size_of::<Particle>();
 
+/// `light` as `particle.wgsl` `Params` holds it.
+fn gpu_light(light: Option<&ModelLighting>) -> [[f32; 4]; SH_COEFFICIENTS + 3] {
+    let mut to = [[0.0; 4]; SH_COEFFICIENTS + 3];
+    if let Some(l) = light {
+        let parts = l.sh.iter().chain([&l.light_dir, &l.light_colour, &l.sun_colour]);
+        for (to, from) in to.iter_mut().zip(parts) {
+            to[..3].copy_from_slice(from);
+        }
+    }
+    to
+}
+
 impl GpuEmitter {
-    fn new(look: &Look, scale: f32, tint: [f32; 4]) -> GpuEmitter {
+    fn new(draw: &ParticleDraw) -> GpuEmitter {
+        let (look, scale, tint) = (&draw.look, draw.scale, draw.tint);
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let samples = std::array::from_fn(|i| {
             let [r0, g0, b0] = look.colour[0][i];
@@ -114,6 +134,17 @@ impl GpuEmitter {
             accel: [v.acceleration[0], v.acceleration[1], v.acceleration[2], v.pulse_period as f32],
             flip: [v.flip[0], v.flip[1], 0.0, 0.0],
         });
+        // How it is lit: 0 not at all, 1 per vertex, 2 by its normal map, 3 with a specular too. An emitter whose
+        // normal map did not load is lit per vertex.
+        let light = look.lighting.map(|l| {
+            let kind = match (l.normal_map && draw.normal_map.is_some(), l.specular) {
+                (false, _) => 1.0,
+                (true, None) => 2.0,
+                (true, Some(_)) => 3.0,
+            };
+            [kind, l.unlit, l.flip[0], l.flip[1]]
+        });
+        let spherical = look.lighting.and_then(|l| l.spherical);
         GpuEmitter {
             samples,
             variations,
@@ -128,7 +159,10 @@ impl GpuEmitter {
             pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
             tint,
             fade: [look.near_fade[0], look.near_fade[1], flag(look.length_by_speed), look.length],
-            acceleration: [look.acceleration[0], look.acceleration[1], look.acceleration[2], 0.0],
+            acceleration: [look.acceleration[0], look.acceleration[1], look.acceleration[2], flag(spherical.is_some())],
+            light: light.unwrap_or_default(),
+            specular: look.lighting.and_then(|l| l.specular).unwrap_or_default(),
+            target: spherical.map_or([0.0; 4], |([x, y, z], turn)| [x, y, z, turn]),
         }
     }
 }
@@ -234,7 +268,7 @@ impl ParticlePass {
                 &vk::DescriptorSetLayoutCreateInfo::default().bindings(&texture_bindings),
                 None,
             )?;
-            let layouts = [pass.frame_layout, pass.texture_layout];
+            let layouts = [pass.frame_layout, pass.texture_layout, pass.texture_layout];
             pass.layout = device.create_pipeline_layout(
                 &vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts).push_constant_ranges(&push),
                 None,
@@ -425,6 +459,7 @@ impl Scene {
             projection: Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, frame.near, frame.far),
             eye: camera.eye.extend(1.0).to_array(),
             depth: [frame.near, frame.far, 0.0, 0.0],
+            light: gpu_light(self.world.as_ref().map(|w| &w.light)),
         };
 
         // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0). The
@@ -454,7 +489,7 @@ impl Scene {
             particles.extend(these);
             let count = (particles.len() - first) as u32;
             ranges.push((Range::Particles { emitter: emitters.len() as u32, first: first as u32, count }, fx));
-            emitters.push(GpuEmitter::new(&draw.look, draw.scale, draw.tint));
+            emitters.push(GpuEmitter::new(draw));
         }
         pass.write(self.slot, &params, &emitters, &particles);
         let Some(ribbon_pass) = &pass.ribbons else { return };
@@ -509,7 +544,7 @@ impl Scene {
                     (Range::Particles { emitter, first, count }, FxDraw::Particles(draw)) if count > 0 => {
                         let pipeline = pass.pipelines[draw.look.blend.min(3) as usize];
                         device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                        let sets = [frame_set, texture(&draw.texture)];
+                        let sets = [frame_set, texture(&draw.texture), texture(&draw.normal_map)];
                         bind(pass.layout, &sets, GpuPush { emitter, first });
                         device.cmd_draw(cb, 4, count, 0, 0);
                     }

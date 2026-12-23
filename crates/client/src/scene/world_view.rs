@@ -91,7 +91,7 @@ pub(super) struct WorldView {
     sky_data: Option<Sky>,
     sky_models: Vec<Option<usize>>,
     sky_time: u32,
-    light: ModelLighting,
+    pub(super) light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.

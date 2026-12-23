@@ -27,10 +27,10 @@ impl FxDraw {
     /// The textures it uses, by path.
     pub(super) fn textures(&self) -> impl Iterator<Item = &(String, Arc<openstar_vfs::tex::Texture>)> {
         let textures = match self {
-            FxDraw::Particles(d) => std::slice::from_ref(&d.texture),
-            FxDraw::Ribbon(d) => &d.textures[..],
+            FxDraw::Particles(d) => [&d.texture, &d.normal_map, &None],
+            FxDraw::Ribbon(d) => d.textures.each_ref(),
         };
-        textures.iter().flatten()
+        textures.into_iter().flatten()
     }
 }
 
