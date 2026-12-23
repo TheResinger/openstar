@@ -6,7 +6,7 @@ use std::rc::Rc;
 use openstar_lua::map_zone::{hex_at, hex_corner, zone_edges, MapZoneRow, MapZones, ZoneCompletionRow};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::zone::ZoneRow;
-use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
+use openstar_lua::{EventArg, GameInfo, GameLib, LuaRuntime, UnitState, Units};
 
 const WORLD: u32 = 10;
 const PLAYER: u32 = 7;
@@ -277,4 +277,29 @@ fn is_in_location_measures_from_the_player() {
     // 3D distance: 6^2 + 8^2 + 6^2 > 10^2.
     units.set_player_position([106.0, 8.0, 106.0]);
     assert_eq!(inside(), "Boolean(false) Boolean(false) Boolean(false) Boolean(false) Boolean(false)");
+}
+
+#[test]
+fn entering_the_world_names_the_map_zone_the_player_stands_in() {
+    let units = units(0);
+    units.change_world(WORLD);
+    let events = |units: &Units| {
+        units.entered_world();
+        units.drain_ui_events().into_iter().map(|e| (e.name, e.args)).collect::<Vec<_>>()
+    };
+    place(&units, (102, 102), 100);
+    units.drain_ui_events();
+    // Without the player's unit there is nowhere to search from.
+    assert_eq!(events(&units), [("PlayerEnteredWorld", vec![])]);
+    units.insert(PLAYER, UnitState::default());
+    units.set_player(Some(PLAYER));
+    units.drain_ui_events();
+    let zone = ("ZoneCompletionUpdated", vec![EventArg::Int(1)]);
+    assert_eq!(events(&units), [zone, ("PlayerEnteredWorld", vec![])]);
+    // A world with no map zone: only the entry.
+    units.change_world(WORLD + 1);
+    units.insert(PLAYER, UnitState::default());
+    units.set_player(Some(PLAYER));
+    units.drain_ui_events();
+    assert_eq!(events(&units), [("PlayerEnteredWorld", vec![])]);
 }
