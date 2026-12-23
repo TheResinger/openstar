@@ -55,6 +55,18 @@ pub fn terrain_vertices(terrain: &world::TerrainMesh) -> TerrainVertices {
     )
 }
 
+/// Another sky than the one shown that lights the world as well.
+pub struct OtherSky {
+    pub sky: Arc<Sky>,
+    /// 0 none of it, 1 nothing else.
+    pub share: f32,
+    /// Whether it is the one that has come over the place's, rather than the place's under one.
+    pub over: bool,
+}
+
+/// The place's sky with a colour correction, the one over it with one, by their files, and the share of the latter.
+type LutParts = (Option<String>, Option<String>, f32);
+
 /// The world's GPU state.
 pub(super) struct WorldView {
     pub(super) def: WorldDef,
@@ -73,6 +85,9 @@ pub(super) struct WorldView {
     fog: SkyFog,
     /// The bands of the skies' dome then.
     gradient: Gradient,
+    /// The skies' colour correction, and what it was made of.
+    color_lut: Option<Arc<ColorLut>>,
+    lut_parts: LutParts,
     /// `OPENSTAR_NO_FOG`: drawn without it, nor the far land, to compare captures.
     no_fog: bool,
     pub(super) shadows: ShadowSettings,
@@ -103,7 +118,7 @@ pub(super) struct WorldView {
     /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
     sky_data: Option<Sky>,
     /// A second sky and its share of the light and the fog, going over the first's ([`Scene::world_blend_sky`]).
-    sky_other: Option<(Arc<Sky>, f32)>,
+    sky_other: Option<OtherSky>,
     sky_models: Vec<Option<usize>>,
     sky_time: u32,
     pub(super) light: ModelLighting,
@@ -513,6 +528,8 @@ impl Scene {
             prop_list: Vec::new(),
             sky_id: None,
             sky_other: None,
+            color_lut: None,
+            lut_parts: LutParts::default(),
             sky: Vec::new(),
             sky_animators: Vec::new(),
             sky_data: None,
@@ -1333,7 +1350,8 @@ impl Scene {
                     }
                     Err(e) => log::warn!("world sky fog: {e}"),
                 }
-                w.sky_data = Some(data);
+                let color_lut = sky.sky.as_ref().and_then(|s| s.color_lut.clone());
+                w.sky_data = Some(Sky { color_lut, ..data });
                 w.relight();
                 log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
             }
@@ -1365,10 +1383,10 @@ impl Scene {
     }
 
     /// Light and fog the world by another sky for its share as well, `None` for the shown one's alone.
-    pub fn world_blend_sky(&mut self, other: Option<(&Arc<Sky>, f32)>) {
+    pub fn world_blend_sky(&mut self, other: Option<OtherSky>) {
         let Some(w) = &mut self.world else { return };
         if other.is_some() || w.sky_other.is_some() {
-            w.sky_other = other.map(|(sky, share)| (sky.clone(), share));
+            w.sky_other = other;
             w.relight();
         }
     }
@@ -1889,18 +1907,38 @@ impl WorldView {
         }
     }
 
-    /// The light of the skies at the time of day, their fog and their dome's bands: the only place that sets them, as
-    /// both the clock and another sky's share change them. The client adds them all up by the skies' weights
+    /// The light of the skies at the time of day, their fog, colour correction and dome's bands: the only place that
+    /// sets them, as both the clock and another sky's share change them. The client adds them up by the skies' weights
     /// (`FUN_1407c4fc0`, `spec/rules/fog.md` §1).
     fn relight(&mut self) {
         let Some(sky) = &self.sky_data else { return };
         let time = self.sky_time;
         (self.light, self.fog, self.gradient) = (sky.model_lighting(time), sky.fog(time), sky.dome_gradient(time));
-        if let Some((other, share)) = &self.sky_other {
+        if let Some(OtherSky { sky: other, share, .. }) = &self.sky_other {
             self.light = self.light.blend(&other.model_lighting(time), *share);
             self.fog = self.fog.blend(&other.fog(time), *share);
             self.gradient = self.gradient.blend(&other.dome_gradient(time), *share);
         }
+        let (under, over, share) = match &self.sky_other {
+            None => (sky, None, 0.0),
+            Some(o) if o.over => (sky, Some(&*o.sky), o.share),
+            Some(o) => (&*o.sky, Some(sky), 1.0 - o.share),
+        };
+        let over = over.filter(|s| s.color_lut.is_some());
+        let part = |s: &Sky| s.color_lut.is_some().then(|| s.color_lut_path.clone());
+        let parts = (part(under), over.and_then(part), if over.is_some() { share } else { 0.0 });
+        if parts != self.lut_parts {
+            let of = |s: &Sky| s.color_lut.clone();
+            self.color_lut = (parts.0.is_some() || parts.1.is_some()).then(|| {
+                let (under, over) = (of(under), over.and_then(of));
+                Arc::new(ColorLut::of_skies(under.as_ref(), over.as_ref(), share))
+            });
+            self.lut_parts = parts;
+        }
+    }
+
+    pub(super) fn color_lut(&self) -> Option<&Arc<ColorLut>> {
+        self.color_lut.as_ref()
     }
 
     pub(super) fn post_process(&self) -> PostProcess {

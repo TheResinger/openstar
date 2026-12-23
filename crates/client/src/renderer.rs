@@ -13,7 +13,7 @@
 //! shared render targets are ordered after the previous frame by barriers.
 
 use crate::graphics::GraphicsSettings;
-use crate::post::{self, PostChain};
+use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
@@ -50,7 +50,7 @@ pub struct GfxContext {
     /// swapchain stale, rebuilt before the next frame.
     vsync: bool,
     swapchain_stale: bool,
-    /// The graphics quality settings ([`crate::graphics`]): the gamma the grade applies, the scene target's scale
+    /// The graphics quality settings ([`crate::graphics`]): the post chain's options, the scene target's scale
     /// (the depth buffer and the post chain's targets are that fraction of `extent`), the texture sampler and the
     /// view distance the scene is given.
     graphics: GraphicsSettings,
@@ -667,7 +667,7 @@ impl GfxContext {
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
-            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_mut()) {
                 // The scene is drawn at `lod.renderTargetScale` of the frame; the grade stretches it over the frame.
                 let target = scene_extent(extent, self.graphics.render_scale);
                 // This frame's items and lighting, shared by both passes.
@@ -741,15 +741,14 @@ impl GfxContext {
                     gpu_mark("gpu outline");
                 }
 
-                // Bloom and the colour grade write the frame.
-                // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
-                let (settings, gamma) = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
-                    (openstar_vfs::sky::PostProcess::NEUTRAL, 1.0)
+                // Bloom, the colour grade and the smoothing write the frame.
+                // OPENSTAR_NO_POST=1 skips them all (the scene as drawn).
+                let (settings, options) = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
+                    (openstar_vfs::sky::PostProcess::NEUTRAL, PostOptions::NONE)
                 } else {
-                    (scene.post_process(), self.graphics.gamma)
+                    (scene.post_process(), self.graphics.post)
                 };
-                post.run(cb, &settings, gamma, view, extent);
-                gpu_mark("gpu post");
+                post.run(cb, &settings, scene.color_lut(), &options, view, extent, &gpu_mark);
                 scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");

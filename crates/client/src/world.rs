@@ -657,7 +657,8 @@ impl PreparedSky {
         let mut models = Vec::new();
         let mut parsed = None;
         if let Some(bytes) = path.as_deref().and_then(|p| fs.read(p).ok()) {
-            if let Ok(sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+            if let Ok(mut sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+                sky.read_color_lut(|p| fs.read(&crate::scene::qualify_path(p)));
                 for sm in &sky.models {
                     let qualified = crate::scene::qualify_path(&sm.path);
                     if files.contains_key(&qualified) {
