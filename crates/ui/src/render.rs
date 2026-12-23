@@ -648,28 +648,45 @@ fn draw_shortcut_icon(
     }
 }
 
-/// The cooldown of an ActionBarButton's shortcut (`FUN_1406c5d00`, `FUN_1406c5a40`), over the content rect: the icon
-/// again in (0.15, 0.15, 0.15, 0.75), unless the button has `UseBaseButtonArt` (class flag bit 11), and the time left
-/// in white in the font at `+0xc08`, centred both ways (text flags 5).
+/// The art over an ActionBarButton while the global cooldown runs (`+0x828`, loaded by name in `FUN_1406c3de0`).
+const GLOBAL_COOLDOWN_OVERLAY: &str = "sprAS_GCD_OverlayFill";
+
+/// The part of a button's `content` rect the global cooldown's art covers with `gone` (0 to 1) of it over: the rect with
+/// its bottom raised by that part of its height, so it shrinks upwards (`FUN_1406c5a40`).
+fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
+    Rect { bottom: content.bottom - content.height() * gone, ..content }
+}
+
+/// The cooldown of an ActionBarButton's shortcut (`FUN_1406c5d00`, `FUN_1406c5a40`; `spec/rules/action-bar-button.md`
+/// §4a), over the content rect while some of it, but not all, is gone (`FUN_1400ce4e0`):
+/// - the global one: [`GLOBAL_COOLDOWN_OVERLAY`] in white, stretched over the [part left](global_cooldown_rect);
+/// - any other: the icon again in (0.15, 0.15, 0.15, 0.75), unless the button has `UseBaseButtonArt` (class flag bit
+///   11), and the time left in white in the font at `+0xc08`, centred both ways (text flags 5).
+///
+/// There is no radial sweep: the constructor turns the window's off for this class (`+0x1d` bit 4).
 ///
 /// **PROVISIONAL**:
 /// - The font at `+0xc08` is taken to be `CooldownFontAttribute`, by its name; the window's font stands in without it.
-/// - What calls `FUN_1406c5d00` is not found (no direct call); it is drawn while the shortcut's spell cools down.
-/// - Class flag bit 14, which leaves it out, has no known attribute. The other state of the display (`+0x80` set),
-///   which draws the sprite at `+0x828` over the part of the rect that is left, is not drawn.
+/// - Class flag bit 14, which leaves it out, has no known attribute.
 fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     const TINT: Color = Color::rgba(0.15, 0.15, 0.15, 0.75);
-    if w.shortcut_cooldown.is_empty() {
+    let cooldown = &w.shortcut_cooldown;
+    if !(cooldown.gone > 0.0 && cooldown.gone < 1.0) {
         return;
     }
     let (rect, _) = shortcut_rects(w, res);
+    if cooldown.global {
+        let rect = global_cooldown_rect(rect, cooldown.gone);
+        draw_sprite(res, GLOBAL_COOLDOWN_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
+        return;
+    }
     if !uses_base_button_art(w) {
         draw_sprite(res, &w.shortcut_icon, rect, TINT, opacity, t, None, clip, out);
     }
     let font = w.attrs.get("CooldownFontAttribute").map(|v| v.trim()).filter(|f| !f.is_empty()).unwrap_or(&w.font);
     let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
     let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
-    draw_text(res, &[(w.shortcut_cooldown.as_str(), &style)], rect, flags, opacity, clip, out);
+    draw_text(res, &[(cooldown.text.as_str(), &style)], rect, flags, opacity, clip, out);
 }
 
 /// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
@@ -1384,6 +1401,53 @@ mod tests {
         assert_eq!(drawn(&mut tree, &mut res), ["icon.tex", "press.tex"]);
         tree.mouse_button(crate::input::MouseButton::Left, false);
         assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+    }
+
+    #[test]
+    fn the_global_cooldown_covers_the_part_of_the_button_that_is_left() {
+        let mut res = UiResources::empty();
+        let sprite = |name: &str| {
+            format!(
+                r#"<Sprites><Sprite Name="{name}"><Frame Texture="{name}.tga" Stretchy="1" x0="0" x1="0" x2="0" x3="0" x4="10" x5="10" y0="0" y1="0" y2="0" y3="0" y4="10" y5="10"/></Sprite></Sprites>"#
+            )
+        };
+        let colors = res.colors.clone();
+        res.sprites.load_sheet("Icons", &sprite("Icon"), &colors).unwrap();
+        res.sprites.load_sheet("Bar", &sprite("sprAS_GCD_OverlayFill"), &colors).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Class="ActionBarButton" Name="A" TAnchorOffset="100" RAnchorOffset="40" BAnchorOffset="140"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let a = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.get_mut(a).unwrap().shortcut_icon = "Icons:Icon".into();
+        let mut drawn = |gone, global| {
+            tree.get_mut(a).unwrap().shortcut_cooldown = crate::tree::ShortcutCooldown { gone, global, ..Default::default() };
+            let mut list = DrawList::default();
+            tree.draw(&mut res, &mut list);
+            list.quads
+        };
+        // Full at the start, its bottom rising as the cooldown goes.
+        for (gone, bottom) in [(0.1, 136.0), (0.3, 128.0), (0.6, 116.0), (0.9, 104.0)] {
+            let quads = drawn(gone, true);
+            assert_eq!(quads.len(), 2, "the icon, then the art");
+            let (over, dst) = (&quads[1], quads[1].dst);
+            assert_eq!((dst.left, dst.top, dst.right), (0.0, 100.0, 40.0));
+            assert!((dst.bottom - bottom).abs() < 0.01, "{gone}: {dst:?}");
+            assert_eq!(over.color, [1.0; 4]);
+            // Squeezed into what is left, not cut off.
+            assert_eq!((over.src.top, over.src.bottom), (quads[0].src.top, quads[0].src.bottom));
+        }
+        // Another cooldown darkens the whole icon, however much is gone.
+        for gone in [0.1, 0.9] {
+            let quads = drawn(gone, false);
+            assert_eq!((quads.len(), quads[1].dst), (2, Rect::new(0.0, 100.0, 40.0, 140.0)));
+            assert_eq!(quads[1].color, [0.15, 0.15, 0.15, 0.75]);
+        }
+        // Nothing over it before any of it, or once all of it, is gone.
+        for gone in [0.0, 1.0] {
+            assert_eq!((drawn(gone, true).len(), drawn(gone, false).len()), (1, 1));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 ---
 title: The ActionBarButton's Paint and Mouse (icon, key, count, clicks)
 status: derived
-date: 2026-12-22
+date: 2026-12-23
 client_functions:
   - FUN_14039a040
   - FUN_1405c8130
@@ -26,11 +26,18 @@ client_functions:
   - FUN_1400c3d70
   - FUN_1400c3e20
   - FUN_1400c3f20
+  - FUN_1400cf460
+  - FUN_1400ce4e0
+  - FUN_1403bd2f0
+  - FUN_1405650e0
+  - FUN_1406c5a40
+  - FUN_1406c5d00
 tables:
   - InputAction.tbl
   - Prerequisite.tbl
   - PrerequisiteType.tbl
   - Spell4.tbl
+  - SpellCoolDown.tbl
 files:
   - UI/ActionBarFrame/ActionBarFrame.xml
   - UI/HUDAlerts/HUDAlerts.xml
@@ -40,7 +47,7 @@ files:
 
 # The ActionBarButton's Paint (`WildStar64.exe` Build 16042)
 
-Openstar: `openstar-ui`'s `render.rs` (`draw_shortcut_icon`, `draw_shortcut_hotkey`), fed each frame by
+Openstar: `openstar-ui`'s `render.rs` (`draw_shortcut_icon`, `draw_shortcut_hotkey`, `draw_shortcut_cooldown`), fed each frame by
 `openstar-lua`'s `window.rs` (`update_action_buttons`) from `action_bar.rs` and `keybinding.rs`. The mouse (§5) is
 `openstar-ui`'s `input.rs` (`ShortcutSignal`), acted on by `action_bar.rs` (`action_bar_mouse`).
 
@@ -119,7 +126,7 @@ The place, the short names and the fonts agree with a new character's main bar (
 - The refresh each frame (`FUN_1405c8ec0`) first resets the shortcut's display, its colour (`+0xd0`) to white. For an
   ability, a `LASBar` or a `GCBar` shortcut (types 13, 4 and 3) it then runs the cast check `FUN_14039a040` without
   casting, and passes the failures it collected to the shortcut's vtable `+0x88` `[code]`.
-- That is `FUN_1405c8130(shortcut, spell, failures)`, matched by its arguments `[inferred]`. It does nothing without a
+- That is `FUN_1405c8130(shortcut, spell, failures)`, by its place in the vtable `[code]`. It does nothing without a
   failure. With one it sets the colour to (0.8, 0, 0), whatever failed; only a spell whose last failure is 104
   (`TargetRangeMin`) and that aims at the ground (target type 4, 7 or 8) is left alone, unless it is the one being aimed
   `[code]`. A timer the ability queue covers is no failure (`ability-queue.md` §5).
@@ -145,28 +152,69 @@ With the `+0x68` string set and the display's `+0x8c` above 0, the recharge bar 
 `RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`), then the full one (`+0x8b8`) clipped to
 the bottom `+0x8c` of it.
 
-## 4a. The cooldown (`FUN_1406c5d00`, `FUN_1406c5a40`) `[code]`
+## 4a. The cooldown `[code]`
 
-`FUN_1406c5d00(button, fraction)` hands `FUN_1406c5a40` the content rect, the button's display, the icon sprite
-(`+0x708`), the sprite at `+0x828` and the font at `+0xc08`. Nothing is drawn without a display or with class flag
-bit 14 (`+0x298`).
+**There is no radial sweep on an action bar button.** The global cooldown is a dark sheet that shrinks upwards; any other
+cooldown is the darkened icon with the time left.
 
-With the display record's `+0x80` at 0:
+### Which cooldown (`FUN_1405650e0`)
 
-- unless the button has `UseBaseButtonArt` (bit 11), the icon is drawn again over the rect in (0.15, 0.15, 0.15, 0.75);
-- the time left (`+0x88`, ms) is written in the font, white, centred both ways (text flags 5), with the texts
-  0x790f0 to 0x790f3: under 1,000 ms `%.1fs` of the seconds without its leading character, under 100,000 `%ds`,
+The shortcut's vtable `+0x90` (`0x1405c83b0`) fills three fields of its display record (`shortcut + 0x10`) from
+`FUN_1405650e0(unit, spell, &fraction, &global, &remaining)`. `GameLib.GetStuckCooldowns` and the item slots use the same
+function.
+
+1. A spell with a channel record (spell `+0x50`), while the current cast (`ability-queue.md` §2.1) is of this spell or
+   shares one of its cooldown groups: the fraction is 1 and nothing is drawn.
+2. The global cooldown, when it holds the spell back (`FUN_1403bd2f0`: `globalCooldownEnum` 0 or 2). A press-hold or
+   charge-release spell is left out while it is in the set at `world + 0x1588` (`0x1403bf980`), kept by the button-down
+   path **PROVISIONAL**.
+3. The spell's own cooldown (type 1) replaces it only when it has **longer** left, and then each of its groups (type 2)
+   the same way. A group's whole length is its `SpellCoolDown.cooldownTime`, or the spell's own cooldown when that is 0.
+
+| Display | |
+|---|---|
+| `+0x84` | the part that is **gone**: 1 - left / whole; 0 with nothing running |
+| `+0x80` | the global cooldown is the one shown |
+| `+0x88` | what is left, in ms |
+
+### When it is drawn (`FUN_1400cf460`, `FUN_1400ce4e0`)
+
+After a window's own paint, `FUN_1400cf460` asks its vtable `+0x48` for a fraction (the button's, `0x1406c59f0`, is the
+larger of a window's own progress and the display's `+0x84`) and draws the sweep only while it is above 0 and below 1.
+`FUN_1400ce4e0` has two ways, by bit 4 of the window's `+0x1d`:
+
+- clear: the window's vtable `+0x100` runs up to four times, clipped to the quarters that are left (`FUN_1400cde90` below
+  0.25, `FUN_1400cdfb0` below 0.5, `FUN_1400ce150` below 0.75, `FUN_1400ce2f0` always), darkened with
+  (0.15, 0.15, 0.15, 0.75) from `+0xf8` until `+0x108`. This is the clock-like sweep;
+- set: `+0x100` runs once with no clip.
+
+The ActionBarButton's constructor `FUN_1406c3de0` sets the bit (at `0x1406c42ef`), the only place in the executable that
+writes it. So `+0x100`, `FUN_1406c5d00`, runs once.
+
+### What is drawn (`FUN_1406c5d00`, `FUN_1406c5a40`)
+
+Nothing without a display or with class flag bit 14 (`+0x298`). Otherwise, over the content rect (§2):
+
+- **The global cooldown** (`+0x80` set): the sprite at `+0x828`, `sprAS_GCD_OverlayFill`, in white, with the rect's
+  bottom raised by the fraction gone of its height. The sprite is stretched into what is left, not cut: its bright lower
+  edge rides up the icon. No time is written and the icon is not darkened.
+- **Any other**: unless the button has `UseBaseButtonArt` (bit 11), the icon again in (0.15, 0.15, 0.15, 0.75), whole
+  however much is gone; and the time left in the font at `+0xc08`, white, centred both ways (text flags 5), with the
+  texts 0x790f0 to 0x790f3: under 1,000 ms `%.1fs` of the seconds without its leading character, under 100,000 `%ds`,
   under 3,600,000 `%dm` of `(ms + 30000) / 60000`, else `%dh`.
 
-With `+0x80` set, the sprite at `+0x828` is drawn white over the rect with its bottom raised by `fraction` of its
-height.
+The constructor loads `+0xc08` with `CRB_HeaderMedium`, `+0xc00` with `Thick` and the two hotkey fonts with
+`CRB_Pixel_O`, before the form's attributes. That `CooldownFontAttribute` sets `+0xc08` is taken from its name
+`[unproven]`. An item slot (`FUN_1406d1da0`) draws the same through `FUN_1406c5a40`, unless the display's `+0x90` or
+`+0x94` is set (its spell is the current cast, without or with a channel record).
 
-**PROVISIONAL**: nothing calls `FUN_1406c5d00` directly and its caller is not found; the other caller of
-`FUN_1406c5a40` (`FUN_1406d1da0`, another window class) draws it while the cooldown's fraction is above 0 and the
-display's `+0x90` and `+0x94` are 0. The font at `+0xc08` is taken to be `CooldownFontAttribute` by its name
-`[unproven]`. What sets `+0x80` is not read.
+The constructor's other art: `sprAS_Prompt_Resource` (`+0x738`), `sprAS_ChannelCast` (`+0x768`, drawn while `+0x90` or
+`+0x94` is set), `sprAS_ButtonPress` (`+0x798`), `sprAS_ReadyFlash` (`+0x7c8`), `sprAS_Interrupt` (`+0x7f8`) and
+`sprAS_OffCooldownFlash` (`+0x858`).
 
-Openstar writes the time and the dark icon while the shortcut's spell cools down; the `+0x80` state is not drawn.
+Openstar draws both kinds on the ActionBarButton (`render.rs`, `draw_shortcut_cooldown`; `combat_state.rs`,
+`shown_cooldown`). On an item slot it writes the time but not the global cooldown's sheet, and neither the channel
+art nor the flashes are drawn.
 
 ## 5. The mouse `[code]`
 

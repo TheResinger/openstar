@@ -191,6 +191,17 @@ pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
 pub use crate::scroll::ScrollBar;
 pub use crate::slider::SliderData;
 
+/// What an ActionBarButton shows of its shortcut's cooldown (`FUN_1406c5a40`; `spec/rules/action-bar-button.md` §4a).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShortcutCooldown {
+    /// The part of it that is gone (display `+0x84`). It is drawn only between 0 and 1.
+    pub gone: f32,
+    /// It is the global cooldown (display `+0x80`), drawn without a time.
+    pub global: bool,
+    /// The time left (display `+0x88`), as it is written over the icon.
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Window {
     /// Lua class (`Window`, `Button`, `EditBox`, `MLWindow`, `GridWindow`, ...).
@@ -288,9 +299,8 @@ pub struct Window {
     pub shortcut_hotkey: String,
     /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
     pub shortcut_unusable: bool,
-    /// The time left of the cooldown of an ActionBarButton's shortcut, as it is written over the icon
-    /// (`FUN_1406c5a40`); empty without one.
-    pub shortcut_cooldown: String,
+    /// The cooldown of an ActionBarButton's shortcut, drawn over its icon (`FUN_1406c5a40`).
+    pub shortcut_cooldown: ShortcutCooldown,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
@@ -422,7 +432,7 @@ impl Window {
             shortcut_icon: String::new(),
             shortcut_hotkey: String::new(),
             shortcut_unusable: false,
-            shortcut_cooldown: String::new(),
+            shortcut_cooldown: ShortcutCooldown::default(),
             ability_id: 0,
             edit: None,
             tabs: None,

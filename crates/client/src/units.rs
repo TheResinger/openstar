@@ -24,6 +24,7 @@ const SPELL4_BASE: &str = "ClientData://DB/Spell4Base.tbl";
 const SPELL4_TARGET_MECHANICS: &str = "ClientData://DB/Spell4TargetMechanics.tbl";
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const SPELL4_THRESHOLDS: &str = "ClientData://DB/Spell4Thresholds.tbl";
+const SPELL_COOL_DOWN: &str = "ClientData://DB/SpellCoolDown.tbl";
 /// What the values in the spells' texts read ([`openstar_lua::openstar_rules::tooltip_data`]).
 const SPELL4_AOE: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 const SPELL4_STACK_GROUP: &str = "ClientData://DB/Spell4StackGroup.tbl";
@@ -253,6 +254,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     if let Some(fs) = fs {
         if let Some(t) = &thresholds {
             spells.read_thresholds(t).unwrap_or_else(|e| log::warn!("{SPELL4_THRESHOLDS}: {e}"));
+        }
+        if let Some(t) = table(fs, SPELL_COOL_DOWN) {
+            spells.read_cooldown_rows(&t).unwrap_or_else(|e| log::warn!("{SPELL_COOL_DOWN}: {e}"));
         }
         if let Some(t) = table(fs, SPELL_LEVEL) {
             spells.read_spell_levels(&t).unwrap_or_else(|e| log::warn!("{SPELL_LEVEL}: {e}"));

@@ -155,17 +155,23 @@ impl Units {
     pub(crate) fn apply_spell(&self, msg: &AnyMessage) -> bool {
         match msg {
             // FUN_14053d1f0 + FUN_14053dd00 (a known `casting_id` restarts in place).
-            AnyMessage::SpellStart(m) => self.start_cast(Cast {
-                casting_id: m.casting_id,
-                spell4_id: m.spell4_id,
-                root_spell4_id: m.root_spell4_id,
-                parent_spell4_id: m.parent_spell4_id,
-                caster: m.caster_unit_id,
-                target: m.target_unit_id,
-                position: [m.position.x, m.position.y, m.position.z],
-                yaw: m.yaw,
-                ..self.new_cast()
-            }),
+            AnyMessage::SpellStart(m) => {
+                self.start_cast(Cast {
+                    casting_id: m.casting_id,
+                    spell4_id: m.spell4_id,
+                    root_spell4_id: m.root_spell4_id,
+                    parent_spell4_id: m.parent_spell4_id,
+                    caster: m.caster_unit_id,
+                    target: m.target_unit_id,
+                    position: [m.position.x, m.position.y, m.position.z],
+                    yaw: m.yaw,
+                    ..self.new_cast()
+                });
+                // FUN_1405a51a0: a cast of the unit the player controls.
+                if self.controlled_unit() == Some(m.caster_unit_id) {
+                    self.own_cast_started(m.spell4_id);
+                }
+            }
             // FUN_14055de80: binds the pending cast; an unknown client cast id is ignored.
             AnyMessage::SpellStartOwn(m) => {
                 let pending = self.pending.borrow_mut().remove(&m.client_cast_id);
@@ -179,6 +185,8 @@ impl Units {
                         yaw: m.yaw,
                         ..self.new_cast()
                     });
+                    // FUN_1405a4e60.
+                    self.own_cast_started(p.spell4_id);
                 }
             }
             // FUN_1403a12a0 / FUN_140561ad0: the pending cast is dropped.
@@ -189,6 +197,11 @@ impl Units {
                     spell4_id: m.spell4_id,
                     reason: m.reason,
                 });
+                // FUN_1405a5010: whatever cast it was, except on 13 with hold-to-continue on.
+                let hold = self.action_bar.borrow().settings.hold_to_continue;
+                if !(hold && m.reason == openstar_rules::ability_queue::ALREADY_CASTING) {
+                    self.drop_global_cooldown();
+                }
             }
             AnyMessage::SpellGo(m) => self.spell_go(m.casting_id, m.phase, &m.targets),
             // FUN_14053e1b0(cast, reason, ...): stops, clears the caster's bar and drops the targets; the cast object
@@ -408,6 +421,10 @@ impl Units {
     fn stop_cast(&self, casting_id: u32, reason: u16) {
         let mut casts = self.casts.borrow_mut();
         let Some(cast) = casts.get_mut(&casting_id) else { return };
+        // FUN_1405a5550, FUN_1405a56b0: neither asks whose cast it is.
+        if self.spells.get(cast.spell4_id).is_some_and(|s| s.stop_drops_global_cooldown(cast.executions)) {
+            self.drop_global_cooldown();
+        }
         cast.state = CastState::Finished;
         cast.result = reason;
         let gone = std::mem::take(&mut cast.targets);

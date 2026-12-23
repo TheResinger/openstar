@@ -116,7 +116,8 @@ pub(crate) fn cooldown_text(ms: u32) -> String {
 
 /// What a cell shows of `i` (`FUN_1406d1da0`). **PROVISIONAL**: the mark of an item that cannot be used is drawn for
 /// gear, items of kind 0x4000 and items with a spell when [`use_error`] refuses them; for the last the client asks
-/// the whole cast check (`FUN_1403986f0`). A quest is taken to be offered when it is not in the log.
+/// the whole cast check (`FUN_1403986f0`). A quest is taken to be offered when it is not in the log. The overlay of the
+/// global cooldown (`spec/rules/action-bar-button.md` §4a) is not drawn here.
 fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>) -> BagItem {
     let count = i.stack_count.max(1);
     let pending = drag.is_some_and(|g| {
@@ -129,6 +130,7 @@ fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>)
     };
     let quest = def.quest_activation;
     let spell = use_spell(u, d, def);
+    let shown = spell.map(|s| u.shown_cooldown(s)).unwrap_or_default();
     let checked = def.is_equippable() || def.kind_flags & 0x4000 != 0 || spell.is_some();
     BagItem {
         guid: i.guid,
@@ -139,7 +141,8 @@ fn cell_item(u: &Units, d: &ItemData, i: &ItemInstance, drag: Option<&DragDrop>)
         new,
         cannot_use: checked && use_error(u, d, def) != 0,
         pending,
-        cooldown: cooldown_text(spell.map_or(0, |s| u.spell_cooldown(s).0)),
+        // The global cooldown is shown without its time.
+        cooldown: if shown.global { String::new() } else { cooldown_text(shown.remaining_ms) },
     }
 }
 

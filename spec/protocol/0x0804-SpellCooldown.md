@@ -29,7 +29,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; neste
 
 ## Behaviour
 
-- Matches an active entry when `entry.type == type` and (`type == 0` or `entry.cooldown_id == cooldown_id`), restarting its timer unless `type == 0` and `duration_ms` is shorter than the remaining GCD; creates a new entry via `FUN_1407a01c0` when none matches and `duration_ms != 0` `[code]`.
+- Matches an active entry when `entry.type == type` and (`type == 0` or `entry.cooldown_id == cooldown_id`), restarting its timer unless `type == 0` and `duration_ms` is shorter than the remaining GCD; creates a new entry via `FUN_1407a01c0` when none matches and `duration_ms != 0` `[code]`. The client starts type `0` itself as well ([global-cooldown.md](../rules/global-cooldown.md)).
 - `Spell:GetCooldownRemaining` (`FUN_1405ea720`) returns the maximum remaining time across matching type-`1` and type-`2` entries; cast validation (`FUN_1403988d0`) reads the same list `[code][lua]`.
 
 ## Evidence

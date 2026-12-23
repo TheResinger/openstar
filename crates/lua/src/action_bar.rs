@@ -31,14 +31,16 @@
 //! - **Debounce** (`FUN_1403a1630(base_id, release)`, records at `world + 0x6d28`): the first press or release of an
 //!   ability passes and starts a timer of `GameFormula` 1138's `dataint0` ms (150 without the row). Until it fires, a
 //!   press after a release is held back (state 2) and a release after a press passes once. When it fires
-//!   (`FUN_1403a1840`) the record goes, and a held-back press is pressed again with hold-to-continue on.
+//!   (`FUN_1403a1840`) the record goes, and a held-back press is pressed again with hold-to-continue on, without a new
+//!   check (`FUN_1403c1fd0`).
+//! - **Global cooldown** (`spec/rules/global-cooldown.md`): 0x009A starts it as it is sent, unless the cast is queued;
+//!   0x04DB leaves it to the server's start of the cast. A refusal (0x07FC) drops it.
 //!
 //! **PROVISIONAL**:
 //! - The world's other slot source (`world + 0x1498` zero: the `+0x10e8` shortcuts, slots 0..=11) is not modelled;
 //!   every slot comes from the action set.
 //! - The cast check looks at the timers, the costs and the caster's prerequisite only ([`Units::cast_check`]). What
 //!   it does not look at goes to the server, which answers with 0x07FC.
-//! - A press held back by the debounce is not checked again when its timer presses it (`FUN_1403c1fd0`, not read).
 //! - With hold-to-continue off, the press's timer (`DAT_140c65904`) is taken as immediate.
 //! - The press-hold and charge-release path (cast methods 2 and 7 with hold-to-continue off or a tagged spell:
 //!   `FUN_1403bdb90`, behind `spell.useButtonDownForAbilities`) and the stand-up queue (`controlled + 0x1cc`) are not
@@ -48,6 +50,7 @@
 //! - The target is the controlled unit's target; the client's `FUN_14055bdc0` (which may pick one for the spell) is
 //!   not traced.
 
+use std::cell::Ref;
 use std::collections::HashMap;
 
 use mlua::Lua;
@@ -55,7 +58,7 @@ use openstar_rules::ability_queue::{Timers, DEFAULT_QUEUE_MAX_MS};
 use openstar_ui::ShortcutSignal;
 use openstar_wire::AbilityButton;
 
-use crate::cast::CombatEvent;
+use crate::cast::{Cast, CombatEvent};
 use crate::unit::{ClientRequest, Units};
 
 /// `InputAction.tbl` 49..=96: the action bar slots 0..=47.
@@ -111,6 +114,8 @@ pub(crate) struct ActionBarInput {
     debounce: HashMap<u32, (u8, u64)>,
     /// The time last given ([`Units::set_action_bar_time`], ms), which a mouse signal acts at.
     now: u64,
+    /// The settings last given ([`Units::action_bar_tick`]).
+    pub(crate) settings: ActionBarSettings,
 }
 
 /// The settings the action bar reads.
@@ -300,17 +305,20 @@ impl Units {
         !self.cast_check(spell4_id, queue_max_ms).failures.is_empty()
     }
 
-    /// What holds the player back from `spell4_id`: the cast in progress (`FUN_1403afb10`: the player's, else that of
-    /// the vehicle they ride) and the cooldowns (`FUN_1403b14c0`).
+    /// The cast in progress the client goes by: the one the player's cast bar names (`player + 0x1600`), else that of
+    /// the vehicle they ride (`FUN_14039df50`).
+    pub(crate) fn current_cast(&self) -> Option<Ref<'_, Cast>> {
+        let current = |unit: Option<u32>| self.cast(self.get(unit?)?.casting_id);
+        current(self.player()).or_else(|| current(self.player_ridden(&[KIND_VEHICLE])))
+    }
+
+    /// What holds the player back from `spell4_id`: the [cast in progress](Units::current_cast) (`FUN_1403afb10`) and
+    /// the cooldowns (`FUN_1403b14c0`).
     fn cast_timers(&self, spell4_id: u32) -> Timers {
         let Some(spell) = self.spells.get(spell4_id) else { return Timers::default() };
         let clock = self.clock();
-        let current = |unit: Option<u32>| {
-            let casting_id = self.get(unit?)?.casting_id;
-            self.cast(casting_id)
-        };
-        let cast = current(self.player())
-            .or_else(|| current(self.player_ridden(&[KIND_VEHICLE])))
+        let cast = self
+            .current_cast()
             .filter(|c| spell.blocked_by_cast(&self.spell(c.spell4_id)))
             .map(|c| c.duration_ms.saturating_sub(clock.wrapping_sub(c.started_ms)));
         let mut timers = Timers { cast, ..Default::default() };
@@ -346,23 +354,24 @@ impl Units {
     }
 
     /// Asks the [cast check](Units::cast_check) whether a request for `spell4_id` goes out, which it does for a free
-    /// spell and for a queued one alike. A refusal raises `SpellCastFailed` (`FUN_1403a12a0`).
+    /// spell and for a queued one alike: `Some` of whether it is queued. A refusal raises `SpellCastFailed`
+    /// (`FUN_1403a12a0`) with the first failure, which is where the client's check stops when it casts.
     ///
-    /// **PROVISIONAL**: of several failures the first is the one reported; which the client's check returns
-    /// (`FUN_140398800`) is not read.
-    fn may_cast(&self, spell4_id: u32, settings: ActionBarSettings) -> bool {
+    /// **Openstar differs** for the 0x04DB press: the client's check only lists a timer or a cost that refuses there and
+    /// sends the press all the same, for the server to refuse (`spec/rules/ability-queue.md` §3). Here it is refused.
+    fn may_cast(&self, spell4_id: u32, settings: ActionBarSettings) -> Option<bool> {
         let check = self.cast_check(spell4_id, settings.queue_max_ms);
         let Some(&reason) = check.failures.first() else {
             if check.queued {
                 log::debug!(target: "action_bar", "spell {spell4_id}: asked for early, for the server to queue");
             }
-            return true;
+            return Some(check.queued);
         };
         log::debug!(target: "action_bar", "spell {spell4_id}: refused here, reason {reason}");
         let refused = CombatEvent::CastRefused { client_cast_id: 0, spell4_id, reason };
         self.queue_for(std::slice::from_ref(&refused));
         self.events.borrow_mut().push(refused);
-        false
+        None
     }
 
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
@@ -387,6 +396,7 @@ impl Units {
     /// pressed again with hold-to-continue on.
     pub fn action_bar_tick(&self, settings: ActionBarSettings, now: u64) {
         self.set_action_bar_time(now);
+        self.action_bar.borrow_mut().settings = settings;
         let fired: Vec<(u32, u8)> = {
             let mut a = self.action_bar.borrow_mut();
             let fired: Vec<(u32, u8)> =
@@ -442,7 +452,7 @@ impl Units {
         let last = self.action_bar.borrow().states.get(&shortcut).copied().unwrap_or(0);
         match state {
             2 => {
-                if self.may_cast(spell4_id, settings) {
+                if self.may_cast(spell4_id, settings).is_some() {
                     self.press_ability(base_id, settings, now);
                 }
             }
@@ -500,13 +510,15 @@ impl Units {
     }
 
     /// `FUN_1403bd6d0`: a 0x009A CastAbilitySlot for the ability at `index`, which casts `spell4_id`, when the cast
-    /// check lets it out (`FUN_14039a040`).
+    /// check lets it out (`FUN_14039a040`). A cast that is not queued starts the global cooldown at once
+    /// (`FUN_1403988d0`); a queued one, and a 0x04DB press, when the server starts it ([`Units::own_cast_started`]).
     fn cast_ability(&self, index: u16, spell4_id: u32, settings: ActionBarSettings) {
-        if !self.may_cast(spell4_id, settings) {
-            return;
-        }
+        let Some(queued) = self.may_cast(spell4_id, settings) else { return };
         if let Some(m) = self.request_cast(index, self.current_target()) {
             self.push_request(ClientRequest::CastAbilitySlot(m));
+            if !queued {
+                self.start_global_cooldown(self.spell(spell4_id).starts_global_cooldown_when_sent());
+            }
         }
     }
 

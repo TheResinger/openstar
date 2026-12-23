@@ -39,6 +39,7 @@ pub mod creature;
 pub mod death;
 pub mod faction;
 pub mod formula;
+pub mod global_cooldown;
 pub mod highlight;
 pub mod item;
 pub mod locomotion;

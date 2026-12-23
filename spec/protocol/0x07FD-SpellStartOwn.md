@@ -35,7 +35,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `f32`
 ## Behaviour
 
 - `FUN_14055de80` drops older pending casts of the same spell (`client_cast_id` smaller than this one) via `FUN_140561ad0` when binding `[code]`.
-- Starts the cast via `FUN_14053dd00` (`unit+0x1600`), starts the predicted global cooldown via `FUN_14046afc0`, refreshes active type-1/type-2 cooldown timers via `FUN_1407a0390`, and notifies the ability-book object (`world+0x6d90` `vtable+0xc0`) `[code]`.
+- Starts the cast via `FUN_14053dd00` (`unit+0x1600`), starts the predicted global cooldown via `FUN_14046afc0` ([global-cooldown.md](../rules/global-cooldown.md)), removes the spell's type-1 and type-2 cooldown entries via `FUN_1407a0390`, and notifies the ability-book object (`world+0x6d90` `vtable+0xc0`) `[code]`.
 - Negative replies arrive on [0x07FC](0x07FC-SpellCastResult.md) `[code]`.
 
 ## Evidence
