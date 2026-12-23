@@ -105,6 +105,8 @@ const TRADESKILL_SCHEMATIC2: &str = "ClientData://DB/TradeskillSchematic2.tbl";
 const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
 const TRADESKILL_HARVESTING_INFO: &str = "ClientData://DB/TradeskillHarvestingInfo.tbl";
 const INSTANCE_PORTAL: &str = "ClientData://DB/InstancePortal.tbl";
+const MINI_MAP_MARKER: &str = "ClientData://DB/MiniMapMarker.tbl";
+const CREATURE2_AFFILIATION: &str = "ClientData://DB/Creature2Affiliation.tbl";
 const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
 const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
 const TRADESKILL_BONUS: &str = "ClientData://DB/TradeskillBonus.tbl";
@@ -2263,7 +2265,8 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
 }
 
 /// What the units' activation rows (`openstar_lua::activation`) read of `Creature2.tbl`, `BindPoint.tbl`,
-/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts.
+/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts, and what the
+/// minimap markers read of `MiniMapMarker.tbl`, `InstancePortal.tbl` and `Creature2Affiliation.tbl`.
 fn activation_tables(
     fs: &FileSystem,
     creature2: Option<&Tbl>,
@@ -2282,7 +2285,15 @@ fn activation_tables(
     out.bind_point_factions = pairs(BIND_POINT, "bindPointFactionEnum");
     let harvest_tiers = pairs(TRADESKILL_HARVESTING_INFO, "tradeSkillTierId");
     let harvest_prerequisites = pairs(TRADESKILL_HARVESTING_INFO, "prerequisiteId");
+    let harvest_markers = pairs(TRADESKILL_HARVESTING_INFO, "miniMapMarkerId");
     let tier_skills = pairs(TRADESKILL_TIER, "tradeSkillId");
+    let portal_types = pairs(INSTANCE_PORTAL, "instancePortalTypeEnum");
+    let affiliation_markers = pairs(CREATURE2_AFFILIATION, "miniMapMarkerId");
+    if let Some(t) = table(fs, MINI_MAP_MARKER) {
+        if let Some([id, name]) = columns(&t, MINI_MAP_MARKER, ["ID", "luaName"]) {
+            out.minimap_markers = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, name))).collect();
+        }
+    }
     let seats = ["numberPilots", "numberPassengers", "numberGunners"].map(|column| pairs(UNIT_VEHICLE, column));
 
     let Some(t) = creature2 else { return out };
@@ -2291,7 +2302,7 @@ fn activation_tables(
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
         "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
-        "tradeskillHarvestingInfoId", "unitVehicleId",
+        "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
     let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
         columns(t, CREATURE2, cols),
@@ -2305,7 +2316,7 @@ fn activation_tables(
         let [
             id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
             bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
-            greeting, archive_article, harvest, vehicle,
+            greeting, archive_article, harvest, vehicle, affiliation,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
@@ -2323,12 +2334,15 @@ fn activation_tables(
             datacube,
             datacube_volume,
             instance_portal,
+            instance_portal_type: portal_types.get(&instance_portal).copied(),
+            affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
             talks: gossip != 0 || greeting != 0,
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
                 tradeskill: tier_skills.get(tier).copied().unwrap_or(0),
                 prerequisite: harvest_prerequisites.get(&harvest).copied().unwrap_or(0),
+                marker: harvest_markers.get(&harvest).copied().unwrap_or(0),
             }),
             seats: seats.iter().map(|m| m.get(&vehicle).copied().unwrap_or(0)).sum(),
         };
@@ -3198,10 +3212,9 @@ fn creature_faction_ids(t: &Tbl) -> HashMap<u32, u32> {
 /// Each creature's affiliation title, as text: `Creature2.creature2AffiliationId` to
 /// `Creature2Affiliation.localizedTextIdTitle` (`Unit:GetAffiliationName`); creatures without one are left out.
 fn creature_affiliation_texts(fs: &FileSystem, c: &Tbl, text: &dyn Fn(u32) -> String) -> HashMap<u32, String> {
-    const AFFILIATION: &str = "ClientData://DB/Creature2Affiliation.tbl";
-    let Some(a) = table(fs, AFFILIATION) else { return HashMap::new() };
+    let Some(a) = table(fs, CREATURE2_AFFILIATION) else { return HashMap::new() };
     let (Some([aid, title]), Some([id, affiliation])) = (
-        columns(&a, AFFILIATION, ["ID", "localizedTextIdTitle"]),
+        columns(&a, CREATURE2_AFFILIATION, ["ID", "localizedTextIdTitle"]),
         columns(c, CREATURE2, ["ID", "creature2AffiliationId"]),
     ) else {
         return HashMap::new();

@@ -135,6 +135,11 @@ pub struct UnitState {
     pub vendor: Option<u32>,
     /// Which of a checklist's units it is (`unit + 0x35f8`).
     pub checklist_index: u32,
+    /// The `MiniMapMarker.tbl` row that stands for the unit on the maps (`unit + 0x360c`, 0x0262 and 0x088A), 0 for
+    /// none ([`crate::minimap_markers`]).
+    pub minimap_marker: u32,
+    /// Forced invisible (`unit + 0x214`, 0x08AC). Only [`crate::minimap_markers`] reads it.
+    pub forced_hidden: bool,
     /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
     pub stealthed: bool,
 }
@@ -1781,14 +1786,7 @@ impl UserData for LuaUnit {
             }
             Ok(Some(t))
         });
-        // 0x140661590 and 0x1406586f0, which MiniMap and ZoneMap ask of every unit `UnitCreated` names. PROVISIONAL:
-        // the first was not read, so a known unit passes it; the second lists the `MiniMapMarker.tbl` names of the
-        // unit's marker (`FUN_14047a890`, spec/protocol/0x088A), its quests and services, none of which is kept, and
-        // says nil, which leaves the unit off the maps.
-        m.add_method("IsVisibleOnCurrentZoneMinimap", |lua, this, ()| {
-            Ok(units(lua).filter(|u| u.get(this.0).is_some()).map(|_| true))
-        });
-        m.add_method("GetMiniMapMarkers", |_, _, ()| Ok(Value::Nil));
+        crate::minimap_markers::add_marker_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.
         m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {

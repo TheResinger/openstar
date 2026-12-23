@@ -1576,6 +1576,11 @@ fn roundtrip_0885_player_modifier_remove() {
 }
 
 #[test]
+fn roundtrip_088a_unit_mini_map_marker_changed() {
+    roundtrip::<UnitMiniMapMarkerChanged>();
+}
+
+#[test]
 fn roundtrip_089f_loot_item_lootable() {
     roundtrip::<LootItemLootable>();
 }

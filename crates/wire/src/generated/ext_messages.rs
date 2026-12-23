@@ -10046,6 +10046,43 @@ impl Message for PlayerModifierRemove {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x088A UnitMiniMapMarkerChanged (S2C).
+///
+/// Spec: `spec/protocol/0x088A-UnitMiniMapMarkerChanged.md` (status verified).
+///
+/// Client functions: read `FUN_14007ad00`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitMiniMapMarkerChanged {
+    /// ID of an existing world unit (`+0x00`, resolved via `FUN_1403d90d0`)
+    /// Wire: 32 bits.
+    pub unit_id: u32,
+    /// Explicit `MiniMapMarker.tbl` row ID; `0` clears the override (`+0x04` -> `unit+0x360C`) ``
+    /// Wire: 14 bits.
+    pub minimap_marker_id: u16,
+}
+
+impl Wire for UnitMiniMapMarkerChanged {
+    const MIN_BITS: usize = 32 + 14;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.unit_id as u64, 32);
+        w.write_uint(self.minimap_marker_id as u64, 14, "UnitMiniMapMarkerChanged.minimap_marker_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_unit_id = r.read_bits(32)? as u32;
+        let f_minimap_marker_id = r.read_bits(14)? as u16;
+        Ok(Self { unit_id: f_unit_id, minimap_marker_id: f_minimap_marker_id })
+    }
+}
+
+impl Message for UnitMiniMapMarkerChanged {
+    const OPCODE: u16 = 0x088A;
+    const NAME: &'static str = "UnitMiniMapMarkerChanged";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x089F LootItemLootable (S2C).
 ///
 /// Spec: `spec/protocol/0x089F-LootItemLootable.md` (status derived).

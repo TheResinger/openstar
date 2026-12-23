@@ -128,6 +128,7 @@ pub mod wall_clock;
 pub mod zone;
 pub mod zone_completion;
 pub mod mini_map;
+pub mod minimap_markers;
 mod zone_map;
 mod zone_map_marks;
 pub mod world_state;

@@ -56,6 +56,11 @@ impl Units {
         self
     }
 
+    /// `Creature2.factionId` of a creature, 0 without its row.
+    pub fn creature_faction(&self, creature: u32) -> u32 {
+        self.creature_factions.get(&creature).copied().unwrap_or(0)
+    }
+
     /// Sets the `Race.tbl` name text ids by `ID`; their texts belong in `ui_texts`.
     pub fn with_race_names(mut self, names: HashMap<u32, crate::player_info::ClassNames>) -> Units {
         self.race_names = names;
@@ -71,7 +76,7 @@ impl Units {
     /// from the record's `+0x15b` and `+0x15a`, which are not kept.
     fn creature_arg(&self, creature: u32) -> Arg {
         let Some(name) = self.creature_names.get(&creature) else { return Arg::default() };
-        let faction = self.creature_factions.get(&creature).copied().unwrap_or(0);
+        let faction = self.creature_faction(creature);
         Arg { faction, props: self.faction_props(faction), ..Arg::text(name) }
     }
 

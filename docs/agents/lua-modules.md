@@ -26,6 +26,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `zone_map`: What a `ZoneMapWindow` shows each frame (`spec/rules/zone-map-window.md`): the zone's picture, points of interest and player, or the continent's art, following the player; its label, arrow and points-of-interest setters, `GetZoneInfo`, `GetContinentInfo`, `GetAllSubZoneInfo`, `CanZoomZone` and `IsShowPlayerOn`.
 - `zone_map_marks`: What scripts put on a `ZoneMapWindow` or a `MiniMapWindow`: overlay types, objects, units and regions, and the natives that remove, show, hide, highlight and find them.
 - `mini_map`: What a `MiniMapWindow` shows each frame (`spec/rules/minimap-window.md`): the player, the way up, the objects and the sky's tint (`Units::set_map_scene`, from the host); its zoom, orientation and point natives, `AddQuestIndicator` and `AddPathIndicator`.
+- `minimap_markers`: `Unit:GetMiniMapMarkers` and `IsVisibleOnCurrentZoneMinimap` (`spec/rules/minimap-markers.md`), and `UnitMiniMapMarkerChanged` from 0x088A and 0x08AC.
 - `window_class`: the enum globals of the window classes such as `ZoneMapWindow`.
 
 - `window_methods`: every method name of the window classes (generated): those not built are logged no-ops.

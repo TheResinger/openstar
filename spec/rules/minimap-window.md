@@ -221,8 +221,9 @@ Not built:
 
 - interiors (step 3 of §4): the terrain's tiles show there too;
 - the lines (`AddLine`, `RemoveLine`, `GetLineInfo`, `RemoveAllLines`); no stock addon calls them;
-- the ping and the wheel (§8);
-- `Unit:GetMiniMapMarkers` gives nothing, so the stock addon adds no unit.
+- the ping and the wheel (§8).
+
+Which units the stock addon puts on it, and with which icon, is in [minimap-markers.md](minimap-markers.md).
 
 **PROVISIONAL**:
 

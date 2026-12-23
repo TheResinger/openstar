@@ -931,6 +931,7 @@ pub enum AnyMessage {
     MapTrackedUnitDisable(MapTrackedUnitDisable),
     MapTrackedUnitUpdate(MapTrackedUnitUpdate),
     PlayerModifierRemove(PlayerModifierRemove),
+    UnitMiniMapMarkerChanged(UnitMiniMapMarkerChanged),
     LootItemLootable(LootItemLootable),
     UnitVisibility(UnitVisibility),
     PublicEventUnitSnapshot(PublicEventUnitSnapshot),
@@ -1893,6 +1894,7 @@ impl AnyMessage {
             MapTrackedUnitDisable::OPCODE => Self::MapTrackedUnitDisable(MapTrackedUnitDisable::decode(&mut r)?),
             MapTrackedUnitUpdate::OPCODE => Self::MapTrackedUnitUpdate(MapTrackedUnitUpdate::decode(&mut r)?),
             PlayerModifierRemove::OPCODE => Self::PlayerModifierRemove(PlayerModifierRemove::decode(&mut r)?),
+            UnitMiniMapMarkerChanged::OPCODE => Self::UnitMiniMapMarkerChanged(UnitMiniMapMarkerChanged::decode(&mut r)?),
             LootItemLootable::OPCODE => Self::LootItemLootable(LootItemLootable::decode(&mut r)?),
             UnitVisibility::OPCODE => Self::UnitVisibility(UnitVisibility::decode(&mut r)?),
             PublicEventUnitSnapshot::OPCODE => Self::PublicEventUnitSnapshot(PublicEventUnitSnapshot::decode(&mut r)?),
@@ -2856,6 +2858,7 @@ impl AnyMessage {
             Self::MapTrackedUnitDisable(_) => MapTrackedUnitDisable::OPCODE,
             Self::MapTrackedUnitUpdate(_) => MapTrackedUnitUpdate::OPCODE,
             Self::PlayerModifierRemove(_) => PlayerModifierRemove::OPCODE,
+            Self::UnitMiniMapMarkerChanged(_) => UnitMiniMapMarkerChanged::OPCODE,
             Self::LootItemLootable(_) => LootItemLootable::OPCODE,
             Self::UnitVisibility(_) => UnitVisibility::OPCODE,
             Self::PublicEventUnitSnapshot(_) => PublicEventUnitSnapshot::OPCODE,
@@ -3816,6 +3819,7 @@ impl AnyMessage {
             Self::MapTrackedUnitDisable(_) => MapTrackedUnitDisable::NAME,
             Self::MapTrackedUnitUpdate(_) => MapTrackedUnitUpdate::NAME,
             Self::PlayerModifierRemove(_) => PlayerModifierRemove::NAME,
+            Self::UnitMiniMapMarkerChanged(_) => UnitMiniMapMarkerChanged::NAME,
             Self::LootItemLootable(_) => LootItemLootable::NAME,
             Self::UnitVisibility(_) => UnitVisibility::NAME,
             Self::PublicEventUnitSnapshot(_) => PublicEventUnitSnapshot::NAME,
@@ -4777,6 +4781,7 @@ impl AnyMessage {
             Self::MapTrackedUnitDisable(m) => m.encode(&mut w)?,
             Self::MapTrackedUnitUpdate(m) => m.encode(&mut w)?,
             Self::PlayerModifierRemove(m) => m.encode(&mut w)?,
+            Self::UnitMiniMapMarkerChanged(m) => m.encode(&mut w)?,
             Self::LootItemLootable(m) => m.encode(&mut w)?,
             Self::UnitVisibility(m) => m.encode(&mut w)?,
             Self::PublicEventUnitSnapshot(m) => m.encode(&mut w)?,
@@ -10338,6 +10343,12 @@ impl From<MapTrackedUnitUpdate> for AnyMessage {
 impl From<PlayerModifierRemove> for AnyMessage {
     fn from(m: PlayerModifierRemove) -> Self {
         Self::PlayerModifierRemove(m)
+    }
+}
+
+impl From<UnitMiniMapMarkerChanged> for AnyMessage {
+    fn from(m: UnitMiniMapMarkerChanged) -> Self {
+        Self::UnitMiniMapMarkerChanged(m)
     }
 }
 

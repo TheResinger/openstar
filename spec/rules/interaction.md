@@ -36,7 +36,7 @@ row that currently stands for the unit, the last row (101, no name) when it offe
 |--------|------|---------|
 | `+0x00` | i32 | the row's index, the activation id sent in 0x07EA |
 | `+0x04` | u8 | on for this unit (0 in the static table, set by `FUN_140479560`) |
-| `+0x05..+0x0d` | u8 each | flags, the nine digits in the table below, in order. `+0x09` (fifth digit): out of range, the player is sent toward the unit instead of failing (§3). `+0x0b` (seventh): the row shows an overhead icon (`FUN_140478fd0`). `+0x0c` (eighth): it has an icon model of its own. `+0x0d` (ninth): `FUN_1403dd1c0(world, unit)` runs after a successful activation. The others were not read |
+| `+0x05..+0x0d` | u8 each | flags, the nine digits in the table below, in order. `+0x09` (fifth digit): out of range, the player is sent toward the unit instead of failing (§3). `+0x0b` (seventh): the row shows an overhead icon (`FUN_140478fd0`). `+0x0c` (eighth): the row belongs to a path: its icon model is the player's path's, and so is the end of its name on the maps ([minimap-markers.md](minimap-markers.md) §1). `+0x0d` (ninth): `FUN_1403dd1c0(world, unit)` runs after a successful activation. The others were not read |
 | `+0x10` | f32 | the range in metres; 0 or less means 5 |
 | `+0x18` | wchar* | the overhead icon model (`UI\Interface\Overheads\...`) |
 | `+0x20`, `+0x28` | wchar* | the cursor's name in range and out of range |
@@ -153,7 +153,8 @@ row that currently stands for the unit, the last row (101, no name) when it offe
 `UnitActivationTypeChanged` (`U`) when the row at `unit + 0x1908` differs from the one before (a 0x48-byte
 compare), unless `quiet`. `FUN_140478fd0` then loads the overhead icon: the creature row's own model
 (`def + 0x100`) if any, else the row's `+0x18`; with flag `+0x0c` it is picked from one of two lists of four models (rows 51..53, 57..59
-and 62 use the second) by the value at `DAT_140c65970 + 8` (0..3), which was not identified.
+and 62 use the second) by the player's path, `DAT_140c65970 + 8` (0 Soldier, 1 Settler, 2 Scientist, 3 Explorer:
+`FUN_1406586f0` names them by it).
 
 ### 1.1 Which `Creature2.activationFlags` bit is which row
 

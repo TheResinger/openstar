@@ -316,9 +316,11 @@ impl App {
                     game.info.world_id.set(id as u32);
                     game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
-                    // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, for a script to use.
+                    // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, an Exile, for a script to use.
                     if std::env::var_os("OPENSTAR_WORLD_UNIT").is_some() {
-                        game.units.insert(play::OFFLINE_PLAYER, openstar_lua::UnitState::default());
+                        // `Faction2` 167.
+                        let exile = openstar_lua::UnitState { faction: 167, ..Default::default() };
+                        game.units.insert(play::OFFLINE_PLAYER, exile);
                         game.units.set_player(Some(play::OFFLINE_PLAYER));
                     }
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {

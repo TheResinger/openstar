@@ -380,12 +380,12 @@ fn a_charter_names_the_registrar_it_is_filed_with() {
 
 #[test]
 fn a_farming_node_is_attacked() {
-    let u = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 20, prerequisite: 0 })));
+    let u = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 20, ..Default::default() })));
     assert_eq!(u.primary_activation(NPC).name, "TradeskillNode");
     assert!(u.act_on(NPC));
     assert_eq!(u.drain_requests(), [target(NPC), ClientRequest::DefaultAttack(HeldKeyReport { held: false })]);
     // Without a tool equipped a mining node gives nothing.
-    let ore = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 13, prerequisite: 0 })));
+    let ore = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 13, ..Default::default() })));
     assert!(!ore.act_on(NPC));
     assert_eq!(ore.drain_requests(), [target(NPC)]);
 }

@@ -2825,6 +2825,14 @@ impl Arb for PlayerModifierRemove {
     }
 }
 
+impl Arb for UnitMiniMapMarkerChanged {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unit_id = g.uint(32) as u32;
+        let f_minimap_marker_id = g.uint(14) as u16;
+        Self { unit_id: f_unit_id, minimap_marker_id: f_minimap_marker_id }
+    }
+}
+
 impl Arb for LootItemLootable {
     fn arb(g: &mut Gen) -> Self {
         let f_loot_id = g.uint(32) as u32;
