@@ -883,12 +883,14 @@ impl App {
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
                 // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` ->
-                // `FUN_140538fd0`), before the player's unit is known: an addon that finds no player as its
-                // document becomes ready waits for `CharacterCreated`. A later 0x00AD keeps the UI.
+                // `FUN_140538fd0`), before the player's unit is known. A later 0x00AD keeps the UI.
+                // **PROVISIONAL**: the documents' ready callbacks are left to the next frame's pump, by which time
+                // the messages that came with the 0x00AD have made the player's unit. Run at once, every addon found
+                // no player: SprintMeter's icon (shown in its form, hidden by a timer its set-up starts from the
+                // player) then stayed on screen, which the real client does not show. When the client's document
+                // job runs against 0x019B was not measured.
                 if self.lua.screen() != Screen::InGame {
                     self.start_ingame_ui();
-                    // With nothing queued, this runs the documents' ready callbacks.
-                    self.lua.fire_unit_events();
                 }
             }
             // In-world traffic: taken by the world session above.
