@@ -34,8 +34,8 @@ The renderer can be checked without anyone looking at the screen:
   that character and prints the decoded `ServerChangeWorld`, its World.tbl row
   and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
   that spawn report offline for any position.
-  `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at
-  the origin through its first sequence and prints their live counts and boxes.
+  `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters and ribbons at
+  the origin through its first sequence and prints the live counts and boxes, and the ribbons' two ends.
 - `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md`; it needs the game data.
 - Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
@@ -79,7 +79,7 @@ The renderer can be checked without anyone looking at the screen:
   `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
-  `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and mesh at the player over and over
+  `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects, ribbons and mesh at the player over and over
   (`height` metres above its feet, 1.5 by default), to capture them.
   `OPENSTAR_WORLD_CREATURE=<Creature2 id> [<distance>]` stands that creature that many metres (6 by default) before
   the player, facing it, registered by the message a server would send, so it takes a unit's whole path (display, mesh

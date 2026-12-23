@@ -1,7 +1,7 @@
 ---
-title: M3 Particle Emitters and Ribbons (file layout)
+title: M3 Particle Emitters and Ribbons
 status: partial
-date: 2026-12-21
+date: 2026-12-22
 client_functions:
   - FUN_1402eb270
   - FUN_14030cac0
@@ -62,13 +62,30 @@ client_functions:
   - FUN_140319a60
   - FUN_140319d10
   - FUN_14031ce90
+  - FUN_14031d0c0
   - FUN_14031d490
   - FUN_14031ec20
   - FUN_14031e520
   - FUN_14031e170
   - FUN_14031e5e0
+  - FUN_14031e6b0
+  - FUN_14031ea00
+  - FUN_14031def0
+  - FUN_14031dea0
+  - FUN_14031e150
   - FUN_14031ee60
   - FUN_140323d50
+  - FUN_140321360
+  - FUN_1403220c0
+  - FUN_140322ce0
+  - FUN_140323590
+  - FUN_140325530
+  - FUN_14032f450
+  - FUN_14032f8b0
+  - FUN_14032fe20
+  - FUN_140262750
+  - FUN_140262900
+  - FUN_1401c3280
 ---
 
 # M3 Particle Emitters and Ribbons
@@ -76,7 +93,7 @@ client_functions:
 Spell, impact and missile effects (`Art\FX\Model\...\*.m3`, the models `VisualEffect.modelAssetPath` and
 `Spell4ClientMissile` name, see [spell-visuals-and-beams.md](spell-visuals-and-beams.md)) carry their particles inside
 the `.m3`. This spec covers where they are in the file, how their fields are laid out, and how the client's CPU emitter
-spawns, moves and draws its particles.
+spawns, moves and draws its particles, and (§11) how the ribbons beside them are built and drawn.
 
 ## 1. Shaders
 
@@ -87,7 +104,8 @@ spawns, moves and draws its particles.
   variants behind 5760 keys). They are STGT v3 archives like `ModelPS` (`ARCHITECTURE.md`): a `u64` variant count at
   `+0x08`, the key count at `+0x18` and the `u32` key → variant map at `+0x20` (`+0x50`), and `(u64 size, u64 offset)`
   per variant from `+0x50`, relative to the first `DXBC`.
-- `shaders\RibbonVS.sho` / `shaders\RibbonPS.sho`: ribbons (trails).
+- `shaders\RibbonVS.sho` / `shaders\RibbonPS.sho`: ribbons (trails and beams, §11.7, §11.8). The same archives:
+  6 variants behind 12 keys, 1320 behind 5760.
 
 ## 2. Where they are in the file
 
@@ -120,6 +138,7 @@ The model instance (`FUN_1402f39e0`) builds one object per effect record, kept i
 | `+0x20` | `u32` | depth state: non-zero passes 1, zero 7 to the device (`[unproven]` meaning) |
 | `+0x24` | `u32` | passed to the device (vtable `+0x198`), `[unproven]` |
 | `+0x28` | `u32` | with `+0x08 == 2`: the emitter's origin is moved to the ground height under it (the world's height query, `FUN_140314d80`). **PROVISIONAL** |
+| `+0x2C` | `u32` | the **random seed** of the emitter or ribbon; 0 takes one from the performance counter (`FUN_14032f6f0`) `[code]` |
 | `+0x30` | `f32` | **wind** influence: with `+0x08 == 2` (or emitter kind 2), the world's wind at the particle × this × dt is added to its velocity |
 | `+0x38` | track, `f16` values | the effect's **intensity**: the update binds it to the emitter object's `+0x60` (`FUN_140313c20` → `FUN_140317ec0`), which multiplies the tint at the draw (§9.3). Without keys it is 0 |
 | `+0x50` | track, `u8` values | the emitter's **on** switch: spawning runs while it is non-zero (`FUN_140318540`) |
@@ -189,7 +208,7 @@ are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 | `+0x854` | `f32` | the kill axes' tolerance |
 | `+0x858` | `u8` | **pulse**: 1 = the size, 2 = the opacity follows a triangle wave between `+0x864` and `+0x868` (`f32`), period `randi(+0x85C, +0x860)` ms per particle |
 | `+0x978` | `u16` | **texture** (t0): index into the model's textures (instance `+0x420`, `0x18` each; header `+0x1C0` the count); out of range = none |
-| `+0x97C` | `f32` | `[unproven]` (sample `π/2`); read with `+0x980` / `+0x982` by `FUN_14032f8b0` |
+| `+0x97C` | `f32` | the texture's **rotation** about its centre, radians (sample `π/2`), after the flips of `+0x980` / `+0x982` (`FUN_14032f8b0`, §11.7) |
 | `+0x980`, `+0x982` | `u16` | **flip U / V**: 1 = at random per particle; another non-zero value = always (pixel constant `−1`) |
 | `+0x984` | `u16` | **texture blend** (§9.3): 0 = none; 1 = blend from t0 to t1 over life through a dissolve map (t2); 2 = dissolve the alpha by t2 |
 | `+0x988` / `+0x98C` | `f32` | the blend's life range (age `0..1`) |
@@ -461,6 +480,7 @@ the particles' positions grown by the bounding radius.
 |---|---|---|
 | `+0x00` | `u16` | bone the field follows |
 | `+0x02` | `u16` | type: 0 = point, 1 = plane |
+| `+0x08`, `+0x20`, `+0x38` | track, `f16` | strength, inner radius, outer radius `[data]` |
 
 Their animated parameters live on the instance (`+0x588`, `0x48` bytes each): `+0x08` strength, `+0x1C` inner and
 `+0x30` outer radius. The falloff `f` is 1 inside the inner radius, 0 past the outer, linear between (a step at the
@@ -468,7 +488,7 @@ inner radius when the two are equal).
 
 - **Point**: the bone's position. Distance `d` from the particle; the push is toward the point, `(p − x) / d`. A
   negative strength repels.
-- **Plane**: through the bone, `d = |n·x + w|`; the push is toward the plane (`−n` on its front, `n` behind).
+- **Plane**: the bone's own Y = 0 (the second row of its inverse matrix), `d = |n·x + w|`; the push is toward the plane (`−n` on its front, `n` behind).
 
 Each frame `v += strength × direction × f × dt` (seconds), for every field in the effect's force mask.
 
@@ -490,8 +510,9 @@ With `t = dt / 1000` and `age` as in §5.2:
 7. `remaining life −= dt`. A particle at 0 or below is removed (the last particle takes its slot).
 
 The arrived-axis count of step 6 is compared with the emitter's vtable `+0x80` `[unproven]`, presumably the number of
-kill axes on. The follow term's emitter motion is the object's `+0x120`; with mode 2 the object's `+0xC0` is taken off
-it `[unproven]` both.
+kill axes on. The follow term's emitter motion is the object's `+0x120`, the bone's motion this frame; with mode 2 the
+object's `+0xC0`, the model's (instance `+0xB0`, turned into the particles' space), is taken off it (`FUN_14032fe20`)
+`[code]`. Openstar's ribbons do so, its emitters do not yet.
 
 ### 7.4 Environment particles (kind 2)
 
@@ -591,7 +612,7 @@ multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes i
 - **Fog** (with `F`): the distance and height fog factor `f` takes the colour toward what the blend mode leaves
   unchanged, so fogged particles vanish:
 
-| `rec+0x1C` | Output `rgb` | Blend (read from the math, **PROVISIONAL**) |
+| `rec+0x1C` | Output `rgb` | Blend (from the math; the ribbons' setup passes the same factors, §11.9) |
 |---|---|---|
 | 0 | `lerp(c, fog colour (t5), f)`, alpha out | alpha blend, sorted |
 | 1 | `1 + a × (lerp(c, 1, f) − 1)` | multiply |
@@ -612,79 +633,482 @@ values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 
 
 ## 10. Not yet traced
 
-- The device's blend, depth and other state values behind `rec+0x1C`, `rec+0x20`, `rec+0x24` (vtable `+0x1D0`,
-  `+0x190`, `+0x198`).
+- The device's depth and other states behind `rec+0x20` and `rec+0x24` (vtable `+0x190`, `+0x198`; §11.9 has the
+  likely reading).
 - The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the fog and
   SH blocks (`FUN_140262d50`, `FUN_140262750`), the `0x100` flag and velocity kinds 2..4, lighting mode 2, the
-  `+0x998` curves, `+0xD78`, `+0x97C`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
+  `+0x998` curves, `+0xD78`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
 - In the vertex shader: which way the corner UV's V runs on the screen (taken as down), the order of the X and Y
   rotations with `+0x804 ≠ 0`, and velocity kind 1's frame and stretch (taken as the quad's V axis along the
   velocity on the screen, lengthened by `max(1, stretch × speed)`).
 - Emitter kind 1 (`FUN_140319e40`).
-- Ribbons beyond §11: their update, draw and shaders.
+- Ribbons: what §11.10 and §11.11 list.
 - The `0x318` records.
 - `VisualEffect.particle*` columns, and the wind.
 
-## 11. Ribbons (partly read)
+## 11. Ribbons
 
-A ribbon is a trail of cross-sections left behind a moving point. `[code]` unless marked. Only the file block and
-the object's skeleton are written here; the per-frame build is listed under "Not read" below.
+A ribbon is a strip of cross-sections (**sections**). In mode 0 a moving point leaves them behind, and they age and
+die: a trail. In mode 1 a fixed number of them spans two bones: a beam. The object keeps the sections in a ring; each
+frame the update ages, moves and adds sections, and the draw turns them into triangles on the CPU. `[code]` unless
+marked. "block" is the file block of §11.1, "rec" the effect record (§3), "object" the `0x6B0`-byte object (§11.2).
+What Openstar builds of it is in §11.11.
 
 ### 11.1 The ribbon block (`0x4B0` bytes, `FUN_14030c3d0`)
 
-The effect record's `+0x98` points at it. The tracks are bound by `FUN_14031ec20`; "bound to" is the object's
-offset.
+The effect record's `+0x98` points at it; its tracks and point list are measured from the block's end. The tracks are
+bound by `FUN_14031ec20`; "object" is where. Every ribbon of the shipped models resolves with this layout, and the
+bytes the table leaves out are zero in all of them, `+0x3F8` apart. `[data]`
 
-| Offset | Type | Bound to | Field |
-|-------:|------|---------:|-------|
-| `+0x00` | `u8` | | mode: 0 sections are born over time, 1 a fixed chain of `+0x02` sections made at setup |
-| `+0x02` | `u16` | | mode 0: milliseconds between sections; mode 1: the section count (made odd) |
-| `+0x04` | `u8` | | cross-section: 0 one point; 1 and 2 the point list (at least 2 points; 2 takes them as separate pairs); 4 four points; any other the point list through `+0x24` points |
-| `+0x08`, `+0x10` | `u32`, offset | | the point list, 3 x `f32` each |
-| `+0x24` | `u16` | | points in a section for the "any other" cross-section |
-| `+0x26` | `u16` | | a section's life, milliseconds |
-| `+0x30` | track, 3 x `f16` | `+0x1a0` | a vector, taken as the sections' acceleration (object `+0x610`) `[unproven]` |
-| `+0x50 + 0x18 n`, n 0..9 | track, 4 bytes | `+0x1c0 + 0x20 n` | two sets of five colours over a section's life: n 0 and 5 seed a new section's `+0x20` and `+0x30`, n 4 and 9 the oldest's |
-| `+0x140`, five | track, `u8` | `+0x300` | a five-point curve over a section's life |
-| `+0x1c0`, five | track, `u8` | `+0x350` | a five-point curve; its first value seeds a section's `+0x04` |
-| `+0x238`, five | track, `u8` | `+0x3a0` | a five-point curve |
-| `+0x2b8`, five | count, times `u32`, values `u16` | `+0x3f0` | a five-point `f16` curve; its first value seeds a section's `+0x08`, taken as the width `[unproven]` |
-| `+0x330`, five | count, times `u32`, values `u8` | `+0x440` | a five-point curve |
-| `+0x3b4` | `f32` | | how far the texture travels per metre a section moves |
-| `+0x418` | track, `f16` | `+0x490` | |
-| `+0x430` | `u8` | | when set, the four tracks below are bound |
-| `+0x438`, `+0x450`, `+0x468`, `+0x480` | track, `f16` | `+0x4c0`, `+0x4b0`, `+0x4d0`, `+0x4a0` | |
+| Offset | Type | Object | Field |
+|-------:|------|-------:|-------|
+| `+0x00` | `u8` | | **mode**: 0 = sections are born over time, 1 = a chain of `+0x02` sections between two bones |
+| `+0x02` | `u16` | | mode 0: ms between births; mode 1: the section count (setup adds 1 to an even one) |
+| `+0x04` | `u8` | | **cross-section** (§11.6): 0 = one point, a strip turned to the camera; 1 = the point list; 2 = the point list as two separate strips, its first and second half; 3 = a spline through the point list; 4 = the parent model's attachment points 27..30 |
+| `+0x08`, `+0x10` | `u32`, offset | | the **point list**, 3 × `f32` each, in the bone's frame |
+| `+0x18` | 3 × `f32` | | the section's **centre**, in the bone's frame; the width scales the points about it |
+| `+0x24` | `u16` | | cross-section 3: how many points the spline is sampled at |
+| `+0x26` | `u16` | | a section's **life**, ms |
+| `+0x28` | `u32` | | **flags**, below |
+| `+0x30` | track, 3 × `f16` | `+0x1A0` | the sections' **acceleration** (turned by the update's fourth argument into object `+0x610`) |
+| `+0x48` | `u16` | | how many of the five **colour** points are used |
+| `+0x50`, five | track, 4 bytes | `+0x1C0` | colour set A (`0x00RRGGBB`; the reader forces alpha to 1, `FUN_140318300`) |
+| `+0xC8`, five | track, 4 bytes | `+0x260` | colour set B, used with flag `0x20` |
+| `+0x140`, five | track, `u8` / 255 | `+0x300` | the colour points' positions in the life, for both sets |
+| `+0x1B8`, `+0x1C0`, `+0x238` | count, five tracks `u8` / 255, five `u8` / 255 | `+0x350`, `+0x3A0` | **opacity**: count, values, positions |
+| `+0x2B0`, `+0x2B8`, `+0x330` | count, five tracks `f16`, five `u8` / 255 | `+0x3F0`, `+0x440` | **width**: count, values, positions. Metres in cross-section 0, otherwise a scale about the centre |
+| `+0x3A8` | `f32` | | flag `0x40`: the reference speed, m/s |
+| `+0x3AC`, `+0x3B0` | `f32` | | flag `0x40`: the extra ageing at that speed, at birth and at death |
+| `+0x3B4` | `f32` | | texture U per metre along the ribbon |
+| `+0x3B8` | `f32` | | texture repeats across the ribbon (not in cross-section 0) |
+| `+0x3BC`, `+0x3C0` | `f32` | `+0x574`, `+0x578` | texture scroll, U and V per second |
+| `+0x3C4` | `u16` | | texture t0, an index into the model's textures (out of range = none, for each of the four) |
+| `+0x3C8` | `f32` | `+0x4F0`, `+0x500` | the texture's rotation, radians (§11.7) |
+| `+0x3CC` | `u16` | | texture blend 0..4 (§11.8) |
+| `+0x3D0`, `+0x3D4` | `f32` | | the blend's range, over the **remaining** life (1 = new, 0 = dead) |
+| `+0x3D8` | `f32` | | the blend's sharpness |
+| `+0x3DC`, `+0x3DE` | `u16` | | textures t1 and t2 (`0xFFFF` = none) |
+| `+0x3E0`, `+0x3E4` | `u32` | `+0x57C` | the texture sheet's first frame, min / max, drawn once at setup |
+| `+0x3E8` | `u32` | | ms per frame |
+| `+0x3EC`, `+0x3F0` | `f32` | | a frame's size in UV |
+| `+0x3F4` | `u32` | | log2 of the sheet's columns |
+| `+0x3F8` | `u32` | | not read; log2 of the rows by its values `[data]` |
+| `+0x3FC` | `u32` | | the sheet's frame count |
+| `+0x400` | `f32` | | specular power (surface 1 with lighting 2) |
+| `+0x404` | `u16` | | **surface**, what the map t4 does: 0 nothing, 1 a normal map, 2 distorts the texture |
+| `+0x406` | `u16` | | texture t4 |
+| `+0x408`, `+0x40C`, `+0x410` | `f32` | `+0x5C0`, `+0x5C4`, `+0x5C8` | the distortion map's scroll U, V per second and its turn, radians per second |
+| `+0x418` | track, `f16` | `+0x490` | the distortion's strength |
+| `+0x430` | `u8` | | **wave** (§11.6): 0 none, 1 moves the texture across, 2 moves the ribbon sideways. The four tracks below are bound when it is set |
+| `+0x438` | track, `f16` | `+0x4C0` | the wave's amplitude |
+| `+0x450` | track, `f16` | `+0x4B0` | the wave's phase along the ribbon, radians |
+| `+0x468` | track, `f16` | `+0x4D0` | the wave's phase per ms |
+| `+0x480` | track, `f16` | `+0x4A0` | the distance from an end within which the wave fades, m |
+| `+0x498` | `f32` | | mode 1: how strongly the chain bends, × the distance between its bones |
+| `+0x49C`, `+0x49E` | `u16` | | mode 1: bones A (the newest end) and B (the oldest end) |
+| `+0x4A0`, `+0x4A2` | `u16` | | mode 1: the tangent at A and at B: 1 = along the bone's Z axis, otherwise along the line between the bones |
 
-`+0x28`, `+0x3b8`, `+0x3c8` and `+0x404` are read by the setup and the vertex builders and not named yet. The effect
-record's own `+0x38` track binds to the object's `+0x60` as for an emitter.
+**Flags** (`+0x28`):
+
+| Bit | Meaning |
+|----:|---------|
+| `0x1` | the texture is stretched once over the ribbon's length (vertex shader key) |
+| `0x2` | the strip narrows where it is seen end on (cross-section 0) |
+| `0x4` | the distortion map is stretched over the ribbon's length |
+| `0x8` | extra sections round a turn off (mode 0, §11.4) |
+| `0x10` | the frame's time is clamped to 100 ms |
+| `0x20` | colour set B is used: the colour goes from A at the first point to B at the last, across the ribbon |
+| `0x40` | sections age faster with the model's speed (§11.5) |
+| `0x80`, `0x100` | flip the texture's U, V |
+| `0x200` | the texture sheet animates |
+| `0x400` | the sheet loops; without it, it holds the last frame |
+| `0x800` | the wave is a random mix of three sines, not one sine |
+| `0x1000` | the wave's phase runs over the ribbon once, whatever its length; without it, the phase is per metre |
+| `0x2000`, `0x4000` | the wave fades out toward the newest, the oldest end |
+| `0x8000` | mode 1, cross-section 0: both ends have no direction, so the strip closes to a point there; without it, the oldest section takes its neighbour's direction. No effect in mode 0 |
+
+**The curves** have the emitter's form (§5.2). `FUN_140318930` samples the colours and `FUN_140318840` the scalars at
+the section's age (0 = birth, 1 = death): the points are tracks on the effect's timeline, evaluated first. Between two
+points the value is linear in the position; past the last point the last segment is extrapolated; two points at the
+same position give the later one's value; one point is a constant; with no points the section's value is left as it
+was. Ghidra lost the age argument of the calls; that it is `(life − remaining) / life`, the value computed just before
+them, is `[unproven]`.
+
+**The data.** `[data]` All 34,712 `.m3` files; 606 models hold the 2,571 ribbons.
+
+| | |
+|---|---|
+| Mode and cross-section | mode 0: 1,244 of kind 0, 86 of kind 1, 11 of kind 4; mode 1: 1,194 of kind 0, 20 of kind 1, 16 of kind 2. **No kind 3** |
+| Points | 2 in every list but kind 2's, which has 4. Kinds 0 and 4 carry an unused list |
+| Life (mode 0) | 33 to 5000 ms, median 333, middle half 200..533 |
+| Birth interval (mode 0) | 3 to 66 ms; 33 (708 of 1,341), 16, 20, 8. Life ÷ interval: median 13, at most 444 |
+| Sections (mode 1) | 33 (563), 50 (226), 10, 20, 8, 16, 5; up to 166, before the client's rounding to odd |
+| Width (largest point) | kind 0: 0.25 to 100 m, median 1.25; the others 1 to 15 |
+| Blend (`rec+0x1C`) | 2 additive 1,920; 0 alpha 590; 3 2× multiply 61; no 1 |
+| Lighting (`rec+0x18`) | 0: 2,552; 1: 16; 2: 3 |
+| Fog, depth, `rec+0x08` | fogged 2,541; `rec+0x20` = 1 in 2,560; `rec+0x24` = 1 in 6; mode 2 in 2,519; wind 0 in all |
+| Follow and inherit | inherit 166, 18 of them also follow |
+| Surface | 0: 2,355; 2 (distortion): 186; 1 (normal map): 30, of which 10 are lit and so use it |
+| Texture blend | 0: 2,562; 3: 5; 1: 4 |
+| Wave | 2 (sideways): 1,113, of them 926 in mode 1; no 1. Amplitude median 0.175, phase 10, 0.01 per ms |
+| Sheet | 937 animate: 4 × 4 frames (839, 832 with all 16), 2 × 4 (77), 8 × 8 (20), 1 × 4 (1) |
+| Flags | `0x1` 1,071; `0x2` 673; `0x4` 102 (51 with surface 2); `0x8` 670; `0x10` 2,553; `0x20` 1,892; `0x40` 132; `0x80` 394; `0x100` 409; `0x200` 937; `0x400` 1,869; `0x800` 1,525; `0x1000` 2,367; `0x2000` 1,353; `0x4000` 850; `0x8000` 1,262 (1,189 in mode 0, where it does nothing) |
+| Chain tangents (A, B) | (0, 0) 804, (1, 0) 225, (1, 1) 189, (0, 1) 12; `+0x498` median 1.5 |
+
+A field that its flag or mode leaves unused still holds the tool's default (`+0x3A8` = 30, `+0x3AC` = 9, `+0x3B0` = 7,
+`+0x400` = 40, a wave's tracks), so test the flag and not the value.
+
+**An example.** `Art\FX\Model\Missiles\Esper_Swords_1o5S_BLU\Esper_Sword_1o5_01_BLU.m3` (the other five swords are the
+same) has three ribbons, effects 0, 2 and 3 on bones 1, 2 and 3. All are mode 0, cross-section 0, 33 ms, life 533 ms,
+alpha blend, unlit, fogged, 1 U per metre, no wave, soft distance 1, on from 2000 to 2867 ms of the model's timeline.
+Colour A goes from `#40C6FF` to `#005B96` and B from `#3C8FFF` to `#002990`. The width goes 1.5 → 0.5 m by half the
+life and stays. `[data]`
+
+| Effect | Flags | Texture | Opacity at (age) | Sheet |
+|---|---|---|---|---|
+| 0 | `0x9C31` | `Light_01_WTE.tex`, turned 3π/2 | 0.30 (0), 0.40 (0.5), 0.20 (1) | none |
+| 2 | `0x9E31` | `Shadow_TrailWisp_01_BnW.tex` | 0.60 (0), 0.75 (0.4), 0.30 (1) | 4 × 4, 66 ms, first frame 0..15 |
+| 3 | `0x9F31` | the same, V flipped | the same | 4 × 4, 33 ms, first frame 0..15 |
 
 ### 11.2 The object (`0x6B0` bytes, vtable `0x140b643c0`)
 
-Constructor `FUN_14031ce90`, on the emitter's base (`FUN_14032f450`). Slot 3 is the setup (`FUN_14031d490`), slot 6
-the update (`FUN_14031ee60`), slot 7 the draw (`FUN_140323d50`).
+Constructor `FUN_14031ce90`, destructor `FUN_14031d0c0`, on the emitter's base (`FUN_14032f450`). Slot 3 is the setup
+(`FUN_14031d490`), slot 6 the update (`FUN_14031ee60`), slot 7 the draw (`FUN_140323d50`), slot 10 "has something to
+draw" (`FUN_14031dea0`: mode 0 a section, mode 1 the on switch and slot 9), slot 16 the sheet's frame count
+(`FUN_140325530`). Its random numbers (`+0x38`) are seeded from `rec+0x2C` (§3).
 
-- **The sections** live in a ring: the buffer at `+0x518`, its capacity at `+0x520`, a section's size at `+0x524`
-  (`(points + 7) * 16` bytes), the oldest at `+0x528`, the next at `+0x52c`, the count at `+0x530`. `+0x55c` is the
-  points in a section and `+0x600` is `1 / (points - 1)`. The capacity is
-  `((+0x02 + 999) / +0x02 * life) / 1000 * 2 + 0x20` in mode 0 and `max(2, count + 1)` in mode 1.
-- **A section**: `+0x04` and `+0x08` the seeded curve values, `+0x0c` the texture coordinate along the ribbon,
-  `+0x14` a birth stamp, `+0x18` its life in milliseconds, `+0x20` and `+0x30` two colours, `+0x40` its velocity,
-  `+0x50` its centre, and from `+0x70` its points (4 x `f32` each). `FUN_14031e520` takes the next slot of the ring
-  and `FUN_14031e170` fills it.
-- **Two templates**, at `+0x588` (the newest section) and `+0x590` (the oldest), are filled at setup from the first
-  and the fifth value of the tracks above.
-- **Moving a section** (`FUN_14031e5e0(object, section, dt)`): its points and centre move by `velocity * dt`, its
-  texture coordinate drops by that step's length times the block's `+0x3b4`, and its velocity gains
-  `dt * object + 0x610`.
-- **Cross-sections 1 and 2** precompute, at `+0x560`, each point's share of the cross-section's length, the
-  coordinate across the ribbon.
-- **Setup** also sets the draw states at `+0x54c`, `+0x550` and `+0x554` from the material's blend mode (`+0x1c`:
-  0, 1, 2 or 3).
+| Object | Meaning |
+|-------:|---------|
+| `+0x10`, `+0x20` | cross-section 4: the parent last seen, and the points taken from it |
+| `+0x28`, `+0x4E8` | the model instance; the block |
+| `+0x50`, `+0x60` | the on switch (`rec+0x50`) and the intensity (`rec+0x38`) this frame |
+| `+0xD0`, `+0xE0` | the bounding box this frame |
+| `+0x4F0`, `+0x500` | the texture matrix's two rows (§11.7) |
+| `+0x510`, `+0x514` | the oldest end's U, and 1 / (newest U − oldest U), 0 for a ribbon without length |
+| `+0x518`, `+0x520`, `+0x524` | the ring: buffer, capacity, a section's size (`(points + 7) × 16` bytes) |
+| `+0x528`, `+0x52C`, `+0x530` | the oldest section, the next free one, the count |
+| `+0x538`, `+0x53C` | the scene's clock now and last frame, ms |
+| `+0x540`, `+0x544` | the last birth's time; whether it was emitting last frame |
+| `+0x54C`, `+0x550`, `+0x554`, `+0x558` | sort by depth; the blend's arguments (§11.9) |
+| `+0x55C`, `+0x600` | the points in a section, and 1 / (points − 1) (`1e6` for one point) |
+| `+0x560` | each point's share of the way across, 0..1 |
+| `+0x570` | the length laid so far, m |
+| `+0x580` | when the sheet's frame last changed |
+| `+0x588`, `+0x590` | two more sections, the **head** (at the emitter) and the **tail** (the last one that died) |
+| `+0x598` | the vertex stride: `0x18`, or `0x24` when `+0x404` ≠ 0 |
+| `+0x5A0..+0x5B8` | the distortion map's 2 × 3 matrix (§11.7) |
+| `+0x5CC` | the model's speed ÷ `+0x3A8` |
+| `+0x630` | this frame's points |
+| `+0x640..+0x690`, `+0x6A0`, `+0x6A4` | the last three births' points and centres, the newest's index, and the births since the switch went on (up to 3) |
 
-### 11.3 Not read
+A **section** (`FUN_14031e520` takes the next slot of the ring, `FUN_14031e170` fills it):
 
-The update (`FUN_14031ee60`: when a section is born, how the newest follows its bone, how the curves are applied by
-age), the draw (`FUN_140323d50`) and its four vertex builders (`FUN_140321360`, `FUN_1403220c0`, `FUN_140322ce0`,
-`FUN_140323590`), `FUN_14031e6b0`, `FUN_14031ea00`, `FUN_14031def0`, and the `RibbonVS` / `RibbonPS` shaders.
-Openstar draws no ribbon (#419).
+| Offset | Type | Field |
+|-------:|------|-------|
+| `+0x00` | `f32` | depth, for the sort |
+| `+0x04`, `+0x08` | `f32` | opacity, width |
+| `+0x0C` | `f32` | U along the ribbon |
+| `+0x10` | `f32` | the distance from the section before it |
+| `+0x14` | `u32` | when it was born |
+| `+0x18` | `i32` | remaining life, ms |
+| `+0x20`, `+0x30` | 4 × `f32` | colours A and B |
+| `+0x40` | 4 × `f32` | velocity |
+| `+0x50` | 4 × `f32` | centre |
+| `+0x60` | 4 × `f32` | direction: this centre − the older section's |
+| `+0x70` | 4 × `f32` each | the points |
+
+A filled section's U is the section before it plus the step's length × `+0x3B4`, so U grows toward the head.
+
+**Setup** (`FUN_14031d490`).
+
+- Points: 1 for cross-section 0, the list's count for 1 and 2, `+0x24` for 3, 4 for 4.
+- Capacity: `((+0x02 + 999) / +0x02 × life) / 1000 × 2 + 0x20` (integer divisions) in mode 0, `max(2, count + 1)` in
+  mode 1.
+- The share across is the running length along the point list ÷ its whole length. In cross-section 2 only the steps
+  inside a pair count, not the gap between pairs.
+- The head takes the curves' first values and the full life; the tail the fifth values and no life.
+- Mode 1 makes all its sections here: section *i* (0 = the oldest) has `life × (i + 1) / count` left, and keeps it.
+- Cross-section 4 takes its points from the parent model (instance `+0x4C0`) with `FUN_14031def0`, again whenever the
+  parent changes: attachments 27, 28, 29, 30 (`WEAPONTRAIL_1..4`) up to the first missing one.
+
+### 11.3 The update, in order (`FUN_14031ee60`)
+
+The arguments are the bone's matrix, the matrix from the model to the sections' space, and the matrix that turns the
+acceleration (the emitter's own, §7.1).
+
+1. With `rec+0x08 == 2` and `rec+0x28`, the origin is moved to the ground height (as §7.1). The tracks are evaluated,
+   the clock is read, and `dt` is the time since the last frame, with flag `0x10` at most 100 ms.
+2. The scrolls advance: U by `+0x3BC × dt` and V by `+0x3C0 × dt`, V kept within ±1, U within ±1 or, with flag `0x1`,
+   within ± the ribbon's length in U. With flag `0x200` the sheet's frame advances every `+0x3E8` ms, back to 0 after
+   the last with flag `0x400` and otherwise held. The distortion map's scroll and angle advance.
+3. The force fields the record selects (§7.2) are brought into the sections' space.
+4. The head and the tail are evaluated and moved as sections (§11.5).
+5. Mode 0: every section ages and moves, the oldest first (§11.5). Mode 1: the chain is laid anew (§11.4).
+6. This frame's points and centre are the point list and `+0x18` through the bone's matrix. For cross-section 4 they
+   are the parent's attachment points, the centre being attachment 31, or the first point without it.
+7. Mode 0: new sections (§11.4).
+
+### 11.4 Where sections come from
+
+**Mode 0.** The ribbon emits while vtable slot 9 says the effect is active, the on switch (`rec+0x50`) is not 0 and,
+for cross-section 4, the render state of the effect's bone (bone `+0x06` → instance `+0x1F0`) has more than 0.5 at
+`+0x30`.
+
+- **The head** is filled again each frame at this frame's points: it is the ribbon's live end, joined to the emitter
+  between births. Its U is the last section's plus the step. That step, as every one that U grows by in mode 0, runs
+  between the sections' first points of the point list through the bone, not their centres, in cross-section 0 too.
+  With fewer than two sections it takes neither U nor a direction. The laid length (`+0x570`) grows at every fill, so
+  also with the head's each frame; in mode 1 it is |A − B|.
+- **When the switch goes on**, the tail is put there too, with the full life left, the birth history is cleared, and the last birth is set one
+  interval back, so a section is born at once.
+- **A birth** comes when `now − last ≥ (interval + 1) / 2`: at the frame nearest to its time. There is at most one a
+  frame, and `last` becomes `now − min(interval / 2, (now − interval) − last)`, which keeps the average rate. So at 60
+  frames a second an interval of 8 ms gives one section a frame. In a full ring the oldest section is first copied to
+  the tail and dropped.
+- **A new section** has this frame's points and centre, the full life, the curves' values at age 0 and no velocity.
+
+**Rounding turns off** (flag `0x8`), from the fourth birth after the switch goes on, when three are in the history. The
+bend is the sum of two angles between steps of the second point's path (index 1) through the last births and the
+current place: one between `newest − older` and `now − older`, the other, whose arguments Ghidra lost, by the
+zero-length tests around it between `older − newest` and `oldest − newest` `[unproven]`. In cross-section 0 a birth
+writes only the history's index 0, though the history is sized by the point list, so index 1 keeps what its allocator
+(`FUN_1402626b0`, not read) left there: if that is 0 there is no bend, and the flag does nothing for the 379 trails of
+that kind that have it `[unproven]`. Then `n = ceil(bend × k)`, with `k` = 11.459156 (one
+section per 5°) for cross-section 4 and `DAT_140c79de4` for the rest: 3.8197186, one section per 15° (set at
+startup at `0x14093bda0` as `1 / (π × (1/180) × 15)`). `n` is at most 10, and at most `capacity − ceil(oldest's remaining / interval) − count − 16`. With
+`n > 1` the last section born is taken back and `n` are laid from the one before it up to where the one taken back was,
+on a Catmull-Rom spline (`FUN_1401adf30`) at `t = j / n` whose control points are the last three births and the current
+place, so it runs between the second and the third; then the birth is laid at the current place as always. Of the two outer control points
+the farther one is pulled in, so that both outer chords are equally long. A sample is skipped when it is within
+`sqrt(0.001)` m of the last. The new sections' remaining lives step evenly from the previous section's up to the full
+life.
+
+**Mode 1.** A and B are the origins of bones `+0x49C` and `+0x49E`; the block's centre (`+0x18`) moves only the points
+of cross-sections 1 to 3, below. The centres lie on a Hermite
+curve, from `s = 1` for the oldest (at B) to `s = 0` for the newest (at A), in equal steps of `1 / (count − 1)`:
+
+`centre(s) = h00(s) A + h01(s) B + h10(s) T_A + h11(s) T_B`, `T = −direction × +0x498 × |A − B|`
+
+with `h00 = 2s³ − 3s² + 1`, `h01 = 3s² − 2s³`, `h10 = s³ − 2s² + s`, `h11 = s³ − s²`. The direction is the bone's Z
+axis (its matrix's third row) with the tangent kind 1, else that of A − B. The points of cross-sections 1 to 3 are the
+point list through both bones, blended by `s` and moved so that their centre is `centre(s)`:
+`centre(s) − lerp(c_A, c_B, s) + lerp(p_A, p_B, s)`, `c` being `+0x18` and `p` the point through each bone. U starts at the oldest
+section's U less its distance from B × `+0x3B4`, through `fmod` (`FUN_1408fde98`, §7.4; the modulus is lost, 1 would
+leave the texture where it was `[unproven]`), and grows with the length. Colour, opacity and width come from the
+curves at the fixed age of §11.2, so the chain does not fade over time; only the tracks and the on switch change it.
+The head is at A and the tail at B.
+
+### 11.5 Ageing and motion (mode 0)
+
+For each section, the oldest first, with `age = (life − remaining) / life`:
+
+1. It inherits the model's motion and follows the emitter by the record's shares (`FUN_14031ea00`, `rec+0x6C..+0x84`,
+   the rules of §7.3) with its age. The offset goes to the centre and every point.
+   Before that its U goes back by 1, if the oldest's has left ±1 (below).
+2. If `age ≥ 1` it dies: it is copied whole to the tail and leaves the ring. The rest is for the living.
+3. **Move** (`FUN_14031e5e0`): centre and points += velocity × `dt`; U −= the length of that move × `+0x3B4`; then
+   velocity += acceleration × `dt`.
+4. In cross-section 0 the direction is taken again from the older neighbour; the oldest takes the second's.
+5. **Force fields** (`FUN_14031e6b0`) act on the velocity by the rules of §7.2, and with `rec+0x08 == 2` so does the
+   wind × `rec+0x30` (0 in every shipped ribbon).
+6. The curves give the colours, opacity and width at `age`; the box grows by the section.
+7. `remaining −= dt`. With flag `0x40` it is `dt × (1 + lerp(+0x3AC, +0x3B0, age) × ratio)`, `ratio` being the model's
+   speed this frame ÷ `+0x3A8`. With the common values a model at 30 m/s ages its new sections 10 times faster.
+
+The head and tail get the same steps with their own remaining lives (the head's ageing uses `+0x3AC`, the tail's
+`+0x3B0`), the curves first and the motion shares last. They age only in mode 0 and while there are sections; a head
+that is not emitting stays where it was and ages out. A section's velocity starts at 0, so without acceleration, fields or motion shares a trail stays where it
+was laid. When the oldest U leaves ±1, 1 is taken from (added to) every U, which keeps the half floats of §11.6
+precise and the texture where it was.
+
+### 11.6 The vertices (`FUN_140323d50` and its builders)
+
+Nothing is drawn with fewer than 2 sections, when the draw's `+0x34` is 0, or when its `+0x20` and `+0x24` (the
+instance's opacities) are both 0; mode 1 also needs the on switch and slot 9. The opacity is only tested: no
+multiplication of the ribbon's alpha by it was found `[unproven]`.
+
+**Cross-sections drawn**: the tail end, every section, then the head: `count + 2` of them, so `count + 1` segments.
+The tail end is `lerp(oldest living, tail, t)`, `t = saturate((1 − age of the oldest) / (age of the tail − age of the
+oldest))` (1 when both have the same life left): the trail's end shrinks smoothly toward the last dead section rather
+than losing one a frame. `FUN_140321360` and `FUN_140322ce0` build it, `FUN_1403220c0` and `FUN_140323590` the rest.
+
+`scale` is the length of the model matrix's first row, and `eye` the camera.
+
+**Cross-section 0**: three vertices each. `side = normalize(normalize(centre − eye) × direction)`, 0 if either
+vector is 0 or they are parallel; `half = width × 0.5 × scale × f`; `o` = the wave (kind 2):
+
+| Vertex | Position | V |
+|---:|---|---:|
+| 0 | `centre − side × (half + o)` | 0 |
+| 1 | `centre − side × o` | 0.5 |
+| 2 | `centre + side × (half − o)` | 1 |
+
+`f` is 1, or with flag `0x2` the sine of the angle between the view and the direction. In mode 0 that is smoothed
+toward the neighbour's by a weight that falls exponentially with the time between them; its rate comes from a table
+(`DAT_140c42250`) that a setting (`*DAT_140c63750`) indexes; its first four entries are all 50.0 `[data]`.
+
+**Cross-sections 1 to 4**: one vertex per point `p`: `centre + (p − w − centre) × width × scale`, with
+`w = (last point − first point) × wave` for wave kind 2, else 0. `V = share × +0x3B8`. Cross-section 3's points are
+Catmull-Rom samples of the point list, `(list − 3) / (points − 1)` apart in its parameter.
+
+**Both**: U = the section's U + the scroll `+0x574`; V has the scroll `+0x578` and wave kind 1 added. With flag
+`0x20` the colour is `lerp(A, B, i / (points − 1))` (0, 0.5, 1 in cross-section 0), otherwise A.
+
+**The wave**: `sin(now ms × +0x468 + φ × +0x450) × +0x438`, with `φ` the section's remaining life ÷ life, × the length
+`+0x570` without flag `0x1000`. With flag `0x800` it is a weighted mean of three sines × `+0x438`; the three weights
+and the three factors come from six numbers of a generator seeded with the section's birth time, so a section keeps
+its own through its life. Which factor goes where in the sines' arguments is lost in the pseudocode `[unproven]`.
+Flags `0x2000` and `0x4000` multiply it by `saturate(distance / +0x480)`, the distance in metres from the head and
+from the tail (|ΔU| ÷ `+0x3B4`); with both, the smaller wave is kept.
+
+**Lighting.** With `rec+0x18 ≠ 0` and a surface other than 1, one colour for the whole ribbon multiplies the vertex
+colours (`FUN_140262900`): the SH ambient (9 coefficients) plus the sun × `saturate(n · sun)`, for a normal facing the
+camera.
+
+**The vertex**: `0x18` bytes, or `0x24` with a surface (`+0x404` ≠ 0), whose last 8 bytes are neither written nor
+read:
+
+| Offset | Type | Contents |
+|-------:|------|----------|
+| `+0x00` | 3 × `f32` | position |
+| `+0x0C` | `u32` `0xAARRGGBB` | colour, alpha = opacity |
+| `+0x10` | 2 × `f16` | U, V |
+| `+0x14` | `f16` | remaining life ÷ life (1 new, 0 dead) |
+| `+0x16` | `f16` | the distortion's strength (`+0x418`) |
+| `+0x18` | 2 × `f16` | the distortion map's UV: the matrix `+0x5A0` × (U, across), U stretched over the ribbon with flag `0x4`, across = `i / (points − 1)` |
+
+**Indices**: a `u16` triangle list, two triangles per quad, `count + 1` segments of `points − 1` quads (`points − 2`
+in cross-section 2, which leaves the gap between its two strips open and would draw nothing with 2 points). The
+quads' diagonal alternates like a chessboard with (segment + column + index of the oldest section), so it stays put as
+sections die. With the alpha blend the segments are sorted by the depth of their centres along the view, the larger
+key first (`FUN_1401c3280` with the comparison `0x14031ce60`, which reads the keys from `DAT_140c79df8` and puts
+the greater one first), so far to near. In the multi-point path the
+head's depth is written to the first entry, not its own, by what looks like a slip in the client.
+
+### 11.7 The vertex shader (`RibbonVS`)
+
+Read from the shipped `RibbonVS.vs_4_0.sho`: 12 keys, 6 variants. Key = `(flags & 1) + 2 × ([rec+0x18 == 2] + 2 ×
++0x404)`.
+
+The positions are already placed: it multiplies them by view × projection (`c0..c3`) and passes the view position on
+(for the fog), the colour and the remaining life. The texture coordinate:
+
+1. Flag `0x1`: `U = (U − c8.x) × c8.y`, `c8` = (`+0x510`, `+0x514`): 0 at the tail, 1 at the head.
+2. The texture matrix (`c9`, `c10`), made at setup by `FUN_14032f8b0` (the emitter's too, §5 `+0x97C..+0x982`): about
+   the centre (0.5, 0.5), flip U (flag `0x80`) and V (`0x100`), then turn: `U' = U cos − V sin`, `V' = U sin + V cos`.
+3. The sheet (`c11`): `UV × frame size + (column, row) × frame size`, `column = frame mod 2^+0x3F4`,
+   `row = frame >> +0x3F4`. Only with flag `0x200` **and** flag `0x1` or `0x4`; otherwise the whole texture. So 147 of
+   the 937 ribbons with `0x200` show the whole sheet. `[code][data]`
+
+The surface variants also pass the distortion UV and strength (surface 2), or a tangent frame in view space for the
+normal map (surface 1; with lighting 2 also the half vector's inputs).
+
+**The distortion matrix** (step 2 of §11.3), with θ the turn and `m` the U midway along the ribbon:
+`(cos θ, sin θ, m − (m cos θ + 0.5 sin θ) + scroll U)` and `(−sin θ, cos θ, m sin θ − 0.5 cos θ + 0.5 + scroll V)`.
+
+### 11.8 The pixel shader (`RibbonPS`)
+
+Read from `RibbonPS.ps_4_0.sho`: 5,760 keys, 1,320 variants. Key = `rec+0x1C + 4 × (F + 2 × (P + 2 × (W + 2 × (S + 2 ×
+(+0x3CC + 5 × (rec+0x18 + 3 × (+0x404 + 3 × D)))))))`: `F` = fogged (`rec+0x14` and the scene's fog is on), `P` a pass
+bit, `W` = the camera is under water (scene `+0x2F4` > 0, which also picks the fog's other range), `S` = soft
+(`rec+0x20` ≠ 0), `D` = pass flags & `0x224`.
+
+In order, with `L` the remaining life (1 new, 0 dead):
+
+1. **Distortion** (surface 2): `uv += (t4(uv2).rg − 0.5) × 2 × strength`.
+2. **Texture blend** (`+0x3CC`), `from` and `to` = `+0x3D0`, `+0x3D4` (0 for `1 / (to − from)` when equal) and `sharp`
+   = `+0x3D8`:
+
+| Mode | `k` | Result |
+|---:|---|---|
+| 0 | | `t0` |
+| 1 | `saturate((L − from) / t2.r)`: this mode does not divide by the range | `lerp(t0, t1, k')` |
+| 2 | `saturate((L − from) / (to − from) / t2.r)` | `t0 × (1 − k')`, all four parts |
+| 3 | `saturate((L − from) / (to − from))` | `lerp(t0, t1, k)` |
+| 4 | as 3 | `t0 × (1 − k)`, all four parts |
+
+   with `k' = saturate((k − 0.5) × sharp + 0.5)`.
+3. × the vertex colour.
+4. **Tint** `c18` = the instance's tint × the intensity (object `+0x60`), exactly as §9.3: with `c18.w ≠ 0` the
+   luminance × `c18.rgb`, otherwise `× c18.rgb`; alpha is left alone.
+5. **Normal map** (surface 1, lit): `n = t4.rgb × 2 − 1`, Y negated, through the tangent frame. Lighting 1: `rgb ×=
+   SH(n) + sun × saturate(n · sun) × shadow`, `shadow` = the draw's `+0x2C`. Lighting 2 adds `t4.a × specular colour ×
+   saturate(n · half)^+0x400 × min(16 × (n · sun), 1) × shadow`. An unlit ribbon ignores the map.
+6. **Soft** (`S`): `alpha ×= saturate((scene depth − depth) / rec+0x88)`, the scene's depth from t11.
+7. **Water**: when exactly one of `P` and `W` is set, a pixel nearer than the water's depth (t6) is dropped.
+8. **Fog** (`F`) and the output: §9.3's table, row for row. The factor (`FUN_140262750`'s constants `c13..c15`) is
+   `f = f1 + f2 (1 − f1)`, `f1 = saturate(exp2(|view position|² × c13.x) × c13.y − c13.y)`,
+   `f2 = saturate(distance from the vertical axis through c14.xyz × c14.w + c15.w)`.
+
+There is no near fade, unlike particles.
+
+### 11.9 The draw's states
+
+Setup turns `rec+0x1C` into the arguments of the device's blend call (vtable `+0x1D0`). They are the `D3DBLEND` values
+less one, and each pair is what §9.3's output for that mode needs, which confirms its blend column (the match is by
+value, `[inferred]`):
+
+| `rec+0x1C` | Arguments | Source, destination | Sorted |
+|---:|---|---|---|
+| 0 | 4, 5, 0 | `SRCALPHA`, `INVSRCALPHA` | yes |
+| 1 | 8, 0, 0 | `DESTCOLOR`, `ZERO` | no |
+| 2 | 4, 1, 0 | `SRCALPHA`, `ONE` | no |
+| 3 | 8, 2, 0 | `DESTCOLOR`, `SRCCOLOR` | no |
+
+The others are vtable `+0x198` (`rec+0x24`), `+0x190` (7 when `rec+0x20` is 0, else 1) and `+0x150` (0). Counted the
+same way 7 is `ALWAYS` and 1 `LESS`, so `rec+0x20` would turn the depth test on `[unproven]`; `+0x198` may be the
+depth write and `+0x150` the culling (none) `[unproven]`. Textures: t0 `+0x3C4`, t1 `+0x3DC`, t2 `+0x3DE`, t4
+`+0x406`, t5 the fog colour, t6 the water depth, t11 the scene depth.
+
+### 11.10 Not settled
+
+- `DAT_140c77870` (the ground probe's offset): a vector filled at run time, not in the file's data; and which setting
+  `*DAT_140c63750` is.
+- The second turning angle's arguments, the random wave's sine arguments and the curve samplers' age argument: lost in
+  the pseudocode; the instructions of `FUN_14031ee60`, `FUN_1403220c0` and `FUN_140323590` would settle them.
+- The modulus given to `0x1408fde98` (`fmod`). Read since and as taken: `0x1408fccb0` is `acos` (π/2 for a tiny
+  argument), `0x1401adf30` is the Catmull-Rom spline (weights `−t³/2 + t² − t/2`, `3t³/2 − 5t²/2 + 1`,
+  `−3t³/2 + 2t² + t/2`, `t³/2 − t²/2`), and slot 9 (`0x14032f870`) is active when the instance's `+0x5a0` and `+0x5a4`
+  and the object's `+0x178` are all not 0.
+- `0x14031e150` is slot 8 (`+0x40`): it sets `+0x178` to its argument and `+0x540` to the clock (`+0x538`) less the
+  interval (`+0x02`). Who calls it, and so when a ribbon is switched, is not read.
+- The device calls behind vtable `+0x150`, `+0x190` and `+0x198`, and the texture samplers' address mode (ribbons run
+  U past 1, so it must repeat for them to show a texture at all).
+
+### 11.11 Openstar
+
+`crates/client/src/ribbons.rs` moves the ribbons and lays their vertices, `scene/ribbon_pass.rs` with `ribbon.wgsl`
+draws them, among the particles and in the effects' order. The effect models of spells, their missiles, the weather
+and `OPENSTAR_WORLD_FX` play them. Map props, mounts and gear do not play their effects at all, particles included.
+
+**Built**: both modes; cross-sections 0, 1, 2 and 4; the curves; U, the scrolls, the stretch, the flips, the turn and
+the sheet; the wave; acceleration, inherit, follow, the force fields and flag `0x40`; the extra sections round a turn;
+the narrowing end; the texture blends; the tint and intensity; the soft edge; the four blend modes and the sort.
+
+**Checked** against captures of the client: the swords of Telekinetic Strike (`Spell4` 32893) without a target. The
+streaks' colour, length and the way they narrow and fade behind the swords agree by eye; the two were not taken at the
+same moment, so nothing finer is measured. No capture of the client shows a beam or a weapon trail.
+
+**PROVISIONAL**, where this spec is `[unproven]` or silent:
+
+- Rounding: the second angle's arguments, and no rounding in cross-section 0 (§11.4).
+- The random wave's three factors multiply the sine's whole argument (§11.6).
+- The narrowing's weight is `exp(−50 × the seconds between the two sections)` (§11.6).
+- The modulus of the chain's first U is 1 (§11.4).
+- The model's motion and its speed for flag `0x40` are its place's change over the frame; the client reads the
+  instance's `+0xB0` and its vtable `+0x58`.
+- Sections are kept in the world for every `rec+0x08`. 41 ribbons have mode 1 and 7 mode 0 `[data]`, whose sections'
+  space may be another.
+- Stopping the effect ends the births, as if slot 9 said it is not active.
+- Cross-section 4: past the first attachment point the parent lacks, its last one stands in.
+- The texture sampler repeats, and the depth is always tested and never written, whatever `rec+0x20` and `rec+0x24`.
+
+**Not built**: cross-section 3 (no model has it); lighting, the normal and the distortion map (surfaces 1 and 2); fog
+and water; the wind; the snap to the ground; cross-section 4's test of the bone's render state (§11.4). Openstar's
+particles lack the ones they share.
+
+The chains of a unit-to-unit beam model (`Art\FX\Model\Channels\...`, bones 1 and 3 of 4) have both bones in one place
+until the missile that owns the model puts its ends on the two units
+([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §3.2). Openstar does not build those missiles yet, so these
+beams still do not show.
