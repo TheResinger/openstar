@@ -119,13 +119,19 @@ struct MaterialUniform {
     /// the vertex's second set, 0 its first. From the submesh, see
     /// [`MaterialUniform::with_uv_sets`].
     uv_set: [f32; 4],
+    /// How the layers' colour maps, then their normal/mask maps, are read outside 0..1
+    /// (`m3::TextureAddress`): U's mode plus 4 × V's, one layer per component.
+    address: [[f32; 4]; 2],
 }
+
+/// [`MaterialUniform::address`] of a texture that repeats both ways.
+const ADDRESS_WRAP: f32 = 5.0;
 
 /// Byte offset of [`MaterialUniform::uv_transform`].
 const UV_TRANSFORM_OFFSET: usize = 4 * 4 * 30;
 
 /// The identity rows of [`MaterialUniform::uv_transform`].
-const UV_IDENTITY: [[f32; 4]; 8] = {
+pub(crate) const UV_IDENTITY: [[f32; 4]; 8] = {
     let mut rows = [[0.0; 4]; 8];
     let mut i = 0;
     while i < 4 {
@@ -156,19 +162,21 @@ struct TextureAnimator {
 
 impl TextureAnimator {
     fn rows(&self, elapsed_ms: f32) -> [[f32; 4]; 2] {
-        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
-        let a = &self.animation;
-        let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
-        let m = Mat4::from_scale_rotation_translation(
-            scale,
-            sample_quat(&a.rotation, t),
-            sample_vec3(&a.translation, t),
-        );
-        let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
-        let uv = flip * m.inverse() * flip;
-        let (r0, r1) = (uv.row(0), uv.row(1));
-        [[r0.x, r0.y, 0.0, r0.w], [r1.x, r1.y, 0.0, r1.w]]
+        texture_rows(&self.animation, self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0)))
     }
+}
+
+/// The two rows of a layer's [`MaterialUniform::uv_transform`] for texture animation `a` at model time `t` ms.
+pub(crate) fn texture_rows(a: &openstar_vfs::m3::TextureAnimation, t: f32) -> [[f32; 4]; 2] {
+    // Scale 0 has no inverse: a texture shrunk to nothing is read far past its edge.
+    const LEAST: f32 = 1e-4;
+    let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
+    let scale = Vec3::select(scale.abs().cmplt(Vec3::splat(LEAST)), Vec3::splat(LEAST), scale);
+    let m = Mat4::from_scale_rotation_translation(scale, sample_quat(&a.rotation, t), sample_vec3(&a.translation, t));
+    let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
+    let uv = flip * m.inverse() * flip;
+    let (r0, r1) = (uv.row(0), uv.row(1));
+    [[r0.x, r0.y, 0.0, r0.w], [r1.x, r1.y, 0.0, r1.w]]
 }
 
 /// The UV scale of a layer's UV mode (`MaterialLayer::uv_mode`, layer
@@ -216,7 +224,25 @@ impl MaterialUniform {
         combine: [0.0; 4],
         uv_transform: UV_IDENTITY,
         uv_set: [0.0; 4],
+        address: [[ADDRESS_WRAP; 4]; 2],
     };
+
+    /// Read each layer's two textures outside 0..1 as its record in the model's `textures` says. A layer without one
+    /// keeps the repeat, which its one-colour stand-in does not show.
+    fn with_addresses(
+        mut self,
+        material: &openstar_vfs::m3::Material,
+        textures: &[openstar_vfs::m3::TextureRef],
+    ) -> MaterialUniform {
+        for (i, layer) in material.layers.iter().take(4).enumerate() {
+            for (maps, texture) in self.address.iter_mut().zip([layer.texture_a, layer.texture_b]) {
+                if let Some(t) = texture.and_then(|t| textures.get(t)) {
+                    maps[i] = t.address[0] as u8 as f32 + 4.0 * t.address[1] as u8 as f32;
+                }
+            }
+        }
+        self
+    }
 
     /// Select each layer's texture-coordinate set from the submesh
     /// (`m3::Submesh::layer_uses_uv1`). The client builds this into the
@@ -588,7 +614,7 @@ impl SceneLighting {
         capacity: usize,
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
-        texture_sampler: vk::Sampler,
+        texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
         let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * ITEM_FLOATS) * 4]);
@@ -623,7 +649,6 @@ impl SceneLighting {
             .image_view(env_map.cube_view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let env_sampler_info = [vk::DescriptorImageInfo::default().sampler(env_map.sampler)];
-        let texture_sampler_info = [vk::DescriptorImageInfo::default().sampler(texture_sampler)];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -645,13 +670,9 @@ impl SceneLighting {
                 .dst_binding(3)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(&env_sampler_info),
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(4)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&texture_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        write_texture_samplers(device, set, texture_samplers);
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false })
     }
 
@@ -1110,11 +1131,11 @@ pub struct Scene {
     material_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     /// Written into every texture set's binding 1, which the shader no longer
-    /// reads (see `texture_sampler`).
+    /// reads (see `texture_samplers`).
     sampler: vk::Sampler,
-    /// The sampler every texture of the scene is read through, in set 3
-    /// (binding 4), made from `sampler_settings` ([`crate::graphics`]).
-    texture_sampler: vk::Sampler,
+    /// The samplers the scene's textures are read through, in set 3
+    /// (from binding 4, by [`TEXTURE_ADDRESSES`]), made from `sampler_settings` ([`crate::graphics`]).
+    texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     sampler_settings: SamplerSettings,
     /// The device's largest anisotropy, if it can filter anisotropically.
     max_anisotropy: Option<f32>,
@@ -1399,6 +1420,9 @@ impl Scene {
             (2, vk::DescriptorType::SAMPLED_IMAGE),
             (3, vk::DescriptorType::SAMPLER),
             (4, vk::DescriptorType::SAMPLER),
+            (5, vk::DescriptorType::SAMPLER),
+            (6, vk::DescriptorType::SAMPLER),
+            (7, vk::DescriptorType::SAMPLER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1659,10 +1683,10 @@ impl Scene {
         // costume pieces.
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
-        let texture_sampler = create_texture_sampler(device, sampler_settings, max_anisotropy)?;
+        let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
-            &env_map, texture_sampler,
+            &env_map, texture_samplers,
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1683,7 +1707,7 @@ impl Scene {
             material_set_layout,
             descriptor_pool,
             sampler,
-            texture_sampler,
+            texture_samplers,
             sampler_settings,
             max_anisotropy,
             view_distance: crate::world::LOAD_RADIUS,
@@ -1748,22 +1772,23 @@ impl Scene {
         self.sampler_settings != settings
     }
 
-    /// Read every texture through a sampler made for `settings`. The GPU must
+    /// Read every texture through samplers made for `settings`. The GPU must
     /// be idle (`GfxContext::scene_idle`): set 3 is rewritten in place.
     pub fn set_sampler(&mut self, settings: SamplerSettings) -> Result<()> {
         if self.sampler_settings == settings {
             return Ok(());
         }
-        let sampler = create_texture_sampler(&self.device, settings, self.max_anisotropy)?;
-        write_texture_sampler(&self.device, self.lighting.lock().unwrap().set, sampler);
+        let samplers = create_texture_samplers(&self.device, settings, self.max_anisotropy)?;
+        write_texture_samplers(&self.device, self.lighting.lock().unwrap().set, samplers);
         if let Some(world) = &self.world {
-            write_texture_sampler(&self.device, world.lighting_set(), sampler);
+            write_texture_samplers(&self.device, world.lighting_set(), samplers);
         }
         if let Some(set) = self.previews.lighting_set() {
-            write_texture_sampler(&self.device, set, sampler);
+            write_texture_samplers(&self.device, set, samplers);
         }
-        unsafe { self.device.destroy_sampler(self.texture_sampler, None) };
-        self.texture_sampler = sampler;
+        for old in std::mem::replace(&mut self.texture_samplers, samplers) {
+            unsafe { self.device.destroy_sampler(old, None) };
+        }
         self.sampler_settings = settings;
         log::info!(target: "cvars", "texture filter {:?}, mip bias {}", settings.filter, settings.lod_bias);
         Ok(())
@@ -2569,15 +2594,21 @@ fn fades(s: &crate::particles::EffectSubmesh) -> bool {
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
 /// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
-/// matrix.
+/// matrix; and whether its [`uv_blocks`] follow it.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, 0.0, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, 0.0),
         Vec4::ZERO,
     )
+}
+
+/// An effect submesh's animated texture coordinates as the layered shader reads them (`scene.wgsl` `uv_row`): the
+/// rows of layers 0 and 1, then of 2 and 3, as the columns of two matrices.
+fn uv_blocks(rows: &[[f32; 4]; 8]) -> [Mat4; 2] {
+    [0, 4].map(|at| Mat4::from_cols_array_2d(&[rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]))
 }
 
 /// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the
@@ -2701,7 +2732,9 @@ impl Drop for Scene {
             }
             self.env_map.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
-            self.device.destroy_sampler(self.texture_sampler, None);
+            for sampler in self.texture_samplers {
+                self.device.destroy_sampler(sampler, None);
+            }
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
             self.device
@@ -2940,10 +2973,13 @@ fn build_mesh(
                     }
                 }
                 let offset = uniforms.len();
-                uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m).with_uv_sets(sm)]));
+                let constants = MaterialUniform::from_material(m).with_uv_sets(sm).with_addresses(m, &model.textures);
+                uniforms.extend_from_slice(bytemuck_cast(&[constants]));
                 uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
-                // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates.
-                for (layer, &index) in sm.uv_animations.iter().enumerate() {
+                // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates. An effect's
+                // run on each play's own time instead ([`crate::particles::EffectSubmesh::uv`]).
+                let shared_clock = !matches!(layered, LayeredMaterials::Effect);
+                for (layer, &index) in sm.uv_animations.iter().enumerate().filter(|_| shared_clock) {
                     if let Some(animation) = model.texture_animations.get(usize::from(index)) {
                         texture_animators.push(TextureAnimator {
                             offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
@@ -4695,7 +4731,7 @@ pub(crate) fn host_buffer(
 /// A descriptor pool holding up to `count` sets of any of the scene's layouts
 /// (texture = sampled image + sampler, skin = dynamic storage buffer,
 /// material = eight sampled images + a dynamic uniform buffer, lighting =
-/// a dynamic and a plain storage buffer, a sampled image and a sampler).
+/// a dynamic and a plain storage buffer, a sampled image and five samplers).
 fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
     let sizes = [
         vk::DescriptorPoolSize::default()
@@ -4706,7 +4742,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
-            .descriptor_count(count * 2),
+            .descriptor_count(count * (1 + TEXTURE_SAMPLERS as u32)),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
             .descriptor_count(count),
@@ -4724,13 +4760,46 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
     })
 }
 
-/// The scene's texture sampler for the texture filter settings ([`crate::graphics`]). **PROVISIONAL**: bilinear
+/// How many samplers the scene's textures are read through.
+const TEXTURE_SAMPLERS: usize = 4;
+
+/// What each does outside 0..1 along U and V. The shader folds a mirrored coordinate and fades to the border itself
+/// (`scene.wgsl` `layer_texture`).
+const TEXTURE_ADDRESSES: [[vk::SamplerAddressMode; 2]; TEXTURE_SAMPLERS] = {
+    const WRAP: vk::SamplerAddressMode = vk::SamplerAddressMode::REPEAT;
+    const CLAMP: vk::SamplerAddressMode = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+    [[WRAP, WRAP], [CLAMP, CLAMP], [WRAP, CLAMP], [CLAMP, WRAP]]
+};
+
+/// The scene's texture samplers, by [`TEXTURE_ADDRESSES`].
+fn create_texture_samplers(
+    device: &ash::Device,
+    settings: SamplerSettings,
+    max_anisotropy: Option<f32>,
+) -> Result<[vk::Sampler; TEXTURE_SAMPLERS]> {
+    let mut samplers = [vk::Sampler::null(); TEXTURE_SAMPLERS];
+    for i in 0..TEXTURE_SAMPLERS {
+        match create_texture_sampler(device, settings, max_anisotropy, TEXTURE_ADDRESSES[i]) {
+            Ok(s) => samplers[i] = s,
+            Err(e) => {
+                for &s in &samplers[..i] {
+                    unsafe { device.destroy_sampler(s, None) };
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(samplers)
+}
+
+/// A texture sampler for the texture filter settings ([`crate::graphics`]). **PROVISIONAL**: bilinear
 /// reads the nearest mip level, trilinear blends two, anisotropic adds the device's largest anisotropy (at most 16)
-/// where the device has it; the client's own sampler states are not traced.
+/// where the device has it; the client's own filters are not traced.
 fn create_texture_sampler(
     device: &ash::Device,
     settings: SamplerSettings,
     max_anisotropy: Option<f32>,
+    [u, v]: [vk::SamplerAddressMode; 2],
 ) -> Result<vk::Sampler> {
     let mip = match settings.filter {
         TextureFilter::Bilinear => vk::SamplerMipmapMode::NEAREST,
@@ -4744,8 +4813,8 @@ fn create_texture_sampler(
         .mag_filter(vk::Filter::LINEAR)
         .min_filter(vk::Filter::LINEAR)
         .mipmap_mode(mip)
-        .address_mode_u(vk::SamplerAddressMode::REPEAT)
-        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_u(u)
+        .address_mode_v(v)
         .address_mode_w(vk::SamplerAddressMode::REPEAT)
         .mip_lod_bias(settings.lod_bias)
         .anisotropy_enable(anisotropy.is_some())
@@ -4754,15 +4823,17 @@ fn create_texture_sampler(
     Ok(unsafe { device.create_sampler(&info, None)? })
 }
 
-/// Point set 3's texture sampler (binding 4) at `sampler`. The set must not be in use by a frame in flight.
-fn write_texture_sampler(device: &ash::Device, set: vk::DescriptorSet, sampler: vk::Sampler) {
-    let info = [vk::DescriptorImageInfo::default().sampler(sampler)];
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(set)
-        .dst_binding(4)
-        .descriptor_type(vk::DescriptorType::SAMPLER)
-        .image_info(&info);
-    unsafe { device.update_descriptor_sets(&[write], &[]) };
+/// Point set 3's texture samplers (from binding 4) at `samplers`. The set must not be in use by a frame in flight.
+fn write_texture_samplers(device: &ash::Device, set: vk::DescriptorSet, samplers: [vk::Sampler; TEXTURE_SAMPLERS]) {
+    let infos = samplers.map(|s| [vk::DescriptorImageInfo::default().sampler(s)]);
+    let writes: [vk::WriteDescriptorSet; TEXTURE_SAMPLERS] = std::array::from_fn(|i| {
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(4 + i as u32)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .image_info(&infos[i])
+    });
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
 }
 
 /// Allocate a descriptor set pointing at `view` sampled through `sampler`.
@@ -5245,13 +5316,61 @@ mod tests {
     #[test]
     fn a_submesh_fades_below_full_opacity() {
         let at = |opacity| crate::particles::EffectSubmesh {
-            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0,
+            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0, uv: None,
         };
         assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
         assert!(fades(&at(253.0 / 255.0)));
         // The shader reads it beside the rim's exponent.
         assert_eq!(effect_state_block(&at(0.5)).z_axis, Vec4::new(2.0, 1.0, 0.0, 0.0));
         assert_eq!(effect_state_block(&at(1.0)).z_axis, Vec4::new(2.0, 0.0, 0.0, 0.0));
+        // And whether texture rows follow, row by row.
+        let rows: [[f32; 4]; 8] = std::array::from_fn(|i| [i as f32; 4]);
+        let moving = crate::particles::EffectSubmesh { uv: Some(rows), ..at(1.0) };
+        assert_eq!(effect_state_block(&moving).z_axis, Vec4::new(2.0, 0.0, 1.0, 0.0));
+        let blocks = uv_blocks(&rows);
+        assert!((0..8).all(|row| blocks[row / 4].col(row % 4) == Vec4::splat(row as f32)));
+    }
+
+    #[test]
+    fn a_swipe_is_uncovered_as_its_texture_grows() {
+        // As `WTspike_Combo1_Stage1_OGE.m3` has it: along U from a twentieth of the arc to all of it, then gone.
+        let swipe = openstar_vfs::m3::TextureAnimation {
+            scale: vec![(200, [0.05, 1.0, 1.0]), (300, [0.7, 1.0, 1.0]), (367, [1.0; 3]), (500, [0.0, 1.0, 1.0])],
+            ..Default::default()
+        };
+        let u = |t: f32, x: f32| {
+            let [row, _] = texture_rows(&swipe, t);
+            row[0] * x + row[3]
+        };
+        // The texture's end, U 1, is at this much of the arc; what is past it holds the texture's edge.
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} is not {b}");
+        near(u(0.0, 0.05), 1.0);
+        near(u(200.0, 0.05), 1.0);
+        near(u(300.0, 0.7), 1.0);
+        near(u(400.0, 0.8), 0.8 / (1.0 - 33.0 / 133.0));
+        assert!(u(200.0, 1.0) > 19.0);
+        // Shrunk to nothing it stays a number.
+        assert!(u(500.0, 0.5).is_finite() && u(500.0, 0.5) > 1.0);
+    }
+
+    #[test]
+    fn a_layers_textures_are_read_outside_as_their_records_say() {
+        use openstar_vfs::m3::{Material, MaterialLayer, TextureAddress::*, TextureRef};
+        let textures = [[Clamp, Clamp], [Wrap, Border], [Mirror, Wrap]]
+            .map(|address| TextureRef { slot: None, path: String::new(), address });
+        let layer = |texture_a, texture_b| MaterialLayer { texture_a, texture_b, ..Default::default() };
+        let layers = vec![layer(Some(0), Some(1)), layer(Some(2), None)];
+        let material = Material { layers, ..Default::default() };
+        let address = MaterialUniform::LEGACY.with_addresses(&material, &textures).address;
+        assert_eq!(address, [[0.0, 6.0, ADDRESS_WRAP, ADDRESS_WRAP], [13.0, ADDRESS_WRAP, ADDRESS_WRAP, ADDRESS_WRAP]]);
+        assert!(std::mem::size_of::<MaterialUniform>() <= MATERIAL_UNIFORM_STRIDE);
+    }
+
+    #[test]
+    fn the_scene_shader_is_valid() {
+        let module = naga::front::wgsl::parse_str(SHADER_WGSL).unwrap();
+        let all = naga::valid::ValidationFlags::all();
+        naga::valid::Validator::new(all, naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
     #[test]

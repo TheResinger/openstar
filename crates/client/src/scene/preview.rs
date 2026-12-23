@@ -242,7 +242,7 @@ impl Scene {
             let pool = create_descriptor_pool(&self.device, 4)?;
             let mut lighting = SceneLighting::new(
                 &self.device, &self.allocator, pool, self.lighting_set_layout, ITEM_CAPACITY,
-                LightingTables::load(fs).as_ref(), &self.env_map, self.texture_sampler,
+                LightingTables::load(fs).as_ref(), &self.env_map, self.texture_samplers,
             )?;
             lighting.solid = true;
             self.previews.lighting = Some((lighting, pool));

@@ -433,7 +433,7 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map, self.texture_sampler,
+            tables.as_ref(), &self.env_map, self.texture_samplers,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -1433,21 +1433,27 @@ impl WorldView {
             let submeshes = effect_items
                 .into_iter()
                 .map(|(item, states, skins)| {
-                    // A block past the buffer's room is left out (0: no added colour, no rim, no skin).
-                    let mut push = |block| {
-                        if worlds.len() >= capacity {
+                    // Blocks past the buffer's room are left out (0: no added colour, no rim, no skin, and the
+                    // texture stands still). One more than the first's index otherwise.
+                    let mut push = |blocks: &[Mat4]| {
+                        if worlds.len() + blocks.len() > capacity {
                             return 0;
                         }
-                        worlds.push(block);
-                        worlds.len() as u32
+                        let first = worlds.len() as u32 + 1;
+                        worlds.extend(blocks);
+                        first
                     };
                     let draws = states.iter().map(|s| {
                         let s = s.as_ref()?;
-                        let state = push(effect_state_block(s));
+                        let block = effect_state_block(s);
+                        let state = match s.uv.as_ref().map(uv_blocks) {
+                            Some([a, b]) => push(&[block, a, b]),
+                            None => push(&[block]),
+                        };
                         Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && super::fades(s) })
                     });
                     let submeshes = draws.collect();
-                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(skin_block(s))).collect() }
+                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
                 })
                 .collect();
             let offset = lighting.write(&self.light, &worlds, &added, slot);

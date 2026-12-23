@@ -592,8 +592,9 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    `frame = floor(age ms / +0xE78) + first frame`. That frame wraps by the frame count (with `0x1000`) or holds at the
    last. Its column is `frame mod 2^+0xE84` and its row `floor(frame / 2^+0xE84)`, added before the frame-size scale.
    A cell past the texture's edge is taken to come round again, as with a repeating sampler (**PROVISIONAL**: the
-   sampler's state is not traced). `Art\FX\Model\OT\Stun\Stun_15.m3` needs it: its three emitters have no `0x800`, a
-   `1 × 1` frame, one frame and a first frame of 1.
+   client goes by the texture's own address flags, `spell-animation.md` §5.1, which Openstar's particles do not read).
+   `Art\FX\Model\OT\Stun\Stun_15.m3` needs it: its three emitters have no `0x800`, a `1 × 1` frame, one frame and a
+   first frame of 1.
 7. **Lighting** (`rec+0x18 = 1`): colour × (SH ambient (9 coefficients) + sun × `saturate(n · sun direction)`). The
    normal is the unit vector from the target point to the vertex with `+0xEC8 & 4`, otherwise the view axis.
 
@@ -1073,8 +1074,12 @@ depth write and `+0x150` the culling (none) `[unproven]`. Textures: t0 `+0x3C4`,
   and the object's `+0x178` are all not 0.
 - `0x14031e150` is slot 8 (`+0x40`): it sets `+0x178` to its argument and `+0x540` to the clock (`+0x538`) less the
   interval (`+0x02`). Who calls it, and so when a ribbon is switched, is not read.
-- The device calls behind vtable `+0x150`, `+0x190` and `+0x198`, and the texture samplers' address mode (ribbons run
-  U past 1, so it must repeat for them to show a texture at all).
+- The device calls behind vtable `+0x150`, `+0x190` and `+0x198`.
+
+The textures' address modes are read since: each texture has its own sampler, by its record's flags
+(`spell-animation.md` §5.1). `[data]` The first texture of 839 ribbons that are not stretched wraps along U with a
+border along V, that of 110 wraps both ways, and that of 4 wraps along V alone. The 902 stretched ones have a border
+both ways.
 
 ### 11.11 Openstar
 
@@ -1102,7 +1107,8 @@ same moment, so nothing finer is measured. No capture of the client shows a beam
   space may be another.
 - Stopping the effect ends the births, as if slot 9 said it is not active.
 - Cross-section 4: past the first attachment point the parent lacks, its last one stands in.
-- The texture sampler repeats, and the depth is always tested and never written, whatever `rec+0x20` and `rec+0x24`.
+- The texture sampler repeats, where the client goes by the texture's flags (above), and the depth is always tested
+  and never written, whatever `rec+0x20` and `rec+0x24`.
 
 **Not built**: cross-section 3 (no model has it); lighting, the normal and the distortion map (surfaces 1 and 2); fog
 and water; the wind; the snap to the ground; cross-section 4's test of the bone's render state (§11.4). Openstar's
