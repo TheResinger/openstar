@@ -51,6 +51,7 @@ use crate::highlight::Highlights;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
+use openstar_lua::auto_walk::{WalkInput, WalkSettings};
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
@@ -154,12 +155,14 @@ pub struct PlaySettings {
     /// walk gear for 0, `FUN_1403980a0` casts the sprint spell for 1). **PROVISIONAL**: 1 runs; the sprint spell is
     /// not cast.
     pub move_speed: u32,
+    /// Whether the character walks to what is out of reach.
+    pub walk: WalkSettings,
 }
 
 impl Default for PlaySettings {
     /// The client's defaults.
     fn default() -> Self {
-        PlaySettings { camera: CameraSettings::default(), move_speed: MOVE_SPEED_RUN }
+        PlaySettings { camera: CameraSettings::default(), move_speed: MOVE_SPEED_RUN, walk: WalkSettings::default() }
     }
 }
 
@@ -175,11 +178,12 @@ impl PlaySettings {
             "player.turningSpeedMouse",
             "player.moveSpeed",
         ];
-        NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+        NAMES.iter().chain(&WalkSettings::NAMES).any(|n| n.eq_ignore_ascii_case(name))
     }
 
     pub fn read(cvars: &openstar_lua::ConsoleVariables) -> PlaySettings {
         use openstar_lua::CVar;
+        let walk = WalkSettings::read(cvars);
         let cvars = cvars.borrow();
         let d = PlaySettings::default();
         let num = |name: &str, default: f32| match cvars.value(name) {
@@ -196,6 +200,7 @@ impl PlaySettings {
                 turn_mouse: num("player.turningSpeedMouse", d.camera.turn_mouse),
             },
             move_speed: num("player.moveSpeed", d.move_speed as f32) as u32,
+            walk,
         }
     }
 }
@@ -732,10 +737,10 @@ impl WorldSession {
                 orbit.first().copied().unwrap_or(CAMERA_DISTANCE),
             ),
             settings: PlaySettings::default(),
-            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, space and 1..8) holds those
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, f, space and 1..8) holds those
             // keys once the world is in, to capture the figure moving or casting: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe,
-            // space jump, 1..8 the action bar's first slots).
+            // F interact, space jump, 1..8 the action bar's first slots).
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
@@ -746,6 +751,7 @@ impl WorldSession {
                     'd' => Some(0x20),
                     'q' => Some(0x10),
                     'e' => Some(0x12),
+                    'f' => Some(0x21),
                     ' ' => Some(0x39),
                     // The digits' scan codes run 0x02 ('1') to 0x09 ('8').
                     d @ '1'..='8' => Some(0x02 + (d as u32 - '1' as u32)),
@@ -1167,7 +1173,7 @@ impl WorldSession {
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
-            (false, Some(input)) => self.walk(dt, input, cc),
+            (false, Some(input)) => self.walk(dt, input, cc, units),
             _ => Motion::Stand,
         };
         drop(walk_span);
@@ -1398,6 +1404,9 @@ impl WorldSession {
         };
         if let Some(u) = units {
             u.set_unit_positions(self.entities.positions().map(|(unit, at, _)| (unit, at.to_array())));
+            // The player's figure is a race's, at its own size.
+            let own = player.map(|p| (p, crate::telegraph::HIT_RADIUS));
+            u.set_hit_radii(self.entities.hit_radii().filter(|r| Some(r.0) != player).chain(own));
         }
         let others = self.entities.positions().map(|(unit, at, _)| (unit, at));
         let here: Vec<UnitHere> = player
@@ -1604,7 +1613,7 @@ impl WorldSession {
     ///
     /// `cc` is the crowd control on the figure: it stops the move, the jump and the turn, while the keys and autorun
     /// stay as they are and take over again when it ends. **PROVISIONAL**: that the camera still turns meanwhile.
-    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold) -> Motion {
+    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold, units: Option<&openstar_lua::Units>) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
         if dead {
@@ -1617,6 +1626,16 @@ impl WorldSession {
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
         let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
+        let steered = ahead != 0 || side != 0 || left != right;
+        let toward = units.and_then(|u| {
+            u.set_walk_settings(self.settings.walk);
+            let held = dead || cc.no_move && cc.no_turn;
+            // Not our mover's brief drops off a step.
+            let airborne = !self.body.grounded && (self.jumping || self.air_time > 0.1);
+            u.walk_step(WalkInput { steered, held, airborne })
+        });
+        // The walk to a unit out of reach goes forward, like the key (`world + 0x70b8`).
+        let ahead = if toward.is_some() { 1 } else { ahead };
         self.move_keys = ahead != 0 || side != 0;
         let (ahead, side) = cc.direction(ahead, side);
         let moving = ahead != 0 || side != 0;
@@ -1631,6 +1650,9 @@ impl WorldSession {
         };
         let faced = self.yaw;
         let turned = self.camera.steer(dt, steer, &self.settings.camera);
+        if let Some(yaw) = toward {
+            self.camera.face(yaw);
+        }
         if cc.faces_camera(moving, turned) {
             self.yaw = self.camera.facing();
         }

@@ -1,7 +1,7 @@
 ---
 title: Interacting with units: the activation table, the interact target and what an activation sends
 status: derived
-date: 2026-12-22
+date: 2026-12-23
 client_functions:
   - FUN_14046c300
   - FUN_140479560
@@ -18,6 +18,13 @@ client_functions:
   - FUN_1403a71f0
   - FUN_1403add00
   - FUN_14047a140
+  - FUN_14047a060
+  - FUN_1405a8d40
+  - FUN_1405592f0
+  - FUN_1405598d0
+  - FUN_140559920
+  - FUN_1403ebe80
+  - FUN_1403ad690
 ---
 
 # Interacting with units
@@ -36,7 +43,7 @@ row that currently stands for the unit, the last row (101, no name) when it offe
 |--------|------|---------|
 | `+0x00` | i32 | the row's index, the activation id sent in 0x07EA |
 | `+0x04` | u8 | on for this unit (0 in the static table, set by `FUN_140479560`) |
-| `+0x05..+0x0d` | u8 each | flags, the nine digits in the table below, in order. `+0x09` (fifth digit): out of range, the player is sent toward the unit instead of failing (§3). `+0x0b` (seventh): the row shows an overhead icon (`FUN_140478fd0`). `+0x0c` (eighth): the row belongs to a path: its icon model is the player's path's, and so is the end of its name on the maps ([minimap-markers.md](minimap-markers.md) §1). `+0x0d` (ninth): `FUN_1403dd1c0(world, unit)` runs after a successful activation. The others were not read |
+| `+0x05..+0x0d` | u8 each | flags, the nine digits in the table below, in order. `+0x05` (first): the row also serves a dead unit, and `+0x06` (second) one hostile to the player (§1.3). `+0x08` (fourth): the unit pulses, and `+0x0a` (sixth): it may be outlined ([unit-highlight.md](unit-highlight.md)). `+0x09` (fifth digit): out of range, the player is sent toward the unit instead of failing (§3). `+0x0b` (seventh): the row shows an overhead icon (`FUN_140478fd0`). `+0x0c` (eighth): the row belongs to a path: its icon model is the player's path's, and so is the end of its name on the maps ([minimap-markers.md](minimap-markers.md) §1). `+0x0d` (ninth): `FUN_1403dd1c0(world, unit)` runs after a successful activation. `+0x07` (third) shows the callout (`FUN_1404792b0`) |
 | `+0x10` | f32 | the range in metres; 0 or less means 5 |
 | `+0x18` | wchar* | the overhead icon model (`UI\Interface\Overheads\...`) |
 | `+0x20`, `+0x28` | wchar* | the cursor's name in range and out of range |
@@ -158,26 +165,86 @@ and 62 use the second) by the player's path, `DAT_140c65970 + 8` (0 Soldier, 1 S
 
 ### 1.1 Which `Creature2.activationFlags` bit is which row
 
-Read off the creatures that carry each bit (their names and descriptions in `Creature2.tbl`), not off
-`FUN_140479560` `[table]`:
+`FUN_140479560`, on `unit + 0x2c` `[code]`:
 
 | Bit | Row | Bit | Row |
 |-----|-----|-----|-----|
-| `0x1` | 66 `Bank` | `0x100000` | 80 `HousingMannequin` |
-| `0x2` | 5 `HousingBroker` | `0x200000` | 78 `Chair` |
-| `0x4` | 6 `HousingDoor` | `0x400000` | 79 `EngravingStation` |
-| `0x8` | 7 `HousingVendor` | `0x800000` | 81 `CityDirections` |
-| `0x10` | 42 `Trainer` | `0x1000000` | 88 `Fortune` |
-| `0x100` | 70 `GuildRegistrar` | `0x2000000` | 82 `CREDDExchange` |
-| `0x800` | none: neither 37 `TalkTo` nor 39 `Interact` | `0x4000000` | 84 `CommunityRegistrar` |
-| `0x1000` | 69 `Dye` | `0x8000000` | 85 `ContractBoard` |
-| `0x2000` | 8 `HousingGuildBroker` | `0x10000000` | 67 `SharedRealmBank` |
-| `0x4000` | 9 `HousingUpkeep` | `0x20000000` | 86 `Barber` (**PROVISIONAL**) |
-| `0x8000` | 72 `GuildBank` | `0x40000000` | 87 `MasterCraftsman` |
-| `0x20000` | 75 `CommodityMarketplace` | `0x80000000` | 99 `Discovery` |
-| `0x40000` | 76 `ItemAuctionhouse` | `0x80000` | 73 `WarPartyBank` |
+| `0x1` | 66 `Bank` | `0x40000` | 76 `ItemAuctionhouse`, unless `world + 0x7f68` bit 0 |
+| `0x2` | 5 `HousingBroker` | `0x80000` | 73 `WarPartyBank` |
+| `0x4` | 6 `HousingDoor` | `0x100000` | 80 `HousingMannequin` |
+| `0x8` | 7 `HousingVendor` | `0x200000` | 78 `Chair` |
+| `0x10` | 42 `Trainer` | `0x400000` | 79 `EngravingStation` |
+| `0x20` | 34 `ExplorerInterest`, for an Explorer | `0x800000` | 81 `CityDirections`, when the unit has directions (`FUN_1403a9da0`) |
+| `0x40` | 26 `Collect`, for a Settler, with the row's `+0x07` and `+0x0c` set too | `0x1000000` | 88 `Fortune` |
+| `0x100` | 70 `GuildRegistrar` | `0x4000000` | 84 `CommunityRegistrar` |
+| `0x200` | 71 `WarPartyRegistrar` | `0x8000000` | 85 `ContractBoard` |
+| `0x1000` | 69 `Dye` | `0x10000000` | 67 `SharedRealmBank` |
+| `0x2000` | 8 `HousingGuildBroker` | `0x20000000` | 86 `Barber` |
+| `0x4000` | 9 `HousingUpkeep` | `0x40000000` | 87 `MasterCraftsman` |
+| `0x8000` | 72 `GuildBank` | `0x80000000` | 99 `Discovery` |
+| `0x10000` | 74 `SettlerMinfrastructure`, for a Settler | `0x800` | none: takes 39 `Interact` (from a prerequisite) and 50 `Spell` away |
+| `0x20000` | 75 `CommodityMarketplace`, unless `world + 0x7f68` bit 1 | | |
 
-The bits `0x20`, `0x40`, `0x80`, `0x200`, `0x400` and `0x10000` were not identified.
+It reads neither `0x80`, `0x400` (a vendor that repairs) nor `0x2000000`. The creatures with `0x2000000` are the C.R.E.D.D.
+exchanges `[table]`, but no instruction in the client writes row 82's `+0x04` (`unit + 0x3024`), so that row is never on.
+
+### 1.1a The other rows (`FUN_140479560`) `[code]`
+
+In the order the function takes them; "ends" leaves the rows after it off:
+
+1. 64 `Loot` for a drop the loot manager lets the player take. A player (kind 20) then has only 77 `Resurrect`, when
+   friendly, dead and `world + 0x1b6c & 4` with `world + 0x1b84` 0. A unit without a creature row ends here.
+2. 89 and 90 for a Scientist (`FUN_140570c90`, not read). 95 `QuestKill` or 96 `QuestTarget` (`FUN_1405a92c0`): an active
+   quest without `Quest2.flags` 0x80000 has an open objective with flag 0x80 that wants the unit (`FUN_140550c50`):
+   95 for types 2 (its creature), 8 and 16 (its target group), 15 (what `unit + 0x138` names) and 46 (a hostile unit of
+   that level); 96 for types 3, 9, 12 and 21 (its creature), 23 (its target group) and an objective's group at `+0x30`.
+   100 `InstanceLockbox` for `Creature2.uiFlags` 0x100000 or 0x200000.
+3. Ends for a unit another player has tagged (`FUN_140482450`), `uiFlags` 0x4000, and an animation condition that
+   failed (`unit + 0x1900` 1).
+4. The path rows, by the player's path: Settler 28 (not read) and 30 for a depot of a live hub (`FUN_1403d3950`);
+   Soldier 32 and 33 (`FUN_140570810`, below, or `FUN_140570990` without a mission of its own); Explorer 2
+   (`FUN_140722830`) and 34 or the one `FUN_140571850` gives; Scientist 29 for an experimentation whose mission (type
+   0x16) the player holds and has not completed. Then 1 `MTXChest` for kind 36, unless it is tagged by another and holds
+   (`FUN_14045bd30`).
+5. Ends when `FUN_14046c6a0` holds the unit back; the path rows of step 4 are among those that let it through.
+6. The quest rows (`FUN_1405a8d40`, §1.1b). 37 `TalkTo` (`FUN_1405fc800`, `FUN_140553110`) only for the open objective of an
+   active quest that sends the player to talk to the unit: type 3 its creature, type 18 its target group while the unit's
+   own bit is not set. **No column of the creature turns 37 on**: `gossipSetId` and the greetings do not. 39 `Interact`
+   (`FUN_1405fc900`) for an open objective of type 9 with its creature.
+7. 25, 97 and 98 of the public events (`FUN_1405f5860`; an event's objective can also give 37). 10 `ProgressClick` for `def + 0x130` while a CSI runs.
+8. 43 `TradeskillTrainer` for a player of level 10, 44 `CraftingStation` for one of level 10 with that tradeskill active
+   (`FUN_1403a0e80`; a station of all ones takes any). 49 `Vendor`, its prerequisite passing. 45..48 by the taxi node.
+   40 for a conversion group of kind 0, 41 for kinds 1 and 3, a group with flag 1 only for a Settler.
+9. 24 `MissionGiver` (`FUN_140480580`). 3 `Door` for a creature of `CreationTypeEnum` 4, or by its `PathExplorerDoor` row
+   (`FUN_140722930`). 94 `SoldierKill`. 26 `Collect` for `CreationTypeEnum` 8. 64 for kind 1. 27 `Vehicle`.
+   36 `InstancePortal` for `instancePortalTypeEnum` 1 and 3.
+10. 50 `Spell` when the activation spell (§3.1) is not 0 and the unit has no datacube. 39 once more for `questAnimStateId`
+    (`FUN_1405a8b30`: the quest active, not achieved, the objective not done) and for `prerequisiteIdAnimState` passing. 38 `Datacube`
+    while not found. 4 `BindPoint` (`FUN_14045b830`). 65 for `uiFlags` 0x20000, 68 for `CreationTypeEnum` 12, 83 for kind 5
+    with a `tradeskillHarvestingInfoId`.
+
+A player in a raid (`world + 0x6c50`, `+0x08` bit 1) is only shown the quests with `Quest2.flags` 0x40000 in steps 2, 6 and 10.
+
+`FUN_140570810`, on `pathMissionIdSoldier` (`def + 0x148`), a mission of the current episode: for a holdout (type 0) by its
+event's mode, 0 and not complete gives 32, or 33 for a tower defense (event type 4), and 1 (setup) gives 33 for a tower
+defense; for any other type 32 while neither complete nor with state bit 0.
+
+### 1.1b The quest rows (`FUN_1405a8d40`) `[code]`
+
+For each quest the creature receives: 11 when it is achieved, or with `Quest2.flags` 1 when it could be taken; else 61 while
+it is active, 63 for a tradeskill quest (type 5).
+
+For each quest it gives, with the check `FUN_140552550(quest, 0xffffdfff)`:
+
+- Flag 0x800: 12 `QuestInstant` when the check passes, nothing otherwise.
+- Flag 0x400 and passing, but not in the quest manager's set at `+0x28`: nothing (what fills the set was not read).
+- Active or achieved: by type 5 62, type 3 60; in an episode (other than 1, `FUN_1405533c0`) 57, 58 or 59; flag 0x20 52; else by
+  `questRepeatPeriodEnum` 51, 53, 54, 55, 56.
+- Passing: the same way 17, 18, 13 (14, 15), 19, 16, 20, 21, 22, 23.
+- Failing, but within 5 levels of the player and passing with only the level left out (mask 0xfffffffd): 93 for type 5, 91 in
+  an episode, else 92.
+
+A quest its giver also receives turns on both its rows.
 
 ### 1.2 Prompt texts
 
@@ -185,18 +252,26 @@ The rows' text ids (`+0x30`) were not read. By their wording in the text tables,
 "Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text is
 `localizedTextIdActivateSpellText`.
 
+### 1.3 The row that stands for the unit (`FUN_14047a060`) `[code]`
+
+From the lowest row up: one that is on is turned off when the unit is dead (`+0x250`) and the row's `+0x05` is 0, or when the
+player's disposition to it is hostile and the row's `+0x06` is 0. The first left on is `unit + 0x1908`; the rows above it stay
+as they are. With one, a unit in combat (`+0x2ac`) or with `unit + 0x1e4` set gets row 0 `Busy` on and in its place.
+
 ## 2. The interact target (`world + 0x6720`)
 
 `FUN_140396a00` runs each frame for a living player and ends in `FUN_1403971c0`. A unit qualifies when its row is
 on (`+0x04`) and has a handler (`+0x40`).
 
-1. **The nearby candidate, `world + 0x6728`.** From the list of units at `world + 0x6738` (count `+0x6740`), a
+1. **The nearby candidate, `world + 0x6728`** (`FUN_140396a00`). The player's target goes first: when it qualifies, and
+   either `player.moveToActivate` is on or it is in reach (§3's test), it is the candidate if it lies in the wide cone.
+   Else, from the list of units at `world + 0x6738` (count `+0x6740`), a
    unit qualifies if it lies in the narrow cone ahead (GameFormula 0x1B6 degrees wide, 30 by default, out to
    GameFormula 0x1B8 metres, 20) or in the wide cone (GameFormula 0x1B7, 160 degrees, out to GameFormula 0x1B9,
-   5 m), measured from the player's facing (`unit + 0x12c0`). One in the narrow cone beats one only in the wide
+   5 m; the shipped table has 6 m for both reaches `[table]`, so only a target is ever out of a 6 m row's reach here), measured from the player's facing (`unit + 0x12c0`). One in the narrow cone beats one only in the wide
    cone; between two of the same kind the nearer wins. A unit whose model's `vtable + 0x108` test is set is
-   skipped. **PROVISIONAL**: the branch that handles a qualifying current target first (it compares the
-   activation spell's range) was only partly read, and what fills the list at `+0x6738` was not read.
+   skipped. With none, the target is the candidate wherever it is. **PROVISIONAL**: what fills the list at `+0x6738` was
+   not read (`FUN_1403e86c8` empties it each frame).
 2. **The choice** (`FUN_1403971c0`). Outside automatic mouse mode (`FUN_14055a260` false): the unit under the
    mouse (`world + 0x64c4`) if it qualifies and is within its row's range; else the nearby candidate; else the
    current target if it qualifies. In automatic mouse mode: the unit under the mouse, else the current target,
@@ -218,10 +293,13 @@ it becomes the target if it is not already, and on the press `FUN_14039d2c0` run
 
 1. Nothing happens unless the player can act (`FUN_1403ad600`), the unit's row is on and has a handler, the row is
    not 101, and the unit is not the CSI's.
-2. The range is the row's (`+0x10`, 5 when not positive). `FUN_1403ebe80(world, unit, range, ...)` tests it; for
-   row 77 (`Resurrect`) it is given the player's class row's value at `+0x54`.
+2. The range is the row's (`+0x10`, 5 when not positive). `FUN_1403ebe80(world, unit, range, &min, &max, spell)` tests it.
+   With an activation spell (`FUN_14046c580`; for row 77 `Resurrect` the player's class row's at `+0x54`) the least and most
+   distance are the spell's instead: `activateSpellMinRange` / `activateSpellMaxRange` of the creature (`FUN_1407a1680`; a most of 0 falls back), else
+   `Spell4.targetMinRange` / `targetMaxRange`. A spell without a row fails. The distance is `FUN_1403ad690`'s: between the
+   two positions, each less its height at `+0x1324`, less both units' hit radii (the display's `hitRadius` at the unit's size, else the race's), and at least 0 `[code]`.
 3. Out of range: if the row's `+0x09` is set the player is moved toward the unit (`FUN_1405592f0(world + 0x70b0,
-   unit, 3)`), else the call fails.
+   unit, 3, _, max, _, row == 77)`, §3.4), else the call fails.
 4. In range: the handler runs. If it succeeds: `FUN_1403dd1c0(world, unitId)` when the row's `+0x0d` is set, the
    Galactic Archive request (`FUN_14049aa10`, 0x0103) when the creature row has an article (`def + 0x170`), and
    any automatic move is ended (`FUN_1405598d0`).
@@ -284,16 +362,63 @@ Seen on 2026-12-22 with Openstar headless in Northern Wilds (the trace log of th
 - A quest giver (creature 50668, row 16 `QuestNew`) opens in TopicChoice with its quest and a Goodbye. Choosing the
   quest and then its accept response sends 0x035B QuestAccept; 0x035C QuestState comes back and the unit's row
   becomes 57 `QuestGivingEpisode`.
-- A plain unit (creature 12537, row 37) has only the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
+- A plain unit (creature 12537; row 37 as Openstar then took it from the gossip columns, §1.1a) has only the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
   `0x0357-DialogStart.md`) and the closing 0x07EA `{0, 0x65}` goes out. No window shows; this is the client's rule,
   not a missing request.
 
+On 2026-12-23 (Openstar): a quest giver (row 11, Crimson Isle) and a vendor (row 49, Deradune) were interacted with from 25 m
+and 9 m, and again from in reach. Each time the character stopped with 6 m between the edges, 0x07EA went out only then,
+and 0x0357, or 0x090B with 0x00BC, came back, as from in reach. A move of the player's own ended the walk with nothing sent.
+
+### 3.4 The walk to a unit out of reach (`world + 0x70b0`) `[code]`
+
+`FUN_1405592f0(mover, unit, command, _, range, _, resurrect)` refuses unless a console variable is on: `player.moveToActivate`
+(`0x140c4d250`, on by default), or with `resurrect` `player.moveToTargetOnSelfAOE` (`0x140c4d290`, off by default). Else it resets
+the mover, sets kind 2, the unit, the range and the game command (3, ActivateTarget), and runs `FUN_140559920` once.
+
+| Offset | Meaning |
+|--------|---------|
+| `+0x00` | `player.clickToMove` as last seen (`key-bindings.md` §6.10.4) |
+| `+0x04` | kind: -1 none, 0 a point, 1 a unit to follow, 2 a game command, 3 and 4 a cast, 5 and 6 an item, 7 another item use |
+| `+0x08` | walk this frame |
+| `+0x0c` | the unit's id |
+| `+0x20` | where to; the unit's place each frame |
+| `+0x30`, `+0x34` | the yaw and pitch toward it |
+| `+0x3c` | the range |
+| `+0x40`, `+0x44` | the action is due, and the ticks before it runs (2) |
+| `+0x54` | the game command |
+| `+0x5c` | the forward weight, 1 but for kind 1 |
+| `+0x60`, `+0x70`, `+0x80` | when to look again whether the figure moved, where it was, whether that is set |
+
+`FUN_140559920`, each world frame:
+
+1. No walking this frame, until step 6 says so. With the player in the air (state bit 0x4) nothing else happens.
+2. An action counts down its ticks, then runs and resets the mover: for kind 2 `DAT_140c89d80[command]`'s `vtable + 0x40`. ActivateTarget's
+   (`0x14077e2c0`) resurrects a dead friendly player that is the target, when out of combat and the class spell is known, and else calls `FUN_14039d2c0` on the
+   player's **target**.
+3. The unit gone resets the mover.
+4. Every 500 ms the figure counts as stuck if it moved less than sqrt(0.1) m since the last look.
+5. In range (`FUN_1403ad690`, from edge to edge) the action is due. Else, stuck, or with the unit more than
+   `max(4, 10 d²)` (squared) above or below while the squared distance along the ground `d²` is at most the range itself, the mover resets.
+6. Else it walks. On the ground (mode not 1 or 3) the direction leaves the height out.
+
+While it walks, the movement update (`FUN_1403a25c0`) moves the figure forward as MoveForward does and faces it to `+0x30`; the
+camera's offset takes up the turn, so the view does not jump. What resets the mover:
+
+- a move key, autorun or a turn key (`0x1403a2edd`). **A jump on the ground does not**: up and down count as a move only while
+  swimming or flying. In the air the walk waits;
+- the player dead, or crowd control that stops both the move and the turn (that branch clears the fields itself);
+- another target (`FUN_14055b0e0`, `0x14055b447`, for kinds above 1);
+- an activation in range that succeeds, an attack (`FUN_140397850`), and a trade opening (`FUN_1403a6a40`).
+
+`FUN_140397850` (command 1, `DefaultAttack`) and `FUN_140397ce0` walk to their target the same way, asked of
+`player.moveToTargetOnSelfAOE`. Openstar builds only the interaction's walk.
+
 `FUN_14047a140(unit)`, which the talk handler calls first, sets `unit + 0x18a8` to 1 and `unit + 0x3608` to
 `GameFormula` `0x178`'s value in seconds (3 when the row is missing), and `world + 0x6f98` to 1 when the unit is the
-player. What reads them was not traced `[unproven]`.
+player. `FUN_140459330` counts `+0x3608` down each frame and sets `+0x18a8` again when it runs out, so the unit's rows are rebuilt then too `[code]`.
 
 ## Not read
 
-`FUN_1403ebe80` (the range test's other outputs), `FUN_1405592f0` (the move toward the unit), `FUN_1403dd1c0`,
-what reads `FUN_14047a140`'s fields (§3.3), the list at `world + 0x6738`, the prompts at `world + 0x7f20`, and what `FUN_14045a950` returns
+`FUN_1403dd1c0`, what fills the list at `world + 0x6738`, `FUN_140570c90`, `FUN_140480840`, `FUN_1404818e0`, `FUN_140571850`'s other rows, `unit + 0x1e4`, the prompts at `world + 0x7f20`, and what `FUN_14045a950` returns
 beyond "below 1 refuses".

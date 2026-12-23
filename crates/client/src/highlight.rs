@@ -14,10 +14,10 @@ use openstar_lua::openstar_rules::highlight::{hit_strength, Highlight};
 use openstar_lua::openstar_rules::{CombatUnit, Formulas};
 use openstar_lua::{CombatEvent, Units};
 
-/// Whether `unit`'s activation row has its flag at `+0x08`: **the one place that turns the pulse on.** The activation
-/// rows are not built yet (issue #372), so no unit pulses.
-fn usable(_units: Option<&Units>, _unit: u32) -> bool {
-    false
+/// Whether `unit` pulses (`unit + 0x35c0`, `FUN_1404792b0`): the activation row that stands for it has its flag at
+/// `+0x08`, as the spell, path and collect rows have.
+fn usable(units: Option<&Units>, unit: u32) -> bool {
+    units.is_some_and(|u| u.primary_activation(unit).flag(0x08))
 }
 
 /// What is added to each unit's model.

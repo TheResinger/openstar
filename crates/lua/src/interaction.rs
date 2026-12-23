@@ -9,7 +9,8 @@
 //!
 //! **Acting** (`FUN_14039d2c0`; [`Units::act_on`]) runs the row's handler in its reach: 0x07EA SetInteraction for
 //! the services and the talk rows, 0x0097 ActivateTarget or 0x00B3 ActivateUnitNoSpell for the spell rows, 0x014F
-//! LootRequest, 0x0098, 0x00E4, 0x01B0, 0x014E and 0x0943 for the others.
+//! LootRequest, 0x0098, 0x00E4, 0x01B0, 0x014E and 0x0943 for the others. Out of reach the character walks there
+//! ([`crate::auto_walk`]).
 //!
 //! **The interaction** (`FUN_1403a71f0`; [`Units::open_interaction`], [`Units::end_interaction`]): opening one closes
 //! the one before with its event, sends 0x07EA and fires the event that opens the window; TalkTo and Vendor wait for
@@ -22,19 +23,20 @@
 //! them accept several types, tried in order.
 //!
 //! **PROVISIONAL / not modelled:**
-//! - The nearby candidates (`world + 0x6738`) are every unit the host has a position for; the branch for a qualifying
-//!   target and the model's `vtable + 0x108` test are not made. Distances are between the units' origins, without the
-//!   hit radii `FUN_1403ebe80` may take off.
-//! - Out of reach nothing happens: the walk toward the unit (row flag `+0x09`, `FUN_1405592f0`) is not made.
+//! - The nearby candidates (`world + 0x6738`) are every unit the host has a position for; the model's `vtable + 0x108`
+//!   test is not made.
+//! - `FUN_1403ebe80` fails for an activation spell without a `Spell4` row; here the row's own reach stands in for it. The
+//!   row `Resurrect` is measured by its own reach, not by the player class's resurrection spell's.
 //! - `FUN_1403dd1c0` and `FUN_14047a140`, and the prompts the Interact key answers with no unit (`world + 0x7f20`).
 //! - No CSI runs ([`crate::csi`]), so `CSIKeyPressed` never fires.
 //! - The local cast checks of the spells sent (`FUN_1403988d0`) are not made; the server answers.
 //! - The chest (1) without a key item, which opens the store at the item's offer (`FUN_1403fa580`), and the housing
 //!   door (6), which sends 0x052F with the decor's ids, do nothing.
 //! - The crafting station (`FUN_1403a0d80`, not read) opens as the services do, with `InvokeCraftingWindow`.
-//! - What game command 3 ActivateTarget does was not read: it is taken to act on the target. Command 1 DefaultAttack
-//!   sends 0x00E3 for a living target that is not friendly, without the class's basic attack spells
-//!   (`FUN_140397740`), their range and the walk toward the target; "held" is always false.
+//! - Game command 3 ActivateTarget (`0x14077e2c0`) acts on the target; its shortcut for a dead friendly player, which
+//!   casts the resurrection whatever the row is, is not made. Command 1 DefaultAttack sends 0x00E3 for a living target
+//!   that is not friendly, without the class's basic attack spells (`FUN_140397740`), their range and the walk
+//!   toward the target; "held" is always false.
 //! - The Fortunes screen (88) does not exist here.
 
 use mlua::{Function, Lua, MultiValue};
@@ -237,7 +239,8 @@ impl Units {
     }
 
     /// `FUN_1403add00(player, unit, range)`: whether an interaction of type `kind` holds: both known and alive, not
-    /// hostile, and within the row's reach plus 3 m. A unit the host has no position for is taken to be near.
+    /// hostile, and their edges within the row's reach plus 3 m. A unit the host has no position for is taken to be
+    /// near.
     fn interaction_holds(&self, unit: u32, kind: u32) -> bool {
         let Some(player) = self.player() else { return false };
         let alive = |id: u32| self.get(id).is_some_and(|u| !u.dead);
@@ -245,7 +248,7 @@ impl Units {
         alive(player)
             && alive(unit)
             && self.disposition(player, unit) >= 1
-            && self.distance_to(unit).is_none_or(|d| d <= reach + HOLD_MARGIN)
+            && self.edge_distance(unit).is_none_or(|d| d <= reach + HOLD_MARGIN)
     }
 
     /// `FUN_1403a71f0(world, unit, kind, 1)`: opens interaction `kind` with `unit`. Returns whether it is open.
@@ -275,7 +278,9 @@ impl Units {
         if unit != 0 && !self.interaction_holds(unit, kind) {
             self.end_interaction();
         }
-        let target = self.choose_interact_target();
+        let nearby = self.nearby_candidate();
+        self.interact_nearby.set(nearby);
+        let target = self.choose_interact_target(nearby);
         if self.interact_target.replace(target) != target {
             let unit = self.unit_arg(target);
             let prompt = if target == 0 { String::new() } else { self.activation_prompt(target) };
@@ -297,7 +302,7 @@ impl Units {
 
     /// `FUN_1403971c0` outside automatic mouse mode, which nothing here turns on: the unit under the mouse in its
     /// row's reach, else the nearby candidate, else the target.
-    fn choose_interact_target(&self) -> u32 {
+    fn choose_interact_target(&self, nearby: u32) -> u32 {
         if !self.player().and_then(|p| self.get(p).map(|u| !u.dead)).unwrap_or(false) {
             return 0;
         }
@@ -306,7 +311,6 @@ impl Units {
         if self.actionable(over).is_some_and(near) {
             return over;
         }
-        let nearby = self.nearby_candidate();
         if nearby != 0 {
             return nearby;
         }
@@ -314,10 +318,16 @@ impl Units {
         if self.actionable(target).is_some() { target } else { 0 }
     }
 
-    /// The nearby candidate (`world + 0x6728`): the nearest unit in the narrow cone ahead of the player, else in the
-    /// wide one; 0 for none.
+    /// The nearby candidate (`world + 0x6728`, `FUN_140396a00`): the player's target in the wide cone, else the nearest
+    /// unit in the narrow cone ahead of the player, else in the wide one, else the target wherever it is; 0 for none.
+    /// With `player.moveToActivate` off the target counts only in reach.
     fn nearby_candidate(&self) -> u32 {
-        let Some(at) = self.player().and_then(|p| self.unit_position(p)) else { return 0 };
+        let Some(player) = self.player().filter(|&p| self.get(p).is_some_and(|u| !u.dead)) else { return 0 };
+        let Some(at) = self.unit_position(player) else { return 0 };
+        let target = self.player_target();
+        let target_counts = self
+            .actionable(target)
+            .is_some_and(|row| self.walk_settings.get().to_activate || self.in_reach(target, self.reach(target, row)));
         let value = |(row, default): (u32, f32)| self.formulas().float(row, 0, default);
         let cone = |c: [(u32, f32); 2]| ((value(c[0]) * 0.5).to_radians().cos(), value(c[1]));
         let (narrow, wide) = (cone(NARROW_CONE), cone(WIDE_CONE));
@@ -336,19 +346,22 @@ impl Units {
                 _ => continue,
             };
             // The narrow cone beats the wide one, then the nearer wins, then the lower id.
+            if unit == target && target_counts && within(wide) {
+                return target;
+            }
             let key = (u8::from(is_wide), distance, unit);
             let better = best.is_none_or(|b| key.0 < b.0 || key.0 == b.0 && (key.1, key.2) < (b.1, b.2));
             if better && self.actionable(unit).is_some() {
                 best = Some(key);
             }
         }
-        best.map_or(0, |b| b.2)
+        best.map_or(if target_counts { target } else { 0 }, |b| b.2)
     }
 
     /// Input action 12 Interact (`FUN_1404d9450(world, down)`): for a living player, the interact target becomes the
     /// target, and on the press is acted on.
     pub fn interact(&self, down: bool) {
-        let unit = self.choose_interact_target();
+        let unit = self.choose_interact_target(self.nearby_candidate());
         if unit == 0 {
             return;
         }
@@ -389,24 +402,48 @@ impl Units {
             return false;
         }
         self.push_request(ClientRequest::DefaultAttack(HeldKeyReport { held: false }));
+        self.end_walk();
         true
     }
 
-    /// `FUN_14039d2c0(world, unit)`: acts on `unit` by its row, in the row's reach. Returns whether it did.
+    /// The least and most metres between the player and `unit` to act on it by `row` (`FUN_1403ebe80`): its activation
+    /// spell's, which the creature's row can set (`FUN_1403ad860`, `FUN_1403ad8f0`), else the row's.
+    fn reach(&self, unit: u32, row: &ActivationRow) -> (f32, f32) {
+        let own = (0.0, row.reach());
+        if row.id == rows::RESURRECT {
+            return own;
+        }
+        let Some(spell) = self.spells.get(self.activation_spell(unit)) else { return own };
+        let c = self.creature_activation(unit);
+        match c.spell_range {
+            (min, max) if max != 0.0 => (min, max),
+            _ => (spell.min_range, spell.max_range),
+        }
+    }
+
+    /// Whether the edges of the player and `unit` are that far apart (`FUN_1403ad690`).
+    fn in_reach(&self, unit: u32, (min, max): (f32, f32)) -> bool {
+        self.edge_distance(unit).is_some_and(|d| (min <= 0.0 || d >= min) && d <= max)
+    }
+
+    /// `FUN_14039d2c0(world, unit)`: acts on `unit` by its row, in reach; out of it the character sets off toward the
+    /// unit ([`crate::auto_walk`]) when the row's flag at `+0x09` is set. Returns whether it did either.
     pub fn act_on(&self, unit: u32) -> bool {
         let Some(player) = self.player() else { return false };
         if self.get(player).is_none_or(|p| p.dead) {
             return false;
         }
         let Some(row) = self.actionable(unit) else { return false };
-        if self.distance_to(unit).is_none_or(|d| d > row.reach()) {
+        let reach = self.reach(unit, row);
+        if !self.in_reach(unit, reach) {
             log::debug!(target: "interaction", "unit {unit}: {} is out of reach", row.name);
-            return false;
+            return row.flag(0x09) && self.start_walk(unit, reach.1, row.id == rows::RESURRECT);
         }
         let done = self.handle(unit, row);
         let outcome = if done { "done" } else { "failed" };
         log::debug!(target: "interaction", "unit {unit}: {} (row {}) {outcome}", row.name, row.id);
         if done {
+            self.end_walk();
             // FUN_14049aa10.
             let article = self.creature_activation(unit).archive_article;
             if article != 0 && self.archive_requestable(article) {

@@ -2305,14 +2305,16 @@ fn activation_tables(
 
     let Some(t) = creature2 else { return out };
     let cols = [
-        "ID", "activationFlags", "localizedTextIdActivateSpellText", "trainerClassIdMask", "tradeSkillIdTrainer",
+        "ID", "activationFlags", "localizedTextIdActivateSpellText", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
-        "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
+        "instancePortalId", "pathMissionIdSoldier", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
-    let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
+    let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
+    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys)) = (
         columns(t, CREATURE2, cols),
+        columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
         numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
         numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
@@ -2321,15 +2323,15 @@ fn activation_tables(
     };
     for r in 0..t.row_count {
         let [
-            id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
-            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
-            greeting, archive_article, harvest, vehicle, affiliation,
+            id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
+            conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
+            archive_article, harvest, vehicle, affiliation,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
+            spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
             prompt,
-            trainer_classes,
             tradeskill_trainer,
             tradeskill_station,
             quest_anim: (quest, objective),
@@ -2338,12 +2340,12 @@ fn activation_tables(
             conversion_group,
             taxi_node,
             experimentation,
+            soldier_mission,
             datacube,
             datacube_volume,
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
-            talks: gossip != 0 || greeting != 0,
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {

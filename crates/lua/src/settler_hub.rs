@@ -181,7 +181,7 @@ impl Units {
 
     /// `FUN_1403d3950(_, creature, player)`: the hub whose depot is the creature, when it is live
     /// (`FUN_1403d6310`).
-    fn settler_depot_hub(&self, creature: u32) -> Option<u32> {
+    pub(crate) fn settler_depot_hub(&self, creature: u32) -> Option<u32> {
         if creature == 0 {
             return None;
         }

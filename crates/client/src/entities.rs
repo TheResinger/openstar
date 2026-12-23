@@ -337,6 +337,16 @@ impl DisplayTables {
         }
     }
 
+    /// The hit radius of a unit of `creature_id` with `display_id` (`FUN_1403ad690`): [`reach`](Self::reach) with the
+    /// size taken once.
+    pub fn hit_radius(&self, creature_id: u32, display_id: u32) -> f32 {
+        let size = self.size(creature_id, display_id);
+        if size > 0.0 && self.hit_radii.contains_key(&display_id) {
+            return self.reach(creature_id, display_id) / size;
+        }
+        self.reach(creature_id, display_id)
+    }
+
     /// The display and outfit rows a creature draws from its groups with the random number `pick`, the outfit 0 for
     /// none; `None` for a creature with no display.
     fn draw_creature(&self, creature_id: u32, pick: u32) -> Option<(u32, u32)> {
@@ -930,6 +940,13 @@ impl Entities {
     pub fn reach(&self, unit: u32) -> Option<f32> {
         let e = self.units.get(&unit)?;
         Some(self.tables.as_ref()?.reach(e.creature_id, e.display_id))
+    }
+
+    /// The units' hit radii (`FUN_1403ad690`: the display's `hitRadius` at the unit's size, once), for how far a unit
+    /// is from the player; none before the tables are read.
+    pub fn hit_radii(&self) -> impl Iterator<Item = (u32, f32)> + '_ {
+        let tables = self.tables.as_ref();
+        self.units.iter().filter_map(move |(&unit, e)| Some((unit, tables?.hit_radius(e.creature_id, e.display_id))))
     }
 
     /// Whether the display tables are read.

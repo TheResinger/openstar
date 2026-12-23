@@ -120,7 +120,7 @@ The rest of the table is still to do:
 |---|---|---|
 | Graphics quality | `lod.farFogDistance`, `fxaa.enable`, `fxaa.preset`, `ppp.cc` | fog and the `_Low` tiles; the post pass (`post.rs`) |
 | Camera | `camera.shake`, `camera.lean` | the world camera (`world_camera.rs`) |
-| Movement and mouse look | `player.mouseLookWhile*`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove`, `player.moveToActivate` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
+| Movement and mouse look | `player.mouseLookWhile*`, `player.doubleTapToDash`, `player.directionalDashBackward`, `player.clickToMove` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
 Before wiring up each variable, confirm from the binary what its values mean: units, enum values, ranges. Mark
 anything not confirmed **PROVISIONAL**, as elsewhere.

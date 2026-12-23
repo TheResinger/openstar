@@ -840,6 +840,25 @@ impl Units {
             .collect()
     }
 
+    /// The objectives of the active quests that are open (`FUN_140553790`) and not done, each with its quest, by quest
+    /// and slot.
+    pub(crate) fn open_objectives(&self) -> Vec<(u32, QuestObjectiveRow)> {
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let mut quests: Vec<u32> = log.active.keys().copied().collect();
+        quests.sort_unstable();
+        let mut out = Vec::new();
+        for quest in quests {
+            let Some(row) = data.quests.get(&quest) else { continue };
+            let objs = objectives(data, &log, quest, row);
+            let state = quest_state(data, &log, quest);
+            let done = |idx: usize| objective_done(&log, state, quest, idx, objs.len());
+            let open = (0..objs.len()).filter(|&i| !done(i) && objective_open(&objs, i, &done));
+            out.extend(open.filter_map(|i| Some((quest, objs[i]?))));
+        }
+        out
+    }
+
     /// The quest's objective in slot `idx` ([`objectives`]), with its `QuestObjective` ID.
     pub(crate) fn quest_objective(&self, quest: u32, idx: u32) -> Option<(u32, QuestObjectiveRow)> {
         let data = &self.quest_data;

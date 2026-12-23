@@ -431,7 +431,7 @@ impl Units {
         index.get(&creature).filter(|_| creature != 0).cloned().unwrap_or_default()
     }
 
-    fn quest_flags(&self, quest: u32) -> u32 {
+    pub(crate) fn quest_flags(&self, quest: u32) -> u32 {
         self.quest_data.quests.get(&quest).map_or(0, |r| r.flags)
     }
 

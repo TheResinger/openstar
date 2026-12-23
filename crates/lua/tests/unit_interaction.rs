@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::activation::{ActivationTables, CreatureActivation, Harvest, ACTIVATION_TABLE, NONE};
+use openstar_lua::auto_walk::{WalkInput, WalkSettings};
 use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_INTERACTIVE, CONTEXT_NO_SOFT_TARGET};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::*;
 use openstar_lua::path_episode::{PathData, WorldLocation};
+use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
 use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
 use openstar_lua::taxi::TaxiNodeRow;
 use openstar_lua::ui_event::EventArg;
@@ -23,15 +25,48 @@ fn creature(f: impl FnOnce(&mut CreatureActivation)) -> CreatureActivation {
     c
 }
 
-/// A store with the player at the origin looking north (-z) and `NPC` of the creature row `c`, 2 m ahead.
+/// A quest whose one objective is to talk to creature 10, and one to kill it.
+const TALK_QUEST: u16 = 900;
+const KILL_QUEST: u16 = 901;
+
+fn quests() -> QuestData {
+    let quest = |id: u32| (id, QuestRow { objectives: [id, 0, 0, 0, 0, 0], ..Default::default() });
+    let objective = |id, kind| (id, QuestObjectiveRow { kind, data: 10, count: 1, flags: 0x80, ..Default::default() });
+    QuestData {
+        quests: [quest(900), quest(901)].into_iter().collect(),
+        objectives: [objective(900, 3), objective(901, 2)].into_iter().collect(),
+        ..Default::default()
+    }
+}
+
+/// Puts `quest` in state `state` (1 active) and forgets what that said.
+fn quest(u: &Units, quest_id: u16, state: u32) {
+    u.apply(&AnyMessage::QuestState(QuestState { quest_id, state, dynamic_objective_id: 0 }));
+    u.activations_changed();
+    u.drain_ui_events();
+    u.drain_requests();
+}
+
+/// [`store`] with an NPC the player's quest sends them to: it offers `TalkTo`.
+fn talker(f: impl FnOnce(&mut CreatureActivation)) -> Units {
+    let u = store(creature(f));
+    quest(&u, TALK_QUEST, 1);
+    u
+}
+
+/// A store with the player at the origin looking north (-z) and `NPC` of the creature row `c`, 2 m ahead. The player is
+/// level 10 and has tradeskill 1.
 fn store(c: CreatureActivation) -> Units {
     let prompts = HashMap::from([(166604, "Talk to $n".to_string()), (7, "Poke $n".to_string())]);
     let tables = ActivationTables { creatures: HashMap::from([(10, c)]), prompts, ..Default::default() };
-    let u = Units::new(Formulas::from_rows([])).with_activation_tables(tables);
-    u.insert(PLAYER, UnitState { kind: 20, ..Default::default() });
+    let u = Units::new(Formulas::from_rows([])).with_activation_tables(tables).with_quest_data(quests());
+    u.insert(PLAYER, UnitState { kind: 20, level: 10, ..Default::default() });
     u.insert(NPC, UnitState { creature_id: 10, name: "Bob".into(), ..Default::default() });
     u.set_player(Some(PLAYER));
     place(&u, [0.0, 0.0, -2.0]);
+    let skill = TradeskillRecord { tradeskill_id: 1, flags: 1, ..Default::default() };
+    u.apply(&AnyMessage::ProfessionsLoad(ProfessionsLoad { tradeskills: vec![skill], ..Default::default() }));
+    u.drain_ui_events();
     u
 }
 
@@ -81,17 +116,23 @@ fn the_table_is_in_id_order() {
 
 #[test]
 fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
-    let u = store(creature(|c| {
+    let u = talker(|c| {
         c.flags = 0x1 | 0x800_0000;
-        c.talks = true;
         c.tradeskill_station = 1;
-    }));
-    assert_eq!(rows(&u), [0x25, 0x2C, 0x42, 0x55]);
+    });
+    // 96 QuestTarget marks it for the same quest.
+    assert_eq!(rows(&u), [0x25, 0x2C, 0x42, 0x55, 0x60]);
     assert_eq!(u.primary_activation(NPC).name, "TalkTo");
-    // activationFlags 0x800 takes TalkTo away.
+    // A crafting station serves from level 10, and those of its tradeskill.
+    u.update(PLAYER, |p| p.level = 9);
+    u.activations_changed();
+    assert_eq!(rows(&u), [0x25, 0x42, 0x55, 0x60]);
+    assert_eq!(rows(&store(creature(|c| c.tradeskill_station = 2))), [0; 0]);
+    assert_eq!(rows(&store(creature(|c| c.tradeskill_station = u32::MAX))), [0x2C]);
+    // activationFlags 0x800 takes its spell away.
     let quiet = store(creature(|c| {
         c.flags = 0x801;
-        c.talks = true;
+        c.spells[0] = (555, 0);
     }));
     assert_eq!(rows(&quiet), [0x42]);
     // The player and a unit that offers nothing.
@@ -101,7 +142,7 @@ fn the_rows_come_from_the_creature_and_the_lowest_stands_for_the_unit() {
 
 #[test]
 fn a_changed_row_fires_unit_activation_type_changed_once() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(|_| {});
     u.set_clock(1);
     events(&u);
     u.update(NPC, |n| n.dead = true);
@@ -149,7 +190,7 @@ fn the_mouse_over_unit_is_interactive() {
 
 #[test]
 fn the_interact_target_follows_the_cones_the_mouse_and_the_target() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(|_| {});
     u.set_clock(1);
     assert_eq!(u.interact_target(), NPC);
     assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Talk to Bob\"))"]);
@@ -184,10 +225,7 @@ fn the_interact_target_follows_the_cones_the_mouse_and_the_target() {
 
 #[test]
 fn a_creature_brings_its_own_prompt() {
-    let u = store(creature(|c| {
-        c.talks = true;
-        c.prompt = 7;
-    }));
+    let u = talker(|c| c.prompt = 7);
     u.set_clock(1);
     assert_eq!(events(&u), ["InteractiveUnitChanged(Unit(2), Str(\"Poke Bob\"))"]);
 }
@@ -207,11 +245,11 @@ fn interact_opens_a_service() {
         (creature(|c| c.flags = 0x40_0000), 0x4F, "TradeskillEngravingStationOpen()"),
         (creature(|c| c.flags = 0x10_0000), 0x50, "HousingMannequinOpen()"),
         (creature(|c| c.flags = 0x80_0000), 0x51, "CityDirectionsList(List([]))"),
-        (creature(|c| c.flags = 0x200_0000), 0x52, "ToggleCREDDExchangeWindow()"),
+        (creature(|c| c.flags = 0x200), 0x47, "WarPartyRegistrarOpen()"),
         (creature(|c| c.flags = 0x400_0000), 0x54, "CommunityRegistrarOpen()"),
         (creature(|c| c.flags = 0x800_0000), 0x55, "ContractBoardOpen()"),
         (creature(|c| c.flags = 0x4000_0000), 0x57, "MasterCraftsmanOpen()"),
-        (creature(|c| c.trainer_classes = 1), 0x2A, "ToggleAbilitiesWindow()"),
+        (creature(|c| c.flags = 0x10), 0x2A, "ToggleAbilitiesWindow()"),
         (creature(|c| c.tradeskill_trainer = 1), 0x2B, "InvokeTradeskillTrainerWindow(Unit(2))"),
         (creature(|c| c.tradeskill_station = 1), 0x2C, "InvokeCraftingWindow()"),
     ];
@@ -250,6 +288,8 @@ fn the_key_going_up_only_targets() {
 #[test]
 fn out_of_reach_or_dead_nothing_happens() {
     let u = store(creature(|c| c.flags = 1));
+    // With the walk to it off.
+    u.set_walk_settings(WalkSettings { to_activate: false, on_self_aoe: true });
     place(&u, [0.0, 0.0, -15.0]);
     assert!(!u.act_on(NPC));
     place(&u, [0.0, 0.0, -2.0]);
@@ -262,7 +302,7 @@ fn out_of_reach_or_dead_nothing_happens() {
 fn opening_another_window_closes_the_first() {
     let u = store(creature(|c| c.flags = 0x1));
     assert!(u.act_on(NPC));
-    u.insert(3, UnitState { kind: 12, ..Default::default() });
+    u.insert(3, UnitState { creature_id: 11, kind: 12, ..Default::default() });
     u.set_unit_positions([(NPC, [0.0, 0.0, -2.0]), (3, [1.0, 0.0, 0.0])].into_iter());
     events(&u);
     u.drain_requests();
@@ -343,8 +383,10 @@ fn collectibles_and_corpses_are_looted() {
 #[test]
 fn chairs_vehicles_and_the_dead() {
     let chair = store(creature(|c| c.flags = 0x20_0000));
-    assert!(!chair.act_on(NPC));
-    // A chair is reached from close by.
+    // A chair is reached from close by; from 2 m the character walks to it.
+    assert!(chair.act_on(NPC));
+    assert_eq!((chair.walking_to(), chair.drain_requests()), (Some(NPC), vec![]));
+    chair.end_walk();
     place(&chair, [0.0, 0.0, -0.05]);
     assert!(chair.act_on(NPC));
     let sit = CorpseLootInteractRequest { unit_id: NPC, flag: false };
@@ -380,12 +422,18 @@ fn a_charter_names_the_registrar_it_is_filed_with() {
 
 #[test]
 fn a_farming_node_is_attacked() {
-    let u = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 20, ..Default::default() })));
+    let node = |tradeskill| {
+        let u = store(creature(|c| c.harvest = Some(Harvest { tradeskill, ..Default::default() })));
+        u.update(NPC, |n| n.kind = 5);
+        u.activations_changed();
+        u
+    };
+    let u = node(20);
     assert_eq!(u.primary_activation(NPC).name, "TradeskillNode");
     assert!(u.act_on(NPC));
     assert_eq!(u.drain_requests(), [target(NPC), ClientRequest::DefaultAttack(HeldKeyReport { held: false })]);
     // Without a tool equipped a mining node gives nothing.
-    let ore = store(creature(|c| c.harvest = Some(Harvest { tradeskill: 13, ..Default::default() })));
+    let ore = node(13);
     assert!(!ore.act_on(NPC));
     assert_eq!(ore.drain_requests(), [target(NPC)]);
 }
@@ -508,10 +556,7 @@ fn a_shuttle_and_a_settler_taxi() {
 
 #[test]
 fn the_natives_read_the_rows_and_the_interact_target() {
-    let u = Rc::new(store(creature(|c| {
-        c.talks = true;
-        c.flags = 1;
-    })));
+    let u = Rc::new(talker(|c| c.flags = 1));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&u));
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
@@ -524,7 +569,7 @@ fn the_natives_read_the_rows_and_the_interact_target() {
 
 #[test]
 fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
-    let u = Rc::new(store(creature(|c| c.talks = true)));
+    let u = Rc::new(talker(|_| {}));
     u.update(NPC, |n| n.vendor = Some(0));
     u.activations_changed();
     let mut rt = LuaRuntime::new().unwrap();
@@ -546,7 +591,7 @@ fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
 
 #[test]
 fn ending_the_dialog_ends_its_interaction() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(|_| {});
     u.act_on(NPC);
     u.drain_requests();
     // An NPC with nothing to say closes at once.
@@ -558,11 +603,203 @@ fn ending_the_dialog_ends_its_interaction() {
 
 #[test]
 fn a_unit_event_argument_is_nil_for_no_unit() {
-    let u = store(creature(|c| c.talks = true));
+    let u = talker(|_| {});
     u.set_clock(1);
     u.drain_ui_events();
     u.remove(NPC);
     u.set_clock(2);
     let last = u.drain_ui_events().into_iter().rfind(|e| e.name == "InteractiveUnitChanged").unwrap();
     assert_eq!(last.args, [EventArg::Nil, EventArg::Str(String::new())]);
+}
+
+#[test]
+fn a_dead_or_hostile_or_fighting_unit() {
+    // A bank serves neither the dead nor its enemies; the row for a spell serves a dead unit.
+    let u = store(creature(|c| {
+        c.flags = 1;
+        c.spells[0] = (555, 0);
+    }));
+    assert_eq!(rows(&u), [0x32, 0x42]);
+    u.update(NPC, |n| n.dead = true);
+    u.activations_changed();
+    assert_eq!(u.primary_activation(NPC).name, "Spell");
+    u.update(NPC, |n| (n.dead, n.in_combat) = (false, true));
+    u.activations_changed();
+    assert_eq!((u.primary_activation(NPC).name, rows(&u)), ("Busy", vec![0, 0x32, 0x42]));
+    let bank = store(creature(|c| c.flags = 1));
+    bank.update(NPC, |n| n.dead = true);
+    bank.activations_changed();
+    assert_eq!(rows(&bank), [0; 0]);
+}
+
+#[test]
+fn quests_mark_what_they_want_killed() {
+    let u = store(CreatureActivation::default());
+    assert_eq!(rows(&u), [0; 0]);
+    assert_eq!(u.primary_activation(NPC).id, NONE);
+    quest(&u, KILL_QUEST, 1);
+    assert_eq!(u.primary_activation(NPC).name, "QuestKill");
+    // Nothing to act on, and no outline: the row's flag at +0x0a is clear.
+    assert!(!u.act_on(NPC));
+    u.set_mouse_over(NPC);
+    assert_eq!(u.marked_unit(false), 0);
+    quest(&u, KILL_QUEST, 3);
+    assert_eq!(u.primary_activation(NPC).id, NONE);
+    assert_eq!(u.marked_unit(false), NPC);
+}
+
+#[test]
+fn a_path_turns_its_rows_on() {
+    let on = |path: u8, flags: u32| {
+        let u = store(creature(|c| c.flags = flags));
+        let m = PathInitialization { active_path: path, path_xp: [0; 4], unlocked_paths: 0xf, last_change_days: 0.0 };
+        u.apply(&AnyMessage::PathInitialization(m));
+        u.activations_changed();
+        rows(&u)
+    };
+    assert_eq!(on(3, 0x20), [0x22]);
+    assert_eq!(on(1, 0x40), [0x1A]);
+    assert_eq!(on(1, 0x1_0000), [0x4A]);
+    assert_eq!(on(0, 0x1_0060), [0; 0]);
+}
+
+#[test]
+fn doors_lockboxes_and_portals() {
+    let u = store(CreatureActivation::default());
+    u.update(NPC, |n| n.kind = 4);
+    u.activations_changed();
+    assert_eq!(u.primary_activation(NPC).name, "Door");
+    u.update(NPC, |n| (n.kind, n.ui_flags) = (0, 0x20_0000));
+    u.activations_changed();
+    assert_eq!(u.primary_activation(NPC).name, "InstanceLockbox");
+    for (kind, expected) in [(0, vec![]), (1, vec![0x24]), (2, vec![]), (3, vec![0x24])] {
+        let portal = store(creature(|c| (c.instance_portal, c.instance_portal_type) = (3, Some(kind))));
+        assert_eq!(rows(&portal), expected, "type {kind}");
+    }
+}
+
+#[test]
+fn the_nearby_candidate_is_outlined_before_the_target() {
+    const OTHER: u32 = 3;
+    let u = store(creature(|c| c.flags = 1));
+    u.insert(OTHER, UnitState { creature_id: 11, ..Default::default() });
+    u.set_unit_positions([(NPC, [0.0, 0.0, -10.0]), (OTHER, [1.0, 0.0, 0.0])].into_iter());
+    u.target_unit(OTHER);
+    assert_eq!(u.marked_unit(false), OTHER);
+    u.set_clock(1);
+    assert_eq!(u.marked_unit(false), NPC);
+    u.set_mouse_over(OTHER);
+    assert_eq!(u.marked_unit(false), OTHER);
+    // A chair that offers nothing (another's kill) has no outline.
+    let chair = store(creature(|c| c.flags = 0x20_0000));
+    chair.set_mouse_over(NPC);
+    assert_eq!(chair.marked_unit(false), NPC);
+    chair.update(NPC, |n| n.dead = true);
+    chair.activations_changed();
+    assert_eq!(chair.marked_unit(false), 0);
+}
+
+#[test]
+fn the_target_comes_before_a_nearer_unit() {
+    let u = store(creature(|c| c.flags = 1));
+    u.insert(3, UnitState { creature_id: 10, ..Default::default() });
+    let put = |npc: [f32; 3]| u.set_unit_positions([(NPC, npc), (3, [0.0, 0.0, -1.0])].into_iter());
+    put([0.0, 0.0, -4.0]);
+    u.set_clock(1);
+    assert_eq!(u.interact_target(), 3);
+    u.target_unit(NPC);
+    u.set_clock(2);
+    assert_eq!(u.interact_target(), NPC);
+    // Past the wide cone's 5 m the nearer one wins again.
+    put([0.0, 0.0, -9.0]);
+    u.set_clock(3);
+    assert_eq!(u.interact_target(), 3);
+}
+
+/// Walks the player toward the unit at 5 m a second, `ms` at a time, until the walk ends or `steps` are over.
+fn walk(u: &Units, at: &mut [f32; 3], clock: &mut u32, steps: u32) -> u32 {
+    for n in 0..steps {
+        *clock += 50;
+        u.set_player_position(*at);
+        u.set_clock(*clock);
+        match u.walk_step(WalkInput::default()) {
+            Some(yaw) => {
+                at[0] -= yaw.sin() * 0.25;
+                at[2] -= yaw.cos() * 0.25;
+            }
+            None if u.walking_to().is_none() => return n,
+            None => {}
+        }
+    }
+    steps
+}
+
+#[test]
+fn out_of_reach_the_character_walks_there_and_then_acts() {
+    let u = store(creature(|c| c.flags = 1));
+    place(&u, [6.0, 0.0, -12.0]);
+    u.set_hit_radii([(PLAYER, 1.0), (NPC, 0.5)].into_iter());
+    u.target_unit(NPC);
+    u.drain_requests();
+    assert!(u.act_on(NPC));
+    assert_eq!((u.walking_to(), u.drain_requests()), (Some(NPC), vec![]));
+    let (mut at, mut clock) = ([0.0; 3], 0);
+    assert!(walk(&u, &mut at, &mut clock, 200) < 200);
+    // It stopped a bank's 6 m from edge to edge, 7.5 m from the middle, and opened it.
+    let left = ((at[0] - 6.0).powi(2) + (at[2] + 12.0).powi(2)).sqrt();
+    assert!((7.2..=7.5).contains(&left), "{left}");
+    assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x42)]);
+    assert_eq!(names(&u).last(), Some(&"ShowBank"));
+}
+
+#[test]
+fn the_action_waits_three_ticks_in_reach() {
+    let u = store(creature(|c| c.flags = 1));
+    place(&u, [0.0, 0.0, -8.0]);
+    u.target_unit(NPC);
+    u.act_on(NPC);
+    u.drain_requests();
+    place(&u, [0.0, 0.0, -5.0]);
+    for _ in 0..3 {
+        assert_eq!(u.walk_step(WalkInput::default()), None);
+        assert_eq!((u.walking_to(), u.drain_requests()), (Some(NPC), vec![]));
+    }
+    u.walk_step(WalkInput::default());
+    assert_eq!((u.walking_to(), u.drain_requests()), (None, vec![set_interaction(NPC, 0x42)]));
+}
+
+#[test]
+fn what_ends_the_walk() {
+    let start = || {
+        let u = store(creature(|c| c.flags = 1));
+        place(&u, [0.0, 0.0, -15.0]);
+        u.target_unit(NPC);
+        assert!(u.act_on(NPC));
+        assert_eq!(u.walk_step(WalkInput::default()), Some(0.0));
+        u
+    };
+    // A move or turn key, and being held. In the air it only waits.
+    for input in [WalkInput { steered: true, ..Default::default() }, WalkInput { held: true, ..Default::default() }] {
+        let u = start();
+        assert_eq!((u.walk_step(input), u.walking_to()), (None, None));
+    }
+    let u = start();
+    assert_eq!(u.walk_step(WalkInput { airborne: true, ..Default::default() }), None);
+    assert_eq!(u.walk_step(WalkInput::default()), Some(0.0));
+    // Another target, or the unit gone.
+    u.target_unit(PLAYER);
+    assert_eq!(u.walking_to(), None);
+    let u = start();
+    u.remove(NPC);
+    assert_eq!((u.walk_step(WalkInput::default()), u.walking_to()), (None, None));
+    // Half a second without getting anywhere.
+    let u = start();
+    u.set_clock(400);
+    assert!(u.walk_step(WalkInput::default()).is_some());
+    u.set_clock(501);
+    assert_eq!((u.walk_step(WalkInput::default()), u.walking_to()), (None, None));
+    // It stands on a ledge above.
+    let u = start();
+    place(&u, [0.5, 9.0, 0.0]);
+    assert_eq!((u.walk_step(WalkInput::default()), u.walking_to()), (None, None));
 }
