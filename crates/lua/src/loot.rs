@@ -29,10 +29,19 @@
 //! client has with `FUN_14070cce0` ([`crate::item::can_need`]).
 //!
 //! **Loot units.** 0x07F2 makes a unit of kind 18 for each drop, with the drop's id (`FUN_14047f770`), when the client
-//! has the owner's unit; 0x08A5 takes it away, after `LootTakenBy({ nLootId, itemLoot, unitLooter })`
-//! (`FUN_140427d40`). The Interact key asks for one with 0x014F ([`crate::interaction`]), as the bind-on-pickup prompt
+//! has the owner's unit; a list with `local_ids` gives its drops ids of the client's own (`FUN_14047f0c0`). They leave
+//! the owner in a fountain ([`openstar_rules::loot::fountain`]) once it bursts: a dead creature at its death's event
+//! ([`Units::burst_loot`]), a harvested node and a `local_ids` list at once. 0x08A5 takes a drop away, after
+//! `LootTakenBy({ nLootId, itemLoot, unitLooter })` (`FUN_140427d40`); one with `explicit_only` goes by
+//! itself once it has landed (`FUN_14045ef50`), and the owner's end takes all of its drops (`FUN_1404550d0`).
+//!
+//! The server may make the unit of a drop itself, with 0x0262: then the client makes none, and the unit flies from where
+//! it is put (`FUN_14045f080`).
+//!
+//! The Interact key asks for one with 0x014F ([`crate::interaction`]), as the bind-on-pickup prompt
 //! does once confirmed: 0x011C fires `LootBindcheck({ nLootId, itemDrop })` (`FUN_140430e00`) and the LootConfirm
-//! addon's button (`crate::confirm`, type 6) sends it with `confirmed`.
+//! addon's button (`crate::confirm`, type 6) sends it with `confirmed`. Walking over money, or over a `LootSpell` drop
+//! that allows it, asks for it too ([`Units::update_walk_over`]).
 //!
 //! **Vacuum.** `GameLib.CanVacuum` is whether a loot unit may be vacuumed (`world + 0x66e0`, [`Units::can_vacuum`]); a
 //! change fires `CanVacuumChange(bCanVacuum)`. Input action 34 (`FUN_140398400`) then fires `Vacuum` and sends 0x01AD.
@@ -46,14 +55,15 @@
 //! satchel (0x0199), with `unitLooter` for another's (0x08A6), and `{ itemDestroyed }` from the combat log's kind 30.
 //!
 //! **PROVISIONAL:**
-//! - A drop's unit is made at once, not when the corpse bursts, lies where its owner was, has no creature, and is not
-//!   made for `local_ids` lists (whose ids the client makes up). The window client does not draw it.
-//! - A drop is vacuumable with `can_loot`, without `explicit_only`, and within `GameFormula` 0x146 `datafloat0` (30 m) of
-//!   the player, money at any distance (`FUN_1403a64f0` -> `FUN_14039d230`). The raid rule of `FUN_1405fdfd0`
-//!   (`GameFormula` 0x453, gated by `world + 0x7258`) and the walk-over pick-up (`FUN_1403a6440`, `GameFormula` 0x1ac)
-//!   are not made, nor the vacuum's sound (0x6e).
-//! - Names come from the player units in sight and from 0x0598 / 0x0599; `GetMasterLoot` lists no
-//!   `tLootersOutOfRange`.
+//! - A host that draws nothing has every drop leave its owner at once, and a drop lies where its owner was unless the
+//!   host says otherwise ([`Units::set_unit_positions`]).
+//! - A drop is vacuumable with `can_loot`, without `explicit_only` or a `LootSpell` that forbids it, and within
+//!   `GameFormula` 0x146 `datafloat0` (30 m) of the player, money at any distance (`FUN_1403a64f0` -> `FUN_14039d230`).
+//!   The raid rule of `FUN_1405fdfd0` (`GameFormula` 0x453, gated by `world + 0x7258`) is not made, nor the vacuum's
+//!   sound (0x6e).
+//! - The player's hit radius is taken to be its race's ([`PLAYER_RADIUS`]), a drop's 1 m, as nearly all are.
+//! - Names come from the player units in sight and from 0x0598 / 0x0599. The rolls ask for none: their lookup passes no
+//!   callback (`0x1403db551`, `0x1403db66f`), and `FUN_1403f82f0` sends 0x0597 only with one.
 //! - 0x08A6 is not told for a looter the client has no unit of; `monEssenceBonus` is always 0, as 0x00DD carries none.
 //! - The drops' item instance data is not kept: `itemDrop` and `itemLoot` are the `Item2` row (with the
 //!   drop's count in the events).
@@ -61,10 +71,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, Table};
+use openstar_rules::loot::{flight_ms, fountain, LootItemKind, LootTables, SPELL_NO_INTERACT, SPELL_NO_VACUUM, SPELL_NO_WALK_OVER};
 use openstar_wire::{AnyMessage, CharacterIdentity, LootList, LootRollResult, LootVacuumRequest};
 
 use crate::activation::KIND_PINATA_LOOT;
-use crate::item::LuaItem;
+use crate::item::{ItemData, LuaItem};
 use crate::money::Money;
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, LuaUnit, UnitState, Units};
@@ -75,6 +86,22 @@ pub const ACTION_VACUUM_LOOT: u32 = 34;
 pub(crate) const GAME_COMMAND_VACUUM: u32 = 9;
 /// The vacuum's range (`GameFormula.tbl` row and `datafloat0`'s value).
 const VACUUM_RANGE: (u32, f32) = (0x146, 30.0);
+/// How many of the player's hit radii away it picks a drop up (`GameFormula.tbl` row and `datafloat0`'s value).
+const WALK_OVER_REACH: (u32, f32) = (0x1ac, 2.0);
+/// `Race.hitRadius`, the same for every race, and a loot unit's.
+const PLAYER_RADIUS: f32 = 1.2;
+const DROP_RADIUS: f32 = 1.0;
+/// How long the player waits before asking again for a drop it still stands on, ms. **PROVISIONAL**: the client asks
+/// again every frame.
+const WALK_OVER_AGAIN_MS: u32 = 250;
+/// What the ids the client gives the drops of a `local_ids` list start with (`FUN_14047f0c0`).
+const LOCAL_ID: u32 = 0xc000_0000;
+/// A harvested node (`unit_kind`).
+const KIND_HARVEST: u32 = 5;
+/// The unit kind of a taxi.
+const KIND_TAXI: u32 = 9;
+/// Text 0x20d3f "Cash", the name of a drop of money.
+pub const CASH_TEXT: u32 = 0x20d3f;
 /// `GameLib.ChannelUpdateLootType` and `GameLib.ChannelUpdateCraftingType.Item`.
 const CHANNEL_ITEM: i64 = 1;
 const CHANNEL_CURRENCY: i64 = 2;
@@ -91,6 +118,8 @@ const NEED_ROLL: u32 = 100;
 const STATIC_ITEM: u32 = 0;
 /// `Item.CodeEnumLootItemType.Cash`: an amount of money.
 const CASH: u32 = 2;
+/// `Item.CodeEnumLootItemType.VirtualItem`: a `VirtualItem` row.
+const VIRTUAL_ITEM: u32 = 6;
 
 /// One drop (the manager entry `FUN_1405fe2f0` builds).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,8 +140,38 @@ pub struct LootDrop {
     pub can_loot: bool,
     /// `entry + 0x48`: the vacuum leaves it.
     pub explicit_only: bool,
-    /// Where its unit lies, if the owner's place was known.
+    /// Where its owner was, if that was known.
     pub at: Option<[f32; 3]>,
+    /// `entry + 0x24`: packed item data, whose third byte is the quality to show.
+    pub data: u32,
+    /// `owner + 0x36a8` (0x07F2 `unknown_4`): the unit whose size the drops clear in place of the owner's, 0 for none.
+    pub clears: u32,
+    /// Its flight, once it has a unit.
+    pub fall: Option<LootFall>,
+}
+
+/// How a drop flies from its owner; where it lands is the host's to say, which has the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LootFall {
+    /// The way it goes, radians; `None` for a unit the server made (0x0262), which goes the way it faces from where it
+    /// is, with no owner to clear.
+    pub angle: Option<f32>,
+    pub duration_ms: u32,
+    /// How far it goes between the nearest and the farthest it may (0 to 1).
+    pub reach: f32,
+}
+
+/// A drop `GetMasterLoot` lists.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MasterLootRow {
+    pub loot_id: u32,
+    /// `Item2` id.
+    pub item: u32,
+    pub is_master: bool,
+    /// The looters' units.
+    pub looters: Vec<u32>,
+    /// The names of the looters with no unit, those the client knows.
+    pub out_of_range: Vec<String>,
 }
 
 /// A character identity (`realm`, `character id`).
@@ -127,6 +186,19 @@ pub struct LootManager {
     pub master: BTreeMap<u32, Vec<Looter>>,
     /// `world + 0x67e8`: the characters' names the server looked up.
     names: HashMap<Looter, String>,
+    /// `owner + 0x3628`: the drops waiting for their owner to burst.
+    waiting: BTreeMap<u32, Vec<u32>>,
+    /// The owners that have (`+0x364c`).
+    burst: BTreeSet<u32>,
+    /// `owner + 0x3638`: the drops on their way out: when, the drop and its angle.
+    leaving: Vec<(u32, u32, f32)>,
+    /// The drops that go by themselves, and when.
+    given: BTreeMap<u32, u32>,
+    /// The ids given to `local_ids` drops (`DAT_140c6588c`).
+    local_ids: u32,
+    random: u32,
+    /// The drop last asked for by walking over it, and when.
+    walked: Option<(u32, u32)>,
 }
 
 impl LootManager {
@@ -135,6 +207,29 @@ impl LootManager {
         self.drops.clear();
         self.rolls.clear();
         self.master.clear();
+        self.waiting.clear();
+        self.burst.clear();
+        self.leaving.clear();
+        self.given.clear();
+        self.walked = None;
+    }
+
+    /// A number from 0 up to 1. **PROVISIONAL**: not the client's generator.
+    fn random(&mut self) -> f32 {
+        self.random = self.random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.random >> 8) as f32 / (1 << 24) as f32
+    }
+
+    /// Sends the drop `id` flying at `now`; false for one not known.
+    fn fly(&mut self, id: u32, angle: Option<f32>, now: u32) -> bool {
+        let (duration, reach) = (self.random(), self.random());
+        let Some(d) = self.drops.get_mut(&id) else { return false };
+        let fall = LootFall { angle, duration_ms: flight_ms(d.explicit_only, duration), reach };
+        d.fall = Some(fall);
+        if d.explicit_only {
+            self.given.insert(id, now.wrapping_add(fall.duration_ms));
+        }
+        true
     }
 
     fn clear_owner(&mut self, owner: u32) {
@@ -148,14 +243,54 @@ impl LootManager {
 }
 
 impl Units {
-    /// 0x07F2 (`FUN_1405fe2f0`).
+    /// 0x07F2 (`FUN_1403daf90`).
     fn loot_list(&self, m: &LootList) {
+        if !m.local_ids {
+            self.keep_drops(m);
+        }
+        let Some((harvest, dead)) = self.get(m.owner_unit_id).map(|u| (u.kind == KIND_HARVEST, u.dead)) else { return };
+        let ids: Vec<u32> = if m.local_ids {
+            // `FUN_14047f0c0` lists each again under an id of the client's own.
+            let mut own = m.clone();
+            {
+                let mut loot = self.loot.borrow_mut();
+                for item in &mut own.items {
+                    loot.local_ids += 1;
+                    item.loot_id = LOCAL_ID | loot.local_ids;
+                }
+            }
+            self.keep_drops(&own);
+            own.items.iter().map(|i| i.loot_id).collect()
+        } else {
+            m.items.iter().map(|i| i.loot_id).filter(|&id| id != 0 && self.get(id).is_none()).collect()
+        };
+        let harvested = harvest && !dead;
+        let burst = {
+            let mut loot = self.loot.borrow_mut();
+            let on_its_way: Vec<u32> = loot.leaving.iter().map(|l| l.1).collect();
+            let waiting = loot.waiting.entry(m.owner_unit_id).or_default();
+            for id in ids {
+                if !waiting.contains(&id) && !on_its_way.contains(&id) {
+                    waiting.push(id);
+                }
+            }
+            loot.burst.contains(&m.owner_unit_id)
+        };
+        if m.local_ids || harvested || burst || !self.loot_waits.get() {
+            self.launch(m.owner_unit_id, harvest);
+        }
+        self.activations_changed();
+    }
+
+    /// The drops of a list into the maps (`FUN_1405fe2f0`).
+    fn keep_drops(&self, m: &LootList) {
         let now = self.clock();
         let (mut rolls_changed, mut master_changed) = (false, false);
         let at = self.unit_position(m.owner_unit_id);
         {
             let mut loot = self.loot.borrow_mut();
             for item in m.items.iter().filter(|i| i.loot_id != 0) {
+                let fall = loot.drops.get(&item.loot_id).and_then(|d| d.fall);
                 loot.drops.insert(
                     item.loot_id,
                     LootDrop {
@@ -168,6 +303,9 @@ impl Units {
                         can_loot: item.can_loot,
                         explicit_only: item.explicit_only,
                         at,
+                        data: item.unknown_34,
+                        clears: m.unknown_4,
+                        fall,
                     },
                 );
                 if item.unknown_14 {
@@ -186,22 +324,141 @@ impl Units {
             }
         }
         self.loot_updates(rolls_changed, master_changed);
-        if m.local_ids || self.get(m.owner_unit_id).is_none() {
-            return;
+        for item in &m.items {
+            self.server_loot_unit(item.loot_id);
         }
-        for id in m.items.iter().map(|i| i.loot_id).filter(|&id| id != 0) {
-            if self.get(id).is_none() {
+    }
+
+    /// Has the drops wait for their owners to burst ([`Units::burst_loot`]), for a host that plays the owners' deaths.
+    pub fn wait_for_bursts(&self) {
+        self.loot_waits.set(true);
+    }
+
+    /// The owners whose drops wait for them to burst.
+    pub fn loot_waiting(&self) -> Vec<u32> {
+        self.loot.borrow().waiting.iter().filter(|(_, ids)| !ids.is_empty()).map(|(&owner, _)| owner).collect()
+    }
+
+    /// `owner` bursts (its model's event 0x5b, `FUN_140472590`, or a death without one, `FUN_14046cdc0`): its drops
+    /// leave it, now and from now on.
+    pub fn burst_loot(&self, owner: u32) {
+        self.loot.borrow_mut().burst.insert(owner);
+        self.launch(owner, false);
+    }
+
+    /// `FUN_14047f210`.
+    fn launch(&self, owner: u32, harvest: bool) {
+        let now = self.clock();
+        {
+            let mut loot = self.loot.borrow_mut();
+            let ids = loot.waiting.remove(&owner).unwrap_or_default();
+            let launches = fountain(ids.len(), harvest, || loot.random());
+            loot.leaving.extend(ids.iter().zip(launches).map(|(&id, l)| (now.wrapping_add(l.delay_ms), id, l.angle)));
+        }
+        self.update_loot_units();
+    }
+
+    /// The frame's look at the drops: the units of those whose time has come (`FUN_14047f770`), and the end of those that
+    /// go by themselves (`FUN_14045ef50`).
+    pub(crate) fn update_loot_units(&self) {
+        let now = self.clock();
+        let due = |at: u32| now.wrapping_sub(at) as i32 >= 0;
+        let (out, gone) = {
+            let mut loot = self.loot.borrow_mut();
+            let (out, leaving): (Vec<_>, Vec<_>) = loot.leaving.drain(..).partition(|l| due(l.0));
+            loot.leaving = leaving;
+            let gone: Vec<u32> = loot.given.iter().filter(|(_, &at)| due(at)).map(|(&id, _)| id).collect();
+            loot.given.retain(|_, at| !due(*at));
+            (out, gone)
+        };
+        for (_, id, angle) in out {
+            let made = self.get(id).is_none() && {
+                let mut guard = self.loot.borrow_mut();
+                let loot = &mut *guard;
+                loot.fly(id, Some(angle), now)
+            };
+            if made {
                 self.insert(id, UnitState { kind: KIND_PINATA_LOOT, ..UnitState::default() });
                 self.unit_created(id);
             }
         }
-        self.activations_changed();
+        for id in gone {
+            self.loot.borrow_mut().drops.remove(&id);
+            self.unit_destroyed(id);
+            self.remove(id);
+        }
+    }
+
+    /// The loot unit `id` made by the server flies once its drop is known (`FUN_14045f080`).
+    pub(crate) fn server_loot_unit(&self, id: u32) {
+        let mut loot = self.loot.borrow_mut();
+        if self.is_loot_unit(id) && loot.drops.get(&id).is_some_and(|d| d.fall.is_none()) {
+            loot.fly(id, None, self.clock());
+        }
+    }
+
+    /// The end of `owner` (`FUN_1404550d0`): its drops' units go with it.
+    pub(crate) fn loot_owner_gone(&self, owner: u32) {
+        let units: Vec<u32> = {
+            let mut loot = self.loot.borrow_mut();
+            loot.burst.remove(&owner);
+            loot.waiting.remove(&owner);
+            let of_owner: Vec<u32> = loot.drops.iter().filter(|(_, d)| d.owner == owner).map(|(&id, _)| id).collect();
+            loot.leaving.retain(|l| !of_owner.contains(&l.1));
+            of_owner
+        };
+        for id in units.into_iter().filter(|&id| self.is_loot_unit(id)) {
+            self.loot.borrow_mut().given.remove(&id);
+            self.remove(id);
+        }
     }
 
     /// The known drops by id, with whether each is being rolled for.
     pub fn loot_drops(&self) -> Vec<(u32, LootDrop, bool)> {
         let loot = self.loot.borrow();
         loot.drops.iter().map(|(&id, &d)| (id, d, loot.rolls.contains(&id))).collect()
+    }
+
+    /// The drops that have units.
+    pub fn loot_units(&self) -> Vec<(u32, LootDrop)> {
+        let loot = self.loot.borrow();
+        loot.drops.iter().filter(|(&id, _)| self.is_loot_unit(id)).map(|(&id, &d)| (id, d)).collect()
+    }
+
+    /// The tables the drops' looks come from.
+    pub fn loot_tables(&self) -> std::cell::Ref<'_, LootTables> {
+        self.loot_tables.borrow()
+    }
+
+    /// The same store with these tables.
+    pub fn with_loot_tables(self, tables: LootTables) -> Units {
+        self.loot_tables.replace(tables);
+        self
+    }
+
+    /// Takes what the drops' looks need of the `Item2` rows from `data`.
+    pub fn set_loot_items(&self, data: &ItemData) {
+        let kind = |d: &crate::item::ItemDef| LootItemKind {
+            item_type: d.item_type,
+            category: d.category,
+            family: d.family,
+            quality: d.quality,
+        };
+        self.loot_tables.borrow_mut().items = data.items.iter().map(|(&id, d)| (id, kind(d))).collect();
+    }
+
+    /// The name of the loot unit `unit` (`FUN_140456960`, kind 18): what it holds. **PROVISIONAL**: `None` for account
+    /// items, account currencies and what has no name, which the client names after their creature or currency.
+    pub(crate) fn loot_name(&self, lua: &Lua, unit: u32) -> Option<String> {
+        let drop = self.loot.borrow().drops.get(&unit).copied().filter(|_| self.is_loot_unit(unit))?;
+        let data = crate::item::data(lua);
+        let name = match drop.kind {
+            STATIC_ITEM => data.text(data.items.get(&drop.static_id)?.name_text).to_owned(),
+            VIRTUAL_ITEM => data.text(data.virtual_items.get(&drop.static_id)?.name_text).to_owned(),
+            CASH => self.ui_texts.get(&CASH_TEXT)?.clone(),
+            _ => return None,
+        };
+        Some(name).filter(|n| !n.is_empty())
     }
 
     /// Where the loot units lie.
@@ -215,7 +472,7 @@ impl Units {
         self.loot.borrow().drops.get(&unit).filter(|_| self.is_loot_unit(unit))?.at
     }
 
-    fn is_loot_unit(&self, id: u32) -> bool {
+    pub(crate) fn is_loot_unit(&self, id: u32) -> bool {
         self.get(id).is_some_and(|u| u.kind == KIND_PINATA_LOOT)
     }
 
@@ -224,16 +481,66 @@ impl Units {
         self.can_vacuum.get()
     }
 
+    /// Whether the `LootSpell` row of `d` has `flag`; not for a drop with no such row.
+    fn spell_forbids(&self, d: &LootDrop, flag: u32) -> bool {
+        self.loot_tables.borrow().spell_flags(d.kind, d.static_id).is_some_and(|flags| flags & flag != 0)
+    }
+
     /// The frame's look for loot to vacuum (`FUN_1403e85d0`).
     pub(crate) fn update_vacuum(&self) {
-        let range = self.formulas().float(VACUUM_RANGE.0, 0, VACUUM_RANGE.1);
+        // `FUN_1403ad690` measures between the two units' edges.
+        let range = self.formulas().float(VACUUM_RANGE.0, 0, VACUUM_RANGE.1) + PLAYER_RADIUS + DROP_RADIUS;
         let near = |id| self.distance_to(id).is_some_and(|d| d <= range);
-        let now = self.loot.borrow().drops.iter().any(|(&id, d)| {
-            d.can_loot && !d.explicit_only && self.is_loot_unit(id) && (d.kind == CASH || near(id))
-        });
+        let alive = self.player().and_then(|p| self.get(p).map(|u| !u.dead)).unwrap_or(false);
+        let now = alive
+            && self.loot.borrow().drops.iter().any(|(&id, d)| {
+                d.can_loot
+                    && !d.explicit_only
+                    && !self.spell_forbids(d, SPELL_NO_VACUUM)
+                    && self.is_loot_unit(id)
+                    && (d.kind == CASH || near(id))
+            });
         if self.can_vacuum.replace(now) != now {
             self.fire("CanVacuumChange", vec![EventArg::Bool(now)]);
         }
+    }
+
+    /// The frame's look for a drop under the player's feet (`FUN_140459330`): 0x014F for each loot unit of money, or of a
+    /// `LootSpell` that allows it, that has something in it, is not being rolled for (`FUN_1403a6440`) and is within
+    /// `GameFormula` 0x1ac times the player's hit radius of it, middle to middle (`FUN_1403a2250`). Whether the drop is
+    /// the player's to take is not asked. Items are not picked up so.
+    ///
+    /// `FUN_1403a6440` also wants the two within 5 m edge to edge, which they are when this near.
+    pub(crate) fn update_walk_over(&self) {
+        if !self.may_loot() {
+            return;
+        }
+        let reach = self.formulas().float(WALK_OVER_REACH.0, 0, WALK_OVER_REACH.1) * PLAYER_RADIUS;
+        let now = self.clock();
+        for (id, d) in self.loot_units() {
+            let spell = self.loot_tables.borrow().spell_flags(d.kind, d.static_id);
+            let walked_over = d.kind == CASH || spell.is_some_and(|flags| flags & SPELL_NO_WALK_OVER == 0);
+            let near = || self.distance_to(id).is_some_and(|d| d <= reach);
+            if d.count == 0 || !walked_over || self.loot_is_rolled(id) || !near() {
+                continue;
+            }
+            let walked = self.loot.borrow().walked;
+            if walked.is_some_and(|(last, at)| last == id && now.wrapping_sub(at) < WALK_OVER_AGAIN_MS) {
+                continue;
+            }
+            self.loot.borrow_mut().walked = Some((id, now));
+            self.request_loot(id, false);
+        }
+    }
+
+    /// Whether the player may ask for loot (`FUN_1403ad600`): alive, on no taxi and under no crowd control that keeps it
+    /// from it.
+    fn may_loot(&self) -> bool {
+        let Some(player) = self.player() else { return false };
+        let Some((dead, ride)) = self.get(player).map(|u| (u.dead, u.riding.0)) else { return false };
+        !dead
+            && !self.has_cc_flag(player, openstar_rules::cc_state::CC_NO_DEALING)
+            && self.get(ride).is_none_or(|u| u.kind != KIND_TAXI)
     }
 
     /// `FUN_140398400`: `Vacuum` and 0x01AD, for a living player with loot to vacuum. Returns whether it was sent.
@@ -352,11 +659,14 @@ impl Units {
         self.loot_updates(rolls, master);
     }
 
-    /// Whether the loot unit `unit` is a drop the player may take: `can_loot`, no money (which the vacuum takes) and
-    /// not being rolled for (row 64 of [`crate::activation`]).
+    /// Whether the Interact key takes the loot unit `unit` (row 64 of [`crate::activation`], `FUN_140479560`): a drop with
+    /// something in it, no money (which the vacuum and the player's feet take), not `explicit_only`, nor a `LootSpell`
+    /// that forbids it. One that is not the player's to take, or is being rolled for, still has the row.
     pub(crate) fn loot_takeable(&self, unit: u32) -> bool {
-        let loot = self.loot.borrow();
-        loot.drops.get(&unit).is_some_and(|d| d.can_loot && d.kind != CASH) && !loot.rolls.contains(&unit)
+        let drop = self.loot.borrow().drops.get(&unit).copied();
+        drop.is_some_and(|d| {
+            d.count != 0 && d.kind != CASH && !d.explicit_only && !self.spell_forbids(&d, SPELL_NO_INTERACT)
+        })
     }
 
     /// The unit that dropped `unit` (`FUN_14039cff0`), if it is a known drop.
@@ -364,11 +674,10 @@ impl Units {
         self.loot.borrow().drops.get(&unit).map(|d| d.owner)
     }
 
-    /// Whether a drop of `unit` is being rolled for (`FUN_140396750`, PROVISIONAL: read only as "the loot manager
-    /// holds the unit back").
+    /// Whether the drop `unit` is being rolled for or waits for its master looter (`FUN_140396750`).
     pub(crate) fn loot_is_rolled(&self, unit: u32) -> bool {
         let loot = self.loot.borrow();
-        loot.rolls.iter().any(|id| *id == unit || loot.drops.get(id).is_some_and(|d| d.owner == unit))
+        loot.rolls.contains(&unit) || loot.master.contains_key(&unit)
     }
 
     /// The local player's character identity (`unit + 0x1a0`, `+0x1a8`).
@@ -446,29 +755,39 @@ impl Units {
                     ("unitLooter", self.unit_arg(m.source_unit_id)),
                 ];
                 self.fire("LootTakenBy", vec![EventArg::Table(t)]);
-                self.loot.borrow_mut().drops.remove(&unit);
+                {
+                    let mut loot = self.loot.borrow_mut();
+                    loot.drops.remove(&unit);
+                    loot.given.remove(&unit);
+                    loot.leaving.retain(|l| l.1 != unit);
+                    loot.waiting.values_mut().for_each(|ids| ids.retain(|&id| id != unit));
+                }
                 // The handler (`FUN_1403db050`) fires `UnitDestroyed` and then removes the unit, which fires it again.
                 self.unit_destroyed(unit);
                 self.remove(unit);
             }
             other => return self.apply_game_exit(other),
         }
+        log::debug!(target: "loot", "{msg:?}");
         true
     }
 
-    /// The drops `GetMasterLoot` lists, in `loot_id` order: `(loot_id, Item2 id, bIsMaster, the looters' units)`
-    /// for each drop in the master-loot map that is still known and is an `Item2` row the client has
-    /// (`FUN_1406fed70` skips the rest). A looter whose unit the client does not know is left out.
-    pub fn master_loot(&self, has_item: impl Fn(u32) -> bool) -> Vec<(u32, u32, bool, Vec<u32>)> {
+    /// The drops `GetMasterLoot` lists, in `loot_id` order: each in the master-loot map that is still known and is an
+    /// `Item2` row the client has (`FUN_1406fed70` skips the rest).
+    pub fn master_loot(&self, has_item: impl Fn(u32) -> bool) -> Vec<MasterLootRow> {
         let loot = self.loot.borrow();
         loot.master
             .iter()
-            .filter_map(|(&id, looters)| {
-                let d = loot.drops.get(&id)?;
-                (d.kind == STATIC_ITEM && has_item(d.static_id)).then(|| {
-                    let units = looters.iter().filter_map(|&l| self.unit_of_character(l)).collect();
-                    (id, d.static_id, d.is_master, units)
-                })
+            .filter_map(|(&loot_id, looters)| {
+                let d = loot.drops.get(&loot_id).filter(|d| d.kind == STATIC_ITEM && has_item(d.static_id))?;
+                let mut row = MasterLootRow { loot_id, item: d.static_id, is_master: d.is_master, ..Default::default() };
+                for &looter in looters {
+                    match self.unit_of_character(looter) {
+                        Some(unit) => row.looters.push(unit),
+                        None => row.out_of_range.extend(loot.names.get(&looter).cloned()),
+                    }
+                }
+                Some(row)
             })
             .collect()
     }
@@ -553,26 +872,29 @@ pub(crate) fn add_loot_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    // FUN_1406ff970: always a table, `{ { nLootId, itemDrop, bIsMaster, tLooters } }` in `loot_id` order
-    // (FUN_1406fed70 without the time); `tLooters` lists the looters' units in the order the server sent them. A
-    // looter with no unit goes, by name, to `tLootersOutOfRange` when the client's name cache has it (kind 0x21,
-    // FUN_1403f82f0), which is not kept here.
+    // FUN_1406ff970: always a table, `{ { nLootId, itemDrop, bIsMaster, tLooters, tLootersOutOfRange } }` in `loot_id`
+    // order (FUN_1406fed70 without the time); `tLooters` lists the looters' units in the order the server sent them. A
+    // looter with no unit goes, by name, to `tLootersOutOfRange` when the client's name cache has it (FUN_1403f82f0 with
+    // no callback), a table there only is then.
     t.set(
         "GetMasterLoot",
         lua.create_function(|lua, ()| {
             let out = lua.create_table()?;
             let Some(u) = units(lua) else { return Ok(out) };
             let items = crate::item::data(lua);
-            for (id, item, is_master, looters) in u.master_loot(|i| items.items.contains_key(&i)) {
+            for d in u.master_loot(|i| items.items.contains_key(&i)) {
                 let row = lua.create_table()?;
-                row.set("nLootId", id)?;
-                row.set("itemDrop", lua.create_userdata(LuaItem::Data(item))?)?;
-                row.set("bIsMaster", is_master)?;
+                row.set("nLootId", d.loot_id)?;
+                row.set("itemDrop", lua.create_userdata(LuaItem::Data(d.item))?)?;
+                row.set("bIsMaster", d.is_master)?;
                 let units = lua.create_table()?;
-                for unit in looters {
+                for unit in d.looters {
                     units.push(LuaUnit(unit))?;
                 }
                 row.set("tLooters", units)?;
+                if !d.out_of_range.is_empty() {
+                    row.set("tLootersOutOfRange", d.out_of_range)?;
+                }
                 out.push(row)?;
             }
             Ok(out)

@@ -418,6 +418,9 @@ pub struct Units {
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// `world + 0x66e0`: there is loot to vacuum (`loot`).
     pub(crate) can_vacuum: Cell<bool>,
+    /// Whether the host says when a loot's owner bursts, and the tables of the drops' looks (`loot`).
+    pub(crate) loot_waits: Cell<bool>,
+    pub(crate) loot_tables: RefCell<openstar_rules::LootTables>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The customer survey manager (`customer_survey`).
@@ -1085,6 +1088,8 @@ impl Units {
             duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
             pets: RefCell::default(),
             loot: RefCell::default(),
+            loot_waits: Cell::default(),
+            loot_tables: RefCell::default(),
             can_vacuum: Cell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
@@ -1319,7 +1324,9 @@ impl Units {
         self.fire_throttled();
         self.communicator_tick();
         self.update_interaction();
+        self.update_loot_units();
         self.update_vacuum();
+        self.update_walk_over();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.
