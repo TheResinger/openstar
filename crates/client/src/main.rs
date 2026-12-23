@@ -371,8 +371,9 @@ impl App {
             def.loading_screen(),
             def.screen_model_path.as_deref().unwrap_or("-"),
         ));
-        let view_distance = graphics::GraphicsSettings::read(self.lua.cvars()).view_distance;
-        let mut session = play::WorldSession::new(fs, def, position, yaw, offline, view_distance);
+        let graphics = graphics::GraphicsSettings::read(self.lua.cvars());
+        let mut session = play::WorldSession::new(fs, def, position, yaw, offline, graphics.view_distance);
+        session.far_fog_distance = graphics.far_fog_distance;
         session.settings = play::PlaySettings::read(self.lua.cvars());
         session.telegraphs.settings = telegraph::TelegraphSettings::read(self.lua.cvars());
         self.world = Some(session);
@@ -635,6 +636,7 @@ impl App {
                 let settings = graphics::GraphicsSettings::read(self.lua.cvars());
                 if let Some(session) = self.world.as_mut() {
                     session.view_distance = settings.view_distance;
+                    session.far_fog_distance = settings.far_fog_distance;
                 }
                 if let Err(e) = gfx.set_graphics(settings) {
                     log::warn!(target: "cvars", "graphics settings: {e:#}");

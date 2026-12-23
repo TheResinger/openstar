@@ -652,8 +652,8 @@ Drawn so, their brightness matches; as a 2 m disc they washed the swords out.
 
 - The device's depth and other states behind `rec+0x20` and `rec+0x24` (vtable `+0x190`, `+0x198`; §11.9 has the
   likely reading).
-- The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the fog and
-  SH blocks (`FUN_140262d50`, `FUN_140262750`), the target point the velocity kinds 3 and 4 measure to (constant
+- The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the SH
+  block (`FUN_140262d50`; the fog's is in `fog.md` §3), the target point the velocity kinds 3 and 4 measure to (constant
   `[21]`; no model under `Art\FX` has them, Openstar draws them as 1 and 2), lighting mode 2, the `+0x998` curves,
   `+0xD78`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
@@ -1126,8 +1126,8 @@ same moment, so nothing finer is measured. No capture of the client shows a beam
 - The texture sampler repeats, where the client goes by the texture's flags (above), and the depth is always tested
   and never written, whatever `rec+0x20` and `rec+0x24`.
 
-**Not built**: cross-section 3 (no model has it); lighting, the normal and the distortion map (surfaces 1 and 2); fog
-and water; the wind; the snap to the ground; cross-section 4's test of the bone's render state (§11.4). Openstar's
+**Not built**: cross-section 3 (no model has it); lighting, the normal and the distortion map (surfaces 1 and 2);
+water; the wind; the snap to the ground; cross-section 4's test of the bone's render state (§11.4). Openstar's
 particles lack the ones they share.
 
 The chains of a unit-to-unit beam model (`Art\FX\Model\Channels\...`, bones 1 and 3 of 4) have both bones in one place

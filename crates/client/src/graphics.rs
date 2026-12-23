@@ -5,7 +5,11 @@
 //! - `lod.viewDistance` (256..1024, default 640): the client packs the variable's value into its LOD settings
 //!   (`FUN_14043ddb0`, into the renderer's `+0x72f0`, lowered only while virtual memory runs short), and keeps the
 //!   terrain within it loaded. We stream whole tiles out to it ([`crate::world::Streamer`]) and draw the world out
-//!   to it (the far plane, `scene::world_view`).
+//!   to it, where the fog closes it off (`scene::fog`).
+//! - `lod.farFogDistance` (1024..2048, default 1536): how far the shape of the land is drawn past that, in the fog's
+//!   colour alone, from the map's `_Low` tiles (`spec/rules/fog.md` §5).
+//! - `lod.fogMapSize` (32..128, default 64) is the side of the small target the client draws the fog's colours toward
+//!   each direction into. We work them out at each pixel, so it has nothing to change.
 //! - `ppp.gamma` (0.01..2, default 1): the gamma `WorldPS` raises the graded frame to. `FUN_140258cc0` copies the
 //!   variable's value (`DAT_140c40120`) into the first constant of the grade ([`crate::post`]).
 //! - `lod.textureFilter` (0..2, default 2): the Options page's Texture Filtering list sets 0 for Bilinear, 1 for
@@ -25,6 +29,7 @@
 use openstar_lua::{CVar, ConsoleVariables};
 
 pub const VIEW_DISTANCE: &str = "lod.viewDistance";
+pub const FAR_FOG_DISTANCE: &str = "lod.farFogDistance";
 pub const GAMMA: &str = "ppp.gamma";
 pub const TEXTURE_FILTER: &str = "lod.textureFilter";
 pub const TEX_LOD_BIAS: &str = "lod.texLodBias";
@@ -48,6 +53,7 @@ pub struct SamplerSettings {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GraphicsSettings {
     pub view_distance: f32,
+    pub far_fog_distance: f32,
     pub gamma: f32,
     pub sampler: SamplerSettings,
     pub render_scale: f32,
@@ -58,6 +64,7 @@ impl Default for GraphicsSettings {
     fn default() -> Self {
         GraphicsSettings {
             view_distance: crate::world::LOAD_RADIUS,
+            far_fog_distance: crate::world::FAR_RADIUS,
             gamma: 1.0,
             sampler: SamplerSettings { filter: TextureFilter::Anisotropic, lod_bias: 0.0 },
             render_scale: 1.0,
@@ -68,7 +75,7 @@ impl Default for GraphicsSettings {
 impl GraphicsSettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        [VIEW_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, RENDER_TARGET_SCALE]
+        [VIEW_DISTANCE, FAR_FOG_DISTANCE, GAMMA, TEXTURE_FILTER, TEX_LOD_BIAS, RENDER_TARGET_SCALE]
             .iter()
             .any(|n| n.eq_ignore_ascii_case(name))
     }
@@ -88,6 +95,7 @@ impl GraphicsSettings {
         };
         GraphicsSettings {
             view_distance: num(VIEW_DISTANCE, d.view_distance),
+            far_fog_distance: num(FAR_FOG_DISTANCE, d.far_fog_distance),
             gamma: num(GAMMA, d.gamma),
             sampler: SamplerSettings { filter, lod_bias: num(TEX_LOD_BIAS, d.sampler.lod_bias) },
             render_scale: num(RENDER_TARGET_SCALE, d.render_scale),
@@ -106,12 +114,13 @@ mod tests {
         {
             let mut c = cvars.borrow_mut();
             c.set(VIEW_DISTANCE, CVar::Number(920.0));
+            c.set(FAR_FOG_DISTANCE, CVar::Number(2000.0));
             c.set(GAMMA, CVar::Number(1.4));
             c.set(TEXTURE_FILTER, CVar::Number(1.0));
             c.set(RENDER_TARGET_SCALE, CVar::Number(0.5));
         }
         let g = GraphicsSettings::read(&cvars);
-        assert_eq!(g.view_distance, 920.0);
+        assert_eq!((g.view_distance, g.far_fog_distance), (920.0, 2000.0));
         assert!((g.gamma - 1.4).abs() < 1e-6);
         assert_eq!(g.sampler.filter, TextureFilter::Trilinear);
         assert_eq!(g.render_scale, 0.5);

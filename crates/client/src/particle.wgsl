@@ -5,7 +5,7 @@
 // The particle array is read as it is laid out (0x1C bytes, 7 words): position (3 × f32), velocity (4 × f16),
 // remaining and total life (i16 each), size × 255 (i16) and the spawn counter (u16).
 //
-// Not built yet: lighting (rec+0x18), fog, the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3
+// Not built yet: lighting (rec+0x18), the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3
 // and 4 and the velocity kinds 3 and 4 (drawn as 1 and 2).
 
 struct Sample {
@@ -45,6 +45,7 @@ struct Emitter {
     // that length as a multiple of the size.
     fade: vec4<f32>,
     // The particles' acceleration in the world.
+    // w: 1 when the particles are fogged.
     acceleration: vec4<f32>,
 };
 
@@ -56,6 +57,8 @@ struct Params {
     eye: vec4<f32>,
     // Near and far planes.
     depth: vec4<f32>,
+    // `fog.wgsl`.
+    fog: Fog,
     emitters: array<Emitter>,
 };
 
@@ -78,6 +81,8 @@ struct VsOut {
     @location(1) colour: vec4<f32>,
     // Distance in front of the camera.
     @location(2) depth: f32,
+    // The place in the world.
+    @location(3) place: vec3<f32>,
 };
 
 fn low_i16(w: u32) -> f32 {
@@ -225,6 +230,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     out.uv = uv;
     out.colour = vec4<f32>(mix(sa.xyz, sb.xyz, v.angle.w), alpha);
     out.depth = -view.z;
+    // Back out of the view, which is a rotation alone.
+    out.place = params.eye.xyz + (vec4<f32>(view, 0.0) * params.view).xyz;
     return out;
 }
 
@@ -252,6 +259,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         c.a = c.a * saturate((scene - in.depth) / soft);
     }
     let blend = params.emitters[e].pulse.w;
+    if params.emitters[e].acceleration.w > 0.5 {
+        c = vec4<f32>(fog_over(c.rgb, in.place, blend), c.a);
+    }
     if blend > 0.5 && blend < 1.5 {
         // Multiply: what the blend leaves alone where the particle is clear.
         return vec4<f32>(vec3<f32>(1.0) + c.a * (c.rgb - vec3<f32>(1.0)), c.a);

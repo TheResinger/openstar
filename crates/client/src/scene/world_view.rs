@@ -10,15 +10,14 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
+use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 pub(crate) const WORLD_NEAR: f32 = 0.25;
-// The far plane in the world is the view distance (`lod.viewDistance`,
-// `WorldView::view_distance`). **PROVISIONAL**: the client draws `_Low`
-// terrain further, out to `lod.farFogDistance` (1536), and its far plane is
-// not traced.
+// The far plane in the world is past the far land's end (`lod.farFogDistance`, `WorldView::far`). **PROVISIONAL**:
+// the client's own is not traced.
 
 /// Item matrices set 3 holds in the world (terrain tiles, props, sky models).
 /// Items past it are drawn with an identity matrix's lighting.
@@ -30,7 +29,7 @@ const WORLD_POOL_SETS: u32 = 2048;
 const TERRAIN_COLOUR: [u8; 4] = [128, 128, 128, 255];
 
 /// A terrain mesh's vertices as its vertex buffer holds them, built on the streamer's thread ([`terrain_vertices`]).
-pub struct TerrainVertices(Vec<GpuVertex>);
+pub struct TerrainVertices(pub(super) Vec<GpuVertex>);
 
 /// Lay out `terrain`'s vertices for the scene's vertex buffer.
 pub fn terrain_vertices(terrain: &world::TerrainMesh) -> TerrainVertices {
@@ -61,8 +60,20 @@ pub(super) struct WorldView {
     /// Descriptor pools for everything below, with the sets left in the last.
     pools: Vec<vk::DescriptorPool>,
     sets_left: u32,
-    /// `lod.viewDistance`: the far plane, and nothing further is drawn.
+    /// `lod.viewDistance`: nothing further from the point the camera looks at is drawn but the far land.
     pub(super) view_distance: f32,
+    /// `lod.farFogDistance`: where that ends.
+    pub(super) far_distance: f32,
+    /// Where the camera looks at.
+    pub(super) focus: Vec3,
+    /// The land past the view distance, by tile (`scene/fog.rs`).
+    pub(super) far_land: HashMap<TileId, super::fog::FarLand>,
+    /// The sky's fog at the time of day.
+    fog: SkyFog,
+    /// The bands of the sky's dome then.
+    gradient: Gradient,
+    /// `OPENSTAR_NO_FOG`: drawn without it, nor the far land, to compare captures.
+    no_fog: bool,
     terrain: HashMap<TileId, Mesh>,
     /// Each terrain tile's world-space bounding sphere, for culling.
     terrain_bounds: HashMap<TileId, (Vec3, f32)>,
@@ -132,7 +143,7 @@ pub(super) struct WorldView {
     /// Terrain and sky meshes replaced or gone, freed once no frame in flight can still draw them: frames left,
     /// mesh. Counted down by [`WorldView::free_retired_meshes`] each frame, so dropping a tile or changing the sky
     /// never waits for the GPU.
-    retired_meshes: Vec<(usize, Mesh)>,
+    pub(super) retired_meshes: Vec<(usize, Mesh)>,
     /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
     transitions: HashMap<(u16, u16), u16>,
     /// `ModelBonePriority.tbl`, once read.
@@ -461,6 +472,12 @@ impl Scene {
             pools: vec![pool],
             sets_left: WORLD_POOL_SETS - 1,
             view_distance: self.view_distance,
+            far_distance: self.far_distance,
+            focus: camera.eye,
+            far_land: HashMap::new(),
+            fog: SkyFog::default(),
+            gradient: Gradient::default(),
+            no_fog: std::env::var_os("OPENSTAR_NO_FOG").is_some(),
             terrain: HashMap::new(),
             terrain_bounds: HashMap::new(),
             ground: HashMap::new(),
@@ -522,7 +539,8 @@ impl Scene {
         self.outline = None;
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
-        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired) {
+        let far = w.far_land.values_mut().map(|f| &mut f.mesh);
+        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired).chain(far) {
             mesh.destroy(device, allocator);
         }
         for pm in &mut w.meshes {
@@ -1258,6 +1276,7 @@ impl Scene {
         let time = self.world.as_ref().map_or(crate::backdrop::SCENE_TIME_OF_DAY, |w| w.sky_time);
         let loaded = load_sky_meshes(&|p| sky.read(p), &path, time, &upload);
         let dome = build_dome_mesh(device, allocator, &shared);
+        let sky_fog = super::fog::build_sky_fog_mesh(device, allocator, &shared);
         let Some(w) = &mut self.world else { return };
         w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         w.sky_animators.clear();
@@ -1279,13 +1298,23 @@ impl Scene {
                     w.sky_animators.push(animator);
                     w.sky_models.push(Some(model));
                 }
+                // Over all of the sky, as the client's sky pass ends with it (`FUN_1407cbe00`).
+                match sky_fog {
+                    Ok(mesh) => {
+                        w.sky.push(mesh);
+                        w.sky_animators.push(None);
+                        w.sky_models.push(None);
+                    }
+                    Err(e) => log::warn!("world sky fog: {e}"),
+                }
+                (w.fog, w.gradient) = (data.fog(time), data.dome_gradient(time));
                 w.sky_data = Some(data);
                 w.light = light;
                 log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
             }
             Err(e) => {
-                if let Ok(mut d) = dome {
-                    d.destroy(device, allocator);
+                for mut mesh in dome.into_iter().chain(sky_fog) {
+                    mesh.destroy(device, allocator);
                 }
                 log::warn!("world: sky {path}: {e}");
             }
@@ -1303,6 +1332,7 @@ impl Scene {
         w.sky_time = seconds;
         let Some(sky) = &w.sky_data else { return };
         w.light = sky.model_lighting(seconds);
+        (w.fog, w.gradient) = (sky.fog(seconds), sky.dome_gradient(seconds));
         for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
             if let Some(model) = model.and_then(|m| sky.models.get(m)) {
                 (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
@@ -1371,6 +1401,16 @@ impl WorldView {
         self.lighting.lock().unwrap().set
     }
 
+    /// The far plane, which leaves room for the camera behind the point the distances are from.
+    fn far(&self) -> f32 {
+        self.view_distance.max(self.far_distance) + (self.camera.eye - self.focus).length()
+    }
+
+    /// How far from the eye models are drawn: the view distance of the point the camera looks at.
+    fn models_end(&self) -> f32 {
+        self.view_distance + (self.camera.eye - self.focus).length()
+    }
+
     /// This frame's camera, the items in range and the sky, with set 3
     /// written for them (see [`Scene::frame`]).
     ///
@@ -1383,10 +1423,13 @@ impl WorldView {
         slot: usize,
     ) -> Frame<'a> {
         let camera = self.camera;
-        let far = self.view_distance;
+        let (far_plane, far) = (self.far(), self.models_end());
+        let fog = super::fog::FogBlock::new(&self.fog, camera.eye, self.focus, self.view_distance, self.far_distance);
+        let fog = fog.with_sky(&self.gradient);
+        let fog = if self.no_fog { fog.clear() } else { fog };
         self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
-        let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
+        let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far_plane));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The items with a colour added to them, by index.
         let mut added: Vec<(usize, Vec4)> = Vec::new();
@@ -1422,6 +1465,11 @@ impl WorldView {
                 }
             }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
+        }
+        for (&id, land) in &self.far_land {
+            if land.shows(id, self.focus, self.view_distance, &frustum) {
+                items.push((&land.mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
+            }
         }
         // The list `update` made; before the first update after a change, the props themselves.
         let listed = self.placements.is_some();
@@ -1538,11 +1586,13 @@ impl WorldView {
                     ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
                 })
                 .collect();
+            lighting.fog = fog;
             let offset = lighting.write(&self.light, &worlds, &added, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far,
+            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR,
+            far: far_plane, fog,
         }
     }
 
@@ -1631,7 +1681,7 @@ impl WorldView {
         let from_ms = std::mem::replace(&mut self.updated_ms, elapsed_ms);
         // A unit out of view keeps its animation going (its state, and the events its sounds come from) but is not
         // posed: posing every unit the server told of cost about 20 ms a frame in a starting zone.
-        let far = self.view_distance;
+        let far = self.models_end();
         let frustum = Frustum::new(view_projection(&self.camera, self.aspect.get(), WORLD_NEAR, far));
         // The units by the animator that plays them (a figure's or a creature model's): a unit swaps its own state
         // into that animator to be posed, so the units of one animator are posed in turn, and the animators'
@@ -1981,6 +2031,7 @@ impl Scene {
             texture_animators: Vec::new(),
             dome: false,
             terrain: true,
+            far_land: false,
         })
     }
 }

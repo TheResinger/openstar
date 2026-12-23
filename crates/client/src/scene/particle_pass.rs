@@ -14,7 +14,11 @@ use super::ribbon_pass::{fx_pipeline, FxDraw, RibbonBatch, RibbonPass, RibbonRan
 use super::*;
 use crate::particles::{Look, Particle, LOOK_SAMPLES, VARIATIONS};
 
-const PARTICLE_WGSL: &str = include_str!("../particle.wgsl");
+/// The shader, its fog included.
+fn particle_wgsl() -> String {
+    fog::with_fog(include_str!("../particle.wgsl"), "params.fog")
+}
+
 /// Emitters drawn at most in a frame, and particles across them; any past either are left out.
 const MAX_EMITTERS: usize = 256;
 const MAX_PARTICLES: usize = 64 * 1024;
@@ -82,6 +86,7 @@ struct GpuParams {
     projection: Mat4,
     eye: [f32; 4],
     depth: [f32; 4],
+    fog: fog::FogBlock,
 }
 
 /// `particle.wgsl` `Push`.
@@ -128,7 +133,7 @@ impl GpuEmitter {
             pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
             tint,
             fade: [look.near_fade[0], look.near_fade[1], flag(look.length_by_speed), look.length],
-            acceleration: [look.acceleration[0], look.acceleration[1], look.acceleration[2], 0.0],
+            acceleration: [look.acceleration[0], look.acceleration[1], look.acceleration[2], flag(look.fogged)],
         }
     }
 }
@@ -425,6 +430,7 @@ impl Scene {
             projection: Mat4::perspective_rh(camera.fov_for_aspect(aspect), aspect, frame.near, frame.far),
             eye: camera.eye.extend(1.0).to_array(),
             depth: [frame.near, frame.far, 0.0, 0.0],
+            fog: frame.fog,
         };
 
         // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0). The
@@ -566,7 +572,7 @@ pub(super) fn write_image(
 }
 
 fn particle_spirv() -> Result<Vec<u32>> {
-    let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).map_err(|e| anyhow!("particle WGSL parse: {e}"))?;
+    let module = naga::front::wgsl::parse_str(&particle_wgsl()).map_err(|e| anyhow!("particle WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .map_err(|e| anyhow!("particle WGSL validate: {e}"))?;
@@ -622,7 +628,7 @@ mod tests {
     #[test]
     fn the_shader_compiles_to_the_structs_we_write() {
         particle_spirv().unwrap();
-        let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).unwrap();
+        let module = naga::front::wgsl::parse_str(&particle_wgsl()).unwrap();
         let mut layouter = naga::proc::Layouter::default();
         layouter.update(module.to_ctx()).unwrap();
         let size = |name: &str| {

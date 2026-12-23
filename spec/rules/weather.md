@@ -88,4 +88,4 @@ spawn as the simulation reads.
 ## 6. What is not built
 
 Openstar draws group 0 only: no overriding skies and no default sky where a cell names none. The particles feel no wind
-and take no light or fog (`spec/rules/particles.md` §10). The result has not been compared with a capture of the client.
+and take no light (`spec/rules/particles.md` §10). The result has not been compared with a capture of the client.

@@ -8,14 +8,16 @@
 //! client does (`FUN_1407d3ff0`), plus the sun and light-colour tracks that
 //! make the directional term of model lighting, the post-processing
 //! track (bloom and colour grade) and the **particulates**, the particle
-//! models that are its weather (`spec/rules/weather.md`). Fog and clouds are
-//! not read yet.
+//! models that are its weather (`spec/rules/weather.md`). [`fog`] reads the
+//! fog's tracks (`spec/rules/fog.md`). Clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
 //! the real `.sky` files the PreGame scenes and the world use.
 
 use std::convert::TryInto;
+
+pub mod fog;
 
 /// One sampled value from a [`SkyModel`]'s time-of-day track: where the model
 /// sits on the sky dome (a direction) and the colour it is tinted.
@@ -113,7 +115,8 @@ fn lerp_value(a: SkyModelValue, b: SkyModelValue, t: f32) -> SkyModelValue {
 /// A generic time-of-day track of fixed-size float records, sampled with
 /// clamping (before the first key it holds the first value, after the last key
 /// the last value). This is how the light tracks are sampled; only the model
-/// tracks wrap across midnight. **PROVISIONAL**: not traced to the client.
+/// tracks wrap across midnight. Read in the client for the fog's distance track
+/// (`FUN_1407d8b00`), whose siblings sample the others.
 #[derive(Debug, Clone, Default)]
 pub struct FloatTrack {
     /// Key times in seconds-of-day, ascending.
@@ -501,6 +504,8 @@ pub struct Sky {
     /// Whether the sky has a say in the weather (`FUN_1407d5df0`): it lists a particulate, and the first has a string,
     /// even an empty one or `None.m3`. The skies that do not are left out of the particulates' blend.
     pub sets_particulates: bool,
+    /// The fog's tracks ([`Sky::fog`] samples them).
+    pub fog: fog::FogTracks,
 }
 
 /// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
@@ -600,7 +605,8 @@ impl Sky {
         let sun = read_float_track(bytes, HEADER_SIZE, 672, 32)?;
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
         let (particulates, sets_particulates) = read_particulates(bytes)?;
-        Ok(Sky { models, blocks, light_colour, sun, post, particulates, sets_particulates })
+        let fog = fog::FogTracks::read(bytes)?;
+        Ok(Sky { models, blocks, light_colour, sun, post, particulates, sets_particulates, fog })
     }
 }
 

@@ -2,7 +2,7 @@
 // RibbonPS. The CPU lays the strip's vertices (ribbons.rs); here the texture coordinate is stretched, turned and put
 // in its sheet frame, the textures are blended over the life, and the tint and the soft edge applied.
 //
-// Not built yet: lighting and the normal map, the distortion map, fog and water.
+// Not built yet: lighting and the normal map, the distortion map and water.
 
 struct Params {
     // The camera's rotation (view space about the eye) and projection.
@@ -11,6 +11,8 @@ struct Params {
     eye: vec4<f32>,
     // Near and far planes.
     depth: vec4<f32>,
+    // `fog.wgsl`.
+    fog: Fog,
 };
 
 struct Ribbon {
@@ -21,7 +23,7 @@ struct Ribbon {
     sheet: vec4<f32>,
     // The oldest end's U, 1 / the length in U, and whether the texture is stretched over it; the texture blend.
     stretch: vec4<f32>,
-    // The texture blend's range over the remaining life, and its sharpness.
+    // The texture blend's range over the remaining life, and its sharpness; 1 when the ribbon is fogged.
     range: vec4<f32>,
     // The model instance's tint times the intensity.
     tint: vec4<f32>,
@@ -50,6 +52,8 @@ struct VsOut {
     @location(2) left: f32,
     // Distance in front of the camera.
     @location(3) depth: f32,
+    // The place in the world.
+    @location(4) place: vec3<f32>,
 };
 
 @vertex
@@ -72,6 +76,7 @@ fn vs_main(
     out.colour = colour;
     out.left = left;
     out.depth = -view.z;
+    out.place = params.eye.xyz + position;
     return out;
 }
 
@@ -122,6 +127,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         c.a = c.a * saturate((scene - in.depth) / soft);
     }
     let blend = r.row_v.w;
+    if r.range.w > 0.5 {
+        c = vec4<f32>(fog_over(c.rgb, in.place, blend), c.a);
+    }
     if blend > 0.5 && blend < 1.5 {
         // Multiply: what the blend leaves alone where the ribbon is clear.
         return vec4<f32>(vec3<f32>(1.0) + c.a * (c.rgb - vec3<f32>(1.0)), c.a);

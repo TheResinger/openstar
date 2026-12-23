@@ -447,8 +447,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   as the deferred pass (cb0[7..9] by `FUN_140262750`). Normal and SH are
   both in view space (see *View space* below), so `scene.wgsl` evaluates
   it in world space, like `deferred_light`. Not done: cb2[6..7] (instance colour × renderer values, taken as
-  1), the rim term toward cb2[9] (instance values +0x40..+0x50, not traced),
-  fog, and normal maps.
+  1) and the rim term toward cb2[9] (instance values +0x40..+0x50, not traced). The
+  fog is on in the world and neutral in these PreGame scenes; `spec/rules/fog.md` has all of it.
 - We light from block 0 of one sky; the client blends several skies by weight.
   Which block feeds the model SH is **PROVISIONAL** (block 0, not traced in the
   client).
@@ -685,8 +685,9 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - The siblings `FUN_1407ca8e0` (+0xBC0, the model SH × the SH scale) and
     `FUN_1407cb160` (+0xF60, block 2) fill the same constants for other
     draws. The env-cube pass draws one with a flat SH (DC 1.738). The gradient track
-  (block +128: yaw, pitch, then 16 RGBA bands at +16) is not read: both
-  PreGame skies' bands are black and their yaw/pitch 0. Login sky 467's block 1
+  (block +128: pitch, yaw, then 16 RGBA bands at +16) is added to it in the world
+  (`vfs::sky::fog`, `fog.wgsl` `sky_band`; the bands' heights are in `spec/rules/fog.md` §2). Both
+  PreGame skies' bands are black and their pitch and yaw 0. Login sky 467's block 1
   holds three coloured sphere lights; char-select sky 383's is empty, so its
   dome is black.
 - **Sky models.** `Sky_HalonRing_Nebula_002.m3` is cards whose materials
@@ -774,6 +775,20 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   edge (where the real client shows its glow) to beside the planet.
 - The Deradune plasma dome (blend 6, family 6) now modulates the sky (see
   *Layered M3 materials*, blend states).
+
+### Fog
+
+`spec/rules/fog.md` has the client's fog: the passes over the G-buffer's depth (`FogPS`, states 9 and 13), the fog in the
+forward, particle and ribbon shaders, the small fog map they take the colour from, the fog over the sky and the land past
+the view distance. We work it out in the shaders as each pixel is shaded:
+
+- `vfs::sky::fog` reads the sky's fog tracks and the gradients of its two domes.
+- `scene/fog.rs` makes the constants (`FogBlock`), which go in set 3's header after the lighting tables' sizes, and in the
+  particles' and ribbons' parameters. A block of zeros is no fog: the PreGame scenes and the previews.
+- `fog.wgsl` has the functions, put after each of the three shaders by `fog::with_fog`.
+- `scene.wgsl` has two more ways to draw, by `light_dir.w`: 4 the far land, 5 the fog over the sky, a dome drawn last of
+  the sky's meshes.
+- The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
 ### Post chain: bloom and colour grade
 

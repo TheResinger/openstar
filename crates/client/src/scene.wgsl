@@ -115,7 +115,7 @@ struct Material {
     // (s·u, s·v + 1 − s) (the client's DAT_140c79e10 table, applied in ModelVS).
     uv_scale: vec4<f32>,
     // x: the layer-combine family; y: one bit per layer that reads its
-    // textures (see `layered`).
+    // textures (see `layered`), and bit 4 when the forward fog spares it.
     combine: vec4<f32>,
     // Per-layer animated texture transform, rows 2i and 2i + 1 for layer i,
     // applied after the UV-mode scale: u' = dot(r0.xyw, (u, v, 1)), v' the
@@ -148,7 +148,7 @@ struct Material {
 // sh[11] (w: 1 when the lighting tables loaded; sh[10].w: 1 when opaque draws
 // write alpha 1, for a target drawn over something else), the sky dome's SH in
 // sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
-// w, h); then each
+// w, h); the fog (`fog.wgsl`); then each
 // drawn item, indexed by the draw's params.w.
 struct Item {
     // Model-to-world.
@@ -161,6 +161,7 @@ struct Item {
 };
 struct Lighting {
     sh: array<vec4<f32>, 22>,
+    fog: Fog,
     items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -181,12 +182,13 @@ struct Lighting {
 @group(3) @binding(7) var samp_clamp_u: sampler;
 
 // The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
-// direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
+// direction plus its gradient band; `SkyPS`: min 1.5).
 // The dome's SH reaches SkyVS packed by `FUN_140262d50` (`FUN_1407cad20`,
 // sky +0xED0: lighting block 1, verified with Frida), so it carries the same
 // irradiance band weights as the model SH.
 fn sky_dome(d: vec3<f32>) -> vec3<f32> {
-    return min(irradiance_sh(12u, normalize(d)), vec3<f32>(1.5));
+    let n = normalize(d);
+    return min(irradiance_sh(12u, n) + sky_band(n), vec3<f32>(1.5));
 }
 
 // The model SH as the deferred light pass evaluates it: the coefficients
@@ -678,6 +680,22 @@ fn layered(in: VsOut) -> vec4<f32> {
     let fade = clamp(depth * mat.fades.x + mat.fades.y, 0.0, 1.0)
              * clamp(facing * mat.fades.z + mat.fades.w, 0.0, 1.0);
     let mode = i32(mat.info.y + 0.5);
+    if (pc.light_dir.w < 0.5) {
+        let at = (world * vec4<f32>(in.model_pos, 1.0)).xyz;
+        if (mat.combine.z >= 0.0 || (mode == 0 && !fades)) {
+            // In the G-buffer or in the translucent one: `FogPS` goes over its colour and leaves its opacity.
+            // **PROVISIONAL**: so is what is opaque in the forward pass, whose blend state is not read.
+            let fog = fog_solid(at);
+            rgb = mix(rgb, fog.rgb, fog.a);
+        } else if ((u32(mat.combine.y + 0.5) & 16u) == 0u) {
+            // The forward `ModelPS`: toward what the blend leaves alone (cb2[0]), and an alpha blend's opacity goes too.
+            let clear = 1.0 - fog_amount(at);
+            rgb = mix(vec3<f32>(select(select(0.0, 1.0, mode == 5), 0.5, mode == 4)), rgb, clear);
+            if (mode == 1 || fades) {
+                a *= clear;
+            }
+        }
+    }
     if (mode == 1 || fades) {
         return vec4<f32>(rgb * a * fade, a * fade);
     }
@@ -717,6 +735,25 @@ fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 fn shade(in: VsOut) -> vec4<f32> {
+    // The fog over the sky (light_dir.w = 5, `scene/fog.rs` `build_sky_fog_mesh`): the client's `fogSkyPS` pass, the
+    // fog map × the horizon's colour doubled, blended by its density and the sky's share of the fog.
+    if (pc.light_dir.w > 4.5) {
+        if (lighting.fog.eye.w < 0.5) {
+            return vec4<f32>(0.0);
+        }
+        let map = fog_map(normalize(in.model_pos));
+        let a = clamp(map.a * lighting.fog.up.w * lighting.fog.horizon.a, 0.0, 1.0);
+        return vec4<f32>(clamp(map.rgb * lighting.fog.horizon.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * a, a);
+    }
+    // The land past the view distance (light_dir.w = 4): `LandLowPS`, the fog map's colour and nothing else, between the
+    // view distance and `lod.farFogDistance`.
+    if (pc.light_dir.w > 3.5) {
+        let flat = length(in.model_pos.xz - lighting.fog.focus.xy);
+        if (lighting.fog.eye.w < 0.5 || flat < lighting.fog.land.z || flat > lighting.fog.land.w) {
+            discard;
+        }
+        return vec4<f32>(fog_land(fog_map(normalize(in.model_pos - lighting.fog.eye.xyz)).rgb, flat), 1.0);
+    }
     // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
     // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
     // (colour0..3, tiled over world X/Z by mat.uv_scale = 1 / meters per
@@ -741,7 +778,8 @@ fn shade(in: VsOut) -> vec4<f32> {
         let tint = textureSample(mask1, samp, in.uv).rgb * 2.0;
         let albedo = layers * tint * in.colour.rgb;
         let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
-        return vec4<f32>(albedo * (irradiance_sh(0u, n_terrain) + sun), 1.0);
+        let fog = fog_solid(in.model_pos);
+        return vec4<f32>(mix(albedo * (irradiance_sh(0u, n_terrain) + sun), fog.rgb, fog.a), 1.0);
     }
     if (pc.light_dir.w > 1.5) {
         return vec4<f32>(sky_dome(in.model_pos), 1.0);
@@ -778,8 +816,20 @@ fn shade(in: VsOut) -> vec4<f32> {
     glow = clamp(glow, 0.0, 1.0);
     let texel = vec4<f32>(sampled.rgb, a) * pc.tint;
     // The item's added colour, as in `layered`.
-    let lit_rgb = texel.rgb * mix(shade, 1.0, glow) + lighting.items[u32(pc.params.w + 0.5)].added.rgb;
-    let emissive = texel.rgb * (glow * GLOW_BOOST);
+    var lit_rgb = texel.rgb * mix(shade, 1.0, glow) + lighting.items[u32(pc.params.w + 0.5)].added.rgb;
+    var emissive = texel.rgb * (glow * GLOW_BOOST);
+    if (pc.light_dir.w < 0.5) {
+        let at = (lighting.items[u32(pc.params.w + 0.5)].world * vec4<f32>(in.model_pos, 1.0)).xyz;
+        if (abs(pc.glow.z) > 0.5) {
+            let fog = fog_solid(at);
+            lit_rgb = mix(lit_rgb, fog.rgb, fog.a);
+            emissive *= 1.0 - fog.a;
+        } else {
+            let clear = 1.0 - fog_amount(at);
+            lit_rgb *= clear;
+            emissive *= clear;
+        }
+    }
     if (pc.glow.z > 0.5) {
         return vec4<f32>(lit_rgb * texel.a + emissive, texel.a);
     }

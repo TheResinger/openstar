@@ -135,8 +135,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **World detail:**
   - water;
   - terrain normal maps;
-  - low-detail distant terrain and fog;
-  - shadows and ground clutter; wind, light and fog on the weather's particles;
+  - shadows and ground clutter; wind and light on the weather's particles;
   - the sky at the server's time of day (it stays at 06:00);
   - swimming;
   - camera shake and lean.

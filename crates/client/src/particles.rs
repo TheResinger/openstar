@@ -568,6 +568,7 @@ impl EmitterSim {
             soft_distance: effect.soft_distance,
             near_fade: if e.kind == KIND_ENVIRONMENT { NEAR_FADE_ENVIRONMENT } else { NEAR_FADE },
             blend: effect.blend,
+            fogged: effect.fogged,
         })
     }
 
@@ -995,6 +996,8 @@ pub struct Look {
     pub near_fade: [f32; 2],
     /// `rec+0x1C`: 0 alpha, 1 multiply, 2 additive, 3 2× multiply.
     pub blend: u32,
+    /// `rec+0x14`: the fog goes over them.
+    pub fogged: bool,
 }
 
 /// [`Look::near_fade`] (`0x1403170c8`): gone within a unit of the camera.
@@ -1310,6 +1313,7 @@ impl FxModel {
                         blend: effect.blend,
                         tint,
                         soft_distance: if effect.depth_state != 0 { effect.soft_distance } else { 0.0 },
+                        fogged: effect.fogged,
                         textures: ribbon_textures(effect.ribbon.as_ref()?).map(texture),
                     }))),
                 }
