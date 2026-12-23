@@ -1518,7 +1518,7 @@ mod tests {
         let mut e = Entity { state: Some(0x102), moving_to: Vec3::new(0.0, 0.0, -8.0), ..Default::default() };
         let mut step = |state: u32, no_move: bool| {
             (e.state, e.no_move) = (Some(state), no_move);
-            let motion = e.motion(locomotion::PLAYER_LAND_SPEEDS, 0.1);
+            let motion = e.motion(locomotion::PLAYER_LAND_SPEEDS, 0.0, 0.1);
             e.set_motion(motion);
             (e.motion.sequences()[0], e.one_shot, e.stopped)
         };
