@@ -19,6 +19,7 @@
 
 use openstar_wire::TargetUnitChanged;
 
+use crate::activation::{FLAG_CHAIR, NONE};
 use crate::keybinding::*;
 use crate::unit::{ClientRequest, Units};
 
@@ -199,6 +200,10 @@ impl Units {
             return false;
         }
         log::debug!(target: "targeting", "target {target}");
+        // A walk to another unit ends (`FUN_14055b0e0`, at `0x14055b447`).
+        if self.walking_to().is_some_and(|unit| unit != target) {
+            self.end_walk();
+        }
         let old = self.player_target();
         self.set_player_target(target);
         self.push_request(ClientRequest::Target(TargetUnitChanged { target_unit_id: target }));
@@ -230,21 +235,22 @@ impl Units {
     }
 
     /// The unit the world marks with an outline (`world + 0x64e0`, `FUN_1403a2060`, `spec/rules/unit-highlight.md`
-    /// §1): the one under the mouse, else the player's target; 0 for none, and while the mouse is over a window
-    /// (`over_window`; **PROVISIONAL**: the client's test is the UI manager's `+0xb50`, taken to be that).
+    /// §1): the one under the mouse, else the nearby candidate for the Interact key ([`crate::interaction`]), else the
+    /// player's target; 0 for none, and while the mouse is over a window (`over_window`; **PROVISIONAL**: the client's
+    /// test is the UI manager's `+0xb50`, taken to be that).
     ///
-    /// **PROVISIONAL**: the mark needs the flag at `+0x0a` of the unit's activation row (§3), which most rows have, the
-    /// empty one included; there are no activation rows here (module docs), so it is taken as set, and the units with
-    /// `unit + 0x2c & 0x200000` that the empty row leaves out are marked too. The setting that
-    /// turns the outline off (`0x140c450a0`) has no name and is on by default.
+    /// The unit's activation row must have its flag at `+0x0a` (§3): most have, the empty one included, but not the rows
+    /// that only mark a quest's or an event's units. A chair (`unit + 0x2c & 0x200000`) that offers nothing has no
+    /// outline either. The setting that turns the outline off (`0x140c450a0`) has no name and is on by default.
     pub fn marked_unit(&self, over_window: bool) -> u32 {
         if over_window {
             return 0;
         }
-        // The nearby interact candidate (`world + 0x6728`, `spec/rules/interaction.md` §2) goes second here, once
-        // there is one.
-        let candidates = [self.mouse_over(), self.player_target()];
-        candidates.into_iter().find(|&id| id != 0 && self.get(id).is_some()).unwrap_or(0)
+        let candidates = [self.mouse_over(), self.interact_nearby.get(), self.player_target()];
+        let Some(unit) = candidates.into_iter().find(|&id| id != 0 && self.get(id).is_some()) else { return 0 };
+        let row = self.primary_activation(unit);
+        let idle_chair = row.id == NONE && self.creature_activation(unit).flags & FLAG_CHAIR != 0;
+        if row.flag(0x0a) && !idle_chair { unit } else { 0 }
     }
 
     /// The disposition to the player that picks the sequence the selection model plays for a newly marked `unit`

@@ -2305,14 +2305,16 @@ fn activation_tables(
 
     let Some(t) = creature2 else { return out };
     let cols = [
-        "ID", "activationFlags", "localizedTextIdActivateSpellText", "trainerClassIdMask", "tradeSkillIdTrainer",
+        "ID", "activationFlags", "localizedTextIdActivateSpellText", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
-        "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
+        "instancePortalId", "pathMissionIdSoldier", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
-    let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
+    let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
+    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys)) = (
         columns(t, CREATURE2, cols),
+        columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
         numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
         numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
@@ -2321,15 +2323,15 @@ fn activation_tables(
     };
     for r in 0..t.row_count {
         let [
-            id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
-            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
-            greeting, archive_article, harvest, vehicle, affiliation,
+            id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
+            conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
+            archive_article, harvest, vehicle, affiliation,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
+            spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
             prompt,
-            trainer_classes,
             tradeskill_trainer,
             tradeskill_station,
             quest_anim: (quest, objective),
@@ -2338,12 +2340,12 @@ fn activation_tables(
             conversion_group,
             taxi_node,
             experimentation,
+            soldier_mission,
             datacube,
             datacube_volume,
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
-            talks: gossip != 0 || greeting != 0,
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
@@ -3699,7 +3701,7 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
 /// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub
 /// manager's hubs, infrastructures and depots (`DAT_140c65960`, `FUN_1404931c0`; `openstar_lua::settler_hub`).
 fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
-    use openstar_lua::settler_hub::{SettlerHubRow, SettlerInfrastructureRow};
+    use openstar_lua::settler_hub::{SettlerHubRow, SettlerImprovementGroupRow, SettlerInfrastructureRow};
     let path = "ClientData://DB/PathSettlerHub.tbl";
     if let Some(t) = table(fs, path) {
         let cols = [
@@ -3761,9 +3763,18 @@ fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut open
     }
     let path = "ClientData://DB/PathSettlerImprovementGroup.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot"];
-        if let Some([hub, flags, depot]) = columns(&t, path, cols) {
+        let cols = [
+            "ID", "pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot", "localizedTextIdName",
+            "settlerAvenueTypeEnum",
+        ];
+        if let Some([id, hub, flags, depot, name, avenue]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
+                let row = SettlerImprovementGroupRow {
+                    hub: t.u32(r, hub),
+                    name: text(t.u32(r, name)),
+                    avenue: t.u32(r, avenue),
+                };
+                data.settler_groups.insert(t.u32(r, id), row);
                 let depot = t.u32(r, depot);
                 if depot != 0 && t.u32(r, flags) & 1 == 0 {
                     data.settler_depots.entry(depot).or_insert(t.u32(r, hub));

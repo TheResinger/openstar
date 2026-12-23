@@ -235,6 +235,7 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "ChatChannelLib" => Some(|ud: &AnyUserData| ud.is::<crate::chat::LuaChatChannel>()),
         "QuestHub" => Some(|ud: &AnyUserData| ud.is::<crate::quest_log::LuaQuestHub>()),
         "SoldierEvent" => Some(|ud: &AnyUserData| ud.is::<crate::soldier_event::LuaSoldierEvent>()),
+        "SettlerImprovement" => Some(|ud: &AnyUserData| ud.is::<crate::settler_hub::LuaSettlerImprovement>()),
         "CommDialog" => Some(|ud: &AnyUserData| ud.is::<crate::dialog::LuaCommDialog>()),
         "DialogResponse" => Some(|ud: &AnyUserData| ud.is::<crate::dialog::LuaDialogResponse>()),
         "PetCustomization" => Some(|ud: &AnyUserData| ud.is::<crate::collectibles::LuaPetCustomization>()),
@@ -247,7 +248,7 @@ fn class_is(lib: &str) -> Option<Option<ClassCheck>> {
         "Achievement" | "ApolloCursor" | "Contract"
         | "GenericMapNode" | "HexGroups" | "HousingPlot" | "ICComm"
         | "ItemAuction" | "PublicEventObjective" | "Residence"
-        | "ScientistScanBotProfile" | "SettlerImprovement" | "SoldierImprovement" => None,
+        | "ScientistScanBotProfile" | "SoldierImprovement" => None,
         _ => return None,
     })
 }

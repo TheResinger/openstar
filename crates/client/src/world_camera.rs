@@ -242,6 +242,15 @@ impl WorldCamera {
         turned
     }
 
+    /// The figure faces `yaw` on a walk of its own, while the view stays where it is (`FUN_1403a25c0`, with
+    /// `world + 0x70b4` not -1): the offset takes up the turn, and goes as it does on any move.
+    pub fn face(&mut self, yaw: f32) {
+        let turn = wrap(yaw - self.base.y);
+        self.base.y = wrap(yaw);
+        self.offset.y = wrap(self.offset.y - turn);
+        self.eased_offset.y = wrap(self.eased_offset.y - turn);
+    }
+
     /// Make the direction looked in the base one.
     fn fold(&mut self) {
         self.base += self.eased_offset;

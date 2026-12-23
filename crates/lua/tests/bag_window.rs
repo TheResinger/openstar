@@ -268,7 +268,7 @@ fn right_clicks() {
 fn a_right_click_sells_to_the_open_vendor() {
     let s = Setup::new();
     s.add(7, POTION, 1, 0, 5);
-    s.units.insert(9, UnitState { vendor: Some(0), ..UnitState::default() });
+    s.units.insert(9, UnitState { creature_id: 1, vendor: Some(0), ..UnitState::default() });
     s.units.set_player_position([0.0; 3]);
     s.units.set_unit_positions([(9, [0.0, 0.0, -2.0])].into_iter());
     assert!(s.units.act_on(9));

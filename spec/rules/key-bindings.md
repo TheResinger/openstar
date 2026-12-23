@@ -420,6 +420,9 @@ flags into a move `[code]`:
   buttons); back is `FUN_1404dab80`, the strafes `FUN_1404dacf0` / `FUN_1404dad90`. Opposite directions whose weights
   (`+0x78fc` / `+0x7900`, `+0x7904` / `+0x7908`) are equal cancel. During a dash (`world + 0x78d8` or `+0x78ec`)
   these are replaced by the dash's direction.
+- **The client's own walk.** While the character walks to a unit out of reach (`world + 0x70b4` not -1), a move key, autorun
+  or a turn key ends it; else, with `+0x70b8`, forward counts as held, at the weight `+0x710c`, and the figure faces `+0x70e0`
+  ([interaction.md](interaction.md) §3.4). The jump key ends it only while swimming or flying.
 - **The gear and speed.** The move, at most unit length, is scaled by `FUN_1405b45e0(unit, mode, gear)`
   (`spec/rules/locomotion.md` §4.1). `local_450` ("backwards") is whether the move points more than 0.5 against
   the facing. Going forward or sideways, the gear is 3 (walk) when `player.moveSpeed` is 0, or when a bool console

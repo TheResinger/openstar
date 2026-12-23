@@ -76,7 +76,7 @@ The renderer can be checked without anyone looking at the screen:
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
   character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]`
   casts that spell on the player over and over, 6 s apart (its animations, effect models, missiles and telegraphs only); with
-  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
+  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
   `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever

@@ -11,7 +11,8 @@
 //!   also adds the event to the set; `SoldierHoldoutNextWave(event)`;
 //! - 0x067C SoldierHoldoutEnd (`FUN_140612740`) takes it out of the set; `SoldierHoldoutEnd(event, result)`;
 //! - 0x0678 / 0x067A add and remove a tracked `(unit, kind)` pair, 0x0680 sets the build credits, 0x0681 adds a
-//!   built tower (`UpdateSoldierBuild(event)`), 0x067F fires `SoldierHoldoutDeath(event)`.
+//!   built tower (`UpdateSoldierBuild(event)`), 0x0676 opens the build window with the towers already built
+//!   (`InvokeSoldierBuild(unit, event)`), 0x067F fires `SoldierHoldoutDeath(event)`.
 //!
 //! The set decides a holdout mission's state (`FUN_14056b410` type 0, the mission's vtable `+0xd8` at
 //! `0x14056c100`): 3 when it holds the mission's `objectId`, else 2. 0x067B, 0x0679 and 0x067C each refresh the
@@ -28,7 +29,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
 use openstar_wire::{
-    SoldierBuildCredits, SoldierHoldoutDeath, SoldierHoldoutEnd, SoldierHoldoutNextWave, SoldierHoldoutStatus,
+    SoldierBuildCredits, SoldierBuildOpen, SoldierHoldoutDeath, SoldierHoldoutEnd, SoldierHoldoutNextWave, SoldierHoldoutStatus,
     SoldierHoldoutUnitAdd, SoldierHoldoutUnitRemove, SoldierTowerBuilt,
 };
 
@@ -307,6 +308,18 @@ impl Units {
             s.built.insert(u32::from(m.tower_id));
         });
         self.fire("UpdateSoldierBuild", vec![EventArg::SoldierEvent(id)]);
+    }
+
+    /// 0x0676 (`FUN_1403cb7f0`): with the interaction `SoldierBuild` open, a known unit and the event in setup, the
+    /// towers join the built set (which is not emptied first); `InvokeSoldierBuild(unit, event)`.
+    pub(crate) fn soldier_build_open(&self, m: &SoldierBuildOpen) {
+        let id = u32::from(m.event_id);
+        let open = self.interaction().1 == crate::activation::rows::SOLDIER_BUILD;
+        if !open || self.get(m.unit_id).is_none() || !self.in_setup(id) {
+            return;
+        }
+        self.with_status(id, |s| s.built.extend(m.tower_ids.iter().copied()));
+        self.fire("InvokeSoldierBuild", vec![EventArg::Unit(m.unit_id), EventArg::SoldierEvent(id)]);
     }
 
     /// 0x067F (`FUN_140612850`): `SoldierHoldoutDeath(event)` for an event with its row.

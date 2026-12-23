@@ -173,7 +173,8 @@ commands:
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
-                        ...); list what the units nearby offer; end the open interaction
+                        ...), walking there first when it is out of reach; list what the units nearby offer; end the
+                        open interaction
   vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
                         (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
   loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
@@ -598,6 +599,9 @@ impl Session {
             self.units.set_player_position(self.position);
             self.units.set_player_yaw(self.yaw);
             self.units.set_unit_positions(self.positions.iter().map(|(&unit, &at)| (unit, at)));
+            self.units.set_walk_settings(openstar_lua::auto_walk::WalkSettings::read(&self.cvars));
+            // Only the player's own hit radius is known here.
+            self.units.set_hit_radii(self.units.player().map(|p| (p, crate::telegraph::HIT_RADIUS)).into_iter());
             if let Some(zones) = &mut self.zones {
                 self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
             }
@@ -662,7 +666,8 @@ impl Session {
                 }
                 crate::ingame_ui::send_request(&self.net, r);
             }
-            let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
+            let still = self.target.is_none() && self.units.walking_to().is_none();
+            let idle = queue.is_empty() && matches!(block, Block::None) && still;
             if idle && !stdin_open {
                 return self.finish();
             }
@@ -711,7 +716,7 @@ impl Session {
         let done = match block {
             Block::None => true,
             Block::Until(t) => Instant::now() >= *t,
-            Block::Stopped => self.target.is_none(),
+            Block::Stopped => self.target.is_none() && self.units.walking_to().is_none(),
             Block::Where => self.where_done(),
         };
         if done {
@@ -910,8 +915,15 @@ impl Session {
                 s => match parse_unit_id(s) {
                     Some(id) => {
                         let row = self.units.primary_activation(id);
+                        // A click makes it the target first.
+                        self.units.target_unit(id);
                         let done = self.units.act_on(id);
-                        println!("{} {:?}: {}", row.id, row.name, if done { "done" } else { "refused" });
+                        let outcome = match (done, self.units.walking_to()) {
+                            (true, Some(_)) => "out of reach, walking there",
+                            (true, None) => "done",
+                            (false, _) => "refused",
+                        };
+                        println!("{} {:?}: {outcome}", row.id, row.name);
                         self.print_interaction();
                     }
                     None => println!("usage: interact [<id>|list|end]"),
@@ -1514,6 +1526,7 @@ impl Session {
 
     /// One movement tick: walk toward the target and tell the server.
     fn step(&mut self, dt: f32) {
+        self.step_to_unit(dt);
         let Some(target) = self.target else { return };
         if !self.control {
             return; // the server ignores movement until we hold control
@@ -1547,6 +1560,29 @@ impl Session {
                 *p += dd * k;
             }
         }
+        self.send_movement(true);
+    }
+
+    /// The walk to a unit an `interact` found out of reach, straight toward it, up or down as the way goes. A walk of
+    /// our own (`self.target`) ends it, as a move key does.
+    fn step_to_unit(&mut self, dt: f32) {
+        let Some(unit) = self.units.walking_to() else { return };
+        let cc = self.cc_hold();
+        let held = cc.no_move && cc.no_turn;
+        let input = openstar_lua::auto_walk::WalkInput { steered: self.target.is_some(), held, airborne: false };
+        let toward = self.units.walk_step(input);
+        if self.units.walking_to().is_none() {
+            println!("the walk to unit {unit:#x} ended at {}", fmt_pos(self.position));
+            self.print_interaction();
+        }
+        let free = self.control && !cc.no_move;
+        let (Some(yaw), Some(&to), true) = (toward, self.positions.get(&unit), free) else { return };
+        let step = self.speed * dt.min(0.5);
+        let flat = ((to[0] - self.position[0]).powi(2) + (to[2] - self.position[2]).powi(2)).sqrt();
+        let [x, z] = forward(yaw).map(|v| v * step.min(flat));
+        let rise = if flat > 0.0 { (to[1] - self.position[1]) * (step / flat).min(1.0) } else { 0.0 };
+        self.yaw = yaw;
+        self.position = [self.position[0] + x, self.position[1] + rise, self.position[2] + z];
         self.send_movement(true);
     }
 

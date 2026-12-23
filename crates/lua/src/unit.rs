@@ -638,6 +638,13 @@ pub struct Units {
     pub(crate) activations: RefCell<crate::activation::Activations>,
     /// The unit the Interact key acts on (`world + 0x6720`, `crate::interaction`).
     pub(crate) interact_target: Cell<u32>,
+    /// The nearby candidate for it (`world + 0x6728`).
+    pub(crate) interact_nearby: Cell<u32>,
+    /// The walk to a unit out of reach (`world + 0x70b0`, `auto_walk`), `None` for none.
+    pub(crate) auto_walk: Cell<Option<crate::auto_walk::AutoWalk>>,
+    pub(crate) walk_settings: Cell<crate::auto_walk::WalkSettings>,
+    /// The units' hit radii, as the host last said ([`Units::set_hit_radii`]).
+    pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
     /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
     pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
 }
@@ -1197,6 +1204,10 @@ impl Units {
             activation_tables: Default::default(),
             activations: RefCell::default(),
             interact_target: Cell::new(0),
+            interact_nearby: Cell::new(0),
+            auto_walk: Cell::new(None),
+            walk_settings: Cell::default(),
+            hit_radii: RefCell::default(),
             taxi_routes: Vec::new(),
             overhead_anchor: Cell::default(),
         }

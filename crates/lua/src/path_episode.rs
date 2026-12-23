@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{PathEpisodeSnapshot, PathSetCurrentEpisode};
+use openstar_wire::{ExperimentationOpen, PathEpisodeSnapshot, PathSetCurrentEpisode};
 
 use crate::module::ApiModule;
 use crate::unit::{units, Units};
@@ -143,6 +143,8 @@ pub struct PathData {
     /// The manager's depots (`+0x88`): `PathSettlerImprovementGroup.tbl` `creature2IdDepot` to its
     /// `pathSettlerHubId`, for the rows with a depot and without flag 1.
     pub settler_depots: HashMap<u32, u32>,
+    /// `PathSettlerImprovementGroup.tbl` by ID.
+    pub settler_groups: HashMap<u32, crate::settler_hub::SettlerImprovementGroupRow>,
 }
 
 /// A `PathExplorerNode.tbl` row.
@@ -293,6 +295,19 @@ impl Units {
         self.path_episodes.borrow_mut().episodes.insert(id, records);
         if whole {
             self.fire("PlayerPathRefresh", Vec::new());
+        }
+    }
+
+    /// 0x0667 (`FUN_140618ed0`): with the experiment's interaction (`ScientistActivate`) open and the unit's
+    /// experimentation a mission of the player's that is not complete, `InvokeScientistExperimentation(mission)`.
+    /// **PROVISIONAL**: the solution is not kept, as the mission's experimentation methods are not built.
+    pub(crate) fn experimentation_open(&self, m: &ExperimentationOpen) {
+        if self.player().is_none() || self.interaction().1 != crate::activation::rows::SCIENTIST_ACTIVATE {
+            return;
+        }
+        let object = self.creature_activation(m.unit_id).experimentation;
+        if let Some(mission) = self.open_experiment(object) {
+            self.fire("InvokeScientistExperimentation", vec![crate::ui_event::EventArg::PathMission(mission)]);
         }
     }
 
@@ -917,7 +932,7 @@ fn node_info(lua: &Lua, this: &Value, scout: bool) -> mlua::Result<Value> {
 }
 
 /// A method the client registers that is not built here.
-fn not_built(class: &'static str, name: &'static str, addr: u64) -> impl Fn(&Lua, MultiValue) -> mlua::Result<()> {
+pub(crate) fn not_built(class: &'static str, name: &'static str, addr: u64) -> impl Fn(&Lua, MultiValue) -> mlua::Result<()> {
     move |_, _| Err(mlua::Error::runtime(format!("{class}:{name} is not implemented (client FUN_{addr:x})")))
 }
 

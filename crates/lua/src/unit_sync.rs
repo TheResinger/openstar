@@ -181,6 +181,9 @@ impl Units {
             AnyMessage::SoldierHoldoutUnitAdd(m) => self.soldier_holdout_unit_add(m),
             AnyMessage::SoldierHoldoutUnitRemove(m) => self.soldier_holdout_unit_remove(m),
             AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
+            AnyMessage::SoldierBuildOpen(m) => self.soldier_build_open(m),
+            AnyMessage::SettlerDepotOpen(m) => self.settler_depot_open(m),
+            AnyMessage::ExperimentationOpen(m) => self.experimentation_open(m),
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
             AnyMessage::RewardRotationsUpdate(_)
