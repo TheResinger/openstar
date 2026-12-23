@@ -867,8 +867,8 @@ for cross-section 4, the render state of the effect's bone (bone `+0x06` → ins
 angles between the steps of the second point's path (index 1; in cross-section 0 the only one) through the last births
 and the current place: the angle between the newest step and the one before it, and another whose arguments Ghidra
 lost, by the code around it the one before that `[unproven]`. Then `n = ceil(bend × k)`, with `k` = 11.459156 (one
-section per 5°) for cross-section 4 and `DAT_140c79de4` for the rest (its value is not in what was read,
-`[unproven]`). `n` is at most 10, and at most `capacity − ceil(oldest's remaining / interval) − count − 16`. With
+section per 5°) for cross-section 4 and `DAT_140c79de4` for the rest: 3.8197186, one section per 15° (set at
+startup at `0x14093bda0` as `1 / (π × (1/180) × 15)`). `n` is at most 10, and at most `capacity − ceil(oldest's remaining / interval) − count − 16`. With
 `n > 1` the last section born is taken back and `n` are laid from there to the current place, on a Catmull-Rom spline
 (`FUN_1401adf30`) through the last three births and the current place at `t = j / n`. Of the two outer control points
 the farther one is pulled in, so that both outer chords are equally long. A sample is skipped when it is within
@@ -933,7 +933,7 @@ vector is 0 or they are parallel; `half = width × 0.5 × scale × f`; `o` = the
 
 `f` is 1, or with flag `0x2` the sine of the angle between the view and the direction. In mode 0 that is smoothed
 toward the neighbour's by a weight that falls exponentially with the time between them; its rate comes from a table
-(`DAT_140c42250`) that a setting (`*DAT_140c63750`) indexes, with values not read `[unproven]`.
+(`DAT_140c42250`) that a setting (`*DAT_140c63750`) indexes; its first four entries are all 50.0 `[data]`.
 
 **Cross-sections 1 to 4**: one vertex per point `p`: `centre + (p − w − centre) × width × scale`, with
 `w = (last point − first point) × wave` for wave kind 2, else 0. `V = share × +0x3B8`. Cross-section 3's points are
@@ -968,8 +968,9 @@ read:
 **Indices**: a `u16` triangle list, two triangles per quad, `count + 1` segments of `points − 1` quads (`points − 2`
 in cross-section 2, which leaves the gap between its two strips open and would draw nothing with 2 points). The
 quads' diagonal alternates like a chessboard with (segment + column + index of the oldest section), so it stays put as
-sections die. With the alpha blend the segments are sorted by the depth of their centres along the view, far to near
-by its purpose (`FUN_1401c3280`; the comparison `0x14031ce60` was not read `[unproven]`). In the multi-point path the
+sections die. With the alpha blend the segments are sorted by the depth of their centres along the view, the larger
+key first (`FUN_1401c3280` with the comparison `0x14031ce60`, which reads the keys from `DAT_140c79df8` and puts
+the greater one first), so far to near. In the multi-point path the
 head's depth is written to the first entry, not its own, by what looks like a slip in the client.
 
 ### 11.7 The vertex shader (`RibbonVS`)
@@ -1049,13 +1050,15 @@ depth write and `+0x150` the culling (none) `[unproven]`. Textures: t0 `+0x3C4`,
 
 ### 11.10 Not settled
 
-- `DAT_140c79de4` (sections per radian of turn), the flag `0x2` smoothing's table `DAT_140c42250` and the setting that
-  indexes it, and `DAT_140c77870` (the ground probe's offset): values in the binary's data.
+- `DAT_140c77870` (the ground probe's offset): a vector filled at run time, not in the file's data; and which setting
+  `*DAT_140c63750` is.
 - The second turning angle's arguments, the random wave's sine arguments and the curve samplers' age argument: lost in
   the pseudocode; the instructions of `FUN_14031ee60`, `FUN_1403220c0` and `FUN_140323590` would settle them.
-- `0x1408fccb0` (taken as `acos`), the modulus given to `0x1408fde98` (`fmod`), `0x1401adf30` (Catmull-Rom by its
-  arguments), `0x14031ce60` (the sort's order), and vtable `0x140b643c0` slot 9 (`+0x48`, "active"), not read.
-- `FUN_14031e150` clears the birth budget (`+0x178`) and moves the last birth back one interval; its vtable slot, and
-  so when it is called, is not known.
+- The modulus given to `0x1408fde98` (`fmod`). Read since and as taken: `0x1408fccb0` is `acos` (π/2 for a tiny
+  argument), `0x1401adf30` is the Catmull-Rom spline (weights `−t³/2 + t² − t/2`, `3t³/2 − 5t²/2 + 1`,
+  `−3t³/2 + 2t² + t/2`, `t³/2 − t²/2`), and slot 9 (`0x14032f870`) is active when the instance's `+0x5a0` and `+0x5a4`
+  and the object's `+0x178` are all not 0.
+- `0x14031e150` is slot 8 (`+0x40`): it sets `+0x178` to its argument and `+0x540` to the clock (`+0x538`) less the
+  interval (`+0x02`). Who calls it, and so when a ribbon is switched, is not read.
 - The device calls behind vtable `+0x150`, `+0x190` and `+0x198`, and the texture samplers' address mode (ribbons run
   U past 1, so it must repeat for them to show a texture at all).
