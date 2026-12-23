@@ -52,7 +52,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
-use openstar_lua::openstar_rules::locomotion::{self, Motion};
+use openstar_lua::openstar_rules::locomotion::{self, BodyTurn, Motion, Stance, TurnPose};
+use openstar_lua::openstar_rules::unit;
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
 use openstar_protocol::commands::{set_position, set_rotation};
@@ -162,6 +163,8 @@ pub struct UnitPlacement {
     /// The key of the item models a creature holds ([`held_key`]), `None` for none (and for a figure, which holds
     /// its own).
     pub held: Option<String>,
+    /// How its figure shows the turn of its body, which `world` has.
+    pub turn: TurnPose,
 }
 
 
@@ -441,11 +444,16 @@ struct Entity {
     clock: ClockFit,
     track: PositionTrack,
     yaw_target: f32,
-    /// How far the body is turned from the facing toward its move (unit `+0x12c8`, positive to the left).
-    body_turn: f32,
-    /// Whether the unit is ready to fight (`FUN_140482370`), as [`Entities::set_ready`] last said: only then does
-    /// a sideways move strafe.
-    ready: bool,
+    /// How far the body is turned from the facing, toward its move or by the turn it holds standing (unit
+    /// `+0x12c8`), and how its figure shows that.
+    body: BodyTurn,
+    turn: TurnPose,
+    /// The facing of the last frame, which a turn standing is told from (unit `+0xef4`).
+    faced: Option<f32>,
+    /// What [`Entities::set_stance`] last said: only a unit ready to fight strafes sideways.
+    stance: Stance,
+    /// Crowd control keeps the unit from moving (`FUN_14045e630`), as [`Entities::set_held_in_place`] last said.
+    no_move: bool,
     /// The last `SetState` (unit `+0x1070`) and `SetMove` (world, m/s), and the track's own speed for a unit that
     /// sends no state.
     state: Option<u32>,
@@ -617,10 +625,17 @@ impl Entities {
         self.started.elapsed().as_millis() as u32
     }
 
-    /// Say which units are ready to fight, for the strafes of the next [`Entities::tick`].
-    pub fn set_ready(&mut self, ready: impl Fn(u32) -> bool) {
+    /// Say how each unit stands, for the strafes and the turns of the next [`Entities::tick`].
+    pub fn set_stance(&mut self, stance: impl Fn(u32) -> Stance) {
         for (&unit, e) in self.units.iter_mut() {
-            e.ready = ready(unit);
+            e.stance = stance(unit);
+        }
+    }
+
+    /// Say which units crowd control keeps from moving: they stand in the next [`Entities::tick`], whatever their speed.
+    pub fn set_held_in_place(&mut self, held: impl Fn(u32) -> bool) {
+        for (&unit, e) in self.units.iter_mut() {
+            e.no_move = held(unit);
         }
     }
 
@@ -655,7 +670,8 @@ impl Entities {
             let before = e.position;
             e.advance(now, dt.max(0.0));
             let speeds = speeds.and_then(|s| s.get(&e.display_id)).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
-            let motion = e.motion(speeds, dt.max(0.0));
+            let faced = e.yaw - e.faced.replace(e.yaw).unwrap_or(e.yaw);
+            let motion = e.motion(speeds, faced, dt.max(0.0));
             e.set_motion(motion);
             if let (true, Some(b), Some(p)) = (shown, before, e.position) {
                 if b != p {
@@ -977,7 +993,7 @@ impl Entities {
                 };
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat(scale.max(0.001)),
-                    Quat::from_rotation_y(e.yaw + e.body_turn + std::f32::consts::PI),
+                    Quat::from_rotation_y(e.yaw + e.body.offset + std::f32::consts::PI),
                     position,
                 );
                 Some(UnitPlacement {
@@ -989,6 +1005,7 @@ impl Entities {
                     stopped: e.stopped,
                     death: e.death,
                     held,
+                    turn: e.turn,
                 })
             })
             .collect()
@@ -1178,8 +1195,8 @@ impl Entity {
     }
 
     /// What the unit's legs are doing (`spec/rules/locomotion.md` §4–5), at land speeds `(walk, run)`, turning its
-    /// body toward the move over the `dt` seconds since the last frame.
-    fn motion(&mut self, (walk, run): (f32, f32), dt: f32) -> Motion {
+    /// body toward the move over the `dt` seconds since the last frame, in which its facing turned by `faced`.
+    fn motion(&mut self, (walk, run): (f32, f32), faced: f32, dt: f32) -> Motion {
         let (state, moving_to) = match self.state {
             Some(state) if self.move_default => (state, self.track_velocity),
             Some(state) => (state, self.moving_to),
@@ -1195,13 +1212,30 @@ impl Entity {
         };
         let (right, ahead) = frame(self.yaw_target);
         // `FUN_1405b5070`: the body turns toward the move unless it strafes, which only a unit ready to fight
-        // does; standing, it turns back. Every figure drawn is taken to have both strafes (`+0x12e8`).
+        // does; standing, it holds its turn or, without shuffles, turns back. Every figure drawn is taken to have
+        // both strafes (`+0x12e8`).
         let moving = state & 0x2 != 0;
-        let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, self.ready) } else { (0.0, None) };
-        self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
+        let ready = self.stance.ready;
+        let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, ready) } else { (0.0, None) };
+        let twists = moving && ready && self.stance.strafe_poses;
+        let diagonal = if twists { locomotion::diagonal_twist(right, ahead) } else { 0.0 };
         // The gear comes from the move in the body's frame, so a diagonal runs forward.
         let (right, ahead) = frame(self.yaw_target + turn);
-        Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe)
+        let motion = Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe);
+        // `FUN_14046cdc0`: a jump and a fall are told first, then crowd control puts the legs to idle (0x27).
+        let motion = if self.no_move && !motion.airborne() { Motion::Idle } else { motion };
+        let held = if moving {
+            self.body.moves(&self.stance);
+            false
+        } else {
+            let idle = motion == Motion::Idle && self.death.is_none();
+            self.body.stand(faced, dt, idle, self.mode == 0, &self.stance)
+        };
+        if !held {
+            self.body.offset = ease_angle(self.body.offset, turn, dt, BODY_TURN_RATE);
+        }
+        self.turn = TurnPose::of(&self.body, diagonal, state, self.kind == unit::kind::PLAYER);
+        motion
     }
 
     /// Move on to `next`, noting the one-shot the change plays for this frame.
@@ -1212,6 +1246,10 @@ impl Entity {
             let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
             self.motion = next;
+            // Crowd control goes to idle at once, past the landing and the stop (states 0x18.., 0x28).
+            if self.no_move && next == Motion::Idle {
+                (self.one_shot, self.stopped) = (None, false);
+            }
         }
     }
 
@@ -1468,11 +1506,55 @@ mod tests {
         assert_eq!(send(&mut e, 0x102, ahead * -3.0, None), [154, 153]);
         // Sideways, sheathed: no strafe, the body turns and it runs. Ready to fight, it strafes.
         assert_eq!(send(&mut e, 0x102, right * -8.0, None), [152]);
-        e.set_ready(|_| true);
+        e.set_stance(|_| Stance { ready: true, ..Default::default() });
         assert_eq!(send(&mut e, 0x102, right * -8.0, None), [7544, 152]);
         assert_eq!(send(&mut e, 0x146, ahead * 8.0, Some((166, false))), [167, 150]);
         assert_eq!(send(&mut e, 0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
         assert_eq!(send(&mut e, 0x101, Vec3::ZERO, Some((159, false))), [150]);
+    }
+
+    #[test]
+    fn a_unit_held_by_crowd_control_stands_whatever_its_speed() {
+        let mut e = Entity { state: Some(0x102), moving_to: Vec3::new(0.0, 0.0, -8.0), ..Default::default() };
+        let mut step = |state: u32, no_move: bool| {
+            (e.state, e.no_move) = (Some(state), no_move);
+            let motion = e.motion(locomotion::PLAYER_LAND_SPEEDS, 0.0, 0.1);
+            e.set_motion(motion);
+            (e.motion.sequences()[0], e.one_shot, e.stopped)
+        };
+        assert_eq!(step(0x102, false), (152, Some((1589, false)), false));
+        assert_eq!(step(0x102, true), (150, None, false));
+        // In the air it keeps the jump, and comes down with no landing.
+        assert_eq!(step(0x142, true).0, 167);
+        assert_eq!(step(0x102, true), (150, None, false));
+        assert_eq!(step(0x102, false).0, 152);
+    }
+
+    #[test]
+    fn a_standing_units_body_stays_as_its_facing_turns() {
+        use openstar_protocol::wire::CommandVector;
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 21312, [0.0; 3]));
+        e.set_stance(|_| Stance { shuffles: Some([0.5; 2]), ..Default::default() });
+        let now = e.now_ms();
+        e.tick_at(now);
+        let before = e.placements()[0].world;
+        // Told to face 0.8 rad further left, it turns there; its body does not, and its chest looks left.
+        let body = EntityCommandBody::SetRotation(CommandVector { x: e.units[&7].yaw + 0.8, blend: true, ..Default::default() });
+        let commands = vec![EntityCommand { body }];
+        e.on_net_event(&NetEvent::EntityCommand(UnitCommands { unit_id: 7, commands, ..Default::default() }));
+        for i in 1..=100 {
+            e.tick_at(now + i * 16);
+        }
+        let p = &e.placements()[0];
+        assert!(p.world.abs_diff_eq(before, 1e-3) && (p.turn.twist + 0.8).abs() < 1e-2, "{:?}", p.turn);
+        // One whose model has no shuffles turns whole.
+        e.set_stance(|_| Stance::default());
+        for i in 101..=200 {
+            e.tick_at(now + i * 16);
+        }
+        let p = &e.placements()[0];
+        assert!(!p.world.abs_diff_eq(before, 0.1) && p.turn.twist.abs() < 1e-3, "{:?}", p.turn);
     }
 
     #[test]

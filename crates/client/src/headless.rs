@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
-use openstar_lua::openstar_rules::CombatUnit;
+use openstar_lua::openstar_rules::{CcHold, CombatUnit};
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
@@ -321,6 +321,8 @@ struct Session {
     net: NetHandle,
     /// The console variables (the action bar reads `spell.holdToContinueCasting`).
     cvars: openstar_lua::ConsoleVariables,
+    /// The `player.moveSpeed` the server was last told (0x063B), `None` before the first 0x00F1.
+    move_speed_sent: Option<u32>,
     /// Our unit (ServerPlayerChanged).
     unit: Option<u32>,
     /// The units the server has registered, kept from its unit messages.
@@ -391,6 +393,7 @@ impl Session {
             positions: HashMap::new(),
             cast_target: 0,
             cvars: openstar_lua::new_console_variables(),
+            move_speed_sent: None,
             combat_log: CombatLog::Mine,
             control: false,
             world_id: 0,
@@ -483,7 +486,9 @@ impl Session {
                 self.units.world_settings(&s);
                 // `FUN_1403b67e0`: every 0x00F1 is answered with `player.moveSpeed` (0x063B), which the server's
                 // out-of-combat sprint hangs on.
-                self.net.send(&crate::play::move_speed_option(crate::play::move_speed_cvar(&self.cvars)));
+                let speed = crate::play::move_speed_cvar(&self.cvars);
+                self.net.send(&crate::play::move_speed_option(speed));
+                self.move_speed_sent = Some(speed);
                 if s.movement_send_interval_ms > 0 {
                     self.interval = Duration::from_millis(s.movement_send_interval_ms.into());
                 }
@@ -610,6 +615,7 @@ impl Session {
                     None => {}
                 }
             }
+            self.tell_move_speed();
             self.print_combat();
             // The Apollo events the messages raised (`CombatLog*`, `DamageOrHealingDone`, buffs, ...); without
             // addons they are dropped.
@@ -790,14 +796,12 @@ impl Session {
             }
             "turn" => {
                 if want(1, "turn <degrees>").is_some() {
-                    self.yaw = wrap_angle(self.yaw + nums[0].to_radians());
-                    self.send_movement(false);
+                    self.turn_to(self.yaw + nums[0].to_radians());
                 }
             }
             "face" => {
                 if want(1, "face <degrees>").is_some() {
-                    self.yaw = wrap_angle(nums[0].to_radians());
-                    self.send_movement(false);
+                    self.turn_to(nums[0].to_radians());
                 }
             }
             "stop" => {
@@ -1032,6 +1036,18 @@ impl Session {
             _ => println!("unknown command `{cmd}`; type `help`"),
         }
         Ok(None)
+    }
+
+    /// `FUN_1404dafb0`: a `player.moveSpeed` that changed in the world goes to the server (0x063B) and fires
+    /// `PlayerMovementSpeedUpdate`.
+    fn tell_move_speed(&mut self) {
+        let Some(sent) = self.move_speed_sent else { return };
+        let speed = crate::play::move_speed_cvar(&self.cvars);
+        if speed != sent {
+            self.net.send(&crate::play::move_speed_option(speed));
+            self.units.move_speed_changed(speed);
+            self.move_speed_sent = Some(speed);
+        }
     }
 
     /// Prints the combat events since the last call that [`CombatLog`] selects.
@@ -1458,11 +1474,36 @@ impl Session {
         None
     }
 
+    /// What crowd control keeps our unit from.
+    fn cc_hold(&self) -> CcHold {
+        self.unit.map(|u| self.units.cc_hold(u)).unwrap_or_default()
+    }
+
+    /// Turn to `yaw` and tell the server, unless crowd control holds the facing.
+    fn turn_to(&mut self, yaw: f32) {
+        if self.cc_hold().no_turn {
+            println!("crowd control keeps us from turning");
+            return;
+        }
+        self.yaw = wrap_angle(yaw);
+        self.send_movement(false);
+    }
+
     /// One movement tick: walk toward the target and tell the server.
     fn step(&mut self, dt: f32) {
         let Some(target) = self.target else { return };
         if !self.control {
             return; // the server ignores movement until we hold control
+        }
+        // Crowd control stops the walk (`spec/rules/spell-effects.md` §5.4). Our own choice: it is dropped, not
+        // taken up again, so `waitmove` does not wait for it.
+        if self.cc_hold().no_move {
+            println!("crowd control stopped our walk at {}", fmt_pos(self.position));
+            self.target = None;
+            if self.verify.take().is_some() {
+                self.fail("verify: crowd control stopped the walk".into());
+            }
+            return;
         }
         let d = [
             target[0] - self.position[0],

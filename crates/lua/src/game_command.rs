@@ -12,12 +12,12 @@
 //!   `+0x114` when there is a player) exists, as a `Game.Spell` of `+0x114` (`FUN_1403d3470`);
 //! - `strIcon` (vtable `+0xb0`, [`command_icon`]).
 //!
-//! Sprint's spell (`+0x114`, `FUN_1403982a0(world, 1)`) is `GameFormula` 415's `dataint` at a state: 3 while the
-//! player rides a unit of kind 7, else 0. Its icon is the spell's (`Spell4Base.icon`), "" without one
+//! Sprint's spell (`+0x114`, `FUN_1403982a0(world, 1)`) is `GameFormula` 415's `dataint` at the player's mount state
+//! ([`Units::sprint_state_index`]). Its icon is the spell's (`Spell4Base.icon`), "" without one
 //! (`FUN_14077e8b0`). The gadget's icon is the icon of the item in equipped slot 11 (`FUN_14077e270`), else
 //! `Icon_ItemMisc_gadget_0001`.
 //!
-//! **PROVISIONAL / not modelled:** Sprint's states 1 (`FUN_14047be40`) and 2 (`FUN_14039e1a0`); the gadget's item
+//! **PROVISIONAL / not modelled:** the gadget's item
 //! and spell (`FUN_1405c7ad0`), the default attack's spell (`FUN_140397740`, `FUN_1405c7620`) and the class innate's
 //! (`world + 0x6d90`, `FUN_1405c7620`), so those three have neither `itemAbility` nor `splAbility`. The client
 //! builds the objects once (`FUN_1405b3270`); here they are read when asked.
@@ -55,8 +55,6 @@ const SPRINT: u32 = 5;
 const PATH_ACTION: u32 = 10;
 const SCANBOT: u32 = 11;
 
-/// Sprint's spells by state (`FUN_1403982a0` with `param_2 = 1`).
-const SPRINT_FORMULA: u32 = 415;
 /// Equipped slot 11, the gadget (`FUN_14077e270`, inventory key `{0, 0xb}`).
 const GADGET_SLOT: u32 = 11;
 const PATH_SCIENTIST: u32 = 2;
@@ -91,13 +89,7 @@ pub fn command_name(u: &Units, id: u32) -> String {
 
 /// Sprint's spell (`FUN_1403982a0(world, 1)`).
 fn sprint_spell(u: &Units) -> u32 {
-    let riding_kind_7 = u
-        .player()
-        .and_then(|p| u.get(p).map(|s| s.riding.0))
-        .and_then(|v| u.get(v).map(|s| s.kind == 7))
-        .unwrap_or(false);
-    let state = if riding_kind_7 { 3 } else { 0 };
-    u.formulas().int(SPRINT_FORMULA, state, 0)
+    u.formulas().int(crate::cast::SPRINT_FORMULA, u.sprint_state_index(), 0)
 }
 
 /// The object's `+0x114`: Sprint's spell, 0 for the others modelled.

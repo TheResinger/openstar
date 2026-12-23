@@ -376,8 +376,8 @@ Known gaps:
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
   *Sky lighting* below). The legacy path, which draws the characters, still
   uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
-  CC_LIT light rigs, whose M3 lights are not decoded. Layer normal maps do not
-  bend the lighting normal yet.
+  CC_LIT light rigs, whose M3 lights are not decoded. The layers' normal maps
+  bend the lighting normal in every combine family.
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
   `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
@@ -474,6 +474,16 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - o1.z: layer 0's shader channel (cb1[16]), the mix between the two ids.
   - o1.w: `saturate(gloss channel (cb1[8]) · cb2[1].w)`.
   - o2: octahedral view-space normal, with o2.z = a vertex term.
+  - The colour buffer is 8-bit (see *Deferred translucency*), so the diffuse
+    and emissive together are cut at 1, and the light pass splits them again
+    by the share: `stored = sat(diffuse + emissive)`, emissive `stored · o0.w`,
+    albedo the rest (its cb0[3] = (1, 0), a static block written at
+    0x1401a3505). `scene.wgsl` does both.
+  - The normal, by combine family (keys 0x2400 + 0xD80 + family · 0x80 + bits;
+    0x5A00 and 0x9000 in the same way): layer 0's map in 0, 1, 3, 4 and 5; layer
+    0's and 1's mixed by the family's weight in 2; the height weights' mix in 6
+    and 7; 7's with layer 3 laid over it in 8. The stored alpha and green are
+    mixed, then decoded.
 - **Lighting ids.** `FUN_1403283c0` fills cb1[28].xy from the runtime
   material's bytes +0x58/+0x59. Each passes through a renderer table
   (+0x8d0 rows, +0x8d4 columns, +0x8d8 data, column = item +0x50) when in

@@ -61,9 +61,10 @@ use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
-use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
+use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
+use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -293,6 +294,15 @@ fn ready(units: Option<&openstar_lua::Units>, unit: u32, held: bool) -> bool {
     units.and_then(|u| u.get(unit).map(|u| u.in_combat || (held && u.kind == PLAYER))).unwrap_or(false)
 }
 
+/// How `unit` stands, of what the scene says of its figure ([`Scene::unit_stance`]).
+fn stance(units: Option<&openstar_lua::Units>, unit: u32, ready: bool, figure: Stance) -> Stance {
+    let casting = units.is_some_and(|u| {
+        let casting_id = u.get(unit).map_or(0, |unit| unit.casting_id);
+        casting_id != 0 && u.cast(casting_id).is_some()
+    });
+    Stance { ready, casting, ..figure }
+}
+
 /// What decides whether `unit`'s weapon, of `class`, is drawn ([`crate::scene::WeaponUse`]). `offline` is whether it
 /// fights in a world with no server, where units stand with their weapons sheathed, as if registered so (0x0262 stat
 /// 15).
@@ -442,6 +452,8 @@ pub struct WorldSession {
     move_target: Vec3,
     move_input: bool,
     air_time: f32,
+    /// A move key or autorun is down, whether or not crowd control lets it move the figure.
+    move_keys: bool,
 
     unit: Option<u32>,
     control: bool,
@@ -463,11 +475,14 @@ pub struct WorldSession {
     /// Whether the figure has strafe sequences (learned on the first
     /// strafe); without them it turns and runs sideways.
     can_strafe: Option<bool>,
-    /// How far the figure's body is turned from its facing toward its move (unit `+0x12c8`, positive to the left).
-    /// Only drawn: the facing the server gets is `yaw`.
-    body_turn: f32,
-    /// Whether the figure was ready to fight on the last frame (`FUN_140482370`): only then does it strafe.
-    ready: bool,
+    /// How far the figure's body is turned from its facing, toward its move or by the turn it holds standing (unit
+    /// `+0x12c8`), and how the figure shows that. Only drawn: the facing the server gets is `yaw`.
+    body_turn: BodyTurn,
+    turn_pose: TurnPose,
+    /// How the figure stood on the last frame: only one ready to fight (`FUN_140482370`) strafes.
+    stance: Stance,
+    /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
+    turn_once: Option<f32>,
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
@@ -585,9 +600,13 @@ fn terrain_normal(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Vec3 {
 struct FxStage<'a> {
     stage: &'a WorldStage<'a>,
     scene: &'a crate::scene::Scene,
+    view: crate::scene::View,
 }
 
 impl crate::spell_fx::FxUnits for FxStage<'_> {
+    fn view(&self) -> Option<crate::scene::View> {
+        Some(self.view)
+    }
     fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<glam::Mat4> {
         self.scene.unit_attachment(unit, self.stage.player, id, item)
     }
@@ -747,6 +766,7 @@ impl WorldSession {
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
+            move_keys: false,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
@@ -760,8 +780,10 @@ impl WorldSession {
             transitions: sequence_transitions(&fs_for_tables),
             stand_blend_ms: stand_blend_ms(&fs_for_tables),
             can_strafe: None,
-            body_turn: 0.0,
-            ready: false,
+            body_turn: BodyTurn::default(),
+            turn_pose: TurnPose::default(),
+            turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
+            stance: Stance::default(),
             speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
@@ -1127,11 +1149,12 @@ impl WorldSession {
                 self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
             }
         }
-        // The sprint key, each frame (`FUN_140398360`): wanted while moving with SprintModifier down.
+        // The sprint key, each frame (`FUN_140398360`): wanted while a move key is down with SprintModifier, held by
+        // crowd control or not.
         if let Some(net) = net {
             let key = input.as_ref().is_some_and(|i| i.is_action_down(openstar_lua::input_dispatch::ACTION_SPRINT_MODIFIER));
             let in_combat = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.in_combat));
-            let wanted = self.control && self.move_input && key;
+            let wanted = self.control && self.move_keys && key;
             match sprint_step(self.sprinting, wanted, in_combat.unwrap_or(false), self.settings.move_speed) {
                 Some(on) => {
                     net.send(&openstar_protocol::wire::Sprint { sprinting: on });
@@ -1140,9 +1163,11 @@ impl WorldSession {
                 None => {}
             }
         }
+        // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
+        let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
-            (false, Some(input)) => self.walk(dt, input),
+            (false, Some(input)) => self.walk(dt, input, cc),
             _ => Motion::Stand,
         };
         drop(walk_span);
@@ -1154,7 +1179,8 @@ impl WorldSession {
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
-            scene.set_world_player(self.position, self.yaw + self.body_turn);
+            scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
+            scene.set_world_player_turn(&self.turn_pose);
             scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
@@ -1167,7 +1193,11 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
-                self.entities.set_ready(|unit| fighting || ready(units, unit, scene.unit_ready(unit, player)));
+                self.entities.set_stance(|unit| {
+                    let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
+                    stance(units, unit, ready, scene.unit_stance(unit, player))
+                });
+                self.entities.set_held_in_place(|unit| units.is_some_and(|u| u.cc_hold(unit).no_move));
                 self.entities.set_player_position(self.position);
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
@@ -1191,6 +1221,7 @@ impl WorldSession {
                         death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
+                        turn: p.turn,
                         added: self.highlights.other(p.unit),
                     }
                 });
@@ -1210,7 +1241,9 @@ impl WorldSession {
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
-            self.ready = legs.ready;
+            self.stance = player.map_or(Stance { ready: legs.ready, ..Stance::default() }, |p| {
+                stance(units, p, legs.ready, scene.unit_stance(p, player))
+            });
             let chain = legs.chain(self.motion.sequence());
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
@@ -1220,6 +1253,8 @@ impl WorldSession {
             // condition not traced) are not used: we have no sprint and do
             // not know when it stops.
             let lead_in = match (was, self.motion) {
+                // Crowd control goes to standing at once (`FUN_14046cdc0`, state 0x27).
+                _ if cc.no_move => None,
                 (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
                 (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
                 (Motion::Jump, Motion::Stand) => Some(SEQ_JUMP_LAND),
@@ -1234,7 +1269,9 @@ impl WorldSession {
             };
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand).then_some(self.stand_blend_ms).flatten();
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move)
+                .then_some(self.stand_blend_ms)
+                .flatten();
             let death = self.entities.player_death();
             if death.is_none() {
                 let class = locomotion_class(self.motion.sequence());
@@ -1294,22 +1331,23 @@ impl WorldSession {
             let missiles = self.casts.take_missiles();
             self.missiles.apply(missiles, |e, seed| scene.event_delay_ms(e, seed, player));
             if !self.loading {
-                let fx_stage = FxStage { stage: &stage, scene };
+                let CameraPose { eye, up, .. } = self.camera();
+                let view = crate::scene::View { eye, up };
+                let fx_stage = FxStage { stage: &stage, scene, view };
                 let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
                 let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
                 particles.extend(flying);
                 meshes.extend(flying_meshes);
                 if let Some((fx, height)) = self.fx.as_mut() {
                     let at = self.position + Vec3::Y * *height;
-                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at), view);
                     particles.extend(fx.draws());
                     meshes.extend(fx.mesh_draw());
                 }
                 let here = area::tile_at(self.position.x, self.position.z);
                 let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
                 let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
-                let eye = self.camera().eye;
-                let (falling, sky_meshes) = self.weather.tick(dt, eye, &skies.unwrap_or_default());
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies.unwrap_or_default());
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
@@ -1563,7 +1601,10 @@ impl WorldSession {
     /// from the ground and once more in the air (`FUN_1403a25c0`).
     /// MouseTurn and MouseLook held together move forward (`FUN_1404daac0`).
     /// **PROVISIONAL**: the held-key timers of §6.6 are not modelled.
-    fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
+    ///
+    /// `cc` is the crowd control on the figure: it stops the move, the jump and the turn, while the keys and autorun
+    /// stay as they are and take over again when it ends. **PROVISIONAL**: that the camera still turns meanwhile.
+    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
         if dead {
@@ -1576,15 +1617,25 @@ impl WorldSession {
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
         let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
+        self.move_keys = ahead != 0 || side != 0;
+        let (ahead, side) = cc.direction(ahead, side);
+        let moving = ahead != 0 || side != 0;
+        // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
+        self.jump &= !cc.no_move;
         let steer = Steer {
             turning: mouse_turn != 0,
             // The dead only look around (PROVISIONAL).
             looking: mouse_look != 0 || (dead && self.dragging),
             keys: if mouse_turn != 0 { 0.0 } else { (left - right) as f32 },
-            moving: ahead != 0 || side != 0,
+            moving,
         };
-        if self.camera.steer(dt, steer, &self.settings.camera) {
+        let faced = self.yaw;
+        let turned = self.camera.steer(dt, steer, &self.settings.camera);
+        if cc.faces_camera(moving, turned) {
             self.yaw = self.camera.facing();
+        }
+        if self.stance.shuffles.is_some() {
+            self.yaw += self.turn_once.take().unwrap_or(0.0);
         }
         let (sy, cy) = self.camera.facing().sin_cos();
         let forward = Vec3::new(-sy, 0.0, -cy);
@@ -1632,6 +1683,12 @@ impl WorldSession {
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
             self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
+        }
+        // Held in place it stops dead, a jump ends and only the fall goes on (`FUN_1403a25c0`, `0x1403a5650` on).
+        if cc.no_move {
+            self.velocity = Vec3::ZERO;
+            self.slide = self.slide.map(|v| Vec3::Y * v.y);
+            (self.jumping, self.double_jumped) = (false, false);
         }
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
@@ -1684,15 +1741,25 @@ impl WorldSession {
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
-        let moving = ahead != 0 || side != 0;
         self.move_target = target;
         self.move_input = moving;
-        // The body turns toward the move, eased, while the facing stays (`FUN_1405b5070`, unit `+0x12c8`).
-        let (turn, motion) = ground_motion(ahead, side, walking, self.ready && self.can_strafe != Some(false));
-        self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
-        if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
-            return Motion::Jump;
+        // The body turns toward the move, eased, while the facing stays, and standing it stays while the facing turns
+        // (`FUN_1405b5070`, unit `+0x12c8`).
+        let strafes = self.stance.ready && self.can_strafe != Some(false);
+        let (turn, motion) = ground_motion(ahead, side, walking, strafes);
+        let motion = if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) { Motion::Jump } else { motion };
+        let held = if moving {
+            self.body_turn.moves(&self.stance);
+            false
+        } else {
+            self.body_turn.stand(self.yaw - faced, dt, motion == Motion::Stand && !dead, true, &self.stance)
+        };
+        if !held {
+            self.body_turn.offset = ease_angle(self.body_turn.offset, turn, dt, BODY_TURN_RATE);
         }
+        let twists = moving && strafes && self.stance.strafe_poses;
+        let diagonal = if twists { locomotion::diagonal_twist(side as f32, ahead as f32) } else { 0.0 };
+        self.turn_pose = TurnPose::of(&self.body_turn, diagonal, if moving { 0x2 } else { 0 }, true);
         motion
     }
 

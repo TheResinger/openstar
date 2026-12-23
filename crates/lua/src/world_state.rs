@@ -437,6 +437,7 @@ impl Units {
 
     /// `player.moveSpeed` changed in the world (`FUN_1404dafb0`): `PlayerMovementSpeedUpdate(eMoveSpeed)`.
     pub fn move_speed_changed(&self, speed: u32) {
+        self.move_speed_setting.set(speed);
         self.fire("PlayerMovementSpeedUpdate", vec![EventArg::Int(speed.into())]);
     }
 

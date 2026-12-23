@@ -4,15 +4,20 @@ status: derived
 date: 2026-11-19
 client_functions:
   - FUN_140200220
+  - FUN_140398360
+  - FUN_14039daf0
   - FUN_14039eff0
   - FUN_14039f600
   - FUN_14039fb30
   - FUN_14039fff0
   - FUN_1403a0670
   - FUN_1403a25c0
+  - FUN_1403a6590
   - FUN_1403a8080
+  - FUN_1403add00
   - FUN_1403c3190
   - FUN_1403c7ac0
+  - FUN_1403d3a60
   - FUN_1403d90d0
   - FUN_1403d9a60
   - FUN_1403da0b0
@@ -28,6 +33,10 @@ client_functions:
   - FUN_14045d890
   - FUN_14045d9c0
   - FUN_14045e1d0
+  - FUN_14045e5e0
+  - FUN_14045e630
+  - FUN_14045e680
+  - FUN_14045e6d0
   - FUN_14045e720
   - FUN_14045e9e0
   - FUN_14045f080
@@ -35,7 +44,10 @@ client_functions:
   - FUN_14046acc0
   - FUN_14046b1e0
   - FUN_14046b920
+  - FUN_14046cdc0
   - FUN_14047dcf0
+  - FUN_1404d9f20
+  - FUN_1404daeb0
   - FUN_14053d680
   - FUN_14053e5a0
   - FUN_14053f340
@@ -420,7 +432,7 @@ Arrival order is flexible (`0x087F` first queues a pending entry in `unit + 0x49
 |---:|---|---:|---:|---|---:|---|
 | `0` | `Stun` | `0x1e` | `3` | `55, 5372` | 33 | Blocks movement/casting/turning; fires `ActivateCCStateStun`; **WASD tap breakout** (`0x00C4` / `0x00C3`). |
 | `1` | `Sleep` | `0x1e` | `0` | `56, 5372` | 1 | Blocks movement/casting (`defaultBreakProbability = 1.0` on server damage). |
-| `2` | `Root` | `0xc3` | `4` | `18277, 0` | 25 | Locks translation (`0x02`); `0x40` also suppresses `VectorSlide` (`142`). Allows rotation/casting. |
+| `2` | `Root` | `0xc3` | `4` | `18277, 0` | 25 | Locks translation and jumping (`0x02`, §5.4); `0x40` also suppresses `VectorSlide` (`142`). Allows rotation/casting. |
 | `3` | `Disarm` | `0x00` | `0` | `244, 805` | 1 | Hides weapon visual slot `20` (`0x14`, saved in `unit+0x504`); restored by `FUN_14045e1d0` (`0x14045e266`). |
 | `4` | `Silence` | `0x00` | `0` | `162, 18654` | 0 | Blocks spell-casting (`Spell4CCConditions`). |
 | `5` | `Polymorph` | `0x00` | `0` | `0, 0` | 0 | Paired with `Disguise` (`31`) / `ActionBarSet` (`23`). |
@@ -459,6 +471,56 @@ Arrival order is flexible (`0x087F` first queues a pending entry in `unit + 0x49
    - The server casts the corresponding recovery spell (`effectType 27` `CCStateBreak` `db0 = 8`) and clears `Knockdown` via `0x0880` `[table]`.
 3. **CC Combat-Log & Floater Results ([0x0247](../protocol/0x0247-CombatLog.md) kind `1` `CombatLogCCState`):**
    - `CombatFloater.CodeEnumCCStateApplyRulesResult` (`0x140753940`): `0` `Ok`, `1` `InvalidCCState`, `2` `NoTargetSpecified`, `3` `Target_Immune` (`bHideFloater=true`), `4` `Target_InfiniteInterruptArmor` (`bHideFloater=true`), `5` `Target_InterruptArmorReduced`, `6` `Target_InterruptArmorBlocked`, `7` `Stacking_DoesNotStack`, `8` `Stacking_ShorterDuration`, `9` `DiminishingReturns_TriggerCap` `[code]`.
+
+### 5.4 What the Flags Stop: Moving, Jumping, Turning `[code]`
+
+A unit is under a state while the state has a cause: `unit + 0x2d8 + state * 0x10` counts them. Four functions walk the
+28 states and answer whether any active one has a bit in its `CCStates.tbl` `flags` (row `+0x10`):
+
+| Function | `flags` | What it stops |
+|---|---:|---|
+| `FUN_14045e630` | `0x02` | moving and jumping |
+| `FUN_14045e5e0` | `0x04` | dealing with a vendor (`FUN_1403d3a60`); `FUN_1403add00` also refuses with it (`0x3c`, `0x3d`) |
+| `FUN_14045e6d0` | `0x10` | turning |
+| `FUN_14045e680` | `0x40` | `VectorSlide` (§6.2) |
+
+So `Root` and `PositionSwitch` (`0x02` without `0x10`) hold the unit in place and let it turn; every other state with
+`0x02` also has `0x10`.
+
+**The controlled unit** (`FUN_1403a25c0`, `unit = world + 0x6490`), each frame:
+
+1. `no_move` is flag `0x02` and `no_turn` flag `0x10`; both are lifted while `world + 0x70a8` is set, the GM free-fly
+   toggle ([0x0634](../protocol/0x0634-MovementControlMode.md)), which is not the knockdown break dash
+   (`world + 0x78ec`).
+2. With both, as for a dead unit (`unit + 0x250`), no input is read: the direction weights (`world + 0x78fc..0x7910`)
+   and the double-tap state (`+0x70b4..+0x7130`) are reset, the jump flag (`+0x75d8`) is cleared and the facing stays
+   (`local_428` keeps unit `+0x12c0`).
+3. Otherwise the keys are read. A move key or autorun moves only without `no_move`. The turn keys (actions 28 and 29)
+   and the mouse turn (`FUN_1404daeb0`) set the facing to the camera's only without `no_turn` (`local_454`).
+4. With `no_move`, late in the update (`0x1403a5649..0x1403a566d`), the controller's horizontal velocity (`+0x40`,
+   `+0x48`) and move (`+0x50`, `+0x58`) are zeroed and "jumping" and "double jumped" (`+0xa0`, `+0xb0`) cleared. The
+   vertical velocity (`+0x44`) stays: a unit caught in the air goes on falling.
+
+Around it:
+
+- **Jump.** `FUN_1404d9f20(world, down)`, whose only caller is action 36 (Jump, `0x1404d80cd`), leaves the jump flag as
+  it is under flag `0x02`. So a rooted unit does not jump.
+- **Autorun** (`DAT_140c89aa0`) is not touched by crowd control: action 40 flips it under any state, and it moves the
+  unit again when the state ends. So do keys still held, whose state is the input manager's.
+- **Sprint.** `FUN_140398360` asks for the sprint while a move key or autorun is down, held in place or not.
+- **Dashes.** `FUN_1403a6590` ends an evade dash (`world + 0x78d8`) under flag `0x02`; `FUN_14039eff0` starts none, but
+  tries the knockdown break (§5.3) when `Knockdown` is active.
+- `FUN_14039daf0` (face a unit) does nothing under flag `0x10`.
+
+**Every unit's animation** (`FUN_14046cdc0`): the double jump, jump and fall states are told first; then flag `0x02` puts
+the state `unit + 0x1344` at `0x27` (idle) whatever the gear, past the landing and the stop. The state's own visual
+effect plays its animation over that. Flag `0x10` also turns off the twist toward the target (`unit + 0x1354`).
+
+**PROVISIONAL**: whether the camera turns with the mouse and the turn keys while flags `0x02` and `0x10` hold the unit
+(its update was not read for this), and how the break dash moves the unit while `Knockdown` is still active, since step 4
+has no exception for it. Openstar has neither the evade dash nor the knockdown break dash yet, so a knocked down player
+waits for the state to end. In Openstar the rule is `openstar-rules` `cc_state`; the headless walk, which has no
+counterpart in the client, is dropped under flag `0x02`.
 
 ---
 

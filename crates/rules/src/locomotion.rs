@@ -30,11 +30,16 @@
 //! - **Ready** (`FUN_140482370`, `FUN_14046e720`): in combat, or while a sheath bit an action cleared is still clear
 //!   ([`SHEATHE_DELAY_MS`]), the legs play the combat sequences instead ([`ready_sequence`], [`ready_one_shot`]).
 //!
+//! - **The held turn** ([`BodyTurn`], §5.2): a unit standing still turns its facing over legs that stay where they
+//!   are. Past a quarter turn, or after 2 s past 60°, the feet shuffle round; the chest follows the facing meanwhile by
+//!   a pose laid over the stand ([`look_pose`]). A ready unit moving on a diagonal has its chest turned back to the
+//!   facing by another ([`diagonal_twist`]).
+//!
 //! **PROVISIONAL**: the stealth sequences, the other modes (swim, hover, fly) and the mount and
 //! hoverboard scale are not applied; a landing into the walk gear (3) plays no one-shot, the spec naming none;
 //! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 32)` (8 swimming, not
-//! applied); standing, it eases back to the facing (the held turn of a unit with `+0x12e0`, which stays turned
-//! until a shuffle turns it back, is not modelled), and the ±45° upper-body twist of `+0x12f0` is not applied.
+//! applied). Of the held turn, the landing one-shots do not put off the turn back, and `world + 0x6360`, an emote's
+//! stand (`+0x1314`) and the aim at a target (`+0x1354`) are not modelled.
 
 /// `Default_Stand`, `Default_Run`, `Default_Walk`, `Default_WalkBackwards`, `Default_Sprint`.
 pub const SEQ_STAND: u16 = 150;
@@ -68,6 +73,21 @@ pub const SEQ_WALK_BACKWARDS_COMBAT: u16 = 7672;
 pub const SEQ_JUMP_LAND_COMBAT: u16 = 160;
 pub const SEQ_JUMP_LAND_RUN_COMBAT: u16 = 7673;
 pub const SEQ_JUMP_LAND_BACKWARDS_COMBAT: u16 = 7833;
+
+/// `Default_ShuffleLeft` / `Default_ShuffleRight`: the feet step round under a body turned past its limit.
+pub const SEQ_SHUFFLE_LEFT: u16 = 606;
+pub const SEQ_SHUFFLE_RIGHT: u16 = 607;
+
+/// `ModelPose.tbl` `Default_LookLeft` / `Default_LookRight`: the head turned a quarter to that side and the shoulders
+/// half as far. Both are of `modelPoseTypeEnum` 2, which a sequence with [`KEEPS_LOOK_OFF`] keeps off.
+pub const POSE_LOOK_LEFT: u16 = 2;
+pub const POSE_LOOK_RIGHT: u16 = 3;
+/// `Default_StrafeLeft` / `Default_StrafeRight` of `ModelPose.tbl`: the whole upper body turned 45° to that side.
+pub const POSE_STRAFE_LEFT: u16 = 250;
+pub const POSE_STRAFE_RIGHT: u16 = 251;
+/// The M3 sequence flag that keeps the poses of type 2 off the bones the sequence holds (`FUN_1402f0c90`). The plain
+/// stand is without it; the ready stances have it.
+pub const KEEPS_LOOK_OFF: u16 = 0x4;
 
 /// How long after the last action on a channel ends the client sets the sheath bit the action cleared (`0x7d0`, the
 /// timers at unit `+0x1398` and `+0x13e0` that `FUN_140472190` and `FUN_14046c8e0` start).
@@ -229,6 +249,163 @@ pub fn body_turn(m_x: f32, m_z: f32, can_strafe: bool) -> (f32, Option<bool>) {
     (turn, None)
 }
 
+/// What a unit's figure and casts say of its held turn.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stance {
+    /// `FUN_140482370`: it stands in its ready stance and does not shuffle.
+    pub ready: bool,
+    /// It has a cast with a bar (`FUN_1404695e0`): the body faces ahead.
+    pub casting: bool,
+    /// How many sequences its own spells have played on it (`FUN_14046c8e0`, channel 4): one more turns it back.
+    pub plays: u32,
+    /// How long its model's shuffles last, s, left then right; `None` for a model without both, which holds no turn
+    /// (`+0x12e0`).
+    pub shuffles: Option<[f32; 2]>,
+    /// Whether the model has both strafe poses (`+0x12ec`).
+    pub strafe_poses: bool,
+}
+
+/// How far a unit's body is turned from its facing (unit `+0x12c8`), and, standing, how long it has been.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BodyTurn {
+    /// Radians, positive to the left of the facing.
+    pub offset: f32,
+    /// How long it has been more than [`HOLD_ANGLE`] off, s (`+0x12d8`).
+    beyond: f32,
+    /// What is left of the turn back, s (`+0x12d4`), and whether one is wanted (`+0x1310`).
+    back: f32,
+    turning: bool,
+    /// The shuffle playing (the model's channel 7): `Some(true)` to the right.
+    shuffle: Option<bool>,
+    /// The last [`Stance::plays`].
+    plays: u32,
+}
+
+/// 60° (`FUN_1405b5070`): a body turned further than this is turned back after [`HOLD_SECONDS`], one turned further
+/// than 90° at once.
+const HOLD_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
+const HOLD_SECONDS: f32 = 2.0;
+/// The turn back of a unit that is ready, off the land or starting an action, with no sequence (`0x3e19999a`).
+const QUICK_TURN: f32 = 0.15;
+/// A turn smaller than this is none.
+const NO_TURN: f32 = 1e-5;
+
+impl BodyTurn {
+    /// A frame of `dt` seconds in which the unit does not move with input and its facing turned by `faced`
+    /// (`FUN_1405b5070`, then `FUN_14046cdc0`). The body stays where it was in the world until it is turned back.
+    /// `idle`: the legs are in an idle state, neither dead, in the air nor landing. `on_land`: `SetMode` 0.
+    /// False when the unit does not hold its turn: its body eases back to the facing.
+    pub fn stand(&mut self, faced: f32, dt: f32, idle: bool, on_land: bool, stance: &Stance) -> bool {
+        let acted = std::mem::replace(&mut self.plays, stance.plays) != stance.plays;
+        let Some(shuffles) = stance.shuffles.filter(|_| !stance.casting) else {
+            self.release();
+            return false;
+        };
+        if acted && self.back == 0.0 && self.offset.abs() > NO_TURN {
+            (self.back, self.turning, self.shuffle) = (QUICK_TURN, true, None);
+        }
+        if self.back > 0.0 {
+            let left = (self.back - dt).max(0.0);
+            if left <= NO_TURN {
+                (self.offset, self.back) = (0.0, 0.0);
+            } else {
+                self.offset *= left / self.back;
+                self.back = left;
+            }
+        }
+        if self.back == 0.0 {
+            self.offset = wrap(self.offset - faced);
+        }
+        self.beyond = if self.offset.abs() > HOLD_ANGLE { self.beyond + dt } else { 0.0 };
+
+        if self.back == 0.0 {
+            self.turning = false;
+        }
+        if self.offset.abs() > std::f32::consts::FRAC_PI_2 || self.beyond > HOLD_SECONDS {
+            self.turning = true;
+        }
+        if self.offset.abs() < NO_TURN || !idle {
+            self.turning = false;
+        }
+        if !self.turning {
+            (self.shuffle, self.back) = (None, 0.0);
+        } else if self.back == 0.0 {
+            // A body to the left of the facing steps to the right.
+            let right = self.offset >= 0.0;
+            self.shuffle = (on_land && !stance.ready).then_some(right);
+            self.back = self.shuffle.map_or(QUICK_TURN, |right| shuffles[usize::from(right)]);
+        }
+        true
+    }
+
+    /// The unit moves with input: nothing is held, and [`body_turn`] says where the body turns to.
+    pub fn moves(&mut self, stance: &Stance) {
+        self.plays = stance.plays;
+        self.release();
+    }
+
+    fn release(&mut self) {
+        (self.beyond, self.back, self.turning, self.shuffle) = (0.0, 0.0, false, None);
+    }
+
+    /// The shuffle that plays, `Some(true)` to the right.
+    pub fn shuffle(&self) -> Option<bool> {
+        self.shuffle
+    }
+}
+
+fn wrap(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// What a figure shows of its body's turn, over its sequences.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TurnPose {
+    /// How far the chest turns from the body, for [`look_pose`].
+    pub twist: f32,
+    /// [`diagonal_twist`].
+    pub diagonal: f32,
+    /// [`BodyTurn::shuffle`].
+    pub shuffle: Option<bool>,
+}
+
+impl TurnPose {
+    /// For a body turned by `turn`, with a [`diagonal_twist`] of `diagonal`, on a unit in `SetState` `state`. A player
+    /// moving with input (0x2) has no twist, nor has any unit moving so in state 0x80 (`FUN_14046f1c0`).
+    pub fn of(turn: &BodyTurn, diagonal: f32, state: u32, player: bool) -> TurnPose {
+        let none = state & 0x2 != 0 && (player || state & 0x80 != 0);
+        TurnPose { twist: if none { 0.0 } else { turn.offset + diagonal }, diagonal, shuffle: turn.shuffle }
+    }
+}
+
+/// The pose that turns the chest back to the facing over a body turned `twist` from it, and its weight: a quarter
+/// turn is the whole pose (`FUN_14046f1c0`, pose channel 1). A body to the left looks right.
+///
+/// The client's other pairs, for the seats of vehicles and mounts, are in `spec/rules/locomotion.md` §5.2.
+pub fn look_pose(twist: f32) -> Option<(u16, f32)> {
+    if twist.abs() <= NO_TURN {
+        return None;
+    }
+    let pose = if twist > 0.0 { POSE_LOOK_RIGHT } else { POSE_LOOK_LEFT };
+    Some((pose, (twist.abs() * std::f32::consts::FRAC_2_PI).min(1.0)))
+}
+
+/// The turn of the upper body back toward the facing (unit `+0x12f0`, ±45°, positive to the left) for a move of `m_x`
+/// right and `m_z` ahead in the facing's frame, on a unit that could strafe: on a diagonal too far from sideways for
+/// it, 0 straight ahead, straight back and strafing (`FUN_1405b5070`, `0x1405b7200..0x1405b7340`).
+pub fn diagonal_twist(m_x: f32, m_z: f32) -> f32 {
+    use std::f32::consts::FRAC_PI_4;
+    let side = m_x.abs();
+    // Within 26.6° of sideways it strafes, within 26.6° of straight it does not twist.
+    let strafes = m_z >= -0.5 * side && m_z < 0.5 * side;
+    if side <= 1e-5 || strafes || m_z.abs() >= 2.0 * side {
+        return 0.0;
+    }
+    // Ahead the body turns toward the move and backing away from it: the twist undoes that.
+    if (m_x > 0.0) == (m_z > 0.0) { FRAC_PI_4 } else { -FRAC_PI_4 }
+}
+
 /// The one-shot played going from `from` to `to`, and whether it plays again over a loop already playing (the
 /// double jump's start over the jump loop). `pitch_3d` is the `0x80` state bit.
 pub fn one_shot(from: Motion, to: Motion, pitch_3d: bool) -> Option<(u16, bool)> {
@@ -304,6 +481,114 @@ mod tests {
         assert_eq!(one_shot(Motion::Jump, Motion::Idle, true), None);
         assert_eq!(one_shot(run, Motion::Idle, false), None);
         assert_eq!(Motion::of(0x102, &s, 0.0, 8.0, Some(false)).sequences(), [SEQ_STRAFE_LEFT, SEQ_RUN]);
+    }
+
+    const HUMAN: Stance =
+        Stance { ready: false, casting: false, plays: 0, shuffles: Some([0.5, 0.6]), strafe_poses: true };
+
+    /// Stand for `seconds` at 100 frames a second, turning at `rate` radians a second.
+    fn stand(turn: &mut BodyTurn, seconds: f32, rate: f32, stance: &Stance) {
+        for _ in 0..(seconds * 100.0).round() as u32 {
+            assert!(turn.stand(rate * 0.01, 0.01, true, true, stance));
+        }
+    }
+
+    #[test]
+    fn a_standing_body_stays_where_it_was_as_the_facing_turns() {
+        let mut turn = BodyTurn::default();
+        // The facing goes 50° to the left: the body is as far to its right, for as long as it likes.
+        stand(&mut turn, 1.0, 50.0f32.to_radians(), &HUMAN);
+        stand(&mut turn, 10.0, 0.0, &HUMAN);
+        assert!((turn.offset + 50.0f32.to_radians()).abs() < 1e-3 && turn.shuffle().is_none(), "{turn:?}");
+        // And back.
+        stand(&mut turn, 1.0, -50.0f32.to_radians(), &HUMAN);
+        assert!(turn.offset.abs() < 1e-3);
+        // Across the wrap of the facing's own angle nothing jumps.
+        assert!(turn.stand(0.1 - std::f32::consts::TAU, 0.01, true, true, &HUMAN));
+        assert!((turn.offset + 0.1).abs() < 1e-3, "{turn:?}");
+    }
+
+    #[test]
+    fn past_a_quarter_turn_the_feet_shuffle_round() {
+        let mut turn = BodyTurn::default();
+        stand(&mut turn, 0.89, 100.0f32.to_radians(), &HUMAN);
+        assert_eq!(turn.shuffle(), None);
+        // The body is left behind to the right of the facing: it steps to the left, over that sequence's length.
+        stand(&mut turn, 0.02, 100.0f32.to_radians(), &HUMAN);
+        assert_eq!(turn.shuffle(), Some(false));
+        let from = turn.offset;
+        stand(&mut turn, 0.25, 0.0, &HUMAN);
+        assert!((turn.offset / from - 0.5).abs() < 0.05, "{turn:?}");
+        stand(&mut turn, 0.26, 0.0, &HUMAN);
+        assert_eq!((turn.offset, turn.shuffle()), (0.0, None));
+        // The other way it steps to the right.
+        stand(&mut turn, 0.92, -100.0f32.to_radians(), &HUMAN);
+        assert_eq!(turn.shuffle(), Some(true));
+    }
+
+    #[test]
+    fn past_sixty_degrees_it_waits_two_seconds() {
+        let mut turn = BodyTurn::default();
+        stand(&mut turn, 1.0, 70.0f32.to_radians(), &HUMAN);
+        stand(&mut turn, 1.8, 0.0, &HUMAN);
+        assert_eq!(turn.shuffle(), None);
+        stand(&mut turn, 0.2, 0.0, &HUMAN);
+        assert_eq!(turn.shuffle(), Some(false));
+    }
+
+    #[test]
+    fn ready_swimming_or_acting_it_turns_back_at_once_without_a_shuffle() {
+        let quarter = |stance: &Stance, on_land| {
+            let mut turn = BodyTurn { offset: 1.5, ..Default::default() };
+            assert!(turn.stand(-0.1, 0.01, true, on_land, stance));
+            assert_eq!((turn.shuffle(), turn.back), (None, QUICK_TURN));
+        };
+        quarter(&Stance { ready: true, ..HUMAN }, true);
+        quarter(&HUMAN, false);
+        // An action turns back a body that is off at all.
+        let mut turn = BodyTurn { offset: 0.3, ..Default::default() };
+        let acted = Stance { plays: 1, ..HUMAN };
+        stand(&mut turn, 0.05, 0.0, &acted);
+        assert!((turn.offset - 0.2).abs() < 0.01, "{turn:?}");
+        stand(&mut turn, 0.11, 0.0, &acted);
+        assert_eq!(turn.offset, 0.0);
+    }
+
+    #[test]
+    fn a_turn_back_ends_with_the_idle_state_and_nothing_is_held_without_shuffles_or_in_a_cast() {
+        let mut turn = BodyTurn { offset: 1.6, ..Default::default() };
+        assert!(turn.stand(0.0, 0.01, true, true, &HUMAN) && turn.shuffle().is_some());
+        // In the air the turn is still held, but not turned back.
+        assert!(turn.stand(0.0, 0.01, false, true, &HUMAN) && turn.shuffle().is_none());
+        let held = turn.offset;
+        assert!(turn.stand(0.0, 0.01, false, true, &HUMAN) && turn.offset == held);
+        assert!(!turn.stand(0.0, 0.01, true, true, &Stance { shuffles: None, ..HUMAN }));
+        assert!(!turn.stand(0.0, 0.01, true, true, &Stance { casting: true, ..HUMAN }));
+        turn.moves(&HUMAN);
+        assert_eq!((turn.offset, turn.shuffle()), (held, None));
+    }
+
+    #[test]
+    fn the_chest_looks_back_to_the_facing() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        assert_eq!(look_pose(0.0), None);
+        assert_eq!(look_pose(FRAC_PI_4), Some((POSE_LOOK_RIGHT, 0.5)));
+        assert_eq!(look_pose(-FRAC_PI_2), Some((POSE_LOOK_LEFT, 1.0)));
+        assert_eq!(look_pose(3.0), Some((POSE_LOOK_RIGHT, 1.0)));
+        let turn = BodyTurn { offset: 0.5, ..Default::default() };
+        let twist = |state, player| TurnPose::of(&turn, 0.0, state, player).twist;
+        assert_eq!([twist(0x101, true), twist(0x102, true), twist(0x102, false), twist(0x182, false)], [0.5, 0.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn a_diagonal_turns_the_chest_back_by_what_the_body_turned() {
+        for (x, z) in [(5.0, 5.0), (-5.0, 5.0), (5.0, -5.0), (-5.0, -5.0)] {
+            let (turn, strafe) = body_turn(x, z, true);
+            assert!(strafe.is_none() && (turn + diagonal_twist(x, z)).abs() < 1e-4, "{x} {z}");
+        }
+        for (x, z) in [(0.0, 5.0), (0.0, -5.0), (5.0, 1.0), (-5.0, -1.0), (1.0, 5.0)] {
+            assert_eq!(diagonal_twist(x, z), 0.0, "{x} {z}");
+        }
     }
 
     #[test]

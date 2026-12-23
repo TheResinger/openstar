@@ -335,6 +335,8 @@ pub struct Units {
     pub(crate) combat_log_filter: Cell<u32>,
     /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
     pub(crate) cc_state_names: CcStateNames,
+    /// `CCStates.flags` by state.
+    pub(crate) cc_flags: openstar_rules::CcFlags,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
@@ -609,6 +611,8 @@ pub struct Units {
     /// The world's built-in shortcuts (`GCBar`, `DAT_140c89d80`), which outlive the player's records (`gc_bar`).
     pub(crate) gc_bar: RefCell<crate::gc_bar::GcBar>,
     pub(crate) mounts: crate::collectibles::MountData,
+    /// `player.moveSpeed` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) move_speed_setting: Cell<u32>,
     pub(crate) action_slot_prerequisites: Vec<u32>,
     /// The local player's XP and Elder Points (`crate::xp`).
     pub(crate) xp: RefCell<crate::xp::XpTracker>,
@@ -1041,6 +1045,7 @@ impl Units {
             vending: RefCell::default(),
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
+            cc_flags: Default::default(),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
@@ -1178,6 +1183,7 @@ impl Units {
             innate_index: Cell::new(crate::innate::UNSELECTED),
             gc_bar: RefCell::default(),
             mounts: Default::default(),
+            move_speed_setting: Cell::new(2),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
             wall_clock: RefCell::new(None),
@@ -1199,6 +1205,12 @@ impl Units {
     /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
     pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
         self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these crowd-control flags (`CCStates.tbl` `flags`).
+    pub fn with_cc_flags(mut self, flags: openstar_rules::CcFlags) -> Units {
+        self.cc_flags = flags;
         self
     }
 

@@ -370,7 +370,8 @@ the action id `[code]`:
 - 7 Escape (`FUN_1404d8a90`, §6.8); 9 Control (on the release while `world + 0x70a4` is set, flips `+0x70a8`);
   10..23, 176 and 177, the targeting actions (§6.10.4); 32 MouseTurn and 47 MouseLook (on the press, mouse look begins:
   `FUN_1404daf50` / `FUN_1404daeb0`; the release ends it, `FUN_1404d7830`); 34 VacuumLoot; 35 PathAction;
-  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
+  36 Jump (`FUN_1404d9f20`, sets world `+0x75d8` to `down`, but for crowd control that stops moving,
+  [`spell-effects.md`](spell-effects.md) §5.4); 37 Dismount; 38 ToggleSit (`FUN_1404db6d0`);
   39 ToggleWalk (game command 6, `DAT_140c89db0`, activated with 0: `FUN_14077ef10` steps `player.moveSpeed` to
   `(value + 1) % 3` unless the player drives the vehicle at `player + 0xc0`); 40 ToggleAutoRun (flips
   `DAT_140c89aa0` on each dispatch); 45 / 46 camera zoom; 48 CastObjectiveAbility.
@@ -522,6 +523,19 @@ flags into a move `[code]`:
   rides a unit of kind 7, else 0. It then sends `0x017E` with 1 and sets `+0x6820`; stopping (`FUN_1403981c0`)
   cancels that spell or sends `0x017E` with 0 `[code]` ([0x017E](../protocol/0x017E-Sprint.md)). Openstar
   sends the two requests; the spell lookup, its cast check and the local start are not built.
+- **Sprint meter.** `SprintStateUpdated(1)` is fired when a cast of the player's own starts (`FUN_14053dd00`) and
+  its spell (`cast + 0x130`) is the one `FUN_1403982a0(world, 1)` gives, or the one `FUN_1403982a0(world, 0)` gives
+  while `player.moveSpeed` (`DAT_140c45df0[min(*DAT_140c63750, DAT_140c45de0)]`, the variable block at
+  `0x140c45dd8`) is 1. `SprintStateUpdated(0)` is fired by the same test when the cast is removed
+  (`FUN_140561ad0`, reached from [0x07FE](../protocol/0x07FE-SpellFinish.md) and from a
+  [0x0811](../protocol/0x0811-SpellTargetsRemoved.md) that leaves the cast no target). Both read the player's mount
+  state at that moment `[code]`. The test server keeps 80529 on a player out of combat while told
+  `player.moveSpeed` 2, removes it when told 1, casts it again on `0x017E` 1 and removes it on `0x017E` 0, each
+  removal by 0x0811 (seen live 2026-12-23, on foot, out of combat). Row 415 (in combat) names the
+  tier 1 spells, which cost sprint energy: 1316 `Sprint`, 56621 `Hoverboard Sprint`, 45956 `Spaceship Boost`,
+  56476 `Mount Sprint` for states 0 to 3. Row 1227 (out of combat) names the free tier 2 spells: 80529, 80531,
+  none, 80530 `[table]`. The states are: 1 the player's vehicle has `UnitVehicle.vehicleTypeEnum` 4, 2 it has 7
+  (`FUN_14039e1a0`), 3 its unit is of kind 7, 0 otherwise `[code]`.
 
 ### 6.8 Escape (`FUN_1404d8a90`)
 

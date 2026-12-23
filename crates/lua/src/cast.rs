@@ -16,8 +16,10 @@ use openstar_wire::{AnyMessage, DamageDescription, SpellEffectBody, SpellTargetI
 use crate::ui_event::EventArg;
 use crate::unit::Units;
 
-/// The `GameFormula` rows whose `dataint0..3` are the sprint spells.
-const SPRINT_FORMULAS: [u32; 2] = [415, 1227];
+/// The `GameFormula` row whose `dataint0..3` are the in-combat sprint spells (tier 1, at a sprint energy cost).
+pub(crate) const SPRINT_FORMULA: u32 = 415;
+/// The row of the out-of-combat sprint spells (tier 2, free).
+pub(crate) const SPRINT_FORMULA_PEACE: u32 = 1227;
 
 /// `cast + 0x150`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +237,7 @@ impl Units {
             AnyMessage::SpellTargetsRemoved(m) => {
                 let mut casts = self.casts.borrow_mut();
                 let mut gone = Vec::new();
+                let mut ended = None;
                 if let Some(cast) = casts.get_mut(&m.casting_id) {
                     let (removed, kept) = std::mem::take(&mut cast.targets)
                         .into_iter()
@@ -243,10 +246,14 @@ impl Units {
                     gone = removed;
                     let method = self.spell(cast.spell4_id).cast_method;
                     if cast.targets.is_empty() && !matches!(method, 1 | 3 | 8 | 10) {
-                        casts.remove(&m.casting_id);
+                        ended = casts.remove(&m.casting_id);
                     }
                 }
                 drop(casts);
+                // It goes through FUN_140561ad0 like a finished one: the server ends a sprint spell this way.
+                if let Some(cast) = ended {
+                    self.sprint_state(&cast, false);
+                }
                 self.detach_nodes(m.casting_id, gone);
             }
             // FUN_140717df0: the node's stack count, and its buff's.
@@ -371,13 +378,16 @@ impl Units {
         self.casts.borrow_mut().insert(cast.casting_id, cast);
     }
 
-    /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or is removed
-    /// (`FUN_140561ad0`). **PROVISIONAL**: which spells count was not read; the ones `GameFormula` rows
-    /// [`SPRINT_FORMULAS`] name are taken.
+    /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or its cast is
+    /// erased (`FUN_140561ad0`, by 0x07FE or a 0x0811 that leaves it no target): for the spell `GameFormula` 415 names at the player's mount state, and for the one 1227
+    /// names only while `player.moveSpeed` is 1. At the default 2 the test server keeps 80529, 1227's on-foot spell,
+    /// on a player out of combat, moving or not (seen live 2026-12-23).
     fn sprint_state(&self, cast: &Cast, on: bool) {
         let f = self.formulas();
+        let state = self.sprint_state_index();
+        let is = |row| f.int(row, state, 0) == cast.spell4_id;
         let sprint = cast.spell4_id != 0
-            && SPRINT_FORMULAS.iter().any(|&row| (0..4).any(|col| f.int(row, col, 0) == cast.spell4_id));
+            && (is(SPRINT_FORMULA) || (is(SPRINT_FORMULA_PEACE) && self.move_speed_setting.get() == 1));
         if sprint && Some(cast.caster) == self.player() {
             self.fire("SprintStateUpdated", vec![EventArg::Bool(on)]);
         }
