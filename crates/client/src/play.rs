@@ -1456,10 +1456,8 @@ impl WorldSession {
                     particles.extend(fx.draws());
                     meshes.extend(fx.mesh_draw());
                 }
-                let here = area::tile_at(self.position.x, self.position.z);
-                let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
-                let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
-                let (falling, sky_meshes) = self.weather.tick(dt, view, &self.skies.weather(skies.unwrap_or_default()));
+                let (skies, over) = self.skies.in_effect();
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies, over);
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
@@ -1468,7 +1466,7 @@ impl WorldSession {
                 let size = 2.0 * scene.clutter_settings().distance;
                 let movers = self.entities.positions().map(|(unit, at, _)| (unit, at));
                 let movers = movers.chain([(player.unwrap_or(0), self.position)]);
-                let skies = self.skies.winds(scene.world_sky());
+                let skies = self.skies.weighed();
                 scene.set_wind(self.winds.tick(dt, self.position, size, &skies, time, movers));
             }
         }
@@ -1675,9 +1673,9 @@ impl WorldSession {
             log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
         }
         self.figures.extend(waiting);
-        // The sky of the cell the player stands in.
-        let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
-            world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
+        // The skies where the player stands, which is where the camera looks.
+        let skies = area::tile_at(self.position.x, self.position.z).and_then(|t| {
+            Some(world::skies_at(self.areas.get(&t)?, t, self.position.x, self.position.z))
         });
         let eye = self.camera().eye;
         if let (Some(scene), Some(clutter)) = (gfx.scene_mut(), &mut self.clutter) {
@@ -1685,7 +1683,7 @@ impl WorldSession {
             clutter.tick(eye, &self.areas, scene);
         }
         if let Some(scene) = gfx.scene_mut() {
-            self.skies.tick(self.frame_dt, scene, sky, units);
+            self.skies.tick(self.frame_dt, scene, skies.unwrap_or_default(), units);
         }
     }
 

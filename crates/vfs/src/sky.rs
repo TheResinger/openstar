@@ -9,8 +9,9 @@
 //! make the directional term of model lighting, the post-processing
 //! track (bloom and colour grade) and the **particulates**, the particle
 //! models that are its weather (`spec/rules/weather.md`). [`fog`] reads the
-//! fog's tracks (`spec/rules/fog.md`) and [`wind`] the winds that blow under the sky (`spec/rules/clutter.md` §6).
-//! Clouds are not read yet.
+//! fog's tracks (`spec/rules/fog.md`), [`clouds`] the clouds' (`spec/rules/clouds.md`), [`wind`] the winds that blow under
+//! the sky (`spec/rules/clutter.md` §6) and [`color_lut`] its colour correction (`spec/rules/post-process.md` §4), and
+//! [`blend`] adds up the skies in effect.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
@@ -18,6 +19,8 @@
 
 use std::convert::TryInto;
 
+pub mod blend;
+pub mod clouds;
 pub mod color_lut;
 pub mod fog;
 pub mod wind;
@@ -70,37 +73,28 @@ impl SkyModel {
     /// way the game clock does. Returns `None` for an empty track (the caller
     /// should leave the model at identity with a white tint).
     pub fn sample(&self, time: u32) -> Option<SkyModelValue> {
-        let keys = &self.track.keys;
+        let (previous, next, t) = wrapped_segment(&self.track.keys, time)?;
         let values = &self.track.values;
-        match keys.len() {
-            0 => None,
-            1 => values.first().copied(),
-            count => {
-                // Wraps across midnight. **PROVISIONAL**: not traced to the client's sampler.
-                let mut passed = 0usize;
-                while passed < count && keys[passed] <= time {
-                    passed += 1;
-                }
-                let (previous, now) = if passed > 0 {
-                    (passed - 1, time)
-                } else {
-                    (count - 1, time + SECONDS_PER_DAY)
-                };
-                let next = if passed == count { 0 } else { passed };
-                let numerator = now.wrapping_sub(keys[previous]) as i64;
-                let mut denominator = keys[next] as i64 - keys[previous] as i64;
-                if previous > next {
-                    denominator += SECONDS_PER_DAY as i64;
-                }
-                let t = if denominator == 0 {
-                    0.0
-                } else {
-                    numerator as f32 / denominator as f32
-                };
-                Some(lerp_value(values[previous], values[next], t))
-            }
-        }
+        Some(lerp_value(*values.get(previous)?, *values.get(next)?, t))
     }
+}
+
+/// Where `time` (seconds of day) falls among a track's `keys`: the key before, the next one and how far it is toward that,
+/// wrapping across midnight (`FUN_1407d5f20`). `None` without keys.
+fn wrapped_segment(keys: &[u32], time: u32) -> Option<(usize, usize, f32)> {
+    if keys.len() < 2 {
+        return (!keys.is_empty()).then_some((0, 0, 0.0));
+    }
+    let count = keys.len();
+    let passed = keys.iter().take_while(|&&k| k <= time).count();
+    let (previous, now) = if passed > 0 { (passed - 1, time) } else { (count - 1, time + SECONDS_PER_DAY) };
+    let next = if passed == count { 0 } else { passed };
+    let mut span = i64::from(keys[next]) - i64::from(keys[previous]);
+    if previous > next {
+        span += i64::from(SECONDS_PER_DAY);
+    }
+    let gone = i64::from(now) - i64::from(keys[previous]);
+    Some((previous, next, if span == 0 { 0.0 } else { gone as f32 / span as f32 }))
 }
 
 fn lerp_value(a: SkyModelValue, b: SkyModelValue, t: f32) -> SkyModelValue {
@@ -161,7 +155,7 @@ impl FloatTrack {
 }
 
 /// One of the four lighting blocks of a `.sky` (block 0 lights models, 1 the
-/// sky dome, 2 fog, 3 clouds; **PROVISIONAL** for 1-3). Each holds arrays of
+/// sky dome, 2 fog, 3 the clouds). Each holds arrays of
 /// light tracks of each kind plus a base SH track.
 #[derive(Debug, Clone, Default)]
 pub struct SkyLightBlock {
@@ -415,46 +409,6 @@ pub struct ModelLighting {
     pub post: PostProcess,
 }
 
-impl ModelLighting {
-    /// Two skies' light, `share` of it the `other`'s, as the client adds its skies up by their weights
-    /// (`FUN_1407c4fc0`).
-    pub fn blend(&self, other: &ModelLighting, share: f32) -> ModelLighting {
-        let mix = |a: f32, b: f32| a + (b - a) * share;
-        fn each<const N: usize>(a: [f32; N], b: [f32; N], mix: impl Fn(f32, f32) -> f32) -> [f32; N] {
-            std::array::from_fn(|i| mix(a[i], b[i]))
-        }
-        let sh = |a: &ShRgb, b: &ShRgb| std::array::from_fn(|i| each(a[i], b[i], mix));
-        let (a, b) = (&self.post, &other.post);
-        ModelLighting {
-            sh: sh(&self.sh, &other.sh),
-            dome_sh: sh(&self.dome_sh, &other.dome_sh),
-            // A sky without a sun leaves the other's where it is.
-            light_dir: match (self.light_colour, other.light_colour) {
-                ([0.0, 0.0, 0.0], _) => other.light_dir,
-                (_, [0.0, 0.0, 0.0]) => self.light_dir,
-                _ => {
-                    let d = each(self.light_dir, other.light_dir, mix);
-                    let length = d.iter().map(|c| c * c).sum::<f32>().sqrt();
-                    if length > 1e-4 { d.map(|c| c / length) } else { other.light_dir }
-                }
-            },
-            light_colour: each(self.light_colour, other.light_colour, mix),
-            sun_colour: each(self.sun_colour, other.sun_colour, mix),
-            post: PostProcess {
-                tint: each(a.tint, b.tint, mix),
-                pivot_scale: mix(a.pivot_scale, b.pivot_scale),
-                saturation: mix(a.saturation, b.saturation),
-                contrast: mix(a.contrast, b.contrast),
-                brightness: mix(a.brightness, b.brightness),
-                exponent: mix(a.exponent, b.exponent),
-                bloom_threshold: mix(a.bloom_threshold, b.bloom_threshold),
-                bloom_intensity: mix(a.bloom_intensity, b.bloom_intensity),
-                bloom_power: mix(a.bloom_power, b.bloom_power),
-            },
-        }
-    }
-}
-
 /// One sample of a sky's post-processing track (header 760, 24 floats per
 /// key): the block the client hands, unchanged, to its bloom chain
 /// (`FUN_140258740`) and to the final `WorldPS` grade (`FUN_140258cc0`).
@@ -519,6 +473,16 @@ impl PostProcess {
         bloom_power: 1.0,
     };
 
+    /// The record [`from_record`](Self::from_record) reads this from, the floats it leaves out 0.
+    fn record(&self) -> [f32; POST_VALUE_SIZE / 4] {
+        let mut v = [0.0; POST_VALUE_SIZE / 4];
+        v[..3].copy_from_slice(&self.tint);
+        v[3] = self.pivot_scale;
+        v[6..10].copy_from_slice(&[self.saturation, self.contrast, self.brightness, self.exponent]);
+        v[15..18].copy_from_slice(&[self.bloom_threshold, self.bloom_intensity, self.bloom_power]);
+        v
+    }
+
     fn from_record(v: &[f32]) -> PostProcess {
         PostProcess {
             tint: [v[0], v[1], v[2]],
@@ -575,6 +539,9 @@ pub struct Sky {
     pub color_lut: Option<ColorLut>,
     /// The winds that blow under it, each a kind and when it comes over the day ([`wind`]).
     pub winds: Vec<wind::WindTrack>,
+    pub clouds: clouds::CloudTracks,
+    /// Whether the first lighting block has a gradient of its own, which nothing here uses.
+    model_gradient: bool,
 }
 
 /// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
@@ -582,40 +549,13 @@ pub const MAX_PARTICULATES: usize = 4;
 
 impl Sky {
     /// How the sky lights models at `time` (seconds-of-day), with the client's
-    /// default scales. Lighting block 0 supplies the SH (the frame SH that the
+    /// default scales, alone in effect ([`blend::blend`]). Lighting block 0 supplies the SH (the frame SH that the
     /// client's evaluator reads comes from the first block's accumulation).
     /// **PROVISIONAL**: the client also adds a night-ambient track × a
     /// tunable whose static value is 0; it is left out, and neither PreGame sky
-    /// has one. With several skies the client blends by weight; this is one sky.
+    /// has one.
     pub fn model_lighting(&self, time: u32) -> ModelLighting {
-        let mut sh = self.blocks.first().map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
-        for c in sh.iter_mut().flatten() {
-            *c *= SH_SCALE;
-        }
-        let light_dir = self
-            .sun
-            .sample(time)
-            .map(|v| sun_direction(v[0], v[1]))
-            .unwrap_or_else(|| sun_direction(0.0, 0.0));
-        let light_colour = self
-            .light_colour
-            .sample(time)
-            .map(|v| [v[0], v[1], v[2]].map(|x| x * LIGHT_COLOUR_SCALE))
-            .unwrap_or([0.0; 3]);
-        let sun_colour = self
-            .sun
-            .sample(time)
-            .filter(|v| v.len() >= 7)
-            .map(|v| [v[4], v[5], v[6]].map(|x| x * LIGHT_COLOUR_SCALE))
-            .unwrap_or([0.0; 3]);
-        let dome_sh = self.blocks.get(1).map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
-        let post = self
-            .post
-            .sample(time)
-            .filter(|v| v.len() >= POST_VALUE_SIZE / 4)
-            .map(|v| PostProcess::from_record(&v))
-            .unwrap_or(PostProcess::UNSET);
-        ModelLighting { sh, dome_sh, light_dir, light_colour, sun_colour, post }
+        blend::blend(&[(self, [1.0, 0.0, 0.0])], [0.0; 2], time).light
     }
 }
 
@@ -645,6 +585,8 @@ const MODEL_TRACK_OFFSET: usize = 24;
 const MODEL_VALUE_SIZE: usize = 32;
 /// Header offset of [`Sky::blend_rate`].
 const BLEND_RATE_OFFSET: usize = 0x10;
+/// Header offset of the first lighting block's gradient (its `+0x80`).
+const MODEL_GRADIENT_DESCRIPTOR: usize = LIGHT_BLOCKS_OFFSET + 0x80;
 /// Header offset of the post-processing track descriptor.
 const POST_DESCRIPTOR: usize = 760;
 /// Size of one post-processing record: 24 floats.
@@ -680,12 +622,14 @@ impl Sky {
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
         let (particulates, sets_particulates) = read_particulates(bytes)?;
         let fog = fog::FogTracks::read(bytes)?;
+        let clouds = clouds::CloudTracks::read(bytes)?;
         let winds = wind::read(bytes)?;
+        let model_gradient = u32_at(bytes, MODEL_GRADIENT_DESCRIPTOR)? != 0;
         let blend_rate = f32_at(bytes, BLEND_RATE_OFFSET)?;
         let color_lut_path = read_utf16(bytes, HEADER_SIZE, COLOR_LUT_DESCRIPTOR)?;
         Ok(Sky {
-            models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, winds, color_lut_path,
-            color_lut: None,
+            models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, clouds, winds,
+            color_lut_path, color_lut: None, model_gradient,
         })
     }
 
@@ -992,15 +936,20 @@ mod tests {
         sky[0x10..0x14].copy_from_slice(&0.6f32.to_le_bytes());
         let sky = Sky::parse(&sky).unwrap();
         assert_eq!(sky.blend_rate, 0.6);
-        let day = ModelLighting { light_colour: [2.0; 3], light_dir: [1.0, 0.0, 0.0], ..sky.model_lighting(0) };
-        let mut dead = ModelLighting { light_colour: [0.0; 3], light_dir: [0.0, 1.0, 0.0], ..day };
-        dead.sh[0] = [4.0; 3];
-        dead.post.saturation = 0.0;
-        assert_eq!((day.blend(&dead, 0.0), day.blend(&dead, 1.0).sh), (day, dead.sh));
-        let half = day.blend(&dead, 0.5);
-        assert_eq!((half.sh[0], half.post.saturation, half.light_colour), ([2.0; 3], 0.5, [1.0; 3]));
-        // The sun stays where it is as it goes out.
-        assert_eq!(half.light_dir, day.light_dir);
+        let track = |v: &[f32]| FloatTrack { keys: vec![0], values: v.to_vec(), width: v.len() };
+        let (mut day, mut dead) = (sky.clone(), sky);
+        day.light_colour = track(&[2.0; 4]);
+        day.sun = track(&[0.0, 270.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        dead.blocks[0].ambient = vec![track(&[4.0; 4])];
+        dead.light_colour = track(&[0.0; 4]);
+        let over = |share: f32| {
+            blend::blend(&[(&day, [1.0, 0.0, 0.0]), (&dead, [0.0, 0.0, 1.0])], [0.0, share], 0).light
+        };
+        assert_eq!((over(0.0), over(1.0).sh), (day.model_lighting(0), dead.model_lighting(0).sh));
+        let half = over(0.5);
+        assert_eq!((half.sh[0], half.light_colour), ([2.0 * TWO_SQRT_PI; 3], [LIGHT_COLOUR_SCALE; 3]));
+        // The sun stays where it is as it goes out: the dead's sky has none.
+        assert_eq!(half.light_dir, day.model_lighting(0).light_dir);
     }
 
     #[test]

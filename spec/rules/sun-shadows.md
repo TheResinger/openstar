@@ -125,8 +125,8 @@ The sampler compares with LESS_EQUAL through `MIN_MAG_LINEAR_MIP_POINT`, clamped
 filter table at `DAT_140ae7e40`, the comparison flag of format `0x15` in `DAT_140ae64c0`), so each of the nine blends
 four texels.
 
-`cloud` is the alpha of the sky's environment cube (t7), looked up from where the pixel is toward the clouds'
-plane. **PROVISIONAL**: what the cube's alpha holds was not read.
+`cloud` is the alpha of the sky's environment cube (t7), the clouds' opacity, looked up from the point the camera looks at
+toward where the shadows' light passes a plane 500 units over it: `clouds.md` §4.
 
 `shadow` multiplies the diffuse ramp's sunlight; the specular and the rim take `0.2 + 0.8 · shadow` of it. The sky's
 ambient light is not shadowed. Forward materials take no sunlight, and no shadow.
@@ -167,11 +167,11 @@ edges are as soft. The server's time of day in those captures is not known.
 ## 8. In Openstar
 
 `crates/client/src/shadow.rs` has §2, the fade and the rules of §3; `scene/shadow_pass.rs` draws the map; `scene.wgsl`
-`sun_shadow` reads it. Departures:
+`sun_shadow` reads it, and `cloud_shadow` takes the clouds' part off (`clouds.md`). Departures:
 
 - The map's coordinates have no half texel added: it makes up for the client's render targets' pixel centres.
 - What is drawn into the map is only what can shadow something read back (the receivers' sphere drawn out toward the
   light); the client draws all the map holds. The picture is the same.
 - Props are drawn without back-face culling, as in our colour pass.
-- Not built: the clouds' shadows, the blob, the camera's own occlusion query. Spell effects' models do not cast.
+- Not built: the blob, the camera's own occlusion query. Spell effects' models do not cast.
 - The PreGame scenes have no shadow map. **PROVISIONAL**: not read whether the client's do.

@@ -12,6 +12,7 @@
 mod backdrop;
 mod cast_anim;
 mod charscreen;
+mod clouds;
 mod clutter;
 mod collision;
 mod config;

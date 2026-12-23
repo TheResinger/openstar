@@ -282,10 +282,8 @@ What is ours, not the client's (**PROVISIONAL**):
 - Whole tiles are loaded by the client's default view distance (640, see
   "Tile streaming"), not cell by cell; the far plane is the same distance, and
   no `_Low` terrain is drawn past it.
-- The sky: the cell's `WorldSky` id with the largest weight, at 06:00 (the
-  world's clock, `Units::time_of_day` from 0x0845, does not reach it yet).
-  The client blends the cell corners' skies; only the weather does so here
-  (`weather.rs`, `spec/rules/weather.md`).
+- The skies: those at the player's position, by their weights in the cell (`world_sky.rs`, `spec/rules/weather.md` §4 and
+  §6), at the time of 0x0845, or 06:00 before it is known.
 - Terrain shading: the four layer colour maps blended and tinted as below
   ("Ground textures"), lit by the sky's SH and sun only (no normal maps,
   parallax or the client's land shader, which is stripped).

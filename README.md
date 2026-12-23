@@ -28,7 +28,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - Entering the world from character select (0x00AD WorldEntryPrepare).
 - The world's loading screen, while the map's terrain tiles and props stream
   in around the player on background threads.
-- Textured terrain, placed props and the cell's sky, with the client's
+- Textured terrain, placed props, the skies and their drifting clouds, with the client's
   lighting, bloom and colour grade.
 - The player's own character, moving as the client's does:
   - it runs, sprints, walks, backpedals, strafes, autoruns, jumps and double jumps;
@@ -134,8 +134,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **World detail:**
   - water;
   - terrain normal maps;
-  - the clouds' shadows; wind on the weather's particles;
-  - the sky at the server's time of day (it stays at 06:00);
+  - wind on the weather's particles;
   - swimming;
   - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open

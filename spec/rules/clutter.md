@@ -153,8 +153,10 @@ The 0.92 is lost each frame, however long that was.
 
 - The sky. A `.sky`'s header has a list of tracks at `0x4A0` (count, offset); a key's value is a `WindSpawn.tbl` id and a
   `Wind.tbl` id (`FUN_1407d27cb`). A gust starts at the point the camera looks at, toward a random angle of
-  `directionMin..Max`, scaled by the sky's weight and the key's (`FUN_1407d3e5d`); the next comes after a random
-  time between max(`intervalMin`, half its duration) and max(`intervalMax`, its duration) (`FUN_1403693b0`).
+  `directionMin..Max`, scaled by the sky's weight and the key's (`FUN_1407d3e5d`). Every sky in effect blows, those of the
+  neighbouring cells among them: the weight is the instance's `+0x5C`, its raw weight in each group × that group's share
+  ([weather.md](weather.md) §4), whether or not the other skies have winds (`0x1407d35ac..0x1407d3623`). The next comes after a
+  random time between max(`intervalMin`, half its duration) and max(`intervalMax`, its duration) (`FUN_1403693b0`).
   `[data]` Of 140 skies looked at 110 have one or two, mostly wind 2.
 - A unit on the move (`FUN_1405b82a0`): every 125 ms running and 250 walking, near the ground, a radial push of 50 for 250 ms
   over 1.2 × ∛(the wider side of its stand's box) m.
@@ -192,7 +194,8 @@ draws with `clutter.wgsl` and works the wind out with `wind.wgsl`. Departures:
 - The pieces are instances of their models. They are drawn twice, their depths and then the nearest one's colour blended by its
   opacity, which gives what the G-buffer gives.
 - The wind's three textures are one buffer that a compute shader steps, and the 0.92 is made a sixtieth of a second's.
-- **PROVISIONAL**: the units' speed says whether they walk or run, and each is taken to be a metre wide; only the shown sky
-  and the one over it blow; the mip levels are box-filtered, not the files' own.
+- **PROVISIONAL**: the units' speed says whether they walk or run, and each is taken to be a metre wide; the mip
+  levels are box-filtered, not the files' own.
+- The clouds shade it as they do the ground ([clouds.md](clouds.md) §4).
 - Our terrain is not lit by the lighting tables the clutter uses, so the two differ a little where the client's match.
 - Not built: the housing overlays, a residence's switch (there is no residence object yet), the limits by memory.

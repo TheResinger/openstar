@@ -1,7 +1,7 @@
 //! The fog of a `.sky`: how far it reaches, and its colour toward each direction (`spec/rules/fog.md`); and the bands of
 //! the two domes, the fog's and the sky's own.
 
-use super::{read_float_track, FloatTrack, Result, ShRgb, Sky, HEADER_SIZE, SH_COEFFICIENTS};
+use super::{blend, read_float_track, FloatTrack, Result, ShRgb, Sky, HEADER_SIZE, SH_COEFFICIENTS};
 
 /// Header offset of the fog distance track (`FogDistance`): start, end, sky start, sky end, cloud fog, sky fog.
 const DISTANCE_DESCRIPTOR: usize = 0x2D0;
@@ -14,7 +14,7 @@ const HORIZON_VALUE_SIZE: usize = 16;
 const GRADIENT_DESCRIPTOR: usize = 0x1D8;
 /// The same of the sky's own dome: the second lighting block's.
 const SKY_GRADIENT_DESCRIPTOR: usize = 0x140;
-const GRADIENT_VALUE_SIZE: usize = 16 + 16 * FOG_BANDS;
+pub(super) const GRADIENT_VALUE_SIZE: usize = 16 + 16 * FOG_BANDS;
 
 /// Rings of the client's dome mesh, the two poles among them.
 pub const FOG_BANDS: usize = 16;
@@ -53,30 +53,10 @@ impl Default for Gradient {
 }
 
 impl Gradient {
-    fn sample(track: &FloatTrack, time: u32) -> Gradient {
-        let mut gradient = Gradient::default();
-        if let Some(v) = track.sample(time) {
-            gradient.up = dome_up(v[0], v[1]);
-            for (band, c) in gradient.bands.iter_mut().zip(v[4..].chunks_exact(4)) {
-                band.copy_from_slice(c);
-            }
-        }
-        gradient
+    /// The record's: pitch and yaw in degrees, two unused, then the bands.
+    pub(super) fn from_record(v: &[f32; 4 + 4 * FOG_BANDS]) -> Gradient {
+        Gradient { up: dome_up(v[0], v[1]), bands: std::array::from_fn(|i| std::array::from_fn(|k| v[4 + 4 * i + k])) }
     }
-
-    /// Two skies' bands, `share` of them the `other`'s ([`SkyFog::blend`]).
-    pub fn blend(&self, other: &Gradient, share: f32) -> Gradient {
-        let up = lerp(self.up, other.up, share);
-        let length = up.iter().map(|c| c * c).sum::<f32>().sqrt();
-        Gradient {
-            up: if length > 1e-4 { up.map(|c| c / length) } else { other.up },
-            bands: std::array::from_fn(|i| lerp(self.bands[i], other.bands[i], share)),
-        }
-    }
-}
-
-fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 /// A sky's fog at one time of day.
@@ -85,7 +65,7 @@ pub struct SkyFog {
     /// The fog's range in metres. The curve's middle is halfway between them; no fog when the end is not past the start.
     pub start: f32,
     pub end: f32,
-    /// How much of the fog the clouds take. Not used yet (the sky's clouds are not drawn).
+    /// How much of the fog the clouds take.
     pub cloud_fog: f32,
     /// How much of the fog is laid over the sky.
     pub sky_fog: f32,
@@ -113,25 +93,6 @@ impl Default for SkyFog {
     }
 }
 
-impl SkyFog {
-    /// Two skies' fog, `share` of it the `other`'s, as the client adds its skies up by their weights before it makes the
-    /// curve's constants (`FUN_1407c4fc0`). A sky without a distance track has the defaults here already, which is what
-    /// the client gives its weight.
-    pub fn blend(&self, other: &SkyFog, share: f32) -> SkyFog {
-        let ranges = |f: &SkyFog| [f.start, f.end, f.cloud_fog, f.sky_fog];
-        let [start, end, cloud_fog, sky_fog] = lerp(ranges(self), ranges(other), share);
-        SkyFog {
-            start,
-            end,
-            cloud_fog,
-            sky_fog,
-            horizon: lerp(self.horizon, other.horizon, share),
-            sh: std::array::from_fn(|i| lerp(self.sh[i], other.sh[i], share)),
-            gradient: self.gradient.blend(&other.gradient, share),
-        }
-    }
-}
-
 impl FogTracks {
     pub(super) fn read(bytes: &[u8]) -> Result<FogTracks> {
         let track = |at, size| read_float_track(bytes, HEADER_SIZE, at, size);
@@ -145,22 +106,14 @@ impl FogTracks {
 }
 
 impl Sky {
-    /// The sky's fog at `time` (seconds of day).
+    /// The sky's fog at `time` (seconds of day), alone in effect ([`blend::blend`]).
     pub fn fog(&self, time: u32) -> SkyFog {
-        let mut fog = SkyFog { sh: self.blocks.get(2).map_or([[0.0; 3]; SH_COEFFICIENTS], |b| b.sh(time)), ..SkyFog::default() };
-        if let Some(v) = self.fog.distance.sample(time) {
-            (fog.start, fog.end, fog.cloud_fog, fog.sky_fog) = (v[0], v[1], v[4], v[5]);
-        }
-        if let Some(v) = self.fog.horizon.sample(time) {
-            fog.horizon = [v[0], v[1], v[2], v[3]];
-        }
-        fog.gradient = Gradient::sample(&self.fog.gradient, time);
-        fog
+        blend::blend(&[(self, [1.0, 0.0, 0.0])], [0.0; 2], time).fog
     }
 
     /// The bands of the sky's own dome at `time`, which add to its light (`SkyVS` variant 0, `FUN_1407cad20`).
     pub fn dome_gradient(&self, time: u32) -> Gradient {
-        Gradient::sample(&self.fog.sky_gradient, time)
+        blend::blend(&[(self, [1.0, 0.0, 0.0])], [0.0; 2], time).dome
     }
 }
 
@@ -199,12 +152,17 @@ mod tests {
 
     #[test]
     fn one_skys_fog_goes_over_to_anothers() {
-        let day = SkyFog { start: 100.0, end: 500.0, sky_fog: 1.0, sh: [[2.0; 3]; SH_COEFFICIENTS], ..SkyFog::default() };
-        let mut dead = SkyFog::default();
-        dead.gradient.bands[3] = [1.0; 4];
-        assert_eq!((day.blend(&dead, 0.0), day.blend(&dead, 1.0)), (day, dead));
-        let half = day.blend(&dead, 0.5);
-        assert_eq!((half.start, half.end, half.sky_fog, half.sh[0]), (75.0, 600.0, 0.5, [1.0; 3]));
+        let mut day = sky_with(DISTANCE_DESCRIPTOR, &[0], &[100.0, 500.0, 0.0, 0.0, 0.5, 1.0]);
+        let mut dead = sky_with(DISTANCE_DESCRIPTOR, &[0], &[50.0, 700.0, 0.0, 0.0, 0.5, 0.0]);
+        let record = |v: f32| [[0.0; 4].as_slice(), &[v; 4 * FOG_BANDS]].concat();
+        let bands = |v: f32| FloatTrack { keys: vec![0], values: record(v), width: 4 + 4 * FOG_BANDS };
+        (day.fog.gradient, dead.fog.gradient) = (bands(0.0), bands(1.0));
+        let over = |share: f32| {
+            blend::blend(&[(&day, [1.0, 0.0, 0.0]), (&dead, [0.0, 0.0, 1.0])], [0.0, share], 0).fog
+        };
+        assert_eq!((over(0.0), over(1.0)), (day.fog(0), dead.fog(0)));
+        let half = over(0.5);
+        assert_eq!((half.start, half.end, half.sky_fog), (75.0, 600.0, 0.5));
         assert_eq!((half.gradient.bands[3], half.gradient.up), ([0.5; 4], [0.0, 1.0, 0.0]));
     }
 

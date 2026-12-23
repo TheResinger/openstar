@@ -11,9 +11,10 @@
 //!
 //! Here the faces are drawn by [`crate::scene`] through its sky pipelines into
 //! [`EnvMap::face_views`], and the mips come from linear blits.
-//! **PROVISIONAL**: the client's filter kernel is not ported, the composited
-//! sky-layer cubes are not drawn, and the face size (the client's
-//! `lod.envMapSize`) is not confirmed.
+//! Mip 0's alpha is the clouds' opacity, which shades what lies under them
+//! (`spec/rules/clouds.md`).
+//! **PROVISIONAL**: the client's filter kernel is not ported, and the
+//! composited cubes (one a sky, its header's `+0x350` names it) are not drawn.
 
 use anyhow::{anyhow, Result};
 use ash::vk;
@@ -22,8 +23,9 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, 
 use gpu_allocator::MemoryLocation;
 use std::sync::{Arc, Mutex};
 
-/// Face edge in texels. **PROVISIONAL** (the size of `SkyReflection.dds`).
-pub const ENV_SIZE: u32 = 128;
+/// Face edge in texels: `lod.envMapSize`'s default, of 128 to 512
+/// (`FUN_1407c4c00`). The option is not applied.
+pub const ENV_SIZE: u32 = 256;
 /// Full mip chain down to 1×1.
 pub const ENV_MIPS: u32 = ENV_SIZE.ilog2() + 1;
 

@@ -1,43 +1,56 @@
-//! Which sky the world is under: the one of the cell the player stands in, or one that a client event sets over it
+//! Which skies the world is under: those of the map's cell around the player, each by its weight there
+//! ([`crate::world::skies_at`]), and one that a client event sets over them
 //! ([`openstar_rules::client_event`], `spec/rules/phasing.md` §6), as `Sky\Death.sky` over the dead. The other sky comes
-//! in and goes at the rate the skies' files give (`spec/rules/weather.md` §4), the world's light, its grade and
-//! colour correction, its fog and the dome's colour going from one's to the other's. The skies are read on threads of
-//! their own.
+//! in and goes at the rate the skies' files give (`spec/rules/weather.md` §4). The scene adds them all up
+//! ([`openstar_vfs::sky::blend`]) and draws their models; their clouds drift in a field of their own
+//! ([`crate::clouds`]). The skies are read on threads of their own.
 //!
-//! **PROVISIONAL**: only one sky's models are drawn, those of the one with the larger share, where the client fades
-//! both. The neighbouring cells' skies do not blend at all yet.
+//! **PROVISIONAL**: a cell that names no sky keeps the last one's, where the client takes the world's default.
 //!
 //! [`openstar_rules::client_event`]: openstar_lua::openstar_rules::client_event
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use openstar_lua::openstar_rules::client_event::{ClientEvents, EVENT_DEATH};
 use openstar_lua::Units;
 use openstar_tables::format::Tbl;
+use openstar_vfs::sky::blend::Weights;
 use openstar_vfs::sky::Sky;
 use openstar_vfs::FileSystem;
 
-use crate::scene::{OtherSky, Scene};
+use crate::clouds::{self, CloudField, CloudModel, CloudSky, CloudTables};
+use crate::scene::Scene;
 use crate::world::PreparedSky;
+
+/// How long a sky that is not in effect any more is kept, so that walking along a border does not read it again.
+const KEEP_MS: f64 = 20_000.0;
 
 const EVENTS: &str = "ClientData://DB/ClientEvent.tbl";
 const ACTIONS: &str = "ClientData://DB/ClientEventAction.tbl";
 
-/// The sky of the place and the one over it.
+type CloudModels = HashMap<Arc<str>, Arc<CloudModel>>;
+
+/// The skies of the place and the one over them.
 pub struct WorldSkies {
     fs: Arc<FileSystem>,
     events: ClientEvents,
     /// Whether the player was dead last frame.
     dead: bool,
     clock_ms: f64,
-    /// The sky being read and decoded, by `WorldSky` id, and one that is but whose turn has not come.
-    job: Option<(u32, JoinHandle<PreparedSky>)>,
-    prepared: Option<PreparedSky>,
-    /// The light of the skies read: the cell's, the one over it and the one shown.
-    skies: HashMap<u32, Arc<Sky>>,
+    /// The sky being read and decoded with its clouds' models, by `WorldSky` id.
+    job: Option<(u32, JoinHandle<(PreparedSky, CloudModels)>)>,
+    /// Those that could not be read.
+    missing: HashSet<u32>,
+    /// The skies in the scene, and when each was last in effect.
+    skies: HashMap<u32, (Arc<Sky>, f64)>,
+    /// The place's, by id and weight, as last told.
+    place: Vec<(u32, f32)>,
     over: Over,
+    cloud_tables: Arc<CloudTables>,
+    cloud_models: CloudModels,
+    clouds: CloudField,
 }
 
 /// The sky over the place's own (group 2 of the sky manager's weights).
@@ -50,13 +63,14 @@ struct Over {
 }
 
 impl Over {
-    /// `dt` seconds on toward `wanted`, whose light is there, or without one away; `rate` gives a sky's blend rate.
-    fn advance(&mut self, dt: f32, wanted: Option<u32>, cell: Option<u32>, rate: impl Fn(u32) -> f32) {
+    /// `dt` seconds on toward `wanted`, whose light is there, or without one away; `rate` gives a sky's blend rate and
+    /// `under` is that of the place's together, `None` without any.
+    fn advance(&mut self, dt: f32, wanted: Option<u32>, under: Option<f32>, rate: impl Fn(u32) -> f32) {
         if let Some(id) = wanted.filter(|&id| id != self.id) {
             // PROVISIONAL: one sky over another takes its place at once; the client fades between the two.
             self.id = id;
         }
-        let under = cell.map_or_else(|| rate(self.id), &rate);
+        let under = under.unwrap_or_else(|| rate(self.id));
         let step = (under + (rate(self.id) - under) * self.share) * dt;
         self.share = (self.share + if wanted.is_some() { step } else { -step }).clamp(0.0, 1.0);
         if self.share <= 0.0 && wanted.is_none() {
@@ -76,15 +90,20 @@ impl WorldSkies {
         });
         let mut events = events.unwrap_or_default();
         events.enter(world);
+        let cloud_tables = Arc::new(CloudTables::load(&fs));
         WorldSkies {
             fs,
             events,
             dead: false,
             clock_ms: 0.0,
             job: None,
-            prepared: None,
+            missing: HashSet::new(),
             skies: HashMap::new(),
+            place: Vec::new(),
             over: Over::default(),
+            clouds: CloudField::new(cloud_tables.clone(), u64::from(world)),
+            cloud_tables,
+            cloud_models: HashMap::new(),
         }
     }
 
@@ -93,53 +112,88 @@ impl WorldSkies {
         self.job.is_some()
     }
 
-    /// The weather's skies: the place's, giving way to the one over it.
-    pub fn weather(&self, mut place: Vec<(u32, f32)>) -> Vec<(u32, f32)> {
+    /// The skies in effect with their weights in the client's groups (`spec/rules/weather.md` §4): the place's in the
+    /// first, the one over them in the last; and how far each overriding group is in.
+    pub fn in_effect(&self) -> (Vec<(u32, Weights)>, [f32; 2]) {
+        let mut skies: Vec<(u32, Weights)> = self.place.iter().map(|&(id, w)| (id, [w, 0.0, 0.0])).collect();
         if self.over.share > 0.0 {
-            for (_, weight) in &mut place {
-                *weight *= 1.0 - self.over.share;
+            match skies.iter_mut().find(|s| s.0 == self.over.id) {
+                Some((_, weights)) => weights[2] = 1.0,
+                None => skies.push((self.over.id, [0.0, 0.0, 1.0])),
             }
-            place.push((self.over.id, self.over.share));
         }
-        place
+        (skies, [0.0, self.over.share])
     }
 
-    /// The skies whose winds blow, with their weights: that of the cell whose sky is `cell`, and the one over it.
-    /// **PROVISIONAL**: not the neighbouring cells' skies.
-    pub fn winds(&self, cell: Option<u32>) -> Vec<(u32, Arc<Sky>, f32)> {
-        let both = [(cell, 1.0 - self.over.share), (Some(self.over.id), self.over.share)];
-        let of = |(id, weight): (Option<u32>, f32)| Some((id?, self.skies.get(&id?)?.clone(), weight));
-        both.into_iter().filter(|b| b.1 > 0.0).filter_map(of).collect()
+    /// The skies in effect that are there, each with its weight among them all: the place's give way to the one over them
+    /// (an instance's `+0x5C`, `0x1407d35ac..0x1407d3623`). A sky is in once, whatever its groups. Its clouds and its
+    /// winds go by this, whether or not the others have any.
+    pub fn weighed(&self) -> Vec<(u32, Arc<Sky>, f32)> {
+        let known = || self.place.iter().filter_map(|&(id, w)| Some((id, &self.skies.get(&id)?.0, w)));
+        let total = known().map(|k| k.2).sum::<f32>().max(1e-5);
+        let mut skies: Vec<(u32, Arc<Sky>, f32)> =
+            known().map(|(id, sky, w)| (id, sky.clone(), w / total * (1.0 - self.over.share))).collect();
+        match skies.iter_mut().find(|s| s.0 == self.over.id) {
+            Some(s) => s.2 += self.over.share,
+            None => skies.extend(self.skies.get(&self.over.id).map(|s| (self.over.id, s.0.clone(), self.over.share))),
+        }
+        skies.retain(|s| s.2 > 0.0);
+        skies
     }
 
-    /// One frame, `dt` seconds on, in the cell whose sky is `cell`.
-    pub fn tick(&mut self, dt: f32, scene: &mut Scene, cell: Option<u32>, units: Option<&Units>) {
+    /// One frame, `dt` seconds on, at a place whose skies are `place` by id and weight ([`crate::world::skies_at`]).
+    pub fn tick(&mut self, dt: f32, scene: &mut Scene, place: Vec<(u32, f32)>, units: Option<&Units>) {
         self.follow_events(dt, units);
-        self.collect();
-        let (shown, wanted) = (scene.world_sky(), self.events.sky());
-        let ready = wanted.filter(|id| self.skies.contains_key(id));
-        let rate = |id: u32| self.skies.get(&id).map_or(1.0, |s| s.blend_rate);
-        self.over.advance(dt, ready, cell, rate);
-        let due = if self.over.share >= 0.5 { Some(self.over.id) } else { cell };
-        if let Some(sky) = self.prepared.take_if(|p| Some(p.id) == due && shown != due) {
-            let _s = crate::frame_profile::span("stream: sky");
-            scene.world_set_sky(&sky);
+        if !place.is_empty() {
+            self.place = place;
         }
-        // Read what is to show, then what will.
-        let shown = scene.world_sky();
-        let next = [due, wanted, cell.filter(|_| self.over.id != 0)];
-        if let Some(id) = next.into_iter().flatten().find(|&id| shown != Some(id)) {
+        self.collect(scene);
+        let wanted = self.events.sky();
+        // Read what is in effect, the heaviest first, and what will be.
+        let due = wanted.into_iter().chain(self.place.iter().map(|s| s.0));
+        let missing = due.filter(|id| *id != 0 && !self.skies.contains_key(id) && !self.missing.contains(id));
+        let missing: Vec<u32> = missing.collect();
+        if let Some(&id) = missing.first() {
             self.read(id);
         }
-        let under = shown == Some(self.over.id);
-        let share = if under { 1.0 - self.over.share } else { self.over.share };
-        let other = if under { cell } else { Some(self.over.id) };
-        // The place's colour correction stays under a sky without one, so its sky is told even when nothing else is
-        // left of it.
-        let other = other.and_then(|id| self.skies.get(&id)).filter(|_| share > 0.0 || under);
-        scene.world_blend_sky(other.map(|s| OtherSky { sky: s.clone(), share, over: !under }));
-        let over = self.over.id;
-        self.skies.retain(|id, _| [Some(over), wanted, cell, shown].contains(&Some(*id)));
+        let rate = |id: u32| self.skies.get(&id).map_or(1.0, |s| s.0.blend_rate);
+        let known: Vec<(f32, f32)> =
+            self.place.iter().filter(|s| self.skies.contains_key(&s.0)).map(|&(id, w)| (w, rate(id))).collect();
+        let total: f32 = known.iter().map(|k| k.0).sum();
+        let under = (total > 1e-5).then(|| known.iter().map(|(w, r)| w * r).sum::<f32>() / total);
+        self.over.advance(dt, wanted.filter(|id| self.skies.contains_key(id)), under, rate);
+
+        let (skies, over) = self.in_effect();
+        scene.world_weigh_skies(&skies, over);
+        self.drop_unused(scene, &skies);
+        // The field fills once every sky of the place is there.
+        if self.clouds.filled() || (missing.is_empty() && self.job.is_none()) {
+            self.tick_clouds(dt, scene);
+        }
+    }
+
+    fn tick_clouds(&mut self, dt: f32, scene: &mut Scene) {
+        let (time, opacity) = scene.world_cloud_state();
+        let skies = self.weighed().into_iter();
+        let skies: Vec<CloudSky> =
+            skies.map(|(id, sky, weight)| CloudSky { id, weight, sets: sky.clouds.sets(time) }).collect();
+        let clouds = self.clouds.tick(dt * 1000.0, &skies, opacity);
+        scene.set_clouds(clouds, &self.cloud_models);
+    }
+
+    /// Let go of the skies that have not been in effect for a while.
+    fn drop_unused(&mut self, scene: &mut Scene, in_effect: &[(u32, Weights)]) {
+        let now = self.clock_ms;
+        self.skies.retain(|id, (_, last)| {
+            if in_effect.iter().any(|s| s.0 == *id) {
+                *last = now;
+            }
+            let keep = now - *last < KEEP_MS;
+            if !keep {
+                scene.world_remove_sky(*id);
+            }
+            keep
+        });
     }
 
     fn follow_events(&mut self, dt: f32, units: Option<&Units>) {
@@ -156,27 +210,38 @@ impl WorldSkies {
     }
 
     fn read(&mut self, sky: u32) {
-        if self.job.as_ref().is_some_and(|(id, _)| *id == sky) || self.prepared.as_ref().is_some_and(|p| p.id == sky) {
+        if self.job.is_some() {
             return;
         }
-        let fs = self.fs.clone();
-        let job = std::thread::Builder::new().name("world-sky".into()).spawn(move || PreparedSky::load(fs, sky));
+        let (fs, tables) = (self.fs.clone(), self.cloud_tables.clone());
+        let job = std::thread::Builder::new().name("world-sky".into()).spawn(move || {
+            let prepared = PreparedSky::load(fs.clone(), sky);
+            let sets = prepared.sky.iter().flat_map(|s| s.clouds.sets.iter());
+            let models = clouds::load_models(&fs, sets.flat_map(|&set| tables.models(set)));
+            (prepared, models)
+        });
         match job {
-            // A job for another sky still running is left to finish on its own.
             Ok(job) => self.job = Some((sky, job)),
             Err(e) => log::warn!("world: sky thread: {e}"),
         }
     }
 
     /// Take the sky that has been read.
-    fn collect(&mut self) {
+    fn collect(&mut self, scene: &mut Scene) {
         let Some((id, job)) = self.job.take_if(|(_, job)| job.is_finished()) else { return };
-        match job.join() {
-            Ok(prepared) => {
-                self.skies.extend(prepared.sky.clone().map(|s| (id, s)));
-                self.prepared = Some(prepared);
-            }
-            Err(_) => log::warn!("world: reading sky {id} panicked"),
+        let Ok((prepared, models)) = job.join() else {
+            log::warn!("world: reading sky {id} panicked");
+            self.missing.insert(id);
+            return;
+        };
+        let _s = crate::frame_profile::span("stream: sky");
+        scene.world_add_sky(&prepared);
+        match prepared.sky {
+            Some(sky) => drop(self.skies.insert(id, (sky, self.clock_ms))),
+            None => drop(self.missing.insert(id)),
+        }
+        for (path, model) in models {
+            self.cloud_models.entry(path).or_insert(model);
         }
     }
 }
@@ -189,18 +254,18 @@ mod tests {
     fn a_sky_comes_over_and_goes_at_its_rate() {
         let rate = |id: u32| if id == 97 { 0.5 } else { 1.0 };
         let mut over = Over::default();
-        over.advance(1.0, None, Some(3), rate);
+        over.advance(1.0, None, Some(1.0), rate);
         assert_eq!(over, Over::default());
         // From the place's rate to its own.
-        over.advance(0.5, Some(97), Some(3), rate);
+        over.advance(0.5, Some(97), Some(1.0), rate);
         assert_eq!(over, Over { id: 97, share: 0.5 });
-        over.advance(0.4, Some(97), Some(3), rate);
+        over.advance(0.4, Some(97), Some(1.0), rate);
         assert!((over.share - 0.8).abs() < 1e-6);
-        over.advance(5.0, Some(97), Some(3), rate);
+        over.advance(5.0, Some(97), Some(1.0), rate);
         assert_eq!(over.share, 1.0);
-        over.advance(1.0, None, Some(3), rate);
+        over.advance(1.0, None, Some(1.0), rate);
         assert_eq!(over, Over { id: 97, share: 0.5 });
-        over.advance(1.0, None, Some(3), rate);
+        over.advance(1.0, None, Some(1.0), rate);
         assert_eq!(over, Over::default());
     }
 }

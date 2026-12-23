@@ -27,7 +27,7 @@ What becomes of the drawn scene before the full screen effects and the UI go ove
 `ARCHITECTURE.md` (*Post chain*); this has the order, the options and what they switch.
 
 Openstar: `crates/vfs/src/sky.rs` (`PostProcess`) and `sky/color_lut.rs`, `crates/client/src/post.rs` with `post.wgsl` and
-`fxaa.wgsl`, `graphics.rs` (the options), `scene/world_view.rs` `relight` (the skies' blend).
+`fxaa.wgsl`, `graphics.rs` (the options), `sky/blend.rs` and `scene/world_view.rs` `relight` (the skies' blend).
 
 ## 1. The options `[code]`
 
@@ -146,8 +146,8 @@ anisotropy, so those change nothing.
 - The scene target is `R16G16B16A16_SFLOAT`, so colours over 1 reach the bloom and the grade. The client's is 8-bit and cuts
   them off (§2).
 - The exponent of a sky without a post track is 1, not `ppp.gamma`.
-- The cubes are added up on the processor, when the skies or their shares change. Only two skies take part, the place's and
-  the one over it, as everywhere ([phasing.md](phasing.md) §6.3).
+- The cubes are added up on the processor, when the skies or their shares change. All the skies in effect
+  take part ([weather.md](weather.md) §4), which can be five: the place's four and the one over them.
 - The outline of the unit under the mouse is drawn before the grade; when the client draws it is not read
   ([unit-highlight.md](unit-highlight.md)).
 

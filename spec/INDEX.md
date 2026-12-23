@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **66** | |
+| Game rule specs (`spec/rules/`) | **68** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -94,6 +94,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/fog.md`](rules/fog.md) | The world's fog, and the land past the view distance | `derived` | 173 | 4 | WorldWaterFog.tbl |  |
 | [`rules/post-process.md`](rules/post-process.md) | Post Processing (bloom, grade, colour correction, gamma, FXAA) | `derived` | 166 | 15 |  |  |
 | [`rules/weather.md`](rules/weather.md) | Weather: the sky files' particulate models | `derived` | 49 | 3 |  |  |
+| [`rules/clouds.md`](rules/clouds.md) | Clouds: the drifting cloud models, how they are shaded, and the shadows they cast | `derived` | 122 | 12 | SkyCloudSet.tbl, SkyTrackCloudSet.tbl |  |
 | [`rules/window-fade.md`](rules/window-fade.md) | Window Opacity Fades and the Auto-Fade Styles | `derived` | 102 | 15 |  |  |
 | [`rules/word-filter.md`](rules/word-filter.md) | Word Filter and the Chat Profanity Filter | `derived` | 99 | 10 | WordFilter.tbl |  |
 

@@ -38,11 +38,13 @@ impl ColorLut {
 
     /// The cube that leaves every colour as it is.
     pub fn identity() -> ColorLut {
-        ColorLut::composite(1.0, &[])
+        ColorLut::composite(&[])
     }
 
-    /// `identity` of the colour itself and each of `luts` by its weight, rounded to bytes as the client's target does.
-    pub fn composite(identity: f32, luts: &[(&ColorLut, f32)]) -> ColorLut {
+    /// Each of `luts` by its share ([`super::blend::Blended::color_luts`]) and the colour itself for what they leave,
+    /// rounded to bytes as the client's target does.
+    pub fn composite(luts: &[(&ColorLut, f32)]) -> ColorLut {
+        let identity = (1.0 - luts.iter().map(|l| l.1).sum::<f32>()).max(0.0);
         let last = (COLOR_LUT_SIZE - 1) as f32;
         let mut texels = Vec::with_capacity(4 * TEXELS);
         for i in 0..TEXELS {
@@ -57,16 +59,10 @@ impl ColorLut {
         ColorLut(texels)
     }
 
-    /// The cube of a place's sky under another that has come over it for `share`. A sky without one takes no part, so
-    /// one over the place leaves the place its own in full (`FUN_1407c8cd4`: a group whose skies have none has no
-    /// share), and where only the one over has one the rest is the colour itself.
-    pub fn of_skies(under: Option<&ColorLut>, over: Option<&ColorLut>, share: f32) -> ColorLut {
-        match (under, over) {
-            (None, None) => ColorLut::identity(),
-            (Some(under), None) => under.clone(),
-            (None, Some(over)) => ColorLut::composite(1.0 - share, &[(over, share)]),
-            (Some(under), Some(over)) => ColorLut::composite(0.0, &[(under, 1.0 - share), (over, share)]),
-        }
+    /// Every colour turned to one grey.
+    #[cfg(test)]
+    pub(super) fn flat(byte: u8) -> ColorLut {
+        ColorLut([byte, byte, byte, 255].repeat(TEXELS))
     }
 
     /// The colours as RGBA bytes, a slice of constant blue after another.
@@ -110,13 +106,13 @@ mod tests {
     }
 
     #[test]
-    fn skies_without_a_cube_take_no_part() {
+    fn cubes_add_up_by_their_shares() {
         let dark = ColorLut::from_tex(&tex(|_| [0; 4])).unwrap();
         let white = ColorLut::from_tex(&tex(|_| [255; 4])).unwrap();
-        assert_eq!(ColorLut::of_skies(None, None, 0.5), ColorLut::identity());
-        // The dead's sky has none: the place keeps its own.
-        assert_eq!(ColorLut::of_skies(Some(&dark), None, 1.0), dark);
-        assert_eq!(at(&ColorLut::of_skies(None, Some(&dark), 0.5), 15, 0, 15), [128, 0, 128]);
-        assert_eq!(at(&ColorLut::of_skies(Some(&dark), Some(&white), 0.25), 4, 5, 6), [64; 3]);
+        assert_eq!((&dark, &white), (&ColorLut::flat(0), &ColorLut::flat(255)));
+        assert_eq!(ColorLut::composite(&[(&dark, 1.0)]), dark);
+        // What they leave is the colour itself.
+        assert_eq!(at(&ColorLut::composite(&[(&dark, 0.5)]), 15, 0, 15), [128, 0, 128]);
+        assert_eq!(at(&ColorLut::composite(&[(&dark, 0.75), (&white, 0.25)]), 4, 5, 6), [64; 3]);
     }
 }

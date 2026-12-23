@@ -9,7 +9,8 @@
 //! - `lod.farFogDistance` (1024..2048, default 1536): how far the shape of the land is drawn past that, in the fog's
 //!   colour alone, from the map's `_Low` tiles (`spec/rules/fog.md` §5).
 //! - `lod.fogMapSize` (32..128, default 64) is the side of the small target the client draws the fog's colours toward
-//!   each direction into. We work them out at each pixel, so it has nothing to change.
+//!   each direction into. We work them out at each pixel, so it has nothing to change; the difference cannot be seen
+//!   (`spec/rules/fog.md` §7).
 //! - `ppp.gamma` (0.01..2, default 1): the gamma `WorldPS` raises the graded frame to. `FUN_140258cc0` copies the
 //!   variable's value (`DAT_140c40120`) into the first constant of the grade ([`crate::post`]).
 //! - `ppp.cc` (default on): `WorldPS` #1, the grade looked up in the skies' colour correction (`FUN_140258cc0` picks

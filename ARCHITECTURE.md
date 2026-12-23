@@ -449,7 +449,7 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   it in world space, like `deferred_light`. Not done: cb2[6..7] (instance colour × renderer values, taken as
   1) and the rim term toward cb2[9] (instance values +0x40..+0x50, not traced). The
   fog is on in the world and neutral in these PreGame scenes; `spec/rules/fog.md` has all of it.
-- We light from block 0 of one sky; the client blends several skies by weight.
+- The skies in effect are added up by their shares (`vfs::sky::blend`, `spec/rules/weather.md` §4).
   Which block feeds the model SH is **PROVISIONAL** (block 0, not traced in the
   client).
 - Login sky 467 at 06:00: SH DC ≈ (0.158, 0.181, 0.187), directional light
@@ -516,7 +516,8 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     below).
   - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a lerp of the shadow toward 1 (0: no writer found).
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
-  - cb1[10]: a cloud-shadow cube transform; w = +0x2e8, the clouds' strength (0.6).
+  - cb1[10]: +0xd0, the point the camera looks at, from which the clouds' shadows are looked up in the cube
+    (`spec/rules/clouds.md` §4); w = +0x2e8, the clouds' strength (0.6).
   - cb1[11..14]: the shadow map's transform and constants (`spec/rules/sun-shadows.md` §4), 0 without one.
   - Login values (Frida, 2026-12-11): cb1[7] = (−0.666, 0.293, −0.686);
     cb1[8] = (0.41, 0.557, 0.621), equal to our colour track × 3;
@@ -570,8 +571,9 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - We do the same in `env_map.rs` and `Scene::draw_env`: six 90° sky draws
     at the sky's origin in world axes, a full mip chain by linear blits, and
     the lookup with the world-space reflection.
-  - **PROVISIONAL**: the face size (the client's `lod.envMapSize`; we use
-    128); the blit in place of the client's filter kernel; the composited
+  - The faces are 256 texels a side, `lod.envMapSize`'s default. The cube's alpha is the clouds' opacity, which shades
+    the ground (`spec/rules/clouds.md` §4): the sky's pipelines write RGB alone, the clouds' RGBA.
+  - **PROVISIONAL**: the blit in place of the client's filter kernel; the composited
     sky-layer cubes are not drawn.
   - On the login planet the term only touches the oceans (ramp 3 is about 0
     on land and up to about 0.04 over water) and stays under one 8-bit
@@ -583,7 +585,6 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   fraction per prop). `scene.wgsl` `sun_shadow`; the map is drawn by
   `scene/shadow_pass.rs`. Its light has a fixed direction, not the sky sun's.
 - **Not done:**
-  - the clouds' part of the shadow (the env cube's alpha);
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
   - The rim term needs no light, so a deferred material under an empty sky
