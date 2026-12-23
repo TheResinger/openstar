@@ -322,6 +322,7 @@ impl WindowTree {
                 self.bag_press(target, button);
                 self.matrix_press(target, button);
                 self.costume_press(target, button);
+                self.zone_map_press(target, button);
                 self.shortcut_press(target, button);
             }
             let (x, y) = self.local(target);
@@ -423,6 +424,21 @@ impl WindowTree {
     /// The wheel's turns over zone maps since the last call: the window, the notches and the mouse in the window.
     pub fn take_zone_map_wheels(&mut self) -> Vec<(WindowId, f32, (i32, i32))> {
         std::mem::take(&mut self.zone_map_wheels)
+    }
+
+    /// The left button going down on an enabled ZoneMapWindow (`FUN_14052e790`), which the host acts on
+    /// too; the window gets its event all the same.
+    fn zone_map_press(&mut self, id: WindowId, button: MouseButton) {
+        let map = self.get(id).is_some_and(|w| w.class == "ZoneMapWindow");
+        if map && button == MouseButton::Left && self.enabled_in_tree(id) {
+            let (x, y) = self.local(id);
+            self.zone_map_presses.push((id, (x as i32, y as i32)));
+        }
+    }
+
+    /// Where the left button went down on zone maps since the last call.
+    pub fn take_zone_map_presses(&mut self) -> Vec<(WindowId, (i32, i32))> {
+        std::mem::take(&mut self.zone_map_presses)
     }
 
     /// The ActionBarButtons' presses and releases since the last call.
@@ -1157,6 +1173,9 @@ mod tests {
         let wheels = tree.take_zone_map_wheels();
         assert_eq!(wheels.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>(), [(-1.0, (40, 30))]);
         assert!(names(&mut tree).is_empty(), "no MouseWheel event");
+        tree.mouse_button(MouseButton::Right, true);
+        tree.mouse_button(MouseButton::Left, true);
+        assert_eq!(tree.take_zone_map_presses().iter().map(|p| p.1).collect::<Vec<_>>(), [(40, 30)]);
     }
 
     #[test]

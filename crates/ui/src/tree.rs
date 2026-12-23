@@ -631,6 +631,8 @@ pub struct WindowTree {
     /// The wheel's turns over zone maps since the host last asked: the window, the notches and the mouse in the
     /// window ([`WindowTree::take_zone_map_wheels`]).
     pub(crate) zone_map_wheels: Vec<(WindowId, f32, (i32, i32))>,
+    /// The left button going down on zone maps, the same way ([`WindowTree::take_zone_map_presses`]).
+    pub(crate) zone_map_presses: Vec<(WindowId, (i32, i32))>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
@@ -708,6 +710,7 @@ impl WindowTree {
             shortcut_pressed: Vec::new(),
             shortcut_signals: Vec::new(),
             zone_map_wheels: Vec::new(),
+            zone_map_presses: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,

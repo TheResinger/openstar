@@ -1070,6 +1070,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
         calls += crate::bag_window::run_actions(lua)?;
         crate::action_bar::run_mouse_signals(lua)?;
         run_zone_map_wheels(lua)?;
+        run_zone_map_presses(lua)?;
         calls += drag_update(lua)?;
         calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
@@ -3568,12 +3569,11 @@ pub(crate) fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::R
 /// The wheel over a zone map (vtable `+0x150`, `FUN_14052e4a0`): a turn down takes the display mode one up, at most
 /// to the maximum (`+0x4f8`), and a turn up one down, at least to the minimum (`+0x4f4`). When that changes it, a
 /// panning mode (1, 2) centres the map on the place that was under the mouse (its map pixel, `FUN_14052ab00`, less
-/// half the drawn rect, held by `FUN_14052e280`) and the Scaled mode (3) zeroes the pan; then
-/// `ZoneMapWindowModeChange` fires with the mode.
+/// half the drawn rect, held by `FUN_14052e280`) and the Scaled mode (3) zeroes the pan, on a turn up over the zone of
+/// the continent that was under the mouse ([`zone_map_enter`]); then `ZoneMapWindowModeChange` fires with the mode.
+/// `ZoneMapWindowChange` does not: the client compares the zone with the loaded one only after loading it.
 ///
-/// **PROVISIONAL**: class flag bit 0 (`+0x298`), which turns the wheel off, has no known attribute. Turning up into
-/// the Scaled mode over another zone of the continent loads that zone (`FUN_140449420`, `ZoneMapWindowChange`),
-/// which is not built. `FUN_140529f90`, called before the event, is not read; the player indicator is worked out
+/// **PROVISIONAL**: class flag bit 0 (`+0x298`), which turns the wheel off, has no known attribute. `FUN_140529f90`, called before the event, is not read; the player indicator is worked out
 /// again, as `SetDisplayMode` does.
 fn run_zone_map_wheels(lua: &Lua) -> mlua::Result<()> {
     let wheels = ui(lua)?.tree.borrow_mut().take_zone_map_wheels();
@@ -3601,6 +3601,9 @@ fn run_zone_map_wheels(lua: &Lua) -> mlua::Result<()> {
                 pan = Some(zone_map_clamp_pan(&row, client, to, at));
             }
         } else if to == 3 {
+            if notches > 0.0 {
+                zone_map_enter(lua, id, place)?;
+            }
             pan = Some((0.0, 0.0));
         }
         if let Some((pan_x, pan_y)) = pan {
@@ -3609,6 +3612,44 @@ fn run_zone_map_wheels(lua: &Lua) -> mlua::Result<()> {
         }
         crate::zone_map::player_indicator(lua, id)?;
         host(lua).fire(lua, "ZoneMapWindowModeChange", &MultiValue::from_vec(vec![Value::Integer(to)]));
+    }
+    Ok(())
+}
+
+/// Loads the zone at `place` of the loaded zone's continent (`FUN_140449420`, `FUN_140529b60`): whether there is one, and
+/// then whether it is another than before.
+fn zone_map_enter(lua: &Lua, id: WindowId, place: Option<(f32, f32)>) -> mlua::Result<Option<bool>> {
+    let (Some(u), Some((x, z)), Some(row)) = (crate::unit::units(lua), place, zone_map_row(lua, id)?) else {
+        return Ok(None);
+    };
+    let Some(zone) = u.map_zones().zone_under(row.continent, crate::map_zone::hex_at(x, z)) else { return Ok(None) };
+    set_prop(lua, id, "zone_map_zone", Value::Integer(zone.into()))?;
+    Ok(Some(zone != row.id))
+}
+
+/// The left button going down on a zone map (`FUN_14052e790`): in the Continent mode, with a minimum below it, the
+/// zone under the mouse is loaded and the mode becomes Scaled. For another zone than the loaded one
+/// `ZoneMapWindowChange` fires with the continent's name and the zone's id, then `ZoneMapWindowModeChange`.
+fn run_zone_map_presses(lua: &Lua) -> mlua::Result<()> {
+    let presses = ui(lua)?.tree.borrow_mut().take_zone_map_presses();
+    for (id, (x, y)) in presses {
+        let continent = is_zone_map(lua, id)?
+            && zone_map_int(lua, id, "zone_map_mode", 3)? == 4
+            && zone_map_int(lua, id, "zone_map_min", 1)? < 4;
+        if !continent {
+            continue;
+        }
+        let Some(another) = zone_map_enter(lua, id, world_loc_at(lua, id, x, y)?)? else { continue };
+        set_prop(lua, id, "zone_map_mode", Value::Integer(3))?;
+        set_prop(lua, id, "zone_map_pan_x", Value::Number(0.0))?;
+        set_prop(lua, id, "zone_map_pan_y", Value::Number(0.0))?;
+        crate::zone_map::player_indicator(lua, id)?;
+        if let (true, Some(row), Some(u)) = (another, zone_map_row(lua, id)?, crate::unit::units(lua)) {
+            let name = u.map_zones().continent(row.continent).map_or("", |c| c.name.as_str());
+            let args = vec![Value::String(lua.create_string(name)?), Value::Integer(row.id.into())];
+            host(lua).fire(lua, "ZoneMapWindowChange", &MultiValue::from_vec(args));
+        }
+        host(lua).fire(lua, "ZoneMapWindowModeChange", &MultiValue::from_vec(vec![Value::Integer(3)]));
     }
     Ok(())
 }
