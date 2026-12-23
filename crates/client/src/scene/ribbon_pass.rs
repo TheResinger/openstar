@@ -342,5 +342,13 @@ mod tests {
         let (handle, _) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Ribbon")).unwrap();
         assert_eq!(layouter[handle].size as usize, std::mem::size_of::<GpuRibbon>());
         assert_eq!(std::mem::size_of::<Vertex>(), 28);
+        // The frame's constants are the particles' buffer: the fog is where theirs is.
+        let fog_at = |module: &naga::Module| {
+            let (_, params) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Params")).unwrap();
+            let naga::TypeInner::Struct { members, .. } = &params.inner else { panic!("Params is a struct") };
+            members.iter().find(|m| m.name.as_deref() == Some("fog")).unwrap().offset
+        };
+        let particles = fog::with_fog(include_str!("../particle.wgsl"), "params.fog");
+        assert_eq!(fog_at(&module), fog_at(&naga::front::wgsl::parse_str(&particles).unwrap()));
     }
 }

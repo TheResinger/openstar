@@ -640,7 +640,7 @@ A deflect, as the UI sees it, is not a `combat_result` value: the combat log has
 | 0 | 32 | f32 | `source_x` | missile origin world X (`+0x00`, `FUN_14006c1c0`; swapped with `target_position` when `Spell4ClientMissile.originUnitEnum != 0`) `[code][table]` |
 | 1 | 32 | f32 | `source_y` | missile origin world Y (`+0x04`, `FUN_14006c1c0`) `[code][table]` |
 | 2 | 32 | f32 | `source_z` | missile origin world Z (`+0x08`, `FUN_14006c1c0`) `[code][table]` |
-| 3 | 32 | u32 | `delay_offset_ms` | added to `Spell4ClientMissile.clientDelay` (`row+0x48`) before spawning (`+0x0c`) `[code][table]` |
+| 3 | 32 | u32 | `delay_offset_ms` | with `Spell4ClientMissile.clientDelay` (`row+0x48`) added, how long the missile takes from its start to its target, ms (`+0x0c`); it starts after `clientDelay` alone (corrected 2026-12-23, [spell-visuals-and-beams.md §6.2.1](../rules/spell-visuals-and-beams.md)) `[code][table]` |
 | 4 | 32 | u32 | `target_unit_id` | missile target unit ID (`+0x10`; swapped with `cast->caster_unit_id` when `originUnitEnum != 0`) `[code][table]` |
 | 5 | struct | Vector3 | `target_position` | missile destination world position (`+0x14..+0x1f`, `FUN_1400a8a30`) `[code][table]` |
 | 6 | 1 | bool | `force_spawn` | when non-zero, spawns the row whatever its `targetFlags` (`+0x20`; corrected 2026-12-21) `[code]` |

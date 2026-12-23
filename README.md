@@ -46,7 +46,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - Targeting with the mouse, Tab and the function keys, and casting from the
   action bar keys.
 - Spells animate their caster and targets, play their effect models and
-  particles, launch their missiles and draw their telegraphs on the ground.
+  particles, launch their missiles and beams and draw their telegraphs on the ground.
   Units play their death and stay down.
 - Music, zone ambience, the UI's sounds and the units' spells, steps and
   battle cries.
@@ -131,7 +131,6 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** Voices, reverb and underwater ambience.
-- **Spell visuals.** Beams and some kinds of missile.
 - **World detail:**
   - water;
   - terrain normal maps;

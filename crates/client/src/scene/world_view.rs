@@ -312,6 +312,8 @@ struct HeldSet {
     points: HashMap<(u16, u8, u16), Hold>,
     /// Their points' render states, keyed as [`HeldSet::points`] are ([`HeldState`]).
     states: HashMap<(u16, u8, u16), HeldState>,
+    /// The models' own paths and geoset keys.
+    objects: ItemObjects,
     /// The pool their sets come from, freed with them.
     pool: vk::DescriptorPool,
 }
@@ -847,6 +849,20 @@ impl Scene {
         Some(pose.world * anim.point(&pose.skin, id, item, pose.state.actions.weapon.sheathed())?)
     }
 
+    /// The path of the item model `unit`'s figure or model holds in `item` slot and side, and the geoset keys turned on
+    /// in it; `player` is the shown character. `None` for a unit not drawn or one that holds none there.
+    pub fn unit_item_model(
+        &self, unit: u32, player: Option<u32>, item: (u16, u8),
+    ) -> Option<(Arc<str>, Arc<[u16]>)> {
+        if Some(unit) == player {
+            return self.character.as_ref()?.animator.as_ref()?.objects.get(&item).cloned();
+        }
+        let w = self.world.as_ref()?;
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        figure.map_or_else(|| w.held.get(pose.held.as_ref()?).map(|h| &h.objects), |a| Some(&a.objects))?.get(&item).cloned()
+    }
+
     /// Where attachment point `id` of `unit` is, as [`unit_attachment`](Self::unit_attachment) says, but turned with
     /// the billboard bone it hangs from for a camera at `eye` with screen-up `up` ([`Billboard`]).
     pub fn unit_attachment_facing(&self, unit: u32, player: Option<u32>, id: u16, eye: Vec3, up: Vec3) -> Option<Vec3> {
@@ -1257,7 +1273,7 @@ impl Scene {
         };
         let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
+        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), objects: HashMap::new(), pool };
         for piece in pieces {
             let Some(points) = piece.hold else { continue };
             let Some(hold) = Hold::of(piece.side, points, |id| anim.points.get(&id).copied()) else {
@@ -1272,6 +1288,7 @@ impl Scene {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
+                    set.objects.extend(piece.object.clone().map(|object| ((piece.slot, piece.side), object)));
                     let driver = vec![None; bones];
                     set.attachments.push(Attachment { mesh, slot: piece.slot, driver, hold: Some(hold) });
                 }

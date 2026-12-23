@@ -607,7 +607,7 @@ fn world_creature() -> Option<(u32, f32)> {
 pub const OFFLINE_PLAYER: u32 = u32::MAX;
 
 /// The unit id of `OPENSTAR_WORLD_CREATURE`'s creature.
-const OFFLINE_CREATURE: u32 = OFFLINE_PLAYER - 1;
+pub const OFFLINE_CREATURE: u32 = OFFLINE_PLAYER - 1;
 
 impl cast_anim::Stage for WorldStage<'_> {
     fn weapon_class(&self, unit: u32) -> u32 {
@@ -662,6 +662,9 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
     fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<glam::Mat4> {
         self.scene.unit_attachment(unit, self.stage.player, id, item)
+    }
+    fn item_model(&self, unit: u32, item: (u16, u8)) -> Option<(Arc<str>, Arc<[u16]>)> {
+        self.scene.unit_item_model(unit, self.stage.player, item)
     }
     fn position(&self, unit: u32) -> Option<Vec3> {
         cast_anim::Stage::place(self.stage, unit).map(|(at, _)| at)

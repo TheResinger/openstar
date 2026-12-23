@@ -38,6 +38,7 @@
 //! `AMR_..._Chest_Mordesh_M.m3`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use openstar_net::Character;
 use openstar_vfs::m3::Model;
@@ -112,6 +113,9 @@ pub struct Piece {
     pub side: u8,
     pub model: Model,
     pub hold: Option<HoldPoints>,
+    /// An object model's path and the geoset keys turned on in it, for what is thrown as that item
+    /// ([`crate::spell_missile`]).
+    pub object: Option<(Arc<str>, Arc<[u16]>)>,
 }
 
 /// The `ModelAttachment.tbl` points of the body an item model hangs from, sheathed and drawn (the costume's `+0xc50`
@@ -243,7 +247,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, side: 0, model, hold: None });
+                pieces.push(Piece { slot: slot_id, side: 0, model, hold: None, object: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -336,11 +340,12 @@ fn object_pieces(fs: &FileSystem, itd: &Tbl, slot: u16, display: u32) -> Vec<Pie
         return Vec::new();
     }
     log::info!("costume slot {slot}: object model {path} at attachments {right:?} / {left:?}");
+    let of: Option<(Arc<str>, Arc<[u16]>)> = Some((object.into(), keys.into()));
     let mut pieces = Vec::new();
     if get("objectModelL").is_some() {
-        pieces.push(Piece { slot, side: 1, model: model.clone(), hold: Some(left) });
+        pieces.push(Piece { slot, side: 1, model: model.clone(), hold: Some(left), object: of.clone() });
     }
-    pieces.push(Piece { slot, side: 0, model, hold: Some(right) });
+    pieces.push(Piece { slot, side: 0, model, hold: Some(right), object: of });
     pieces
 }
 

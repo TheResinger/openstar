@@ -11,6 +11,8 @@ struct Params {
     eye: vec4<f32>,
     // Near and far planes.
     depth: vec4<f32>,
+    // The particles' light, which shares the buffer; the ribbons are unlit.
+    light: array<vec4<f32>, 12>,
     // `fog.wgsl`.
     fog: Fog,
 };

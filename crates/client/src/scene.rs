@@ -1438,12 +1438,24 @@ fn turned(flags: u16, s: Mat4, view: Option<View>) -> Option<Mat4> {
 pub(crate) fn facing_world_transforms(
     bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>,
 ) -> Vec<Mat4> {
+    held_world_transforms(bones, layers, world, view, &[])
+}
+
+/// [`facing_world_transforms`] with the bones whose id is in `held` standing where that says, in the world, whatever
+/// their tracks and parents (the instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from
+/// `0x140301c5c`).
+pub(crate) fn held_world_transforms(
+    bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
+) -> Vec<Mat4> {
     let locals = stacked_pose(bones, layers).unwrap_or_else(|| local_pose(bones, None));
-    if bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
+    if held.is_empty() && bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
         return compose_pose(bones, &locals);
     }
     let from_world = world.inverse();
     compose_turned(bones, &locals, |bone, pose| {
+        if let Some((_, at)) = held.iter().find(|(id, _)| *id == bone.id) {
+            return Some(from_world * *at);
+        }
         if bone.flags & FACING_FLAGS == 0 {
             return None;
         }
@@ -2065,6 +2077,7 @@ impl Scene {
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
+                    a.objects.extend(piece.object.clone().map(|object| ((piece.slot, piece.side), object)));
                 }
                 let driver = vec![None; bones];
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: Some(hold) });
@@ -3537,6 +3550,9 @@ fn is_skinned(model: &Model) -> bool {
             .any(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
 }
 
+/// The paths and geoset keys of the item models a body holds, by `ItemSlot` and side.
+type ItemObjects = HashMap<(u16, u8), (Arc<str>, Arc<[u16]>)>;
+
 /// Drives a skinned hero through one looping sequence (its idle). It holds the
 /// skeleton and the precomputed inverse of the rest pose, so each frame only
 /// samples the tracks and multiplies — no per-frame inverse.
@@ -3582,6 +3598,8 @@ struct Animator {
     held: HashMap<(u16, u8, u16), Hold>,
     /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
     held_states: HashMap<(u16, u8, u16), HeldState>,
+    /// The item models' own paths and geoset keys, by `ItemSlot` and side ([`crate::costume::Piece::object`]).
+    objects: ItemObjects,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
     /// The model's render states (header slot `0x0F0`), which the effects held at its points build on
@@ -3768,6 +3786,7 @@ impl Animator {
                 .collect(),
             held: HashMap::new(),
             held_states: HashMap::new(),
+            objects: HashMap::new(),
             spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
             render_states: model.render_states.clone().into(),
             point_states: model
@@ -5704,6 +5723,7 @@ mod tests {
             billboards: HashMap::new(),
             held: HashMap::new(),
             held_states: HashMap::new(),
+            objects: HashMap::new(),
             spawn: None,
             render_states: Vec::new().into(),
             point_states: HashMap::new(),

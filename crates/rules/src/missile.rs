@@ -1,7 +1,8 @@
 //! The client's missiles (`CSpellMissile`), as `spec/rules/spell-visuals-and-beams.md` §6 specifies them: the
 //! `Spell4ClientMissile.tbl` rows a spell launches (§6.1, `FUN_140568540`), which of them a cast's start or go
 //! launches and between which units (§6.2, `FUN_140546060`, `FUN_1405458e0`, `FUN_140545760`), and the flight's
-//! numbers (§6.5–6.7, `FUN_14061fdb0`, `FUN_14061b900`): its speed, arc, scale and trajectory pose weight. Where the
+//! numbers (§6.5–6.7, `FUN_14061fdb0`, `FUN_14061b900`): its speed, arc, scale and trajectory pose weight, what a beam
+//! plays when ([`beam_sequence`]) and the ring a unit's revolvers go round it in ([`Ring`], §6.9). Where the
 //! models stand and what they play is the client's ([`crate`] has no vectors). The rows' sounds are
 //! `spec/rules/audio.md` §8.7's.
 
@@ -28,6 +29,12 @@ pub const SEQ_MISSILE_DEATH_END: u16 = 2018;
 pub const ANCHOR_POINT: u16 = 67;
 /// The projectile's point the fx model rides (§6.5).
 pub const FX_POINT: u16 = 44;
+/// The point of an anchor the fx model rides instead, when the anchor has it (§6.5).
+pub const ANCHOR_FX_POINT: u16 = 21;
+/// The bones of a beam's model that are put at its source and its target, by id (`FUN_14061f640`).
+pub const BEAM_ENDS: [u16; 2] = [60, 61];
+/// The geoset keys a missile's models show while it flies (`FUN_14061fdb0`).
+pub const FLYING_KEYS: std::ops::RangeInclusive<u16> = 61..=64;
 
 /// `Spell4ClientMissile.flags` (§6.3).
 pub mod flags {
@@ -43,6 +50,8 @@ pub mod flags {
     pub const NEAR_SIDE: u32 = 0x80;
     /// Aim at the far side of the target unit.
     pub const FAR_SIDE: u32 = 0x100;
+    /// The birth anchor turns as the origin unit does (`FUN_14061b900`, phase 0).
+    pub const BIRTH_FACES_AS_UNIT: u32 = 0x200;
     /// Fly to a point ahead of the origin unit.
     pub const AHEAD: u32 = 0x400;
     /// Only the local player's own missiles.
@@ -51,6 +60,8 @@ pub mod flags {
     pub const PER_TELEGRAPH: u32 = 0x1000;
     /// `birthDuration` is the cast time.
     pub const BIRTH_IS_CAST_TIME: u32 = 0x2000;
+    /// The birth anchor stands in the origin bone's frame instead of facing the target.
+    pub const BIRTH_ON_BONE: u32 = 0x4000;
     /// The `duration` timer starts when the missile starts, not when it is made (`FUN_1406008c0` makes it the
     /// missile's flag 0x400).
     pub const TIMER_FROM_START: u32 = 0x10000;
@@ -84,11 +95,37 @@ impl MissileSounds {
     }
 }
 
+/// A `MissileRevolverTrack.tbl` row: the ring a revolver goes round a unit in.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Track {
+    pub id: u32,
+    /// In hit radii of the unit.
+    pub radius: f32,
+    /// Turns a second.
+    pub speed: f32,
+    /// What each revolver more on the ring multiplies its speed and the revolvers' size by.
+    pub speed_multiplier: f32,
+    pub scale_multiplier: f32,
+    /// `modelAttachmentIdHeight`: the unit's point the ring is round.
+    pub attachment: u16,
+}
+
+/// What a revolver launches at the unit it goes round, over and over (`FUN_140623d40`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nested {
+    pub row: Arc<MissileRow>,
+    /// `revolverNestedMissileInitDelay` and `...SubDelay`.
+    pub first_ms: u32,
+    pub every_ms: u32,
+    /// `revolverMissileImpactAssetPath`: the model shown on the unit when one of them ends.
+    pub impact: Arc<str>,
+}
+
 /// A `Spell4ClientMissile.tbl` row, the columns the client reads (§6.1).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MissileRow {
     pub id: u32,
-    /// `missileType`: 1 a beam, 2 a projectile (and beam), 3 a revolver.
+    /// `missileType`: 0 one the server times, 1 a beam, 2 a projectile (and beam), 3 a revolver.
     pub kind: u32,
     /// `castStage`: 1 launched on SpellStart, 0 on SpellGo.
     pub stage: u32,
@@ -98,6 +135,8 @@ pub struct MissileRow {
     pub model: Arc<str>,
     pub fx: Arc<str>,
     pub beam: Arc<str>,
+    /// `beamSource` / `beamTarget`: whether that end of the beam is on the projectile, not on the unit.
+    pub beam_on_projectile: [bool; 2],
     pub item_slot: u16,
     pub item_side: u8,
     pub attachment_caster: u16,
@@ -119,6 +158,10 @@ pub struct MissileRow {
     pub death_angles: [f32; 2],
     /// `deathAnchorSpace`: 1 the death anchor rides the target's bone.
     pub death_space: u32,
+    /// `itemSlotIdObj` / `objCostumeSide`: the projectile is the model the origin unit holds there; slot 0 for none.
+    pub object: (u16, u8),
+    pub nested: Option<Nested>,
+    pub track: Option<Track>,
     pub pose_blend_distance: f32,
     pub trajectory_speed: f32,
     pub parabola: f32,
@@ -141,9 +184,14 @@ impl MissileRow {
         if self.kind == 1 { 2 } else { self.kind }
     }
 
-    /// Its projectile's model, `None` for a beam alone (a type 1's model is its beam).
+    /// Its projectile's model, `None` for a beam alone (a type 1's model is its beam) and for one that is a held item.
     pub fn projectile(&self) -> Option<&Arc<str>> {
-        (self.kind != 1 && !self.model.is_empty()).then_some(&self.model)
+        (self.kind != 1 && self.object.0 == 0 && !self.model.is_empty()).then_some(&self.model)
+    }
+
+    /// Whether there is a missile at all: one with neither a model nor a beam is not made (`FUN_14061a840`).
+    pub fn is_made(&self) -> bool {
+        self.projectile().is_some() || self.beam_model().is_some() || (self.kind != 1 && self.object.0 != 0)
     }
 
     /// Its beam's model.
@@ -152,15 +200,43 @@ impl MissileRow {
         (!beam.is_empty()).then_some(beam)
     }
 
-    /// Whether it has a beam: types 1 and 3, and a type 2 with a `beamPath` (`FUN_14061a840`).
-    pub fn has_beam(&self) -> bool {
-        self.kind != 2 || !self.beam.is_empty()
-    }
-
-    /// The time it ends after, ms: `duration` for one with a beam, unless 0 or −1 (`FUN_140623150`, §6.4). A
+    /// The time its beam ends after, or a revolver, ms: `duration`, unless 0 or −1 (`FUN_140623150`, §6.4). A
     /// projectile alone ignores it.
     pub fn timer_ms(&self) -> Option<u32> {
-        (self.has_beam() && !matches!(self.duration_ms, 0 | -1)).then_some(self.duration_ms as u32)
+        let timed = self.kind == 3 || self.beam_model().is_some();
+        (timed && !matches!(self.duration_ms, 0 | -1)).then_some(self.duration_ms as u32)
+    }
+
+    /// How often the launch is repeated and until when, ms from the first (`FUN_140546060`): with
+    /// `0 < frequency < duration`, but never a type 1.
+    pub fn relaunch(&self) -> Option<(u32, u32)> {
+        let (every, until) = (self.frequency_ms, self.duration_ms as u32);
+        (self.kind != 1 && 0 < every && every < until).then_some((every, until))
+    }
+
+    /// The row as a cast of `cast_ms` launches it: with flag 0x2000 its birth takes the cast's time (`FUN_1406008c0`).
+    pub fn for_cast(self: &Arc<Self>, cast_ms: u32) -> Arc<MissileRow> {
+        if self.flags & flags::BIRTH_IS_CAST_TIME == 0 {
+            return self.clone();
+        }
+        Arc::new(MissileRow { birth_ms: cast_ms as f32, ..(**self).clone() })
+    }
+
+    /// The row as a revolver launches it: `FUN_140623d40` copies neither its flags nor its turn, sizes, arc, tints and
+    /// sounds.
+    fn as_nested(&self) -> MissileRow {
+        let (model, beam) = if self.kind == 1 { ("".into(), &self.model) } else { (self.model.clone(), &self.beam) };
+        MissileRow {
+            kind: 2, model, beam: beam.clone(), flags: 0, rotation: [0.0; 3], scale: 0.0, end_scale: 0.0, parabola: 0.0, tint: 0, beam_tint: 0, item_slot: 0,
+            item_side: 0, object: (0, 0), sounds: MissileSounds::default(), ..self.clone()
+        }
+    }
+
+    /// Whether a `0x07F4.missiles[]` record launches it: one flying to the cast's target by flag 2, to another unit
+    /// by flag 4, or whatever its flags when `forced` (`FUN_1405450f0`).
+    pub fn sent_to(&self, to_cast_target: bool, forced: bool) -> bool {
+        let flag = if to_cast_target { target_flags::CAST_TARGET } else { target_flags::OTHER_TARGETS };
+        self.kind == 0 && (forced || self.target_flags & flag != 0)
     }
 
     /// Whether the cast's end ends it: flag 0x8, which types 1 and 3 always set (`FUN_140545d40`).
@@ -170,8 +246,8 @@ impl MissileRow {
 
     /// Whether the cast's end ends it (`FUN_14053e1b0`, §6.10): cast-bound, a revolver, or a pure beam.
     pub fn ends_with_cast(&self) -> bool {
-        let pure_beam =
-            self.kind == 2 && self.model.is_empty() && !self.beam.is_empty() && matches!(self.duration_ms, 0 | -1);
+        let pure_beam = self.flies_as() == 2 && self.projectile().is_none() && self.object.0 == 0
+            && self.beam_model().is_some() && matches!(self.duration_ms, 0 | -1);
         self.cast_bound() || self.kind == 3 || pure_beam
     }
 
@@ -214,6 +290,12 @@ pub enum CastStage {
 struct SpellRows {
     /// Types 1..3, launched on start and go (descriptor `+0x54`).
     launched: Vec<Arc<MissileRow>>,
+    /// Type 0, launched by the records of `0x07F4.missiles[]` (descriptor `+0x38`). Their births take
+    /// `Spell4.minMissileSpeed`, as ms, whatever the row says (`FUN_1405450f0` writes it over the row's
+    /// `birthDuration`).
+    sent: Vec<Arc<MissileRow>>,
+    /// `Spell4.missileSpeed`, m/s: what a server would time them by.
+    missile_speed: f32,
     /// The distance ahead of the origin unit a flag-0x400 missile flies to, `None` without an AoE-constraint row, when
     /// none is launched: **PROVISIONAL**, `Spell4AoeTargetConstraints.maxRange` (the client reads the float at `+4` of
     /// that row's cooked record, whose column was not traced, §6.2).
@@ -227,9 +309,9 @@ pub struct SpellMissiles {
 }
 
 impl SpellMissiles {
-    /// Read `Spell4.tbl`, `Spell4ClientMissile.tbl` and `Spell4AoeTargetConstraints.tbl`.
-    pub fn from_tbls(spell4: &Tbl, missile: &Tbl, constraints: &Tbl) -> Result<SpellMissiles, Error> {
-        let rows = read_rows(missile)?;
+    /// Read `Spell4.tbl`, `Spell4ClientMissile.tbl`, `Spell4AoeTargetConstraints.tbl` and `MissileRevolverTrack.tbl`.
+    pub fn from_tbls(spell4: &Tbl, missile: &Tbl, constraints: &Tbl, tracks: &Tbl) -> Result<SpellMissiles, Error> {
+        let rows = read_rows(missile, &read_tracks(tracks)?)?;
         let m = |i: usize| column(spell4, ["spell4ClientMissileId00", "spell4ClientMissileId01", "spell4ClientMissileId02",
             "spell4ClientMissileId03", "spell4ClientMissileId04", "spell4ClientMissileId05"][i]);
         let ids = [m(0)?, m(1)?, m(2)?, m(3)?, m(4)?, m(5)?];
@@ -237,20 +319,20 @@ impl SpellMissiles {
         let (constraint_id, range) = (column(constraints, "ID")?, column(constraints, "maxRange")?);
         let ranges: HashMap<u32, f32> =
             (0..constraints.row_count).map(|r| (constraints.u32(r, constraint_id), constraints.f32(r, range))).collect();
+        let (speed, least_speed) = (column(spell4, "missileSpeed")?, column(spell4, "minMissileSpeed")?);
         let mut spells = HashMap::new();
         for r in 0..spell4.row_count {
-            // FUN_140568540: the type-0 rows go to the descriptor's other list (§6.2.1, not launched here).
-            let launched: Vec<Arc<MissileRow>> = ids
-                .iter()
-                .filter_map(|&c| rows.get(&spell4.u32(r, c)))
-                .filter(|row| row.kind != 0)
-                .cloned()
-                .collect();
-            if launched.is_empty() {
+            // FUN_140568540: the type-0 rows go to the descriptor's other list (§6.2.1).
+            let all = ids.iter().filter_map(|&c| rows.get(&spell4.u32(r, c))).cloned();
+            let (sent, launched): (Vec<_>, Vec<_>) = all.partition(|row| row.kind == 0);
+            if sent.is_empty() && launched.is_empty() {
                 continue;
             }
+            let birth_ms = spell4.u32(r, least_speed) as f32;
+            let sent = sent.iter().map(|row| Arc::new(MissileRow { birth_ms, ..(**row).clone() })).collect();
             let ahead = ranges.get(&spell4.u32(r, constraint)).copied();
-            spells.insert(spell4.u32(r, id), SpellRows { launched, ahead });
+            let missile_speed = spell4.u32(r, speed) as f32;
+            spells.insert(spell4.u32(r, id), SpellRows { launched, sent, missile_speed, ahead });
         }
         Ok(SpellMissiles { spells })
     }
@@ -260,8 +342,8 @@ impl SpellMissiles {
         let spells = rows
             .into_iter()
             .map(|(id, rows, ahead)| {
-                let launched = rows.into_iter().filter(|r| r.kind != 0).map(Arc::new).collect();
-                (id, SpellRows { launched, ahead: Some(ahead) })
+                let (sent, launched) = rows.into_iter().map(Arc::new).partition(|r| r.kind == 0);
+                (id, SpellRows { launched, sent, missile_speed: 0.0, ahead: Some(ahead) })
             })
             .collect();
         SpellMissiles { spells }
@@ -285,6 +367,19 @@ impl SpellMissiles {
             .collect()
     }
 
+    /// The rows a `0x07F4.missiles[]` record of a cast of `spell4_id` may launch in phase `phase` (`FUN_1405450f0`; no
+    /// `castStage` is asked for): those [`MissileRow::sent_to`] says.
+    pub fn sent(&self, spell4_id: u32, phase: i32) -> Vec<Arc<MissileRow>> {
+        let rows = self.spells.get(&spell4_id).map_or(&[][..], |s| &s.sent);
+        rows.iter().filter(|r| r.in_phase(phase)).cloned().collect()
+    }
+
+    /// `Spell4.missileSpeed` of `spell4_id`, m/s, 0 without one: the client does not fly by it, but it tells how long
+    /// a record of `0x07F4.missiles[]` would be given for a distance.
+    pub fn missile_speed(&self, spell4_id: u32) -> f32 {
+        self.spells.get(&spell4_id).map_or(0.0, |s| s.missile_speed)
+    }
+
     /// How far ahead of the origin unit a flag-0x400 missile of `spell4_id` flies (**PROVISIONAL**, §6.2), `None` when the
     /// spell has no AoE-constraint row and launches none (`FUN_1405458e0`).
     pub fn ahead(&self, spell4_id: u32) -> Option<f32> {
@@ -292,12 +387,32 @@ impl SpellMissiles {
     }
 }
 
-fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
+fn read_tracks(t: &Tbl) -> Result<HashMap<u32, Track>, Error> {
+    let c = |name| column(t, name);
+    let (id, radius, speed) = (c("ID")?, c("radius")?, c("speed")?);
+    let (faster, larger, attachment) = (c("speedMultiplier")?, c("scaleMultiplier")?, c("modelAttachmentIdHeight")?);
+    let track = |r| Track {
+        id: t.u32(r, id),
+        radius: t.f32(r, radius),
+        speed: t.f32(r, speed),
+        speed_multiplier: t.f32(r, faster),
+        scale_multiplier: t.f32(r, larger),
+        attachment: t.u32(r, attachment) as u16,
+    };
+    Ok((0..t.row_count).map(track).map(|t| (t.id, t)).collect())
+}
+
+fn read_rows(t: &Tbl, tracks: &HashMap<u32, Track>) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
     let c = |name| column(t, name);
     let (id, kind, stage, origin, target_flags) =
         (c("ID")?, c("missileType")?, c("castStage")?, c("originUnitEnum")?, c("targetFlags")?);
     let (model, fx, beam) = (c("modelPath")?, c("fxPath")?, c("beamPath")?);
+    let beam_on = [c("beamSource")?, c("beamTarget")?];
     let (item_slot, item_side) = (c("itemSlot")?, c("costumeSide")?);
+    let (object_slot, object_side) = (c("itemSlotIdObj")?, c("objCostumeSide")?);
+    let (first, every, nested) = (c("revolverNestedMissileInitDelay")?, c("revolverNestedMissileSubDelay")?,
+        c("spell4ClientMissileIdNested")?);
+    let (impact, track) = (c("revolverMissileImpactAssetPath")?, c("missileRevolverTrackId")?);
     let (att_caster, att_target) = (c("modelAttachmentIdCaster")?, c("modelAttachmentIdTarget")?);
     let (delay, event, flag, duration, frequency) =
         (c("clientDelay")?, c("modelEventIdDelayedBy")?, c("flags")?, c("duration")?, c("frequency")?);
@@ -316,7 +431,7 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
     let sounds =
         [c("soundEventIdBirth")?, c("soundEventIdLoopStart")?, c("soundEventIdLoopStop")?, c("soundEventIdDeath")?];
     let path = |r: usize, col: usize| -> Arc<str> { t.str(r, col).into() };
-    Ok((0..t.row_count)
+    let mut rows: HashMap<u32, Arc<MissileRow>> = (0..t.row_count)
         .map(|r| {
             let row = MissileRow {
                 id: t.u32(r, id),
@@ -327,6 +442,7 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
                 model: path(r, model),
                 fx: path(r, fx),
                 beam: path(r, beam),
+                beam_on_projectile: beam_on.map(|col| t.u32(r, col) != 0),
                 item_slot: t.u32(r, item_slot) as u16,
                 item_side: t.u32(r, item_side) as u8,
                 attachment_caster: t.u32(r, att_caster) as u16,
@@ -346,6 +462,9 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
                 birth_angles: birth_angles.map(|col| t.f32(r, col)),
                 death_angles: death_angles.map(|col| t.f32(r, col)),
                 death_space: t.u32(r, death_space),
+                object: (t.u32(r, object_slot) as u16, t.u32(r, object_side) as u8),
+                nested: None,
+                track: tracks.get(&t.u32(r, track)).copied(),
                 pose_blend_distance: t.f32(r, blend),
                 trajectory_speed: t.f32(r, traj_speed),
                 parabola: t.f32(r, parabola),
@@ -365,7 +484,17 @@ fn read_rows(t: &Tbl) -> Result<HashMap<u32, Arc<MissileRow>>, Error> {
             };
             (row.id, Arc::new(row))
         })
-        .collect())
+        .collect();
+    // A nested missile launches none of its own: only a type 3's row is asked for them, and none is nested in one.
+    for r in 0..t.row_count {
+        let Some(row) = rows.get(&t.u32(r, nested)).filter(|_| t.u32(r, kind) == 3).cloned() else { continue };
+        let row = Arc::new(row.as_nested());
+        let nested = Nested { row, first_ms: t.u32(r, first), every_ms: t.u32(r, every), impact: path(r, impact) };
+        if let Some(revolver) = rows.get_mut(&t.u32(r, id)) {
+            Arc::make_mut(revolver).nested = Some(nested);
+        }
+    }
+    Ok(rows)
 }
 
 /// Where a missile ends.
@@ -500,7 +629,7 @@ pub fn floored_speed(speed: f32, distance: f32) -> f32 {
     if distance < speed * MIN_FLIGHT_S { (distance / MIN_FLIGHT_S).max(1.0).trunc() } else { speed }
 }
 
-/// How far a missile moves this frame: `(speed + acc × t) × dt`, `t` the time in flight before it (§6.7).
+/// How far a missile moves this frame: `(speed + acc × t) × dt`, `t` the time in flight at its end (§6.7).
 pub fn step_length(speed: f32, acceleration: f32, t: f32, dt: f32) -> f32 {
     (speed + acceleration * t) * dt
 }
@@ -526,11 +655,130 @@ pub fn scale_at(last: f32, end_scale: f32, per_metre: f32, remaining: f32) -> f3
 }
 
 /// The trajectory anchor's `Default_WalkBackwards` weight `d_start²`, `d_target²` metres from the ends:
-/// `sqrt(min(d_start² / D², d_target² / D², 1))`, a second root with flag 0x20 (`FUN_140624cc0`).
+/// `sqrt(min(d_start² / D², d_target² / D², 1))`, a second root with flag 0x20 (`FUN_140624cc0`); 0 with a `D` of 0,
+/// whose `1 / D²` the client keeps as 0 (`FUN_1406008c0`).
 pub fn pose_weight(d_start2: f32, d_target2: f32, blend_distance: f32, soft: bool) -> f32 {
-    let inv = if blend_distance > 0.0 { 1.0 / (blend_distance * blend_distance) } else { f32::INFINITY };
+    let inv = inverse_square(blend_distance);
     let w = (d_start2 * inv).min(d_target2 * inv).min(1.0).sqrt();
     if soft { w.sqrt() } else { w }
+}
+
+/// Where a beam is in its sequences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamStep {
+    /// It starts (`FUN_14061fdb0`).
+    Start,
+    /// The missile reached its target, or its time is up while a projectile still flies (`FUN_14061b900`,
+    /// `FUN_140623150`).
+    Arrived,
+    /// The cast ended (`FUN_140624200`).
+    CastEnded,
+    /// The sequence it played came to its end (`FUN_140624ab0`, `FUN_140624b60`, `FUN_140624c10`, `140624a90`).
+    Played(u16),
+}
+
+/// The sequence a beam plays at `step`, of those its model `has` (`FUN_1406257a0`): its start once, then its stand
+/// over and over; `Missile_Death_Begin` and then `Missile_Death_Loop` until its cast is `ending`; and
+/// `Missile_Death_End`. `None`: it is over. After a start, an arrival or the cast's end only the beam goes; after a
+/// sequence the whole missile does.
+pub fn beam_sequence(step: BeamStep, ending: bool, has: impl Fn(u16) -> bool) -> Option<u16> {
+    let order = [SEQ_MISSILE_START, SEQ_STAND, SEQ_MISSILE_DEATH_BEGIN, SEQ_MISSILE_DEATH_LOOP, SEQ_MISSILE_DEATH_END];
+    let from = match step {
+        BeamStep::Start => 0,
+        BeamStep::Played(SEQ_MISSILE_START | SEQ_STAND) => 1,
+        BeamStep::Arrived => 2,
+        BeamStep::Played(SEQ_MISSILE_DEATH_BEGIN) => 3,
+        BeamStep::Played(SEQ_MISSILE_DEATH_LOOP) if !ending => 3,
+        BeamStep::CastEnded | BeamStep::Played(SEQ_MISSILE_DEATH_LOOP) => 4,
+        BeamStep::Played(_) => return None,
+    };
+    order[from..].iter().copied().find(|&id| has(id))
+}
+
+/// How fast a revolver moves to its place among the others on its ring, radians a second (`DAT_140c4e6b0`), and the
+/// ring's revolvers to their size, a second (`DAT_140c478e0`). The client has one for each graphics setting, all alike.
+const RING_TURN: f32 = 4.0;
+const RING_GROW: f32 = 1.0;
+
+/// The ring the revolvers of one [`Track`] go round one unit in (unit `+0x16b8`, `FUN_14046bec0`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ring {
+    track: Track,
+    /// How many are on it (`+0x08`), and how far it has turned (`+0x0c`), in turns.
+    count: u32,
+    turned: f32,
+    /// Turns a second (`+0x10`).
+    speed: f32,
+    /// Their size and the size they grow to (`+0x14`, `+0x18`).
+    scale: f32,
+    scale_to: f32,
+}
+
+impl Ring {
+    pub fn new(track: Track) -> Ring {
+        Ring { track, count: 0, turned: 0.0, speed: track.speed, scale: 1.0, scale_to: 1.0 }
+    }
+
+    /// One more revolver on it (`FUN_14046bfe0`).
+    pub fn add(&mut self) {
+        self.count += 1;
+        self.scale_to *= self.track.scale_multiplier;
+        self.speed *= self.track.speed_multiplier;
+    }
+
+    /// One less (`FUN_14046c1b0`).
+    pub fn remove(&mut self) {
+        let undo = |v: f32, by: f32| if by == 0.0 { v } else { v / by };
+        self.count = self.count.saturating_sub(1);
+        self.scale_to = undo(self.scale_to, self.track.scale_multiplier);
+        self.speed = undo(self.speed, self.track.speed_multiplier);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// Turn it by `dt` seconds (`FUN_140469650`).
+    pub fn step(&mut self, dt: f32) {
+        self.turned += self.speed * dt;
+        self.scale = approach(self.scale, self.scale_to, RING_GROW * dt);
+    }
+
+    /// The angle the one `index` places after the newest goes to among them, radians.
+    pub fn place(&self, index: u32) -> f32 {
+        if self.count == 0 { 0.0 } else { index as f32 * 2.0 * PI / self.count as f32 }
+    }
+
+    /// How far the whole ring has turned, radians.
+    pub fn angle(&self) -> f32 {
+        self.turned * 2.0 * PI
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
+/// `angle`, a revolver's own on its ring, moved toward `to` for `dt` seconds (`FUN_14061b900`, missile `+0x5cc`).
+pub fn ring_turn(angle: f32, to: f32, dt: f32) -> f32 {
+    approach(angle, to, RING_TURN * dt)
+}
+
+/// `v` moved toward `to` by at most `by`.
+fn approach(v: f32, to: f32, by: f32) -> f32 {
+    v + (to - v).clamp(-by, by)
+}
+
+/// Whether a missile so far from the ends of its flight is near its target, where it leaves its trajectory anchor unless
+/// flag 0x10 keeps it there (`FUN_140624cc0`, missile `+0x2b4`): within `D` of it and nearer it than its start.
+pub fn leaves_trajectory(d_start2: f32, d_target2: f32, blend_distance: f32) -> bool {
+    let inv = inverse_square(blend_distance);
+    d_start2 * inv > d_target2 * inv && d_target2 * inv < 1.0
+}
+
+/// `trajPoseFullBlendDistance` as the missile keeps it: `1 / D²`, 0 for none.
+fn inverse_square(distance: f32) -> f32 {
+    if distance == 0.0 { 0.0 } else { 1.0 / (distance * distance) }
 }
 
 #[cfg(test)]
@@ -558,12 +806,94 @@ mod tests {
         let beam = MissileRow { model: "".into(), beam: "b".into(), duration_ms: -1, ..row(2, 0) };
         assert!(beam.ends_with_cast());
         // Only one with a beam has a timer, and not for a `duration` of 0 or −1.
-        assert_eq!((beam.has_beam(), beam.timer_ms()), (true, None));
+        assert_eq!((beam.beam_model().is_some(), beam.timer_ms()), (true, None));
         assert_eq!(MissileRow { duration_ms: 1500, ..beam.clone() }.timer_ms(), Some(1500));
         assert_eq!(MissileRow { duration_ms: 1500, ..row(2, 0) }.timer_ms(), None);
         assert_eq!(MissileRow { duration_ms: 1500, ..row(3, 0) }.timer_ms(), Some(1500));
-        let typed = MissileRow { beam: "".into(), ..row(1, 0) };
+        // The server's own has none without a beam either.
+        assert_eq!(MissileRow { duration_ms: 1500, ..row(0, 0) }.timer_ms(), None);
+        let typed = MissileRow { beam: "b".into(), ..row(1, 0) };
         assert_eq!((typed.flies_as(), typed.projectile(), typed.beam_model().map(|b| &**b)), (2, None, Some("m")));
+    }
+
+    #[test]
+    fn only_what_has_a_model_or_a_beam_is_made() {
+        let empty = MissileRow { model: "".into(), ..row(2, 0) };
+        assert!(!empty.is_made() && row(1, 0).is_made() && row(3, 0).is_made());
+        assert!(MissileRow { beam: "b".into(), ..empty.clone() }.is_made());
+        // A type 1's beam is its model.
+        assert!(!MissileRow { kind: 1, beam: "b".into(), ..empty.clone() }.is_made());
+        let held = MissileRow { object: (20, 0), ..empty };
+        assert!(held.is_made() && held.projectile().is_none());
+    }
+
+    #[test]
+    fn a_launch_is_repeated_until_its_time_is_up() {
+        let every = |kind, frequency_ms, duration_ms| MissileRow { frequency_ms, duration_ms, ..row(kind, 0) }.relaunch();
+        assert_eq!(every(2, 166, 8000), Some((166, 8000)));
+        assert_eq!(every(2, 500, -1), Some((500, u32::MAX)));
+        assert_eq!((every(2, 500, 500), every(2, 0, 500), every(1, 166, 8000)), (None, None, None));
+    }
+
+    #[test]
+    fn a_birth_may_take_the_cast() {
+        let plain = Arc::new(MissileRow { birth_ms: 100.0, ..row(2, 1) });
+        assert_eq!(plain.for_cast(1500).birth_ms, 100.0);
+        let long = Arc::new(MissileRow { flags: flags::BIRTH_IS_CAST_TIME, ..(*plain).clone() });
+        assert_eq!(long.for_cast(1500).birth_ms, 1500.0);
+    }
+
+    #[test]
+    fn the_servers_records_launch_the_type_0_rows() {
+        let phased = MissileRow { phase_flags: 0b10, ..row(0, 1) };
+        let m = SpellMissiles::from_rows([(7, vec![row(2, 0), row(0, 0), phased], 0.0)]);
+        assert_eq!((m.sent(7, 0).len(), m.sent(7, 1).len(), m.sent(8, 0).len()), (1, 2, 0));
+        assert_eq!(m.launches(7, CastStage::Go, 1).len(), 1);
+        let to_target = row(0, 0);
+        assert!(to_target.sent_to(true, false) && !to_target.sent_to(false, false) && to_target.sent_to(false, true));
+        let to_others = MissileRow { target_flags: target_flags::OTHER_TARGETS, ..row(0, 0) };
+        assert!(!to_others.sent_to(true, false) && to_others.sent_to(false, false));
+        assert!(!row(2, 0).sent_to(true, true));
+    }
+
+    #[test]
+    fn a_beam_plays_what_it_has() {
+        use BeamStep::*;
+        let all = |_| true;
+        assert_eq!(beam_sequence(Start, false, all), Some(546));
+        assert_eq!(beam_sequence(Played(546), false, all), Some(150));
+        assert_eq!(beam_sequence(Played(150), false, all), Some(150));
+        assert_eq!(beam_sequence(Arrived, false, all), Some(2016));
+        assert_eq!(beam_sequence(Played(2016), false, all), Some(2017));
+        assert_eq!(beam_sequence(Played(2017), false, all), Some(2017));
+        assert_eq!(beam_sequence(Played(2017), true, all), Some(2018));
+        assert_eq!(beam_sequence(CastEnded, true, all), Some(2018));
+        assert_eq!(beam_sequence(Played(2018), true, all), None);
+        // Most have but a stand.
+        let stand = |id| id == 150;
+        assert_eq!(beam_sequence(Start, false, stand), Some(150));
+        assert_eq!(beam_sequence(Played(150), false, stand), Some(150));
+        assert_eq!((beam_sequence(Arrived, false, stand), beam_sequence(CastEnded, true, stand)), (None, None));
+    }
+
+    #[test]
+    fn revolvers_spread_over_their_ring() {
+        let track = Track { radius: 2.0, speed: 0.25, speed_multiplier: 2.0, scale_multiplier: 0.5, ..Track::default() };
+        let mut ring = Ring::new(track);
+        ring.add();
+        assert_eq!(ring.place(0), 0.0);
+        ring.add();
+        assert_eq!(ring.place(1), PI);
+        // Twice as fast for each, and half the size, which takes its time.
+        ring.step(0.5);
+        assert_eq!((ring.angle(), ring.scale()), (PI, 0.5));
+        ring.remove();
+        ring.step(0.25);
+        assert_eq!((ring.angle(), ring.scale()), (1.25 * PI, 0.5));
+        ring.remove();
+        assert!(ring.is_empty());
+        assert_eq!(ring_turn(0.0, PI, 0.5), 2.0);
+        assert_eq!(ring_turn(3.0, 2.5, 0.5), 2.5);
     }
 
     #[test]
@@ -622,6 +952,9 @@ mod tests {
         assert_eq!(scale_at(1.5, 2.0, per, 8.0), 1.5);
         assert_eq!(pose_weight(100.0, 400.0, 20.0, false), 0.5);
         assert_eq!(pose_weight(1e6, 1e6, 20.0, false), 1.0);
+        assert_eq!(pose_weight(1e6, 1e6, 0.0, false), 0.0);
+        assert!(leaves_trajectory(900.0, 300.0, 20.0) && !leaves_trajectory(900.0, 500.0, 20.0));
+        assert!(!leaves_trajectory(100.0, 300.0, 20.0) && !leaves_trajectory(900.0, 300.0, 0.0));
         assert!((pose_weight(100.0, 400.0, 20.0, true) - 0.5f32.sqrt()).abs() < 1e-6);
         let r = MissileRow { kind: 2, birth_angles: [0.0, 90.0], ..Default::default() };
         assert!((r.angles([1.0, 0.0]).0 - PI / 2.0).abs() < 1e-6);
