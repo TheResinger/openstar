@@ -526,7 +526,11 @@ flags into a move `[code]`:
   its spell (`cast + 0x130`) is the one `FUN_1403982a0(world, 1)` gives, or the one `FUN_1403982a0(world, 0)` gives
   while `player.moveSpeed` (`DAT_140c45df0[min(*DAT_140c63750, DAT_140c45de0)]`, the variable block at
   `0x140c45dd8`) is 1. `SprintStateUpdated(0)` is fired by the same test when the cast is removed
-  (`FUN_140561ad0`). Both read the player's mount state at that moment `[code]`. Row 415 (in combat) names the
+  (`FUN_140561ad0`, reached from [0x07FE](../protocol/0x07FE-SpellFinish.md) and from a
+  [0x0811](../protocol/0x0811-SpellTargetsRemoved.md) that leaves the cast no target). Both read the player's mount
+  state at that moment `[code]`. The test server keeps 80529 on a player out of combat while told
+  `player.moveSpeed` 2, removes it when told 1, casts it again on `0x017E` 1 and removes it on `0x017E` 0, each
+  removal by 0x0811 (seen live 2026-12-23, on foot, out of combat). Row 415 (in combat) names the
   tier 1 spells, which cost sprint energy: 1316 `Sprint`, 56621 `Hoverboard Sprint`, 45956 `Spaceship Boost`,
   56476 `Mount Sprint` for states 0 to 3. Row 1227 (out of combat) names the free tier 2 spells: 80529, 80531,
   none, 80530 `[table]`. The states are: 1 the player's vehicle has `UnitVehicle.vehicleTypeEnum` 4, 2 it has 7

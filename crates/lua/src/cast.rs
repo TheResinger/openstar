@@ -237,6 +237,7 @@ impl Units {
             AnyMessage::SpellTargetsRemoved(m) => {
                 let mut casts = self.casts.borrow_mut();
                 let mut gone = Vec::new();
+                let mut ended = None;
                 if let Some(cast) = casts.get_mut(&m.casting_id) {
                     let (removed, kept) = std::mem::take(&mut cast.targets)
                         .into_iter()
@@ -245,10 +246,14 @@ impl Units {
                     gone = removed;
                     let method = self.spell(cast.spell4_id).cast_method;
                     if cast.targets.is_empty() && !matches!(method, 1 | 3 | 8 | 10) {
-                        casts.remove(&m.casting_id);
+                        ended = casts.remove(&m.casting_id);
                     }
                 }
                 drop(casts);
+                // It goes through FUN_140561ad0 like a finished one: the server ends a sprint spell this way.
+                if let Some(cast) = ended {
+                    self.sprint_state(&cast, false);
+                }
                 self.detach_nodes(m.casting_id, gone);
             }
             // FUN_140717df0: the node's stack count, and its buff's.
@@ -373,10 +378,10 @@ impl Units {
         self.casts.borrow_mut().insert(cast.casting_id, cast);
     }
 
-    /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or is removed
-    /// (`FUN_140561ad0`): for the spell `GameFormula` 415 names at the player's mount state, and for the one 1227
-    /// names only while `player.moveSpeed` is 1. **PROVISIONAL**: the spell the test server keeps on a player who is
-    /// out of combat at the default 2, moving or not, is taken to be 1227's; its id was not checked live.
+    /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or its cast is
+    /// erased (`FUN_140561ad0`, by 0x07FE or a 0x0811 that leaves it no target): for the spell `GameFormula` 415 names at the player's mount state, and for the one 1227
+    /// names only while `player.moveSpeed` is 1. At the default 2 the test server keeps 80529, 1227's on-foot spell,
+    /// on a player out of combat, moving or not (seen live 2026-12-23).
     fn sprint_state(&self, cast: &Cast, on: bool) {
         let f = self.formulas();
         let state = self.sprint_state_index();
