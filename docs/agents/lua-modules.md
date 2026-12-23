@@ -136,7 +136,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
 - `quest_direction`: The quest direction manager: where a quest direction points the map and the hint arrow (`spec/rules/quests.md` §11).
-- `quest_log`: The local player's quest log from 0x035F / 0x035C, the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
+- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
 - `quest`: The `Quest` library and its constants.
 - `recall`: The default recall command and the bind point.
 - `relationship`: `GameLib.SearchRelationshipStatusByCharacterName` over the friends, neighbors and group.

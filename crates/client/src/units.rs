@@ -307,6 +307,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
     let mut objective_texts = HashMap::new();
+    let mut objective_short_texts = HashMap::new();
     let mut target_group_names = HashMap::new();
     let mut quest_hubs = HashMap::new();
     let mut episode_texts = HashMap::new();
@@ -381,6 +382,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 quest_categories = quest_category_rows(fs, &text);
                 quest_texts = quest_text_rows(fs, &text);
                 objective_texts = text_column(fs, QUEST_OBJECTIVE, "localizedTextIdFull", &text);
+                objective_short_texts = text_column(fs, QUEST_OBJECTIVE, "localizedTextIdShort", &text);
                 target_group_names = text_column(fs, TARGET_GROUP, "localizedTextIdDisplayString", &text);
                 episode_texts = episode_text_rows(fs, &text);
                 quest_pvp_prefix = text(openstar_lua::quest_log::QUEST_PVP_PREFIX_TEXT);
@@ -605,6 +607,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     categories: quest_categories,
                     texts: quest_texts,
                     objective_texts,
+                    objective_short_texts,
                     target_group_names,
                     episode_texts,
                     hubs: quest_hubs,
@@ -3907,7 +3910,9 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             ];
             let gates = columns(&t, QUEST2, gates);
             let suggested = columns(&t, QUEST2, ["questContentFinderTypeEnum", "groupSize"]);
-            let turn_in = columns(&t, QUEST2, ["maxTimeAllowedMS", "WorldLocation2IdReceiver"]);
+            let turn_in = columns(&t, QUEST2, ["maxTimeAllowedMS", "WorldLocation2IdReceiver", "questDirectionIdCompletion"]);
+            let alt_directions: [Option<usize>; 3] =
+                std::array::from_fn(|i| t.column_index(&format!("questDirectionIdAltReceiver{i:02}")));
             for r in 0..t.row_count {
                 let row = QuestRow {
                     flags: t.u32(r, flags),
@@ -3928,8 +3933,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     }),
                     content_finder_type: suggested.map_or(0, |[c, _]| t.u32(r, c)),
                     group_size: suggested.map_or(0, |[_, c]| t.u32(r, c)),
-                    max_time: turn_in.map_or(0, |[c, _]| t.u32(r, c)),
-                    receiver_location: turn_in.map_or(0, |[_, c]| t.u32(r, c)),
+                    max_time: turn_in.map_or(0, |[c, _, _]| t.u32(r, c)),
+                    receiver_location: turn_in.map_or(0, |[_, c, _]| t.u32(r, c)),
+                    completion_direction: turn_in.map_or(0, |[_, _, c]| t.u32(r, c)),
+                    alt_directions: alt_directions.map(|c| c.map_or(0, |c| t.u32(r, c))),
                     alt_receivers: std::array::from_fn(|i| {
                         let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
                         (col("worldLocation2IdAltReceiver"), col("prerequisiteIdAltReceiver"))
@@ -3993,6 +4000,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
         let indicators = ["00", "01", "02", "03"].map(|n| t.column_index(&format!("worldLocationsIdIndicator{n}")));
+        let ways = columns(&t, QUEST_OBJECTIVE, ["maxTimeAllowedMS", "questDirectionId"]);
         if let Some([id, kind, flags, object, count]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data", "count"]) {
             for r in 0..t.row_count {
                 let row = QuestObjectiveRow {
@@ -4001,6 +4009,8 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     data: t.u32(r, object),
                     count: t.u32(r, count),
                     locations: indicators.map(|c| c.map_or(0, |c| t.u32(r, c))),
+                    max_time: ways.map_or(0, |[c, _]| t.u32(r, c)),
+                    direction: ways.map_or(0, |[_, c]| t.u32(r, c)),
                 };
                 data.objectives.insert(t.u32(r, id), row);
             }

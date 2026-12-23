@@ -201,6 +201,7 @@ impl Units {
                 // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
                 self.dialog_quest_changed();
             }
+            AnyMessage::QuestObjectiveLocationUpdate(m) => self.quest_objective_moved(m),
             // FUN_1405fb830: the counter, then FUN_14043b4e0.
             AnyMessage::QuestObjectiveProgress(m) => {
                 self.quest_objective_progress(m);

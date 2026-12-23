@@ -5,8 +5,10 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, CharacterInitialize, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive, QuestState,
+    AnyMessage, CharacterInitialize, QuestInit, QuestInitActive, QuestInitCompleted, QuestInitInactive,
+    QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState,
 };
+use openstar_lua::quest_direction::{QuestDirectionEntryRow, QuestDirectionRow, QuestDirectionTables};
 use openstar_lua::quest_log::{EpisodeQuestRow, EpisodeText, QuestCategoryRow, QuestData, QuestObjectiveRow, QuestRow, QuestText};
 use openstar_lua::{EpisodeLib, LuaRuntime, QuestLogLib, Units};
 
@@ -1303,6 +1305,7 @@ fn mapped(d: QuestData) -> (LuaRuntime, Rc<Units>) {
         paths.world_locations.insert(id, WorldLocation { radius: 1.0, position: [x, 5.0, z], world, zone: 22, phases: 1 });
     }
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(paths));
+    units.set_player_zone(22);
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     let info = Rc::new(GameInfo::default());
@@ -1393,4 +1396,148 @@ fn an_achieved_quests_map_regions_are_where_it_is_turned_in() {
     let (rt, units) = mapped(quest_200(QuestRow { flags: 0x2, ..row }, &objs));
     init(&units, &[], &[], vec![counted(2, 0x4, &[1])]);
     assert_eq!(regions(&rt), "");
+}
+
+/// A runtime with the player at the origin of world 51, the quest as `Q`, and `WorldLocation2` rows at 100, 200, 300 and
+/// 400 m to the east (501..504), the last in world 22, for quests that lead somewhere.
+fn leading(d: QuestData, directions: QuestDirectionTables) -> (LuaRuntime, Rc<Units>) {
+    use openstar_lua::path_episode::{PathData, WorldLocation};
+    let at = |n: u32, world| WorldLocation { position: [n as f32 * 100.0, 0.0, 0.0], world, phases: 1, ..Default::default() };
+    let world_locations = (1..=4).map(|n| (500 + n, at(n, if n == 4 { 22 } else { 51 }))).collect();
+    let mut rt = LuaRuntime::new().unwrap();
+    let units = Units::new(Formulas::from_rows([]))
+        .with_quest_data(d)
+        .with_path_data(PathData { world_locations, ..Default::default() })
+        .with_quest_directions(directions)
+        .with_world_zones([(7, Default::default())].into());
+    units.set_current_world(51);
+    units.set_player_zone(7);
+    units.insert(1, openstar_lua::UnitState::default());
+    units.set_player(Some(1));
+    let units = Rc::new(units);
+    rt.attach_units(Rc::clone(&units));
+    rt.register(openstar_lua::QuestLogLib).unwrap();
+    handles(&rt);
+    (rt, units)
+}
+
+fn distance(rt: &LuaRuntime) -> f32 {
+    rt.lua().load("return Q:GetDistance()").eval().unwrap()
+}
+
+/// Directions with one entry each: direction `id` leads to `location` from anywhere.
+fn leads(to: &[(u32, u32)]) -> QuestDirectionTables {
+    let mut t = QuestDirectionTables::default();
+    for &(id, location) in to {
+        t.entries.insert(id, QuestDirectionEntryRow { location, ..Default::default() });
+        t.directions.insert(id, QuestDirectionRow { entries: vec![id], ..Default::default() });
+    }
+    t
+}
+
+#[test]
+fn a_quest_is_as_far_as_its_first_open_objective() {
+    let o = |flags, locations, direction| QuestObjectiveRow { kind: 3, flags, count: 1, locations, direction, ..Default::default() };
+    let objs = [o(0, [503, 502, 504, 0], 0), o(3, [501, 0, 0, 0], 60)];
+    let (rt, units) = leading(quest_200(QuestRow::default(), &objs), leads(&[(60, 503)]));
+    // Not in the log: as far as can be.
+    assert_eq!(distance(&rt), f32::MAX);
+    // The nearest of its indicators in this world.
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    assert_eq!(distance(&rt), 200.0);
+    // 0x012C moves it, not to another world.
+    let moved = |objective_index, world_location_id| {
+        let m = QuestObjectiveLocationUpdate { quest_id: 200, objective_index, world_location_id };
+        units.apply(&AnyMessage::QuestObjectiveLocationUpdate(m));
+    };
+    moved(0, 504);
+    assert_eq!(distance(&rt), 200.0);
+    moved(0, 501);
+    assert_eq!(distance(&rt), 100.0);
+    // The next objective's direction leads elsewhere than its indicator.
+    init(&units, &[], &[], vec![counted(1, 0x6, &[1])]);
+    assert_eq!(distance(&rt), 300.0);
+    // The episodes measure the same way.
+    let nearest = "require 'QuestLib' return #QuestLib.GetTrackedEpisodes(true)";
+    assert_eq!(eval(&rt, nearest), ["Integer(1)"]);
+    assert_eq!(rt.lua().load("return Q.GetDistance(1)").eval::<f32>().unwrap(), f32::MAX);
+}
+
+#[test]
+fn an_achieved_quest_is_as_far_as_where_it_is_turned_in() {
+    let row = QuestRow { receiver_location: 503, alt_receivers: [(502, 0), (501, 99), (0, 0)], ..QuestRow::default() };
+    let achieved = |row, directions| {
+        let (rt, units) = leading(quest_200(row, &[]), directions);
+        init(&units, &[], &[], vec![active(200, 2, 0)]);
+        distance(&rt)
+    };
+    // The nearest receiver whose prerequisite is met.
+    assert_eq!(achieved(row, leads(&[])), 200.0);
+    // The completion's direction leads there first, and an alternative receiver's before that.
+    let row = QuestRow { completion_direction: 61, ..row };
+    assert_eq!(achieved(row, leads(&[(61, 503)])), 300.0);
+    let row = QuestRow { alt_directions: [62, 0, 0], ..row };
+    assert_eq!(achieved(row, leads(&[(61, 503), (62, 501)])), 100.0);
+    // One in another world has no distance.
+    assert_eq!(achieved(row, leads(&[(62, 504)])), f32::MAX);
+}
+
+#[test]
+fn the_timers_count_down_from_when_the_quest_and_its_objectives_open() {
+    let o = |flags, max_time| QuestObjectiveRow { kind: 3, flags, count: 1, max_time, ..Default::default() };
+    let objs = [o(0, 30_000), o(3, 20_000), o(0, 0)];
+    let (rt, units) = runtime_with(quest_200(QuestRow { max_time: 60_000, ..QuestRow::default() }, &objs));
+    handles(&rt);
+    let left = || -> String {
+        let code = "return table.concat({ Q:GetQuestTimeRemaining(), Q:GetObjectiveTimeRemaining(0), \
+                    Q:GetObjectiveTimeRemaining(1), Q:GetObjectiveTimeRemaining(2) }, ' ')";
+        rt.lua().load(code).eval().unwrap()
+    };
+    let timed = "return Q:IsObjectiveTimed(0), Q:IsObjectiveTimed(2), Q:IsObjectiveTimed(3), Q:IsObjectiveTimed(-1)";
+    assert_eq!(eval(&rt, timed), ["Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]);
+    units.set_clock(100_000);
+    assert_eq!(left(), "0 0 0 0");
+    units.apply(&AnyMessage::QuestState(QuestState { quest_id: 200, state: 1, ..Default::default() }));
+    units.set_clock(105_000);
+    assert_eq!(left(), "55000 25000 0 0");
+    // Completing the first opens the second, whose time starts then; telling it again does not start it over.
+    let progress = QuestObjectiveProgress { quest_id: 200, objective_index: 0, count: 1, ..Default::default() };
+    units.apply(&AnyMessage::QuestObjectiveProgress(progress.clone()));
+    units.set_clock(110_000);
+    units.apply(&AnyMessage::QuestObjectiveProgress(progress));
+    assert_eq!(left(), "50000 20000 15000 0");
+    // Nothing is left after the end.
+    units.set_clock(161_000);
+    assert_eq!(left(), "0 0 0 0");
+    // A login takes them up where the server says they are.
+    let mut a = counted(1, 0x4, &[1]);
+    a.time_remaining_ms = 9_000;
+    a.objective_time_remaining_ms = vec![0, 4_000];
+    init(&units, &[], &[], vec![a]);
+    units.set_clock(162_000);
+    assert_eq!(left(), "8000 0 3000 0");
+    assert_eq!(eval(&rt, "return Q.GetQuestTimeRemaining(1), Q.GetObjectiveTimeRemaining(1, 0)"), ["Nil", "Integer(0)"]);
+}
+
+#[test]
+fn an_objective_has_a_short_text_of_its_own() {
+    let o = |kind| QuestObjectiveRow { kind, count: 4, data: 10, ..Default::default() };
+    let mut d = quest_200(QuestRow::default(), &[o(2), o(2), o(5)]);
+    d.texts.insert(200, QuestText { title: "Wolves".into(), ..Default::default() });
+    d.objective_texts.extend([(920, "Kill all the wolves".into()), (921, "Kill more".into()), (922, "Do it".into())]);
+    d.objective_short_texts.insert(920, "$1n$n(quest): $c(objective) of $n(objective0)".into());
+    let kill = openstar_lua::quest::OBJECTIVE_TEXTS[0];
+    let mut rt = LuaRuntime::new().unwrap();
+    let units = Units::new(Formulas::from_rows([]))
+        .with_quest_data(d)
+        .with_creature_names([(10, "Wolf".to_owned())].into())
+        .with_ui_texts([(kill, "Kill $^$1# ".to_owned())].into());
+    rt.attach_units(Rc::new(units));
+    handles(&rt);
+    let short = |i: i32| -> String { rt.lua().load(format!("return Q:GetObjectiveShortDescription({i})")).eval().unwrap() };
+    // The quest and its objectives are arguments of the text.
+    assert_eq!(short(0), "Wolves: 100 of Kill all the wolves");
+    // Without one it is the type's text, not the full one; nothing for a type without a text or out of range.
+    assert_eq!(short(1), "Kill Wolfs ");
+    assert_eq!([short(2), short(3), short(-1)], [""; 3]);
 }

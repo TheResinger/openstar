@@ -83,7 +83,7 @@ of active objective counters. The client has no names for the types. What its co
   displays as `0..100%` (progress bar) **unless** `flags & 0x400` is set, which forces discrete `(n/m)` counts (used on all 2,520
   type 38 work-order rows). Separately, types 2, 8, 15, 16, 46 (`0x400000018104` mask) treat the raw counter itself as `0..100` in
   `FUN_140551840` / `FUN_1405515c0` when `count > 1` and flag `0x200` is clear.
-- **Checklist popcount (`FUN_1405517a0`):** types 10, 13, 14, 18 (and 27, 28 when `AchievementChecklist` type is 1 or 2) read their
+- **Checklist popcount (`FUN_1405517a0`):** types 10, 13, 14, 18 (and 27, 28 when `PathSoldierActivate.soldierActivateModeEnum` is 1 or 2) read their
   counter through `vt + 0x48` (`FUN_140575a90`, 32-bit popcount).
 - **Tradeskill & dynamic types (`31`, `33`, `38`):** type 31 (`0x1f`) marks `quest + 0x98` for replacement by `dynamic_objective_id`;
   type 33 (`0x21`) resolves `TradeskillSchematic2[data]->item2IdOutput` in `FUN_140551d40` / `FUN_1404dd4c0` / `FUN_1405e6da0`;
