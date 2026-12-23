@@ -39,7 +39,7 @@ use mlua::{
 };
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
-use openstar_ui::tree::{CashCoin, Pixie, TextFlags};
+use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
@@ -269,11 +269,12 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
         w.shortcut_unusable = shortcut
             .as_ref()
             .is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell, queue_max_ms)));
-        let cooling = shortcut.as_ref().and_then(|(u, s)| Some(u.spell_cooldown(s.spell4_id?).0)).unwrap_or(0);
-        let cooldown = crate::bag_window::cooldown_text(cooling);
-        if w.shortcut_cooldown != cooldown {
-            w.shortcut_cooldown = cooldown;
-        }
+        let shown = shortcut.as_ref().and_then(|(u, s)| Some(u.shown_cooldown(s.spell4_id?))).unwrap_or_default();
+        w.shortcut_cooldown = ShortcutCooldown {
+            gone: shown.fraction,
+            global: shown.global,
+            text: crate::bag_window::cooldown_text(if shown.global { 0 } else { shown.remaining_ms }),
+        };
         let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;

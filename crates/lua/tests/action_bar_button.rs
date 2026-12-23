@@ -485,3 +485,30 @@ fn a_buttons_own_handler_runs_after_its_shortcut() {
     click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
     assert_eq!(eval(&rt, "return tostring(Signals)"), "1");
 }
+
+#[test]
+fn a_button_writes_the_time_of_a_cooldown_but_not_of_the_global_one() {
+    let (rt, tree, units) = runtime();
+    units.set_clock(0);
+    let start = |r#type, cooldown_id, duration_ms| {
+        units.apply(&AnyMessage::SpellCooldown(SpellCooldown { r#type, spell4_id: STRIKE, cooldown_id, duration_ms }));
+    };
+    let shown = |clock| {
+        units.set_clock(clock);
+        rt.update(0.0);
+        let mut cooldown = None;
+        tree.borrow_mut().for_each_window_mut(|_, w| {
+            if w.name == "Big" {
+                cooldown = Some(w.shortcut_cooldown.clone());
+            }
+        });
+        cooldown.expect("the button")
+    };
+    start(0, 100, 1000);
+    let global = shown(250);
+    assert_eq!((global.gone, global.global, global.text.as_str()), (0.25, true, ""));
+    start(1, STRIKE, 4000);
+    let own = shown(1250);
+    assert_eq!((own.gone, own.global, own.text.as_str()), (0.25, false, "3s"));
+    assert_eq!(shown(4250).gone, 0.0);
+}

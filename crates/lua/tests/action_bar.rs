@@ -9,7 +9,8 @@ use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
-    RegisterWorldUnit, SpellCastResult, SpellCooldown, SpellCooldownsCleared, SpellStart, StanceChanged,
+    RegisterWorldUnit, SpellCastResult, SpellCooldown, SpellCooldownsCleared, SpellFailed, SpellGo,
+    SpellStart, SpellStartOwn, StanceChanged,
 };
 use openstar_lua::{ClientRequest, CombatEvent, Units};
 
@@ -28,13 +29,23 @@ const HOLD: ActionBarSettings = ActionBarSettings { hold_to_continue: true, queu
 const STRIKE_GROUP: u32 = 77;
 const SLOW: u32 = 8001;
 
+/// The `SpellCoolDown` row of the test abilities' global cooldown.
+const GLOBAL_ROW: u32 = 127;
+const GLOBAL_MS: u32 = 1250;
+
 fn store(debounce_ms: Option<u32>) -> Rc<Units> {
+    store_with(debounce_ms, 0)
+}
+
+/// `store` whose abilities start the global cooldown of `row`, 0 for none.
+fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
     let class = |base_id, target_type, tags| SpellCast {
         base_id,
         tier: 1,
         spell_type: 5,
         target_type,
         tags,
+        global_cooldown_id: row,
         ..Default::default()
     };
     let mut spells = SpellCasts::from_spells([
@@ -43,6 +54,7 @@ fn store(debounce_ms: Option<u32>) -> Rc<Units> {
         (RETICLE, class(RETICLE_BASE, 4, [0; 5])),
         (TAGGED, class(TAGGED_BASE, 0, [10, 0, 0, 0, 0])),
     ]);
+    spells.add_cooldown_row(GLOBAL_ROW, GLOBAL_MS);
     for (base, id) in [(STRIKE_BASE, STRIKE), (RETICLE_BASE, RETICLE), (TAGGED_BASE, TAGGED)] {
         spells.add_tier(base, 1, id);
     }
@@ -306,4 +318,136 @@ fn the_queues_length_is_the_console_variable() {
         assert!(cvars.borrow_mut().set("player.abilityQueueMax", openstar_lua::CVar::Number(f64::from(ms))));
         assert_eq!(ActionBarSettings::read(&cvars).queue_max_ms, ms);
     }
+}
+
+/// What is left of the global cooldown.
+fn global_left(units: &Units) -> Option<u32> {
+    let clock = units.clock();
+    units.cooldowns().into_iter().find(|c| c.kind == 0).map(|c| c.remaining_ms(clock))
+}
+
+fn start(spell4_id: u32, caster_unit_id: u32) -> AnyMessage {
+    AnyMessage::SpellStart(SpellStart { casting_id: 9, spell4_id, caster_unit_id, ..Default::default() })
+}
+
+#[test]
+fn a_0x009a_cast_starts_the_global_cooldown_and_holds_the_next_back() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    units.action_bar_key(1, true, HOLD, 0);
+    assert_eq!(sent(&units), [("009A", 4, true)]);
+    assert_eq!(global_left(&units), Some(GLOBAL_MS));
+    // More than the queue left: refused. No more than it: sent, and queued, so it starts nothing.
+    units.set_clock(749);
+    tap(&units, 0, 500, 1000);
+    assert_eq!(refused(&units), [14]);
+    assert!(!sent(&units).contains(&("04DB", 3, true)));
+    units.set_clock(750);
+    units.action_bar_key(1, true, HOLD, 2000);
+    assert_eq!(sent(&units), [("009A", 4, true)]);
+    assert_eq!(global_left(&units), Some(500));
+}
+
+#[test]
+fn a_queued_cast_starts_the_global_cooldown_when_the_server_starts_it() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    units.apply(&cooldown(0, 0, 400));
+    units.action_bar_key(1, true, HOLD, 0);
+    let id = units
+        .drain_requests()
+        .into_iter()
+        .find_map(|r| match r {
+            ClientRequest::CastAbilitySlot(m) => Some(m.client_cast_id),
+            _ => None,
+        })
+        .expect("sent");
+    assert_eq!(global_left(&units), Some(400));
+    units.set_clock(400);
+    assert_eq!(global_left(&units), None);
+    units.apply(&AnyMessage::SpellStartOwn(SpellStartOwn { client_cast_id: id, casting_id: 9, ..Default::default() }));
+    assert_eq!(global_left(&units), Some(GLOBAL_MS));
+}
+
+#[test]
+fn a_0x04db_press_leaves_the_global_cooldown_to_the_servers_start() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    tap(&units, 0, 500, 0);
+    assert_eq!(global_left(&units), None);
+    units.apply(&start(STRIKE, 99));
+    assert_eq!(global_left(&units), None, "someone else's cast");
+    units.apply(&start(STRIKE, PLAYER));
+    assert_eq!(global_left(&units), Some(GLOBAL_MS));
+    // The server can lengthen it or end it, not shorten it.
+    units.set_clock(100);
+    units.apply(&cooldown(0, 0, 500));
+    assert_eq!(global_left(&units), Some(GLOBAL_MS - 100));
+    units.apply(&cooldown(0, 0, 1500));
+    assert_eq!(global_left(&units), Some(1500));
+    units.apply(&cooldown(0, 0, 0));
+    assert_eq!(global_left(&units), None);
+}
+
+#[test]
+fn a_cast_that_starts_drops_the_spells_old_cooldowns() {
+    let units = store_with(None, GLOBAL_ROW);
+    let kinds = |units: &Units| units.cooldowns().iter().map(|c| (c.kind, c.cooldown_id)).collect::<Vec<_>>();
+    units.apply(&cooldown(1, RETICLE, 9000));
+    units.apply(&cooldown(2, STRIKE_GROUP, 9000));
+    // No entry was made for the strike: its group stays.
+    units.apply(&start(STRIKE, PLAYER));
+    assert_eq!(kinds(&units), [(1, RETICLE), (2, STRIKE_GROUP), (0, GLOBAL_ROW)]);
+    let own = SpellCooldown { r#type: 1, spell4_id: STRIKE, cooldown_id: STRIKE, duration_ms: 9000 };
+    units.apply(&AnyMessage::SpellCooldown(own));
+    units.apply(&start(STRIKE, PLAYER));
+    assert_eq!(kinds(&units), [(1, RETICLE), (0, GLOBAL_ROW)]);
+}
+
+#[test]
+fn a_button_shows_the_global_cooldown_until_a_longer_one() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    units.apply(&start(STRIKE, PLAYER));
+    units.set_clock(250);
+    let shown = units.shown_cooldown(STRIKE);
+    assert_eq!((shown.fraction, shown.global, shown.remaining_ms), (1.0 - 1000.0 / 1250.0, true, 1000));
+    // As long is not longer.
+    units.apply(&cooldown(1, STRIKE, 1000));
+    assert!(units.shown_cooldown(STRIKE).global);
+    units.apply(&cooldown(2, STRIKE_GROUP, 4000));
+    units.set_clock(1250);
+    let shown = units.shown_cooldown(STRIKE);
+    assert_eq!((shown.fraction, shown.global, shown.remaining_ms), (0.25, false, 3000));
+    assert_eq!(units.shown_cooldown(RETICLE), Default::default());
+}
+
+#[test]
+fn a_refused_cast_drops_the_global_cooldown() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    let refuse = |reason| {
+        units.apply(&cooldown(0, 0, 1000));
+        units.apply(&AnyMessage::SpellCastResult(SpellCastResult { client_cast_id: 1, spell4_id: STRIKE, reason }));
+        global_left(&units)
+    };
+    assert_eq!(refuse(16), None);
+    // `SpellAlreadyCasting` leaves it while hold-to-continue is on.
+    assert_eq!(refuse(13), Some(1000));
+    units.action_bar_tick(ActionBarSettings { hold_to_continue: false, ..HOLD }, 0);
+    assert_eq!(refuse(13), None);
+}
+
+#[test]
+fn a_cast_stopped_before_it_executed_drops_the_global_cooldown() {
+    let units = store_with(None, GLOBAL_ROW);
+    units.set_clock(0);
+    let stop = AnyMessage::SpellFailed(SpellFailed { casting_id: 9, reason: 11, ..Default::default() });
+    units.apply(&start(STRIKE, PLAYER));
+    units.apply(&stop);
+    assert_eq!(global_left(&units), None);
+    units.apply(&start(STRIKE, PLAYER));
+    units.apply(&AnyMessage::SpellGo(SpellGo { casting_id: 9, ..Default::default() }));
+    units.apply(&stop);
+    assert_eq!(global_left(&units), Some(GLOBAL_MS));
 }

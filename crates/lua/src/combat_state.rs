@@ -30,6 +30,18 @@ impl Cooldown {
     }
 }
 
+/// What a button shows of its spell's cooldown ([`Units::shown_cooldown`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ShownCooldown {
+    /// The part of the cooldown that is gone (display `+0x84`), 0 with none. 1 while a channelled spell, or one that
+    /// shares a cooldown group with it, is being cast.
+    pub fraction: f32,
+    /// It is the global cooldown (display `+0x80`).
+    pub global: bool,
+    /// What is left (display `+0x88`).
+    pub remaining_ms: u32,
+}
+
 impl Units {
     /// How hard the fight is, which the music goes by (`world + 0x7a10`): `None` while the controlled unit is out of
     /// combat, else the greatest level differential ([`Self::level_differential`], 1 to 9) from the player to the
@@ -261,8 +273,9 @@ impl Units {
         self.events.borrow_mut().push(CombatEvent::ThreatList { unit: target, entries: Vec::new() });
     }
 
-    /// 0x0804: matches on kind and (but for the global cooldown) the cooldown id; restarts it unless a shorter
-    /// global cooldown would cut the running one; 0 removes it; a new one is added.
+    /// `FUN_14046a3d0` (0x0804, and [`Units::start_global_cooldown`]): matches on kind and (but for the global cooldown)
+    /// the cooldown id; restarts it unless a shorter global cooldown would cut the running one; 0 removes it; a new one
+    /// is added.
     fn set_cooldown(&self, kind: u8, spell4_id: u32, cooldown_id: u32, duration_ms: u32) {
         let clock = self.clock();
         let mut list = self.cooldowns.borrow_mut();
@@ -282,6 +295,37 @@ impl Units {
                 list.push(Cooldown { kind, spell4_id, cooldown_id, started_ms: clock, duration_ms });
             }
             None => {}
+        }
+    }
+
+    /// `FUN_14046afc0`: the client starts the global cooldown of `row` ([`openstar_rules::global_cooldown`]) itself. One
+    /// that has more left stays.
+    pub(crate) fn start_global_cooldown(&self, row: Option<u32>) {
+        let Some((row, ms)) = row.and_then(|row| Some((row, self.spells.cooldown_row_ms(row)?))) else { return };
+        // The player's cooldown modifiers (`unit + 0x1610`) are not tracked.
+        let ms = openstar_rules::global_cooldown::modified_ms(row, ms, &[]);
+        self.set_cooldown(0, 0, row, ms);
+        log::debug!(target: "action_bar", "global cooldown {row}: {ms} ms");
+    }
+
+    /// `FUN_14046aa00(player, 0, 0)`: the global cooldown goes.
+    pub(crate) fn drop_global_cooldown(&self) {
+        self.cooldowns.borrow_mut().retain(|c| c.kind != 0);
+    }
+
+    /// What the start of the player's own cast of `spell4_id` does to their cooldowns (`FUN_1405a4e60` on 0x07FD,
+    /// `FUN_1405a51a0` on 0x07FF): the global one starts, and when an entry was made for this spell (`entry + 0x08`)
+    /// the spell's own and its groups' go. The server's 0x0804 that follow start them again.
+    pub(crate) fn own_cast_started(&self, spell4_id: u32) {
+        let Some(spell) = self.spells.get(spell4_id) else { return };
+        self.start_global_cooldown(spell.starts_global_cooldown());
+        let mut list = self.cooldowns.borrow_mut();
+        if list.iter().any(|c| c.spell4_id == spell4_id) {
+            list.retain(|c| match c.kind {
+                1 => c.cooldown_id != spell4_id,
+                2 => c.cooldown_id == 0 || !spell.cooldown_ids.contains(&c.cooldown_id),
+                _ => true,
+            });
         }
     }
 
@@ -307,23 +351,47 @@ impl Units {
             .unwrap_or(0)
     }
 
-    /// `FUN_1405650e0` in part: the longest running spell (kind 1) or group (kind 2) cooldown on `spell4_id`, as
-    /// `(remaining_ms, duration_ms)`; `(0, 0)` with none. **PROVISIONAL**: the global cooldown (the starting value
-    /// for spells it applies to, `FUN_1403bd2f0`), the casting short-cut (1.0 for the spell being cast) and the
-    /// innate record's spell swap (`world + 0x6d90` `vtable+0x18`) are not modelled.
-    pub fn spell_cooldown(&self, spell4_id: u32) -> (u32, u32) {
+    /// `FUN_1405650e0`: what a button shows of `spell4_id`'s cooldown. The global cooldown, when it holds the spell
+    /// back, gives way to the spell's own or a group's only when that has longer left.
+    ///
+    /// **PROVISIONAL**: `FUN_1403bd2f0` leaves the global cooldown out for a press-hold or charge-release spell listed at
+    /// `world + 0x1588`, which the button-down path (`FUN_1403bdb90`, not built) fills; nothing is taken to be listed.
+    /// The Medic's spell swap (`world + 0x6d90` vtable `+0x18`, `0x1405e7e50`) is not modelled.
+    pub fn shown_cooldown(&self, spell4_id: u32) -> ShownCooldown {
+        let Some(spell) = self.spells.get(spell4_id) else { return ShownCooldown::default() };
+        let shares = |other: &[u32; 3]| spell.cooldown_ids.iter().any(|id| *id != 0 && other.contains(id));
+        let channelled = spell.channel_record().is_some();
+        if channelled
+            && self.current_cast().is_some_and(|c| {
+                c.spell4_id == spell4_id || self.spells.get(c.spell4_id).is_some_and(|s| shares(&s.cooldown_ids))
+            })
+        {
+            return ShownCooldown { fraction: 1.0, ..Default::default() };
+        }
         let clock = self.clock();
-        let groups = self.spells.get(spell4_id).map(|s| s.cooldown_ids).unwrap_or_default();
-        let in_groups = |id: u32| groups.iter().take_while(|&&g| g != 0).any(|&g| g == id);
-        self.cooldowns
-            .borrow()
-            .iter()
-            .filter(|c| matches!(c.kind, 1 | 2))
-            .filter(|c| c.spell4_id == spell4_id || (c.kind == 2 && in_groups(c.cooldown_id)))
-            .map(|c| (c.remaining_ms(clock), c.duration_ms))
-            .filter(|c| c.0 > 0)
-            .max_by_key(|c| c.0)
-            .unwrap_or((0, 0))
+        let list = self.cooldowns.borrow();
+        let running = |kind, id| {
+            let c = list.iter().find(|c| c.kind == kind && (kind == 0 || c.cooldown_id == id))?;
+            Some((c.remaining_ms(clock), c.duration_ms)).filter(|c| c.0 != 0)
+        };
+        let global = spell.on_global_cooldown().then(|| running(0, 0)).flatten();
+        let (mut left, mut whole) = global.unwrap_or_default();
+        let mut is_global = left != 0;
+        if let Some(own) = running(1, spell4_id).filter(|c| c.0 > left) {
+            ((left, whole), is_global) = (own, false);
+        }
+        for id in spell.cooldown_ids.into_iter().filter(|&id| id != 0) {
+            if let Some((ms, entry)) = running(2, id).filter(|c| c.0 > left) {
+                // A group goes by its row's length, not the entry's, and a row without one by the spell's cooldown. The
+                // client skips a group without a row; here its entry stands in, for a store without the table.
+                let row = self.spells.cooldown_row_ms(id).map(|ms| if ms != 0 { ms } else { spell.cooldown_ms });
+                (left, whole, is_global) = (ms, row.unwrap_or(entry), false);
+            }
+        }
+        if left == 0 {
+            return ShownCooldown::default();
+        }
+        ShownCooldown { fraction: 1.0 - left as f32 / whole as f32, global: is_global, remaining_ms: left }
     }
 
     /// The remaining time of the local player's kind-1 cooldown whose id is `cooldown_id` (`entry + 0x0c`), 0
