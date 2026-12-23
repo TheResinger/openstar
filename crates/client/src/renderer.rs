@@ -314,6 +314,7 @@ impl GfxContext {
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
+        scene.set_up_screen_effects(self.surface_format.format);
         self.scene = Some(scene);
         Ok(())
     }
@@ -657,6 +658,7 @@ impl GfxContext {
             if let Some(scene) = self.scene.as_mut() {
                 let _t = crate::frame_profile::span("  scene update");
                 scene.update(slot);
+                scene.prepare_screen_effects();
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
@@ -738,6 +740,7 @@ impl GfxContext {
                 };
                 post.run(cb, &settings, gamma, view, extent);
                 gpu_mark("gpu post");
+                scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");
             }

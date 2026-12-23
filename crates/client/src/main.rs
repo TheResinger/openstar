@@ -37,6 +37,7 @@ mod preview;
 mod renderer;
 mod ribbons;
 mod scene;
+mod screen_fx;
 mod server_picker; // TEMP(server-picker)
 mod sound;
 mod spell_fx;

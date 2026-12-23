@@ -1514,29 +1514,7 @@ impl WorldView {
             let capacity = lighting.capacity;
             let submeshes = effect_items
                 .into_iter()
-                .map(|(item, states, skins)| {
-                    // Blocks past the buffer's room are left out (0: no added colour, no rim, no skin, and the
-                    // texture stands still). One more than the first's index otherwise.
-                    let mut push = |blocks: &[Mat4]| {
-                        if worlds.len() + blocks.len() > capacity {
-                            return 0;
-                        }
-                        let first = worlds.len() as u32 + 1;
-                        worlds.extend(blocks);
-                        first
-                    };
-                    let draws = states.iter().map(|s| {
-                        let s = s.as_ref()?;
-                        let block = effect_state_block(s);
-                        let state = match s.uv.as_ref().map(uv_blocks) {
-                            Some([a, b]) => push(&[block, a, b]),
-                            None => push(&[block]),
-                        };
-                        Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && super::fades(s) })
-                    });
-                    let submeshes = draws.collect();
-                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
-                })
+                .map(|(item, states, skins)| item_draw(item, states, skins, &mut worlds, capacity))
                 .collect();
             let offset = lighting.write(&self.light, &worlds, &added, slot);
             ((lighting.set, offset), submeshes)

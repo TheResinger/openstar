@@ -108,6 +108,7 @@ Every rule and constant in `rules/*.md` carries an explicit provenance tag:
 | **Interacting With Units** | [interaction.md](interaction.md) | The 102-row activation table (`0x140c48150`), which unit the Interact key acts on (`world + 0x6720`), and what acting on it sends (`FUN_14039d2c0`). | What the server does with each activation. The nearby candidates' list and the move toward a unit out of range are not read yet. |
 | **Particle Emitters & Ribbons** | [particles.md](particles.md) | Effect models' emitter blocks in the `.m3` (`FUN_14030bcc0`): tracks, spawn shapes, the CPU emitter's simulation and how its particles are drawn (`FUN_140315e90`). Ribbon blocks (`FUN_14030c3d0`): how trails and beams are laid, aged (`FUN_14031ee60`), built and shaded (`FUN_140323d50`). | Nothing server-side. |
 | **Apollo Events for Units, Items, Money, Death & Loot** | [ui-events.md](ui-events.md) | Where the client fires the events the stock addons wait for, with their arguments (`FUN_1400ea3e0`), and which go through the UI manager's timers. | Nothing server-side. Rows marked *(by address)* are provisional. |
+| **Full Screen Effects** | [full-screen-effects.md](full-screen-effects.md) | The overlays of `FullScreenEffect.tbl` over the world: the two of low health, Blind, spell effect 95 and the cinematics' (`FUN_1403eb430`, `FUN_1403eb750`, `FUN_1403ead20`), and the colour they take from it. | Nothing server-side. |
 | **Unit Highlight** | [unit-highlight.md](unit-highlight.md) | Which unit is marked (`FUN_1403a2060`), the selection model, the outline's stencil switch and the models' highlight colours. | Nothing server-side. The pass that draws the outline is not reversed. |
 | **Weather** | [weather.md](weather.md) | The particle models a `.sky` file lists (`+0x340`), loaded with the sky (`FUN_1407d24d0`) and placed at the viewer each frame (`FUN_1407d6820`). | Nothing server-side. |
 | **Window Fades** | [window-fade.md](window-fade.md) | A window's animated background, frame and window opacities (`FUN_1400c5690`), their script setters and the auto-fade styles. | Nothing server-side. |
@@ -197,6 +198,7 @@ Below is the master index of `GameFormula.tbl` rows read by the client rules doc
 | `559` (`0x22f`) | Item Durability & Repair Cost | `i0=5000`, `i1=20`, `f0=0.015`, `f1=0.01`, `f2=0.0362`, `f3=0.25` | `FUN_1403b5400`, `FUN_1403b54a0` |
 | `562` (`0x232`) | Communicator Dialog Hologram Visual Effect ID | `i0=14936` | `FUN_140554580` |
 | `570` (`0x23a`) | Ghost Tether Leash Radius (m) | `f0=20.0` | `FUN_1403a25c0` |
+| `605` (`0x25d`) | Low Health `FullScreenEffect.tbl` ID & Health Fraction | `i0=1`, `f0=0.4` | `FUN_1403e5de0`, `FUN_1403eb750` |
 | `614` (`0x266`) | Default Knockdown Dash Lockout (ms) | `i0=900` | `FUN_14045d440` |
 | `615` (`0x267`) | Default Blind `FullScreenEffect.tbl` ID | `i0=2` | `FUN_14045d440` |
 | `618` (`0x26a`) | Matchmaking Ready-Check Silent-Expiry Timeout (ms) | `i0=60000`, `i1=30000` | `FUN_1405c39f0`, `FUN_1405c3af0` |
@@ -237,6 +239,7 @@ Below is the master index of `GameFormula.tbl` rows read by the client rules doc
 | `1046` (`0x416`) | Challenge Share Accept Prompt Timeout (ms) | `i0=30000` | `FUN_14048f960` |
 | `1059` (`0x423`) | Player Physics Collision AABB Half-Extents / Height (m) | `f0=0.8`, `f1=2.6`, `f2=0.8` | `FUN_1403e70d0` (`world+0x6ff0..0x7008`) |
 | `1060` (`0x424`) | Mount / Vehicle Physics Collision AABB Extents (m) | `f0=0.75`, `f1=3.0`, `f2=-1.0`, `f3=2.5` | `FUN_1403e70d0` (`world+0x7010..0x7028`) |
+| `1062` (`0x426`) | Low Health 2 `FullScreenEffect.tbl` ID & Health Fraction | `i0=12`, `f0=0.2` | `FUN_1403e5de0`, `FUN_1403eb750` |
 | `1071` (`0x42f`) | Tradeskill Abandon Relearn Cooldown Curve (days) | `f0=1.5`, `f1=0.7`, `f2=0.8`, `f3=-2.9` | `FUN_1405e6ec0` |
 | `1072` (`0x430`) | Out-of-Combat Sprint Speed Multiplier (Foot vs. Vehicle/Mount) | `f0=1.12`, `f1=1.07` | `FUN_1403a25c0` |
 | `1078` (`0x436`) | Item Base Buy/Repair Price Curve | `f2=7.5`, `f3=2.0` | `FUN_14041d200` |

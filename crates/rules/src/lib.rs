@@ -23,6 +23,8 @@
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
 //!   their flight's speed, arc, scale and pose weight, and their sounds (`spec/rules/audio.md` §8.7).
+//! - [`screen_effect`]: `spec/rules/full-screen-effects.md`: the overlays over the world, of low health and others, and
+//!   the colour they and the player's death leave it.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
@@ -50,6 +52,7 @@ pub mod item;
 pub mod locomotion;
 pub mod loot;
 pub mod missile;
+pub mod screen_effect;
 pub mod spell;
 pub mod spell_visual;
 pub mod telegraph;

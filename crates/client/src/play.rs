@@ -542,6 +542,8 @@ pub struct WorldSession {
     missiles: crate::spell_missile::SpellMissiles,
     /// The skies' snow, rain, dust and the like around the camera.
     weather: crate::weather::Weather,
+    /// The full screen effects: low health, crowd control.
+    screen_fx: crate::screen_fx::ScreenFx,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// The units' sounds, and this frame's for the sound system.
@@ -568,6 +570,8 @@ pub struct WorldSession {
     /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
     loot: GroundLoot,
     offline_loot: Vec<openstar_protocol::wire::LootItem>,
+    /// `OPENSTAR_WORLD_HEALTH`: the part of the player's health to leave them, percent, until it is done.
+    offline_health: Option<u32>,
 }
 
 /// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
@@ -848,6 +852,7 @@ impl WorldSession {
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             weather: crate::weather::Weather::new(fs_for_tables.clone()),
+            screen_fx: crate::screen_fx::ScreenFx::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -863,6 +868,7 @@ impl WorldSession {
             creature: world_creature().filter(|_| offline),
             loot: GroundLoot::default(),
             offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
+            offline_health: if offline { crate::screen_fx::env_number("OPENSTAR_WORLD_HEALTH") } else { None },
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -1088,6 +1094,7 @@ impl WorldSession {
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.weather.clear();
+                self.screen_fx.clear();
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
@@ -1238,6 +1245,7 @@ impl WorldSession {
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx, units);
         self.drop_offline_loot(units);
+        self.set_offline_health(units);
         drop(stream_span);
         self.follow_with_camera(dt);
         self.send_movement(net);
@@ -1444,6 +1452,7 @@ impl WorldSession {
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
                 scene.set_effect_meshes(meshes);
+                scene.set_screen_effects(self.screen_fx.tick(dt, units));
             }
         }
         self.hear_units(units);
@@ -1663,6 +1672,18 @@ impl WorldSession {
                 Err(_) => log::warn!("world: reading sky {id} panicked"),
             }
         }
+    }
+
+    /// Give the player `OPENSTAR_WORLD_HEALTH`'s part of their health once the world is in, 0 being dead (which needs
+    /// `OPENSTAR_WORLD_UNIT`).
+    fn set_offline_health(&mut self, units: Option<&Units>) {
+        use openstar_lua::openstar_rules::unit::prop;
+        let Some(units) = units.filter(|_| !self.loading) else { return };
+        let Some(percent) = self.offline_health.take() else { return };
+        units.update(OFFLINE_PLAYER, |u| {
+            u.props.set(prop::BASE_HEALTH, 100.0);
+            (u.health, u.dead) = (percent.min(100), percent == 0);
+        });
     }
 
     /// Stand `OPENSTAR_WORLD_CREATURE`'s creature before the player, once the displays and the ground there are read,
