@@ -76,6 +76,19 @@ client_functions:
   - FUN_14071f450
   - FUN_14071f500
   - FUN_1405767d0
+  - FUN_140467ed0
+  - FUN_140470650
+  - FUN_140471ef0
+  - FUN_140471e50
+  - FUN_140471ea0
+  - FUN_1404718e0
+  - FUN_140474660
+  - FUN_14045bf30
+  - FUN_1401e09e0
+  - FUN_1401e23c0
+  - FUN_1401e6820
+  - FUN_1401e7a30
+  - FUN_1401e7c40
 ---
 
 # Spell animations
@@ -192,11 +205,83 @@ An action keeps its unit ready to fight for 2 s after it ends. `[code]` unless m
   `FallBackID`.
 - `[table]` Of the 7287 sequences 590 have a flag: 1 on the plain movement and many `Default_` actions (190), 9 on 118,
   17 on 246. The Esper casts (1355, 1370, 1375) and 151 have none, so they draw.
-- The weapon models themselves move with the applied mask (150 ms after it leaves 0x3f, timers `+0x1430` / `+0x1478`),
-  and the sheathe and unsheathe sequences 6708..6710 play. Openstar does neither yet: a weapon stays on the back.
+- The weapon models and the hands follow the applied mask: §4.2.
 
 **PROVISIONAL** in Openstar: a unit starts with both bits set (the client starts with them clear unless 0x0262's stat 15
 is set, which is not kept), the hold counts only for players, and `+0x1354` is not modelled.
+
+
+### 4.2 Drawing and sheathing the weapon
+
+`[code]` unless marked. The mask of §4.1 has six bits, each a reason to keep the weapon sheathed. The weapon is
+sheathed only while all six are set (`0x3f`).
+
+| Bit | Owner |
+|-----|-------|
+| 1 | the server's sheathed state: 0x0262's stat 15 (`FUN_140458140` case `0xf`: 0 clears it in both masks, any other value makes both `0x3f`), and `FUN_140470650(unit, sheathe, now)` (`sheathe` sets all six, else clears bit 1) |
+| 2 | combat (`FUN_14045c500`: cleared in combat, set out of it) |
+| 4, 0x10 | the sequence channels 4 and 5 (§4.1) |
+| 8 | the stand state (`FUN_14045bf30` sets it) and `FUN_140474660(unit, id)`, which clears it for some records `[unproven]` |
+| 0x20 | the unit's fade (`FUN_140459330`: set once it has faded out, cleared once it has faded in) |
+
+- **The applied mask** is the wanted one, except for weapon class 0, 8 and 9, which are always `0x3f`
+  (`(class & ~9) == 0 && class != 1`). The class is `FUN_140467ed0`: the costume's vtable `+0xd8`
+  (`FUN_1401e0b40`, by the weapon's `Item2Type`: 1 one-handed, 2 two-handed, 3 two-handed L, 4 two-handed gun, 5 pistols,
+  6 claws, 7 resonators, 9 psyblade, 10 heavy gun), else 8 when `unit + 0xe0`'s `+0x18` is 1. So a Psyblade is never drawn:
+  an Esper keeps it on the back in combat.
+- **To `0x3f`.** At once: both timers stop, the costume's vtable `+0xa8` is called with `(3, 3)`, and a figure's
+  hands are cleared (`FUN_140471ef0(unit, 1, 1)` and `(unit, 1, 0)`). Or, when the caller does not ask for `now`,
+  the unit stands (`+0x1b8` and `+0x1bc` are 0) and its model has 6708 `Default_Sheath` by weapon
+  (`FUN_140470540(unit, 0x1a34)`): the sequence plays and each model moves at one of its keys: timer `+0x1430`
+  (callback `0x140471db0`) at the earlier of keys `0x39` and `0x37`, timer `+0x1478` (callback `0x140471e00`) at key
+  `0x38`; a missing key is half the sequence's length.
+- **From `0x3f`.** Two timers of 150 ms: `+0x1430` runs `FUN_140471e50` (the costume's `+0xa8` with `(0, 1)`, then
+  `FUN_140471ef0(unit, 0, 1)`) and `+0x1478` runs `FUN_140471ea0` (`(0, 2)`, then `FUN_140471ef0(unit, 0, 0)`).
+  `FUN_14045c500` also plays 6709 `Default_Unsheath`, or 6710 `Default_Unsheath_Combat` in combat
+  (`FUN_1404705d0(unit, in combat + 0x1a35)`).
+
+**The costume** (`unit + 0xcc0`):
+
+- `+0xc44` holds two bits, set by vtable `+0xa8` (`FUN_1401e09e0(costume, value, mask)`): 1 the left model is
+  sheathed, 2 the right one. A changed bit re-attaches that model (`FUN_1401e7c40` left, `FUN_1401e7a30` right).
+  `+0xc48` says a tool is in the hand (vtable `+0xb0`), `+0xc4c` hides a sheathed weapon (`FUN_1401e0ad0`).
+- The weapon slot (`0x14`) attaches its right model at `+0xc58` when bit 2 is clear and no tool is held, else at
+  `+0xc50` when `+0xc4c` is 0, else at 0; its left model at `+0xc5c` when bit 1 is clear and no tool is held, else at
+  `+0xc54` when `+0xc4c` is 0, else at 0 (`FUN_1401e6820`).
+- `FUN_1401e23c0` fills the four points from the weapon's `Item2Type` (jump tables `0x1401e26cc`, `0x1401e278c`):
+
+  | `Item2Type` | Sheathed right (`+0xc50`) | Sheathed left (`+0xc54`) |
+  |-------------|--------------------------:|-------------------------:|
+  | `0x2e` Psyblade | 4 | 4 |
+  | `0x2c`, `0x2f`, `0x33`, `0x34`, `0x3a`, `0x3b` | 36 | 36 |
+  | `0x32`, `0x4e` | 41 | 41 |
+  | `0x31`, `0x3c`, `0xcc` | 37 | 37 |
+  | `0x2d` Pistols | 35 | 34 |
+  | `0x4f` Resonators | 165 | 164 |
+  | any other (the claws `0x30` and `0x15c` too) | 0 | 0 |
+
+  Drawn, the right model is at 3 and the left at 2; for `Item2Type` `0x15c` alone they are 204 and 203.
+- Each point belongs to a group: the back (4, 36, 37, 38, 41), one side (5, 32, 34, 164) or the other (6, 33, 35,
+  165). The left model's sheathed point becomes 0 when its group is the right model's, so a weapon of two models
+  carried on the back shows one of them sheathed. Point 0 is taken as "not shown" `[unproven]`.
+
+**The hands** (`FUN_140471ef0(unit, sheathed, left)`): the figure (`unit + 0x16e8`) is given a sequence through
+vtable `+0x248`, on channel 2 for the left hand and 3 for the right, dropped when the model lacks it (vtable
+`+0x198`).
+
+| Class | Right hand, drawn | Left hand, drawn |
+|-------|-------------------|------------------|
+| 1, 2, 3 | 164 `Default_HandsClosed` | none |
+| 4 | 1125 `Default_Hands2HGun` | none |
+| 5 | 1124 `Default_HandsPistols` | 1124 |
+| 7 | 7524 `Default_HandsShockPaddles` | 7524 |
+| others | none | none |
+
+Sheathed, the channel is cleared. For class 6 (claws) a sheathed hand also gets `0xce` (right) or `0xcd` (left)
+through vtable `+0x258`, on channel 9 or 8; what those are was not traced `[unproven]`.
+
+Openstar builds none of this yet (#310). Its `sheathed_attachments` (`costume.rs`) differs from the table: class 1
+uses 33 and 32, class 3 uses 41 for every type, the Psyblade has no entry, and the claws are worn sheathed.
 
 ## 5. Effect models on a unit (type 5)
 

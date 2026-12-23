@@ -17,6 +17,7 @@ client_functions:
   - FUN_14046c580
   - FUN_1403a71f0
   - FUN_1403add00
+  - FUN_14047a140
 ---
 
 # Interacting with units
@@ -274,8 +275,24 @@ The current interaction is `world + 0x6640` (unit) and `+0x6644` (row).
 Rows 37 (TalkTo) and 49 (Vendor) open nothing here: the client waits for the server's 0x0357 DialogStart and
 0x090B VendorItems (`InvokeVendorWindow`, `ui-events.md` §7).
 
+### 3.3 Talking, on the test server `[capture]`
+
+Seen on 2026-12-22 with Openstar headless in Northern Wilds (the trace log of the connection):
+
+- 0x07EA `{unit, 0x25}` is answered with 0x0357 DialogStart for a quest giver and for a plain `TalkTo` unit alike.
+- A quest giver (creature 50668, row 16 `QuestNew`) opens in TopicChoice with its quest and a Goodbye. Choosing the
+  quest and then its accept response sends 0x035B QuestAccept; 0x035C QuestState comes back and the unit's row
+  becomes 57 `QuestGivingEpisode`.
+- A plain unit (creature 12537, row 37) has only the Goodbye, so the build closes the dialog (`FUN_1405546b0`,
+  `0x0357-DialogStart.md`) and the closing 0x07EA `{0, 0x65}` goes out. No window shows; this is the client's rule,
+  not a missing request.
+
+`FUN_14047a140(unit)`, which the talk handler calls first, sets `unit + 0x18a8` to 1 and `unit + 0x3608` to
+`GameFormula` `0x178`'s value in seconds (3 when the row is missing), and `world + 0x6f98` to 1 when the unit is the
+player. What reads them was not traced `[unproven]`.
+
 ## Not read
 
 `FUN_1403ebe80` (the range test's other outputs), `FUN_1405592f0` (the move toward the unit), `FUN_1403dd1c0`,
-`FUN_14047a140`, the list at `world + 0x6738`, the prompts at `world + 0x7f20`, and what `FUN_14045a950` returns
+what reads `FUN_14047a140`'s fields (§3.3), the list at `world + 0x6738`, the prompts at `world + 0x7f20`, and what `FUN_14045a950` returns
 beyond "below 1 refuses".

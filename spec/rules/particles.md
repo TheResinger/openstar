@@ -61,6 +61,14 @@ client_functions:
   - FUN_14030a400
   - FUN_140319a60
   - FUN_140319d10
+  - FUN_14031ce90
+  - FUN_14031d490
+  - FUN_14031ec20
+  - FUN_14031e520
+  - FUN_14031e170
+  - FUN_14031e5e0
+  - FUN_14031ee60
+  - FUN_140323d50
 ---
 
 # M3 Particle Emitters and Ribbons
@@ -614,6 +622,69 @@ values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 
   rotations with `+0x804 ≠ 0`, and velocity kind 1's frame and stretch (taken as the quad's V axis along the
   velocity on the screen, lengthened by `max(1, stretch × speed)`).
 - Emitter kind 1 (`FUN_140319e40`).
-- The ribbon block (`0x4B0`) and `RibbonVS` / `RibbonPS`.
+- Ribbons beyond §11: their update, draw and shaders.
 - The `0x318` records.
 - `VisualEffect.particle*` columns, and the wind.
+
+## 11. Ribbons (partly read)
+
+A ribbon is a trail of cross-sections left behind a moving point. `[code]` unless marked. Only the file block and
+the object's skeleton are written here; the per-frame build is listed under "Not read" below.
+
+### 11.1 The ribbon block (`0x4B0` bytes, `FUN_14030c3d0`)
+
+The effect record's `+0x98` points at it. The tracks are bound by `FUN_14031ec20`; "bound to" is the object's
+offset.
+
+| Offset | Type | Bound to | Field |
+|-------:|------|---------:|-------|
+| `+0x00` | `u8` | | mode: 0 sections are born over time, 1 a fixed chain of `+0x02` sections made at setup |
+| `+0x02` | `u16` | | mode 0: milliseconds between sections; mode 1: the section count (made odd) |
+| `+0x04` | `u8` | | cross-section: 0 one point; 1 and 2 the point list (at least 2 points; 2 takes them as separate pairs); 4 four points; any other the point list through `+0x24` points |
+| `+0x08`, `+0x10` | `u32`, offset | | the point list, 3 x `f32` each |
+| `+0x24` | `u16` | | points in a section for the "any other" cross-section |
+| `+0x26` | `u16` | | a section's life, milliseconds |
+| `+0x30` | track, 3 x `f16` | `+0x1a0` | a vector, taken as the sections' acceleration (object `+0x610`) `[unproven]` |
+| `+0x50 + 0x18 n`, n 0..9 | track, 4 bytes | `+0x1c0 + 0x20 n` | two sets of five colours over a section's life: n 0 and 5 seed a new section's `+0x20` and `+0x30`, n 4 and 9 the oldest's |
+| `+0x140`, five | track, `u8` | `+0x300` | a five-point curve over a section's life |
+| `+0x1c0`, five | track, `u8` | `+0x350` | a five-point curve; its first value seeds a section's `+0x04` |
+| `+0x238`, five | track, `u8` | `+0x3a0` | a five-point curve |
+| `+0x2b8`, five | count, times `u32`, values `u16` | `+0x3f0` | a five-point `f16` curve; its first value seeds a section's `+0x08`, taken as the width `[unproven]` |
+| `+0x330`, five | count, times `u32`, values `u8` | `+0x440` | a five-point curve |
+| `+0x3b4` | `f32` | | how far the texture travels per metre a section moves |
+| `+0x418` | track, `f16` | `+0x490` | |
+| `+0x430` | `u8` | | when set, the four tracks below are bound |
+| `+0x438`, `+0x450`, `+0x468`, `+0x480` | track, `f16` | `+0x4c0`, `+0x4b0`, `+0x4d0`, `+0x4a0` | |
+
+`+0x28`, `+0x3b8`, `+0x3c8` and `+0x404` are read by the setup and the vertex builders and not named yet. The effect
+record's own `+0x38` track binds to the object's `+0x60` as for an emitter.
+
+### 11.2 The object (`0x6B0` bytes, vtable `0x140b643c0`)
+
+Constructor `FUN_14031ce90`, on the emitter's base (`FUN_14032f450`). Slot 3 is the setup (`FUN_14031d490`), slot 6
+the update (`FUN_14031ee60`), slot 7 the draw (`FUN_140323d50`).
+
+- **The sections** live in a ring: the buffer at `+0x518`, its capacity at `+0x520`, a section's size at `+0x524`
+  (`(points + 7) * 16` bytes), the oldest at `+0x528`, the next at `+0x52c`, the count at `+0x530`. `+0x55c` is the
+  points in a section and `+0x600` is `1 / (points - 1)`. The capacity is
+  `((+0x02 + 999) / +0x02 * life) / 1000 * 2 + 0x20` in mode 0 and `max(2, count + 1)` in mode 1.
+- **A section**: `+0x04` and `+0x08` the seeded curve values, `+0x0c` the texture coordinate along the ribbon,
+  `+0x14` a birth stamp, `+0x18` its life in milliseconds, `+0x20` and `+0x30` two colours, `+0x40` its velocity,
+  `+0x50` its centre, and from `+0x70` its points (4 x `f32` each). `FUN_14031e520` takes the next slot of the ring
+  and `FUN_14031e170` fills it.
+- **Two templates**, at `+0x588` (the newest section) and `+0x590` (the oldest), are filled at setup from the first
+  and the fifth value of the tracks above.
+- **Moving a section** (`FUN_14031e5e0(object, section, dt)`): its points and centre move by `velocity * dt`, its
+  texture coordinate drops by that step's length times the block's `+0x3b4`, and its velocity gains
+  `dt * object + 0x610`.
+- **Cross-sections 1 and 2** precompute, at `+0x560`, each point's share of the cross-section's length, the
+  coordinate across the ribbon.
+- **Setup** also sets the draw states at `+0x54c`, `+0x550` and `+0x554` from the material's blend mode (`+0x1c`:
+  0, 1, 2 or 3).
+
+### 11.3 Not read
+
+The update (`FUN_14031ee60`: when a section is born, how the newest follows its bone, how the curves are applied by
+age), the draw (`FUN_140323d50`) and its four vertex builders (`FUN_140321360`, `FUN_1403220c0`, `FUN_140322ce0`,
+`FUN_140323590`), `FUN_14031e6b0`, `FUN_14031ea00`, `FUN_14031def0`, and the `RibbonVS` / `RibbonPS` shaders.
+Openstar draws no ribbon (#419).

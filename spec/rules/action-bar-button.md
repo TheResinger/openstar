@@ -1,5 +1,5 @@
 ---
-title: The ActionBarButton's Paint (icon, key and count)
+title: The ActionBarButton's Paint and Mouse (icon, key, count, clicks)
 status: derived
 date: 2026-12-22
 client_functions:
@@ -11,6 +11,14 @@ client_functions:
   - FUN_1406c69b0
   - FUN_1406c6db0
   - FUN_1406c7400
+  - FUN_1406c5860
+  - FUN_1406c85c0
+  - FUN_1406c8740
+  - FUN_1406c8fb0
+  - FUN_140130ce0
+  - FUN_140130e00
+  - FUN_1400c3d70
+  - FUN_1400c3e20
 tables:
   - InputAction.tbl
   - Prerequisite.tbl
@@ -122,6 +130,44 @@ With the `+0x68` string set and the display's `+0x8c` above 0, the recharge bar 
 `RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`), then the full one (`+0x8b8`) clipped to
 the bottom `+0x8c` of it.
 
+## 5. The mouse `[code]`
+
+The class's vtable is `0x140b70780` and ends at `+0x238`; its base is the Button (`FUN_140130ce0` at `+0x140`). The
+table that follows it at `0x140b709c0` is another class's.
+
+| Slot | Function | What it does |
+|------|----------|--------------|
+| `+0x140` down | `0x1406c85a0` | `button + 0xc20 = (form + 0xb3c >> 1) & 1`, then the Button's `FUN_140130ce0` |
+| `+0x138` move | `FUN_1406c8740` | a drag, below; else the Button's `FUN_140130fc0` |
+| `+0x148` up | `FUN_1406c85c0` | with `+0xc20` set, pressed, `ContentType` `ABar` or `GCBar` and `DAT_140c65c3c` clear: `FUN_1406c8fb0(button, 1)` picks the shortcut up; else `+0xc20 = 0` and the Button's `FUN_140130e00` |
+| `+0x238` signal | `FUN_1406c5860` | the shortcut's activate, below |
+
+- **The Button's press** (`FUN_140130ce0(button, mouse button, point, flag)`): only the left button (any, with
+  `button + 0x298` bit 7), and only with the mouse inside (`+0x1c` bit 0x80). It keeps the point (`+0x388`, `+0x38c`)
+  and the time (`+0x3a4`) and asks the state machine at `button + 0x400` (`FUN_1400c3d70`): 3 for a push button
+  (it becomes pressed, bits 0x20 and 0x40 of `+0x59c`), 7 for a check button, 2 for the third kind, 9 when it is
+  disabled. 3 sends signal `0x21`; 2 sends `0x21` then `0x20`.
+- **The Button's release** (`FUN_140130e00` -> `FUN_1400c3e20`): nothing unless pressed. A push button gives 2 with
+  the mouse still inside, which sends signal `0x22` and then `0x20`, and 5 outside, which sends `0x23`.
+- **The signal** (`FUN_1406c5860(button, signal, mouse button, flag)`): with no shortcut (`FUN_1406c5440`) it
+  returns 1 and nothing else happens. Otherwise it calls the shortcut's activate (vtable `+0x40`), then the Button's
+  own handler (`FUN_1401302c0`, the Lua events):
+
+  | Signal | State passed |
+  |--------|--------------|
+  | `0x21` pressed | 2 with `spell.holdToContinueCasting` on (`DAT_140c45e50`), else 1 |
+  | `0x22` released inside | 0 |
+  | `0x23` released outside | 3 |
+  | `0x1f` | 2, unless `spell.holdToContinueCasting` is on |
+
+  The states are the key's (`key-bindings.md`, the action bar key): 2 presses, 0 releases, 1 and 3 are only
+  remembered. The key calls 1 and then 2 at once or from its timer (`FUN_1404da870`); the mouse path starts no timer.
+  What sends `0x1f` was not found (no call of `+0x238` loads it as a constant) `[unproven]`.
+- **Dragging** (`FUN_1406c8740`): while pressed, with `DAT_140c1d18f` clear or `+0xc20` set, once the mouse is more
+  than `0x30` squared pixels from the press point and 125 ms have passed, a button whose `ContentType` is `ABar` or
+  `GCBar` starts a drag of its shortcut (`FUN_1406c8fb0(button, 0)`, drag type `DDActionBar`) when `DAT_140c65c3c` is
+  clear.
+
 ## Open
 
 - `[unproven]` What turns the key red: the shortcut's vtable `+0x88` (of the innate's, `0x140b77af0`) and the failures
@@ -130,4 +176,4 @@ the bottom `+0x8c` of it.
 - `[unproven]` The mouse sprites' names; Openstar writes the button's short name.
 - `[unproven]` The attributes behind `+0xc10` and `+0xc14`, and the hotkey fonts of a button that names none; Openstar
   writes no key in either case.
-- Not built: automatic mouse mode, the count, the recharge bar, and the bars whose shortcuts are not modelled.
+- Not built: the mouse (§5: no click reaches a shortcut, #418), automatic mouse mode, the count, the recharge bar, and the bars whose shortcuts are not modelled.
