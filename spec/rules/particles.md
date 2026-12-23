@@ -133,7 +133,7 @@ The model instance (`FUN_1402f39e0`) builds one object per effect record, kept i
 | `+0x04` | `u32` | **type**: 0 = particle emitter (§4), 1 = ribbon (a `0x6B0`-byte object, constructor `FUN_14031ce90`) |
 | `+0x08` | `u32` | `[unproven]` mode; 2 turns on the wind (`+0x30`) and the ground snap (`+0x28`), and makes the follow term (`+0x7C`) relative (§7.3) |
 | `+0x14` | `u32` | non-zero: the particles are **fogged** (pixel shader key, §9.3) |
-| `+0x18` | `u16` | **lighting**: 0 = unlit; 1 = lit per vertex by the scene's SH ambient and sun (§9.2); 2 `[unproven]` |
+| `+0x18` | `u16` | **lighting**: 0 = unlit; 1 = lit by the scene's SH ambient and sun, per vertex (§9.2) or by a normal map (§9.3); 2 = the same with a specular |
 | `+0x1C` | `u32` | **blend mode** (§9.3): 0 = alpha blend, depth-sorted each frame (object `+0x430 = (rec+0x1C == 0)`); 1 = multiply; 2 = additive; 3 = 2× multiply |
 | `+0x20` | `u32` | depth state: non-zero passes 1, zero 7 to the device (`[unproven]` meaning) |
 | `+0x24` | `u32` | passed to the device (vtable `+0x198`), `[unproven]` |
@@ -201,8 +201,8 @@ are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 | `+0x0A` | `u16` | flags: 1 = spread a burst evenly over the shape (lines and discs) instead of at random; 2 = mesh spawning tests a bounding box; 4 = mesh spawning is limited to the geosets in `+0x0C..+0x18` |
 | `+0x0C..+0x18` | 4 × `u32` | geoset keys for flag 4 |
 | `+0x20..+0x67` | `i64` × 9 | the shape's parameter sub-blocks (`FUN_14030ba20`, below); each shape reads its own (§6) |
-| `+0x290`, `+0x7E0`, `+0x7F0..+0x7F8`, `+0x800` | `f32` | pixel shader constants (§9.3) used by variants not traced |
-| `+0x804` | `u16` | **rotation**: 0 = spin about the view axis only; 1, 2 = rotate about all three axes (§9.2) |
+| `+0x290`, `+0x7E0`, `+0x7F0..+0x7F8`, `+0x800` | `f32` | the light of a normal-mapped emitter (§9.3): the turn to the spherical normal, the specular power, its colour, the unlit share |
+| `+0x804` | `u16` | **rotation**: 0 = spin about the view axis only; 1, 2 = rotate about all three axes, in one of two orders (§9.2) |
 | `+0x808..+0x84C` | 9 × (`f32` min, `f32` max) | **rotation ranges** (§9.1): angle, speed, acceleration for the Z axis (`+0x808`, `+0x810`, `+0x818`), X (`+0x820`, `+0x828`, `+0x830`) and Y (`+0x838`, `+0x840`, `+0x848`). Samples: angle `0..2π`, speed `±0.87` rad/s |
 | `+0x850` | `u32` | **kill axes**: bits 1, 2, 4 = X, Y, Z (§7.3) |
 | `+0x854` | `f32` | the kill axes' tolerance |
@@ -214,7 +214,7 @@ are keyed from 10,000 ms, where their model's first sequence starts `[data]`.
 | `+0x988` / `+0x98C` | `f32` | the blend's life range (age `0..1`) |
 | `+0x990` | `f32` | the blend's sharpness |
 | `+0x994`, `+0x996`, `+0x99A` | `u16` | textures t1, t2 and t4 (`0xFFFF` = none) |
-| `+0x998` | `u16` | 2 = the curve groups from `+0x99C` and `+0xD78` are read (§5.2); also part of both shader keys |
+| `+0x998` | `u16` | 1 = t4 is a normal map (§9.3); 2 = the curve groups from `+0x99C` and `+0xD78` are read (§5.2); also part of both shader keys |
 | `+0xE70` / `+0xE74` | `u32` | **texture sheet**: first frame, `randi` per particle |
 | `+0xE78` | `u32` | ms per frame (at least 1) |
 | `+0xE7C` / `+0xE80` | `f32` | a frame's size in UV (samples `0.25 × 0.25`; `1 × 1` = no sheet) |
@@ -577,7 +577,8 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    (`DAT_140af1490`), linearly between neighbours. They are opacity and size (from `+0x400`, `+0x4F8`), the speed
    curve (`+0x5F0`, the CPU's), stretch (`+0x86C`), pivot (`+0x6E8`), the `+0xD78` value, the four `+0x998` curves,
    and the two colour curves (vertex constants `+0xAB0` onward, 16 bytes a sample).
-2. **Rotation**: `angle = angle0 + speed × t + ½ × acceleration × t²` (Z only, or all three axes with `+0x804`).
+2. **Rotation**: `angle = angle0 + speed × t + ½ × acceleration × t²` (Z only, or all three axes with `+0x804`: about Z, then X, then Y with 1; about Z, then Y, then X with 2; keys 1510 and
+   1520 `[code]`).
 3. **Quad**: the particle's position goes to view space. The corner is offset by
    `(pivot − corner UV) × scale × size × size curve` along the rotated axes. `scale` is the length of the
    model matrix's first row. The axes depend on the orientation (`+0x01`): the view plane, the world's XZ plane, or
@@ -603,8 +604,17 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    client goes by the texture's own address flags, `spell-animation.md` §5.1, which Openstar's particles do not read).
    `Art\FX\Model\OT\Stun\Stun_15.m3` needs it: its three emitters have no `0x800`, a `1 × 1` frame, one frame and a
    first frame of 1.
-7. **Lighting** (`rec+0x18 = 1`): colour × (SH ambient (9 coefficients) + sun × `saturate(n · sun direction)`). The
-   normal is the unit vector from the target point to the vertex with `+0xEC8 & 4`, otherwise the view axis.
+7. **Lighting** (`rec+0x18` 1 or 2, `+0x998` other than 1; keys 300, 310, 360 and 600): colour × (SH ambient (9
+   coefficients) + sun × `saturate(n · sun direction)`). The normal is the unit vector from the target point to the vertex
+   with `+0xEC8 & 4`, otherwise the quad's own, below. With `+0x998 = 1` the vertex colour stays unlit and the pixel
+   shader lights it (§9.3).
+8. **The quad's frame**, in view space, for the light: a normal and a tangent. `[code]`
+   - facing the camera: with the turn `M` of step 2 (columns: where U, up and the view axis go), the tangent is `M`'s
+     **first row** and the normal its **last row**, not its columns. With `+0x804 = 0` that is `(cos, −sin, 0)` and the view
+     axis (keys 1501, 1510, 1520);
+   - velocity-aligned: the tangent is the across axis, the normal `across × v̂`, on the camera's side (key 1581);
+   - flat (orientation 1): rows again, the first and second of the view's turn × the quad's (key 1502);
+   - upright (2): the quad's true normal, and `cos × across − sin × up` (key 1504).
 
 ### 9.3 Pixel shader (`ParticlePS`, base variants)
 
@@ -615,6 +625,16 @@ With `cb0[20].w ≠ 0`, `c.rgb` becomes the luminance `0.21 R + 0.72 G + 0.07 B`
 multiplied by `cb0[20].rgb`. Alpha is not tinted. A spell's effect model takes its tint from
 `VisualEffect.particleDiffuseColor` (`spec/rules/spell-animation.md` §5).
 
+- **Normal-mapped light** (`rec+0x18` 1 or 2 with `+0x998 = 1`; keys 1124 and 1284, constants `0x140316e53` to
+  `0x1403170c1`) `[code]`. It comes before the tint. With `T` and `N` the quad's tangent and normal and `B = N × T`:
+  1. `m = normalize(t4.(a, g, b) × 2 − 1)`; `n = m.x × T × s.x + m.y × B × s.y + m.z × N`, not made unit again. `s` is −1
+     where the texture is flipped (`+0x980`, `+0x982`), else 1. With `+0xEC8 & 4` (key 1764) `n` goes through the frame a
+     second time: `n.x × T + n.y × B × s.y + n.z × lerp(N, the unit vector from the target point, +0x290)`.
+  2. `lit = c × (SH(n) + sun × saturate(n · l) × shadow)`, then `lerp(lit, c, +0x800)`: `+0x800` is the share of the colour
+     the light leaves alone. `shadow` is the draw's `+0x2C`.
+  3. Lighting 2 only: `k = saturate(n · h)^(+0x7E0) × min(16 × saturate(n · l), 1) × shadow`, `h` halfway between the sun and the
+     eye. It adds `t4.r × (+0x7F0..+0x7F8) × the sun's specular colour × k`, and the alpha is at least
+     `t4.r × the vertex's alpha × k`, past the near and soft fades below.
 - **Near fade**: `alpha ×= saturate(−z × k0 + k1)`, `(k0, k1) = (1, 0)` for normal emitters (gone within 1 unit of
   the camera) and `(−1/3, 10/3)` for kind 2 (environment particles fade out from 7 to 10 units away).
 - **Soft particles**: `alpha ×= saturate((scene depth − particle depth) / rec+0x88)`.
@@ -648,17 +668,28 @@ Telekinetic Strike's swords (`Spell4` 32893, `noBirthMSL_CastTime_6Swords_BLU.m3
 the same map at the same hour: each sword's glow is such a quad, 1 m across and 2 to 5 m along the blade, 12 % opaque.
 Drawn so, their brightness matches; as a 2 m disc they washed the swords out.
 
+`[data]` 5,722 emitters of the shipped models are lit, 4,027 with lighting 1 and 1,695 with 2; all but 268 have the normal
+map (`+0x998 = 1`).
+
+The snow of the Landing Site (`Snow_HeavyDirectional_WTE.m3`, world 426 at 4126.6, −721.5, −5408.0) against 18 screenshots of the
+client with the same field of view (`camera.fovY` 120) at the same place: the flakes (lighting 2, normal map
+`Normal\Snow_Clump_01.tex`, unlit share 0.5) are grey-blue and shaded there. The brightest pixel of the spots larger than 60 pixels, dots
+included, is (117, 137, 203) in the median; Openstar's was (167, 179, 237) with unlit flakes and is (128, 160, 232) with
+the light above. Count and size agree (`weather.md` §7).
+
 ## 10. Not yet traced
 
 - The device's depth and other states behind `rec+0x20` and `rec+0x24` (vtable `+0x190`, `+0x198`; §11.9 has the
   likely reading).
 - The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the fog and
   SH blocks (`FUN_140262d50`, `FUN_140262750`), the target point the velocity kinds 3 and 4 measure to (constant
-  `[21]`; no model under `Art\FX` has them, Openstar draws them as 1 and 2), lighting mode 2, the `+0x998` curves,
-  `+0xD78`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
+  `[21]`; no model under `Art\FX` has them, Openstar draws them as 1 and 2), the `+0x998` curves, `+0xD78`, the
+  water-depth variant.
+- What sets the draw's `+0x2C`, the shadow on lit particles (Openstar takes it as 1). **PROVISIONAL**
+- The flat quads (orientation 1): key 1502 lays the corner's up toward the world's −Z `[code]`; Openstar lays it toward +Z,
+  which mirrors them.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
-- In the vertex shader: which way the corner UV's V runs on the screen (taken as down), and the order of the X and Y
-  rotations with `+0x804 ≠ 0`.
+- In the vertex shader: which way the corner UV's V runs on the screen (taken as down).
 - Emitter kind 1 (`FUN_140319e40`).
 - Ribbons: what §11.10 and §11.11 list.
 - The `0x318` records.

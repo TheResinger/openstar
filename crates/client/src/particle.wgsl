@@ -5,8 +5,8 @@
 // The particle array is read as it is laid out (0x1C bytes, 7 words): position (3 × f32), velocity (4 × f16),
 // remaining and total life (i16 each), size × 255 (i16) and the spawn counter (u16).
 //
-// Not built yet: lighting (rec+0x18), fog, the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3
-// and 4 and the velocity kinds 3 and 4 (drawn as 1 and 2).
+// Not built yet: fog, the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3 and 4 and the velocity
+// kinds 3 and 4 (drawn as 1 and 2).
 
 struct Sample {
     // Colour curve A's RGB and the opacity.
@@ -44,8 +44,15 @@ struct Emitter {
     // The fade by the depth: its slope and offset. Whether a velocity-aligned quad's length follows the speed, and
     // that length as a multiple of the size.
     fade: vec4<f32>,
-    // The particles' acceleration in the world.
+    // The particles' acceleration in the world. w: whether the normals point away from `centre`.
     acceleration: vec4<f32>,
+    // How it is lit: 0 not at all, 1 per vertex, 2 by the normal map, 3 with a specular too; the share of the colour
+    // the light leaves alone; the signs of the normal map's X and Y.
+    light: vec4<f32>,
+    // The specular colour and power.
+    specular: vec4<f32>,
+    // The target point in the world, and how far a normal map's normals turn to those from it.
+    centre: vec4<f32>,
 };
 
 struct Params {
@@ -56,6 +63,9 @@ struct Params {
     eye: vec4<f32>,
     // Near and far planes.
     depth: vec4<f32>,
+    // The sky's light, as scene.wgsl takes it: nine SH coefficients (9), the direction to the sun, the sun's colour
+    // and its specular's.
+    light: array<vec4<f32>, 12>,
     emitters: array<Emitter>,
 };
 
@@ -69,6 +79,7 @@ struct Push {
 @group(0) @binding(2) var scene_depth: texture_depth_2d;
 @group(0) @binding(3) var linear_sampler: sampler;
 @group(1) @binding(0) var t0: texture_2d<f32>;
+@group(2) @binding(0) var t4: texture_2d<f32>;
 
 var<immediate> push: Push;
 
@@ -78,7 +89,38 @@ struct VsOut {
     @location(1) colour: vec4<f32>,
     // Distance in front of the camera.
     @location(2) depth: f32,
+    // In view space: where it is, and the quad's normal and tangent (the direction of its U).
+    @location(3) view: vec3<f32>,
+    @location(4) normal: vec3<f32>,
+    @location(5) tangent: vec3<f32>,
 };
+
+// The sky's ambient on normal `v` in view space (FUN_140262d50's packing: scene.wgsl `irradiance_sh`).
+fn ambient(v: vec3<f32>) -> vec3<f32> {
+    let n = (vec4<f32>(v, 0.0) * params.view).xyz;
+    let b1 = 0.48860252 * 2.0 / 3.0;
+    var c = params.light[0].rgb * 0.2820948;
+    c += params.light[1].rgb * (-b1 * n.y);
+    c += params.light[2].rgb * (b1 * n.z);
+    c += params.light[3].rgb * (-b1 * n.x);
+    c += params.light[4].rgb * (0.27313712 * n.x * n.y);
+    c += params.light[5].rgb * (-0.27313712 * n.z * n.y);
+    c += params.light[6].rgb * (0.078847893 * (3.0 * n.z * n.z - 1.0));
+    c += params.light[7].rgb * (-0.27313712 * n.x * n.z);
+    c += params.light[8].rgb * (0.13656856 * (n.x * n.x - n.y * n.y));
+    return c;
+}
+
+// The direction to the sun in view space.
+fn sun() -> vec3<f32> {
+    return (params.view * vec4<f32>(params.light[9].xyz, 0.0)).xyz;
+}
+
+// The unit vector from the target point to `view`.
+fn from_target(e: u32, view: vec3<f32>) -> vec3<f32> {
+    let centre = (params.view * vec4<f32>(params.emitters[e].centre.xyz - params.eye.xyz, 1.0)).xyz;
+    return (view - centre) / max(length(view - centre), 1e-6);
+}
 
 fn low_i16(w: u32) -> f32 {
     return f32(bitcast<i32>(w << 16u) >> 16u);
@@ -92,6 +134,22 @@ fn rotate(v: vec2<f32>, angle: f32) -> vec2<f32> {
     let c = cos(angle);
     let s = sin(angle);
     return vec2<f32>(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+// The turn of a quad by the angles about its axes: Z alone (mode 0), Z then X then Y (1), or Z then Y then X (2).
+fn turned(mode: f32, angle: vec3<f32>) -> mat3x3<f32> {
+    let c = cos(angle);
+    let s = sin(angle);
+    let z = mat3x3<f32>(vec3<f32>(c.z, s.z, 0.0), vec3<f32>(-s.z, c.z, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+    if mode < 0.5 {
+        return z;
+    }
+    let x = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, c.x, s.x), vec3<f32>(0.0, -s.x, c.x));
+    let y = mat3x3<f32>(vec3<f32>(c.y, 0.0, -s.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(s.y, 0.0, c.y));
+    if mode < 1.5 {
+        return y * x * z;
+    }
+    return x * y * z;
 }
 
 @vertex
@@ -144,16 +202,12 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 
     // The quad's corner (a strip: 0,0 1,0 0,1 1,1) about the pivot, V down the screen.
     let corner = vec2<f32>(f32(vertex & 1u), f32(vertex >> 1u));
-    var offset = vec3<f32>((corner.x - sc.x) * size, (sc.y - corner.y) * size, 0.0);
     let angle = v.angle.xyz + v.speed.xyz * t + 0.5 * v.accel.xyz * t * t;
-    offset = vec3<f32>(rotate(offset.xy, angle.z), offset.z);
-    if look.y > 0.5 {
-        // PROVISIONAL: the other two axes' order is not traced.
-        let yz = rotate(offset.yz, angle.x);
-        offset = vec3<f32>(offset.x, yz.x, yz.y);
-        let zx = rotate(offset.zx, angle.y);
-        offset = vec3<f32>(zx.y, offset.y, zx.x);
-    }
+    let turn = turned(look.y, angle);
+    let offset = turn * vec3<f32>((corner.x - sc.x) * size, (sc.y - corner.y) * size, 0.0);
+    // Its frame for the light: the vertex shader gives the turn's first and last row, not its columns.
+    var tangent = vec3<f32>(turn[0].x, turn[1].x, turn[2].x);
+    var normal = vec3<f32>(turn[0].z, turn[1].z, turn[2].z);
 
     let relative = world - params.eye.xyz;
     var view = (params.view * vec4<f32>(relative, 1.0)).xyz;
@@ -178,6 +232,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
             let way = velocity * sc.w * t + params.emitters[e].acceleration.xyz * (0.5 * t * t);
             reach = min(reach, length(way) * sheet2.w);
         }
+        tangent = across;
+        normal = normalize(cross(across, along));
         view = view + (corner.x - sc.x) * 0.5 * size * across + (sc.y - corner.y) * reach * along;
     } else if look.x > 1.5 && look.x < 2.5 {
         // Upright: turning about the world's vertical to face the camera.
@@ -186,11 +242,21 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
         if dot(flat_right, flat_right) < 1e-8 {
             flat_right = vec3<f32>(1.0, 0.0, 0.0);
         }
-        let w = normalize(flat_right) * offset.x + vec3<f32>(0.0, offset.y, 0.0);
+        let across = normalize(flat_right);
+        let w = across * offset.x + vec3<f32>(0.0, offset.y, 0.0);
+        tangent = (params.view * vec4<f32>(across * tangent.x + vec3<f32>(0.0, tangent.y, 0.0), 0.0)).xyz;
+        normal = (params.view * vec4<f32>(cross(across, vec3<f32>(0.0, 1.0, 0.0)), 0.0)).xyz;
         view = (params.view * vec4<f32>(relative + w, 1.0)).xyz;
     } else if look.x > 0.5 && look.x < 1.5 {
-        // Flat in the world's XZ plane.
+        // Flat in the world's XZ plane. Here too the frame is rows, of the view's turn × the quad's.
         let w = vec3<f32>(offset.x, offset.z, offset.y);
+        let c = cos(angle.z);
+        let s = sin(angle.z);
+        let u = (params.view * vec4<f32>(c, 0.0, -s, 0.0)).xyz;
+        let up = params.view[1].xyz;
+        let down = (params.view * vec4<f32>(s, 0.0, c, 0.0)).xyz;
+        tangent = vec3<f32>(u.x, up.x, down.x);
+        normal = vec3<f32>(u.y, up.y, down.y);
         view = (params.view * vec4<f32>(relative + w, 1.0)).xyz;
     } else {
         view = view + offset;
@@ -220,11 +286,24 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     let cell = vec2<f32>(column, row) * sheet.xy;
     uv = uv * sheet.xy + cell - floor(cell + vec2<f32>(0.0001));
 
+    var colour = mix(sa.xyz, sb.xyz, v.angle.w);
+    let light = params.emitters[e].light.x;
+    if light > 0.5 && light < 1.5 {
+        var n = normal;
+        if params.emitters[e].acceleration.w > 0.5 {
+            n = from_target(e, view);
+        }
+        colour = colour * (ambient(n) + params.light[10].rgb * saturate(dot(n, sun())));
+    }
+
     var out: VsOut;
     out.clip = params.projection * vec4<f32>(view, 1.0);
     out.uv = uv;
-    out.colour = vec4<f32>(mix(sa.xyz, sb.xyz, v.angle.w), alpha);
+    out.colour = vec4<f32>(colour, alpha);
     out.depth = -view.z;
+    out.view = view;
+    out.normal = normal;
+    out.tangent = tangent;
     return out;
 }
 
@@ -232,6 +311,33 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let e = push.emitter;
     var c = textureSample(t0, linear_sampler, in.uv) * in.colour;
+    let map = textureSample(t4, linear_sampler, in.uv);
+    let light = params.emitters[e].light;
+    var shine = 0.0;
+    if light.x > 1.5 {
+        // The normal map (X in its alpha, Y in its green, Z in its blue) in the quad's frame, not made unit again.
+        let m = normalize(map.agb * 2.0 - 1.0);
+        let side = cross(in.normal, in.tangent) * light.w;
+        var n = in.tangent * light.z * m.x + side * m.y + in.normal * m.z;
+        if params.emitters[e].acceleration.w > 0.5 {
+            // With normals from the target point the client puts the normal through the frame a second time.
+            let out = mix(in.normal, from_target(e, in.view), params.emitters[e].centre.w);
+            n = in.tangent * n.x + side * n.y + out * n.z;
+        }
+        // PROVISIONAL: the sun's shadow (the draw's +0x2C) is taken as none.
+        let facing = saturate(dot(n, sun()));
+        var lit = c.rgb * (ambient(n) + params.light[10].rgb * facing);
+        lit = mix(lit, c.rgb, light.y);
+        if light.x > 2.5 {
+            // The specular, by the map's red. It shows through the fades below.
+            let specular = params.emitters[e].specular;
+            let half_way = normalize(sun() - normalize(in.view));
+            let k = pow(saturate(dot(n, half_way)), specular.w) * min(facing * 16.0, 1.0);
+            lit += map.r * specular.rgb * params.light[11].rgb * k;
+            shine = map.r * in.colour.a * k;
+        }
+        c = vec4<f32>(lit, c.a);
+    }
     // The instance's tint: with its w set the colour turns grey and takes the tint's, else it is multiplied by it.
     let tint = params.emitters[e].tint;
     if tint.w != 0.0 {
@@ -251,6 +357,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let scene = near * far / (far - d * (far - near));
         c.a = c.a * saturate((scene - in.depth) / soft);
     }
+    c.a = max(shine, c.a);
     let blend = params.emitters[e].pulse.w;
     if blend > 0.5 && blend < 1.5 {
         // Multiply: what the blend leaves alone where the particle is clear.
