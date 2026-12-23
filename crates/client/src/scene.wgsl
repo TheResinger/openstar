@@ -831,7 +831,10 @@ fn shade(in: VsOut) -> vec4<f32> {
     // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
     // (colour0..3, tiled over world X/Z by mat.uv_scale = 1 / meters per
     // tile), the tile's blend-map atlas (mask0, cell field 17) and colour-map
-    // atlas (mask1, field 13), both at in.uv. Blend R, G, B weigh layers
+    // atlas (mask1, field 13), both at in.uv. The files hold one level of each
+    // cell's maps, and so do we read: a smaller level would run the cells, and
+    // the unused rows between them, together, and bring in layers a cell does
+    // not have as bright dashes along its edge. Blend R, G, B weigh layers
     // 0..2 and layer 3 takes the rest: with that mapping each layer's weight
     // agrees across cell edges to DXT precision, whichever order the
     // neighbours list their layers in (`world.rs` `blend_channel_mapping`). The
@@ -841,14 +844,14 @@ fn shade(in: VsOut) -> vec4<f32> {
     // `deferred_light` without the material tables.
     if (pc.light_dir.w > 2.5) {
         let n_terrain = normalize(in.normal);
-        let weights = textureSample(mask0, samp, in.uv).rgb;
+        let weights = textureSampleLevel(mask0, samp, in.uv, 0.0).rgb;
         let w3 = max(1.0 - weights.r - weights.g - weights.b, 0.0);
         let ground = in.uv1;
         let layers = textureSample(colour0, samp, ground * mat.uv_scale.x).rgb * weights.r
             + textureSample(colour1, samp, ground * mat.uv_scale.y).rgb * weights.g
             + textureSample(colour2, samp, ground * mat.uv_scale.z).rgb * weights.b
             + textureSample(colour3, samp, ground * mat.uv_scale.w).rgb * w3;
-        let map = textureSample(mask1, samp, in.uv);
+        let map = textureSampleLevel(mask1, samp, in.uv, 0.0);
         let albedo = layers * map.rgb * 2.0 * in.colour.rgb;
         let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
         // The shadow takes from the sun, and the fog goes over what is lit (`LightSunSkyPS`, then `FogPS`).
