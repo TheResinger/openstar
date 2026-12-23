@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
-use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_ui::{MouseButton, UiFiles, UiResources, WindowTree};
+use openstar_lua::action_bar::ActionBarSettings;
 use openstar_lua::gc_bar::DEFAULT_ICON;
 use openstar_lua::innate::ClassInnate;
 use openstar_lua::keybinding::{InputAction, Key, KeyBindings, KeyTexts, SavedBinding, DEVICE_KEYBOARD, MOD_CTRL};
@@ -16,7 +17,7 @@ use openstar_lua::openstar_wire::{
     ItemRecord, RegisterWorldUnit, StanceChanged,
 };
 use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
+use openstar_lua::{ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
 const STRIKE_BASE: u32 = 500;
@@ -56,7 +57,9 @@ const FORMS: &str = r#"<Forms>
     <Control Class="ActionBarButton" Name="Small" ContentType="ABar" ContentId="0"/>
     <Control Class="ActionBarButton" Name="Unknown" ContentType="LASBar" ContentId="2"/>
     <Control Class="ActionBarButton" Name="Empty" ContentType="LASBar" ContentId="3"/>
-    <Control Class="ActionBarButton" Name="Innate" ContentType="GCBar" ContentId="2"/>
+    <Control Class="ActionBarButton" Name="Innate" ContentType="GCBar" ContentId="2" LAnchorOffset="100" RAnchorOffset="150" BAnchorOffset="50">
+      <Event Name="ButtonSignal" Function="OnSignal"/>
+    </Control>
     <Control Class="Button" Name="Plain" ContentId="2"/>
   </Form>
 </Forms>"#;
@@ -354,4 +357,107 @@ fn the_innate_button_shows_the_stance_listed_as_an_ability() {
     // The shortcut is the world's: a new player record keeps the binding.
     units.set_player(Some(PLAYER));
     assert_eq!(innate(&rt), "IconSprites:Icon_Stance2");
+}
+
+/// The ability requests queued, as `(opcode, ability index, pressed)`.
+fn sent(units: &Units) -> Vec<(&'static str, u16, bool)> {
+    let requests = units.drain_requests().into_iter();
+    requests
+        .filter_map(|r| match r {
+            ClientRequest::AbilityButton(m) => Some(("04DB", m.ability_index, m.pressed)),
+            ClientRequest::CastAbilitySlot(m) => Some(("009A", m.slot, true)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The left button goes down at `from` and up at `to`, the events dispatched after each as the client's frames do.
+/// Returns what was sent for the press and for the release.
+#[allow(clippy::type_complexity)]
+fn click(
+    rt: &LuaRuntime,
+    tree: &RefCell<WindowTree>,
+    units: &Units,
+    from: (f32, f32),
+    to: (f32, f32),
+) -> (Vec<(&'static str, u16, bool)>, Vec<(&'static str, u16, bool)>) {
+    tree.borrow_mut().mouse_move(from.0, from.1);
+    tree.borrow_mut().mouse_button(MouseButton::Left, true);
+    rt.dispatch_ui_events();
+    let pressed = sent(units);
+    tree.borrow_mut().mouse_move(to.0, to.1);
+    tree.borrow_mut().mouse_button(MouseButton::Left, false);
+    rt.dispatch_ui_events();
+    (pressed, sent(units))
+}
+
+const BIG: (f32, f32) = (25.0, 25.0);
+const INNATE_AT: (f32, f32) = (125.0, 25.0);
+const NOWHERE: (f32, f32) = (400.0, 400.0);
+
+fn laid_out() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
+    let (rt, tree, units) = runtime();
+    tree.borrow_mut().set_screen_size(800.0, 600.0);
+    tree.borrow_mut().layout(&UiResources::empty());
+    (rt, tree, units)
+}
+
+/// Moves the action bar's clock past the last click's debounce.
+fn tick(units: &Units, now: u64) {
+    units.action_bar_tick(ActionBarSettings { hold_to_continue: true }, now);
+    sent(units);
+}
+
+#[test]
+fn a_click_presses_and_releases_the_buttons_shortcut() {
+    let (rt, tree, units) = laid_out();
+    // Held: pressed on the way down, released on the way up inside the button.
+    let (down, up) = click(&rt, &tree, &units, BIG, BIG);
+    assert_eq!((down, up), (vec![("04DB", 0, true)], vec![("04DB", 0, false)]));
+    // Let go outside the button: only remembered, so the ability stays held.
+    tick(&units, 1000);
+    let (down, up) = click(&rt, &tree, &units, BIG, NOWHERE);
+    assert_eq!((down, up), (vec![("04DB", 0, true)], vec![]));
+    // Pressed again while held, nothing is sent; letting go inside releases it.
+    tick(&units, 2000);
+    let (down, up) = click(&rt, &tree, &units, BIG, BIG);
+    assert_eq!((down, up), (vec![], vec![("04DB", 0, false)]));
+}
+
+#[test]
+fn without_hold_to_continue_a_click_casts_on_the_release() {
+    let (rt, tree, units) = laid_out();
+    rt.exec("Test", "c.lua", br#"Apollo.SetConsoleVariable("spell.holdToContinueCasting", false)"#).unwrap();
+    let (down, up) = click(&rt, &tree, &units, BIG, BIG);
+    assert_eq!((down, up), (vec![], vec![("009A", 0, true)]));
+    let (down, up) = click(&rt, &tree, &units, BIG, NOWHERE);
+    assert_eq!((down, up), (vec![], vec![]));
+}
+
+#[test]
+fn a_click_on_the_innate_button_casts_the_innate() {
+    let (rt, tree, units) = laid_out();
+    // No shortcut yet (no class innate): nothing happens.
+    let (down, up) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
+    assert_eq!((down, up), (vec![], vec![]));
+    units.update(PLAYER, |u| u.class_id = CLASS);
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    add_ability(&units, 2, INNATE_BASE[0]);
+    let (down, up) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
+    assert_eq!((down, up), (vec![("04DB", 2, true)], vec![("04DB", 2, false)]));
+}
+
+#[test]
+fn a_buttons_own_handler_runs_after_its_shortcut() {
+    let (rt, tree, units) = laid_out();
+    units.update(PLAYER, |u| u.class_id = CLASS);
+    units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
+    add_ability(&units, 2, INNATE_BASE[0]);
+    rt.exec("Test", "h.lua", br#"Signals = 0
+        H = { OnSignal = function() Signals = Signals + 1 end }
+        W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/Test/Test.xml"), "Main", nil, H)"#)
+        .unwrap();
+    tree.borrow_mut().layout(&UiResources::empty());
+    click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
+    assert_eq!(eval(&rt, "return tostring(Signals)"), "1");
 }

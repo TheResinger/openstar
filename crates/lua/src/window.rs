@@ -1060,6 +1060,7 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     let mut calls = 0;
     for _ in 0..8 {
         calls += crate::bag_window::run_actions(lua)?;
+        crate::action_bar::run_mouse_signals(lua)?;
         calls += drag_update(lua)?;
         calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
