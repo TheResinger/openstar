@@ -334,6 +334,16 @@ impl App {
                         }
                         *game.info.character_name.borrow_mut() = ch.name.clone();
                     }
+                    // A world always gives its player a path manager (0x06BC) before the addons run: without one
+                    // `PlayerPathLib.GetPlayerPathType` is nil and PathTracker, which sets its windows up from it,
+                    // fails in its resize timer. A Soldier with no experience stands in.
+                    let paths = openstar_protocol::wire::PathInitialization {
+                        active_path: 0,
+                        path_xp: [0; 4],
+                        unlocked_paths: 1,
+                        last_change_days: 0.0,
+                    };
+                    game.units.apply(&openstar_protocol::wire::AnyMessage::PathInitialization(paths));
                     app.game = Some(game);
                     app.start_ingame_ui();
                 }
