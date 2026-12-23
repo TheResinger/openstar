@@ -15,7 +15,8 @@ use openstar_lua::openstar_wire::{
     GroupMemberPrimeLevels, GroupMemberStats, GuildCurrencyAndInfluenceUpdate, GuildIdentity, GuildInfo, GuildJoined,
     ItemAdd, ItemDurability, ItemLocation, ItemMove, ItemRecord, ItemRemove, ItemStackCount, ItemSwap, LeaveWorld,
     PathInitialization, PlayerCounterUpdate, PlayerLevelUpBroadcastRequest, QuestObjectiveProgress, QuestState,
-    RegisterWorldUnit, RewardProperties, RewardPropertyEntry, SpellFinish, SpellStart, SupplySatchelCount,
+    RegisterWorldUnit, RewardProperties, RewardPropertyEntry, SpellFinish, SpellStart, SpellTargetsRemoved,
+    SupplySatchelCount,
     UnitMountLink, UnitProperties, UnitPropertyValue, UnitStatFloat, UnitStatInteger, VendorBuybackItem,
 };
 use openstar_lua::quest_log::{QuestData, QuestObjectiveRow, QuestRow};
@@ -402,6 +403,19 @@ fn the_sprint_spell_follows_what_the_player_rides() {
             assert_eq!(sprint_events(&units, spell, PLAYER), expected, "riding {vehicle}, spell {spell}");
         }
     }
+}
+
+#[test]
+fn a_sprint_spell_that_loses_its_last_target_ends_the_sprint_state() {
+    let units = sprint_store();
+    let start = SpellStart { casting_id: 1, spell4_id: 70, caster_unit_id: PLAYER, ..Default::default() };
+    assert_eq!(fired(&units, AnyMessage::SpellStart(start)), [("SprintStateUpdated", vec![EventArg::Bool(true)])]);
+    let removed = SpellTargetsRemoved { casting_id: 1, unit_ids: vec![PLAYER], ..Default::default() };
+    assert_eq!(
+        fired(&units, AnyMessage::SpellTargetsRemoved(removed)),
+        [("SprintStateUpdated", vec![EventArg::Bool(false)])]
+    );
+    assert_eq!(fired(&units, AnyMessage::SpellFinish(SpellFinish { casting_id: 1 })), []);
 }
 
 #[test]
