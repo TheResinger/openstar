@@ -253,7 +253,9 @@ fn the_loot_channel_tells_what_was_gained() {
     // More of a material in the satchel, not less.
     let satchel = |count| AnyMessage::SupplySatchelCount(SupplySatchelCount { material_id: 6, count });
     let ore = |n| vec![("itemNew", EventArg::Item(ORE)), ("nCount", int(n))];
-    assert_eq!(fired(&units, satchel(5)), loot(1, ore(5)));
+    // The first satchel count also refreshes the bags at once.
+    let [told] = loot(1, ore(5));
+    assert_eq!(fired(&units, satchel(5)), [told, ("UpdateInventory", vec![])]);
     assert_eq!(fired(&units, satchel(7)), loot(1, ore(2)));
     assert_eq!(fired(&units, satchel(3)), []);
 
@@ -272,7 +274,7 @@ fn an_item_says_which_channel_it_came_by() {
     };
     let names = |events: &[(&'static str, Vec<EventArg>)]| events.iter().map(|e| e.0).collect::<Vec<_>>();
     let looted = add(1, 4);
-    assert_eq!(names(&looted), ["ItemAdded", "ChannelUpdate_Loot"]);
+    assert_eq!(names(&looted), ["ItemAdded", "ChannelUpdate_Loot", "UpdateInventory"]);
     let gained = |guid| EventArg::Table(vec![("itemNew", EventArg::ItemInstance(guid)), ("nCount", int(1))]);
     assert_eq!(looted[1].1, [int(1), gained(1)]);
     let crafted = add(2, 17);
