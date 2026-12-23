@@ -7,7 +7,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
 use openstar_lua::openstar_wire::{
     AnyMessage, MatchEntered, MatchExited, MatchFinished, MatchJoined, MatchLeft, MatchReady, MatchReadyCancel,
-    MatchReadyInProgress, PendingMemberUpdate, QueueJoined, QueueResult, QueueState,
+    MatchReadyInProgress, PendingMemberUpdate, PvpDeathmatchPoolUpdate, QueueJoined, QueueResult, QueueState,
 };
 use openstar_lua::{LuaRuntime, MatchMakingLib, MatchingGameLib, Units};
 
@@ -20,8 +20,8 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
         "t",
         "require 'MatchingGameLib' Log = {} Obj = {} \
          for _, e in ipairs({'MatchJoined', 'MatchEntered', 'MatchExited', 'MatchFinished', 'MatchLeft', \
-         'MatchingRoleCheckCanceled'}) do \
-           Obj['On' .. e] = function() Log[#Log + 1] = e end \
+         'MatchingRoleCheckCanceled', 'PVPDeathmatchPoolUpdated'}) do \
+           Obj['On' .. e] = function(_, ...) Log[#Log + 1] = table.concat({e, ...}, ':') end \
            Apollo.RegisterEventHandler(e, 'On' .. e, Obj) end",
     )
     .unwrap();
@@ -63,6 +63,9 @@ fn a_match_runs_its_course() {
     // Map 12 has no `MatchingGameMap` row here, so there is no entry; the PvP match state is not built and raises.
     assert_eq!(eval(&rt, "return MatchingGameLib.GetQueueEntry()"), "Nil");
     assert!(rt.eval("t", "return MatchingGameLib.GetPvpMatchState()").is_err());
+    let lives = PvpDeathmatchPoolUpdate { team1_lives_remaining: 30, team2_lives_remaining: 28 };
+    units.apply(&AnyMessage::PvpDeathmatchPoolUpdate(lives));
+    assert_eq!(log(&rt), r#"String("PVPDeathmatchPoolUpdated:30:28")"#);
     units.apply(&AnyMessage::MatchFinished(MatchFinished::default()));
     units.apply(&AnyMessage::MatchExited(MatchExited::default()));
     assert_eq!(log(&rt), r#"String("MatchFinished MatchExited")"#);

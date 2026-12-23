@@ -45,8 +45,8 @@ use openstar_wire::{
     ItemCharacterIdentity, LeaveAllQueues, LeaveGame, LookForMatchReplacements, MatchCastVoteKick,
     MatchCastVoteSurrender, MatchEntered, MatchJoined, MatchReady, MatchReadyInProgress, MatchVoteKickBegin,
     MatchVoteKickInitiate, MatchVoteSurrenderInitiate, MatchVoteSurrenderResult, MatchingPenaltyUpdate,
-    MatchingRoleCheckResponse, PendingMemberUpdate, QueueForMatch, QueueJoined, QueuePartyForMatch,
-    QueueRandomMatch, QueueRandomPartyMatch, QueueResult, QueueState, StopLookingForMatchReplacements,
+    MatchingRoleCheckResponse, PendingMemberUpdate, PvpDeathmatchPoolUpdate, QueueForMatch, QueueJoined,
+    QueuePartyForMatch, QueueRandomMatch, QueueRandomPartyMatch, QueueResult, QueueState, StopLookingForMatchReplacements,
     TransferIntoMatch, WarplotBattleStateUpdate,
 };
 
@@ -619,6 +619,13 @@ impl Units {
             p.waiting_allies == 0 && p.waiting_enemies == 0
         };
         self.fire("MatchingGamePendingUpdate", vec![EventArg::Bool(all)]);
+    }
+
+    /// 0x05E5 (inline at `0x1403efa1f`): the lives each team has left; `PVPDeathmatchPoolUpdated` with both. The
+    /// client keeps them (`+0x158`, `+0x15c`) for `GetPvpMatchState`, which is not built.
+    pub(crate) fn deathmatch_pool_update(&self, m: &PvpDeathmatchPoolUpdate) {
+        let lives = [m.team1_lives_remaining, m.team2_lives_remaining];
+        self.fire("PVPDeathmatchPoolUpdated", lives.map(|n| EventArg::Int((n as i32).into())).into());
     }
 
     /// 0x05BC (`FUN_1405c3c90`): ends the pending game; `MatchingCancelPendingGame`.

@@ -154,8 +154,8 @@ The integer is the quest's state or the objective's index. **PROVISIONAL**: the 
 
 `SetPlayerPath` (no args, `0x1403eccc3`) and `PVPDeathmatchPoolUpdated` (`0x1403efa5d`) are fired inside the message
 dispatcher's own body (`FUN_1403ec6a0`). `SetPlayerPath` is 0x06BC PathInitialization's: its case (`0x1403ecc9b`),
-taken only with a player unit, calls the handler `FUN_1404927d0` and fires the event straight after it `[code]`. Which
-opcode `PVPDeathmatchPoolUpdated` belongs to was not read.
+taken only with a player unit, calls the handler `FUN_1404927d0` and fires the event straight after it `[code]`. `PVPDeathmatchPoolUpdated` ("ii", the lives left to team 1 and team 2) is 0x05E5's, whose case (`0x1403efa1f`)
+stores both and fires it `[code]`.
 
 Checked against the test server (2026-12-23), a teleport to another world gives `PendingWorldRemovalCancel`,
 `P2PCancelTrade(1)`, `ChangeWorld`, `PlayerChanged`, `PlayerPathRefresh`, `SetPlayerPath`, `ZoneCompletionUpdated`,
