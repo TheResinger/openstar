@@ -241,6 +241,7 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 pub(crate) fn update_action_buttons(lua: &Lua) {
     let Ok(ui) = ui(lua) else { return };
     let units = crate::unit::units(lua);
+    let queue_max_ms = crate::action_bar::ActionBarSettings::read(&crate::host::host(lua).cvars).queue_max_ms;
     let mut changed = Vec::new();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
@@ -265,8 +266,9 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
                 u.key_bindings().button_label(crate::action_bar::button_action(&w.content_type, w.content_id)?)
             })
             .unwrap_or_default();
-        w.shortcut_unusable =
-            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell)));
+        w.shortcut_unusable = shortcut
+            .as_ref()
+            .is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell, queue_max_ms)));
         let cooling = shortcut.as_ref().and_then(|(u, s)| Some(u.spell_cooldown(s.spell4_id?).0)).unwrap_or(0);
         let cooldown = crate::bag_window::cooldown_text(cooling);
         if w.shortcut_cooldown != cooldown {

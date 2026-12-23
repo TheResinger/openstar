@@ -130,8 +130,9 @@ These settings can be stored and saved, but they do nothing until the feature be
 
 - **Sound.** `sound.volumeMovie` has no movies, and the other `sound.*` variables (`sound.lowQuality` and the like) are
   not read.
-- **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
-  `spell.disableAutoTargeting` need casting and targeting input to match them.
+- **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
+  match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
+  long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
   `particle.envParticleScale` are not read: there are no shadows or ground clutter yet, and the weather's particles
   (`weather.rs`), which the last scales, always spawn at its default of 1.

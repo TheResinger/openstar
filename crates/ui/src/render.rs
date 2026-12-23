@@ -733,8 +733,8 @@ fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad
 /// It is written in the window's text colour, which the frame update takes from the shortcut's display: white after
 /// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used.
 ///
-/// **PROVISIONAL**: the red is measured on the real client; what sets it is not read. Without `DrawShortcutBottom`
-/// the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
+/// The red is the display's (`FUN_1405c8130`, for any failure of the cast check). **PROVISIONAL**: without
+/// `DrawShortcutBottom` the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
 /// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);

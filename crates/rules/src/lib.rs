@@ -30,6 +30,7 @@
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
+pub mod ability_queue;
 pub mod buff;
 pub mod cast;
 pub mod cc_visual;

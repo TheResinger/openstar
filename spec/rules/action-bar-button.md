@@ -4,6 +4,7 @@ status: derived
 date: 2026-12-22
 client_functions:
   - FUN_14039a040
+  - FUN_1405c8130
   - FUN_140398400
   - FUN_1404d9450
   - FUN_1405c9900
@@ -117,8 +118,13 @@ The place, the short names and the fonts agree with a new character's main bar (
 
 - The refresh each frame (`FUN_1405c8ec0`) first resets the shortcut's display, its colour (`+0xd0`) to white. For an
   ability, a `LASBar` or a `GCBar` shortcut (types 13, 4 and 3) it then runs the cast check `FUN_14039a040` without
-  casting, and passes the failures it collected to the shortcut's vtable `+0x88` `[code]`, which is taken to set the
-  colour `[unproven]`.
+  casting, and passes the failures it collected to the shortcut's vtable `+0x88` `[code]`.
+- That is `FUN_1405c8130(shortcut, spell, failures)`, matched by its arguments `[inferred]`. It does nothing without a
+  failure. With one it sets the colour to (0.8, 0, 0), whatever failed; only a spell whose last failure is 104
+  (`TargetRangeMin`) and that aims at the ground (target type 4, 7 or 8) is left alone, unless it is the one being aimed
+  `[code]`. A timer the ability queue covers is no failure (`ability-queue.md` §5).
+- Unless the last failure is a cooldown (14 to 16) or 25, it also sets 0.4 grey at `+0xe0` with its switch at `+0x104`,
+  taken to be the darkened icon `[inferred]`; for a cooldown it sets `+0xf0` to 0.4, whose use is not read `[code]`.
 - The red is (0.8, 0, 0), and the icon is darkened as well `[capture]`.
 - On a level 3 Esper with no Psi Points, no target and out of combat, two of the four keys are red `[capture]`:
   - Mind Burst costs one Psi Point (`innateCostType0` 6, `innateCost0` 1) `[table]`.
@@ -235,8 +241,8 @@ a click all the same was not checked.
 
 ## Open
 
-- `[unproven]` What turns the key red: the shortcut's vtable `+0x88` (of the innate's, `0x140b77af0`) and the failures
-  `FUN_140398800` collects. Openstar checks the spell's Focus and class resource costs and its caster prerequisite.
+- `[unproven]` The rest of the failures `FUN_140398800` collects. Openstar checks the cast in progress, the cooldowns,
+  the spell's Focus and class resource costs and its caster prerequisite.
 - `[unproven]` The text of an unbound key (`0x140b39ff8`); Openstar writes none.
 - `[unproven]` The mouse sprites' names; Openstar writes the button's short name.
 - `[unproven]` The attributes behind `+0xc10` and `+0xc14`, and the hotkey fonts of a button that names none; Openstar

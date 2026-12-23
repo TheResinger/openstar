@@ -9,9 +9,9 @@ use openstar_lua::innate::ClassInnate;
 use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation, ItemRecord,
-    RegisterWorldUnit, StanceChanged,
+    RegisterWorldUnit, SpellCastResult, SpellCooldown, SpellCooldownsCleared, SpellStart, StanceChanged,
 };
-use openstar_lua::{ClientRequest, Units};
+use openstar_lua::{ClientRequest, CombatEvent, Units};
 
 const PLAYER: u32 = 1;
 const STRIKE_BASE: u32 = 500;
@@ -23,7 +23,10 @@ const TAGGED: u32 = 7001;
 /// A class whose innate is the strike, and one whose innate is the tagged spell.
 const STRIKER: u32 = 3;
 const TAGGER: u32 = 4;
-const HOLD: ActionBarSettings = ActionBarSettings { hold_to_continue: true };
+const HOLD: ActionBarSettings = ActionBarSettings { hold_to_continue: true, queue_max_ms: 500 };
+/// A cooldown group of the strike's, and a spell with a 2 s cast.
+const STRIKE_GROUP: u32 = 77;
+const SLOW: u32 = 8001;
 
 fn store(debounce_ms: Option<u32>) -> Rc<Units> {
     let class = |base_id, target_type, tags| SpellCast {
@@ -35,7 +38,8 @@ fn store(debounce_ms: Option<u32>) -> Rc<Units> {
         ..Default::default()
     };
     let mut spells = SpellCasts::from_spells([
-        (STRIKE, class(STRIKE_BASE, 0, [0; 5])),
+        (STRIKE, SpellCast { cooldown_ids: [0, STRIKE_GROUP, 0], ..class(STRIKE_BASE, 0, [0; 5]) }),
+        (SLOW, SpellCast { cast_time_ms: 2000, cast_bar_type: 1, ..Default::default() }),
         (RETICLE, class(RETICLE_BASE, 4, [0; 5])),
         (TAGGED, class(TAGGED_BASE, 0, [10, 0, 0, 0, 0])),
     ]);
@@ -145,7 +149,7 @@ fn reticle_and_tagged_spells_cast_with_0x009a() {
 #[test]
 fn without_hold_to_continue_the_release_casts() {
     let units = store(None);
-    let off = ActionBarSettings { hold_to_continue: false };
+    let off = ActionBarSettings { hold_to_continue: false, ..HOLD };
     units.action_bar_key(0, true, off, 0);
     assert!(sent(&units).is_empty());
     units.action_bar_key(0, false, off, 100);
@@ -173,7 +177,7 @@ fn the_innate_key_presses_and_releases_the_innate_ability() {
 fn the_innate_key_casts_as_a_slot_does() {
     // Without hold-to-continue the release casts.
     let units = innate_store(STRIKER);
-    let off = ActionBarSettings { hold_to_continue: false };
+    let off = ActionBarSettings { hold_to_continue: false, ..HOLD };
     units.innate_key(true, off, 0);
     assert!(sent(&units).is_empty());
     units.innate_key(false, off, 100);
@@ -192,4 +196,114 @@ fn the_innate_key_does_nothing_without_an_innate() {
     units.innate_key(true, HOLD, 0);
     units.innate_key(false, HOLD, 100);
     assert!(sent(&units).is_empty());
+}
+
+/// The reasons of the casts refused since the last call.
+fn refused(units: &Units) -> Vec<u16> {
+    let refusal = |e| match e {
+        CombatEvent::CastRefused { reason, .. } => Some(reason),
+        _ => None,
+    };
+    units.drain_events().into_iter().filter_map(refusal).collect()
+}
+
+/// Taps slot 0's key at `now`, with the queue `queue_max_ms` long, long enough after the last tap for the debounce.
+fn tap(units: &Units, slot: u8, queue_max_ms: u32, now: u64) {
+    let settings = ActionBarSettings { queue_max_ms, ..HOLD };
+    units.action_bar_tick(settings, now);
+    units.action_bar_key(slot, true, settings, now);
+    units.action_bar_key(slot, false, settings, now);
+}
+
+fn cooldown(r#type: u8, cooldown_id: u32, duration_ms: u32) -> AnyMessage {
+    AnyMessage::SpellCooldown(SpellCooldown { r#type, spell4_id: 0, cooldown_id, duration_ms })
+}
+
+#[test]
+fn a_press_near_a_cooldowns_end_goes_out_and_an_early_one_is_refused() {
+    // (kind, id, reason): the global cooldown, the spell's own and one of its groups.
+    for (kind, id, reason) in [(0, 0, 14), (1, STRIKE, 15), (2, STRIKE_GROUP, 16)] {
+        for queue in [0, 250, 500] {
+            let units = store(None);
+            units.set_clock(0);
+            units.apply(&cooldown(kind, id, 1000));
+            units.set_clock(1000 - queue - 1);
+            tap(&units, 0, queue, 0);
+            assert_eq!(refused(&units), [reason], "kind {kind}, {} ms left with a queue of {queue}", queue + 1);
+            assert!(!sent(&units).contains(&("04DB", 3, true)));
+            units.set_clock(1000 - queue);
+            tap(&units, 0, queue, 1000);
+            assert!(refused(&units).is_empty());
+            assert!(sent(&units).contains(&("04DB", 3, true)), "kind {kind}, {queue} ms left");
+        }
+    }
+    // Another spell's cooldown and another group are nothing to it.
+    let units = store(None);
+    units.apply(&cooldown(1, RETICLE, 9000));
+    units.apply(&cooldown(2, 78, 9000));
+    tap(&units, 0, 500, 0);
+    assert_eq!(sent(&units), [("04DB", 3, true), ("04DB", 3, false)]);
+}
+
+#[test]
+fn a_press_near_the_end_of_a_cast_goes_out() {
+    let units = store(None);
+    units.set_clock(0);
+    let start = SpellStart { casting_id: 9, spell4_id: SLOW, caster_unit_id: PLAYER, ..Default::default() };
+    units.apply(&AnyMessage::SpellStart(start));
+    units.set_clock(1499);
+    tap(&units, 0, 500, 0);
+    assert_eq!(refused(&units), [13], "SpellAlreadyCasting, 501 ms before its end");
+    sent(&units);
+    units.set_clock(1500);
+    tap(&units, 0, 500, 1000);
+    assert!(refused(&units).is_empty());
+    assert_eq!(sent(&units), [("04DB", 3, true), ("04DB", 3, false)]);
+}
+
+#[test]
+fn nothing_is_kept_of_a_queued_press() {
+    let units = store(None);
+    units.set_clock(0);
+    units.apply(&cooldown(0, 0, 400));
+    // Another ability pressed while one is queued goes out as well: which of them is cast is the server's choice.
+    tap(&units, 0, 500, 0);
+    units.action_bar_key(1, true, HOLD, 0);
+    assert_eq!(sent(&units), [("04DB", 3, true), ("04DB", 3, false), ("009A", 4, true)]);
+    // The cooldown running out, or being cleared, sends nothing by itself.
+    units.set_clock(400);
+    units.action_bar_tick(HOLD, 400);
+    units.apply(&AnyMessage::SpellCooldownsCleared(SpellCooldownsCleared::default()));
+    units.action_bar_tick(HOLD, 800);
+    assert!(sent(&units).is_empty());
+    // A server that says it queued the cast raises no error.
+    units.drain_ui_events();
+    let queued = SpellCastResult { client_cast_id: 1, spell4_id: RETICLE, reason: 317 };
+    units.apply(&AnyMessage::SpellCastResult(queued));
+    assert!(units.drain_ui_events().iter().all(|e| e.name != "SpellCastFailed"));
+}
+
+#[test]
+fn a_cast_on_release_is_checked_too() {
+    let units = store(None);
+    units.set_clock(0);
+    units.apply(&cooldown(1, TAGGED, 1000));
+    units.action_bar_key(2, true, HOLD, 0);
+    units.action_bar_key(2, false, HOLD, 10);
+    assert!(sent(&units).is_empty());
+    assert!(refused(&units).iter().all(|&r| r == 15));
+    units.set_clock(500);
+    units.action_bar_key(2, true, HOLD, 1000);
+    units.action_bar_key(2, false, HOLD, 1010);
+    assert_eq!(sent(&units), [("009A", 5, true)]);
+}
+
+#[test]
+fn the_queues_length_is_the_console_variable() {
+    let cvars = openstar_lua::new_console_variables();
+    assert_eq!(ActionBarSettings::read(&cvars).queue_max_ms, 500);
+    for ms in [0, 250] {
+        assert!(cvars.borrow_mut().set("player.abilityQueueMax", openstar_lua::CVar::Number(f64::from(ms))));
+        assert_eq!(ActionBarSettings::read(&cvars).queue_max_ms, ms);
+    }
 }
