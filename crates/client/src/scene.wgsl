@@ -155,6 +155,8 @@ struct Item {
     world: mat4x4<f32>,
     // rgb added to the lit colour of its pixels: the flash of a unit that is
     // hit and the pulse of a usable one (`highlight.rs`); 0 for the rest.
+    // w: the colour of a drop's outline, one more than its 24 bits
+    // (`scene.rs` `packed_outline`), 0 for a model with none.
     added: vec4<f32>,
 };
 struct Lighting {
@@ -658,6 +660,14 @@ fn layered(in: VsOut) -> vec4<f32> {
         rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
     rgb *= tint_rgb;
+    // A drop's outline: the shell its model carries under lighting id 56,
+    // which `FUN_1403da9c0` names with the colour. **PROVISIONAL**: that the
+    // colour stands in place of the shell's light was not read.
+    let outline = lighting.items[item].added.w;
+    if (outline > 0.5 && mat.combine.z < 0.0 && mat.combine.w == 56.0) {
+        let bits = u32(outline - 0.5);
+        rgb = vec3<f32>(vec3<u32>(bits >> 16u, bits >> 8u, bits) & vec3<u32>(255u)) / 255.0;
+    }
     // The unit's added colour, before the post-processing. **PROVISIONAL**: how
     // the client's shader combines it was not read (`unit-highlight.md` §4).
     rgb += lighting.items[item].added.rgb;

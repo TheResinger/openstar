@@ -421,11 +421,25 @@ impl CastAnimations {
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
         self.cc.push(CcPlay { unit, state, instance_id, key });
         let Some(t) = &self.tables else { return };
-        let controlled = Some(unit) == stage.player();
         let ids: Vec<u32> = t.cc.effects(state, spell4_effect_id).collect();
+        log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts");
+        self.start_effects(key, unit, &ids, stage);
+    }
+
+    /// Start `VisualEffect` `id` on `unit` by itself (`FUN_1405787d0`), until the unit is gone. Its key, which its
+    /// commands name in place of a cast.
+    pub fn start_effect_on(&mut self, unit: u32, id: u32, stage: &dyn Stage) -> u32 {
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        self.start_effects(key, unit, &[id], stage);
+        key
+    }
+
+    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage) {
+        let Some(t) = &self.tables else { return };
+        let controlled = Some(unit) == stage.player();
         let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled)).collect();
-        log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts visual effects {ids:?}, \
-            {} plays", plays.len());
+        log::debug!("unit {unit}: visual effects {ids:?} start, {} plays", plays.len());
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
         let live =

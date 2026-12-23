@@ -111,7 +111,7 @@ struct MaterialUniform {
     /// x: the layer-combine family (`m3::Material::combine_family`); y: the
     /// layers whose channels read their textures, one bit per layer
     /// (`m3::Material::layer_reads_textures`); zw: the lighting-material ids
-    /// (`m3::Material::light_ids`) of a deferred-lit material, else −1.
+    /// (`m3::Material::light_ids`) of a deferred-lit material, else −1 and the second id.
     combine: [f32; 4],
     /// Per-layer animated texture transform, two rows per layer applied
     /// after the UV-mode scale: `u' = r0.x·u + r0.y·v + r0.w`, `v'` from r1
@@ -269,10 +269,10 @@ impl MaterialUniform {
         // whatever their blend. Verified with Frida on the char-select room
         // (2026-12-11): its blend-2 backdrop (flags 0x2) draws in the forward
         // pass with SRC_ALPHA/INV_SRC_ALPHA, not into the G-buffer. zw carry
-        // the two lighting ids, or −1 for forward lighting.
+        // the two lighting ids, or −1 and the second for forward lighting.
         let [a, b] = material.light_ids.map(f32::from);
         let deferred = material.blend <= 2 && material.flags & 0x2 == 0;
-        let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, -1.0) };
+        let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, b) };
         u.combine = [material.combine_family() as f32, bits as f32, id_a, id_b];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
@@ -682,7 +682,7 @@ impl SceneLighting {
     /// (host-mapped; that frame's fence must have been waited on). `added`
     /// gives the items (by index, ascending) that have a colour added to them
     /// ([`crate::highlight`]). Returns the dynamic offset to bind set 3 at.
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec3)], slot: usize) -> u32 {
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec4)], slot: usize) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -702,8 +702,8 @@ impl SceneLighting {
         let mut added = added.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
-            let colour = added.next_if(|&(item, _)| item == i).map_or(Vec3::ZERO, |(_, c)| c);
-            data.extend_from_slice(&[colour.x, colour.y, colour.z, 0.0]);
+            let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
+            data.extend_from_slice(&colour.to_array());
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -714,6 +714,12 @@ impl SceneLighting {
         dst[..n].copy_from_slice(&bytes[..n]);
         offset
     }
+}
+
+/// A model's outline colour as `scene.wgsl` `Item`'s `added.w` carries it: one more than its 24 bits, 0 for none.
+fn packed_outline(colour: Option<[f32; 3]>) -> f32 {
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    colour.map_or(0.0, |[r, g, b]| (1 + (byte(r) << 16 | byte(g) << 8 | byte(b))) as f32)
 }
 
 /// A GPU image plus its view and allocation.
@@ -4118,7 +4124,8 @@ fn attachment_skin(driver: &[Option<usize>], body_skin: &[Mat4]) -> Vec<Mat4> {
 /// bind frame. The attachment bones themselves carry all-zero bind matrices
 /// (they skin no vertex), so their skinning matrices hold nothing; the
 /// offset comes from the rest pose (each track's first key) between the
-/// ancestor and the point.
+/// ancestor and the point. A point with no such ancestor sits on its own bone,
+/// if that skins.
 fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let has_bind = |b: &Bone| Mat4::from_cols_array(&b.inverse_bind).determinant().abs() > 1e-12;
     let mut ancestor = bones.get(bone)?.parent;
@@ -4128,7 +4135,10 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
         }
         ancestor = bones[a].parent;
     }
-    let a = ancestor?;
+    let Some(a) = ancestor else {
+        // A point on a root that skins, as the icon models of the drops on the ground have: the bone's own place.
+        return has_bind(&bones[bone]).then(|| (bone, Mat4::from_cols_array(&bones[bone].inverse_bind).inverse()));
+    };
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))

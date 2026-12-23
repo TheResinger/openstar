@@ -63,6 +63,7 @@ use openstar_protocol::wire::{
 };
 use openstar_vfs::FileSystem;
 
+use crate::loot::Flight;
 use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 
 /// Halvings a second of the body's turn toward its move: `FUN_1405b5070` passes `exp(−dt · ln 2 · 32)` (its
@@ -165,6 +166,8 @@ pub struct UnitPlacement {
     pub held: Option<String>,
     /// How its figure shows the turn of its body, which `world` has.
     pub turn: TurnPose,
+    /// The colour of a drop's outline, `None` for any other unit.
+    pub outline: Option<[f32; 3]>,
 }
 
 
@@ -337,6 +340,13 @@ impl DisplayTables {
         }
     }
 
+    /// The hit radius of a unit of `creature_id` with `display_id`: the display's `hitRadius` at the unit's size
+    /// (`FUN_14047a940`), or the race's for a unit with no display.
+    fn radius(&self, creature_id: u32, display_id: u32) -> f32 {
+        let size = self.size(creature_id, display_id);
+        self.hit_radii.get(&display_id).map_or(crate::telegraph::HIT_RADIUS, |radius| radius * size)
+    }
+
     /// The display and outfit rows a creature draws from its groups with the random number `pick`, the outfit 0 for
     /// none; `None` for a creature with no display.
     fn draw_creature(&self, creature_id: u32, pick: u32) -> Option<(u32, u32)> {
@@ -475,6 +485,12 @@ struct Entity {
     mode: u32,
     /// The sequence it died with, `None` while it stands.
     death: Option<u16>,
+    /// A drop's size over its creature's (`SetScale`), and its flight and the client time it began.
+    size: Option<f32>,
+    outline: Option<[f32; 3]>,
+    flight: Option<(Flight, u32)>,
+    /// Whether its landing is raised by what its model reaches under its origin ([`Entities::rest_loot`]).
+    rests: bool,
 }
 
 /// A command that takes effect at its time (the client keeps each on its own channel's track).
@@ -740,6 +756,8 @@ impl Entities {
             AnyMessage::RegisterWorldUnit(r) if Some(r.unit_id) == self.player => {
                 self.player_look = Entity::registered(r);
             }
+            // `FUN_1403d9760` passes over a unit it has. PROVISIONAL: any but a drop on the ground is made anew here.
+            AnyMessage::RegisterWorldUnit(r) if self.units.get(&r.unit_id).is_some_and(|e| e.flight.is_some()) => {}
             AnyMessage::RegisterWorldUnit(r) => {
                 let mut e = Entity::registered(r);
                 // `FUN_1404586e0`: the spawn's server time seeds the clock, the spawn's commands are applied, and
@@ -808,6 +826,76 @@ impl Entities {
         };
         self.on_message(&AnyMessage::RegisterWorldUnit(message.clone()));
         Some(message)
+    }
+
+    /// Draw the loot unit `unit` as `creature_id`, `size` times its size and outlined in a colour, on its `flight` and lying where that ends,
+    /// facing `yaw`; false for a creature with no display.
+    pub fn place_loot(&mut self, unit: u32, creature_id: u32, look: (f32, [f32; 3]), yaw: f32, flight: Flight) -> bool {
+        let now = self.now_ms();
+        let Some(tables) = &self.tables else { return false };
+        // PROVISIONAL: the client draws at random; the unit's id does as well.
+        let Some((display_id, outfit_id)) = tables.draw_creature(creature_id, unit) else { return false };
+        let e = Entity {
+            kind: unit::kind::PINATA_LOOT,
+            creature_id,
+            display_id,
+            outfit_id,
+            position: Some(flight.from),
+            yaw,
+            yaw_target: yaw,
+            size: Some(look.0),
+            outline: Some(look.1),
+            flight: Some((flight, now)),
+            ..Default::default()
+        };
+        self.units.insert(unit, e);
+        true
+    }
+
+    /// Send the loot unit `unit` the server made on its `flight`, its size and outline as for
+    /// [`place_loot`](Self::place_loot); false for a unit that is not drawn.
+    pub fn send_loot(&mut self, unit: u32, look: (f32, [f32; 3]), flight: Flight) -> bool {
+        let now = self.now_ms();
+        let Some(e) = self.units.get_mut(&unit).filter(|e| e.drawn()) else { return false };
+        (e.size, e.outline) = (Some(look.0), Some(look.1));
+        (e.flight, e.position) = (Some((flight, now)), Some(flight.from));
+        true
+    }
+
+    /// Has the drops lie on the ground with their models' boxes, as the bodies the client drops do, once `bottom` says how
+    /// low a model reaches under its origin (by model key, at its own size).
+    pub fn rest_loot(&mut self, bottom: impl Fn(&str) -> Option<f32>) {
+        let Some(tables) = &self.tables else { return };
+        for e in self.units.values_mut().filter(|e| e.flight.is_some() && !e.rests) {
+            let Some(low) = bottom(&model_key(e.display_id)) else { continue };
+            let size = tables.size(e.creature_id, e.display_id) * e.size.unwrap_or(1.0);
+            if let Some((flight, _)) = &mut e.flight {
+                flight.to.y -= low * size;
+            }
+            e.rests = true;
+        }
+    }
+
+    /// Draw `unit` no more.
+    pub fn take_away(&mut self, unit: u32) {
+        self.units.remove(&unit);
+    }
+
+    /// `unit`'s hit radius ([`DisplayTables::radius`]), `None` as for [`reach`](Self::reach).
+    pub fn radius(&self, unit: u32) -> Option<f32> {
+        let e = self.units.get(&unit)?;
+        Some(self.tables.as_ref()?.radius(e.creature_id, e.display_id))
+    }
+
+    /// The hit radius of the loot unit `unit` as [`place_loot`](Self::place_loot) draws `creature_id`.
+    pub fn creature_radius(&self, creature_id: u32, unit: u32) -> Option<f32> {
+        let tables = self.tables.as_ref()?;
+        Some(tables.radius(creature_id, tables.draw_creature(creature_id, unit)?.0))
+    }
+
+    /// The sequence `unit` died with, `None` while it stands or for a unit not here.
+    pub fn death(&self, unit: u32) -> Option<u16> {
+        self.units.get(&unit)?.death
     }
 
     /// The unit whose model or gear a message changes, the player too.
@@ -992,7 +1080,7 @@ impl Entities {
                     }
                 };
                 let world = Mat4::from_scale_rotation_translation(
-                    Vec3::splat(scale.max(0.001)),
+                    Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
                     Quat::from_rotation_y(e.yaw + e.body.offset + std::f32::consts::PI),
                     position,
                 );
@@ -1006,6 +1094,7 @@ impl Entities {
                     death: e.death,
                     held,
                     turn: e.turn,
+                    outline: e.outline,
                 })
             })
             .collect()
@@ -1256,7 +1345,10 @@ impl Entity {
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
         self.take_due(now);
-        if self.track.is_set() {
+        if let Some((flight, began)) = &self.flight {
+            self.position = Some(flight.at(now.wrapping_sub(*began)));
+        }
+        if self.track.is_set() && self.flight.is_none() {
             let next = self.track.eval(now);
             if let (Some(before), true) = (self.position, dt > 0.0) {
                 self.track_velocity = (next - before) / dt;
@@ -1334,6 +1426,40 @@ mod tests {
             ..Default::default()
         };
         NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m)))
+    }
+
+    #[test]
+    fn a_drop_flies_to_where_its_model_rests_on_the_ground() {
+        let mut e = Entities::with_tables(tables());
+        let flight = Flight { from: Vec3::ZERO, to: Vec3::new(4.0, 1.0, 0.0), duration_ms: 800 };
+        assert!(!e.place_loot(7, 99, (1.0, [0.5; 3]), 0.0, flight), "no such creature");
+        assert!(e.place_loot(7, 500, (2.0, [0.5; 3]), 0.0, flight));
+        // Creature 1.5, display 2, quality 2: the model reaches 0.1 under its origin at its own size.
+        e.rest_loot(|key| (key == model_key(21312)).then_some(-0.1));
+        e.rest_loot(|_| Some(-0.1));
+        // A message of its own for it changes nothing.
+        e.on_net_event(&register(7, 21312, [50.0; 3]));
+        let began = e.units[&7].flight.unwrap().1;
+        e.tick_at(began.wrapping_add(5_000));
+        let at = e.place(7).unwrap().0;
+        assert!(at.distance(Vec3::new(4.0, 1.6, 0.0)) < 1e-4, "{at}");
+        let drawn = &e.placements()[0];
+        assert!((drawn.world.y_axis.length() - 6.0).abs() < 1e-4);
+        assert_eq!(drawn.outline, Some([0.5; 3]));
+        e.take_away(7);
+        assert!(e.place(7).is_none());
+    }
+
+    #[test]
+    fn a_drop_the_server_made_flies_as_it_draws_it() {
+        let mut e = Entities::with_tables(tables());
+        let flight = Flight { from: Vec3::ONE, to: Vec3::ZERO, duration_ms: 800 };
+        assert!(!e.send_loot(7, (1.0, [0.5; 3]), flight));
+        e.on_net_event(&register(7, 21312, [1.0; 3]));
+        assert!(e.send_loot(7, (1.0, [0.5; 3]), flight));
+        let began = e.units[&7].flight.unwrap().1;
+        e.tick_at(began.wrapping_add(800));
+        assert_eq!(e.place(7).unwrap().0, Vec3::ZERO);
     }
 
     #[test]

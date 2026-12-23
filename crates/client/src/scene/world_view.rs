@@ -225,6 +225,9 @@ pub struct UnitDraw {
     pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
+    /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
+    /// culled; `None` for any other.
+    pub outline: Option<[f32; 3]>,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
@@ -987,7 +990,9 @@ impl Scene {
         };
         let Some(pool) = self.world_pool(sets_needed(model)) else { return };
         let shared = self.shared_sets();
-        let animator = if is_skinned(model) { PropAnimator::new(model) } else { None };
+        // A creature bound to its root alone, as the drops on the ground are, moves with it and has its points.
+        let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
+        let animator = if is_skinned(model) || creature && !model.bones.is_empty() { PropAnimator::new(model) } else { None };
         let pose = animator.as_ref().map(|a| a.pose(0.0));
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
@@ -1002,7 +1007,6 @@ impl Scene {
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
                 w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
                 // A creature's units each play their own sequences, posed as its shared idle is.
-                let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
                 if w.meshes.last().is_some_and(|m| creature && m.animator.is_some() && m.mesh.skin_buffer.is_some()) {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
@@ -1344,9 +1348,10 @@ impl WorldView {
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The items with a colour added to them, by index.
-        let mut added: Vec<(usize, Vec3)> = Vec::new();
-        let tint = |added: &mut Vec<(usize, Vec3)>, items: std::ops::Range<usize>, colour: Vec3| {
-            if colour != Vec3::ZERO {
+        let mut added: Vec<(usize, Vec4)> = Vec::new();
+        let tint = |added: &mut Vec<(usize, Vec4)>, items: std::ops::Range<usize>, colour: Vec3, outline| {
+            let colour = colour.extend(super::packed_outline(outline));
+            if colour != Vec4::ZERO {
                 added.extend(items.map(|i| (i, colour)));
             }
         };
@@ -1361,7 +1366,7 @@ impl WorldView {
                 items.push((&att.mesh, at, cull, None));
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
-            tint(&mut added, 0..items.len(), self.player_added);
+            tint(&mut added, 0..items.len(), self.player_added, None);
             if marked.1.is_some_and(is_marked) {
                 outlined.extend(0..items.len());
             }
@@ -1409,7 +1414,8 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
-            items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
+            let cull = if u.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+            items.push((&pm.mesh, u.world, cull, skin));
             // The items it holds, culled with it, from its own pose only.
             let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
             if let Some((pose, held)) = held {
@@ -1421,7 +1427,7 @@ impl WorldView {
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }
-            tint(&mut added, first..items.len(), u.added);
+            tint(&mut added, first..items.len(), u.added, u.outline);
         }
         // The humanoid units' figures, drawn like the player's.
         for u in &self.units {
@@ -1443,7 +1449,7 @@ impl WorldView {
                 let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
                 items.push((&att.mesh, world, cull, skin));
             }
-            tint(&mut added, first..items.len(), u.added);
+            tint(&mut added, first..items.len(), u.added, u.outline);
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }

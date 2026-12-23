@@ -127,6 +127,9 @@ const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const LIVE_EVENT_ITEM: &str = "ClientData://DB/LiveEventDisplayItem.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+const LOOT_PINATA_INFO: &str = "ClientData://DB/LootPinataInfo.tbl";
+const LOOT_SPELL: &str = "ClientData://DB/LootSpell.tbl";
+const ACCOUNT_ITEM_TABLE: &str = "ClientData://DB/AccountItem.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
 const INPUT_ACTION: &str = "ClientData://DB/InputAction.tbl";
 const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
@@ -413,7 +416,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 let name_texts = class_names.values().chain(race_names.values()).flat_map(|c| [c.name, c.female]);
-                let others = [openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
+                let others = [openstar_lua::loot::CASH_TEXT, openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
                 let quest_ids = openstar_lua::quest::PATH_TEXTS.into_iter().chain(openstar_lua::quest::OBJECTIVE_TEXTS);
                 for id in name_texts.chain(others).chain(quest_ids).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
@@ -502,6 +505,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     );
     // In stages: each `with_*` moves the ~15 KB `Units`, and a debug build keeps every intermediate copy in the
     // frame, so one chain of them all overflows the 1 MB main-thread stack. Each stage's closure has its own frame.
+    let loot = fs.and_then(|fs| loot_tables(fs, &formulas)).unwrap_or_default();
     let units = Units::with_defaults(formulas, defaults);
     let units = stage(units, move |u| {
         u.with_spells(spells)
@@ -571,6 +575,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_housing_tables(housing_tables)
             .with_target_markers(fs.map(target_markers).unwrap_or_default())
             .with_pvp_rating_floors(pvp_rating_floors)
+            .with_loot_tables(loot)
     });
     let units = stage(units, move |u| {
         u.with_activation_tables(activations).with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
@@ -663,6 +668,14 @@ fn macro_icon_groups(fs: &FileSystem) -> Vec<openstar_lua::macros::IconGroup> {
         groups.push(openstar_lua::macros::IconGroup { name: name.to_string(), sprites });
     }
     groups
+}
+
+/// What the loot on the ground looks like (`openstar_rules::loot`), without the `Item2` rows.
+fn loot_tables(fs: &FileSystem, formulas: &Formulas) -> Option<openstar_lua::openstar_rules::LootTables> {
+    let t = [LOOT_PINATA_INFO, LOOT_SPELL, VIRTUAL_ITEM, ACCOUNT_ITEM_TABLE, ITEM_QUALITY].map(|path| table(fs, path));
+    let [Some(a), Some(b), Some(c), Some(d), Some(e)] = &t else { return None };
+    let tables = openstar_lua::openstar_rules::LootTables::from_tbls([a, b, c, d, e], formulas);
+    tables.map_err(|e| log::warn!("loot tables: {e}")).ok()
 }
 
 /// Run one stage of [`load`]'s builder chain in a frame of its own.
