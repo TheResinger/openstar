@@ -621,7 +621,7 @@ pub fn load_map_props(fs: &FileSystem, map_asset: &str) -> Vec<Prop> {
 
 /// A map's directory (`Map/Eastern`) and file stem (`Eastern`) from its
 /// `World.tbl` `assetPath`, either slash.
-fn map_dir_and_stem(map_asset: &str) -> (String, String) {
+pub fn map_dir_and_stem(map_asset: &str) -> (String, String) {
     let dir = map_asset.replace('\\', "/").trim_matches('/').to_string();
     let stem = dir.rsplit('/').next().unwrap_or(&dir).to_string();
     (dir, stem)

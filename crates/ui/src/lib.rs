@@ -35,6 +35,7 @@ pub mod grid;
 pub mod input;
 pub mod item_slot;
 pub mod matrix;
+pub mod mini_map;
 pub mod render;
 pub mod resources;
 pub mod scroll;

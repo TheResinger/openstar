@@ -21,7 +21,7 @@ casts from the action bar. A headless mode enters the world without a window: it
 the units and their combat, and casts. Every library native the stock addons
 call is built, some in part (`docs/LUA_NATIVES_TODO.md`).
 
-Not built yet: character create and delete, the minimap's map, water,
+Not built yet: character create and delete, the minimap inside buildings, water,
 shadows and fog, voices and reverb, and most other gameplay requests (`docs/SERVER_OPCODES_TODO.md`).
 `README.md` has the user-facing summary, and the GitHub issues track the open work.
 

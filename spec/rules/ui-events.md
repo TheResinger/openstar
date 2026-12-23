@@ -46,6 +46,8 @@ code between was not read, so treat the trigger as **PROVISIONAL** until it is.
 | `UnitTextBubbleCreate` | `USbf` | `FUN_140475fd0`, `0x140476211` | not read |
 | `UnitTextBubblesDestroyed` | `U` | `0x140476389` | not read |
 | `UnitActivationTypeChanged` | `U` | `0x14046c32e`, `FUN_140479200` | not read |
+| `UnitMiniMapMarkerChanged` | `U` | `0x1403ede16`, 0x088A UnitMiniMapMarkerChanged | on the message |
+| `UnitMiniMapMarkerChanged` | `U` | `0x1403edece`, 0x08AC UnitVisibility | on the message, for a creature with a `tradeskillHarvestingInfoId` (`def + 0xa8`) |
 | `InteractiveUnitChanged` | `US` | `0x140397584` | not read |
 | `UnitEvaded` | `UUiS` | `FUN_1403db920`, 0x0897 UnitEvaded | on the message |
 

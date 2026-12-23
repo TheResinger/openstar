@@ -376,6 +376,8 @@ fn death_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
 /// A world being played.
 pub struct WorldSession {
     pub def: WorldDef,
+    /// The world's map files as the minimap names them ([`WorldDef::map_stem`]).
+    pub map_stem: Arc<str>,
     fs: Arc<FileSystem>,
     streamer: Streamer,
     /// Tiles read but not yet in the scene: one goes in per frame once loading is over, each costing several
@@ -685,6 +687,7 @@ impl WorldSession {
         WorldSession {
             spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
             view_distance,
+            map_stem: def.map_stem().into(),
             def,
             fs,
             sky_job: None,
@@ -1144,7 +1147,7 @@ impl WorldSession {
         };
         drop(walk_span);
         let stream_span = crate::frame_profile::span("tick: stream");
-        self.stream(gfx);
+        self.stream(gfx, units);
         drop(stream_span);
         self.follow_with_camera(dt);
         self.send_movement(net);
@@ -1401,7 +1404,7 @@ impl WorldSession {
         layers.into_iter().filter(|&(layer, _)| material(layer) != 0).max_by_key(|&(_, weight)| weight).map(|(l, _)| material(l))
     }
 
-    fn stream(&mut self, gfx: &mut GfxContext) {
+    fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
         let far = self.streamer.update(self.position.x, self.position.z, self.view_distance);
         if !far.is_empty() {
             let _s = crate::frame_profile::span("stream: remove tiles");
@@ -1458,7 +1461,7 @@ impl WorldSession {
         if self.entities.poll_tables() {
             log::info!("world: creature displays read; {} units registered so far", self.entities.len());
         }
-        self.place_offline_creature();
+        self.place_offline_creature(units);
         for (key, path, mesh_keys) in self.entities.models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
@@ -1529,16 +1532,22 @@ impl WorldSession {
         }
     }
 
-    /// Stand `OPENSTAR_WORLD_CREATURE`'s creature before the player, once the displays and the ground there are read.
-    fn place_offline_creature(&mut self) {
+    /// Stand `OPENSTAR_WORLD_CREATURE`'s creature before the player, once the displays and the ground there are read,
+    /// and tell the addons of it, with the faction of its row.
+    fn place_offline_creature(&mut self, units: Option<&Units>) {
         let Some((creature, distance)) = self.creature else { return };
         // yaw 0 faces −z.
         let at = self.position - distance * Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos());
         let Some(ground) = self.height_at(at.x, at.z).filter(|_| self.entities.has_tables()) else { return };
         self.creature = None;
         let facing = self.yaw + std::f32::consts::PI;
-        if !self.entities.place_creature(OFFLINE_CREATURE, creature, at.with_y(ground), facing) {
+        let Some(mut m) = self.entities.place_creature(OFFLINE_CREATURE, creature, at.with_y(ground), facing) else {
             log::warn!("OPENSTAR_WORLD_CREATURE: creature {creature} has no display");
+            return;
+        };
+        if let Some(units) = units {
+            m.field_d4 = units.creature_faction(creature) as u16;
+            units.apply(&AnyMessage::RegisterWorldUnit(m));
         }
     }
 

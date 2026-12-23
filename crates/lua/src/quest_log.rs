@@ -856,6 +856,12 @@ impl Units {
     /// location, and each alternative one that has no prerequisite or whose prerequisite the player meets. All only
     /// when [`Units::location_in_world`]. **PROVISIONAL**: a prerequisite with a condition not built is not met.
     pub fn quest_map_locations(&self, quest: u32, world: u32) -> Vec<u32> {
+        self.quest_indicators(quest, world).into_iter().map(|(_, l)| l).collect()
+    }
+
+    /// The same, each with the slot of the objective it is for, one past the last for the turn-in: what
+    /// `MiniMapWindow:AddQuestIndicator` (`FUN_1406c1640`) goes through, by the same tests.
+    pub(crate) fn quest_indicators(&self, quest: u32, world: u32) -> Vec<(u32, u32)> {
         let data = &self.quest_data;
         let log = self.quest_log.borrow();
         let Some(row) = data.quests.get(&quest) else { return Vec::new() };
@@ -866,16 +872,18 @@ impl Units {
         if log.active.contains_key(&quest) {
             for (idx, o) in objs.iter().enumerate() {
                 if let Some(o) = o.filter(|_| !done(idx) && objective_open(&objs, idx, &done)) {
-                    out.extend(o.locations);
+                    out.extend(o.locations.map(|l| (idx as u32, l)));
                 }
             }
         }
         if state == 2 && objective_visible(row, &objs, objs.len(), &done) {
             let met = |id: u32| id == 0 || self.check_prerequisite(self.player().unwrap_or(0), id) == Some(true);
-            out.push(row.receiver_location);
-            out.extend(row.alt_receivers.iter().filter(|&&(_, prerequisite)| met(prerequisite)).map(|&(l, _)| l));
+            let turn_in = objs.len() as u32;
+            out.push((turn_in, row.receiver_location));
+            let others = row.alt_receivers.iter().filter(|&&(_, prerequisite)| met(prerequisite));
+            out.extend(others.map(|&(l, _)| (turn_in, l)));
         }
-        out.retain(|&l| self.location_in_world(world, l));
+        out.retain(|&(_, l)| self.location_in_world(world, l));
         out
     }
 

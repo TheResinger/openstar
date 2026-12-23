@@ -83,7 +83,8 @@ The renderer can be checked without anyone looking at the screen:
   (`height` metres above its feet, 1.5 by default), to capture them.
   `OPENSTAR_WORLD_CREATURE=<Creature2 id> [<distance>]` stands that creature that many metres (6 by default) before
   the player, facing it, registered by the message a server would send, so it takes a unit's whole path (display, mesh
-  keys, textures, stand). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
+  keys, textures, stand) and the addons know it too (nameplate, minimap marker; with `OPENSTAR_WORLD_UNIT=1` it has a
+  disposition). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
   that the player does not hide it, and pick a level spot: `OPENSTAR_WORLD="426 4126 -721 -5408 4.71"` with
   `OPENSTAR_HIDE_WEATHER=1`.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
@@ -93,8 +94,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn
   (but a Psyblade) and they stand ready. Without it they stand sheathed and `OPENSTAR_WORLD_CAST` draws the weapon for
   the cast and 2 s after it (`crates/client/src/scene/sheath.rs`).
-  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
-  name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
+  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (an
+  Exile with no name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.

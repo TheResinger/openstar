@@ -355,13 +355,18 @@ pub struct CreatureActivation {
     pub datacube_volume: u32,
     /// `instancePortalId`.
     pub instance_portal: u32,
+    /// Its `InstancePortal.instancePortalTypeEnum`, `None` without the row.
+    pub instance_portal_type: Option<u32>,
+    /// `Creature2Affiliation.miniMapMarkerId` of `creature2AffiliationId` (`def + 0x108`), 0 for none
+    /// ([`crate::minimap_markers`]).
+    pub affiliation_marker: u32,
     /// `gossipSetId` or `localizedTextIdDefaultGreeting` is set.
     pub talks: bool,
     /// `archiveArticleIdInteractUnlock`.
     pub archive_article: u32,
     /// `item2IdMTXKey00..01`.
     pub key_items: [u32; 2],
-    /// `tradeskillHarvestingInfoId`'s `prerequisiteId`, and the tradeskill of its tier.
+    /// `tradeskillHarvestingInfoId`'s row (`def + 0xa8`) and the tradeskill of its tier.
     pub harvest: Option<Harvest>,
     /// How many seats `unitVehicleId`'s `UnitVehicle` row has.
     pub seats: u32,
@@ -374,6 +379,8 @@ pub struct Harvest {
     pub tradeskill: u32,
     /// `TradeskillHarvestingInfo.prerequisiteId`.
     pub prerequisite: u32,
+    /// `TradeskillHarvestingInfo.miniMapMarkerId` ([`crate::minimap_markers`]).
+    pub marker: u32,
 }
 
 /// The tables the activation rows read.
@@ -385,6 +392,8 @@ pub struct ActivationTables {
     pub prompts: HashMap<u32, String>,
     /// `BindPoint.bindPointFactionEnum` by id.
     pub bind_point_factions: HashMap<u32, u32>,
+    /// `MiniMapMarker.luaName` by id ([`crate::minimap_markers`]).
+    pub minimap_markers: HashMap<u32, String>,
 }
 
 /// The rows' own prompt texts (`+0x30`) known: "Talk to $n" (PROVISIONAL, by its wording), "Examine", "Loot",

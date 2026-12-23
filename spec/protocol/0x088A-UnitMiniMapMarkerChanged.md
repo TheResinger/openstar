@@ -12,6 +12,8 @@ date: 2026-11-18
 
 # 0x088A UnitMiniMapMarkerChanged (S2C)
 
+## Fields in wire order
+
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 32 | u32 | `unit_id` | ID of an existing world unit (`+0x00`, resolved via `FUN_1403d90d0`) `[code]` |

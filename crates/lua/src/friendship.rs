@@ -621,6 +621,12 @@ impl Friendships {
 pub type FriendshipCell = std::cell::RefCell<Friendships>;
 
 impl Units {
+    /// The type of the friendship entry for a character (`world + 0x68e8`, by identity), `None` without one.
+    pub(crate) fn friendship_kind(&self, (realm, id): (u16, u64)) -> Option<u32> {
+        let f = self.friendships.borrow();
+        f.friends.iter().find(|f| (f.character.realm_id, f.character.character_id) == (realm, id)).map(|f| f.kind)
+    }
+
     /// Applies `msg` if it is one of the character friendship messages above; returns whether it was.
     pub(crate) fn apply_friendship(&self, msg: &AnyMessage) -> bool {
         let mut f = self.friendships.borrow_mut();

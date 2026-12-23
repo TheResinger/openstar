@@ -559,6 +559,11 @@ impl Scene {
         self.world.as_ref().and_then(|w| w.sky_id)
     }
 
+    /// What the world's sky multiplies the minimap's tiles by ([`minimap_tint`]); white without a world.
+    pub fn world_map_tint(&self) -> [f32; 3] {
+        self.world.as_ref().map_or([1.0; 3], |w| minimap_tint(&w.light))
+    }
+
     pub fn set_world_camera(&mut self, camera: CameraPose) {
         if let Some(w) = &mut self.world {
             w.camera = camera;
@@ -1888,5 +1893,41 @@ impl Scene {
             dome: false,
             terrain: true,
         })
+    }
+}
+
+/// The colour the client multiplies the minimap's tiles by (`FUN_1406be680`, `spec/rules/minimap-window.md` §4): the
+/// square root of the sky's light on what faces straight up, or of a grey when that is next to none.
+/// **PROVISIONAL**: the vector the client adds to the harmonics (`+0x90` of the frame's lighting) is taken to be the
+/// light's colour, which stands before the sun's own (`+0xa0`).
+fn minimap_tint(light: &ModelLighting) -> [f32; 3] {
+    let sh = openstar_vfs::sky::evaluate_sh(&light.sh, [0.0, 1.0, 0.0]);
+    let mut c: [f32; 3] = std::array::from_fn(|i| sh[i] + light.light_colour[i]);
+    if c.iter().map(|v| v * v).sum::<f32>() <= 0.0289 {
+        c = [0.4; 3];
+    }
+    c.map(|v| v.max(0.0).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_minimap_takes_the_skys_light_from_above() {
+        let light = |ambient: f32, light_colour: [f32; 3]| ModelLighting {
+            sh: std::array::from_fn(|i| if i == 0 { [ambient / 0.282_094_8; 3] } else { [0.0; 3] }),
+            dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
+            light_dir: [0.0, 1.0, 0.0],
+            light_colour,
+            sun_colour: [0.0; 3],
+            post: PostProcess::NEUTRAL,
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        assert!(near(minimap_tint(&light(0.25, [0.0; 3])), [0.5; 3]));
+        assert!(near(minimap_tint(&light(0.25, [0.11, 0.0, 0.39])), [0.6, 0.5, 0.8]));
+        // Darker than 0.17 all told is a grey.
+        assert!(near(minimap_tint(&light(0.05, [0.0; 3])), [0.4f32.sqrt(); 3]));
+        assert!(!near(minimap_tint(&light(0.1, [0.0; 3])), [0.4f32.sqrt(); 3]));
     }
 }

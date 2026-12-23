@@ -4,7 +4,8 @@
 //!
 //! Sprite textures (`.tex`) are decoded on a background thread (the DCT codec
 //! is too slow for the render thread) and uploaded when ready; quads whose
-//! texture is still loading are skipped. The glyph atlas is an R8 coverage
+//! texture is still loading are skipped, but for a minimap's tiles, which are
+//! black. Those are freed again once the player is well away. The glyph atlas is an R8 coverage
 //! texture re-uploaded whenever new glyphs were rasterised.
 //!
 //! All uploads and buffer replacements happen in [`UiRenderer::prepare`],
@@ -33,6 +34,8 @@ use crate::ui_zone_map::ZoneMapPass;
 const SHADER_WGSL: &str = include_str!("ui.wgsl");
 /// Descriptor sets the pool can hold (one per loaded texture + the atlas).
 const MAX_TEXTURES: u32 = 2048;
+/// The minimap tiles kept: the nine around the player and as many it came from.
+const MAX_MAP_TILES: usize = 18;
 
 /// One vertex; must match `VsIn` in ui.wgsl.
 #[repr(C)]
@@ -50,7 +53,8 @@ struct UiVertex {
 struct Push {
     screen: [f32; 2],
     kind: u32,
-    pad: u32,
+    masked: u32,
+    mask_rect: [f32; 4],
 }
 
 struct Tex {
@@ -98,6 +102,8 @@ struct Draw {
     count: u32,
     set: vk::DescriptorSet,
     kind: Kind,
+    /// Where the alpha mask that `set` has goes on the screen, corner and size, when one cuts this out.
+    mask: Option<[f32; 4]>,
 }
 
 /// A costume window's texture and its mask, as a descriptor set is made for them.
@@ -129,6 +135,10 @@ pub struct UiRenderer {
     /// The drawn costume windows' sets, and those no longer drawn, freed as `retired` is.
     previews: HashMap<PreviewKey, vk::DescriptorSet>,
     retired_sets: [Vec<vk::DescriptorSet>; FRAMES_IN_FLIGHT],
+    /// The sets of the textures drawn through an alpha mask, by the texture's own set and the mask.
+    masked: HashMap<(vk::DescriptorSet, Arc<str>), vk::DescriptorSet>,
+    /// The minimap tiles in `textures`.
+    map_tiles: HashSet<Arc<str>>,
     draws: Vec<Draw>,
 }
 
@@ -251,6 +261,8 @@ impl UiRenderer {
             retired: Default::default(),
             previews: HashMap::new(),
             retired_sets: Default::default(),
+            masked: HashMap::new(),
+            map_tiles: HashSet::new(),
             draws: Vec::new(),
         })
     }
@@ -295,7 +307,7 @@ impl UiRenderer {
             return Ok(());
         };
         let (aw, ah) = (atlas_tex.width as f32, atlas_tex.height as f32);
-        let atlas_set = atlas_tex.set;
+        let (atlas_set, atlas_view) = (atlas_tex.set, atlas_tex.view);
 
         // Build vertices, batching consecutive quads with the same texture.
         let mut verts: Vec<UiVertex> = Vec::with_capacity(list.quads.len() * 6);
@@ -304,10 +316,25 @@ impl UiRenderer {
             list.quads.iter().any(|q| matches!(&q.tex, TexRef::ZoneMap(m) if Arc::ptr_eq(m, p)))
         });
         let mut drawn_previews = HashSet::new();
+        let (mut drawn_masked, mut drawn_tiles) = (HashSet::new(), HashSet::new());
         for (i, q) in list.quads.iter().enumerate() {
             let mut mask_rect = None;
-            let (set, w, h, kind) = match &q.tex {
-                TexRef::Glyphs => (atlas_set, aw, ah, Kind::Glyphs),
+            let mut black = false;
+            let (mut set, view, w, h, kind) = match &q.tex {
+                TexRef::Glyphs => (atlas_set, atlas_view, aw, ah, Kind::Glyphs),
+                TexRef::MapTile(path) => {
+                    drawn_tiles.insert(Arc::clone(path));
+                    if self.map_tiles.insert(Arc::clone(path)) {
+                        self.request(path);
+                    }
+                    match self.textures.get(path) {
+                        Some(TexState::Ready(t)) => (t.set, t.view, t.width as f32, t.height as f32, Kind::Colour),
+                        _ => {
+                            black = true;
+                            (atlas_set, atlas_view, aw, ah, Kind::Glyphs)
+                        }
+                    }
+                }
                 TexRef::Preview { id, mask } => {
                     let (Some(view), Some(d)) =
                         (previews.iter().find(|p| p.id == *id), list.previews.iter().find(|p| p.id == *id))
@@ -341,13 +368,13 @@ impl UiRenderer {
                     };
                     drawn_previews.insert(key);
                     let kind = if mask_rect.is_some() { Kind::MaskedPreview } else { Kind::Preview };
-                    (set, d.width as f32, d.height as f32, kind)
+                    (set, view.view, d.width as f32, d.height as f32, kind)
                 }
                 TexRef::ZoneMap(picture) => match self.textures.get(&picture.art) {
                     Some(TexState::Ready(t)) => {
                         let hexes = self.zone_map.set(&self.device, &self.allocator, slot, picture)?;
                         // The source rect is in map pixels, whatever the art's size.
-                        (t.set, MAP_SIZE, MAP_SIZE, Kind::ZoneMap(hexes))
+                        (t.set, t.view, MAP_SIZE, MAP_SIZE, Kind::ZoneMap(hexes))
                     }
                     Some(_) => continue,
                     None => {
@@ -356,7 +383,7 @@ impl UiRenderer {
                     }
                 },
                 TexRef::Texture(path) => match self.textures.get(path) {
-                    Some(TexState::Ready(t)) => (t.set, t.width as f32, t.height as f32, Kind::Colour),
+                    Some(TexState::Ready(t)) => (t.set, t.view, t.width as f32, t.height as f32, Kind::Colour),
                     Some(_) => continue,
                     None => {
                         self.request(path);
@@ -364,14 +391,39 @@ impl UiRenderer {
                     }
                 },
             };
+            // Only sprites, tiles and text are drawn through an alpha mask.
+            let mut mask = None;
+            if let Some(m) = list.alpha_mask(i).filter(|_| matches!(kind, Kind::Colour | Kind::Glyphs)) {
+                let mask_view = match self.textures.get(&m.texture) {
+                    Some(TexState::Ready(t)) => t.view,
+                    // Without its mask nothing of it shows.
+                    Some(_) => continue,
+                    None => {
+                        self.request(&m.texture);
+                        continue;
+                    }
+                };
+                let key = (set, Arc::clone(&m.texture));
+                set = match self.masked.get(&key) {
+                    Some(&set) => set,
+                    None => {
+                        let set = self.new_set(view, mask_view)?;
+                        self.masked.insert(key.clone(), set);
+                        set
+                    }
+                };
+                drawn_masked.insert(key);
+                mask = Some([m.rect.left, m.rect.top, m.rect.width(), m.rect.height()]);
+            }
             let (u0, v0, u1, v1) = (q.src.left / w, q.src.top / h, q.src.right / w, q.src.bottom / h);
             let (x0, y0, x1, y1) = (q.dst.left, q.dst.top, q.dst.right, q.dst.bottom);
-            let c = q.color;
+            let c = if black { [0.0, 0.0, 0.0, q.color[3]] } else { q.color };
             let tile = mask_rect.or(q.tile.map(|t| [t.left / w, t.top / h, t.width() / w, t.height() / h]));
             let tile = tile.unwrap_or_default();
             let v = |x, y, u, v| UiVertex {
                 pos: [x, y],
-                uv: [u, v],
+                // The atlas is opaque at texel (1, 1).
+                uv: if black { [1.0 / w, 1.0 / h] } else { [u, v] },
                 color: c,
                 tile,
             };
@@ -393,7 +445,7 @@ impl UiRenderer {
             }
             let count = verts.len() as u32 - first;
             match self.draws.last_mut() {
-                Some(d) if d.set == set && d.kind == kind && d.first + d.count == first => {
+                Some(d) if d.set == set && d.kind == kind && d.mask == mask && d.first + d.count == first => {
                     d.count += count
                 }
                 _ => self.draws.push(Draw {
@@ -401,6 +453,7 @@ impl UiRenderer {
                     count,
                     set,
                     kind,
+                    mask,
                 }),
             }
         }
@@ -412,6 +465,14 @@ impl UiRenderer {
             }
             keep
         });
+        self.masked.retain(|key, set| {
+            let keep = drawn_masked.contains(key);
+            if !keep {
+                retired.push(*set);
+            }
+            keep
+        });
+        self.trim_map_tiles(&drawn_tiles);
         if verts.is_empty() {
             return Ok(());
         }
@@ -479,7 +540,8 @@ impl UiRenderer {
                 let push = Push {
                     screen: [extent.width as f32, extent.height as f32],
                     kind: draw.kind.code(),
-                    pad: 0,
+                    masked: draw.mask.is_some().into(),
+                    mask_rect: draw.mask.unwrap_or_default(),
                 };
                 let bytes = std::slice::from_raw_parts(
                     (&push as *const Push) as *const u8,
@@ -525,6 +587,24 @@ impl UiRenderer {
                 self.textures.insert(Arc::clone(path), TexState::Failed);
             }
         }
+    }
+
+    /// Lets go of the minimap tiles that are not drawn once there are more than [`MAX_MAP_TILES`].
+    fn trim_map_tiles(&mut self, drawn: &HashSet<Arc<str>>) {
+        if self.map_tiles.len() <= MAX_MAP_TILES {
+            return;
+        }
+        let (textures, retired) = (&mut self.textures, &mut self.retired[self.slot]);
+        self.map_tiles.retain(|path| {
+            // One still loading comes back from the loader, so it stays until then.
+            if drawn.contains(path) || matches!(textures.get(path), Some(TexState::Loading)) {
+                return true;
+            }
+            if let Some(TexState::Ready(t)) = textures.remove(path) {
+                retired.push(t);
+            }
+            false
+        });
     }
 
     fn receive_textures(&mut self, queue: vk::Queue, pool: vk::CommandPool) -> Result<()> {
@@ -944,4 +1024,24 @@ pub(crate) fn build_pipeline(
             .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
             .map_err(|(_, e)| anyhow!("create ui pipeline: {e}"))?[0]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shader_compiles_and_its_push_constants_are_laid_out_for_it() {
+        let module = naga::front::wgsl::parse_str(SHADER_WGSL).unwrap();
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        let push = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Push")).unwrap().1;
+        let naga::TypeInner::Struct { members, span } = &push.inner else { panic!("Push is a struct") };
+        assert_eq!(*span as usize, std::mem::size_of::<Push>());
+        let offsets: Vec<usize> = members.iter().map(|m| m.offset as usize).collect();
+        use std::mem::offset_of;
+        let expected = [0, offset_of!(Push, kind), offset_of!(Push, masked), offset_of!(Push, mask_rect)];
+        assert_eq!(offsets, expected);
+    }
 }

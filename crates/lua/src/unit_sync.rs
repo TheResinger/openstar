@@ -46,6 +46,8 @@ impl Units {
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
             AnyMessage::UnitStealth(m) => self.unit_stealth(m.unit_id, m.stealthed),
+            AnyMessage::UnitMiniMapMarkerChanged(m) => self.minimap_marker_changed(m),
+            AnyMessage::UnitVisibility(m) => self.unit_visibility(m),
             AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
             AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
             AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
@@ -316,6 +318,8 @@ impl Units {
         };
         u.vendor = (m.unit_flags_80 & 0x4 != 0).then_some(prerequisite);
         u.checklist_index = checklist_index(&m.kind_body_08);
+        // `0x14045787b`: `unit + 0x360c`.
+        u.minimap_marker = m.field_114.into();
         register_stats(&mut u, m);
         // 0x140457bc5: no health at the spawn is a corpse. `0x140457ca2`: so it looks with the flag, too.
         let no_health = u.health == 0;

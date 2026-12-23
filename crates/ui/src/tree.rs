@@ -311,6 +311,8 @@ pub struct Window {
     pub item_slot: Option<crate::item_slot::ItemSlotData>,
     /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
     pub zone_map: Option<crate::zone_map::ZoneMapData>,
+    /// What a `MiniMapWindow` shows ([`crate::mini_map`]).
+    pub mini_map: Option<Box<crate::mini_map::MiniMapData>>,
     /// A `MatrixWindow`'s graph ([`crate::matrix`]).
     pub matrix: Option<Box<crate::matrix::MatrixData>>,
     /// A `CostumeWindow`'s model ([`crate::costume`]).
@@ -429,6 +431,7 @@ impl Window {
             bag: None,
             item_slot: None,
             zone_map: None,
+            mini_map: None,
             matrix: None,
             costume: None,
             slider: None,
@@ -1890,6 +1893,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "ItemSlotWindow" => w.item_slot = Some(crate::item_slot::ItemSlotData::from_node(node)),
         "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
+        "MiniMapWindow" => w.mini_map = Some(Box::new(crate::mini_map::MiniMapData::from_attrs(|k| a(k)))),
         "MatrixWindow" => w.matrix = Some(Box::default()),
         "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),

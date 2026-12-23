@@ -1340,6 +1340,47 @@ fn a_quests_map_regions_are_its_open_objectives_locations() {
     assert_eq!(eval(&rt, "return type(Q.GetMapRegions(1)), #Q.GetMapRegions(1)"), ["String(\"table\")", "Integer(0)"]);
 }
 
+/// `MiniMapWindow:AddQuestIndicator` (`FUN_1406c1640`).
+#[test]
+fn a_quests_indicators_stand_on_the_minimap_where_its_open_objectives_are() {
+    use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+    use std::cell::RefCell;
+
+    struct Files;
+    impl UiFiles for Files {
+        fn read(&self, _path: &str) -> Option<Vec<u8>> {
+            let form = r#"<Forms><Form Class="MiniMapWindow" Name="Map" RAnchorOffset="400" BAnchorOffset="400"/></Forms>"#;
+            Some(form.as_bytes().to_vec())
+        }
+        fn list(&self, _dir: &str) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    let o = |flags, locations| QuestObjectiveRow { kind: 3, flags, count: 1, locations, ..Default::default() };
+    let mut d = quest_200(QuestRow::default(), &[o(0, [501, 507, 0, 502]), o(3, [503, 0, 0, 0])]);
+    d.objective_texts.insert(920, "Look around".into());
+    let (mut rt, units) = mapped(d);
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    units.set_player(Some(1));
+    units.set_player_position([683.0 * 48.0 - 32768.0, 5.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0]);
+    let tree = Rc::new(RefCell::new(WindowTree::new(&["DefaultStratum"])));
+    rt.attach_ui(Rc::clone(&tree), Rc::new(RefCell::new(UiResources::empty())), Rc::new(Files));
+    rt.exec("Test", "t.lua", b"M = Apollo.LoadForm(XmlDoc.CreateFromFile('a.xml'), 'Map', nil, {})").unwrap();
+    rt.eval("t", "M:AddQuestIndicator(Q, '3', { strIcon = 'Icon' }, { bAboveOverlay = true })").unwrap();
+    let marks = || {
+        rt.update(0.01);
+        let tree = tree.borrow();
+        let map = tree.get(tree.shown_mini_maps()[0]).unwrap().mini_map.as_ref().unwrap();
+        let marks = &map.view.as_ref().unwrap().marks_above;
+        marks.iter().map(|m| (m.at.0.round(), m.at.1.round(), m.text.clone())).collect::<Vec<_>>()
+    };
+    // The first objective's two places in this world, 96 m apart.
+    assert_eq!(marks(), [(200.0, 200.0, "3".to_owned()), (296.0, 200.0, "3".to_owned())]);
+    rt.eval("t", "M:RemoveObjectsByUserData(3, Q)").unwrap();
+    assert!(marks().is_empty());
+}
+
 #[test]
 fn an_achieved_quests_map_regions_are_where_it_is_turned_in() {
     let objs = [QuestObjectiveRow { kind: 3, count: 1, locations: [501, 0, 0, 0], ..Default::default() }];
