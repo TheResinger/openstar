@@ -120,10 +120,12 @@ impl WindowTree {
         out.set_depth(depth);
         out.raise(1);
         let client_clip = own_clip.intersect(&w.client);
-        // 3. Button skin.
-        let state = self.button_state(id, w);
+        // 3. Button skin. An ActionBarButton's own paint (`FUN_1406c7400`) draws no `Base` art and leaves its text to
+        // the window's colour; only with `UseBaseButtonArt` is it the plain button's (`FUN_140130420`).
+        let button = w.button.as_ref().filter(|_| w.class != "ActionBarButton" || uses_base_button_art(w));
+        let state = button.and_then(|_| self.button_state(id, w));
         let mut text_rect = w.client;
-        if let Some(b) = &w.button {
+        if let Some(b) = button {
             if !b.base.is_empty() {
                 let skin_rect = if b.draw_as_checkbox {
                     let cell = res.sprites.cell_size(&b.base).unwrap_or((rect.height(), rect.height()));
@@ -137,20 +139,10 @@ impl WindowTree {
             }
             text_rect = text_rect.inset(b.text_margin.0, b.text_margin.1, b.text_margin.0, b.text_margin.1);
         }
-        // With `UseBaseButtonArt` an ActionBarButton's paint is the plain button's (`FUN_140130420`): its `Base` art.
-        // PROVISIONAL: it has no button data here, so it shows no pressed state.
-        if w.class == "ActionBarButton" && uses_base_button_art(w) {
-            if let Some(base) = w.attrs.get("Base").filter(|b| !b.is_empty()) {
-                let state = match (self.enabled_in_tree(id), self.hover == Some(id)) {
-                    (false, _) => ButtonState::Disabled,
-                    (true, true) => ButtonState::Flyby,
-                    (true, false) => ButtonState::Normal,
-                };
-                draw_sprite(res, base, rect, w.bg_color, bg_alpha, t, Some(state), &own_clip, out);
-            }
-        }
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
-            draw_shortcut_icon(w, res, opacity, t, &own_clip, out);
+            let held = self.hover == Some(id) && self.shortcut_pressed.iter().any(|p| p.0 == id);
+            draw_shortcut_icon(w, res, opacity, t, held, &own_clip, out);
+            draw_shortcut_cooldown(w, res, opacity, t, &own_clip, out);
         }
         if w.class == "ActionBarButton" {
             draw_shortcut_hotkey(w, res, opacity, &own_clip, out);
@@ -233,6 +225,9 @@ impl WindowTree {
         if let Some(m) = &w.zone_map {
             m.draw(w, self.mouse, res, opacity, self.time as f32, &client_clip, out);
         }
+        if let Some(m) = &w.mini_map {
+            m.draw(w, res, opacity, self.time as f32, &client_clip, out);
+        }
         if let Some(m) = &w.matrix {
             self.draw_matrix(id, w, m, res, opacity, t, &client_clip, out);
         }
@@ -254,13 +249,13 @@ impl WindowTree {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, scrolled, opacity, &client_clip, out);
-        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
-            // A tab window's text is its tab's label, and FUN_14052bd40 draws none.
+        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() && w.mini_map.is_none() {
+            // A tab window's text is its tab's label, and FUN_14052bd40 and FUN_1406bd600 draw none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
             };
-            if w.button.is_none() {
+            if button.is_none() {
                 let (x, y) = w.text_margin;
                 text_rect = text_rect.inset(x, y, x, y);
             }
@@ -617,16 +612,29 @@ fn uses_base_button_art(w: &Window) -> bool {
     w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1")
 }
 
+/// The pressed art an ActionBarButton draws over its icon (`+0x798`, loaded by name in `FUN_1406c3de0`).
+const PRESSED_OVERLAY: &str = "sprAS_ButtonPress";
+
 /// An ActionBarButton's shortcut icon, as its paint (`FUN_1406c7400`) draws it when the button has a shortcut and no
 /// `UseBaseButtonArt`: the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
-/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`).
+/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`), and [`PRESSED_OVERLAY`] over it while the
+/// button is `held` down with the mouse inside (the Button's pressed states).
 ///
 /// **PROVISIONAL**:
 /// - The rect's scale about its centre (the `+0x620` animation) and the jitter (`+0x6c0`) are taken as at rest.
-/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the pressed brightening
-///   (`+0x1c` bit 7) and the overlays drawn after the icon (`+0x798`, `+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
-///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the count text (`FUN_1406c6db0`) are not drawn.
-fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+/// - The pressed art of a key held down (the paint asks the input manager for the button's action) is not drawn.
+/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the mouse-over brightening
+///   (×1.4, `+0x1c` bit 7) and the other overlays drawn after the icon (`+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
+///   `+0x858`) and the count text (`FUN_1406c6db0`) are not drawn.
+fn draw_shortcut_icon(
+    w: &Window,
+    res: &mut UiResources,
+    opacity: f32,
+    t: f32,
+    held: bool,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
     const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
     if uses_base_button_art(w) {
         return;
@@ -634,6 +642,51 @@ fn draw_shortcut_icon(w: &Window, res: &mut UiResources, opacity: f32, t: f32, c
     let (rect, _) = shortcut_rects(w, res);
     let tint = if w.enabled { Color::WHITE } else { DISABLED };
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
+    if held {
+        out.raise(1);
+        draw_sprite(res, PRESSED_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
+    }
+}
+
+/// The art over an ActionBarButton while the global cooldown runs (`+0x828`, loaded by name in `FUN_1406c3de0`).
+const GLOBAL_COOLDOWN_OVERLAY: &str = "sprAS_GCD_OverlayFill";
+
+/// The part of a button's `content` rect the global cooldown's art covers with `gone` (0 to 1) of it over: the rect with
+/// its bottom raised by that part of its height, so it shrinks upwards (`FUN_1406c5a40`).
+fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
+    Rect { bottom: content.bottom - content.height() * gone, ..content }
+}
+
+/// The cooldown of an ActionBarButton's shortcut (`FUN_1406c5d00`, `FUN_1406c5a40`; `spec/rules/action-bar-button.md`
+/// §4a), over the content rect while some of it, but not all, is gone (`FUN_1400ce4e0`):
+/// - the global one: [`GLOBAL_COOLDOWN_OVERLAY`] in white, stretched over the [part left](global_cooldown_rect);
+/// - any other: the icon again in (0.15, 0.15, 0.15, 0.75), unless the button has `UseBaseButtonArt` (class flag bit
+///   11), and the time left in white in the font at `+0xc08`, centred both ways (text flags 5).
+///
+/// There is no radial sweep: the constructor turns the window's off for this class (`+0x1d` bit 4).
+///
+/// **PROVISIONAL**:
+/// - The font at `+0xc08` is taken to be `CooldownFontAttribute`, by its name; the window's font stands in without it.
+/// - Class flag bit 14, which leaves it out, has no known attribute.
+fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    const TINT: Color = Color::rgba(0.15, 0.15, 0.15, 0.75);
+    let cooldown = &w.shortcut_cooldown;
+    if !(cooldown.gone > 0.0 && cooldown.gone < 1.0) {
+        return;
+    }
+    let (rect, _) = shortcut_rects(w, res);
+    if cooldown.global {
+        let rect = global_cooldown_rect(rect, cooldown.gone);
+        draw_sprite(res, GLOBAL_COOLDOWN_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
+        return;
+    }
+    if !uses_base_button_art(w) {
+        draw_sprite(res, &w.shortcut_icon, rect, TINT, opacity, t, None, clip, out);
+    }
+    let font = w.attrs.get("CooldownFontAttribute").map(|v| v.trim()).filter(|f| !f.is_empty()).unwrap_or(&w.font);
+    let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
+    let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
+    draw_text(res, &[(cooldown.text.as_str(), &style)], rect, flags, opacity, clip, out);
 }
 
 /// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written
@@ -697,8 +750,8 @@ fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad
 /// It is written in the window's text colour, which the frame update takes from the shortcut's display: white after
 /// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used.
 ///
-/// **PROVISIONAL**: the red is measured on the real client; what sets it is not read. Without `DrawShortcutBottom`
-/// the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
+/// The red is the display's (`FUN_1405c8130`, for any failure of the cast check). **PROVISIONAL**: without
+/// `DrawShortcutBottom` the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
 /// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
@@ -1303,6 +1356,98 @@ mod tests {
         let mut list = DrawList::default();
         tree.draw(&mut res, &mut list);
         assert_eq!(list.quads[0].color, [0.4, 0.4, 0.4, 1.0]);
+    }
+
+    #[test]
+    fn a_held_action_bar_button_shows_its_pressed_art() {
+        let mut res = UiResources::empty();
+        let sheet = |name: &str, texture: &str| {
+            format!(
+                r#"<Sprites><Sprite Name="{name}"><Frame Texture="{texture}" x0="0" x1="0" x2="10" x3="10" x4="10" x5="10" y0="0" y1="0" y2="10" y3="10" y4="10" y5="10"/></Sprite></Sprites>"#
+            )
+        };
+        let colors = res.colors.clone();
+        res.sprites.load_sheet("IconSprites", &sheet("Icon", "icon.tga"), &colors).unwrap();
+        res.sprites.load_sheet("Bar", &sheet("sprAS_ButtonPress", "press.tga"), &colors).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="200">
+                <Control Class="ActionBarButton" Name="A" Base="IconSprites:Icon" RAnchorOffset="40" BAnchorOffset="40"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let p = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let a = tree.find_child(p, "A").unwrap();
+        tree.get_mut(a).unwrap().shortcut_icon = "IconSprites:Icon".into();
+        let drawn = |tree: &mut WindowTree, res: &mut UiResources| {
+            let mut list = DrawList::default();
+            tree.draw(res, &mut list);
+            let name = |t: &TexRef| match t {
+                TexRef::Texture(name) => name.to_string(),
+                other => format!("{other:?}"),
+            };
+            list.quads.iter().map(|q| name(&q.tex)).collect::<Vec<_>>()
+        };
+        // Its `Base` is not painted: only the icon, then the pressed art over it while held with the mouse inside.
+        tree.mouse_move(20.0, 20.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+        tree.mouse_button(crate::input::MouseButton::Left, true);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex", "press.tex"]);
+        tree.mouse_move(100.0, 100.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+        tree.mouse_move(20.0, 20.0);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex", "press.tex"]);
+        tree.mouse_button(crate::input::MouseButton::Left, false);
+        assert_eq!(drawn(&mut tree, &mut res), ["icon.tex"]);
+    }
+
+    #[test]
+    fn the_global_cooldown_covers_the_part_of_the_button_that_is_left() {
+        let mut res = UiResources::empty();
+        let sprite = |name: &str| {
+            format!(
+                r#"<Sprites><Sprite Name="{name}"><Frame Texture="{name}.tga" Stretchy="1" x0="0" x1="0" x2="0" x3="0" x4="10" x5="10" y0="0" y1="0" y2="0" y3="0" y4="10" y5="10"/></Sprite></Sprites>"#
+            )
+        };
+        let colors = res.colors.clone();
+        res.sprites.load_sheet("Icons", &sprite("Icon"), &colors).unwrap();
+        res.sprites.load_sheet("Bar", &sprite("sprAS_GCD_OverlayFill"), &colors).unwrap();
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Class="ActionBarButton" Name="A" TAnchorOffset="100" RAnchorOffset="40" BAnchorOffset="140"/></Forms>"#,
+        )
+        .unwrap();
+        let mut tree = WindowTree::default();
+        let a = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.get_mut(a).unwrap().shortcut_icon = "Icons:Icon".into();
+        let mut drawn = |gone, global| {
+            tree.get_mut(a).unwrap().shortcut_cooldown = crate::tree::ShortcutCooldown { gone, global, ..Default::default() };
+            let mut list = DrawList::default();
+            tree.draw(&mut res, &mut list);
+            list.quads
+        };
+        // Full at the start, its bottom rising as the cooldown goes.
+        for (gone, bottom) in [(0.1, 136.0), (0.3, 128.0), (0.6, 116.0), (0.9, 104.0)] {
+            let quads = drawn(gone, true);
+            assert_eq!(quads.len(), 2, "the icon, then the art");
+            let (over, dst) = (&quads[1], quads[1].dst);
+            assert_eq!((dst.left, dst.top, dst.right), (0.0, 100.0, 40.0));
+            assert!((dst.bottom - bottom).abs() < 0.01, "{gone}: {dst:?}");
+            assert_eq!(over.color, [1.0; 4]);
+            // Squeezed into what is left, not cut off.
+            assert_eq!((over.src.top, over.src.bottom), (quads[0].src.top, quads[0].src.bottom));
+        }
+        // Another cooldown darkens the whole icon, however much is gone.
+        for gone in [0.1, 0.9] {
+            let quads = drawn(gone, false);
+            assert_eq!((quads.len(), quads[1].dst), (2, Rect::new(0.0, 100.0, 40.0, 140.0)));
+            assert_eq!(quads[1].color, [0.15, 0.15, 0.15, 0.75]);
+        }
+        // Nothing over it before any of it, or once all of it, is gone.
+        for gone in [0.0, 1.0] {
+            assert_eq!((drawn(gone, true).len(), drawn(gone, false).len()), (1, 1));
+        }
     }
 
     #[test]

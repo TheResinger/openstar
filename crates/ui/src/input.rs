@@ -40,6 +40,18 @@ pub enum MouseButton {
     Button5 = 4,
 }
 
+/// What the mouse did to an ActionBarButton, for the script host to activate its shortcut with: the signals the
+/// client's Button state machine gives `FUN_1406c5860` (`spec/rules/action-bar-button.md` §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortcutSignal {
+    /// `0x21`: a press with the mouse inside, by the left button (any, with `ProcessRightClick`).
+    Pressed,
+    /// `0x22`: that button let go with the mouse still inside.
+    ReleasedInside,
+    /// `0x23`: that button let go with the mouse outside.
+    ReleasedOutside,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Enter,
@@ -64,11 +76,68 @@ impl WindowTree {
             let takes = |id, w: &crate::tree::Window| {
                 (!w.ignore_mouse || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
             };
-            if let Some(hit) = self.find_under(id, x, y, true, &takes) {
+            // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
+            // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
+            //
+            // PROVISIONAL: read off the drawing and the stock MiniMap form, whose buttons (`NewWindowDepth`) take
+            // the mouse under a plain window laid over the whole map after them. The client's walk
+            // (`FUN_1400d0f30`) goes down a window's list of children (`+0x230`), the child that last had the mouse
+            // (`+0x258`) first, and the first window inside that does not ignore the mouse has it; how that list
+            // is ordered is not read.
+            for (layer, parent_inside) in self.layers(id, x, y).into_iter().rev() {
+                if let Some(hit) = self.find_in_layer(layer, x, y, parent_inside, true, &takes) {
+                    return Some(hit);
+                }
+            }
+            if let Some(hit) = self.find_in_layer(id, x, y, true, true, &takes) {
                 return Some(hit);
             }
         }
         None
+    }
+
+    /// The shown `NewWindowDepth` windows inside `root`, in the order they are drawn, each with whether the mouse
+    /// is inside its parent's client rect (as [`Self::find_under`] passes it down).
+    fn layers(&self, root: WindowId, x: f32, y: f32) -> Vec<(WindowId, bool)> {
+        fn walk(t: &WindowTree, id: WindowId, at: (f32, f32), parent_inside: bool, out: &mut Vec<(WindowId, bool)>) {
+            let Some(w) = t.get(id).filter(|w| w.shown) else { return };
+            if w.new_window_depth && w.parent().is_some() {
+                out.push((id, parent_inside));
+            }
+            let inside = w.rect.contains(at.0, at.1) && (parent_inside || w.no_clip);
+            let in_client = inside && w.client.contains(at.0, at.1);
+            for &c in w.children() {
+                walk(t, c, at, in_client, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, root, (x, y), true, &mut out);
+        out
+    }
+
+    /// [`Self::find_under`] over one layer: `id` (`top`) and what is in it, but not the `NewWindowDepth` windows
+    /// inside, which are layers of their own.
+    fn find_in_layer<T>(
+        &self,
+        id: WindowId,
+        x: f32,
+        y: f32,
+        parent_inside: bool,
+        top: bool,
+        f: &dyn Fn(WindowId, &crate::tree::Window) -> Option<T>,
+    ) -> Option<T> {
+        let w = self.get(id)?;
+        if !w.shown || (!top && w.new_window_depth) {
+            return None;
+        }
+        let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
+        let in_client = inside && w.client.contains(x, y);
+        for &c in w.children().iter().rev() {
+            if let Some(hit) = self.find_in_layer(c, x, y, in_client, false, f) {
+                return Some(hit);
+            }
+        }
+        if inside { f(id, w) } else { None }
     }
 
     /// Roots ordered for hit testing: topmost stratum first, last-drawn first, without the tooltip forms
@@ -162,26 +231,47 @@ impl WindowTree {
         self.bag_drag();
     }
 
-    /// The window under the mouse, telling the old one and the new one when it changed.
+    /// The window under the mouse. When it changed, the old one and each of its ancestors the mouse is no longer
+    /// over get `MouseExit`, innermost first, then the new one and each of its ancestors the mouse was not over get
+    /// `MouseEnter`, outermost first.
+    ///
+    /// `FUN_1400d0f30`: a window the mouse comes inside gets `MouseEnter` (event 0x32) when the window that has
+    /// the mouse (`mgr+0xb50`) is itself or inside it, and one the mouse was inside gets `MouseExit` (0x33) when it
+    /// is no longer inside or the mouse went to a window that is not inside it. The stock MiniMap form shows its
+    /// buttons from its own `MouseEnter`, with the mouse always over one of its children.
+    ///
+    /// **PROVISIONAL**: `MouseEnter` has a third argument, whether the window itself has the mouse, which is not
+    /// sent. The client sends them as its walk leaves each window, children first; the order here is taken from that.
     pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
         let hit = self.hit_test(self.mouse.0, self.mouse.1);
         if hit != self.hover {
-            if let Some(old) = self.hover.filter(|o| self.contains(*o)) {
-                let args = self.xy_args(old);
-                self.push_event("MouseExit", old, args);
+            let old = self.with_ancestors(self.hover.filter(|o| self.contains(*o)));
+            let new = self.with_ancestors(hit);
+            for &id in old.iter().filter(|id| !new.contains(id)) {
+                let args = self.xy_args(id);
+                self.push_event("MouseExit", id, args);
             }
             self.hover = hit;
-            if let Some(new) = hit {
-                let args = self.xy_args(new);
-                self.push_event("MouseEnter", new, args);
+            for &id in new.iter().rev().filter(|id| !old.contains(id)) {
+                let args = self.xy_args(id);
+                self.push_event("MouseEnter", id, args);
             }
         }
         hit
     }
 
+    /// `id` and its ancestors, innermost first.
+    fn with_ancestors(&self, id: Option<WindowId>) -> Vec<WindowId> {
+        std::iter::successors(id, |i| self.get(*i).and_then(|w| w.parent())).collect()
+    }
+
     /// A mouse button went down or up at the current position. Returns true if
     /// a window took it (so the caller should not pass it to the 3D scene).
     pub fn mouse_button(&mut self, button: MouseButton, down: bool) -> bool {
+        // Each button keeps its own press (`button + 0x400`), so its release reaches it whatever else the mouse does.
+        if !down {
+            self.shortcut_release(button);
+        }
         if let Some(consumed) = self.drag_mouse_button(button, down) {
             return consumed;
         }
@@ -232,6 +322,7 @@ impl WindowTree {
                 self.bag_press(target, button);
                 self.matrix_press(target, button);
                 self.costume_press(target, button);
+                self.shortcut_press(target, button);
             }
             let (x, y) = self.local(target);
             self.push_event(
@@ -291,6 +382,75 @@ impl WindowTree {
             }
             true
         }
+    }
+
+    /// The wheel over a MiniMapWindow (vtable `+0x150`, `FUN_1406bfb80`): with the mouse in its client rect
+    /// (`FUN_140001d30`) a turn up takes 0.25 off the zoom level (`FUN_1406c0120`) and a turn down adds it
+    /// (`FUN_1406c0170`), held to -1..1, and the window's `MouseWheel` is not fired.
+    ///
+    /// **PROVISIONAL**: how the wheel reaches the window is not traced. The stock form gives the map `IgnoreMouse`
+    /// and lays a plain window over it, so it is taken to reach every shown minimap under the mouse whose form the
+    /// mouse is over. `FUN_1406bcfb0`, which then holds the zoom to what the tiles allow, is not built.
+    fn mini_map_wheel(&mut self, notches: f32) -> bool {
+        let Some(root) = self.with_ancestors(self.hover).last().copied() else { return false };
+        let (x, y) = self.mouse;
+        let maps: Vec<WindowId> = self
+            .descendants(root)
+            .into_iter()
+            .filter(|id| self.get(*id).is_some_and(|w| w.mini_map.is_some() && w.client.contains(x, y)))
+            .filter(|id| self.is_visible(*id))
+            .collect();
+        for &id in &maps {
+            if let Some(m) = self.get_mut(id).and_then(|w| w.mini_map.as_mut()) {
+                let step = if notches >= 1.0 { -0.25 } else { 0.25 };
+                m.zoom = (m.zoom + step).clamp(-1.0, 1.0);
+            }
+        }
+        !maps.is_empty()
+    }
+
+    /// The wheel over an enabled ZoneMapWindow (vtable `+0x150`, `FUN_14052e4a0`) is the host's to act on, as the
+    /// map's state is its own ([`Self::take_zone_map_wheels`]); the window's `MouseWheel` is not fired.
+    fn zone_map_wheel(&mut self, id: WindowId, notches: f32) -> bool {
+        if !self.get(id).is_some_and(|w| w.class == "ZoneMapWindow") || !self.enabled_in_tree(id) {
+            return false;
+        }
+        let (x, y) = self.local(id);
+        self.zone_map_wheels.push((id, notches, (x as i32, y as i32)));
+        true
+    }
+
+    /// The wheel's turns over zone maps since the last call: the window, the notches and the mouse in the window.
+    pub fn take_zone_map_wheels(&mut self) -> Vec<(WindowId, f32, (i32, i32))> {
+        std::mem::take(&mut self.zone_map_wheels)
+    }
+
+    /// The ActionBarButtons' presses and releases since the last call.
+    pub fn take_shortcut_signals(&mut self) -> Vec<(WindowId, ShortcutSignal)> {
+        std::mem::take(&mut self.shortcut_signals)
+    }
+
+    /// The Button's press (`FUN_140130ce0`) on an ActionBarButton, which sends signal `0x21`.
+    fn shortcut_press(&mut self, id: WindowId, button: MouseButton) {
+        let takes = self.get(id).filter(|w| w.class == "ActionBarButton").and_then(|w| w.button.as_ref());
+        if takes.is_some_and(|b| button == MouseButton::Left || b.process_right_click) {
+            self.shortcut_pressed.retain(|p| p.1 != button);
+            self.shortcut_pressed.push((id, button));
+            self.shortcut_signals.push((id, ShortcutSignal::Pressed));
+        }
+    }
+
+    /// The Button's release (`FUN_140130e00`): signal `0x22` with the mouse still inside, else `0x23`. A destroyed
+    /// button hears nothing.
+    fn shortcut_release(&mut self, button: MouseButton) {
+        let Some(at) = self.shortcut_pressed.iter().position(|p| p.1 == button) else { return };
+        let (id, _) = self.shortcut_pressed.remove(at);
+        if !self.contains(id) {
+            return;
+        }
+        let inside = self.hover.is_some_and(|h| h == id || self.is_ancestor(id, h));
+        let signal = if inside { ShortcutSignal::ReleasedInside } else { ShortcutSignal::ReleasedOutside };
+        self.shortcut_signals.push((id, signal));
     }
 
     /// A press on a slider (FUN_140175a00): a left press on a button steps the
@@ -533,7 +693,13 @@ impl WindowTree {
     /// Mouse wheel: scroll the nearest scrollable window under the mouse ([`crate::scroll`]). `modifiers` are the
     /// Shift (1), Ctrl (2) and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
     pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
+        if self.mini_map_wheel(notches) {
+            return true;
+        }
         if let Some(h) = self.hover {
+            if self.zone_map_wheel(h, notches) {
+                return true;
+            }
             if self.bag_wheel(h, notches, modifiers) {
                 return true;
             }
@@ -927,6 +1093,73 @@ mod tests {
     }
 
     #[test]
+    fn a_form_keeps_the_mouse_while_it_goes_between_its_children() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Name="A" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100"/>
+                <Control Name="B" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let hover = |tree: &mut WindowTree| -> Vec<(String, String)> {
+            names(tree).into_iter().filter(|(e, _)| e == "MouseEnter" || e == "MouseExit").collect()
+        };
+        let ev = |e: &str, w: &str| (e.to_owned(), w.to_owned());
+        tree.mouse_move(50.0, 50.0);
+        assert_eq!(hover(&mut tree), [ev("MouseEnter", "P"), ev("MouseEnter", "A")]);
+        tree.mouse_move(150.0, 50.0);
+        assert_eq!(hover(&mut tree), [ev("MouseExit", "A"), ev("MouseEnter", "B")]);
+        tree.mouse_move(500.0, 500.0);
+        assert_eq!(hover(&mut tree), [ev("MouseExit", "B"), ev("MouseExit", "P")]);
+    }
+
+    #[test]
+    fn a_new_window_depth_window_takes_the_mouse_under_a_later_sibling() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Name="Box" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100">
+                    <Control Name="Raised" NewWindowDepth="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="50" BAnchorOffset="50"/>
+                    <Control Name="Flat" LAnchorOffset="50" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="50"/>
+                </Control>
+                <Control Name="Cover" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let name = |tree: &WindowTree, x, y| tree.hit_test(x, y).map(|h| tree.get(h).unwrap().name.clone());
+        assert_eq!(name(&tree, 25.0, 25.0).as_deref(), Some("Raised"));
+        assert_eq!(name(&tree, 75.0, 25.0).as_deref(), Some("Cover"));
+        assert_eq!(name(&tree, 150.0, 75.0).as_deref(), Some("Cover"));
+    }
+
+    #[test]
+    fn the_wheel_over_a_zone_map_is_the_hosts() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Class="ZoneMapWindow" Name="Map" LAnchorOffset="10" TAnchorOffset="10" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        tree.mouse_move(50.0, 40.0);
+        names(&mut tree);
+        assert!(tree.mouse_wheel(-1.0, 0));
+        let wheels = tree.take_zone_map_wheels();
+        assert_eq!(wheels.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>(), [(-1.0, (40, 30))]);
+        assert!(names(&mut tree).is_empty(), "no MouseWheel event");
+    }
+
+    #[test]
     fn push_button_signals_through_ignore_mouse_overlay() {
         let (mut tree, _, _) = setup();
         click(&mut tree, 20.0, 20.0);
@@ -939,6 +1172,71 @@ mod tests {
         tree.mouse_move(300.0, 300.0);
         tree.mouse_button(MouseButton::Left, false);
         assert!(!names(&mut tree).iter().any(|(e, _)| e == "ButtonSignal"));
+    }
+
+    #[test]
+    fn an_action_bar_button_signals_its_press_and_release() {
+        use ShortcutSignal::{Pressed, ReleasedInside, ReleasedOutside};
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Bar" RAnchorOffset="300" BAnchorOffset="100">
+                <Control Class="ActionBarButton" Name="A" RAnchorOffset="50" BAnchorOffset="50">
+                    <Event Name="ButtonSignal" Function="OnA"/>
+                </Control>
+                <Control Class="ActionBarButton" Name="Right" ProcessRightClick="1" LAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="50"/>
+                <Control Class="Button" Name="Plain" LAnchorOffset="100" RAnchorOffset="150" BAnchorOffset="50"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let root = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let [a, right] = ["A", "Right"].map(|n| tree.find_child(root, n).unwrap());
+        // Press and let go inside: the press, then the release, and the button signals as any push button does.
+        tree.mouse_move(20.0, 20.0);
+        tree.mouse_button(MouseButton::Left, true);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed)]);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, ReleasedInside)]);
+        assert!(names(&mut tree).contains(&("ButtonSignal".into(), "A".into())));
+        // Let go outside, on nothing or on another button.
+        for x in [700.0, 70.0] {
+            tree.mouse_move(20.0, 20.0);
+            tree.mouse_button(MouseButton::Left, true);
+            tree.mouse_move(x, 20.0);
+            tree.mouse_button(MouseButton::Left, false);
+            assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedOutside)]);
+        }
+        // Out and back before letting go is inside.
+        tree.mouse_move(20.0, 20.0);
+        tree.mouse_button(MouseButton::Left, true);
+        tree.mouse_move(700.0, 20.0);
+        tree.mouse_move(30.0, 30.0);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedInside)]);
+        // Another mouse button in between does not lose the release.
+        tree.mouse_button(MouseButton::Left, true);
+        tree.mouse_button(MouseButton::Right, true);
+        tree.mouse_button(MouseButton::Right, false);
+        tree.mouse_button(MouseButton::Left, false);
+        assert_eq!(tree.take_shortcut_signals(), [(a, Pressed), (a, ReleasedInside)]);
+        // Only the left button, except with ProcessRightClick; a plain button has no shortcut to signal.
+        click_with(&mut tree, 20.0, 20.0, MouseButton::Right);
+        click_with(&mut tree, 120.0, 20.0, MouseButton::Left);
+        assert_eq!(tree.take_shortcut_signals(), []);
+        click_with(&mut tree, 70.0, 20.0, MouseButton::Right);
+        assert_eq!(tree.take_shortcut_signals(), [(right, Pressed), (right, ReleasedInside)]);
+        // A disabled button takes no press.
+        tree.get_mut(a).unwrap().enabled = false;
+        click_with(&mut tree, 20.0, 20.0, MouseButton::Left);
+        assert_eq!(tree.take_shortcut_signals(), []);
+    }
+
+    fn click_with(tree: &mut WindowTree, x: f32, y: f32, button: MouseButton) {
+        tree.mouse_move(x, y);
+        tree.mouse_button(button, true);
+        tree.mouse_button(button, false);
     }
 
     #[test]

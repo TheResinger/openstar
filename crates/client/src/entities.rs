@@ -777,21 +777,21 @@ impl Entities {
     }
 
     /// Register `unit` as a non-player unit of `creature_id` standing at `at` with facing `yaw`, by the message a
-    /// server would send, for a world with none; the display and outfit are the first its groups draw. False for a
-    /// creature with no display, or before the tables are read.
-    pub fn place_creature(&mut self, unit: u32, creature_id: u32, at: Vec3, yaw: f32) -> bool {
-        let look = self.tables.as_ref().and_then(|t| t.draw_creature(creature_id, 0));
-        let Some((display_id, outfit_id)) = look else { return false };
+    /// server would send, for a world with none; the display and outfit are the first its groups draw. The message, for
+    /// the addons' units; `None` for a creature with no display, or before the tables are read.
+    pub fn place_creature(&mut self, unit: u32, creature_id: u32, at: Vec3, yaw: f32) -> Option<RegisterWorldUnit> {
+        let (display_id, outfit_id) = self.tables.as_ref()?.draw_creature(creature_id, 0)?;
         let body = RegisterUnitCreature { creature_record_id: creature_id, ..Default::default() };
-        self.on_message(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+        let message = RegisterWorldUnit {
             unit_id: unit,
             kind_body_08: RegisterUnitKindBody::NonPlayer(body),
             entries_98: vec![set_position(at.to_array(), false), set_rotation([yaw, 0.0, 0.0], false)],
             field_118: display_id,
             field_11c: outfit_id as u16,
             ..Default::default()
-        }));
-        true
+        };
+        self.on_message(&AnyMessage::RegisterWorldUnit(message.clone()));
+        Some(message)
     }
 
     /// The unit whose model or gear a message changes, the player too.
@@ -860,6 +860,12 @@ impl Entities {
     /// Where every unit but the player is, with its creature (0 for a player).
     pub fn positions(&self) -> impl Iterator<Item = (u32, Vec3, u32)> + '_ {
         self.units.iter().filter_map(|(&unit, e)| Some((unit, e.position?, e.creature_id)))
+    }
+
+    /// Take `unit` for the player, wearing `gear`, in a world with no server to register it.
+    pub fn stand_in(&mut self, unit: u32, gear: impl IntoIterator<Item = Visual>) {
+        self.player = Some(unit);
+        self.player_look.visuals.extend(gear.into_iter().map(|v| (v.slot, v)));
     }
 
     /// The weapon class `unit` holds ([`costume::weapon_class`]), 0 for none.
@@ -1576,8 +1582,8 @@ mod tests {
     #[test]
     fn a_creature_placed_without_a_server_is_drawn_as_a_units() {
         let mut e = Entities::with_tables(tables());
-        assert!(!e.place_creature(8, 777, Vec3::ZERO, 0.0));
-        assert!(e.place_creature(8, 500, Vec3::new(1.0, 2.0, 3.0), 0.5));
+        assert!(e.place_creature(8, 777, Vec3::ZERO, 0.0).is_none());
+        assert!(e.place_creature(8, 500, Vec3::new(1.0, 2.0, 3.0), 0.5).is_some());
         let placed = e.placements();
         assert_eq!((placed.len(), placed[0].unit, placed[0].key.as_str()), (1, 8, "display:21312"));
         assert_eq!(placed[0].world.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));

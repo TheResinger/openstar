@@ -34,6 +34,7 @@ mod play;
 mod post;
 mod preview;
 mod renderer;
+mod ribbons;
 mod scene;
 mod server_picker; // TEMP(server-picker)
 mod sound;
@@ -316,12 +317,20 @@ impl App {
                     game.info.world_id.set(id as u32);
                     game.units.set_current_world(id as u32);
                     game.info.loaded.set(true);
-                    // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, for a script to use.
+                    // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, an Exile, for a script to use.
                     if std::env::var_os("OPENSTAR_WORLD_UNIT").is_some() {
-                        game.units.insert(play::OFFLINE_PLAYER, openstar_lua::UnitState::default());
+                        // `Faction2` 167.
+                        let exile = openstar_lua::UnitState { faction: 167, ..Default::default() };
+                        game.units.insert(play::OFFLINE_PLAYER, exile);
                         game.units.set_player(Some(play::OFFLINE_PLAYER));
                     }
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
+                        let gear = ch.gear.iter().map(|v| costume::Visual {
+                            slot: v.slot, display: v.display_id, color_set: v.colour_set_id, dye: v.dye_data,
+                        });
+                        if let Some(world) = &mut app.world {
+                            world.stand_in(gear);
+                        }
                         *game.info.character_name.borrow_mut() = ch.name.clone();
                     }
                     app.game = Some(game);
@@ -509,6 +518,11 @@ impl App {
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
                 game.units.set_player_yaw(session.yaw());
+                game.units.set_map_scene(openstar_lua::mini_map::MapScene {
+                    stem: Some(Arc::clone(&session.map_stem)),
+                    camera_yaw: session.camera().yaw(),
+                    tint: gfx.scene_mut().map_or([1.0; 3], |s| s.world_map_tint()),
+                });
                 game.tick(session.position(), session.player_zone());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
                 if let Some(window) = self.window.as_ref() {
@@ -623,6 +637,10 @@ impl App {
             };
             let view = view.as_ref().map(|v| v as &dyn openstar_lua::WorldView);
             let stage = self.world.as_ref().zip(scene.as_deref()).and_then(|(w, scene)| w.floater_view(scene, screen));
+            if let Some(game) = &self.game {
+                // The frame's mouse clicks on the action bar act at this time.
+                game.units.set_action_bar_time(self.world_input.now_ms());
+            }
             self.lua.frame(screen.0, screen.1, view, stage.as_ref().map(|s| s as &dyn FloaterStage));
             for request in self.lua.take_sounds() {
                 if let Some(sound) = &self.sound {

@@ -100,20 +100,46 @@ mod slot {
         [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL, BODY_FACIAL_HAIR];
 }
 
-/// A costume piece. Without an `anchor` it is a skinned model that rides the
+/// A costume piece. Without a `hold` it is a skinned model that rides the
 /// body skeleton, textured from the character-wide [`SkinAtlas`] (its own
 /// embedded textures are dev placeholders). With one it is a rigid object
-/// model (a weapon) held at that `ModelAttachment.tbl` point of the body and
-/// drawn with its own textures.
+/// model (a weapon) held at a point of the body and drawn with its own
+/// textures.
 pub struct Piece {
     pub slot: u16,
     /// Which of the slot's item models it is (the costume's item `+0x30` / `+0x38`): 0 the right hand's, 1 the
     /// left's (`FUN_1401e04a0`, `FUN_1401e6bf0`).
     pub side: u8,
     pub model: Model,
-    pub anchor: Option<u16>,
-    /// Where a weapon is while it is drawn; `anchor` then is where it hangs sheathed.
-    pub drawn: Option<u16>,
+    pub hold: Option<HoldPoints>,
+}
+
+/// The `ModelAttachment.tbl` points of the body an item model hangs from, sheathed and drawn (the costume's `+0xc50`
+/// to `+0xc5c` for a weapon); the same for one that is neither.
+///
+/// **PROVISIONAL**: 0 is taken as not shown. The client takes the model off its point and attaches it to the new one
+/// only when that is not 0 (`FUN_1401e7a30`), and where a model attached to nothing is drawn was not traced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HoldPoints {
+    pub sheathed: u16,
+    pub drawn: u16,
+}
+
+impl HoldPoints {
+    /// The same point whether the weapon is drawn or not.
+    fn always(point: u16) -> HoldPoints {
+        HoldPoints { sheathed: point, drawn: point }
+    }
+
+    /// Always the one it uses `sheathed` or not.
+    pub fn fixed(self, sheathed: bool) -> HoldPoints {
+        HoldPoints::always(self.at(sheathed))
+    }
+
+    /// The point used, 0 for not shown.
+    pub fn at(self, sheathed: bool) -> u16 {
+        if sheathed { self.sheathed } else { self.drawn }
+    }
 }
 
 /// The composited character skin, in the layout `ComponentRegionRect` defines for
@@ -217,7 +243,7 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         match load_model(fs, &path) {
             Some(model) => {
                 log::info!("costume slot {slot_id}: model {path}");
-                pieces.push(Piece { slot: slot_id, side: 0, model, anchor: None, drawn: None });
+                pieces.push(Piece { slot: slot_id, side: 0, model, hold: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
         }
@@ -257,10 +283,15 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
 /// The item models a creature model holds: the object models of `visuals` (a creature's costume, `FUN_1401e6bf0`,
 /// loads `objectModel` for an item in any slot). A display that names no race builds no skin of its own (costume
 /// `+0xb34` stays clear in `FUN_1401df8f0`), so its items' skinned models and atlas maps are not loaded: only their
-/// object models show.
+/// object models show. Nor does such a costume sheathe: `FUN_1401e09e0` sets the sheathed bits (`+0xc44`) only with
+/// `+0xb34`, so its weapon stays at the drawn point.
 pub fn held_pieces(fs: &FileSystem, visuals: &[Visual]) -> Vec<Piece> {
     let Some(itd) = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl") else { return Vec::new() };
-    visuals.iter().flat_map(|v| object_pieces(fs, &itd, v.slot, v.display)).collect()
+    let mut pieces: Vec<Piece> = visuals.iter().flat_map(|v| object_pieces(fs, &itd, v.slot, v.display)).collect();
+    for hold in pieces.iter_mut().filter_map(|p| p.hold.as_mut()) {
+        *hold = hold.fixed(false);
+    }
+    pieces
 }
 
 // --- weapons -----------------------------------------------------------------
@@ -300,19 +331,16 @@ fn object_pieces(fs: &FileSystem, itd: &Tbl, slot: u16, display: u32) -> Vec<Pie
     keys.extend((0..4).map(|i| uint(&format!("modelMeshId0{i}"))).filter(|&k| k != 0 && k < 0xca).map(|k| k as u16));
     apply_geoset_gating(&mut model, &keys, "weapon");
 
-    let item_type = uint("item2TypeId");
-    let class = weapon_class(item_type);
-    let (right, left) = match mount_attachment(slot, item_type) {
-        Some(point) => (point, point),
-        None => sheathed_attachments(class),
-    };
-    let drawn = |hand: u16| (slot == WEAPON_PRIMARY && class != CLAWS).then_some(hand);
-    log::info!("costume slot {slot}: object model {path} at attachments {right}/{left}");
+    let [right, left] = hold_points(slot, uint("item2TypeId"));
+    if [right, left] == [HoldPoints::always(0); 2] {
+        return Vec::new();
+    }
+    log::info!("costume slot {slot}: object model {path} at attachments {right:?} / {left:?}");
     let mut pieces = Vec::new();
     if get("objectModelL").is_some() {
-        pieces.push(Piece { slot, side: 1, model: model.clone(), anchor: Some(left), drawn: drawn(HAND_LF) });
+        pieces.push(Piece { slot, side: 1, model: model.clone(), hold: Some(left) });
     }
-    pieces.push(Piece { slot, side: 0, model, anchor: Some(right), drawn: drawn(HAND_RT) });
+    pieces.push(Piece { slot, side: 0, model, hold: Some(right) });
     pieces
 }
 
@@ -336,15 +364,6 @@ pub fn weapon_class(item2_type: u32) -> u32 {
     }
 }
 
-/// [`weapon_class`] of Claws, which stay on the hands (`CLAW_RT` / `CLAW_LF`).
-const CLAWS: u32 = 6;
-
-/// The `ModelAttachment.tbl` points the other drawn weapons are held at. **PROVISIONAL**: the client reads them from
-/// the costume (`+0xc58` / `+0xc5c`, `FUN_1401e6820`), and what fills those is not traced; these are the only points
-/// the models the Holo-Wardrobe shows a drawn weapon on have (`PRP_Store_WeaponCameraAttachments_000_*.m3`).
-const HAND_RT: u16 = 3;
-const HAND_LF: u16 = 2;
-
 /// The `ModelAttachment.tbl` point an item of `item2_type` hangs from in one of a mount's `ItemSlot`s, `Mount` (65)
 /// to `MountRight` (69), as `FUN_1401e6820` has it: a hoverboard's parts on its `BOARD`, a mount's on the point of
 /// their side and a scanbot's on `FX_MISC01`. `None` for the other slots. The client gives an item no point in a
@@ -361,21 +380,41 @@ fn mount_attachment(slot: u16, item2_type: u32) -> Option<u16> {
     }
 }
 
-/// The `ModelAttachment.tbl` points a sheathed weapon of `class` hangs from,
-/// right then left. The client reads them from the costume (`+0xc50` /
-/// `+0xc54`, chosen in `FUN_1401e6820` while the weapon is sheathed or a tool
-/// is in the hand), and what fills those is not traced: **PROVISIONAL**,
-/// picked by the attachment names. Claws are worn on the hands (`CLAW_RT` / `CLAW_LF`).
-fn sheathed_attachments(class: u32) -> (u16, u16) {
-    match class {
-        1 => (33, 32),  // SHEATH_SWORD_RT / LF
-        2 => (36, 36),  // BACK_SWORD
-        3 => (41, 41),  // BACK_STAFF
-        4 | 10 => (37, 37), // BACK_RIFLE
-        5 => (35, 34),  // SHEATH_PISTOL_RT / LF
-        6 => (204, 203), // CLAW_RT / LF
-        7 => (165, 164), // SHEATH_SHOCKPADDLE_RT / LF
-        _ => (4, 4),    // BACK
+/// The points the right and the left model of an item of `item2_type` hang from in `ItemSlot` `slot`
+/// (`FUN_1401e6820`). An item of no slot listed there has none.
+fn hold_points(slot: u16, item2_type: u32) -> [HoldPoints; 2] {
+    match slot {
+        WEAPON_PRIMARY => weapon_points(item2_type),
+        ARMOR_HEAD => [HoldPoints::always(15); 2], // HEAD
+        _ => [HoldPoints::always(mount_attachment(slot, item2_type).unwrap_or(0)); 2],
+    }
+}
+
+/// The points the right and the left model of a weapon of `item2_type` hang from (`FUN_1401e23c0`, jump tables
+/// `0x1401e26cc` and `0x1401e278c`). A left model sheathed in the same place as the right one gets none.
+fn weapon_points(item2_type: u32) -> [HoldPoints; 2] {
+    let sheathed = match item2_type {
+        0x2e => (4, 4),                                          // BACK
+        0x2c | 0x2f | 0x33 | 0x34 | 0x3a | 0x3b => (36, 36),     // BACK_SWORD
+        0x32 | 0x4e => (41, 41),                                 // BACK_STAFF
+        0x31 | 0x3c | 0xcc => (37, 37),                          // BACK_RIFLE
+        0x2d => (35, 34),                                        // SHEATH_PISTOL_RT / LF
+        0x4f => (165, 164),                                      // SHEATH_SHOCKPADDLE_RT / LF
+        _ => (0, 0),
+    };
+    let drawn = if item2_type == 0x15c { (204, 203) } else { (3, 2) }; // CLAW_RT / LF, HAND_RT / LF
+    let left = if sheath_group(sheathed.0) & sheath_group(sheathed.1) != 0 { 0 } else { sheathed.1 };
+    [HoldPoints { sheathed: sheathed.0, drawn: drawn.0 }, HoldPoints { sheathed: left, drawn: drawn.1 }]
+}
+
+/// Where on the body a sheathing point is, a bit for each place: the back 4, the left side 1, the right side 2; 0 for
+/// any other point.
+fn sheath_group(point: u16) -> u32 {
+    match point {
+        4 | 36 | 37 | 38 | 41 => 4,
+        5 | 32 | 34 | 164 => 1,
+        6 | 33 | 35 | 165 => 2,
+        _ => 0,
     }
 }
 
@@ -1294,6 +1333,35 @@ pub fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weapon_hangs_from_its_types_points() {
+        let points = |kind| weapon_points(kind).map(|p| (p.sheathed, p.drawn));
+        // A sword, a staff, a rifle, a heavy gun and a Psyblade: on the back, the left model (if any) not shown there.
+        assert_eq!(points(0x33), [(36, 3), (0, 2)]);
+        assert_eq!(points(0x4e), [(41, 3), (0, 2)]);
+        assert_eq!(points(0x31), [(37, 3), (0, 2)]);
+        assert_eq!(points(0xcc), [(37, 3), (0, 2)]);
+        assert_eq!(points(0x2e), [(4, 3), (0, 2)]);
+        // Pistols and resonators: one on each side.
+        assert_eq!(points(0x2d), [(35, 3), (34, 2)]);
+        assert_eq!(points(0x4f), [(165, 3), (164, 2)]);
+        // Claws show only drawn, the ones of type 0x15c at the claws' own points.
+        assert_eq!(points(0x15c), [(0, 204), (0, 203)]);
+        assert_eq!(points(0x30), [(0, 3), (0, 2)]);
+        // One-handed ones share the greatsword's point, two-handed L ones have either's.
+        assert_eq!([0x2f, 0x3b, 0x2c, 0x34, 0x32].map(|k| points(k)[0].0), [36, 36, 36, 36, 41]);
+    }
+
+    #[test]
+    fn an_item_hangs_from_its_slots_point() {
+        let at = |slot, kind| hold_points(slot, kind).map(|p| [p.at(true), p.at(false)]);
+        assert_eq!(at(20, 0x2d), [[35, 3], [34, 2]]);
+        assert_eq!(at(3, 1), [[15, 15]; 2]);
+        assert_eq!(at(66, 0x174), [[188, 188]; 2]);
+        // A mount's part of another slot, and a weapon in a slot of no weapon's.
+        assert_eq!([at(65, 0x174), at(43, 0x33)], [[[0, 0]; 2]; 2]);
+    }
 
     #[test]
     fn rewrites_head_path_with_race_sex_token() {

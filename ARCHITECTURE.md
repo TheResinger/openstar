@@ -393,7 +393,8 @@ Known gaps:
   mode matrix times `D · M⁻¹ · D` (row vectors; `FUN_1401afc20` is a 4×4
   inverse, `D` = `DAT_140dc0d60` maps v to 1 − v). `scene.rs`
   `TextureAnimator` rewrites the layer's rows of the material constants
-  every frame, on the bones' looped sequence.
+  every frame, on the bones' looped sequence. An effect model's run on each
+  play's own time instead (`spec/rules/spell-animation.md` §5.1).
   - The login planet's green runes (submesh 7, material 9, rigid to the
     root bone) scroll this way: animation 3 moves U from 0 to 20 over the
     666.6 s loop. The orange planet's layers use animations 0–2.

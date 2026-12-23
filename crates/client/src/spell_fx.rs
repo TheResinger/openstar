@@ -36,7 +36,7 @@ use openstar_vfs::FileSystem;
 
 use crate::cast_anim::EffectCommand;
 use crate::particles::{FxModel, FxSims, Layer, MeshPose, SpawnMesh, StateValue, Trail, TRAIL_CENTER, TRAIL_POINTS};
-use crate::scene::{EffectMeshDraw, EventDelay, ParticleDraw};
+use crate::scene::{EffectMeshDraw, EventDelay, FxDraw};
 
 /// `Default_Stand`, played when the table names no sequence (`FUN_14071c0b0`).
 pub(crate) const SEQ_STAND: u16 = 150;
@@ -485,7 +485,7 @@ impl SpellEffects {
 
     /// Advance every effect by `dt` seconds, with the units as `units` has them, and return their particles and
     /// meshes to draw.
-    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<ParticleDraw>, Vec<EffectMeshDraw>) {
+    pub fn tick(&mut self, dt: f32, units: &impl FxUnits) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         self.loader.poll();
         let dt_ms = (dt * 1000.0).max(0.0);
         let loader = &self.loader;

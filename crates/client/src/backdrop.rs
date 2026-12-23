@@ -202,6 +202,10 @@ pub struct CameraPose {
 }
 
 impl CameraPose {
+    /// The way the camera looks over the ground, in radians from north (-z) to the west, as a unit's facing is.
+    pub fn yaw(&self) -> f32 {
+        (-self.forward.x).atan2(-self.forward.z)
+    }
     pub fn view(&self) -> Mat4 {
         Mat4::look_at_rh(self.eye, self.eye + self.forward, self.up)
     }

@@ -56,6 +56,11 @@ impl Units {
         self
     }
 
+    /// `Creature2.factionId` of a creature, 0 without its row.
+    pub fn creature_faction(&self, creature: u32) -> u32 {
+        self.creature_factions.get(&creature).copied().unwrap_or(0)
+    }
+
     /// Sets the `Race.tbl` name text ids by `ID`; their texts belong in `ui_texts`.
     pub fn with_race_names(mut self, names: HashMap<u32, crate::player_info::ClassNames>) -> Units {
         self.race_names = names;
@@ -71,7 +76,7 @@ impl Units {
     /// from the record's `+0x15b` and `+0x15a`, which are not kept.
     fn creature_arg(&self, creature: u32) -> Arg {
         let Some(name) = self.creature_names.get(&creature) else { return Arg::default() };
-        let faction = self.creature_factions.get(&creature).copied().unwrap_or(0);
+        let faction = self.creature_faction(creature);
         Arg { faction, props: self.faction_props(faction), ..Arg::text(name) }
     }
 
@@ -258,6 +263,13 @@ fn map_regions(lua: &Lua, this: &Value) -> mlua::Result<Table> {
     Ok(out)
 }
 
+/// The text of the quest's objective or turn-in in slot `index`, for the minimap's indicators. **PROVISIONAL**: taken
+/// as `GetVisibleObjectiveData`'s; "" for one the player cannot see.
+pub(crate) fn objective_name(lua: &Lua, u: &Units, quest: u32, index: u32) -> String {
+    let visible = u.quest_visible_objectives(quest);
+    visible.iter().find(|o| o.index == index).map_or_else(String::new, |o| objective_text(lua, quest, o))
+}
+
 fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
     units(lua).and_then(|u| u.quest_inactive_state(quest))
 }
@@ -267,7 +279,7 @@ fn row(lua: &Lua, quest: u32) -> Option<QuestRow> {
 }
 
 /// The quest a Lua value holds, if it is a `Game.Quest`.
-fn quest_of(v: &Value) -> Option<u32> {
+pub(crate) fn quest_of(v: &Value) -> Option<u32> {
     v.as_userdata().and_then(|u| u.borrow::<LuaQuest>().ok()).map(|q| q.0)
 }
 

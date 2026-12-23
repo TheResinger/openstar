@@ -180,6 +180,8 @@ commands:
                         rolls go through `lua GameLib.RollOnLoot(<id>, true)` and `lua GameLib.PassOnLoot(<id>)`
   bar <slot>            press and release action bar slot 0..47's key, as the window's keys do
   innate                press and release the class innate ability's key (CastInnateAbility)
+  click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
+                        at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
@@ -929,6 +931,10 @@ impl Session {
                 self.units.innate_key(false, bar, now);
                 println!("pressed the innate ability's key");
             }
+            "click" => match ui {
+                Some(ui) => click(ui, &args),
+                None => println!("no in-game UI"),
+            },
             "cast" | "press" => {
                 let index = args.first().and_then(|a| a.parse::<u16>().ok());
                 let target = match args.get(1) {
@@ -1544,6 +1550,51 @@ fn parse_where(text: &str) -> Option<[f32; 3]> {
 }
 
 /// The in-game UI: a Lua state with the in-game addons and their window tree.
+/// The screen the `click` command lays the in-game UI out on.
+const CLICK_SCREEN: (f32, f32) = (1920.0, 1080.0);
+
+/// The `click` command: the left button down and up on the in-game UI, through the window tree as the window client's
+/// mouse goes, or with no argument the ActionBarButtons to click.
+fn click(ui: &IngameUi, args: &[&str]) {
+    let numbers: Vec<f32> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    if numbers.len() != args.len() || !matches!(numbers.len(), 0 | 2 | 4) {
+        println!("usage: click [<x> <y> [<x2> <y2>]]");
+        return;
+    }
+    {
+        let mut tree = ui.tree.borrow_mut();
+        tree.set_screen_size(CLICK_SCREEN.0, CLICK_SCREEN.1);
+        tree.layout(&ui.res.borrow());
+    }
+    if numbers.is_empty() {
+        let tree = ui.tree.borrow();
+        for id in tree.all_windows() {
+            let Some(w) = tree.get(id).filter(|w| w.class == "ActionBarButton" && tree.is_visible(id)) else {
+                continue;
+            };
+            let (x, y) = ((w.rect.left + w.rect.right) * 0.5, (w.rect.top + w.rect.bottom) * 0.5);
+            let top = match tree.hit_test(x, y) {
+                Some(hit) if hit == id => "clickable".to_owned(),
+                Some(hit) => format!("under {}", tree.get(hit).map_or("?", |w| w.name.as_str())),
+                None => "takes no mouse".to_owned(),
+            };
+            println!("{} {} {} at {x:.0} {y:.0}: {top}", w.name, w.content_type, w.content_id);
+        }
+        return;
+    }
+    let (x, y) = (numbers[0], numbers[1]);
+    let release = numbers.get(2).zip(numbers.get(3)).map_or((x, y), |(&x, &y)| (x, y));
+    for (at, down) in [((x, y), true), (release, false)] {
+        {
+            let mut tree = ui.tree.borrow_mut();
+            tree.mouse_move(at.0, at.1);
+            tree.mouse_button(openstar_lua::openstar_ui::MouseButton::Left, down);
+        }
+        ui.runtime.dispatch_ui_events();
+    }
+    println!("clicked at {x:.0} {y:.0}, let go at {:.0} {:.0}", release.0, release.1);
+}
+
 struct IngameUi {
     runtime: LuaRuntime,
     /// The Options screen, which outlives the in-game UI's reloads, and whether it asked for one.

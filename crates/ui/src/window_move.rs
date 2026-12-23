@@ -91,9 +91,32 @@ impl WindowTree {
         Some(Rect::new(l, t, l + HANDLE_SIZE, t + HANDLE_SIZE))
     }
 
+    /// A left press on `id`: it, or else the window it lies in, starts sizing or moving ([`Self::press_move_one`]).
+    ///
+    /// **PROVISIONAL**: that the press goes on to the parent is seen on the real client and not read in it: its
+    /// minimap moves from a Ctrl press anywhere on it and sizes from its resize art (2026-12-23), though a plain
+    /// window lies over the whole form. Here it goes up through plain windows that handle no mouse button.
+    pub(crate) fn press_move(&mut self, id: WindowId) -> bool {
+        let mut at = id;
+        loop {
+            if self.press_move_one(at) {
+                return true;
+            }
+            let Some(w) = self.get(at) else { return false };
+            let handles = w.events.iter().any(|(e, _)| e == "MouseButtonDown" || e == "MouseButtonUp");
+            if w.class != "Window" || handles {
+                return false;
+            }
+            match w.parent() {
+                Some(p) => at = p,
+                None => return false,
+            }
+        }
+    }
+
     /// A left press on `id`, which is enabled (`FUN_1400d2120`): starts sizing it from a handle, or moving it.
     /// Returns whether it did, in which case the press is not the window's `MouseButtonDown`.
-    pub(crate) fn press_move(&mut self, id: WindowId) -> bool {
+    fn press_move_one(&mut self, id: WindowId) -> bool {
         let Some(w) = self.get(id) else { return false };
         let (mx, my) = self.mouse;
         if w.sizable {
@@ -159,6 +182,16 @@ impl WindowTree {
                         d[lo + 2] += fix;
                     }
                 }
+            }
+        }
+        // `MaintainAspectRatio` (`+0x3a8`). **PROVISIONAL**: not read; when the width alone changes, the bottom edge
+        // is moved to change the height by as much, and the top edge when the height alone changes the width.
+        if w.attrs.get("MaintainAspectRatio").is_some_and(|v| v.trim() == "1") {
+            let (dw, dh) = (d[2] - d[0], d[3] - d[1]);
+            if (l != r) && !t && !b {
+                d[3] += dw;
+            } else if (t != b) && !l && !r {
+                d[2] += dh;
             }
         }
         for (o, d) in w.anchor_offsets.iter_mut().zip(d) {

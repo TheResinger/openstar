@@ -191,6 +191,17 @@ pub use crate::grid::{GridCell, GridColumn, GridData, GridRow};
 pub use crate::scroll::ScrollBar;
 pub use crate::slider::SliderData;
 
+/// What an ActionBarButton shows of its shortcut's cooldown (`FUN_1406c5a40`; `spec/rules/action-bar-button.md` §4a).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ShortcutCooldown {
+    /// The part of it that is gone (display `+0x84`). It is drawn only between 0 and 1.
+    pub gone: f32,
+    /// It is the global cooldown (display `+0x80`), drawn without a time.
+    pub global: bool,
+    /// The time left (display `+0x88`), as it is written over the icon.
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Window {
     /// Lua class (`Window`, `Button`, `EditBox`, `MLWindow`, `GridWindow`, ...).
@@ -288,6 +299,8 @@ pub struct Window {
     pub shortcut_hotkey: String,
     /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
     pub shortcut_unusable: bool,
+    /// The cooldown of an ActionBarButton's shortcut, drawn over its icon (`FUN_1406c5a40`).
+    pub shortcut_cooldown: ShortcutCooldown,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
@@ -311,6 +324,8 @@ pub struct Window {
     pub item_slot: Option<crate::item_slot::ItemSlotData>,
     /// What a `ZoneMapWindow` shows ([`crate::zone_map`]).
     pub zone_map: Option<crate::zone_map::ZoneMapData>,
+    /// What a `MiniMapWindow` shows ([`crate::mini_map`]).
+    pub mini_map: Option<Box<crate::mini_map::MiniMapData>>,
     /// A `MatrixWindow`'s graph ([`crate::matrix`]).
     pub matrix: Option<Box<crate::matrix::MatrixData>>,
     /// A `CostumeWindow`'s model ([`crate::costume`]).
@@ -417,6 +432,7 @@ impl Window {
             shortcut_icon: String::new(),
             shortcut_hotkey: String::new(),
             shortcut_unusable: false,
+            shortcut_cooldown: ShortcutCooldown::default(),
             ability_id: 0,
             edit: None,
             tabs: None,
@@ -429,6 +445,7 @@ impl Window {
             bag: None,
             item_slot: None,
             zone_map: None,
+            mini_map: None,
             matrix: None,
             costume: None,
             slider: None,
@@ -607,6 +624,13 @@ pub struct WindowTree {
     /// The button held on a bag's cell or an item slot, and what the mouse did to their items ([`crate::bag`]).
     pub(crate) bag_pressed: Option<crate::bag::BagPress>,
     pub(crate) bag_actions: Vec<crate::bag::BagAction>,
+    /// The ActionBarButtons held down, each with its mouse button, and what the mouse did to them since the script
+    /// host last asked ([`crate::input::ShortcutSignal`]).
+    pub(crate) shortcut_pressed: Vec<(WindowId, crate::input::MouseButton)>,
+    pub(crate) shortcut_signals: Vec<(WindowId, crate::input::ShortcutSignal)>,
+    /// The wheel's turns over zone maps since the host last asked: the window, the notches and the mouse in the
+    /// window ([`WindowTree::take_zone_map_wheels`]).
+    pub(crate) zone_map_wheels: Vec<(WindowId, f32, (i32, i32))>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
@@ -681,6 +705,9 @@ impl WindowTree {
             drag_query_sent: false,
             bag_pressed: None,
             bag_actions: Vec::new(),
+            shortcut_pressed: Vec::new(),
+            shortcut_signals: Vec::new(),
+            zone_map_wheels: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,
@@ -1832,7 +1859,8 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     match class {
         // PROVISIONAL: the `ActionConfirmButton` is taken as a push button (its forms give it `Base` and
         // `ButtonType` like one); its click runs its action (`openstar-lua`'s `confirm`).
-        "Button" | "ActionConfirmButton" => {
+        // The ActionBarButton's class is the Button's subclass (its vtable `0x140b70780` starts with the Button's).
+        "Button" | "ActionConfirmButton" | "ActionBarButton" => {
             let tc = |k: &str| color(k);
             w.button = Some(ButtonData {
                 base: button_base(node, &w.template, res),
@@ -1883,6 +1911,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         "BagWindow" => w.bag = Some(crate::bag::BagData::from_node(node, |v| res.colors.resolve(v))),
         "ItemSlotWindow" => w.item_slot = Some(crate::item_slot::ItemSlotData::from_node(node)),
         "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
+        "MiniMapWindow" => w.mini_map = Some(Box::new(crate::mini_map::MiniMapData::from_attrs(|k| a(k)))),
         "MatrixWindow" => w.matrix = Some(Box::default()),
         "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
@@ -2025,6 +2054,15 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     for p in &node.pixies {
         let pa = |k: &str| p.get(k).map(String::as_str);
         let pn = |k: &str| pa(k).and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or(0.0);
+        // A pixie with a `ResizeHandle` stands for that sizing handle, as a template's adornment does: an entry of
+        // the window's handles (`+0x138`) is an adornment or, without one, a second object (`FUN_1400df5a0`), which
+        // the stock MiniMap form shows to be a pixie (its `ResizeHandle="7"` pixie lies under its resize art).
+        // **PROVISIONAL**: where the form's pixies fill it is not read.
+        if let Some(i) = pa("ResizeHandle").and_then(|v| v.trim().parse::<usize>().ok()).filter(|&i| i <= 7) {
+            let edge = |e: &str, k: &str| pn(&format!("{e}Anchor{k}"));
+            w.sizing_rects[i] =
+                Some((["L", "T", "R", "B"].map(|e| edge(e, "Point")), ["L", "T", "R", "B"].map(|e| edge(e, "Offset"))));
+        }
         let text_id = pa("TextId").unwrap_or("");
         let pixie = Pixie {
             id: 0,

@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **61** | |
+| Game rule specs (`spec/rules/`) | **64** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -67,7 +67,9 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/threat-and-aggro.md`](rules/threat-and-aggro.md) | Threat, Aggro, Leash/Evade & In-Combat Client Rules | `derived` | 386 | 50 | CCStateAdditionalData.tbl, CCStates.tbl, Creature2.tbl ... | `0x00B1`, `0x0151`, `0x0174`, `0x0183`, `0x0185`, `0x01A2` ... |
 | [`rules/tradeskills.md`](rules/tradeskills.md) | Tradeskills, Crafting Flows (Coordinate Grid, Additives, Circuit Overcharge), Gathering & Tier Progression (Tiers 1–2, Level <= 20) | `derived` | 651 | 104 | Tradeskill.tbl, TradeskillTier.tbl, TradeskillSchematic2.tbl ... | `0x00AE`, `0x00AF`, `0x00E3`, `0x0111`, `0x012A`, `0x0184` ... |
 | [`rules/ui-lifecycle.md`](rules/ui-lifecycle.md) | UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) Action-Bar Button | `derived` | 371 | 75 | Class.tbl, GameFormula.tbl, Prerequisite.tbl ... | `0x0061`, `0x00AD`, `0x00F2`, `0x0111`, `0x016F`, `0x0176` ... |
-| [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 131 | 8 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
+| [`rules/action-bar-button.md`](rules/action-bar-button.md) | The ActionBarButton's Paint (icon, key and count) | `derived` | 302 | 29 | InputAction.tbl, Prerequisite.tbl, PrerequisiteType.tbl ... |  |
+| [`rules/ability-queue.md`](rules/ability-queue.md) | The Ability Queue (casting before a cast or a cooldown has ended) | `partial` | 159 | 18 | Spell4.tbl, Spell4CastResult.tbl | `0x0097`, `0x009A`, `0x009B`, `0x017E`, `0x04DB`, `0x07FC` ... |
+| [`rules/global-cooldown.md`](rules/global-cooldown.md) | The Global Cooldown (started, changed and dropped by the client) | `derived` | 117 | 15 | Spell4.tbl, Spell4Effects.tbl, SpellCoolDown.tbl ... | `0x0097`, `0x009A`, `0x009B`, `0x009D`, `0x04DB`, `0x07FC` ... |
 | [`rules/bag-window.md`](rules/bag-window.md) | The Bag Window (slots, sorting, clicks, drags and item use) | `derived` | 208 | 37 |  | `0x00B6`, `0x0111`, `0x012A`, `0x0149`, `0x015E`, `0x017D` ... |
 | [`rules/item-slot-window.md`](rules/item-slot-window.md) | The Item Slot Window (one equipped slot) | `derived` | 138 | 24 |  | `0x0182` |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
@@ -81,7 +83,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/camera.md`](rules/camera.md) | The Player's Camera in the World | `derived` | 131 | 14 |  |  |
 | [`rules/generic-unlocks.md`](rules/generic-unlocks.md) | Generic Unlocks | `derived` | 111 | 19 | GenericUnlockEntry.tbl, GenericUnlockSet.tbl, Item2.tbl | `0x0400`, `0x0981`, `0x0982`, `0x0983`, `0x0984`, `0x0985` |
 | [`rules/interaction.md`](rules/interaction.md) | Interacting with units: the activation table, the interact target and what an activation sends | `derived` | 256 | 40 |  | `0x0097`, `0x0098`, `0x00B3`, `0x00E4`, `0x0103`, `0x014F` ... |
-| [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons (file layout) | `partial` | 602 | 69 |  |  |
+| [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons | `partial` | 1061 | 83 |  |  |
 | [`rules/prerequisites.md`](rules/prerequisites.md) | The Prerequisite Checker and the Level-Up Unlocks That Ask It | `partial` | 108 | 21 | Prerequisite.tbl, PrerequisiteType.tbl, LevelUpUnlock.tbl ... |  |
 | [`rules/store-ui.md`](rules/store-ui.md) | The In-Game Store's UI Environment | `partial` | 108 | 19 |  | `0x0966`, `0x0967`, `0x0988` |
 | [`rules/ui-events.md`](rules/ui-events.md) | Apollo events the client fires for units, items, money, death and loot | `derived` | 156 | 46 |  | `0x0061`, `0x00AD`, `0x00B2`, `0x00BA`, `0x00BC`, `0x00BD` ... |

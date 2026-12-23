@@ -331,7 +331,7 @@ S2C [0x089A-UnitCombatState.md](../protocol/0x089A-UnitCombatState.md) (`{ u32 u
 ### 6.1 3D World Animations, Barks & Overhead Icons `[code][table]`
 
 1. **Weapon Unsheathing / Sheathing & Ready Idle (`FUN_14045c500`, `FUN_140482370`, `FUN_14046e720`):**
-   - Entering combat (`0 -> 1`) clears sheath bit `0x02` in `unit + 0x142c` and plays unsheathe `ModelSequence` **`6709` / `6710`** (`0x1a35 + 1` via `FUN_1404705d0`); leaving combat (`1 -> 0`) sets `0x02` and plays sheathe **`6708`** (`0x1a34` via `FUN_140470540`) `[code][table]`.
+   - Entering combat (`0 -> 1`) clears sheath bit `0x02` in `unit + 0x142c` and moves the weapon to the hands after 150 ms, with no unsheathe sequence (`0x14045ce2b`; [spell-animation.md](spell-animation.md) §4.2); leaving combat (`1 -> 0`) sets `0x02` and plays sheathe **`6708`** (`0x1a34` via `FUN_140470540`) `[code][table]`.
    - `FUN_140482370` returns `1` (weapons drawn) whenever `unit + 0x2ac != 0`, and `FUN_14046e720` switches Stand posture (`0`) base idle from `ModelSequence 150` (`Default_Stand`) to **`151` (`Default_Ready`)**, remapping animations through `ModelSequenceByWeapon.tbl` (`FUN_1401db470`) `[code][table]`.
 2. **Stand-Up / Emote Cancellation (`0x1403ed716`, `FUN_1403a2550`, `FUN_14046cdc0`):**
    - If the controlled unit enters combat while in a persistent emote/sit (`*(ctrl + 0x1cc) != 0`), `FUN_1403a2550` cancels it locally and sends C2S [0x037E-Emote.md](../protocol/0x037E-Emote.md) `{ emote_id = 0 }`; `FUN_14046cdc0` (`0x14046cff6`) terminates active emote visuals (`unit + 0x1d8`) `[code]`.

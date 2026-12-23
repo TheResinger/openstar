@@ -13,7 +13,8 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
   `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses the fake characters (`20:8133`: a two-handed sword, to
-  capture the effects held on a weapon).
+  capture the effects held on a weapon; `20:1352` a Psyblade, `20:1057` pistols, `20:1063` claws, `20:2192` resonators,
+  `20:21` a rifle, `20:1946` a heavy gun).
   `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
   client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
@@ -33,8 +34,8 @@ The renderer can be checked without anyone looking at the screen:
   that character and prints the decoded `ServerChangeWorld`, its World.tbl row
   and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
   that spawn report offline for any position.
-  `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at
-  the origin through its first sequence and prints their live counts and boxes.
+  `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters and ribbons at
+  the origin through its first sequence and prints the live counts and boxes, and the ribbons' two ends.
 - `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md`; it needs the game data.
 - Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
@@ -65,29 +66,36 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
+  `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
+  only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
+  showing, where each is and whether the mouse reaches it.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
   character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]`
-  casts that spell on the player over and over (its animations, effect models, missiles and telegraphs only); with
+  casts that spell on the player over and over, 6 s apart (its animations, effect models, missiles and telegraphs only); with
   `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
-  `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and mesh at the player over and over
+  `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects, ribbons and mesh at the player over and over
   (`height` metres above its feet, 1.5 by default), to capture them.
   `OPENSTAR_WORLD_CREATURE=<Creature2 id> [<distance>]` stands that creature that many metres (6 by default) before
   the player, facing it, registered by the message a server would send, so it takes a unit's whole path (display, mesh
-  keys, textures, stand). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
+  keys, textures, stand) and the addons know it too (nameplate, minimap marker; with `OPENSTAR_WORLD_UNIT=1` it has a
+  disposition). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
   that the player does not hide it, and pick a level spot: `OPENSTAR_WORLD="426 4126 -721 -5408 4.71"` with
   `OPENSTAR_HIDE_WEATHER=1`.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0
   stun, 1 sleep, 8 knockdown), or those that spell effect shows instead (`crates/client/src/cast_anim.rs`).
-  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (no
-  name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
+  `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn
+  (but a Psyblade) and they stand ready. Without it they stand sheathed and `OPENSTAR_WORLD_CAST` draws the weapon for
+  the cast and 2 s after it (`crates/client/src/scene/sheath.rs`).
+  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (an
+  Exile with no name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
   floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.

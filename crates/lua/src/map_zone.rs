@@ -511,6 +511,17 @@ impl Units {
         false
     }
 
+    /// The zone at the top of `zone`'s `WorldZone.tbl` parent chain.
+    pub(crate) fn top_zone(&self, mut zone: u32) -> u32 {
+        for _ in 0..MAX_ZONE_DEPTH {
+            match self.world_zones.get(&zone) {
+                Some(r) if r.parent != 0 => zone = r.parent,
+                _ => break,
+            }
+        }
+        zone
+    }
+
     /// The map zone the player is in (`GetCurrentZoneMap`'s search) in `world`, with an optional hint.
     pub fn current_map_zone(&self, world: u32, hint: Option<u32>) -> Option<&MapZoneRow> {
         let [x, _, z] = self.player_position.get();

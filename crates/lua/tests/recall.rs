@@ -55,12 +55,13 @@ fn bind_point_from_server() {
 
 #[test]
 fn stuck_cooldowns_of_the_recall_spells() {
-    use openstar_lua::openstar_rules::{FormulaRow, Formulas};
+    use openstar_lua::openstar_rules::{FormulaRow, Formulas, SpellCast, SpellCasts};
     use openstar_lua::openstar_wire::{AnyMessage, SpellCooldown};
     use openstar_lua::{UnitState, Units};
     // RecallBind's spell comes from its formula row (500); the others fall back to their fixed spells.
     let row = FormulaRow { ints: [500, 0, 0, 0, 0], ..Default::default() };
-    let units = Rc::new(Units::new(Formulas::from_rows([(0x3cb, row)])));
+    let spells = SpellCasts::from_spells([500, 0xcd61].map(|id| (id, SpellCast::default())));
+    let units = Rc::new(Units::new(Formulas::from_rows([(0x3cb, row)])).with_spells(spells));
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();

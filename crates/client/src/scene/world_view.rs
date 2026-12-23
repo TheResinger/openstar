@@ -219,6 +219,8 @@ pub struct UnitDraw {
     pub death: Vec<u16>,
     /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
     pub held: Option<String>,
+    /// What decides whether its weapon is drawn.
+    pub weapon: WeaponUse,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
 }
@@ -267,7 +269,7 @@ struct HeldSet {
     attachments: Vec<Attachment>,
     /// Their attachment points by `ItemSlot`, side and `ModelAttachment` id: the creature's bone that holds the item
     /// and the point's offset from it ([`held_points`]).
-    points: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    points: HashMap<(u16, u8, u16), Hold>,
     /// Their points' render states, keyed as [`HeldSet::points`] are ([`HeldState`]).
     states: HashMap<(u16, u8, u16), HeldState>,
     /// The pool their sets come from, freed with them.
@@ -311,6 +313,8 @@ struct UnitPose {
     /// The scene time, ms, the unit took the item models it holds (its held set, or its figure's items), from which
     /// they play their sequence ([`HeldState::state`]): each unit's own, though the models are shared.
     held_since_ms: f32,
+    /// What decides whether its weapon is drawn, as last told.
+    weapon: WeaponUse,
 }
 
 /// When `e`'s event falls in its unit's animation, ms (see [`Scene::event_delay_ms`]).
@@ -365,6 +369,7 @@ fn new_pose(
         skin: Vec::new(),
         held: None,
         held_since_ms: 0.0,
+        weapon: WeaponUse::default(),
     };
     let copy = |count: usize| -> Result<SkinCopy> {
         let (buffer, set, stride) = make_skin_set(device, allocator, pool, layout, &vec![Mat4::IDENTITY; count])?;
@@ -428,7 +433,7 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map, self.texture_sampler,
+            tables.as_ref(), &self.env_map, self.texture_samplers,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -493,6 +498,10 @@ impl Scene {
     /// Back to the PreGame backdrops, freeing the world. The GPU must be idle.
     pub fn leave_world(&mut self) {
         let Some(mut w) = self.world.take() else { return };
+        // The shown character is another unit in the next world.
+        if let Some(anim) = self.character.as_mut().and_then(|c| c.animator.as_mut()) {
+            anim.actions = Default::default();
+        }
         self.telegraphs = None;
         self.outline = None;
         let (device, allocator) = (&self.device, &self.allocator);
@@ -550,6 +559,11 @@ impl Scene {
         self.world.as_ref().and_then(|w| w.sky_id)
     }
 
+    /// What the world's sky multiplies the minimap's tiles by ([`minimap_tint`]); white without a world.
+    pub fn world_map_tint(&self) -> [f32; 3] {
+        self.world.as_ref().map_or([1.0; 3], |w| minimap_tint(&w.light))
+    }
+
     pub fn set_world_camera(&mut self, camera: CameraPose) {
         if let Some(w) = &mut self.world {
             w.camera = camera;
@@ -567,6 +581,15 @@ impl Scene {
                 Quat::from_rotation_y(yaw + std::f32::consts::PI),
                 position,
             ));
+        }
+    }
+
+    /// What decides whether the shown character's weapon is drawn, as it is this frame.
+    pub fn set_world_player_weapon(&mut self, weapon: &WeaponUse) {
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let Some(bones) = self.world.as_ref().and_then(|w| w.bones.as_ref()) else { return };
+        if let Some(anim) = self.character.as_mut().and_then(|c| c.animator.as_mut()) {
+            anim.tell_weapon(weapon, now_ms, bones);
         }
     }
 
@@ -609,12 +632,15 @@ impl Scene {
             // A creature's pose holds the pieces of its held set once that is uploaded; a new set keeps what the unit
             // was playing.
             let held = u.held.clone().filter(|k| w.held.contains_key(k));
-            let mut carried = None;
+            let (mut carried, mut refigured) = (None, None);
             let creature = w.creatures.contains_key(&u.key);
             if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key || (creature && p.held != held)) {
                 let old = w.poses.remove(&u.unit).expect("checked");
                 if old.key == u.key {
                     carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
+                } else {
+                    // In other gear, its weapon stays drawn or sheathed.
+                    refigured = Some(old.state.actions.refigured(now_ms));
                 }
                 w.retired.push((FRAMES_IN_FLIGHT + 1, old));
             }
@@ -649,6 +675,9 @@ impl Scene {
                     Ok(mut pose) => {
                         // A new pose takes its items now: a new unit, a new figure or a new held set.
                         pose.held_since_ms = now_ms;
+                        if let Some(actions) = refigured {
+                            pose.state.actions = actions;
+                        }
                         w.poses.insert(u.unit, pose);
                     }
                     Err(e) => {
@@ -662,6 +691,7 @@ impl Scene {
                 pose.sequences.clone_from(&u.sequences);
                 pose.state.legs_class = Some(u.legs_class);
                 pose.blend_ms = u.blend_ms;
+                pose.weapon = u.weapon;
                 pose.death.clone_from(&u.death);
                 if !u.one_shot.is_empty() {
                     pose.one_shot = Some((u.one_shot.clone(), u.replay));
@@ -699,17 +729,17 @@ impl Scene {
         let w = self.world.as_ref()?;
         if Some(unit) == player {
             let anim = self.character.as_ref()?.animator.as_ref()?;
-            return Some(w.player? * anim.point(&self.character_skin, id, item)?);
+            return Some(w.player? * anim.point(&self.character_skin, id, item, anim.actions.weapon.sheathed())?);
         }
         let pose = w.poses.get(&unit)?;
         let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
         if figure.is_none() && item.0 != 0 {
             // A creature's held item.
-            let &(bone, offset) = w.held.get(pose.held.as_ref()?)?.points.get(&(item.0, item.1, id))?;
+            let (bone, offset) = w.held.get(pose.held.as_ref()?)?.points.get(&(item.0, item.1, id))?.at([false; 2])?;
             return Some(pose.world * *pose.skin.get(bone)? * offset);
         }
         let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
-        Some(pose.world * anim.point(&pose.skin, id, item)?)
+        Some(pose.world * anim.point(&pose.skin, id, item, pose.state.actions.weapon.sheathed())?)
     }
 
     /// Where attachment point `id` of `unit` is, as [`unit_attachment`](Self::unit_attachment) says, but turned with
@@ -725,7 +755,7 @@ impl Scene {
         };
         match anim.billboards.get(&id) {
             Some(b) => b.point(skin, world, eye, up),
-            None => Some((world * anim.point(skin, id, (0, 0))?).w_axis.truncate()),
+            None => Some((world * anim.point(skin, id, (0, 0), [true; 2])?).w_axis.truncate()),
         }
     }
 
@@ -741,9 +771,9 @@ impl Scene {
     ) -> Option<crate::particles::StateValue> {
         let w = self.world.as_ref()?;
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        let (anim, layers, since_ms) = if Some(unit) == player {
+        let (anim, layers, since_ms, sheathed) = if Some(unit) == player {
             let anim = self.character.as_ref()?.animator.as_ref()?;
-            (anim, &anim.layers, None)
+            (anim, &anim.layers, None, anim.actions.weapon.sheathed())
         } else {
             let pose = w.poses.get(&unit)?;
             let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
@@ -751,15 +781,16 @@ impl Scene {
                 // A creature's held item.
                 let anim = w.creatures.get(&pose.key)?;
                 let held = w.held.get(pose.held.as_ref()?)?.states.get(&(item.0, item.1, id))?;
-                let root = anim.point_state(&pose.state.layers, held.anchor, now_ms);
+                let root = anim.point_state(&pose.state.layers, held.points.drawn, now_ms);
                 let root = root.unwrap_or(crate::particles::StateValue::DEFAULT);
                 return held.state(root, now_ms, Some(pose.held_since_ms));
             }
-            (figure.or_else(|| w.creatures.get(&pose.key))?, &pose.state.layers, Some(pose.held_since_ms))
+            let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+            (anim, &pose.state.layers, Some(pose.held_since_ms), pose.state.actions.weapon.sheathed())
         };
         match item.0 {
             0 => anim.point_state(layers, id, now_ms),
-            _ => anim.held_point_state(layers, item, id, now_ms, since_ms),
+            _ => anim.held_point_state(layers, item, id, now_ms, since_ms, sheathed),
         }
     }
 
@@ -1111,19 +1142,21 @@ impl Scene {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
         for piece in pieces {
-            let Some(id) = piece.anchor else { continue };
-            let Some(&anchor) = anim.points.get(&id) else {
-                log::debug!("world: held items {key} (slot {}): {model} has no attachment {id}", piece.slot);
+            let Some(points) = piece.hold else { continue };
+            let Some(hold) = Hold::of(piece.side, points, |id| anim.points.get(&id).copied()) else {
+                log::debug!("world: held items {key} (slot {}): {model} has none of {points:?}", piece.slot);
                 continue;
             };
+            // Such a costume does not sheathe: both its points are the drawn one (`costume::held_pieces`).
+            let Some(anchor) = hold.at([false; 2]) else { continue };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &body_skin0);
             match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
                 Ok(mesh) => {
-                    held_points(&mut set.points, (piece.slot, piece.side), &piece.model, anchor);
-                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, id, now_ms);
+                    held_points(&mut set.points, piece.slot, &piece.model, &hold);
+                    held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
                     let driver = vec![None; bones];
-                    set.attachments.push(Attachment { mesh, slot: piece.slot, driver, anchor: Some(anchor) });
+                    set.attachments.push(Attachment { mesh, slot: piece.slot, driver, hold: Some(hold) });
                 }
                 Err(e) => log::warn!("world: held items {key} (slot {}): {e}", piece.slot),
             }
@@ -1287,7 +1320,8 @@ impl WorldView {
         // The player's character, culled as on the stage (`Scene::frame`).
         if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
             items.push((&c.mesh, at, vk::CullModeFlags::BACK, None));
-            for att in &c.attachments {
+            let sheathed = c.sheathed();
+            for att in c.attachments.iter().filter(|a| a.shown(sheathed)) {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
                 items.push((&att.mesh, at, cull, None));
             }
@@ -1368,7 +1402,8 @@ impl WorldView {
             let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
             items.push((&c.mesh, world, vk::CullModeFlags::BACK, body));
-            for (i, att) in c.attachments.iter().enumerate() {
+            let sheathed = pose.map_or([true; 2], |p| p.state.actions.weapon.sheathed());
+            for (i, att) in c.attachments.iter().enumerate().filter(|(_, a)| a.shown(sheathed)) {
                 let cull = if att.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
                 let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
                 items.push((&att.mesh, world, cull, skin));
@@ -1398,21 +1433,27 @@ impl WorldView {
             let submeshes = effect_items
                 .into_iter()
                 .map(|(item, states, skins)| {
-                    // A block past the buffer's room is left out (0: no added colour, no rim, no skin).
-                    let mut push = |block| {
-                        if worlds.len() >= capacity {
+                    // Blocks past the buffer's room are left out (0: no added colour, no rim, no skin, and the
+                    // texture stands still). One more than the first's index otherwise.
+                    let mut push = |blocks: &[Mat4]| {
+                        if worlds.len() + blocks.len() > capacity {
                             return 0;
                         }
-                        worlds.push(block);
-                        worlds.len() as u32
+                        let first = worlds.len() as u32 + 1;
+                        worlds.extend(blocks);
+                        first
                     };
                     let draws = states.iter().map(|s| {
                         let s = s.as_ref()?;
-                        let state = push(effect_state_block(s));
+                        let block = effect_state_block(s);
+                        let state = match s.uv.as_ref().map(uv_blocks) {
+                            Some([a, b]) => push(&[block, a, b]),
+                            None => push(&[block]),
+                        };
                         Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && super::fades(s) })
                     });
                     let submeshes = draws.collect();
-                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(skin_block(s))).collect() }
+                    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
                 })
                 .collect();
             let offset = lighting.write(&self.light, &worlds, &added, slot);
@@ -1671,6 +1712,9 @@ impl PoseGroup<'_> {
                 held.map_or(&[][..], |h| h.attachments.as_slice())
             });
             anim.swap_state(&mut pose.state);
+            if let Some(bones) = ctx.bones {
+                anim.tell_weapon(&pose.weapon, elapsed_ms, bones);
+            }
             let dead = !pose.death.is_empty();
             match pose.one_shot.take() {
                 // A unit first drawn dead lies there; one that dies plays it.
@@ -1698,6 +1742,7 @@ impl PoseGroup<'_> {
             }
             let mut body_skin = anim.pose(elapsed_ms);
             anim.swap_state(&mut pose.state);
+            let sheathed = pose.state.actions.weapon.sheathed();
             if anim.full_matrices {
                 billboard_bones(&mut body_skin, &anim.bones, pose.world, ctx.eye, ctx.up);
             }
@@ -1706,7 +1751,7 @@ impl PoseGroup<'_> {
             }
             for (att, piece) in attachments.iter().zip(&mut pose.pieces) {
                 if let Some(piece) = piece {
-                    write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
+                    write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin, sheathed));
                 }
             }
             pose.skin = body_skin;
@@ -1854,5 +1899,41 @@ impl Scene {
             dome: false,
             terrain: true,
         })
+    }
+}
+
+/// The colour the client multiplies the minimap's tiles by (`FUN_1406be680`, `spec/rules/minimap-window.md` §4): the
+/// square root of the sky's light on what faces straight up, or of a grey when that is next to none.
+/// **PROVISIONAL**: the vector the client adds to the harmonics (`+0x90` of the frame's lighting) is taken to be the
+/// light's colour, which stands before the sun's own (`+0xa0`).
+fn minimap_tint(light: &ModelLighting) -> [f32; 3] {
+    let sh = openstar_vfs::sky::evaluate_sh(&light.sh, [0.0, 1.0, 0.0]);
+    let mut c: [f32; 3] = std::array::from_fn(|i| sh[i] + light.light_colour[i]);
+    if c.iter().map(|v| v * v).sum::<f32>() <= 0.0289 {
+        c = [0.4; 3];
+    }
+    c.map(|v| v.max(0.0).sqrt())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_minimap_takes_the_skys_light_from_above() {
+        let light = |ambient: f32, light_colour: [f32; 3]| ModelLighting {
+            sh: std::array::from_fn(|i| if i == 0 { [ambient / 0.282_094_8; 3] } else { [0.0; 3] }),
+            dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
+            light_dir: [0.0, 1.0, 0.0],
+            light_colour,
+            sun_colour: [0.0; 3],
+            post: PostProcess::NEUTRAL,
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        assert!(near(minimap_tint(&light(0.25, [0.0; 3])), [0.5; 3]));
+        assert!(near(minimap_tint(&light(0.25, [0.11, 0.0, 0.39])), [0.6, 0.5, 0.8]));
+        // Darker than 0.17 all told is a grey.
+        assert!(near(minimap_tint(&light(0.05, [0.0; 3])), [0.4f32.sqrt(); 3]));
+        assert!(!near(minimap_tint(&light(0.1, [0.0; 3])), [0.4f32.sqrt(); 3]));
     }
 }

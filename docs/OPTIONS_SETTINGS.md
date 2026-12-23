@@ -58,8 +58,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Frame cap.** `video.framerateMax` caps the frame rate. The loop sleeps until 1.5 ms before a frame is due and
   spins the rest, since a sleep alone wakes late and leaves the frame times uneven.
 - **Mode list.** `EnumerateDisplayModes` lists the window's monitor's modes, with the current one marked.
-- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window and leave these settings
-  alone.
+- **Dev switches.** `OPENSTAR_WINDOW_SIZE` and `OPENSTAR_CAPTURE` keep a plain window whatever the window mode
+  variables say; the frame cap and vertical sync still follow theirs.
 - **PROVISIONAL.** The windowed rectangle is taken as the outer one, and the time the client writes it is not
   traced. The renderer's own mode enumeration and its order are not traced either.
 
@@ -84,8 +84,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
   (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
 - **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
   `OnTextureFilteringRadio` and its `CRB_Bilinear` / `CRB_Trilinear` / `CRB_Anisotropic` labels). `lod.texLodBias`
-  is taken as the mip bias. Every scene texture now reads through one sampler in set 3 (binding 4). A change
-  rewrites that binding once the frames in flight finish.
+  is taken as the mip bias. Every scene texture reads through one of four samplers in set 3 (from binding 4), by
+  how the texture is read outside 0..1 (`spec/rules/spell-animation.md` §5.1). A change
+  rewrites those bindings once the frames in flight finish.
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
   buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
   at full size.
@@ -130,8 +131,9 @@ These settings can be stored and saved, but they do nothing until the feature be
 
 - **Sound.** `sound.volumeMovie` has no movies, and the other `sound.*` variables (`sound.lowQuality` and the like) are
   not read.
-- **Combat.** `player.abilityQueueMax`, `spell.useButtonDownForAbilities`, `spell.holdToContinueCasting` and
-  `spell.disableAutoTargeting` need casting and targeting input to match them.
+- **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
+  match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
+  long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
 - **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
   `particle.envParticleScale` are not read: there are no shadows or ground clutter yet, and the weather's particles
   (`weather.rs`), which the last scales, always spawn at its default of 1.

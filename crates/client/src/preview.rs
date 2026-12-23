@@ -35,15 +35,10 @@ pub enum PreviewModel {
     Creature { model: Box<Model>, textures: DecodedTextures, pieces: Vec<Piece> },
 }
 
-/// Where a costume window shows a piece: a weapon in the hand unless it is `sheathed`.
-fn point(anchor: Option<u16>, drawn: Option<u16>, sheathed: bool) -> Option<u16> {
-    drawn.filter(|_| !sheathed).or(anchor)
-}
-
-/// Moves the pieces to the points a costume window shows them at.
+/// Moves the pieces to the points a costume window shows them at: a weapon in the hand unless it is `sheathed`.
 fn place(pieces: &mut [Piece], sheathed: bool) {
-    for p in pieces {
-        p.anchor = point(p.anchor, p.drawn, sheathed);
+    for hold in pieces.iter_mut().filter_map(|p| p.hold.as_mut()) {
+        *hold = hold.fixed(sheathed);
     }
 }
 
@@ -165,14 +160,17 @@ impl Previews {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::costume::HoldPoints;
 
     #[test]
     fn weapons_are_held_unless_sheathed() {
-        assert_eq!([point(Some(36), Some(3), false), point(Some(36), Some(3), true)], [Some(3), Some(36)]);
-        // A mount's part, and gear that rides the skeleton.
-        for anchor in [Some(89), None] {
-            assert_eq!([point(anchor, None, false), point(anchor, None, true)], [anchor, anchor]);
-        }
+        // Whatever the unit is doing.
+        let placed = |hold: HoldPoints, sheathed| [true, false].map(|now| hold.fixed(sheathed).at(now));
+        let sword = HoldPoints { sheathed: 36, drawn: 3 };
+        assert_eq!([placed(sword, false), placed(sword, true)], [[3; 2], [36; 2]]);
+        // A mount's part.
+        let part = HoldPoints { sheathed: 89, drawn: 89 };
+        assert_eq!([placed(part, false), placed(part, true)], [[89; 2]; 2]);
     }
 
     #[test]

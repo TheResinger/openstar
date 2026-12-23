@@ -126,17 +126,16 @@ pub(crate) fn add_recall_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             let out = lua.create_table()?;
             let u = units(lua);
             for (action, (row, fallback)) in (1..).zip(STUCK_SPELLS) {
-                let (remaining, duration) = match &u {
+                let shown = match &u {
                     Some(u) if u.player().is_some() => {
                         let spell = u.formulas().int(row, 0, fallback);
-                        if spell == 0 { (0, 0) } else { u.spell_cooldown(spell) }
+                        u.shown_cooldown(spell)
                     }
-                    _ => (0, 0),
+                    _ => Default::default(),
                 };
                 let t = lua.create_table()?;
-                let percent = if remaining == 0 { 0.0 } else { 1.0 - remaining as f32 / duration as f32 };
-                t.set("fCooldownPercent", f64::from(percent))?;
-                t.set("fCooldownTime", f64::from(remaining as f32 * 0.001))?;
+                t.set("fCooldownPercent", f64::from(shown.fraction))?;
+                t.set("fCooldownTime", f64::from(shown.remaining_ms as f32 * 0.001))?;
                 out.raw_set(action, t)?;
             }
             Ok(out)

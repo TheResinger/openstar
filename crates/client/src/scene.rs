@@ -22,7 +22,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
-use crate::costume::Costume;
+use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::world;
@@ -40,12 +40,16 @@ mod actions;
 mod outline;
 mod particle_pass;
 mod preview;
+mod ribbon_pass;
+mod sheath;
 mod telegraphs;
 mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use preview::PreviewView;
+pub use ribbon_pass::{FxDraw, RibbonDraw};
+pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
@@ -115,13 +119,19 @@ struct MaterialUniform {
     /// the vertex's second set, 0 its first. From the submesh, see
     /// [`MaterialUniform::with_uv_sets`].
     uv_set: [f32; 4],
+    /// How the layers' colour maps, then their normal/mask maps, are read outside 0..1
+    /// (`m3::TextureAddress`): U's mode plus 4 × V's, one layer per component.
+    address: [[f32; 4]; 2],
 }
+
+/// [`MaterialUniform::address`] of a texture that repeats both ways.
+const ADDRESS_WRAP: f32 = 5.0;
 
 /// Byte offset of [`MaterialUniform::uv_transform`].
 const UV_TRANSFORM_OFFSET: usize = 4 * 4 * 30;
 
 /// The identity rows of [`MaterialUniform::uv_transform`].
-const UV_IDENTITY: [[f32; 4]; 8] = {
+pub(crate) const UV_IDENTITY: [[f32; 4]; 8] = {
     let mut rows = [[0.0; 4]; 8];
     let mut i = 0;
     while i < 4 {
@@ -152,19 +162,21 @@ struct TextureAnimator {
 
 impl TextureAnimator {
     fn rows(&self, elapsed_ms: f32) -> [[f32; 4]; 2] {
-        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
-        let a = &self.animation;
-        let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
-        let m = Mat4::from_scale_rotation_translation(
-            scale,
-            sample_quat(&a.rotation, t),
-            sample_vec3(&a.translation, t),
-        );
-        let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
-        let uv = flip * m.inverse() * flip;
-        let (r0, r1) = (uv.row(0), uv.row(1));
-        [[r0.x, r0.y, 0.0, r0.w], [r1.x, r1.y, 0.0, r1.w]]
+        texture_rows(&self.animation, self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0)))
     }
+}
+
+/// The two rows of a layer's [`MaterialUniform::uv_transform`] for texture animation `a` at model time `t` ms.
+pub(crate) fn texture_rows(a: &openstar_vfs::m3::TextureAnimation, t: f32) -> [[f32; 4]; 2] {
+    // Scale 0 has no inverse: a texture shrunk to nothing is read far past its edge.
+    const LEAST: f32 = 1e-4;
+    let scale = if a.scale.is_empty() { Vec3::ONE } else { sample_vec3(&a.scale, t) };
+    let scale = Vec3::select(scale.abs().cmplt(Vec3::splat(LEAST)), Vec3::splat(LEAST), scale);
+    let m = Mat4::from_scale_rotation_translation(scale, sample_quat(&a.rotation, t), sample_vec3(&a.translation, t));
+    let flip = Mat4::from_cols(Vec4::X, -Vec4::Y, Vec4::Z, Vec4::new(0.0, 1.0, 0.0, 1.0));
+    let uv = flip * m.inverse() * flip;
+    let (r0, r1) = (uv.row(0), uv.row(1));
+    [[r0.x, r0.y, 0.0, r0.w], [r1.x, r1.y, 0.0, r1.w]]
 }
 
 /// The UV scale of a layer's UV mode (`MaterialLayer::uv_mode`, layer
@@ -212,7 +224,25 @@ impl MaterialUniform {
         combine: [0.0; 4],
         uv_transform: UV_IDENTITY,
         uv_set: [0.0; 4],
+        address: [[ADDRESS_WRAP; 4]; 2],
     };
+
+    /// Read each layer's two textures outside 0..1 as its record in the model's `textures` says. A layer without one
+    /// keeps the repeat, which its one-colour stand-in does not show.
+    fn with_addresses(
+        mut self,
+        material: &openstar_vfs::m3::Material,
+        textures: &[openstar_vfs::m3::TextureRef],
+    ) -> MaterialUniform {
+        for (i, layer) in material.layers.iter().take(4).enumerate() {
+            for (maps, texture) in self.address.iter_mut().zip([layer.texture_a, layer.texture_b]) {
+                if let Some(t) = texture.and_then(|t| textures.get(t)) {
+                    maps[i] = t.address[0] as u8 as f32 + 4.0 * t.address[1] as u8 as f32;
+                }
+            }
+        }
+        self
+    }
 
     /// Select each layer's texture-coordinate set from the submesh
     /// (`m3::Submesh::layer_uses_uv1`). The client builds this into the
@@ -584,7 +614,7 @@ impl SceneLighting {
         capacity: usize,
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
-        texture_sampler: vk::Sampler,
+        texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
         let (bytes, stride) = per_frame_copies(&vec![0u8; (LIGHTING_HEADER_VEC4 * 4 + capacity * ITEM_FLOATS) * 4]);
@@ -619,7 +649,6 @@ impl SceneLighting {
             .image_view(env_map.cube_view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let env_sampler_info = [vk::DescriptorImageInfo::default().sampler(env_map.sampler)];
-        let texture_sampler_info = [vk::DescriptorImageInfo::default().sampler(texture_sampler)];
         let writes = [
             vk::WriteDescriptorSet::default()
                 .dst_set(set)
@@ -641,13 +670,9 @@ impl SceneLighting {
                 .dst_binding(3)
                 .descriptor_type(vk::DescriptorType::SAMPLER)
                 .image_info(&env_sampler_info),
-            vk::WriteDescriptorSet::default()
-                .dst_set(set)
-                .dst_binding(4)
-                .descriptor_type(vk::DescriptorType::SAMPLER)
-                .image_info(&texture_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        write_texture_samplers(device, set, texture_samplers);
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false })
     }
 
@@ -757,6 +782,7 @@ fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image:
 /// Write a character's pose for frame `slot`: the body's skinning matrices, and
 /// each costume piece's, driven by the body bone (same id) that drives it.
 fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
+    let sheathed = c.sheathed();
     let stride = c.mesh.skin_stride;
     if let Some(buf) = &mut c.mesh.skin_buffer {
         write_skin_buffer(buf, slot, stride, body_skin);
@@ -765,7 +791,7 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
         if att.mesh.skin_buffer.is_none() {
             continue;
         }
-        let mats = att.pose(body_skin);
+        let mats = att.pose(body_skin, sheathed);
         let stride = att.mesh.skin_stride;
         if let Some(buf) = &mut att.mesh.skin_buffer {
             write_skin_buffer(buf, slot, stride, &mats);
@@ -774,12 +800,66 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
 }
 
 impl Attachment {
-    /// The piece's skinning matrices for the body posed as `body_skin`.
-    fn pose(&self, body_skin: &[Mat4]) -> Vec<Mat4> {
-        match self.anchor {
-            Some(anchor) => anchored_skin(anchor, self.driver.len(), body_skin),
+    /// The piece's skinning matrices for the body posed as `body_skin`, with the left and the right weapon model
+    /// `sheathed` or not.
+    fn pose(&self, body_skin: &[Mat4], sheathed: [bool; 2]) -> Vec<Mat4> {
+        match &self.hold {
+            Some(hold) => match hold.at(sheathed).or(hold.sheathed).or(hold.drawn) {
+                Some(anchor) => anchored_skin(anchor, self.driver.len(), body_skin),
+                None => vec![Mat4::IDENTITY; self.driver.len()],
+            },
             None => attachment_skin(&self.driver, body_skin),
         }
+    }
+
+    /// Whether it is to be seen: a held model hangs from nothing where its weapon has no point.
+    fn shown(&self, sheathed: [bool; 2]) -> bool {
+        self.hold.as_ref().is_none_or(|h| h.at(sheathed).is_some())
+    }
+}
+
+/// A point an item model hangs from: the body bone that carries it and its transform in that bone's bind frame
+/// ([`attachment_anchor`]).
+type Anchor = (usize, Mat4);
+
+/// Where a model held in the hand of `side` (0 the right one's, 1 the left's) hangs while it is sheathed and while it
+/// is drawn, `None` for not shown ([`crate::costume::HoldPoints`]).
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    side: u8,
+    sheathed: Option<Anchor>,
+    drawn: Option<Anchor>,
+}
+
+impl Hold {
+    /// The one at `points`, on a body whose points `find` finds; `None` if that body can show it nowhere.
+    fn of(side: u8, points: HoldPoints, find: impl Fn(u16) -> Option<Anchor>) -> Option<Hold> {
+        let find = |point| if point == 0 { None } else { find(point) };
+        let hold = Hold { side, sheathed: find(points.sheathed), drawn: find(points.drawn) };
+        hold.sheathed.or(hold.drawn).map(|_| hold)
+    }
+
+    /// Where it hangs, the left and the right model being `sheathed` or not.
+    fn at(&self, sheathed: [bool; 2]) -> Option<Anchor> {
+        if held_sheathed(sheathed, self.side) { self.sheathed } else { self.drawn }
+    }
+
+    /// The same for something `offset` off the model's origin.
+    fn offset(&self, offset: Mat4) -> Hold {
+        let by = |a: Option<Anchor>| a.map(|(bone, at)| (bone, at * offset));
+        Hold { side: self.side, sheathed: by(self.sheathed), drawn: by(self.drawn) }
+    }
+}
+
+/// Whether the model of `side` (0 the right hand's, 1 the left's) is, the left and the right one being `sheathed`.
+fn held_sheathed([left, right]: [bool; 2], side: u8) -> bool {
+    if side == 1 { left } else { right }
+}
+
+impl Character {
+    /// Whether its left and its right weapon model are sheathed, for the one drawn with its own animator.
+    fn sheathed(&self) -> [bool; 2] {
+        self.animator.as_ref().map_or([true; 2], |a| a.actions.weapon.sheathed())
     }
 }
 
@@ -1028,11 +1108,10 @@ struct Attachment {
     /// the body bone's skinning matrix (`world_pose · body_inverse_bind`) moves the
     /// piece's vertices from bind to posed world exactly as it moves the body.
     driver: Vec<Option<usize>>,
-    /// For a rigid piece held at a body attachment point (a weapon): the body
-    /// bone that carries the point and the point's transform in that bone's
-    /// bind frame (see [`attachment_anchor`]). Every piece bone then takes
-    /// `body_skin[bone] · offset`, and `driver` is unused.
-    anchor: Option<(usize, Mat4)>,
+    /// For a rigid piece held at a body attachment point (a weapon): its
+    /// points. Every piece bone then takes `body_skin[bone] · offset`, and
+    /// `driver` is unused.
+    hold: Option<Hold>,
 }
 
 pub struct Scene {
@@ -1052,11 +1131,11 @@ pub struct Scene {
     material_set_layout: vk::DescriptorSetLayout,
     descriptor_pool: vk::DescriptorPool,
     /// Written into every texture set's binding 1, which the shader no longer
-    /// reads (see `texture_sampler`).
+    /// reads (see `texture_samplers`).
     sampler: vk::Sampler,
-    /// The sampler every texture of the scene is read through, in set 3
-    /// (binding 4), made from `sampler_settings` ([`crate::graphics`]).
-    texture_sampler: vk::Sampler,
+    /// The samplers the scene's textures are read through, in set 3
+    /// (from binding 4, by [`TEXTURE_ADDRESSES`]), made from `sampler_settings` ([`crate::graphics`]).
+    texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     sampler_settings: SamplerSettings,
     /// The device's largest anisotropy, if it can filter anisotropically.
     max_anisotropy: Option<f32>,
@@ -1129,7 +1208,7 @@ pub struct Scene {
     /// (`scene/outline.rs`).
     outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
     outline_pass: Option<outline::OutlinePass>,
-    particle_draws: Vec<ParticleDraw>,
+    particle_draws: Vec<FxDraw>,
     /// The UI's costume windows (`scene/preview.rs`).
     previews: preview::PreviewPass,
     /// The shown character's skinning matrices last posed, for its attachment points.
@@ -1341,6 +1420,9 @@ impl Scene {
             (2, vk::DescriptorType::SAMPLED_IMAGE),
             (3, vk::DescriptorType::SAMPLER),
             (4, vk::DescriptorType::SAMPLER),
+            (5, vk::DescriptorType::SAMPLER),
+            (6, vk::DescriptorType::SAMPLER),
+            (7, vk::DescriptorType::SAMPLER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1601,10 +1683,10 @@ impl Scene {
         // costume pieces.
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
-        let texture_sampler = create_texture_sampler(device, sampler_settings, max_anisotropy)?;
+        let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
-            &env_map, texture_sampler,
+            &env_map, texture_samplers,
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1625,7 +1707,7 @@ impl Scene {
             material_set_layout,
             descriptor_pool,
             sampler,
-            texture_sampler,
+            texture_samplers,
             sampler_settings,
             max_anisotropy,
             view_distance: crate::world::LOAD_RADIUS,
@@ -1690,22 +1772,23 @@ impl Scene {
         self.sampler_settings != settings
     }
 
-    /// Read every texture through a sampler made for `settings`. The GPU must
+    /// Read every texture through samplers made for `settings`. The GPU must
     /// be idle (`GfxContext::scene_idle`): set 3 is rewritten in place.
     pub fn set_sampler(&mut self, settings: SamplerSettings) -> Result<()> {
         if self.sampler_settings == settings {
             return Ok(());
         }
-        let sampler = create_texture_sampler(&self.device, settings, self.max_anisotropy)?;
-        write_texture_sampler(&self.device, self.lighting.lock().unwrap().set, sampler);
+        let samplers = create_texture_samplers(&self.device, settings, self.max_anisotropy)?;
+        write_texture_samplers(&self.device, self.lighting.lock().unwrap().set, samplers);
         if let Some(world) = &self.world {
-            write_texture_sampler(&self.device, world.lighting_set(), sampler);
+            write_texture_samplers(&self.device, world.lighting_set(), samplers);
         }
         if let Some(set) = self.previews.lighting_set() {
-            write_texture_sampler(&self.device, set, sampler);
+            write_texture_samplers(&self.device, set, samplers);
         }
-        unsafe { self.device.destroy_sampler(self.texture_sampler, None) };
-        self.texture_sampler = sampler;
+        for old in std::mem::replace(&mut self.texture_samplers, samplers) {
+            unsafe { self.device.destroy_sampler(old, None) };
+        }
         self.sampler_settings = settings;
         log::info!(target: "cvars", "texture filter {:?}, mip bias {}", settings.filter, settings.lod_bias);
         Ok(())
@@ -1738,13 +1821,20 @@ impl Scene {
         fs: Option<&FileSystem>,
         camera_sequence: u16,
     ) -> Result<()> {
+        // In the world, the unit in other gear: its weapon stays drawn.
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let was = self.character.as_ref().filter(|_| self.world.is_some()).and_then(|c| c.animator.as_ref());
+        let actions = was.map(|a| a.actions.refigured(now_ms));
         self.clear_character();
         self.camera_sequence = camera_sequence;
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
         match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None) {
-            Ok(c) => {
+            Ok(mut c) => {
+                if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
+                    anim.actions = actions;
+                }
                 self.character = Some(c);
                 Ok(())
             }
@@ -1817,20 +1907,23 @@ impl Scene {
                 continue;
             }
             let pm = &piece.model;
-            if let Some(id) = piece.anchor {
-                let Some(anchor) = model.attachment(id).and_then(|a| attachment_anchor(&model.bones, a.bone)) else {
-                    log::warn!("costume piece (slot {}): the body has no attachment {id}; skipping", piece.slot);
+            if let Some(points) = piece.hold {
+                let find = |id| attachment_anchor(&model.bones, model.attachment(id)?.bone);
+                let Some(hold) = Hold::of(piece.side, points, find) else {
+                    log::warn!("costume piece (slot {}): the body has none of {points:?}; skipping", piece.slot);
                     continue;
                 };
                 let bones = pm.bones.len().max(1);
-                let init = anchored_skin(anchor, bones, &body_skin0);
+                let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
                 // Its own textures: an object model is not painted from the atlases.
+                let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
-                log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
+                log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
-                    a.hold((piece.slot, piece.side), pm, id, anchor, self.start.elapsed().as_secs_f32() * 1000.0);
+                    a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
                 }
-                attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
+                let driver = vec![None; bones];
+                attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: Some(hold) });
                 continue;
             }
             let mut driver = piece_driver(pm, &model.bones);
@@ -1858,7 +1951,7 @@ impl Scene {
                 pm.bones.len(),
                 shared,
             );
-            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, anchor: None });
+            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: None });
         }
 
         log::info!(
@@ -2249,7 +2342,8 @@ impl Scene {
             }
             if let Some(c) = &self.character {
                 items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK, None));
-                for att in &c.attachments {
+                let sheathed = c.sheathed();
+                for att in c.attachments.iter().filter(|a| a.shown(sheathed)) {
                     let cull = if att.slot == FACE_SLOT {
                         vk::CullModeFlags::NONE
                     } else {
@@ -2500,15 +2594,21 @@ fn fades(s: &crate::particles::EffectSubmesh) -> bool {
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
 /// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
-/// matrix.
+/// matrix; and whether its [`uv_blocks`] follow it.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, 0.0, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, 0.0),
         Vec4::ZERO,
     )
+}
+
+/// An effect submesh's animated texture coordinates as the layered shader reads them (`scene.wgsl` `uv_row`): the
+/// rows of layers 0 and 1, then of 2 and 3, as the columns of two matrices.
+fn uv_blocks(rows: &[[f32; 4]; 8]) -> [Mat4; 2] {
+    [0, 4].map(|at| Mat4::from_cols_array_2d(&[rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]))
 }
 
 /// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the
@@ -2632,7 +2732,9 @@ impl Drop for Scene {
             }
             self.env_map.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
-            self.device.destroy_sampler(self.texture_sampler, None);
+            for sampler in self.texture_samplers {
+                self.device.destroy_sampler(sampler, None);
+            }
             self.device.destroy_descriptor_pool(self.descriptor_pool, None);
             self.device.destroy_descriptor_set_layout(self.set_layout, None);
             self.device
@@ -2871,10 +2973,13 @@ fn build_mesh(
                     }
                 }
                 let offset = uniforms.len();
-                uniforms.extend_from_slice(bytemuck_cast(&[MaterialUniform::from_material(m).with_uv_sets(sm)]));
+                let constants = MaterialUniform::from_material(m).with_uv_sets(sm).with_addresses(m, &model.textures);
+                uniforms.extend_from_slice(bytemuck_cast(&[constants]));
                 uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
-                // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates.
-                for (layer, &index) in sm.uv_animations.iter().enumerate() {
+                // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates. An effect's
+                // run on each play's own time instead ([`crate::particles::EffectSubmesh::uv`]).
+                let shared_clock = !matches!(layered, LayeredMaterials::Effect);
+                for (layer, &index) in sm.uv_animations.iter().enumerate().filter(|_| shared_clock) {
                     if let Some(animation) = model.texture_animations.get(usize::from(index)) {
                         texture_animators.push(TextureAnimator {
                             offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
@@ -3254,8 +3359,8 @@ struct Animator {
     billboards: HashMap<u16, Billboard>,
     /// The attachment points of the item models the body holds (a weapon), by `ItemSlot`, side (0 the right hand's
     /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
-    /// it.
-    held: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// it, sheathed and drawn.
+    held: HashMap<(u16, u8, u16), Hold>,
     /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
     held_states: HashMap<(u16, u8, u16), HeldState>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
@@ -3459,6 +3564,7 @@ impl Animator {
     /// [`Animator::point_state`] for point `id` of the item model held in `ItemSlot` `item` on `side`: the item's
     /// state on that point's bone, built on the body's state at the point the item hangs from ([`HeldState`]).
     /// `since_ms` is when the unit took its items, for a unit drawn with a shared figure; `None` for the figure's own.
+    /// `sheathed` is whether the unit's left and right weapon models are.
     fn held_point_state(
         &self,
         layers: &[Layer],
@@ -3466,9 +3572,11 @@ impl Animator {
         id: u16,
         now_ms: f32,
         since_ms: Option<f32>,
+        sheathed: [bool; 2],
     ) -> Option<crate::particles::StateValue> {
         let held = self.held_states.get(&(item, side, id))?;
-        let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
+        let anchor = held.points.at(held_sheathed(sheathed, side));
+        let root = self.point_state(layers, anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
         held.state(root, now_ms, since_ms)
     }
 
@@ -3499,17 +3607,19 @@ impl Animator {
 
     /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed. With an `item` slot
     /// and `side`, the point of the item model held there, `None` without one (the costume's vtable `+0x70`,
-    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent).
-    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8)) -> Option<Mat4> {
-        let &(bone, offset) = if item == 0 { self.points.get(&id) } else { self.held.get(&(item, side, id)) }?;
+    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent), nor of one that is not shown with the left and
+    /// the right weapon model `sheathed` or not.
+    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8), sheathed: [bool; 2]) -> Option<Mat4> {
+        let (bone, offset) =
+            if item == 0 { *self.points.get(&id)? } else { self.held.get(&(item, side, id))?.at(sheathed)? };
         Some(*skin.get(bone)? * offset)
     }
 
-    /// Take the attachment points of `piece`, an item model held at the body's point `point` anchored at `anchor`
-    /// ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
-    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4), now_ms: f32) {
-        held_points(&mut self.held, item, piece, anchor);
-        held_states(&mut self.held_states, item, piece, point, now_ms);
+    /// Take the attachment points of `piece`, an item model of `ItemSlot` `slot` held at the body's `points`, which
+    /// are at `hold` ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
+    fn hold(&mut self, slot: u16, piece: &Model, points: HoldPoints, hold: &Hold, now_ms: f32) {
+        held_points(&mut self.held, slot, piece, hold);
+        held_states(&mut self.held_states, (slot, hold.side), piece, points, now_ms);
     }
 
     /// The sequence playing (the newest layer).
@@ -3990,8 +4100,8 @@ pub(crate) struct HeldState {
     records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     /// The state of the point's bone (bone `+0x06`).
     index: u16,
-    /// The body's `ModelAttachment` id the item hangs from.
-    anchor: u16,
+    /// The body's `ModelAttachment` ids the item hangs from.
+    points: HoldPoints,
     /// The sequence the item model plays, `None` for a model without any (its records read at time 0).
     play: Option<ItemPlay>,
 }
@@ -4031,8 +4141,8 @@ impl ItemPlay {
 }
 
 impl HeldState {
-    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at
-    /// [`HeldState::anchor`]; `None` past the records. Each unit's item models play from when it took them
+    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at the one of
+    /// [`HeldState::points`] it hangs from; `None` past the records. Each unit's item models play from when it took them
     /// (`FUN_1401e6bf0` runs per unit's costume): `since_ms` for a unit drawn with a set shared by several, `None`
     /// for the time the set was taken.
     pub(crate) fn state(
@@ -4048,49 +4158,48 @@ impl HeldState {
 }
 
 /// Put the render states of `piece`'s attachment points ([`HeldState`]), an item model in `ItemSlot` `slot` on `side`
-/// held at the body's point `anchor` and taken at scene time `now_ms`, in `states` by slot, side and
+/// held at the body's `points` and taken at scene time `now_ms`, in `states` by slot, side and
 /// `ModelAttachment` id.
 fn held_states(
     states: &mut HashMap<(u16, u8, u16), HeldState>,
     (slot, side): (u16, u8),
     piece: &Model,
-    anchor: u16,
+    points: HoldPoints,
     now_ms: f32,
 ) {
     let records: std::sync::Arc<[openstar_vfs::m3::RenderState]> = piece.render_states.clone().into();
     let play = ItemPlay::new(&piece.animations, now_ms);
     for a in &piece.attachments {
         let Some(b) = piece.bones.get(a.bone) else { continue };
-        let held = HeldState { records: records.clone(), index: b.render_state, anchor, play };
+        let held = HeldState { records: records.clone(), index: b.render_state, points, play };
         states.insert((slot, side, a.id), held);
     }
 }
 
-/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` on `side` held at the body's bone `bone`
-/// with offset `offset` ([`attachment_anchor`]), in `held` by slot, side and `ModelAttachment` id. Its bones stay at
-/// their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
+/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` held at `hold`, in `held` by slot, side
+/// and `ModelAttachment` id. Its bones stay at their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
 /// (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no inverse bind: the weapons'
 /// `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place them along the blade, tip to guard,
 /// as the mesh runs (**PROVISIONAL**: read from the data, e.g. `WPN_Sword2H_Osun_000.m3`, where the blade runs to
 /// z = −2.13 and point 27's inverse bind stands at −2.13).
 fn held_points(
-    held: &mut HashMap<(u16, u8, u16), (usize, Mat4)>,
-    (slot, side): (u16, u8),
+    held: &mut HashMap<(u16, u8, u16), Hold>,
+    slot: u16,
     piece: &Model,
-    (bone, offset): (usize, Mat4),
+    hold: &Hold,
 ) {
     let rest = world_transforms(&piece.bones, None);
     for a in &piece.attachments {
         let Some(b) = piece.bones.get(a.bone) else { continue };
         let inverse = Mat4::from_cols_array(&b.inverse_bind);
         let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
-        held.insert((slot, side, a.id), (bone, offset * at));
+        held.insert((slot, hold.side, a.id), hold.offset(at));
     }
 }
 
 /// The skinning matrices of a rigid piece held at `anchor`: every one of its
 /// `bones` follows the attachment point.
-fn anchored_skin((bone, offset): (usize, Mat4), bones: usize, body_skin: &[Mat4]) -> Vec<Mat4> {
+fn anchored_skin((bone, offset): Anchor, bones: usize, body_skin: &[Mat4]) -> Vec<Mat4> {
     let m = body_skin.get(bone).map_or(offset, |s| *s * offset);
     vec![m; bones]
 }
@@ -4162,6 +4271,11 @@ struct LocalTransform {
 /// Every bone's local transform at track time `time` (`None`: each track's
 /// first key, the rest pose), as [`world_transforms`] composes them.
 fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
+    local_pose_of(bones, time, |_| true)
+}
+
+/// [`local_pose`] of the `wanted` bones alone, by index; the others are left untransformed.
+fn local_pose_of(bones: &[Bone], time: Option<f32>, wanted: impl Fn(usize) -> bool) -> Vec<LocalTransform> {
     // Diagnostic switch, read once rather than per bone per frame.
     static NO_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_scale = *NO_SCALE.get_or_init(|| std::env::var_os("OPENSTAR_NO_SCALE").is_some());
@@ -4181,7 +4295,10 @@ fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
         },
     };
 
-    bones.iter().map(|bone| {
+    bones.iter().enumerate().map(|(i, bone)| {
+        if !wanted(i) {
+            return LocalTransform { scale: Vec3::ONE, rotation: Quat::IDENTITY, translation: Vec3::ZERO };
+        }
         // Scale is divided by its divisor track per component (matching the
         // reference), guarding against a zero divisor. Applied to the local
         // scale before inheritance, for both the rest and posed evaluations.
@@ -4614,7 +4731,7 @@ pub(crate) fn host_buffer(
 /// A descriptor pool holding up to `count` sets of any of the scene's layouts
 /// (texture = sampled image + sampler, skin = dynamic storage buffer,
 /// material = eight sampled images + a dynamic uniform buffer, lighting =
-/// a dynamic and a plain storage buffer, a sampled image and a sampler).
+/// a dynamic and a plain storage buffer, a sampled image and five samplers).
 fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
     let sizes = [
         vk::DescriptorPoolSize::default()
@@ -4625,7 +4742,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
-            .descriptor_count(count * 2),
+            .descriptor_count(count * (1 + TEXTURE_SAMPLERS as u32)),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
             .descriptor_count(count),
@@ -4643,13 +4760,46 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
     })
 }
 
-/// The scene's texture sampler for the texture filter settings ([`crate::graphics`]). **PROVISIONAL**: bilinear
+/// How many samplers the scene's textures are read through.
+const TEXTURE_SAMPLERS: usize = 4;
+
+/// What each does outside 0..1 along U and V. The shader folds a mirrored coordinate and fades to the border itself
+/// (`scene.wgsl` `layer_texture`).
+const TEXTURE_ADDRESSES: [[vk::SamplerAddressMode; 2]; TEXTURE_SAMPLERS] = {
+    const WRAP: vk::SamplerAddressMode = vk::SamplerAddressMode::REPEAT;
+    const CLAMP: vk::SamplerAddressMode = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+    [[WRAP, WRAP], [CLAMP, CLAMP], [WRAP, CLAMP], [CLAMP, WRAP]]
+};
+
+/// The scene's texture samplers, by [`TEXTURE_ADDRESSES`].
+fn create_texture_samplers(
+    device: &ash::Device,
+    settings: SamplerSettings,
+    max_anisotropy: Option<f32>,
+) -> Result<[vk::Sampler; TEXTURE_SAMPLERS]> {
+    let mut samplers = [vk::Sampler::null(); TEXTURE_SAMPLERS];
+    for i in 0..TEXTURE_SAMPLERS {
+        match create_texture_sampler(device, settings, max_anisotropy, TEXTURE_ADDRESSES[i]) {
+            Ok(s) => samplers[i] = s,
+            Err(e) => {
+                for &s in &samplers[..i] {
+                    unsafe { device.destroy_sampler(s, None) };
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(samplers)
+}
+
+/// A texture sampler for the texture filter settings ([`crate::graphics`]). **PROVISIONAL**: bilinear
 /// reads the nearest mip level, trilinear blends two, anisotropic adds the device's largest anisotropy (at most 16)
-/// where the device has it; the client's own sampler states are not traced.
+/// where the device has it; the client's own filters are not traced.
 fn create_texture_sampler(
     device: &ash::Device,
     settings: SamplerSettings,
     max_anisotropy: Option<f32>,
+    [u, v]: [vk::SamplerAddressMode; 2],
 ) -> Result<vk::Sampler> {
     let mip = match settings.filter {
         TextureFilter::Bilinear => vk::SamplerMipmapMode::NEAREST,
@@ -4663,8 +4813,8 @@ fn create_texture_sampler(
         .mag_filter(vk::Filter::LINEAR)
         .min_filter(vk::Filter::LINEAR)
         .mipmap_mode(mip)
-        .address_mode_u(vk::SamplerAddressMode::REPEAT)
-        .address_mode_v(vk::SamplerAddressMode::REPEAT)
+        .address_mode_u(u)
+        .address_mode_v(v)
         .address_mode_w(vk::SamplerAddressMode::REPEAT)
         .mip_lod_bias(settings.lod_bias)
         .anisotropy_enable(anisotropy.is_some())
@@ -4673,15 +4823,17 @@ fn create_texture_sampler(
     Ok(unsafe { device.create_sampler(&info, None)? })
 }
 
-/// Point set 3's texture sampler (binding 4) at `sampler`. The set must not be in use by a frame in flight.
-fn write_texture_sampler(device: &ash::Device, set: vk::DescriptorSet, sampler: vk::Sampler) {
-    let info = [vk::DescriptorImageInfo::default().sampler(sampler)];
-    let write = vk::WriteDescriptorSet::default()
-        .dst_set(set)
-        .dst_binding(4)
-        .descriptor_type(vk::DescriptorType::SAMPLER)
-        .image_info(&info);
-    unsafe { device.update_descriptor_sets(&[write], &[]) };
+/// Point set 3's texture samplers (from binding 4) at `samplers`. The set must not be in use by a frame in flight.
+fn write_texture_samplers(device: &ash::Device, set: vk::DescriptorSet, samplers: [vk::Sampler; TEXTURE_SAMPLERS]) {
+    let infos = samplers.map(|s| [vk::DescriptorImageInfo::default().sampler(s)]);
+    let writes: [vk::WriteDescriptorSet; TEXTURE_SAMPLERS] = std::array::from_fn(|i| {
+        vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(4 + i as u32)
+            .descriptor_type(vk::DescriptorType::SAMPLER)
+            .image_info(&infos[i])
+    });
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
 }
 
 /// Allocate a descriptor set pointing at `view` sampled through `sampler`.
@@ -5139,7 +5291,8 @@ mod tests {
         let blue = vec![(0, [255, 101, 0, 255])];
         let rim = RenderState { parent: 0, colour_98: blue, value_b0: 0.25, ..Default::default() };
         let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
-        let held = HeldState { records, index: 1, anchor: 7, play: None };
+        let points = HoldPoints { sheathed: 7, drawn: 3 };
+        let held = HeldState { records, index: 1, points, play: None };
         let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
         let s = held.state(body, 0.0, None).expect("a record");
         assert_eq!(s.opacity, 0.5);
@@ -5163,13 +5316,61 @@ mod tests {
     #[test]
     fn a_submesh_fades_below_full_opacity() {
         let at = |opacity| crate::particles::EffectSubmesh {
-            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0,
+            tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0, uv: None,
         };
         assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
         assert!(fades(&at(253.0 / 255.0)));
         // The shader reads it beside the rim's exponent.
         assert_eq!(effect_state_block(&at(0.5)).z_axis, Vec4::new(2.0, 1.0, 0.0, 0.0));
         assert_eq!(effect_state_block(&at(1.0)).z_axis, Vec4::new(2.0, 0.0, 0.0, 0.0));
+        // And whether texture rows follow, row by row.
+        let rows: [[f32; 4]; 8] = std::array::from_fn(|i| [i as f32; 4]);
+        let moving = crate::particles::EffectSubmesh { uv: Some(rows), ..at(1.0) };
+        assert_eq!(effect_state_block(&moving).z_axis, Vec4::new(2.0, 0.0, 1.0, 0.0));
+        let blocks = uv_blocks(&rows);
+        assert!((0..8).all(|row| blocks[row / 4].col(row % 4) == Vec4::splat(row as f32)));
+    }
+
+    #[test]
+    fn a_swipe_is_uncovered_as_its_texture_grows() {
+        // As `WTspike_Combo1_Stage1_OGE.m3` has it: along U from a twentieth of the arc to all of it, then gone.
+        let swipe = openstar_vfs::m3::TextureAnimation {
+            scale: vec![(200, [0.05, 1.0, 1.0]), (300, [0.7, 1.0, 1.0]), (367, [1.0; 3]), (500, [0.0, 1.0, 1.0])],
+            ..Default::default()
+        };
+        let u = |t: f32, x: f32| {
+            let [row, _] = texture_rows(&swipe, t);
+            row[0] * x + row[3]
+        };
+        // The texture's end, U 1, is at this much of the arc; what is past it holds the texture's edge.
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} is not {b}");
+        near(u(0.0, 0.05), 1.0);
+        near(u(200.0, 0.05), 1.0);
+        near(u(300.0, 0.7), 1.0);
+        near(u(400.0, 0.8), 0.8 / (1.0 - 33.0 / 133.0));
+        assert!(u(200.0, 1.0) > 19.0);
+        // Shrunk to nothing it stays a number.
+        assert!(u(500.0, 0.5).is_finite() && u(500.0, 0.5) > 1.0);
+    }
+
+    #[test]
+    fn a_layers_textures_are_read_outside_as_their_records_say() {
+        use openstar_vfs::m3::{Material, MaterialLayer, TextureAddress::*, TextureRef};
+        let textures = [[Clamp, Clamp], [Wrap, Border], [Mirror, Wrap]]
+            .map(|address| TextureRef { slot: None, path: String::new(), address });
+        let layer = |texture_a, texture_b| MaterialLayer { texture_a, texture_b, ..Default::default() };
+        let layers = vec![layer(Some(0), Some(1)), layer(Some(2), None)];
+        let material = Material { layers, ..Default::default() };
+        let address = MaterialUniform::LEGACY.with_addresses(&material, &textures).address;
+        assert_eq!(address, [[0.0, 6.0, ADDRESS_WRAP, ADDRESS_WRAP], [13.0, ADDRESS_WRAP, ADDRESS_WRAP, ADDRESS_WRAP]]);
+        assert!(std::mem::size_of::<MaterialUniform>() <= MATERIAL_UNIFORM_STRIDE);
+    }
+
+    #[test]
+    fn the_scene_shader_is_valid() {
+        let module = naga::front::wgsl::parse_str(SHADER_WGSL).unwrap();
+        let all = naga::valid::ValidationFlags::all();
+        naga::valid::Validator::new(all, naga::valid::Capabilities::all()).validate(&module).unwrap();
     }
 
     #[test]
@@ -5239,13 +5440,31 @@ mod tests {
     fn an_item_slot_point_comes_from_the_item_model_held_on_that_side() {
         let mut a = animator();
         a.points.insert(31, (0, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))));
-        a.held.insert((20, 0, 31), (0, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0))));
+        let along = |x| Some((0, Mat4::from_translation(Vec3::new(x, 0.0, 0.0))));
+        a.held.insert((20, 0, 31), Hold { side: 0, sheathed: along(2.0), drawn: along(3.0) });
         let skin = [Mat4::IDENTITY];
-        let at = |item| a.point(&skin, 31, item).map(|m| m.w_axis.truncate());
+        let at = |item| a.point(&skin, 31, item, [true; 2]).map(|m| m.w_axis.truncate());
         assert_eq!(at((0, 0)), Some(Vec3::new(0.0, 1.0, 0.0)));
         assert_eq!(at((20, 0)), Some(Vec3::new(2.0, 0.0, 0.0)));
         // No left-hand item: no point, rather than the body's.
         assert_eq!(at((20, 1)), None);
+        // Drawn, it follows the hand.
+        let drawn = |sheathed| a.point(&skin, 31, (20, 0), sheathed).map(|m| m.w_axis.x);
+        assert_eq!([drawn([true, false]), drawn([false, true])], [Some(3.0), Some(2.0)]);
+    }
+
+    #[test]
+    fn a_held_model_hangs_where_its_side_is() {
+        // The body has the hands and one point on the back.
+        let find = |id| [2, 3, 36].iter().position(|&p| p == id).map(|bone| (bone, Mat4::IDENTITY));
+        let at = |hold: &Hold, sheathed| hold.at(sheathed).map(|a| a.0);
+        let right = Hold::of(0, HoldPoints { sheathed: 36, drawn: 3 }, find).unwrap();
+        assert_eq!([at(&right, [false, true]), at(&right, [true, false])], [Some(2), Some(1)]);
+        // The left one is not shown on the back.
+        let left = Hold::of(1, HoldPoints { sheathed: 0, drawn: 2 }, find).unwrap();
+        assert_eq!([at(&left, [true, false]), at(&left, [false, true])], [None, Some(0)]);
+        // A body with neither point holds nothing.
+        assert!(Hold::of(0, HoldPoints { sheathed: 0, drawn: 204 }, find).is_none());
     }
 
     #[test]

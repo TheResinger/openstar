@@ -361,7 +361,7 @@ fn unit_getters_the_nameplates_read() {
     let read = |code: &str| g.eval(&format!("local u = GameLib.GetUnitById(5) {code}"));
     assert_eq!(read("local p = u:GetPosition() return p.x, p.y, p.z"), "Number(1.5) Number(-2.5) Number(3.5)");
     assert_eq!(read("return next(u:GetActivationState()), u:ShouldShowNamePlate()"), "Nil Boolean(true)");
-    assert_eq!(read("return u:IsVisibleOnCurrentZoneMinimap(), u:GetMiniMapMarkers()"), "Boolean(true) Nil");
+    assert_eq!(read("return u:IsVisibleOnCurrentZoneMinimap(), u:GetMiniMapMarkers()[1]"), "Boolean(true) String(\"Neutral\")");
     // A unit with no affiliation, whose width Nameplates asks for all the same.
     assert_eq!(read("return Apollo.GetTextWidth('Nameplates', u:GetAffiliationName()) == 0"), "Boolean(true)");
     // Creature2.uiFlags 0x20, HideNameplate, of a unit with a creature record.

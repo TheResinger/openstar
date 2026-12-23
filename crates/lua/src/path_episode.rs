@@ -550,7 +550,7 @@ impl Units {
     /// Nothing without the player's unit. A mission whose own `questDirectionId` (`+0x50`) gives a location
     /// (`FUN_14056cff0` with no candidates) points there alone. Errors for the types that need what is not kept
     /// (see the match).
-    fn mission_locations(&self, mission: u32, world: u32, nearest: bool) -> mlua::Result<Vec<u32>> {
+    pub(crate) fn mission_locations(&self, mission: u32, world: u32, nearest: bool) -> mlua::Result<Vec<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(Vec::new());
         };

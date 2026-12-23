@@ -185,7 +185,7 @@ impl ZoneMapData {
         out.raise(3);
         let at = |(x, y): (i32, i32)| (x as f32 + dx, y as f32 + dy);
         for m in &self.marks {
-            self.draw_mark(w, m, res, opacity, t, clip, out);
+            draw_mark(w, m, res, opacity, t, clip, out);
         }
         for p in &self.points {
             let icon = hotspot_rect(res, &p.sprite, at(p.at), t);
@@ -200,33 +200,6 @@ impl ZoneMapData {
         if let Some((player, angle)) = self.arrow {
             out.raise(1);
             draw_sprite_turned(res, &self.arrow_sprite, at(player), Color::WHITE, angle, opacity, t, clip, out);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_mark(
-        &self,
-        w: &Window,
-        m: &MapMark,
-        res: &mut UiResources,
-        opacity: f32,
-        t: f32,
-        clip: &Rect,
-        out: &mut DrawList,
-    ) {
-        let (x, y) = (m.at.0 + w.rect.left, m.at.1 + w.rect.top);
-        if let Some(angle) = m.turn {
-            draw_sprite_turned(res, &m.sprite, (x, y), m.color, angle, opacity, t, clip, out);
-            return;
-        }
-        if let Some(dst) = m.rect(res, t) {
-            draw_sprite(res, &m.sprite, dst.translate(w.rect.left, w.rect.top), m.color, opacity, t, None, clip, out);
-        }
-        if !m.text.is_empty() {
-            let h = m.half.unwrap_or(MARK_TEXT_BOX);
-            let style = TextStyle { font: res.fonts.table.resolve(&w.font), color: Color::WHITE };
-            let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
-            draw_text(res, &[(&m.text, &style)], Rect::new(x - h, y - h, x + h, y + h), flags, opacity, clip, out);
         }
     }
 
@@ -253,14 +226,45 @@ impl ZoneMapData {
     }
 }
 
+/// Draw a mark of the map window `w`.
+pub(crate) fn draw_mark(
+    w: &Window,
+    m: &MapMark,
+    res: &mut UiResources,
+    opacity: f32,
+    t: f32,
+    clip: &Rect,
+    out: &mut DrawList,
+) {
+    let (x, y) = (m.at.0 + w.rect.left, m.at.1 + w.rect.top);
+    if let Some(angle) = m.turn {
+        draw_sprite_turned(res, &m.sprite, (x, y), m.color, angle, opacity, t, clip, out);
+        return;
+    }
+    if let Some(dst) = m.rect(res, t) {
+        draw_sprite(res, &m.sprite, dst.translate(w.rect.left, w.rect.top), m.color, opacity, t, None, clip, out);
+    }
+    if !m.text.is_empty() {
+        let h = m.half.unwrap_or(MARK_TEXT_BOX);
+        let style = TextStyle { font: res.fonts.table.resolve(&w.font), color: Color::WHITE };
+        let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
+        draw_text(res, &[(&m.text, &style)], Rect::new(x - h, y - h, x + h, y + h), flags, opacity, clip, out);
+    }
+}
+
 impl WindowTree {
     /// The zone maps shown, with every window above them.
     pub fn shown_zone_maps(&self) -> Vec<WindowId> {
+        self.shown_where(|w| w.zone_map.is_some())
+    }
+
+    /// The windows `is` accepts that are shown, with every window above them.
+    pub(crate) fn shown_where(&self, is: impl Fn(&Window) -> bool) -> Vec<WindowId> {
         let mut out = Vec::new();
         let mut left = self.roots();
         while let Some(id) = left.pop() {
             let Some(w) = self.get(id).filter(|w| w.shown) else { continue };
-            if w.zone_map.is_some() {
+            if is(w) {
                 out.push(id);
             }
             left.extend(w.children());
@@ -297,7 +301,7 @@ fn hotspot_rect(res: &UiResources, name: &str, at: (f32, f32), t: f32) -> Option
 
 /// Draw `name` at its own size with its hotspot at `at`, turned clockwise about it by `angle`.
 #[allow(clippy::too_many_arguments)]
-fn draw_sprite_turned(
+pub(crate) fn draw_sprite_turned(
     res: &UiResources,
     name: &str,
     at: (f32, f32),

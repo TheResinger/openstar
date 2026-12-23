@@ -46,6 +46,8 @@ impl Units {
             // FUN_1403d98f0: an unknown id is ignored.
             AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
             AnyMessage::UnitStealth(m) => self.unit_stealth(m.unit_id, m.stealthed),
+            AnyMessage::UnitMiniMapMarkerChanged(m) => self.minimap_marker_changed(m),
+            AnyMessage::UnitVisibility(m) => self.unit_visibility(m),
             AnyMessage::VehiclePassengerAdded(m) => self.vehicle_passenger_added(m),
             AnyMessage::VehiclePassengerRemoved(m) => self.vehicle_passenger_removed(m),
             AnyMessage::UnitMountLink(m) => self.unit_mount_link(m),
@@ -316,6 +318,8 @@ impl Units {
         };
         u.vendor = (m.unit_flags_80 & 0x4 != 0).then_some(prerequisite);
         u.checklist_index = checklist_index(&m.kind_body_08);
+        // `0x14045787b`: `unit + 0x360c`.
+        u.minimap_marker = m.field_114.into();
         register_stats(&mut u, m);
         // 0x140457bc5: no health at the spawn is a corpse. `0x140457ca2`: so it looks with the flag, too.
         let no_health = u.health == 0;
@@ -472,8 +476,9 @@ fn register_stats(u: &mut UnitState, m: &RegisterWorldUnit) {
             stat::INTERRUPT_ARMOR => u.interrupt_armor = int as i32,
             stat::ABSORPTION => u.absorption = int,
             s @ 23..=25 => u.resources[usize::from(s - 15)] = float,
-            // 13 (current posture only), 14 (a timer), 15 (sheathed), 19 (`unit + 0x44`): not kept.
-            13 | 14 | 15 | 19 => {}
+            stat::SHEATHED => u.told_sheathed(int != 0),
+            // 13 (current posture only), 14 (a timer), 19 (`unit + 0x44`): not kept.
+            13 | 14 | 19 => {}
             s => log::debug!("RegisterWorldUnit {}: stat {s} not handled by the client", m.unit_id),
         }
     }
@@ -501,7 +506,9 @@ fn set_stat(u: &mut UnitState, s: u8, int: u32, float: f32) {
         // vtable + 0x98 (`unit + 0x4c`).
         stat::ABSORPTION => u.absorption = int,
         stat::HEALING_ABSORPTION => u.healing_absorption = int,
-        // 15 (sheathed), 17 (`unit + 0x138`), 19 (breath, vtable + 0x68) and the rest: not kept.
+        // FUN_140470650(unit, value, 0).
+        stat::SHEATHED => u.told_sheathed(int != 0),
+        // 17 (`unit + 0x138`), 19 (breath, vtable + 0x68) and the rest: not kept.
         _ => {}
     }
 }

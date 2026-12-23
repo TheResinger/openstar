@@ -30,6 +30,7 @@
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
+pub mod ability_queue;
 pub mod buff;
 pub mod cast;
 pub mod cc_visual;
@@ -38,6 +39,7 @@ pub mod creature;
 pub mod death;
 pub mod faction;
 pub mod formula;
+pub mod global_cooldown;
 pub mod highlight;
 pub mod item;
 pub mod locomotion;

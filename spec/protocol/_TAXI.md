@@ -349,7 +349,7 @@ All five `GCBar` Recall slots (`18, 19, 21, 28, 29`) have `vtable + 0x08 -> FUN_
 
 2. **Two C2S Opcodes Triggered by Recall (`0x04DB` and `0x009A`) [code]:**
    - **Clicking `RecallActionBtn` or `CooldownCastBtn` in `RecallFrame` (with default `spell.holdToContinueCasting == 1`):**
-     `ActionBarButton` sends button-down (`param_2 == 2`) and button-up (`param_2 == 3`) into `FUN_1405c9900`, which sends **C2S [0x04DB AbilityButton](0x04DB-AbilityButton.md) `{u16 slot, u32 target_unit_id, bool pressed = 1}`** (`FUN_1403bd3d0`) followed on mouse-up by `0x04DB` with `pressed = 0` (`FUN_1403bd8b0`).
+     `ActionBarButton` sends button-down (`param_2 == 2`) and a button-up inside the button (`param_2 == 0`; outside it is `3`, which sends nothing) into `FUN_1405c9900` (`spec/rules/action-bar-button.md` §5), which sends **C2S [0x04DB AbilityButton](0x04DB-AbilityButton.md) `{u16 slot, u32 target_unit_id, bool pressed = 1}`** (`FUN_1403bd3d0`) followed on mouse-up by `0x04DB` with `pressed = 0` (`FUN_1403bd8b0`).
    - **Pressing the `RecallBind` keybind (`0x1404d85ef`) — or clicking with `spell.holdToContinueCasting == 0`:**
      The keybind dispatches `slot->vt+0x40(slot, 0)` (`param_2 == 0` with `slot + 0x110 != 2`), which routes in `FUN_1405c9900` to `FUN_1403bd6d0 -> FUN_14039a040`, sending **C2S [0x009A CastAbilitySlot](0x009A-CastAbilitySlot.md) `{u32 client_cast_id, u16 slot, u32 target_unit_id, bool flag}`**.
    - **Server rule:** handle **both** `0x04DB` (`pressed = 1`) and `0x009A` on the character's ability-list `slot` via the unified server spell-cast pipeline!

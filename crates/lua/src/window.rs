@@ -39,7 +39,7 @@ use mlua::{
 };
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
-use openstar_ui::tree::{CashCoin, Pixie, TextFlags};
+use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
@@ -241,6 +241,7 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 pub(crate) fn update_action_buttons(lua: &Lua) {
     let Ok(ui) = ui(lua) else { return };
     let units = crate::unit::units(lua);
+    let queue_max_ms = crate::action_bar::ActionBarSettings::read(&crate::host::host(lua).cvars).queue_max_ms;
     let mut changed = Vec::new();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
@@ -265,8 +266,15 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
                 u.key_bindings().button_label(crate::action_bar::button_action(&w.content_type, w.content_id)?)
             })
             .unwrap_or_default();
-        w.shortcut_unusable =
-            shortcut.as_ref().is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell)));
+        w.shortcut_unusable = shortcut
+            .as_ref()
+            .is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell, queue_max_ms)));
+        let shown = shortcut.as_ref().and_then(|(u, s)| Some(u.shown_cooldown(s.spell4_id?))).unwrap_or_default();
+        w.shortcut_cooldown = ShortcutCooldown {
+            gone: shown.fraction,
+            global: shown.global,
+            text: crate::bag_window::cooldown_text(if shown.global { 0 } else { shown.remaining_ms }),
+        };
         let icon = shortcut.map(|(_, s)| s.icon).unwrap_or_default();
         if w.shortcut_icon != icon {
             w.shortcut_icon = icon;
@@ -1060,6 +1068,8 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
     let mut calls = 0;
     for _ in 0..8 {
         calls += crate::bag_window::run_actions(lua)?;
+        crate::action_bar::run_mouse_signals(lua)?;
+        run_zone_map_wheels(lua)?;
         calls += drag_update(lua)?;
         calls += tooltip_update(lua)?;
         let callbacks = std::mem::take(&mut *ui.doc_callbacks.borrow_mut());
@@ -1139,6 +1149,7 @@ mod generate {
     pub const ITEM_INSTANCE: i64 = 3;
     pub const SPELL: i64 = 4;
     pub const GAME_COMMAND: i64 = 5;
+    pub const MAP: i64 = 6;
     pub const UNIT_OR_PROP: i64 = 7;
     pub const MONEY: i64 = 10;
 }
@@ -1152,6 +1163,8 @@ mod generate {
 ///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
 /// - a CashWindow's two amounts, once for each (`FUN_140505e40`);
 /// - a BagWindow's item when the mouse enters its cell (`FUN_1406d31c0`); off the items its tooltips go;
+/// - a MiniMapWindow's point, `(eType, x, y)`, unless it has a tooltip. **PROVISIONAL**: the client's is not read; the
+///   stock addon wants the type and the two;
 /// - an ItemSlotWindow's item, nil without one, at every move in its client area (`FUN_1406d9120`), then the first
 ///   event of this list if it still has no tooltip.
 ///
@@ -1160,6 +1173,7 @@ mod generate {
 fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
     enum Kind {
         Plain,
+        Map,
         Button(String, i32),
         Ability(u32),
         Grid(Option<(i64, i64)>),
@@ -1181,6 +1195,8 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
             }
         } else if let Some(c) = &w.cash {
             Kind::Cash(c.slots)
+        } else if w.mini_map.is_some() {
+            Kind::Map
         } else if w.bag.is_some() {
             Kind::Bag(t.bag_cell(id).and_then(|c| c.item.as_ref()).map(|i| i.guid))
         } else {
@@ -1201,9 +1217,10 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         has = ui.tree.borrow().has_tooltip(id);
     }
     let args = match kind {
-        Kind::Plain if has => return Ok(calls),
-        Kind::Plain => {
-            vec![Value::Integer(generate::DEFAULT), Value::Integer(x as i64), Value::Integer(y as i64)]
+        Kind::Plain | Kind::Map if has => return Ok(calls),
+        Kind::Plain | Kind::Map => {
+            let of = if matches!(kind, Kind::Map) { generate::MAP } else { generate::DEFAULT };
+            vec![Value::Integer(of), Value::Integer(x as i64), Value::Integer(y as i64)]
         }
         Kind::Ability(base_id) => {
             let spell = crate::unit::units(lua).and_then(|u| ability_spell(&u, base_id));
@@ -1859,6 +1876,7 @@ impl UserData for Wnd {
         add_progress_methods(m);
         add_cash_methods(m);
         add_zone_map_methods(m);
+        crate::mini_map::add_methods(m);
         add_matrix_methods(m);
         add_ability_methods(m);
         add_tab_methods(m);
@@ -3545,6 +3563,54 @@ pub(crate) fn world_loc_at(lua: &Lua, id: WindowId, px: i32, py: i32) -> mlua::R
         Some((row, client)) => zone_map_world_loc(&row, client, mode, zone_map_pan(lua, id)?, px, py),
         None => (-32768.0, -32768.0),
     }))
+}
+
+/// The wheel over a zone map (vtable `+0x150`, `FUN_14052e4a0`): a turn down takes the display mode one up, at most
+/// to the maximum (`+0x4f8`), and a turn up one down, at least to the minimum (`+0x4f4`). When that changes it, a
+/// panning mode (1, 2) centres the map on the place that was under the mouse (its map pixel, `FUN_14052ab00`, less
+/// half the drawn rect, held by `FUN_14052e280`) and the Scaled mode (3) zeroes the pan; then
+/// `ZoneMapWindowModeChange` fires with the mode.
+///
+/// **PROVISIONAL**: class flag bit 0 (`+0x298`), which turns the wheel off, has no known attribute. Turning up into
+/// the Scaled mode over another zone of the continent loads that zone (`FUN_140449420`, `ZoneMapWindowChange`),
+/// which is not built. `FUN_140529f90`, called before the event, is not read; the player indicator is worked out
+/// again, as `SetDisplayMode` does.
+fn run_zone_map_wheels(lua: &Lua) -> mlua::Result<()> {
+    let wheels = ui(lua)?.tree.borrow_mut().take_zone_map_wheels();
+    for (id, notches, (x, y)) in wheels {
+        if !is_zone_map(lua, id)? {
+            continue;
+        }
+        let mode = zone_map_int(lua, id, "zone_map_mode", 3)?;
+        let to = if notches < 0.0 {
+            (mode + 1).min(zone_map_int(lua, id, "zone_map_max", 5)?)
+        } else {
+            (mode - 1).max(zone_map_int(lua, id, "zone_map_min", 1)?)
+        };
+        if to == mode {
+            continue;
+        }
+        let place = world_loc_at(lua, id, x, y)?;
+        set_prop(lua, id, "zone_map_mode", Value::Integer(to))?;
+        let mut pan = None;
+        if to < 3 {
+            if let (Some((wx, wz)), Some((row, client))) = (place, zone_map_view(lua, id)?) {
+                let (px, py) = zone_map_pixel(&row, client, to, wx, wz);
+                let [l, t, r, b] = zone_map_drawn_rect(&row, client, to);
+                let at = (px as f32 - (r - l) as f32 * 0.5, py as f32 - (b - t) as f32 * 0.5);
+                pan = Some(zone_map_clamp_pan(&row, client, to, at));
+            }
+        } else if to == 3 {
+            pan = Some((0.0, 0.0));
+        }
+        if let Some((pan_x, pan_y)) = pan {
+            set_prop(lua, id, "zone_map_pan_x", Value::Number(pan_x.into()))?;
+            set_prop(lua, id, "zone_map_pan_y", Value::Number(pan_y.into()))?;
+        }
+        crate::zone_map::player_indicator(lua, id)?;
+        host(lua).fire(lua, "ZoneMapWindowModeChange", &MultiValue::from_vec(vec![Value::Integer(to)]));
+    }
+    Ok(())
 }
 
 /// `CenterOnPlayer`, which the map also does whenever the player moves (`FUN_14052e160`).

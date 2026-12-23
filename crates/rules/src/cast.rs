@@ -119,6 +119,9 @@ pub struct SpellCast {
     /// `Spell4.globalCooldownEnum` (descriptor `+0x24`, `FUN_140568540`). `FUN_1405e7490` reads 0 and 2 as a spell
     /// the global cooldown holds back.
     pub global_cooldown: u32,
+    /// `Spell4.spellCoolDownIdGlobal` (descriptor `+0x28`): the `SpellCoolDown.tbl` row of the global cooldown a cast
+    /// starts ([`crate::global_cooldown`]), 0 for none.
+    pub global_cooldown_id: u32,
 }
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
@@ -132,8 +135,8 @@ impl SpellCast {
 
     /// `Spell:GetCooldownTime` (`FUN_1405ea630`) in ms, for a caster whose `CooldownReductionModifier` (property
     /// 136, `unit + 0xa04`) is `cdr`: the spell's cooldown, times `cdr` when [`Self::cooldown_reducible`] and
-    /// truncated. The client then applies the caster's cooldown modifiers (`unit + 0x1610`, `FUN_14046a890`),
-    /// which Openstar does not track: what fills that list is not known.
+    /// truncated. The client then applies the caster's cooldown modifiers (`unit + 0x1610`, `FUN_14046a890`), the
+    /// active effects of type 73 ([`crate::global_cooldown::CooldownModifier`]), which Openstar does not track.
     pub fn cooldown_time_ms(&self, cdr: f32) -> u32 {
         if self.cooldown_reducible() { (self.cooldown_ms as f32 * cdr) as u32 } else { self.cooldown_ms }
     }
@@ -265,6 +268,8 @@ pub struct SpellCasts {
     spell_levels: HashMap<u32, Vec<(u32, u32, u32)>>,
     /// `Spell4ServiceTokenCost.serviceTokenCost` by `spell4Id` (`FUN_1405a4d90`, the first row).
     service_token_costs: HashMap<u32, u32>,
+    /// `SpellCoolDown.cooldownTime` in ms by row ([`crate::global_cooldown`]).
+    pub(crate) cooldown_rows: HashMap<u32, u32>,
 }
 
 impl SpellCasts {
@@ -337,6 +342,7 @@ impl SpellCasts {
         let ui_flags = column(spell4, "uiFlags")?;
         let property_flags = column(spell4, "propertyFlags")?;
         let global_cooldown = column(spell4, "globalCooldownEnum")?;
+        let global_cooldown_id = column(spell4, "spellCoolDownIdGlobal")?;
         let icon_texts = [
             column(spell4, "localizedTextIdCasterIconSpellText")?,
             column(spell4, "localizedTextIdPrimaryTargetIconSpellText")?,
@@ -402,6 +408,7 @@ impl SpellCasts {
                     ui_flags: spell4.u32(r, ui_flags),
                     property_flags: spell4.u32(r, property_flags),
                     global_cooldown: spell4.u32(r, global_cooldown),
+                    global_cooldown_id: spell4.u32(r, global_cooldown_id),
                     beneficial: b.beneficial,
                     icon_text_ids: icon_texts.map(|c| spell4.u32(r, c)),
                     ability_point_cost: spell4.u32(r, point_cost),

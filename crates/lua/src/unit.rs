@@ -57,6 +57,10 @@ pub struct UnitState {
     pub stat_max: [(f32, f32); 27],
     /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
     pub posture: u32,
+    /// Whether the server last had the unit sheathe its weapon (stat 15, `FUN_140470650`), `None` when it never said,
+    /// and how many times it said so.
+    pub sheathed: Option<bool>,
+    pub sheathed_told: u32,
     /// PvP flags (`unit + 0x15a8`, 0x08BD UnitPvpFlagsUpdate): bit 0 flagged, bit 1 forced.
     pub pvp_flags: u32,
     /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
@@ -135,6 +139,11 @@ pub struct UnitState {
     pub vendor: Option<u32>,
     /// Which of a checklist's units it is (`unit + 0x35f8`).
     pub checklist_index: u32,
+    /// The `MiniMapMarker.tbl` row that stands for the unit on the maps (`unit + 0x360c`, 0x0262 and 0x088A), 0 for
+    /// none ([`crate::minimap_markers`]).
+    pub minimap_marker: u32,
+    /// Forced invisible (`unit + 0x214`, 0x08AC). Only [`crate::minimap_markers`] reads it.
+    pub forced_hidden: bool,
     /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
     pub stealthed: bool,
 }
@@ -157,6 +166,7 @@ pub mod stat {
     pub const LEVEL: u8 = 10;
     pub const SCALED_LEVEL: u8 = 11;
     pub const POSTURE: u8 = 12;
+    pub const SHEATHED: u8 = 15;
     pub const SHIELD: u8 = 20;
     pub const INTERRUPT_ARMOR: u8 = 21;
     pub const ABSORPTION: u8 = 22;
@@ -167,6 +177,12 @@ impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
         UnitState { props, path: crate::path::NO_PATH, race: 1, ..Default::default() }
+    }
+
+    /// Stat 15: the server sheathes the unit's weapon or lets it be drawn.
+    pub(crate) fn told_sheathed(&mut self, sheathed: bool) {
+        self.sheathed = Some(sheathed);
+        self.sheathed_told = self.sheathed_told.wrapping_add(1);
     }
 
     /// The `{ base, value }` pair of stat-maximum slot `stat`.
@@ -458,6 +474,8 @@ pub struct Units {
     pub(crate) player_position: Cell<[f32; 3]>,
     /// The way the player faces (`unit + 0x12c0`), in radians from north to the west ([`Units::set_player_yaw`]).
     pub(crate) player_yaw: Cell<f32>,
+    /// The world on the screen as the minimap shows it (`mini_map`).
+    pub(crate) map_scene: RefCell<crate::mini_map::MapScene>,
     /// Where the units are (`unit + 0x11e0`), as the host last said ([`Units::set_unit_positions`]).
     pub(crate) unit_positions: RefCell<HashMap<u32, [f32; 3]>>,
     /// Other `en-US.bin` texts the store's events pass, by text id.
@@ -1094,6 +1112,7 @@ impl Units {
             map_zones: Default::default(),
             player_position: Cell::new([0.0; 3]),
             player_yaw: Cell::new(0.0),
+            map_scene: RefCell::default(),
             unit_positions: RefCell::default(),
             paths: RefCell::new(None),
             path_levels: HashMap::new(),
@@ -1778,14 +1797,7 @@ impl UserData for LuaUnit {
             }
             Ok(Some(t))
         });
-        // 0x140661590 and 0x1406586f0, which MiniMap and ZoneMap ask of every unit `UnitCreated` names. PROVISIONAL:
-        // the first was not read, so a known unit passes it; the second lists the `MiniMapMarker.tbl` names of the
-        // unit's marker (`FUN_14047a890`, spec/protocol/0x088A), its quests and services, none of which is kept, and
-        // says nil, which leaves the unit off the maps.
-        m.add_method("IsVisibleOnCurrentZoneMinimap", |lua, this, ()| {
-            Ok(units(lua).filter(|u| u.get(this.0).is_some()).map(|_| true))
-        });
-        m.add_method("GetMiniMapMarkers", |_, _, ()| Ok(Value::Nil));
+        crate::minimap_markers::add_marker_methods(m);
         // FUN_140661c40: for any unit the client knows (the unit itself is not read), the `player.moveSpeed`
         // console variable's current slot; nil otherwise.
         m.add_method("GetPlayerMovementSpeed", |lua, this, ()| {
