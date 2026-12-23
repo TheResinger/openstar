@@ -580,6 +580,39 @@ only an exponent of 1 (`Grund` and six pets), and none a distortion.
 opacity tracks fade the swirls in over the birth (667 to 1500 ms) and pulse them through the loop. A 4-triangle disc
 under them fades to full by 1467 ms and holds until its death.
 
+**Texture animations and addressing.** Many trails that look like ribbons are meshes: a swipe laid along the arc of a
+swing, uncovered by its layers' texture animation (header slot `0x1E0`, `ARCHITECTURE.md`). Two things make it work:
+
+- The animation runs on the instance's own sequence time, evaluated with its bones and render states
+  (`FUN_140300fd0`), so each play uncovers it from the play's start. `[code]`
+- Each texture is read outside 0..1 as its record says. The record's (header slot `0x1C0`, 32 bytes) `u32` at `+0x04`
+  holds two bits for each axis, U in bits 0 and 1, V in 2 and 3, W in 4 and 5. The instance's load (`0x1402f5927`)
+  hands it on through `0x1402ec8c0` to the device's vtable `+0x88` (`0x1402633e0`), with filter 3 and border colour 0;
+  the texture keeps them (constructor `0x1402a0680`, flags at `+0x3C`) and makes its own sampler from them
+  (`0x1402a1560` for a 2D texture, `0x1402a45d0` 3D, `0x1402a7490` cube). The table at `0x140ae7e60` gives the
+  `D3D11_TEXTURE_ADDRESS_MODE`: `[code]`
+
+| Bits | Mode |
+|---|---|
+| 0 | clamp |
+| 1 | wrap |
+| 2 | mirror |
+| 3 | border (transparent black) |
+
+`[data]` Of the colour textures of all 34,712 models, 55,256 wrap (`0x5`), 21,605 clamp (`0x0`), 3,154 have a border on
+every axis (`0x3F`), 766 wrap along U with a border along V (`0xD`).
+
+`[data]` Relentless Strikes (`Spell4` 32078, 32079, 32080) is
+`Art\FX\Model\Spells\Warrior\WTspike_Combo1\OGE\WTspike_Combo1_Stage{1,2,3}_OGE.m3`, which have no effects: neither a
+ribbon nor particles. Stage 1 has two additive submeshes whose textures all clamp. The scale of the first one's U
+goes 0.05 at 200 ms, 0.45 at 267, 0.90 at 333 and 1 at 367, so that the texture's end runs along the arc; from 400 to
+500 ms it shrinks toward the far end. Read through a sampler that wraps, the same scale tiles the swipe 20 times and
+shows the whole arc at once.
+
+Openstar carries the rows with each effect submesh's render state, and holds, mirrors or borders the colour and normal
+maps of layered materials. **PROVISIONAL:** the rows are those of the main sequence's time, where the client mixes the
+playing sequences as for the bones. A skin's mask and the materials drawn by the simpler path still wrap.
+
 ### 5.2 Skins: dissolves and glows over a submesh
 
 **Header slot `0x560`** holds `0xA0`-byte records, each a masked pass over a submesh. 1273 of the game's 34712 models

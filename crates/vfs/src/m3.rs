@@ -458,7 +458,7 @@ impl Submesh {
 }
 
 /// A material: an ordered list of layers. Layer 0 carries the diffuse texture.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Material {
     pub layers: Vec<MaterialLayer>,
     pub type_id: u32,
@@ -524,7 +524,7 @@ impl Material {
 
 /// One layer of a material. `texture_a` is the colour/albedo map, `texture_b`
 /// the normal map, each an index into [`Model::textures`] or `None`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MaterialLayer {
     pub texture_a: Option<usize>,
     pub texture_b: Option<usize>,
@@ -636,6 +636,38 @@ pub const CHANNEL_SOURCE_SELECTORS: [[f32; 4]; 7] = [
 pub struct TextureRef {
     pub slot: Option<u16>,
     pub path: String,
+    /// How it is read outside 0..1, along U and V (the record's `+0x04`, [`TextureAddress`]).
+    pub address: [TextureAddress; 2],
+}
+
+/// How a texture is read outside 0..1 along one axis: two bits of the texture record's `u32` at `+0x04`, U in bits 0
+/// and 1, V in 2 and 3 (and W in 4 and 5, for a volume). The model hands them with the path to the device
+/// (`0x1402f5927`, its vtable `+0x88`, `0x1402633e0`), which keeps a texture for each path and flags; the texture makes
+/// its own sampler (`0x1402a1560`), whose address modes come through the table at `0x140ae7e60`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TextureAddress {
+    /// The edge texel goes on.
+    #[default]
+    Clamp = 0,
+    /// It repeats.
+    Wrap = 1,
+    /// It repeats, every other time mirrored.
+    Mirror = 2,
+    /// Transparent black (the border colour a model asks for is 0).
+    Border = 3,
+}
+
+impl TextureAddress {
+    /// U's and V's of the record's flags.
+    fn of(flags: u32) -> [TextureAddress; 2] {
+        [flags, flags >> 2].map(|bits| match bits & 3 {
+            0 => TextureAddress::Clamp,
+            1 => TextureAddress::Wrap,
+            2 => TextureAddress::Mirror,
+            _ => TextureAddress::Border,
+        })
+    }
 }
 
 /// Errors produced while parsing an M3 file.
@@ -984,6 +1016,7 @@ fn read_textures(bytes: &[u8]) -> Result<Vec<TextureRef>> {
         textures.push(TextureRef {
             slot: (slot != NO_TEXTURE_SLOT).then_some(slot),
             path,
+            address: TextureAddress::of(u32_at(bytes, r + 0x04)?),
         });
     }
     Ok(textures)
@@ -2223,6 +2256,20 @@ mod tests {
         let model = Model::parse(&buf).unwrap();
         assert_eq!(model.vertices[0].bone_indices[0], 7);
         assert_eq!(model.vertices[0].bone_weights, [1.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_texture_says_how_it_is_read_outside() {
+        use TextureAddress::*;
+        // Clamped both ways, repeating both ways, border along V, and border along all three axes.
+        let (mut buf, at) = model_with_bones(1, 0x100);
+        write_u32(&mut buf, SLOT_TEXTURES, 5);
+        write_i64(&mut buf, SLOT_TEXTURES + 8, (at - HEADER_SIZE) as i64);
+        for (i, flags) in [0x0, 0x5, 0xD, 0x3F, 0x6].into_iter().enumerate() {
+            write_u32(&mut buf, at + i * TEXTURE_RECORD_SIZE + 0x04, flags);
+        }
+        let address: Vec<_> = Model::parse(&buf).unwrap().textures.iter().map(|t| t.address).collect();
+        assert_eq!(address, [[Clamp, Clamp], [Wrap, Wrap], [Wrap, Border], [Border, Border], [Mirror, Wrap]]);
     }
 
     #[test]

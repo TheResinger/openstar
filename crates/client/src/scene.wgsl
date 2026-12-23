@@ -85,8 +85,8 @@ fn vs_main(
 }
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
-// Every texture of the scene is read through set 3's sampler (`samp`, below),
-// which follows the texture filter setting (`graphics.rs`).
+// Every texture of the scene is read through set 3's samplers (`samp`, below),
+// which follow the texture filter setting (`graphics.rs`).
 
 // Layered material constants, laid out like the client's per-draw layer
 // constant buffer (`FUN_1403283c0`, `ModelPS` cb1), plus a header.
@@ -125,6 +125,9 @@ struct Material {
     // (TEXCOORD1), 0 = its first. The client picks the ModelVS variant per
     // submesh (record +0x28, one u16 per layer, 2 = second set).
     uv_set: vec4<f32>,
+    // How the layers' colour maps, then their mask maps, are read outside
+    // 0..1: U's mode + 4 × V's (0 clamp, 1 wrap, 2 mirror, 3 border).
+    address: array<vec4<f32>, 2>,
 };
 @group(2) @binding(0) var colour0: texture_2d<f32>;
 @group(2) @binding(1) var colour1: texture_2d<f32>;
@@ -167,9 +170,13 @@ struct Lighting {
 // deferred light's t7.
 @group(3) @binding(2) var env_map: texture_cube<f32>;
 @group(3) @binding(3) var env_sampler: sampler;
-// The scene's textures' sampler: `lod.textureFilter` and `lod.texLodBias`
-// (`graphics.rs`), rewritten in place when they change.
+// The scene's textures' samplers: `lod.textureFilter` and `lod.texLodBias`
+// (`graphics.rs`), rewritten in place when they change. `samp` repeats both
+// ways, the others hold the edge along both, V and U (`layer_texture`).
 @group(3) @binding(4) var samp: sampler;
+@group(3) @binding(5) var samp_clamp: sampler;
+@group(3) @binding(6) var samp_clamp_v: sampler;
+@group(3) @binding(7) var samp_clamp_u: sampler;
 
 // The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
 // direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
@@ -329,7 +336,56 @@ fn layer_uv(uv: vec2<f32>, s: f32) -> vec2<f32> {
 fn animated_uv(in: VsOut, i: u32) -> vec2<f32> {
     let uv = select(in.uv, in.uv1, mat.uv_set[i] > 0.5);
     let p = vec3<f32>(layer_uv(uv, mat.uv_scale[i]), 1.0);
-    return vec2<f32>(dot(mat.uv_transform[2u * i].xyw, p), dot(mat.uv_transform[2u * i + 1u].xyw, p));
+    return vec2<f32>(dot(uv_row(2u * i).xyw, p), dot(uv_row(2u * i + 1u).xyw, p));
+}
+
+// Row `row` of the texture animation: the mesh's own, on the scene's clock, or
+// for an effect submesh its play's, in the two blocks after its render state
+// (`scene.rs` `uv_blocks`).
+fn uv_row(row: u32) -> vec4<f32> {
+    if (pc.glow.w > 0.5) {
+        let state = u32(pc.glow.w + 0.5) - 1u;
+        if (lighting.items[state].world[2].z > 0.5) {
+            return lighting.items[state + 1u + row / 4u].world[row % 4u];
+        }
+    }
+    return mat.uv_transform[row];
+}
+
+// A coordinate along one axis for a sampler that holds the edge: mirrored
+// (mode 2) back into 0..1.
+fn folded(x: f32, mode: u32) -> f32 {
+    return select(x, 1.0 - abs(x - 2.0 * floor(x * 0.5) - 1.0), mode == 2u);
+}
+
+// How much of the edge is left at `x` along an axis `size` texels long: with a
+// border (mode 3, transparent black) it goes within a texel, as the filter
+// blends the two.
+fn inside(x: f32, size: f32, mode: u32) -> f32 {
+    return select(1.0, clamp(min(x, 1.0 - x) * size + 0.5, 0.0, 1.0), mode == 3u);
+}
+
+// Texture `t` of a layer at `uv`, read outside 0..1 as `address` (one of
+// `mat.address`) says: the client gives each of a model's textures its own
+// sampler (`m3::TextureAddress`).
+fn layer_texture(t: texture_2d<f32>, uv: vec2<f32>, address: f32) -> vec4<f32> {
+    let modes = u32(address + 0.5);
+    let u = modes & 3u;
+    let v = modes >> 2u;
+    if (u == 1u && v == 1u) {
+        return textureSample(t, samp, uv);
+    }
+    let at = vec2<f32>(folded(uv.x, u), folded(uv.y, v));
+    var c: vec4<f32>;
+    if (u == 1u) {
+        c = textureSample(t, samp_clamp_v, at);
+    } else if (v == 1u) {
+        c = textureSample(t, samp_clamp_u, at);
+    } else {
+        c = textureSample(t, samp_clamp, at);
+    }
+    let size = vec2<f32>(textureDimensions(t));
+    return c * inside(uv.x, size.x, u) * inside(uv.y, size.y, v);
 }
 
 // Layer i's channels: each is its selector dotted with (colour.a, mask.b,
@@ -405,16 +461,18 @@ fn layered(in: VsOut) -> vec4<f32> {
     let v5 = in.blend_weights;
     var ls: array<Layer, 4>;
     let uv0 = animated_uv(in, 0u);
-    let c0 = textureSample(colour0, samp, uv0);
-    let m0 = textureSample(mask0, samp, uv0);
+    let c0 = layer_texture(colour0, uv0, mat.address[0].x);
+    let m0 = layer_texture(mask0, uv0, mat.address[1].x);
     ls[0] = shade_layer(0, c0, m0);
     let uv1 = animated_uv(in, 1u);
-    let c1 = textureSample(colour1, samp, uv1);
-    ls[1] = shade_layer(1, c1, textureSample(mask1, samp, uv1));
+    let c1 = layer_texture(colour1, uv1, mat.address[0].y);
+    ls[1] = shade_layer(1, c1, layer_texture(mask1, uv1, mat.address[1].y));
     let uv2 = animated_uv(in, 2u);
-    ls[2] = shade_layer(2, textureSample(colour2, samp, uv2), textureSample(mask2, samp, uv2));
+    let c2 = layer_texture(colour2, uv2, mat.address[0].z);
+    ls[2] = shade_layer(2, c2, layer_texture(mask2, uv2, mat.address[1].z));
     let uv3 = animated_uv(in, 3u);
-    ls[3] = shade_layer(3, textureSample(colour3, samp, uv3), textureSample(mask3, samp, uv3));
+    let c3 = layer_texture(colour3, uv3, mat.address[0].w);
+    ls[3] = shade_layer(3, c3, layer_texture(mask3, uv3, mat.address[1].w));
 
     var diffuse = ls[0].diffuse;
     var emissive = ls[0].emissive;

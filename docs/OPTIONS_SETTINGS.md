@@ -84,8 +84,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
   (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
 - **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
   `OnTextureFilteringRadio` and its `CRB_Bilinear` / `CRB_Trilinear` / `CRB_Anisotropic` labels). `lod.texLodBias`
-  is taken as the mip bias. Every scene texture now reads through one sampler in set 3 (binding 4). A change
-  rewrites that binding once the frames in flight finish.
+  is taken as the mip bias. Every scene texture reads through one of four samplers in set 3 (from binding 4), by
+  how the texture is read outside 0..1 (`spec/rules/spell-animation.md` §5.1). A change
+  rewrites those bindings once the frames in flight finish.
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
   buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
   at full size.

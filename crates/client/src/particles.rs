@@ -1112,9 +1112,26 @@ impl FxModel {
             .iter()
             .map(|s| {
                 let blend = s.material.and_then(|m| self.model.materials.get(m)).map_or(0, |m| m.blend);
-                states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)
+                let state = states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)?;
+                Some(EffectSubmesh { uv: self.texture_rows(s, time), ..state })
             })
             .collect()
+    }
+
+    /// The texture coordinates of `submesh`'s layers at model time `time_ms`, `None` when no layer's are animated. The
+    /// tracks are on the model's timeline as its bones are (`FUN_140300fd0`), so a swipe that is uncovered along its
+    /// arc is so from the play's start. **PROVISIONAL**: only the main sequence's time counts; while one fades in over
+    /// another the client mixes both in, as for the bones.
+    fn texture_rows(&self, submesh: &openstar_vfs::m3::Submesh, time_ms: f32) -> Option<[[f32; 4]; 8]> {
+        let mut rows = crate::scene::UV_IDENTITY;
+        let mut animated = false;
+        for (layer, &index) in submesh.uv_animations.iter().enumerate() {
+            if let Some(a) = self.model.texture_animations.get(usize::from(index)) {
+                rows[2 * layer..2 * layer + 2].copy_from_slice(&crate::scene::texture_rows(a, time_ms));
+                animated = true;
+            }
+        }
+        animated.then_some(rows)
     }
 
     /// The model's skins ([`openstar_vfs::m3::Model::skins`]) with the instance's sequences at `layers`, as
@@ -1388,6 +1405,9 @@ pub struct EffectSubmesh {
     pub rim: [f32; 4],
     /// The rim's exponent (`cb2[10].x`).
     pub rim_power: f32,
+    /// Its layers' animated texture coordinates at the play's own time, two rows a layer
+    /// ([`crate::scene::texture_rows`]); `None` for a submesh whose texture stands still.
+    pub uv: Option<[[f32; 4]; 8]>,
 }
 
 /// A model's skin as evaluated for a frame: what `FUN_140328ba4` fills the pixel shader's `cb3` from
@@ -1479,7 +1499,7 @@ impl StateValue {
         let add = if (3..=6).contains(&blend) { [0.0; 3] } else { self.add.truncate().to_array() };
         let strength = self.rim.w;
         let rim = (self.rim.truncate() / (strength + 1e-5)).extend(strength).to_array();
-        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5 })
+        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5, uv: None })
     }
 }
 
