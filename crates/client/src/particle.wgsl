@@ -6,14 +6,14 @@
 // remaining and total life (i16 each), size × 255 (i16) and the spawn counter (u16).
 //
 // Not built yet: lighting (rec+0x18), fog, the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3
-// and 4 and the velocity kinds 2..4.
+// and 4 and the velocity kinds 3 and 4 (drawn as 1 and 2).
 
 struct Sample {
     // Colour curve A's RGB and the opacity.
     a: vec4<f32>,
     // Colour curve B's RGB and the size curve.
     b: vec4<f32>,
-    // The pivot (UV), the stretch.
+    // The pivot (UV), the stretch, the speed curve.
     c: vec4<f32>,
 };
 
@@ -31,7 +31,7 @@ struct Variation {
 struct Emitter {
     samples: array<Sample, 10>,
     variations: array<Variation, 32>,
-    // Orientation, rotation mode, velocity-aligned, the soft-particle distance.
+    // Orientation, rotation mode, the velocity kind (0 for none), the soft-particle distance.
     look: vec4<f32>,
     // A sheet frame's size in UV, ms per frame, frame count.
     sheet: vec4<f32>,
@@ -41,8 +41,11 @@ struct Emitter {
     pulse: vec4<f32>,
     // The model instance's tint, (1, 1, 1, 0) for none.
     tint: vec4<f32>,
-    // The fade by the depth: its slope and offset.
+    // The fade by the depth: its slope and offset. Whether a velocity-aligned quad's length follows the speed, and
+    // that length as a multiple of the size.
     fade: vec4<f32>,
+    // The particles' acceleration in the world.
+    acceleration: vec4<f32>,
 };
 
 struct Params {
@@ -155,18 +158,27 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     let relative = world - params.eye.xyz;
     var view = (params.view * vec4<f32>(relative, 1.0)).xyz;
     if look.z > 0.5 {
-        // Along the velocity on the screen, stretched by the stretch curve × the speed.
-        // PROVISIONAL: velocity kind 1's exact frame and stretch are not traced.
+        // Along the velocity, as it runs in the view, depth and all (ParticleGPUVS variants 60 and 64, keys 60 and
+        // 120): half the size across it, the length × the stretch curve × the size along it, neither turned.
+        let speed = sc.w * length(velocity);
         let moving = (params.view * vec4<f32>(velocity, 0.0)).xyz;
-        let on_screen = moving.xy;
-        var along = vec2<f32>(0.0, 1.0);
-        if dot(on_screen, on_screen) > 1e-8 {
-            along = normalize(on_screen);
+        var along = vec3<f32>(0.0, 1.0, 0.0);
+        if dot(moving, moving) > 1e-12 {
+            along = normalize(moving);
         }
-        let across = vec2<f32>(along.y, -along.x);
-        let stretch = max(1.0, sc.z * length(velocity));
-        let quad = (corner.x - sc.x) * size * across + (sc.y - corner.y) * size * stretch * along;
-        view = view + vec3<f32>(quad, 0.0);
+        // Flying straight at the camera there is no across to it but the screen's.
+        var across = vec3<f32>(1.0, 0.0, 0.0);
+        if along.z <= 0.99 && dot(along.xy, along.xy) > 1e-12 {
+            across = vec3<f32>(normalize(vec2<f32>(along.y, -along.x)), 0.0);
+        }
+        let fade = params.emitters[e].fade;
+        var reach = size * sc.z * fade.w * select(1.0, speed, fade.z > 0.5);
+        if look.z > 1.5 && look.z < 2.5 || look.z > 3.5 {
+            // No longer than the way it has come.
+            let way = velocity * sc.w * t + params.emitters[e].acceleration.xyz * (0.5 * t * t);
+            reach = min(reach, length(way) * sheet2.w);
+        }
+        view = view + (corner.x - sc.x) * 0.5 * size * across + (sc.y - corner.y) * reach * along;
     } else if look.x > 1.5 && look.x < 2.5 {
         // Upright: turning about the world's vertical to face the camera.
         let right = vec3<f32>(params.view[0].x, params.view[1].x, params.view[2].x);

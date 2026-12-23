@@ -413,6 +413,8 @@ pub struct EmitterSim {
     /// The emitter's place in the world, that an environment emitter's particles are relative to; `None` before the
     /// first update.
     place: Option<Vec3>,
+    /// The particles' acceleration in the world as last updated (object `+0x3B0`).
+    acceleration: Vec3,
     /// An environment emitter's drift.
     drift: Drift,
     /// Whether its model was stopped: it spawns no more, and its particles live out their lives
@@ -478,6 +480,7 @@ impl EmitterSim {
             limited: None,
             trail: None,
             place: None,
+            acceleration: Vec3::ZERO,
             drift: Drift::default(),
             stopped: false,
         })
@@ -543,13 +546,17 @@ impl EmitterSim {
         Some(Look {
             opacity: curve(&e.opacity, Values::Byte, 1.0),
             size: curve(&e.size_curve, Values::Half, 1.0),
-            stretch: curve(&e.stretch, Values::Half, 0.0),
+            stretch: curve(&e.stretch, Values::Half, 1.0),
+            speed: curve(&e.speed_curve, Values::Half, 1.0),
             pivot,
             colour: [colour(&e.colour[0]), colour(&e.colour[1])],
             variations: self.variations,
             orientation: e.orientation,
             rotation_mode: e.rotation_mode,
-            velocity_aligned: e.flags & Emitter::FLAG_VELOCITY_ALIGNED != 0,
+            velocity_kind: e.velocity_kind(),
+            length_by_speed: e.flags & Emitter::FLAG_LENGTH_BY_SPEED != 0,
+            length: if e.quad_length.is_empty() { 1.0 } else { at.blend(|t| sample_half(&e.quad_length, t), lerp) },
+            acceleration: self.acceleration.into(),
             frame_size: e.sheet_frame_size,
             frame_ms: e.sheet_frame_ms.max(1),
             columns: 1 << e.sheet_columns_log2.min(16),
@@ -595,6 +602,8 @@ impl EmitterSim {
             speed_curve: curve_points(&emitter.speed_curve, at, Values::Half, 1.0),
             emitter_motion: self.prev_origin.map_or(Vec3::ZERO, |prev| origin - prev),
         };
+
+        self.acceleration = ctx.acceleration;
 
         if environment {
             self.drift.clock_ms += u64::from(frame.dt_ms);
@@ -950,6 +959,8 @@ pub struct Look {
     pub opacity: [f32; LOOK_SAMPLES],
     pub size: [f32; LOOK_SAMPLES],
     pub stretch: [f32; LOOK_SAMPLES],
+    /// The speed curve, which the way a particle has come and a length by speed take in.
+    pub speed: [f32; LOOK_SAMPLES],
     /// The quad's pivot in UV, `(0.5, 0.5)` without `+0xEC8 & 8`.
     pub pivot: [[f32; 2]; LOOK_SAMPLES],
     /// The two colour curves, RGB.
@@ -959,7 +970,15 @@ pub struct Look {
     pub orientation: u8,
     /// `+0x804`: 0 spins about the view axis only, otherwise about all three.
     pub rotation_mode: u16,
-    pub velocity_aligned: bool,
+    /// How the quads lie along the velocities ([`Emitter::velocity_kind`]), 0 for not at all. Such a quad is half its
+    /// size wide and [`length`](Self::length) × [`stretch`](Self::stretch) × its size long, times the speed too with
+    /// `length_by_speed`.
+    pub velocity_kind: u8,
+    pub length_by_speed: bool,
+    /// `+0x960`.
+    pub length: f32,
+    /// The particles' acceleration in the world (object `+0x3B0`).
+    pub acceleration: [f32; 3],
     /// The texture sheet: a frame's size in UV, ms per frame, columns, frame count.
     pub frame_size: [f32; 2],
     pub frame_ms: u32,
@@ -2311,6 +2330,22 @@ mod tests {
             parent: None,
             trail: None,
         }
+    }
+
+    #[test]
+    fn a_velocity_aligned_quads_length_is_the_blocks() {
+        let mut e = fountain(1, 10, 100);
+        let look = |e: &Emitter| {
+            let fx = effect(e.clone());
+            EmitterSim::new(&fx, 1).unwrap().look(&fx, At { main: 0, layers: &[] }).unwrap()
+        };
+        let plain = look(&e);
+        assert_eq!((plain.velocity_kind, plain.length, plain.stretch[0], plain.length_by_speed), (0, 1.0, 1.0, false));
+        // `+0x960` is a half float: 0x4200 is 3. Flag 0x100 brings the speed in, 0x400 makes it kind 2.
+        e.quad_length = vec![(0, 0x4200)];
+        e.flags = 0x580;
+        let l = look(&e);
+        assert_eq!((l.velocity_kind, l.length, l.length_by_speed), (2, 3.0, true));
     }
 
     /// Two submeshes in the XZ plane: a triangle of area 1/4 of the whole with two unused vertices, then one of 3/4.

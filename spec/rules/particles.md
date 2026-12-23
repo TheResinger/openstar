@@ -249,7 +249,7 @@ kind 0, 881 kind 1 and 114 kind 2.
 emitter's origin); `0x4` lit particles take a spherical normal from the target point (otherwise one facing the
 camera), and a pixel shader key; `0x8` the pivot curve `+0x6E8` is used; `0x10` / `0x20` / `0x40` give the Z / X / Y
 rotation a random sign per particle; `0x80` **velocity-aligned** quads, with `0x200` and `0x400` choosing among four
-kinds (`FUN_140315e40`); `0x100` `[unproven]` (velocity variants); `0x800` the **texture sheet animates**; `0x1000` it
+kinds (`FUN_140315e40`, §9.2 step 3); `0x100` makes such a quad's length follow the speed; `0x800` the **texture sheet animates**; `0x1000` it
 loops (otherwise it holds the last frame); `0x2000..0x10000` random bits copied to the particle variations
 (`FUN_1403135b0`), `[unproven]` use.
 
@@ -275,7 +275,7 @@ particle.
 | `+0x230` / `+0x248` | `f16` | `+0x350` / `+0x360` | **size**, min / max (one draw per particle) |
 | `+0x260` | `u32` | `+0x260` | **maximum live particles** (capped at 1024) |
 | `+0x278` | 3×`f32` | `+0x370` | target point, in the emitter's frame (flag `+0xEC8 & 2`) |
-| `+0x960` | 2 bytes | `+0x488` | `[unproven]` |
+| `+0x960` | `f16` | `+0x488` | the **length** of a velocity-aligned quad, as a multiple of its size (§9.2; `FUN_140317ec0` at `0x1403140ec`) |
 
 ### 5.2 Curves over a particle's life
 
@@ -294,8 +294,8 @@ end and its earlier one elsewhere. One point is a constant.
 | `+0x4F8` | `+0x500`, `f16` | `+0x578` | **size** multiplier (the bounds use max(this) × max size) |
 | `+0x5F0` | `+0x5F8`, `f16` | `+0x670` | **speed** multiplier (§7.3) |
 | `+0x6E8` | `+0x6F0`, 2 × `f16` (`FUN_140318430` widens them with `FUN_1401b2ce0`) | `+0x768` | the quad's **pivot** in UV (`FUN_140318a40`); `(0.5, 0.5)`, the centre, without `+0xEC8 & 8` |
-| `+0x86C` | `+0x870`, `f16` | `+0x8E8` | the **stretch** of velocity-aligned quads (`+0xEC8 & 0x80`) |
-| `+0xD78` | `+0xD80`, `f16` | `+0xDF8` | sent to the vertex shader (`.w` beside the pivot), `[unproven]` use; read with `+0x998 == 2` |
+| `+0x86C` | `+0x870`, `f16` | `+0x8E8` | the **stretch** of velocity-aligned quads (`+0xEC8 & 0x80`): multiplies their length |
+| `+0xD78` | `+0xD80`, `f16` | `+0xDF8` | sent to the vertex shader (`.w` beside the pivot), which the variants of `+0x998 == 0` do not read; read with `+0x998 == 2` |
 | `+0x99C`, `+0xA90`, `+0xB88`, `+0xC80` | `+0x9A0`, `+0xA98`, `+0xB90`, `+0xC88`, `f16` | `+0xA18`, `+0xB10`, `+0xC08`, `+0xD00` | `[unproven]`; read with `+0x998 == 2` |
 
 The emitter's bounding radius is `max(size curve) × max size` (`+0x248`).
@@ -581,8 +581,16 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
 3. **Quad**: the particle's position goes to view space. The corner is offset by
    `(pivot − corner UV) × scale × size × size curve` along the rotated axes. `scale` is the length of the
    model matrix's first row. The axes depend on the orientation (`+0x01`): the view plane, the world's XZ plane, or
-   the emitter's frame. With velocity alignment the quad lies along the particle's velocity, stretched by the stretch
-   curve × speed.
+   the emitter's frame. With velocity alignment (`+0xEC8 & 0x80`) neither the orientation nor the rotation counts: keys
+   `60` to `89` share two variants. The quad lies along the velocity `v` as it runs in view space, depth and all:
+   - along: `v̂`, for a corner V above the pivot, `size × size curve × stretch curve × +0x960` long in full, and with
+     `0x100` × `speed curve × |v|` as well (constant `[42].x`; without it the speed does not count);
+   - across: `normalize(v.y, −v.x, 0)`, or the screen's X where `v̂.z > 0.99`, **half** of `size × size curve` wide.
+
+   `FUN_140315e40` gives the kind that goes in the key: 0 without `0x80`, 4 with `0x600`, 2 with `0x400`, 3 with
+   `0x200`, else 1. Kind 2 caps the length at the way come, `|v × speed curve × t + ½ × acceleration × t²|`; kind 3 at the
+   distance to the target point; kind 4 at both. `[code]` The compiled variants 60, 64, 68 and 72 (keys 60, 120, 180 and
+   240), with the constants `0x1403166d8` to `0x1403167a7` write.
 4. **Colour**: `lerp(colour A(a), colour B(a), colour mix)`; **alpha**: `opacity(a) × the effect's opacity`
    (object `+0x418`, `+0x20`).
 5. **Pulse** (`+0x858`): `p = 1 − |2 × frac(age ms / period) − 1|`, `lerp(+0x864, +0x868, p)` multiplies the size (1) or
@@ -632,17 +640,25 @@ watchpoints on `+0x60` of new objects (after `FUN_14032f450`) caught `FUN_140317
 `FUN_140318b80` / `FUN_1403091c0` the moving ones, bound from `FUN_140313c20`. The models' `+0x38` tracks hold the same
 values (a sample of 152 spell effects: 140 constants, the rest a 2.0 → 3.5 or 1.0 → 2.0 pulse; none without keys).
 
+`[data]` 6569 of the 18530 emitters of the models under `Art\FX` are velocity-aligned: 6551 of kind 1 and 18 of kind 2.
+282 of them take the length from the speed. `+0x960` is 1 on a quarter of
+them, and from 0.25 to 7.5 on most others.
+
+Telekinetic Strike's swords (`Spell4` 32893, `noBirthMSL_CastTime_6Swords_BLU.m3`) against screenshots of the client on
+the same map at the same hour: each sword's glow is such a quad, 1 m across and 2 to 5 m along the blade, 12 % opaque.
+Drawn so, their brightness matches; as a 2 m disc they washed the swords out.
+
 ## 10. Not yet traced
 
 - The device's depth and other states behind `rec+0x20` and `rec+0x24` (vtable `+0x190`, `+0x198`; §11.9 has the
   likely reading).
 - The vertex constants' matrices by name (view, projection, the emitter's frames for orientations 2..4), the fog and
-  SH blocks (`FUN_140262d50`, `FUN_140262750`), the `0x100` flag and velocity kinds 2..4, lighting mode 2, the
-  `+0x998` curves, `+0xD78`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
+  SH blocks (`FUN_140262d50`, `FUN_140262750`), the target point the velocity kinds 3 and 4 measure to (constant
+  `[21]`; no model under `Art\FX` has them, Openstar draws them as 1 and 2), lighting mode 2, the `+0x998` curves,
+  `+0xD78`, `+0x290`, `+0x7E0..+0x800`, the water-depth variant.
 - The base acceleration (object `+0x70`) and the inherit-motion inputs.
-- In the vertex shader: which way the corner UV's V runs on the screen (taken as down), the order of the X and Y
-  rotations with `+0x804 ≠ 0`, and velocity kind 1's frame and stretch (taken as the quad's V axis along the
-  velocity on the screen, lengthened by `max(1, stretch × speed)`).
+- In the vertex shader: which way the corner UV's V runs on the screen (taken as down), and the order of the X and Y
+  rotations with `+0x804 ≠ 0`.
 - Emitter kind 1 (`FUN_140319e40`).
 - Ribbons: what §11.10 and §11.11 list.
 - The `0x318` records.

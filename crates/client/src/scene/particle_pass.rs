@@ -71,6 +71,7 @@ struct GpuEmitter {
     pulse: [f32; 4],
     tint: [f32; 4],
     fade: [f32; 4],
+    acceleration: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -104,7 +105,7 @@ impl GpuEmitter {
             GpuSample {
                 a: [r0, g0, b0, look.opacity[i]],
                 b: [r1, g1, b1, look.size[i]],
-                c: [pu, pv, look.stretch[i], 0.0],
+                c: [pu, pv, look.stretch[i], look.speed[i]],
             }
         });
         let variations = look.variations.map(|v| GpuVariation {
@@ -119,14 +120,15 @@ impl GpuEmitter {
             look: [
                 f32::from(look.orientation),
                 f32::from(look.rotation_mode),
-                flag(look.velocity_aligned),
+                f32::from(look.velocity_kind),
                 look.soft_distance,
             ],
             sheet: [look.frame_size[0], look.frame_size[1], look.frame_ms as f32, look.frames as f32],
             sheet2: [look.columns as f32, flag(look.sheet_animates), flag(look.sheet_loops), scale],
             pulse: [f32::from(look.pulse), look.pulse_range[0], look.pulse_range[1], look.blend.min(3) as f32],
             tint,
-            fade: [look.near_fade[0], look.near_fade[1], 0.0, 0.0],
+            fade: [look.near_fade[0], look.near_fade[1], flag(look.length_by_speed), look.length],
+            acceleration: [look.acceleration[0], look.acceleration[1], look.acceleration[2], 0.0],
         }
     }
 }
