@@ -971,6 +971,9 @@ impl ApplicationHandler for App {
 
         // The world or the WildStar UI takes input first; egui only hosts
         // debug overlays.
+        // A key the PreGame UI used is not egui's as well: Tab in the account box would also move egui's focus into
+        // the server panel's first field, which then takes every key typed after it.
+        let mut pregame_took_key = false;
         match &mut self.world {
             Some(session) if !session.is_loading() => {
                 // The in-game UI first; the world gets what no window took, and
@@ -1008,11 +1011,12 @@ impl ApplicationHandler for App {
             None => {
                 // TEMP(server-picker): what an egui overlay is using does not reach the PreGame UI.
                 if !egui_wants_event(&self.egui_ctx, &event) {
-                    self.lua.window_event(&event);
+                    let took = self.lua.window_event(&event);
+                    pregame_took_key = took && matches!(event, WindowEvent::KeyboardInput { .. });
                 }
             }
         }
-        if let (Some(window), Some(egui_state)) = (self.window.as_ref(), self.egui_state.as_mut()) {
+        if let (Some(window), Some(egui_state), false) = (self.window.as_ref(), self.egui_state.as_mut(), pregame_took_key) {
             let resp = egui_state.on_window_event(window, &event);
             if resp.repaint {
                 window.request_redraw();
