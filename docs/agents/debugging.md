@@ -66,6 +66,7 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
+  `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
   showing, where each is and whether the mouse reaches it.
@@ -79,6 +80,8 @@ The renderer can be checked without anyone looking at the screen:
   `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
+  `OPENSTAR_WORLD_DASH=<forward|back|left|right> [roll]` dashes that way every 3 s in an offline world, or rolls as out of
+  a knockdown, to capture it.
   `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever
   the server's clock says; without it and without a clock (offline) the world is lit at 06:00.
   `OPENSTAR_WORLD_TURN=<degrees>` turns the player's facing that far (positive to the left) once its figure stands, the

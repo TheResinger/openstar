@@ -143,6 +143,7 @@ impl Units {
             u.cc.push(entry);
         });
         if added {
+            self.note_knockdown(unit, &entry);
             self.events.borrow_mut().push(CombatEvent::CcApplied { unit, state: entry.state });
         }
     }

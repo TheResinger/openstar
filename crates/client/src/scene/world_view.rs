@@ -898,6 +898,15 @@ impl Scene {
                     }
                     continue;
                 }
+                ActionCommand::Cut { cast } => {
+                    for pose in w.poses.values_mut() {
+                        pose.state.actions.cut(*cast, now_ms);
+                    }
+                    if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
+                        anim.actions.cut(*cast, now_ms);
+                    }
+                    continue;
+                }
                 ActionCommand::Play(play) => play,
             };
             let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));

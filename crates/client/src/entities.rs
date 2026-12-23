@@ -960,6 +960,11 @@ impl Entities {
         }
     }
 
+    /// The last `SetState` of `unit`, 0 for none.
+    pub fn state(&self, unit: u32) -> u32 {
+        self.units.get(&unit).and_then(|e| e.state).unwrap_or(0)
+    }
+
     /// The display rows the drawn units use: `(key, path, mesh keys)`, one per display.
     pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
@@ -1215,15 +1220,17 @@ impl Entity {
         // does; standing, it holds its turn or, without shuffles, turns back. Every figure drawn is taken to have
         // both strafes (`+0x12e8`).
         let moving = state & 0x2 != 0;
-        let ready = self.stance.ready;
+        // Nor does one that dashes or rolls.
+        let ready = self.stance.ready && locomotion::dash_start(state).is_none();
         let (turn, strafe) = if moving { locomotion::body_turn(right, ahead, ready) } else { (0.0, None) };
         let twists = moving && ready && self.stance.strafe_poses;
         let diagonal = if twists { locomotion::diagonal_twist(right, ahead) } else { 0.0 };
         // The gear comes from the move in the body's frame, so a diagonal runs forward.
         let (right, ahead) = frame(self.yaw_target + turn);
         let motion = Motion::of(state, &locomotion::gear_speeds(walk, run), right, ahead, strafe);
-        // `FUN_14046cdc0`: a jump and a fall are told first, then crowd control puts the legs to idle (0x27).
-        let motion = if self.no_move && !motion.airborne() { Motion::Idle } else { motion };
+        // `FUN_14046cdc0`: a dash, a jump and a fall are told first, then crowd control puts the legs to idle (0x27).
+        let first = motion.airborne() || matches!(motion, Motion::Dash(_));
+        let motion = if self.no_move && !first { Motion::Idle } else { motion };
         let held = if moving {
             self.body.moves(&self.stance);
             false
@@ -1241,7 +1248,8 @@ impl Entity {
     /// Move on to `next`, noting the one-shot the change plays for this frame.
     fn set_motion(&mut self, next: Motion) {
         self.one_shot = None;
-        self.stopped = next == Motion::Idle && next != self.motion;
+        // Out of a dash it ends in a sequence of its own, not in the stop (state 0x28).
+        self.stopped = next == Motion::Idle && next != self.motion && !matches!(self.motion, Motion::Dash(_));
         if next != self.motion {
             let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
@@ -1508,6 +1516,13 @@ mod tests {
         assert_eq!(send(&mut e, 0x102, right * -8.0, None), [152]);
         e.set_stance(|_| Stance { ready: true, ..Default::default() });
         assert_eq!(send(&mut e, 0x102, right * -8.0, None), [7544, 152]);
+        // A dash to the left turns the body and does not strafe, whatever its speed; one back keeps it.
+        let yaw = |e: &Entities| e.units[&7].body.offset;
+        assert_eq!(send(&mut e, 0x1102, right * -18.0, None), [7423, 150]);
+        assert_eq!(send(&mut e, 0x102, right * -8.0, Some((7426, false))), [7544, 152]);
+        assert_eq!(send(&mut e, 0x2102, ahead * -18.0, None), [7427, 150]);
+        assert!(yaw(&e).abs() < std::f32::consts::FRAC_PI_2);
+        assert_eq!(send(&mut e, 0x102, ahead * 8.0, None), [152]);
         assert_eq!(send(&mut e, 0x146, ahead * 8.0, Some((166, false))), [167, 150]);
         assert_eq!(send(&mut e, 0x946, ahead * 8.0, Some((5472, true))), [167, 150]);
         assert_eq!(send(&mut e, 0x101, Vec3::ZERO, Some((159, false))), [150]);

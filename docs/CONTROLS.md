@@ -59,6 +59,12 @@ The chain from a physical key to an input action follows the client and uses the
        speed changes, so a 12 m/s run takes about a third of a second to reach or lose. Ground steeper than 50° slides,
        and a run carries up a short bank. In the air the figure keeps its
        velocity: the move steers it and ramps it up, and a light drag (0.25 /s) slows it.
+   - Dashes (162–165, DirectionalDash 189, and a move or strafe key tapped twice within 250 ms with
+     `player.doubleTapToDash` on) follow `FUN_14039eff0` ([dash.rs](../crates/client/src/play/dash.rs),
+     `spec/rules/forced-movement.md` §3.4). None of the five actions has a key in the base map. On the ground and with
+     100 dash energy the figure dashes for half a second from 18 m/s (0x00DE), the Directional Dash along the keys held.
+     Knocked down, once the wait of 0.9 s or more is over, the same keys break out (0x015C): the figure rolls, and moves
+     as soon as the server ends the knockdown. Jump and Interact are not heard meanwhile.
    - Escape (7) follows `FUN_1404d8a90` ([escape.rs](../crates/lua/src/escape.rs), spec §6.8). A focused edit box
      keeps the key. Otherwise every shown escapable window closes, cancelling an open trade. Failing that, the
      player's cast is cancelled (0x0801 with reason 6), else the target is cleared (0x0185), else the press opens
@@ -91,7 +97,7 @@ today, but nothing acts on them:
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
 | 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
-| double-tapped movement, 154–165 dashes | dodge (`FUN_14039eff0`), after GameFormula 493's `dataint0` (250 ms) hold timer | dodge and dash, following the locomotion spec |
+| 154–161 target marks | marks the target (`FUN_1406020b0`, 0x0432) | the key's call of `target_marker` |
 | 35 PathAction, 48 CastObjectiveAbility | the path ability, the objective ability | the matching requests |
 | 168 ChatReply, 169 ChatReWhisper (on release) | reply and re-whisper in chat | the chat input |
 
@@ -153,7 +159,7 @@ built (spec §6.9, §6.10). What is left:
 
 - The client's movement handlers only time the held flags (§6.6); its movement update (§6.7) turns them into a
   move. `play.rs` follows its directions, speeds, autorun, walk, jump and double jump, but reads the down flags directly: the
-  GameFormula 493 timers, swimming, flying and dashes are not modelled.
+  GameFormula 493 timers, swimming and flying are not modelled.
 - The camera follows `spec/rules/camera.md` (`world_camera.rs`): MouseTurn turns the figure, MouseLook looks around
   it, both together run forward, and the turn keys strafe while MouseTurn is down. The look keys (41 to 44), lean and
   shake are not built.
@@ -169,4 +175,4 @@ built (spec §6.9, §6.10). What is left:
 2. **Saving rebinds** (done). The `SaveKeyBinding` confirm button, and 0x056F's entries both ways.
 3. **Targeting and mouse context** (done, see §4 for what is left). The activation table comes next, for
    interacting with units.
-4. **Dodge and dash**, once movement follows the locomotion spec.
+4. **Dodge and dash** (done).

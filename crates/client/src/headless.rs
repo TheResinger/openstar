@@ -29,10 +29,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_rules::dash::{Asked, Dash, Direction, Kind};
 use openstar_lua::openstar_rules::{CcHold, CombatUnit};
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
-use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
+use openstar_protocol::commands::{
+    chat_channel, chat_line, last_position, movement_batch, set_position, set_rotation, Movement,
+};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
 use openstar_vfs::FileSystem;
 
@@ -158,6 +161,7 @@ commands:
   turn <degrees>        turn on the spot (positive: to the left)
   face <degrees>        face an absolute yaw
   stop                  stop walking
+  dash [forward|back|left|right]  dash that way and wait for its end: an evade dash (0x00DE), or out of a knockdown (0x015C)
   speed <m/s>           walking speed (default 7)
   say <text>            send a chat line on Say (a leading ! is a server command)
   sprint on|off         tell the server the sprint started or stopped (0x017E Sprint)
@@ -343,6 +347,8 @@ struct Session {
     /// The facing last sent to the server.
     sent_yaw: Option<f32>,
     target: Option<[f32; 3]>,
+    /// The dash under way, when its last frame was and where it started.
+    dash: Option<(Dash, Instant, [f32; 3])>,
     speed: f32,
     interval: Duration,
     last_step: Instant,
@@ -402,6 +408,7 @@ impl Session {
             yaw: 0.0,
             sent_yaw: None,
             target: None,
+            dash: None,
             speed: DEFAULT_SPEED,
             interval: DEFAULT_INTERVAL,
             last_step: now,
@@ -639,12 +646,15 @@ impl Session {
                 }
                 crate::ingame_ui::send_request(&self.net, r);
             }
-            let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
+            let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none() && self.dash.is_none();
             if idle && !stdin_open {
                 return self.finish();
             }
 
-            if self.last_step.elapsed() >= self.interval {
+            if self.dash.is_some() {
+                self.dash_step();
+                self.last_step = Instant::now();
+            } else if self.last_step.elapsed() >= self.interval {
                 let dt = self.last_step.elapsed().as_secs_f32();
                 self.last_step = Instant::now();
                 self.step(dt);
@@ -688,7 +698,7 @@ impl Session {
         let done = match block {
             Block::None => true,
             Block::Until(t) => Instant::now() >= *t,
-            Block::Stopped => self.target.is_none(),
+            Block::Stopped => self.target.is_none() && self.dash.is_none(),
             Block::Where => self.where_done(),
         };
         if done {
@@ -803,6 +813,20 @@ impl Session {
                 if want(1, "face <degrees>").is_some() {
                     self.turn_to(nums[0].to_radians());
                 }
+            }
+            "dash" => {
+                let direction = match rest {
+                    "" | "forward" => Direction::Forward,
+                    "back" => Direction::Backward,
+                    "left" => Direction::Left,
+                    "right" => Direction::Right,
+                    _ => {
+                        println!("usage: dash [forward|back|left|right]");
+                        return Ok(None);
+                    }
+                };
+                self.dash(direction);
+                return Ok(Some(Flow::Block(Block::Stopped)));
             }
             "stop" => {
                 self.target = None;
@@ -1472,6 +1496,80 @@ impl Session {
         self.target = Some(expect);
         self.verify = Some((expect, metres));
         None
+    }
+
+    /// Dash `direction`, as its key does on the ground: the client's checks, the request, then [`Session::dash_step`].
+    fn dash(&mut self, direction: Direction) {
+        if !self.control || self.dash.is_some() {
+            println!("we don't control our unit, or it dashes already");
+            return;
+        }
+        let asked = Asked::straight(direction);
+        let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars).queue_max_ms;
+        match self.units.ask_dash(asked, true, queue_max_ms) {
+            Some(kind) => {
+                println!("{kind:?} {direction:?} from {}, dash energy {}", fmt_pos(self.position), self.dash_energy());
+                self.target = None;
+                self.dash = Some((Dash::new(kind, asked, self.units.formulas()), Instant::now(), self.position));
+            }
+            None => println!("no dash: refused by the client's checks, dash energy {}", self.dash_energy()),
+        }
+    }
+
+    /// Our unit's dash resource (7).
+    fn dash_energy(&self) -> f32 {
+        self.unit.and_then(|u| self.units.get(u)?.resources.get(7).copied()).unwrap_or(0.0)
+    }
+
+    /// A frame of the dash, on flat ground and through anything: the move alone, without the controller's lag.
+    fn dash_step(&mut self) {
+        let hold = self.cc_hold();
+        let Some((dash, last, from)) = &mut self.dash else { return };
+        let (dt, from) = (last.elapsed().as_secs_f32(), *from);
+        *last = Instant::now();
+        // In steps of a 60 Hz frame at most: the loop may take longer, and the speed falls fast at the end.
+        let steps = (dt * 60.0).ceil().max(1.0);
+        let dt = dt / steps;
+        let mut told = None;
+        for _ in 0..steps as u32 {
+            let frame = if hold.no_move && dash.kind == Kind::Evade { None } else { dash.frame(dt * 1000.0) };
+            let (state, velocity) = match &frame {
+                Some(f) => {
+                    let (ahead, side, [fx, fz]) = (f.ahead as f32, f.side as f32, forward(self.yaw));
+                    let speed = if hold.no_move { 0.0 } else { f.speed };
+                    // Right of the facing (fx, fz) is (-fz, fx).
+                    (f.state, [(fx * ahead - fz * side) * speed, 0.0, (fz * ahead + fx * side) * speed])
+                }
+                None => (0, [0.0; 3]),
+            };
+            for (p, v) in self.position.iter_mut().zip(velocity) {
+                *p += v * dt;
+            }
+            told = frame.map(|_| (state, velocity));
+            if told.is_none() {
+                break;
+            }
+        }
+        let over = told.is_none();
+        let (state, velocity) = told.unwrap_or_default();
+        if over {
+            self.dash = None;
+            println!("the dash ended at {}, {:.2} m on", fmt_pos(self.position), dist(self.position, from));
+        }
+        let time = self.started.elapsed().as_millis() as u32;
+        let moving = if velocity == [0.0; 3] { 0 } else { 0x2 };
+        let still = if over { 0x1 } else { 0 };
+        let movement = Movement {
+            time: time + 2 * self.interval.as_millis() as u32,
+            position: self.position,
+            velocity,
+            moving_to: velocity,
+            yaw: self.yaw,
+            state: 0x100 | moving | still | state,
+            mode: 0,
+            blend: true,
+        };
+        self.net.send(&ClientUnitCommands { time, commands: movement_batch(&movement) });
     }
 
     /// What crowd control keeps our unit from.

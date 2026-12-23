@@ -79,6 +79,7 @@ pub mod contracts;
 pub mod crafting;
 pub mod runecrafting;
 pub mod tradeskill;
+pub mod dash;
 pub mod datacube;
 pub mod galactic_archive;
 pub mod window_class;

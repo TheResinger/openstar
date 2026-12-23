@@ -8,6 +8,7 @@
 //! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
 //! [`TooltipData`].
 
+use openstar_lua::openstar_rules::dash::KnockdownLockouts;
 use openstar_lua::openstar_rules::CcFlags;
 use openstar_lua::openstar_rules::{
     tooltip_data::{effect_ids, TooltipData, TooltipTbls},
@@ -463,11 +464,12 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
     }
+    let cc_additional = load(CC_STATE_DATA);
     let tooltip_data = {
         let mut effects = std::collections::HashSet::new();
         spell_texts.values().for_each(|t: &String| effect_ids(t, &mut effects));
         let (aoe, stack_groups, phases) = (load(SPELL4_AOE), load(SPELL4_STACK_GROUP), load(SPELL_PHASE));
-        let (cc, modifications) = (load(CC_STATE_DATA), load(SPELL4_MODIFICATION));
+        let modifications = load(SPELL4_MODIFICATION);
         let effect_modifications = load(SPELL4_EFFECT_MODIFICATION);
         let tables = TooltipTbls {
             spell4: spell4.as_ref(),
@@ -476,7 +478,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             aoe: aoe.as_ref(),
             stack_groups: stack_groups.as_ref(),
             phases: phases.as_ref(),
-            cc: cc.as_ref(),
+            cc: cc_additional.as_ref(),
             modifications: modifications.as_ref(),
             effect_modifications: effect_modifications.as_ref(),
             thresholds: thresholds.as_ref(),
@@ -488,6 +490,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     let cc_flags = fs.map(cc_flags).unwrap_or_default();
+    let knockdown_lockouts = spell4_effects
+        .as_ref()
+        .zip(cc_additional.as_ref())
+        .and_then(|(e, a)| {
+            KnockdownLockouts::from_tbls(e, a).map_err(|e| log::warn!("the knockdowns' waits: {e}")).ok()
+        })
+        .unwrap_or_default();
     log::info!(
         "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
          creatures, creature stats {}",
@@ -510,6 +519,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_tooltip_data(tooltip_data)
             .with_cc_state_names(cc_states)
             .with_cc_flags(cc_flags)
+            .with_knockdown_lockouts(knockdown_lockouts)
             .with_cast_results(cast_results)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)
