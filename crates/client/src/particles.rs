@@ -2170,7 +2170,7 @@ mod tests {
             follow_share: [0.0; 2],
             soft_distance: 0.0,
             emitter: Some(emitter),
-            has_ribbon: false,
+            ribbon: None,
         }
     }
 

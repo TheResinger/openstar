@@ -1,8 +1,10 @@
-//! M3 particle effects: the effect records of header slot `0x2F8` and the particle emitter blocks they point to.
+//! M3 particle effects: the effect records of header slot `0x2F8` and the particle emitter and ribbon blocks they
+//! point to.
 //!
-//! Layout and meanings: `spec/rules/particles.md` §2..§6. The fix-ups this mirrors are `FUN_14030c6a0` (the effect
-//! record), `FUN_14030bcc0` (the emitter block) and `FUN_14030ba20` (the spawn shape's parameter sub-blocks). Only the
-//! layout is read here; how the client spawns, moves and draws the particles is the spec's §7..§9.
+//! Layout and meanings: `spec/rules/particles.md` §2..§6 and §11.1. The fix-ups this mirrors are `FUN_14030c6a0` (the
+//! effect record), `FUN_14030bcc0` (the emitter block), `FUN_14030ba20` (the spawn shape's parameter sub-blocks) and
+//! `FUN_14030c3d0` (the ribbon block). Only the layout is read here; how the client spawns, moves and draws the
+//! particles is the spec's §7..§9, and the ribbons its §11.
 //!
 //! Every value that animates on the model's timeline is a [`Track`]: `(time in ms, value)` keys, a single key being a
 //! constant. A track whose pointers do not resolve reads as empty, as everywhere else in the M3 reader.
@@ -76,8 +78,8 @@ pub struct Effect {
     pub soft_distance: f32,
     /// The particle emitter block (`+0x90`), if the record has one.
     pub emitter: Option<Emitter>,
-    /// Whether the record has a ribbon block (`+0x98`); ribbons are not parsed yet.
-    pub has_ribbon: bool,
+    /// The ribbon block (`+0x98`), if the record has one.
+    pub ribbon: Option<Ribbon>,
 }
 
 /// A curve over a particle's life (§5.2): up to five points, each a value and a position (`0` = birth, `1` = death),
@@ -240,6 +242,111 @@ impl Emitter {
     pub const FLAG_SHEET_LOOPS: u32 = 0x1000;
 }
 
+/// A ribbon block (§11.1, `0x4B0` bytes): a trail of cross-sections.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ribbon {
+    /// `+0x00`: 0 = sections are born over time, 1 = a fixed chain of sections between two bones.
+    pub mode: u8,
+    /// `+0x02`: mode 0: ms between sections; mode 1: the section count (the client makes it odd).
+    pub interval: u16,
+    /// `+0x04`: the cross-section: 0 = a strip facing the camera, 1 = the point list, 2 = the point list as two strips,
+    /// 3 = a spline through the point list, 4 = the parent's `WEAPONTRAIL` attachment points.
+    pub cross_section: u8,
+    /// `+0x08` / `+0x10`: the point list, in the bone's frame.
+    pub points: Vec<[f32; 3]>,
+    /// `+0x18`: the cross-section's centre, in the bone's frame; the width scales the points about it.
+    pub centre: [f32; 3],
+    /// `+0x24`: cross-section 3's points.
+    pub spline_points: u16,
+    /// `+0x26`: a section's life, ms.
+    pub life: u16,
+    /// `+0x28`: flags (§11.1).
+    pub flags: u32,
+    /// `+0x30`: the sections' acceleration.
+    pub acceleration: Track<[f32; 3]>,
+    /// `+0x48`: two colour curves over a section's life, the second used with [`Ribbon::FLAG_TWO_COLOURS`]. Packed.
+    pub colour: [Curve<u32>; 2],
+    /// `+0x1B8`: opacity, `byte / 255`.
+    pub opacity: Curve<f32>,
+    /// `+0x2B0`: width (cross-section 0: metres; otherwise a scale about the centre).
+    pub width: Curve<f32>,
+    /// `+0x3A8`: the speed (m/s) at which the ageing of [`Ribbon::FLAG_SPEED_AGES`] takes `speed_ageing` in full.
+    pub reference_speed: f32,
+    /// `+0x3AC` / `+0x3B0`: the extra ageing at that speed, at birth and at death.
+    pub speed_ageing: [f32; 2],
+    /// `+0x3B4`: texture U per metre along the ribbon.
+    pub u_per_metre: f32,
+    /// `+0x3B8`: how many times the texture repeats across the ribbon (not cross-section 0).
+    pub v_repeat: f32,
+    /// `+0x3BC` / `+0x3C0`: the texture's scroll, U and V per second.
+    pub scroll: [f32; 2],
+    /// `+0x3C4`: texture t0, an index into the model's textures (out of range = none).
+    pub texture: u16,
+    /// `+0x3C8`: the texture's rotation, radians.
+    pub texture_angle: f32,
+    /// `+0x3CC`: the texture blend: 0 = none, 1 / 3 = t0 to t1, 2 / 4 = to nothing; 1 and 2 through the map t2.
+    pub texture_blend: u16,
+    /// `+0x3D0` / `+0x3D4`: the blend's range of the remaining life (1 = birth, 0 = death).
+    pub blend_range: [f32; 2],
+    /// `+0x3D8`: the blend's sharpness.
+    pub blend_sharpness: f32,
+    /// `+0x3DC`, `+0x3DE`: textures t1 and t2.
+    pub textures: [u16; 2],
+    /// `+0x3E0` / `+0x3E4`: the texture sheet's first frame, min / max.
+    pub sheet_first_frame: [u32; 2],
+    /// `+0x3E8`: ms per frame.
+    pub sheet_frame_ms: u32,
+    /// `+0x3EC` / `+0x3F0`: a frame's size in UV.
+    pub sheet_frame_size: [f32; 2],
+    /// `+0x3F4`: log2 of the sheet's columns.
+    pub sheet_columns_log2: u32,
+    /// `+0x3FC`: the sheet's frame count.
+    pub sheet_frames: u32,
+    /// `+0x400`: the specular power (surface 1 with lighting 2).
+    pub specular_power: f32,
+    /// `+0x404`: what the map t4 does: 0 = nothing, 1 = a normal map (lit ribbons), 2 = distorts the texture.
+    pub surface: u16,
+    /// `+0x406`: texture t4.
+    pub surface_texture: u16,
+    /// `+0x408`, `+0x40C`: the distortion map's scroll per second; `+0x410`: its turn, radians per second.
+    pub surface_motion: [f32; 3],
+    /// `+0x418`: the distortion's strength.
+    pub distortion: Track<f32>,
+    /// `+0x430`: the wave: 0 = none, 1 = shifts the texture across, 2 = shifts the ribbon sideways.
+    pub wave: u8,
+    /// `+0x438`: the wave's amplitude.
+    pub wave_amplitude: Track<f32>,
+    /// `+0x450`: the wave's phase along the ribbon, radians.
+    pub wave_length: Track<f32>,
+    /// `+0x468`: the wave's phase per ms.
+    pub wave_speed: Track<f32>,
+    /// `+0x480`: the distance from an end over which the wave fades.
+    pub wave_fade: Track<f32>,
+    /// `+0x498`: mode 1: how far the chain bends, a share of the distance between its bones.
+    pub chain_bend: f32,
+    /// `+0x49C` / `+0x49E`: mode 1's bones, the newest end's and the oldest end's.
+    pub chain_bones: [u16; 2],
+    /// `+0x4A0` / `+0x4A2`: mode 1: the ends' tangents: 1 = along the bone's Z axis, otherwise toward the other end.
+    pub chain_tangents: [u16; 2],
+}
+
+impl Ribbon {
+    /// `+0x28` flag: the texture is stretched over the ribbon's whole length.
+    pub const FLAG_STRETCH: u32 = 0x1;
+    /// `+0x28` flag: the strip narrows as it is seen end on (cross-section 0).
+    pub const FLAG_NARROWS: u32 = 0x2;
+    /// `+0x28` flag: extra sections round a turn off.
+    pub const FLAG_SMOOTH: u32 = 0x8;
+    /// `+0x28` flag: the second colour curve is used, across the ribbon.
+    pub const FLAG_TWO_COLOURS: u32 = 0x20;
+    /// `+0x28` flag: sections age faster with the model's speed.
+    pub const FLAG_SPEED_AGES: u32 = 0x40;
+    /// `+0x28` flag: the texture sheet animates.
+    pub const FLAG_SHEET_ANIMATES: u32 = 0x200;
+    /// `+0x28` flag: the texture sheet loops.
+    pub const FLAG_SHEET_LOOPS: u32 = 0x400;
+}
+
 /// Read the effect table (header slot `0x2F8`).
 pub(super) fn read_effects(bytes: &[u8]) -> Result<Vec<Effect>> {
     if u32_at(bytes, SLOT_EFFECTS)? == 0 {
@@ -255,7 +362,10 @@ fn read_effect(b: &[u8], r: usize, nested: usize) -> Result<Effect> {
         Some(at) => Some(read_emitter(b, at)?),
         None => None,
     };
-    let has_ribbon = block(b, nested, r + 0x98, RIBBON_SIZE)?.is_some();
+    let ribbon = match block(b, nested, r + 0x98, RIBBON_SIZE)? {
+        Some(at) => Some(read_ribbon(b, at)?),
+        None => None,
+    };
     Ok(Effect {
         bone: u16_at(b, r)?,
         field_02: u16_at(b, r + 0x02)?,
@@ -278,7 +388,7 @@ fn read_effect(b: &[u8], r: usize, nested: usize) -> Result<Effect> {
         follow_share: [f32_at(b, r + 0x80)?, f32_at(b, r + 0x84)?],
         soft_distance: f32_at(b, r + 0x88)?,
         emitter,
-        has_ribbon,
+        ribbon,
     })
 }
 
@@ -376,6 +486,73 @@ fn read_emitter(b: &[u8], e: usize) -> Result<Emitter> {
         respawn: u32s(0xEA4, 4)?.try_into().unwrap(),
         list_eb8: read_u16_array(b, n, e + 0xEB8)?,
         flags: u32_at(b, e + 0xEC8)?,
+    })
+}
+
+fn read_ribbon(b: &[u8], r: usize) -> Result<Ribbon> {
+    // The block's tracks and point list are measured from its end.
+    let n = r + RIBBON_SIZE;
+    let half = |at: usize| read_half_track(b, n, r + at);
+    let f32s = |at: usize| -> Result<[f32; 2]> { Ok([f32_at(b, r + at)?, f32_at(b, r + at + 4)?]) };
+    let u16s = |at: usize| -> Result<[u16; 2]> { Ok([u16_at(b, r + at)?, u16_at(b, r + at + 2)?]) };
+    let vec3 = |at: usize| -> Result<[f32; 3]> { Ok([f32_at(b, at)?, f32_at(b, at + 4)?, f32_at(b, at + 8)?]) };
+
+    let points = if u32_at(b, r + 0x08)? == 0 {
+        Vec::new()
+    } else {
+        let (count, start) = resolve_array(b, r + 0x08, n, 12)?;
+        (0..count).map(|i| vec3(start + i * 12)).collect::<Result<_>>()?
+    };
+    let colour_count = u16_at(b, r + 0x48)?;
+    let colour_positions = byte_tracks(b, n, r + 0x50 + 2 * CURVE_POINTS * TRACK_SIZE)?;
+    let colour_values = |set: usize| tracks(b, n, r + 0x50 + set * CURVE_POINTS * TRACK_SIZE, 4, le_u32);
+    let colour = [
+        Curve { points: colour_count, values: colour_values(0)?, positions: colour_positions.clone() },
+        Curve { points: colour_count, values: colour_values(1)?, positions: colour_positions },
+    ];
+
+    Ok(Ribbon {
+        mode: b[r],
+        interval: u16_at(b, r + 0x02)?,
+        cross_section: b[r + 0x04],
+        points,
+        centre: vec3(r + 0x18)?,
+        spline_points: u16_at(b, r + 0x24)?,
+        life: u16_at(b, r + 0x26)?,
+        flags: u32_at(b, r + 0x28)?,
+        acceleration: read_half3_track(b, n, r + 0x30)?,
+        colour,
+        opacity: curve(b, n, r + 0x1B8, r + 0x1C0, |v: &[u8; 1]| v[0] as f32 / 255.0)?,
+        width: curve(b, n, r + 0x2B0, r + 0x2B8, |v: &[u8; 2]| half_to_f32(u16_le(v, 0)))?,
+        reference_speed: f32_at(b, r + 0x3A8)?,
+        speed_ageing: f32s(0x3AC)?,
+        u_per_metre: f32_at(b, r + 0x3B4)?,
+        v_repeat: f32_at(b, r + 0x3B8)?,
+        scroll: f32s(0x3BC)?,
+        texture: u16_at(b, r + 0x3C4)?,
+        texture_angle: f32_at(b, r + 0x3C8)?,
+        texture_blend: u16_at(b, r + 0x3CC)?,
+        blend_range: f32s(0x3D0)?,
+        blend_sharpness: f32_at(b, r + 0x3D8)?,
+        textures: u16s(0x3DC)?,
+        sheet_first_frame: [u32_at(b, r + 0x3E0)?, u32_at(b, r + 0x3E4)?],
+        sheet_frame_ms: u32_at(b, r + 0x3E8)?,
+        sheet_frame_size: f32s(0x3EC)?,
+        sheet_columns_log2: u32_at(b, r + 0x3F4)?,
+        sheet_frames: u32_at(b, r + 0x3FC)?,
+        specular_power: f32_at(b, r + 0x400)?,
+        surface: u16_at(b, r + 0x404)?,
+        surface_texture: u16_at(b, r + 0x406)?,
+        surface_motion: vec3(r + 0x408)?,
+        distortion: half(0x418)?,
+        wave: b[r + 0x430],
+        wave_amplitude: half(0x438)?,
+        wave_length: half(0x450)?,
+        wave_speed: half(0x468)?,
+        wave_fade: half(0x480)?,
+        chain_bend: f32_at(b, r + 0x498)?,
+        chain_bones: u16s(0x49C)?,
+        chain_tangents: u16s(0x4A0)?,
     })
 }
 
@@ -564,7 +741,7 @@ mod tests {
         let fx = &effects[0];
         assert_eq!((fx.bone, fx.blend, fx.soft_distance), (3, 2, 0.5));
         assert_eq!(fx.enabled, vec![(0, 1)]);
-        assert!(!fx.has_ribbon);
+        assert!(fx.ribbon.is_none());
         let em = fx.emitter.as_ref().unwrap();
         assert_eq!((em.orientation, em.shape), (2, 6));
         assert_eq!(em.burst[1], vec![(100, 7)]);
@@ -579,6 +756,56 @@ mod tests {
         assert_eq!(em.flags & Emitter::FLAG_SHEET_ANIMATES, Emitter::FLAG_SHEET_ANIMATES);
         assert_eq!(em.shape_params.sphere[1], vec![(0, 2.0)]);
         assert!(em.shape_params.sphere[0].is_empty() && em.shape_params.disc[0].is_empty());
+    }
+
+    #[test]
+    fn reads_an_effect_with_its_ribbon() {
+        let mut b = vec![0u8; 0x3000];
+        put(&mut b, SLOT_EFFECTS, &1u32.to_le_bytes());
+        let rec = HEADER_SIZE;
+        put(&mut b, rec + 0x04, &1u32.to_le_bytes());
+        put(&mut b, rec + 0x90, &(-1i64).to_le_bytes());
+        put(&mut b, rec + 0x98, &0x20i64.to_le_bytes());
+
+        let r = rec + EFFECT_RECORD_SIZE + 0x20;
+        let n = r + RIBBON_SIZE;
+        put(&mut b, r + 0x02, &20u16.to_le_bytes());
+        b[r + 0x04] = 1;
+        // Two points, 0x100 past the block.
+        put(&mut b, r + 0x08, &2u32.to_le_bytes());
+        put(&mut b, r + 0x10, &0x100i64.to_le_bytes());
+        put(&mut b, n + 0x100 + 12, &1.5f32.to_le_bytes());
+        put(&mut b, r + 0x18 + 8, &(-2.0f32).to_le_bytes());
+        put(&mut b, r + 0x26, &400u16.to_le_bytes());
+        put(&mut b, r + 0x28, &0x21u32.to_le_bytes());
+        put(&mut b, r + 0x48, &2u16.to_le_bytes());
+        // Colour set 1, point 1, and the points' second position.
+        one_key(&mut b, n, r + 0x50 + 6 * TRACK_SIZE, n + 0x10, 0, &0x0062_D8F7u32.to_le_bytes());
+        one_key(&mut b, n, r + 0x140 + TRACK_SIZE, n + 0x20, 0, &[255]);
+        // Opacity's first value, width's second value and position.
+        one_key(&mut b, n, r + 0x1C0, n + 0x30, 0, &[51]);
+        one_key(&mut b, n, r + 0x2B8 + TRACK_SIZE, n + 0x40, 0, &0x4000u16.to_le_bytes());
+        one_key(&mut b, n, r + 0x330 + TRACK_SIZE, n + 0x50, 0, &[255]);
+        put(&mut b, r + 0x3B4, &0.25f32.to_le_bytes());
+        put(&mut b, r + 0x3C4, &3u16.to_le_bytes());
+        one_key(&mut b, n, r + 0x480, n + 0x60, 0, &0x3C00u16.to_le_bytes());
+
+        let effects = read_effects(&b).unwrap();
+        assert_eq!(effects[0].kind, 1);
+        assert!(effects[0].emitter.is_none());
+        let rb = effects[0].ribbon.as_ref().unwrap();
+        assert_eq!((rb.mode, rb.interval, rb.cross_section, rb.life), (0, 20, 1, 400));
+        assert_eq!(rb.points, vec![[0.0; 3], [1.5, 0.0, 0.0]]);
+        assert_eq!(rb.centre, [0.0, 0.0, -2.0]);
+        assert_eq!(rb.flags, Ribbon::FLAG_STRETCH | Ribbon::FLAG_TWO_COLOURS);
+        assert_eq!(rb.colour[1].points, 2);
+        assert_eq!(rb.colour[1].values[1], vec![(0, 0x0062_D8F7)]);
+        assert_eq!(rb.colour[0].positions[1], vec![(0, 1.0)]);
+        assert_eq!(rb.opacity.values[0], vec![(0, 0.2)]);
+        assert_eq!((&rb.width.values[1], &rb.width.positions[1]), (&vec![(0, 2.0)], &vec![(0, 1.0)]));
+        assert_eq!((rb.u_per_metre, rb.texture), (0.25, 3));
+        assert_eq!(rb.wave_fade, vec![(0, 1.0)]);
+        assert!(rb.wave_amplitude.is_empty());
     }
 
     #[test]

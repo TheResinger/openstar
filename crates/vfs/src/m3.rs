@@ -19,7 +19,7 @@ use std::convert::TryInto;
 mod collision;
 pub use collision::{CollisionMesh, CollisionNode, CollisionTree};
 mod particle;
-pub use particle::{Curve, Effect, Emitter, ShapeParams, Track, NO_TEXTURE};
+pub use particle::{Curve, Effect, Emitter, Ribbon, ShapeParams, Track, NO_TEXTURE};
 
 /// A decoded M3 model: one shared vertex/index buffer carved into submeshes,
 /// each pointing at a material, each material pointing at textures by path.
