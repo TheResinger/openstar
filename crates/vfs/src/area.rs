@@ -65,8 +65,8 @@
 //! (layouts in docs/WORLD_LOADING.md): 9 the `_Low` tiles' 33 × 33 heightmap,
 //! 13 the colour map (DXT5), 17 the blend map of the four layers (DXT1),
 //! 18 a second DXT1 map, 19/20/31 the same for the water layers, 22 four
-//! `WorldWaterLayer` ids, 28 four zone ids. Until all bits are read, the
-//! cell's own size is what steps to the next one.
+//! `WorldWaterLayer` ids, 28 four zone ids. The cell's own size is what steps
+//! to the next one. Of the sub-chunks `WAtG`, the water, is read ([`water`]).
 //!
 //! Which axis is which was checked against the props: with column = X and
 //! row = Z, 248 of the 694 props of Eastern `3c46` sit within 1 unit of the
@@ -77,6 +77,10 @@ use std::convert::TryInto;
 
 use crate::FileSystem;
 
+pub mod water;
+
+pub use water::{WaterMesh, WaterVertex};
+
 /// Size of one map tile in world units.
 pub const TILE_SIZE: f32 = 512.0;
 /// Tile index of the world origin: tiles run `0..128`, centred on 64.
@@ -86,6 +90,8 @@ const MAGIC: u32 = 0x6172_6561; // "aera"
 const HEADER_SIZE: usize = 8;
 const TAG_PROP: u32 = 0x5052_4F70; // "PROp"
 const TAG_CHUNK: u32 = 0x4348_4E4B; // "CHNK"
+/// "WAtG", among the chunks after a cell's fields.
+const TAG_WATER: u32 = 0x5741_7447;
 const PROP_RECORD_SIZE: usize = 104;
 
 /// Cells along each side of a tile.
@@ -244,6 +250,8 @@ pub struct TerrainCell {
     /// Bit 16: [`ZONE_MAP_SIDE`]² bytes, rows along Z, one sample every half unit; `(byte >> 3) & 3` picks the
     /// [`zone_ids`](Self::zone_ids) slot there.
     pub zone_map: Option<Box<[u8]>>,
+    /// The water over the cell, from the `WAtG` chunk after its fields.
+    pub water: Vec<WaterMesh>,
 }
 
 impl TerrainCell {
@@ -313,6 +321,12 @@ impl TerrainCell {
         let sample = |c: f32| ((c / CELL_SIZE * ZONE_MAP_SIDE as f32).floor().max(0.0) as usize).min(ZONE_MAP_SIDE - 1);
         let b = map[sample(lz) * ZONE_MAP_SIDE + sample(lx)];
         ids[((b >> 3) & 3) as usize]
+    }
+
+    /// The height of the water at world `(x, z)`, the highest sheet of it; `None` where there is none
+    /// (`FUN_140387910` with 0x40).
+    pub fn water_height(&self, x: f32, z: f32) -> Option<f32> {
+        self.water.iter().filter_map(|w| w.height_at(x, z)).reduce(f32::max)
     }
 
     /// Height at cell-local `(lx, lz)` in units (`0..=32`), on the quad's
@@ -558,6 +572,8 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         }
         None => None,
     };
+    let fields = (0..32).filter(|b| flags & (1 << b) != 0).map(|b| FIELD_SIZES[b]).sum::<usize>();
+    let water = read_water(data.get(4 + fields..).unwrap_or(&[]), index)?;
     Ok(TerrainCell {
         x: (index % CELLS_PER_SIDE) as u8,
         z: (index / CELLS_PER_SIDE) as u8,
@@ -571,7 +587,24 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         colour_map,
         zone_ids,
         zone_map,
+        water,
     })
+}
+
+/// The water among the chunks after a cell's fields, each `[tag u32][size u32][data]`.
+fn read_water(chunks: &[u8], index: usize) -> Result<Vec<WaterMesh>> {
+    let mut at = 0;
+    while at + 8 <= chunks.len() {
+        let (tag, size) = (u32_at(chunks, at)?, u32_at(chunks, at + 4)? as usize);
+        let data = chunks.get(at + 8..).and_then(|rest| rest.get(..size));
+        match (tag, data) {
+            (TAG_WATER, Some(data)) => return water::read(data),
+            (TAG_WATER, None) => return Err(AreaError::Malformed(format!("cell {index}: its water runs past the cell"))),
+            (_, Some(_)) => at += 8 + size,
+            (_, None) => break,
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// The tile index that contains world coordinate `coord` (X or Z).
@@ -1014,6 +1047,7 @@ mod tests {
             colour_map: None,
             zone_ids: None,
             zone_map: None,
+            water: Vec::new(),
         };
         // The centre weighs the flat diagonal (0 → 0) at 1 and the steep one
         // (0 → 4) at 1/17: (4/17 · 1/2) / (18/17) = 1/9.
@@ -1062,6 +1096,27 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_water_past_a_cells_fields() {
+        // One 16-byte field (bit 1), then the chunks: some other kind, the water.
+        let mut c = (1u32 << 1).to_le_bytes().to_vec();
+        c.extend([0; 16]);
+        let sheet = water::tests::square(64.0, -5.0, 32.0);
+        for (tag, data) in [(0x5052_4F50u32, vec![1; 12]), (TAG_WATER, sheet.clone())] {
+            c.extend(tag.to_le_bytes());
+            c.extend((data.len() as u32).to_le_bytes());
+            c.extend(data);
+        }
+        let read = |c: &[u8]| Area::parse(&area_file(&[(TAG_CHUNK, cell_entry(33, c))]));
+        let area = read(&c).expect("parses");
+        let cell = &area.cells[0];
+        assert_eq!((cell.x, cell.z, cell.water.len()), (1, 2, 1));
+        assert_eq!(cell.water_height(68.0, 36.0), Some(-5.0));
+        assert_eq!(cell.water_height(63.0, 36.0), None);
+        // Cut short, it is not the cell the file promises.
+        assert!(read(&c[..c.len() - 4]).is_err());
+    }
+
+    #[test]
     fn rejects_overrunning_cells() {
         let mut block = cell_entry(0, &1u32.to_le_bytes()); // heightmap flag, no data
         assert!(matches!(
@@ -1102,6 +1157,7 @@ mod tests {
             colour_map: None,
             zone_ids: Some([11, 22, 33, 0]),
             zone_map: Some(map.into_boxed_slice()),
+            water: Vec::new(),
         };
         assert_eq!(cell.zone_at(20.2, 1.7), 33);
         assert_eq!(cell.zone_at(19.9, 1.7), 11);

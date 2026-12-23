@@ -119,7 +119,10 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures, and `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`). The weather takes some seconds
   to fill: give `OPENSTAR_CAPTURE_FRAME` 300 or so, e.g. `OPENSTAR_WORLD="426 4118 -660 -5157"` for snow and
-  `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance. The log target `openstar::weather` at debug names the models that play.
+  `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance.
+  `OPENSTAR_NO_WATER=1` leaves out the water. Find some with
+  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box; an offline player sinks, so stand in the
+  shallows (`OPENSTAR_WORLD="51 2400 -920 -2800"`) or capture early. The log target `openstar::weather` at debug names the models that play.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).

@@ -14,7 +14,7 @@
 
 use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain};
-use crate::scene::{Part, Scene, FRAMES_IN_FLIGHT};
+use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -315,6 +315,9 @@ impl GfxContext {
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
+        if let Some(post) = &self.post {
+            scene.resize_water(target, post.scene_view(), self.depth_view, self.depth_format);
+        }
         scene.set_up_screen_effects(self.surface_format.format);
         self.scene = Some(scene);
         Ok(())
@@ -503,6 +506,9 @@ impl GfxContext {
             scene.resize_telegraphs(None, target, self.depth_view);
             scene.resize_particles(self.depth_view, self.depth_format);
             scene.resize_outline(target, self.depth_view);
+            if let Some(post) = &self.post {
+                scene.resize_water(target, post.scene_view(), self.depth_view, self.depth_format);
+            }
         }
         Ok(())
     }
@@ -716,19 +722,37 @@ impl GfxContext {
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
                 // The particles and the outline test and read the scene's depth after it.
                 let (particles, outline) = (scene.has_particles(), scene.has_outline(&frame));
-                let last_store = if particles || outline { Store::STORE } else { Store::DONT_CARE };
-                if scene.has_telegraphs() {
+                let (water, underwater) = (scene.has_water(&frame, target), scene.is_underwater());
+                let targets = SceneTargets {
+                    colour: (post.scene_image(), post.scene_view()),
+                    depth: (self.depth_image, self.depth_view),
+                };
+                let last_store = if particles || outline || underwater { Store::STORE } else { Store::DONT_CARE };
+                let telegraphs = scene.has_telegraphs();
+                if telegraphs {
                     // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
                     gpu_mark("gpu scene ground");
                     scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
                     gpu_mark("gpu telegraphs");
-                    draw(Part::Rest, Load::LOAD, last_store);
-                } else {
-                    {
-                        let _t = crate::frame_profile::span("  scene draw");
-                        draw(Part::All, Load::CLEAR, last_store);
+                }
+                {
+                    let _t = crate::frame_profile::span("  scene draw");
+                    let load = if telegraphs { Load::LOAD } else { Load::CLEAR };
+                    if water {
+                        // The water lies over what is opaque and shows it through, under what is translucent.
+                        draw(if telegraphs { Part::Units } else { Part::Solid }, load, Store::STORE);
+                        gpu_mark("gpu scene solid");
+                        scene.draw_water(cb, target, &frame, targets);
+                        gpu_mark("gpu water");
+                        draw(Part::Blended, Load::LOAD, last_store);
+                    } else {
+                        draw(if telegraphs { Part::Rest } else { Part::All }, load, last_store);
                     }
+                }
+                if underwater {
+                    scene.draw_underwater(cb, target, &frame, targets);
+                    gpu_mark("gpu under water");
                 }
                 gpu_mark("gpu scene");
                 if particles {

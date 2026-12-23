@@ -252,6 +252,11 @@ impl PostChain {
         self.targets.as_ref().expect("targets exist after new").scene.view
     }
 
+    /// Its image, for passes that read it between draws.
+    pub fn scene_image(&self) -> vk::Image {
+        self.targets.as_ref().expect("targets exist after new").scene.image
+    }
+
     /// Rebuild the targets for a new frame size. The caller has waited for
     /// the device to go idle.
     pub fn resize(&mut self, extent: vk::Extent2D) -> Result<()> {

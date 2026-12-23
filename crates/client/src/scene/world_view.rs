@@ -75,6 +75,8 @@ pub(super) struct WorldView {
     gradient: Gradient,
     /// `OPENSTAR_NO_FOG`: drawn without it, nor the far land, to compare captures.
     no_fog: bool,
+    /// The air's fog does not reach the eye then (`scene/water_pass.rs`).
+    pub(super) eye_under_water: bool,
     pub(super) shadows: ShadowSettings,
     terrain: HashMap<TileId, Mesh>,
     /// Each terrain tile's world-space bounding sphere, for culling.
@@ -500,6 +502,7 @@ impl Scene {
             fog: SkyFog::default(),
             gradient: Gradient::default(),
             no_fog: std::env::var_os("OPENSTAR_NO_FOG").is_some(),
+            eye_under_water: false,
             shadows: self.shadow_pass.settings,
             terrain: HashMap::new(),
             terrain_bounds: HashMap::new(),
@@ -561,6 +564,9 @@ impl Scene {
         }
         self.telegraphs = None;
         self.outline = None;
+        if let Some(pass) = &mut self.water_pass {
+            pass.clear();
+        }
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
         let far = w.far_land.values_mut().map(|f| &mut f.mesh);
@@ -975,6 +981,7 @@ impl Scene {
     /// model arrives, see [`Scene::world_add_model`]).
     pub fn world_add_tile(&mut self, tile: &LoadedTile) {
         self.upload_ground(tile);
+        self.add_water(tile.id, &tile.area, &tile.water, &tile.water_tables);
         let terrain = if tile.terrain.indices.is_empty() {
             None
         } else {
@@ -1017,6 +1024,7 @@ impl Scene {
     /// other loaded tile places. Models stay uploaded for the world's life.
     /// The GPU must be idle.
     pub fn world_remove_tile(&mut self, id: TileId) {
+        self.remove_water(id);
         let Some(w) = &mut self.world else { return };
         if let Some(mesh) = w.terrain.remove(&id) {
             w.retired_meshes.push((FRAMES_IN_FLIGHT + 1, mesh));
@@ -1434,6 +1442,15 @@ impl WorldView {
         self.lighting.lock().unwrap().set
     }
 
+    pub(super) fn eye(&self) -> Vec3 {
+        self.camera.eye
+    }
+
+    /// The skies' fog at the time of day.
+    pub(super) fn sky_fog(&self) -> &SkyFog {
+        &self.fog
+    }
+
     /// The far plane, which leaves room for the camera behind the point the distances are from.
     fn far(&self) -> f32 {
         self.view_distance.max(self.far_distance) + (self.camera.eye - self.focus).length()
@@ -1459,7 +1476,7 @@ impl WorldView {
         let (far_plane, far) = (self.far(), self.models_end());
         let fog = super::fog::FogBlock::new(&self.fog, camera.eye, self.focus, self.view_distance, self.far_distance);
         let fog = fog.with_sky(&self.gradient);
-        let fog = if self.no_fog { fog.clear() } else { fog };
+        let fog = if self.no_fog || self.eye_under_water { fog.clear() } else { fog };
         self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far_plane));

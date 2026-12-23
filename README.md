@@ -133,7 +133,6 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **Sound.** Voices, reverb and underwater ambience.
 - **Spell visuals.** Beams and some kinds of missile.
 - **World detail:**
-  - water;
   - terrain normal maps;
   - ground clutter and the clouds' shadows; wind on the weather's particles;
   - the sky at the server's time of day (it stays at 06:00);

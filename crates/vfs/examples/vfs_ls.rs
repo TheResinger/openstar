@@ -4,6 +4,7 @@
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir>
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "ClientData://path/to/file" [out]
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "water:Map/Eastern"
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "text:0x9160f,108"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
@@ -80,6 +81,8 @@ fn main() -> ExitCode {
         // counts, the height range and how many props stand on the terrain;
         // `terrain:<map asset>@<x>,<z>` prints the terrain height there.
         Some(t) if t.starts_with("terrain:") => terrain(&fs, &t["terrain:".len()..]),
+        // `water:<map asset>` lists every cell's water: its type, layers, size and box.
+        Some(t) if t.starts_with("water:") => water(&fs, &t["water:".len()..]),
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
         Some(t) if t.starts_with("grep:") => {
             let needle = t["grep:".len()..].to_ascii_lowercase();
@@ -706,6 +709,37 @@ fn tbl_value(table: &openstar_vfs::tbl::Tbl, rec: usize, field: usize) -> String
         FieldType::String => format!("{:?}", table.get_string(rec, field)),
         _ => table.get_uint(rec, field).to_string(),
     }
+}
+
+/// Every sheet of water of map `asset`, one a line, for finding places to look at.
+fn water(fs: &FileSystem, asset: &str) -> ExitCode {
+    use openstar_vfs::area;
+    let mut meshes = 0;
+    for z in 0..128 {
+        for x in 0..128 {
+            if fs.find(&tile_path(asset, x, z)).is_none() {
+                continue;
+            }
+            for cell in area::load_tile(fs, asset, x, z).iter().flat_map(|a| &a.cells) {
+                for w in &cell.water {
+                    let (low, high) = w.bounds();
+                    println!(
+                        "{z:02x}{x:02x} cell {:2},{:2} type {} layers {:?} shore {} x {} x {} triangles {} from {low:.1?} to {high:.1?}",
+                        cell.x, cell.z, w.water_type, w.layers, w.shore_layer, w.shore_scale, w.shore_tiling,
+                        w.indices.len() / 3,
+                    );
+                    meshes += 1;
+                }
+            }
+        }
+    }
+    println!("{meshes} meshes");
+    ExitCode::SUCCESS
+}
+
+fn tile_path(asset: &str, x: u8, z: u8) -> String {
+    let (dir, stem) = openstar_vfs::area::map_dir_and_stem(asset);
+    format!("ClientData://{dir}/{}", openstar_vfs::area::tile_file_name(&stem, x, z))
 }
 
 /// The `terrain:` mode.

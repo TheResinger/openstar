@@ -512,10 +512,15 @@ From `WildStar64.exe` (Ghidra):
 | 16 | 4096 | 64 × 64 u8 | zone map, one byte per half unit: `(b >> 3) & 3` picks one of bit 28's ids (also slot 10 with flag 0x8000) |
 | 17 | 2312 | DXT1 68 × 68 | blend map of layers 0–3, slot 3 (`FUN_14037eab0`) |
 | 18 | 2312 | DXT1 68 × 68 | slot 4, near-constant grey; meaning unknown |
-| 19, 20, 31 | 2312 | DXT1 | the water layers' maps (slots 3, 4, 7) |
-| 22 | 16 | 4 u32 | `WorldWaterLayer` ids |
+| 19, 20, 31 | 2312 | DXT1 | the sea's: its layers' weights, finer steps of those, its colour (`spec/rules/water.md` §1) |
+| 21 | 1 | u8 | bit 0: the cell has sea, at height −1000. No shipped cell does |
+| 22 | 16 | 4 u32 | the sea's `WorldWaterLayer` ids |
 | 26 | 21316 | 69 × 69 × 4 | slot 9 when flags2 & 1 |
 | 28 | 16 | 4 u32 | `WorldZone` ids; with no zone map, the first is the whole cell's |
+
+After the fields come tagged chunks (`[tag u32][size u32][data]`): `PROP`, `curD`, `wbsP` and `WAtG`, the lakes, rivers and
+falls over the cell, as triangle meshes with their own layers (`FUN_1402e5720`, `area::water`; layout in
+`spec/rules/water.md` §1). `vfs_ls <Patch> water:Map/Eastern` lists a map's.
 
 ### The zone under the player
 
@@ -708,7 +713,7 @@ props' "has collision" answer.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming").
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
-   bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
+   and bit 18's map. Also the time of
    day from 0x0845 (`Units::time_of_day`), and the sky files'
    weather (`spec/rules/weather.md`).
 5. The loading screen's 3D model (`screenModelPath`) and the client's

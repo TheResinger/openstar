@@ -1186,6 +1186,7 @@ mod tests {
             colour_map: None,
             zone_ids: None,
             zone_map: None,
+            water: Vec::new(),
         };
         let areas = HashMap::from([((64u8, 64u8), Arc::new(Area { props: Vec::new(), cells: vec![cell] }))]);
         let mut out = Vec::new();
