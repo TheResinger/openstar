@@ -472,6 +472,11 @@ impl Units {
                     self.activate_by_spell(unit)
                 }
             }
+            // FUN_14039cff0.
+            Handler::Loot if self.loot_is_rolled(unit) => {
+                self.fire("PendingLootInteract", vec![EventArg::Unit(unit)]);
+                false
+            }
             Handler::Loot => self.request_loot(unit, false),
             Handler::Chest => {
                 let keys = self.creature_activation(unit).key_items;

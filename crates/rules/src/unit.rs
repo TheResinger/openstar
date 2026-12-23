@@ -112,6 +112,8 @@ pub mod prop {
 pub mod kind {
     pub const NON_PLAYER: u32 = 0;
     pub const VEHICLE: u32 = 3;
+    /// A drop on the ground.
+    pub const PINATA_LOOT: u32 = 18;
     pub const PLAYER: u32 = 20;
     pub const GHOST: u32 = 23;
 }

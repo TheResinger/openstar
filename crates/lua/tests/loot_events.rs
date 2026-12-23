@@ -107,14 +107,128 @@ fn a_drop_is_a_unit_where_its_owner_lay_until_taken() {
     assert_eq!(units.distance_to(10), None);
 }
 
+/// Moves the clock on by `ms` and drops the events.
+fn wait(units: &Units, ms: u32) {
+    units.set_clock(units.clock() + ms);
+    drain(units);
+}
+
+fn unit_ids(units: &Units) -> Vec<u32> {
+    units.loot_units().iter().map(|(id, _)| *id).collect()
+}
+
 #[test]
-fn a_client_side_list_and_an_unknown_owner_make_no_units() {
+fn a_client_side_list_gets_ids_of_its_own_and_goes_by_itself() {
     let units = store();
-    let local = LootList { owner_unit_id: CORPSE, local_ids: true, items: vec![drop(10, 0, SWORD)], ..Default::default() };
-    units.apply(&AnyMessage::LootList(local));
+    let given = |static_id| LootItem { loot_id: 0, explicit_only: true, ..drop(0, 0, static_id) };
+    let items = vec![given(SWORD), given(ORE)];
+    units.apply(&AnyMessage::LootList(LootList { owner_unit_id: ME, local_ids: true, items, ..Default::default() }));
+    // One leaves at once, the other 50 ms later.
+    assert_eq!(unit_ids(&units).len(), 1);
+    wait(&units, 50);
+    assert_eq!(unit_ids(&units), [0xc000_0001, 0xc000_0002]);
+    // Nothing takes them: they are the player's already.
+    assert_eq!(ticked(&units), []);
+    wait(&units, 1_000);
+    assert_eq!(unit_ids(&units), []);
+    assert!(units.loot_drops().is_empty());
+}
+
+#[test]
+fn an_unknown_owner_makes_no_units() {
+    let units = store();
     let far = LootList { owner_unit_id: 99, items: vec![drop(11, 0, SWORD)], ..Default::default() };
     units.apply(&AnyMessage::LootList(far));
-    assert!(units.get(10).is_none() && units.get(11).is_none());
+    assert!(units.get(11).is_none());
+}
+
+#[test]
+fn drops_leave_their_owner_when_it_bursts_and_go_with_it() {
+    let units = store();
+    units.wait_for_bursts();
+    units.apply(&list(vec![drop(10, 0, SWORD), drop(11, 2, 1)]));
+    units.apply(&list(vec![drop(10, 0, SWORD)]));
+    wait(&units, 5_000);
+    assert_eq!((unit_ids(&units), units.loot_waiting()), (vec![], vec![CORPSE]));
+    units.burst_loot(CORPSE);
+    wait(&units, 50);
+    assert_eq!((unit_ids(&units), units.loot_waiting()), (vec![10, 11], vec![]));
+    for (_, d) in units.loot_units() {
+        let fall = d.fall.unwrap();
+        assert!((700..=1000).contains(&fall.duration_ms) && (0.0..1.0).contains(&fall.reach), "{fall:?}");
+    }
+    // What it drops from then on leaves at once.
+    units.apply(&list(vec![drop(12, 0, ORE)]));
+    assert_eq!(unit_ids(&units), [10, 11, 12]);
+
+    units.apply(&AnyMessage::UnitDestroy(UnitDestroy { unit_id: CORPSE, ..Default::default() }));
+    assert_eq!(unit_ids(&units), []);
+}
+
+#[test]
+fn a_unit_the_server_makes_for_a_drop_is_the_only_one() {
+    let units = store();
+    let made = |unit_id| {
+        let kind_body_08 = RegisterUnitKindBody::PinataLoot(Default::default());
+        AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id, kind_body_08, ..Default::default() })
+    };
+    // Before its list or after it; one the client has made already stays as it is.
+    assert_eq!(fired(&units, made(10)), [("UnitCreated", vec![EventArg::Unit(10)])]);
+    let events = fired(&units, list(vec![drop(10, 0, SWORD), drop(11, 0, SWORD)]));
+    assert_eq!(events, [("UnitCreated", vec![EventArg::Unit(11)])]);
+    assert_eq!(fired(&units, made(11)), []);
+    let falls: Vec<_> = units.loot_units().iter().map(|(id, d)| (*id, d.fall.unwrap().angle.is_some())).collect();
+    assert_eq!(falls, [(10, false), (11, true)]);
+}
+
+#[test]
+fn a_drop_taken_before_it_left_makes_no_unit() {
+    let units = store();
+    units.wait_for_bursts();
+    units.apply(&list(vec![drop(10, 0, SWORD)]));
+    let info = DestroyEventInfo { removed_unit_id: 10, ..Default::default() };
+    units.apply(&AnyMessage::UnitDestroyedByEvent(UnitDestroyedByEvent { info, ..Default::default() }));
+    units.burst_loot(CORPSE);
+    assert_eq!(unit_ids(&units), []);
+}
+
+/// The drops asked for since the last call.
+fn asked(units: &Units) -> Vec<u32> {
+    let loot = |r| match r {
+        ClientRequest::Loot(m) => {
+            assert_eq!((m.owner_unit_id, m.confirmed), (CORPSE, false));
+            m.loot_unit_id
+        }
+        other => panic!("{other:?}"),
+    };
+    units.drain_requests().into_iter().map(loot).collect()
+}
+
+#[test]
+fn money_is_picked_up_by_walking_over_it() {
+    let units = store();
+    let empty = LootItem { count: 0, ..drop(13, 2, 1) };
+    // The item is not, nor the empty one, nor the one being rolled for.
+    let rolled = LootItem { unknown_14: true, ..drop(14, 2, 1) };
+    units.apply(&list(vec![drop(10, 2, 1), drop(11, 0, SWORD), empty, rolled]));
+    wait(&units, 200);
+    assert_eq!(asked(&units), []);
+    // Twice the player's hit radius of 1.2 m, from middle to middle.
+    units.set_player_position([7.55, 0.0, 0.0]);
+    wait(&units, 16);
+    assert_eq!(asked(&units), []);
+    units.set_player_position([7.65, 0.0, 0.0]);
+    wait(&units, 16);
+    assert_eq!(asked(&units), [10]);
+    // Again a while later, while it lies there.
+    wait(&units, 16);
+    assert_eq!(asked(&units), []);
+    wait(&units, 250);
+    assert_eq!(asked(&units), [10]);
+    // The dead pick nothing up.
+    units.update(ME, |u| u.dead = true);
+    wait(&units, 250);
+    assert_eq!(asked(&units), []);
 }
 
 #[test]
@@ -125,7 +239,7 @@ fn loot_in_reach_can_be_vacuumed() {
     let locked = LootItem { can_loot: false, ..drop(10, 0, SWORD) };
     let explicit = LootItem { explicit_only: true, ..drop(11, 0, SWORD) };
     units.apply(&list(vec![locked, explicit]));
-    drain(&units);
+    wait(&units, 50);
     assert_eq!(ticked(&units), []);
 
     units.apply(&AnyMessage::LootItemLootable(LootItemLootable { loot_id: 10 }));
@@ -136,8 +250,10 @@ fn loot_in_reach_can_be_vacuumed() {
     assert_eq!(drain(&units), [("Vacuum", vec![])]);
     assert_eq!(units.drain_requests(), [ClientRequest::LootVacuum(LootVacuumRequest {})]);
 
-    // 31 m away an item is out of reach, money is not.
-    units.set_player_position([41.0, 0.0, 0.0]);
+    // 30 m are from edge to edge: 32 m from middle to middle are in reach, 33 are not. Money is at any distance.
+    units.set_player_position([42.0, 0.0, 0.0]);
+    assert_eq!(ticked(&units), []);
+    units.set_player_position([43.0, 0.0, 0.0]);
     assert_eq!(ticked(&units), change(false));
     units.apply(&AnyMessage::LootList(LootList {
         owner_unit_id: CORPSE,

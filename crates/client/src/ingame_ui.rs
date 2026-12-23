@@ -286,6 +286,7 @@ pub(crate) fn register_ingame_libs(
     // The Holo-Wardrobe sorts its unlocked items by their `Item2` slot (`openstar_lua::costume`).
     if let Some(units) = runtime.units() {
         units.set_costume_items(&items);
+        units.set_loot_items(&items);
     }
     runtime.attach_items(items);
     if let Err(e) = runtime.register(ItemLib) {

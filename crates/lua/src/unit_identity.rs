@@ -184,8 +184,9 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.guild_type)).filter(|&t| t != 0))
     });
     m.add_method("GetName", |lua, this, ()| {
-        let name = units(lua).and_then(|u| u.get(this.0).map(|s| s.name.clone())).filter(|n| !n.is_empty());
-        Ok(name)
+        let Some(u) = units(lua) else { return Ok(None) };
+        let name = u.get(this.0).map(|s| s.name.clone()).filter(|n| !n.is_empty());
+        Ok(name.or_else(|| u.loot_name(lua, this.0)))
     });
     // FUN_14064a080: `unit + 0xd8`, nil for a missing unit.
     m.add_method("GetRaceId", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.race))));

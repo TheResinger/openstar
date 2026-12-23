@@ -29,6 +29,7 @@
 //!   and targets, by weapon, and which of several sequences playing at once moves each bone.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
+//! - [`loot`]: `spec/rules/creature-presentation.md` §5.3: the loot on the ground, what it looks like and how it falls.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
@@ -47,6 +48,7 @@ pub mod global_cooldown;
 pub mod highlight;
 pub mod item;
 pub mod locomotion;
+pub mod loot;
 pub mod missile;
 pub mod spell;
 pub mod spell_visual;
@@ -62,6 +64,7 @@ pub use cc_visual::CcVisuals;
 pub use creature::{CreatureStats, CreatureTables};
 pub use faction::Factions;
 pub use formula::{FormulaRow, Formulas};
+pub use loot::LootTables;
 pub use spell_visual::{BonePriorities, SequenceRemap, SpellVisuals};
 pub use telegraph::Telegraphs;
 pub use unit::{CombatUnit, UnitProperties};

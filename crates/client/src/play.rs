@@ -37,7 +37,7 @@ use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::commands::{last_position, movement_batch, Movement};
-use openstar_protocol::wire::{AnyMessage, ClientUnitCommands};
+use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
@@ -48,6 +48,7 @@ use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::loot::GroundLoot;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -564,6 +565,9 @@ pub struct WorldSession {
     fighting: bool,
     /// `OPENSTAR_WORLD_CREATURE`: the creature still to be stood before the player, and how far.
     creature: Option<(u32, f32)>,
+    /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
+    loot: GroundLoot,
+    offline_loot: Vec<openstar_protocol::wire::LootItem>,
 }
 
 /// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
@@ -857,6 +861,8 @@ impl WorldSession {
             sheath_sequences: Vec::new(),
             fighting: offline && std::env::var_os("OPENSTAR_WORLD_COMBAT").is_some(),
             creature: world_creature().filter(|_| offline),
+            loot: GroundLoot::default(),
+            offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -1078,6 +1084,7 @@ impl WorldSession {
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
                 self.highlights.clear();
+                self.loot.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.weather.clear();
@@ -1230,6 +1237,7 @@ impl WorldSession {
         drop(walk_span);
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx, units);
+        self.drop_offline_loot(units);
         drop(stream_span);
         self.follow_with_camera(dt);
         self.send_movement(net);
@@ -1255,6 +1263,18 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
+                if let Some(units) = units.filter(|_| !self.loading) {
+                    units.wait_for_bursts();
+                    let (entities, fallbacks) = (&self.entities, &self.fallbacks);
+                    self.loot.burst_late(dt, units, |owner| {
+                        let sequences = death_chain(fallbacks, entities.death(owner)?);
+                        let event = crate::scene::EventDelay { unit: owner, event: crate::loot::EVENT_BURST, sequences };
+                        scene.event_delay_ms(&event, 0, player)
+                    });
+                    let world = WorldTriangles { areas: &self.areas, props: &self.collision };
+                    self.loot.sync(units, &mut self.entities, &world, player.map(|p| (p, self.position)));
+                    self.entities.rest_loot(|key| Some(scene.world_unit_shape(key)?.min.y));
+                }
                 self.entities.set_stance(|unit| {
                     let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
                     stance(units, unit, ready, scene.unit_stance(unit, player))
@@ -1285,6 +1305,7 @@ impl WorldSession {
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
                         added: self.highlights.other(p.unit),
+                        outline: p.outline,
                     }
                 });
                 let draws = draws.collect();
@@ -1356,6 +1377,9 @@ impl WorldSession {
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
+            if let Some(units) = units {
+                self.loot.start_effects(units, &mut self.casts, &stage);
+            }
             if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
                 self.casts.hold_demo_cc(&stage);
             }
@@ -1385,6 +1409,9 @@ impl WorldSession {
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
             for (unit, event) in scene.take_model_events(player) {
+                if let (crate::loot::EVENT_BURST, Some(units)) = (event, units) {
+                    units.burst_loot(unit);
+                }
                 let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
                 let ground = at.and_then(|at| self.material_at(at));
                 self.sounds.model_event(unit, event, ground);
@@ -1655,6 +1682,16 @@ impl WorldSession {
             m.field_d4 = units.creature_faction(creature) as u16;
             units.apply(&AnyMessage::RegisterWorldUnit(m));
         }
+    }
+
+    /// Drop `OPENSTAR_WORLD_LOOT`'s loot, once the world is in, at `OPENSTAR_WORLD_CREATURE`'s creature or, without one,
+    /// the player (which needs `OPENSTAR_WORLD_UNIT`).
+    fn drop_offline_loot(&mut self, units: Option<&Units>) {
+        let Some(units) = units.filter(|_| !self.loading && !self.offline_loot.is_empty()) else { return };
+        let owner_unit_id = if units.get(OFFLINE_CREATURE).is_some() { OFFLINE_CREATURE } else { OFFLINE_PLAYER };
+        let items = std::mem::take(&mut self.offline_loot);
+        units.apply(&AnyMessage::LootList(LootList { owner_unit_id, items, ..Default::default() }));
+        units.burst_loot(owner_unit_id);
     }
 
     /// Walk with the movement actions that are down, relative to the camera,

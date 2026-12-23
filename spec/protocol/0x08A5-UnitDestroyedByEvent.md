@@ -29,7 +29,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Behaviour
 
 - `FUN_140427d40` fires `LootTakenBy` for `(loot_id, source_unit_id)` and `FUN_1405fefc0` removes `loot_id` from `lootMgr` (`world+0x7d90`) `[code][lua]`.
-- `FUN_1403da850` / `FUN_1403dab40` spawns the pickup fly-to-looter missile from the loot unit (or `fallback_unit_id`) to `source_unit_id`, using `(info.unknown_34 >> 16) & 0xff` as the quality color index when `info.unknown_34 != 0`; when `info.cause_type == 7` (`AdventureSpell`), `FUN_140211b00` looks up `LootSpell.tbl` and plays its visual effect on `source_unit_id` `[code][table]`.
+- `FUN_1403da850` / `FUN_1403dab40` spawns the pickup fly-to-looter missile (`Spell4ClientMissile` `3898`, or `3956` from a unit of kind `8`) from the loot unit (or `fallback_unit_id`) to `source_unit_id`, using `(info.unknown_34 >> 16) & 0xff` as the quality color index when `info.unknown_34 != 0`; when `info.cause_type == 7` (`AdventureSpell`), `FUN_140211b00` looks up `LootSpell.tbl` and plays its visual effect on `source_unit_id` `[code][table]`.
 - If the loot unit (`info.removed_unit_id`) exists in the world, fires `UnitDestroyed(unit)` (`"U"`) and removes it via `FUN_1403d9590`; otherwise, if `fallback_unit_id` exists, marks matching pending entries in `fallback_unit+0x3638` (`+0x38 = 1`) `[code][lua]`.
 
 ## Evidence

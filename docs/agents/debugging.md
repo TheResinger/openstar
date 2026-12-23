@@ -95,6 +95,10 @@ The renderer can be checked without anyone looking at the screen:
   disposition). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
   that the player does not hide it, and pick a level spot: `OPENSTAR_WORLD="426 4126 -721 -5408 4.71"` with
   `OPENSTAR_HIDE_WEATHER=1`.
+  `OPENSTAR_WORLD_LOOT=<type>:<id>[:<count>],...` has that creature, or without one the player (with
+  `OPENSTAR_WORLD_UNIT=1`), drop that loot once the world is in, by the message a server would send: `0:<Item2 id>` an
+  item, `2:1:<copper>` money (`Item.CodeEnumLootItemType`). Captures do not wait for the drops' models: give
+  `OPENSTAR_CAPTURE_FRAME` 300 or so.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0

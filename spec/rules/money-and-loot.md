@@ -58,7 +58,7 @@ tables:
 This document specifies every currency, itemization stat/armor/weapon/shield curve, quest cash reward, vendor buy/sell/repair formula, durability rule, salvage crit rate, loot pinata mapping, and premium reward modifier proven from `WildStar64.exe` (Build 16042) and its `.tbl` files, and clearly marks server-only loot/drop tables (`[unproven]`).
 
 Wire cross-references:
-- [_LOOT-ROLLS.md](../protocol/_LOOT-ROLLS.md) — `0x0151` loot pinata spawns, vacuum loot, corpse loot, and Need/Greed/Master Loot rolls.
+- [_LOOT-ROLLS.md](../protocol/_LOOT-ROLLS.md) — Need/Greed/Master Loot rolls; the drops themselves are [0x07F2](../protocol/0x07F2-LootList.md).
 - [0x092C-RewardProperties.md](../protocol/0x092C-RewardProperties.md) — active `RewardProperty` modifiers on the account/character.
 
 ---
@@ -292,7 +292,7 @@ $$\text{maxDurability} = P + \text{GameFormula}[559].\text{dataint01} = \mathbf{
   - An item is salvageable when its `Item2` / `Item2Family` flags permit salvage and the item is in the player's inventory.
   - `ItemQuality.salvageCritChance` (`+0x04`) is `0%` for Inferior/Average (`ID 1..2`) and **`5%` (`0.05`)** for Good through Artifact (`ID 3..7`).
 - **Visual Ground Loot (`LootPinataInfo.tbl` & `LootSpell.tbl`, `FUN_1404422f0`) `[code][table]`**:
-  - When the server sends `0x0151 LootPinataSpawn` (see [_LOOT-ROLLS.md](../protocol/_LOOT-ROLLS.md)), `FUN_1404422f0` matches `(item2Id, item2TypeId, item2CategoryId, item2FamilyId, virtualItemId, accountCurrencyTypeId)` against `LootPinataInfo.tbl` to pick the 3D chest/drop creature (`creature2IdChest`), physics `mass`, and `soundEventId`, and `ItemQuality.visualEffectIdLoot` (`13824..13828, 36451`) for the coloured loot beam!
+  - When the server sends [0x07F2 LootList](../protocol/0x07F2-LootList.md), `FUN_1403da850` matches `(item2Id, item2TypeId, item2CategoryId, item2FamilyId, virtualItemId, accountCurrencyTypeId)` against `LootPinataInfo.tbl` (indexed by `FUN_1404422f0`) to pick the 3D drop creature (`creature2IdChest`); `ItemQuality.visualEffectIdLoot` (`13824..13828, 36451`) is the coloured effect it holds. The order of the match and the rest of the drop's life are in [creature-presentation.md](creature-presentation.md) §5.3.
 - **Signature / VIP Account Reward Modifiers (`RewardProperty.tbl`, `RewardPropertyPremiumModifier.tbl`) `[table]`**:
   - Delivered via [0x092C-RewardProperties.md](../protocol/0x092C-RewardProperties.md). Key Build 16042 `RewardPropertyPremiumModifier.tbl` rows for `premiumSystemEnum = 1` (Hybrid F2P), `tier = 1` (Signature):
     - `rewardPropertyId = 2` (`Currency` bonus on `data = 1 Credits, 2 Renown, 4 Crafting Vouchers, 5 Prestige, 6 Holiday, 7 Glory`): **`+25%` (`0.25`)**.
@@ -309,7 +309,7 @@ $$\text{maxDurability} = P + \text{GameFormula}[559].\text{dataint01} = \mathbf{
 The following economy and loot generation rules exist **only on the server** and are marked **`[unproven]`**:
 
 1. **Creature & Container Loot Tables**: Which `Item2` IDs, quantities, and drop probabilities roll when a `Creature2` dies or a world chest opens, and whether world-drop gear rolls random `ItemBudget`/`ItemStat` variants.
-2. **Creature Cash Drop Formula**: How much raw Copper a killed humanoid/creature drops in `0x0151 LootPinataSpawn` by creature level and `Creature2Difficulty`.
+2. **Creature Cash Drop Formula**: How much raw Copper a killed humanoid/creature drops in `0x07F2 LootList` by creature level and `Creature2Difficulty`.
 3. **Salvage Output Tables**: Which crafting materials (`Power Core`, `Cloth`, `Leather`, `Metal`, `Runic Flux`, rune fragments) and stack counts a normal vs. `5%`-crit salvage roll produces for a given `(item2CategoryId, tradeSkillId, effectiveItemLevel, itemQualityId)`.
 4. **Durability Decay on Combat & Death**: `GameFormula[559]` contains three floats unread by the client — `datafloat0 = 0.015`, `datafloat01 = 0.01`, `datafloat02 = 0.0362` (`[table][candidate]` — candidate per-death `10%` or per-hit durability loss probabilities/rates), alongside `dataint0 = 5000`; exact server durability loss triggers are **`[unproven]`**.
 5. **Group Loot RNG**: Uniform roll generation (`1..100`) for Need/Greed (`_LOOT-ROLLS.md`).
