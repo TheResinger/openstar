@@ -633,6 +633,7 @@ mod tests {
             billboards: HashMap::new(),
             held: HashMap::new(),
             held_states: HashMap::new(),
+            objects: HashMap::new(),
             spawn: None,
             render_states: Vec::new().into(),
             point_states: HashMap::new(),

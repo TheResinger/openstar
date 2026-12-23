@@ -1292,9 +1292,39 @@ impl FxModel {
         trail: Option<&Trail>,
         view: Option<View>,
     ) -> Vec<Mat4> {
+        let bones = crate::scene::facing_world_transforms(&self.model.bones, layers.iter().copied(), world, view);
+        self.advance_posed(sims, dt_ms, layers, world, &bones, parent, trail)
+    }
+
+    /// [`FxModel::advance`] of a model nothing holds, with the bones whose ids are in `held` standing where that says
+    /// in the world ([`crate::scene::held_world_transforms`]).
+    pub fn advance_held(
+        &self,
+        sims: &mut FxSims,
+        dt_ms: f32,
+        layers: &[Layer],
+        world: Mat4,
+        held: &[(u16, Mat4)],
+        view: Option<View>,
+    ) -> Vec<Mat4> {
+        let layers_of = layers.iter().copied();
+        let bones = crate::scene::held_world_transforms(&self.model.bones, layers_of, world, view, held);
+        self.advance_posed(sims, dt_ms, layers, world, &bones, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn advance_posed(
+        &self,
+        sims: &mut FxSims,
+        dt_ms: f32,
+        layers: &[Layer],
+        world: Mat4,
+        bones: &[Mat4],
+        parent: Option<MeshPose>,
+        trail: Option<&Trail>,
+    ) -> Vec<Mat4> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let time_ms = time as u32;
-        let bones = crate::scene::facing_world_transforms(&self.model.bones, layers.iter().copied(), world, view);
         let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
             true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
             false => Vec::new(),
@@ -1305,7 +1335,7 @@ impl FxModel {
             FieldPush::new(f, world * bones.get(usize::from(f.bone)).copied().unwrap_or(Mat4::IDENTITY), at)
         };
         let fields: Vec<Option<FieldPush>> = self.model.force_fields.iter().map(field).collect();
-        let rig = Rig { world, bones: &bones, fields: &fields };
+        let rig = Rig { world, bones, fields: &fields };
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
             let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);

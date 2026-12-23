@@ -76,9 +76,11 @@ The renderer can be checked without anyone looking at the screen:
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]`
+  character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss] [at] [hold]`
   casts that spell on the player over and over, 6 s apart (its animations, effect models, missiles and telegraphs only); with
-  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
+  `miss` it hits nobody, as a cast with no target does, with `at` it is cast at `OPENSTAR_WORLD_CREATURE`'s creature, and
+  with `hold` it stays open until the next one, as a channel does (a beam that is bound to its cast shows only then). Its
+  type-0 missiles, which a server times, fly at the spell's `missileSpeed`. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
   `OPENSTAR_WORLD_DASH=<forward|back|left|right> [roll]` dashes that way every 3 s in an offline world, or rolls as out of
