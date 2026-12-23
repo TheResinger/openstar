@@ -96,6 +96,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Shadows.** `draw.shadows` turns the sun's shadow map on, and `lod.shadowMapSize` is its side in texels. The texels
   keep their size in the world, so the size decides how far from the camera shadows are drawn (22.6 units for 1024, 32
   for 2048, 45 for 4096; `spec/rules/sun-shadows.md`). The shadows baked into the map show either way.
+- **Clutter.** `lod.clutterDistance` is how far the grass and stones on the ground are drawn, in metres, and
+  `lod.clutterDensity` whether a quarter, half or all of them stand (`clutter.rs`, `spec/rules/clutter.md` §7).
 - **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
   and with a change made at runtime.
 - **PROVISIONAL.**
@@ -144,9 +146,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
   match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
   long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
-- **Graphics features.** `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` are not read: there is no ground clutter yet, and the weather's particles
-  (`weather.rs`), which the last scales, always spawn at its default of 1.
+- **Graphics features.** `particle.envParticleScale` is not read: the weather's particles (`weather.rs`), which it
+  scales, always spawn at its default of 1.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
 Key bindings are separate. The in-game Keybind addon handles them, not the Options addon. `crates/lua/src/keybinding.rs`

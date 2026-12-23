@@ -12,6 +12,7 @@
 mod backdrop;
 mod cast_anim;
 mod charscreen;
+mod clutter;
 mod collision;
 mod config;
 mod costume;
@@ -51,6 +52,7 @@ mod units;
 mod user_data;
 mod video;
 mod weather;
+mod wind;
 mod wall_clock;
 mod world;
 mod world_camera;

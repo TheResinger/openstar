@@ -312,6 +312,7 @@ impl GfxContext {
         let mut scene = scene;
         scene.set_view_distance(self.graphics.view_distance, self.graphics.far_fog_distance);
         scene.set_shadows(self.graphics.shadows)?;
+        scene.set_clutter(self.graphics.clutter);
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
@@ -458,6 +459,7 @@ impl GfxContext {
         if let Some(scene) = self.scene.as_mut() {
             scene.set_view_distance(graphics.view_distance, graphics.far_fog_distance);
             scene.set_shadows(graphics.shadows)?;
+            scene.set_clutter(graphics.clutter);
         }
         self.graphics = graphics;
         Ok(())
@@ -683,6 +685,8 @@ impl GfxContext {
                     scene.draw_shadows(cb, &frame);
                 }
                 gpu_mark("gpu shadow map");
+                scene.draw_wind(cb);
+                gpu_mark("gpu wind");
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL

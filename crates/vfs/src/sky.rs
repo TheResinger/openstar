@@ -9,7 +9,8 @@
 //! make the directional term of model lighting, the post-processing
 //! track (bloom and colour grade) and the **particulates**, the particle
 //! models that are its weather (`spec/rules/weather.md`). [`fog`] reads the
-//! fog's tracks (`spec/rules/fog.md`). Clouds are not read yet.
+//! fog's tracks (`spec/rules/fog.md`) and [`wind`] the winds that blow under the sky (`spec/rules/clutter.md` §6).
+//! Clouds are not read yet.
 //!
 //! On-disk magic is the four bytes `YKSX` (`0x58534B59` read little-endian),
 //! version 16, with a fixed `0x4C0`-byte header. The layout is verified against
@@ -18,6 +19,7 @@
 use std::convert::TryInto;
 
 pub mod fog;
+pub mod wind;
 
 /// One sampled value from a [`SkyModel`]'s time-of-day track: where the model
 /// sits on the sky dome (a direction) and the colour it is tinted.
@@ -549,6 +551,8 @@ pub struct Sky {
     pub sets_particulates: bool,
     /// The fog's tracks ([`Sky::fog`] samples them).
     pub fog: fog::FogTracks,
+    /// The winds that blow under it, each a kind and when it comes over the day ([`wind`]).
+    pub winds: Vec<wind::WindTrack>,
 }
 
 /// How many of a sky's particulates the client loads (`FUN_1407d24d0`).
@@ -651,8 +655,9 @@ impl Sky {
         let post = read_float_track(bytes, HEADER_SIZE, POST_DESCRIPTOR, POST_VALUE_SIZE)?;
         let (particulates, sets_particulates) = read_particulates(bytes)?;
         let fog = fog::FogTracks::read(bytes)?;
+        let winds = wind::read(bytes)?;
         let blend_rate = f32_at(bytes, BLEND_RATE_OFFSET)?;
-        Ok(Sky { models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog })
+        Ok(Sky { models, blend_rate, blocks, light_colour, sun, post, particulates, sets_particulates, fog, winds })
     }
 }
 

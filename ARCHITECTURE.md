@@ -796,6 +796,19 @@ the view distance. We work it out in the shaders as each pixel is shaded:
   the sky's meshes.
 - The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
+### Ground clutter
+
+`spec/rules/clutter.md` has how the client strews grass and stones over the cells near the camera, draws them into its
+translucent G-buffer and bends them in the wind.
+
+- `clutter.rs`: the tables, `place` (a cell's pieces from its number alone), and `Field`, which keeps the cells around
+  the camera, placed on a thread of its own.
+- `scene/clutter_pass.rs`, `clutter.wgsl`: a pass of its own between the opaque scene and the translucents, with instances of
+  the models. Its pipeline layout shares set 3 (light, fog, shadow map) with the scene's; the shader stands behind
+  `scene.wgsl` and calls its `deferred_light`, `sun_shadow` and `fog_solid`.
+- `wind.rs`, `wind.wgsl`: the gusts of the skies (`vfs::sky::wind`) and what moving units stir up, and the compute
+  shader that lets the grass swing in them.
+
 ### Post chain: bloom and colour grade
 
 Traced 2026-12-11 (`FUN_140262400` → `FUN_140258740` bloom, `FUN_140258cc0`

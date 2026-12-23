@@ -103,6 +103,14 @@ impl WorldSkies {
         place
     }
 
+    /// The skies whose winds blow, with their weights: that of the cell whose sky is `cell`, and the one over it.
+    /// **PROVISIONAL**: not the neighbouring cells' skies.
+    pub fn winds(&self, cell: Option<u32>) -> Vec<(u32, Arc<Sky>, f32)> {
+        let both = [(cell, 1.0 - self.over.share), (Some(self.over.id), self.over.share)];
+        let of = |(id, weight): (Option<u32>, f32)| Some((id?, self.skies.get(&id?)?.clone(), weight));
+        both.into_iter().filter(|b| b.1 > 0.0).filter_map(of).collect()
+    }
+
     /// One frame, `dt` seconds on, in the cell whose sky is `cell`.
     pub fn tick(&mut self, dt: f32, scene: &mut Scene, cell: Option<u32>, units: Option<&Units>) {
         self.follow_events(dt, units);

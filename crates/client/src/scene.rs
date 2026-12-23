@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod clutter_pass;
 mod fog;
 mod outline;
 mod particle_pass;
@@ -1223,6 +1224,8 @@ pub struct Scene {
     env_map: EnvMap,
     /// The shadow map and what draws it ([`Scene::draw_shadows`]).
     shadow_pass: shadow_pass::ShadowPass,
+    /// The world's ground clutter ([`Scene::add_clutter`]).
+    clutter_pass: clutter_pass::ClutterPass,
     /// Each screen's model-lighting SH from its sky at the scene's time of day,
     /// indexed like [`Backdrop::ALL`].
     sky_light: [ModelLighting; 2],
@@ -1598,6 +1601,9 @@ impl Scene {
             )?,
         };
         let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
+        let clutter_pass = clutter_pass::ClutterPass::new(
+            device, allocator, queue, command_pool, set_layout, lighting_set_layout, color_format, depth_format,
+        )?;
 
         unsafe {
             device.destroy_shader_module(vs_module, None);
@@ -1848,6 +1854,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             env_map,
             shadow_pass,
+            clutter_pass,
             sky_light,
             backdrop: Backdrop::Login,
             slot: 0,
@@ -2224,6 +2231,7 @@ impl Scene {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         if let Some(w) = &mut self.world {
             w.free_retired_meshes(&self.device, &self.allocator);
+            self.clutter_pass.free_retired(&self.device, &self.allocator);
             w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
             self.updated_ms = elapsed_ms;
@@ -2379,6 +2387,13 @@ impl Scene {
                     self.draw_mesh(
                         cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes, None,
                     );
+                }
+                if blend == Blend::Opaque && part != Part::Ground {
+                    mark("gpu opaque");
+                    self.draw_clutter(cb, frame, view_proj);
+                    self.bind_lighting(cb, frame);
+                    mark("gpu clutter");
+                    continue;
                 }
                 mark(match blend {
                     Blend::Opaque => "gpu opaque",
@@ -2914,6 +2929,7 @@ impl Drop for Scene {
             }
             self.env_map.destroy(&self.device, &self.allocator);
             self.shadow_pass.destroy(&self.device, &self.allocator);
+            self.clutter_pass.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
             for sampler in self.texture_samplers {
                 self.device.destroy_sampler(sampler, None);
