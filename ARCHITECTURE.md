@@ -514,9 +514,10 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     weights 1, 2/3 and 1/4, as the forward `ModelPS` cb0[0..6].
   - cb1[7]: frame +0xb0, the toward-sun vector, already in view space (see
     below).
-  - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a shadow lerp.
+  - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a lerp of the shadow toward 1 (0: no writer found).
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
-  - cb1[10]: a cloud-shadow cube transform.
+  - cb1[10]: a cloud-shadow cube transform; w = +0x2e8, the clouds' strength (0.6).
+  - cb1[11..14]: the shadow map's transform and constants (`spec/rules/sun-shadows.md` §4), 0 without one.
   - Login values (Frida, 2026-12-11): cb1[7] = (−0.666, 0.293, −0.686);
     cb1[8] = (0.41, 0.557, 0.621), equal to our colour track × 3;
     cb1[9] = (0.879, 0.663, 0.663), w = 24; cb1[10] = (0.823, 0.366,
@@ -576,8 +577,13 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     on land and up to about 0.04 over water) and stays under one 8-bit
     level, so it does not change the picture. On char select it adds 1–3
     levels on a few wall panels.
+- **Shadow** (`spec/rules/sun-shadows.md`): a 3 × 3 mean of comparisons in the
+  shadow map (t9) near the camera, giving way by 32 units to the shadow baked
+  into the map's data (the G-buffer's o2.z: the terrain colour map's alpha, a
+  fraction per prop). `scene.wgsl` `sun_shadow`; the map is drawn by
+  `scene/shadow_pass.rs`. Its light has a fixed direction, not the sky sun's.
 - **Not done:**
-  - shadow (taken as 1);
+  - the clouds' part of the shadow (the env cube's alpha);
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
   - The rim term needs no light, so a deferred material under an empty sky
@@ -650,7 +656,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     state 17 only t8 = +0x670, the lit opaque scene. Light draws add with
     ONE/ONE.
   - `FUN_14025ec20` picks the `LightSunSkyPS` variant
-    `c3 + 2·env + 12·[state 17] + 24·[fog 0] + 48·c2`, with c2 = 1 in
+    `c3 + 2·[shadow map] + 12·[state 17] + 24·[fog 0] + 48·c2`, with c2 = 1 in
     states 8 and 12 and c3 = 1 in state 8 only. The 96 variants are stored
     in order. The state-12 variants (e.g. 50) differ from the opaque ones
     (51) only in not scaling the ambient/diffuse term by the G-buffer's

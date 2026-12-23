@@ -30,7 +30,10 @@
 //! | 0x20 | f32×4 | rotation quaternion (x, y, z, w) |
 //! | 0x30 | f32×3 | world position |
 //! | 0x3C | u16×4 | bounds in 32-unit chunks (**PROVISIONAL**; not read) |
+//! | 0x44 | u32 | flags (`FUN_1402e3b00`): 0x80 casts no shadow ([`Prop::casts_shadow`]); 0x20 to 0x400 pick what collides with it |
 //! | 0x50 | u32 | colour, `0xAARRGGBB` (**PROVISIONAL**: `ff7f7f7f` on 95 % of props) |
+//! | 0x54 | u16 | how much of the sun the shadows baked into the map leave it, over 65535 (`FUN_1402e3b50`, [`Prop::sunlight`]) |
+//! | 0x56 | u16 | over 65535 (`FUN_1402e3b70`); 65535 on every prop checked; not read |
 //!
 //! ## `CHNK`
 //!
@@ -165,9 +168,19 @@ pub struct Prop {
     pub rotation: [f32; 4],
     /// World-space position.
     pub position: [f32; 3],
+    pub flags: u32,
+    /// How much of the sun reaches it past the shadows baked into the map, 0..1: what lights it where the shadow map
+    /// does not.
+    pub sunlight: f32,
 }
 
 impl Prop {
+    /// Whether it is drawn into the sun's shadow map (`FUN_1403640d0`): not one flagged out of it, nor one wholly in
+    /// baked shadow, whose own shadow something larger covers.
+    pub fn casts_shadow(&self) -> bool {
+        self.flags & 0x80 == 0 && self.sunlight > 0.0
+    }
+
     /// The model path as an archive-qualified path
     /// (`ClientData://Art/Prop/.../Foo.m3`), or `None` if the prop has no model.
     pub fn qualified_path(&self) -> Option<String> {
@@ -438,6 +451,8 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
                 f32_at(block, r + 0x34)?,
                 f32_at(block, r + 0x38)?,
             ],
+            flags: u32_at(block, r + 0x44)?,
+            sunlight: (u32_at(block, r + 0x54)? & 0xFFFF) as f32 / 65535.0,
         });
     }
     Ok(())
@@ -740,6 +755,7 @@ mod tests {
                 r[0x30 + i * 4..0x34 + i * 4].copy_from_slice(&v.to_le_bytes());
             }
             r[0x50..0x54].copy_from_slice(&0xFF7F_7F7Fu32.to_le_bytes());
+            r[0x54..0x58].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
             block.extend_from_slice(&r);
         }
         block.extend_from_slice(&heap);
@@ -783,6 +799,23 @@ mod tests {
     fn rejects_short_and_bad_signature() {
         assert!(matches!(Area::parse(&[0u8; 4]), Err(AreaError::TooShort(4))));
         assert!(matches!(Area::parse(&[0u8; 8]), Err(AreaError::BadSignature)));
+    }
+
+    #[test]
+    fn a_prop_flagged_out_or_wholly_shaded_casts_no_shadow() {
+        let read = |flags: u32, sunlight: u16| {
+            let rec =
+                Rec { id: 1, model_type: 0, path: "a.m3", scale: 1.0, rotation: [0.0; 4], position: [0.0; 3] };
+            let mut block = prop_block(&[rec]);
+            block[4 + 0x44..4 + 0x48].copy_from_slice(&flags.to_le_bytes());
+            block[4 + 0x54..4 + 0x56].copy_from_slice(&sunlight.to_le_bytes());
+            Area::parse(&area_file(&[(TAG_PROP, block)])).unwrap().props.remove(0)
+        };
+        assert_eq!(read(0x24, 65535).sunlight, 1.0);
+        assert!(read(0x24, 65535).casts_shadow());
+        assert!(read(0, 1).casts_shadow());
+        assert!(!read(0, 0).casts_shadow());
+        assert!(!read(0x80, 65535).casts_shadow());
     }
 
     #[test]

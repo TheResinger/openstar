@@ -158,9 +158,17 @@ struct Item {
     // w: the colour of a drop's outline, one more than its 24 bits
     // (`scene.rs` `packed_outline`), 0 for a model with none.
     added: vec4<f32>,
+    // x: how much of the sun the shadows baked into the map leave it, 1 for
+    // what is not a map's prop.
+    light: vec4<f32>,
 };
 struct Lighting {
     sh: array<vec4<f32>, 22>,
+    // The shadow map's constants (`shadow.rs` `ShadowFit::constants`), zeros
+    // without one: the rows from world to the map's texture coordinates and
+    // depth, then the eye and the fade's scale, then a texel's size (x) and
+    // whether there is a map (w).
+    shadow: array<vec4<f32>, 5>,
     items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -179,6 +187,37 @@ struct Lighting {
 @group(3) @binding(5) var samp_clamp: sampler;
 @group(3) @binding(6) var samp_clamp_v: sampler;
 @group(3) @binding(7) var samp_clamp_u: sampler;
+// The sun's shadow map (`LightSunSkyPS` t9) and its comparison sampler.
+@group(3) @binding(8) var shadow_map: texture_depth_2d;
+@group(3) @binding(9) var shadow_sampler: sampler_comparison;
+
+// How much of the sun reaches world position `p`, 1 all of it
+// (`LightSunSkyPS`, the variants with t9; `spec/rules/sun-shadows.md`): the
+// mean of 3 × 3 comparisons a texel apart, giving way with the distance to
+// `baked`, what the G-buffer's o2.z holds: the shadow baked into the terrain,
+// or the prop's share of the sun (1 for other models). Without a map it is `baked` alone. **PROVISIONAL**: the shader
+// also takes 0.6 of the sky cube's alpha off it, a cloud's shadow, which our
+// cube does not hold.
+fn sun_shadow(p: vec3<f32>, baked: f32) -> f32 {
+    let from_eye = p - lighting.shadow[3].xyz;
+    let near = dot(from_eye, from_eye) * lighting.shadow[3].w;
+    let fade = near * near;
+    if (lighting.shadow[4].w < 0.5 || fade >= 1.0) {
+        return baked;
+    }
+    let at = vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(dot(at, lighting.shadow[0]), dot(at, lighting.shadow[1]));
+    let depth = dot(at, lighting.shadow[2]);
+    let texel = lighting.shadow[4].x;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let offset = vec2<f32>(f32(x), f32(y)) * texel;
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, depth);
+        }
+    }
+    return mix(lit / 9.0, baked, fade);
+}
 
 // The sky dome's colour toward world direction `d` (`SkyVS`: SH at the vertex
 // direction plus its gradient band, which we leave out; `SkyPS`: min 1.5).
@@ -271,21 +310,19 @@ fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f3
 //
 // The SH is the model SH with irradiance weights and no directional term;
 // "sun" is the directional colour (cb1[8]) and "sun specular" the sun track's
-// colour (cb1[9]). **PROVISIONAL**: the shadow term is taken as 1 (no sun
-// shadow map, cloud shadow or the G-buffer's per-vertex term o2.z); the
+// colour (cb1[9]); `shadow` is `sun_shadow`'s. **PROVISIONAL**: the
 // environment cube is our own render of the sky (`env_map.rs`); lighting mode 1 (refraction-like, ids 61, 64,
 // 65, 67) is lit as mode 0; the gloss scale cb2[1].w (instance +0x28) is
 // taken as 1.
 fn deferred_light(
     n_world: vec3<f32>, v_world: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>,
-    gloss: f32, s: f32, ids: vec2<f32>,
+    gloss: f32, s: f32, ids: vec2<f32>, shadow: f32,
 ) -> vec3<f32> {
     let n = n_world;
     let v = v_world;
     let l = lighting.sh[9].xyz;
     let sun = lighting.sh[10].rgb;
     let sun_spec = lighting.sh[11].rgb;
-    let shadow = 1.0;
     let half_lambert = dot(n, l) * 0.5 + 0.5;
     let n_h = clamp(dot(n, normalize(l - v)), 0.0, 1.0);
     let n_h4 = n_h * n_h * n_h * n_h;
@@ -655,6 +692,7 @@ fn layered(in: VsOut) -> vec4<f32> {
         rgb = deferred_light(
             world_normal, view, stored * (1.0 - share), stored * share,
             clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
+            sun_shadow((world * vec4<f32>(in.model_pos, 1.0)).xyz, lighting.items[item].light.x),
         );
     } else {
         rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
@@ -716,6 +754,41 @@ fn fs_mask(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(1.0, 1.0, 1.0, max(drawn.a, 1.0));
 }
 
+// Cuts the holes of an alpha-tested material out of the shadow map
+// (`scene/shadow_pass.rs`), as `ModelPS` does with draw key 0x1200 (shaders 10
+// and 30): layer 0's opacity against the cutoff, or in the height-blended
+// families the layers' opacities by their vertex weights as they stand.
+@fragment
+fn fs_shadow(in: VsOut) {
+    if (mat.info.x < 0.5) {
+        // The legacy path, as `shade` cuts it.
+        let uv_s = select(pc.glow.w, 1.0, pc.glow.w <= 0.0);
+        let a = textureSample(tex, samp, layer_uv(in.uv, uv_s)).a;
+        if (pc.params.y > 0.5 && select(a, 1.0 - a, pc.params.z > 0.5) < pc.params.x) {
+            discard;
+        }
+        return;
+    }
+    var opacity = shadow_opacity(in, 0u, colour0, mask0);
+    if (mat.combine.x > 5.5) {
+        opacity = opacity * in.blend_weights.x
+            + shadow_opacity(in, 1u, colour1, mask1) * in.blend_weights.y
+            + shadow_opacity(in, 2u, colour2, mask2) * in.blend_weights.z
+            + shadow_opacity(in, 3u, colour3, mask3) * in.blend_weights.w;
+    }
+    if (opacity * in.colour.a < mat.info.z) {
+        discard;
+    }
+}
+
+// Layer i's opacity channel.
+fn shadow_opacity(in: VsOut, i: u32, colour: texture_2d<f32>, mask: texture_2d<f32>) -> f32 {
+    let uv = animated_uv(in, i);
+    let c = layer_texture(colour, uv, mat.address[0][i]);
+    let m = layer_texture(mask, uv, mat.address[1][i]);
+    return shade_layer(i32(i), c, m).opacity;
+}
+
 fn shade(in: VsOut) -> vec4<f32> {
     // World terrain (`scene/world_view.rs`, light_dir.w = 3): world-space
     // geometry. Set 2 holds the cell's four `WorldLayer` colour maps
@@ -724,10 +797,10 @@ fn shade(in: VsOut) -> vec4<f32> {
     // atlas (mask1, field 13), both at in.uv. Blend R, G, B weigh layers
     // 0..2 and layer 3 takes the rest: with that mapping each layer's weight
     // agrees across cell edges to DXT precision, whichever order the
-    // neighbours list their layers in (`world.rs` `blend_channel_mapping`;
-    // `LandPS` itself is stripped and unread). **PROVISIONAL**: the colour
-    // map tints by 2 × RGB (0x80 neutral) and its alpha is unused;
-    // no normal maps; lit by the sky's SH and sun, the diffuse half of
+    // neighbours list their layers in (`world.rs` `blend_channel_mapping`). The
+    // colour map tints by 2 × RGB, and its alpha is the shadow baked into the
+    // ground (`LandPS` t10, scaled by cb0[4] = (2, 1, 0, 0) into o2.z;
+    // `FUN_1403613f0`). **PROVISIONAL**: no normal maps; lit by the sky's SH and sun, the diffuse half of
     // `deferred_light` without the material tables.
     if (pc.light_dir.w > 2.5) {
         let n_terrain = normalize(in.normal);
@@ -738,10 +811,11 @@ fn shade(in: VsOut) -> vec4<f32> {
             + textureSample(colour1, samp, ground * mat.uv_scale.y).rgb * weights.g
             + textureSample(colour2, samp, ground * mat.uv_scale.z).rgb * weights.b
             + textureSample(colour3, samp, ground * mat.uv_scale.w).rgb * w3;
-        let tint = textureSample(mask1, samp, in.uv).rgb * 2.0;
-        let albedo = layers * tint * in.colour.rgb;
+        let map = textureSample(mask1, samp, in.uv);
+        let albedo = layers * map.rgb * 2.0 * in.colour.rgb;
         let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
-        return vec4<f32>(albedo * (irradiance_sh(0u, n_terrain) + sun), 1.0);
+        let shadow = sun_shadow(in.model_pos, map.a);
+        return vec4<f32>(albedo * (irradiance_sh(0u, n_terrain) + sun * shadow), 1.0);
     }
     if (pc.light_dir.w > 1.5) {
         return vec4<f32>(sky_dome(in.model_pos), 1.0);

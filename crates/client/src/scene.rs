@@ -8,7 +8,7 @@
 //! compose with the UI passes in [`crate::renderer`] (3D first, into a
 //! depth-tested colour+depth pass; the UI second, loading the same colour image).
 //!
-//! The sky meshes are drawn first, centred on the camera and unlit (emissive),
+//! A world's shadow map comes before it all (`scene/shadow_pass.rs`). The sky meshes are drawn first, centred on the camera and unlit (emissive),
 //! with no depth. Then every mesh in view is drawn depth-tested, all opaque
 //! submeshes first, then alpha-blended, then additive.
 //!
@@ -43,6 +43,7 @@ mod particle_pass;
 mod poses;
 mod preview;
 mod ribbon_pass;
+mod shadow_pass;
 mod sheath;
 mod telegraphs;
 mod upload;
@@ -480,6 +481,7 @@ fn build_dome_mesh(
         alpha_draws: Vec::new(),
         additive_draws: Vec::new(),
         modulate_draws: Vec::new(),
+        shadow_draws: Vec::new(),
         billboard: false,
         anchor: Vec3::ZERO,
         rotation: Mat4::IDENTITY,
@@ -594,11 +596,15 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the items in [`SceneLighting`].
-const LIGHTING_HEADER_VEC4: usize = 22;
+/// vec4s before the items in [`SceneLighting`]: the sky's, then the shadow map's.
+const LIGHTING_HEADER_VEC4: usize = SHADOW_VEC4 + 5;
 
-/// Floats of one item there (`scene.wgsl` `Item`): its matrix, then the colour added to it.
-const ITEM_FLOATS: usize = 20;
+/// First vec4 of the shadow map's constants there ([`crate::shadow::ShadowFit::constants`]), zeros without one.
+const SHADOW_VEC4: usize = 22;
+
+/// Floats of one item there (`scene.wgsl` `Item`): its matrix, the colour added to it, and how much of the
+/// sun it has.
+const ITEM_FLOATS: usize = 24;
 
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
@@ -616,6 +622,7 @@ impl SceneLighting {
         capacity: usize,
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
+        shadows: &shadow_pass::ShadowPass,
         texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
@@ -674,6 +681,7 @@ impl SceneLighting {
                 .image_info(&env_sampler_info),
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
+        shadows.write_set(device, set);
         write_texture_samplers(device, set, texture_samplers);
         Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false })
     }
@@ -681,8 +689,18 @@ impl SceneLighting {
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
     /// (host-mapped; that frame's fence must have been waited on). `added`
     /// gives the items (by index, ascending) that have a colour added to them
-    /// ([`crate::highlight`]). Returns the dynamic offset to bind set 3 at.
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec4)], slot: usize) -> u32 {
+    /// ([`crate::highlight`]), `shadow` where the shadow map lies, if there is one, and `sunlight` the items
+    /// (ascending too) that the map's baked shadows leave less than all of the sun. Returns the dynamic offset to bind
+    /// set 3 at.
+    fn write(
+        &mut self,
+        light: &ModelLighting,
+        shadow: Option<&crate::shadow::ShadowFit>,
+        worlds: &[Mat4],
+        added: &[(usize, Vec4)],
+        sunlight: &[(usize, f32)],
+        slot: usize,
+    ) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -699,11 +717,18 @@ impl SceneLighting {
         }
         let at = 4 * TABLE_SIZES_VEC4;
         data[at..at + 4].copy_from_slice(&self.table_sizes);
+        if let Some(shadow) = shadow {
+            let at = 4 * SHADOW_VEC4;
+            data[at..at + 20].copy_from_slice(shadow.constants().as_flattened());
+        }
         let mut added = added.iter().copied().peekable();
+        let mut sunlight = sunlight.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
             let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
             data.extend_from_slice(&colour.to_array());
+            let sun = sunlight.next_if(|&(item, _)| item == i).map_or(1.0, |(_, sun)| sun);
+            data.extend_from_slice(&[sun, 0.0, 0.0, 0.0]);
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -739,6 +764,8 @@ struct Mesh {
     alpha_draws: Vec<DrawCall>,
     additive_draws: Vec<DrawCall>,
     modulate_draws: Vec<DrawCall>,
+    /// The ranges drawn into the shadow map.
+    shadow_draws: Vec<shadow_pass::ShadowDraw>,
     /// A camera-facing sprite (e.g. the sun): its flat quad is re-oriented each
     /// frame to face the camera, pivoting about [`anchor`](Self::anchor).
     billboard: bool,
@@ -1170,6 +1197,8 @@ pub struct Scene {
     /// The sky rendered into a cube each frame ([`Scene::draw_env`]), which
     /// the deferred light reflects.
     env_map: EnvMap,
+    /// The shadow map and what draws it ([`Scene::draw_shadows`]).
+    shadow_pass: shadow_pass::ShadowPass,
     /// Each screen's model-lighting SH from its sky at the scene's time of day,
     /// indexed like [`Backdrop::ALL`].
     sky_light: [ModelLighting; 2],
@@ -1479,7 +1508,8 @@ impl Scene {
         };
 
         // --- descriptor set 3: scene lighting (sky SH + per-item world
-        // matrices, the lighting tables, the sky environment cube + sampler)
+        // matrices, the lighting tables, the sky environment cube + sampler, the
+        // textures' samplers, the shadow map + sampler)
         let lighting_bindings = [
             (0, vk::DescriptorType::STORAGE_BUFFER_DYNAMIC),
             (1, vk::DescriptorType::STORAGE_BUFFER),
@@ -1489,6 +1519,8 @@ impl Scene {
             (5, vk::DescriptorType::SAMPLER),
             (6, vk::DescriptorType::SAMPLER),
             (7, vk::DescriptorType::SAMPLER),
+            (shadow_pass::SHADOW_MAP_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
+            (shadow_pass::SHADOW_SAMPLER_BINDING, vk::DescriptorType::SAMPLER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1539,6 +1571,7 @@ impl Scene {
                 true, false, Blend::Opaque,
             )?,
         };
+        let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
 
         unsafe {
             device.destroy_shader_module(vs_module, None);
@@ -1753,7 +1786,7 @@ impl Scene {
         let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
-            &env_map, texture_samplers,
+            &env_map, &shadow_pass, texture_samplers,
         )?;
 
         let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
@@ -1787,6 +1820,7 @@ impl Scene {
             lighting_set_layout,
             lighting: Mutex::new(lighting),
             env_map,
+            shadow_pass,
             sky_light,
             backdrop: Backdrop::Login,
             slot: 0,
@@ -2430,7 +2464,7 @@ impl Scene {
                 .map(|&(_, world, _, _)| world)
                 .chain(self.skies[screen].iter().map(|m| m.rotation))
                 .collect();
-            let offset = lighting.write(&self.sky_light[screen], &worlds, &[], self.slot);
+            let offset = lighting.write(&self.sky_light[screen], None, &worlds, &[], &[], self.slot);
             (lighting.set, offset)
         };
         Frame {
@@ -2440,6 +2474,7 @@ impl Scene {
             marked: Vec::new(),
             submeshes: Vec::new(),
             skies: &self.skies[screen],
+            shadow: None,
             lighting_set,
             near: backdrop::CAMERA_NEAR,
             far: backdrop::CAMERA_FAR,
@@ -2704,6 +2739,8 @@ pub struct Frame<'a> {
     submeshes: Vec<ItemDraw>,
     /// The shown sky's meshes (their set-3 matrices follow the items').
     skies: &'a [Mesh],
+    /// The shadow map to draw. **PROVISIONAL**: the PreGame scenes have none; whether the client's do was not read.
+    shadow: Option<shadow_pass::ShadowFrame<'a>>,
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
     lighting_set: (vk::DescriptorSet, u32),
     /// Clip planes.
@@ -2798,6 +2835,7 @@ impl Drop for Scene {
                 }
             }
             self.env_map.destroy(&self.device, &self.allocator);
+            self.shadow_pass.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
             for sampler in self.texture_samplers {
                 self.device.destroy_sampler(sampler, None);
@@ -2913,6 +2951,8 @@ fn build_mesh(
     let mut alpha_draws = Vec::new();
     let mut additive_draws = Vec::new();
     let mut modulate_draws = Vec::new();
+    // Drawn into the shadow map alone.
+    let mut hidden_draws = Vec::new();
 
     // A texture's view, from the shared cache or uploaded for this mesh alone.
     let load_image = |p: &str, textures: &mut Vec<GpuImage>| -> Result<vk::ImageView> {
@@ -2989,6 +3029,26 @@ fn build_mesh(
         let blend = material
             .map(|m| Blend::from_material(m.blend))
             .unwrap_or(Blend::Opaque);
+        // The colour pass leaves these out (`FUN_140310f70`): simple stand-ins that cast the shadows of the detailed
+        // submeshes beside them, which in turn are kept out of the shadow map. **PROVISIONAL**: an alpha-tested one is
+        // drawn whole (none seen).
+        if sm.hidden_in_main_pass() {
+            hidden_draws.push(DrawCall {
+                first_index: sm.start_index,
+                index_count: sm.index_count,
+                vertex_offset: sm.start_vertex as i32,
+                descriptor_set: white_set,
+                params: [0.0; 4],
+                glow: [0.0; 2],
+                uv_scale: 1.0,
+                two_sided: material.is_some_and(|m| m.is_two_sided()),
+                submesh: submesh as u32,
+                material_set: shared.legacy_material_set,
+                layered: false,
+                skin: None,
+            });
+            continue;
+        }
 
         if let Some(m) = material.filter(|m| layered != LayeredMaterials::None && atlas_set.is_none() && !m.layers.is_empty()) {
             // Soft-particle materials (flag 0x2000) fade against the scene
@@ -3190,6 +3250,7 @@ fn build_mesh(
         Some(buffer)
     };
 
+    let shadow_draws = shadow_pass::model_casters(model, &opaque_draws, &alpha_draws, &hidden_draws);
     let anchor = (Vec3::from_array(model.aabb_min) + Vec3::from_array(model.aabb_max)) * 0.5;
 
     // Skinned meshes own a skin buffer sized to their pose; static meshes share
@@ -3211,6 +3272,7 @@ fn build_mesh(
         alpha_draws,
         additive_draws,
         modulate_draws,
+        shadow_draws,
         billboard,
         anchor,
         rotation,
@@ -4527,29 +4589,8 @@ fn compile_shaders(device: &ash::Device) -> Result<(vk::ShaderModule, vk::Shader
     Ok((vs, fs))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_pipeline(
-    device: &ash::Device,
-    layout: vk::PipelineLayout,
-    vs: vk::ShaderModule,
-    (fs, fs_name): (vk::ShaderModule, &std::ffi::CStr),
-    color_format: vk::Format,
-    depth_format: vk::Format,
-    depth_test: bool,
-    depth_write: bool,
-    blend: Blend,
-) -> Result<vk::Pipeline> {
-    let stages = [
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::VERTEX)
-            .module(vs)
-            .name(c"vs_main"),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(fs)
-            .name(fs_name),
-    ];
-
+/// [`GpuVertex`] as `scene.wgsl` `vs_main` takes it.
+fn vertex_layout() -> ([vk::VertexInputBindingDescription; 1], [vk::VertexInputAttributeDescription; 10]) {
     let binding = [vk::VertexInputBindingDescription::default()
         .binding(0)
         .stride(std::mem::size_of::<GpuVertex>() as u32)
@@ -4610,6 +4651,33 @@ fn build_pipeline(
             .format(vk::Format::R32G32B32_SFLOAT)
             .offset(84),
     ];
+    (binding, attrs)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    vs: vk::ShaderModule,
+    (fs, fs_name): (vk::ShaderModule, &std::ffi::CStr),
+    color_format: vk::Format,
+    depth_format: vk::Format,
+    depth_test: bool,
+    depth_write: bool,
+    blend: Blend,
+) -> Result<vk::Pipeline> {
+    let stages = [
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::VERTEX)
+            .module(vs)
+            .name(c"vs_main"),
+        vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(fs)
+            .name(fs_name),
+    ];
+
+    let (binding, attrs) = vertex_layout();
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)
         .vertex_attribute_descriptions(&attrs);
@@ -4840,7 +4908,7 @@ pub(crate) fn host_buffer(
 /// A descriptor pool holding up to `count` sets of any of the scene's layouts
 /// (texture = sampled image + sampler, skin = dynamic storage buffer,
 /// material = eight sampled images + a dynamic uniform buffer, lighting =
-/// a dynamic and a plain storage buffer, a sampled image and five samplers).
+/// a dynamic and a plain storage buffer, two sampled images and six samplers).
 fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::DescriptorPool> {
     let sizes = [
         vk::DescriptorPoolSize::default()
@@ -4851,7 +4919,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::SAMPLER)
-            .descriptor_count(count * (1 + TEXTURE_SAMPLERS as u32)),
+            .descriptor_count(count * (2 + TEXTURE_SAMPLERS as u32)),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
             .descriptor_count(count),

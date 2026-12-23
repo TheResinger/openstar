@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
 use crate::costume::Piece;
+use crate::shadow::{ShadowFit, ShadowSettings};
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
@@ -63,6 +64,7 @@ pub(super) struct WorldView {
     sets_left: u32,
     /// `lod.viewDistance`: the far plane, and nothing further is drawn.
     pub(super) view_distance: f32,
+    pub(super) shadows: ShadowSettings,
     terrain: HashMap<TileId, Mesh>,
     /// Each terrain tile's world-space bounding sphere, for culling.
     terrain_bounds: HashMap<TileId, (Vec3, f32)>,
@@ -82,7 +84,7 @@ pub(super) struct WorldView {
     placements: Option<HashMap<usize, Mat4>>,
     /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
     /// a frame does not look each prop's model up by its path.
-    prop_list: Vec<(usize, Mat4)>,
+    prop_list: Vec<ListedProp>,
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
@@ -424,7 +426,25 @@ struct GroundTexture {
 struct WorldProp {
     path: String,
     world: Mat4,
+    /// How much of the sun the map's baked shadows leave it, and whether it casts a shadow of its own.
+    sunlight: f32,
+    casts: bool,
     tiles: Vec<TileId>,
+}
+
+/// A prop whose model is loaded: the model's index and the [`WorldProp`]'s fields.
+#[derive(Clone, Copy)]
+struct ListedProp {
+    mesh: usize,
+    world: Mat4,
+    sunlight: f32,
+    casts: bool,
+}
+
+impl WorldProp {
+    fn listed(&self, mesh: usize) -> ListedProp {
+        ListedProp { mesh, world: self.world, sunlight: self.sunlight, casts: self.casts }
+    }
 }
 
 /// What the world holds, for the log and the loading screen.
@@ -446,7 +466,7 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map, self.texture_samplers,
+            tables.as_ref(), &self.env_map, &self.shadow_pass, self.texture_samplers,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -461,6 +481,7 @@ impl Scene {
             pools: vec![pool],
             sets_left: WORLD_POOL_SETS - 1,
             view_distance: self.view_distance,
+            shadows: self.shadow_pass.settings,
             terrain: HashMap::new(),
             terrain_bounds: HashMap::new(),
             ground: HashMap::new(),
@@ -961,6 +982,8 @@ impl Scene {
             let placed = w.props.entry(prop.unique_id).or_insert_with(|| WorldProp {
                 path: prop.path.clone(),
                 world: backdrop::prop_transform(prop),
+                sunlight: prop.sunlight,
+                casts: prop.casts_shadow(),
                 tiles: Vec::new(),
             });
             if !placed.tiles.contains(&tile.id) {
@@ -1426,10 +1449,13 @@ impl WorldView {
         // The list `update` made; before the first update after a change, the props themselves.
         let listed = self.placements.is_some();
         let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(&prop.path) {
-            Some(&Some(i)) => Some((i, prop.world)),
+            Some(&Some(i)) => Some(prop.listed(i)),
             _ => None,
         });
-        for (i, world) in self.prop_list.iter().copied().filter(|_| listed).chain(looked_up) {
+        // How much of the sun the props drawn have, by item.
+        let mut sunlight: Vec<(usize, f32)> = Vec::new();
+        for p in self.prop_list.iter().copied().filter(|_| listed).chain(looked_up) {
+            let (i, world) = (p.mesh, p.world);
             let pm = &self.meshes[i];
             let scale = world.x_axis.truncate().length();
             let center = world.transform_point3(pm.center);
@@ -1438,6 +1464,7 @@ impl WorldView {
                 continue;
             }
             seen[i] = true;
+            sunlight.push((items.len(), p.sunlight));
             items.push((&pm.mesh, world, vk::CullModeFlags::NONE, None));
         }
         let ground = ground_start..items.len();
@@ -1495,6 +1522,10 @@ impl WorldView {
                 outlined.extend(first..items.len());
             }
         }
+        let shadow = self.shadow_fit(aspect).map(|fit| super::shadow_pass::ShadowFrame {
+            casters: self.casters(character, &fit, &mut seen),
+            fit,
+        });
         // The spell effect models' own meshes, each from its play's pose, each submesh drawn with its render state,
         // whose block goes into set 3 after the skies' matrices. **PROVISIONAL**: not culled, and with no back-face
         // culling, as for props; nor outlined with the unit that holds them, although the client marks every model
@@ -1538,11 +1569,87 @@ impl WorldView {
                     ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
                 })
                 .collect();
-            let offset = lighting.write(&self.light, &worlds, &added, slot);
+            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &sunlight, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, lighting_set, near: WORLD_NEAR, far,
+            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, shadow, lighting_set, near: WORLD_NEAR,
+            far,
+        }
+    }
+
+    /// Where the shadow map lies for this camera, with `draw.shadows` on.
+    fn shadow_fit(&self, aspect: f32) -> Option<ShadowFit> {
+        let s = self.shadows;
+        s.on.then(|| ShadowFit::new(&self.camera, aspect, WORLD_NEAR, self.view_distance, s.map_size))
+    }
+
+    /// What is drawn into the shadow map: everything the light's reach holds, in view or not, posed as it is drawn.
+    /// The player's figure does not cast while it is hidden, nor do the spell effects' models. **PROVISIONAL** for
+    /// those: the client lists every model, but few of theirs are solid.
+    fn casters<'a>(
+        &'a self,
+        character: Option<&'a Character>,
+        fit: &ShadowFit,
+        seen: &mut [bool],
+    ) -> Vec<super::shadow_pass::Caster<'a>> {
+        let mut casters: Vec<super::shadow_pass::Caster> = Vec::new();
+        let (none, back) = (vk::CullModeFlags::NONE, vk::CullModeFlags::BACK);
+        let piece_cull = |att: &Attachment| if att.slot == FACE_SLOT { none } else { back };
+        if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
+            casters.push((&c.mesh, at, back, None));
+            let sheathed = c.sheathed();
+            casters.extend(c.attachments.iter().filter(|a| a.shown(sheathed)).map(|a| (&a.mesh, at, piece_cull(a), None)));
+        }
+        for (id, mesh) in &self.terrain {
+            if self.terrain_bounds.get(id).is_none_or(|&(centre, radius)| fit.casts(centre, radius)) {
+                casters.push((mesh, Mat4::IDENTITY, none, None));
+            }
+        }
+        // As in `frame`, the props are listed from the first update on.
+        for p in self.prop_list.iter().filter(|p| p.casts && self.placements.is_some()) {
+            let (i, world) = (p.mesh, p.world);
+            let pm = &self.meshes[i];
+            let radius = pm.radius * world.x_axis.truncate().length();
+            if !pm.mesh.shadow_draws.is_empty() && fit.casts(world.transform_point3(pm.center), radius) {
+                seen[i] = true;
+                casters.push((&pm.mesh, world, none, None));
+            }
+        }
+        for u in &self.units {
+            let (centre, radius) = self.unit_sphere(&u.key, u.world);
+            if !fit.casts(centre, radius) {
+                continue;
+            }
+            let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
+            let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            if let Some(&Some(i)) = self.models.get(&u.key) {
+                seen[i] = true;
+                casters.push((&self.meshes[i].mesh, u.world, none, body));
+                let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
+                if let Some((pose, held)) = held {
+                    let pieces = held.attachments.iter().zip(&pose.pieces);
+                    casters.extend(pieces.filter_map(|(a, p)| Some((&a.mesh, u.world, back, Some(p.as_ref()?.binding())))));
+                }
+            }
+            if let Some(c) = self.characters.get(&u.key) {
+                casters.push((&c.mesh, u.world, back, body));
+                let sheathed = pose.map_or([true; 2], |p| p.state.actions.weapon.sheathed());
+                for (i, a) in c.attachments.iter().enumerate().filter(|(_, a)| a.shown(sheathed)) {
+                    let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
+                    casters.push((&a.mesh, u.world, piece_cull(a), skin));
+                }
+            }
+        }
+        casters
+    }
+
+    /// The sphere around what a unit drawn with `key` at `world` shows: its model's, or a figure's.
+    fn unit_sphere(&self, key: &str, world: Mat4) -> (Vec3, f32) {
+        let scale = world.x_axis.truncate().length();
+        match self.models.get(key) {
+            Some(&Some(i)) => (world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
+            _ => (world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y), FIGURE_RADIUS * scale),
         }
     }
 
@@ -1572,7 +1679,7 @@ impl WorldView {
             for prop in props.values() {
                 if let Some(&Some(i)) = models.get(&prop.path) {
                     placement.entry(i).or_insert(prop.world);
-                    prop_list.push((i, prop.world));
+                    prop_list.push(prop.listed(i));
                 }
             }
             placement
@@ -1633,6 +1740,8 @@ impl WorldView {
         // posed: posing every unit the server told of cost about 20 ms a frame in a starting zone.
         let far = self.view_distance;
         let frustum = Frustum::new(view_projection(&self.camera, self.aspect.get(), WORLD_NEAR, far));
+        // One whose shadow may fall into view is posed too.
+        let shadow = self.shadow_fit(self.aspect.get());
         // The units by the animator that plays them (a figure's or a creature model's): a unit swaps its own state
         // into that animator to be posed, so the units of one animator are posed in turn, and the animators'
         // groups side by side on several threads when many units are in view.
@@ -1660,7 +1769,8 @@ impl WorldView {
                 _ => (pose.world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y), FIGURE_RADIUS * scale),
             };
             let radius = radius * POSE_MARGIN;
-            let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius);
+            let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius)
+                || shadow.is_some_and(|fit| fit.casts(centre, radius));
             // The first pose is always made: the unit's attachment points are read from it.
             let posed = in_view || pose.skin.is_empty();
             groups[group].in_view += usize::from(posed);
@@ -1969,6 +2079,7 @@ impl Scene {
             alpha_draws: Vec::new(),
             additive_draws: Vec::new(),
             modulate_draws: Vec::new(),
+            shadow_draws: super::shadow_pass::terrain_casters(terrain),
             billboard: false,
             anchor: Vec3::ZERO,
             rotation: Mat4::IDENTITY,

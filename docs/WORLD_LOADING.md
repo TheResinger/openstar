@@ -508,7 +508,7 @@ From `WildStar64.exe` (Ghidra):
 |---|---|---|---|
 | 9 | 2178 | 33 × 33 u16 | `_Low` heightmap, 8-unit spacing, same encoding as bit 0 |
 | 10 | 4 | 2 u16 | `_Low`: min and max raw height |
-| 13 | 4624 | DXT5 68 × 68 (65 used) | colour map, slot 5: RGB tint, ~0x80 neutral |
+| 13 | 4624 | DXT5 68 × 68 (65 used) | colour map, slot 5: RGB tint, ~0x80 neutral; alpha = the shadow baked into the ground |
 | 16 | 4096 | 64 × 64 u8 | zone map, one byte per half unit: `(b >> 3) & 3` picks one of bit 28's ids (also slot 10 with flag 0x8000) |
 | 17 | 2312 | DXT1 68 × 68 | blend map of layers 0–3, slot 3 (`FUN_14037eab0`) |
 | 18 | 2312 | DXT1 68 × 68 | slot 4, near-constant grey; meaning unknown |
@@ -562,8 +562,9 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
   the neighbours list their layers in (`blend_channel_mapping`): mean
   mismatch 0.0007–0.0017 on three Eastern tiles, against 0.08–0.54 for
   "layer 0 takes the rest" and 0.14–0.75 for ARGB.
-- The colour map tints the blend by 2 × RGB, 0x80 neutral
-  (**PROVISIONAL**; its alpha is unused).
+- The colour map tints the blend by 2 × RGB, 0x80 neutral, and its alpha is the
+  sunlight the baked shadows leave: `LandPS` scales the sample by cb0[4] =
+  (2, 1, 0, 0) (`FUN_1403613f0`; `spec/rules/sun-shadows.md` §5).
 - Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
   read).
 
@@ -709,7 +710,7 @@ props' "has collision" answer.
    distance.
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
-   day from 0x0845 (`Units::time_of_day`), sun shadows, fog, and the sky files'
+   day from 0x0845 (`Units::time_of_day`), fog, and the sky files'
    weather (`spec/rules/weather.md`).
 5. The loading screen's 3D model (`screenModelPath`) and the client's
    progress and tip textures.

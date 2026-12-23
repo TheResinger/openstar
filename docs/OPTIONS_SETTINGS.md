@@ -90,6 +90,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
   buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
   at full size.
+- **Shadows.** `draw.shadows` turns the sun's shadow map on, and `lod.shadowMapSize` is its side in texels. The texels
+  keep their size in the world, so the size decides how far from the camera shadows are drawn (22.6 units for 1024, 32
+  for 2048, 45 for 4096; `spec/rules/sun-shadows.md`). The shadows baked into the map show either way.
 - **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
   and with a change made at runtime.
 - **PROVISIONAL.**
@@ -137,8 +140,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
   match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
   long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
-- **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` are not read: there are no shadows or ground clutter yet, and the weather's particles
+- **Graphics features.** `lod.clutterDensity`, `lod.clutterDistance` and
+  `particle.envParticleScale` are not read: there is no ground clutter yet, and the weather's particles
   (`weather.rs`), which the last scales, always spawn at its default of 1.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
