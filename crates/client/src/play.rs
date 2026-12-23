@@ -600,9 +600,13 @@ fn terrain_normal(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Vec3 {
 struct FxStage<'a> {
     stage: &'a WorldStage<'a>,
     scene: &'a crate::scene::Scene,
+    view: crate::scene::View,
 }
 
 impl crate::spell_fx::FxUnits for FxStage<'_> {
+    fn view(&self) -> Option<crate::scene::View> {
+        Some(self.view)
+    }
     fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<glam::Mat4> {
         self.scene.unit_attachment(unit, self.stage.player, id, item)
     }
@@ -1327,22 +1331,23 @@ impl WorldSession {
             let missiles = self.casts.take_missiles();
             self.missiles.apply(missiles, |e, seed| scene.event_delay_ms(e, seed, player));
             if !self.loading {
-                let fx_stage = FxStage { stage: &stage, scene };
+                let CameraPose { eye, up, .. } = self.camera();
+                let view = crate::scene::View { eye, up };
+                let fx_stage = FxStage { stage: &stage, scene, view };
                 let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
                 let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
                 particles.extend(flying);
                 meshes.extend(flying_meshes);
                 if let Some((fx, height)) = self.fx.as_mut() {
                     let at = self.position + Vec3::Y * *height;
-                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at));
+                    fx.tick(dt, glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(self.yaw), at), view);
                     particles.extend(fx.draws());
                     meshes.extend(fx.mesh_draw());
                 }
                 let here = area::tile_at(self.position.x, self.position.z);
                 let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
                 let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
-                let eye = self.camera().eye;
-                let (falling, sky_meshes) = self.weather.tick(dt, eye, &skies.unwrap_or_default());
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies.unwrap_or_default());
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);

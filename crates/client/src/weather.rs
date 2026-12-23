@@ -16,12 +16,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use openstar_vfs::sky::{Sky, MAX_PARTICULATES};
 use openstar_vfs::FileSystem;
 
 use crate::particles::{FxModel, FxSims, Layer, StateValue};
-use crate::scene::{EffectMeshDraw, FxDraw, NO_TINT};
+use crate::scene::{EffectMeshDraw, FxDraw, View, NO_TINT};
 use crate::spell_fx::{FxLoader, Playing, Slot, SEQ_STAND};
 
 /// What a `.sky` says of the weather.
@@ -86,7 +86,7 @@ impl Weather {
 
     /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, and
     /// return what to draw.
-    pub fn tick(&mut self, dt: f32, eye: Vec3, skies: &[(u32, f32)]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
+    pub fn tick(&mut self, dt: f32, view: View, skies: &[(u32, f32)]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         if self.hidden {
             return Default::default();
         }
@@ -109,12 +109,12 @@ impl Weather {
             self.start(id);
         }
         let dt_ms = (dt * 1000.0).max(0.0);
-        let world = Mat4::from_translation(eye);
+        let world = Mat4::from_translation(view.eye);
         for p in &mut self.playing {
             p.opacity = share(p.sky);
             p.sequence.clock_ms += dt_ms;
             let layers = p.layers();
-            p.skin = p.fx.advance(&mut p.sims, dt_ms, &layers, world, None, None);
+            p.skin = p.fx.advance(&mut p.sims, dt_ms, &layers, world, None, None, Some(view));
         }
         let particles = self.playing.iter().flat_map(Playback::draws).collect();
         let meshes = self.playing.iter().filter_map(|p| p.mesh_draw(world)).collect();

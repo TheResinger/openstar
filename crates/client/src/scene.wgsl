@@ -455,7 +455,9 @@ fn skin_pass(in: VsOut, k: mat4x4<f32>) -> SkinPass {
 //
 // Verified against the real client: the PreGame sky and planet draws use
 // keys 0xD80/0xD90 (family 0), 0xF80 (4) and 0x1090..0x109E (6) (Frida,
-// 2026-12-11). Parallax and normal-map lighting are not applied.
+// 2026-12-11). The normal maps mix as the colours do, but family 1 bends by
+// layer 0's alone where 2 mixes both, and 7 leaves layer 3's out where 8 lays
+// it over the base (see `normal_map`). Parallax is not applied.
 fn layered(in: VsOut) -> vec4<f32> {
     let family = i32(mat.combine.x + 0.5);
     let v5 = in.blend_weights;
@@ -466,13 +468,18 @@ fn layered(in: VsOut) -> vec4<f32> {
     ls[0] = shade_layer(0, c0, m0);
     let uv1 = animated_uv(in, 1u);
     let c1 = layer_texture(colour1, uv1, mat.address[0].y);
-    ls[1] = shade_layer(1, c1, layer_texture(mask1, uv1, mat.address[1].y));
+    let m1 = layer_texture(mask1, uv1, mat.address[1].y);
+    ls[1] = shade_layer(1, c1, m1);
     let uv2 = animated_uv(in, 2u);
     let c2 = layer_texture(colour2, uv2, mat.address[0].z);
-    ls[2] = shade_layer(2, c2, layer_texture(mask2, uv2, mat.address[1].z));
+    let m2 = layer_texture(mask2, uv2, mat.address[1].z);
+    ls[2] = shade_layer(2, c2, m2);
     let uv3 = animated_uv(in, 3u);
     let c3 = layer_texture(colour3, uv3, mat.address[0].w);
-    ls[3] = shade_layer(3, c3, layer_texture(mask3, uv3, mat.address[1].w));
+    let m3 = layer_texture(mask3, uv3, mat.address[1].w);
+    ls[3] = shade_layer(3, c3, m3);
+    // The normal map's x (alpha) and y (green), as stored.
+    var normal_map = vec2<f32>(m0.a, m0.g);
 
     var diffuse = ls[0].diffuse;
     var emissive = ls[0].emissive;
@@ -488,6 +495,9 @@ fn layered(in: VsOut) -> vec4<f32> {
         let t = v5.w * ls[1].opacity * ls[0].height;
         diffuse = mix(diffuse, ls[1].diffuse, t);
         emissive = mix(emissive, ls[1].emissive, t);
+        if (family == 2) {
+            normal_map = mix(normal_map, vec2<f32>(m1.a, m1.g), t);
+        }
     } else if (family == 3) {
         diffuse += ls[1].opacity * ls[1].diffuse;
         emissive += ls[1].opacity * ls[1].emissive;
@@ -521,10 +531,15 @@ fn layered(in: VsOut) -> vec4<f32> {
             gloss += w[i] * ls[i].gloss;
             shader += w[i] * ls[i].shader;
         }
+        normal_map = w.x * normal_map + w.y * vec2<f32>(m1.a, m1.g) + w.z * vec2<f32>(m2.a, m2.g)
+            + w.w * vec2<f32>(m3.a, m3.g);
         if (family != 6) {
             let t = height * v5.w * ls[3].opacity;
             diffuse = mix(diffuse, ls[3].diffuse, t);
             emissive = mix(emissive, ls[3].emissive, t);
+            if (family == 8) {
+                normal_map = mix(normal_map, vec2<f32>(m3.a, m3.g), t);
+            }
         }
     }
 
@@ -575,20 +590,18 @@ fn layered(in: VsOut) -> vec4<f32> {
     // empty sky gives no diffuse light at all; only emissive shows.
     let item = u32(pc.params.w + 0.5);
     let world = lighting.items[item].world;
-    // Family 0 bends the normal by layer 0's normal map as both its deferred
-    // and forward `ModelPS` do (shaders 1465 and 10021): x = 2A − 1 along the
-    // tangent, y = 2G − 1 along the bitangent, z = sqrt(1 − min(x² + y², 1))
-    // along the normal, then normalised. **PROVISIONAL**: the other
-    // families' permutations are not read for this, so they keep the vertex
-    // normal; the shaders' parallax offset (cb1[26..27]) is not applied.
+    // The normal map bends the normal in every family, in the deferred, the
+    // translucent and the forward `ModelPS` (shaders 1465, 1481, 1509, 1533,
+    // 1561, 1585, 1635, 1747 for families 0 to 7 and key 0x359E for 8): x =
+    // 2A − 1 along the tangent, y = 2G − 1 along the bitangent, z = sqrt(1 −
+    // min(x² + y², 1)) along the normal, then normalised. **PROVISIONAL**: the
+    // shaders' parallax offset (cb1[26..27]) is not applied.
     var model_normal = normalize(in.normal);
-    if (family == 0) {
-        let xy = vec2<f32>(m0.a, m0.g) * 2.0 - vec2<f32>(1.0);
-        let z = sqrt(1.0 - min(dot(xy, xy), 1.0));
-        let bent = xy.x * in.tangent + xy.y * in.bitangent + z * model_normal;
-        if (dot(bent, bent) > 1e-12) {
-            model_normal = normalize(bent);
-        }
+    let xy = normal_map * 2.0 - vec2<f32>(1.0);
+    let z = sqrt(1.0 - min(dot(xy, xy), 1.0));
+    let bent = xy.x * in.tangent + xy.y * in.bitangent + z * model_normal;
+    if (dot(bent, bent) > 1e-12) {
+        model_normal = normalize(bent);
     }
     let world_normal = normalize((world * vec4<f32>(model_normal, 0.0)).xyz);
     // The camera comes in the push constants in model space: eye in
@@ -629,8 +642,16 @@ fn layered(in: VsOut) -> vec4<f32> {
         rgb = diffuse * in.colour.rgb + emissive;
     } else if (mat.combine.z >= 0.0 && lighting.sh[11].w > 0.5) {
         let view = normalize((world * vec4<f32>(-to_eye, 0.0)).xyz);
+        // The G-buffer keeps one 8-bit colour, the two together, and in its
+        // alpha the emissive's share of the luminance (`ModelPS` o0), which
+        // the light pass splits again (its cb0[3] is (1, 0)): what is over 1
+        // is lost, and the emissive takes the whole's hue.
+        let luma = vec3<f32>(0.2125, 0.7154, 0.0721);
+        let whole = diffuse * in.colour.rgb + emissive;
+        let share = clamp(dot(emissive, luma) / (dot(whole, luma) + 0.001), 0.0, 1.0);
+        let stored = clamp(whole, vec3<f32>(0.0), vec3<f32>(1.0));
         rgb = deferred_light(
-            world_normal, view, diffuse * in.colour.rgb, emissive,
+            world_normal, view, stored * (1.0 - share), stored * share,
             clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
         );
     } else {

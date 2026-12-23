@@ -23,7 +23,7 @@ use openstar_lua::openstar_rules::missile::{self, flags, MissileRow};
 use openstar_vfs::FileSystem;
 
 use crate::particles::{FxModel, FxSims, Layer, StateValue};
-use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, NO_TINT};
+use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, View, NO_TINT};
 use crate::spell_fx::{FxLoader, FxUnits, Slot};
 use crate::unit_sound::UnitSoundCommand;
 
@@ -164,10 +164,10 @@ impl Part {
     }
 
     /// Run its emitters by `dt_ms` with the model at `world`.
-    fn place(&mut self, dt_ms: f32, world: Mat4) {
+    fn place(&mut self, dt_ms: f32, world: Mat4, view: Option<View>) {
         self.world = world;
         let layers = self.layers();
-        self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None);
+        self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None, view);
     }
 
     fn stop(&mut self) {
@@ -548,7 +548,7 @@ impl Missile {
                 for p in self.parts_mut() {
                     let world = p.world;
                     p.step(dt_ms);
-                    p.place(dt_ms, world);
+                    p.place(dt_ms, world, units.view());
                 }
                 !self.parts().all(|(_, p)| p.finished())
             }
@@ -655,7 +655,7 @@ impl Missile {
         self.drawn_at = [self.start; 2];
         self.update_target(units);
         self.aim = self.target;
-        self.place_death(0.0);
+        self.place_death(0.0, units.view());
         self.peak = (self.start - self.aim).length() * self.row.parabola;
         self.flight_s = if self.speed > 0.0 { (self.target - self.start).length() / self.speed } else { 0.0 };
     }
@@ -664,12 +664,12 @@ impl Missile {
     /// `FUN_140621f70`, **PROVISIONAL** turn), and the aim at its carry point. Its sequence waits at its first frame
     /// until the missile arrives (`FUN_14061b900` starts it there): it is the way the projectile goes on from the
     /// target, 70 m up and away for *Mind Burst*'s bird, and one that ran in flight would lead the missile after it.
-    fn place_death(&mut self, dt_ms: f32) {
+    fn place_death(&mut self, dt_ms: f32, view: Option<View>) {
         let back = (self.start - self.target).normalize_or_zero();
         let frame = look(self.target, back) * Mat4::from_rotation_z(self.death_angle);
         if let Some(d) = &mut self.death {
             d.step(0.0);
-            d.place(dt_ms, frame);
+            d.place(dt_ms, frame, view);
             if let Some(p) = d.point(missile::ANCHOR_POINT) {
                 self.aim = p.w_axis.truncate();
             }
@@ -686,9 +686,9 @@ impl Missile {
                 let frame = look(self.start, back) * Mat4::from_rotation_z(self.birth_angle);
                 let Some(birth) = &mut self.birth else { return };
                 let ended = birth.step(dt_ms);
-                birth.place(dt_ms, frame);
+                birth.place(dt_ms, frame, units.view());
                 let point = birth.point(missile::ANCHOR_POINT).unwrap_or(frame);
-                self.place_projectile(dt_ms, point * own);
+                self.place_projectile(dt_ms, point * own, units.view());
                 if ended {
                     // FUN_1406246f0: the flight starts from the anchor's carry point.
                     self.start = point.w_axis.truncate();
@@ -702,7 +702,7 @@ impl Missile {
                 let step = missile::step_length(self.speed, self.acceleration, self.t, dt);
                 self.t += dt;
                 self.update_target(units);
-                self.place_death(dt_ms);
+                self.place_death(dt_ms, units.view());
                 let to_aim = self.aim - self.pos;
                 // One flown for its sounds alone that does not move is there at once.
                 let still = !self.drawn && self.speed <= 0.0 && self.acceleration <= 0.0;
@@ -727,7 +727,7 @@ impl Missile {
                         let frame = look(self.pos, (self.pos - self.aim).normalize_or_zero())
                             * Mat4::from_rotation_z(self.birth_angle);
                         traj.step(dt_ms);
-                        traj.place(dt_ms, frame);
+                        traj.place(dt_ms, frame, units.view());
                         traj.point(missile::ANCHOR_POINT).unwrap_or(frame) * own
                     }
                     None => {
@@ -739,7 +739,7 @@ impl Missile {
                         look(at, back.normalize_or_zero()) * own
                     }
                 };
-                self.place_projectile(dt_ms, world);
+                self.place_projectile(dt_ms, world, units.view());
                 if arrived {
                     self.arrive(units);
                 }
@@ -768,7 +768,7 @@ impl Missile {
                         self.die();
                         return;
                     }
-                    d.place(dt_ms, world);
+                    d.place(dt_ms, world, units.view());
                     point = d.point(missile::ANCHOR_POINT);
                 }
                 let held = self.projectile.as_ref().map_or(Mat4::IDENTITY, |p| p.world);
@@ -776,7 +776,7 @@ impl Missile {
                     (Some(p), Some(local)) => p * local,
                     _ => held,
                 };
-                if self.place_arrived(dt_ms, world) {
+                if self.place_arrived(dt_ms, world, units.view()) {
                     self.die();
                 }
             }
@@ -785,7 +785,7 @@ impl Missile {
     }
 
     /// Place the projectile and its fx model at `world` and run them by `dt_ms`.
-    fn place_projectile(&mut self, dt_ms: f32, world: Mat4) {
+    fn place_projectile(&mut self, dt_ms: f32, world: Mat4, view: Option<View>) {
         if let Some(p) = &mut self.projectile {
             if p.step(dt_ms) {
                 // **PROVISIONAL** (FUN_140622cd0 not traced): Missile_Start runs on into Missile_Loop.
@@ -793,20 +793,20 @@ impl Missile {
                     p.play(missile::SEQ_MISSILE_LOOP, 1.0);
                 }
             }
-            p.place(dt_ms, world);
+            p.place(dt_ms, world, view);
         }
         let carry = self.projectile.as_ref().and_then(|p| p.point(missile::FX_POINT)).unwrap_or(world);
         if let Some(fx) = &mut self.fx {
             if fx.step(dt_ms) && fx.seq.id == missile::SEQ_MISSILE_START && fx.has(missile::SEQ_MISSILE_LOOP) {
                 fx.play(missile::SEQ_MISSILE_LOOP, 1.0);
             }
-            fx.place(dt_ms, carry);
+            fx.place(dt_ms, carry, view);
         }
     }
 
     /// The projectile and fx model held after arrival, their death sequences running (`FUN_1406248a0`); `true`
     /// when the missile dies.
-    fn place_arrived(&mut self, dt_ms: f32, world: Mat4) -> bool {
+    fn place_arrived(&mut self, dt_ms: f32, world: Mat4, view: Option<View>) -> bool {
         let cast_bound = self.row.cast_bound() && self.cast.is_some();
         let mut die = false;
         for (k, part) in [&mut self.projectile, &mut self.fx].into_iter().enumerate() {
@@ -823,7 +823,7 @@ impl Missile {
                     _ => {}
                 }
             }
-            p.place(dt_ms, world);
+            p.place(dt_ms, world, view);
         }
         // The fx model rides the projectile's point.
         let carry = self.projectile.as_ref().and_then(|p| p.point(missile::FX_POINT)).unwrap_or(world);

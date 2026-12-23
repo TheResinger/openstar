@@ -164,8 +164,9 @@ pub struct Emitter {
     pub max_particles: Track<u32>,
     /// `+0x278`: the target point, in the emitter's frame.
     pub target: Track<[f32; 3]>,
-    /// `+0x960`, a 2-byte track, `[unproven]` type and use.
-    pub track_960: Track<u16>,
+    /// `+0x960`, half floats: how long a velocity-aligned quad is, as a multiple of its size (`0x1403140ec`, the
+    /// draw's `cb0[39].y`).
+    pub quad_length: Track<u16>,
 
     /// `+0x294`: two colour curves; each particle draws a mix of the two. Packed, each byte `/ 255`.
     pub colour: [Curve<u32>; 2],
@@ -239,10 +240,29 @@ impl Emitter {
     pub const FLAG_PIVOT: u32 = 0x8;
     /// `+0xEC8` flag: velocity-aligned quads.
     pub const FLAG_VELOCITY_ALIGNED: u32 = 0x80;
+    /// `+0xEC8` flag: a velocity-aligned quad is as many times longer as the particle is fast.
+    pub const FLAG_LENGTH_BY_SPEED: u32 = 0x100;
+    /// `+0xEC8` flag: a velocity-aligned quad reaches no further than the target point.
+    pub const FLAG_LENGTH_TO_TARGET: u32 = 0x200;
+    /// `+0xEC8` flag: a velocity-aligned quad is no longer than the way the particle has come.
+    pub const FLAG_LENGTH_TRAVELLED: u32 = 0x400;
     /// `+0xEC8` flag: the texture sheet animates.
     pub const FLAG_SHEET_ANIMATES: u32 = 0x800;
     /// `+0xEC8` flag: the texture sheet loops.
     pub const FLAG_SHEET_LOOPS: u32 = 0x1000;
+
+    /// How its quads lie along their particles' velocities, 0 for not at all (`FUN_140315e40`, part of the vertex
+    /// shader's key): 1 plainly, 2 no longer than the way come, 3 no further than the target point, 4 both.
+    pub fn velocity_kind(&self) -> u8 {
+        let has = |flag| self.flags & flag != 0;
+        match (has(Self::FLAG_LENGTH_TRAVELLED), has(Self::FLAG_LENGTH_TO_TARGET)) {
+            _ if !has(Self::FLAG_VELOCITY_ALIGNED) => 0,
+            (true, true) => 4,
+            (true, false) => 2,
+            (false, true) => 3,
+            (false, false) => 1,
+        }
+    }
 }
 
 /// A ribbon block (§11.1, `0x4B0` bytes): a trail of cross-sections.
@@ -497,7 +517,7 @@ fn read_emitter(b: &[u8], e: usize) -> Result<Emitter> {
         size: half2(0x230)?,
         max_particles: u32_track(b, n, e + 0x260)?,
         target: read_vec3_track(b, n, e + 0x278)?,
-        track_960: u16_track(b, n, e + 0x960)?,
+        quad_length: u16_track(b, n, e + 0x960)?,
 
         colour,
         opacity: curve(b, n, e + 0x400, e + 0x408, |v: &[u8; 1]| v[0] as f32 / 255.0)?,
@@ -737,6 +757,12 @@ fn curve<T, const S: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn velocity_kinds_follow_the_flags() {
+        let kind = |flags| Emitter { flags, ..Emitter::default() }.velocity_kind();
+        assert_eq!([0x700, 0x80, 0x180, 0x480, 0x280, 0x680].map(kind), [0, 1, 1, 2, 3, 4]);
+    }
 
     fn put(b: &mut [u8], at: usize, v: &[u8]) {
         b[at..at + v.len()].copy_from_slice(v);
