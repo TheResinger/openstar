@@ -76,11 +76,68 @@ impl WindowTree {
             let takes = |id, w: &crate::tree::Window| {
                 (!w.ignore_mouse || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
             };
-            if let Some(hit) = self.find_under(id, x, y, true, &takes) {
+            // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
+            // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
+            //
+            // PROVISIONAL: read off the drawing and the stock MiniMap form, whose buttons (`NewWindowDepth`) take
+            // the mouse under a plain window laid over the whole map after them. The client's walk
+            // (`FUN_1400d0f30`) goes down a window's list of children (`+0x230`), the child that last had the mouse
+            // (`+0x258`) first, and the first window inside that does not ignore the mouse has it; how that list
+            // is ordered is not read.
+            for (layer, parent_inside) in self.layers(id, x, y).into_iter().rev() {
+                if let Some(hit) = self.find_in_layer(layer, x, y, parent_inside, true, &takes) {
+                    return Some(hit);
+                }
+            }
+            if let Some(hit) = self.find_in_layer(id, x, y, true, true, &takes) {
                 return Some(hit);
             }
         }
         None
+    }
+
+    /// The shown `NewWindowDepth` windows inside `root`, in the order they are drawn, each with whether the mouse
+    /// is inside its parent's client rect (as [`Self::find_under`] passes it down).
+    fn layers(&self, root: WindowId, x: f32, y: f32) -> Vec<(WindowId, bool)> {
+        fn walk(t: &WindowTree, id: WindowId, at: (f32, f32), parent_inside: bool, out: &mut Vec<(WindowId, bool)>) {
+            let Some(w) = t.get(id).filter(|w| w.shown) else { return };
+            if w.new_window_depth && w.parent().is_some() {
+                out.push((id, parent_inside));
+            }
+            let inside = w.rect.contains(at.0, at.1) && (parent_inside || w.no_clip);
+            let in_client = inside && w.client.contains(at.0, at.1);
+            for &c in w.children() {
+                walk(t, c, at, in_client, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, root, (x, y), true, &mut out);
+        out
+    }
+
+    /// [`Self::find_under`] over one layer: `id` (`top`) and what is in it, but not the `NewWindowDepth` windows
+    /// inside, which are layers of their own.
+    fn find_in_layer<T>(
+        &self,
+        id: WindowId,
+        x: f32,
+        y: f32,
+        parent_inside: bool,
+        top: bool,
+        f: &dyn Fn(WindowId, &crate::tree::Window) -> Option<T>,
+    ) -> Option<T> {
+        let w = self.get(id)?;
+        if !w.shown || (!top && w.new_window_depth) {
+            return None;
+        }
+        let inside = w.rect.contains(x, y) && (parent_inside || w.no_clip);
+        let in_client = inside && w.client.contains(x, y);
+        for &c in w.children().iter().rev() {
+            if let Some(hit) = self.find_in_layer(c, x, y, in_client, false, f) {
+                return Some(hit);
+            }
+        }
+        if inside { f(id, w) } else { None }
     }
 
     /// Roots ordered for hit testing: topmost stratum first, last-drawn first, without the tooltip forms
@@ -178,10 +235,13 @@ impl WindowTree {
     /// over get `MouseExit`, innermost first, then the new one and each of its ancestors the mouse was not over get
     /// `MouseEnter`, outermost first.
     ///
-    /// **PROVISIONAL**: that an ancestor is told is read off the stock addons, not the client: the MiniMap form
-    /// shows its buttons on its own `MouseEnter` and hides them on its own `MouseExit` (both return when
-    /// `wndHandler ~= wndControl`), while the mouse is always over one of its children, and they must stay while
-    /// the mouse goes from one child to another. The order of the events is not known.
+    /// `FUN_1400d0f30`: a window the mouse comes inside gets `MouseEnter` (event 0x32) when the window that has
+    /// the mouse (`mgr+0xb50`) is itself or inside it, and one the mouse was inside gets `MouseExit` (0x33) when it
+    /// is no longer inside or the mouse went to a window that is not inside it. The stock MiniMap form shows its
+    /// buttons from its own `MouseEnter`, with the mouse always over one of its children.
+    ///
+    /// **PROVISIONAL**: `MouseEnter` has a third argument, whether the window itself has the mouse, which is not
+    /// sent. The client sends them as its walk leaves each window, children first; the order here is taken from that.
     pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
         let hit = self.hit_test(self.mouse.0, self.mouse.1);
         if hit != self.hover {
@@ -1055,6 +1115,28 @@ mod tests {
         assert_eq!(hover(&mut tree), [ev("MouseExit", "A"), ev("MouseEnter", "B")]);
         tree.mouse_move(500.0, 500.0);
         assert_eq!(hover(&mut tree), [ev("MouseExit", "B"), ev("MouseExit", "P")]);
+    }
+
+    #[test]
+    fn a_new_window_depth_window_takes_the_mouse_under_a_later_sibling() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Name="Box" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100">
+                    <Control Name="Raised" NewWindowDepth="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="50" BAnchorOffset="50"/>
+                    <Control Name="Flat" LAnchorOffset="50" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="50"/>
+                </Control>
+                <Control Name="Cover" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let name = |tree: &WindowTree, x, y| tree.hit_test(x, y).map(|h| tree.get(h).unwrap().name.clone());
+        assert_eq!(name(&tree, 25.0, 25.0).as_deref(), Some("Raised"));
+        assert_eq!(name(&tree, 75.0, 25.0).as_deref(), Some("Cover"));
+        assert_eq!(name(&tree, 150.0, 75.0).as_deref(), Some("Cover"));
     }
 
     #[test]
