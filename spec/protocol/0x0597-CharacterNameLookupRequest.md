@@ -25,6 +25,10 @@ Queries the server for the character name (and summary metadata) of a `(realm_id
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32-bit IEEE 754 float; `s32` = 32-bit signed integer; `wstring` = length-prefixed UTF-16LE string (`FUN_140336040` / `FUN_140336a40`); nested `struct`s are defined in [_STRUCTS.md](_STRUCTS.md).
 
+## Behaviour
+
+- `FUN_1403f82f0` sends it only when its caller passes a callback (the object and function at its fifth argument are not both 0, `0x1403f8390`), no earlier lookup of the same character is pending, and `world + 0x7b48` has bit `0x10`. The loot roll handlers (`0x1403db551`, `0x1403db66f`) and `GameLib.GetMasterLoot` (`0x1406ff15d`) pass none, so a roller with no name in the cache is never asked for and its event is skipped `[code]`.
+
 ## Confidence and open questions
 
 - Wire layout (`4` bits + `ItemCharacterIdentity` = `82` bits `0x52`) and all 3 send sites (`FUN_1403f82f0`, `FUN_1403f8660`, `FUN_1403f8940`) are `[code]`-proven.

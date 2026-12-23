@@ -32,6 +32,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 ## Behaviour
 
 - World click (`FUN_14039d0f0`) sends `0x014F` only when the player can act (`FUN_1403ad600`) and the target passes `FUN_1403a6440` (within interact range and either a non-empty loot entry or a unit of kind `1` or `8`) `[code]`.
+- `FUN_140459330` calls `FUN_14039cff0` for a drop the player walks over ([creature-presentation.md](../rules/creature-presentation.md) §5.3), every frame while it stands on it `[code]`.
 - A unit with an active group loot roll fires `PendingLootInteract(unitId)` instead `[code]`.
 - An activatable unit with an activation spell (`FUN_14046c580`) sends [0x0097 ActivateTarget](0x0097-ActivateTarget.md) instead `[code]`.
 
