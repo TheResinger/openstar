@@ -42,15 +42,14 @@ When `cmd.offset_ms` is reached, `FUN_1405cd200` executes two steps (high confid
 1. **Director tracking (`D + 0x60`):** Appends `full_screen_effect_id` (`cmd + 0x08`) to the dynamic `u32` array at `D + 0x60` (`FUN_140003460(D + 0x60, &cmd.u32_08)`). When the cinematic ends (`FUN_1405ce500`), every ID still present in `D + 0x60` is stopped via `FUN_1403eb690(world, id, 0, 0)` and the array is cleared.
 2. **Full-screen effect start (`FUN_1403eb430`):** Calls `FUN_1403eb430(*D, full_screen_effect_id, cmd.offset_ms, 0, 0)`:
    - Resolves `row = FUN_1401ffde0(full_screen_effect_id)` (`FullScreenEffect.tbl`, backed by `PTR_u_FullScreenEffect_140a6a3d0`: columns `ID` `+0x00`, `description` `+0x08`, `texturePath` `+0x10`, `modelPath` `+0x18`, `priority` `+0x20`, `fullScreenEffectTypeEnum` `+0x24`, `alphaMinStart..saturationEnd` `+0x28..+0x44`). If `row == NULL`, returns `0x80070057` (`E_INVALIDARG`).
-   - Scans active overlay nodes in `world + 0x73c0`: if an entry with `node->id == full_screen_effect_id` (`+0xb8`) and `node->unit_id == 0` (`+0xbc`) already exists and is not in stopping state (`*(int *)(node + 0x20) != 3`), returns `0` without spawning a duplicate (note that `D + 0x60` still recorded the duplicate ID in step 1).
-   - Otherwise allocates a `0xc0`-byte overlay instance (`FUN_14018b280` + `FUN_1403e5210`, loading `texturePath` and/or `.m3` `modelPath`), stores `cmd.offset_ms` at `node + 0xb0` (`unit_id = 0` at `node + 0xbc`, `extra = 0` at `node + 0xb4`), and inserts the node into `world + 0x73c0` ordered by `FullScreenEffect.priority` (`*(uint32_t *)(*(node + 0x18) + 0x20)`).
+   - Adds it to the list at `world + 0x73c0`, unless one of the same ID is there already (note that `D + 0x60` still recorded the duplicate ID in step 1). `cmd.offset_ms` goes where a spell gives the effect's duration, with 0 for the cast and the unit. The list, the entries (`0x78` bytes) and what each frame makes of them are in [full-screen-effects.md](../rules/full-screen-effects.md).
 
 ## Second-reading verification
 
 - **Confirmed:** S2C-only registration; 64-bit `{u32, u32}` reader `FUN_14007a040`; reversed wire field order (`effect_id` at `+0x00`, `timeline_offset_ms` at `+0x04`) swapped into command kind `0x0d`; `D + 0x60` tracking array (`FUN_140003460`) and `FUN_1403eb430` start call; pairing with [0x0223](0x0223-CinematicMessage0223.md).
 - **Corrected / completed:**
   1. Corrected the data-table lookup citation in `FUN_1403eb430`: `0x1403eb44c` calls **`FUN_1401ffde0`** (`PTR_u_FullScreenEffect_140a6a3d0`, `FullScreenEffect.tbl` record size `0x48`), **not** `FUN_1401fb340` (the earlier draft had cited the wrong table accessor).
-  2. Documented the duplicate-suppression check on `world + 0x73c0` (`state != 3`), priority-sorted insertion (`FullScreenEffect.priority` at `+0x20`), and how `cmd.offset_ms` is forwarded into `node + 0xb0`.
+  2. Corrected on 2026-12-23: the entry is `0x78` bytes with the ID first and its state at `+0x48`; the duplicate check does not look at who started the effect. The rest moved to `full-screen-effects.md`.
 
 ## Confidence and open questions
 

@@ -105,6 +105,41 @@ fn cc_set(unit_id: u32, cc_state: u8, effect_instance_id: u32) -> AnyMessage {
 }
 
 #[test]
+fn the_spells_on_the_player_ask_for_full_screen_effects() {
+    use openstar_lua::openstar_rules::screen_effect::{SpellScreenEffects, Wanted, CC_BLIND};
+    let with = |effects: &[(u32, u32)], blinds: &[(u32, u32)]| {
+        let rows = SpellScreenEffects::from_rows(effects.iter().copied(), blinds.iter().copied());
+        let units = Units::new(Formulas::from_rows([])).with_spell_screen_effects(rows);
+        units.apply(&register(PLAYER, 0));
+        units.apply(&register(MOB, 50));
+        units.set_player(Some(PLAYER));
+        units
+    };
+    // One of type 95 while it lasts, on the player alone.
+    let units = with(&[(5, 6)], &[]);
+    for m in go_with_effect(10, PLAYER, 70, 3000).into_iter().chain(go_with_effect(11, MOB, 71, 3000)) {
+        units.apply(&m);
+    }
+    assert_eq!(units.wanted_screen_effects(), [Wanted { id: 6, duration_ms: 3000, source: (10, PLAYER) }]);
+    units.set_clock(3000);
+    assert!(units.wanted_screen_effects().is_empty());
+
+    // Blind while the state holds: the effect's own, or `GameFormula` 615's (2 without the row).
+    for (blinds, id) in [(&[(5, 7)][..], 7), (&[], 2)] {
+        let units = with(&[], blinds);
+        for m in go_with_effect(12, PLAYER, 72, 3000) {
+            units.apply(&m);
+        }
+        assert!(units.wanted_screen_effects().is_empty());
+        units.apply(&cc_set(PLAYER, CC_BLIND, 72));
+        assert_eq!(units.wanted_screen_effects(), [Wanted { id, duration_ms: 3000, source: (0, 0) }]);
+        let gone = UnitCCStateRemove { unit_id: PLAYER, cc_state: CC_BLIND, ..Default::default() };
+        units.apply(&AnyMessage::UnitCCStateRemove(gone));
+        assert!(units.wanted_screen_effects().is_empty());
+    }
+}
+
+#[test]
 fn cc_state_needs_its_effect_in_either_order() {
     let units = store();
     // Message first: pending until the effect lands.

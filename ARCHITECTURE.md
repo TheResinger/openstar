@@ -447,8 +447,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   as the deferred pass (cb0[7..9] by `FUN_140262750`). Normal and SH are
   both in view space (see *View space* below), so `scene.wgsl` evaluates
   it in world space, like `deferred_light`. Not done: cb2[6..7] (instance colour × renderer values, taken as
-  1), the rim term toward cb2[9] (instance values +0x40..+0x50, not traced),
-  fog, and normal maps.
+  1) and the rim term toward cb2[9] (instance values +0x40..+0x50, not traced). The
+  fog is on in the world and neutral in these PreGame scenes; `spec/rules/fog.md` has all of it.
 - We light from block 0 of one sky; the client blends several skies by weight.
   Which block feeds the model SH is **PROVISIONAL** (block 0, not traced in the
   client).
@@ -514,9 +514,10 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     weights 1, 2/3 and 1/4, as the forward `ModelPS` cb0[0..6].
   - cb1[7]: frame +0xb0, the toward-sun vector, already in view space (see
     below).
-  - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a shadow lerp.
+  - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a lerp of the shadow toward 1 (0: no writer found).
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
-  - cb1[10]: a cloud-shadow cube transform.
+  - cb1[10]: a cloud-shadow cube transform; w = +0x2e8, the clouds' strength (0.6).
+  - cb1[11..14]: the shadow map's transform and constants (`spec/rules/sun-shadows.md` §4), 0 without one.
   - Login values (Frida, 2026-12-11): cb1[7] = (−0.666, 0.293, −0.686);
     cb1[8] = (0.41, 0.557, 0.621), equal to our colour track × 3;
     cb1[9] = (0.879, 0.663, 0.663), w = 24; cb1[10] = (0.823, 0.366,
@@ -576,8 +577,13 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     on land and up to about 0.04 over water) and stays under one 8-bit
     level, so it does not change the picture. On char select it adds 1–3
     levels on a few wall panels.
+- **Shadow** (`spec/rules/sun-shadows.md`): a 3 × 3 mean of comparisons in the
+  shadow map (t9) near the camera, giving way by 32 units to the shadow baked
+  into the map's data (the G-buffer's o2.z: the terrain colour map's alpha, a
+  fraction per prop). `scene.wgsl` `sun_shadow`; the map is drawn by
+  `scene/shadow_pass.rs`. Its light has a fixed direction, not the sky sun's.
 - **Not done:**
-  - shadow (taken as 1);
+  - the clouds' part of the shadow (the env cube's alpha);
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
   - The rim term needs no light, so a deferred material under an empty sky
@@ -650,7 +656,7 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     state 17 only t8 = +0x670, the lit opaque scene. Light draws add with
     ONE/ONE.
   - `FUN_14025ec20` picks the `LightSunSkyPS` variant
-    `c3 + 2·env + 12·[state 17] + 24·[fog 0] + 48·c2`, with c2 = 1 in
+    `c3 + 2·[shadow map] + 12·[state 17] + 24·[fog 0] + 48·c2`, with c2 = 1 in
     states 8 and 12 and c3 = 1 in state 8 only. The 96 variants are stored
     in order. The state-12 variants (e.g. 50) differ from the opaque ones
     (51) only in not scaling the ambient/diffuse term by the G-buffer's
@@ -685,8 +691,9 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - The siblings `FUN_1407ca8e0` (+0xBC0, the model SH × the SH scale) and
     `FUN_1407cb160` (+0xF60, block 2) fill the same constants for other
     draws. The env-cube pass draws one with a flat SH (DC 1.738). The gradient track
-  (block +128: yaw, pitch, then 16 RGBA bands at +16) is not read: both
-  PreGame skies' bands are black and their yaw/pitch 0. Login sky 467's block 1
+  (block +128: pitch, yaw, then 16 RGBA bands at +16) is added to it in the world
+  (`vfs::sky::fog`, `fog.wgsl` `sky_band`; the bands' heights are in `spec/rules/fog.md` §2). Both
+  PreGame skies' bands are black and their pitch and yaw 0. Login sky 467's block 1
   holds three coloured sphere lights; char-select sky 383's is empty, so its
   dome is black.
 - **Sky models.** `Sky_HalonRing_Nebula_002.m3` is cards whose materials
@@ -774,6 +781,20 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   edge (where the real client shows its glow) to beside the planet.
 - The Deradune plasma dome (blend 6, family 6) now modulates the sky (see
   *Layered M3 materials*, blend states).
+
+### Fog
+
+`spec/rules/fog.md` has the client's fog: the passes over the G-buffer's depth (`FogPS`, states 9 and 13), the fog in the
+forward, particle and ribbon shaders, the small fog map they take the colour from, the fog over the sky and the land past
+the view distance. We work it out in the shaders as each pixel is shaded:
+
+- `vfs::sky::fog` reads the sky's fog tracks and the gradients of its two domes.
+- `scene/fog.rs` makes the constants (`FogBlock`), which go in set 3's header after the lighting tables' sizes, and in the
+  particles' and ribbons' parameters. A block of zeros is no fog: the PreGame scenes and the previews.
+- `fog.wgsl` has the functions, put after each of the three shaders by `fog::with_fog`.
+- `scene.wgsl` has two more ways to draw, by `light_dir.w`: 4 the far land, 5 the fog over the sky, a dome drawn last of
+  the sky's meshes.
+- The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
 ### Post chain: bloom and colour grade
 

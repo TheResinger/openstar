@@ -2,6 +2,7 @@
 //! cooldowns. Each handler cites the client function or spec it mirrors (`spec/protocol/_COMBAT.md`).
 
 use openstar_rules::creature::effective_level;
+use openstar_rules::screen_effect::{Wanted, CC_BLIND};
 use openstar_rules::CcHold;
 use openstar_wire::AnyMessage;
 
@@ -187,6 +188,40 @@ impl Units {
                 .any(|t| t.unit == unit && t.effects.iter().any(|e| e.instance_id == instance_id))
                 .then_some(c.casting_id)
         })
+    }
+
+    /// The full screen effects the spells on the player, or on the unit they control, ask for now: those of the
+    /// effects of type 95 between their delay and their end (`FUN_1405da300`, `FUN_1405da220`) and that of the last one
+    /// that blinds them (`FUN_14045de60`).
+    pub fn wanted_screen_effects(&self) -> Vec<Wanted> {
+        let (player, controlled) = (self.player(), self.controlled_unit());
+        let ours = |unit: u32| Some(unit) == player || Some(unit) == controlled;
+        let (spells, clock) = (&self.spell_screen_effects, self.clock());
+        let casts = self.casts.borrow();
+        let mut wanted = Vec::new();
+        for (casting_id, cast) in casts.iter() {
+            for t in cast.targets.iter().filter(|t| ours(t.unit)) {
+                for e in &t.effects {
+                    let Some(id) = spells.of_effect(e.effect_id) else { continue };
+                    let age = clock.wrapping_sub(e.started_ms);
+                    if age >= e.delay_ms && age < e.end_ms {
+                        wanted.push(Wanted { id, duration_ms: e.end_ms, source: (*casting_id, t.unit) });
+                    }
+                }
+            }
+        }
+        let units = self.units.borrow();
+        let last_blind = |c: u32| units.get(&c)?.cc.iter().rev().find(|e| e.state == CC_BLIND).map(|e| (c, *e));
+        let blind = controlled.and_then(last_blind);
+        if let Some((unit, blind)) = blind {
+            let effect = casts.get(&blind.casting_id).and_then(|c| {
+                let mut effects = c.targets.iter().filter(|t| t.unit == unit).flat_map(|t| &t.effects);
+                effects.find(|e| e.instance_id == blind.instance_id).copied()
+            });
+            let id = spells.of_blind(effect.map_or(0, |e| e.effect_id), self.formulas());
+            wanted.push(Wanted { id, duration_ms: effect.map_or(0, |e| e.end_ms), source: (0, 0) });
+        }
+        wanted
     }
 
     /// Whether `unit` is in crowd-control state `state` (`Unit:IsInCCState`, `0x140653e20`).

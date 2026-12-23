@@ -77,9 +77,12 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Not built.** `camera.shake`, `camera.lean` and the `player.mouseLook*` modes.
 
 **Graphics quality (done in part, `crates/client/src/graphics.rs`).**
-- **View distance.** `lod.viewDistance` is how far the world's tiles are streamed and the world's far plane. The
+- **View distance.** `lod.viewDistance` is how far the world's tiles are streamed and the distance the fog closes. The
   client packs the value into its LOD settings (`FUN_14043ddb0`, renderer `+0x72f0`), lowering it only while
   virtual memory runs short, which we do not.
+- **Far fog distance.** `lod.farFogDistance` is how far the shape of the land is drawn past the view distance, in the
+  fog's colour alone, from the map's `_Low` tiles. It changes no fog: that has its range from the sky, and closes the
+  world off between three quarters of the view distance and all of it (`spec/rules/fog.md`).
 - **Gamma.** `ppp.gamma` is the exponent of the final grade (`x^gamma`). `FUN_140258cc0` writes the value
   (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
 - **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
@@ -90,6 +93,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
   buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
   at full size.
+- **Shadows.** `draw.shadows` turns the sun's shadow map on, and `lod.shadowMapSize` is its side in texels. The texels
+  keep their size in the world, so the size decides how far from the camera shadows are drawn (22.6 units for 1024, 32
+  for 2048, 45 for 4096; `spec/rules/sun-shadows.md`). The shadows baked into the map show either way.
 - **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
   and with a change made at runtime.
 - **PROVISIONAL.**
@@ -98,7 +104,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
   - Where the render scale is applied is not traced.
 - **Nothing to drive.**
   - `ppp.cc` picks `WorldPS` #1, the grade with the sky's colour LUT (`DAT_140c400e0`), which is not applied yet.
-  - `lod.farFogDistance` needs the `_Low` tiles and fog.
+  - `lod.fogMapSize` is the side, 32 to 128 texels, of the picture of the fog's colours the client draws each frame
+    (`spec/rules/fog.md` §2). We work the colour out at each pixel instead.
   - `fxaa.*` needs an FXAA pass.
   - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
   - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
@@ -121,7 +128,7 @@ The rest of the table is still to do:
 
 | Area | Variables | What they would drive |
 |---|---|---|
-| Graphics quality | `lod.farFogDistance`, `fxaa.enable`, `fxaa.preset`, `ppp.cc` | fog and the `_Low` tiles; the post pass (`post.rs`) |
+| Graphics quality | `fxaa.enable`, `fxaa.preset`, `ppp.cc` | the post pass (`post.rs`) |
 | Camera | `camera.shake`, `camera.lean` | the world camera (`world_camera.rs`) |
 | Movement and mouse look | `player.mouseLookWhile*`, `player.clickToMove` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
@@ -137,8 +144,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
   match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
   long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
-- **Graphics features.** `draw.shadows`, `lod.shadowMapSize`, `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` are not read: there are no shadows or ground clutter yet, and the weather's particles
+- **Graphics features.** `lod.clutterDensity`, `lod.clutterDistance` and
+  `particle.envParticleScale` are not read: there is no ground clutter yet, and the weather's particles
   (`weather.rs`), which the last scales, always spawn at its default of 1.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
@@ -154,7 +161,7 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
 3. **Camera, movement and mouse look.** Field of view, zoom, mouse inversion and turning speeds are done (section 2).
    So is reorient. Shake, lean, the mouse-look modes and the movement options wait on tracing the client's camera and
    mover.
-4. **Graphics quality settings** that map to features already built. View distance, gamma, texture filtering and
-   render scale are done (section 2). Fog, FXAA, the colour LUT and the texture resolution wait on those features.
+4. **Graphics quality settings** that map to features already built. View distance, far fog distance, shadows, gamma,
+   texture filtering and render scale are done (section 2). FXAA, the colour LUT and the texture resolution wait on those features.
 5. **Sound.** The engine and its volumes are done (section 2). Combat
    telegraphs and their settings are done too.

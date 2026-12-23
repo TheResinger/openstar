@@ -1179,6 +1179,7 @@ mod tests {
             flags: 1,
             heights: Some(raw.into_boxed_slice()),
             layers: None,
+            low_heights: None,
             sky_ids: None,
             sky_weights: None,
             blend_map: None,

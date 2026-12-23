@@ -140,6 +140,12 @@ The place, the short names and the fonts agree with a new character's main bar (
     `[table]`. That this is the failure the check reports is `[inferred]`: `FUN_140398800`, which collects most of
     them, is not read, and the key has not been seen in combat.
   - The two free abilities, white, have neither.
+- **While the player is dead** the abilities are red by the same check: `FUN_1403ace00` -> `FUN_1403ae8c0` ->
+  `FUN_1403afb10` holds the caster to the spell's `Spell4Conditions` row (`Spell4.spell4ConditionsIdCaster`, the bits
+  in [mounts-and-taxis.md](mounts-and-taxis.md) §3.2). Bit 0x001 of `conditionMask` looks at the player's dead flag
+  (`+0x250`) or a unit kind of 23 (Ghost); with the bit clear in `conditionValue` a dead caster fails with 57
+  (`Caster_CannotBeDead`), with it set a living one with 58 `[code]`. 57 is no cooldown, so the icon is darkened too.
+  The button has no rule of its own for death. A spell whose row does not look at the bit (or without a row) stays white.
 
 ## 4. The count (`FUN_1406c6db0`) `[code]`
 

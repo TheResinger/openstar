@@ -249,8 +249,13 @@ impl WindowTree {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, scrolled, opacity, &client_clip, out);
-        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() && w.mini_map.is_none() {
-            // A tab window's text is its tab's label, and FUN_14052bd40 and FUN_1406bd600 draw none.
+        } else if !text.is_empty()
+            && w.tabs.is_none()
+            && w.zone_map.is_none()
+            && w.mini_map.is_none()
+            && w.cash.is_none()
+        {
+            // A tab window's text is its tab's label, and FUN_14052bd40, FUN_1406bd600 and FUN_140506b20 draw none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
@@ -800,9 +805,11 @@ pub fn cash_count_width(res: &mut UiResources, count: u64, font: &str) -> f32 {
 /// aligned across by `DT_RIGHT` / `DT_CENTER` and always centred vertically (the real client's Holo-Wardrobe prices
 /// are, without `DT_VCENTER`).
 ///
-/// **PROVISIONAL**: the client's paint function is not read. The parts and their widths are those of its width
-/// function (`FUN_140506750`); the order within a denomination, the gap after the coin and the vertical place are
-/// from captures of the real client (its bag bar counters' coin ends 2 pixels short of the `DT_RIGHT` window). Two amounts are drawn first then second,
+/// The client's paint (`FUN_140506b20`) draws the amounts in place of the window's text: a form's `Text` (the Death
+/// window's `CRB_Free`) never shows.
+///
+/// **PROVISIONAL**: the parts and their widths are those of `FUN_140506750`, whose drawing was not read; the order
+/// within a denomination, the gap after the coin and the vertical place are from captures of the real client (its bag bar counters' coin ends 2 pixels short of the `DT_RIGHT` window). Two amounts are drawn first then second,
 /// a space and a pixel apart (`FUN_140508000`'s spacer).
 fn draw_cash(w: &Window, c: &CashData, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     if c.coins.iter().all(Vec::is_empty) {

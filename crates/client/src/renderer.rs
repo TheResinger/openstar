@@ -310,10 +310,12 @@ impl GfxContext {
         let target = scene_extent(self.extent, self.graphics.render_scale);
         self.post = Some(PostChain::new(&self.device, allocator, self.surface_format.format, target)?);
         let mut scene = scene;
-        scene.set_view_distance(self.graphics.view_distance);
+        scene.set_view_distance(self.graphics.view_distance, self.graphics.far_fog_distance);
+        scene.set_shadows(self.graphics.shadows)?;
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
+        scene.set_up_screen_effects(self.surface_format.format);
         self.scene = Some(scene);
         Ok(())
     }
@@ -450,8 +452,12 @@ impl GfxContext {
         if let Some(scene) = self.scene_idle_if(|s| s.sampler_differs(graphics.sampler)) {
             scene.set_sampler(graphics.sampler)?;
         }
+        if let Some(scene) = self.scene_idle_if(|s| s.shadow_map_differs(graphics.shadows)) {
+            scene.set_shadows(graphics.shadows)?;
+        }
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_view_distance(graphics.view_distance);
+            scene.set_view_distance(graphics.view_distance, graphics.far_fog_distance);
+            scene.set_shadows(graphics.shadows)?;
         }
         self.graphics = graphics;
         Ok(())
@@ -657,6 +663,7 @@ impl GfxContext {
             if let Some(scene) = self.scene.as_mut() {
                 let _t = crate::frame_profile::span("  scene update");
                 scene.update(slot);
+                scene.prepare_screen_effects();
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
@@ -671,6 +678,11 @@ impl GfxContext {
                 // The sky environment cube the scene's lighting reflects.
                 scene.draw_env(cb, &frame);
                 gpu_mark("gpu env cube");
+                {
+                    let _t = crate::frame_profile::span("  shadow draw");
+                    scene.draw_shadows(cb, &frame);
+                }
+                gpu_mark("gpu shadow map");
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
@@ -738,6 +750,7 @@ impl GfxContext {
                 };
                 post.run(cb, &settings, gamma, view, extent);
                 gpu_mark("gpu post");
+                scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");
             }

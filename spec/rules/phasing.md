@@ -346,14 +346,25 @@ Static `.area` terrain clutter props (doors, force fields, burning trees, wrecke
 
 | `actionTypeEnum` | Bucket Key | Rows | `actionData00` / `01` | Client Execution (`FUN_1405fa2d0`) & Auto-Revert (`FUN_1405fa640`) |
 |---:|---|---:|---|---|
-| **`0`** | Singleton `(at=0)` in `mgr+0x10` | 53 | `d0 = WorldSky.tbl` ID, `d1 = blend` | Sets **exterior skybox override** on `CWorld`; reverts to zone's default `WorldSky` when prerequisite becomes false `[code][table]`. |
+| **`0`** | Singleton `(at=0)` in `mgr+0x10` | 53 | `d0 = WorldSky.tbl` ID, `d1` = order | Sets **exterior skybox override** on `CWorld`; reverts to zone's default `WorldSky` when prerequisite becomes false `[code][table]`. |
 | **`1`** | Per-prop `d0` in `mgr+0x30` | 19 | `d0 = ActivePropId` | Calls `FUN_14043f0b0(world, d0, 3)` -> sets `.area` prop `ActivePropId == d0` in `world + 0x7308` to **state `3` (`AP_State0`, typically Off / Closed / Intact)** `[code][table]`. |
 | **`2`** | Per-prop `d0` in `mgr+0x30` | 20 | `d0 = ActivePropId` | Calls `FUN_14043f0b0(world, d0, 4)` -> sets `.area` prop `d0` to **state `4` (`AP_State1`, typically On / Open / Active / Burning)** `[code][table]`. |
 | **`3`** | Per-prop `d0` in `mgr+0x30` | 18 | `d0 = ActivePropId` | Calls `FUN_14043f0b0(world, d0, 5)` -> sets `.area` prop `d0` to **state `5` (`AP_State2`, typically Destroyed / Alternate)** `[code][table]`. |
 | **`4`** | Singleton `(at=4)` in `mgr+0x10` | 11 | `d0 = SoundZoneKit.tbl` ID | Writes `*(uint32 *)(world + 0x79ec) = d0` (`"ZoneKit 2 ClientEvent"` music/ambience layer in `FUN_1406139c0`); resets `+0x79ec = 0` on revert `[code][table]`. |
-| **`5`** | Singleton `(at=5)` in `mgr+0x10` | 24 | `d0 = WorldSky.tbl` ID, `d1 = blend` | Sets **interior + exterior skybox override** (overrides interior room skyboxes too, e.g. Ghost death sky `CE#16`, Void Plane `CE#183`, Arkship alert sky `CE#277`) `[code][table]`. |
+| **`5`** | Singleton `(at=5)` in `mgr+0x10` | 24 | `d0 = WorldSky.tbl` ID, `d1` = order | Sets **interior + exterior skybox override** (overrides interior room skyboxes too, e.g. Ghost death sky `CE#16`, Void Plane `CE#183`, Arkship alert sky `CE#277`) `[code][table]`. |
 | **`6`** | Singleton `(at=6)` in `mgr+0x10` | 1 | `localizedTextIdSubZoneName` | Overrides `*(world + 0x74f0)` and fires Lua `SubZoneChanged` (`CE#117` test row) `[code][table]`. |
 | **`7`** | Per-prop `d0` in `mgr+0x30` | 1 | `d0 = ActivePropId` | Calls `FUN_14043f0b0(world, d0, 11)` -> sets `.area` prop `d0` to **state `11` (`AP_State3`, e.g. `CE#139..141` Whitevale Terraformer Destroyed `830649`)** `[code][table]`. |
+
+**The skies set** `[code]`. Actions 0 and 5 (`FUN_1405fa840`) make a node per action (`mgr + 0x1a0`): the `WorldSky` id, whether interiors take it too (any type but 0), and `actionData01`, which is an **order, not a blend** (0 in every row about death). `FUN_1403eaa20` puts it in the list at `world + 0x72e8`, kept so that the highest order comes first and of equals the last set. Taking it back (`FUN_1405fa960`) removes the node.
+
+### 6.3 The dead world (`ClientEvent` 16) `[code][table]`
+
+- `FUN_1405f9e30(mgr, mgr + 0xc0, dead)` runs when the local player's dead flag changes (`FUN_14045e740`, 0x088C) and on every 0x01B3 (`FUN_1403c1080`). For a death (data 1) it finds event 16: any world, priority 999 (one row has more), `delayMS` 2000, prerequisite 1951, action 5: type 5, `WorldSky` **97**, `Sky\Death.sky`.
+- After the 2 s (`FUN_1405fa6c0` -> `FUN_1405fa070`) it joins its bucket if prerequisite 1951 passes: type 12, the player is dead ([prerequisites.md](prerequisites.md)). One who was revived meanwhile sees nothing of it. For a return (data 0) only event 62 has the type, of world 1204; but every trigger ends by checking the acting events again (`FUN_1405fa3b0`), and 16, whose prerequisite now fails, goes with its sky, at once.
+- Each frame the world (`0x1403e87fa..0x1403e88ef`) hands the scene the first sky of the list, or that of a `VisualEffect` (`world + 0x72d8`, `FUN_14071bb50`) when the list's order is not above that one's (`+0x72dc`). The scene (`FUN_140367e00`, `+0xa60`; `FUN_140356560`) moves the override's share `+0x3b8` toward 1, or back to 0 without one, by a rate a second: the effect's own, or for 0 the sum over the skies in effect of their weight times the float at `+0x10` of their `.sky` file (`FUN_1407d2f00`, sky manager `+0x1660`). That is 0.6 in 1106 of 1290 files, `Death.sky` among them, so the world turns in 1.7 s.
+- `Death.sky` `[data]`: saturation **0**, tint (0.254, 0.311, 0.782), brightness 2, bloom from 0.094 at full strength; no sun and no light of its own but its SH, bluish; and the particulate `Death_Sigils_WTE.m3`, white signs drifting around the viewer. The dead world is a deep blue in one colour, bright parts glowing. Nothing else in the renderer looks at death: neither `world + 0x1b68` (which only `GameLib.GetPlayerDeathState` reads) nor the ghost the player may control.
+
+Openstar: `openstar-rules`' `client_event.rs` (the events that set a sky; of the triggers only death is wired) and `openstar-client`'s `world_sky.rs`.
 
 *(Note: Authoring pattern in `ClientEvent.tbl` always pairs an **`et == 4` (`Prop Load`)** row with an **`et == 1` (`Quest Change`)** row for the same `ActivePropId` — `et == 4` sets the prop's state when a player walks into range later, while `et == 1` flips the prop live in front of the player the moment the quest objective/state completes `[code][table]`.)*
 

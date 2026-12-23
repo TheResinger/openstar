@@ -99,6 +99,11 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_UNIT=1`), drop that loot once the world is in, by the message a server would send: `0:<Item2 id>` an
   item, `2:1:<copper>` money (`Item.CodeEnumLootItemType`). Captures do not wait for the drops' models: give
   `OPENSTAR_CAPTURE_FRAME` 300 or so.
+  `OPENSTAR_WORLD_HEALTH=<percent>` leaves the player of `OPENSTAR_WORLD_UNIT=1` that much of their health once the world is
+  in, 0 being dead, to capture the low health effects (from 40 down) and the dead world. It takes 2 s and 1.7 more to
+  turn: give `OPENSTAR_CAPTURE_FRAME` 600 or so. The figure does not fall.
+  `OPENSTAR_WORLD_SCREEN=<FullScreenEffect id>` starts that full screen effect (2 a blinded player's, 3 to 5 a snare's, a
+  root's and a hold's; `crates/client/src/screen_fx.rs`).
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0
@@ -114,7 +119,7 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
   world, to compare captures, and `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`). The weather takes some seconds
   to fill: give `OPENSTAR_CAPTURE_FRAME` 300 or so, e.g. `OPENSTAR_WORLD="426 4118 -660 -5157"` for snow and
-  `"22 -3536 -762 -3600"` for rain. The log target `openstar::weather` at debug names the models that play.
+  `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance. The log target `openstar::weather` at debug names the models that play.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).

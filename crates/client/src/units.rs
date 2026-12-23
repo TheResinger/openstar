@@ -9,6 +9,7 @@
 //! [`TooltipData`].
 
 use openstar_lua::openstar_rules::dash::KnockdownLockouts;
+use openstar_lua::openstar_rules::screen_effect::SpellScreenEffects;
 use openstar_lua::openstar_rules::CcFlags;
 use openstar_lua::openstar_rules::{
     tooltip_data::{effect_ids, TooltipData, TooltipTbls},
@@ -31,6 +32,7 @@ const SPELL_COOL_DOWN: &str = "ClientData://DB/SpellCoolDown.tbl";
 const SPELL4_AOE: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 const SPELL4_STACK_GROUP: &str = "ClientData://DB/Spell4StackGroup.tbl";
 const SPELL_PHASE: &str = "ClientData://DB/SpellPhase.tbl";
+const SPELL4_CONDITIONS: &str = "ClientData://DB/Spell4Conditions.tbl";
 const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
@@ -260,6 +262,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     if let Some(fs) = fs {
         if let Some(t) = &thresholds {
             spells.read_thresholds(t).unwrap_or_else(|e| log::warn!("{SPELL4_THRESHOLDS}: {e}"));
+        }
+        if let Some((spell4, t)) = spell4.as_ref().zip(table(fs, SPELL4_CONDITIONS)) {
+            spells.read_caster_conditions(spell4, &t).unwrap_or_else(|e| log::warn!("{SPELL4_CONDITIONS}: {e}"));
         }
         if let Some(t) = table(fs, SPELL_COOL_DOWN) {
             spells.read_cooldown_rows(&t).unwrap_or_else(|e| log::warn!("{SPELL_COOL_DOWN}: {e}"));
@@ -503,6 +508,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             KnockdownLockouts::from_tbls(e, a).map_err(|e| log::warn!("the knockdowns' waits: {e}")).ok()
         })
         .unwrap_or_default();
+    let screen_effects = spell4_effects
+        .as_ref()
+        .zip(cc_additional.as_ref())
+        .and_then(|(e, a)| {
+            SpellScreenEffects::from_tbls(e, a).map_err(|e| log::warn!("the spells' full screen effects: {e}")).ok()
+        })
+        .unwrap_or_default();
     log::info!(
         "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
          creatures, creature stats {}",
@@ -527,6 +539,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_cc_state_names(cc_states)
             .with_cc_flags(cc_flags)
             .with_knockdown_lockouts(knockdown_lockouts)
+            .with_spell_screen_effects(screen_effects)
             .with_cast_results(cast_results)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)

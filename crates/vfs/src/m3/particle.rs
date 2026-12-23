@@ -185,7 +185,9 @@ pub struct Emitter {
     /// `+0xD78`: sent to the vertex shader beside the pivot, `[unproven]` use; read with `curve_mode == 2`.
     pub curve_d78: Curve<f32>,
 
-    /// `+0x290`, `+0x7E0`, `+0x7F0`, `+0x7F4`, `+0x7F8`, `+0x800`: pixel shader constants of variants not traced.
+    /// Pixel shader constants of a lit emitter with a normal map (§9.3): `+0x290` how far its normal turns to the
+    /// spherical one (flag `0x4`), `+0x7E0` the specular power, `+0x7F0..+0x7F8` the specular colour and `+0x800`
+    /// the share of its colour the light leaves alone.
     pub shader_constants: [f32; 6],
     /// `+0x804`: 0 = spin about the view axis only; 1, 2 = rotate about all three axes.
     pub rotation_mode: u16,
@@ -215,7 +217,8 @@ pub struct Emitter {
     pub blend_sharpness: f32,
     /// `+0x994`, `+0x996`, `+0x99A`: textures t1, t2 and t4 ([`NO_TEXTURE`] = none).
     pub textures: [u16; 3],
-    /// `+0x998`: 2 = the curves from `+0x99C` and `+0xD78` are read; part of both shader keys.
+    /// `+0x998`, part of both shader keys: 1 = t4 is a normal map, which a lit emitter is lit by; 2 = the curves from
+    /// `+0x99C` and `+0xD78` are read.
     pub curve_mode: u16,
     /// `+0xE70` / `+0xE74`: the texture sheet's first frame, min / max.
     pub sheet_first_frame: [u32; 2],
@@ -238,6 +241,8 @@ pub struct Emitter {
 impl Emitter {
     /// `+0xEC8` flag: the pivot curve is used.
     pub const FLAG_PIVOT: u32 = 0x8;
+    /// `+0xEC8` flag: lit particles take a normal that points away from the target point.
+    pub const FLAG_SPHERICAL_NORMAL: u32 = 0x4;
     /// `+0xEC8` flag: velocity-aligned quads.
     pub const FLAG_VELOCITY_ALIGNED: u32 = 0x80;
     /// `+0xEC8` flag: a velocity-aligned quad is as many times longer as the particle is fast.

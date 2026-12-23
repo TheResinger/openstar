@@ -6,6 +6,8 @@
 //!
 //! - [`formula`]: `GameFormula.tbl`, the constants every formula reads.
 //! - [`unit`]: the unit properties (`UnitProperty2.tbl`) a formula reads from a unit.
+//! - [`client_event`]: `spec/rules/phasing.md` §6: the skies the client shows for what happens to the
+//!   player, death first.
 //! - [`combat`]: `spec/rules/combat-formulas.md` §1–3 and §5: rating curves, secondary stats, Assault/Support Power,
 //!   the power softcap and the PvP multipliers.
 //! - [`creature`]: `spec/rules/creature-stats.md` §1: a creature's base properties from its level, archetype,
@@ -23,6 +25,8 @@
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
 //!   their flight's speed, arc, scale and pose weight, and their sounds (`spec/rules/audio.md` §8.7).
+//! - [`screen_effect`]: `spec/rules/full-screen-effects.md`: the overlays over the world, of low health and others, and
+//!   the colour they and the player's death leave it.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
@@ -38,6 +42,7 @@ pub mod buff;
 pub mod cast;
 pub mod cc_state;
 pub mod cc_visual;
+pub mod client_event;
 pub mod combat;
 pub mod creature;
 pub mod dash;
@@ -50,6 +55,7 @@ pub mod item;
 pub mod locomotion;
 pub mod loot;
 pub mod missile;
+pub mod screen_effect;
 pub mod spell;
 pub mod spell_visual;
 pub mod telegraph;

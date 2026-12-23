@@ -70,7 +70,7 @@ bilinearly over the cell, summed per id, with the four heaviest kept.
 
 **Groups.** An instance holds a raw weight in each of three groups (`+0x50`, `+0x54`, `+0x58`; `FUN_1407d3510(group,
 weight)` adds to one). The terrain's skies are group 0; groups 1 and 2 are the overriding skies, which cross-fade over it
-(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). `[code]`
+(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). How fast an overriding sky comes and goes is `phasing.md` §6.3. `[code]`
 
 **A sky's share of the weather** (`+0x100`, `0x1407c6dc9..0x1407c6e17`) is, summed over the groups, its raw weight ×
 the inverse of the group's total × the group's own share. The total counts only the skies that list a particulate
@@ -87,5 +87,29 @@ spawn as the simulation reads.
 
 ## 6. What is not built
 
-Openstar draws group 0 only: no overriding skies and no default sky where a cell names none. The particles feel no wind
-and take no light or fog (`spec/rules/particles.md` §10). The result has not been compared with a capture of the client.
+Openstar draws group 0, and in group 2 the sky a client event sets over it (`phasing.md` §6.3), without a fade between two
+of those; no default sky where a cell names none. The particles feel no wind (`spec/rules/particles.md` §10).
+
+## 7. Compared with the client
+
+The Landing Site of Northern Wilds (world 426 at 4126.6, −721.5, −5408.0; sky 135, `Snow_HeavyDirectional_WTE.m3`), 12
+screenshots of the client against 6 captures of Openstar, both 3440 × 1417 with `camera.fovY` 120, over the same snowbank
+(1500 × 420 pixels). Flakes are the spots brighter than the median of the frames. Openstar had no fog then. `[measured]`
+
+| | Client | Openstar, flakes unlit | Openstar, flakes lit |
+|---|---:|---:|---:|
+| spots a frame | 29 (15 to 51) | 21 (5 to 40) | 22 (6 to 37) |
+| length, median and 90 % (pixels) | 9.9, 23.8 | 9.2, 21.3 | 8.3, 20.8 |
+| width, median (pixels) | 3.7 | 2.7 | 2.8 |
+| peak over the ground, median and 90 % (of 255) | 37, 110 | 64, 146 | 58, 110 |
+
+So the client has no fewer or smaller flakes than the emitters say, and it draws some right before the camera, which the box
+being about the camera (§3) explains. What it does is light them (`particles.md` §9.3): of the 108 emitters in the
+models' `Particulates` folders 47 have lighting 2 with a normal map, and 33 lighting 1.
+
+The field of view matters more than anything else when comparing. The flakes lie within 10 units of the camera and their
+size on the screen goes with `1 / tan(fovY / 2)`: at the default `camera.fovY` of 50 they are 3.7 times as long and wide as at 120.
+
+The clumps of dots (the model's first emitter, unlit) were still brighter than the client's, (196, 208, 250) against (156,
+174, 190) at their brightest. Both emitters are fogged in the client, and in Openstar now too (`fog.md` §4); whether that
+closes the gap has not been measured.

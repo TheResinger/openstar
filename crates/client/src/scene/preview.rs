@@ -242,7 +242,7 @@ impl Scene {
             let pool = create_descriptor_pool(&self.device, 4)?;
             let mut lighting = SceneLighting::new(
                 &self.device, &self.allocator, pool, self.lighting_set_layout, ITEM_CAPACITY,
-                LightingTables::load(fs).as_ref(), &self.env_map, self.texture_samplers,
+                LightingTables::load(fs).as_ref(), &self.env_map, &self.shadow_pass, self.texture_samplers,
             )?;
             lighting.solid = true;
             self.previews.lighting = Some((lighting, pool));
@@ -392,7 +392,7 @@ impl Scene {
             views.extend(p.target.as_ref().map(|t| PreviewView { id: d.id, view: t.colour.view, serial: t.serial }));
         }
         if let (Some((lighting, _)), false) = (&mut pass.lighting, worlds.is_empty()) {
-            pass.lighting_offset = lighting.write(&preview_light(), &worlds, &[], slot);
+            pass.lighting_offset = lighting.write(&preview_light(), None, &worlds, &[], &[], slot);
         }
         views
     }

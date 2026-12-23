@@ -37,7 +37,9 @@ mod preview;
 mod renderer;
 mod ribbons;
 mod scene;
+mod screen_fx;
 mod server_picker; // TEMP(server-picker)
+mod shadow;
 mod sound;
 mod spell_fx;
 mod spell_missile;
@@ -53,6 +55,7 @@ mod wall_clock;
 mod world;
 mod world_camera;
 mod world_input;
+mod world_sky;
 mod zone_sound;
 mod scancode;
 mod telegraph;
@@ -334,6 +337,16 @@ impl App {
                         }
                         *game.info.character_name.borrow_mut() = ch.name.clone();
                     }
+                    // A world always gives its player a path manager (0x06BC) before the addons run: without one
+                    // `PlayerPathLib.GetPlayerPathType` is nil and PathTracker, which sets its windows up from it,
+                    // fails in its resize timer. A Soldier with no experience stands in.
+                    let paths = openstar_protocol::wire::PathInitialization {
+                        active_path: 0,
+                        path_xp: [0; 4],
+                        unlocked_paths: 1,
+                        last_change_days: 0.0,
+                    };
+                    game.units.apply(&openstar_protocol::wire::AnyMessage::PathInitialization(paths));
                     app.game = Some(game);
                     app.start_ingame_ui();
                 }
@@ -361,8 +374,9 @@ impl App {
             def.loading_screen(),
             def.screen_model_path.as_deref().unwrap_or("-"),
         ));
-        let view_distance = graphics::GraphicsSettings::read(self.lua.cvars()).view_distance;
-        let mut session = play::WorldSession::new(fs, def, position, yaw, offline, view_distance);
+        let graphics = graphics::GraphicsSettings::read(self.lua.cvars());
+        let mut session = play::WorldSession::new(fs, def, position, yaw, offline, graphics.view_distance);
+        session.far_fog_distance = graphics.far_fog_distance;
         session.settings = play::PlaySettings::read(self.lua.cvars());
         session.telegraphs.settings = telegraph::TelegraphSettings::read(self.lua.cvars());
         self.world = Some(session);
@@ -625,6 +639,7 @@ impl App {
                 let settings = graphics::GraphicsSettings::read(self.lua.cvars());
                 if let Some(session) = self.world.as_mut() {
                     session.view_distance = settings.view_distance;
+                    session.far_fog_distance = settings.far_fog_distance;
                 }
                 if let Err(e) = gfx.set_graphics(settings) {
                     log::warn!(target: "cvars", "graphics settings: {e:#}");
@@ -868,12 +883,14 @@ impl App {
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
                 // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` ->
-                // `FUN_140538fd0`), before the player's unit is known: an addon that finds no player as its
-                // document becomes ready waits for `CharacterCreated`. A later 0x00AD keeps the UI.
+                // `FUN_140538fd0`), before the player's unit is known. A later 0x00AD keeps the UI.
+                // **PROVISIONAL**: the documents' ready callbacks are left to the next frame's pump, by which time
+                // the messages that came with the 0x00AD have made the player's unit. Run at once, every addon found
+                // no player: SprintMeter's icon (shown in its form, hidden by a timer its set-up starts from the
+                // player) then stayed on screen, which the real client does not show. When the client's document
+                // job runs against 0x019B was not measured.
                 if self.lua.screen() != Screen::InGame {
                     self.start_ingame_ui();
-                    // With nothing queued, this runs the documents' ready callbacks.
-                    self.lua.fire_unit_events();
                 }
             }
             // In-world traffic: taken by the world session above.

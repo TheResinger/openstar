@@ -415,6 +415,8 @@ pub struct EmitterSim {
     place: Option<Vec3>,
     /// The particles' acceleration in the world as last updated (object `+0x3B0`).
     acceleration: Vec3,
+    /// The target point in the world as last updated (object `+0x3C0`).
+    target: Vec3,
     /// An environment emitter's drift.
     drift: Drift,
     /// Whether its model was stopped: it spawns no more, and its particles live out their lives
@@ -481,6 +483,7 @@ impl EmitterSim {
             trail: None,
             place: None,
             acceleration: Vec3::ZERO,
+            target: Vec3::ZERO,
             drift: Drift::default(),
             stopped: false,
         })
@@ -568,6 +571,8 @@ impl EmitterSim {
             soft_distance: effect.soft_distance,
             near_fade: if e.kind == KIND_ENVIRONMENT { NEAR_FADE_ENVIRONMENT } else { NEAR_FADE },
             blend: effect.blend,
+            lighting: Lighting::of(effect, e, self.target),
+            fogged: effect.fogged,
         })
     }
 
@@ -604,6 +609,7 @@ impl EmitterSim {
         };
 
         self.acceleration = ctx.acceleration;
+        self.target = if environment { place + ctx.target } else { ctx.target };
 
         if environment {
             self.drift.clock_ms += u64::from(frame.dt_ms);
@@ -968,7 +974,7 @@ pub struct Look {
     pub variations: [Variation; VARIATIONS],
     /// `+0x01`: 0 facing the camera, 1 flat in the world's XZ plane, 2 upright.
     pub orientation: u8,
-    /// `+0x804`: 0 spins about the view axis only, otherwise about all three.
+    /// `+0x804`: 0 spins about the view axis only, 1 about Z, X and Y in turn, 2 about Z, Y and X.
     pub rotation_mode: u16,
     /// How the quads lie along the velocities ([`Emitter::velocity_kind`]), 0 for not at all. Such a quad is half its
     /// size wide and [`length`](Self::length) × [`stretch`](Self::stretch) × its size long, times the speed too with
@@ -995,6 +1001,41 @@ pub struct Look {
     pub near_fade: [f32; 2],
     /// `rec+0x1C`: 0 alpha, 1 multiply, 2 additive, 3 2× multiply.
     pub blend: u32,
+    /// `rec+0x14`: the fog goes over them.
+    pub fogged: bool,
+    /// How the scene's light falls on them, `None` for unlit particles (`rec+0x18` = 0).
+    pub lighting: Option<Lighting>,
+}
+
+/// The light on a lit emitter's particles (§9.2 step 7, §9.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lighting {
+    /// `+0x998` = 1: the light is worked out per pixel, by the normal map t4. Otherwise per vertex.
+    pub normal_map: bool,
+    /// The signs the normal map's X and Y are taken with: −1 where the texture is flipped (`+0x980`, `+0x982`).
+    pub flip: [f32; 2],
+    /// The specular colour (`+0x7F0..+0x7F8`) and power (`+0x7E0`): only `rec+0x18` = 2 with a normal map has any.
+    pub specular: Option<[f32; 4]>,
+    /// The share of the colour the light leaves alone, with a normal map (`+0x800`).
+    pub unlit: f32,
+    /// `+0xEC8 & 4`: the point in the world the normals point away from, and how far those of a normal map turn to
+    /// that (`+0x290`).
+    pub spherical: Option<([f32; 3], f32)>,
+}
+
+impl Lighting {
+    /// That of `effect`, whose target point is at `target` in the world.
+    fn of(effect: &Effect, e: &Emitter, target: Vec3) -> Option<Lighting> {
+        let [turn, power, r, g, b, unlit] = e.shader_constants;
+        let normal_map = e.curve_mode == 1;
+        (effect.lighting != 0).then(|| Lighting {
+            normal_map,
+            flip: e.flip.map(|f| if f != 0 { -1.0 } else { 1.0 }),
+            specular: (normal_map && effect.lighting == 2).then_some([r, g, b, power]),
+            unlit,
+            spherical: (e.flags & Emitter::FLAG_SPHERICAL_NORMAL != 0).then_some((target.into(), turn)),
+        })
+    }
 }
 
 /// [`Look::near_fade`] (`0x1403170c8`): gone within a unit of the camera.
@@ -1056,8 +1097,11 @@ impl FxModel {
             .effects
             .iter()
             .flat_map(|fx| {
-                let emitter = fx.emitter.as_ref().filter(|e| is_simulated(e.kind)).map(|e| usize::from(e.texture));
-                emitter.into_iter().chain(fx.ribbon.iter().flat_map(ribbon_textures))
+                let emitter = fx.emitter.as_ref().filter(|e| is_simulated(e.kind));
+                let texture = emitter.map(|e| usize::from(e.texture));
+                let lit_by_map = emitter.filter(|e| fx.lighting != 0 && e.curve_mode == 1);
+                let normal_map = lit_by_map.map(|e| usize::from(e.textures[2]));
+                texture.into_iter().chain(normal_map).chain(fx.ribbon.iter().flat_map(ribbon_textures))
             })
             .collect();
         let textures = model
@@ -1301,15 +1345,19 @@ impl FxModel {
                     FxSim::Emitter(sim) if sim.particles().is_empty() => None,
                     FxSim::Emitter(sim) => {
                         let look = sim.look(effect, at)?;
-                        let texture = effect.emitter.as_ref().and_then(|e| texture(usize::from(e.texture)));
+                        let e = effect.emitter.as_ref()?;
+                        let lit_by_map = look.lighting.is_some_and(|l| l.normal_map);
+                        let normal_map = lit_by_map.then(|| texture(usize::from(e.textures[2]))).flatten();
+                        let texture = texture(usize::from(e.texture));
                         let particles = sim.placed(effect);
-                        Some(FxDraw::Particles(ParticleDraw { look, scale, tint, particles, texture }.into()))
+                        Some(FxDraw::Particles(ParticleDraw { look, scale, tint, particles, texture, normal_map }.into()))
                     }
                     FxSim::Ribbon(sim) => Some(FxDraw::Ribbon(Box::new(RibbonDraw {
                         strip: sim.strip(effect, at, scale)?,
                         blend: effect.blend,
                         tint,
                         soft_distance: if effect.depth_state != 0 { effect.soft_distance } else { 0.0 },
+                        fogged: effect.fogged,
                         textures: ribbon_textures(effect.ribbon.as_ref()?).map(texture),
                     }))),
                 }
@@ -2347,6 +2395,31 @@ mod tests {
         e.flags = 0x580;
         let l = look(&e);
         assert_eq!((l.velocity_kind, l.length, l.length_by_speed), (2, 3.0, true));
+    }
+
+    #[test]
+    fn a_lit_emitter_takes_its_light_from_the_block() {
+        let mut fx = effect(fountain(1, 10, 100));
+        let look = |fx: &Effect| EmitterSim::new(fx, 1).unwrap().look(fx, At { main: 0, layers: &[] }).unwrap().lighting;
+        assert_eq!(look(&fx), None);
+        // A snowflake's: kind 2 with a normal map, half its colour left alone.
+        fx.lighting = 2;
+        let e = fx.emitter.as_mut().unwrap();
+        e.curve_mode = 1;
+        e.flip = [0, 1];
+        e.shader_constants = [1.0, 8.0, 0.1, 0.2, 0.3, 0.5];
+        let l = look(&fx).unwrap();
+        assert!(l.normal_map && l.spherical.is_none());
+        assert_eq!((l.flip, l.specular, l.unlit), ([1.0, -1.0], Some([0.1, 0.2, 0.3, 8.0]), 0.5));
+        // Without the map there is no specular, whatever the block's leftovers say; nor with kind 1.
+        fx.emitter.as_mut().unwrap().curve_mode = 0;
+        assert_eq!(look(&fx).unwrap().specular, None);
+        fx.lighting = 1;
+        let e = fx.emitter.as_mut().unwrap();
+        (e.curve_mode, e.flags) = (1, Emitter::FLAG_SPHERICAL_NORMAL);
+        let l = look(&fx).unwrap();
+        assert!(l.normal_map && l.specular.is_none());
+        assert_eq!(l.spherical, Some(([0.0; 3], 1.0)));
     }
 
     /// Two submeshes in the XZ plane: a triangle of area 1/4 of the whole with two unused vertices, then one of 3/4.
