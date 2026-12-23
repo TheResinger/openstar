@@ -711,7 +711,10 @@ impl LuaHost {
         if let Some(rt) = &self.runtime {
             rt.set_key_mods(self.keys);
             if let Some(world) = world {
-                rt.place_world_windows(world, Placing::All);
+                {
+                    let _t = crate::frame_profile::span("  lua: place windows");
+                    rt.place_world_windows(world, Placing::All);
+                }
             }
             {
                 let _t = crate::frame_profile::span("  lua: update");
@@ -723,7 +726,10 @@ impl LuaHost {
             }
             // The ones the handlers and timers above bound, before their first frame is drawn.
             if let Some(world) = world {
-                rt.place_world_windows(world, Placing::New);
+                {
+                    let _t = crate::frame_profile::span("  lua: place windows");
+                    rt.place_world_windows(world, Placing::New);
+                }
             }
         }
         // The store, whose requests the in-game UI's calls above queued.
@@ -784,7 +790,10 @@ impl LuaHost {
         if floating {
             self.floaters.draw(false, &mut res, screen, &mut self.draw);
         }
-        tree.draw(&mut res, &mut self.draw);
+        {
+            let _t = crate::frame_profile::span("    draw: windows");
+            tree.draw(&mut res, &mut self.draw);
+        }
         if floating {
             self.floaters.draw(true, &mut res, screen, &mut self.draw);
         }

@@ -315,12 +315,19 @@ impl WindowTree {
 
     /// Measure every scrolled text that is showing ([`Self::measure_scrolled_text`]).
     pub(crate) fn measure_shown_text(&mut self, res: &mut UiResources) {
-        for id in self.all_windows() {
-            let scrolled =
-                self.get(id).is_some_and(|w| (w.vscroll_enabled || w.hscroll_enabled) && w.shown && scrolls_text(w));
-            if scrolled && self.is_visible(id) {
-                self.measure_scrolled_text(id, res);
+        // Down from the roots, leaving a hidden window's whole subtree: most of a tree of some 15,000 windows is
+        // hidden, and asking each window in turn whether its ancestors show cost as much as drawing the frame.
+        let mut open = self.roots();
+        let mut scrolled = Vec::new();
+        while let Some(id) = open.pop() {
+            let Some(w) = self.get(id).filter(|w| w.shown) else { continue };
+            if (w.vscroll_enabled || w.hscroll_enabled) && scrolls_text(w) {
+                scrolled.push(id);
             }
+            open.extend_from_slice(w.children());
+        }
+        for id in scrolled {
+            self.measure_scrolled_text(id, res);
         }
     }
 

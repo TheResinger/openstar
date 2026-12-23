@@ -1269,6 +1269,13 @@ impl Units {
     /// Advances the client clock; casts measure their elapsed time against it. Timers that end on the clock
     /// queue their events here (the group ready check, the pending game's ready timer), as do the throttled events
     /// that are due.
+    /// The clock alone, for a message handled between frames: what it starts is timed from now, and what the clock
+    /// has run out waits for the frame's [`set_clock`](Self::set_clock). Running that for each message cost about
+    /// half a millisecond apiece with 300 units, 10 ms and more in a frame when the server sent a burst.
+    pub fn set_time(&self, ms: u32) {
+        self.clock.set(ms);
+    }
+
     pub fn set_clock(&self, ms: u32) {
         self.clock.set(ms);
         self.expire_ready_check();

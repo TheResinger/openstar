@@ -43,7 +43,7 @@ pub struct Model {
     /// Skeleton bones with their animation tracks (empty for static models).
     /// Camera rigs like `Camera_Login.m3` are expressed entirely as animated
     /// bones; see [`Bone`].
-    pub bones: Vec<Bone>,
+    pub bones: std::sync::Arc<Vec<Bone>>,
     /// Animation sequence headers (empty for static models).
     pub animations: Vec<Animation>,
     /// The events on the animations' shared timeline (header slots `0x280` / `0x290`, see [`ModelEvent`]), by time.
@@ -862,7 +862,7 @@ impl Model {
             textures,
             aabb_min,
             aabb_max,
-            bones,
+            bones: std::sync::Arc::new(bones),
             animations,
             cameras,
             attachments,

@@ -80,6 +80,9 @@ pub(super) struct WorldView {
     /// The placement each skinned mesh's billboard bones face from (see
     /// [`WorldView::update`]); `None` after props or models change.
     placements: Option<HashMap<usize, Mat4>>,
+    /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
+    /// a frame does not look each prop's model up by its path.
+    prop_list: Vec<(usize, Mat4)>,
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
@@ -449,6 +452,7 @@ impl Scene {
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
             placements: None,
+            prop_list: Vec::new(),
             sky_id: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
@@ -1304,17 +1308,22 @@ impl WorldView {
             }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
         }
-        for prop in self.props.values() {
-            let Some(&Some(i)) = self.models.get(&prop.path) else { continue };
+        // The list `update` made; before the first update after a change, the props themselves.
+        let listed = self.placements.is_some();
+        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(&prop.path) {
+            Some(&Some(i)) => Some((i, prop.world)),
+            _ => None,
+        });
+        for (i, world) in self.prop_list.iter().copied().filter(|_| listed).chain(looked_up) {
             let pm = &self.meshes[i];
-            let scale = prop.world.x_axis.truncate().length();
-            let center = prop.world.transform_point3(pm.center);
+            let scale = world.x_axis.truncate().length();
+            let center = world.transform_point3(pm.center);
             let radius = pm.radius * scale;
             if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
                 continue;
             }
             seen[i] = true;
-            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
+            items.push((&pm.mesh, world, vk::CullModeFlags::NONE, None));
         }
         let ground = ground_start..items.len();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
@@ -1433,12 +1442,14 @@ impl WorldView {
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
-        let (props, models) = (&self.props, &self.models);
+        let (props, models, prop_list) = (&self.props, &self.models, &mut self.prop_list);
         let placement = self.placements.get_or_insert_with(|| {
             let mut placement = HashMap::new();
+            prop_list.clear();
             for prop in props.values() {
                 if let Some(&Some(i)) = models.get(&prop.path) {
                     placement.entry(i).or_insert(prop.world);
+                    prop_list.push((i, prop.world));
                 }
             }
             placement
@@ -1499,7 +1510,27 @@ impl WorldView {
         // posed: posing every unit the server told of cost about 20 ms a frame in a starting zone.
         let far = self.view_distance;
         let frustum = Frustum::new(view_projection(&self.camera, self.aspect.get(), WORLD_NEAR, far));
+        // The units by the animator that plays them (a figure's or a creature model's): a unit swaps its own state
+        // into that animator to be posed, so the units of one animator are posed in turn, and the animators'
+        // groups side by side on several threads when many units are in view.
+        let mut groups: Vec<PoseGroup> = Vec::new();
+        let mut group_of: HashMap<&str, Option<usize>> = HashMap::new();
+        for (key, c) in &mut self.characters {
+            // A figure with no animator poses nothing, whatever creature model has its key.
+            let index = c.animator.as_mut().map(|anim| {
+                groups.push(PoseGroup { anim, figure: Some(c.attachments.as_slice()), jobs: Vec::new(), in_view: 0 });
+                groups.len() - 1
+            });
+            group_of.insert(key.as_str(), index);
+        }
+        for (key, anim) in &mut self.creatures {
+            group_of.entry(key.as_str()).or_insert_with(|| {
+                groups.push(PoseGroup { anim, figure: None, jobs: Vec::new(), in_view: 0 });
+                Some(groups.len() - 1)
+            });
+        }
         for (&unit, pose) in &mut self.poses {
+            let Some(&Some(group)) = group_of.get(pose.key.as_str()) else { continue };
             let scale = pose.world.x_axis.truncate().length();
             let (centre, radius) = match self.models.get(&pose.key) {
                 Some(&Some(i)) => (pose.world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
@@ -1507,55 +1538,71 @@ impl WorldView {
             };
             let radius = radius * POSE_MARGIN;
             let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius);
-            let (anim, attachments) = match self.characters.get_mut(&pose.key) {
-                Some(c) => (c.animator.as_mut(), c.attachments.as_slice()),
-                None => {
-                    let held = pose.held.as_ref().and_then(|k| self.held.get(k));
-                    (self.creatures.get_mut(&pose.key), held.map_or(&[][..], |h| h.attachments.as_slice()))
-                }
-            };
-            let Some(anim) = anim else { continue };
-            anim.swap_state(&mut pose.state);
-            let dead = !pose.death.is_empty();
-            match pose.one_shot.take() {
-                // A unit first drawn dead lies there; one that dies plays it.
-                _ if dead => {
-                    if let (true, Some(bones)) = (pose.was_dead != Some(true), &self.bones) {
-                        anim.die(&pose.death, elapsed_ms as u32 as u16, elapsed_ms, pose.was_dead.is_none(), bones);
-                        pose.was_dead = Some(true);
-                    }
-                }
-                Some((one_shot, true)) => {
-                    anim.interject(&one_shot, &pose.sequences, elapsed_ms);
-                }
-                one_shot => {
-                    let lead_in = one_shot.and_then(|(ids, _)| ids.into_iter().find(|&id| anim.sequence(id).is_some()));
-                    anim.play(&pose.sequences, elapsed_ms, &self.transitions, lead_in, pose.blend_ms);
-                }
-            }
-            if !dead {
-                pose.was_dead = Some(false);
-            }
-            anim.advance_hearing(from_ms, elapsed_ms, |event| self.events.push((unit, event)));
             // The first pose is always made: the unit's attachment points are read from it.
-            if !in_view && !pose.skin.is_empty() {
-                anim.swap_state(&mut pose.state);
-                continue;
+            let posed = in_view || pose.skin.is_empty();
+            groups[group].in_view += usize::from(posed);
+            groups[group].jobs.push(PoseJob { unit, pose, posed });
+        }
+        groups.retain(|g| !g.jobs.is_empty());
+        let ctx = PoseContext {
+            elapsed_ms,
+            from_ms,
+            slot,
+            eye,
+            up,
+            transitions: &self.transitions,
+            bones: self.bones.as_ref(),
+            held: &self.held,
+        };
+        let posed: usize = groups.iter().map(|g| g.in_view).sum();
+        // `OPENSTAR_POSE_THREADS=<n>` fixes the count whatever the number of units, to compare.
+        static FORCED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        let forced = *FORCED.get_or_init(|| std::env::var("OPENSTAR_POSE_THREADS").ok().and_then(|v| v.parse().ok()));
+        let threads = match (forced, posed) {
+            (Some(n), _) => n.clamp(1, 64),
+            (None, n) if n < POSE_THREADS_FROM => 1,
+            _ => std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, POSE_THREADS_MAX),
+        };
+        if crate::frame_profile::enabled() && (elapsed_ms as u64 / 5000) != (from_ms as u64 / 5000) {
+            log::info!(target: "perf", "scene update: {posed} units posed on {threads} thread(s)");
+        }
+        if threads == 1 {
+            for g in &mut groups {
+                g.run(&ctx, &mut self.events);
             }
-            let mut body_skin = anim.pose(elapsed_ms);
-            anim.swap_state(&mut pose.state);
-            if anim.full_matrices {
-                billboard_bones(&mut body_skin, &anim.bones, pose.world, eye, up);
+        } else {
+            // The largest groups first, each to the thread with the least to pose so far.
+            groups.sort_by_key(|g| std::cmp::Reverse(g.in_view));
+            let mut shares: Vec<(usize, Vec<PoseGroup>)> = (0..threads).map(|_| (0, Vec::new())).collect();
+            for g in groups {
+                let least = shares.iter_mut().min_by_key(|(n, _)| *n).expect("at least one thread");
+                least.0 += g.in_view.max(1);
+                least.1.push(g);
             }
-            if let Some(body) = &mut pose.body {
-                write_skin_buffer(&mut body.buffer, slot, body.stride, &body_skin);
-            }
-            for (att, piece) in attachments.iter().zip(&mut pose.pieces) {
-                if let Some(piece) = piece {
-                    write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
+            let ctx = &ctx;
+            let heard: Vec<Vec<(u32, u32)>> = std::thread::scope(|scope| {
+                let mut shares = shares.into_iter().map(|(_, share)| share);
+                let own = shares.next().unwrap_or_default();
+                let others: Vec<_> = shares
+                    .map(|mut share| {
+                        scope.spawn(move || {
+                            let mut events = Vec::new();
+                            for g in &mut share {
+                                g.run(ctx, &mut events);
+                            }
+                            events
+                        })
+                    })
+                    .collect();
+                let mut events = Vec::new();
+                for mut g in own {
+                    g.run(ctx, &mut events);
                 }
-            }
-            pose.skin = body_skin;
+                let mut heard = vec![events];
+                heard.extend(others.into_iter().map(|t| t.join().expect("a pose thread panicked")));
+                heard
+            });
+            self.events.extend(heard.into_iter().flatten());
         }
         drop(span);
         let span = crate::frame_profile::span("    update: effects");
@@ -1574,6 +1621,96 @@ impl WorldView {
 
     pub(super) fn post_process(&self) -> PostProcess {
         self.light.post
+    }
+}
+
+/// From how many units to pose in a frame the work is shared between threads, and between how many at most. Below
+/// that the threads cost more to start than they save.
+const POSE_THREADS_FROM: usize = 48;
+const POSE_THREADS_MAX: usize = 6;
+
+/// What posing a unit reads besides its own state.
+struct PoseContext<'a> {
+    elapsed_ms: f32,
+    from_ms: f32,
+    slot: usize,
+    eye: Vec3,
+    up: Vec3,
+    transitions: &'a HashMap<(u16, u16), u16>,
+    bones: Option<&'a BonePriorities>,
+    held: &'a HashMap<String, HeldSet>,
+}
+
+/// A unit to animate, and whether to pose it too (it is in view, or has never been posed).
+struct PoseJob<'a> {
+    unit: u32,
+    pose: &'a mut UnitPose,
+    posed: bool,
+}
+
+/// The units one animator plays: a figure's, with the figure's pieces, or a creature model's, whose units each
+/// name the items they hold.
+struct PoseGroup<'a> {
+    anim: &'a mut Animator,
+    figure: Option<&'a [Attachment]>,
+    jobs: Vec<PoseJob<'a>>,
+    in_view: usize,
+}
+
+impl PoseGroup<'_> {
+    /// Each unit's own pose: its play state swapped into the animator for the play, advance and pose. A one-shot
+    /// plays first (its transition row, if any, before it), or again over the loop for a replay. `events` gets
+    /// the (unit, model event)s its sequences came to.
+    fn run(&mut self, ctx: &PoseContext, events: &mut Vec<(u32, u32)>) {
+        let (elapsed_ms, slot) = (ctx.elapsed_ms, ctx.slot);
+        let anim = &mut *self.anim;
+        for PoseJob { unit, pose, posed } in &mut self.jobs {
+            let unit = *unit;
+            let attachments = self.figure.unwrap_or_else(|| {
+                let held = pose.held.as_ref().and_then(|k| ctx.held.get(k));
+                held.map_or(&[][..], |h| h.attachments.as_slice())
+            });
+            anim.swap_state(&mut pose.state);
+            let dead = !pose.death.is_empty();
+            match pose.one_shot.take() {
+                // A unit first drawn dead lies there; one that dies plays it.
+                _ if dead => {
+                    if let (true, Some(bones)) = (pose.was_dead != Some(true), ctx.bones) {
+                        anim.die(&pose.death, elapsed_ms as u32 as u16, elapsed_ms, pose.was_dead.is_none(), bones);
+                        pose.was_dead = Some(true);
+                    }
+                }
+                Some((one_shot, true)) => {
+                    anim.interject(&one_shot, &pose.sequences, elapsed_ms);
+                }
+                one_shot => {
+                    let lead_in = one_shot.and_then(|(ids, _)| ids.into_iter().find(|&id| anim.sequence(id).is_some()));
+                    anim.play(&pose.sequences, elapsed_ms, ctx.transitions, lead_in, pose.blend_ms);
+                }
+            }
+            if !dead {
+                pose.was_dead = Some(false);
+            }
+            anim.advance_hearing(ctx.from_ms, elapsed_ms, |event| events.push((unit, event)));
+            if !*posed {
+                anim.swap_state(&mut pose.state);
+                continue;
+            }
+            let mut body_skin = anim.pose(elapsed_ms);
+            anim.swap_state(&mut pose.state);
+            if anim.full_matrices {
+                billboard_bones(&mut body_skin, &anim.bones, pose.world, ctx.eye, ctx.up);
+            }
+            if let Some(body) = &mut pose.body {
+                write_skin_buffer(&mut body.buffer, slot, body.stride, &body_skin);
+            }
+            for (att, piece) in attachments.iter().zip(&mut pose.pieces) {
+                if let Some(piece) = piece {
+                    write_skin_buffer(&mut piece.buffer, slot, piece.stride, &att.pose(&body_skin));
+                }
+            }
+            pose.skin = body_skin;
+        }
     }
 }
 
