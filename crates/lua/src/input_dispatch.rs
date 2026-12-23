@@ -50,6 +50,17 @@ pub struct ActionEvent {
     pub down: bool,
     /// The event type of the binding that dispatched it.
     pub event: EventType,
+    /// A `Raw` binding's press that came within `input.doubleClickTime` of the last.
+    pub double: bool,
+}
+
+impl ActionEvent {
+    /// Whether the listeners are told of a double press held (type 4 at `info + 0xc`). A `Raw` binding, as the move
+    /// keys have, is not told as one: its press is reported as 4 within `input.doubleClickTime` of the last and as 2
+    /// otherwise (`FUN_1407ab780`, `FUN_1407ab070`).
+    pub fn double_hold(&self) -> bool {
+        self.down && (self.event == EventType::DoubleHold || (self.event == EventType::Raw && self.double))
+    }
 }
 
 /// One binding in a key's list.
@@ -260,7 +271,7 @@ impl KeyBindings {
                     s.records.entry((device, code, mods)).or_default().kind = Some(event);
                 }
                 s.down.insert(action);
-                out.push(ActionEvent { action, down: true, event });
+                out.push(ActionEvent { action, down: true, event, double: double && event == EventType::Raw });
             }
         }
         out
@@ -295,7 +306,7 @@ impl KeyBindings {
                 if can_hold {
                     s.down.insert(action);
                 }
-                out.push(ActionEvent { action, down: true, event: EventType::Raw });
+                out.push(ActionEvent { action, down: true, event: EventType::Raw, double });
             }
             let mut kinds = Vec::new();
             if double {
@@ -320,7 +331,7 @@ impl KeyBindings {
                 }
                 let click = matches!(event, EventType::Click | EventType::DoubleClick);
                 if s.mouse_look.active || click || !can_hold {
-                    out.push(ActionEvent { action, down: true, event });
+                    out.push(ActionEvent { action, down: true, event, double: false });
                 }
             }
         }
@@ -349,12 +360,12 @@ impl KeyBindings {
             if let Some((action, event)) = typed {
                 let heard = !matches!(event, EventType::Click | EventType::DoubleClick) || still;
                 if s.down.remove(&action) && heard {
-                    out.push(ActionEvent { action, down: false, event });
+                    out.push(ActionEvent { action, down: false, event, double: false });
                 }
             }
             let raw = self.find_mouse(&s, button, press.mods, EventType::Raw, press.context, group);
             if let Some(action) = raw.filter(|a| s.down.remove(a)) {
-                out.push(ActionEvent { action, down: false, event: EventType::Raw });
+                out.push(ActionEvent { action, down: false, event: EventType::Raw, double: false });
             }
         }
         out
@@ -399,7 +410,7 @@ impl KeyBindings {
             for (action, event) in typed.into_iter().chain(raw) {
                 let up = !matches!(event, EventType::Click | EventType::DoubleClick);
                 if s.down.remove(&action) && up {
-                    out.push(ActionEvent { action, down: false, event });
+                    out.push(ActionEvent { action, down: false, event, double: false });
                 }
             }
         }

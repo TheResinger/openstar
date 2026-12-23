@@ -95,6 +95,20 @@ fn rolling_and_passing_send_the_choice_for_an_open_roll() {
     assert_eq!(units.drain_requests(), [choice(0), choice(1), choice(2)]);
 }
 
+#[test]
+fn a_looter_out_of_sight_is_listed_by_name() {
+    use openstar_lua::openstar_wire::{CharacterNameReply, ChatCharacterIdentity, ItemCharacterIdentity};
+    let (rt, units) = runtime();
+    let looter = |character_id| ItemCharacterIdentity { realm_id: 3, character_id };
+    let items = vec![LootItem { eligible: vec![looter(98), looter(99)], ..drop(20, 0, SWORD, false) }];
+    units.apply(&AnyMessage::LootList(LootList { owner_unit_id: 50, items, ..LootList::default() }));
+    let name = "Afar".encode_utf16().collect();
+    let character = ChatCharacterIdentity { realm_id: 3, character_id: 99 };
+    units.apply(&AnyMessage::CharacterNameReply(CharacterNameReply { character, name, ..Default::default() }));
+    let names = rt.eval("t", "return table.concat(GameLib.GetMasterLoot()[1].tLootersOutOfRange, ',')").unwrap();
+    assert_eq!(format!("{names:?}"), r#"MultiValue([String("Afar")])"#);
+}
+
 fn master_loot(rt: &LuaRuntime) -> String {
     let v = rt
         .eval(

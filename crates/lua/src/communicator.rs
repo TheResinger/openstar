@@ -344,6 +344,11 @@ impl Units {
         self.communicator.borrow_mut().world = world;
     }
 
+    /// The `World.tbl` row the player is in (`world + 0x48`, vtable `+8`), 0 for none.
+    pub(crate) fn current_world(&self) -> u32 {
+        self.communicator.borrow().world
+    }
+
     /// `FUN_14043c620`: clears both lists, the mission map and the delayed calls.
     pub fn communicator_reset(&self) {
         let mut c = self.communicator.borrow_mut();

@@ -260,6 +260,20 @@ impl MapZones {
         self.rows().filter(move |z| z.continent == continent).map(|z| z.id)
     }
 
+    /// `FUN_140449420`: the zone of `continent` under `hex`: the first without a parent whose bounds hold the hex and
+    /// whose `MapZoneHex` row there has not flag 0x1, else the last whose bounds alone hold it.
+    pub(crate) fn zone_under(&self, continent: u32, hex: (i32, i32)) -> Option<u32> {
+        let under = self.rows().filter(|z| z.continent == continent && z.parent == 0 && z.holds(hex));
+        let mut last = None;
+        for z in under {
+            last = Some(z.id);
+            if z.hex_flags(hex) & 1 == 0 {
+                break;
+            }
+        }
+        last
+    }
+
     fn rows(&self) -> impl Iterator<Item = &MapZoneRow> {
         self.zones.iter().map(|z| &**z)
     }
@@ -509,17 +523,6 @@ impl Units {
             row = self.world_zones.get(&r.parent);
         }
         false
-    }
-
-    /// The zone at the top of `zone`'s `WorldZone.tbl` parent chain.
-    pub(crate) fn top_zone(&self, mut zone: u32) -> u32 {
-        for _ in 0..MAX_ZONE_DEPTH {
-            match self.world_zones.get(&zone) {
-                Some(r) if r.parent != 0 => zone = r.parent,
-                _ => break,
-            }
-        }
-        zone
     }
 
     /// The map zone the player is in (`GetCurrentZoneMap`'s search) in `world`, with an optional hint.

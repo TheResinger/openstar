@@ -31,7 +31,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 ## Behaviour
 
 - Sent only while the active interaction type is `0x31` (`Vendor`), the vendor unit exists, an item occupies `item_location`, and the NPC is a plain vendor (`Creature2` `+0x74`, `+0x148`, `+0x78` all `0`); if the NPC has a `ResourceConversionGroup.tbl` ID (`+0x70 != 0`), `FUN_1403c2630` forks to [0x00D7 ConvertResource](0x00D7-ConvertResource.md) instead `[code][table]`.
-- Local refusals (`FUN_1403d3a60`: `0x3C` CC, `2` player dead, `0x17` vendor dead, `0x3D`, `0x18`, `0x11` out of range) fire `GenericError` locally without sending `[code]`.
+- Local refusals (`FUN_1403d3a60`, and `FUN_1403d6a10` for the item) fire `GenericError` locally without sending; the codes in order are in [bag-window.md](../rules/bag-window.md) §12 `[code]`.
 - Expected server replies: [0x0148 ItemRemove](0x0148-ItemRemove.md) / stack update, currency update, and [0x00BA BuybackItemAdded](0x00BA-BuybackItemAdded.md) `[code][lua]`.
 
 ## Evidence

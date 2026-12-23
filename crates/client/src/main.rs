@@ -24,6 +24,7 @@ mod headless;
 mod highlight;
 mod ingame_ui;
 mod loader;
+mod loot;
 mod lua_host;
 mod natives_todo;
 mod options_ui;
@@ -812,10 +813,6 @@ impl App {
                     self.lua.fire("NetworkStatus", network_status_text(&s));
                 }
                 self.login.push_log(format!("status: {s:?}"));
-                // FUN_140538fd0 loads the in-game addons once the player is in the world.
-                if s == Status::InWorld && self.lua.screen() != Screen::InGame {
-                    self.start_ingame_ui();
-                }
                 // A login tried again takes a new store: have one ready.
                 if matches!(s, Status::Failed(_)) {
                     self.tables_load.prepare();
@@ -870,6 +867,14 @@ impl App {
                 }
                 self.start_world(cw.world_id, cw.position, cw.yaw, false);
                 self.login.world = Some(cw);
+                // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` ->
+                // `FUN_140538fd0`), before the player's unit is known: an addon that finds no player as its
+                // document becomes ready waits for `CharacterCreated`. A later 0x00AD keeps the UI.
+                if self.lua.screen() != Screen::InGame {
+                    self.start_ingame_ui();
+                    // With nothing queued, this runs the documents' ready callbacks.
+                    self.lua.fire_unit_events();
+                }
             }
             // In-world traffic: taken by the world session above.
             NetEvent::PlayerUnit(_)
@@ -1589,6 +1594,8 @@ fn world_action(
 ) {
     let input = game.units.key_bindings();
     session.input_action(&ev, input);
+    let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars()).queue_max_ms;
+    session.dash_action(&ev, &game.units, queue_max_ms);
     input.set_mouse_look(session.mouse_captured());
     if let Some(action) = openstar_lua::targeting::target_action(ev.action, ev.down) {
         let targeting = openstar_lua::targeting::TargetingSettings::read(lua.cvars());
@@ -1667,6 +1674,8 @@ fn target_action(
         ClickOutcome::Done => {}
         ClickOutcome::GameCommand(command) => units.run_game_command(command),
         // The key goes down and up; a click interacts as a press.
+        // Not heard during a dash (`FUN_1404d9450`).
+        ClickOutcome::Interact if session.dashing() => {}
         ClickOutcome::Interact => units.interact(down || action != TargetAction::Interact),
     }
 }

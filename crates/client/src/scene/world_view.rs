@@ -86,6 +86,11 @@ pub(super) struct WorldView {
     sky_id: Option<u32>,
     sky: Vec<Mesh>,
     sky_animators: Vec<Option<PropAnimator>>,
+    /// The sky shown, each of `sky`'s meshes' model in it (`None` for the dome), and the time of day it was last
+    /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
+    sky_data: Option<Sky>,
+    sky_models: Vec<Option<usize>>,
+    sky_time: u32,
     light: ModelLighting,
     lighting: Mutex<SceneLighting>,
     camera: CameraPose,
@@ -225,6 +230,9 @@ pub struct UnitDraw {
     pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
+    /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
+    /// culled; `None` for any other.
+    pub outline: Option<[f32; 3]>,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
@@ -466,6 +474,9 @@ impl Scene {
             sky_id: None,
             sky: Vec::new(),
             sky_animators: Vec::new(),
+            sky_data: None,
+            sky_models: Vec::new(),
+            sky_time: crate::backdrop::SCENE_TIME_OF_DAY,
             light: ModelLighting {
                 sh: [[0.3; 3]; SH_COEFFICIENTS],
                 dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
@@ -890,6 +901,15 @@ impl Scene {
                     }
                     continue;
                 }
+                ActionCommand::Cut { cast } => {
+                    for pose in w.poses.values_mut() {
+                        pose.state.actions.cut(*cast, now_ms);
+                    }
+                    if let Some(anim) = character.as_mut().and_then(|c| c.animator.as_mut()) {
+                        anim.actions.cut(*cast, now_ms);
+                    }
+                    continue;
+                }
                 ActionCommand::Play(play) => play,
             };
             let event_ms = play.event.as_ref().and_then(|e| event_ms(w, character.as_ref(), e, play.seed, player));
@@ -987,7 +1007,9 @@ impl Scene {
         };
         let Some(pool) = self.world_pool(sets_needed(model)) else { return };
         let shared = self.shared_sets();
-        let animator = if is_skinned(model) { PropAnimator::new(model) } else { None };
+        // A creature bound to its root alone, as the drops on the ground are, moves with it and has its points.
+        let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
+        let animator = if is_skinned(model) || creature && !model.bones.is_empty() { PropAnimator::new(model) } else { None };
         let pose = animator.as_ref().map(|a| a.pose(0.0));
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
@@ -1002,7 +1024,6 @@ impl Scene {
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
                 w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
                 // A creature's units each play their own sequences, posed as its shared idle is.
-                let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
                 if w.meshes.last().is_some_and(|m| creature && m.animator.is_some() && m.mesh.skin_buffer.is_some()) {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
@@ -1234,25 +1255,31 @@ impl Scene {
                 pose, None, LayeredMaterials::All, None,
             )
         };
-        let loaded = load_sky_meshes(&|p| sky.read(p), &path, &upload);
+        let time = self.world.as_ref().map_or(crate::backdrop::SCENE_TIME_OF_DAY, |w| w.sky_time);
+        let loaded = load_sky_meshes(&|p| sky.read(p), &path, time, &upload);
         let dome = build_dome_mesh(device, allocator, &shared);
         let Some(w) = &mut self.world else { return };
         w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         w.sky_animators.clear();
+        w.sky_models.clear();
+        w.sky_data = None;
         w.sky_id = Some(sky_id);
         match loaded {
-            Ok((meshes, light)) => {
+            Ok((meshes, light, data)) => {
                 match dome {
                     Ok(dome) => {
                         w.sky.push(dome);
                         w.sky_animators.push(None);
+                        w.sky_models.push(None);
                     }
                     Err(e) => log::warn!("world sky dome: {e}"),
                 }
-                for (mesh, animator) in meshes {
+                for (mesh, animator, model) in meshes {
                     w.sky.push(mesh);
                     w.sky_animators.push(animator);
+                    w.sky_models.push(Some(model));
                 }
+                w.sky_data = Some(data);
                 w.light = light;
                 log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
             }
@@ -1261,6 +1288,24 @@ impl Scene {
                     d.destroy(device, allocator);
                 }
                 log::warn!("world: sky {path}: {e}");
+            }
+        }
+    }
+
+    /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
+    /// each frame (`FUN_1403e85d0`: the clock of 0x0845 truncated, to the scene's vtable `+0x70`). The sky's light
+    /// and each sky model's place and tint are sampled again when it changes.
+    pub fn world_set_time_of_day(&mut self, seconds: u32) {
+        let Some(w) = &mut self.world else { return };
+        if w.sky_time == seconds {
+            return;
+        }
+        w.sky_time = seconds;
+        let Some(sky) = &w.sky_data else { return };
+        w.light = sky.model_lighting(seconds);
+        for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
+            if let Some(model) = model.and_then(|m| sky.models.get(m)) {
+                (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
             }
         }
     }
@@ -1344,9 +1389,10 @@ impl WorldView {
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far));
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         // The items with a colour added to them, by index.
-        let mut added: Vec<(usize, Vec3)> = Vec::new();
-        let tint = |added: &mut Vec<(usize, Vec3)>, items: std::ops::Range<usize>, colour: Vec3| {
-            if colour != Vec3::ZERO {
+        let mut added: Vec<(usize, Vec4)> = Vec::new();
+        let tint = |added: &mut Vec<(usize, Vec4)>, items: std::ops::Range<usize>, colour: Vec3, outline| {
+            let colour = colour.extend(super::packed_outline(outline));
+            if colour != Vec4::ZERO {
                 added.extend(items.map(|i| (i, colour)));
             }
         };
@@ -1361,7 +1407,7 @@ impl WorldView {
                 items.push((&att.mesh, at, cull, None));
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
-            tint(&mut added, 0..items.len(), self.player_added);
+            tint(&mut added, 0..items.len(), self.player_added, None);
             if marked.1.is_some_and(is_marked) {
                 outlined.extend(0..items.len());
             }
@@ -1409,7 +1455,8 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
-            items.push((&pm.mesh, u.world, vk::CullModeFlags::NONE, skin));
+            let cull = if u.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+            items.push((&pm.mesh, u.world, cull, skin));
             // The items it holds, culled with it, from its own pose only.
             let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
             if let Some((pose, held)) = held {
@@ -1421,7 +1468,7 @@ impl WorldView {
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }
-            tint(&mut added, first..items.len(), u.added);
+            tint(&mut added, first..items.len(), u.added, u.outline);
         }
         // The humanoid units' figures, drawn like the player's.
         for u in &self.units {
@@ -1443,7 +1490,7 @@ impl WorldView {
                 let skin = pose.and_then(|p| p.pieces.get(i)?.as_ref()).map(SkinCopy::binding);
                 items.push((&att.mesh, world, cull, skin));
             }
-            tint(&mut added, first..items.len(), u.added);
+            tint(&mut added, first..items.len(), u.added, u.outline);
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }

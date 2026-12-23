@@ -9,7 +9,7 @@ use std::rc::Rc;
 use openstar_lua::content_finder::{
     ContentFinderData, MatchWorldRow, MatchingGameMapRow, MatchingGameTypeRow, VeteranTierRow,
 };
-use openstar_lua::matching::{behavior_flags, option_mask, QUEUE_ROLE_ERROR};
+use openstar_lua::matching::{behavior_flags, option_mask};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AnyMessage, CharacterIdentity, GroupInfo, GroupJoined, GroupMember, GroupMemberInfo, MatchJoined, QueueForMatch,
@@ -59,7 +59,7 @@ fn data() -> ContentFinderData {
 }
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
-    let texts: HashMap<u32, String> = [(QUEUE_ROLE_ERROR.1, "Pick a role.".to_string())].into_iter().collect();
+    let texts: HashMap<u32, String> = [(0x4b204, "Pick a role.".to_string())].into_iter().collect();
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_ui_texts(texts).with_content_finder(data()));
     units.insert(PLAYER, UnitState { level: 20, class_id: 1, character: Some((1, 1)), ..UnitState::default() });
     units.set_player(Some(PLAYER));

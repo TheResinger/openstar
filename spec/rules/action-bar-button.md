@@ -213,8 +213,8 @@ The constructor's other art: `sprAS_Prompt_Resource` (`+0x738`), `sprAS_ChannelC
 `sprAS_OffCooldownFlash` (`+0x858`).
 
 Openstar draws both kinds on the ActionBarButton (`render.rs`, `draw_shortcut_cooldown`; `combat_state.rs`,
-`shown_cooldown`). On an item slot it writes the time but not the global cooldown's sheet, and neither the channel
-art nor the flashes are drawn.
+`shown_cooldown`). A bag's item has both kinds too, the
+global one with `sprAS_GCD_Fill` (`bag-window.md` §3). Neither the channel art nor the flashes are drawn.
 
 ## 5. The mouse `[code]`
 

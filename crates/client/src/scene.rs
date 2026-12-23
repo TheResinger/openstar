@@ -27,7 +27,7 @@ use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
-use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::BonePriorities};
+use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
@@ -111,7 +111,7 @@ struct MaterialUniform {
     /// x: the layer-combine family (`m3::Material::combine_family`); y: the
     /// layers whose channels read their textures, one bit per layer
     /// (`m3::Material::layer_reads_textures`); zw: the lighting-material ids
-    /// (`m3::Material::light_ids`) of a deferred-lit material, else −1.
+    /// (`m3::Material::light_ids`) of a deferred-lit material, else −1 and the second id.
     combine: [f32; 4],
     /// Per-layer animated texture transform, two rows per layer applied
     /// after the UV-mode scale: `u' = r0.x·u + r0.y·v + r0.w`, `v'` from r1
@@ -269,10 +269,10 @@ impl MaterialUniform {
         // whatever their blend. Verified with Frida on the char-select room
         // (2026-12-11): its blend-2 backdrop (flags 0x2) draws in the forward
         // pass with SRC_ALPHA/INV_SRC_ALPHA, not into the G-buffer. zw carry
-        // the two lighting ids, or −1 for forward lighting.
+        // the two lighting ids, or −1 and the second for forward lighting.
         let [a, b] = material.light_ids.map(f32::from);
         let deferred = material.blend <= 2 && material.flags & 0x2 == 0;
-        let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, -1.0) };
+        let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, b) };
         u.combine = [material.combine_family() as f32, bits as f32, id_a, id_b];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
@@ -682,7 +682,7 @@ impl SceneLighting {
     /// (host-mapped; that frame's fence must have been waited on). `added`
     /// gives the items (by index, ascending) that have a colour added to them
     /// ([`crate::highlight`]). Returns the dynamic offset to bind set 3 at.
-    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec3)], slot: usize) -> u32 {
+    fn write(&mut self, light: &ModelLighting, worlds: &[Mat4], added: &[(usize, Vec4)], slot: usize) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
@@ -702,8 +702,8 @@ impl SceneLighting {
         let mut added = added.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
-            let colour = added.next_if(|&(item, _)| item == i).map_or(Vec3::ZERO, |(_, c)| c);
-            data.extend_from_slice(&[colour.x, colour.y, colour.z, 0.0]);
+            let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
+            data.extend_from_slice(&colour.to_array());
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -714,6 +714,12 @@ impl SceneLighting {
         dst[..n].copy_from_slice(&bytes[..n]);
         offset
     }
+}
+
+/// A model's outline colour as `scene.wgsl` `Item`'s `added.w` carries it: one more than its 24 bits, 0 for none.
+fn packed_outline(colour: Option<[f32; 3]>) -> f32 {
+    let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+    colour.map_or(0.0, |[r, g, b]| (1 + (byte(r) << 16 | byte(g) << 8 | byte(b))) as f32)
 }
 
 /// A GPU image plus its view and allocation.
@@ -1612,9 +1618,10 @@ impl Scene {
                 Some(path) => match load_sky_meshes(
                     &|p| Ok(std::borrow::Cow::Owned(fs.read(p)?)),
                     &path,
+                    backdrop::SCENE_TIME_OF_DAY,
                     &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All),
                 ) {
-                    Ok((meshes, light)) => {
+                    Ok((meshes, light, _)) => {
                         // The dome goes first: everything else draws over it.
                         match build_dome_mesh(device, allocator, &shared) {
                             Ok(dome) => {
@@ -1623,7 +1630,7 @@ impl Scene {
                             }
                             Err(e) => log::warn!("{b:?} sky dome: {e}"),
                         }
-                        for (mesh, animator) in meshes {
+                        for (mesh, animator, _) in meshes {
                             skies[i].push(mesh);
                             sky_animators[i].push(animator);
                         }
@@ -3224,21 +3231,23 @@ type SkyUpload<'a> = dyn Fn(&Model, Mat4, Vec4, bool, Option<&[Mat4]>) -> Result
 
 /// A loaded sky's meshes, each with its animator when skinned, and the SH it
 /// lights models with.
-type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>)>, ModelLighting);
+type SkyMeshes = (Vec<(Mesh, Option<PropAnimator>, usize)>, ModelLighting, Sky);
 
 /// Load a sky: parse the `.sky` at `path`, then upload each model it names with
 /// `upload(model, rotation, tint, billboard, pose)`. Individual models that fail
 /// to load are skipped. Skinned sky models come back with the animator that
-/// loops their sequence. Also returns the SH the sky lights models with at the
-/// scene's time of day.
+/// loops their sequence and the index of their model in the sky. Also returns the
+/// SH the sky lights models with at `time` (seconds from midnight) and the sky
+/// itself, for a world whose clock runs ([`sky_placement`]).
 fn load_sky_meshes<'a>(
     read: &dyn Fn(&str) -> Result<std::borrow::Cow<'a, [u8]>>,
     path: &str,
+    time: u32,
     upload: &SkyUpload,
 ) -> Result<SkyMeshes> {
     let bytes = read(path)?;
     let sky = Sky::parse(&bytes)?;
-    let light = sky.model_lighting(backdrop::SCENE_TIME_OF_DAY);
+    let light = sky.model_lighting(time);
 
     // OPENSTAR_HIDE_SKY=<substr>,... drops sky models whose path contains any
     // of the substrings (case-insensitive), for isolating one layer.
@@ -3246,7 +3255,7 @@ fn load_sky_meshes<'a>(
         .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
     let mut meshes = Vec::new();
-    for sm in &sky.models {
+    for (index, sm) in sky.models.iter().enumerate() {
         let qualified = qualify_path(&sm.path);
         let lower = qualified.to_ascii_lowercase();
         if hidden.iter().any(|h| lower.contains(h.as_str())) {
@@ -3298,18 +3307,7 @@ fn load_sky_meshes<'a>(
             }
         }
 
-        // Per-model placement: each sky model carries a time-of-day track of a
-        // direction (where it sits on the sky dome) and a tint, sampled at the
-        // scripts' SetMapTimeOfDay (06:00). The direction is a rotation-only
-        // transform (no translation). An
-        // untracked model stays at identity with a white tint.
-        let (rotation, tint) = match sm.sample(backdrop::SCENE_TIME_OF_DAY) {
-            Some(v) => (
-                sky_model_rotation(v.elevation, v.azimuth),
-                Vec4::from_array(v.tint),
-            ),
-            None => (Mat4::IDENTITY, Vec4::ONE),
-        };
+        let (rotation, tint) = sky_placement(sm, time);
 
         // Guard against a genuinely degenerate shell: a non-billboard backdrop
         // is drawn camera-centred (rotation only), so a vertex *at* the origin
@@ -3349,11 +3347,21 @@ fn load_sky_meshes<'a>(
 
         let pose = animator.as_ref().map(|a| a.pose(0.0));
         match upload(&model, rotation, tint, billboard, pose.as_deref()) {
-            Ok(mesh) => meshes.push((mesh, animator)),
+            Ok(mesh) => meshes.push((mesh, animator, index)),
             Err(e) => log::warn!("skybox mesh {qualified}: {e}"),
         }
     }
-    Ok((meshes, light))
+    Ok((meshes, light, sky))
+}
+
+/// Where a sky model sits and its tint at `time` (seconds from midnight): each carries a time-of-day track of a
+/// direction (where it sits on the sky dome) and a tint. The direction is a rotation-only transform (no
+/// translation). An untracked model stays at identity with a white tint.
+fn sky_placement(model: &openstar_vfs::sky::SkyModel, time: u32) -> (Mat4, Vec4) {
+    match model.sample(time) {
+        Some(v) => (sky_model_rotation(v.elevation, v.azimuth), Vec4::from_array(v.tint)),
+        None => (Mat4::IDENTITY, Vec4::ONE),
+    }
 }
 
 /// Load and parse a model from the VFS, logging (and returning `None`) on error.
@@ -3764,7 +3772,7 @@ impl Animator {
         let found = ids.iter().filter(|&&id| id != 150).find_map(|&id| self.variant(id, seed)).copied();
         let Some(a) = found.or_else(|| self.sequence(150).copied()) else { return };
         self.queued = None;
-        self.prioritise([1, 2, DEATH_CLASS], table);
+        self.prioritise(LEGS_CLASSES.into_iter().chain([DEATH_CLASS]), table);
         let mut clip = Clip::new(&a, now_ms, a.loops());
         clip.class = Some(DEATH_CLASS);
         if lying {
@@ -4118,7 +4126,8 @@ fn attachment_skin(driver: &[Option<usize>], body_skin: &[Mat4]) -> Vec<Mat4> {
 /// bind frame. The attachment bones themselves carry all-zero bind matrices
 /// (they skin no vertex), so their skinning matrices hold nothing; the
 /// offset comes from the rest pose (each track's first key) between the
-/// ancestor and the point.
+/// ancestor and the point. A point with no such ancestor sits on its own bone,
+/// if that skins.
 fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let has_bind = |b: &Bone| Mat4::from_cols_array(&b.inverse_bind).determinant().abs() > 1e-12;
     let mut ancestor = bones.get(bone)?.parent;
@@ -4128,7 +4137,10 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
         }
         ancestor = bones[a].parent;
     }
-    let a = ancestor?;
+    let Some(a) = ancestor else {
+        // A point on a root that skins, as the icon models of the drops on the ground have: the bone's own place.
+        return has_bind(&bones[bone]).then(|| (bone, Mat4::from_cols_array(&bones[bone].inverse_bind).inverse()));
+    };
     let rest = world_transforms(bones, None);
     let bind = Mat4::from_cols_array(&bones[a].inverse_bind).inverse();
     Some((a, bind * rest[a].inverse() * rest[bone]))

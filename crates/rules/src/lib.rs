@@ -13,6 +13,7 @@
 //! - [`cast`]: a cast's duration and whether it shows a cast bar (`spec/protocol/0x07FF-SpellStart.md`).
 //! - [`buff`]: `spec/rules/spell-effects.md` §4: which targets of a cast get a buff, how long it lasts and which
 //!   buff bar lists it.
+//! - [`dash`]: `spec/rules/forced-movement.md` §3.4: the player's evade dash and the dash that breaks a knockdown.
 //! - [`death`]: `spec/rules/creature-presentation.md` §5.1: which units die and the sequence of a death.
 //! - [`highlight`]: `spec/rules/unit-highlight.md` §4: the flash on a unit that is hit and the pulse on one that can
 //!   be used.
@@ -28,6 +29,7 @@
 //!   and targets, by weapon, and which of several sequences playing at once moves each bone.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
+//! - [`loot`]: `spec/rules/creature-presentation.md` §5.3: the loot on the ground, what it looks like and how it falls.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
 
@@ -38,6 +40,7 @@ pub mod cc_state;
 pub mod cc_visual;
 pub mod combat;
 pub mod creature;
+pub mod dash;
 pub mod death;
 pub mod faction;
 pub mod formula;
@@ -45,6 +48,7 @@ pub mod global_cooldown;
 pub mod highlight;
 pub mod item;
 pub mod locomotion;
+pub mod loot;
 pub mod missile;
 pub mod spell;
 pub mod spell_visual;
@@ -60,6 +64,7 @@ pub use cc_visual::CcVisuals;
 pub use creature::{CreatureStats, CreatureTables};
 pub use faction::Factions;
 pub use formula::{FormulaRow, Formulas};
+pub use loot::LootTables;
 pub use spell_visual::{BonePriorities, SequenceRemap, SpellVisuals};
 pub use telegraph::Telegraphs;
 pub use unit::{CombatUnit, UnitProperties};

@@ -29,10 +29,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
+use openstar_lua::openstar_rules::dash::{Asked, Dash, Direction, Kind};
 use openstar_lua::openstar_rules::{CcHold, CombatUnit};
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
-use openstar_protocol::commands::{chat_channel, chat_line, last_position, set_position, set_rotation};
+use openstar_protocol::commands::{
+    chat_channel, chat_line, last_position, movement_batch, set_position, set_rotation, Movement,
+};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, TargetUnitChanged};
 use openstar_vfs::FileSystem;
 
@@ -158,6 +161,7 @@ commands:
   turn <degrees>        turn on the spot (positive: to the left)
   face <degrees>        face an absolute yaw
   stop                  stop walking
+  dash [forward|back|left|right]  dash that way and wait for its end: an evade dash (0x00DE), or out of a knockdown (0x015C)
   speed <m/s>           walking speed (default 7)
   say <text>            send a chat line on Say (a leading ! is a server command)
   sprint on|off         tell the server the sprint started or stopped (0x017E Sprint)
@@ -173,7 +177,8 @@ commands:
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
-                        ...); list what the units nearby offer; end the open interaction
+                        ...), walking there first when it is out of reach; list what the units nearby offer; end the
+                        open interaction
   vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
                         (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
   loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
@@ -182,6 +187,7 @@ commands:
   innate                press and release the class innate ability's key (CastInnateAbility)
   click [<x> <y> [<x2> <y2>]]  the left button down at (x, y) and up there or at (x2, y2) on the in-game UI, laid out
                         at 1920x1080; no argument: the ActionBarButtons showing and what is on top of each
+  click bag <slot>      a right click on that inventory slot in the open Inventory window
   death                 our death state: timers, the ways back on offer, their cost
   resurrect <how>       come back: here, holocrypt, caster, exit or token (0x015A ResurrectRequest)
   money                 what the character and the account hold of each currency
@@ -252,8 +258,6 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.zones = fs.clone().map(crate::world::ZoneProbe::new);
-    session.wait_in_world()?;
-    info.loaded.set(true);
 
     // The console variables and their settings files: `Machine.ini` and `User.ini` first, then the Options
     // screen's environment, which the client builds once at startup (FUN_140042520) and whose documents are ready
@@ -280,7 +284,21 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     };
     settings.follow(&cvars, &info.save_identity());
     cvars.borrow_mut().take_changed();
-    let mut ui = ui_parts.and_then(|(fs, res, options)| load_ingame_ui(fs, units, info, res, Rc::clone(&cvars), options));
+    session.cvars = Rc::clone(&cvars);
+    // The client builds the in-game UI as the first 0x00AD creates the world (`FUN_1403e68f0` -> `FUN_140538fd0`),
+    // before the player's unit is known, and the documents' ready callbacks run then: an addon that finds no player
+    // waits for `CharacterCreated`.
+    let mut ui_parts = ui_parts;
+    let mut ui = None;
+    session.wait_in_world(&mut || {
+        let Some((fs, res, options)) = ui_parts.take() else { return };
+        ui = load_ingame_ui(fs, Rc::clone(&units), Rc::clone(&info), res, Rc::clone(&cvars), options);
+        if let Some(ui) = &ui {
+            // With nothing queued, this runs the documents' ready callbacks.
+            ui.runtime.fire_unit_events();
+        }
+    })?;
+    info.loaded.set(true);
     if let Some(ui) = &ui {
         ui.print_report(false);
     }
@@ -289,7 +307,6 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if opts.interactive {
         println!("type `help` for commands");
     }
-    session.cvars = Rc::clone(&cvars);
     let result = session.run(opts.commands, stdin, &mut ui);
     // Leaving the world closes the in-game UI, whose addons save their data (FUN_140539640).
     if let Some(ui) = &ui {
@@ -343,6 +360,8 @@ struct Session {
     /// The facing last sent to the server.
     sent_yaw: Option<f32>,
     target: Option<[f32; 3]>,
+    /// The dash under way, when its last frame was and where it started.
+    dash: Option<(Dash, Instant, [f32; 3])>,
     speed: f32,
     interval: Duration,
     last_step: Instant,
@@ -402,6 +421,7 @@ impl Session {
             yaw: 0.0,
             sent_yaw: None,
             target: None,
+            dash: None,
             speed: DEFAULT_SPEED,
             interval: DEFAULT_INTERVAL,
             last_step: now,
@@ -415,8 +435,8 @@ impl Session {
         }
     }
 
-    /// Pump events until `ServerPlayerEnteredWorld`.
-    fn wait_in_world(&mut self) -> anyhow::Result<()> {
+    /// Pump events until `ServerPlayerEnteredWorld`; `load_ui` is called once the first 0x00AD is taken.
+    fn wait_in_world(&mut self, load_ui: &mut dyn FnMut()) -> anyhow::Result<()> {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if Instant::now() >= deadline {
@@ -424,9 +444,7 @@ impl Session {
             }
             match self.net.events.recv_timeout(Duration::from_millis(200)) {
                 Ok(NetEvent::Status(Status::InWorld)) => {
-                    // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
-                    self.units.communicator_world_ready();
-                    self.units.entered_world();
+                    self.entered_world();
                     println!(
                         "in world {} at {} (unit {})",
                         self.world_id,
@@ -435,7 +453,13 @@ impl Session {
                     );
                     return Ok(());
                 }
-                Ok(ev) => self.on_event(ev)?,
+                Ok(ev) => {
+                    let world = matches!(ev, NetEvent::ChangeWorld(_));
+                    self.on_event(ev)?;
+                    if world {
+                        load_ui();
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     anyhow::bail!("connection ended before entering the world")
@@ -444,14 +468,22 @@ impl Session {
         }
     }
 
+    /// 0x0061: the player's position and zone, which `ZoneCompletionUpdated` is found from, then the world events.
+    fn entered_world(&mut self) {
+        self.units.set_player_position(self.position);
+        if let Some(zones) = &mut self.zones {
+            self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
+        }
+        // FUN_14043aff0 (see `ingame_ui::GameState::on_net_event`).
+        self.units.communicator_world_ready();
+        self.units.entered_world();
+    }
+
     fn on_event(&mut self, ev: NetEvent) -> anyhow::Result<()> {
         match ev {
             NetEvent::Status(Status::Failed(e)) => anyhow::bail!("session failed: {e}"),
-            NetEvent::Status(Status::InWorld) => {
-                // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
-                self.units.communicator_world_ready();
-                self.units.entered_world();
-            }
+            // FUN_14043aff0 at world ready. PROVISIONAL: 0x0061, not the client's 0x00F2 (see `ingame_ui`).
+            NetEvent::Status(Status::InWorld) => self.entered_world(),
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
@@ -575,6 +607,9 @@ impl Session {
             self.units.set_player_position(self.position);
             self.units.set_player_yaw(self.yaw);
             self.units.set_unit_positions(self.positions.iter().map(|(&unit, &at)| (unit, at)));
+            self.units.set_walk_settings(openstar_lua::auto_walk::WalkSettings::read(&self.cvars));
+            // Only the player's own hit radius is known here.
+            self.units.set_hit_radii(self.units.player().map(|p| (p, crate::telegraph::HIT_RADIUS)).into_iter());
             if let Some(zones) = &mut self.zones {
                 self.units.set_player_zone(zones.zone(self.world_id, self.position[0], self.position[2]));
             }
@@ -639,12 +674,16 @@ impl Session {
                 }
                 crate::ingame_ui::send_request(&self.net, r);
             }
-            let idle = queue.is_empty() && matches!(block, Block::None) && self.target.is_none();
+            let still = self.target.is_none() && self.units.walking_to().is_none() && self.dash.is_none();
+            let idle = queue.is_empty() && matches!(block, Block::None) && still;
             if idle && !stdin_open {
                 return self.finish();
             }
 
-            if self.last_step.elapsed() >= self.interval {
+            if self.dash.is_some() {
+                self.dash_step();
+                self.last_step = Instant::now();
+            } else if self.last_step.elapsed() >= self.interval {
                 let dt = self.last_step.elapsed().as_secs_f32();
                 self.last_step = Instant::now();
                 self.step(dt);
@@ -688,7 +727,7 @@ impl Session {
         let done = match block {
             Block::None => true,
             Block::Until(t) => Instant::now() >= *t,
-            Block::Stopped => self.target.is_none(),
+            Block::Stopped => self.target.is_none() && self.units.walking_to().is_none() && self.dash.is_none(),
             Block::Where => self.where_done(),
         };
         if done {
@@ -804,6 +843,20 @@ impl Session {
                     self.turn_to(nums[0].to_radians());
                 }
             }
+            "dash" => {
+                let direction = match rest {
+                    "" | "forward" => Direction::Forward,
+                    "back" => Direction::Backward,
+                    "left" => Direction::Left,
+                    "right" => Direction::Right,
+                    _ => {
+                        println!("usage: dash [forward|back|left|right]");
+                        return Ok(None);
+                    }
+                };
+                self.dash(direction);
+                return Ok(Some(Flow::Block(Block::Stopped)));
+            }
             "stop" => {
                 self.target = None;
                 self.send_movement(true);
@@ -887,8 +940,15 @@ impl Session {
                 s => match parse_unit_id(s) {
                     Some(id) => {
                         let row = self.units.primary_activation(id);
+                        // A click makes it the target first.
+                        self.units.target_unit(id);
                         let done = self.units.act_on(id);
-                        println!("{} {:?}: {}", row.id, row.name, if done { "done" } else { "refused" });
+                        let outcome = match (done, self.units.walking_to()) {
+                            (true, Some(_)) => "out of reach, walking there",
+                            (true, None) => "done",
+                            (false, _) => "refused",
+                        };
+                        println!("{} {:?}: {outcome}", row.id, row.name);
                         self.print_interaction();
                     }
                     None => println!("usage: interact [<id>|list|end]"),
@@ -900,7 +960,7 @@ impl Session {
                     (None, ..) => self.print_vendor(),
                     (Some("buy"), Some(id), count) => self.units.buy_from_vendor(id, count.unwrap_or(1)),
                     (Some("sell"), Some(location), Some(slot)) => {
-                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1));
+                        self.units.sell_to_vendor(location as u16, slot, n(3).unwrap_or(1), None);
                     }
                     (Some("junk"), ..) => self.units.sell_junk(),
                     (Some("back"), Some(id), _) => self.units.buy_back(id),
@@ -1474,6 +1534,80 @@ impl Session {
         None
     }
 
+    /// Dash `direction`, as its key does on the ground: the client's checks, the request, then [`Session::dash_step`].
+    fn dash(&mut self, direction: Direction) {
+        if !self.control || self.dash.is_some() {
+            println!("we don't control our unit, or it dashes already");
+            return;
+        }
+        let asked = Asked::straight(direction);
+        let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars).queue_max_ms;
+        match self.units.ask_dash(asked, true, queue_max_ms) {
+            Some(kind) => {
+                println!("{kind:?} {direction:?} from {}, dash energy {}", fmt_pos(self.position), self.dash_energy());
+                self.target = None;
+                self.dash = Some((Dash::new(kind, asked, self.units.formulas()), Instant::now(), self.position));
+            }
+            None => println!("no dash: refused by the client's checks, dash energy {}", self.dash_energy()),
+        }
+    }
+
+    /// Our unit's dash resource (7).
+    fn dash_energy(&self) -> f32 {
+        self.unit.and_then(|u| self.units.get(u)?.resources.get(7).copied()).unwrap_or(0.0)
+    }
+
+    /// A frame of the dash, on flat ground and through anything: the move alone, without the controller's lag.
+    fn dash_step(&mut self) {
+        let hold = self.cc_hold();
+        let Some((dash, last, from)) = &mut self.dash else { return };
+        let (dt, from) = (last.elapsed().as_secs_f32(), *from);
+        *last = Instant::now();
+        // In steps of a 60 Hz frame at most: the loop may take longer, and the speed falls fast at the end.
+        let steps = (dt * 60.0).ceil().max(1.0);
+        let dt = dt / steps;
+        let mut told = None;
+        for _ in 0..steps as u32 {
+            let frame = if hold.no_move && dash.kind == Kind::Evade { None } else { dash.frame(dt * 1000.0) };
+            let (state, velocity) = match &frame {
+                Some(f) => {
+                    let (ahead, side, [fx, fz]) = (f.ahead as f32, f.side as f32, forward(self.yaw));
+                    let speed = if hold.no_move { 0.0 } else { f.speed };
+                    // Right of the facing (fx, fz) is (-fz, fx).
+                    (f.state, [(fx * ahead - fz * side) * speed, 0.0, (fz * ahead + fx * side) * speed])
+                }
+                None => (0, [0.0; 3]),
+            };
+            for (p, v) in self.position.iter_mut().zip(velocity) {
+                *p += v * dt;
+            }
+            told = frame.map(|_| (state, velocity));
+            if told.is_none() {
+                break;
+            }
+        }
+        let over = told.is_none();
+        let (state, velocity) = told.unwrap_or_default();
+        if over {
+            self.dash = None;
+            println!("the dash ended at {}, {:.2} m on", fmt_pos(self.position), dist(self.position, from));
+        }
+        let time = self.started.elapsed().as_millis() as u32;
+        let moving = if velocity == [0.0; 3] { 0 } else { 0x2 };
+        let still = if over { 0x1 } else { 0 };
+        let movement = Movement {
+            time: time + 2 * self.interval.as_millis() as u32,
+            position: self.position,
+            velocity,
+            moving_to: velocity,
+            yaw: self.yaw,
+            state: 0x100 | moving | still | state,
+            mode: 0,
+            blend: true,
+        };
+        self.net.send(&ClientUnitCommands { time, commands: movement_batch(&movement) });
+    }
+
     /// What crowd control keeps our unit from.
     fn cc_hold(&self) -> CcHold {
         self.unit.map(|u| self.units.cc_hold(u)).unwrap_or_default()
@@ -1491,6 +1625,7 @@ impl Session {
 
     /// One movement tick: walk toward the target and tell the server.
     fn step(&mut self, dt: f32) {
+        self.step_to_unit(dt);
         let Some(target) = self.target else { return };
         if !self.control {
             return; // the server ignores movement until we hold control
@@ -1524,6 +1659,29 @@ impl Session {
                 *p += dd * k;
             }
         }
+        self.send_movement(true);
+    }
+
+    /// The walk to a unit an `interact` found out of reach, straight toward it, up or down as the way goes. A walk of
+    /// our own (`self.target`) ends it, as a move key does.
+    fn step_to_unit(&mut self, dt: f32) {
+        let Some(unit) = self.units.walking_to() else { return };
+        let cc = self.cc_hold();
+        let held = cc.no_move && cc.no_turn;
+        let input = openstar_lua::auto_walk::WalkInput { steered: self.target.is_some(), held, airborne: false };
+        let toward = self.units.walk_step(input);
+        if self.units.walking_to().is_none() {
+            println!("the walk to unit {unit:#x} ended at {}", fmt_pos(self.position));
+            self.print_interaction();
+        }
+        let free = self.control && !cc.no_move;
+        let (Some(yaw), Some(&to), true) = (toward, self.positions.get(&unit), free) else { return };
+        let step = self.speed * dt.min(0.5);
+        let flat = ((to[0] - self.position[0]).powi(2) + (to[2] - self.position[2]).powi(2)).sqrt();
+        let [x, z] = forward(yaw).map(|v| v * step.min(flat));
+        let rise = if flat > 0.0 { (to[1] - self.position[1]) * (step / flat).min(1.0) } else { 0.0 };
+        self.yaw = yaw;
+        self.position = [self.position[0] + x, self.position[1] + rise, self.position[2] + z];
         self.send_movement(true);
     }
 
@@ -1597,16 +1755,15 @@ const CLICK_SCREEN: (f32, f32) = (1920.0, 1080.0);
 /// The `click` command: the left button down and up on the in-game UI, through the window tree as the window client's
 /// mouse goes, or with no argument the ActionBarButtons to click.
 fn click(ui: &IngameUi, args: &[&str]) {
+    if let ["bag", slot] = args {
+        return click_bag(ui, slot);
+    }
     let numbers: Vec<f32> = args.iter().filter_map(|a| a.parse().ok()).collect();
     if numbers.len() != args.len() || !matches!(numbers.len(), 0 | 2 | 4) {
-        println!("usage: click [<x> <y> [<x2> <y2>]]");
+        println!("usage: click [<x> <y> [<x2> <y2>]] | click bag <slot>");
         return;
     }
-    {
-        let mut tree = ui.tree.borrow_mut();
-        tree.set_screen_size(CLICK_SCREEN.0, CLICK_SCREEN.1);
-        tree.layout(&ui.res.borrow());
-    }
+    lay_out_for_clicks(ui);
     if numbers.is_empty() {
         let tree = ui.tree.borrow();
         for id in tree.all_windows() {
@@ -1634,6 +1791,42 @@ fn click(ui: &IngameUi, args: &[&str]) {
         ui.runtime.dispatch_ui_events();
     }
     println!("clicked at {x:.0} {y:.0}, let go at {:.0} {:.0}", release.0, release.1);
+}
+
+fn lay_out_for_clicks(ui: &IngameUi) {
+    let mut tree = ui.tree.borrow_mut();
+    tree.set_screen_size(CLICK_SCREEN.0, CLICK_SCREEN.1);
+    tree.layout(&ui.res.borrow());
+}
+
+/// `click bag <slot>`: a right click on that inventory slot in the open Inventory window, which sells, equips or uses
+/// what is in it (`spec/rules/bag-window.md` §8).
+fn click_bag(ui: &IngameUi, slot: &str) {
+    lay_out_for_clicks(ui);
+    // The cells take the items.
+    ui.runtime.update(0.0);
+    let cell = {
+        let tree = ui.tree.borrow();
+        tree.shown_bags().into_iter().filter(|&(_, location)| location == 1).find_map(|(id, _)| {
+            let w = tree.get(id)?;
+            let bag = w.bag.as_ref()?;
+            let i = bag.cells.iter().position(|c| slot.parse() == Ok(c.slot))?;
+            Some(bag.cell_rect(i, w.client, (w.hscroll, w.vscroll)))
+        })
+    };
+    let Some(r) = cell else {
+        println!("no such slot in an open bag window; open it with `lua Event_FireGenericEvent(\"InterfaceMenu_ToggleInventory\")`");
+        return;
+    };
+    let (x, y) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    {
+        let mut tree = ui.tree.borrow_mut();
+        tree.mouse_move(x, y);
+        tree.mouse_button(openstar_lua::openstar_ui::MouseButton::Right, true);
+        tree.mouse_button(openstar_lua::openstar_ui::MouseButton::Right, false);
+    }
+    ui.runtime.dispatch_ui_events();
+    println!("right-clicked bag slot {slot} at {x:.0} {y:.0}");
 }
 
 struct IngameUi {

@@ -96,6 +96,9 @@ fn a_creature_is_neutral_or_hostile_and_a_friendly_one_is_nothing() {
 fn the_activation_rows_come_first_and_the_affiliation_last() {
     // Bank (66) and the tradeskill trainer (43), in the table's order.
     let u = store(|c| (c.flags, c.tradeskill_trainer, c.affiliation_marker) = (0x1, 4, 74));
+    assert_eq!(markers(&u), "Bank Neutral VendorArmor");
+    // The trainer serves from level 10.
+    u.update(PLAYER, |p| p.level = 10);
     assert_eq!(markers(&u), "TradeskillTrainer Bank Neutral VendorArmor");
     let unknown = store(|c| c.affiliation_marker = 999);
     assert_eq!(markers(&unknown), "Neutral");
@@ -103,10 +106,10 @@ fn the_activation_rows_come_first_and_the_affiliation_last() {
 
 #[test]
 fn a_path_row_has_the_players_path_behind_it() {
-    // 29 ScientistActivate is on for the Scientist only.
-    let u = store(|c| c.experimentation = 5);
-    take_path(&u, 2);
-    assert_eq!(markers(&u), "ScientistActivateScientist Neutral");
+    // 34 ExplorerInterest is on for the Explorer only.
+    let u = store(|c| c.flags = 0x20);
+    take_path(&u, 3);
+    assert_eq!(markers(&u), "ExplorerInterestExplorer Neutral");
     // A datacube is a path row for the Scientist when its type is 0.
     for (datacube, path, expected) in [(1, 2, "DatacubeScientist"), (1, 0, "Datacube"), (2, 2, "Datacube")] {
         let u = store(|c| c.datacube = datacube);

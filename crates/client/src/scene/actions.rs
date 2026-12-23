@@ -10,7 +10,7 @@
 
 use super::sheath::{Weapon, WeaponUse};
 use super::*;
-use openstar_lua::openstar_rules::spell_visual::{action_class, locomotion_class, BonePriorities};
+use openstar_lua::openstar_rules::spell_visual::{action_class, locomotion_class, BonePriorities, LEGS_CLASSES};
 
 /// How long a channel takes to fade out when nothing is left on it (`FUN_14046c8e0`, sequence 0).
 const CLEAR_BLEND_MS: f32 = 150.0;
@@ -60,6 +60,8 @@ pub enum ActionCommand {
     Stop { cast: u32 },
     /// End all it plays, what has a duration of its own too.
     End { cast: u32 },
+    /// Drop all it plays, with no death.
+    Cut { cast: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,6 +320,13 @@ impl Actions {
         }
     }
 
+    /// Drop all `cast` plays.
+    pub(super) fn cut(&mut self, cast: u32, now_ms: f32) {
+        for id in self.list.iter().filter(|a| a.cast == cast).map(|a| a.id).collect::<Vec<_>>() {
+            self.end(id, now_ms);
+        }
+    }
+
     /// Drop action `id`, giving its channel back to the strongest one under it (`FUN_14071ab20`), else fading it
     /// out.
     fn end(&mut self, id: u32, now_ms: f32) {
@@ -481,7 +490,7 @@ impl Animator {
         if clips.iter().all(Option::is_none) {
             return;
         }
-        self.prioritise([1, 2].into_iter().chain(clips.iter().flatten().map(|c| c.class)), table);
+        self.prioritise(LEGS_CLASSES.into_iter().chain(clips.iter().flatten().map(|c| c.class)), table);
         let starts_at = now_ms + play.delay_ms + event_ms;
         let loops = clips[1].is_some() && play.duration_ms != Some(0.0);
         let (mut speed, mut loop_until) = (1.0, f32::INFINITY);
@@ -529,7 +538,7 @@ impl Animator {
             ActionClip { animation, class: SHUFFLE_CLASS, flags: 0 }
         });
         if let (Some(_), Some(table)) = (clip, table) {
-            self.prioritise([1, 2, SHUFFLE_CLASS], table);
+            self.prioritise(LEGS_CLASSES.into_iter().chain([SHUFFLE_CLASS]), table);
         }
         if clip.is_some() || !self.actions.channels[SHUFFLE_CHANNEL].layers.is_empty() {
             self.actions.channels[SHUFFLE_CHANNEL].show(clip, now_ms);

@@ -27,6 +27,11 @@
 //!   `Default_Run_Start` (`1589`) or `Default_Sprint_Start` (`5614`), then its loop. The `0x80` mode bit skips the
 //!   landing and start one-shots.
 //!
+//! - **Dashes and rolls** (states `0x1000`, `0x2000`, `0x8000`, `0x10000`, before all the rest): the evade dash ahead or
+//!   sideways plays `Default_Dash2Front_Start` (`7423`), the one back `Default_Dash2Back_Start` (`7427`), a knockdown
+//!   break `Default_ProneRoll_Forwards_Start` (`6652`) or `_Backwards_Start` (`6646`), then an end by the gear it comes
+//!   out in ([`dash_end`]). None strafes: the body turns toward the move.
+//!
 //! - **Ready** (`FUN_140482370`, `FUN_14046e720`): in combat, or while a sheath bit an action cleared is still clear
 //!   ([`SHEATHE_DELAY_MS`]), the legs play the combat sequences instead ([`ready_sequence`], [`ready_one_shot`]).
 //!
@@ -63,6 +68,22 @@ pub const SEQ_SPRINT_START: u16 = 5614;
 /// `Default_StrafeLeft` / `Default_StrafeRight`.
 pub const SEQ_STRAFE_LEFT: u16 = 7544;
 pub const SEQ_STRAFE_RIGHT: u16 = 7545;
+
+/// The dash's and the roll's starts, forwards and backwards, and what each ends in.
+pub const SEQ_DASH: u16 = 7423;
+pub const SEQ_DASH_BACK: u16 = 7427;
+pub const SEQ_ROLL: u16 = 6652;
+pub const SEQ_ROLL_BACK: u16 = 6646;
+pub const SEQ_DASH_END_STAND: u16 = 7424;
+pub const SEQ_DASH_END_STAND_COMBAT: u16 = 7425;
+pub const SEQ_DASH_END_RUN: u16 = 7426;
+pub const SEQ_DASH_END_RUN_COMBAT: u16 = 7674;
+pub const SEQ_DASH_BACK_END_STAND: u16 = 7428;
+pub const SEQ_DASH_BACK_END_STAND_COMBAT: u16 = 7429;
+pub const SEQ_DASH_BACK_END_BACKWARDS: u16 = 7430;
+pub const SEQ_DASH_BACK_END_BACKWARDS_COMBAT: u16 = 7675;
+pub const SEQ_ROLL_END: u16 = 6653;
+pub const SEQ_ROLL_BACK_END: u16 = 6649;
 
 /// `Default_Ready`, the stand of a unit ready to fight, and its movement and landings.
 pub const SEQ_READY: u16 = 151;
@@ -147,6 +168,10 @@ pub fn ready_sequence(sequence: u16) -> u16 {
         SEQ_JUMP_LAND => SEQ_JUMP_LAND_COMBAT,
         SEQ_JUMP_LAND_RUN | SEQ_JUMP_LAND_SPRINT => SEQ_JUMP_LAND_RUN_COMBAT,
         SEQ_JUMP_LAND_BACKWARDS => SEQ_JUMP_LAND_BACKWARDS_COMBAT,
+        SEQ_DASH_END_STAND => SEQ_DASH_END_STAND_COMBAT,
+        SEQ_DASH_END_RUN => SEQ_DASH_END_RUN_COMBAT,
+        SEQ_DASH_BACK_END_STAND => SEQ_DASH_BACK_END_STAND_COMBAT,
+        SEQ_DASH_BACK_END_BACKWARDS => SEQ_DASH_BACK_END_BACKWARDS_COMBAT,
         id => id,
     }
 }
@@ -167,6 +192,34 @@ pub enum Motion {
     Jump,
     DoubleJump,
     Fall,
+    /// Dashing or rolling: the sequence that plays ([`dash_start`]).
+    Dash(u16),
+}
+
+/// What a unit with state flags `state` plays while it dashes (`0x3000`) or rolls out of a knockdown (`0x18000`),
+/// which comes before anything else its legs do (`FUN_14046cdc0`, states 6, 0xb, 0x10 and 0x12).
+pub fn dash_start(state: u32) -> Option<u16> {
+    use crate::dash::{STATE_EVADE, STATE_EVADE_BACK, STATE_ROLL, STATE_ROLL_BACK};
+    let any = |bits: u32| state & bits != 0;
+    if any(STATE_EVADE | STATE_EVADE_BACK) {
+        return Some(if any(STATE_EVADE_BACK) { SEQ_DASH_BACK } else { SEQ_DASH });
+    }
+    any(STATE_ROLL | STATE_ROLL_BACK).then(|| if any(STATE_ROLL_BACK) { SEQ_ROLL_BACK } else { SEQ_ROLL })
+}
+
+/// The one-shot after the dash or roll `start` ([`dash_start`]) for a unit that goes on in `gear`: into a stand every
+/// one, into a run the dash ahead alone, backwards the dash back alone; none otherwise (`FUN_14046cdc0`, states 7..0xf,
+/// 0x11 and 0x13).
+pub fn dash_end(start: u16, gear: u8) -> Option<u16> {
+    match (start, gear) {
+        (SEQ_DASH, GEAR_IDLE) => Some(SEQ_DASH_END_STAND),
+        (SEQ_DASH, 4..) => Some(SEQ_DASH_END_RUN),
+        (SEQ_DASH_BACK, GEAR_IDLE) => Some(SEQ_DASH_BACK_END_STAND),
+        (SEQ_DASH_BACK, 0 | 1) => Some(SEQ_DASH_BACK_END_BACKWARDS),
+        (SEQ_ROLL, GEAR_IDLE) => Some(SEQ_ROLL_END),
+        (SEQ_ROLL_BACK, GEAR_IDLE) => Some(SEQ_ROLL_BACK_END),
+        _ => None,
+    }
 }
 
 impl Motion {
@@ -178,6 +231,9 @@ impl Motion {
     /// The motion of a unit with state flags `state` whose move, in its body's frame, is `m_x` right and `m_z`
     /// ahead; `strafe` is [`body_turn`]'s.
     pub fn of(state: u32, speeds: &[f32; 6], m_x: f32, m_z: f32, strafe: Option<bool>) -> Motion {
+        if let Some(start) = dash_start(state) {
+            return Motion::Dash(start);
+        }
         if state & 0x800 != 0 {
             return Motion::DoubleJump;
         }
@@ -200,6 +256,7 @@ impl Motion {
     pub fn sequences(self) -> Vec<u16> {
         match self {
             Motion::Idle => vec![SEQ_STAND],
+            Motion::Dash(start) => vec![start, SEQ_STAND],
             Motion::Jump | Motion::DoubleJump | Motion::Fall => vec![SEQ_JUMP_LOOP, SEQ_STAND],
             Motion::Move { gear: g, strafe } => {
                 let mut out = Vec::new();
@@ -414,6 +471,9 @@ pub fn one_shot(from: Motion, to: Motion, pitch_3d: bool) -> Option<(u16, bool)>
         (f, Motion::DoubleJump) if !f.airborne() => Some((SEQ_DOUBLE_JUMP_START, false)),
         (f, Motion::Jump) if !f.airborne() => Some((SEQ_JUMP_START, false)),
         _ if pitch_3d => None,
+        (Motion::Dash(_), Motion::Dash(_)) => None,
+        (Motion::Dash(start), Motion::Idle) => dash_end(start, GEAR_IDLE).map(|id| (id, false)),
+        (Motion::Dash(start), Motion::Move { gear, .. }) => dash_end(start, gear).map(|id| (id, false)),
         (f, Motion::Idle) if f.airborne() => Some((SEQ_JUMP_LAND, false)),
         (f, Motion::Move { gear: g, .. }) if f.airborne() => match g {
             0 | 1 => Some((SEQ_JUMP_LAND_BACKWARDS, false)),
@@ -463,6 +523,25 @@ mod tests {
         assert_eq!(gear(&s, 0.0, 6.4), 3);
         assert_eq!(gear(&s, 0.0, 6.6), 4);
         assert_eq!(gear(&s, 0.0, 13.8), 5);
+    }
+
+    #[test]
+    fn a_dash_or_a_roll_comes_before_the_gear_and_ends_by_it() {
+        let s = gear_speeds(PLAYER_LAND_SPEEDS.0, PLAYER_LAND_SPEEDS.1);
+        let of = |state| Motion::of(state, &s, 0.0, 18.0, None);
+        assert_eq!([0x1102, 0x2102, 0x8102, 0x10102].map(of), [7423, 7427, 6652, 6646].map(Motion::Dash));
+        // Held by the knockdown it breaks, a unit rolls without the moving bit; the wait after it is no motion.
+        assert_eq!((of(0x8100), of(0x20100)), (Motion::Dash(6652), Motion::Idle));
+        assert_eq!(Motion::Dash(7423).sequences(), [7423, 150]);
+        let run = |gear| Motion::Move { gear, strafe: None };
+        let ends = |start| [Motion::Idle, run(4), run(3), run(0)].map(|to| {
+            one_shot(Motion::Dash(start), to, false).map_or(0, |(id, _)| id)
+        });
+        assert_eq!(ends(7423), [7424, 7426, 0, 0]);
+        assert_eq!(ends(7427), [7428, 0, 0, 7430]);
+        assert_eq!((ends(6652), ends(6646)), ([6653, 0, 0, 0], [6649, 0, 0, 0]));
+        assert_eq!([7424, 7426, 7428, 7430, 6653].map(ready_sequence), [7425, 7674, 7429, 7675, 6653]);
+        assert_eq!([7423, 7427, 6652, 6646, 7426, 7424].map(crate::spell_visual::locomotion_class), [43, 43, 43, 43, 2, 1]);
     }
 
     #[test]

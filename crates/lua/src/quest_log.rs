@@ -37,8 +37,12 @@
 //!
 //! `Episode:GetTrackedQuests` (`FUN_14072e210`) and `Episode:GetVisibleQuests` (`FUN_14072dc90`) filter the episode's
 //! stated quests (vtable `+0xa0`); `GetTrackedEpisodes(true)` and `GetTrackedQuests(c, true)` sort nearest first by
-//! the distances vtable `+0xe0` (`FUN_1407887c0`) measures. **PROVISIONAL**: no quest has a position yet (see
-//! `Units::quest_position`), so those sorts keep list order.
+//! the distances vtable `+0xe0` (`FUN_1407887c0`) measures to where each quest leads ([`Units::quest_location`]).
+//!
+//! The timers (`spec/rules/quests.md` §6.1): the quest's (`Quest2.maxTimeAllowedMS`) runs from when it became Accepted
+//! (`entry + 0x4c`), an objective's (`QuestObjective.maxTimeAllowedMS`) from when it opened (`entry + 0x50`): with the
+//! quest, or when 0x0361 completes the one before it. 0x035F restores both from what is left of them. Nothing happens
+//! when one runs out: the server says that the quest failed.
 //!
 //! The PvP quests (`Quest2.type` 3): `QuestLib.GetActivePvPQuestCount` (`FUN_14074a980` -> `FUN_1405fd420`) counts
 //! the active quests with a quest object, that type and a state other than Achieved (2), and
@@ -58,7 +62,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveProgress, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
@@ -106,6 +110,10 @@ pub struct QuestRow {
     pub receiver_location: u32,
     /// `worldLocation2IdAltReceiver00..02` (`+0xec`), each with its `prerequisiteIdAltReceiver00..02` (`+0xf8`).
     pub alt_receivers: [(u32, u32); 3],
+    /// `questDirectionIdAltReceiver00..02` (`+0x104`): the way to each of those.
+    pub alt_directions: [u32; 3],
+    /// `questDirectionIdCompletion` (`+0x190`): the way to its turn-in.
+    pub completion_direction: u32,
 }
 
 /// The `Quest2.tbl` columns `FUN_140552550`'s checks read ([`Units::quest_accept_check`], `quests.md` §1.3). The
@@ -217,6 +225,12 @@ pub struct QuestObjectiveRow {
     pub count: u32,
     /// `worldLocationsIdIndicator00..03` (`+0x18`): the `WorldLocation2` rows the map marks for it, 0 for none.
     pub locations: [u32; 4],
+    /// `maxTimeAllowedMS` (`+0x28`), 0 for one without a time limit.
+    pub max_time: u32,
+    /// `targetGroupIdRewardPane` (`+0x30`): the `TargetGroup` whose units it marks whatever its type, 0 for none.
+    pub marked_group: u32,
+    /// `questDirectionId` (`+0x34`): the way to it.
+    pub direction: u32,
 }
 
 impl QuestObjectiveRow {
@@ -300,6 +314,10 @@ pub struct QuestData {
     pub texts: HashMap<u32, QuestText>,
     /// `QuestObjective.tbl` `localizedTextIdFull` (`+0x14`) as text by ID, without the empty ones.
     pub objective_texts: HashMap<u32, String>,
+    /// `localizedTextIdShort` (`+0x2c`) the same way.
+    pub objective_short_texts: HashMap<u32, String>,
+    /// `TargetGroup.tbl` rows by ID ([`crate::quest_target`]).
+    pub target_groups: HashMap<u32, crate::quest_target::TargetGroupRow>,
     /// `TargetGroup.tbl` `localizedTextIdDisplayString` (`+0x04`) as text by ID, without the empty ones.
     pub target_group_names: HashMap<u32, String>,
     /// `Episode.tbl` texts by ID.
@@ -356,6 +374,10 @@ const TASK_EPISODE: u32 = 1;
 /// How long an accepted quest stays tracked unasked (`FUN_1406111a0` / `FUN_140611310`: `entry + 0x48`).
 const RECENT_ACCEPT_MS: u32 = 10_000;
 
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
 /// An entry of the active quests (`mgr + 0x08`, the entry at `node + 0x28`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ActiveQuest {
@@ -365,8 +387,19 @@ pub struct ActiveQuest {
     pub flags: u32,
     /// `entry + 0x48`: the clock until which a just-accepted quest counts as tracked, 0 for none.
     pub recent_until: u32,
-    /// Each objective's progress (the entry's objective objects, vtable `+0x40`), from 0x035F.
+    /// Each objective's progress (the entry's objective objects, vtable `+0x40`), from 0x035F and 0x0361.
     pub objective_counts: [u32; 6],
+    /// `entry + 0x4c`: the clock when it became Accepted.
+    pub started: u32,
+    /// `entry + 0x50`: the clock when each objective opened, 0 for one that has not.
+    pub objective_started: [u32; 6],
+    /// Where each objective is now (its object's `+0x38`, from 0x012C), 0 for where its row has it.
+    pub objective_locations: [u32; 6],
+}
+
+/// What is left at `clock` of a time limit of `max` ms that started at `started` (`FUN_140553630`, `FUN_1405536c0`).
+fn time_left(clock: u32, started: u32, max: u32) -> u32 {
+    clock.checked_sub(started).and_then(|run| max.checked_sub(run)).unwrap_or(0)
 }
 
 /// A quest on an episode's list (`episode + 0x28`): the quest and its `EpisodeQuest` row, none for a quest
@@ -776,7 +809,7 @@ impl Units {
 
     /// `FUN_1405517a0`: whether the objective's counter is a bit mask: types 10, 13, 14 and 18, and 27 and 28 whose
     /// `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` 1 or 2.
-    fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
+    pub(crate) fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
         match o.kind {
             10 | 13 | 14 | 18 => true,
             27 | 28 => matches!(self.path_data.soldier_activate.get(&o.data), Some(1 | 2)),
@@ -791,8 +824,8 @@ impl Units {
         if value > 1 && o.scaled() { (o.needed() as f32 * value as f32 * 0.001) as u32 } else { value }
     }
 
-    /// `FUN_140551630`: the same as a percentage. **PROVISIONAL**: the count of the objectives that are not in
-    /// thousandths comes from `FUN_1406113b0`, which was not read; taken as [`Units::objective_progress`].
+    /// `FUN_140551630`: the same as a percentage. The count of the objectives that are not in thousandths comes from
+    /// `FUN_1406113b0`, which counts as [`Units::objective_progress`] does.
     fn objective_percent(&self, o: &QuestObjectiveRow, counter: u32) -> u32 {
         if o.scaled() && o.count > 1 {
             return (counter as f32 * 0.1) as u32;
@@ -840,6 +873,21 @@ impl Units {
             .collect()
     }
 
+    /// How many objective slots the quest has (`quest + 0x10`).
+    pub(crate) fn quest_objective_slots(&self, quest: u32) -> u32 {
+        let row = self.quest_data.quests.get(&quest);
+        row.map_or(0, |r| objectives(&self.quest_data, &self.quest_log.borrow(), quest, r).len() as u32)
+    }
+
+    /// The quest's objectives that are open and not complete, with their slots.
+    pub(crate) fn open_quest_objectives(&self, log: &QuestLog, quest: u32) -> Vec<(usize, QuestObjectiveRow)> {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return Vec::new() };
+        let objs = objectives(&self.quest_data, log, quest, row);
+        let done = |idx: usize| objective_done(log, 1, quest, idx, objs.len());
+        let open = |idx: &usize| !done(*idx) && objective_open(&objs, *idx, &done);
+        (0..objs.len()).filter(open).filter_map(|idx| Some((idx, objs[idx]?))).collect()
+    }
+
     /// The quest's objective in slot `idx` ([`objectives`]), with its `QuestObjective` ID.
     pub(crate) fn quest_objective(&self, quest: u32, idx: u32) -> Option<(u32, QuestObjectiveRow)> {
         let data = &self.quest_data;
@@ -877,14 +925,99 @@ impl Units {
             }
         }
         if state == 2 && objective_visible(row, &objs, objs.len(), &done) {
-            let met = |id: u32| id == 0 || self.check_prerequisite(self.player().unwrap_or(0), id) == Some(true);
             let turn_in = objs.len() as u32;
             out.push((turn_in, row.receiver_location));
-            let others = row.alt_receivers.iter().filter(|&&(_, prerequisite)| met(prerequisite));
+            let others = row.alt_receivers.iter().filter(|&&(_, prerequisite)| self.quest_prerequisite_met(prerequisite));
             out.extend(others.map(|&(l, _)| (turn_in, l)));
         }
         out.retain(|&(_, l)| self.location_in_world(world, l));
         out
+    }
+
+    /// `FUN_140551840`, `FUN_1406113b0`: how many the quest's objective in slot `idx` needs and how many are done.
+    pub(crate) fn quest_objective_count(&self, quest: u32, idx: u32) -> Option<(u32, u32)> {
+        let (_, o) = self.quest_objective(quest, idx)?;
+        let entry = self.quest_log.borrow().active.get(&quest).copied();
+        let counter = entry.and_then(|e| e.objective_counts.get(idx as usize).copied()).unwrap_or(0);
+        Some((o.needed(), self.objective_progress(&o, counter)))
+    }
+
+    /// `Quest:GetQuestTimeRemaining` (`FUN_140553630`): the ms left of the quest's time limit; 0 without one, once it
+    /// has run out and for a quest that is not active.
+    pub fn quest_time_left(&self, quest: u32) -> u32 {
+        let max = self.quest_data.quests.get(&quest).map_or(0, |r| r.max_time);
+        self.quest_log.borrow().active.get(&quest).map_or(0, |e| time_left(self.clock(), e.started, max))
+    }
+
+    /// `Quest:GetObjectiveTimeRemaining` (`FUN_1405536c0`): the same of the objective in slot `idx`, which counts from
+    /// when it opened.
+    pub fn quest_objective_time_left(&self, quest: u32, idx: u32) -> u32 {
+        let max = self.quest_objective(quest, idx).map_or(0, |(_, o)| o.max_time);
+        let started = self.quest_log.borrow().active.get(&quest).and_then(|e| e.objective_started.get(idx as usize).copied());
+        started.map_or(0, |s| time_left(self.clock(), s, max))
+    }
+
+    /// The `WorldLocation2` row the quest leads the player to, 0 for none: where an Achieved quest is turned in
+    /// (`FUN_14054f710`), else the first of its objectives that has a way (`FUN_140553bd0`).
+    ///
+    /// An objective that is open and not complete is where 0x012C last put it, else where its quest direction
+    /// ([`crate::quest_direction`]) leads, with its counter as the goals passed and its indicators as candidates.
+    ///
+    /// The turn-in is the first way that one of the alternative receivers' directions has, without the zones' exits,
+    /// for those whose prerequisite the player meets. Without one it is where the completion's direction leads, with the
+    /// receivers that had no way as candidates, else the nearest of them.
+    pub fn quest_location(&self, quest: u32) -> u32 {
+        if self.player().and_then(|p| self.get(p)).is_none() {
+            return 0;
+        }
+        let data = &self.quest_data;
+        let log = self.quest_log.borrow();
+        let Some(row) = data.quests.get(&quest) else { return 0 };
+        let world = self.current_world();
+        // FUN_140487750 with its last argument set: an id the table lacks is the empty object, 0.
+        let way = |id: u32| if self.quest_directions.directions.contains_key(&id) { id } else { 0 };
+        if quest_state(data, &log, quest) != 2 {
+            let Some(entry) = log.active.get(&quest) else { return 0 };
+            for (idx, o) in self.open_quest_objectives(&log, quest) {
+                let moved = entry.objective_locations.get(idx).copied().unwrap_or(0);
+                if moved != 0 {
+                    return moved;
+                }
+                let counter = entry.objective_counts.get(idx).copied().unwrap_or(0);
+                let to = self.resolve_quest_direction(way(o.direction), world, counter, false, &o.locations, true);
+                if to.location != 0 {
+                    return to.location;
+                }
+            }
+            return 0;
+        }
+        let mut places: Vec<u32> = Some(row.receiver_location).filter(|&l| l != 0).into_iter().collect();
+        for (&(place, prerequisite), &direction) in row.alt_receivers.iter().zip(&row.alt_directions) {
+            if place == 0 || !self.quest_prerequisite_met(prerequisite) {
+                continue;
+            }
+            let to = self.resolve_quest_direction(way(direction), world, 0, false, &[], false);
+            if to.location != 0 {
+                return to.location;
+            }
+            places.push(place);
+        }
+        let to = self.resolve_quest_direction(way(row.completion_direction), world, 0, false, &places, true);
+        if to.location != 0 { to.location } else { self.nearest_location(world, &places) }
+    }
+
+    /// Whether the player meets a quest's prerequisite, or it has none.
+    fn quest_prerequisite_met(&self, id: u32) -> bool {
+        id == 0 || self.check_prerequisite(self.player().unwrap_or(0), id) == Some(true)
+    }
+
+    /// `Quest:GetDistance` (`FUN_14066a040`): how far [`Units::quest_location`] is, when it is in the player's world.
+    pub fn quest_distance(&self, quest: u32) -> Option<f32> {
+        if self.quest_state(quest) == 0 {
+            return None;
+        }
+        let l = self.path_data.world_locations.get(&self.quest_location(quest))?;
+        (l.world == self.current_world()).then(|| distance(self.player_position.get(), l.position))
     }
 
     /// The con colour of something of level `con` to the player: [`Units::level_differential`] of the player's level
@@ -1003,6 +1136,8 @@ impl Units {
                         entry.state = state;
                         if state == 1 {
                             entry.recent_until = clock.wrapping_add(RECENT_ACCEPT_MS);
+                            entry.started = clock;
+                            self.start_objectives(&mut log, quest, 0, |_| true);
                         }
                     }
                     log.inactive.remove(&quest);
@@ -1022,6 +1157,24 @@ impl Units {
             }
         }
         self.recompute_quest_episodes(quest);
+    }
+
+    /// Starts the timers of the quest's open objectives from slot `from` on whose present start `restart` accepts
+    /// (`FUN_1406111a0`, `FUN_1405fb830`).
+    fn start_objectives(&self, log: &mut QuestLog, quest: u32, from: usize, restart: impl Fn(u32) -> bool) {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return };
+        let objs = objectives(&self.quest_data, log, quest, row);
+        let open: Vec<bool> = {
+            let done = |idx: usize| objective_done(log, 1, quest, idx, objs.len());
+            (0..objs.len()).map(|idx| idx >= from && objective_open(&objs, idx, &done)).collect()
+        };
+        let clock = self.clock();
+        let Some(entry) = log.active.get_mut(&quest) else { return };
+        for (started, open) in entry.objective_started.iter_mut().zip(open) {
+            if open && restart(*started) {
+                *started = clock;
+            }
+        }
     }
 
     /// `FUN_140724100`, which 0x025E CharacterInitialize (`FUN_1403b5f80`) runs: empties the state 1..3 lists and
@@ -1100,11 +1253,26 @@ impl Units {
             }
             self.give_task_episode(id);
             self.set_quest_state(id, u32::from(a.state), a.dynamic_objective_id);
+            let limit = self.quest_data.quests.get(&id).map_or(0, |r| r.max_time);
+            let limits: [u32; 6] = std::array::from_fn(|i| self.quest_objective(id, i as u32).map_or(0, |(_, o)| o.max_time));
             if let Some(entry) = self.quest_log.borrow_mut().active.get_mut(&id) {
                 entry.flags = a.flags;
                 entry.recent_until = 0;
                 for (slot, &count) in entry.objective_counts.iter_mut().zip(&a.objective_counts) {
                     *slot = count;
+                }
+                // FUN_1406118a0: a timer that ran before the login goes on from what is left of it.
+                let clock = self.clock();
+                let restore = |started: &mut u32, limit: u32, left: u32| {
+                    if limit != 0 && left != 0 {
+                        *started = clock.wrapping_sub(limit).wrapping_add(left);
+                    }
+                };
+                restore(&mut entry.started, limit, a.time_remaining_ms);
+                for ((started, limit), &left) in
+                    entry.objective_started.iter_mut().zip(limits).zip(&a.objective_time_remaining_ms)
+                {
+                    restore(started, limit, left);
                 }
             }
         }
@@ -1207,7 +1375,8 @@ impl Units {
         }
     }
 
-    /// 0x0361 (`FUN_1405fb830` -> `FUN_1406115a0`): an active quest's objective counter and its completion bit, then
+    /// 0x0361 (`FUN_1405fb830` -> `FUN_1406115a0`): an active quest's objective counter and its completion bit, the
+    /// timers of the ones that a completed objective opened, then
     /// `QuestObjectiveUpdated(queQuest, nObjective, bFromPath)` (`FUN_140426240`, `"Qib"`; the last argument and the
     /// contracts as [`Units::fire_quest_state`]). **PROVISIONAL**: the floater and the sounds are not played, and an
     /// index past the quest's objectives is ignored.
@@ -1224,11 +1393,26 @@ impl Units {
             let bit = 1 << (index + 2);
             if objective.is_some_and(|o| self.objective_progress(&o, m.count) >= o.needed()) {
                 entry.flags |= bit;
+                self.start_objectives(&mut log, quest, index + 1, |started| started == 0);
             } else {
                 entry.flags &= !bit;
             }
         }
         self.fire_quest_event("QuestObjectiveUpdated", quest, m.objective_index);
+    }
+
+    /// 0x012C (`FUN_1403b9620`): where an active quest's objective is now, when that is in this world and phase. Nothing
+    /// is fired.
+    pub(crate) fn quest_objective_moved(&self, m: &QuestObjectiveLocationUpdate) {
+        let (quest, index) = (u32::from(m.quest_id), m.objective_index);
+        if !self.location_in_world(self.current_world(), m.world_location_id) || self.quest_objective(quest, index).is_none() {
+            return;
+        }
+        if let Some(entry) = self.quest_log.borrow_mut().active.get_mut(&quest) {
+            if let Some(slot) = entry.objective_locations.get_mut(index as usize) {
+                *slot = m.world_location_id;
+            }
+        }
     }
 
     /// `QuestLib.GetTrackedEpisodes`'s list (`FUN_14074a270`, before its distance sort): the active episodes, in
@@ -1407,14 +1591,6 @@ impl Units {
         self.quest_data.imbuement_quests.contains(&quest)
     }
 
-    /// Where the quest leads the player (`FUN_1407887c0`): its turn-in when Achieved (`FUN_14054f710`), else the
-    /// first open objective's (`FUN_140553bd0`), as a `WorldLocation2` row's position (`FUN_14024b980`, `+0x0c`).
-    /// **PROVISIONAL**: both read the quest-target store (`DAT_140c65928`, `FUN_140487750`) and resolve positions
-    /// through the units the server has registered (`FUN_140487e40`), which are not built, so no quest has one.
-    fn quest_position(&self, _quest: u32) -> Option<[f32; 3]> {
-        None
-    }
-
     /// Episode vtable `+0xe0` (`FUN_1407887c0`): the distance from the player (`unit + 0x11e0`) to each stated
     /// quest's position, and the episode's own, the least of them (`episode + 0x30`, `FLT_MAX` when none has a
     /// position). Nothing is measured without a player; the episode is then as far as can be.
@@ -1430,8 +1606,9 @@ impl Units {
             if self.quest_state(q.quest) == 0 {
                 continue;
             }
-            let Some(p) = self.quest_position(q.quest) else { continue };
-            let d = ((at[0] - p[0]).powi(2) + (at[1] - p[1]).powi(2) + (at[2] - p[2]).powi(2)).sqrt();
+            // The client does not ask here whether the location is in this world.
+            let Some(l) = self.path_data.world_locations.get(&self.quest_location(q.quest)) else { continue };
+            let d = distance(at, l.position);
             each.insert(q.quest, d);
             least = least.min(d);
         }

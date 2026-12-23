@@ -16,6 +16,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `host`: event/timer dispatch; `LuaError` and the error limit; `RequestReloadUI`'s flag, `LuaRuntime::take_reload_request`, which the hosts act on by rebuilding the in-game UI.
 - `ingame`: the in-game globals.
 - `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1).
+- `auto_walk`: the character's walk to a unit out of reach (`world + 0x70b0`), its console variables, what ends it and the units' hit radii (`spec/rules/interaction.md` §3.4).
 - `interaction`: the unit the Interact key acts on (`InteractiveUnitChanged`, `GameLib.GetInteractiveUnit`), acting on it (0x07EA, 0x0097, 0x0098, 0x00B3, 0x00E3, 0x00E4, 0x014E, 0x014F, 0x01B0, 0x0943, 0x0103), the player's interaction (world `+0x6640` / `+0x6644`) with its open and close events and 0x0237, and the 25 `Event_Cancel*` globals (`spec/rules/interaction.md`, `spec/rules/interaction-windows.md`).
 - `vendor`: the vendor window: 0x090B's stock and categories, the buyback list, `Unit:GetVendorItems` and its siblings, the items' prices, and the buy, buyback, sell, sell-junk and repair requests (0x00BE, 0x00BB, 0x0166, 0x0167, 0x014C).
 - `options`: the Options screen's environment, its 35 globals and the `OptionsScreen` enums over the in-game addon manager (`AddonManager`, `OptionsLink`, `OptionsRequest`; the console variables are one `ConsoleVariables` store the runtimes share).
@@ -48,6 +49,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
 - `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
 - `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
+- `dash`: the player's evade dash and knockdown break: the client's checks, 0x00DE / 0x015C and `DashCastSuccess` / `DashCastFail`.
 - `ui_event`, `combat_log`: the Apollo events those messages raise (`CombatLog*`, `DamageOrHealingDone`, `SpellCastFailed`, buff and CC events).
 - `ui_throttle`: the UI manager's throttled events (`UpdateInventory`, `PlayerCurrencyChanged`, `AccountCurrencyChanged`, `MoneyTradeLimitChanged`, `Group_Updated`, `PersonaUpdateCharacterStats`, `UpdateRewardProperties`), asked for with `Units::request_event` and fired by `Units::set_clock`.
 - `death`: the local player's death state, its `ShowResurrectDialog` / `UpdateResurrectDialog` events and its resurrect requests.
@@ -62,7 +64,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `action_bar`: The action bar keys and the ActionBarButtons' mouse clicks: a slot's or built-in's shortcut pressed and released, the cast check before it with the ability queue, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.
-- `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
+- `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, what a right click does with a vendor, bank, mail, trade or wardrobe window open, the refusals of a move, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
 - `bug_report`: The bug report categories, `GameLib.GetErrorCategories` and `GameLib.ReportBug`'s 0x0830, and the support ticket categories of `PlayerTicket_GetErrorTypeList` / `PlayerTicket_GetSubtype`.
 - `callouts`: The quest and settler callout toggles.
 - `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
@@ -102,6 +104,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `game_command`: The game commands of `GameLib.GetGameCommand`.
 - `game_exit`: The exit manager's logout countdown from 0x0092 and `GameLib.GetGameExitInfo`.
 - `gc_bar`: The world's 36 built-in shortcuts (`GCBar`) an `ActionBarButton` can show.
+- `generic_error`: The `GenericError` event of 0x0106, 0x0110 and 0x056A and of the client's own refusals, with the two code-to-text tables (`Units::generic_error`, `Units::item_error`).
 - `generic_unlock`: The generic unlocks from 0x0981..0x0985, `GameLib.GetUnlocksForType` and `GameLib.ConfirmPartialUnlock` with its 0x0400 request.
 - `group`: The primary and secondary groups and `GroupLib`'s getters and member tables.
 - `guild`: The guild list from 0x0497 / 0x0493 / 0x0495, the pending guild invite from 0x0491, `GuildLib.GetGuilds`, `GetPermissions`, `GetCreateCost`, the `Create` / `Accept` / `Decline` requests and the `Game.Guild` object.
@@ -118,7 +121,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `leaderboard`: The PvP leaderboards from 0x057A, their 0x0799 requests and `LeaderboardLib.GetLeaderboard` / `GetNextUpdate`.
 - `level_up`: The level-up unlocks, `GameLib.GetLevelUpUnlock`, `GameLib.GetPendingLevelUpUnlocks`, the class abilities of `SpellLevel.tbl` among them, and the viewed set.
 - `live_event`: `LiveEvent.tbl`, the live events running for the active public events of 0x0700, `LiveEventsLib.GetBonusLiveEventList` with `BonusEventsChanged`, and the `Game.LiveEvent` object.
-- `loot`: The loot drops, roll set and master-loot map from 0x07F2 / 0x08A2 / 0x08A3, `GameLib.GetLootRolls`, `GameLib.CanVacuum`, `GameLib.IsNeedRollAllowed`, `GameLib.GetMasterLoot`, the roll choices of `RollOnLoot` / `PassOnLoot`, `AssignMasterLoot`'s 0x00B5, the loot units and the vacuum (`CanVacuum`, 0x01AD), the roll, loot-taken and bind-check events, and `ChannelUpdate_Loot`.
+- `loot`: The loot drops, roll set and master-loot map from 0x07F2 / 0x08A2 / 0x08A3, `GameLib.GetLootRolls`, `GameLib.CanVacuum`, `GameLib.IsNeedRollAllowed`, `GameLib.GetMasterLoot`, the roll choices of `RollOnLoot` / `PassOnLoot`, `AssignMasterLoot`'s 0x00B5, the loot units (their fountain, `burst_loot`, and their end), walking over them (0x014F) and the vacuum (`CanVacuum`, 0x01AD), the roll, loot-taken and bind-check events, and `ChannelUpdate_Loot`.
 - `macros`: The player's macros, `MacrosLib.GetMacrosList` / `GetMacro`, `CreateMacro`, `SetMacroData`, `DeleteMacro`, `DoMacro` through the chat commands and `GetMacroIconList` over the `IconSprites` skill folders.
 - `mail`: The mail inbox from 0x05A3 / 0x05A7, `MailSystemLib.GetInbox` / `IsThereUnreadMail`, its mark-read, take-all and delete requests (0x0122 / 0x0125 / 0x011E), `GetItemFromInventoryId` and the `Game.MailSystem` object.
 - `map_zone`: The map zone under the player, `GameLib.GetCurrentZoneMap`, `GameLib.GetZoneMap`, `GameLib.IsTutorialZone`, `GameLib.IsInLocation` and the zones' explored hexes from 0x01B4 with `GameLib.GetZoneExplorationPercent`.
@@ -136,7 +139,8 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
 - `quest_direction`: The quest direction manager: where a quest direction points the map and the hint arrow (`spec/rules/quests.md` §11).
-- `quest_log`: The local player's quest log from 0x035F / 0x035C, the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
+- `quest_target`: The units that quests and public events are after: the `TargetGroup.tbl` test, and the activation rows that mark them or let the player talk to them (`spec/rules/quests.md` §2.4, `public-events.md` §5.1).
+- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
 - `quest`: The `Quest` library and its constants.
 - `recall`: The default recall command and the bind point.
 - `relationship`: `GameLib.SearchRelationshipStatusByCharacterName` over the friends, neighbors and group.

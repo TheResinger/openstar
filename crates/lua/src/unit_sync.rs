@@ -44,7 +44,10 @@ impl Units {
             AnyMessage::CombatLog(m) => self.apply_combat_log(m),
             AnyMessage::RegisterWorldUnit(m) => self.register(m),
             // FUN_1403d98f0: an unknown id is ignored.
-            AnyMessage::UnitDestroy(m) => self.remove(m.unit_id),
+            AnyMessage::UnitDestroy(m) => {
+                self.remove(m.unit_id);
+                self.loot_owner_gone(m.unit_id);
+            }
             AnyMessage::UnitStealth(m) => self.unit_stealth(m.unit_id, m.stealthed),
             AnyMessage::UnitMiniMapMarkerChanged(m) => self.minimap_marker_changed(m),
             AnyMessage::UnitVisibility(m) => self.unit_visibility(m),
@@ -141,6 +144,13 @@ impl Units {
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
             AnyMessage::InteractionClose(m) => self.interaction_closed(m.unit_id),
             AnyMessage::VendorItems(m) => self.vendor_items(m),
+            // World dispatcher cases 0x1403ef16f and 0x1403ef0ab: the second is for the unit it names.
+            AnyMessage::GenericError(m) => self.generic_error(m.error.into()),
+            AnyMessage::GenericErrorForUnit(m) => {
+                if self.player() == Some(m.unit_id) {
+                    self.generic_error(m.error.into());
+                }
+            }
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),
@@ -181,6 +191,9 @@ impl Units {
             AnyMessage::SoldierHoldoutUnitAdd(m) => self.soldier_holdout_unit_add(m),
             AnyMessage::SoldierHoldoutUnitRemove(m) => self.soldier_holdout_unit_remove(m),
             AnyMessage::SoldierBuildCredits(m) => self.soldier_build_credits(m),
+            AnyMessage::SoldierBuildOpen(m) => self.soldier_build_open(m),
+            AnyMessage::SettlerDepotOpen(m) => self.settler_depot_open(m),
+            AnyMessage::ExperimentationOpen(m) => self.experimentation_open(m),
             AnyMessage::SoldierTowerBuilt(m) => self.soldier_tower_built(m),
             AnyMessage::SoldierHoldoutDeath(m) => self.soldier_holdout_death(m),
             AnyMessage::RewardRotationsUpdate(_)
@@ -200,6 +213,13 @@ impl Units {
                 self.communicator_quest_changed(u32::from(m.quest_id));
                 // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
                 self.dialog_quest_changed();
+            }
+            AnyMessage::QuestObjectiveLocationUpdate(m) => self.quest_objective_moved(m),
+            // `FUN_1403dc280`: `unit + 0x35f8`, not for the local player.
+            AnyMessage::UnitAuxiliaryValueUpdate(m) => {
+                if Some(m.unit_id) != self.player() {
+                    self.update(m.unit_id, |u| u.checklist_index = m.reward_state_index);
+                }
             }
             // FUN_1405fb830: the counter, then FUN_14043b4e0.
             AnyMessage::QuestObjectiveProgress(m) => {
@@ -244,6 +264,12 @@ impl Units {
             AnyMessage::PublicEventJoin(m) => self.public_event_join(m),
             AnyMessage::PublicEventLeave(m) => self.public_event_leave(m),
             AnyMessage::PublicEventEnd(m) => self.public_event_end(m),
+            AnyMessage::PublicEventObjectiveSnapshot(m) => self.public_event_objective(&m.objective),
+            AnyMessage::PublicEventObjectiveStateUpdate(m) => self.public_event_objective_state(m),
+            AnyMessage::PublicEventTimerUpdate(m) => self.public_event_timer(m),
+            AnyMessage::PublicEventTeamChange(m) => self.public_event_team(m),
+            AnyMessage::PublicEventUnitSnapshot(m) => self.public_event_unit(m),
+            AnyMessage::PublicEventUnitDelta(m) => self.public_event_unit_delta(m),
             AnyMessage::ActivePublicEventState(m) => self.active_public_event_state(m),
             AnyMessage::PublicEventVoteStart(m) => self.public_event_vote_start(m),
             AnyMessage::PublicEventVoteSync(m) => self.public_event_vote_sync(m),
@@ -299,6 +325,10 @@ impl Units {
     /// A unit already known under the id is replaced without the event, where the client drops the message
     /// (`FUN_1403d9760`).
     fn register(&self, m: &RegisterWorldUnit) {
+        if self.is_loot_unit(m.unit_id) {
+            // FUN_1403d9760 passes over a unit it has. PROVISIONAL: any other is made anew here.
+            return;
+        }
         let mut u = UnitState::with_props(UnitProperties::zeroed());
         u.kind = m.kind_body_08.tag();
         u.creature_id = creature_id(&m.kind_body_08);
@@ -338,9 +368,15 @@ impl Units {
         let known = self.get(m.unit_id).is_some();
         self.leave_cluster(m.unit_id);
         self.insert(m.unit_id, u);
+        if self.is_loot_unit(m.unit_id) {
+            log::debug!(target: "loot", "{m:?}");
+            self.server_loot_unit(m.unit_id);
+        }
         // 0x140457ea9: `variant_108` tag 1's 32-bit value is the cluster id.
         if let RegisterUnitVariant108::Tag1(t) = &m.variant_108 {
             self.set_cluster(m.unit_id, t.value_0);
+            // 0x140457ec1.
+            self.update(m.unit_id, |u| u.cluster_group = t.value_1);
         }
         if !known {
             self.unit_created(m.unit_id);
@@ -428,13 +464,13 @@ fn owner(body: &RegisterUnitKindBody) -> u32 {
     }
 }
 
-/// `unit + 0x35f8`: which of a checklist's units it is, 0 for the kinds without one and for -1.
-fn checklist_index(body: &RegisterUnitKindBody) -> u32 {
+/// `unit + 0x35f8`: which of a checklist's units it is, -1 for none and for the kinds without one.
+fn checklist_index(body: &RegisterUnitKindBody) -> i32 {
     use RegisterUnitKindBody as K;
     match body {
         K::NonPlayer(c) | K::Collectible(c) | K::Simple(c) | K::Platform(c) | K::Turret(c)
-        | K::SimpleCollidable(c) => u32::try_from(c.quest_objective_index).unwrap_or(0),
-        _ => 0,
+        | K::SimpleCollidable(c) => c.quest_objective_index.into(),
+        _ => -1,
     }
 }
 

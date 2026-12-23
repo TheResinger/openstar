@@ -136,6 +136,11 @@ Inside `FUN_140538fd0`, initialization proceeds in strict deterministic order:
 3. **Replay `"UnitCreated"` on `/reloadui` (`0x14053957f..0x1405395e9`) `[code]`:**
    - Iterates existing `world + 0x6f30` units and emits `"UnitCreated"` (never `"CharacterCreated"`) `[code]`.
 
+Openstar loads the in-game addons as it takes the first 0x00AD (`headless.rs`, `main.rs`) and runs the documents'
+ready callbacks before the next message, so `GameLib.GetPlayerUnit()` is `nil` in `OnDocumentReady` and each addon
+sets itself up once, from `CharacterCreated`. **PROVISIONAL**: that the client's 0 ms document job runs before it
+handles 0x019B was not measured.
+
 ### 1.2 `CUIManager`, Strata & Addon State Persist Across In-World `0x00AD` `[code]`
 
 When an in-world map transfer occurs (such as accepting a Content Finder queue pop into Stormtalon's Lair), `0x00AD` handler `FUN_1403b6de0` does **not** call `FUN_140539640` (UI teardown) or `FUN_140538fd0` (`InitUI`). Its only UI-adjacent call is `FUN_14053b3c0(world)` (`0x1403b6fa2`), which clears the subzone name list at `world + 0x7550` `[code]`.

@@ -8,6 +8,7 @@
 //! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
 //! [`TooltipData`].
 
+use openstar_lua::openstar_rules::dash::KnockdownLockouts;
 use openstar_lua::openstar_rules::CcFlags;
 use openstar_lua::openstar_rules::{
     tooltip_data::{effect_ids, TooltipData, TooltipTbls},
@@ -123,10 +124,14 @@ const ARCHIVE_ARTICLE: &str = "ClientData://DB/ArchiveArticle.tbl";
 const ARCHIVE_CATEGORY: &str = "ClientData://DB/ArchiveCategory.tbl";
 const ARCHIVE_ENTRY: &str = "ClientData://DB/ArchiveEntry.tbl";
 const PUBLIC_EVENT: &str = "ClientData://DB/PublicEvent.tbl";
+const PUBLIC_EVENT_OBJECTIVE: &str = "ClientData://DB/PublicEventObjective.tbl";
 const PUBLIC_EVENT_VOTE: &str = "ClientData://DB/PublicEventVote.tbl";
 const LIVE_EVENT: &str = "ClientData://DB/LiveEvent.tbl";
 const LIVE_EVENT_ITEM: &str = "ClientData://DB/LiveEventDisplayItem.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+const LOOT_PINATA_INFO: &str = "ClientData://DB/LootPinataInfo.tbl";
+const LOOT_SPELL: &str = "ClientData://DB/LootSpell.tbl";
+const ACCOUNT_ITEM_TABLE: &str = "ClientData://DB/AccountItem.tbl";
 const VIRTUAL_ITEM: &str = "ClientData://DB/VirtualItem.tbl";
 const INPUT_ACTION: &str = "ClientData://DB/InputAction.tbl";
 const INPUT_ACTION_CATEGORY: &str = "ClientData://DB/InputActionCategory.tbl";
@@ -307,6 +312,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut quest_categories = BTreeMap::new();
     let mut quest_texts = HashMap::new();
     let mut objective_texts = HashMap::new();
+    let mut objective_short_texts = HashMap::new();
     let mut target_group_names = HashMap::new();
     let mut quest_hubs = HashMap::new();
     let mut episode_texts = HashMap::new();
@@ -381,6 +387,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 quest_categories = quest_category_rows(fs, &text);
                 quest_texts = quest_text_rows(fs, &text);
                 objective_texts = text_column(fs, QUEST_OBJECTIVE, "localizedTextIdFull", &text);
+                objective_short_texts = text_column(fs, QUEST_OBJECTIVE, "localizedTextIdShort", &text);
                 target_group_names = text_column(fs, TARGET_GROUP, "localizedTextIdDisplayString", &text);
                 episode_texts = episode_text_rows(fs, &text);
                 quest_pvp_prefix = text(openstar_lua::quest_log::QUEST_PVP_PREFIX_TEXT);
@@ -389,7 +396,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 content_finder = content_finder_tables(fs, &text);
                 challenges = challenge_tables(fs, &text);
                 reward_rotations = reward_rotation_tables(fs, &text);
-                crafting = Some(crafting_tables(fs, &text));
+                let mut tables = crafting_tables(fs, &text);
+                tables.tradeskill.taught = spell4_effects.as_ref().map(taught_schematics).unwrap_or_default();
+                crafting = Some(tables);
                 reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 activations = activation_tables(fs, creature2.as_ref(), &text);
@@ -413,7 +422,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     ui_texts.insert(id, text(id));
                 }
                 let name_texts = class_names.values().chain(race_names.values()).flat_map(|c| [c.name, c.female]);
-                let others = [openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
+                let others = [openstar_lua::loot::CASH_TEXT, openstar_lua::player_info::UNKNOWN_CLASS_TEXT, openstar_lua::quest::TALK_TO_TEXT];
                 let quest_ids = openstar_lua::quest::PATH_TEXTS.into_iter().chain(openstar_lua::quest::OBJECTIVE_TEXTS);
                 for id in name_texts.chain(others).chain(quest_ids).filter(|&id| id != 0) {
                     ui_texts.insert(id, text(id));
@@ -441,13 +450,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
-                ui_texts.insert(openstar_lua::matching::QUEUE_ROLE_ERROR.1, text(openstar_lua::matching::QUEUE_ROLE_ERROR.1));
-                ui_texts.insert(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1, text(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1));
-                for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
+                for id in openstar_lua::generic_error::error_text_ids() {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
-                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT, openstar_lua::challenge::ACTIVATE_DEAD_ERROR_TEXT];
+                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT];
                 let presence_texts = openstar_lua::friendship::PRESENCE_TEXTS;
                 for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));
@@ -463,11 +470,12 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             Err(e) => log::warn!("{LANGUAGE}: {e}"),
         }
     }
+    let cc_additional = load(CC_STATE_DATA);
     let tooltip_data = {
         let mut effects = std::collections::HashSet::new();
         spell_texts.values().for_each(|t: &String| effect_ids(t, &mut effects));
         let (aoe, stack_groups, phases) = (load(SPELL4_AOE), load(SPELL4_STACK_GROUP), load(SPELL_PHASE));
-        let (cc, modifications) = (load(CC_STATE_DATA), load(SPELL4_MODIFICATION));
+        let modifications = load(SPELL4_MODIFICATION);
         let effect_modifications = load(SPELL4_EFFECT_MODIFICATION);
         let tables = TooltipTbls {
             spell4: spell4.as_ref(),
@@ -476,7 +484,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             aoe: aoe.as_ref(),
             stack_groups: stack_groups.as_ref(),
             phases: phases.as_ref(),
-            cc: cc.as_ref(),
+            cc: cc_additional.as_ref(),
             modifications: modifications.as_ref(),
             effect_modifications: effect_modifications.as_ref(),
             thresholds: thresholds.as_ref(),
@@ -488,6 +496,13 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
     let cc_flags = fs.map(cc_flags).unwrap_or_default();
+    let knockdown_lockouts = spell4_effects
+        .as_ref()
+        .zip(cc_additional.as_ref())
+        .and_then(|(e, a)| {
+            KnockdownLockouts::from_tbls(e, a).map_err(|e| log::warn!("the knockdowns' waits: {e}")).ok()
+        })
+        .unwrap_or_default();
     log::info!(
         "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
          creatures, creature stats {}",
@@ -502,6 +517,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     );
     // In stages: each `with_*` moves the ~15 KB `Units`, and a debug build keeps every intermediate copy in the
     // frame, so one chain of them all overflows the 1 MB main-thread stack. Each stage's closure has its own frame.
+    let loot = fs.and_then(|fs| loot_tables(fs, &formulas)).unwrap_or_default();
     let units = Units::with_defaults(formulas, defaults);
     let units = stage(units, move |u| {
         u.with_spells(spells)
@@ -510,6 +526,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_tooltip_data(tooltip_data)
             .with_cc_state_names(cc_states)
             .with_cc_flags(cc_flags)
+            .with_knockdown_lockouts(knockdown_lockouts)
             .with_cast_results(cast_results)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)
@@ -571,6 +588,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_housing_tables(housing_tables)
             .with_target_markers(fs.map(target_markers).unwrap_or_default())
             .with_pvp_rating_floors(pvp_rating_floors)
+            .with_loot_tables(loot)
     });
     let units = stage(units, move |u| {
         u.with_activation_tables(activations).with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
@@ -605,6 +623,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                     categories: quest_categories,
                     texts: quest_texts,
                     objective_texts,
+                    objective_short_texts,
                     target_group_names,
                     episode_texts,
                     hubs: quest_hubs,
@@ -663,6 +682,14 @@ fn macro_icon_groups(fs: &FileSystem) -> Vec<openstar_lua::macros::IconGroup> {
         groups.push(openstar_lua::macros::IconGroup { name: name.to_string(), sprites });
     }
     groups
+}
+
+/// What the loot on the ground looks like (`openstar_rules::loot`), without the `Item2` rows.
+fn loot_tables(fs: &FileSystem, formulas: &Formulas) -> Option<openstar_lua::openstar_rules::LootTables> {
+    let t = [LOOT_PINATA_INFO, LOOT_SPELL, VIRTUAL_ITEM, ACCOUNT_ITEM_TABLE, ITEM_QUALITY].map(|path| table(fs, path));
+    let [Some(a), Some(b), Some(c), Some(d), Some(e)] = &t else { return None };
+    let tables = openstar_lua::openstar_rules::LootTables::from_tbls([a, b, c, d, e], formulas);
+    tables.map_err(|e| log::warn!("loot tables: {e}")).ok()
 }
 
 /// Run one stage of [`load`]'s builder chain in a frame of its own.
@@ -1947,8 +1974,8 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
         .unwrap_or_default();
     let flagged = |live: u32| live_flags.get(&live).is_some_and(|f| f & 8 != 0);
     let Some(t) = table(fs, PUBLIC_EVENT) else { return out };
-    let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum"];
-    let Some([id, live, loc, kind]) = columns(&t, PUBLIC_EVENT, names) else { return out };
+    let names = ["ID", "liveEventIdLifetime", "worldLocation2Id", "publicEventTypeEnum", "minPlayerLevel"];
+    let Some([id, live, loc, kind, level]) = columns(&t, PUBLIC_EVENT, names) else { return out };
     out.events = (0..t.row_count).map(|r| (t.u32(r, id), flagged(t.u32(r, live)))).collect();
     out.live_events = (0..t.row_count)
         .map(|r| (t.u32(r, id), t.u32(r, live)))
@@ -1957,6 +1984,18 @@ fn public_event_tables(fs: &FileSystem) -> openstar_lua::public_event::PublicEve
     out.locations =
         (0..t.row_count).filter(|&r| t.u32(r, loc) != 0).map(|r| (t.u32(r, id), t.u32(r, loc))).collect();
     out.types = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, kind))).collect();
+    out.min_levels = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, level))).collect();
+    let Some(t) = table(fs, PUBLIC_EVENT_OBJECTIVE) else { return out };
+    let names = [
+        "ID", "publicEventId", "publicEventObjectiveFlags", "publicEventTeamId", "publicEventObjectiveTypeEnum", "objectId",
+        "targetGroupIdRewardPane",
+    ];
+    let Some(cols) = columns(&t, PUBLIC_EVENT_OBJECTIVE, names) else { return out };
+    for r in 0..t.row_count {
+        let [id, event, flags, team, kind, object, marked_group] = cols.map(|c| t.u32(r, c));
+        let row = openstar_lua::public_event::PublicEventObjectiveRow { event, flags, team, kind, object, marked_group };
+        out.objectives.insert(id, row);
+    }
     out
 }
 
@@ -2191,6 +2230,21 @@ fn resource_conversions(fs: &FileSystem) -> openstar_lua::resource_conversion::R
     ResourceConversions::new(rows, groups)
 }
 
+/// The schematic each `Spell4` teaches: `dataBits00` of its first effect, in table order, when that is of type 38.
+fn taught_schematics(effects: &Tbl) -> HashMap<u32, u32> {
+    const LEARN_SCHEMATIC: u32 = 38;
+    let Some([spell, kind, schematic]) = columns(effects, SPELL4_EFFECTS, ["spellId", "effectType", "dataBits00"]) else {
+        return HashMap::new();
+    };
+    let mut first = HashMap::new();
+    for r in 0..effects.row_count {
+        let taught = if effects.u32(r, kind) == LEARN_SCHEMATIC { effects.u32(r, schematic) } else { 0 };
+        first.entry(effects.u32(r, spell)).or_insert(taught);
+    }
+    first.retain(|_, taught| *taught != 0);
+    first
+}
+
 fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::crafting::CraftingTables {
     let mut out = openstar_lua::crafting::CraftingTables::default();
     let off_credits: std::collections::HashSet<u32> = table(fs, ITEM2)
@@ -2305,14 +2359,16 @@ fn activation_tables(
 
     let Some(t) = creature2 else { return out };
     let cols = [
-        "ID", "activationFlags", "localizedTextIdActivateSpellText", "trainerClassIdMask", "tradeSkillIdTrainer",
+        "ID", "activationFlags", "localizedTextIdActivateSpellText", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
-        "instancePortalId", "gossipSetId", "localizedTextIdDefaultGreeting", "archiveArticleIdInteractUnlock",
+        "instancePortalId", "pathMissionIdSoldier", "unitRaceId", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
-    let (Some(c), Some(spells), Some(prerequisites), Some(keys)) = (
+    let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
+    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys)) = (
         columns(t, CREATURE2, cols),
+        columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
         numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
         numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
@@ -2321,15 +2377,15 @@ fn activation_tables(
     };
     for r in 0..t.row_count {
         let [
-            id, flags, prompt, trainer_classes, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq,
-            bind_point, conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, gossip,
-            greeting, archive_article, harvest, vehicle, affiliation,
+            id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
+            conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
+            unit_race, archive_article, harvest, vehicle, affiliation,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
+            spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
             prompt,
-            trainer_classes,
             tradeskill_trainer,
             tradeskill_station,
             quest_anim: (quest, objective),
@@ -2338,12 +2394,12 @@ fn activation_tables(
             conversion_group,
             taxi_node,
             experimentation,
+            soldier_mission,
             datacube,
             datacube_volume,
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
-            talks: gossip != 0 || greeting != 0,
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
@@ -2355,6 +2411,9 @@ fn activation_tables(
         };
         if row != CreatureActivation::default() {
             out.creatures.insert(id, row);
+        }
+        if unit_race != 0 {
+            out.unit_races.insert(id, unit_race);
         }
     }
     let used: std::collections::HashSet<u32> =
@@ -3699,7 +3758,7 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
 /// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub
 /// manager's hubs, infrastructures and depots (`DAT_140c65960`, `FUN_1404931c0`; `openstar_lua::settler_hub`).
 fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
-    use openstar_lua::settler_hub::{SettlerHubRow, SettlerInfrastructureRow};
+    use openstar_lua::settler_hub::{SettlerHubRow, SettlerImprovementGroupRow, SettlerInfrastructureRow};
     let path = "ClientData://DB/PathSettlerHub.tbl";
     if let Some(t) = table(fs, path) {
         let cols = [
@@ -3761,9 +3820,18 @@ fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut open
     }
     let path = "ClientData://DB/PathSettlerImprovementGroup.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot"];
-        if let Some([hub, flags, depot]) = columns(&t, path, cols) {
+        let cols = [
+            "ID", "pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot", "localizedTextIdName",
+            "settlerAvenueTypeEnum",
+        ];
+        if let Some([id, hub, flags, depot, name, avenue]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
+                let row = SettlerImprovementGroupRow {
+                    hub: t.u32(r, hub),
+                    name: text(t.u32(r, name)),
+                    avenue: t.u32(r, avenue),
+                };
+                data.settler_groups.insert(t.u32(r, id), row);
                 let depot = t.u32(r, depot);
                 if depot != 0 && t.u32(r, flags) & 1 == 0 {
                     data.settler_depots.entry(depot).or_insert(t.u32(r, hub));
@@ -3907,7 +3975,9 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
             ];
             let gates = columns(&t, QUEST2, gates);
             let suggested = columns(&t, QUEST2, ["questContentFinderTypeEnum", "groupSize"]);
-            let turn_in = columns(&t, QUEST2, ["maxTimeAllowedMS", "WorldLocation2IdReceiver"]);
+            let turn_in = columns(&t, QUEST2, ["maxTimeAllowedMS", "WorldLocation2IdReceiver", "questDirectionIdCompletion"]);
+            let alt_directions: [Option<usize>; 3] =
+                std::array::from_fn(|i| t.column_index(&format!("questDirectionIdAltReceiver{i:02}")));
             for r in 0..t.row_count {
                 let row = QuestRow {
                     flags: t.u32(r, flags),
@@ -3928,8 +3998,10 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     }),
                     content_finder_type: suggested.map_or(0, |[c, _]| t.u32(r, c)),
                     group_size: suggested.map_or(0, |[_, c]| t.u32(r, c)),
-                    max_time: turn_in.map_or(0, |[c, _]| t.u32(r, c)),
-                    receiver_location: turn_in.map_or(0, |[_, c]| t.u32(r, c)),
+                    max_time: turn_in.map_or(0, |[c, _, _]| t.u32(r, c)),
+                    receiver_location: turn_in.map_or(0, |[_, c, _]| t.u32(r, c)),
+                    completion_direction: turn_in.map_or(0, |[_, _, c]| t.u32(r, c)),
+                    alt_directions: alt_directions.map(|c| c.map_or(0, |c| t.u32(r, c))),
                     alt_receivers: std::array::from_fn(|i| {
                         let col = |name: &str| t.column_index(&format!("{name}{i:02}")).map_or(0, |c| t.u32(r, c));
                         (col("worldLocation2IdAltReceiver"), col("prerequisiteIdAltReceiver"))
@@ -3993,6 +4065,7 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
     }
     if let Some(t) = table(fs, QUEST_OBJECTIVE) {
         let indicators = ["00", "01", "02", "03"].map(|n| t.column_index(&format!("worldLocationsIdIndicator{n}")));
+        let ways = columns(&t, QUEST_OBJECTIVE, ["maxTimeAllowedMS", "targetGroupIdRewardPane", "questDirectionId"]);
         if let Some([id, kind, flags, object, count]) = columns(&t, QUEST_OBJECTIVE, ["ID", "type", "flags", "data", "count"]) {
             for r in 0..t.row_count {
                 let row = QuestObjectiveRow {
@@ -4001,8 +4074,20 @@ fn quest_tables(fs: &FileSystem) -> openstar_lua::quest_log::QuestData {
                     data: t.u32(r, object),
                     count: t.u32(r, count),
                     locations: indicators.map(|c| c.map_or(0, |c| t.u32(r, c))),
+                    max_time: ways.map_or(0, |[c, _, _]| t.u32(r, c)),
+                    marked_group: ways.map_or(0, |[_, c, _]| t.u32(r, c)),
+                    direction: ways.map_or(0, |[_, _, c]| t.u32(r, c)),
                 };
                 data.objectives.insert(t.u32(r, id), row);
+            }
+        }
+    }
+    if let Some(t) = table(fs, TARGET_GROUP) {
+        let cols = ["ID", "type", "data0", "data1", "data2", "data3", "data4", "data5", "data6"];
+        if let Some([id, kind, data0, data1, data2, data3, data4, data5, data6]) = columns(&t, TARGET_GROUP, cols) {
+            for r in 0..t.row_count {
+                let list = [data0, data1, data2, data3, data4, data5, data6].map(|c| t.u32(r, c));
+                data.target_groups.insert(t.u32(r, id), openstar_lua::quest_target::TargetGroupRow { kind: t.u32(r, kind), data: list });
             }
         }
     }

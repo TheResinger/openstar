@@ -37,6 +37,11 @@ time_of_day = fmod((now_ms - arrived_ms) * rate * 0.001 + base, 86400)
 
 Before the first one, the base is 0, the rate 1 and the day 86400 seconds long.
 
+The same frame gives the time, truncated to whole seconds, to the world's scene (`world + 0x7248`, vtable `+0x70`,
+at `0x1403e85d0`'s decompiled line 328), which samples the sky's light and the place and tint of each sky model
+at it: the sky follows this clock. `[code]` for the call; that the slot is the one `SetMapTimeOfDay` reaches is
+**PROVISIONAL** (not traced).
+
 `GameLib.GetWorldTimeOfDay` (`0x1406f8540`) returns this time. It also picks between the zones' day and night ambience
 ([audio.md](../rules/audio.md) §7.5).
 

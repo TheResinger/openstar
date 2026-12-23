@@ -286,6 +286,7 @@ pub(crate) fn register_ingame_libs(
     // The Holo-Wardrobe sorts its unlocked items by their `Item2` slot (`openstar_lua::costume`).
     if let Some(units) = runtime.units() {
         units.set_costume_items(&items);
+        units.set_loot_items(&items);
     }
     runtime.attach_items(items);
     if let Err(e) = runtime.register(ItemLib) {
@@ -337,6 +338,8 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ItemSalvage(m) => net.send(&m),
         ClientRequest::AbilityButton(m) => net.send(&m),
         ClientRequest::CastAbilitySlot(m) => net.send(&m),
+        ClientRequest::Dash(m) => net.send(&m),
+        ClientRequest::KnockdownBreak(m) => net.send(&m),
         ClientRequest::Target(m) => net.send(&m),
         ClientRequest::LeavePendingRemoval(m) => net.send(&m),
         ClientRequest::SetCharacterTitle(m) => net.send(&m),
@@ -519,6 +522,8 @@ pub(crate) struct GameState {
     /// Until the character list: the messages that arrive are the account's, kept as the headless client keeps them
     /// (`Units::apply_pregame`).
     pregame: bool,
+    /// Where the last 0x00AD puts the player.
+    spawn: [f32; 3],
 }
 
 /// What a session reads of the game's tables, a few seconds of reading: the unit store ([`crate::units::load`]) and
@@ -597,6 +602,7 @@ impl GameState {
             started: Instant::now(),
             fps_window: (0, 0),
             pregame: true,
+            spawn: [0.0; 3],
         }
     }
     /// Takes the session's part of a network event, as `headless.rs`'s session does.
@@ -616,6 +622,7 @@ impl GameState {
             }
             NetEvent::RealmId(id) => self.info.realm_id.set(*id),
             NetEvent::ChangeWorld(cw) => {
+                self.spawn = cw.position;
                 self.info.world_id.set(cw.world_id);
                 // A new world registers its units afresh.
                 self.units.change_world(cw.world_id);
@@ -625,6 +632,12 @@ impl GameState {
                 // FUN_14043aff0 runs from the world-ready check (FUN_1403e8000). PROVISIONAL: the net thread sends
                 // 0x00F2 as soon as 0x00AD arrives, before the player and quest log; 0x0061 is taken instead.
                 self.units.communicator_world_ready();
+                // `ZoneCompletionUpdated` is found from where the player stands.
+                let [x, _, z] = self.spawn;
+                self.units.set_player_position(self.spawn);
+                if let Some(zones) = &mut self.zones {
+                    self.units.set_player_zone(zones.zone(self.info.world_id.get(), x, z));
+                }
                 self.units.entered_world();
             }
             NetEvent::PlayerUnit(u) => self.units.assign_player(*u),

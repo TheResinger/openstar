@@ -17,7 +17,7 @@ The WildStar client **never** auto-counts any quest objective locally from item 
    - Each tracker stores `counter = 0` at `+0x1c` (`u32`), `quest_id` at `+0x28`, `objective->type` at `+0x30`, and `objective->data` at `+0x34`.
    - Decompiling all 26 slots (`+0x00..+0xc8`) of `0x140b6f9d0` shows only two counter readers:
      - `vt + 0x40` (`FUN_140575a80`): `return *(u32 *)(tracker + 0x1c);` (used for Types `31`, `33`, `38`, and every other non-checklist objective).
-     - `vt + 0x48` (`FUN_140575a90`): 32-bit popcount of `*(u32 *)(tracker + 0x1c)` (used only when `FUN_1405517a0` returns true: checklist/bitmask types `10, 13, 14, 18` and types `27, 28` whose `AchievementChecklist.tbl` row has `type` `1` or `2`).
+     - `vt + 0x48` (`FUN_140575a90`): 32-bit popcount of `*(u32 *)(tracker + 0x1c)` (used only when `FUN_1405517a0` returns true: checklist/bitmask types `10, 13, 14, 18` and types `27, 28` whose `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` `1` or `2`).
 2. **Current vs needed accessors (`FUN_1405515c0`, `FUN_140551840`):**
    - Neither `31` (`0x1f`), `33` (`0x21`), nor `38` (`0x26`) is in the raw-percentage type mask `0x400000018104` (types `2, 8, 15, 16, 46` when `count > 1` and `(flags & 0x200) == 0`).
    - Therefore, for Types `31`, `33`, and `38`:

@@ -1,35 +1,31 @@
 //! The UI manager's throttled events (`spec/rules/ui-events.md` §3): game code asks for one as often as it likes, and
-//! it goes out once per interval.
+//! it goes out at most once per interval.
 //!
 //! The client keeps a row of timers on the UI manager (`FUN_1404218a0`), each with an interval and a callback that
-//! fires one event with no arguments (`UpdateRewardProperties` with the properties that changed). Here a request arms
-//! the event's timer unless it is armed already, and the clock the host sets ([`Units::set_clock`]) fires the due ones.
-//!
-//! **PROVISIONAL**: the client's request function and the tick were not read, so the event is taken to go out the
-//! interval after the first request, not at once; [`UNREAD_INTERVAL_MS`] stands in for the intervals not read.
+//! fires one event with no arguments (`UpdateRewardProperties` with the properties that changed). The request
+//! (`FUN_1400a8020`) does nothing while the timer is armed; else, an interval or more after the last firing, it fires
+//! at once; else it arms the timer for the end of that interval. Here the clock the host sets
+//! ([`Units::set_clock`]) fires the armed ones that are due.
 
 use crate::ui_event::EventArg;
 use crate::unit::Units;
-
-/// The interval of the timers whose own was not read: that of `UpdateInventory` and `AccountCurrencyChanged`.
-const UNREAD_INTERVAL_MS: u32 = 200;
 
 /// An event the UI manager throttles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Throttled {
     /// `+0xe88`.
     UpdateInventory,
-    /// `+0x1020`, interval not read.
+    /// `+0x1020`.
     PlayerCurrencyChanged,
     /// `+0x10a8`.
     AccountCurrencyChanged,
-    /// `+0x1130`, interval not read.
+    /// `+0x1130`.
     MoneyTradeLimitChanged,
-    /// `+0x11b8`, interval not read.
+    /// `+0x11b8`.
     GroupUpdated,
-    /// `+0x1240`, interval not read.
+    /// `+0x1240`.
     PersonaUpdateCharacterStats,
-    /// `+0x12c8`, interval not read. Its argument lists [`Units::changed_reward_properties`].
+    /// `+0x12c8`. Its argument lists [`Units::changed_reward_properties`].
     UpdateRewardProperties,
 }
 
@@ -46,38 +42,61 @@ impl Throttled {
         }
     }
 
+    /// The timer's `+0x10`.
     fn interval_ms(self) -> u32 {
         match self {
-            Throttled::UpdateInventory | Throttled::AccountCurrencyChanged => 200,
-            _ => UNREAD_INTERVAL_MS,
+            Throttled::PlayerCurrencyChanged
+            | Throttled::MoneyTradeLimitChanged
+            | Throttled::PersonaUpdateCharacterStats => 50,
+            Throttled::UpdateInventory | Throttled::AccountCurrencyChanged | Throttled::UpdateRewardProperties => 200,
+            Throttled::GroupUpdated => 1000,
         }
     }
 }
 
-/// The armed timers, in the order they were armed.
+#[derive(Debug)]
+struct Timer {
+    event: Throttled,
+    /// The clock of the last firing.
+    last: u32,
+    /// Waiting for the interval to end.
+    armed: bool,
+}
+
+/// The timers that have fired, in the order they first did.
 #[derive(Debug, Default)]
 pub(crate) struct Throttle {
-    armed: Vec<(Throttled, u32)>,
+    timers: Vec<Timer>,
 }
 
 impl Throttle {
-    /// Asks for `event` at clock `now`: arms its timer unless it runs already.
-    fn request(&mut self, event: Throttled, now: u32) {
-        if !self.armed.iter().any(|&(e, _)| e == event) {
-            self.armed.push((event, now));
+    /// Asks for `event` at clock `now` (`FUN_1400a8020`); whether it goes out at once.
+    fn request(&mut self, event: Throttled, now: u32) -> bool {
+        let Some(t) = self.timers.iter_mut().find(|t| t.event == event) else {
+            self.timers.push(Timer { event, last: now, armed: false });
+            return true;
+        };
+        if t.armed {
+            return false;
         }
+        if now.wrapping_sub(t.last) >= event.interval_ms() {
+            t.last = now;
+            return true;
+        }
+        t.armed = true;
+        false
     }
 
-    /// The events whose interval has passed at clock `now`, disarmed.
+    /// The armed events whose interval has passed at clock `now`, disarmed.
     fn take_due(&mut self, now: u32) -> Vec<Throttled> {
         let mut due = Vec::new();
-        self.armed.retain(|&(event, since)| {
-            let waits = now.wrapping_sub(since) < event.interval_ms();
-            if !waits {
-                due.push(event);
+        for t in &mut self.timers {
+            if t.armed && now.wrapping_sub(t.last) >= t.event.interval_ms() {
+                t.armed = false;
+                t.last = now;
+                due.push(t.event);
             }
-            waits
-        });
+        }
         due
     }
 }
@@ -85,19 +104,26 @@ impl Throttle {
 impl Units {
     /// Asks for a throttled event.
     pub(crate) fn request_event(&self, event: Throttled) {
-        self.throttle.borrow_mut().request(event, self.clock());
+        let now_due = self.throttle.borrow_mut().request(event, self.clock());
+        if now_due {
+            self.fire_timer(event);
+        }
     }
 
     /// Queues the throttled events that are due.
     pub(crate) fn fire_throttled(&self) {
         let due = self.throttle.borrow_mut().take_due(self.clock());
         for event in due {
-            let args = match event {
-                Throttled::UpdateRewardProperties => vec![EventArg::List(self.changed_reward_properties())],
-                _ => Vec::new(),
-            };
-            self.fire(event.name(), args);
+            self.fire_timer(event);
         }
+    }
+
+    fn fire_timer(&self, event: Throttled) {
+        let args = match event {
+            Throttled::UpdateRewardProperties => vec![EventArg::List(self.changed_reward_properties())],
+            _ => Vec::new(),
+        };
+        self.fire(event.name(), args);
     }
 }
 
@@ -109,31 +135,39 @@ mod tests {
     fn many_requests_give_one_event_per_interval() {
         let mut t = Throttle::default();
         let mut fired = Vec::new();
-        // A request every 10 ms for a second.
+        // A request every 10 ms for a second: the first goes out at once, then one per interval.
         for now in (0..1000).step_by(10) {
-            fired.extend(t.take_due(now).into_iter().map(|e| (now, e)));
-            t.request(Throttled::UpdateInventory, now);
+            fired.extend(t.take_due(now).into_iter().map(|_| now));
+            if t.request(Throttled::UpdateInventory, now) {
+                fired.push(now);
+            }
         }
-        assert_eq!(fired, [200, 400, 600, 800].map(|at| (at, Throttled::UpdateInventory)));
+        assert_eq!(fired, [0, 200, 400, 600, 800]);
         // The last request is not lost, and nothing follows it.
         assert_eq!(t.take_due(1000), [Throttled::UpdateInventory]);
         assert_eq!(t.take_due(5000), []);
+        // After a quiet interval the next goes out at once again.
+        assert!(t.request(Throttled::UpdateInventory, 5000));
     }
 
     #[test]
     fn each_event_has_its_own_timer() {
         let mut t = Throttle::default();
-        t.request(Throttled::UpdateInventory, 0);
-        t.request(Throttled::GroupUpdated, 150);
+        assert!(t.request(Throttled::UpdateInventory, 0));
+        assert!(t.request(Throttled::GroupUpdated, 150));
+        assert!(!t.request(Throttled::UpdateInventory, 160));
+        assert!(!t.request(Throttled::GroupUpdated, 160));
         assert_eq!(t.take_due(199), []);
         assert_eq!(t.take_due(200), [Throttled::UpdateInventory]);
-        assert_eq!(t.take_due(350), [Throttled::GroupUpdated]);
+        assert_eq!(t.take_due(1149), []);
+        assert_eq!(t.take_due(1150), [Throttled::GroupUpdated]);
     }
 
     #[test]
     fn the_clock_may_wrap() {
         let mut t = Throttle::default();
-        t.request(Throttled::UpdateInventory, u32::MAX - 99);
+        assert!(t.request(Throttled::UpdateInventory, u32::MAX - 99));
+        assert!(!t.request(Throttled::UpdateInventory, u32::MAX));
         assert_eq!(t.take_due(u32::MAX), []);
         assert_eq!(t.take_due(100), [Throttled::UpdateInventory]);
     }

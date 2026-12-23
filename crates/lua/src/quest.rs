@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
 use crate::module::ApiModule;
-use crate::quest_log::{QuestRewardRow, QuestRow, VisibleObjective};
+use crate::quest_log::{QuestRewardRow, QuestRow};
 use crate::unit::{units, Units};
 use crate::weasel::Arg;
 
@@ -185,43 +185,102 @@ fn completion_text(lua: &Lua, quest: u32, pick: impl Fn(&crate::quest_log::Quest
     crate::spell_tokens::format(lua, &text, &args)
 }
 
-/// `FUN_140551d40` for a full text: the objective's `localizedTextIdFull`, formatted with a blank first argument and
-/// the player as `target`; without that text, one by its type with the name of its `data` as an argument that counts
-/// `count`. The slot past the objectives is the turn-in ([`completion_text`]).
-///
-/// PROVISIONAL: the client also passes the quest as `quest` and its objectives as `objective` and `objectiveN`
-/// (`FUN_1404dd130`, `FUN_1405518e0`, `FUN_1404dd4c0`), which are not built; no objective text of build 16042 names
-/// them.
-fn objective_text(lua: &Lua, quest: u32, objective: &VisibleObjective) -> String {
-    if objective.is_reward {
-        return completion_text(lua, quest, |t| &t.completion_override);
+/// `FUN_1404dd130`: the quest as the argument `quest`. PROVISIONAL: without the properties that name its rewards
+/// (`choice...`, `given...`, `FUN_1404dc7f0`).
+fn quest_arg(u: &Units, quest: u32) -> Arg {
+    let data = &u.quest_data;
+    let title = data.texts.get(&quest).map_or("", |t| t.title.as_str());
+    let mut props = vec![("cash".to_owned(), data.quests.get(&quest).map_or(0, |r| quest_cash(u, r)).to_string())];
+    let contacts = u.communicator_data();
+    for (kind, list) in [("giver", contacts.givers.get(&quest)), ("receiver", contacts.receivers.get(&quest))] {
+        for (i, c) in list.into_iter().flatten().enumerate() {
+            props.extend(u.creature_names.get(c).map(|n| (format!("{kind}{i}"), n.clone())));
+        }
     }
-    let Some(u) = units(lua) else { return String::new() };
-    let Some((id, o)) = u.quest_objective(quest, objective.index) else { return String::new() };
-    if let Some(text) = u.quest_data.objective_texts.get(&id).filter(|t| !t.is_empty()) {
-        let player = u.player_arg().map(|mut p| {
-            p.keys.push("target".into());
-            p
-        });
-        let args: Vec<Arg> = [Arg::default()].into_iter().chain(player).collect();
-        return crate::spell_tokens::format(lua, text, &args);
-    }
+    Arg { keys: vec!["quest".into()], props, ..Arg::text(title) }
+}
+
+/// `FUN_1404dd4c0`: the quest's objective in slot `index` as the argument `objective<index>`, which counts what it needs.
+fn objective_arg(lua: &Lua, u: &Units, quest: u32, index: u32) -> Option<Arg> {
+    let (id, o) = u.quest_objective(quest, index)?;
+    let (needed, completed) = u.quest_objective_count(quest, index)?;
+    let title = u.quest_data.texts.get(&quest).map_or("", |t| t.title.as_str());
+    let mut props = vec![
+        ("questname".to_owned(), title.to_owned()),
+        ("needed".to_owned(), needed.to_string()),
+        ("completed".to_owned(), completed.to_string()),
+    ];
+    // The types whose `data` it names; 8 and 18 as creatures too, though theirs is a group.
+    let (key, name) = match o.kind {
+        2 | 3 | 9 | 12 | 18 => ("creature", u.creature_names.get(&o.data).cloned()),
+        4 | 32 | 33 => ("item", collected_name(lua, u, o.kind, o.data)),
+        _ => ("", None),
+    };
+    props.extend(name.map(|n| (key.to_owned(), n)));
+    let text = u.quest_data.objective_texts.get(&id).map_or("", String::as_str);
+    Some(Arg { keys: vec![format!("objective{index}")], count: needed as i32, props, ..Arg::text(text) })
+}
+
+/// The name of what an objective of type 4, 32 or 33 collects: an item, a virtual item or a schematic's output.
+fn collected_name(lua: &Lua, u: &Units, kind: u32, data: u32) -> Option<String> {
     let items = crate::item::data(lua);
     let item = |id: u32| items.items.get(&id).map(|r| items.text(r.name_text).to_owned());
+    match kind {
+        4 => item(data),
+        32 => items.virtual_items.get(&data).map(|r| items.text(r.name_text).to_owned()),
+        33 => u.tradeskill_tables().schematics.get(&data).and_then(|s| item(s.output)),
+        _ => None,
+    }
+}
+
+/// `FUN_140551d40`: the text of the quest's objective in slot `index`: its `localizedTextIdFull`, or with `short` its
+/// `localizedTextIdShort`, formatted with a blank first argument, the player as `target`, the quest as `quest`, its
+/// objectives as `objective0`.. and this one as `objective` too. Without that text, one by its type with the name of its
+/// `data` as an argument that counts `count`: a short text that is missing does not fall back to the full one. The slot
+/// past the objectives is the turn-in ([`completion_text`]).
+fn objective_text(lua: &Lua, quest: u32, index: u32, short: bool) -> String {
+    let Some(u) = units(lua) else { return String::new() };
+    let Some((id, o)) = u.quest_objective(quest, index) else {
+        if index != u.quest_objective_slots(quest) {
+            return String::new();
+        }
+        return completion_text(lua, quest, |t| if short { &t.completed_objective_short } else { &t.completion_override });
+    };
+    let texts = if short { &u.quest_data.objective_short_texts } else { &u.quest_data.objective_texts };
+    if let Some(text) = texts.get(&id).filter(|t| !t.is_empty()) {
+        if !text.contains('$') {
+            return crate::spell_tokens::format(lua, text, &[]);
+        }
+        let keyed = |mut a: Arg, key: &str| {
+            a.keys.push(key.into());
+            a
+        };
+        let mut args = vec![Arg::default()];
+        args.extend(u.player_arg().map(|p| keyed(p, "target")));
+        args.push(quest_arg(&u, quest));
+        args.extend((0..u.quest_objective_slots(quest)).map_while(|i| objective_arg(lua, &u, quest, i)));
+        args.extend(objective_arg(lua, &u, quest, index).map(|o| keyed(o, "objective")));
+        return crate::spell_tokens::format(lua, text, &args);
+    }
     let (text, name) = match o.kind {
         2 => (KILL_TEXT, u.creature_names.get(&o.data).cloned()),
         3 => (TALK_TO_TEXT, u.creature_names.get(&o.data).cloned()),
-        4 => (COLLECT_TEXT, item(o.data)),
         8 | 16 => (KILL_TEXT, u.quest_data.target_group_names.get(&o.data).cloned()),
         12 => (USE_TEXT, u.creature_names.get(&o.data).cloned()),
         17 => (VISIT_TEXT, u.world_zones.get(&o.data).map(|z| z.name.clone())),
-        32 => (COLLECT_TEXT, items.virtual_items.get(&o.data).map(|r| items.text(r.name_text).to_owned())),
-        33 => (COLLECT_TEXT, u.tradeskill_tables().schematics.get(&o.data).and_then(|s| item(s.output))),
+        4 | 32 | 33 => (COLLECT_TEXT, collected_name(lua, &u, o.kind, o.data)),
         34 => (COLLECT_TEXT, None),
         _ => return String::new(),
     };
     let args: Vec<Arg> = name.map(|n| Arg { count: o.count as i32, ..Arg::text(n) }).into_iter().collect();
     crate::spell_tokens::format(lua, u.ui_texts.get(&text).map_or("", String::as_str), &args)
+}
+
+/// The quest and the objective's slot (from 0) in a native's arguments, when the quest has that slot.
+fn objective_of(lua: &Lua, this: &Value, idx: Option<f64>) -> Option<(u32, u32)> {
+    let quest = quest_of(this)?;
+    let idx = idx.filter(|i| *i >= 0.0)? as u32;
+    (idx < units(lua)?.quest_objective_slots(quest)).then_some((quest, idx))
 }
 
 /// `Quest:GetVisibleObjectiveData` (`FUN_1406652e0`): [`Units::quest_visible_objectives`] as `{ nIndex, strDescription,
@@ -234,7 +293,7 @@ fn visible_objective_data(lua: &Lua, this: &Value) -> mlua::Result<Value> {
     for o in units(lua).map(|u| u.quest_visible_objectives(q)).unwrap_or_default() {
         let t = lua.create_table()?;
         t.set("nIndex", o.index)?;
-        t.set("strDescription", objective_text(lua, q, &o))?;
+        t.set("strDescription", objective_text(lua, q, o.index, false))?;
         t.set("nNeeded", o.needed)?;
         t.set("nCompleted", o.completed)?;
         t.set("bIsReward", o.is_reward)?;
@@ -266,8 +325,8 @@ fn map_regions(lua: &Lua, this: &Value) -> mlua::Result<Table> {
 /// The text of the quest's objective or turn-in in slot `index`, for the minimap's indicators. **PROVISIONAL**: taken
 /// as `GetVisibleObjectiveData`'s; "" for one the player cannot see.
 pub(crate) fn objective_name(lua: &Lua, u: &Units, quest: u32, index: u32) -> String {
-    let visible = u.quest_visible_objectives(quest);
-    visible.iter().find(|o| o.index == index).map_or_else(String::new, |o| objective_text(lua, quest, o))
+    let visible = u.quest_visible_objectives(quest).iter().any(|o| o.index == index);
+    if visible { objective_text(lua, quest, index, false) } else { String::new() }
 }
 
 fn inactive(lua: &Lua, quest: u32) -> Option<u32> {
@@ -357,34 +416,30 @@ impl UserData for LuaQuest {
             };
             Ok(u.quest_objective(q, idx as u32).is_some_and(|(_, o)| o.needed() >= 2 && o.flags & 0x400 == 0))
         });
-        // FUN_1406689f0: objective `idx`'s text through `FUN_140551d40` with its short switch set; "" out of range.
-        // PROVISIONAL: what the switch changes was not read, so this is the full description.
+        // FUN_1406689f0: objective `idx`'s short text; "" out of range, the turn-in's slot included.
         m.add_function("GetObjectiveShortDescription", |lua, (this, idx): (Value, Option<f64>)| {
-            let (Some(q), Some(u), Some(idx)) = (quest_of(&this), units(lua), idx.filter(|i| *i >= 0.0)) else {
-                return Ok(String::new());
-            };
-            if u.quest_objective(q, idx as u32).is_none() {
-                return Ok(String::new());
-            }
-            let o = crate::quest_log::VisibleObjective {
-                index: idx as u32,
-                needed: 0,
-                completed: 0,
-                is_reward: false,
-                is_required: true,
-            };
-            Ok(objective_text(lua, q, &o))
+            Ok(objective_of(lua, &this, idx).map_or_else(String::new, |(q, i)| objective_text(lua, q, i, true)))
         });
-        // FUN_140667f70: whether objective `idx` has a timer (the objective's `+0x28`). FUN_140668040 /
-        // FUN_140667f00: the milliseconds left of an objective's or the quest's timer (`FUN_1405536c0`,
-        // `FUN_140553630`). PROVISIONAL: the timers are not kept, so no objective is timed and nothing is left.
-        m.add_function("IsObjectiveTimed", |_, _: mlua::MultiValue| Ok(false));
-        m.add_function("GetObjectiveTimeRemaining", |_, _: mlua::MultiValue| Ok(0));
-        m.add_function("GetQuestTimeRemaining", |_, _: mlua::MultiValue| Ok(0));
-        // FUN_14066a040: the distance from the player to the quest's location in this world, and the largest float
-        // when there is none. PROVISIONAL: the location (`FUN_140553bd0`, `FUN_14054f710`) was not read, so always
-        // the latter.
-        m.add_function("GetDistance", |_, _: mlua::MultiValue| Ok(f32::MAX as f64));
+        // FUN_140667f70: whether objective `idx` has a time limit (`maxTimeAllowedMS`).
+        m.add_function("IsObjectiveTimed", |lua, (this, idx): (Value, Option<f64>)| {
+            let timed = |(q, i)| units(lua).and_then(|u| u.quest_objective(q, i)).is_some_and(|(_, o)| o.max_time != 0);
+            Ok(objective_of(lua, &this, idx).is_some_and(timed))
+        });
+        // FUN_140668040 / FUN_140667f00: the milliseconds left of an objective's or the quest's; the first gives 0 for
+        // anything but a quest's objective, the second nil for anything but a quest.
+        m.add_function("GetObjectiveTimeRemaining", |lua, (this, idx): (Value, Option<f64>)| {
+            let left = |(q, i)| units(lua).map_or(0, |u| u.quest_objective_time_left(q, i));
+            Ok(objective_of(lua, &this, idx).map_or(0, left))
+        });
+        m.add_function("GetQuestTimeRemaining", |lua, this: Value| {
+            Ok(quest_of(&this).map(|q| units(lua).map_or(0, |u| u.quest_time_left(q))))
+        });
+        // FUN_14066a040: how far the player is from where the quest leads (`Units::quest_location`), and the largest
+        // float when that is nowhere or in another world.
+        m.add_function("GetDistance", |lua, this: Value| {
+            let far = || units(lua)?.quest_distance(quest_of(&this)?);
+            Ok(f64::from(far().unwrap_or(f32::MAX)))
+        });
         // FUN_140665b70: `preq_level`.
         m.add_method("GetMinLevel", |lua, q, ()| Ok(row(lua, q.0).map_or(0, |r| r.min_level)));
         // FUN_1406682f0 / FUN_140668360: `type` and `quest2SubTypeId`.

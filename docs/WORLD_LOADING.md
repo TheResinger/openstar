@@ -470,7 +470,8 @@ with `Creature2.uiFlags` 0x100, lies there from the start
 `entities.rs` keeps it per unit and `Animator::die` plays it over everything else. Its
 casts end. The player's figure does the same, and does not move while dead
 (**PROVISIONAL**: the client gives control to a ghost). Not done: the gibs of a critical
-kill, the death's skin effects and speech bubble, and the loot pinata.
+kill, and the death's skin effects and speech bubble. What the unit drops leaves it at its death's
+event 0x5b (`loot.rs`; `spec/rules/creature-presentation.md` §5.3).
 
 ## Tile streaming (traced)
 

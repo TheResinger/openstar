@@ -2,8 +2,10 @@
 //! are on for each unit (`spec/rules/interaction.md` §1, `spec/rules/creature-presentation.md` §3.5).
 //!
 //! The table at `0x140c48150` is [`ACTIVATION_TABLE`]. `FUN_140479560` turns a unit's rows on from its `Creature2`
-//! row and what the player is and has done; the lowest-numbered row that is on stands for the unit
-//! ([`Units::primary_activation`]), [`NONE`] when there is none. `FUN_14046c300` rebuilds the rows and fires
+//! row and what the player is and has done ([`Units::offered_rows`]); then `FUN_14047a060` picks the one that stands for
+//! the unit ([`Units::primary_activation`], [`NONE`] when there is none): the lowest that is on, once those are off that
+//! do not serve a dead unit (flag `+0x05` clear) or one hostile to the player (`+0x06` clear), or `Busy` in its place
+//! while the unit fights. `FUN_14046c300` rebuilds the rows and fires
 //! `UnitActivationTypeChanged` when that row changes. Here every message but the units' movement marks the rows
 //! stale, and they are rebuilt once a frame ([`Units::update_interaction`]) or when next asked for. A unit's first
 //! build is quiet.
@@ -11,23 +13,23 @@
 //! What acts on the rows is [`crate::interaction`].
 //!
 //! **PROVISIONAL / not modelled:**
-//! - `FUN_140479560` was read for its columns, not line by line. Which `Creature2.activationFlags` bit is which
-//!   service ([`FLAG_ROWS`]) is read off the creatures that carry it `[table]`; the bits 0x20, 0x40, 0x80, 0x200, 0x400 and
-//!   0x10000 are left out, and with them the rows 2, 3, 30..35, 71 and 74 of the paths, the war party registrar
-//!   and the doors.
-//! - The rows nothing here decides: 10 `ProgressClick`, 12 `QuestInstant`, 24 `MissionGiver`, 25 `Public Event`,
-//!   28..35 but the Scientist's, the tradeskill quests (17, 62, 63), the "soon" quests (91..93) and the rows that only
-//!   mark a unit (89, 90, 94..98, 100).
-//! - Which quest row a quest is ([`Units::quest_rows`]): by its type, repeat period, flags and episode, from the
-//!   rows' names.
+//! - The rows nothing here decides: 2 `ExplorerDoor`, 24 `MissionGiver`, 28 `SettlerActivate`, 31 and 35 of the Explorer, 32 for a creature without a mission of its own
+//!   (`FUN_140570990`), 34 from an Explorer mission (`FUN_140571850`), 89 and 90 of the scanbot (`FUN_140570c90`) and 94
+//!   `SoldierKill`. 10 `ProgressClick` needs a running CSI, and none runs here. Nothing in the client turns 82
+//!   `CREDDExchange` on.
+//! - Doors in `PathExplorerDoor.tbl` (`FUN_140722930`) are taken as any other door.
+//! - 81 `CityDirections` needs an entry in the unit's list of directions, which is not checked, nor are the switches
+//!   at `world + 0x7f68` that turn 75 and 76 off.
+//! - 1 `MTXChest` for a lockbox another player has tagged, 40 and 41 for a conversion group for Settlers only, and the
+//!   state at `unit + 0x1e4` that makes a unit `Busy` out of combat.
+//! - A new quest with flag 0x400 is offered whether or not it is in the inactive list (quest manager `+0x28`).
+//! - The path flag `+0x0c` that a quest with a `subMissionPathType` sets on its row.
 //! - A prerequisite the store cannot check ([`Units::check_prerequisite`] `None`) counts as passed for an activation
 //!   spell and a vendor, and leaves an animation state unknown.
-//! - `questAnimStateId` with `questAnimObjectiveIndex`: passed (2) while the quest is active and that objective is
-//!   not done, else failed (1).
-//! - 77 `Resurrect` is on for a dead friendly player.
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::quest_target::OpenObjectives;
 use crate::ui_event::EventArg;
 use crate::unit::Units;
 
@@ -213,18 +215,26 @@ pub static ACTIVATION_TABLE: [ActivationRow; 102] = [
 pub mod rows {
     pub const BUSY: u32 = 0;
     pub const MTX_CHEST: u32 = 1;
+    pub const DOOR: u32 = 3;
     pub const BIND_POINT: u32 = 4;
     pub const QUEST_REWARD: u32 = 11;
+    pub const QUEST_INSTANT: u32 = 12;
     pub const QUEST_NEW_EPISODE: u32 = 13;
     pub const QUEST_NEW_ZONE_STORY: u32 = 14;
     pub const QUEST_NEW_WORLD_STORY: u32 = 15;
     pub const QUEST_NEW: u32 = 16;
+    pub const QUEST_NEW_TRADESKILL: u32 = 17;
     pub const QUEST_NEW_PVP: u32 = 18;
     pub const QUEST_NEW_REPEATABLE: u32 = 19;
     pub const QUEST_NEW_DAILY: u32 = 20;
+    pub const PUBLIC_EVENT: u32 = 25;
     pub const COLLECT: u32 = 26;
     pub const VEHICLE: u32 = 27;
     pub const SCIENTIST_ACTIVATE: u32 = 29;
+    pub const SETTLER_IMPROVEMENT: u32 = 30;
+    pub const SOLDIER_ACTIVATE: u32 = 32;
+    pub const SOLDIER_BUILD: u32 = 33;
+    pub const EXPLORER_INTEREST: u32 = 34;
     pub const INSTANCE_PORTAL: u32 = 36;
     pub const TALK_TO: u32 = 37;
     pub const DATACUBE: u32 = 38;
@@ -248,16 +258,34 @@ pub mod rows {
     pub const QUEST_GIVING_WORLD_STORY: u32 = 59;
     pub const QUEST_GIVING_PVP: u32 = 60;
     pub const QUEST_RECEIVING: u32 = 61;
+    pub const QUEST_GIVING_TRADESKILL: u32 = 62;
+    pub const QUEST_RECEIVING_TRADESKILL: u32 = 63;
     pub const LOOT: u32 = 64;
     pub const MANNEQUIN: u32 = 65;
+    pub const BANK: u32 = 66;
+    pub const REALM_BANK: u32 = 67;
     pub const MAIL: u32 = 68;
+    pub const DYE: u32 = 69;
     pub const GUILD_REGISTRAR: u32 = 70;
     pub const WAR_PARTY_REGISTRAR: u32 = 71;
+    pub const GUILD_BANK: u32 = 72;
+    pub const WAR_PARTY_BANK: u32 = 73;
+    pub const SETTLER_MINFRASTRUCTURE: u32 = 74;
     pub const RESURRECT: u32 = 77;
     pub const TRADESKILL_NODE: u32 = 83;
+    pub const BARBER: u32 = 86;
+    pub const QUEST_NEW_EPISODE_SOON: u32 = 91;
+    pub const QUEST_NEW_SOON: u32 = 92;
+    pub const QUEST_NEW_TRADESKILL_SOON: u32 = 93;
+    pub const QUEST_KILL: u32 = 95;
+    pub const QUEST_TARGET: u32 = 96;
+    pub const PUBLIC_EVENT_KILL: u32 = 97;
+    pub const PUBLIC_EVENT_TARGET: u32 = 98;
+    pub const INSTANCE_LOCKBOX: u32 = 100;
 }
 
-/// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on (module docs).
+/// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on for any player
+/// (`FUN_140479560`). It reads neither 0x80 nor 0x2000000, and 0x400 turns no row on (every vendor repairs: `spec/protocol/0x014C-VendorRepair.md`).
 pub const FLAG_ROWS: [(u32, u32); 24] = [
     (0x1, 66),
     (0x2, 5),
@@ -265,6 +293,7 @@ pub const FLAG_ROWS: [(u32, u32); 24] = [
     (0x8, 7),
     (0x10, rows::TRAINER),
     (0x100, rows::GUILD_REGISTRAR),
+    (0x200, rows::WAR_PARTY_REGISTRAR),
     (0x1000, 69),
     (0x2000, 8),
     (0x4000, 9),
@@ -273,21 +302,30 @@ pub const FLAG_ROWS: [(u32, u32); 24] = [
     (0x4_0000, 76),
     (0x8_0000, 73),
     (0x10_0000, 80),
-    (0x20_0000, 78),
+    (FLAG_CHAIR, 78),
     (0x40_0000, 79),
     (0x80_0000, 81),
     (0x100_0000, 88),
-    (0x200_0000, 82),
     (0x400_0000, 84),
     (0x800_0000, 85),
     (0x1000_0000, 67),
     (0x2000_0000, 86),
     (0x4000_0000, 87),
 ];
+/// `Creature2.activationFlags` 0x200000: 78 `Chair`.
+pub const FLAG_CHAIR: u32 = 0x20_0000;
 /// `Creature2.activationFlags` 0x80000000: 99 `Discovery`.
 const FLAG_DISCOVERY: u32 = 0x8000_0000;
-/// `Creature2.activationFlags` 0x800: neither `TalkTo` nor `Interact`.
-const FLAG_NO_TALK: u32 = 0x800;
+/// `Creature2.activationFlags` for a player on the Explorer's path (34) and the Settler's (26 and 74).
+const FLAG_EXPLORER: u32 = 0x20;
+const FLAG_SETTLER_COLLECT: u32 = 0x40;
+const FLAG_SETTLER_MINFRASTRUCTURE: u32 = 0x1_0000;
+/// `Creature2.activationFlags` 0x800: neither its spells nor its prerequisite turn a row on (50, 39).
+const FLAG_NO_SPELL_ROW: u32 = 0x800;
+/// `Creature2.uiFlags` 0x100000 and 0x200000: 100 `InstanceLockbox`.
+const UI_FLAG_INSTANCE_LOCKBOX: u32 = 0x30_0000;
+/// `Creature2.uiFlags` 0x4000: cannot be a target, and offers nothing but the quests' marks and row 100.
+const UI_FLAG_UNTARGETABLE: u32 = 0x4000;
 /// `Creature2.uiFlags` 0x20000: 65 `Mannequin`.
 const UI_FLAG_MANNEQUIN: u32 = 0x2_0000;
 /// `Creature2.uiFlags` 0x80: held back unless one of [`GATE_ROWS`] is on (`FUN_14046c6a0`).
@@ -297,8 +335,8 @@ const UI_FLAG_CONDITIONAL_INTERACT: u32 = 0x80;
 const GATE_ROWS: [u32; 11] = [0x02, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x59, 0x5a];
 
 /// Unit kinds (`unit + 0x80`).
-const KIND_NON_PLAYER: u32 = 0;
 const KIND_CHEST: u32 = 1;
+const KIND_DOOR: u32 = 4;
 const KIND_HARVEST: u32 = 5;
 const KIND_COLLECTIBLE: u32 = 8;
 const KIND_MAILBOX: u32 = 12;
@@ -307,35 +345,56 @@ const KIND_PLAYER: u32 = 20;
 const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
 const KIND_LOCKBOX: u32 = 36;
 
-/// `Quest2.type` 3.
+/// `Quest2.type` 3 and 5.
 const QUEST_TYPE_PVP: u32 = 3;
-/// `Quest2.flags` 0x20.
+const QUEST_TYPE_TRADESKILL: u32 = 5;
+/// `Quest2.flags`: 0x20 repeatable, 0x800 taken with a spell instead of a talk.
 const QUEST_REPEATABLE: u32 = 0x20;
+const QUEST_INSTANT: u32 = 0x800;
+/// `Quest2.flags` 0x40000: goes on in a raid.
+const QUEST_IN_RAIDS: u32 = 0x4_0000;
+/// The episode id that stands for none (`FUN_1405533c0`).
+const EPISODE_NONE: u32 = 1;
+/// How many levels ahead of the player a quest shows as coming soon.
+const SOON_LEVELS: u32 = 5;
+/// The level from which the tradeskill trainers and the crafting stations serve.
+const TRADESKILL_LEVEL: u32 = 10;
+/// `PathMission.pathMissionTypeEnum` 22: an experimentation.
+pub(crate) const MISSION_EXPERIMENTATION: u32 = 0x16;
+/// `PathSoldierEvent.pathSoldierEventType` 4: a tower defense.
+const SOLDIER_EVENT_TOWER_DEFENSE: u32 = 4;
+/// The active path (`DAT_140c65970 + 8`).
+const PATH_SOLDIER: u32 = 0;
+const PATH_SETTLER: u32 = 1;
+const PATH_SCIENTIST: u32 = 2;
+const PATH_EXPLORER: u32 = 3;
 /// `Episode.flags`.
 const EPISODE_WORLD_STORY: u32 = 0x20;
 const EPISODE_ZONE_STORY: u32 = 0x40;
 
 /// `FUN_140552550`'s mask for an NPC's offer ([`crate::dialog`]).
 const NPC_CHECK_MASK: u32 = !0x2000;
+/// The same with the level left out, for a quest coming soon.
+const SOON_CHECK_MASK: u32 = !0x2;
 
 /// The factions `bindPointFactionEnum` 1 and 2 ask for.
 const EXILE: u32 = 167;
 const DOMINION: u32 = 166;
 
 /// What the activation rows read of a `Creature2.tbl` row.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CreatureActivation {
     /// `activationFlags` (`+0x158`).
     pub flags: u32,
     /// `spell4IdActivate00..03` with `prerequisiteIdActivateSpell00..03`.
     pub spells: [(u32, u32); 4],
+    /// `activateSpellMinRange` and `activateSpellMaxRange`, which go before the spell's own unless the latter is 0.
+    pub spell_range: (f32, f32),
     /// `localizedTextIdActivateSpellText`: the prompt's text, 0 for the row's own.
     pub prompt: u32,
-    /// `trainerClassIdMask`.
-    pub trainer_classes: u32,
     /// `tradeSkillIdTrainer`.
     pub tradeskill_trainer: u32,
-    /// `tradeSkillIdStation`.
+    /// `tradeSkillIdStation`, all ones for any tradeskill's.
     pub tradeskill_station: u32,
     /// `questAnimStateId`, `questAnimObjectiveIndex`.
     pub quest_anim: (u32, u32),
@@ -349,6 +408,8 @@ pub struct CreatureActivation {
     pub taxi_node: u32,
     /// `pathScientistExperimentationId`.
     pub experimentation: u32,
+    /// `pathMissionIdSoldier` (`def + 0x148`).
+    pub soldier_mission: u32,
     /// `datacubeId`.
     pub datacube: u32,
     /// `datacubeVolumeId`.
@@ -360,8 +421,6 @@ pub struct CreatureActivation {
     /// `Creature2Affiliation.miniMapMarkerId` of `creature2AffiliationId` (`def + 0x108`), 0 for none
     /// ([`crate::minimap_markers`]).
     pub affiliation_marker: u32,
-    /// `gossipSetId` or `localizedTextIdDefaultGreeting` is set.
-    pub talks: bool,
     /// `archiveArticleIdInteractUnlock`.
     pub archive_article: u32,
     /// `item2IdMTXKey00..01`.
@@ -390,6 +449,8 @@ pub struct ActivationTables {
     pub creatures: HashMap<u32, CreatureActivation>,
     /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]), by id.
     pub prompts: HashMap<u32, String>,
+    /// `Creature2.unitRaceId` (`unit + 0xd0`) by creature, without the 0s ([`crate::quest_target`]).
+    pub unit_races: HashMap<u32, u32>,
     /// `BindPoint.bindPointFactionEnum` by id.
     pub bind_point_factions: HashMap<u32, u32>,
     /// `MiniMapMarker.luaName` by id ([`crate::minimap_markers`]).
@@ -436,7 +497,8 @@ impl Units {
         }
         let mut ids: Vec<u32> = self.units.borrow().keys().copied().collect();
         ids.sort_unstable();
-        let built: HashMap<u32, u128> = ids.iter().map(|&id| (id, self.build_rows(id))).collect();
+        let wants = self.quest_wants();
+        let built: HashMap<u32, u128> = ids.iter().map(|&id| (id, self.build_rows(id, &wants))).collect();
         let before = std::mem::replace(&mut self.activations.borrow_mut().rows, built.clone());
         for id in ids {
             if before.get(&id).is_some_and(|&old| primary(old) != primary(built[&id])) {
@@ -473,9 +535,21 @@ impl Units {
         self.activation_tables.creatures.get(&creature).copied().unwrap_or_default()
     }
 
+    /// Whether the creature's `questAnimStateId` holds (`FUN_1405a8b30`): the quest is active and not achieved, and
+    /// the objective `questAnimObjectiveIndex` (all ones for none) is not done.
+    fn quest_anim_holds(&self, c: &CreatureActivation) -> bool {
+        let (quest, objective) = c.quest_anim;
+        let raid = !self.quest_goes_on(quest);
+        !raid && self.quest_state(quest) == 1 && !self.quest_objective_done(quest, objective as usize)
+    }
+
     /// `unit + 0x1900` (`FUN_14046c4d0`): 2 when the creature's animation condition passed, 1 when it failed, 0 for
-    /// none.
+    /// none. Its quest is asked first, then its prerequisite.
     fn anim_state(&self, c: &CreatureActivation) -> u32 {
+        let quest = c.quest_anim.0 != 0;
+        if quest && !self.quest_anim_holds(c) {
+            return 1;
+        }
         if c.anim_prerequisite != 0 {
             let player = self.player().unwrap_or(0);
             return match self.check_prerequisite(player, c.anim_prerequisite) {
@@ -484,11 +558,7 @@ impl Units {
                 None => 0,
             };
         }
-        let (quest, objective) = c.quest_anim;
-        if quest == 0 {
-            return 0;
-        }
-        if self.quest_active(quest) && !self.quest_objective_done(quest, objective as usize) { 2 } else { 1 }
+        if quest { 2 } else { 0 }
     }
 
     /// `FUN_14046c6a0`: whether `unit` with rows `mask` is held back from the mouse and the Interact key.
@@ -514,14 +584,14 @@ impl Units {
     }
 
     /// The activation spell (`FUN_14046c580`): the first of the creature's activate spells whose prerequisite is 0 or
-    /// passes, `GameFormula` 0x19E's (Spell4 8) for a unit without a creature row, 0 for none. **PROVISIONAL**: of the
-    /// two columns that rule it out only `bindPointId` (`def + 0x6c`) is known, not `def + 0x148`.
+    /// passes, `GameFormula` 0x19E's (Spell4 8) for a unit without a creature row, 0 for none, a bind point and a
+    /// soldier's mission.
     pub fn activation_spell(&self, unit: u32) -> u32 {
         if self.get(unit).is_none_or(|u| u.creature_id == 0) {
             return self.formulas().int(0x19e, 0, 8);
         }
         let c = self.creature_activation(unit);
-        if c.bind_point != 0 {
+        if c.bind_point != 0 || c.soldier_mission != 0 {
             return 0;
         }
         self.passing_spell(&c)
@@ -533,78 +603,185 @@ impl Units {
         c.spells.iter().find(|&&(spell, preq)| spell != 0 && passes(preq)).map_or(0, |s| s.0)
     }
 
-    /// `FUN_140479560`: the rows on for `unit` (module docs).
-    fn build_rows(&self, unit: u32) -> u128 {
+    /// `FUN_14046c300`: the rows on for `unit`: `FUN_140479560`'s, less those that do not go with its state
+    /// ([`Self::settle_rows`]).
+    fn build_rows(&self, unit: u32, wants: &OpenObjectives) -> u128 {
         let Some(player) = self.player().filter(|&p| p != unit) else { return 0 };
-        let (kind, dead, in_combat, ui_flags, vendor, checklist, seated) = {
-            let Some(u) = self.get(unit) else { return 0 };
-            let taken = u.seats.iter().filter(|s| s.2 != 0).count() as u32;
-            (u.kind, u.dead, u.in_combat, u.ui_flags, u.vendor, u.checklist_index, taken)
-        };
-        let disposition = self.disposition(player, unit);
-        let mut rows = BTreeSet::new();
-        if kind == KIND_PLAYER {
-            return if dead && disposition == 2 { 1 << rows::RESURRECT } else { 0 };
+        let mask = self.offered_rows(unit, player, wants).iter().fold(0u128, |m, r| m | 1 << r);
+        self.settle_rows(unit, player, mask)
+    }
+
+    /// `FUN_14047a060`: goes through the rows that are on, lowest first, and turns off those without flag `+0x05` on a
+    /// dead unit and those without flag `+0x06` on a hostile one, up to the first that stays, which stands for the unit.
+    /// In combat [`rows::BUSY`] takes its place.
+    fn settle_rows(&self, unit: u32, player: u32, mut mask: u128) -> u128 {
+        let Some((dead, in_combat)) = self.get(unit).map(|u| (u.dead, u.in_combat)) else { return 0 };
+        let hostile = self.disposition(player, unit) < 1;
+        while mask != 0 {
+            let row = &ACTIVATION_TABLE[primary(mask) as usize];
+            if (!dead || row.flag(0x05)) && (!hostile || row.flag(0x06)) {
+                return if in_combat { mask | 1 << rows::BUSY } else { mask };
+            }
+            mask &= mask - 1;
         }
-        if self.is_tagged(unit) && !self.is_tagged_by_me(unit) {
-            return 0;
+        0
+    }
+
+    /// `FUN_140479560`: the rows `unit` offers the player (module docs), with what the player's quests want
+    /// ([`Units::quest_wants`]).
+    fn offered_rows(&self, unit: u32, player: u32, wants: &OpenObjectives) -> BTreeSet<u32> {
+        let mut rows = BTreeSet::new();
+        let (kind, creature, dead, ui_flags, vendor, checklist, seated) = {
+            let Some(u) = self.get(unit) else { return rows };
+            let taken = u.seats.iter().filter(|s| s.2 != 0).count() as u32;
+            (u.kind, u.creature_id, u.dead, u.ui_flags, u.vendor, u.checklist_index, taken)
+        };
+        if kind == KIND_PINATA_LOOT && self.loot_takeable(unit) {
+            rows.insert(rows::LOOT);
+        }
+        if kind == KIND_PLAYER && dead && self.disposition(player, unit) == 2 {
+            rows.insert(rows::RESURRECT);
+        }
+        if kind == KIND_PLAYER || creature == 0 {
+            return rows;
         }
         let c = self.creature_activation(unit);
+        let path = self.paths().map(|p| p.active);
+        // The quests' marks stand whatever else holds the unit back.
+        if let Some(kill) = self.quest_mark(wants, unit) {
+            rows.insert(if kill { rows::QUEST_KILL } else { rows::QUEST_TARGET });
+        }
+        if ui_flags & UI_FLAG_INSTANCE_LOCKBOX != 0 {
+            rows.insert(rows::INSTANCE_LOCKBOX);
+        }
         let anim_state = self.anim_state(&c);
-        let serves = !dead && disposition >= 1;
-        if serves {
-            self.service_rows(&c, &mut rows);
-            if let Some(preq) = vendor {
-                if preq == 0 || self.check_prerequisite(player, preq) != Some(false) {
-                    rows.insert(rows::VENDOR);
-                }
-            }
-            if kind == KIND_MAILBOX {
-                rows.insert(rows::MAIL);
-            }
-            if ui_flags & UI_FLAG_MANNEQUIN != 0 {
-                rows.insert(rows::MANNEQUIN);
-            }
-            self.quest_rows(unit, &mut rows);
-            if c.talks && c.flags & FLAG_NO_TALK == 0 {
-                rows.insert(rows::TALK_TO);
-            }
+        let anothers = self.is_tagged(unit) && !self.is_tagged_by_me(unit);
+        if anothers || ui_flags & UI_FLAG_UNTARGETABLE != 0 || anim_state == 1 {
+            return rows;
         }
-        if anim_state == 2 && c.flags & FLAG_NO_TALK == 0 {
-            rows.insert(rows::INTERACT);
+        if path == Some(PATH_SETTLER) && self.settler_depot_hub(creature).is_some() {
+            rows.insert(rows::SETTLER_IMPROVEMENT);
         }
-        if c.instance_portal != 0 {
-            rows.insert(rows::INSTANCE_PORTAL);
+        if path == Some(PATH_SOLDIER) && c.soldier_mission != 0 {
+            rows.extend(self.soldier_mission_row(c.soldier_mission));
         }
-        if (c.datacube != 0 || c.datacube_volume != 0) && !self.datacube_found(&c, checklist) {
-            rows.insert(rows::DATACUBE);
+        if path == Some(PATH_EXPLORER) && c.flags & FLAG_EXPLORER != 0 {
+            rows.insert(rows::EXPLORER_INTEREST);
         }
-        if c.datacube == 0 && c.datacube_volume == 0 && c.bind_point == 0 && self.passing_spell(&c) != 0 {
-            rows.insert(rows::SPELL);
-        }
-        if c.harvest.is_some() || kind == KIND_HARVEST {
-            rows.insert(rows::TRADESKILL_NODE);
-        }
-        if kind == KIND_COLLECTIBLE {
-            rows.insert(rows::COLLECT);
-        }
-        if kind == KIND_CHEST || kind == KIND_PINATA_LOOT && self.loot_takeable(unit) {
-            rows.insert(rows::LOOT);
+        if path == Some(PATH_SCIENTIST) && self.open_experiment(c.experimentation).is_some() {
+            rows.insert(rows::SCIENTIST_ACTIVATE);
         }
         if kind == KIND_LOCKBOX {
             rows.insert(rows::MTX_CHEST);
         }
-        if self.boardable(player, kind, &c, seated) && serves {
+        if self.gate_holds(unit, anim_state, rows.iter().fold(0u128, |m, r| m | 1 << r)) {
+            return rows;
+        }
+        self.quest_rows(unit, &mut rows);
+        let event = self.event_marks(unit);
+        if self.quest_talks_to(wants, unit) || event.talk {
+            rows.insert(rows::TALK_TO);
+        }
+        if event.use_it {
+            rows.insert(rows::PUBLIC_EVENT);
+        }
+        if event.kill {
+            rows.insert(rows::PUBLIC_EVENT_KILL);
+        }
+        if event.target {
+            rows.insert(rows::PUBLIC_EVENT_TARGET);
+        }
+        let asked = c.anim_prerequisite != 0
+            && c.flags & FLAG_NO_SPELL_ROW == 0
+            && self.check_prerequisite(player, c.anim_prerequisite) == Some(true);
+        if asked || c.quest_anim.0 != 0 || self.quest_delivers_to(wants, unit) {
+            rows.insert(rows::INTERACT);
+        }
+        self.service_rows(&c, &mut rows);
+        if vendor.is_some_and(|preq| preq == 0 || self.check_prerequisite(player, preq) != Some(false)) {
+            rows.insert(rows::VENDOR);
+        }
+        if kind == KIND_DOOR {
+            rows.insert(rows::DOOR);
+        }
+        if path == Some(PATH_SETTLER) {
+            if c.flags & FLAG_SETTLER_COLLECT != 0 {
+                rows.insert(rows::COLLECT);
+            }
+            if c.flags & FLAG_SETTLER_MINFRASTRUCTURE != 0 {
+                rows.insert(rows::SETTLER_MINFRASTRUCTURE);
+            }
+        }
+        if kind == KIND_COLLECTIBLE {
+            rows.insert(rows::COLLECT);
+        }
+        if kind == KIND_CHEST {
+            rows.insert(rows::LOOT);
+        }
+        if self.boardable(player, kind, &c, seated) {
             rows.insert(rows::VEHICLE);
         }
-        let mut mask = rows.iter().fold(0u128, |m, r| m | 1 << r);
-        if self.gate_holds(unit, anim_state, mask) {
-            return 0;
+        if matches!(c.instance_portal_type, Some(1 | 3)) {
+            rows.insert(rows::INSTANCE_PORTAL);
         }
-        if in_combat && kind == KIND_NON_PLAYER && mask != 0 {
-            mask |= 1 << rows::BUSY;
+        let lore = c.datacube != 0 || c.datacube_volume != 0;
+        if self.activation_spell(unit) != 0 && c.flags & FLAG_NO_SPELL_ROW == 0 && !lore {
+            rows.insert(rows::SPELL);
         }
-        mask
+        if lore && !self.datacube_found(&c, checklist.max(0) as u32) {
+            rows.insert(rows::DATACUBE);
+        }
+        if ui_flags & UI_FLAG_MANNEQUIN != 0 {
+            rows.insert(rows::MANNEQUIN);
+        }
+        if kind == KIND_MAILBOX {
+            rows.insert(rows::MAIL);
+        }
+        if kind == KIND_HARVEST && c.harvest.is_some() {
+            rows.insert(rows::TRADESKILL_NODE);
+        }
+        rows
+    }
+
+    /// Whether the player's quests go on: a quest without flag 0x40000 rests in a raid (`world + 0x6c50`, `+0x08` bit 1).
+    pub(crate) fn quest_goes_on(&self, quest: u32) -> bool {
+        let raid = self.groups().primary.as_ref().is_some_and(|g| g.flags & crate::group::FLAG_RAID != 0);
+        !raid || self.quest_flags(quest) & QUEST_IN_RAIDS != 0
+    }
+
+    /// `FUN_1404804a0(paths, object, 0x16)`: the player's mission of the experimentation `object`, while it is not
+    /// complete.
+    pub(crate) fn open_experiment(&self, object: u32) -> Option<u32> {
+        if object == 0 {
+            return None;
+        }
+        let held = self.path_episodes();
+        held.episodes.values().flatten().find_map(|(&id, record)| {
+            let row = self.path_data().mission(id)?;
+            let found = row.mission_type == MISSION_EXPERIMENTATION && row.object_id == object;
+            (found && !record.complete).then_some(id)
+        })
+    }
+
+    /// The row a creature of the Soldier mission `mission` offers (`FUN_140570810`): 32 to start it, or 33 to build
+    /// while its tower defense can be set up. Only a mission of the current episode counts.
+    fn soldier_mission_row(&self, mission: u32) -> Option<u32> {
+        let row = self.path_data().mission(mission)?;
+        let record = self.mission_record(mission)?;
+        if self.path_episodes().current != Some(row.episode) {
+            return None;
+        }
+        let open = !record.complete;
+        if row.mission_type != 0 {
+            return (open && record.state & 1 == 0).then_some(rows::SOLDIER_ACTIVATE);
+        }
+        let event = self.soldier_event(row.object_id)?;
+        let tower_defense = event.kind == SOLDIER_EVENT_TOWER_DEFENSE;
+        match self.holdout_status(row.object_id).mode {
+            0 if open => Some(if tower_defense { rows::SOLDIER_BUILD } else { rows::SOLDIER_ACTIVATE }),
+            1 if tower_defense => Some(rows::SOLDIER_BUILD),
+            _ => None,
+        }
     }
 
     /// The rows the creature row alone names: the services, the taxi and the bind point.
@@ -613,18 +790,25 @@ impl Units {
         if c.flags & FLAG_DISCOVERY != 0 {
             rows.insert(99);
         }
-        let own = [
-            (c.trainer_classes != 0, rows::TRAINER),
-            (c.tradeskill_trainer != 0, rows::TRADESKILL_TRAINER),
-            (c.tradeskill_station != 0, rows::CRAFTING_STATION),
-            (c.experimentation != 0 && self.paths().is_some_and(|p| p.active == 2), rows::SCIENTIST_ACTIVATE),
-        ];
-        rows.extend(own.iter().filter(|(on, _)| *on).map(|(_, r)| *r));
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        if level >= TRADESKILL_LEVEL {
+            if c.tradeskill_trainer != 0 {
+                rows.insert(rows::TRADESKILL_TRAINER);
+            }
+            // FUN_1403a0e80. PROVISIONAL: the tradeskill must also craft (`flags` 0x4 or 0x8), which any at a station does.
+            let mine = |p: &crate::tradeskill::Profession| {
+                p.active && (c.tradeskill_station == u32::MAX || c.tradeskill_station == p.tradeskill)
+            };
+            if c.tradeskill_station != 0 && self.professions.borrow().list.iter().any(mine) {
+                rows.insert(rows::CRAFTING_STATION);
+            }
+        }
         if c.conversion_group != 0 {
-            // PROVISIONAL: a group whose first conversion gives items is 40, one that gives reputation 41.
-            let first = self.resource_conversions.group(c.conversion_group).next().map(|r| r.kind);
-            if let Some(kind) = first {
-                rows.insert(if kind == 0 { rows::CONVERT_ITEM } else { rows::CONVERT_REP });
+            // The kind of the group's conversions (`FUN_1403ac530`, group `+0x28`).
+            match self.resource_conversions.group(c.conversion_group).next().map(|r| r.kind) {
+                Some(0) => drop(rows.insert(rows::CONVERT_ITEM)),
+                Some(1 | 3) => drop(rows.insert(rows::CONVERT_REP)),
+                _ => {}
             }
         }
         if let Some(row) = self.taxi_row(c.taxi_node) {
@@ -644,48 +828,67 @@ impl Units {
         }
     }
 
-    /// The quest rows of `unit`'s creature: a quest to turn in, the offers, and what it gave or takes that is in
-    /// progress.
+    /// The quest rows of `unit`'s creature (`FUN_1405a8d40`): a quest to turn in or on its way here, then for each it
+    /// gives the offer, the quest in progress, or one the player is a few levels short of.
     fn quest_rows(&self, unit: u32, rows: &mut BTreeSet<u32>) {
         let creature = self.get(unit).map_or(0, |u| u.creature_id);
+        let level = self.player().and_then(|p| self.get(p).map(|u| u.level)).unwrap_or(0);
+        let row = |q: u32| self.quest_data.quests.get(&q);
         let (gives, receives) = self.creature_quests(creature);
         for &q in &receives {
             if self.can_turn_in(q, false) {
                 rows.insert(rows::QUEST_REWARD);
             } else if self.quest_state(q) == 1 {
-                rows.insert(rows::QUEST_RECEIVING);
+                let tradeskill = row(q).is_some_and(|r| r.kind == QUEST_TYPE_TRADESKILL);
+                rows.insert(if tradeskill { rows::QUEST_RECEIVING_TRADESKILL } else { rows::QUEST_RECEIVING });
             }
         }
         for &q in &gives {
-            let state = self.quest_state(q);
-            if state == 1 || state == 2 {
-                // PROVISIONAL: a quest its giver also takes shows as `QuestReceiving` only.
-                if !receives.contains(&q) {
-                    rows.insert(self.quest_kind_row(q, true));
+            let refused = self.quest_accept_check(q, NPC_CHECK_MASK) != 0;
+            if self.quest_flags(q) & QUEST_INSTANT != 0 {
+                if !refused {
+                    rows.insert(rows::QUEST_INSTANT);
                 }
-            } else if self.quest_accept_check(q, NPC_CHECK_MASK) == 0 {
+            } else if matches!(self.quest_state(q), 1 | 2) {
+                rows.insert(self.quest_kind_row(q, true));
+            } else if !refused {
                 rows.insert(self.quest_kind_row(q, false));
+            } else if row(q).is_some_and(|r| level + SOON_LEVELS >= r.min_level)
+                && self.quest_accept_check(q, SOON_CHECK_MASK) == 0
+            {
+                rows.insert(match row(q).map_or(0, |r| r.kind) {
+                    QUEST_TYPE_TRADESKILL => rows::QUEST_NEW_TRADESKILL_SOON,
+                    _ if self.story_episode(q).is_some() => rows::QUEST_NEW_EPISODE_SOON,
+                    _ => rows::QUEST_NEW_SOON,
+                });
             }
         }
     }
 
-    /// The `QuestNew*` row for a quest on offer, or with `giving` the `QuestGiving*` one for it in progress.
+    /// The episode a quest is told in, `None` for none and for episode 1 (`FUN_1405533c0`).
+    fn story_episode(&self, quest: u32) -> Option<u32> {
+        self.quest_episode(quest).filter(|&e| e != EPISODE_NONE)
+    }
+
+    /// The `QuestNew*` row for a quest on offer, or with `giving` the `QuestGiving*` one for it in progress: by its
+    /// type, then its episode, then how it repeats.
     fn quest_kind_row(&self, quest: u32, giving: bool) -> u32 {
         let pick = |new: u32, given: u32| if giving { given } else { new };
         let Some(q) = self.quest_data.quests.get(&quest) else { return pick(rows::QUEST_NEW, rows::QUEST_GIVING) };
-        if q.kind == QUEST_TYPE_PVP {
-            return pick(rows::QUEST_NEW_PVP, rows::QUEST_GIVING_PVP);
+        match q.kind {
+            QUEST_TYPE_TRADESKILL => return pick(rows::QUEST_NEW_TRADESKILL, rows::QUEST_GIVING_TRADESKILL),
+            QUEST_TYPE_PVP => return pick(rows::QUEST_NEW_PVP, rows::QUEST_GIVING_PVP),
+            _ => {}
         }
-        if (1..=4).contains(&q.repeat_period) {
-            return q.repeat_period - 1 + pick(rows::QUEST_NEW_DAILY, rows::QUEST_GIVING_DAILY);
-        }
-        if q.flags & QUEST_REPEATABLE != 0 {
-            return pick(rows::QUEST_NEW_REPEATABLE, rows::QUEST_GIVING_REPEATABLE);
-        }
-        match self.quest_episode(quest).map(|e| self.quest_data.episode_flags.get(&e).copied().unwrap_or(0)) {
+        // PROVISIONAL: which flag the episode's `vtable + 0x68` and `+0x70` read, by the rows' icons.
+        match self.story_episode(quest).map(|e| self.quest_data.episode_flags.get(&e).copied().unwrap_or(0)) {
             Some(f) if f & EPISODE_WORLD_STORY != 0 => pick(rows::QUEST_NEW_WORLD_STORY, rows::QUEST_GIVING_WORLD_STORY),
             Some(f) if f & EPISODE_ZONE_STORY != 0 => pick(rows::QUEST_NEW_ZONE_STORY, rows::QUEST_GIVING_ZONE_STORY),
             Some(_) => pick(rows::QUEST_NEW_EPISODE, rows::QUEST_GIVING_EPISODE),
+            None if q.flags & QUEST_REPEATABLE != 0 => pick(rows::QUEST_NEW_REPEATABLE, rows::QUEST_GIVING_REPEATABLE),
+            None if (1..=4).contains(&q.repeat_period) => {
+                q.repeat_period - 1 + pick(rows::QUEST_NEW_DAILY, rows::QUEST_GIVING_DAILY)
+            }
             None => pick(rows::QUEST_NEW, rows::QUEST_GIVING),
         }
     }

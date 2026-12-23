@@ -37,7 +37,7 @@ use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::commands::{last_position, movement_batch, Movement};
-use openstar_protocol::wire::{AnyMessage, ClientUnitCommands};
+use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
@@ -48,9 +48,11 @@ use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::loot::GroundLoot;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
+use openstar_lua::auto_walk::{WalkInput, WalkSettings};
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
@@ -60,12 +62,15 @@ use winit::event::WindowEvent;
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
 use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
+use openstar_lua::openstar_rules::dash::{STATE_ROLL, STATE_ROLL_BACK, STATE_ROLL_RECOVERY};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
+
+mod dash;
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
 /// (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so the run is `DAT_140b21328[0]` and
@@ -154,19 +159,30 @@ pub struct PlaySettings {
     /// walk gear for 0, `FUN_1403980a0` casts the sprint spell for 1). **PROVISIONAL**: 1 runs; the sprint spell is
     /// not cast.
     pub move_speed: u32,
+    /// Whether the character walks to what is out of reach.
+    pub walk: WalkSettings,
+    /// `player.doubleTapToDash` and `player.directionalDashBackward` (`play/dash.rs`).
+    pub double_tap_to_dash: bool,
+    pub dash_backward: bool,
 }
 
 impl Default for PlaySettings {
     /// The client's defaults.
     fn default() -> Self {
-        PlaySettings { camera: CameraSettings::default(), move_speed: MOVE_SPEED_RUN }
+        PlaySettings {
+            camera: CameraSettings::default(),
+            move_speed: MOVE_SPEED_RUN,
+            walk: WalkSettings::default(),
+            double_tap_to_dash: true,
+            dash_backward: false,
+        }
     }
 }
 
 impl PlaySettings {
     /// The variables a change of which is read again.
     pub fn affected_by(name: &str) -> bool {
-        const NAMES: [&str; 7] = [
+        const NAMES: [&str; 9] = [
             "camera.fovY",
             "camera.distanceMax",
             "camera.invertMouse",
@@ -174,12 +190,15 @@ impl PlaySettings {
             "player.turningSpeedKeyboard",
             "player.turningSpeedMouse",
             "player.moveSpeed",
+            "player.doubleTapToDash",
+            "player.directionalDashBackward",
         ];
-        NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
+        NAMES.iter().chain(&WalkSettings::NAMES).any(|n| n.eq_ignore_ascii_case(name))
     }
 
     pub fn read(cvars: &openstar_lua::ConsoleVariables) -> PlaySettings {
         use openstar_lua::CVar;
+        let walk = WalkSettings::read(cvars);
         let cvars = cvars.borrow();
         let d = PlaySettings::default();
         let num = |name: &str, default: f32| match cvars.value(name) {
@@ -196,6 +215,9 @@ impl PlaySettings {
                 turn_mouse: num("player.turningSpeedMouse", d.camera.turn_mouse),
             },
             move_speed: num("player.moveSpeed", d.move_speed as f32) as u32,
+            walk,
+            double_tap_to_dash: !matches!(cvars.value("player.doubleTapToDash"), Some(CVar::Bool(false))),
+            dash_backward: matches!(cvars.value("player.directionalDashBackward"), Some(CVar::Bool(true))),
         }
     }
 }
@@ -211,6 +233,8 @@ enum Motion {
     Jump,
     StrafeLeft,
     StrafeRight,
+    /// Dashing, or rolling out of a knockdown: the sequence it plays (`locomotion::dash_start`).
+    Dash(u16),
 }
 
 impl Motion {
@@ -223,7 +247,20 @@ impl Motion {
             Motion::Jump => SEQ_JUMP_LOOP,
             Motion::StrafeLeft => SEQ_STRAFE_LEFT,
             Motion::StrafeRight => SEQ_STRAFE_RIGHT,
+            Motion::Dash(start) => start,
         }
+    }
+
+    /// The one-shot between the dash or roll `start` and this motion, at a walk if `walking`.
+    fn after_dash(self, start: u16, walking: bool) -> Option<u16> {
+        let gear = match self {
+            Motion::Stand => locomotion::GEAR_IDLE,
+            Motion::Backward => 0,
+            Motion::Run | Motion::StrafeLeft | Motion::StrafeRight if !walking => 4,
+            Motion::Run | Motion::Walk | Motion::StrafeLeft | Motion::StrafeRight => 3,
+            Motion::Jump | Motion::Dash(_) => return None,
+        };
+        locomotion::dash_end(start, gear)
     }
 }
 
@@ -452,6 +489,8 @@ pub struct WorldSession {
     move_target: Vec3,
     move_input: bool,
     air_time: f32,
+    /// The evade dash or knockdown break under way.
+    dash: dash::PlayerDash,
     /// A move key or autorun is down, whether or not crowd control lets it move the figure.
     move_keys: bool,
 
@@ -483,6 +522,8 @@ pub struct WorldSession {
     stance: Stance,
     /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
     turn_once: Option<f32>,
+    /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
+    fixed_time: Option<u32>,
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
@@ -524,6 +565,9 @@ pub struct WorldSession {
     fighting: bool,
     /// `OPENSTAR_WORLD_CREATURE`: the creature still to be stood before the player, and how far.
     creature: Option<(u32, f32)>,
+    /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
+    loot: GroundLoot,
+    offline_loot: Vec<openstar_protocol::wire::LootItem>,
 }
 
 /// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
@@ -575,6 +619,10 @@ impl cast_anim::Stage for WorldStage<'_> {
     }
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
+    }
+    fn rolling(&self, unit: u32) -> bool {
+        let state = if Some(unit) == self.player { self.state } else { self.entities.state(unit) };
+        state & (STATE_ROLL | STATE_ROLL_BACK | STATE_ROLL_RECOVERY) != 0
     }
 }
 
@@ -672,6 +720,8 @@ struct WorldStage<'a> {
     entities: &'a Entities,
     player: Option<u32>,
     place: (Vec3, f32),
+    /// The player's `SetState` bits of a dash.
+    state: u32,
     fallbacks: &'a HashMap<u16, u16>,
     areas: &'a HashMap<TileId, Arc<Area>>,
 }
@@ -732,10 +782,10 @@ impl WorldSession {
                 orbit.first().copied().unwrap_or(CAMERA_DISTANCE),
             ),
             settings: PlaySettings::default(),
-            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, space and 1..8) holds those
+            // `OPENSTAR_WORLD_HOLD=<keys>` (some of w, a, s, d, q, e, f, space and 1..8) holds those
             // keys once the world is in, to capture the figure moving or casting: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe,
-            // space jump, 1..8 the action bar's first slots).
+            // F interact, space jump, 1..8 the action bar's first slots).
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
                 .unwrap_or_default()
                 .chars()
@@ -746,6 +796,7 @@ impl WorldSession {
                     'd' => Some(0x20),
                     'q' => Some(0x10),
                     'e' => Some(0x12),
+                    'f' => Some(0x21),
                     ' ' => Some(0x39),
                     // The digits' scan codes run 0x02 ('1') to 0x09 ('8').
                     d @ '1'..='8' => Some(0x02 + (d as u32 - '1' as u32)),
@@ -766,6 +817,7 @@ impl WorldSession {
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
+            dash: dash::PlayerDash::new(offline),
             move_keys: false,
             unit: None,
             control: false,
@@ -783,6 +835,7 @@ impl WorldSession {
             body_turn: BodyTurn::default(),
             turn_pose: TurnPose::default(),
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
+            fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
             speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
@@ -808,6 +861,8 @@ impl WorldSession {
             sheath_sequences: Vec::new(),
             fighting: offline && std::env::var_os("OPENSTAR_WORLD_COMBAT").is_some(),
             creature: world_creature().filter(|_| offline),
+            loot: GroundLoot::default(),
+            offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -1005,6 +1060,7 @@ impl WorldSession {
             entities: &self.entities,
             player: self.unit,
             place: (self.position, self.yaw),
+            state: self.dash.state,
             fallbacks: &self.fallbacks,
             areas: &self.areas,
         };
@@ -1028,6 +1084,7 @@ impl WorldSession {
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
                 self.highlights.clear();
+                self.loot.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.weather.clear();
@@ -1043,6 +1100,9 @@ impl WorldSession {
             }
             NetEvent::MovementControl(m) => {
                 self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
+                if !self.control {
+                    self.dash.stop();
+                }
                 log::info!("world: movement control {}", if self.control { "ours" } else { "not ours" });
             }
             NetEvent::EntityCommand(c) if Some(c.unit_id) == self.unit => {
@@ -1072,7 +1132,8 @@ impl WorldSession {
             ACTION_MOVE_FORWARD | ACTION_MOVE_BACKWARD if ev.down => self.autorun = false,
             // Flipped on each dispatch, as the listener does: the action is bound Click, which has no release.
             ACTION_TOGGLE_AUTORUN => self.autorun = !self.autorun,
-            ACTION_JUMP => self.jump = ev.down,
+            // Neither down nor up is heard while a dash is under way (`FUN_1404d9f20`).
+            ACTION_JUMP if !self.dash.active() => self.jump = ev.down,
             ACTION_CAMERA_IN if ev.down => self.camera.zoom_in(),
             ACTION_CAMERA_OUT if ev.down => self.camera.zoom_out(self.settings.camera.distance_max),
             _ => {}
@@ -1166,19 +1227,28 @@ impl WorldSession {
         // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         let walk_span = crate::frame_profile::span("tick: walk");
+        if !self.loading {
+            self.dash.demo(dt, units);
+        }
         self.motion = match (self.loading, input) {
-            (false, Some(input)) => self.walk(dt, input, cc),
+            (false, Some(input)) => self.walk(dt, input, cc, units),
             _ => Motion::Stand,
         };
         drop(walk_span);
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx, units);
+        self.drop_offline_loot(units);
         drop(stream_span);
         self.follow_with_camera(dt);
         self.send_movement(net);
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
+            // The sky and its light follow the server's clock (0x0845). **PROVISIONAL**: with no clock (offline, or
+            // before the message) the client's own runs from midnight; ours stays at the login scenes' 06:00, which
+            // keeps the offline captures as they were. `OPENSTAR_WORLD_TIME=<seconds>` sets it for captures.
+            let time = self.fixed_time.or_else(|| units.and_then(|u| u.time_of_day()).map(|t| t as u32));
+            scene.world_set_time_of_day(time.unwrap_or(crate::backdrop::SCENE_TIME_OF_DAY));
             scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
             scene.set_world_player_turn(&self.turn_pose);
             scene.hide_world_player(self.camera.first_person());
@@ -1193,6 +1263,18 @@ impl WorldSession {
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
+                if let Some(units) = units.filter(|_| !self.loading) {
+                    units.wait_for_bursts();
+                    let (entities, fallbacks) = (&self.entities, &self.fallbacks);
+                    self.loot.burst_late(dt, units, |owner| {
+                        let sequences = death_chain(fallbacks, entities.death(owner)?);
+                        let event = crate::scene::EventDelay { unit: owner, event: crate::loot::EVENT_BURST, sequences };
+                        scene.event_delay_ms(&event, 0, player)
+                    });
+                    let world = WorldTriangles { areas: &self.areas, props: &self.collision };
+                    self.loot.sync(units, &mut self.entities, &world, player.map(|p| (p, self.position)));
+                    self.entities.rest_loot(|key| Some(scene.world_unit_shape(key)?.min.y));
+                }
                 self.entities.set_stance(|unit| {
                     let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
                     stance(units, unit, ready, scene.unit_stance(unit, player))
@@ -1223,6 +1305,7 @@ impl WorldSession {
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
                         added: self.highlights.other(p.unit),
+                        outline: p.outline,
                     }
                 });
                 let draws = draws.collect();
@@ -1255,21 +1338,23 @@ impl WorldSession {
             let lead_in = match (was, self.motion) {
                 // Crowd control goes to standing at once (`FUN_14046cdc0`, state 0x27).
                 _ if cc.no_move => None,
+                (Motion::Dash(start), to) => to.after_dash(start, self.settings.move_speed == MOVE_SPEED_WALK),
                 (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
                 (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
                 (Motion::Jump, Motion::Stand) => Some(SEQ_JUMP_LAND),
                 (Motion::Jump, Motion::Run) => Some(SEQ_JUMP_LAND_RUN),
                 _ => None,
             };
+            let dashed = matches!(was, Motion::Dash(_));
             let lead_in = match lead_in {
-                Some(id) if legs.ready => {
+                Some(id) if legs.ready || dashed => {
                     legs.one_shot(id).into_iter().find(|&id| scene.character_has_sequence(id) == Some(true))
                 }
                 plain => plain,
             };
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move)
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed)
                 .then_some(self.stand_blend_ms)
                 .flatten();
             let death = self.entities.player_death();
@@ -1288,9 +1373,13 @@ impl WorldSession {
                 entities: &self.entities,
                 player,
                 place: (self.position, self.yaw),
+                state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
+            if let Some(units) = units {
+                self.loot.start_effects(units, &mut self.casts, &stage);
+            }
             if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
                 self.casts.hold_demo_cc(&stage);
             }
@@ -1320,6 +1409,9 @@ impl WorldSession {
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
             for (unit, event) in scene.take_model_events(player) {
+                if let (crate::loot::EVENT_BURST, Some(units)) = (event, units) {
+                    units.burst_loot(unit);
+                }
                 let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
                 let ground = at.and_then(|at| self.material_at(at));
                 self.sounds.model_event(unit, event, ground);
@@ -1398,6 +1490,9 @@ impl WorldSession {
         };
         if let Some(u) = units {
             u.set_unit_positions(self.entities.positions().map(|(unit, at, _)| (unit, at.to_array())));
+            // The player's figure is a race's, at its own size.
+            let own = player.map(|p| (p, crate::telegraph::HIT_RADIUS));
+            u.set_hit_radii(self.entities.hit_radii().filter(|r| Some(r.0) != player).chain(own));
         }
         let others = self.entities.positions().map(|(unit, at, _)| (unit, at));
         let here: Vec<UnitHere> = player
@@ -1589,6 +1684,16 @@ impl WorldSession {
         }
     }
 
+    /// Drop `OPENSTAR_WORLD_LOOT`'s loot, once the world is in, at `OPENSTAR_WORLD_CREATURE`'s creature or, without one,
+    /// the player (which needs `OPENSTAR_WORLD_UNIT`).
+    fn drop_offline_loot(&mut self, units: Option<&Units>) {
+        let Some(units) = units.filter(|_| !self.loading && !self.offline_loot.is_empty()) else { return };
+        let owner_unit_id = if units.get(OFFLINE_CREATURE).is_some() { OFFLINE_CREATURE } else { OFFLINE_PLAYER };
+        let items = std::mem::take(&mut self.offline_loot);
+        units.apply(&AnyMessage::LootList(LootList { owner_unit_id, items, ..Default::default() }));
+        units.burst_loot(owner_unit_id);
+    }
+
     /// Walk with the movement actions that are down, relative to the camera,
     /// on the terrain, and say how the figure moves. TurnLeft / TurnRight and
     /// the mouse while MouseTurn is down turn the figure with the camera
@@ -1604,11 +1709,12 @@ impl WorldSession {
     ///
     /// `cc` is the crowd control on the figure: it stops the move, the jump and the turn, while the keys and autorun
     /// stay as they are and take over again when it ends. **PROVISIONAL**: that the camera still turns meanwhile.
-    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold) -> Motion {
+    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold, units: Option<&openstar_lua::Units>) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
         if dead {
             (self.autorun, self.jump) = (false, false);
+            self.dash.stop();
         }
         let held = |id: u32| (!dead && input.is_action_down(id)) as i32;
         let (mouse_turn, mouse_look) = (held(ACTION_MOUSE_TURN), held(ACTION_MOUSE_LOOK));
@@ -1617,8 +1723,20 @@ impl WorldSession {
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
         let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
+        let steered = ahead != 0 || side != 0 || left != right;
+        let toward = units.and_then(|u| {
+            u.set_walk_settings(self.settings.walk);
+            let held = dead || cc.no_move && cc.no_turn;
+            // Not our mover's brief drops off a step.
+            let airborne = !self.body.grounded && (self.jumping || self.air_time > 0.1);
+            u.walk_step(WalkInput { steered, held, airborne })
+        });
+        // The walk to a unit out of reach goes forward, like the key (`world + 0x70b8`).
+        let ahead = if toward.is_some() { 1 } else { ahead };
         self.move_keys = ahead != 0 || side != 0;
-        let (ahead, side) = cc.direction(ahead, side);
+        // A dash moves the figure its own way, whatever the keys, the mouse and even the knockdown it breaks say.
+        let dash = self.dash.frame(dt, cc.no_move);
+        let (ahead, side) = dash.map_or_else(|| cc.direction(ahead, side), |f| (f.ahead, f.side));
         let moving = ahead != 0 || side != 0;
         // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
         self.jump &= !cc.no_move;
@@ -1630,8 +1748,11 @@ impl WorldSession {
             moving,
         };
         let faced = self.yaw;
-        let turned = self.camera.steer(dt, steer, &self.settings.camera);
-        if cc.faces_camera(moving, turned) {
+        let turned = self.camera.steer(dt, steer, &self.settings.camera) && dash.is_none();
+        if let Some(yaw) = toward.filter(|_| dash.is_none()) {
+            self.camera.face(yaw);
+        }
+        if cc.faces_camera(moving && (dash.is_none() || !cc.no_turn), turned) {
             self.yaw = self.camera.facing();
         }
         if self.stance.shuffles.is_some() {
@@ -1644,7 +1765,7 @@ impl WorldSession {
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
-        let speed = move_speed(backward, walking) * self.speed_scale;
+        let speed = dash.map_or(move_speed(backward, walking) * self.speed_scale, |f| f.speed);
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
@@ -1674,7 +1795,12 @@ impl WorldSession {
         // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
         // rise as well.
         let was_grounded = self.body.grounded;
-        let target = dir * speed;
+        // Held in place it asks for no move, a knockdown break neither (`0x1403a5649`).
+        let target = if cc.no_move { Vec3::ZERO } else { dir * speed };
+        // A dash starts at its full speed (`0x1403a4b2a`) and is steered along the ground from there.
+        if dash.is_some_and(|f| f.starts) {
+            self.velocity = target;
+        }
         let sliding = self.body.sliding;
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
@@ -1745,9 +1871,12 @@ impl WorldSession {
         self.move_input = moving;
         // The body turns toward the move, eased, while the facing stays, and standing it stays while the facing turns
         // (`FUN_1405b5070`, unit `+0x12c8`).
-        let strafes = self.stance.ready && self.can_strafe != Some(false);
+        let (ahead, side) = cc.direction(ahead, side);
+        let moving = ahead != 0 || side != 0;
+        let strafes = self.stance.ready && self.can_strafe != Some(false) && dash.is_none();
         let (turn, motion) = ground_motion(ahead, side, walking, strafes);
         let motion = if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) { Motion::Jump } else { motion };
+        let motion = Motion::dashing(self.dash.state).unwrap_or(motion);
         let held = if moving {
             self.body_turn.moves(&self.stance);
             false
@@ -1767,7 +1896,8 @@ impl WorldSession {
     /// changed (`ClientEntityCommand`, as `headless.rs` does).
     fn send_movement(&mut self, net: Option<&NetHandle>) {
         let Some(net) = net else { return };
-        if !self.control || self.last_send.elapsed() < self.interval {
+        // A frame of an evade dash goes out at once.
+        if !self.control || (!self.dash.told && self.last_send.elapsed() < self.interval) {
             return;
         }
         let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
@@ -1778,7 +1908,7 @@ impl WorldSession {
             moving_to: self.move_target.to_array(),
             yaw: self.yaw,
             state: movement_state(self.move_input, velocity, self.move_target, self.body.grounded, self.air_time,
-                self.jumping, self.double_jumped),
+                self.jumping, self.double_jumped) | self.dash.state,
             mode: 0,
             blend: !self.snap_next,
         };

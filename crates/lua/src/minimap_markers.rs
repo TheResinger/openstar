@@ -9,8 +9,8 @@
 //!
 //! **PROVISIONAL:** a missing `InstancePortal.tbl` row, which the client reads without a check, gives no
 //! `InstancePortal`. The names follow the rows [`crate::activation`] decides, so what it does not model is missing
-//! here too: the quest and public event targets (rows 94..98), and the rows whose path flag is set on the unit's copy
-//! only, but for the Scientist's datacubes.
+//! here too: the Soldier's targets (row 94), and the rows whose path flag is set on the unit's copy only, but for the
+//! Scientist's datacubes. The quests' and public events' targets (95..98) come from [`crate::quest_target`].
 
 use mlua::{UserDataMethods, Value};
 use openstar_rules::faction::{HOSTILE, NEUTRAL};

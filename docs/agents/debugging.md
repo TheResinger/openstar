@@ -66,9 +66,11 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
+  `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
-  showing, where each is and whether the mouse reaches it.
+  showing, where each is and whether the mouse reaches it. `click bag <slot>` right-clicks an inventory slot, with the
+  Inventory window open.
 - `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` enters that world with no
   server (loading screen, then the world); `OPENSTAR_WORLD_CAMERA=<distance>
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
@@ -76,9 +78,13 @@ The renderer can be checked without anyone looking at the screen:
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
   character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]`
   casts that spell on the player over and over, 6 s apart (its animations, effect models, missiles and telegraphs only); with
-  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqe`, space and
+  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
+  `OPENSTAR_WORLD_DASH=<forward|back|left|right> [roll]` dashes that way every 3 s in an offline world, or rolls as out of
+  a knockdown, to capture it.
+  `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever
+  the server's clock says; without it and without a clock (offline) the world is lit at 06:00.
   `OPENSTAR_WORLD_TURN=<degrees>` turns the player's facing that far (positive to the left) once its figure stands, the
   camera staying, to capture the turn a standing body holds (up to 90) and the feet shuffling round (past it).
   `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects, ribbons and mesh at the player over and over
@@ -89,6 +95,10 @@ The renderer can be checked without anyone looking at the screen:
   disposition). Captures wait for its model. Turn the camera a little (`OPENSTAR_WORLD_CAMERA="8 0.2 0.5"`) so
   that the player does not hide it, and pick a level spot: `OPENSTAR_WORLD="426 4126 -721 -5408 4.71"` with
   `OPENSTAR_HIDE_WEATHER=1`.
+  `OPENSTAR_WORLD_LOOT=<type>:<id>[:<count>],...` has that creature, or without one the player (with
+  `OPENSTAR_WORLD_UNIT=1`), drop that loot once the world is in, by the message a server would send: `0:<Item2 id>` an
+  item, `2:1:<copper>` money (`Item.CodeEnumLootItemType`). Captures do not wait for the drops' models: give
+  `OPENSTAR_CAPTURE_FRAME` 300 or so.
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0

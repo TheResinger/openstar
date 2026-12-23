@@ -137,8 +137,14 @@ pub struct UnitState {
     pub seats: Vec<(u32, u32, u32)>,
     /// A vendor (`unit_flags_80 & 4` of 0x0262): the `Prerequisite.tbl` row it asks for, 0 for none.
     pub vendor: Option<u32>,
-    /// Which of a checklist's units it is (`unit + 0x35f8`).
-    pub checklist_index: u32,
+    /// Which of a checklist's units it is (`unit + 0x35f8`, 0x0262 and 0x093B), -1 for none.
+    pub checklist_index: i32,
+    /// The second value of 0x0262's `variant_108` (`unit + 0x140`), which `TargetGroup` rows of type 9 list, 0 for none.
+    pub cluster_group: u32,
+    /// The public events (`unit + 0x3758`) and public event objectives (`unit + 0x3778`) it is a unit of, from 0x08BB
+    /// and 0x08BC.
+    pub events: std::collections::BTreeSet<u32>,
+    pub event_objectives: std::collections::BTreeSet<u32>,
     /// The `MiniMapMarker.tbl` row that stands for the unit on the maps (`unit + 0x360c`, 0x0262 and 0x088A), 0 for
     /// none ([`crate::minimap_markers`]).
     pub minimap_marker: u32,
@@ -176,7 +182,7 @@ pub mod stat {
 impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
-        UnitState { props, path: crate::path::NO_PATH, race: 1, ..Default::default() }
+        UnitState { props, path: crate::path::NO_PATH, race: 1, checklist_index: -1, ..Default::default() }
     }
 
     /// Stat 15: the server sheathes the unit's weapon or lets it be drawn.
@@ -337,6 +343,9 @@ pub struct Units {
     pub(crate) cc_state_names: CcStateNames,
     /// `CCStates.flags` by state.
     pub(crate) cc_flags: openstar_rules::CcFlags,
+    /// How long each knockdown is refused a break, and the player's running: when it began and its ms ([`crate::dash`]).
+    pub(crate) knockdown_lockouts: openstar_rules::dash::KnockdownLockouts,
+    pub(crate) knockdown_lockout: Cell<Option<(u32, u32)>>,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
@@ -418,6 +427,9 @@ pub struct Units {
     pub(crate) loot: RefCell<crate::loot::LootManager>,
     /// `world + 0x66e0`: there is loot to vacuum (`loot`).
     pub(crate) can_vacuum: Cell<bool>,
+    /// Whether the host says when a loot's owner bursts, and the tables of the drops' looks (`loot`).
+    pub(crate) loot_waits: Cell<bool>,
+    pub(crate) loot_tables: RefCell<openstar_rules::LootTables>,
     /// The exit manager (`game_exit`).
     pub(crate) game_exit: crate::game_exit::ExitManager,
     /// The customer survey manager (`customer_survey`).
@@ -638,6 +650,13 @@ pub struct Units {
     pub(crate) activations: RefCell<crate::activation::Activations>,
     /// The unit the Interact key acts on (`world + 0x6720`, `crate::interaction`).
     pub(crate) interact_target: Cell<u32>,
+    /// The nearby candidate for it (`world + 0x6728`).
+    pub(crate) interact_nearby: Cell<u32>,
+    /// The walk to a unit out of reach (`world + 0x70b0`, `auto_walk`), `None` for none.
+    pub(crate) auto_walk: Cell<Option<crate::auto_walk::AutoWalk>>,
+    pub(crate) walk_settings: Cell<crate::auto_walk::WalkSettings>,
+    /// The units' hit radii, as the host last said ([`Units::set_hit_radii`]).
+    pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
     /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
     pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
 }
@@ -649,6 +668,10 @@ pub enum ClientRequest {
     AbilityButton(openstar_wire::AbilityButton),
     /// 0x009A, an action bar cast ([`crate::action_bar`]).
     CastAbilitySlot(openstar_wire::CastAbilitySlot),
+    /// 0x00DE, an evade dash ([`crate::dash`]).
+    Dash(openstar_wire::Dash),
+    /// 0x015C, the dash that breaks a knockdown ([`crate::dash`]).
+    KnockdownBreak(openstar_wire::KnockdownBreak),
     /// 0x015A, from `Unit:Resurrect`.
     Resurrect(ResurrectRequest),
     /// 0x0185, from `GameLib.SetTargetUnit` (`FUN_14055b0e0`).
@@ -1046,6 +1069,8 @@ impl Units {
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
             cc_flags: Default::default(),
+            knockdown_lockouts: Default::default(),
+            knockdown_lockout: Cell::new(None),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
@@ -1085,6 +1110,8 @@ impl Units {
             duel: Cell::new(crate::duel::DuelState { opponent: 0, state: 0 }),
             pets: RefCell::default(),
             loot: RefCell::default(),
+            loot_waits: Cell::default(),
+            loot_tables: RefCell::default(),
             can_vacuum: Cell::default(),
             game_exit: RefCell::default(),
             surveys: RefCell::default(),
@@ -1197,6 +1224,10 @@ impl Units {
             activation_tables: Default::default(),
             activations: RefCell::default(),
             interact_target: Cell::new(0),
+            interact_nearby: Cell::new(0),
+            auto_walk: Cell::new(None),
+            walk_settings: Cell::default(),
+            hit_radii: RefCell::default(),
             taxi_routes: Vec::new(),
             overhead_anchor: Cell::default(),
         }
@@ -1205,6 +1236,12 @@ impl Units {
     /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
     pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
         self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these waits before a knockdown may be broken.
+    pub fn with_knockdown_lockouts(mut self, lockouts: openstar_rules::dash::KnockdownLockouts) -> Units {
+        self.knockdown_lockouts = lockouts;
         self
     }
 
@@ -1319,7 +1356,9 @@ impl Units {
         self.fire_throttled();
         self.communicator_tick();
         self.update_interaction();
+        self.update_loot_units();
         self.update_vacuum();
+        self.update_walk_over();
     }
 
     /// The messages Lua calls asked to send since the last call, in order.

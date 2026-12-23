@@ -138,6 +138,10 @@ pub trait Stage {
     fn player(&self) -> Option<u32>;
     /// `ModelSequence.FallBackID` by id.
     fn fallbacks(&self) -> &HashMap<u16, u16>;
+    /// Whether `unit` rolls out of a knockdown or waits after it (`SetState` 0x38000).
+    fn rolling(&self, _unit: u32) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -387,17 +391,19 @@ impl CastAnimations {
     /// Show the crowd-control states `unit` is in: the effects of each cause that is new start, those of each that is
     /// gone end (`FUN_14045d440`; 0x0880).
     ///
-    /// **PROVISIONAL**: how the client ends a cause's effects was not read (`FUN_14045d9c0`, and the record's
-    /// destructor); they end as a cast's do, and those with a duration of their own with them, the record holding
-    /// them all.
+    /// The state's effects end two ways (`FUN_14045d9c0`): on a unit that rolls out of the knockdown by the handle's
+    /// `+0x28(0, 1)`, on any other by its `+0x20`. **PROVISIONAL**: neither was read. The second ends them as a cast's
+    /// do, those with a duration of their own too; the first is taken to drop them at once, so that the figure rolls
+    /// and does not get up.
     fn sync_cc(&mut self, unit: u32, units: &Units, stage: &dyn Stage) {
         let now = units.get(unit).map(|u| u.cc.clone()).unwrap_or_default();
         let is = |p: &CcPlay, state, instance_id| p.unit == unit && (p.state, p.instance_id) == (state, instance_id);
         let (commands, effects, sounds) = (&mut self.commands, &mut self.effects, &mut self.sounds);
+        let rolling = stage.rolling(unit);
         self.cc.retain(|p| {
             let keep = p.unit != unit || now.iter().any(|e| is(p, e.state, e.instance_id));
             if !keep {
-                commands.push(ActionCommand::End { cast: p.key });
+                commands.push(if rolling { ActionCommand::Cut { cast: p.key } } else { ActionCommand::End { cast: p.key } });
                 sounds.push(CastSound::Stop { cast: p.key });
                 effects.push(EffectCommand::End { cast: p.key });
             }
@@ -421,11 +427,25 @@ impl CastAnimations {
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
         self.cc.push(CcPlay { unit, state, instance_id, key });
         let Some(t) = &self.tables else { return };
-        let controlled = Some(unit) == stage.player();
         let ids: Vec<u32> = t.cc.effects(state, spell4_effect_id).collect();
+        log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts");
+        self.start_effects(key, unit, &ids, stage);
+    }
+
+    /// Start `VisualEffect` `id` on `unit` by itself (`FUN_1405787d0`), until the unit is gone. Its key, which its
+    /// commands name in place of a cast.
+    pub fn start_effect_on(&mut self, unit: u32, id: u32, stage: &dyn Stage) -> u32 {
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        self.start_effects(key, unit, &[id], stage);
+        key
+    }
+
+    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage) {
+        let Some(t) = &self.tables else { return };
+        let controlled = Some(unit) == stage.player();
         let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled)).collect();
-        log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts visual effects {ids:?}, \
-            {} plays", plays.len());
+        log::debug!("unit {unit}: visual effects {ids:?} start, {} plays", plays.len());
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
         let live =

@@ -957,7 +957,10 @@ pub fn action_class(region: u16, exact: bool) -> u32 {
     classes.get(region as usize).copied().unwrap_or(other)
 }
 
-/// The class of a sequence the legs play (`FUN_14046cdc0`): 1 standing, 2 moving or in the air.
+/// The classes [`locomotion_class`] answers.
+pub const LEGS_CLASSES: [u32; 3] = [1, 2, 43];
+
+/// The class of a sequence the legs play (`FUN_14046cdc0`): 1 standing, 2 moving or in the air, 43 dashing or rolling.
 pub fn locomotion_class(sequence: u16) -> u32 {
     use crate::locomotion::*;
     match sequence {
@@ -965,7 +968,9 @@ pub fn locomotion_class(sequence: u16) -> u32 {
         | SEQ_DOUBLE_JUMP_START | SEQ_JUMP_LAND_RUN | SEQ_JUMP_LAND_SPRINT | SEQ_JUMP_LAND_BACKWARDS
         | SEQ_WALK_START | SEQ_RUN_START | SEQ_SPRINT_START | SEQ_STRAFE_LEFT | SEQ_STRAFE_RIGHT | SEQ_RUN_COMBAT
         | SEQ_SPRINT_COMBAT | SEQ_WALK_COMBAT | SEQ_WALK_BACKWARDS_COMBAT | SEQ_JUMP_LAND_RUN_COMBAT
-        | SEQ_JUMP_LAND_BACKWARDS_COMBAT => 2,
+        | SEQ_JUMP_LAND_BACKWARDS_COMBAT | SEQ_DASH_END_RUN | SEQ_DASH_END_RUN_COMBAT | SEQ_DASH_BACK_END_BACKWARDS
+        | SEQ_DASH_BACK_END_BACKWARDS_COMBAT => 2,
+        SEQ_DASH | SEQ_DASH_BACK | SEQ_ROLL | SEQ_ROLL_BACK => 43,
         _ => 1,
     }
 }

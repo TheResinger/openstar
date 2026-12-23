@@ -21,19 +21,17 @@
 //!   guild, within the player's rank's daily allowance.
 //!
 //! **PROVISIONAL:**
-//! - The repair flag (`unit + 0x36d8`) is `Creature2.activationFlags` 0x400, as the repair holocrypts and vendors
-//!   carry it.
-//! - Of `FUN_1403d3a60`'s refusals to sell, the dead player (2), the dead vendor (0x17), the crowd control (0x3c) and
-//!   the distance (0x11) are made, in that order and with the vendor row's range; 0x18 and 0x3d are not, nor the test
-//!   for a plain vendor (`Creature2` `+0x74`, `+0x78`, `+0x148`). Their `GenericError` texts were not read: "".
+//! - The test for a plain vendor (`Creature2` `+0x74`, `+0x78`, `+0x148` and `FUN_1403d3950`), which sells nothing to
+//!   any other, is not made.
+//! - An item still in its return window sells whatever its price; the client also wants it to have cost something
+//!   (`FUN_1403d8cb0`).
 //! - An empty price has money type 0 and no currency keys, and the item's own price in a currency type 1 is truncated
 //!   after the multiplier.
-//! - `Item:HasRestockingFee` is false, and `Spell:GetTradeskillRequirements` nil: what they read was not traced.
 //! - An allowance of a guild rank past `i64::MAX` (unlimited) is `i64::MAX`.
 
 use std::collections::HashMap;
 
-use mlua::{Function, Lua, Table, UserDataMethods, Value};
+use mlua::{Function, Lua, MultiValue, Table, UserDataMethods, Value};
 use openstar_wire::{
     ItemLocation, VendorBuy, VendorBuyback, VendorBuybackItem, VendorCategory, VendorItem, VendorItemCost, VendorItems,
     VendorRepair, VendorSell, VendorSellJunk,
@@ -41,14 +39,13 @@ use openstar_wire::{
 
 use crate::activation::{rows, ACTIVATION_TABLE};
 use crate::buff::LuaSpell;
-use crate::item::{data, def_of, instance_of, item_id_of, LuaItem};
+use crate::item::{
+    data, def_of, instance_of, item_id_of, ItemDef, ItemInstance, LuaItem, EQUIPPED_LOCATION, INVENTORY_LOCATION,
+};
 use crate::money::{currency_type, Money};
 use crate::repair::damaged;
 use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
-
-/// `Creature2.activationFlags`: the vendor repairs (module docs).
-const REPAIR_FLAG: u32 = 0x400;
 
 /// `VendorItem.item_type`: `Item.CodeEnumLootItemType.StaticItem`, `AdventureSpell` and `Cash`.
 const STOCK_ITEM: u8 = 0;
@@ -65,11 +62,21 @@ const COST_ITEM: u8 = 1;
 const COST_CURRENCY: u8 = 2;
 const COST_ACCOUNT_CURRENCY: u8 = 3;
 
-/// `GameLib.CodeEnumGenericError`s `FUN_1403d3a60` refuses a sale with.
-const ERROR_PLAYER_DEAD: i64 = 2;
-const ERROR_TOO_FAR: i64 = 0x11;
-const ERROR_VENDOR_DEAD: i64 = 0x17;
-const ERROR_PLAYER_CC: i64 = 0x3c;
+/// `GameLib.CodeEnumGenericError`s `FUN_1403d3a60` and `FUN_1403d6a10` refuse a sale with.
+mod sale {
+    pub const PLAYER_DEAD: u32 = 2;
+    pub const STACK_SIZE: u32 = 0xb;
+    pub const TOO_FAR: u32 = 0x11;
+    pub const NOT_ENOUGH: u32 = 0x13;
+    pub const WONT_BUY: u32 = 0x17;
+    pub const NO_QUANTITY: u32 = 0x18;
+    pub const BAG_NOT_EMPTY: u32 = 0x19;
+    pub const PLAYER_CC: u32 = 0x3c;
+    pub const VENDOR_CC: u32 = 0x3d;
+}
+
+/// `Money.CodeEnumCurrencyType.ElderGems`, what gear with a restocking fee costs.
+const ELDER_GEMS: i32 = 5;
 
 /// What a vendor sells (`unit + 0x36c0` on).
 #[derive(Debug, Clone, PartialEq)]
@@ -157,9 +164,10 @@ impl Units {
         (kind == rows::VENDOR && self.get(unit).is_some()).then_some(unit)
     }
 
-    /// `FUN_14050ce90` (`unit + 0x36d8`).
+    /// `FUN_14050ce90`: `unit + 0x36d8`, which registering a unit sets whatever it is (`FUN_140456960`, at
+    /// `0x140457871`) and nothing clears, so every vendor repairs.
     pub fn is_repair_vendor(&self, unit: u32) -> bool {
-        self.creature_activation(unit).flags & REPAIR_FLAG != 0
+        self.get(unit).is_some()
     }
 
     fn vending_cc(&self, player: u32) -> bool {
@@ -189,34 +197,60 @@ impl Units {
         }
     }
 
-    /// `FUN_1403d3a60`: why the player cannot sell to `vendor` now (module docs).
-    fn sell_refusal(&self, player: u32, vendor: u32) -> Option<i64> {
-        if self.get(player).is_none_or(|p| p.dead) {
-            Some(ERROR_PLAYER_DEAD)
+    /// `FUN_1403d3a60`: why the player cannot sell `count` of `item` to `vendor` now, its own tests in between
+    /// (`FUN_1403d6a10`).
+    fn sell_refusal(&self, player: u32, vendor: u32, def: Option<&ItemDef>, item: &ItemInstance, count: u32) -> Option<u32> {
+        if self.vending_cc(player) {
+            Some(sale::PLAYER_CC)
+        } else if self.get(player).is_none_or(|p| p.dead) {
+            Some(sale::PLAYER_DEAD)
         } else if self.get(vendor).is_none_or(|v| v.dead) {
-            Some(ERROR_VENDOR_DEAD)
-        } else if self.vending_cc(player) {
-            Some(ERROR_PLAYER_CC)
+            Some(sale::WONT_BUY)
+        } else if self.vending_cc(vendor) {
+            Some(sale::VENDOR_CC)
+        } else if count == 0 {
+            Some(sale::NO_QUANTITY)
         } else {
             let reach = ACTIVATION_TABLE[rows::VENDOR as usize].reach();
-            self.distance_to(vendor).is_some_and(|d| d > reach).then_some(ERROR_TOO_FAR)
+            let far = || self.distance_to(vendor).is_some_and(|d| d > reach).then_some(sale::TOO_FAR);
+            def.and_then(|def| self.item_sale_refusal(def, item, count)).or_else(far)
         }
     }
 
-    /// `FUN_1403c2630`: sells `count` of the item at `location` / `slot`.
-    pub fn sell_to_vendor(&self, location: u16, slot: u32, count: u32) {
-        let Some((player, vendor)) = self.player().zip(self.open_vendor()) else { return };
-        let Some(item) = self.item_at(location, slot) else { return };
-        if let Some(error) = self.sell_refusal(player, vendor) {
-            self.fire("GenericError", vec![EventArg::Int(error), EventArg::Str(String::new())]);
-            return;
+    /// `FUN_1403d6a10`: why `count` of `item` cannot be sold at all.
+    fn item_sale_refusal(&self, def: &ItemDef, item: &ItemInstance, count: u32) -> Option<u32> {
+        if item.stack_count.max(1) < count {
+            Some(sale::NOT_ENOUGH)
+        } else if item.flags & 0x20 != 0 {
+            Some(sale::WONT_BUY)
+        } else if def.kind_flags & 4 == 0 && count > 1 {
+            Some(sale::STACK_SIZE)
+        } else if matches!(item.location, 2 | 3) {
+            Some(sale::WONT_BUY)
+        } else if def.kind_flags & 0x100 != 0 && item.location == EQUIPPED_LOCATION {
+            Some(sale::BAG_NOT_EMPTY)
+        } else {
+            let priced = item.return_left_ms(self.clock()) != 0 || def.sell_price(self.formulas()).1 != 0;
+            (!priced).then_some(sale::WONT_BUY)
         }
+    }
+
+    /// `FUN_1403c2630`: sells `count` of the item at `location` / `slot`. `def` is its data, when the caller has it.
+    /// Whether it was asked for; a refusal shows as a generic error.
+    pub fn sell_to_vendor(&self, location: u16, slot: u32, count: u32, def: Option<&ItemDef>) -> bool {
+        let Some((player, vendor)) = self.player().zip(self.open_vendor()) else { return false };
+        let Some(item) = self.item_at(location, slot) else { return false };
         if self.creature_activation(vendor).conversion_group != 0 {
             self.convert_item(vendor, &item, count);
-            return;
+            return true;
+        }
+        if let Some(error) = self.sell_refusal(player, vendor, def, &item, count) {
+            self.generic_error(error);
+            return false;
         }
         let item_location = ItemLocation { location, slot };
         self.push_request(ClientRequest::VendorSell(VendorSell { item_location, count }));
+        true
     }
 
     /// `FUN_14050ce40`.
@@ -255,6 +289,14 @@ fn number(v: Option<f64>) -> u32 {
     v.unwrap_or(0.0) as i64 as u32
 }
 
+/// [`Units::sell_to_vendor`] with the item's data.
+pub(crate) fn sell(lua: &Lua, location: u16, slot: u32, count: u32) -> bool {
+    let Some(u) = units(lua) else { return false };
+    let d = data(lua);
+    let def = u.item_at(location, slot).and_then(|i| d.items.get(&i.item_id));
+    u.sell_to_vendor(location, slot, count, def)
+}
+
 /// The vendor globals ([`crate::ingame`]).
 pub(crate) fn global(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
     let f = match name {
@@ -267,13 +309,13 @@ pub(crate) fn global(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
             Ok(())
         })?,
         "SellItemToVendor" => lua.create_function(|lua, (slot, count): (Option<f64>, Option<f64>)| {
-            units(lua).iter().for_each(|u| u.sell_to_vendor(1, number(slot), number(count)));
+            sell(lua, INVENTORY_LOCATION, number(slot), number(count));
             Ok(())
         })?,
         "SellItemToVendorById" => lua.create_function(|lua, (id, count): (Option<f64>, Option<f64>)| {
             let id = number(id);
             let (location, slot) = ((id >> 8 & 0xff) as u16, id & 0xff);
-            units(lua).iter().for_each(|u| u.sell_to_vendor(location, slot, number(count)));
+            sell(lua, location, slot, number(count));
             Ok(())
         })?,
         "SellJunkToVendor" => lua.create_function(|lua, ()| {
@@ -478,6 +520,11 @@ pub(crate) fn add_unit_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     });
 }
 
+/// Whether `def` is gear with an `itemBudgetId` that a vendor asks Elder Gems for: it goes back for less than it cost.
+pub(crate) fn has_restocking_fee(def: &ItemDef, f: &openstar_rules::Formulas) -> bool {
+    def.budget != 0 && def.buy_prices(f).iter().any(|p| p.money_type == ELDER_GEMS && p.amount > 0)
+}
+
 /// The item methods the vendor window reads.
 pub(crate) fn add_item_methods<M: UserDataMethods<LuaItem>>(m: &mut M) {
     // FUN_14041bf80: what the open vendor asks for one of it, in the first of its currencies. PROVISIONAL: nil when
@@ -512,6 +559,17 @@ pub(crate) fn add_item_methods<M: UserDataMethods<LuaItem>>(m: &mut M) {
     m.add_function("GetBackpackCount", |lua, this: Value| {
         Ok(units(lua).zip(item_id_of(lua, &this)).map_or(0, |(u, id)| u.item_count(0x2, id)))
     });
-    // FUN_140419b30 (module docs).
-    m.add_function("HasRestockingFee", |_, _: Value| Ok(false));
+    // FUN_140419b30: one of the player's items has it only until its return window is over.
+    m.add_function("HasRestockingFee", |lua, this: Value| {
+        let Some((u, (d, id))) = units(lua).zip(def_of(lua, &this)) else { return Ok(false) };
+        let def = &d.items[&id];
+        let returnable = instance_of(lua, &this).is_none_or(|i| i.return_left_ms(u.clock()) != 0);
+        Ok(returnable && has_restocking_fee(def, u.formulas()))
+    });
+    // FUN_14041cd30: the minutes and seconds left of the return window; nothing for an item that is not the player's.
+    m.add_function("GetReturnTimeRemaining", |lua, this: Value| {
+        let Some((u, i)) = units(lua).zip(instance_of(lua, &this)) else { return Ok(MultiValue::new()) };
+        let secs = i.return_left_ms(u.clock()) / 1000;
+        Ok(MultiValue::from_iter([secs / 60, secs % 60].map(|n| Value::Number(n.into()))))
+    });
 }
