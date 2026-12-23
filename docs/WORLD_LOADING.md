@@ -395,6 +395,10 @@ standing, 7669..7673 moving and landing, each through
 with `OPENSTAR_WORLD_HOLD` and the scene's debug log (150 → 152 holding W,
 150 → 154 holding S+D, 150 → 7545 holding D).
 
+Standing, the body stays where it was while the facing turns, the chest following by the poses 2 and 3
+(`scene/poses.rs`), until `Default_ShuffleLeft` / `Right` steps it round (`spec/rules/locomotion.md` §5.2). Checked
+offline with `OPENSTAR_WORLD_TURN`.
+
 Blending (`scene.rs`, `Animator`):
 
 - Each change of sequence starts a new layer that fades in over the ones

@@ -12,11 +12,15 @@ client_functions:
   - FUN_140456960
   - FUN_1404586e0
   - FUN_1404674c0
+  - FUN_140467f50
+  - FUN_14046c8e0
   - FUN_14046cdc0
   - FUN_14046e720
   - FUN_14046ecc0
   - FUN_14046f1c0
   - FUN_140470650
+  - FUN_140474400
+  - FUN_14047bba0
   - FUN_140482370
   - FUN_14057a830
   - FUN_1405b3b80
@@ -52,7 +56,10 @@ client_functions:
   - FUN_1407a37c0
 tables:
   - Creature2DisplayInfo.tbl
+  - Emotes.tbl
   - GameFormula.tbl
+  - ModelBonePriority.tbl
+  - ModelPose.tbl
   - ModelSequence.tbl
   - ModelSequenceByMode.tbl
   - ModelSequenceBySeatPosture.tbl
@@ -304,7 +311,31 @@ When `unit + 0x1344` is `0x24`, `0x25`, or `0x26`, `FUN_14046ecc0(unit)` (`0x140
 
    **Body turn (`unit + 0x12c8`).** The same code sets a target yaw offset for the body: the move's heading from the facing, plus π when the move is more than 120° from the facing (`dot(+0x1110 facing, movê) <= −0.5`: the body backs along it), minus or plus π/2 when strafing right or left (so the offset is only the deviation from sideways). Standing, the target is 0 (a unit with `+0x12e0` instead holds its offset, `+0x12d4` / `+0x12d8`, not traced). `FUN_1401b3250` eases `+0x12c8` toward the target the short way by `target + (shown − target)·k`. `k` is passed in `xmm3` from `xmm11` (`0x1405b75e8`), loaded at `0x1405b74b1` from the function's `local_3fc`: `exp(−dt·ln2·32)`, or `exp(−dt·ln2·8)` in mode 1 (swim), and 0 on a unit's first update (`+0x1330` clear), with `dt` the time since the unit's last update (`+0x132c`) `[code]`. The turn so halves its gap every 31 ms: it is all but done in a seventh of a second. (The `exp(−dt·ln2·4)` computed beside it, `local_3f4`, eases `+0x1328` instead.) The whole turn is skipped, target and strafe alike, for a unit with state bit `0x40000`, with `+0xfcc` set, or for the controlled unit (`+0xd54` and `+0xd50` set) while its `+0xdf4` is 1, the state in which `FUN_1403a25c0` does not move it either `[code]`.
 
-   **Standing.** A unit without `+0x12e0`, one `FUN_1404695e0` answers for, and the controlled unit while `world + 0x6360` is set, take target 0: the body eases back to the facing at the same rate. Any other unit with `+0x12e0` keeps the turn it stopped with (`+0x12c8` is its own target), and `+0x12d8` counts the time it has been more than 60° (`1.0471976`) off. `FUN_14046cdc0` (decompiled lines `959..1006`) then starts a turn back when the offset exceeds π/2 or `+0x12d8` exceeds 2 s: on land and not ready it plays `Default_ShuffleLeft` / `Right` (`606` / `607`, by the sign of the offset) on layer 7 and sets `+0x12d4` to that sequence's length; otherwise `+0x12d4` is 0.15 s with no sequence. While `+0x12d4` runs, `FUN_1405b5070` scales the offset by `(t − dt) / t`, reaching 0 as it ends `[code]`. **PROVISIONAL**: what sets `+0x12e0` (taken to be a model with both shuffles) and `world + 0x6360` has not been read, nor the term subtracted from the held offset each frame (`FUN_1405b5070` decompiled line `1123`, taken to be the facing's change). The body's rotation includes this offset, and the local move `+0x1160` that the gear search reads is taken in the body's frame, so a forward diagonal runs forward with the body turned 45° and a backward diagonal backpedals turned the other way. On a model with `+0x12ec`, a unit that is ready or has its facing held and moves on a diagonal that is not a strafe also gets a ±π/4 upper-body twist in `+0x12f0`, back toward the facing (not modelled).
+   **Standing: the held turn.** A unit whose model has both shuffles, 606 and 607 (`+0x12e0`, set by `FUN_140467f50`), keeps its body where it was in the world while its facing turns: each frame `+0x12c8 = wrap(+0x12c8 − the facing's change)`. `+0x12d8` counts the seconds it has been more than 60° (`1.0471976`) off, and is 0 below that. Any other unit, one with a cast (`FUN_1404695e0`: the cast its bar names, `+0x1600`, or its vehicle's), and the controlled unit while `world + 0x6360` is set, take target 0 and clear both timers: the body eases to the facing at the rate above `[code]` (`FUN_1405b5070`, decompiled lines `1092..1142`).
+
+   **The turn back** (`FUN_14046cdc0`, decompiled lines `957..1006`, which runs each frame after `FUN_1405b5070`, `FUN_14045a590`). One is wanted (`+0x1310`) when the offset exceeds π/2 or `+0x12d8` exceeds 2 s, and until its time `+0x12d4` has run out. It is not when the offset is under `1e-5`, the animation state `+0x1344` is not an idle one (`0x27`, `0x28`; `9`, `0xa`, `0xe`, `0xf`, `0x11`, `0x13`), the unit has a cast, `+0x36e4` or `+0x1314` is set, or for the controlled unit while `world + 0x6360` is. When one begins:
+   - on land (`+0x1088` 0) and not ready (`FUN_140482370`), sequence `606 + (offset >= 0)` plays on the model's channel 7, in `ModelBonePriority` class 14 (25 on every bone: over the stand's 10, under the actions), and `+0x12d4` is its length. A body to the left of its facing (positive) steps to the right;
+   - otherwise nothing plays and `+0x12d4` is 0.15 s.
+
+   While `+0x12d4` runs, the facing's changes are not held and `FUN_1405b5070` scales the offset by `(t − dt) / t`, reaching 0 as it ends. Channel 7 is cleared when no turn back is wanted. A sequence of the unit's own actions (channel 4, `FUN_14046c8e0`) starts the 0.15 s one too, on a unit off by more than `1e-5` with none running; while the unit aims at its target (`+0x1354`) only for a sequence whose M3 flags have bit 2 or a spell with flag `0x400000` `[code]`.
+
+   **The upper body** (`FUN_14046f1c0`). The chest follows the facing by a pose laid over the sequences ([spell-animation.md](spell-animation.md) §4.3), for a model with both poses 2 and 3 (`+0x12e4`). `twist = +0x12c8 + +0x12f0`. On pose channel 1, `twist <= 0` plays the first pose of a pair and `twist > 0` the second, with weight `min(1, |twist| · 2/π)`. The pair is by the pose type of the vehicle's seat (`FUN_14047bba0`):
+
+   | Seat pose type | First, second |
+   |---|---|
+   | on foot (7), negative, 4 | 2, 3 |
+   | 0, 1, 2 | 0x70, 0x71 |
+   | 3 | 0xa4, 0xa5 |
+   | 5 | 0x102, 0x103 |
+   | 6 | 0x10b, 0x10c |
+
+   The channel is cleared at once when `|twist| <= 1e-5`, for a player moving with input (state 0x2), and for any unit in both states 0x80 and 0x2. A new pose appears at once (flags `0x11`) for `|twist| < π/2` and fades in (`0x10`) from there `[code]`.
+
+   Pose 2 is `Default_LookLeft` and 3 `Default_LookRight` `[table]`. In the bodies read (human, Granok, Chua and Mechari) pose 2 turns the head 90° to the figure's own left and the shoulders 45°, 30° at the lowest spine bone, and pose 3 the same to the right; the pelvis and the legs have no track for them `[data]`. So a body left behind to the left of the facing looks right, and the head points exactly along the facing while the shoulders go half the way. Both are of type 2, which a sequence with M3 flag 4 keeps off: the plain stand 150 is without it and every ready stance (151 and the weapons' own) has it. **A ready unit therefore holds its whole figure, chest and all, until it is turned back** `[code][data]`.
+
+   **The diagonal twist (`+0x12f0`).** On a model with poses 0xfa and 0xfb (`+0x12ec`), a unit that meets the strafe's conditions above but whose move is a diagonal (`|a|/2 < |f| < 2|a|`) gets ±π/4 back toward the facing: +π/4 (left) moving ahead to the right or back to the left, −π/4 on the other two. It is 0 otherwise. Pose channel 10 shows 0xfa `Default_StrafeLeft` for +π/4 and 0xfb `Default_StrafeRight` for −π/4, whole and at once, and fades out over 150 ms; they turn the whole upper body 45° to that side, and being of no type no sequence keeps them off `[code][data]`.
+
+   **PROVISIONAL**: `+0x1314` is set with a stand state whose `Emotes.tbl` row has `ChangesStandState` and flag 1 (`FUN_140474400`: sitting) and is not modelled. `world + 0x6360` is set to 1 at `0x1405ca962`, after a spell's telegraphs are placed, and cleared by `FUN_1403bdac0`, with a spell in `+0x6364`; it is taken to mean that the player is aiming one, and is not modelled. Nor are `+0x1354`, the poses of a seat and `+0x36e4`. The body's rotation includes the offset, and the local move `+0x1160` that the gear search reads is taken in the body's frame, so a forward diagonal runs forward with the body turned 45° and a backward diagonal backpedals turned the other way.
 2. **Stealthed (`*(int *)(unit + 0x54) > 1`):**
    - `gear < 2`: `5644` (`Default_Stealth_WalkBackwards`, if `unit + 0x12fc != 0`) else `5643`
    - `gear == 3`: `7796` (`Default_Stealth_Walk` -> fallback `5643 -> 153 -> 152`)
