@@ -141,6 +141,13 @@ impl Units {
             AnyMessage::PvpFlagCooldownClear(_) => self.pvp_cooldown_set(None),
             AnyMessage::InteractionClose(m) => self.interaction_closed(m.unit_id),
             AnyMessage::VendorItems(m) => self.vendor_items(m),
+            // World dispatcher cases 0x1403ef16f and 0x1403ef0ab: the second is for the unit it names.
+            AnyMessage::GenericError(m) => self.generic_error(m.error.into()),
+            AnyMessage::GenericErrorForUnit(m) => {
+                if self.player() == Some(m.unit_id) {
+                    self.generic_error(m.error.into());
+                }
+            }
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),

@@ -61,7 +61,6 @@ use crate::item::{
 };
 use crate::item_tooltip::{spell_fields, SpellSource};
 use crate::money::Money;
-use crate::ui_event::EventArg;
 use crate::unit::ClientRequest;
 use crate::tradeskill::{SchematicRow, SCHEMATIC_ONE_USE};
 use crate::unit::{units, Units};
@@ -633,17 +632,6 @@ pub const RUNE_COST_FORMULA: u32 = 0x52f;
 /// The account currency the service token costs are in (`+0x10` = `0x900000000`).
 const SERVICE_TOKENS: i32 = 9;
 
-/// The generic errors `InstallRuneIntoSlot` raises and the `LocalizedText` ids `FUN_1403cc530` gives them: 1 (bad
-/// arguments), 6 (no such rune item), 0x1e (a unique rune already socketed in the equipped gear), 0x20 (the slot holds
-/// another rune), 0x70 (the rune does not fit the slot).
-pub const RUNE_ERROR_TEXTS: [(i64, u32); 5] = [(1, 0x11fff), (6, 0x12009), (0x1e, 0x12027), (0x20, 0x12049), (0x70, 0xad113)];
-
-/// `FUN_1403cc530(world, code)`: `GenericError(code, text)`.
-fn generic_error(u: &Units, code: i64) {
-    let text = RUNE_ERROR_TEXTS.iter().find(|&&(c, _)| c == code).and_then(|&(_, t)| u.ui_texts.get(&t));
-    u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text.cloned().unwrap_or_default())]);
-}
-
 /// `FUN_14040f1b0(rune, item2, levels, types, slot)`: whether a rune (with its element mask, record `+0x114`) fits
 /// slot `slot` of an item. Both must lack `Item2.flags & 0x4000`, the rune be of family 33, the slot be below the
 /// slot count, the rune's slot flags be none or share a bit with the item's, a rune with `Item2.flags & 0x8000`
@@ -782,11 +770,11 @@ fn install_rune(lua: &Lua, item: &Value, runes: &Value) -> mlua::Result<()> {
     let Some(u) = units(lua) else { return Ok(()) };
     let d = crate::item::data(lua);
     let Some(target) = rune_target(&u, &d, item) else {
-        generic_error(&u, 1);
+        u.generic_error(1);
         return Ok(());
     };
     let Some(instance) = target.instance else {
-        generic_error(&u, 1);
+        u.generic_error(1);
         return Ok(());
     };
     let mut wanted = [0u32; 8];
@@ -794,7 +782,7 @@ fn install_rune(lua: &Lua, item: &Value, runes: &Value) -> mlua::Result<()> {
     if let Value::Table(t) = runes {
         count = t.raw_len();
         if count as u64 > u64::from(target.levels.rune_slots) {
-            generic_error(&u, 1);
+            u.generic_error(1);
             return Ok(());
         }
         // The client writes every entry lua_next gives; past 8 it would run off its array.
@@ -822,7 +810,7 @@ fn install_rune(lua: &Lua, item: &Value, runes: &Value) -> mlua::Result<()> {
         } else {
             6
         };
-        generic_error(&u, code);
+        u.generic_error(code);
         return Ok(());
     }
     u.push_request(ClientRequest::RuneInstall(RuneInstall {

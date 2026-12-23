@@ -66,9 +66,7 @@ pub const ACTION_ACCEPT_SHARED: u8 = 14;
 pub const ACTION_REJECT_SHARED: u8 = 15;
 
 /// `GameLib.CodeEnumGenericError` 0x39, raised by `ActivateChallenge` with no living player (`FUN_140710c10`).
-pub const ACTIVATE_DEAD_ERROR: i64 = 0x39;
-/// The localized text `FUN_1403cc530` gives generic error 0x39.
-pub const ACTIVATE_DEAD_ERROR_TEXT: u32 = 0x7F1F8;
+const ACTIVATE_DEAD_ERROR: u32 = 0x39;
 
 /// The `GameFormula.tbl` row whose `dataint0` .. `dataint04` are the reward track points per type (`FUN_14079d2f0`).
 pub const REWARD_TRACK_POINTS_FORMULA: u32 = 1268;
@@ -675,9 +673,7 @@ fn challenge_action(lua: &Lua, args: MultiValue, action: u8, native: &str) -> ml
     if action == ACTION_ACTIVATE {
         let alive = u.player().and_then(|p| u.get(p).map(|s| !s.dead)).unwrap_or(false);
         if !alive {
-            // FUN_1403cc530(world, 0x39): the error's text through the Apollo event.
-            let text = u.ui_texts.get(&ACTIVATE_DEAD_ERROR_TEXT).cloned().unwrap_or_default();
-            u.fire("GenericError", vec![EventArg::Int(ACTIVATE_DEAD_ERROR), EventArg::Str(text)]);
+            u.generic_error(ACTIVATE_DEAD_ERROR);
             return Ok(());
         }
     }

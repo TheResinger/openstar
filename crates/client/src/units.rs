@@ -441,13 +441,11 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 for &id in openstar_lua::matching::QUEUE_RESULT_TEXTS {
                     ui_texts.insert(id, text(id));
                 }
-                ui_texts.insert(openstar_lua::matching::QUEUE_ROLE_ERROR.1, text(openstar_lua::matching::QUEUE_ROLE_ERROR.1));
-                ui_texts.insert(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1, text(openstar_lua::level_up::REPLAY_LIMITED_ERROR.1));
-                for (_, id) in openstar_lua::runecrafting::RUNE_ERROR_TEXTS {
+                for id in openstar_lua::generic_error::error_text_ids() {
                     ui_texts.insert(id, text(id));
                 }
                 let guild_texts = openstar_lua::guild::CREATE_RANK_TEXTS.iter().flat_map(|(_, t)| *t);
-                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT, openstar_lua::challenge::ACTIVATE_DEAD_ERROR_TEXT];
+                let other_texts = [openstar_lua::friendship::UNKNOWN_REALM_TEXT];
                 let presence_texts = openstar_lua::friendship::PRESENCE_TEXTS;
                 for id in guild_texts.chain(other_texts).chain(presence_texts) {
                     ui_texts.insert(id, text(id));

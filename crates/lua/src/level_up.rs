@@ -63,7 +63,6 @@ use mlua::{IntoLuaMulti, Lua, MultiValue, Table};
 use openstar_wire::PlayerLevelUpBroadcastRequest;
 
 use crate::reward_rotation::SendLimit;
-use crate::ui_event::EventArg;
 use crate::unit::{units, ClientRequest, Units};
 
 /// One `LevelUpUnlock.tbl` row, with its texts.
@@ -268,8 +267,8 @@ fn unlock_table(lua: &Lua, units: &Units, r: &LevelUpUnlockRow) -> mlua::Result<
 /// `GameFormula` row of the level-up fanfare's length (`FUN_140703c60`).
 pub const FANFARE_FORMULA: u32 = 990;
 
-/// The generic error `ReplayLevelUp` raises over its send limit, and its `LocalizedText` id (`FUN_1403cc530` case 2).
-pub const REPLAY_LIMITED_ERROR: (i64, u32) = (2, 0x12002);
+/// The generic error `ReplayLevelUp` raises over its send limit (`FUN_1403cc530`).
+const REPLAY_LIMITED_ERROR: u32 = 2;
 
 pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     // FUN_140703c60: the row's `dataint0` (5000 without the row) in seconds, as the client's f32.
@@ -301,9 +300,7 @@ pub(crate) fn add_level_up_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
             if allowed {
                 u.push_request(ClientRequest::PlayerLevelUpBroadcast(PlayerLevelUpBroadcastRequest { level }));
             } else {
-                let (code, text) = REPLAY_LIMITED_ERROR;
-                let text = u.ui_texts.get(&text).cloned().unwrap_or_default();
-                u.fire("GenericError", vec![EventArg::Int(code), EventArg::Str(text)]);
+                u.generic_error(REPLAY_LIMITED_ERROR);
             }
             Ok(())
         })?,
