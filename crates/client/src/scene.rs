@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod fog;
 mod outline;
 mod particle_pass;
 mod poses;
@@ -57,7 +58,10 @@ pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
-const SHADER_WGSL: &str = include_str!("scene.wgsl");
+/// The scene's shader, its fog included (`scene/fog.rs`).
+fn scene_wgsl() -> String {
+    fog::with_fog(include_str!("scene.wgsl"), "lighting.fog")
+}
 
 /// The `BodyFace` customization slot (`ItemSlot.tbl`), i.e. the head piece. It is
 /// drawn without back-face culling because its eye submesh is wound opposite the
@@ -273,7 +277,9 @@ impl MaterialUniform {
         let [a, b] = material.light_ids.map(f32::from);
         let deferred = material.blend <= 2 && material.flags & 0x2 == 0;
         let (id_a, id_b) = if deferred { (a, b) } else { (-1.0, b) };
-        u.combine = [material.combine_family() as f32, bits as f32, id_a, id_b];
+        // Bit 4: flag 0x8000 keeps the forward pass's fog off (cb2[2].x).
+        let clear = if material.flags & 0x8000 != 0 { 1u32 << 4 } else { 0 };
+        u.combine = [material.combine_family() as f32, (bits | clear) as f32, id_a, id_b];
         let layers = &material.layers[..material.layers.len().min(4)];
         // How the output meets the blend state (`FUN_1403283c0` and ModelPS):
         // the client scales colour by opacity itself for blends 3–4 and leaves
@@ -492,6 +498,7 @@ fn build_dome_mesh(
         texture_animators: Vec::new(),
         dome: true,
         terrain: false,
+        far_land: false,
     })
 }
 
@@ -520,7 +527,8 @@ pub(crate) struct GpuBuffer {
 /// first nine, the direction toward the sun in the tenth, the directional
 /// colour in the eleventh, the sun's specular colour in the twelfth (w: 1
 /// when the lighting tables loaded), the dome SH in the thirteenth to
-/// twenty-first and the tables' sizes in the last; then one
+/// twenty-first, the tables' sizes in the twenty-second and the fog
+/// ([`fog::FogBlock`]) after it; then one
 /// model-to-world matrix per drawn item, which the
 /// layered path uses to bring its model-space normals into the SH's world
 /// space. Push constants are full, so the matrices travel here, indexed by
@@ -541,6 +549,8 @@ struct SceneLighting {
     stride: u32,
     /// Opaque draws write alpha 1 (a preview's texture, drawn over the UI) instead of their material's.
     solid: bool,
+    /// The fog written with the rest: none but in the world.
+    fog: fog::FogBlock,
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -595,7 +605,10 @@ impl LightingTables {
 }
 
 /// vec4s before the items in [`SceneLighting`].
-const LIGHTING_HEADER_VEC4: usize = 22;
+const LIGHTING_HEADER_VEC4: usize = FOG_START_VEC4 + fog::FOG_VEC4;
+
+/// First vec4 of the fog in [`SceneLighting`]'s header.
+const FOG_START_VEC4: usize = 22;
 
 /// Floats of one item there (`scene.wgsl` `Item`): its matrix, then the colour added to it.
 const ITEM_FLOATS: usize = 20;
@@ -675,7 +688,8 @@ impl SceneLighting {
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         write_texture_samplers(device, set, texture_samplers);
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false })
+        let fog = fog::FogBlock::default();
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
@@ -699,6 +713,10 @@ impl SceneLighting {
         }
         let at = 4 * TABLE_SIZES_VEC4;
         data[at..at + 4].copy_from_slice(&self.table_sizes);
+        let fog: &[f32] = unsafe {
+            std::slice::from_raw_parts((&raw const self.fog).cast(), 4 * fog::FOG_VEC4)
+        };
+        data[4 * FOG_START_VEC4..][..fog.len()].copy_from_slice(fog);
         let mut added = added.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
@@ -771,6 +789,8 @@ struct Mesh {
     dome: bool,
     /// World terrain: world-space geometry lit by the shader's terrain path.
     terrain: bool,
+    /// The land past the view distance: world-space geometry in the fog's colour (`scene/fog.rs`).
+    far_land: bool,
 }
 
 /// Free a standalone [`GpuImage`] (one not owned by a [`Mesh`]'s texture list),
@@ -1149,6 +1169,8 @@ pub struct Scene {
     max_anisotropy: Option<f32>,
     /// `lod.viewDistance`: the world's far plane and draw distance.
     view_distance: f32,
+    /// `lod.farFogDistance`: how far past that the shape of the land shows.
+    far_distance: f32,
 
     /// Shared white 1×1 fallback (used when a texture is missing).
     white: GpuImage,
@@ -1778,6 +1800,7 @@ impl Scene {
             sampler_settings,
             max_anisotropy,
             view_distance: crate::world::LOAD_RADIUS,
+            far_distance: crate::world::FAR_RADIUS,
             white,
             white_set,
             identity_skin,
@@ -1861,11 +1884,11 @@ impl Scene {
         Ok(())
     }
 
-    /// `lod.viewDistance`: how far the world is drawn.
-    pub fn set_view_distance(&mut self, distance: f32) {
-        self.view_distance = distance;
+    /// `lod.viewDistance` and `lod.farFogDistance`: how far the world is drawn, and the land's shape in the fog.
+    pub fn set_view_distance(&mut self, distance: f32, far_distance: f32) {
+        (self.view_distance, self.far_distance) = (distance, far_distance);
         if let Some(world) = self.world.as_mut() {
-            world.view_distance = distance;
+            (world.view_distance, world.far_distance) = (distance, far_distance);
         }
     }
 
@@ -2443,6 +2466,7 @@ impl Scene {
             lighting_set,
             near: backdrop::CAMERA_NEAR,
             far: backdrop::CAMERA_FAR,
+            fog: fog::FogBlock::default(),
         }
     }
 
@@ -2530,6 +2554,11 @@ impl Scene {
                 light.z,
                 if mesh.terrain {
                     3.0
+                } else if mesh.far_land {
+                    4.0
+                } else if mesh.dome && blend == Blend::Alpha {
+                    // The fog laid over the sky (`fog::build_sky_fog_mesh`).
+                    5.0
                 } else if mesh.dome {
                     2.0
                 } else if sky {
@@ -2709,6 +2738,8 @@ pub struct Frame<'a> {
     /// Clip planes.
     near: f32,
     far: f32,
+    /// The fog, as `lighting_set` has it, for the particles.
+    fog: fog::FogBlock,
 }
 
 /// The legacy path's stand-in light (skies ignore it; characters still use it
@@ -3223,6 +3254,7 @@ fn build_mesh(
         texture_animators,
         dome: false,
         terrain: false,
+        far_land: false,
     })
 }
 
@@ -4504,7 +4536,7 @@ fn push_bytes(push: &PushConstants) -> &[u8] {
 /// Compile the embedded WGSL into vertex and fragment SPIR-V shader modules.
 fn compile_shaders(device: &ash::Device) -> Result<(vk::ShaderModule, vk::ShaderModule)> {
     let module =
-        naga::front::wgsl::parse_str(SHADER_WGSL).map_err(|e| anyhow!("WGSL parse: {e}"))?;
+        naga::front::wgsl::parse_str(&scene_wgsl()).map_err(|e| anyhow!("WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
@@ -5477,9 +5509,19 @@ mod tests {
 
     #[test]
     fn the_scene_shader_is_valid() {
-        let module = naga::front::wgsl::parse_str(SHADER_WGSL).unwrap();
+        let module = naga::front::wgsl::parse_str(&scene_wgsl()).unwrap();
         let all = naga::valid::ValidationFlags::all();
         naga::valid::Validator::new(all, naga::valid::Capabilities::all()).validate(&module).unwrap();
+        // The header before the items is as long as the shader's.
+        let mut layouter = naga::proc::Layouter::default();
+        layouter.update(module.to_ctx()).unwrap();
+        let size = |name: &str| {
+            let (handle, _) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
+            layouter[handle].size as usize
+        };
+        assert_eq!(size("Fog"), std::mem::size_of::<fog::FogBlock>());
+        assert_eq!(size("Item"), ITEM_FLOATS * 4);
+        assert_eq!(size("Lighting"), LIGHTING_HEADER_VEC4 * 16 + size("Item"));
     }
 
     #[test]

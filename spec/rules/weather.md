@@ -88,13 +88,13 @@ spawn as the simulation reads.
 ## 6. What is not built
 
 Openstar draws group 0 only: no overriding skies and no default sky where a cell names none. The particles feel no wind
-and take no fog (`spec/rules/particles.md` §10).
+(`spec/rules/particles.md` §10).
 
 ## 7. Compared with the client
 
 The Landing Site of Northern Wilds (world 426 at 4126.6, −721.5, −5408.0; sky 135, `Snow_HeavyDirectional_WTE.m3`), 12
 screenshots of the client against 6 captures of Openstar, both 3440 × 1417 with `camera.fovY` 120, over the same snowbank
-(1500 × 420 pixels). Flakes are the spots brighter than the median of the frames. `[measured]`
+(1500 × 420 pixels). Flakes are the spots brighter than the median of the frames. Openstar had no fog then. `[measured]`
 
 | | Client | Openstar, flakes unlit | Openstar, flakes lit |
 |---|---:|---:|---:|
@@ -110,5 +110,6 @@ models' `Particulates` folders 47 have lighting 2 with a normal map, and 33 ligh
 The field of view matters more than anything else when comparing. The flakes lie within 10 units of the camera and their
 size on the screen goes with `1 / tan(fovY / 2)`: at the default `camera.fovY` of 50 they are 3.7 times as long and wide as at 120.
 
-The clumps of dots (the model's first emitter, unlit) are still brighter than the client's, (196, 208, 250) against (156,
-174, 190) at their brightest; both emitters are fogged. That the fog is the reason is **PROVISIONAL**.
+The clumps of dots (the model's first emitter, unlit) were still brighter than the client's, (196, 208, 250) against (156,
+174, 190) at their brightest. Both emitters are fogged in the client, and in Openstar now too (`fog.md` §4); whether that
+closes the gap has not been measured.

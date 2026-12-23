@@ -572,6 +572,7 @@ impl EmitterSim {
             near_fade: if e.kind == KIND_ENVIRONMENT { NEAR_FADE_ENVIRONMENT } else { NEAR_FADE },
             blend: effect.blend,
             lighting: Lighting::of(effect, e, self.target),
+            fogged: effect.fogged,
         })
     }
 
@@ -1000,6 +1001,8 @@ pub struct Look {
     pub near_fade: [f32; 2],
     /// `rec+0x1C`: 0 alpha, 1 multiply, 2 additive, 3 2× multiply.
     pub blend: u32,
+    /// `rec+0x14`: the fog goes over them.
+    pub fogged: bool,
     /// How the scene's light falls on them, `None` for unlit particles (`rec+0x18` = 0).
     pub lighting: Option<Lighting>,
 }
@@ -1354,6 +1357,7 @@ impl FxModel {
                         blend: effect.blend,
                         tint,
                         soft_distance: if effect.depth_state != 0 { effect.soft_distance } else { 0.0 },
+                        fogged: effect.fogged,
                         textures: ribbon_textures(effect.ribbon.as_ref()?).map(texture),
                     }))),
                 }

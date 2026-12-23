@@ -5,7 +5,7 @@
 // The particle array is read as it is laid out (0x1C bytes, 7 words): position (3 × f32), velocity (4 × f16),
 // remaining and total life (i16 each), size × 255 (i16) and the spawn counter (u16).
 //
-// Not built yet: fog, the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3 and 4 and the velocity
+// Not built yet: the texture blend (+0x984, t1 and t2), the +0x998 curves, orientations 3 and 4 and the velocity
 // kinds 3 and 4 (drawn as 1 and 2).
 
 struct Sample {
@@ -53,6 +53,8 @@ struct Emitter {
     specular: vec4<f32>,
     // The target point in the world, and how far a normal map's normals turn to those from it.
     centre: vec4<f32>,
+    // x: 1 when the particles are fogged.
+    fogged: vec4<f32>,
 };
 
 struct Params {
@@ -66,6 +68,8 @@ struct Params {
     // The sky's light, as scene.wgsl takes it: nine SH coefficients (9), the direction to the sun, the sun's colour
     // and its specular's.
     light: array<vec4<f32>, 12>,
+    // `fog.wgsl`.
+    fog: Fog,
     emitters: array<Emitter>,
 };
 
@@ -93,6 +97,8 @@ struct VsOut {
     @location(3) view: vec3<f32>,
     @location(4) normal: vec3<f32>,
     @location(5) tangent: vec3<f32>,
+    // The place in the world.
+    @location(6) place: vec3<f32>,
 };
 
 // The sky's ambient on normal `v` in view space (FUN_140262d50's packing: scene.wgsl `irradiance_sh`).
@@ -304,6 +310,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     out.view = view;
     out.normal = normal;
     out.tangent = tangent;
+    // Back out of the view, which is a rotation alone.
+    out.place = params.eye.xyz + (vec4<f32>(view, 0.0) * params.view).xyz;
     return out;
 }
 
@@ -359,6 +367,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     c.a = max(shine, c.a);
     let blend = params.emitters[e].pulse.w;
+    // The fog goes over the lit and tinted colour, and into what each blend writes (particles.md §9.3's table).
+    if params.emitters[e].fogged.x > 0.5 {
+        c = vec4<f32>(fog_over(c.rgb, in.place, blend), c.a);
+    }
     if blend > 0.5 && blend < 1.5 {
         // Multiply: what the blend leaves alone where the particle is clear.
         return vec4<f32>(vec3<f32>(1.0) + c.a * (c.rgb - vec3<f32>(1.0)), c.a);

@@ -10,7 +10,11 @@ use super::*;
 use crate::post::SCENE_FORMAT;
 use crate::ribbons::{Strip, Vertex};
 
-const RIBBON_WGSL: &str = include_str!("../ribbon.wgsl");
+/// The shader, its fog included.
+fn ribbon_wgsl() -> String {
+    fog::with_fog(include_str!("../ribbon.wgsl"), "params.fog")
+}
+
 /// Ribbons drawn at most in a frame, and vertices and indices across them; a ribbon past any of them is left out.
 const MAX_RIBBONS: usize = 512;
 const MAX_VERTICES: usize = 64 * 1024;
@@ -44,6 +48,8 @@ pub struct RibbonDraw {
     pub tint: [f32; 4],
     /// The soft-edge distance, 0 for none.
     pub soft_distance: f32,
+    /// `rec+0x14`: the fog goes over it.
+    pub fogged: bool,
     /// Textures t0, t1 and t2, by their qualified path, decoded; white without one.
     pub textures: [Option<(String, Arc<openstar_vfs::tex::Texture>)>; 3],
 }
@@ -71,7 +77,7 @@ impl GpuRibbon {
             row_v: [d, e, f, draw.blend.min(3) as f32],
             sheet: s.sheet,
             stretch: [origin, scale, stretched, f32::from(s.texture_blend)],
-            range: [s.blend_range[0], s.blend_range[1], s.blend_sharpness, 0.0],
+            range: [s.blend_range[0], s.blend_range[1], s.blend_sharpness, if draw.fogged { 1.0 } else { 0.0 }],
             tint: draw.tint,
         }
     }
@@ -243,7 +249,7 @@ impl Drop for RibbonPass {
 }
 
 fn ribbon_spirv() -> Result<Vec<u32>> {
-    let module = naga::front::wgsl::parse_str(RIBBON_WGSL).map_err(|e| anyhow!("ribbon WGSL parse: {e}"))?;
+    let module = naga::front::wgsl::parse_str(&ribbon_wgsl()).map_err(|e| anyhow!("ribbon WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .map_err(|e| anyhow!("ribbon WGSL validate: {e}"))?;
@@ -330,7 +336,7 @@ mod tests {
     #[test]
     fn the_shader_compiles_to_the_struct_and_the_vertex_we_write() {
         ribbon_spirv().unwrap();
-        let module = naga::front::wgsl::parse_str(RIBBON_WGSL).unwrap();
+        let module = naga::front::wgsl::parse_str(&ribbon_wgsl()).unwrap();
         let mut layouter = naga::proc::Layouter::default();
         layouter.update(module.to_ctx()).unwrap();
         let (handle, _) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Ribbon")).unwrap();

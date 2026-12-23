@@ -14,7 +14,11 @@ use super::ribbon_pass::{fx_pipeline, FxDraw, RibbonBatch, RibbonPass, RibbonRan
 use super::*;
 use crate::particles::{Look, Particle, LOOK_SAMPLES, VARIATIONS};
 
-const PARTICLE_WGSL: &str = include_str!("../particle.wgsl");
+/// The shader, its fog included.
+fn particle_wgsl() -> String {
+    fog::with_fog(include_str!("../particle.wgsl"), "params.fog")
+}
+
 /// Emitters drawn at most in a frame, and particles across them; any past either are left out.
 const MAX_EMITTERS: usize = 256;
 const MAX_PARTICLES: usize = 64 * 1024;
@@ -77,6 +81,7 @@ struct GpuEmitter {
     light: [f32; 4],
     specular: [f32; 4],
     target: [f32; 4],
+    fogged: [f32; 4],
 }
 
 /// `particle.wgsl` `Params`, without the emitters.
@@ -89,6 +94,7 @@ struct GpuParams {
     depth: [f32; 4],
     /// The sky's light: its SH, the direction to the sun, the sun's colour and its specular's.
     light: [[f32; 4]; SH_COEFFICIENTS + 3],
+    fog: fog::FogBlock,
 }
 
 /// `particle.wgsl` `Push`.
@@ -163,6 +169,7 @@ impl GpuEmitter {
             light: light.unwrap_or_default(),
             specular: look.lighting.and_then(|l| l.specular).unwrap_or_default(),
             target: spherical.map_or([0.0; 4], |([x, y, z], turn)| [x, y, z, turn]),
+            fogged: [flag(look.fogged), 0.0, 0.0, 0.0],
         }
     }
 }
@@ -460,6 +467,7 @@ impl Scene {
             eye: camera.eye.extend(1.0).to_array(),
             depth: [frame.near, frame.far, 0.0, 0.0],
             light: gpu_light(self.world.as_ref().map(|w| &w.light)),
+            fog: frame.fog,
         };
 
         // Each emitter's place in the particle buffer; alpha-blended ones sorted back to front (rec+0x1C == 0). The
@@ -601,7 +609,7 @@ pub(super) fn write_image(
 }
 
 fn particle_spirv() -> Result<Vec<u32>> {
-    let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).map_err(|e| anyhow!("particle WGSL parse: {e}"))?;
+    let module = naga::front::wgsl::parse_str(&particle_wgsl()).map_err(|e| anyhow!("particle WGSL parse: {e}"))?;
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .map_err(|e| anyhow!("particle WGSL validate: {e}"))?;
@@ -657,7 +665,7 @@ mod tests {
     #[test]
     fn the_shader_compiles_to_the_structs_we_write() {
         particle_spirv().unwrap();
-        let module = naga::front::wgsl::parse_str(PARTICLE_WGSL).unwrap();
+        let module = naga::front::wgsl::parse_str(&particle_wgsl()).unwrap();
         let mut layouter = naga::proc::Layouter::default();
         layouter.update(module.to_ctx()).unwrap();
         let size = |name: &str| {
@@ -668,6 +676,19 @@ mod tests {
         assert_eq!(size("Variation"), std::mem::size_of::<GpuVariation>());
         assert_eq!(size("Emitter"), std::mem::size_of::<GpuEmitter>());
         assert_eq!(size("Push"), std::mem::size_of::<GpuPush>());
+        // Fields of one size may change places without changing the struct's.
+        let offset = |name: &str, member: &str| {
+            let (_, t) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some(name)).unwrap();
+            let naga::TypeInner::Struct { members, .. } = &t.inner else { panic!("{name} is no struct") };
+            members.iter().find(|m| m.name.as_deref() == Some(member)).unwrap().offset as usize
+        };
+        assert_eq!(offset("Emitter", "acceleration"), std::mem::offset_of!(GpuEmitter, acceleration));
+        assert_eq!(offset("Emitter", "light"), std::mem::offset_of!(GpuEmitter, light));
+        assert_eq!(offset("Emitter", "specular"), std::mem::offset_of!(GpuEmitter, specular));
+        assert_eq!(offset("Emitter", "centre"), std::mem::offset_of!(GpuEmitter, target));
+        assert_eq!(offset("Emitter", "fogged"), std::mem::offset_of!(GpuEmitter, fogged));
+        assert_eq!(offset("Params", "light"), std::mem::offset_of!(GpuParams, light));
+        assert_eq!(offset("Params", "fog"), std::mem::offset_of!(GpuParams, fog));
         // The emitters' runtime array counts as one.
         assert_eq!(size("Params"), std::mem::size_of::<GpuParams>() + std::mem::size_of::<GpuEmitter>());
     }

@@ -460,6 +460,8 @@ pub struct WorldSession {
     pub settings: PlaySettings,
     /// `lod.viewDistance`: tiles are streamed within it ([`crate::graphics`]).
     pub view_distance: f32,
+    /// `lod.farFogDistance`: the far land is streamed within it.
+    pub far_fog_distance: f32,
     /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
     hold: Vec<u32>,
     /// MouseTurn or MouseLook is down: the mouse moves the camera, not the cursor.
@@ -756,6 +758,7 @@ impl WorldSession {
         WorldSession {
             spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
             view_distance,
+            far_fog_distance: world::FAR_RADIUS,
             map_stem: def.map_stem().into(),
             def,
             fs,
@@ -1244,6 +1247,8 @@ impl WorldSession {
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
+            // The camera looks at the player, and only where that is on the ground's plane counts.
+            scene.set_world_focus(self.position);
             // The sky and its light follow the server's clock (0x0845). **PROVISIONAL**: with no clock (offline, or
             // before the message) the client's own runs from midnight; ours stays at the login scenes' 06:00, which
             // keeps the offline captures as they were. `OPENSTAR_WORLD_TIME=<seconds>` sets it for captures.
@@ -1552,6 +1557,11 @@ impl WorldSession {
                 self.collision.remove_tile(*t);
             }
         }
+        for t in self.streamer.update_far(self.position.x, self.position.z, self.far_fog_distance) {
+            if let Some(scene) = gfx.scene_mut() {
+                scene.world_remove_far(t);
+            }
+        }
         for loaded in self.streamer.poll() {
             match loaded {
                 Loaded::Tile(tile) => {
@@ -1563,6 +1573,14 @@ impl WorldSession {
                     self.collision.add_tile(tile.id, &tile.area);
                     self.areas.insert(tile.id, tile.area.clone());
                     self.tiles.push_back(tile);
+                }
+                // Small enough to go in as it comes.
+                Loaded::Far(tile) => {
+                    if self.streamer.is_far_requested(tile.id) {
+                        if let Some(scene) = gfx.scene_mut() {
+                            scene.world_add_far(&tile);
+                        }
+                    }
                 }
                 Loaded::Model(m) => {
                     // A creature display's model is drawn on its unit, not placed as a prop.

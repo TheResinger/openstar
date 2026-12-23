@@ -13,8 +13,8 @@
 //! The client keeps the terrain cells within `lod.viewDistance` of its focus
 //! (the camera) loaded, 640 units by default ([`LOAD_RADIUS`]); we stream
 //! whole tiles by the same distance, the setting's value
-//! ([`crate::graphics`]). The `_Low` tiles out to
-//! `lod.farFogDistance` are not drawn yet (docs/WORLD_LOADING.md).
+//! ([`crate::graphics`]). Past it, out to `lod.farFogDistance`, the shape of
+//! the land comes from the map's `_Low` tiles ([`FarTile`]).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -39,6 +39,9 @@ use crate::scene::TextureSource;
 /// cell's bounding box against it (`FUN_140368740`); we load whole tiles, so
 /// we hold a little more. The setting varies with the quality level.
 pub const LOAD_RADIUS: f32 = 640.0;
+/// The client's default `lod.farFogDistance` (`DAT_140c44cf4`), how far the shape of the land past that is drawn
+/// ([`FarTile`]).
+pub const FAR_RADIUS: f32 = 1536.0;
 /// Loaded tiles are dropped once their square is this far past the load
 /// radius, so a tile on the edge does not load and unload as the camera
 /// moves along it.
@@ -296,6 +299,52 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
     mesh
 }
 
+/// The shape of the land over one ordinary tile's square, from the map's `_Low` tile: 2 × 2 of its cells, drawn past
+/// the view distance in the fog's colour alone (`spec/rules/fog.md` §5).
+pub struct FarTile {
+    pub id: TileId,
+    /// Laid out for the scene, off the render thread; empty where the map has no such land.
+    pub gpu_vertices: crate::scene::TerrainVertices,
+    pub indices: Vec<u32>,
+    /// Lowest and highest vertex.
+    pub heights: [f32; 2],
+}
+
+/// The part of the `_Low` tile `low` over ordinary tile `tile`, in world space: 33 × 33 vertices 8 units apart per cell,
+/// two triangles a square. **PROVISIONAL**: which diagonal the client's shared index buffer cuts them along is not read,
+/// and the skirt its 35 × 35 vertices have around each cell is left out.
+pub fn far_mesh(low: &Area, tile: TileId) -> (Vec<TerrainVertex>, Vec<u32>) {
+    const SIDE: usize = area::LOW_CELL_VERTICES;
+    let spacing = area::LOW_CELL_SIZE / (SIDE - 1) as f32;
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    let cells = (area::TILE_SIZE / area::LOW_CELL_SIZE) as usize;
+    let first = |i: u8| (i % area::LOW_TILE_SPAN) as usize * cells;
+    for (cz, cx) in (0..cells).flat_map(|z| (0..cells).map(move |x| (z, x))) {
+        let cell = low.cell(first(tile.0) + cx, first(tile.1) + cz);
+        let Some(heights) = cell.and_then(|c| c.low_heights.as_ref()) else { continue };
+        let corner = |index: u8, c: usize| area::tile_origin(index) + c as f32 * area::LOW_CELL_SIZE;
+        let (ox, oz) = (corner(tile.0, cx), corner(tile.1, cz));
+        let base = vertices.len() as u32;
+        vertices.extend(heights.iter().take(SIDE * SIDE).enumerate().map(|(i, &h)| TerrainVertex {
+            position: [
+                ox + (i % SIDE) as f32 * spacing,
+                area::decode_height(h),
+                oz + (i / SIDE) as f32 * spacing,
+            ],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+        }));
+        for z in 0..SIDE - 1 {
+            for x in 0..SIDE - 1 {
+                let at = |x: usize, z: usize| base + (z * SIDE + x) as u32;
+                let (i00, i10, i01, i11) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
+                indices.extend_from_slice(&[i00, i01, i10, i10, i01, i11]);
+            }
+        }
+    }
+    (vertices, indices)
+}
+
 /// World X/Z of a cell's corner (its smallest coordinates).
 fn cell_origin(tile: TileId, cell: &TerrainCell) -> (f32, f32) {
     (
@@ -505,6 +554,7 @@ pub struct LoadedModel {
 /// What the [`Streamer`] delivers.
 pub enum Loaded {
     Tile(LoadedTile),
+    Far(FarTile),
     Model(Box<LoadedModel>),
 }
 
@@ -662,6 +712,7 @@ pub fn is_drawn_prop(prop: &Prop) -> bool {
 
 enum Job {
     Tile(TileId),
+    Far(TileId),
     Model(ModelJob),
 }
 
@@ -674,10 +725,11 @@ struct ModelJob {
 }
 
 /// The job queue the workers share. Tiles go ahead of models, so the ground
-/// arrives first.
+/// arrives first, then the far land, which is quickly read.
 #[derive(Default)]
 struct Queue {
     tiles: VecDeque<TileId>,
+    far: VecDeque<TileId>,
     models: VecDeque<ModelJob>,
 }
 
@@ -691,6 +743,8 @@ struct Shared {
     layer_rows: HashMap<u32, LayerRow>,
     layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
     textures: Mutex<TextureShare>,
+    /// The map's `_Low` tiles read so far, by an eighth of the ordinary tiles' numbers; `None` where it has none.
+    low: Mutex<HashMap<TileId, Option<Arc<Area>>>>,
 }
 
 /// Which textures the workers need not decode again.
@@ -710,6 +764,8 @@ pub struct Streamer {
     workers: Vec<thread::JoinHandle<()>>,
     /// Tiles requested and not yet unloaded.
     requested: HashSet<TileId>,
+    /// The same of the far land's.
+    requested_far: HashSet<TileId>,
     /// Models delivered by [`Streamer::poll`].
     models_delivered: usize,
 }
@@ -724,6 +780,7 @@ impl Streamer {
             layer_rows: load_layer_rows(&fs),
             layers: Mutex::new(HashMap::new()),
             textures: Mutex::new(TextureShare::default()),
+            low: Mutex::new(HashMap::new()),
         });
         let (tx, rx) = mpsc::channel();
         let workers = (0..workers())
@@ -735,7 +792,35 @@ impl Streamer {
                     .expect("spawn world loader")
             })
             .collect();
-        Streamer { shared, rx, workers, requested: HashSet::new(), models_delivered: 0 }
+        Streamer {
+            shared, rx, workers, requested: HashSet::new(), requested_far: HashSet::new(), models_delivered: 0,
+        }
+    }
+
+    /// As [`Streamer::update`] does for the tiles, for the far land's within `radius` (`lod.farFogDistance`).
+    pub fn update_far(&mut self, x: f32, z: f32, radius: f32) -> Vec<TileId> {
+        let gone = |t: &TileId| tile_distance(*t, x, z) > radius + UNLOAD_MARGIN;
+        let far: Vec<TileId> = self.requested_far.iter().copied().filter(gone).collect();
+        // Nothing to look for but when the point comes near a tile it has not asked for.
+        let wanted: Vec<TileId> =
+            tiles_within(x, z, radius).into_iter().filter(|t| !self.requested_far.contains(t)).collect();
+        if far.is_empty() && wanted.is_empty() {
+            return far;
+        }
+        let mut queue = self.shared.queue.lock().unwrap();
+        for t in &far {
+            self.requested_far.remove(t);
+            queue.far.retain(|q| q != t);
+        }
+        self.requested_far.extend(&wanted);
+        queue.far.extend(wanted);
+        self.shared.wake.notify_all();
+        far
+    }
+
+    /// Whether the far land over `tile` is requested (loaded or on its way).
+    pub fn is_far_requested(&self, tile: TileId) -> bool {
+        self.requested_far.contains(&tile)
     }
 
     /// Request the tiles within `radius` of `(x, z)` that are not loaded
@@ -794,10 +879,10 @@ impl Streamer {
         self.requested.contains(&tile)
     }
 
-    /// Reads still queued (tiles, models).
+    /// Reads still queued (tiles and far land, models).
     pub fn queued(&self) -> (usize, usize) {
         let queue = self.shared.queue.lock().unwrap();
-        (queue.tiles.len(), queue.models.len())
+        (queue.tiles.len() + queue.far.len(), queue.models.len())
     }
 
     /// Models found in the loaded tiles and not delivered yet (queued or
@@ -835,6 +920,9 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 if let Some(t) = queue.tiles.pop_front() {
                     break Job::Tile(t);
                 }
+                if let Some(t) = queue.far.pop_front() {
+                    break Job::Far(t);
+                }
                 if let Some(m) = queue.models.pop_front() {
                     break Job::Model(m);
                 }
@@ -842,6 +930,18 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             }
         };
         let loaded = match job {
+            Job::Far(id) => {
+                let span = area::LOW_TILE_SPAN;
+                // Held while the tile is read: its neighbours, next in the queue, want the same one.
+                let low = shared.low.lock().unwrap().entry((id.0 / span, id.1 / span)).or_insert_with(|| {
+                    area::load_low_tile(&fs, &map, id.0, id.1).map(Arc::new)
+                }).clone();
+                let (vertices, indices) = low.map(|low| far_mesh(&low, id)).unwrap_or_default();
+                let heights = vertices.iter().map(|v| v.position[1]);
+                let heights = heights.fold([f32::MAX, f32::MIN], |[lo, hi], y| [lo.min(y), hi.max(y)]);
+                let mesh = TerrainMesh { vertices, ..Default::default() };
+                Loaded::Far(FarTile { id, gpu_vertices: crate::scene::terrain_vertices(&mesh), indices, heights })
+            }
             Job::Tile(id) => {
                 let area = area::load_tile(&fs, &map, id.0, id.1).unwrap_or_default();
                 let terrain = terrain_mesh(&area, id);
@@ -949,6 +1049,7 @@ mod tests {
             flags: 1,
             heights: Some(heights.into_boxed_slice()),
             layers: None,
+            low_heights: None,
             sky_ids: None,
             sky_weights: None,
             blend_map: None,
@@ -1014,6 +1115,24 @@ mod tests {
         let mesh = terrain_mesh(&area, (64, 64));
         assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
         assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 + 16 * 16 - 1);
+    }
+
+    #[test]
+    fn far_land_takes_its_tiles_cells() {
+        const SIDE: usize = area::LOW_CELL_VERTICES;
+        // Tile (69, 60) is the sixth along X and the fifth along Z of its `_Low` tile: cells 10 and 11, 8 and 9.
+        let low_cell = |x: u8, z: u8| {
+            // A raw height is an eighth of a unit from −2048.
+            let heights = (0..SIDE * SIDE).map(|i| 2048 * 8 + (i % SIDE) as u16 * 8).collect();
+            TerrainCell { heights: None, low_heights: Some(heights), x, z, ..cell(0, 0, |_, _| 0.0) }
+        };
+        let area = Area { cells: vec![low_cell(10, 9), low_cell(12, 8)], props: Vec::new() };
+        let (vertices, indices) = far_mesh(&area, (69, 60));
+        assert_eq!((vertices.len(), indices.len()), (SIDE * SIDE, 32 * 32 * 6));
+        // Its corner: 5 tiles east of the origin's, 4 north, and one `_Low` cell down.
+        assert_eq!(vertices[0].position, [2560.0, 0.0, -2048.0 + 256.0]);
+        assert_eq!(vertices[SIDE * SIDE - 1].position, [2816.0, 32.0, -2048.0 + 512.0]);
+        assert!(far_mesh(&area, (0, 0)).0.is_empty());
     }
 
     #[test]

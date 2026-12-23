@@ -100,6 +100,7 @@ const FLAG_HEIGHTMAP: u32 = 1 << 0;
 const FLAG_LAYERS: u32 = 1 << 1;
 const FLAG_SKY_IDS: u32 = 1 << 6;
 const FLAG_SKY_WEIGHTS: u32 = 1 << 7;
+const FLAG_LOW_HEIGHTMAP: u32 = 1 << 9;
 const FLAG_COLOUR_MAP: u32 = 1 << 13;
 const FLAG_BLEND_MAP: u32 = 1 << 17;
 const FLAG_ZONE_MAP: u32 = 1 << 16;
@@ -122,6 +123,14 @@ const FIELD_SIZES: [usize; 32] = [
 pub const CELL_MAP_SIDE: usize = 68;
 /// Texels of a cell map used along each side.
 pub const CELL_MAP_USED: usize = 65;
+
+/// Side of a `_Low` tile's cell in world units: a `_Low` tile covers 8 × 8 ordinary ones, of which it holds only the
+/// ground's shape, for the land past the view distance (`FUN_140362750`, `spec/rules/fog.md` §5).
+pub const LOW_CELL_SIZE: f32 = 256.0;
+/// Vertices per side of a `_Low` cell, 8 units apart.
+pub const LOW_CELL_VERTICES: usize = 33;
+/// Ordinary tiles along the side of a `_Low` one.
+pub const LOW_TILE_SPAN: u8 = 8;
 
 /// What kind of model a prop places.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,6 +211,8 @@ pub struct TerrainCell {
     pub flags: u32,
     /// 19 × 19 raw heights, rows along Z, border included ([`decode_height`]).
     pub heights: Option<Box<[u16]>>,
+    /// Bit 9, in the `_Low` tiles: [`LOW_CELL_VERTICES`]² raw heights, rows along Z.
+    pub low_heights: Option<Box<[u16]>>,
     /// The four `WorldLayer.tbl` ids the cell's terrain textures blend.
     pub layers: Option<[u32; 4]>,
     /// `WorldSky.tbl` ids and their weights: four for each corner of the cell, corner `x + 2z`, out of 255 each
@@ -482,17 +493,13 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         })
     };
 
-    let heights = match field(FLAG_HEIGHTMAP) {
-        Some(at) => Some(
-            slice(at, FIELD_SIZES[0])?
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&b| u16::from_le_bytes(b))
-                .collect::<Box<[u16]>>(),
-        ),
-        None => None,
+    let heightmap = |flag: u32| -> Result<Option<Box<[u16]>>> {
+        let Some(at) = field(flag) else { return Ok(None) };
+        let raw = slice(at, FIELD_SIZES[flag.trailing_zeros() as usize])?;
+        Ok(Some(raw.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect()))
     };
+    let heights = heightmap(FLAG_HEIGHTMAP)?;
+    let low_heights = heightmap(FLAG_LOW_HEIGHTMAP)?;
     let u32s = |at: usize, out: &mut [u32]| -> Result<()> {
         for (i, v) in out.iter_mut().enumerate() {
             *v = u32_at(data, at + i * 4)?;
@@ -541,6 +548,7 @@ fn read_cell(data: &[u8], index: usize) -> Result<TerrainCell> {
         z: (index / CELLS_PER_SIDE) as u8,
         flags,
         heights,
+        low_heights,
         layers,
         sky_ids,
         sky_weights,
@@ -653,6 +661,17 @@ pub fn load_tile(fs: &FileSystem, map_asset: &str, tile_x: u8, tile_z: u8) -> Op
             None
         }
     }
+}
+
+/// The `_Low` tile over ordinary tile `(tile_x, tile_z)` of a map, or `None` where the map has none: its file is named
+/// by an eighth of the tile's numbers (`Eastern_Low.0607.area`).
+pub fn load_low_tile(fs: &FileSystem, map_asset: &str, tile_x: u8, tile_z: u8) -> Option<Area> {
+    let (dir, stem) = map_dir_and_stem(map_asset);
+    let name = tile_file_name(&format!("{stem}_Low"), tile_x / LOW_TILE_SPAN, tile_z / LOW_TILE_SPAN);
+    let path = format!("ClientData://{dir}/{name}");
+    let (archive, file) = fs.find(&path)?;
+    let area = archive.read(&file).map_err(|e| e.to_string()).and_then(|b| Area::parse(&b).map_err(|e| e.to_string()));
+    area.map_err(|e| log::warn!("area: {path}: {e}")).ok()
 }
 
 /// Terrain height of a map at world `(x, z)`, or `None` where the map has no
@@ -955,6 +974,7 @@ mod tests {
                     .collect(),
             ),
             layers: None,
+            low_heights: None,
             sky_ids: None,
             sky_weights: None,
             blend_map: None,
@@ -1042,6 +1062,7 @@ mod tests {
             flags: FLAG_ZONES | FLAG_ZONE_MAP,
             heights: None,
             layers: None,
+            low_heights: None,
             sky_ids: None,
             sky_weights: None,
             blend_map: None,

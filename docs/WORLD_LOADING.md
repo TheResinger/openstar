@@ -490,7 +490,7 @@ From `WildStar64.exe` (Ghidra):
 - Low cells (`FUN_140355150` → `FUN_140355800`): 256-unit cells from the
   `_Low` map, radius `ceil(farFogDistance / 256)`. A `_Low` tile covers
   8 × 8 normal tiles and is named by tile / 8, z first (`Eastern_Low.0607`).
-  How the two layers meet is not traced.
+  They are drawn past `lod.viewDistance` only, in the fog's colour (`spec/rules/fog.md` §5).
 - Settings (renderer `+0x80`, filled by `FUN_14043ddb0`, defaults at
   `0x140c42a08`): `lod.viewDistance` 640 (at least 256; lowered when virtual
   memory runs low), `lod.farFogDistance` 1536, `lod.landLod` 1, clutter
@@ -705,11 +705,10 @@ props' "has collision" answer.
 2. Finish the other units ("Other units"): texture overrides, attached models,
    and the swim, hover, fly and seated sequences.
 3. Streaming detail: load cell by cell as the client does, rather than whole
-   tiles ("Tile streaming"), and draw the `_Low` tiles past the view
-   distance.
+   tiles ("Tile streaming").
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),
    bit 18's map and the water layers (bits 19, 20, 22, 31). Also the time of
-   day from 0x0845 (`Units::time_of_day`), sun shadows, fog, and the sky files'
+   day from 0x0845 (`Units::time_of_day`), sun shadows, and the sky files'
    weather (`spec/rules/weather.md`).
 5. The loading screen's 3D model (`screenModelPath`) and the client's
    progress and tip textures.

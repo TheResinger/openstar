@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_scene_shader_draws_the_mask() {
-        let module = naga::front::wgsl::parse_str(SHADER_WGSL).unwrap();
+        let module = naga::front::wgsl::parse_str(&scene_wgsl()).unwrap();
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap();
