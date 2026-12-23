@@ -151,12 +151,11 @@ slot 65 and `GetPreviewAttachSlot` gives 66 to 69 `[lua]`. A hoverboard is shown
 The weapon takes the sheathed points while its side's bit is set in the costume's `+0xc44` (2 right, 1 left) or a tool
 is equipped, and none if `+0xc4c` is set too. `SetSheathed(b)` (`FUN_1404f8ea0`) sets or clears both bits, through the
 costume's `+0xa8`; it sets them whatever `b` is when `FUN_1404fffb0` gives 0x2e. That function is not read (0x2e is
-the `Item2Type` of a Psyblade, but may be something else here), and Openstar has no such exception. What fills the four
-points is not read either. The Holo-Wardrobe shows a weapon by itself on an invisible creature of its type (72588 to
+the `Item2Type` of a Psyblade, but may be something else here), and Openstar has no such exception. The four
+points are the weapon's `Item2Type`'s ([spell-animation.md](spell-animation.md) §4.2). The Holo-Wardrobe shows a weapon by itself on an invisible creature of its type (72588 to
 72593, `PRP_Store_WeaponCameraAttachments_000_*.m3`) without sheathing it, and these models have a camera and only the
 points it can hang from: `CLAW_RT` 204 and `CLAW_LF` 203 for claws, `HAND_RT` 3 and `HAND_LF` 2 for pistols and shock
-paddles, and 3 for a sword, a Psyblade and a heavy gun `[table][lua]`. Openstar holds a drawn weapon there. The sheathed
-points are **PROVISIONAL** (`crates/client/src/costume.rs`).
+paddles, and 3 for a sword, a Psyblade and a heavy gun `[table][lua]`.
 
 `ModelLoaded` fires on the window once its model is there: MountCustomization shows its loading symbol until then
 `[lua]`. None of the functions read here raises it.

@@ -55,9 +55,9 @@ const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
 const CLIENT_MISSILE: &str = "ClientData://DB/Spell4ClientMissile.tbl";
 const AOE_CONSTRAINTS: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 
-/// The demo cast's id, and how long it rests between casts.
+/// The demo cast's id, and how long it rests between casts: long enough for the weapon to be sheathed.
 pub const DEMO_CAST: u32 = u32::MAX;
-const DEMO_REST_MS: u32 = 2000;
+const DEMO_REST_MS: u32 = 6000;
 
 /// The tables behind the spells' animations.
 #[derive(Default)]
@@ -535,6 +535,11 @@ impl CastAnimations {
     /// `sequence` as a unit holding a weapon of class `weapon` plays it; as it is until the tables are read.
     pub fn by_weapon(&self, sequence: u16, weapon: u32) -> u16 {
         self.tables.as_ref().map_or(sequence, |t| t.remap.resolve(sequence, weapon))
+    }
+
+    /// Whether the tables have been read.
+    pub fn has_tables(&self) -> bool {
+        self.tables.is_some()
     }
 
     /// What the casts did with effect models since the last call.

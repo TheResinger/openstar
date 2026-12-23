@@ -217,7 +217,7 @@ holds at body attachment points (`ModelAttachment.tbl`):
   and `attachedModel` (at `modelAttachmentIdAttached`) of the same row load
   beside them.
 - `FUN_1401e6820` picks the attachment ids for slot 20: right is costume
-  `+0xc58` when the weapon is not drawn (`(+0xc44 & 2) == 0`) and `+0xc48`
+  `+0xc58` when the weapon is drawn (`(+0xc44 & 2) == 0`) and `+0xc48`
   is clear, else `+0xc50` unless `+0xc4c` is set; left the same with
   `+0xc5c` / `+0xc54` and bit 0. `FUN_1401e09e0` sets the `+0xc44` bits,
   `FUN_1401e0a70` `+0xc48` and `FUN_1401e0ad0` `+0xc4c`. The same choice
@@ -228,15 +228,18 @@ holds at body attachment points (`ModelAttachment.tbl`):
   sequences by it): 1 one-handed, 2 Greatsword, 3 two-handed L, 4 Plasma
   Rifle, 5 Pistols, 6 Claws, 7 Resonators, 9 Psyblade, 10 Heavy Gun.
 
-What writes `+0xc50..+0xc5c` is not found (only zeroing in `FUN_1401df8f0`
-and the constructor). `costume::sheathed_attachments` therefore picks the
-sheathed points by attachment name per class (**PROVISIONAL**): claws on
-`CLAW_RT/LF` (204/203), pistols `SHEATH_PISTOL_*`, resonators
-`SHEATH_SHOCKPADDLE_*`, greatswords `BACK_SWORD`, rifles and heavy guns
-`BACK_RIFLE`, the rest `BACK`. The body's attachment bones carry all-zero
+`FUN_1401e23c0` fills `+0xc50..+0xc5c` by the weapon's `Item2Type`
+(`costume::weapon_points`): swords sheathe at `BACK_SWORD`, staffs at
+`BACK_STAFF`, rifles and heavy guns at `BACK_RIFLE`, pistols at
+`SHEATH_PISTOL_*`, resonators at `SHEATH_SHOCKPADDLE_*`, a Psyblade at `BACK`,
+and claws nowhere (point 0, taken as not shown: **PROVISIONAL**). Drawn, they
+are in the hands, claws at `CLAW_RT/LF` (204/203). When a weapon is drawn,
+the hands' poses and the sequences that draw and sheathe it are
+`scene/sheath.rs`'s: `spec/rules/spell-animation.md` §4.2. The character
+select stage always shows it sheathed. The body's attachment bones carry all-zero
 bind matrices, so `scene::attachment_anchor` places a point from its nearest
 bound ancestor and the rest-pose offset down to it. Weapons stay at their
-bind pose (sequence 150 is not played) and are never drawn in hand yet.
+bind pose (sequence 150 is not played).
 
 ## Still open / deferred
 

@@ -335,8 +335,9 @@ are released and no skinned model loads: of the display's items only the object 
   10455, 10768, 10848, 11021) go to `Creature2` rows whose display groups pick humanoid displays (no `assetPath`,
   `raceId` 1, 3 or 12): in the stock data no creature model holds an item from its display or its outfit, and only the
   server's wire visuals could give one.
-- Openstar draws a creature model's held object models from the display's items, its outfit and the wire visuals, at
-  the sheathed attachment points a humanoid's weapon uses (**PROVISIONAL**, see `crates/client/src/costume.rs`); the
+- Openstar draws a creature model's held object models from the display's items, its outfit and the wire visuals. A
+  weapon is always at its drawn points there: the sheathed bits are never set on such a costume (`FUN_1401e09e0`,
+  [spell-animation.md](spell-animation.md) §4.2). The
   skin and skinned items of a creature display that names a race are not built yet.
 
 **Portrait Costume Override (`FUN_1404670b0`) `[code][table]`:**

@@ -862,6 +862,12 @@ impl Entities {
         self.units.iter().filter_map(|(&unit, e)| Some((unit, e.position?, e.creature_id)))
     }
 
+    /// Take `unit` for the player, wearing `gear`, in a world with no server to register it.
+    pub fn stand_in(&mut self, unit: u32, gear: impl IntoIterator<Item = Visual>) {
+        self.player = Some(unit);
+        self.player_look.visuals.extend(gear.into_iter().map(|v| (v.slot, v)));
+    }
+
     /// The weapon class `unit` holds ([`costume::weapon_class`]), 0 for none.
     pub fn weapon_class(&self, unit: u32) -> u32 {
         let Some(tables) = &self.tables else { return 0 };

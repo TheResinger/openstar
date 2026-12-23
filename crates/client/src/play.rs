@@ -59,7 +59,7 @@ use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
-use crate::scene::{Scene, UnitDraw};
+use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
@@ -287,11 +287,58 @@ pub(crate) fn sequence_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16>
 /// Whether `unit`'s legs are ready to fight: in combat, or while `held`, its actions keep the weapon drawn
 /// (`FUN_140482370`; for the stand only a player's do, `FUN_14046e720`).
 ///
-/// **PROVISIONAL**: `held` counts for players alone, moving as well: whether a creature is registered sheathed
-/// (0x0262 stat 15) is not kept. A unit twisting toward its target (`+0x1354`) is ready too in the client, not here.
+/// **PROVISIONAL**: `held` counts for players alone, moving as well; in the client it counts for the moving legs of
+/// every unit. A unit twisting toward its target (`+0x1354`) is ready too in the client, not here.
 fn ready(units: Option<&openstar_lua::Units>, unit: u32, held: bool) -> bool {
     units.and_then(|u| u.get(unit).map(|u| u.in_combat || (held && u.kind == PLAYER))).unwrap_or(false)
 }
+
+/// What decides whether `unit`'s weapon, of `class`, is drawn ([`crate::scene::WeaponUse`]). `offline` is whether it
+/// fights in a world with no server, where units stand with their weapons sheathed, as if registered so (0x0262 stat
+/// 15).
+fn weapon_use(
+    units: Option<&openstar_lua::Units>,
+    unit: u32,
+    class: u32,
+    sequences: &[WeaponSequences],
+    offline: Option<bool>,
+) -> WeaponUse {
+    let sequences = sequences.get(class as usize).copied().unwrap_or_default();
+    let resting = WeaponUse { class, sequences, sheathed: Some(true), ..WeaponUse::default() };
+    if let Some(in_combat) = offline {
+        return WeaponUse { in_combat, ..resting };
+    }
+    units.and_then(|u| u.get(unit)).map_or(resting, |u| WeaponUse {
+        sheathed: u.sheathed,
+        told: u.sheathed_told,
+        in_combat: u.in_combat,
+        stealthed: u.stealthed,
+        posture: u.posture,
+        ..resting
+    })
+}
+
+/// What each weapon class (0 to 10) plays to sheathe and to draw: its own sequence, then the one of another weapon
+/// that falls back to (a heavy gun's is the two-handed gun's).
+///
+/// **PROVISIONAL**: whether the client's test for the sequence (vtable `+0x198`) follows `FallBackID` was not read.
+/// The fallbacks that only stand are left out: they would hold the unit still.
+fn sheath_sequences(by_weapon: impl Fn(u16, u32) -> u16, fallbacks: &HashMap<u16, u16>) -> Vec<WeaponSequences> {
+    let all = SHEATH_SEQUENCES.map(|id| (1..=WEAPON_CLASSES).map(|class| by_weapon(id, class)).collect::<Vec<_>>());
+    let of = |class: u32| {
+        let mut i = 0;
+        SHEATH_SEQUENCES.map(|id| {
+            let own = by_weapon(id, class);
+            let other = fallbacks.get(&own).copied().filter(|f| all[i].contains(f)).unwrap_or(0);
+            i += 1;
+            [own, other]
+        })
+    };
+    (0..=WEAPON_CLASSES).map(of).collect()
+}
+
+/// The last weapon class ([`crate::costume::weapon_class`]).
+const WEAPON_CLASSES: u32 = 10;
 
 /// How a unit's legs play a motion's sequences.
 struct Legs<'a> {
@@ -454,6 +501,10 @@ pub struct WorldSession {
     debug_outline: Option<u32>,
     /// `OPENSTAR_WORLD_FX`: a model's effects played over and over at the player, and how high above its feet.
     fx: Option<(crate::particles::FxInstance, f32)>,
+    /// [`sheath_sequences`], empty until the tables are read.
+    sheath_sequences: Vec<WeaponSequences>,
+    /// `OPENSTAR_WORLD_COMBAT=1`: the units of an offline world fight.
+    fighting: bool,
     /// `OPENSTAR_WORLD_CREATURE`: the creature still to be stood before the player, and how far.
     creature: Option<(u32, f32)>,
 }
@@ -729,6 +780,8 @@ impl WorldSession {
             frame_dt: 0.0,
             debug_outline: crate::outline::debug_disposition(),
             fx: world_fx(&fs_for_tables),
+            sheath_sequences: Vec::new(),
+            fighting: offline && std::env::var_os("OPENSTAR_WORLD_COMBAT").is_some(),
             creature: world_creature().filter(|_| offline),
             entities: Entities::new(fs_for_tables),
         }
@@ -736,6 +789,11 @@ impl WorldSession {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    /// Dress the player of an offline world, which no server registers, in `gear`.
+    pub fn stand_in(&mut self, gear: impl IntoIterator<Item = crate::costume::Visual>) {
+        self.entities.stand_in(OFFLINE_PLAYER, gear);
     }
 
     /// Whether there is no server, and so no unit for the player.
@@ -1098,17 +1156,23 @@ impl WorldSession {
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
             scene.set_world_player_added(self.highlights.player(player));
+            if self.sheath_sequences.is_empty() && self.casts.has_tables() {
+                self.sheath_sequences = sheath_sequences(|id, class| self.casts.by_weapon(id, class), &self.fallbacks);
+            }
+            let fighting = self.fighting;
+            let offline = self.offline.then_some(fighting);
             // `OPENSTAR_HIDE_UNITS=1` leaves the other units out, to compare captures.
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
-                self.entities.set_ready(|unit| ready(units, unit, scene.unit_ready(unit, player)));
+                self.entities.set_ready(|unit| fighting || ready(units, unit, scene.unit_ready(unit, player)));
                 self.entities.set_player_position(self.position);
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|p| {
+                    let class = self.entities.weapon_class(p.unit);
                     let legs = Legs {
-                        ready: ready(units, p.unit, scene.unit_ready(p.unit, player)),
-                        weapon: self.entities.weapon_class(p.unit),
+                        ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
+                        weapon: class,
                         casts: &self.casts,
                         fallbacks: &self.fallbacks,
                     };
@@ -1123,6 +1187,7 @@ impl WorldSession {
                         blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
                         death: p.death.map(|id| death_chain(&self.fallbacks, id)).unwrap_or_default(),
                         held: p.held,
+                        weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         added: self.highlights.other(p.unit),
                     }
                 });
@@ -1135,9 +1200,10 @@ impl WorldSession {
                     log::info!("world: the player's figure has no strafe sequences; it turns and runs sideways");
                 }
             }
+            let class = player.map_or(0, |p| self.entities.weapon_class(p));
             let legs = Legs {
-                ready: player.is_some_and(|p| scene.unit_ready(p, player) || ready(units, p, false)),
-                weapon: player.map_or(0, |p| self.entities.weapon_class(p)),
+                ready: fighting || player.is_some_and(|p| scene.unit_ready(p, player) || ready(units, p, false)),
+                weapon: class,
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
@@ -1190,6 +1256,10 @@ impl WorldSession {
             }
             if let Some((commands, bones)) = self.casts.take(&stage, self.loading) {
                 scene.set_world_bones(bones);
+                if let Some(player) = player {
+                    let weapon = weapon_use(units, player, class, &self.sheath_sequences, offline);
+                    scene.set_world_player_weapon(&weapon);
+                }
                 if let (Some(id), true) = (death, self.was_dead != Some(true)) {
                     let chain = death_chain(&self.fallbacks, id);
                     if scene.character_dies(&chain, self.was_dead.is_none(), bones) {
@@ -1923,6 +1993,36 @@ fn screen_point(view_proj: glam::Mat4, size: (f32, f32), at: [f32; 3]) -> Screen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weapon_without_its_own_sheathing_takes_anothers() {
+        // Class 4 is the two-handed gun and 10 the heavy one, which falls back to it; class 1's falls back to a stand.
+        let by_weapon = |id: u16, class: u32| match (id, class) {
+            (6708, 1) => 680,
+            (6708, 4) => 773,
+            (6708, 10) => 7192,
+            (6709, 10) => 7332,
+            _ => id,
+        };
+        let s = sheath_sequences(by_weapon, &HashMap::from([(680, 681), (7192, 773), (773, 707), (6709, 150)]));
+        assert_eq!(s.len(), 11);
+        assert_eq!([s[1][0], s[4][0], s[10][0]], [[680, 0], [773, 0], [7192, 773]]);
+        assert_eq!([s[10][1], s[10][2]], [[7332, 0], [6710, 0]]);
+    }
+
+    #[test]
+    fn a_weapon_follows_its_units_state() {
+        let units = Units::new(openstar_lua::openstar_rules::Formulas::from_rows([]));
+        units.insert(7, openstar_lua::UnitState { in_combat: true, sheathed_told: 2, posture: 1, ..Default::default() });
+        let table = vec![Default::default(), [[680, 0]; 3]];
+        let w = weapon_use(Some(&units), 7, 1, &table, None);
+        assert_eq!((w.class, w.sequences, w.sheathed), (1, [[680, 0]; 3], None));
+        assert_eq!((w.in_combat, w.told, w.posture), (true, 2, 1));
+        // A class past the table, before it is read; a world with no server.
+        let w = weapon_use(None, 7, 2, &[], Some(false));
+        assert_eq!((w.sequences, w.sheathed, w.in_combat), ([[0; 2]; 3], Some(true), false));
+        assert!(weapon_use(Some(&units), 7, 1, &table, Some(true)).in_combat);
+    }
 
     #[test]
     fn world_places_land_on_the_screen() {

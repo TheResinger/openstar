@@ -4,9 +4,12 @@
 //! on them plays its birth once, its loop until it ends, then its death (`FUN_14071a6e0`). Every sequence playing has
 //! a bone priority class, and each bone follows the one that holds it most strongly (`FUN_1402f02e0`): the upper
 //! body casts while the legs keep running.
+//!
+//! The channels of the hands (2 and 3) and of the sheathing sequences (6) are here too, played by the unit's weapon
+//! ([`sheath`]).
 
+use super::sheath::{Weapon, WeaponUse};
 use super::*;
-use openstar_lua::openstar_rules::locomotion::SHEATHE_DELAY_MS;
 use openstar_lua::openstar_rules::spell_visual::{action_class, locomotion_class, BonePriorities};
 
 /// How long a channel takes to fade out when nothing is left on it (`FUN_14046c8e0`, sequence 0).
@@ -69,11 +72,11 @@ enum Phase {
 
 /// A sequence of an action on the model: its window, blend time and bone priority class.
 #[derive(Debug, Clone, Copy)]
-struct ActionClip {
-    animation: openstar_vfs::m3::Animation,
-    class: u32,
+pub(super) struct ActionClip {
+    pub(super) animation: openstar_vfs::m3::Animation,
+    pub(super) class: u32,
     /// Its `ModelSequence.flag`.
-    flags: u32,
+    pub(super) flags: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -143,33 +146,49 @@ impl ActionLayer {
     }
 }
 
-/// A channel's sheath bit (unit `+0x142c`, 4 for channel 4 and 0x10 for channel 5): clear while an action that draws
-/// the weapon plays, set again [`SHEATHE_DELAY_MS`] after the channel empties.
-///
-/// **PROVISIONAL**: a unit starts with the bits set. The client starts a player with them clear unless it is
-/// registered sheathed (0x0262 stat 15), which is not kept.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-enum Sheath {
-    #[default]
-    Set,
-    Clear,
-    ClearUntil(f32),
-}
+/// The channels after the two of the actions: each hand's pose, left then right (the client's 2 and 3), and the
+/// sequences that draw and sheathe the weapon (6).
+const HAND_CHANNELS: [usize; 2] = [2, 3];
+const SHEATH_CHANNEL: usize = 4;
+const CHANNELS: usize = 5;
 
 #[derive(Debug, Clone, Default)]
 struct Channel {
     layers: Vec<ActionLayer>,
     /// The action whose sequence is on it.
     owner: Option<u32>,
-    sheath: Sheath,
+}
+
+impl Channel {
+    /// Fade `clip` in, or the channel out (`None`), unless that is what it shows.
+    fn show(&mut self, clip: Option<ActionClip>, now_ms: f32) {
+        let top = self.layers.last().and_then(|l| l.clip.as_ref()).map(|(c, class)| (c.id, *class));
+        if top == clip.map(|c| (c.animation.sequence_id, c.class)) {
+            return;
+        }
+        self.push(clip, now_ms);
+    }
+
+    fn push(&mut self, clip: Option<ActionClip>, now_ms: f32) {
+        self.layers.push(ActionLayer {
+            clip: clip.map(|c| (Clip::new(&c.animation, now_ms, c.animation.loops()), c.class)),
+            priority: 0,
+            since: now_ms,
+            blend_ms: clip.map_or(CLEAR_BLEND_MS, |c| c.animation.blend_ms as f32),
+        });
+        if self.layers.len() > MAX_LAYERS {
+            self.layers.remove(0);
+        }
+    }
 }
 
 /// A figure's action channels and the effects waiting for or playing on them.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Actions {
-    channels: [Channel; 2],
+    channels: [Channel; CHANNELS],
     list: Vec<Action>,
     next_id: u32,
+    pub(super) weapon: Weapon,
 }
 
 impl Actions {
@@ -185,13 +204,37 @@ impl Actions {
         self.channels.iter().any(|c| !c.layers.is_empty())
     }
 
-    /// Whether an action holds the unit ready to fight, or did until [`SHEATHE_DELAY_MS`] ago.
+    /// Whether an action holds the unit ready to fight, or did until just now ([`Weapon::ready`]).
     pub(super) fn ready(&self, now_ms: f32) -> bool {
-        self.channels.iter().any(|c| match c.sheath {
-            Sheath::Set => false,
-            Sheath::Clear => true,
-            Sheath::ClearUntil(until) => now_ms < until,
-        })
+        self.weapon.ready(now_ms)
+    }
+
+    /// The unit's state is `state`, for its weapon.
+    pub(super) fn tell_weapon(&mut self, state: &WeaponUse, now_ms: f32) {
+        let plays = self.weapon.tell(state, now_ms);
+        self.show_weapon(plays, now_ms);
+    }
+
+    /// Play `plays`, which draws or sheathes the weapon, and pose the hands for where its models are. A sequence
+    /// that plays already starts over (the play's flag 2).
+    fn show_weapon(&mut self, plays: Option<ActionClip>, now_ms: f32) {
+        if plays.is_some() {
+            self.channels[SHEATH_CHANNEL].push(plays, now_ms);
+        }
+        for (channel, hand) in HAND_CHANNELS.into_iter().zip(self.weapon.hands()) {
+            self.channels[channel].show(hand, now_ms);
+        }
+    }
+
+    /// For the unit in another figure: its weapon's state alone. What it was playing ends, and with it the hold.
+    pub(super) fn refigured(&self, now_ms: f32) -> Actions {
+        let mut weapon = self.weapon.refit();
+        for (i, channel) in self.channels.iter().enumerate().take(sheath::CHANNELS.len()) {
+            if channel.owner.is_some() {
+                weapon.empty(i, now_ms);
+            }
+        }
+        Actions { weapon, ..Actions::default() }
     }
 
     /// Ends what `cast` plays until it is stopped. One still waiting for its time never plays.
@@ -240,11 +283,6 @@ impl Actions {
         c.speed = speed;
         let channel = &mut self.channels[action.channel];
         channel.owner = Some(id);
-        channel.sheath = match clip.flags & (FLAG_SHEATHED | FLAG_SHEATHE_NOW) {
-            f if f & FLAG_SHEATHED == 0 => Sheath::Clear,
-            FLAG_SHEATHED if channel.sheath != Sheath::Set => Sheath::ClearUntil(now_ms + SHEATHE_DELAY_MS),
-            _ => Sheath::Set,
-        };
         channel.layers.push(ActionLayer {
             clip: Some((c, clip.class)),
             priority: action.priority,
@@ -255,6 +293,9 @@ impl Actions {
         if channel.layers.len() > MAX_LAYERS {
             channel.layers.remove(0);
         }
+        let (draws, now) = (clip.flags & FLAG_SHEATHED == 0, clip.flags & FLAG_SHEATHE_NOW != 0);
+        let plays = self.weapon.action(action.channel, draws, now, now_ms);
+        self.show_weapon(plays, now_ms);
     }
 
     /// After its birth or its loop: on to the next phase, or done.
@@ -288,11 +329,8 @@ impl Actions {
         match under {
             Some(under) => self.enter(under, Phase::Loop, now_ms),
             None => {
-                let channel = &mut self.channels[channel];
-                if channel.sheath != Sheath::Set {
-                    channel.sheath = Sheath::ClearUntil(now_ms + SHEATHE_DELAY_MS);
-                }
-                channel.layers.push(ActionLayer { clip: None, priority: 0, since: now_ms, blend_ms: CLEAR_BLEND_MS });
+                self.weapon.empty(channel, now_ms);
+                self.channels[channel].push(None, now_ms);
             }
         }
     }
@@ -313,6 +351,14 @@ impl Actions {
                 Phase::Death if a.played(now_ms) => self.next(id, now_ms),
                 _ => {}
             }
+        }
+        let plays = self.weapon.advance(now_ms);
+        self.show_weapon(plays, now_ms);
+        // **PROVISIONAL**: a sheathing sequence played through is taken off as the actions' are; what the client's
+        // sequence-end callback does for channel 6 was not read.
+        let sheathing = &mut self.channels[SHEATH_CHANNEL];
+        if sheathing.layers.last().is_some_and(|l| l.clip.as_ref().is_some_and(|(c, _)| c.finished(now_ms))) {
+            sheathing.push(None, now_ms);
         }
         for c in &mut self.channels {
             // What a fully faded in layer covers is gone; a channel faded out is empty.
@@ -356,7 +402,7 @@ fn mix(parts: &[Part], bones: usize) -> Vec<LocalTransform> {
                     continue;
                 }
                 let of_channel = |c: usize| run.iter().filter(|&&i| parts[i].channel == c).map(|&i| parts[i].share).sum();
-                let cover = (0..3).map(of_channel).fold(0.0f32, f32::max).min(1.0);
+                let cover = (0..=CHANNELS).map(of_channel).fold(0.0f32, f32::max).min(1.0);
                 for &i in run {
                     let w = parts[i].share / sum * cover * left;
                     if w <= 0.0 {
@@ -470,12 +516,13 @@ impl Animator {
         if !self.actions.showing() {
             return None;
         }
-        let part = |channel, share, clip: &Clip, class, play| Part {
-            channel,
-            share,
-            priorities: self.priorities.get(&class),
-            play,
-            pose: local_pose(&self.bones, Some(clip.track_time(now_ms))),
+        let part = |channel, share, clip: &Clip, class, play| {
+            let priorities = self.priorities.get(&class);
+            // A hand's pose holds the fingers alone (priority 0 elsewhere, under any legs'): only they are read.
+            let hand = channel > 0 && HAND_CHANNELS.contains(&(channel - 1));
+            let wanted = |bone: usize| !hand || priorities.is_none_or(|p| p[bone] != 0);
+            let pose = local_pose_of(&self.bones, Some(clip.track_time(now_ms)), wanted);
+            Part { channel, share, priorities, play, pose }
         };
         let mut parts = Vec::new();
         for (layer, share) in self.layers.iter().zip(self.shares(now_ms)) {
@@ -632,6 +679,34 @@ mod tests {
         a.start_action(&flagged(8, 9), 0.0, 1200.0, &table());
         at(&mut a, 1200.0);
         assert!(!a.actions.ready(1200.0));
+    }
+
+    #[test]
+    fn the_hand_closes_on_a_drawn_weapon_and_a_sequence_sheathes_it() {
+        let mut a = figure();
+        for (sequence_id, start_ms, end_ms) in [(164, 3201, 3600), (645, 2001, 2500)] {
+            a.sequences.push(Animation { sequence_id, weight: 100, start_ms, end_ms, ..Default::default() });
+        }
+        // `Sheath_Rt`, 200 ms into 645.
+        a.events.push(ModelEvent { time_ms: 2201, event: 56 });
+        // The third bone is a finger, and the sheathing holds the second.
+        let table = BonePriorities::from_rows([(1, 0, 10), (6, 5, 32), (33, 0, 15), (33, 1, 35)]);
+        let sequences = [[645, 0], [651, 0], [650, 0]];
+        let rest = WeaponUse { class: 2, sequences, sheathed: Some(true), told: 1, ..Default::default() };
+        a.tell_weapon(&rest, 0.0, &table);
+        assert_eq!((at(&mut a, 0.0), a.actions.showing()), ([0.0; 3], false));
+        a.tell_weapon(&WeaponUse { in_combat: true, ..rest }, 100.0, &table);
+        assert_eq!(at(&mut a, 249.0), [0.0; 3]);
+        assert_eq!(at(&mut a, 250.0), [0.0, 0.0, 50.0]);
+        // Out of combat: the hand holds on until the model leaves it, and lets go over 150 ms.
+        a.tell_weapon(&rest, 300.0, &table);
+        assert_eq!(at(&mut a, 310.0), [20.0, 20.0, 50.0]);
+        assert_eq!((at(&mut a, 499.0), a.actions.weapon.sheathed()), ([20.0, 20.0, 50.0], [false; 2]));
+        at(&mut a, 500.0);
+        assert_eq!((at(&mut a, 660.0), a.actions.weapon.sheathed()), ([20.0; 3], [true; 2]));
+        // The sequence over, the figure stands.
+        at(&mut a, 800.0);
+        assert_eq!((at(&mut a, 960.0), a.actions.showing()), ([0.0; 3], false));
     }
 
     #[test]
