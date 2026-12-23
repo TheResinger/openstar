@@ -15,6 +15,9 @@ client_functions:
   - FUN_140425910
   - FUN_140429cb0
   - FUN_1403d9a60
+  - FUN_1400a8020
+  - FUN_1403b8060
+  - FUN_1403c74d0
 ---
 
 # Apollo events the client fires for units, items, money, death and loot
@@ -70,26 +73,32 @@ are never fired: `spec/rules/death-and-resurrection.md` shows the names are only
 
 ## 3. Throttled events
 
-The UI manager holds a row of timers built by its constructor `FUN_1404218a0`, each 0x88 bytes with an interval in
-milliseconds and a callback that fires one event with no arguments. Game code asks for the event by passing the
-timer's address to the request function; the event then goes out once the interval has passed, however often it
-was asked for. **PROVISIONAL**: the request function and the tick that runs the timers were not read, so whether the
-first request fires at once or after the interval is not known. Openstar (`crates/lua/src/ui_throttle.rs`) waits for
-the interval, and takes 200 ms for the intervals not read.
+The UI manager holds a row of timers built by its constructor `FUN_1404218a0`, each 0x88 bytes with a callback that
+fires one event with no arguments. A timer holds the clock of its window's start (`+0x00`, built as now less the
+interval), the firings in that window (`+0x04`), the length of a window (`+0x08`), the firings a window allows
+(`+0x0c`, 1 on every timer here), the interval in milliseconds (`+0x10`, equal to `+0x08`) and the armed state
+(`+0x50`). Game code asks for the event by passing the timer's address to `FUN_1400a8020` `[code]`:
+
+- while the timer is armed, nothing happens;
+- an interval or more after the last firing, the callback runs at once;
+- else the timer is armed for the end of that interval, where it calls `FUN_1400a8020` again, which fires.
+
+So a first request goes out at once and further ones within the interval make one more firing when it ends.
+`crates/lua/src/ui_throttle.rs` does the same.
 
 | Timer (`uiManager +`) | Interval | Event | Requested by |
 |-----------------------|----------|-------|--------------|
 | `0xe88` | 200 ms | `UpdateInventory` | 0x0111 ItemAdd, 0x0148 ItemRemove, 0x017F ItemStackCount (their specs), 0x0568 ItemSwap, 0x0569 ItemMove, 0x0199 SupplySatchelCount *(by address)* |
 | `0xf10` | 50 ms | `HazardUpdated` | not traced |
-| `0xf98` | not read | `RefreshHealthShieldBar` | not traced |
-| `0x1020` | not read | `PlayerCurrencyChanged` | `0x14000b6bf`, `0x1403b591c`, `FUN_1404550d0`, 0x048D GuildCurrencyAndInfluenceUpdate; the first three were not read |
+| `0xf98` | 50 ms | `RefreshHealthShieldBar` | not traced |
+| `0x1020` | 50 ms | `PlayerCurrencyChanged` | `0x14000b6bf`, `0x1403b591c`, `FUN_1404550d0`, 0x048D GuildCurrencyAndInfluenceUpdate; the first three were not read |
 | `0x10a8` | 200 ms | `AccountCurrencyChanged` | `0x140037511`, not read |
-| `0x1130` | not read | `MoneyTradeLimitChanged` | `0x14000b6bf`, 0x0919 PlayerCounterUpdate (type 30) |
-| `0x11b8` | not read | `Group_Updated` | 0x0414, 0x0462, 0x0466, 0x0467, 0x0468, for the primary group |
-| `0x1240` | not read | `PersonaUpdateCharacterStats` | 0x0568 ItemSwap, 0x0569 ItemMove, 0x093A UnitProperties, `0x140192440`, `0x1405b5070`, `0x1405b82a0` |
-| `0x12c8` | not read | `UpdateRewardProperties`, with a table (§4) | `FUN_1404297c0`, 0x092C RewardProperties |
-| `0x1350` | not read | `WarplotBattleStateChanged` | not traced |
-| `0x13d8` | not read | `MatchingEligibilityChanged` | not traced |
+| `0x1130` | 50 ms | `MoneyTradeLimitChanged` | `0x14000b6bf`, 0x0919 PlayerCounterUpdate (type 30) |
+| `0x11b8` | 1000 ms | `Group_Updated` | 0x0414, 0x0462, 0x0466, 0x0467, 0x0468, for the primary group |
+| `0x1240` | 50 ms | `PersonaUpdateCharacterStats` | 0x0568 ItemSwap, 0x0569 ItemMove, 0x093A UnitProperties, `0x140192440`, `0x1405b5070`, `0x1405b82a0` |
+| `0x12c8` | 200 ms | `UpdateRewardProperties`, with a table (§4) | `FUN_1404297c0`, 0x092C RewardProperties |
+| `0x1350` | 1000 ms | `WarplotBattleStateChanged` | not traced |
+| `0x13d8` | 1000 ms | `MatchingEligibilityChanged` | not traced |
 
 `AppearanceChanged` and `BonusEventsChanged` have timers of the same kind further on.
 
@@ -97,10 +106,10 @@ the interval, and takes 200 ms for the intervals not read.
 
 | Event | Format | Fired from | When |
 |-------|--------|------------|------|
-| `ItemAdded` | `oiiO` | `FUN_1403b8060`, called by 0x0111 ItemAdd and 0x017F ItemStackCount (`0x1403c0c16`) | item data, how many were gained, the reason, and an item, **PROVISIONAL** the instance (no stock handler reads it); not for reason 49. It also calls the loot channel (`FUN_140427fa0`) |
+| `ItemAdded` | `oiiO` | `FUN_1403b8060`, called by 0x0111 ItemAdd and 0x017F ItemStackCount (`0x1403c0c16`) | item data, how many were gained, the reason, and the item instance (the pointer the item-data row at `+0x08` of the same holder belongs to; no stock handler reads it); not for reason 49. It also calls the loot channel (`FUN_140427fa0`) |
 | `ItemRemoved` | `oii` | `FUN_1403b8250` (`0x1403b82be`), 0x0148 ItemRemove and 0x017F ItemStackCount | item data, how many went, the reason. **PROVISIONAL**: not for reason 49, which the item a new one replaces goes with |
 | `ItemSentToCrate` | `oii` | `FUN_1403b8250` (`0x1403b8294`) | in place of `ItemRemoved` for reason 24 |
-| `ItemModified` | not read | `FUN_1403b85a0` (0x056B ItemInstanceData), `0x14056ab66`, `0x14056ac56`, `0x14056acef` | not read |
+| `ItemModified` | `O` | `FUN_1403b85a0` (0x056B ItemInstanceData), `0x14056ab66`, `0x14056ac56`, `0x14056acef` | the item instance, after it is rebuilt (`FUN_14056a430`) |
 | `ItemDurabilityUpdate` | `Oi` | `FUN_1403b9690`, 0x01A7 ItemDurability | on the message; the durability in points before it |
 | `BuybackItemsUpdated` | no args | 0x00BC BuybackItemList, 0x00BA BuybackItemAdded, 0x00BD BuybackItemRemoved (`0x1403b89e7`) | on the message; not for a 0x00BD whose id is unknown |
 | `PlayerLevelChange` | `iii` | `FUN_1403d9a60` (0x0938 UnitStatInteger, stat 10), `FUN_14045edd0` | the player's level fell: at once; it rose: 2 s later, then 0x07A5 is sent. Level, `attributePointsPerLevel`, `abilityPointsPerLevel` |
@@ -112,6 +121,12 @@ the interval, and takes 200 ms for the intervals not read.
 | `UpdateRewardProperties` | `T` | `0x140429c52`, throttled (§3) | a list of `{ eRewardProperty, nObjectId }` for what 0x092C changed |
 | `ExperienceGained` | `iUSii` | `0x1403c8a2a`, 0x01AC ExperienceGained *(by address)* | not read |
 | `CombatMomentum` | `iiS` | `0x1403c7969`, `0x1403c7e0c` | not read |
+
+Checked against the test server (2026-12-23, GM commands): credits added give `PlayerCurrencyChanged`; an item added
+`ItemAdded(data, 1, 21, instance)` then `UpdateInventory`; its deletion `ItemRemoved(data, 1, 15)` then
+`UpdateInventory`; a durability change `ItemDurabilityUpdate(item, points before)` for each item and
+`PersonaUpdateCharacterStats`; a level gained `PlayerLevelChange(level, 0, 0)` 2 s after the stat. `ItemModified` was not
+seen.
 
 ## 5. Quests
 
@@ -130,15 +145,21 @@ The integer is the quest's state or the objective's index. **PROVISIONAL**: the 
 | Event | Format | Fired from |
 |-------|--------|------------|
 | `ChangeWorld` | no args | `FUN_1403b6de0`, 0x00AD WorldEntryPrepare for a player already in a world, after `PendingWorldRemovalCancel` and `P2PCancelTrade(1)` |
+| `ZoneCompletionUpdated` | `i` | `FUN_1403c74d0`, 0x0061 WorldEntered, before `PlayerEnteredWorld`: the `MapZone` id that the search (`FUN_140448be0`, [map-zones.md](map-zones.md) §3) finds for the current world, the world's `WorldZone` (`world + 0x7150`) and the player's position; nothing when it finds none. Also fired as a zone's counts change |
 | `PlayerEnteredWorld` | no args | `FUN_1403c74d0`, 0x0061 WorldEntered |
 | `PlayerChanged` | no args | `FUN_1403b5ad0`, 0x019B AssignLocalPlayer |
 | `LogOut` | no args | `FUN_1403b6a80`, 0x0594 LeaveWorld back to the character screen (its spec has the reasons that are not) |
 | `CharacterCreated` | no args | 0x025E CharacterInitialize, see `spec/rules/ui-lifecycle.md` |
 | `ResolutionChanged` | width, height | `0x140539568`, `0x14053ac4a` |
 
-`SetPlayerPath` (`0x1403eccc3`) and `PVPDeathmatchPoolUpdated` (`0x1403efa5d`) are fired inside the message
-dispatcher's own body (`FUN_1403ec6a0`); which opcodes they belong to was not read. **PROVISIONAL**: `SetPlayerPath` is
-taken as 0x06BC PathInitialization's, whose case starts at about `0x1403ecc9b`, 0x28 bytes before it.
+`SetPlayerPath` (no args, `0x1403eccc3`) and `PVPDeathmatchPoolUpdated` (`0x1403efa5d`) are fired inside the message
+dispatcher's own body (`FUN_1403ec6a0`). `SetPlayerPath` is 0x06BC PathInitialization's: its case (`0x1403ecc9b`),
+taken only with a player unit, calls the handler `FUN_1404927d0` and fires the event straight after it `[code]`. Which
+opcode `PVPDeathmatchPoolUpdated` belongs to was not read.
+
+Checked against the test server (2026-12-23), a teleport to another world gives `PendingWorldRemovalCancel`,
+`P2PCancelTrade(1)`, `ChangeWorld`, `PlayerChanged`, `PlayerPathRefresh`, `SetPlayerPath`, `ZoneCompletionUpdated`,
+`PlayerEnteredWorld`; `CharacterCreated` comes only at the first entry.
 
 ## 7. Vendor and loot
 
