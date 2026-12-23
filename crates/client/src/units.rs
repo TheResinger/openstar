@@ -3701,7 +3701,7 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
 /// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub
 /// manager's hubs, infrastructures and depots (`DAT_140c65960`, `FUN_1404931c0`; `openstar_lua::settler_hub`).
 fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
-    use openstar_lua::settler_hub::{SettlerHubRow, SettlerInfrastructureRow};
+    use openstar_lua::settler_hub::{SettlerHubRow, SettlerImprovementGroupRow, SettlerInfrastructureRow};
     let path = "ClientData://DB/PathSettlerHub.tbl";
     if let Some(t) = table(fs, path) {
         let cols = [
@@ -3763,9 +3763,18 @@ fn settler_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut open
     }
     let path = "ClientData://DB/PathSettlerImprovementGroup.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot"];
-        if let Some([hub, flags, depot]) = columns(&t, path, cols) {
+        let cols = [
+            "ID", "pathSettlerHubId", "pathSettlerImprovementGroupFlags", "creature2IdDepot", "localizedTextIdName",
+            "settlerAvenueTypeEnum",
+        ];
+        if let Some([id, hub, flags, depot, name, avenue]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
+                let row = SettlerImprovementGroupRow {
+                    hub: t.u32(r, hub),
+                    name: text(t.u32(r, name)),
+                    avenue: t.u32(r, avenue),
+                };
+                data.settler_groups.insert(t.u32(r, id), row);
                 let depot = t.u32(r, depot);
                 if depot != 0 && t.u32(r, flags) & 1 == 0 {
                     data.settler_depots.entry(depot).or_insert(t.u32(r, hub));

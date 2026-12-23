@@ -12,7 +12,9 @@
 //! **State**: 0x08B7 SettlerHubValues writes a hub's three avenue totals (`hub + 0x60..+0x68`, `FUN_140611eb0`) and
 //! fires `SettlerHubUpdated`; 0x0674 SettlerInfrastructureUpdate an infrastructure's state (`infra + 0x10`, 0
 //! Inactive, 1 Building, 2 Built) and percent (`infra + 0x14`, f32 0..100) and fires `SettlerInfrastructureUpdated`
-//! (no arguments: its format string is empty, `0x1403ed0cf`); 0x0675 fires `SettlerInfrastructureStarted`.
+//! (no arguments: its format string is empty, `0x1403ed0cf`); 0x0675 fires `SettlerInfrastructureStarted`; 0x066D
+//! SettlerDepotOpen opens a depot's window, `InvokeSettlerBuild(unit, improvements)` (`FUN_14042dfd0`), with a list of
+//! `Game.SettlerImprovement`s, of which `GetName` and `GetAvenueType` are built.
 //!
 //! **PROVISIONAL**:
 //! - the hub's public-event branch (`flags & 1`, `FUN_1403d6400`) is left out: no shipped row sets the flag, and a
@@ -26,12 +28,15 @@
 //! - a mission prerequisite this crate cannot evaluate counts as met;
 //! - the "world" the natives need is taken to be the local player;
 //! - a depot named by two improvement groups keeps the first group's hub;
+//! - an improvement group of 0x066D is left out when it has no row or its hub has none (the client tests the pointer
+//!   at the group's `+0x20`, taken to be the hub); the depot's UI sound 0x62 is not played;
 //! - 0x0674 stores the state where the client calls the infrastructure's vtable `+8` with it (on a change).
 
-use mlua::{Lua, MultiValue, Value};
-use openstar_wire::{SettlerHubValues, SettlerInfrastructureUpdate};
+use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
+use openstar_wire::{SettlerDepotOpen, SettlerHubValues, SettlerInfrastructureUpdate};
 
 use crate::path_episode::LuaPathMission;
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// A `PathSettlerHub.tbl` row (`hub + 0x08`).
@@ -67,6 +72,17 @@ pub struct SettlerInfrastructureRow {
     pub max_time: u32,
     /// `creature2IdDepot` (`+0x20`).
     pub depot: u32,
+}
+
+/// A `PathSettlerImprovementGroup.tbl` row (`group + 0x18`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettlerImprovementGroupRow {
+    /// `pathSettlerHubId` (`+0x04`).
+    pub hub: u32,
+    /// `localizedTextIdName` (`+0x10`) as text.
+    pub name: String,
+    /// `settlerAvenueTypeEnum` (`+0x14`).
+    pub avenue: u32,
 }
 
 /// What the server has said of the hubs and infrastructures.
@@ -139,6 +155,21 @@ impl Units {
     /// 0x0675 (`0x1403ed0e0`): `SettlerInfrastructureStarted`; the message's word is not read.
     pub(crate) fn settler_infrastructure_started(&self) {
         self.fire("SettlerInfrastructureStarted", Vec::new());
+    }
+
+    /// 0x066D (`0x1403ece32`, `FUN_14042dfd0`): with the interaction `SettlerImprovement` open, a known depot and some
+    /// groups, `InvokeSettlerBuild(unit, improvements)`.
+    pub(crate) fn settler_depot_open(&self, m: &SettlerDepotOpen) {
+        let open = self.interaction().1 == crate::activation::rows::SETTLER_IMPROVEMENT;
+        if self.player().is_none() || !open || m.group_ids.is_empty() || self.get(m.depot_unit_id).is_none() {
+            return;
+        }
+        let known = |id: &&u32| {
+            let group = self.path_data.settler_groups.get(id);
+            group.is_some_and(|g| self.path_data.settler_hubs.contains_key(&g.hub))
+        };
+        let list = m.group_ids.iter().filter(known).map(|&id| EventArg::SettlerImprovement(id)).collect();
+        self.fire("InvokeSettlerBuild", vec![EventArg::Unit(m.depot_unit_id), EventArg::List(list)]);
     }
 
     /// A hub's avenue totals (`hub + 0x60..+0x68`).
@@ -260,6 +291,47 @@ impl Units {
             }
         }
         None
+    }
+}
+
+/// A `Game.SettlerImprovement`: the `PathSettlerImprovementGroup.tbl` ID (the object holds the group,
+/// `FUN_1404342e0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaSettlerImprovement(pub u32);
+
+/// The `Game.SettlerImprovement` methods the client registers (`0x140c5c280`) that are not built here.
+const IMPROVEMENT_NOT_BUILT: &[(&str, u64)] = &[
+    ("GetPosition", 0x140681240),
+    ("GetContributionValue", 0x140681390),
+    ("GetRemainingTime", 0x1406814c0),
+    ("IsInfiniteDuration", 0x140681540),
+    ("GetCurrentTier", 0x1406815d0),
+    ("GetImprovements", 0x140681700),
+    ("BuildTier", 0x140682320),
+];
+
+impl UserData for LuaSettlerImprovement {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // FUN_140678810.
+        m.add_meta_function(MetaMethod::Eq, |_, (a, b): (Value, Value)| {
+            let id = |v: &Value| match v {
+                Value::UserData(ud) => ud.borrow::<LuaSettlerImprovement>().ok().map(|i| i.0),
+                _ => None,
+            };
+            Ok(id(&a).is_some() && id(&a) == id(&b))
+        });
+        // FUN_140681170: the row's name, "" when not ready.
+        m.add_method("GetName", |lua, this, ()| {
+            let row = ready(lua).and_then(|u| u.path_data().settler_groups.get(&this.0).cloned());
+            Ok(row.map_or_else(String::new, |r| r.name))
+        });
+        // FUN_140681660: 0 when not ready.
+        m.add_method("GetAvenueType", |lua, this, ()| {
+            Ok(ready(lua).and_then(|u| u.path_data().settler_groups.get(&this.0).map(|r| r.avenue)).unwrap_or(0))
+        });
+        for &(name, addr) in IMPROVEMENT_NOT_BUILT {
+            m.add_function(name, crate::path_episode::not_built("SettlerImprovement", name, addr));
+        }
     }
 }
 

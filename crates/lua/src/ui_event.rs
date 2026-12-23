@@ -73,6 +73,8 @@ pub enum EventArg {
     PathMission(u32),
     /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
     SoldierEvent(u32),
+    /// A `Game.SettlerImprovement` (`PathSettlerImprovementGroup.tbl` id).
+    SettlerImprovement(u32),
     /// The `tDeathState` table (`FUN_14050e830`), over the state as it was when queued.
     DeathState(DeathState),
     /// A table with string keys; `Nil` values are left out.
@@ -131,6 +133,9 @@ impl EventArg {
             EventArg::PathMission(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathMission(id))?),
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
+            }
+            EventArg::SettlerImprovement(id) => {
+                Value::UserData(lua.create_userdata(crate::settler_hub::LuaSettlerImprovement(id))?)
             }
             EventArg::DeathState(d) => Value::Table(crate::gamelib::death_state_table(lua, &d)?),
             EventArg::CommodityOrder(o) => crate::commodity_order::order_value(lua, *o)?,
