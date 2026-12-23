@@ -70,7 +70,7 @@ bilinearly over the cell, summed per id, with the four heaviest kept.
 
 **Groups.** An instance holds a raw weight in each of three groups (`+0x50`, `+0x54`, `+0x58`; `FUN_1407d3510(group,
 weight)` adds to one). The terrain's skies are group 0; groups 1 and 2 are the overriding skies, which cross-fade over it
-(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). `[code]`
+(world `+0xA40`, `+0xA60`, `FUN_1403726d0`). How fast an overriding sky comes and goes is `phasing.md` §6.3. `[code]`
 
 **A sky's share of the weather** (`+0x100`, `0x1407c6dc9..0x1407c6e17`) is, summed over the groups, its raw weight ×
 the inverse of the group's total × the group's own share. The total counts only the skies that list a particulate
@@ -87,8 +87,8 @@ spawn as the simulation reads.
 
 ## 6. What is not built
 
-Openstar draws group 0 only: no overriding skies and no default sky where a cell names none. The particles feel no wind
-(`spec/rules/particles.md` §10).
+Openstar draws group 0, and in group 2 the sky a client event sets over it (`phasing.md` §6.3), without a fade between two
+of those; no default sky where a cell names none. The particles feel no wind (`spec/rules/particles.md` §10).
 
 ## 7. Compared with the client
 

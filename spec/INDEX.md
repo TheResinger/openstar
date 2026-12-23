@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **64** | |
+| Game rule specs (`spec/rules/`) | **65** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -84,6 +84,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/camera.md`](rules/camera.md) | The Player's Camera in the World | `derived` | 131 | 14 |  |  |
 | [`rules/generic-unlocks.md`](rules/generic-unlocks.md) | Generic Unlocks | `derived` | 111 | 19 | GenericUnlockEntry.tbl, GenericUnlockSet.tbl, Item2.tbl | `0x0400`, `0x0981`, `0x0982`, `0x0983`, `0x0984`, `0x0985` |
 | [`rules/interaction.md`](rules/interaction.md) | Interacting with units: the activation table, the interact target and what an activation sends | `derived` | 256 | 40 |  | `0x0097`, `0x0098`, `0x00B3`, `0x00E4`, `0x0103`, `0x014F` ... |
+| [`rules/full-screen-effects.md`](rules/full-screen-effects.md) | Full Screen Effects (low health, blindness and other overlays) | `derived` | 131 | 17 | FullScreenEffect.tbl, GameFormula.tbl, CCStateAdditionalData.tbl, Spell4Effects.tbl | `0x021A`, `0x0223` |
 | [`rules/particles.md`](rules/particles.md) | M3 Particle Emitters and Ribbons | `partial` | 1061 | 83 |  |  |
 | [`rules/prerequisites.md`](rules/prerequisites.md) | The Prerequisite Checker and the Level-Up Unlocks That Ask It | `partial` | 108 | 21 | Prerequisite.tbl, PrerequisiteType.tbl, LevelUpUnlock.tbl ... |  |
 | [`rules/store-ui.md`](rules/store-ui.md) | The In-Game Store's UI Environment | `partial` | 108 | 19 |  | `0x0966`, `0x0967`, `0x0988` |

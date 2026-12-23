@@ -100,6 +100,9 @@ pub struct SpellCast {
     /// `Spell4.targetMinRange` / `targetMaxRange` (descriptor `+0x6c` / `+0x70`).
     pub min_range: f32,
     pub max_range: f32,
+    /// `Spell4.spell4ConditionsIdCaster` (descriptor `+0x130`): the caster's states it asks for
+    /// ([`SpellCasts::caster_conditions`]), 0 for none.
+    pub caster_conditions_id: u32,
     /// `Spell4.innateCostType0/1` and `innateCost0/1` (descriptor `+0xa8..+0xb4`): (vital, cost).
     pub innate_costs: [(u32, u32); 2],
     /// `Spell4.casterInnateRequirement0/1`, `casterInnateRequirementValue0/1` and `casterInnateRequirementEval0/1`
@@ -126,6 +129,12 @@ pub struct SpellCast {
 
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
 pub const COOLDOWN_REDUCTION_TAGS: [u32; 3] = [1, 2, 7];
+
+/// The bit of `Spell4Conditions.conditionMask` and `conditionValue` for a dead caster or a ghost (`FUN_1403afb10`).
+pub const CASTER_DEAD: u32 = 0x001;
+/// `Spell4CastResult.tbl` 57 and 58, `Caster_CannotBeDead` and `Caster_MustBeDead`.
+pub const CASTER_CANNOT_BE_DEAD: u16 = 57;
+pub const CASTER_MUST_BE_DEAD: u16 = 58;
 
 impl SpellCast {
     /// `FUN_1404823c0`: whether `CooldownReductionModifier` applies, i.e. one of the spell's tags is 1, 2 or 7.
@@ -268,6 +277,8 @@ pub struct SpellCasts {
     spell_levels: HashMap<u32, Vec<(u32, u32, u32)>>,
     /// `Spell4ServiceTokenCost.serviceTokenCost` by `spell4Id` (`FUN_1405a4d90`, the first row).
     service_token_costs: HashMap<u32, u32>,
+    /// `Spell4Conditions` rows: (`conditionMask`, `conditionValue`).
+    conditions: HashMap<u32, (u32, u32)>,
     /// `SpellCoolDown.cooldownTime` in ms by row ([`crate::global_cooldown`]).
     pub(crate) cooldown_rows: HashMap<u32, u32>,
 }
@@ -423,6 +434,8 @@ impl SpellCasts {
                     cost_info_text_id: spell4.u32(r, cost_info),
                     min_range: spell4.f32(r, min_range),
                     max_range: spell4.f32(r, max_range),
+                    // `read_caster_conditions` has it.
+                    caster_conditions_id: 0,
                     innate_costs: costs.map(|(t, c)| (spell4.u32(r, t), spell4.u32(r, c))),
                     innate_requirements: requirements
                         .map(|(v, n, e)| (spell4.u32(r, v), spell4.u32(r, n), spell4.u32(r, e))),
@@ -509,6 +522,45 @@ impl SpellCasts {
     /// (`characterLevel`, `prerequisiteId`) (entry `+0x08` and `+0x10`).
     pub fn spell_level(&self, class_id: u32, spell4_id: u32) -> Option<(u32, u32)> {
         self.spell_levels.get(&class_id)?.iter().find(|&&(s, _, _)| s == spell4_id).map(|&(_, l, p)| (l, p))
+    }
+
+    /// Reads `Spell4Conditions.tbl`, and which of its rows each spell's caster is held to from `Spell4.tbl`.
+    pub fn read_caster_conditions(&mut self, spell4: &Tbl, conditions: &Tbl) -> Result<(), Error> {
+        let (id, mask, value) =
+            (column(conditions, "ID")?, column(conditions, "conditionMask")?, column(conditions, "conditionValue")?);
+        self.conditions = (0..conditions.row_count)
+            .map(|r| (conditions.u32(r, id), (conditions.u32(r, mask), conditions.u32(r, value))))
+            .collect();
+        let (id, caster) = (column(spell4, "ID")?, column(spell4, "spell4ConditionsIdCaster")?);
+        for r in 0..spell4.row_count {
+            if let Some(spell) = self.spells.get_mut(&spell4.u32(r, id)) {
+                spell.caster_conditions_id = spell4.u32(r, caster);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a `Spell4Conditions` row (tests, tools).
+    pub fn add_conditions(&mut self, id: u32, mask: u32, value: u32) {
+        self.conditions.insert(id, (mask, value));
+    }
+
+    /// The states `spell`'s caster must be in or out of: `conditionMask`, the states looked at
+    /// ([`CASTER_DEAD`] and the others of `spec/rules/mounts-and-taxis.md` §3.2), and `conditionValue`, those they
+    /// must be in. (0, 0) without a row.
+    pub fn caster_conditions(&self, spell: &SpellCast) -> (u32, u32) {
+        self.conditions.get(&spell.caster_conditions_id).copied().unwrap_or_default()
+    }
+
+    /// Why a caster who is `dead`, or a ghost, cannot cast `spell` (`FUN_1403afb10`, `0x1403afd0f`): a
+    /// `Spell4CastResult` id, `None` when that does not keep them from it.
+    pub fn dead_caster_failure(&self, spell: &SpellCast, dead: bool) -> Option<u16> {
+        let (mask, value) = self.caster_conditions(spell);
+        match (mask & CASTER_DEAD != 0, value & CASTER_DEAD != 0) {
+            (true, false) if dead => Some(CASTER_CANNOT_BE_DEAD),
+            (true, true) if !dead => Some(CASTER_MUST_BE_DEAD),
+            _ => None,
+        }
     }
 
     /// Reads `Spell4ServiceTokenCost.tbl`; the client's scan stops at the first row for a spell.
@@ -610,5 +662,27 @@ mod cooldown_tests {
         assert_eq!(s.cooldown_time_ms(0.85), 24_000);
         s.tags = [0, 0, 0, 0, 7];
         assert_eq!(s.cooldown_time_ms(1.0), 24_000);
+    }
+}
+
+#[cfg(test)]
+mod condition_tests {
+    use super::*;
+    use crate::spell_visual::tests::tbl;
+
+    #[test]
+    fn a_dead_caster_is_kept_from_the_spells_whose_conditions_say_so() {
+        let spell = |id| (id, SpellCast::default());
+        let mut spells = SpellCasts::from_spells([spell(1), spell(2), spell(3), spell(4), spell(5)]);
+        let spell4 =
+            tbl("Spell4", &["ID", "spell4ConditionsIdCaster"], &[&[1, 1], &[2, 13], &[3, 6], &[4, 0], &[5, 99], &[9, 1]]);
+        // The shipped rows: 1 for the living, 13 for the dead, 6 either.
+        let rows: &[&[u32]] = &[&[1, 225, 0], &[13, 225, 1], &[6, 224, 0]];
+        spells
+            .read_caster_conditions(&spell4, &tbl("Spell4Conditions", &["ID", "conditionMask", "conditionValue"], rows))
+            .unwrap();
+        let failure = |id, dead| spells.dead_caster_failure(spells.get(id).unwrap(), dead);
+        assert_eq!([1, 2, 3, 4, 5].map(|id| failure(id, true)), [Some(57), None, None, None, None]);
+        assert_eq!([1, 2, 3, 4, 5].map(|id| failure(id, false)), [None, Some(58), None, None, None]);
     }
 }

@@ -162,7 +162,8 @@ one sky, §3, §4 but for the clouds, and §5. What differs:
   G-buffer take the solid formula, the forward ones §4's.
 - The sky's own dome has its gradient too (header `+0x140`, added to its light: `SkyVS` variant 0, `FUN_1407cad20`), without
   which the fog and the far land would stand against a black sky.
-- The skies are not blended yet: the fog is the heaviest sky's.
+- Of the skies in effect, the one a client event sets over the world (`phasing.md` §6.3) and the cell's own are blended
+  by weight, as in §1. The neighbouring cells' are not: of the terrain's skies the fog is the heaviest one's.
 - **PROVISIONAL**: opaque forward materials take the solid formula, for their blend state is not read; the environment
   cube's sky has the fog over it by direction, where the client lays the main view's map over each face.
 - **PROVISIONAL**: how the `_Low` squares are cut in two, and the skirt the client's cells have, are not read.

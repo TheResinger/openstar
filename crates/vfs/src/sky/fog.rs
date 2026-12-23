@@ -63,6 +63,20 @@ impl Gradient {
         }
         gradient
     }
+
+    /// Two skies' bands, `share` of them the `other`'s ([`SkyFog::blend`]).
+    pub fn blend(&self, other: &Gradient, share: f32) -> Gradient {
+        let up = lerp(self.up, other.up, share);
+        let length = up.iter().map(|c| c * c).sum::<f32>().sqrt();
+        Gradient {
+            up: if length > 1e-4 { up.map(|c| c / length) } else { other.up },
+            bands: std::array::from_fn(|i| lerp(self.bands[i], other.bands[i], share)),
+        }
+    }
+}
+
+fn lerp<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 /// A sky's fog at one time of day.
@@ -95,6 +109,25 @@ impl Default for SkyFog {
             horizon: [0.5; 4],
             sh: [[0.0; 3]; SH_COEFFICIENTS],
             gradient: Gradient::default(),
+        }
+    }
+}
+
+impl SkyFog {
+    /// Two skies' fog, `share` of it the `other`'s, as the client adds its skies up by their weights before it makes the
+    /// curve's constants (`FUN_1407c4fc0`). A sky without a distance track has the defaults here already, which is what
+    /// the client gives its weight.
+    pub fn blend(&self, other: &SkyFog, share: f32) -> SkyFog {
+        let ranges = |f: &SkyFog| [f.start, f.end, f.cloud_fog, f.sky_fog];
+        let [start, end, cloud_fog, sky_fog] = lerp(ranges(self), ranges(other), share);
+        SkyFog {
+            start,
+            end,
+            cloud_fog,
+            sky_fog,
+            horizon: lerp(self.horizon, other.horizon, share),
+            sh: std::array::from_fn(|i| lerp(self.sh[i], other.sh[i], share)),
+            gradient: self.gradient.blend(&other.gradient, share),
         }
     }
 }
@@ -163,6 +196,17 @@ pub fn fog_band(y: f32) -> (usize, usize, f32) {
 mod tests {
     use super::super::{FloatTrack, Sky, MAGIC, VERSION};
     use super::*;
+
+    #[test]
+    fn one_skys_fog_goes_over_to_anothers() {
+        let day = SkyFog { start: 100.0, end: 500.0, sky_fog: 1.0, sh: [[2.0; 3]; SH_COEFFICIENTS], ..SkyFog::default() };
+        let mut dead = SkyFog::default();
+        dead.gradient.bands[3] = [1.0; 4];
+        assert_eq!((day.blend(&dead, 0.0), day.blend(&dead, 1.0)), (day, dead));
+        let half = day.blend(&dead, 0.5);
+        assert_eq!((half.start, half.end, half.sky_fog, half.sh[0]), (75.0, 600.0, 0.5, [1.0; 3]));
+        assert_eq!((half.gradient.bands[3], half.gradient.up), ([0.5; 4], [0.0, 1.0, 0.0]));
+    }
 
     /// A sky with one record of `value` at each of `keys` in the track at `at`.
     fn sky_with(at: usize, keys: &[u32], values: &[f32]) -> Sky {

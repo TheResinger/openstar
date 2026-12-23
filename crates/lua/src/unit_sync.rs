@@ -238,6 +238,7 @@ impl Units {
             AnyMessage::MatchEntered(m) => self.match_entered(m),
             AnyMessage::MatchExited(_) => self.match_exited(),
             AnyMessage::MatchFinished(_) => self.match_finished(),
+            AnyMessage::PvpDeathmatchPoolUpdate(m) => self.deathmatch_pool_update(m),
             AnyMessage::MatchLeft(_) => self.match_left(),
             AnyMessage::QueueState(m) => self.queue_state(m),
             AnyMessage::CharacterFlagsUpdate(m) => self.character_flags_update(m),

@@ -425,13 +425,12 @@ pub struct WorldSession {
     pub def: WorldDef,
     /// The world's map files as the minimap names them ([`WorldDef::map_stem`]).
     pub map_stem: Arc<str>,
-    fs: Arc<FileSystem>,
     streamer: Streamer,
     /// Tiles read but not yet in the scene: one goes in per frame once loading is over, each costing several
     /// milliseconds of uploads.
     tiles: VecDeque<world::LoadedTile>,
-    /// The sky being read and decoded on its own thread, by `WorldSky` id, until the scene takes it.
-    sky_job: Option<(u32, std::thread::JoinHandle<world::PreparedSky>)>,
+    /// The skies, and what is read of them.
+    skies: crate::world_sky::WorldSkies,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
     /// The props' collision meshes placed around the player.
@@ -544,6 +543,8 @@ pub struct WorldSession {
     missiles: crate::spell_missile::SpellMissiles,
     /// The skies' snow, rain, dust and the like around the camera.
     weather: crate::weather::Weather,
+    /// The full screen effects: low health, crowd control.
+    screen_fx: crate::screen_fx::ScreenFx,
     /// The telegraphs those spells draw on the ground.
     pub telegraphs: GroundTelegraphs,
     /// The units' sounds, and this frame's for the sound system.
@@ -570,6 +571,8 @@ pub struct WorldSession {
     /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
     loot: GroundLoot,
     offline_loot: Vec<openstar_protocol::wire::LootItem>,
+    /// `OPENSTAR_WORLD_HEALTH`: the part of the player's health to leave them, percent, until it is done.
+    offline_health: Option<u32>,
 }
 
 /// `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects and its own mesh over and over at the
@@ -760,9 +763,8 @@ impl WorldSession {
             view_distance,
             far_fog_distance: world::FAR_RADIUS,
             map_stem: def.map_stem().into(),
+            skies: crate::world_sky::WorldSkies::new(fs.clone(), def.id),
             def,
-            fs,
-            sky_job: None,
             tiles: VecDeque::new(),
             streamer,
             areas: HashMap::new(),
@@ -851,6 +853,7 @@ impl WorldSession {
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             weather: crate::weather::Weather::new(fs_for_tables.clone()),
+            screen_fx: crate::screen_fx::ScreenFx::new(fs_for_tables.clone()),
             telegraphs: GroundTelegraphs::new(
                 fs_for_tables.clone(),
                 TelegraphSettings::read(&openstar_lua::new_console_variables()),
@@ -866,6 +869,7 @@ impl WorldSession {
             creature: world_creature().filter(|_| offline),
             loot: GroundLoot::default(),
             offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
+            offline_health: if offline { crate::screen_fx::env_number("OPENSTAR_WORLD_HEALTH") } else { None },
             entities: Entities::new(fs_for_tables),
         }
     }
@@ -1091,6 +1095,7 @@ impl WorldSession {
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.weather.clear();
+                self.screen_fx.clear();
                 self.telegraphs.clear();
                 self.sounds.clear();
             }
@@ -1241,6 +1246,7 @@ impl WorldSession {
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx, units);
         self.drop_offline_loot(units);
+        self.set_offline_health(units);
         drop(stream_span);
         self.follow_with_camera(dt);
         self.send_movement(net);
@@ -1444,11 +1450,12 @@ impl WorldSession {
                 let here = area::tile_at(self.position.x, self.position.z);
                 let skies = here.and_then(|t| Some((self.areas.get(&t)?, t)));
                 let skies = skies.map(|(a, t)| world::skies_at(a, t, self.position.x, self.position.z));
-                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies.unwrap_or_default());
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &self.skies.weather(skies.unwrap_or_default()));
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
                 scene.set_effect_meshes(meshes);
+                scene.set_screen_effects(self.screen_fx.tick(dt, units));
             }
         }
         self.hear_units(units);
@@ -1459,7 +1466,7 @@ impl WorldSession {
                 self.models.is_empty() && self.streamer.models_outstanding() == 0 && self.creature.is_none();
             let timed_out = self.loading_since.elapsed() > LOADING_TIMEOUT;
             // The first sky is shown before the loading screen goes.
-            let sky = self.sky_job.is_none();
+            let sky = !self.skies.reading();
             if self.server_ready && ground && sky && (props || timed_out) {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
@@ -1657,30 +1664,21 @@ impl WorldSession {
         let sky = area::tile_at(self.position.x, self.position.z).and_then(|t| {
             world::sky_at(self.areas.get(&t)?, t, self.position.x, self.position.z)
         });
-        // Read on a thread of its own, then shown; the old sky stays until then.
-        let shown = gfx.scene_mut().and_then(|s| s.world_sky());
-        if let Some(sky) = sky.filter(|&s| shown != Some(s) && self.sky_job.as_ref().is_none_or(|(id, _)| *id != s)) {
-            let fs = self.fs.clone();
-            let job = std::thread::Builder::new().name("world-sky".into()).spawn(move || world::PreparedSky::load(fs, sky));
-            match job {
-                // A job for another sky still running is left to finish on its own.
-                Ok(job) => self.sky_job = Some((sky, job)),
-                Err(e) => log::warn!("world: sky thread: {e}"),
-            }
+        if let Some(scene) = gfx.scene_mut() {
+            self.skies.tick(self.frame_dt, scene, sky, units);
         }
-        if self.sky_job.as_ref().is_some_and(|(_, job)| job.is_finished()) {
-            let (id, job) = self.sky_job.take().unwrap();
-            match job.join() {
-                Ok(prepared) => {
-                    if let Some(scene) = gfx.scene_mut() {
-                        let _s = crate::frame_profile::span("stream: sky");
-                        log::debug!("world: sky {id} at {:?}", self.position);
-                        scene.world_set_sky(&prepared);
-                    }
-                }
-                Err(_) => log::warn!("world: reading sky {id} panicked"),
-            }
-        }
+    }
+
+    /// Give the player `OPENSTAR_WORLD_HEALTH`'s part of their health once the world is in, 0 being dead (which needs
+    /// `OPENSTAR_WORLD_UNIT`).
+    fn set_offline_health(&mut self, units: Option<&Units>) {
+        use openstar_lua::openstar_rules::unit::prop;
+        let Some(units) = units.filter(|_| !self.loading) else { return };
+        let Some(percent) = self.offline_health.take() else { return };
+        units.update(OFFLINE_PLAYER, |u| {
+            u.props.set(prop::BASE_HEALTH, 100.0);
+            (u.health, u.dead) = (percent.min(100), percent == 0);
+        });
     }
 
     /// Stand `OPENSTAR_WORLD_CREATURE`'s creature before the player, once the displays and the ground there are read,

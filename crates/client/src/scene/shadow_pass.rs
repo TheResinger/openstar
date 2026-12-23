@@ -186,8 +186,7 @@ impl Scene {
         let map = create_map(&self.device, &self.allocator, settings.map_size)?;
         destroy_image(&self.device, &self.allocator, Some(std::mem::replace(&mut self.shadow_pass.map, map)));
         self.shadow_pass.map_size = settings.map_size;
-        let sets = [Some(self.lighting.lock().unwrap().set), self.world.as_ref().map(|w| w.lighting_set()), self.previews.lighting_set()];
-        for set in sets.into_iter().flatten() {
+        for set in self.lighting_sets() {
             self.shadow_pass.write_set(&self.device, set);
         }
         log::info!(target: "cvars", "shadow map of {} texels", settings.map_size);

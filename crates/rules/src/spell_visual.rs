@@ -1181,7 +1181,7 @@ pub(crate) mod tests {
         property_flags: 0, beneficial: false, icon_text_ids: [0; 3], ability_point_cost: 0, training_cost: 0,
         las_tier_text_id: 0, description_text_id: 0, caster_prerequisite: 0, las_tier_point_text_id: 0,
         tooltip_cast_time_ms: 0, cast_info_text_id: 0, cost_info_text_id: 0, min_range: 0.0, max_range: 0.0,
-        innate_costs: [(0, 0); 2], innate_requirements: [(0, 0, 0); 2], target_type: 0, positional_aoe: 0,
+        caster_conditions_id: 0, innate_costs: [(0, 0); 2], innate_requirements: [(0, 0, 0); 2], target_type: 0, positional_aoe: 0,
         charges: [0; 3], spell_type: 0, global_cooldown: 0, global_cooldown_id: 0,
     };
 

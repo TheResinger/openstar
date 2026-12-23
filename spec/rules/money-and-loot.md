@@ -151,7 +151,7 @@ Type `15` (`GroupCurrency`) means one of the last three: `IsExchangeType` = item
 
 `FUN_140506750` measures one amount: its denominations (§1.3) largest first, each taking 2, its count's text width and the 16-pixel coin (`DAT_140c46108`). With the window's skip-zero flag (the forms' `SkipZeroes`) a denomination with none is left out, but the smallest is kept when nothing else was, so a zero amount of credits shows `0` and the copper coin. `GetDisplayWidth` (`FUN_140508000`) adds the second amount when it has one, and a spacer after each.
 
-The paint function is not read. From captures of the real client (bag bar counters and the Holo-Wardrobe's price buttons, a level 3 character with nothing, 2026-12-21):
+The paint function (`FUN_140506b20`, the window's vtable `+0xe8`, where an ordinary window's `FUN_1400ceb90` draws its text) draws the amounts through `FUN_140506750` and nothing of the window's text: the `CRB_Free` the Death window's two CashWindows carry as `TextId` never shows. Where `FUN_140506750` puts the parts is not read. From captures of the real client (bag bar counters and the Holo-Wardrobe's price buttons, a level 3 character with nothing, 2026-12-21):
 
 - A zero amount is drawn in a `SkipZeroes` window: the count, then the coin.
 - With `DT_RIGHT` the coin ends 2 pixels short of the window's right edge; with `DT_CENTER` the parts are centred together.

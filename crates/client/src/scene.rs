@@ -44,6 +44,7 @@ mod particle_pass;
 mod poses;
 mod preview;
 mod ribbon_pass;
+mod screen_pass;
 mod shadow_pass;
 mod sheath;
 mod telegraphs;
@@ -53,6 +54,7 @@ pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use preview::PreviewView;
 pub use ribbon_pass::{FxDraw, RibbonDraw};
+pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
@@ -1268,6 +1270,8 @@ pub struct Scene {
     outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
     outline_pass: Option<outline::OutlinePass>,
     particle_draws: Vec<FxDraw>,
+    /// The full screen effects over the world (`scene/screen_pass.rs`).
+    screen_pass: Option<screen_pass::ScreenPass>,
     /// The UI's costume windows (`scene/preview.rs`).
     previews: preview::PreviewPass,
     /// The shown character's skinning matrices last posed, for its attachment points.
@@ -1875,6 +1879,7 @@ impl Scene {
             outline: None,
             outline_pass: None,
             particle_draws: Vec::new(),
+            screen_pass: None,
             previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
         })
@@ -1884,7 +1889,10 @@ impl Scene {
     /// The current backdrop's sky post-processing (bloom and colour grade).
     pub fn post_process(&self) -> PostProcess {
         if let Some(w) = &self.world {
-            return w.post_process();
+            let post = w.post_process();
+            // Low health and death take the world's colour (`0x140360c2c`).
+            let saturation = post.saturation * self.screen_pass.as_ref().map_or(1.0, |p| p.saturation);
+            return PostProcess { saturation, ..post };
         }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
@@ -1896,6 +1904,17 @@ impl Scene {
         self.sampler_settings != settings
     }
 
+    /// Every set 3 there is, to rewrite what they share: the textures' samplers and the shadow map.
+    fn lighting_sets(&self) -> Vec<vk::DescriptorSet> {
+        let own = self.lighting.lock().unwrap().set;
+        let others = [
+            self.world.as_ref().map(|w| w.lighting_set()),
+            self.previews.lighting_set(),
+            self.screen_pass.as_ref().and_then(|p| p.lighting_set()),
+        ];
+        std::iter::once(own).chain(others.into_iter().flatten()).collect()
+    }
+
     /// Read every texture through samplers made for `settings`. The GPU must
     /// be idle (`GfxContext::scene_idle`): set 3 is rewritten in place.
     pub fn set_sampler(&mut self, settings: SamplerSettings) -> Result<()> {
@@ -1903,11 +1922,7 @@ impl Scene {
             return Ok(());
         }
         let samplers = create_texture_samplers(&self.device, settings, self.max_anisotropy)?;
-        write_texture_samplers(&self.device, self.lighting.lock().unwrap().set, samplers);
-        if let Some(world) = &self.world {
-            write_texture_samplers(&self.device, world.lighting_set(), samplers);
-        }
-        if let Some(set) = self.previews.lighting_set() {
+        for set in self.lighting_sets() {
             write_texture_samplers(&self.device, set, samplers);
         }
         for old in std::mem::replace(&mut self.texture_samplers, samplers) {
@@ -2742,6 +2757,37 @@ fn uv_blocks(rows: &[[f32; 4]; 8]) -> [Mat4; 2] {
     [0, 4].map(|at| Mat4::from_cols_array_2d(&[rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]))
 }
 
+/// How item `item` is drawn with its model's render `states` and `skins`: their blocks are added to set 3's `worlds`,
+/// which has room for `capacity`. Blocks past it are left out (0: no added colour, no rim, no skin, and the texture
+/// stands still); otherwise a block is named by one more than its first matrix's index.
+fn item_draw(
+    item: usize,
+    states: &[Option<crate::particles::EffectSubmesh>],
+    skins: &[crate::particles::SkinValue],
+    worlds: &mut Vec<Mat4>,
+    capacity: usize,
+) -> ItemDraw {
+    let mut push = |blocks: &[Mat4]| {
+        if worlds.len() + blocks.len() > capacity {
+            return 0;
+        }
+        let first = worlds.len() as u32 + 1;
+        worlds.extend(blocks);
+        first
+    };
+    let draws = states.iter().map(|s| {
+        let s = s.as_ref()?;
+        let block = effect_state_block(s);
+        let state = match s.uv.as_ref().map(uv_blocks) {
+            Some([a, b]) => push(&[block, a, b]),
+            None => push(&[block]),
+        };
+        Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && fades(s) })
+    });
+    let submeshes = draws.collect();
+    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
+}
+
 /// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the
 /// client's `cb3` (`FUN_140328ba4`), with the ramp's row as it stands and the kind in the spare room.
 fn skin_block(s: &crate::particles::SkinValue) -> Mat4 {
@@ -2842,6 +2888,7 @@ impl Drop for Scene {
             self.telegraph_pass = None;
             self.particle_pass = None;
             self.outline_pass = None;
+            self.screen_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }

@@ -209,7 +209,7 @@ impl Playing {
 
 /// Where a started effect is in its sequences.
 #[derive(Debug, Clone, PartialEq)]
-struct Life {
+pub(crate) struct Life {
     /// The sequence it repeats.
     sequence: u16,
     /// Whether it plays a birth and a death.
@@ -226,16 +226,35 @@ struct Life {
 impl Life {
     fn new(play: &ModelPlay, m: &dyn Windows) -> Life {
         let sequence = if play.sequence != 0 { play.sequence } else { SEQ_STAND };
-        let birth = play.birth && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
+        Life::of(sequence, play.birth, play.duration_ms, m)
+    }
+
+    /// One that plays the model's stand until it is ended, between its birth and its death if it has both.
+    pub(crate) fn held(m: &dyn Windows) -> Life {
+        Life::of(SEQ_STAND, true, None, m)
+    }
+
+    fn of(sequence: u16, birth: bool, duration_ms: Option<u32>, m: &dyn Windows) -> Life {
+        let birth = birth && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
         let birth_ms = if birth { m.window(SEQ_BIRTH).map_or(0, |(a, b)| b - a) } else { 0 };
         // The timer is set for the time past the birth; an effect with none past it keeps nothing.
-        let (keep, timer_ms) = match play.duration_ms {
+        let (keep, timer_ms) = match duration_ms {
             None => (true, None),
             Some(d) if i64::from(d) - i64::from(birth_ms) >= 1 => (true, Some(d as f32)),
             Some(_) => (false, None),
         };
         let (phase, first) = if birth { (Phase::Birth, SEQ_BIRTH) } else { (Phase::Main, sequence) };
         Life { sequence, birth, phase, playing: vec![Playing::new(first, m)], keep, timer_ms }
+    }
+
+    /// Whether ending it plays a death.
+    pub(crate) fn has_death(&self) -> bool {
+        self.birth
+    }
+
+    /// Whether it has been ended.
+    pub(crate) fn dying(&self) -> bool {
+        !self.keep
     }
 
     fn top(&mut self) -> &mut Playing {
@@ -268,7 +287,7 @@ impl Life {
     }
 
     /// The playing sequences' times and weights for the model's tracks, the oldest first.
-    fn layers(&self) -> Vec<Layer> {
+    pub(crate) fn layers(&self) -> Vec<Layer> {
         self.playing.iter().map(|p| (p.time(), p.weight())).collect()
     }
 
@@ -288,7 +307,7 @@ impl Life {
 
     /// The effect is ended (its timer, `LAB_14071ca00`, or its cast, `FUN_14071c2e0`): on to its death if it has
     /// one. `false`: it is gone.
-    fn end(&mut self, m: &dyn Windows) -> bool {
+    pub(crate) fn end(&mut self, m: &dyn Windows) -> bool {
         self.keep = false;
         self.timer_ms = None;
         if !self.birth {
@@ -301,7 +320,7 @@ impl Life {
     }
 
     /// Advance by `dt_ms`; the model time to sample, or `None` when the effect is gone.
-    fn advance(&mut self, dt_ms: f32, m: &dyn Windows) -> Option<u32> {
+    pub(crate) fn advance(&mut self, dt_ms: f32, m: &dyn Windows) -> Option<u32> {
         if let Some(t) = &mut self.timer_ms {
             *t -= dt_ms;
             if *t <= 0.0 && !self.end(m) {
