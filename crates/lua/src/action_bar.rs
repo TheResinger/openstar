@@ -39,7 +39,8 @@
 //! **PROVISIONAL**:
 //! - The world's other slot source (`world + 0x1498` zero: the `+0x10e8` shortcuts, slots 0..=11) is not modelled;
 //!   every slot comes from the action set.
-//! - The cast check looks at the timers, the costs and the caster's prerequisite only ([`Units::cast_check`]). What
+//! - The cast check looks at the timers, whether the caster is dead, the costs and the caster's prerequisite only
+//!   ([`Units::cast_check`]). What
 //!   it does not look at goes to the server, which answers with 0x07FC.
 //! - With hold-to-continue off, the press's timer (`DAT_140c65904`) is taken as immediate.
 //! - The press-hold and charge-release path (cast methods 2 and 7 with hold-to-continue off or a tagged spell:
@@ -93,6 +94,9 @@ const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
 const PREREQ_CASTER_CAST: u16 = 151;
 /// The unit kind of a vehicle whose cast counts as its rider's (`FUN_14039df50`).
 const KIND_VEHICLE: u32 = 3;
+
+/// The unit kind of a ghost, which casts as the dead do (`0x1403afd20`).
+const KIND_GHOST: u32 = 23;
 
 /// A shortcut a key activates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -281,15 +285,18 @@ impl Units {
     /// queue of `queue_max_ms`. The press asks it before it sends, and the shortcut's refresh (`FUN_1405c8ec0`) for
     /// the button's display.
     ///
-    /// **PROVISIONAL**: built are the timers (`spec/rules/ability-queue.md`), the costs and the caster's prerequisite
-    /// (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat). One that needs a condition not built
-    /// counts as met. Range, target, crowd control, charges and the caster's state are not looked at.
+    /// **PROVISIONAL**: built are the timers (`spec/rules/ability-queue.md`), whether the caster is dead
+    /// (`Spell4Conditions`, [`openstar_rules::SpellCasts::dead_caster_failure`]), the costs and the caster's
+    /// prerequisite (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat). One that needs a condition
+    /// not built counts as met. Range, target, crowd control, charges and the caster's other states are not looked at.
     pub(crate) fn cast_check(&self, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
         let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
             return CastCheck::default();
         };
         let timers = self.cast_timers(spell4_id).check(queue_max_ms);
-        let mut failures: Vec<u16> = [timers.cast, timers.cooldown].into_iter().flatten().collect();
+        let dead = self.get(player).is_some_and(|u| u.dead || u.kind == KIND_GHOST);
+        let dead = self.spells.dead_caster_failure(spell, dead);
+        let mut failures: Vec<u16> = [timers.cast, dead, timers.cooldown].into_iter().flatten().collect();
         failures.extend(self.unpaid_cost(spell4_id));
         let prerequisite = spell.caster_prerequisite;
         if prerequisite != 0 && self.check_prerequisite(player, prerequisite) == Some(false) {

@@ -79,7 +79,8 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         (STRIKE, spell(STRIKE_BASE, 5)),
         // Costs one of class resource 1 (`Vital.tbl` 6), as Mind Burst does.
         (SHIELD, SpellCast { innate_costs: [(6, 1), (0, 0)], ..spell(SHIELD_BASE, 5) }),
-        (GADGET, spell(GADGET_BASE, 6)),
+        // Not for a dead caster, as `Spell4Conditions` 3 has it.
+        (GADGET, SpellCast { caster_conditions_id: 3, ..spell(GADGET_BASE, 6) }),
         (UNKNOWN, spell(UNKNOWN_BASE, 5)),
         // Asks for combat, as an Esper's Spectral Form does (`prerequisiteIdCasterCast` 903).
         (INNATE[0], SpellCast { caster_prerequisite: IN_COMBAT, ..spell(INNATE_BASE[0], 5) }),
@@ -100,6 +101,7 @@ fn runtime() -> (LuaRuntime, Rc<RefCell<WindowTree>>, Rc<Units>) {
         spells.add_tier(base, 1, id);
         spells.set_icon(base, icon);
     }
+    spells.add_conditions(3, 1, 0);
     let innate = ClassInnate::from_row([INNATE[0], INNATE[1], 0], [PASSIVE[0], PASSIVE[1], 0], [0; 3]);
     let mut bindings = KeyBindings::from_input_map(INPUT_MAP, KeyTexts::from_lookup(|id| format!("<{id}>"))).unwrap();
     bindings.list = [(49, "LimitedActionSet1"), (50, "LimitedActionSet2"), (57, "CastGadgetAbility"), (62, "ActionBar1_Slot2"),
@@ -294,6 +296,20 @@ fn a_button_whose_cost_the_player_lacks_is_unusable() {
     units.update(PLAYER, |u| u.resources[1] = 1.0);
     rt.update(0.0);
     assert!(!hotkeys(&tree)["Wrapped"].1);
+}
+
+#[test]
+fn a_dead_player_cannot_use_a_button_whose_spell_is_for_the_living() {
+    let (rt, tree, units) = runtime();
+    let red = |dead| {
+        units.update(PLAYER, |u| u.dead = dead);
+        rt.update(0.0);
+        let got = hotkeys(&tree);
+        (got["Gadget"].1, got["Big"].1)
+    };
+    // A spell with no such condition stays as it was.
+    assert_eq!(red(true), (true, false));
+    assert_eq!(red(false), (false, false));
 }
 
 #[test]
