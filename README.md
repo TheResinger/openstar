@@ -123,8 +123,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   builds, mounting, sitting, dodging and dashing are not built
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
 - **In-game UI.** Much of the state behind the addons only fills in as the
-  server sends it, and some natives are partial. The minimap has no map yet,
-  the store lists no offers, chat bubbles are not drawn, and some events the
+  server sends it, and some natives are partial. The minimap shows no interiors
+  and no units, the store lists no offers, chat bubbles are not drawn, and some events the
   addons wait for are never fired.
 - **Character create, delete and rename**, and realm selection.
 - **Most gameplay requests.** 181 of the 386 client→server messages are

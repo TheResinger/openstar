@@ -3,8 +3,12 @@
 //! find them. Each frame [`Marks::drawn`] gives what `openstar_ui::zone_map` draws of them.
 //!
 //! The client keeps one store per map zone in the window (`+0x560`); here each object and region names its zone.
+//!
+//! A `MiniMapWindow` has the same objects in one store of its own (`+0x400`), with natives of the same names
+//! ([`crate::mini_map`]).
 
 use mlua::{Lua, Table, UserDataMethods, Value, Variadic};
+use openstar_ui::mini_map::{held_in_rect, EDGE_MARGIN};
 use openstar_ui::zone_map::{HexColors, MapMark, OVERLAY_DEFAULT};
 use openstar_ui::{Color, WindowId};
 
@@ -31,8 +35,6 @@ const LARGE: u32 = 0x10;
 const ABOVE_OVERLAY: u32 = 0x20;
 /// Half the sides of the fixed sizes, the largest first (`DAT_140b4f258`).
 const HALF_SIDES: [(u32, f32); 3] = [(LARGE, 16.0), (0x8, 12.0), (0x4, 8.0)];
-/// How far inside the map's edge an object off the map is held (`FUN_1407711c0`).
-const EDGE_MARGIN: f32 = 20.0;
 
 /// An overlay type (`+0x628`, 0x60 bytes): the colours of its regions' hexes and the sprites of their markers, plain
 /// and highlighted.
@@ -57,6 +59,10 @@ struct MapObject {
     zone: u32,
     place: Place,
     name: String,
+    /// What is written over it (`+0x20`), which only the minimap's quest indicators have.
+    text: String,
+    /// `strIconAbove` and `strIconBelow` (`+0xb8`, `+0xe8`).
+    levels: Option<[String; 2]>,
     /// `strIcon` / `strIconEdge` and `crObject` / `crEdge`.
     sprite: String,
     edge_sprite: String,
@@ -66,6 +72,14 @@ struct MapObject {
     flags: u32,
     hidden: bool,
     data: Stored,
+}
+
+/// How a map puts its objects on itself.
+pub(crate) struct MapPlan<'a> {
+    /// Where a world x and z goes, and the way to it when it is past the map's edge.
+    pub(crate) place: &'a dyn Fn(f32, f32) -> ((f32, f32), Option<f32>),
+    /// The player's height, and how far above or below it an object shows as such.
+    pub(crate) level: Option<(f32, f32)>,
 }
 
 struct Region {
@@ -135,47 +149,72 @@ impl Marks {
     /// the overlay last.
     pub(crate) fn drawn(&self, area: &Area, unit_at: impl Fn(u32) -> Option<[f32; 3]>, shows: impl Fn(u32) -> bool) -> Vec<MapMark> {
         let mut out = Vec::new();
+        let place = |x: f32, z: f32| area.place(x, z);
+        let plan = MapPlan { place: &place, level: None };
         for r in self.regions.iter().filter(|r| r.visible && shows(r.zone)) {
             let (at, _) = area.place(r.indicator[0], r.indicator[2]);
             let kind = &self.types[r.kind.clamp(0, self.types.len() as i32 - 1) as usize];
             let sprite = if r.lit { kind.lit.clone() } else { kind.sprite.clone() };
             out.push(MapMark { at, sprite, half: Some(HALF_SIDES[0].1), text: r.text.clone(), ..MapMark::default() });
         }
-        for above in [0, ABOVE_OVERLAY] {
-            let mut taken = Vec::new();
-            for o in self.objects.iter().filter(|o| !o.hidden && o.flags & ABOVE_OVERLAY == above && shows(o.zone)) {
-                let at = match o.place {
-                    Place::At(p) => Some(p),
-                    Place::Unit(unit) if taken.contains(&(o.zone, unit)) => None,
-                    Place::Unit(unit) => {
-                        taken.push((o.zone, unit));
-                        unit_at(unit)
-                    }
-                };
-                out.extend(at.and_then(|[x, _, z]| object_mark(o, area, x, z)));
-            }
+        for above in [false, true] {
+            out.extend(self.objects_drawn(above, &plan, &unit_at, &shows));
         }
         out
     }
+
+    /// The objects above the overlay or those under it (`FUN_140773320`), of each unit the first one that is not hidden.
+    pub(crate) fn objects_drawn(
+        &self,
+        above: bool,
+        plan: &MapPlan,
+        unit_at: impl Fn(u32) -> Option<[f32; 3]>,
+        shows: impl Fn(u32) -> bool,
+    ) -> Vec<MapMark> {
+        let mut out = Vec::new();
+        let mut taken = Vec::new();
+        for o in self.objects.iter().filter(|o| !o.hidden && (o.flags & ABOVE_OVERLAY != 0) == above && shows(o.zone)) {
+            let at = match o.place {
+                Place::At(p) => Some(p),
+                Place::Unit(unit) if taken.contains(&(o.zone, unit)) => None,
+                Place::Unit(unit) => {
+                    taken.push((o.zone, unit));
+                    unit_at(unit)
+                }
+            };
+            out.extend(at.and_then(|at| object_mark(o, plan, at)));
+        }
+        out
+    }
+
+    /// Takes off the objects of units that are not there any more.
+    pub(crate) fn drop_lost_units(&mut self, there: impl Fn(u32) -> bool) {
+        self.objects.retain(|o| !matches!(o.place, Place::Unit(unit) if !there(unit)));
+    }
 }
 
-/// How `o` shows at the world place (`x`, `z`), if it does.
-fn object_mark(o: &MapObject, area: &Area, x: f32, z: f32) -> Option<MapMark> {
-    let (at, turn) = area.place(x, z);
+/// How `o` shows at the world place `at`, if it does.
+fn object_mark(o: &MapObject, plan: &MapPlan, [x, y, z]: [f32; 3]) -> Option<MapMark> {
+    let (at, turn) = (plan.place)(x, z);
     if turn.is_some() {
         let mark = MapMark { at, sprite: o.edge_sprite.clone(), color: o.edge_color, turn, ..MapMark::default() };
         return (o.flags & NEVER_ON_EDGE == 0).then_some(mark);
     }
     let half = HALF_SIDES.iter().find(|(bit, _)| o.flags & bit != 0).map(|(_, half)| *half);
-    let mark = MapMark { at, sprite: o.sprite.clone(), color: o.color, half, ..MapMark::default() };
+    // FUN_140770e90.
+    let sprite = match (&o.levels, plan.level) {
+        (Some([above, _]), Some((player, by))) if y > player + by => above,
+        (Some([_, below]), Some((player, by))) if y < player - by => below,
+        _ => &o.sprite,
+    };
+    let mark = MapMark { at, sprite: sprite.clone(), color: o.color, half, turn: None, text: o.text.clone() };
     (o.flags & ONLY_ON_EDGE == 0).then_some(mark)
 }
 
 impl Area {
     /// `FUN_1407711c0`: where a world place goes, and for one past the map's edge the way to it, clockwise from north.
-    /// It is then held 20 pixels inside the edge, on the line from the middle. **PROVISIONAL**: the pseudocode limits
-    /// the x by half the map's height, not its width; and the angle's arguments are lost, so the way is taken from
-    /// the sprite, an arrow that points up from its hotspot.
+    /// It is then held 20 pixels inside the edge, on the line from the middle ([`held_in_rect`]). **PROVISIONAL**: the
+    /// angle's arguments are lost, so the way is taken from the sprite, an arrow that points up from its hotspot.
     fn place(&self, x: f32, z: f32) -> ((f32, f32), Option<f32>) {
         let [l, t, r, b] = self.rect;
         let middle = (((l + r) >> 1) as f32, ((t + b) >> 1) as f32);
@@ -184,14 +223,10 @@ impl Area {
         }
         let (x, z) = ((x - self.centre.0) / self.scale, (z - self.centre.1) / self.scale);
         let (w, h) = ((r - l) as f32 * 0.5 - EDGE_MARGIN, (b - t) as f32 * 0.5 - EDGE_MARGIN);
-        let held = |s: f32| ((middle.0 + x * s, middle.1 + z * s), Some(x.atan2(-z)));
-        if z.abs() > h && (x * h / z).abs() <= w {
-            return held(h / z.abs());
+        match held_in_rect((x, z), (w, h)) {
+            Some((hx, hz)) => ((middle.0 + hx, middle.1 + hz), Some(x.atan2(-z))),
+            None => ((middle.0 + x, middle.1 + z), None),
         }
-        if x.abs() > w && (z * h / x).abs() <= h {
-            return held(h / x.abs());
-        }
-        ((middle.0 + x, middle.1 + z), None)
     }
 }
 
@@ -239,7 +274,10 @@ fn object(lua: &Lua, kind: i32, place: Place, name: String, args: [Option<&Value
         _ => Ok(Value::Nil),
     };
     let color = |key: &str| Ok::<_, mlua::Error>(color_arg(lua, &get(key)?).unwrap_or(Color::WHITE));
+    let levels = [string_arg(Some(&get("strIconAbove")?)), string_arg(Some(&get("strIconBelow")?))];
     Ok(MapObject {
+        text: String::new(),
+        levels: levels.iter().all(|s| !s.is_empty()).then_some(levels),
         id: 0,
         kind,
         zone: 0,
@@ -280,6 +318,20 @@ fn add_object(lua: &Lua, id: WindowId, o: MapObject) -> mlua::Result<i32> {
         s.marks.objects.push(MapObject { id, ..o });
         id
     })
+}
+
+/// Adds an object with a text over it at a place, for the minimap's indicators.
+pub(crate) fn add_indicator(
+    lua: &Lua,
+    id: WindowId,
+    kind: i32,
+    at: [f32; 3],
+    name: String,
+    text: Option<&Value>,
+    args: [Option<&Value>; 4],
+) -> mlua::Result<i32> {
+    let o = object(lua, kind, Place::At(at), name, args)?;
+    add_object(lua, id, MapObject { text: string_arg(text), ..o })
 }
 
 /// `AddRegion(eType, nWorldZoneId, tHexes, userData, tIndicator, strText)` (`FUN_140533770`).
@@ -408,12 +460,15 @@ fn overlay_type(lua: &Lua, args: &[Value]) -> OverlayType {
     OverlayType { border: color(0), interior: color(1), sprite: string_arg(args.get(2)), lit: string_arg(args.get(3)) }
 }
 
-/// The natives do nothing for another window: the minimap's of the same names are not built.
+/// Whether the window is one of the two maps; the natives they share do nothing for another.
 fn is_map(lua: &Lua, w: &Wnd) -> mlua::Result<bool> {
-    window::is_zone_map(lua, w.0)
+    Ok(window::is_zone_map(lua, w.0)? || crate::mini_map::is_mini_map(lua, w.0)?)
 }
 
 pub(crate) fn add_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
+    // The minimap's natives of the names below are 0x1406c0270 to 0x1406c0d30 and 0x1406c29f0 to 0x1406c2cd0. Its overlay
+    // types are only numbers (FUN_1406c0270), its objects have no zone and its `AddUnit` (FUN_1406c02d0) no user data.
+    //
     // FUN_140531cb0: `(crBorder, crInterior, strSprite, strSpriteLit)`: one more type (`+0x580`), whose number it gives;
     // 5 when the window is not a zone map.
     m.add_method("CreateOverlayType", |lua, this, args: Variadic<Value>| {
@@ -476,7 +531,7 @@ pub(crate) fn add_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         add_object(lua, this.0, o).map(Some)
     });
     m.add_method("AddRegion", |lua, this, args: Variadic<Value>| {
-        if !is_map(lua, this)? {
+        if !window::is_zone_map(lua, this.0)? {
             return Ok(None);
         }
         add_region(lua, this.0, &args)
@@ -603,8 +658,22 @@ fn objects_at(lua: &Lua, id: WindowId, x: i32, y: i32) -> mlua::Result<Option<Ta
     if !window::is_zone_map(lua, id)? {
         return Ok(None);
     }
+    let Some((u, map)) = units(lua).zip(crate::zone_map::shown_area(lua, id)?) else { return lua.create_table().map(Some) };
+    let place = |x: f32, z: f32| map.area.place(x, z);
+    let plan = MapPlan { place: &place, level: None };
+    objects_under(lua, id, &u, &plan, |zone| map.zones.contains(&zone), (x, y)).map(Some)
+}
+
+/// The same for any map, of its objects in the zones `shows` accepts.
+pub(crate) fn objects_under(
+    lua: &Lua,
+    id: WindowId,
+    u: &Units,
+    plan: &MapPlan,
+    shows: impl Fn(u32) -> bool,
+    (x, y): (i32, i32),
+) -> mlua::Result<Table> {
     let out = lua.create_table()?;
-    let Some((u, map)) = units(lua).zip(crate::zone_map::shown_area(lua, id)?) else { return Ok(Some(out)) };
     let ui = ui(lua)?;
     let found = with_state(lua, id, |s| {
         let res = ui.res.borrow();
@@ -613,10 +682,10 @@ fn objects_at(lua: &Lua, id: WindowId, x: i32, y: i32) -> mlua::Result<Option<Ta
                 Place::At(p) => Some(p),
                 Place::Unit(unit) => u.unit_position(unit),
             };
-            let mark = at.and_then(|[x, _, z]| object_mark(o, &map.area, x, z));
+            let mark = at.and_then(|at| object_mark(o, plan, at));
             mark.and_then(|m| m.rect(&res, 0.0)).is_some_and(|r| r.contains(x as f32, y as f32))
         };
-        let shown = s.marks.objects.iter().filter(|o| !o.hidden && map.zones.contains(&o.zone));
+        let shown = s.marks.objects.iter().filter(|o| !o.hidden && shows(o.zone));
         shown.filter(under).map(|o| Ok((o.id, o.kind, o.name.clone(), o.place, o.data.get(lua)?))).collect::<mlua::Result<Vec<_>>>()
     })??;
     for (id, kind, name, place, data) in found {
@@ -630,7 +699,7 @@ fn objects_at(lua: &Lua, id: WindowId, x: i32, y: i32) -> mlua::Result<Option<Ta
         }
         out.raw_push(t)?;
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// The visible regions that hold the hex under the point, `{ eType, id, userData }` each.

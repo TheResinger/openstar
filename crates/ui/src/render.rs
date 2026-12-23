@@ -233,6 +233,9 @@ impl WindowTree {
         if let Some(m) = &w.zone_map {
             m.draw(w, self.mouse, res, opacity, self.time as f32, &client_clip, out);
         }
+        if let Some(m) = &w.mini_map {
+            m.draw(w, res, opacity, self.time as f32, &client_clip, out);
+        }
         if let Some(m) = &w.matrix {
             self.draw_matrix(id, w, m, res, opacity, t, &client_clip, out);
         }
@@ -254,8 +257,8 @@ impl WindowTree {
             self.draw_edit(id, w, e, res, scrolled, text_color, text_flags, opacity, &client_clip, out);
         } else if let Some(doc) = &w.ml {
             draw_aml(res, doc, &w.font, text_color, scrolled, opacity, &client_clip, out);
-        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() {
-            // A tab window's text is its tab's label, and FUN_14052bd40 draws none.
+        } else if !text.is_empty() && w.tabs.is_none() && w.zone_map.is_none() && w.mini_map.is_none() {
+            // A tab window's text is its tab's label, and FUN_14052bd40 and FUN_1406bd600 draw none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,

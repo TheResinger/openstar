@@ -1139,6 +1139,7 @@ mod generate {
     pub const ITEM_INSTANCE: i64 = 3;
     pub const SPELL: i64 = 4;
     pub const GAME_COMMAND: i64 = 5;
+    pub const MAP: i64 = 6;
     pub const UNIT_OR_PROP: i64 = 7;
     pub const MONEY: i64 = 10;
 }
@@ -1152,6 +1153,8 @@ mod generate {
 ///   tooltip goes. **PROVISIONAL**: the tooltips of a cell's own document and of a cut-off text are not built;
 /// - a CashWindow's two amounts, once for each (`FUN_140505e40`);
 /// - a BagWindow's item when the mouse enters its cell (`FUN_1406d31c0`); off the items its tooltips go;
+/// - a MiniMapWindow's point, `(eType, x, y)`, unless it has a tooltip. **PROVISIONAL**: the client's is not read; the
+///   stock addon wants the type and the two;
 /// - an ItemSlotWindow's item, nil without one, at every move in its client area (`FUN_1406d9120`), then the first
 ///   event of this list if it still has no tooltip.
 ///
@@ -1160,6 +1163,7 @@ mod generate {
 fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
     enum Kind {
         Plain,
+        Map,
         Button(String, i32),
         Ability(u32),
         Grid(Option<(i64, i64)>),
@@ -1181,6 +1185,8 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
             }
         } else if let Some(c) = &w.cash {
             Kind::Cash(c.slots)
+        } else if w.mini_map.is_some() {
+            Kind::Map
         } else if w.bag.is_some() {
             Kind::Bag(t.bag_cell(id).and_then(|c| c.item.as_ref()).map(|i| i.guid))
         } else {
@@ -1201,9 +1207,10 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         has = ui.tree.borrow().has_tooltip(id);
     }
     let args = match kind {
-        Kind::Plain if has => return Ok(calls),
-        Kind::Plain => {
-            vec![Value::Integer(generate::DEFAULT), Value::Integer(x as i64), Value::Integer(y as i64)]
+        Kind::Plain | Kind::Map if has => return Ok(calls),
+        Kind::Plain | Kind::Map => {
+            let of = if matches!(kind, Kind::Map) { generate::MAP } else { generate::DEFAULT };
+            vec![Value::Integer(of), Value::Integer(x as i64), Value::Integer(y as i64)]
         }
         Kind::Ability(base_id) => {
             let spell = crate::unit::units(lua).and_then(|u| ability_spell(&u, base_id));
@@ -1859,6 +1866,7 @@ impl UserData for Wnd {
         add_progress_methods(m);
         add_cash_methods(m);
         add_zone_map_methods(m);
+        crate::mini_map::add_methods(m);
         add_matrix_methods(m);
         add_ability_methods(m);
         add_tab_methods(m);

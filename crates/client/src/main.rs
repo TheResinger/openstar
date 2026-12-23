@@ -509,6 +509,11 @@ impl App {
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
                 game.units.set_player_yaw(session.yaw());
+                game.units.set_map_scene(openstar_lua::mini_map::MapScene {
+                    stem: Some(Arc::clone(&session.map_stem)),
+                    camera_yaw: session.camera().yaw(),
+                    tint: gfx.scene_mut().map_or([1.0; 3], |s| s.world_map_tint()),
+                });
                 game.tick(session.position(), session.player_zone());
                 // The unit under the cursor and the context the bindings are looked up with this frame.
                 if let Some(window) = self.window.as_ref() {

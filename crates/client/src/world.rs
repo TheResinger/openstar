@@ -73,6 +73,12 @@ pub struct WorldDef {
 pub const DEFAULT_LOADING_SCREEN: &str = r"UI\Screens\UI_CRB_WorldID51_LoadScreen.tex";
 
 impl WorldDef {
+    /// The path of the map's files without their tile and extension: `Map/Eastern/Eastern` of `Map\Eastern`.
+    pub fn map_stem(&self) -> String {
+        let (dir, stem) = area::map_dir_and_stem(&self.asset_path);
+        format!("{dir}/{stem}")
+    }
+
     /// The row for `id`, or `None` when World.tbl has no such world (the
     /// client fails the load with `0x80004005` then) or no `assetPath`.
     pub fn load(fs: &FileSystem, id: u32) -> Option<WorldDef> {
@@ -914,6 +920,18 @@ fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maps_files_are_named_for_its_folder() {
+        let def = WorldDef {
+            id: 51,
+            asset_path: r"Map\Eastern".into(),
+            screen_path: None,
+            screen_model_path: None,
+            chunk_bounds: [0; 4],
+        };
+        assert_eq!(def.map_stem(), "Map/Eastern/Eastern");
+    }
 
     /// A cell whose raw heights come from `f(vx, vz)` over the 19 × 19 grid
     /// (border included, so `vx`, `vz` run −1..=17).

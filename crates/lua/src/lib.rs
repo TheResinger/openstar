@@ -127,6 +127,7 @@ pub mod reward_rotation;
 pub mod wall_clock;
 pub mod zone;
 pub mod zone_completion;
+pub mod mini_map;
 mod zone_map;
 mod zone_map_marks;
 pub mod world_state;

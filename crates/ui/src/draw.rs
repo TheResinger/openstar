@@ -19,6 +19,9 @@ pub enum TexRef {
     Texture(Arc<str>),
     /// A zone map's picture ([`crate::zone_map`]); `src` is in its map pixels.
     ZoneMap(Arc<crate::zone_map::MapPicture>),
+    /// A tile of a minimap's terrain ([`crate::mini_map`]) by archive path, black until it is there. Unlike a
+    /// [`Texture`](Self::Texture) it is let go some time after it was last drawn.
+    MapTile(Arc<str>),
     /// The picture the client renders of a costume window's model ([`crate::costume`]), as big as the window and with
     /// premultiplied colour, cut out by `mask`'s alpha.
     Preview { id: PreviewId, mask: Option<PreviewMask> },
@@ -29,6 +32,14 @@ pub enum TexRef {
 pub struct PreviewMask {
     pub texture: Arc<str>,
     pub src: Rect,
+}
+
+/// A texture stretched over `rect`, on the screen, whose alpha what is drawn there is multiplied by
+/// ([`DrawList::set_alpha_mask`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlphaMask {
+    pub texture: Arc<str>,
+    pub rect: Rect,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,6 +132,9 @@ pub struct DrawList {
     mask: Option<Vec<(f32, f32)>>,
     /// The corners of the turned quads by their index in `quads`, in rising order ([`corners`](Self::corners)).
     turned: Vec<(usize, Vec<Corner>)>,
+    alpha_mask: Option<Arc<AlphaMask>>,
+    /// The quads with an alpha mask, as `turned` ([`alpha_mask`](Self::alpha_mask)).
+    masked: Vec<(usize, Arc<AlphaMask>)>,
 }
 
 impl DrawList {
@@ -131,6 +145,8 @@ impl DrawList {
         (self.current, self.layers) = (Depth::default(), 0);
         (self.transform, self.mask) = (None, None);
         self.turned.clear();
+        self.alpha_mask = None;
+        self.masked.clear();
     }
 
     /// Transform what follows by `t` within the transform in force. Returns that one, for
@@ -150,6 +166,17 @@ impl DrawList {
     pub fn set_mask(&mut self, polygon: Option<&[(f32, f32)]>) {
         let t = self.transform.unwrap_or(Transform::new(1.0, 0.0, (0.0, 0.0)));
         self.mask = polygon.map(|p| p.iter().map(|&p| t.apply(p)).collect());
+    }
+
+    /// Multiply what follows by the alpha of a texture, or by nothing again.
+    pub fn set_alpha_mask(&mut self, mask: Option<Arc<AlphaMask>>) {
+        self.alpha_mask = mask;
+    }
+
+    /// The alpha mask of quad `i`, if it has one.
+    pub fn alpha_mask(&self, i: usize) -> Option<&Arc<AlphaMask>> {
+        let at = self.masked.binary_search_by_key(&i, |m| m.0).ok()?;
+        Some(&self.masked[at].1)
     }
 
     /// The corners of quad `i` when it was turned or masked, a convex polygon already clipped; its `dst` is then only the box
@@ -190,13 +217,16 @@ impl DrawList {
         let added = self.quads.split_off(first);
         let mut added: Vec<_> = keys.into_iter().zip(added).enumerate().collect();
         added.sort_by_key(|(_, (k, _))| *k);
-        if self.turned.last().is_some_and(|t| t.0 >= first) {
+        let last = self.turned.last().map(|t| t.0).max(self.masked.last().map(|m| m.0));
+        if last.is_some_and(|i| i >= first) {
             let mut to = vec![0; added.len()];
             for (new, (old, _)) in added.iter().enumerate() {
                 to[*old] = first + new;
             }
             self.turned.iter_mut().filter(|t| t.0 >= first).for_each(|t| t.0 = to[t.0 - first]);
             self.turned.sort_by_key(|t| t.0);
+            self.masked.iter_mut().filter(|m| m.0 >= first).for_each(|m| m.0 = to[m.0 - first]);
+            self.masked.sort_by_key(|m| m.0);
         }
         self.quads.extend(added.into_iter().map(|(_, (_, q))| q));
     }
@@ -231,6 +261,13 @@ impl DrawList {
             q.src = Rect::new(fx(c.left), fy(c.top), fx(c.right), fy(c.bottom));
             q.dst = c;
         }
+        self.push(q);
+    }
+
+    fn push(&mut self, q: Quad) {
+        if let Some(m) = &self.alpha_mask {
+            self.masked.push((self.quads.len(), m.clone()));
+        }
         self.quads.push(q);
         self.keys.push(self.current);
     }
@@ -257,8 +294,7 @@ impl DrawList {
             Rect::new(b.left.min(c.pos.0), b.top.min(c.pos.1), b.right.max(c.pos.0), b.bottom.max(c.pos.1))
         });
         self.turned.push((self.quads.len(), corners));
-        self.quads.push(q);
-        self.keys.push(self.current);
+        self.push(q);
     }
 
     /// A solid rectangle.
@@ -391,6 +427,29 @@ mod tests {
             assert!(corners.iter().all(|c| c.texel.1 >= c.texel.0 - 1e-3), "{corners:?}");
             assert!(corners.iter().any(|c| c.pos == (30.0, 20.0) && c.texel == (10.0, 10.0)), "{corners:?}");
         }
+    }
+
+    #[test]
+    fn an_alpha_mask_stays_with_its_quads_through_the_sort() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mask = Arc::new(AlphaMask { texture: "m.tex".into(), rect: screen });
+        list.raise(1);
+        list.set_alpha_mask(Some(mask.clone()));
+        list.push_clipped(quad(Rect::new(1.0, 0.0, 2.0, 1.0)), &screen);
+        list.push_transform(Transform::about((50.0, 50.0), 1.0));
+        list.push_clipped(quad(Rect::new(40.0, 40.0, 60.0, 60.0)), &screen);
+        list.set_transform(None);
+        list.set_alpha_mask(None);
+        list.raise(-1);
+        list.push_clipped(quad(Rect::new(3.0, 0.0, 4.0, 1.0)), &screen);
+        list.sort();
+        let masked = |list: &DrawList| (0..3).map(|i| list.alpha_mask(i).is_some()).collect::<Vec<_>>();
+        assert_eq!(masked(&list), [false, true, true]);
+        assert_eq!(list.alpha_mask(1), Some(&mask));
+        assert!(list.corners(2).is_some() && list.corners(1).is_none());
+        list.clear();
+        assert_eq!(masked(&list), [false; 3]);
     }
 
     #[test]

@@ -329,6 +329,8 @@ fn death_chain(fallbacks: &HashMap<u16, u16>, id: u16) -> Vec<u16> {
 /// A world being played.
 pub struct WorldSession {
     pub def: WorldDef,
+    /// The world's map files as the minimap names them ([`WorldDef::map_stem`]).
+    pub map_stem: Arc<str>,
     fs: Arc<FileSystem>,
     streamer: Streamer,
     /// Tiles read but not yet in the scene: one goes in per frame once loading is over, each costing several
@@ -634,6 +636,7 @@ impl WorldSession {
         WorldSession {
             spawn_tiles: world::tiles_within(position.x, position.z, view_distance),
             view_distance,
+            map_stem: def.map_stem().into(),
             def,
             fs,
             sky_job: None,

@@ -2,19 +2,21 @@
 // draw, straight-alpha colour, multiplied by its alpha on the way out. Glyph-atlas
 // draws sample an R8 coverage texture (kind 1), a costume window's draw the texture its
 // model was rendered into, whose colour is multiplied already (kind 2, or 3 with a mask),
-// everything else an RGBA8 texture (kind 0).
+// everything else an RGBA8 texture (kind 0). What a minimap's mask cuts out samples that too, by the pixel.
 // Vertex layout must match `UiVertex` in ui_render.rs.
 
 struct Push {
     screen: vec2<f32>,
     kind: u32,
-    pad: u32,
+    // Kinds 0 and 1: 1 when the alpha of `mask`, stretched over `mask_rect` (corner and size in pixels), cuts it out.
+    masked: u32,
+    mask_rect: vec4<f32>,
 };
 var<immediate> pc: Push;
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
-// Kind 3: its alpha cuts the texture out.
+// Kind 3 and masked draws: its alpha cuts the texture out.
 @group(0) @binding(2) var mask: texture_2d<f32>;
 
 struct VsIn {
@@ -67,6 +69,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     var c = i.color * t;
     if (pc.kind == 1u) {
         c = vec4<f32>(i.color.rgb, i.color.a * t.r);
+    }
+    if (pc.masked == 1u) {
+        c.a *= textureSampleLevel(mask, samp, (i.pos.xy - pc.mask_rect.xy) / pc.mask_rect.zw, 0.0).a;
     }
     return vec4<f32>(c.rgb * c.a, c.a);
 }
