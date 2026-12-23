@@ -105,7 +105,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
 - **Nothing to drive.**
   - `ppp.cc` picks `WorldPS` #1, the grade with the sky's colour LUT (`DAT_140c400e0`), which is not applied yet.
   - `lod.fogMapSize` is the side, 32 to 128 texels, of the picture of the fog's colours the client draws each frame
-    (`spec/rules/fog.md` §2). We work the colour out at each pixel instead.
+    (`spec/rules/fog.md` §2). We work the colour out at each pixel instead, which no eye tells apart (§7 there has the
+    measured differences), so the option has no visible effect.
   - `fxaa.*` needs an FXAA pass.
   - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
   - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
