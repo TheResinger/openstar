@@ -17,6 +17,7 @@
 //! - [`highlight`]: `spec/rules/unit-highlight.md` §4: the flash on a unit that is hit and the pulse on one that can
 //!   be used.
 //! - [`item`]: `spec/rules/item-data.md` §6: an item's stats from its level, stat and budget rows and slot.
+//! - [`cc_state`]: `spec/rules/spell-effects.md` §5.4: what a unit under crowd control may not do.
 //! - [`cc_visual`]: `spec/protocol/0x087F-UnitCCStateSet.md`: the visual effects a crowd-control state shows.
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
@@ -33,6 +34,7 @@
 pub mod ability_queue;
 pub mod buff;
 pub mod cast;
+pub mod cc_state;
 pub mod cc_visual;
 pub mod combat;
 pub mod creature;
@@ -53,6 +55,7 @@ pub mod unit_sound;
 
 pub use buff::{EffectTiming, EffectTimings};
 pub use cast::{SpellCast, SpellCasts};
+pub use cc_state::{CcFlags, CcHold};
 pub use cc_visual::CcVisuals;
 pub use creature::{CreatureStats, CreatureTables};
 pub use faction::Factions;

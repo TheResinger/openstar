@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
+use openstar_lua::openstar_rules::{CcFlags, CcHold, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     AnyMessage, RegisterUnitCreature, RegisterUnitKindBody, RegisterWorldUnit, SpellCooldown, SpellCooldownsCleared,
     SpellEffectInfo, SpellGo, SpellStart, SpellTargetInfo, TargetThreatList, UnitCCStateRemove, UnitCCStateSet,
@@ -137,6 +137,36 @@ fn cc_state_needs_its_effect_in_either_order() {
     units.apply(&AnyMessage::UnitCCStateRemove(UnitCCStateRemove { unit_id: MOB, cc_state: 0, ..Default::default() }));
     assert!(!units.in_cc_state(MOB, 0));
     assert!(!units.in_cc_state(MOB, 40), "past the last state");
+}
+
+#[test]
+fn a_states_flags_hold_the_unit_until_its_last_cause_goes() {
+    let flags = CcFlags::from_flags([(0, 0x1e), (2, 0xc3)]);
+    let units = Units::new(Formulas::from_rows([])).with_cc_flags(flags);
+    units.apply(&register(MOB, 50));
+    let hold = |no_move, no_turn| CcHold { no_move, no_turn };
+    units.apply(&cc_set(MOB, 0, 70));
+    assert_eq!(units.cc_hold(MOB), hold(false, false), "waiting for its effect");
+    for (cast, instance, state) in [(10, 70, 0), (11, 71, 0), (12, 72, 2)] {
+        go_with_effect(cast, MOB, instance, 3000).iter().for_each(|m| {
+            units.apply(m);
+        });
+        if instance != 70 {
+            units.apply(&cc_set(MOB, state, instance));
+        }
+    }
+    assert_eq!(units.cc_hold(MOB), hold(true, true));
+    assert!(units.has_cc_flag(MOB, 0x04) && !units.has_cc_flag(OTHER, 0x04));
+    let remove = |cc_state, effect_instance_id| {
+        let gone = UnitCCStateRemove { unit_id: MOB, cc_state, effect_instance_id, ..Default::default() };
+        units.apply(&AnyMessage::UnitCCStateRemove(gone));
+    };
+    remove(0, 70);
+    assert_eq!(units.cc_hold(MOB), hold(true, true), "the other stun still holds it");
+    remove(0, 71);
+    assert_eq!(units.cc_hold(MOB), hold(true, false), "the root alone");
+    remove(2, 72);
+    assert_eq!(units.cc_hold(MOB), hold(false, false));
 }
 
 #[test]

@@ -64,6 +64,7 @@ use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
+use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -442,6 +443,8 @@ pub struct WorldSession {
     move_target: Vec3,
     move_input: bool,
     air_time: f32,
+    /// A move key or autorun is down, whether or not crowd control lets it move the figure.
+    move_keys: bool,
 
     unit: Option<u32>,
     control: bool,
@@ -747,6 +750,7 @@ impl WorldSession {
             move_target: Vec3::ZERO,
             move_input: false,
             air_time: 0.0,
+            move_keys: false,
             unit: None,
             control: false,
             interval: DEFAULT_INTERVAL,
@@ -1127,11 +1131,12 @@ impl WorldSession {
                 self.move_speed_sent = MoveSpeedSent::Sent(self.settings.move_speed);
             }
         }
-        // The sprint key, each frame (`FUN_140398360`): wanted while moving with SprintModifier down.
+        // The sprint key, each frame (`FUN_140398360`): wanted while a move key is down with SprintModifier, held by
+        // crowd control or not.
         if let Some(net) = net {
             let key = input.as_ref().is_some_and(|i| i.is_action_down(openstar_lua::input_dispatch::ACTION_SPRINT_MODIFIER));
             let in_combat = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.in_combat));
-            let wanted = self.control && self.move_input && key;
+            let wanted = self.control && self.move_keys && key;
             match sprint_step(self.sprinting, wanted, in_combat.unwrap_or(false), self.settings.move_speed) {
                 Some(on) => {
                     net.send(&openstar_protocol::wire::Sprint { sprinting: on });
@@ -1140,9 +1145,11 @@ impl WorldSession {
                 None => {}
             }
         }
+        // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
+        let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         let walk_span = crate::frame_profile::span("tick: walk");
         self.motion = match (self.loading, input) {
-            (false, Some(input)) => self.walk(dt, input),
+            (false, Some(input)) => self.walk(dt, input, cc),
             _ => Motion::Stand,
         };
         drop(walk_span);
@@ -1168,6 +1175,7 @@ impl WorldSession {
             if std::env::var_os("OPENSTAR_HIDE_UNITS").is_none() {
                 let _s = crate::frame_profile::span("tick: units");
                 self.entities.set_ready(|unit| fighting || ready(units, unit, scene.unit_ready(unit, player)));
+                self.entities.set_held_in_place(|unit| units.is_some_and(|u| u.cc_hold(unit).no_move));
                 self.entities.set_player_position(self.position);
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
@@ -1220,6 +1228,8 @@ impl WorldSession {
             // condition not traced) are not used: we have no sprint and do
             // not know when it stops.
             let lead_in = match (was, self.motion) {
+                // Crowd control goes to standing at once (`FUN_14046cdc0`, state 0x27).
+                _ if cc.no_move => None,
                 (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
                 (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
                 (Motion::Jump, Motion::Stand) => Some(SEQ_JUMP_LAND),
@@ -1234,7 +1244,9 @@ impl WorldSession {
             };
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand).then_some(self.stand_blend_ms).flatten();
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move)
+                .then_some(self.stand_blend_ms)
+                .flatten();
             let death = self.entities.player_death();
             if death.is_none() {
                 let class = locomotion_class(self.motion.sequence());
@@ -1563,7 +1575,10 @@ impl WorldSession {
     /// from the ground and once more in the air (`FUN_1403a25c0`).
     /// MouseTurn and MouseLook held together move forward (`FUN_1404daac0`).
     /// **PROVISIONAL**: the held-key timers of §6.6 are not modelled.
-    fn walk(&mut self, dt: f32, input: &KeyBindings) -> Motion {
+    ///
+    /// `cc` is the crowd control on the figure: it stops the move, the jump and the turn, while the keys and autorun
+    /// stay as they are and take over again when it ends. **PROVISIONAL**: that the camera still turns meanwhile.
+    fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
         if dead {
@@ -1576,14 +1591,20 @@ impl WorldSession {
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
         let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
+        self.move_keys = ahead != 0 || side != 0;
+        let (ahead, side) = cc.direction(ahead, side);
+        let moving = ahead != 0 || side != 0;
+        // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
+        self.jump &= !cc.no_move;
         let steer = Steer {
             turning: mouse_turn != 0,
             // The dead only look around (PROVISIONAL).
             looking: mouse_look != 0 || (dead && self.dragging),
             keys: if mouse_turn != 0 { 0.0 } else { (left - right) as f32 },
-            moving: ahead != 0 || side != 0,
+            moving,
         };
-        if self.camera.steer(dt, steer, &self.settings.camera) {
+        let turned = self.camera.steer(dt, steer, &self.settings.camera);
+        if cc.faces_camera(moving, turned) {
             self.yaw = self.camera.facing();
         }
         let (sy, cy) = self.camera.facing().sin_cos();
@@ -1632,6 +1653,12 @@ impl WorldSession {
         } else {
             self.velocity = air_velocity(self.velocity, target, dt);
             self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
+        }
+        // Held in place it stops dead, a jump ends and only the fall goes on (`FUN_1403a25c0`, `0x1403a5650` on).
+        if cc.no_move {
+            self.velocity = Vec3::ZERO;
+            self.slide = self.slide.map(|v| Vec3::Y * v.y);
+            (self.jumping, self.double_jumped) = (false, false);
         }
         if self.height_at(self.body.position.x, self.body.position.z).is_some() {
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
@@ -1684,13 +1711,12 @@ impl WorldSession {
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
-        let moving = ahead != 0 || side != 0;
         self.move_target = target;
         self.move_input = moving;
         // The body turns toward the move, eased, while the facing stays (`FUN_1405b5070`, unit `+0x12c8`).
         let (turn, motion) = ground_motion(ahead, side, walking, self.ready && self.can_strafe != Some(false));
         self.body_turn = ease_angle(self.body_turn, turn, dt, BODY_TURN_RATE);
-        if !self.body.grounded && (jumped || self.motion == Motion::Jump) {
+        if !self.body.grounded && !cc.no_move && (jumped || self.motion == Motion::Jump) {
             return Motion::Jump;
         }
         motion

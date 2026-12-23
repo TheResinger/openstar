@@ -8,6 +8,7 @@
 //! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
 //! [`TooltipData`].
 
+use openstar_lua::openstar_rules::CcFlags;
 use openstar_lua::openstar_rules::{
     tooltip_data::{effect_ids, TooltipData, TooltipTbls},
     CreatureStats, CreatureTables, EffectTimings, Factions, Formulas, SpellCasts, UnitProperties,
@@ -486,6 +487,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     };
     let open_tag = creature2.as_ref().map(open_tag_creatures).unwrap_or_default();
     let creatures = fs.zip(creature2.as_ref()).and_then(|(fs, c)| creature_stats(fs, c));
+    let cc_flags = fs.map(cc_flags).unwrap_or_default();
     log::info!(
         "unit store: {} spells' cast rules, {} effects, {} spell texts, {} CC states, {} cast results, {} vitals, {} open-tag \
          creatures, creature stats {}",
@@ -507,6 +509,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_spell_texts(spell_texts)
             .with_tooltip_data(tooltip_data)
             .with_cc_state_names(cc_states)
+            .with_cc_flags(cc_flags)
             .with_cast_results(cast_results)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)
@@ -4163,6 +4166,15 @@ fn cc_state_names(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> CcStateNames
         return CcStateNames::new();
     };
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
+}
+
+/// `CCStates.tbl` `flags` by `ID`.
+fn cc_flags(fs: &FileSystem) -> CcFlags {
+    let Some(t) = table(fs, CC_STATES) else { return CcFlags::default() };
+    CcFlags::from_tbl(&t).unwrap_or_else(|e| {
+        log::warn!("{CC_STATES}: {e}");
+        CcFlags::default()
+    })
 }
 
 /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text (`Unit.GetVitalTable`, `FUN_140660680`).

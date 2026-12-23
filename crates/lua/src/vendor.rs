@@ -65,10 +65,6 @@ const COST_ITEM: u8 = 1;
 const COST_CURRENCY: u8 = 2;
 const COST_ACCOUNT_CURRENCY: u8 = 3;
 
-/// The crowd-control states whose `CCStates.flags` have 0x04, which stop the player dealing with a vendor
-/// (`spec/rules/spell-effects.md` §5.2).
-const CC_NO_VENDING: [u8; 12] = [0, 1, 6, 7, 8, 9, 12, 16, 17, 18, 19, 26];
-
 /// `GameLib.CodeEnumGenericError`s `FUN_1403d3a60` refuses a sale with.
 const ERROR_PLAYER_DEAD: i64 = 2;
 const ERROR_TOO_FAR: i64 = 0x11;
@@ -167,7 +163,7 @@ impl Units {
     }
 
     fn vending_cc(&self, player: u32) -> bool {
-        CC_NO_VENDING.iter().any(|&s| self.in_cc_state(player, s))
+        self.has_cc_flag(player, openstar_rules::cc_state::CC_NO_DEALING)
     }
 
     /// The open vendor, when the player is alive and free to act.

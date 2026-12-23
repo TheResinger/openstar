@@ -2,6 +2,7 @@
 //! cooldowns. Each handler cites the client function or spec it mirrors (`spec/protocol/_COMBAT.md`).
 
 use openstar_rules::creature::effective_level;
+use openstar_rules::CcHold;
 use openstar_wire::AnyMessage;
 
 use crate::cast::CombatEvent;
@@ -189,6 +190,16 @@ impl Units {
     /// Whether `unit` is in crowd-control state `state` (`Unit:IsInCCState`, `0x140653e20`).
     pub fn in_cc_state(&self, unit: u32, state: u8) -> bool {
         state < CC_STATES && self.get(unit).is_some_and(|u| u.cc.iter().any(|e| e.state == state))
+    }
+
+    /// Whether any crowd-control state on `unit` has `flag` in its `CCStates.flags` (`FUN_14045e630` and its like).
+    pub fn has_cc_flag(&self, unit: u32, flag: u32) -> bool {
+        self.get(unit).is_some_and(|u| self.cc_flags.any(u.cc.iter().map(|e| e.state), flag))
+    }
+
+    /// What the crowd control on `unit` keeps it from.
+    pub fn cc_hold(&self, unit: u32) -> CcHold {
+        self.get(unit).map_or(CcHold::default(), |u| self.cc_flags.hold(u.cc.iter().map(|e| e.state)))
     }
 
     /// The ms left on state `state` (`FUN_14045e3d0`): the timer of the first entry whose effect is still on the

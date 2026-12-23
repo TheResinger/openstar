@@ -335,6 +335,8 @@ pub struct Units {
     pub(crate) combat_log_filter: Cell<u32>,
     /// `CCStates.tbl` names (`localizedTextIdName`) by state, for the combat log's `strState`.
     pub(crate) cc_state_names: CcStateNames,
+    /// `CCStates.flags` by state.
+    pub(crate) cc_flags: openstar_rules::CcFlags,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
@@ -1041,6 +1043,7 @@ impl Units {
             vending: RefCell::default(),
             combat_log_filter: Cell::new(0),
             cc_state_names: HashMap::new(),
+            cc_flags: Default::default(),
             cast_results: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
@@ -1199,6 +1202,12 @@ impl Units {
     /// The same store with these crowd-control state names (`CCStates.tbl` `localizedTextIdName`, as text).
     pub fn with_cc_state_names(mut self, names: CcStateNames) -> Units {
         self.cc_state_names = names;
+        self
+    }
+
+    /// The same store with these crowd-control flags (`CCStates.tbl` `flags`).
+    pub fn with_cc_flags(mut self, flags: openstar_rules::CcFlags) -> Units {
+        self.cc_flags = flags;
         self
     }
 
