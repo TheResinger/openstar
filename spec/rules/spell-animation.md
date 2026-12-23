@@ -77,6 +77,11 @@ client_functions:
   - FUN_14071f500
   - FUN_1405767d0
   - FUN_140467ed0
+  - FUN_14045c500
+  - FUN_140454380
+  - FUN_140458140
+  - FUN_1403d9a60
+  - FUN_14047dcf0
   - FUN_140470650
   - FUN_140471ef0
   - FUN_140471e50
@@ -207,9 +212,7 @@ An action keeps its unit ready to fight for 2 s after it ends. `[code]` unless m
   17 on 246. The Esper casts (1355, 1370, 1375) and 151 have none, so they draw.
 - The weapon models and the hands follow the applied mask: §4.2.
 
-**PROVISIONAL** in Openstar: a unit starts with both bits set (the client starts with them clear unless 0x0262's stat 15
-is set, which is not kept), the hold counts only for players, and `+0x1354` is not modelled.
-
+**PROVISIONAL** in Openstar: the hold counts only for players, moving as well, and `+0x1354` is not modelled.
 
 ### 4.2 Drawing and sheathing the weapon
 
@@ -218,11 +221,15 @@ sheathed only while all six are set (`0x3f`).
 
 | Bit | Owner |
 |-----|-------|
-| 1 | the server's sheathed state: 0x0262's stat 15 (`FUN_140458140` case `0xf`: 0 clears it in both masks, any other value makes both `0x3f`), and `FUN_140470650(unit, sheathe, now)` (`sheathe` sets all six, else clears bit 1) |
-| 2 | combat (`FUN_14045c500`: cleared in combat, set out of it) |
+| 1 | the server's sheathed state, stat 15: in 0x0262 (`FUN_140458140` case `0xf`: 0 clears it in the applied mask and copies that to the wanted one, any other value makes both `0x3f`), and in 0x0938 `FUN_140470650(unit, value, 0)` (`FUN_1403d9a60` case `0xf`): `(unit, sheathe, now)`, where `sheathe` sets all six, else clears bit 1 |
+| 2 | combat (`FUN_14045c500`: cleared when it begins, set when it ends) |
 | 4, 0x10 | the sequence channels 4 and 5 (§4.1) |
-| 8 | the stand state (`FUN_14045bf30` sets it) and `FUN_140474660(unit, id)`, which clears it for some records `[unproven]` |
-| 0x20 | the unit's fade (`FUN_140459330`: set once it has faded out, cleared once it has faded in) |
+| 8 | the unit's emote (0x0262's stat 13): `FUN_14045bf30` sets it when the id returns to 0, and `FUN_140474660(unit, id)` clears it for an `Emotes.tbl` row whose sequence is not flagged sheathed (which rows: its fields at `+0x38`, `+0x3c` and `+0x54` were not named, `[unproven]`) |
+| 0x20 | stealth (`unit + 0x54`, 0x08F5: `FUN_14047dcf0`, `FUN_140459330`): cleared going into it, set leaving it. So a unit in stealth has its weapon drawn |
+
+A unit starts with the applied mask `0x3e` and the wanted one 0 (`FUN_140454380` writes the 64-bit `0x3e` at `+0x1428`),
+until stat 15 sets them. So a unit registered with stat 15 at 0 has `0x3e` wanted, one registered without it has
+nothing wanted: both are drawn, and a player of the second kind stands ready (§4.1) until each channel has played.
 
 - **The applied mask** is the wanted one, except for weapon class 0, 8 and 9, which are always `0x3f`
   (`(class & ~9) == 0 && class != 1`). The class is `FUN_140467ed0`: the costume's vtable `+0xd8`
@@ -232,18 +239,29 @@ sheathed only while all six are set (`0x3f`).
 - **To `0x3f`.** At once: both timers stop, the costume's vtable `+0xa8` is called with `(3, 3)`, and a figure's
   hands are cleared (`FUN_140471ef0(unit, 1, 1)` and `(unit, 1, 0)`). Or, when the caller does not ask for `now`,
   the unit stands (`+0x1b8` and `+0x1bc` are 0) and its model has 6708 `Default_Sheath` by weapon
-  (`FUN_140470540(unit, 0x1a34)`): the sequence plays and each model moves at one of its keys: timer `+0x1430`
-  (callback `0x140471db0`) at the earlier of keys `0x39` and `0x37`, timer `+0x1478` (callback `0x140471e00`) at key
-  `0x38`; a missing key is half the sequence's length.
+  (`FUN_140470540(unit, 0x1a34)`): the sequence plays and each model moves at one of its model events: timer `+0x1430`
+  (the left model, callback `0x140471db0`) at the earlier of events `0x39` `Sheath_Shield` and `0x37` `Sheath_Lf`, timer
+  `+0x1478` (the right one, callback `0x140471e00`) at event `0x38` `Sheath_Rt`. Without `0x38` that is half the
+  sequence's length, and without either of the left's the left goes with the right; neither is later than the
+  sequence's end.
 - **From `0x3f`.** Two timers of 150 ms: `+0x1430` runs `FUN_140471e50` (the costume's `+0xa8` with `(0, 1)`, then
   `FUN_140471ef0(unit, 0, 1)`) and `+0x1478` runs `FUN_140471ea0` (`(0, 2)`, then `FUN_140471ef0(unit, 0, 0)`).
-  `FUN_14045c500` also plays 6709 `Default_Unsheath`, or 6710 `Default_Unsheath_Combat` in combat
-  (`FUN_1404705d0(unit, in combat + 0x1a35)`).
+  Or, under the conditions of the sheathing sequence, 6709 `Default_Unsheath` by weapon plays, or 6710
+  `Default_Unsheath_Combat` in combat (`FUN_1404705d0(unit, in combat + 0x1a35)`), and both timers take the sequence
+  record's `+0x18` instead, at most its length: taken as its blend time, which the human male's 6709 sequences have at
+  33 ms (the sheathing ones at 150) `[data]`. **Entering combat** never plays one: `FUN_14045c500` goes straight to the
+  150 ms (`0x14045ce2b`). Leaving it plays 6708.
+- **The sequences** play on channel 6 with bone set `0x21` (`ModelBonePriority`: 15 at rest, 35 on bones 62, 12 and 38
+  `[table]`), flag 2 (over again if it plays already), speed 1 and a random seed. The other callers are
+  `FUN_140470650`, `FUN_1404718e0`, `FUN_140474660`, `FUN_14045bf30` and `FUN_14047dcf0`; the actions' `now` is
+  `ModelSequence.flag & 8` (§4.1), so an ordinary cast draws with the sequence.
+- **A new costume** (`FUN_1404718e0(unit, 0, 0, 1, 1)`) is brought to the mask at once.
 
 **The costume** (`unit + 0xcc0`):
 
 - `+0xc44` holds two bits, set by vtable `+0xa8` (`FUN_1401e09e0(costume, value, mask)`): 1 the left model is
-  sheathed, 2 the right one. A changed bit re-attaches that model (`FUN_1401e7c40` left, `FUN_1401e7a30` right).
+  sheathed, 2 the right one. They stay 0 on a costume whose display names no race (`+0xb34` 0), so a creature model's
+  weapon is always at the drawn points. A changed bit re-attaches that model (`FUN_1401e7c40` left, `FUN_1401e7a30` right).
   `+0xc48` says a tool is in the hand (vtable `+0xb0`), `+0xc4c` hides a sheathed weapon (`FUN_1401e0ad0`).
 - The weapon slot (`0x14`) attaches its right model at `+0xc58` when bit 2 is clear and no tool is held, else at
   `+0xc50` when `+0xc4c` is 0, else at 0; its left model at `+0xc5c` when bit 1 is clear and no tool is held, else at
@@ -266,8 +284,9 @@ sheathed only while all six are set (`0x3f`).
   carried on the back shows one of them sheathed. Point 0 is taken as "not shown" `[unproven]`.
 
 **The hands** (`FUN_140471ef0(unit, sheathed, left)`): the figure (`unit + 0x16e8`) is given a sequence through
-vtable `+0x248`, on channel 2 for the left hand and 3 for the right, dropped when the model lacks it (vtable
-`+0x198`).
+vtable `+0x248`, on channel 2 with bone set 5 for the left hand and 3 with bone set 6 for the right, dropped when the
+model lacks it (vtable `+0x198`). The sets hold the fingers alone, at 32 `[table]`: over running legs, under an upper
+body action.
 
 | Class | Right hand, drawn | Left hand, drawn |
 |-------|-------------------|------------------|
@@ -278,10 +297,20 @@ vtable `+0x248`, on channel 2 for the left hand and 3 for the right, dropped whe
 | others | none | none |
 
 Sheathed, the channel is cleared. For class 6 (claws) a sheathed hand also gets `0xce` (right) or `0xcd` (left)
-through vtable `+0x258`, on channel 9 or 8; what those are was not traced `[unproven]`.
+through vtable `+0x258`, on channel 9 or 8: `ModelPose.tbl` 206 `Claws_Pose_Sheath_R` (sequence 6677) and 205
+`Claws_Pose_Sheath_L` (6676) `[table]`.
 
-Openstar builds none of this yet (#310). Its `sheathed_attachments` (`costume.rs`) differs from the table: class 1
-uses 33 and 32, class 3 uses 41 for every type, the Psyblade has no entry, and the claws are worn sheathed.
+**In Openstar**: `costume.rs` has the points, `scene/sheath.rs` the masks, timers and moves, for the player, the other
+units' figures and (hands and sequences only) creature models; `scene/actions.rs` plays the hands and the sequences. Not built:
+
+- bit 8 (no emotes yet), the key that asks the server for it (0x0177), a tool in the hand (`+0xc48`), `+0xc4c`, class 8
+  from `unit + 0xe0`, the claws' poses, and the previous stand state (`+0x1bc`) in the condition for a sequence;
+- the class of what a creature model holds from its outfit or its display, which plays no hand pose.
+
+**PROVISIONAL**: point 0 is not shown; the sequence record's `+0x18` is the blend time; a model without its weapon's own
+sequence plays another weapon's it falls back to (`FallBackID`: a heavy gun's 7192 and 7332 to the two-handed gun's 773
+and 774), but not one that stands, as whether vtable `+0x198` follows the chain was not read; a sequence played through
+fades out over 150 ms, as an emptied action channel does; and the seed is always 0.
 
 ## 5. Effect models on a unit (type 5)
 
@@ -715,6 +744,12 @@ priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
   Telekinetic Strike (32893, 1.25 s) with no target, on the same test server. The real client leaves the stance 4.3 to
   4.5 s after the cast starts, Openstar after 4.38 and 4.30 s (two casts). The stance in combat, moving in it and other
   units' were not compared.
+- Drawing and sheathing (§4.2), offline, on a Human male (`OPENSTAR_FAKE_GEAR`, `OPENSTAR_WORLD_COMBAT=1`,
+  `OPENSTAR_WORLD_CAST=398`): a greatsword on the back, in both hands from the cast (1527) until 2 s after it, then
+  put on the back by 645; pistols at the hips and a rifle and a heavy gun on the back at rest, in the hands in combat;
+  resonators likewise; claws shown only in combat; a Psyblade on the back at rest, in combat and in a cast (32893).
+  Two creatures with a weapon in their outfit (10109, 61435) at rest and in combat. Not compared with the real client,
+  and not seen live: whether the test server sends stat 15 is not known.
 - The rest is not checked against a capture of the real client.
 
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the
@@ -740,5 +775,5 @@ priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
   and not seen on a creature or another player.
 
 Implemented in `openstar-rules` (`spell_visual`, `cc_visual` for the crowd-control states' effects, and
-`locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, and
+`locomotion` for the ready sequences), `openstar-client` (`cast_anim.rs`, `scene/actions.rs`, `scene/sheath.rs`, and
 `spell_fx.rs` for types 5 and 6, with `particles.rs` for the effect models' particles).

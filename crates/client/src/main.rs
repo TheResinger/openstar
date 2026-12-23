@@ -322,6 +322,12 @@ impl App {
                         game.units.set_player(Some(play::OFFLINE_PLAYER));
                     }
                     if let Some(ch) = app.login.selected.and_then(|id| app.login.characters.iter().find(|c| c.id == id)) {
+                        let gear = ch.gear.iter().map(|v| costume::Visual {
+                            slot: v.slot, display: v.display_id, color_set: v.colour_set_id, dye: v.dye_data,
+                        });
+                        if let Some(world) = &mut app.world {
+                            world.stand_in(gear);
+                        }
                         *game.info.character_name.borrow_mut() = ch.name.clone();
                     }
                     app.game = Some(game);

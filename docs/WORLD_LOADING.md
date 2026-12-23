@@ -372,8 +372,7 @@ inside a Thrasher Fern.
   `SetPositionPath` paths (`unit_track.rs`); curved and looping paths are walked
   as straight one-shot ones, and splines and velocities are not played.
 - **Offsets.** The hover and fly offsets.
-- **Animation.** The drawn weapon (a weapon stays sheathed
-  in combat and while its unit casts), and the swim, hover, fly and seated sequences.
+- **Animation.** The swim, hover, fly and seated sequences.
 - **Culling and fade.** Back-face culling of creature models, a fixed culling
   sphere for figures, and the AOI fade.
 - **Underwear.** The rule that drops the underwear under chest and legs gear.
@@ -699,7 +698,7 @@ props' "has collision" answer.
 1. Interact with units: the activation table, the Interact key and what each
    activation sends (`spec/rules/interaction.md`).
 2. Finish the other units ("Other units"): texture overrides, attached models,
-   the drawn weapon, and the swim, hover, fly and seated sequences.
+   and the swim, hover, fly and seated sequences.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming"), and draw the `_Low` tiles past the view
    distance.

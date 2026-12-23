@@ -216,7 +216,7 @@ impl Preview {
     /// Its meshes and how each is culled, as in the world.
     fn items(&self) -> impl Iterator<Item = (&Mesh, vk::CullModeFlags)> {
         let body = if self.creature { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
-        let pieces = self.character.attachments.iter().map(|a| {
+        let pieces = self.character.attachments.iter().filter(|a| a.shown([true; 2])).map(|a| {
             (&a.mesh, if a.slot == FACE_SLOT { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK })
         });
         std::iter::once((&self.character.mesh, body)).chain(pieces)
@@ -316,15 +316,16 @@ impl Scene {
         let skin = pose.unwrap_or_else(|| rest_skin(&model.bones));
         let mut attachments = Vec::new();
         for piece in pieces {
-            let Some(id) = piece.anchor else { continue };
-            let Some(anchor) = model.attachment(id).and_then(|a| attachment_anchor(&model.bones, a.bone)) else {
-                log::debug!(target: "ui", "costume window: no attachment {id} for slot {}", piece.slot);
+            let Some(points) = piece.hold else { continue };
+            let hold = Hold::of(piece.side, points, |id| attachment_anchor(&model.bones, model.attachment(id)?.bone));
+            let Some((hold, anchor)) = hold.and_then(|h| Some((h, h.at([true; 2])?))) else {
+                log::debug!(target: "ui", "costume window: none of {points:?} for slot {}", piece.slot);
                 continue;
             };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &skin);
             let mesh = self.build_character_mesh(&piece.model, Some(&init), None, Some(fs as &dyn TextureSource), pool)?;
-            attachments.push(Attachment { mesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
+            attachments.push(Attachment { mesh, slot: piece.slot, driver: vec![None; bones], hold: Some(hold) });
         }
         Ok(Character {
             mesh,
@@ -381,7 +382,7 @@ impl Scene {
                     }
                 }
             }
-            let items = 1 + p.character.attachments.len();
+            let items = p.items().count();
             if worlds.len() + items > ITEM_CAPACITY {
                 continue;
             }

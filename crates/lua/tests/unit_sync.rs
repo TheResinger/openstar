@@ -119,6 +119,23 @@ fn stat_messages_follow_the_shared_handler() {
 }
 
 #[test]
+fn the_server_says_whether_a_weapon_is_sheathed() {
+    let units = store();
+    register_player(&units);
+    let sheathed = || units.get(0x10).map(|u| (u.sheathed, u.sheathed_told)).unwrap();
+    assert_eq!(sheathed(), (None, 0));
+    let told = |value| AnyMessage::UnitStatInteger(UnitStatInteger { unit_id: 0x10, stat: stat::SHEATHED, value });
+    units.apply(&told(1));
+    units.apply(&told(1));
+    assert_eq!(sheathed(), (Some(true), 2));
+    units.apply(&told(0));
+    assert_eq!(sheathed(), (Some(false), 3));
+    let m = RegisterWorldUnit { unit_id: 1, entries_88: vec![int(stat::SHEATHED, 1)], ..Default::default() };
+    units.apply(&AnyMessage::RegisterWorldUnit(m));
+    assert_eq!(units.get(1).unwrap().sheathed, Some(true));
+}
+
+#[test]
 fn properties_update_and_destroy() {
     let units = store();
     register_player(&units);

@@ -57,6 +57,10 @@ pub struct UnitState {
     pub stat_max: [(f32, f32); 27],
     /// Posture (`unit + 0x1b8`): a `DestructibleDoor` shows vitals only in posture 3.
     pub posture: u32,
+    /// Whether the server last had the unit sheathe its weapon (stat 15, `FUN_140470650`), `None` when it never said,
+    /// and how many times it said so.
+    pub sheathed: Option<bool>,
+    pub sheathed_told: u32,
     /// PvP flags (`unit + 0x15a8`, 0x08BD UnitPvpFlagsUpdate): bit 0 flagged, bit 1 forced.
     pub pvp_flags: u32,
     /// In combat (`unit + 0x2ac`, 0x089A UnitCombatState).
@@ -157,6 +161,7 @@ pub mod stat {
     pub const LEVEL: u8 = 10;
     pub const SCALED_LEVEL: u8 = 11;
     pub const POSTURE: u8 = 12;
+    pub const SHEATHED: u8 = 15;
     pub const SHIELD: u8 = 20;
     pub const INTERRUPT_ARMOR: u8 = 21;
     pub const ABSORPTION: u8 = 22;
@@ -167,6 +172,12 @@ impl UnitState {
     /// A unit with these properties and nothing else known yet.
     pub fn with_props(props: UnitProperties) -> UnitState {
         UnitState { props, path: crate::path::NO_PATH, race: 1, ..Default::default() }
+    }
+
+    /// Stat 15: the server sheathes the unit's weapon or lets it be drawn.
+    pub(crate) fn told_sheathed(&mut self, sheathed: bool) {
+        self.sheathed = Some(sheathed);
+        self.sheathed_told = self.sheathed_told.wrapping_add(1);
     }
 
     /// The `{ base, value }` pair of stat-maximum slot `stat`.

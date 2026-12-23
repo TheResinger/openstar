@@ -22,7 +22,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
-use crate::costume::Costume;
+use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::world;
@@ -40,12 +40,14 @@ mod actions;
 mod outline;
 mod particle_pass;
 mod preview;
+mod sheath;
 mod telegraphs;
 mod upload;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use preview::PreviewView;
+pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
@@ -757,6 +759,7 @@ fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image:
 /// Write a character's pose for frame `slot`: the body's skinning matrices, and
 /// each costume piece's, driven by the body bone (same id) that drives it.
 fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
+    let sheathed = c.sheathed();
     let stride = c.mesh.skin_stride;
     if let Some(buf) = &mut c.mesh.skin_buffer {
         write_skin_buffer(buf, slot, stride, body_skin);
@@ -765,7 +768,7 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
         if att.mesh.skin_buffer.is_none() {
             continue;
         }
-        let mats = att.pose(body_skin);
+        let mats = att.pose(body_skin, sheathed);
         let stride = att.mesh.skin_stride;
         if let Some(buf) = &mut att.mesh.skin_buffer {
             write_skin_buffer(buf, slot, stride, &mats);
@@ -774,12 +777,66 @@ fn write_character_pose(c: &mut Character, body_skin: &[Mat4], slot: usize) {
 }
 
 impl Attachment {
-    /// The piece's skinning matrices for the body posed as `body_skin`.
-    fn pose(&self, body_skin: &[Mat4]) -> Vec<Mat4> {
-        match self.anchor {
-            Some(anchor) => anchored_skin(anchor, self.driver.len(), body_skin),
+    /// The piece's skinning matrices for the body posed as `body_skin`, with the left and the right weapon model
+    /// `sheathed` or not.
+    fn pose(&self, body_skin: &[Mat4], sheathed: [bool; 2]) -> Vec<Mat4> {
+        match &self.hold {
+            Some(hold) => match hold.at(sheathed).or(hold.sheathed).or(hold.drawn) {
+                Some(anchor) => anchored_skin(anchor, self.driver.len(), body_skin),
+                None => vec![Mat4::IDENTITY; self.driver.len()],
+            },
             None => attachment_skin(&self.driver, body_skin),
         }
+    }
+
+    /// Whether it is to be seen: a held model hangs from nothing where its weapon has no point.
+    fn shown(&self, sheathed: [bool; 2]) -> bool {
+        self.hold.as_ref().is_none_or(|h| h.at(sheathed).is_some())
+    }
+}
+
+/// A point an item model hangs from: the body bone that carries it and its transform in that bone's bind frame
+/// ([`attachment_anchor`]).
+type Anchor = (usize, Mat4);
+
+/// Where a model held in the hand of `side` (0 the right one's, 1 the left's) hangs while it is sheathed and while it
+/// is drawn, `None` for not shown ([`crate::costume::HoldPoints`]).
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    side: u8,
+    sheathed: Option<Anchor>,
+    drawn: Option<Anchor>,
+}
+
+impl Hold {
+    /// The one at `points`, on a body whose points `find` finds; `None` if that body can show it nowhere.
+    fn of(side: u8, points: HoldPoints, find: impl Fn(u16) -> Option<Anchor>) -> Option<Hold> {
+        let find = |point| if point == 0 { None } else { find(point) };
+        let hold = Hold { side, sheathed: find(points.sheathed), drawn: find(points.drawn) };
+        hold.sheathed.or(hold.drawn).map(|_| hold)
+    }
+
+    /// Where it hangs, the left and the right model being `sheathed` or not.
+    fn at(&self, sheathed: [bool; 2]) -> Option<Anchor> {
+        if held_sheathed(sheathed, self.side) { self.sheathed } else { self.drawn }
+    }
+
+    /// The same for something `offset` off the model's origin.
+    fn offset(&self, offset: Mat4) -> Hold {
+        let by = |a: Option<Anchor>| a.map(|(bone, at)| (bone, at * offset));
+        Hold { side: self.side, sheathed: by(self.sheathed), drawn: by(self.drawn) }
+    }
+}
+
+/// Whether the model of `side` (0 the right hand's, 1 the left's) is, the left and the right one being `sheathed`.
+fn held_sheathed([left, right]: [bool; 2], side: u8) -> bool {
+    if side == 1 { left } else { right }
+}
+
+impl Character {
+    /// Whether its left and its right weapon model are sheathed, for the one drawn with its own animator.
+    fn sheathed(&self) -> [bool; 2] {
+        self.animator.as_ref().map_or([true; 2], |a| a.actions.weapon.sheathed())
     }
 }
 
@@ -1028,11 +1085,10 @@ struct Attachment {
     /// the body bone's skinning matrix (`world_pose · body_inverse_bind`) moves the
     /// piece's vertices from bind to posed world exactly as it moves the body.
     driver: Vec<Option<usize>>,
-    /// For a rigid piece held at a body attachment point (a weapon): the body
-    /// bone that carries the point and the point's transform in that bone's
-    /// bind frame (see [`attachment_anchor`]). Every piece bone then takes
-    /// `body_skin[bone] · offset`, and `driver` is unused.
-    anchor: Option<(usize, Mat4)>,
+    /// For a rigid piece held at a body attachment point (a weapon): its
+    /// points. Every piece bone then takes `body_skin[bone] · offset`, and
+    /// `driver` is unused.
+    hold: Option<Hold>,
 }
 
 pub struct Scene {
@@ -1738,13 +1794,20 @@ impl Scene {
         fs: Option<&FileSystem>,
         camera_sequence: u16,
     ) -> Result<()> {
+        // In the world, the unit in other gear: its weapon stays drawn.
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let was = self.character.as_ref().filter(|_| self.world.is_some()).and_then(|c| c.animator.as_ref());
+        let actions = was.map(|a| a.actions.refigured(now_ms));
         self.clear_character();
         self.camera_sequence = camera_sequence;
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
         match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None) {
-            Ok(c) => {
+            Ok(mut c) => {
+                if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
+                    anim.actions = actions;
+                }
                 self.character = Some(c);
                 Ok(())
             }
@@ -1817,20 +1880,23 @@ impl Scene {
                 continue;
             }
             let pm = &piece.model;
-            if let Some(id) = piece.anchor {
-                let Some(anchor) = model.attachment(id).and_then(|a| attachment_anchor(&model.bones, a.bone)) else {
-                    log::warn!("costume piece (slot {}): the body has no attachment {id}; skipping", piece.slot);
+            if let Some(points) = piece.hold {
+                let find = |id| attachment_anchor(&model.bones, model.attachment(id)?.bone);
+                let Some(hold) = Hold::of(piece.side, points, find) else {
+                    log::warn!("costume piece (slot {}): the body has none of {points:?}; skipping", piece.slot);
                     continue;
                 };
                 let bones = pm.bones.len().max(1);
-                let init = anchored_skin(anchor, bones, &body_skin0);
+                let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
                 // Its own textures: an object model is not painted from the atlases.
+                let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
                 let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
-                log::info!("scene: costume piece slot {} ({} verts) at attachment {id}", piece.slot, pm.vertices.len());
+                log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
-                    a.hold((piece.slot, piece.side), pm, id, anchor, self.start.elapsed().as_secs_f32() * 1000.0);
+                    a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
                 }
-                attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver: vec![None; bones], anchor: Some(anchor) });
+                let driver = vec![None; bones];
+                attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: Some(hold) });
                 continue;
             }
             let mut driver = piece_driver(pm, &model.bones);
@@ -1858,7 +1924,7 @@ impl Scene {
                 pm.bones.len(),
                 shared,
             );
-            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, anchor: None });
+            attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: None });
         }
 
         log::info!(
@@ -2249,7 +2315,8 @@ impl Scene {
             }
             if let Some(c) = &self.character {
                 items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK, None));
-                for att in &c.attachments {
+                let sheathed = c.sheathed();
+                for att in c.attachments.iter().filter(|a| a.shown(sheathed)) {
                     let cull = if att.slot == FACE_SLOT {
                         vk::CullModeFlags::NONE
                     } else {
@@ -3254,8 +3321,8 @@ struct Animator {
     billboards: HashMap<u16, Billboard>,
     /// The attachment points of the item models the body holds (a weapon), by `ItemSlot`, side (0 the right hand's
     /// model, 1 the left's) and `ModelAttachment` id: the body bone that holds the item and the point's offset from
-    /// it.
-    held: HashMap<(u16, u8, u16), (usize, Mat4)>,
+    /// it, sheathed and drawn.
+    held: HashMap<(u16, u8, u16), Hold>,
     /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
     held_states: HashMap<(u16, u8, u16), HeldState>,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
@@ -3459,6 +3526,7 @@ impl Animator {
     /// [`Animator::point_state`] for point `id` of the item model held in `ItemSlot` `item` on `side`: the item's
     /// state on that point's bone, built on the body's state at the point the item hangs from ([`HeldState`]).
     /// `since_ms` is when the unit took its items, for a unit drawn with a shared figure; `None` for the figure's own.
+    /// `sheathed` is whether the unit's left and right weapon models are.
     fn held_point_state(
         &self,
         layers: &[Layer],
@@ -3466,9 +3534,11 @@ impl Animator {
         id: u16,
         now_ms: f32,
         since_ms: Option<f32>,
+        sheathed: [bool; 2],
     ) -> Option<crate::particles::StateValue> {
         let held = self.held_states.get(&(item, side, id))?;
-        let root = self.point_state(layers, held.anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
+        let anchor = held.points.at(held_sheathed(sheathed, side));
+        let root = self.point_state(layers, anchor, now_ms).unwrap_or(crate::particles::StateValue::DEFAULT);
         held.state(root, now_ms, since_ms)
     }
 
@@ -3499,17 +3569,19 @@ impl Animator {
 
     /// Attachment point `id` in model space, from skinning matrices `skin` this animator posed. With an `item` slot
     /// and `side`, the point of the item model held there, `None` without one (the costume's vtable `+0x70`,
-    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent).
-    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8)) -> Option<Mat4> {
-        let &(bone, offset) = if item == 0 { self.points.get(&id) } else { self.held.get(&(item, side, id)) }?;
+    /// `FUN_1401e04a0`, as `FUN_14071ccd0` picks an effect's parent), nor of one that is not shown with the left and
+    /// the right weapon model `sheathed` or not.
+    fn point(&self, skin: &[Mat4], id: u16, (item, side): (u16, u8), sheathed: [bool; 2]) -> Option<Mat4> {
+        let (bone, offset) =
+            if item == 0 { *self.points.get(&id)? } else { self.held.get(&(item, side, id))?.at(sheathed)? };
         Some(*skin.get(bone)? * offset)
     }
 
-    /// Take the attachment points of `piece`, an item model held at the body's point `point` anchored at `anchor`
-    /// ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
-    fn hold(&mut self, item: (u16, u8), piece: &Model, point: u16, anchor: (usize, Mat4), now_ms: f32) {
-        held_points(&mut self.held, item, piece, anchor);
-        held_states(&mut self.held_states, item, piece, point, now_ms);
+    /// Take the attachment points of `piece`, an item model of `ItemSlot` `slot` held at the body's `points`, which
+    /// are at `hold` ([`held_points`]), and their render states ([`held_states`]), at scene time `now_ms`.
+    fn hold(&mut self, slot: u16, piece: &Model, points: HoldPoints, hold: &Hold, now_ms: f32) {
+        held_points(&mut self.held, slot, piece, hold);
+        held_states(&mut self.held_states, (slot, hold.side), piece, points, now_ms);
     }
 
     /// The sequence playing (the newest layer).
@@ -3990,8 +4062,8 @@ pub(crate) struct HeldState {
     records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     /// The state of the point's bone (bone `+0x06`).
     index: u16,
-    /// The body's `ModelAttachment` id the item hangs from.
-    anchor: u16,
+    /// The body's `ModelAttachment` ids the item hangs from.
+    points: HoldPoints,
     /// The sequence the item model plays, `None` for a model without any (its records read at time 0).
     play: Option<ItemPlay>,
 }
@@ -4031,8 +4103,8 @@ impl ItemPlay {
 }
 
 impl HeldState {
-    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at
-    /// [`HeldState::anchor`]; `None` past the records. Each unit's item models play from when it took them
+    /// The state at scene time `now_ms` with the item model built on `root`, its body's state at the one of
+    /// [`HeldState::points`] it hangs from; `None` past the records. Each unit's item models play from when it took them
     /// (`FUN_1401e6bf0` runs per unit's costume): `since_ms` for a unit drawn with a set shared by several, `None`
     /// for the time the set was taken.
     pub(crate) fn state(
@@ -4048,49 +4120,48 @@ impl HeldState {
 }
 
 /// Put the render states of `piece`'s attachment points ([`HeldState`]), an item model in `ItemSlot` `slot` on `side`
-/// held at the body's point `anchor` and taken at scene time `now_ms`, in `states` by slot, side and
+/// held at the body's `points` and taken at scene time `now_ms`, in `states` by slot, side and
 /// `ModelAttachment` id.
 fn held_states(
     states: &mut HashMap<(u16, u8, u16), HeldState>,
     (slot, side): (u16, u8),
     piece: &Model,
-    anchor: u16,
+    points: HoldPoints,
     now_ms: f32,
 ) {
     let records: std::sync::Arc<[openstar_vfs::m3::RenderState]> = piece.render_states.clone().into();
     let play = ItemPlay::new(&piece.animations, now_ms);
     for a in &piece.attachments {
         let Some(b) = piece.bones.get(a.bone) else { continue };
-        let held = HeldState { records: records.clone(), index: b.render_state, anchor, play };
+        let held = HeldState { records: records.clone(), index: b.render_state, points, play };
         states.insert((slot, side, a.id), held);
     }
 }
 
-/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` on `side` held at the body's bone `bone`
-/// with offset `offset` ([`attachment_anchor`]), in `held` by slot, side and `ModelAttachment` id. Its bones stay at
-/// their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
+/// Put the attachment points of `piece`, an item model in `ItemSlot` `slot` held at `hold`, in `held` by slot, side
+/// and `ModelAttachment` id. Its bones stay at their rest pose, as the piece is drawn. A point stands where its bone's skinning matrix at rest
 /// (`rest · inverse_bind`) takes the origin, or at the bone itself when it has no inverse bind: the weapons'
 /// `WEAPONTRAIL` bones have no tracks, and only their inverse bind matrices place them along the blade, tip to guard,
 /// as the mesh runs (**PROVISIONAL**: read from the data, e.g. `WPN_Sword2H_Osun_000.m3`, where the blade runs to
 /// z = −2.13 and point 27's inverse bind stands at −2.13).
 fn held_points(
-    held: &mut HashMap<(u16, u8, u16), (usize, Mat4)>,
-    (slot, side): (u16, u8),
+    held: &mut HashMap<(u16, u8, u16), Hold>,
+    slot: u16,
     piece: &Model,
-    (bone, offset): (usize, Mat4),
+    hold: &Hold,
 ) {
     let rest = world_transforms(&piece.bones, None);
     for a in &piece.attachments {
         let Some(b) = piece.bones.get(a.bone) else { continue };
         let inverse = Mat4::from_cols_array(&b.inverse_bind);
         let at = if inverse.determinant().abs() > 1e-12 { rest[a.bone] * inverse } else { rest[a.bone] };
-        held.insert((slot, side, a.id), (bone, offset * at));
+        held.insert((slot, hold.side, a.id), hold.offset(at));
     }
 }
 
 /// The skinning matrices of a rigid piece held at `anchor`: every one of its
 /// `bones` follows the attachment point.
-fn anchored_skin((bone, offset): (usize, Mat4), bones: usize, body_skin: &[Mat4]) -> Vec<Mat4> {
+fn anchored_skin((bone, offset): Anchor, bones: usize, body_skin: &[Mat4]) -> Vec<Mat4> {
     let m = body_skin.get(bone).map_or(offset, |s| *s * offset);
     vec![m; bones]
 }
@@ -4162,6 +4233,11 @@ struct LocalTransform {
 /// Every bone's local transform at track time `time` (`None`: each track's
 /// first key, the rest pose), as [`world_transforms`] composes them.
 fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
+    local_pose_of(bones, time, |_| true)
+}
+
+/// [`local_pose`] of the `wanted` bones alone, by index; the others are left untransformed.
+fn local_pose_of(bones: &[Bone], time: Option<f32>, wanted: impl Fn(usize) -> bool) -> Vec<LocalTransform> {
     // Diagnostic switch, read once rather than per bone per frame.
     static NO_SCALE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let no_scale = *NO_SCALE.get_or_init(|| std::env::var_os("OPENSTAR_NO_SCALE").is_some());
@@ -4181,7 +4257,10 @@ fn local_pose(bones: &[Bone], time: Option<f32>) -> Vec<LocalTransform> {
         },
     };
 
-    bones.iter().map(|bone| {
+    bones.iter().enumerate().map(|(i, bone)| {
+        if !wanted(i) {
+            return LocalTransform { scale: Vec3::ONE, rotation: Quat::IDENTITY, translation: Vec3::ZERO };
+        }
         // Scale is divided by its divisor track per component (matching the
         // reference), guarding against a zero divisor. Applied to the local
         // scale before inheritance, for both the rest and posed evaluations.
@@ -5139,7 +5218,8 @@ mod tests {
         let blue = vec![(0, [255, 101, 0, 255])];
         let rim = RenderState { parent: 0, colour_98: blue, value_b0: 0.25, ..Default::default() };
         let records: std::sync::Arc<[RenderState]> = vec![RenderState { parent: 2, ..Default::default() }, rim].into();
-        let held = HeldState { records, index: 1, anchor: 7, play: None };
+        let points = HoldPoints { sheathed: 7, drawn: 3 };
+        let held = HeldState { records, index: 1, points, play: None };
         let body = StateValue { opacity: 0.5, ..StateValue::DEFAULT };
         let s = held.state(body, 0.0, None).expect("a record");
         assert_eq!(s.opacity, 0.5);
@@ -5239,13 +5319,31 @@ mod tests {
     fn an_item_slot_point_comes_from_the_item_model_held_on_that_side() {
         let mut a = animator();
         a.points.insert(31, (0, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))));
-        a.held.insert((20, 0, 31), (0, Mat4::from_translation(Vec3::new(2.0, 0.0, 0.0))));
+        let along = |x| Some((0, Mat4::from_translation(Vec3::new(x, 0.0, 0.0))));
+        a.held.insert((20, 0, 31), Hold { side: 0, sheathed: along(2.0), drawn: along(3.0) });
         let skin = [Mat4::IDENTITY];
-        let at = |item| a.point(&skin, 31, item).map(|m| m.w_axis.truncate());
+        let at = |item| a.point(&skin, 31, item, [true; 2]).map(|m| m.w_axis.truncate());
         assert_eq!(at((0, 0)), Some(Vec3::new(0.0, 1.0, 0.0)));
         assert_eq!(at((20, 0)), Some(Vec3::new(2.0, 0.0, 0.0)));
         // No left-hand item: no point, rather than the body's.
         assert_eq!(at((20, 1)), None);
+        // Drawn, it follows the hand.
+        let drawn = |sheathed| a.point(&skin, 31, (20, 0), sheathed).map(|m| m.w_axis.x);
+        assert_eq!([drawn([true, false]), drawn([false, true])], [Some(3.0), Some(2.0)]);
+    }
+
+    #[test]
+    fn a_held_model_hangs_where_its_side_is() {
+        // The body has the hands and one point on the back.
+        let find = |id| [2, 3, 36].iter().position(|&p| p == id).map(|bone| (bone, Mat4::IDENTITY));
+        let at = |hold: &Hold, sheathed| hold.at(sheathed).map(|a| a.0);
+        let right = Hold::of(0, HoldPoints { sheathed: 36, drawn: 3 }, find).unwrap();
+        assert_eq!([at(&right, [false, true]), at(&right, [true, false])], [Some(2), Some(1)]);
+        // The left one is not shown on the back.
+        let left = Hold::of(1, HoldPoints { sheathed: 0, drawn: 2 }, find).unwrap();
+        assert_eq!([at(&left, [true, false]), at(&left, [false, true])], [None, Some(0)]);
+        // A body with neither point holds nothing.
+        assert!(Hold::of(0, HoldPoints { sheathed: 0, drawn: 204 }, find).is_none());
     }
 
     #[test]
