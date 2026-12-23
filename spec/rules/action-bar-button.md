@@ -139,6 +139,29 @@ With the `+0x68` string set and the display's `+0x8c` above 0, the recharge bar 
 `RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`), then the full one (`+0x8b8`) clipped to
 the bottom `+0x8c` of it.
 
+## 4a. The cooldown (`FUN_1406c5d00`, `FUN_1406c5a40`) `[code]`
+
+`FUN_1406c5d00(button, fraction)` hands `FUN_1406c5a40` the content rect, the button's display, the icon sprite
+(`+0x708`), the sprite at `+0x828` and the font at `+0xc08`. Nothing is drawn without a display or with class flag
+bit 14 (`+0x298`).
+
+With the display record's `+0x80` at 0:
+
+- unless the button has `UseBaseButtonArt` (bit 11), the icon is drawn again over the rect in (0.15, 0.15, 0.15, 0.75);
+- the time left (`+0x88`, ms) is written in the font, white, centred both ways (text flags 5), with the texts
+  0x790f0 to 0x790f3: under 1,000 ms `%.1fs` of the seconds without its leading character, under 100,000 `%ds`,
+  under 3,600,000 `%dm` of `(ms + 30000) / 60000`, else `%dh`.
+
+With `+0x80` set, the sprite at `+0x828` is drawn white over the rect with its bottom raised by `fraction` of its
+height.
+
+**PROVISIONAL**: nothing calls `FUN_1406c5d00` directly and its caller is not found; the other caller of
+`FUN_1406c5a40` (`FUN_1406d1da0`, another window class) draws it while the cooldown's fraction is above 0 and the
+display's `+0x90` and `+0x94` are 0. The font at `+0xc08` is taken to be `CooldownFontAttribute` by its name
+`[unproven]`. What sets `+0x80` is not read.
+
+Openstar writes the time and the dark icon while the shortcut's spell cools down; the `+0x80` state is not drawn.
+
 ## 5. The mouse `[code]`
 
 The class's vtable is `0x140b70780` and ends at `+0x238`; its base is the Button (`FUN_140130ce0` at `+0x140`). The

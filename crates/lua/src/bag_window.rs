@@ -101,7 +101,7 @@ fn use_spell(u: &Units, d: &ItemData, def: &ItemDef) -> Option<u32> {
 
 /// A cooldown as it is written over an icon (`FUN_1406c5a40`, texts 0x790f0 to 0x790f3: `%.1fs`, `%ds`, `%dm`,
 /// `%dh`; the first without its leading 0).
-fn cooldown_text(ms: u32) -> String {
+pub(crate) fn cooldown_text(ms: u32) -> String {
     match ms {
         0 => String::new(),
         1..1000 => {

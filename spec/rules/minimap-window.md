@@ -205,7 +205,14 @@ Each new object is laid out at once (`FUN_140770fc0`).
 ## 8. The mouse
 
 Vtable `+0x140` (`FUN_1406bfa00`): button 1 in the window sends client message 0x459 with the world place under it and
-fires `ZoneMapPing`. Vtable `+0x150` (`FUN_1406bfb80`): the wheel zooms through `FUN_1406c0120` and `FUN_1406c0170`.
+fires `ZoneMapPing`.
+
+Vtable `+0x150` (`FUN_1406bfb80`), the wheel: with the mouse outside the client rect (`FUN_140001d30`) it is the plain
+window's (`FUN_1400d2660`). Inside, a turn up (above 0) takes 0.25 off the zoom level `+0x754`, at least -1
+(`FUN_1406c0120`), and any other adds 0.25, at most 1 (`FUN_1406c0170`); both set the scale `+0x750` to 2 to the power
+of the level and lay the objects out again (`FUN_1406bfd00`). Then `FUN_1406bcfb0` holds the scale: when the larger of
+`+0x988` and `+0x98c` times the scale is more than twice `DAT_140c4ad08`, the scale becomes that limit over the size
+and the level the step of 0.25 in -1..1 whose scale is nearest. It returns 0, so the window's `MouseWheel` does not fire.
 
 ## 9. Openstar
 
@@ -221,7 +228,11 @@ Not built:
 
 - interiors (step 3 of §4): the terrain's tiles show there too;
 - the lines (`AddLine`, `RemoveLine`, `GetLineInfo`, `RemoveAllLines`); no stock addon calls them;
-- the ping and the wheel (§8).
+- the ping (§8), and `FUN_1406bcfb0`'s hold on the scale after the wheel.
+
+The wheel is built. **PROVISIONAL**: how it reaches the window is not traced. The stock form gives the map
+`IgnoreMouse` and lays a plain window over it, so it is given to every shown minimap under the mouse in the form the
+mouse is over.
 
 Which units the stock addon puts on it, and with which icon, is in [minimap-markers.md](minimap-markers.md).
 
@@ -245,6 +256,6 @@ Which units the stock addon puts on it, and with which icon, is in [minimap-mark
 ## Not read
 
 `FUN_14043edc0`, `FUN_140775350` (`GetObjectsAtPoint`), `FUN_140770630` (`tInfo`), `FUN_140774a40` (a new line's result),
-`FUN_1406c0120` and `FUN_1406c0170` (the wheel's zoom), the natives at `0x1406c0b80` to `0x1406c0d30`, `0x1406c21a0`,
+the natives at `0x1406c0b80` to `0x1406c0d30`, `0x1406c21a0`,
 `0x1406c2880` to `0x1406c29c0` and `0x1406c2ac0` to `0x1406c2cd0`; what vtable `+0x138` (`FUN_1406bf980`) tells the
 script; `DAT_140c4ad08`, `DAT_140c777d0`, `DAT_140c4ae28` and `DAT_140c4adc8`.

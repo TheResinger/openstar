@@ -276,7 +276,32 @@ The zone's rows of `MapZonePOI.tbl` (slots `0x78`, `0x80`): `pos0` and `pos2` ar
 
 `[capture]` "Crash Site" and "Landing Site" match in place, box and sprite.
 
+## 7a. The wheel (vtable `+0x150`, `FUN_14052e4a0`) `[code]`
+
+A window that is not enabled (`+0x1c` bit 7) leaves it to the plain window (`FUN_1400d2660`), and class flag bit 0
+(`+0x298`) turns it off. A turn down (below 0) takes the display mode `+0x4f0` one up, at most to the maximum `+0x4f8`;
+any other takes it one down, at least to the minimum `+0x4f4`. When that changes the mode:
+
+1. the world place under the mouse is taken first (`FUN_14052af60` of the point less the client's corner);
+2. into a panning mode (below 3) the pan becomes that place's map pixel (`FUN_14052ab00`) less half the drawn rect
+   (`FUN_14052b440`), the drift `+0x4e8` is zeroed and `FUN_14052e280` holds the pan;
+3. into the Scaled mode (3) the pan and the drift are zeroed; on a turn up with a continent (`+0x4a8`) the zone
+   under the mouse (`FUN_140449420`) is loaded (`FUN_140529b60`), and when it is another zone `ZoneMapWindowChange`
+   fires with the new zone's id and the old one's (-1 for none);
+4. `FUN_140529f90`, then `ZoneMapWindowModeChange` fires with the mode and `+0x400` is set to 1.
+
+It returns 0, so the window's `MouseWheel` does not fire. The stock addon's handler of `ZoneMapWindowModeChange`
+(`OnMouseScroll`) sets its buttons to the mode.
+
+The left button down (`FUN_14052e790`) in the Continent mode (4) does the same as step 3 when the minimum is under 4:
+it loads the zone under the mouse, sets the mode to 3 and fires the two events.
+
+**PROVISIONAL**: no attribute is known for class flag bit 0. `FUN_140529f90` is not read.
+
 ## 8. Openstar
+
+The wheel is built but for the zone under the mouse in step 3, which waits on `FUN_140449420`; the player indicator
+is worked out again in place of `FUN_140529f90`. The click of the Continent mode is not built.
 
 Built: the art and the hexes in the modes 1 to 3, following the player, the continent's art with its sides, the objects, units and regions of §6, the points of
 interest and their labels, and the player.

@@ -1092,7 +1092,7 @@ the documentation says. The right column is what `openstar-ui`
 | `MouseButtonDown` | `eMouseButton, nLastRelativeMouseX, nLastRelativeMouseY, bDoubleClick, bStopPropagation` | no `bStopPropagation` |
 | `MouseButtonUp` | `eMouseButton, nLastRelativeMouseX, nLastRelativeMouseY` | same |
 | `MouseMove` | `nLastRelativeMouseX, nLastRelativeMouseY` | same |
-| `MouseEnter`, `MouseExit` | `x, y` | same |
+| `MouseEnter`, `MouseExit` | `x, y` | same; also sent to each ancestor the mouse comes over or leaves (**PROVISIONAL**, read off the stock MiniMap addon) |
 | `MouseWheel` | `nLastRelativeMouseX, nLastRelativeMouseY, fScrollAmount, bConsumeMouseWheel` | no `bConsumeMouseWheel` |
 | `ButtonSignal`, `ButtonCheck`, `ButtonUncheck`, `ButtonDown`, `ButtonUp`, `ButtonUpCancel`, `ButtonHoldBegin` | `eMouseButton` | only Signal, Check, Uncheck, Down and Up are sent |
 | `EditBoxReturn`, `EditBoxChanged` | `strText` | same |

@@ -174,21 +174,35 @@ impl WindowTree {
         self.bag_drag();
     }
 
-    /// The window under the mouse, telling the old one and the new one when it changed.
+    /// The window under the mouse. When it changed, the old one and each of its ancestors the mouse is no longer
+    /// over get `MouseExit`, innermost first, then the new one and each of its ancestors the mouse was not over get
+    /// `MouseEnter`, outermost first.
+    ///
+    /// **PROVISIONAL**: that an ancestor is told is read off the stock addons, not the client: the MiniMap form
+    /// shows its buttons on its own `MouseEnter` and hides them on its own `MouseExit` (both return when
+    /// `wndHandler ~= wndControl`), while the mouse is always over one of its children, and they must stay while
+    /// the mouse goes from one child to another. The order of the events is not known.
     pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
         let hit = self.hit_test(self.mouse.0, self.mouse.1);
         if hit != self.hover {
-            if let Some(old) = self.hover.filter(|o| self.contains(*o)) {
-                let args = self.xy_args(old);
-                self.push_event("MouseExit", old, args);
+            let old = self.with_ancestors(self.hover.filter(|o| self.contains(*o)));
+            let new = self.with_ancestors(hit);
+            for &id in old.iter().filter(|id| !new.contains(id)) {
+                let args = self.xy_args(id);
+                self.push_event("MouseExit", id, args);
             }
             self.hover = hit;
-            if let Some(new) = hit {
-                let args = self.xy_args(new);
-                self.push_event("MouseEnter", new, args);
+            for &id in new.iter().rev().filter(|id| !old.contains(id)) {
+                let args = self.xy_args(id);
+                self.push_event("MouseEnter", id, args);
             }
         }
         hit
+    }
+
+    /// `id` and its ancestors, innermost first.
+    fn with_ancestors(&self, id: Option<WindowId>) -> Vec<WindowId> {
+        std::iter::successors(id, |i| self.get(*i).and_then(|w| w.parent())).collect()
     }
 
     /// A mouse button went down or up at the current position. Returns true if
@@ -308,6 +322,47 @@ impl WindowTree {
             }
             true
         }
+    }
+
+    /// The wheel over a MiniMapWindow (vtable `+0x150`, `FUN_1406bfb80`): with the mouse in its client rect
+    /// (`FUN_140001d30`) a turn up takes 0.25 off the zoom level (`FUN_1406c0120`) and a turn down adds it
+    /// (`FUN_1406c0170`), held to -1..1, and the window's `MouseWheel` is not fired.
+    ///
+    /// **PROVISIONAL**: how the wheel reaches the window is not traced. The stock form gives the map `IgnoreMouse`
+    /// and lays a plain window over it, so it is taken to reach every shown minimap under the mouse whose form the
+    /// mouse is over. `FUN_1406bcfb0`, which then holds the zoom to what the tiles allow, is not built.
+    fn mini_map_wheel(&mut self, notches: f32) -> bool {
+        let Some(root) = self.with_ancestors(self.hover).last().copied() else { return false };
+        let (x, y) = self.mouse;
+        let maps: Vec<WindowId> = self
+            .descendants(root)
+            .into_iter()
+            .filter(|id| self.get(*id).is_some_and(|w| w.mini_map.is_some() && w.client.contains(x, y)))
+            .filter(|id| self.is_visible(*id))
+            .collect();
+        for &id in &maps {
+            if let Some(m) = self.get_mut(id).and_then(|w| w.mini_map.as_mut()) {
+                let step = if notches >= 1.0 { -0.25 } else { 0.25 };
+                m.zoom = (m.zoom + step).clamp(-1.0, 1.0);
+            }
+        }
+        !maps.is_empty()
+    }
+
+    /// The wheel over an enabled ZoneMapWindow (vtable `+0x150`, `FUN_14052e4a0`) is the host's to act on, as the
+    /// map's state is its own ([`Self::take_zone_map_wheels`]); the window's `MouseWheel` is not fired.
+    fn zone_map_wheel(&mut self, id: WindowId, notches: f32) -> bool {
+        if !self.get(id).is_some_and(|w| w.class == "ZoneMapWindow") || !self.enabled_in_tree(id) {
+            return false;
+        }
+        let (x, y) = self.local(id);
+        self.zone_map_wheels.push((id, notches, (x as i32, y as i32)));
+        true
+    }
+
+    /// The wheel's turns over zone maps since the last call: the window, the notches and the mouse in the window.
+    pub fn take_zone_map_wheels(&mut self) -> Vec<(WindowId, f32, (i32, i32))> {
+        std::mem::take(&mut self.zone_map_wheels)
     }
 
     /// The ActionBarButtons' presses and releases since the last call.
@@ -578,7 +633,13 @@ impl WindowTree {
     /// Mouse wheel: scroll the nearest scrollable window under the mouse ([`crate::scroll`]). `modifiers` are the
     /// Shift (1), Ctrl (2) and Alt (4) keys held, the event's `eModifier` (the Keybind addon binds the wheel with them).
     pub fn mouse_wheel(&mut self, notches: f32, modifiers: u32) -> bool {
+        if self.mini_map_wheel(notches) {
+            return true;
+        }
         if let Some(h) = self.hover {
+            if self.zone_map_wheel(h, notches) {
+                return true;
+            }
             if self.bag_wheel(h, notches, modifiers) {
                 return true;
             }
@@ -969,6 +1030,51 @@ mod tests {
         // Inner reaches below P, but P does not have the mouse there.
         assert_eq!(name(&tree, 50.0, 150.0), None);
         assert_eq!(name(&tree, 150.0, 50.0).as_deref(), Some("Free"));
+    }
+
+    #[test]
+    fn a_form_keeps_the_mouse_while_it_goes_between_its_children() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Name="A" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100"/>
+                <Control Name="B" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let hover = |tree: &mut WindowTree| -> Vec<(String, String)> {
+            names(tree).into_iter().filter(|(e, _)| e == "MouseEnter" || e == "MouseExit").collect()
+        };
+        let ev = |e: &str, w: &str| (e.to_owned(), w.to_owned());
+        tree.mouse_move(50.0, 50.0);
+        assert_eq!(hover(&mut tree), [ev("MouseEnter", "P"), ev("MouseEnter", "A")]);
+        tree.mouse_move(150.0, 50.0);
+        assert_eq!(hover(&mut tree), [ev("MouseExit", "A"), ev("MouseEnter", "B")]);
+        tree.mouse_move(500.0, 500.0);
+        assert_eq!(hover(&mut tree), [ev("MouseExit", "B"), ev("MouseExit", "P")]);
+    }
+
+    #[test]
+    fn the_wheel_over_a_zone_map_is_the_hosts() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
+                <Control Class="ZoneMapWindow" Name="Map" LAnchorOffset="10" TAnchorOffset="10" RAnchorOffset="200" BAnchorOffset="100"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        tree.mouse_move(50.0, 40.0);
+        names(&mut tree);
+        assert!(tree.mouse_wheel(-1.0, 0));
+        let wheels = tree.take_zone_map_wheels();
+        assert_eq!(wheels.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>(), [(-1.0, (40, 30))]);
+        assert!(names(&mut tree).is_empty(), "no MouseWheel event");
     }
 
     #[test]

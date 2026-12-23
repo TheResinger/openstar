@@ -142,6 +142,7 @@ impl WindowTree {
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             let held = self.hover == Some(id) && self.shortcut_pressed.iter().any(|p| p.0 == id);
             draw_shortcut_icon(w, res, opacity, t, held, &own_clip, out);
+            draw_shortcut_cooldown(w, res, opacity, t, &own_clip, out);
         }
         if w.class == "ActionBarButton" {
             draw_shortcut_hotkey(w, res, opacity, &own_clip, out);
@@ -624,7 +625,7 @@ const PRESSED_OVERLAY: &str = "sprAS_ButtonPress";
 /// - The pressed art of a key held down (the paint asks the input manager for the button's action) is not drawn.
 /// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the mouse-over brightening
 ///   (×1.4, `+0x1c` bit 7) and the other overlays drawn after the icon (`+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
-///   `+0x858`), the cooldown (`FUN_1406c5a40`) and the count text (`FUN_1406c6db0`) are not drawn.
+///   `+0x858`) and the count text (`FUN_1406c6db0`) are not drawn.
 fn draw_shortcut_icon(
     w: &Window,
     res: &mut UiResources,
@@ -645,6 +646,30 @@ fn draw_shortcut_icon(
         out.raise(1);
         draw_sprite(res, PRESSED_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
     }
+}
+
+/// The cooldown of an ActionBarButton's shortcut (`FUN_1406c5d00`, `FUN_1406c5a40`), over the content rect: the icon
+/// again in (0.15, 0.15, 0.15, 0.75), unless the button has `UseBaseButtonArt` (class flag bit 11), and the time left
+/// in white in the font at `+0xc08`, centred both ways (text flags 5).
+///
+/// **PROVISIONAL**:
+/// - The font at `+0xc08` is taken to be `CooldownFontAttribute`, by its name; the window's font stands in without it.
+/// - What calls `FUN_1406c5d00` is not found (no direct call); it is drawn while the shortcut's spell cools down.
+/// - Class flag bit 14, which leaves it out, has no known attribute. The other state of the display (`+0x80` set),
+///   which draws the sprite at `+0x828` over the part of the rect that is left, is not drawn.
+fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    const TINT: Color = Color::rgba(0.15, 0.15, 0.15, 0.75);
+    if w.shortcut_cooldown.is_empty() {
+        return;
+    }
+    let (rect, _) = shortcut_rects(w, res);
+    if !uses_base_button_art(w) {
+        draw_sprite(res, &w.shortcut_icon, rect, TINT, opacity, t, None, clip, out);
+    }
+    let font = w.attrs.get("CooldownFontAttribute").map(|v| v.trim()).filter(|f| !f.is_empty()).unwrap_or(&w.font);
+    let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
+    let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
+    draw_text(res, &[(w.shortcut_cooldown.as_str(), &style)], rect, flags, opacity, clip, out);
 }
 
 /// An ActionBarButton's content rect (`FUN_1406c5d70`) and, with `DrawShortcutBottom`, the line its hotkey is written

@@ -288,6 +288,9 @@ pub struct Window {
     pub shortcut_hotkey: String,
     /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
     pub shortcut_unusable: bool,
+    /// The time left of the cooldown of an ActionBarButton's shortcut, as it is written over the icon
+    /// (`FUN_1406c5a40`); empty without one.
+    pub shortcut_cooldown: String,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
     pub ability_id: u32,
     pub edit: Option<EditData>,
@@ -419,6 +422,7 @@ impl Window {
             shortcut_icon: String::new(),
             shortcut_hotkey: String::new(),
             shortcut_unusable: false,
+            shortcut_cooldown: String::new(),
             ability_id: 0,
             edit: None,
             tabs: None,
@@ -614,6 +618,9 @@ pub struct WindowTree {
     /// host last asked ([`crate::input::ShortcutSignal`]).
     pub(crate) shortcut_pressed: Vec<(WindowId, crate::input::MouseButton)>,
     pub(crate) shortcut_signals: Vec<(WindowId, crate::input::ShortcutSignal)>,
+    /// The wheel's turns over zone maps since the host last asked: the window, the notches and the mouse in the
+    /// window ([`WindowTree::take_zone_map_wheels`]).
+    pub(crate) zone_map_wheels: Vec<(WindowId, f32, (i32, i32))>,
     /// The tooltip showing ([`crate::tooltip`]).
     pub(crate) tip: crate::tooltip::TooltipState,
     /// The tab window whose tab the left button holds (its `+0x47c`, [`crate::tab`]).
@@ -690,6 +697,7 @@ impl WindowTree {
             bag_actions: Vec::new(),
             shortcut_pressed: Vec::new(),
             shortcut_signals: Vec::new(),
+            zone_map_wheels: Vec::new(),
             tip: Default::default(),
             tab_held: None,
             moving: None,
