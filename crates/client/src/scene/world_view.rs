@@ -1688,21 +1688,21 @@ impl WorldView {
             }
         }
         let span = crate::frame_profile::span("    update: models");
+        // What of the props' models is to be posed, which is done below with the units.
         // A model the last frame did not draw is left as it was, once it has been posed: animating every loaded
         // model took about 4 ms a frame with 700 of them.
         let seen = self.model_seen.get_mut();
         seen.resize(self.meshes.len(), false);
         self.model_posed.resize(self.meshes.len(), 0);
-        for (i, pm) in self.meshes.iter_mut().enumerate() {
+        let mut animated: Vec<(usize, Mat4)> = Vec::new();
+        for (i, pm) in self.meshes.iter().enumerate() {
             if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
                 continue;
             }
             self.model_posed[i] = self.model_posed[i].saturating_add(1).min(FIRST_POSES);
-            pm.mesh.animate_textures(elapsed_ms, slot);
-            let stride = pm.mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
+            if pm.animator.is_some() && pm.mesh.skin_buffer.is_some() || !pm.mesh.texture_animators.is_empty() {
                 let world = placement.get(&i).or(unit_placement.get(&i)).copied().unwrap_or(Mat4::IDENTITY);
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
+                animated.push((i, world));
             }
         }
         drop(span);
@@ -1740,7 +1740,7 @@ impl WorldView {
         let shadow = self.shadow_fit(self.aspect.get());
         // The units by the animator that plays them (a figure's or a creature model's): a unit swaps its own state
         // into that animator to be posed, so the units of one animator are posed in turn, and the animators'
-        // groups side by side on several threads when many units are in view.
+        // groups side by side.
         let mut groups: Vec<PoseGroup> = Vec::new();
         let mut group_of: HashMap<&str, Option<usize>> = HashMap::new();
         for (key, c) in &mut self.characters {
@@ -1784,54 +1784,35 @@ impl WorldView {
             held: &self.held,
         };
         let posed: usize = groups.iter().map(|g| g.in_view).sum();
+        // All of it is independent of one another, so shared between threads. The largest groups first, then the models:
+        // the threads take them in order.
+        groups.sort_by_key(|g| std::cmp::Reverse(g.in_view));
+        let mut work: Vec<PoseWork> = groups.into_iter().map(|g| PoseWork::Units(g, Vec::new())).collect();
+        let mut animated = animated.into_iter().peekable();
+        work.extend(self.meshes.iter_mut().enumerate().filter_map(|(i, pm)| {
+            Some(PoseWork::Model(pm, animated.next_if(|&(at, _)| at == i)?.1))
+        }));
         // `OPENSTAR_POSE_THREADS=<n>` fixes the count whatever the number of units, to compare.
         static FORCED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         let forced = *FORCED.get_or_init(|| std::env::var("OPENSTAR_POSE_THREADS").ok().and_then(|v| v.parse().ok()));
-        let threads = match (forced, posed) {
-            (Some(n), _) => n.clamp(1, 64),
-            (None, n) if n < POSE_THREADS_FROM => 1,
-            _ => std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, POSE_THREADS_MAX),
-        };
+        let threads = forced.map_or_else(crate::workers::available, |n| n.clamp(1, 64));
         if crate::frame_profile::enabled() && (elapsed_ms as u64 / 5000) != (from_ms as u64 / 5000) {
             log::info!(target: "perf", "scene update: {posed} units posed on {threads} thread(s)");
         }
-        if threads == 1 {
-            for g in &mut groups {
-                g.run(&ctx, &mut self.events);
-            }
-        } else {
-            // The largest groups first, each to the thread with the least to pose so far.
-            groups.sort_by_key(|g| std::cmp::Reverse(g.in_view));
-            let mut shares: Vec<(usize, Vec<PoseGroup>)> = (0..threads).map(|_| (0, Vec::new())).collect();
-            for g in groups {
-                let least = shares.iter_mut().min_by_key(|(n, _)| *n).expect("at least one thread");
-                least.0 += g.in_view.max(1);
-                least.1.push(g);
-            }
-            let ctx = &ctx;
-            let heard: Vec<Vec<(u32, u32)>> = std::thread::scope(|scope| {
-                let mut shares = shares.into_iter().map(|(_, share)| share);
-                let own = shares.next().unwrap_or_default();
-                let others: Vec<_> = shares
-                    .map(|mut share| {
-                        scope.spawn(move || {
-                            let mut events = Vec::new();
-                            for g in &mut share {
-                                g.run(ctx, &mut events);
-                            }
-                            events
-                        })
-                    })
-                    .collect();
-                let mut events = Vec::new();
-                for mut g in own {
-                    g.run(ctx, &mut events);
+        crate::workers::for_each(&mut work, threads, |work| match work {
+            PoseWork::Units(group, events) => group.run(&ctx, events),
+            PoseWork::Model(pm, world) => {
+                pm.mesh.animate_textures(elapsed_ms, slot);
+                let stride = pm.mesh.skin_stride;
+                if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
+                    write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, *world, eye, up));
                 }
-                let mut heard = vec![events];
-                heard.extend(others.into_iter().map(|t| t.join().expect("a pose thread panicked")));
-                heard
-            });
-            self.events.extend(heard.into_iter().flatten());
+            }
+        });
+        for work in work {
+            if let PoseWork::Units(_, events) = work {
+                self.events.extend(events);
+            }
         }
         drop(span);
         let span = crate::frame_profile::span("    update: effects");
@@ -1873,11 +1854,6 @@ impl WorldView {
     }
 }
 
-/// From how many units to pose in a frame the work is shared between threads, and between how many at most. Below
-/// that the threads cost more to start than they save.
-const POSE_THREADS_FROM: usize = 48;
-const POSE_THREADS_MAX: usize = 6;
-
 /// What posing a unit reads besides its own state.
 struct PoseContext<'a> {
     elapsed_ms: f32,
@@ -1895,6 +1871,14 @@ struct PoseJob<'a> {
     unit: u32,
     pose: &'a mut UnitPose,
     posed: bool,
+}
+
+/// A piece of [`WorldView::update`]'s posing.
+enum PoseWork<'a> {
+    /// The units of one animator, and the (unit, model event)s they came to.
+    Units(PoseGroup<'a>, Vec<(u32, u32)>),
+    /// A model as its placements share it, and the one its billboard bones face from.
+    Model(&'a mut PropMesh, Mat4),
 }
 
 /// The units one animator plays: a figure's, with the figure's pieces, or a creature model's, whose units each

@@ -54,6 +54,7 @@ mod user_data;
 mod video;
 mod weather;
 mod wind;
+mod workers;
 mod wall_clock;
 mod water;
 mod world;
