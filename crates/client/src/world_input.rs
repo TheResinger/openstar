@@ -26,8 +26,12 @@ pub struct WorldInput {
 ///
 /// Putting the cursor back is asked of the window, and its move comes as a message like any other, behind the moves
 /// the mouse made before it. Taking the put-back place as the last one at once counted those earlier moves from the
-/// wrong place: the view jumped by the whole way back and returned with the put-back's own message, a snap of the
-/// camera whenever the mouse was moving fast. So the trail goes on from where it was until the put-back arrives.
+/// wrong place. Nor does the put-back come as a move to exactly that place: Windows reports one move for wherever
+/// the cursor is by then, so it already holds what the mouse did since, and waiting for a move onto the place itself
+/// counted the whole way back as the mouse's. That turned the view back to where the drag began, a snap.
+///
+/// So the trail goes on from where it was, and the first move that lies nearer the put-back place than the trail's
+/// end is taken as the put-back with the mouse's movement since: only its distance from that place counts.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct CursorTrack {
     pub last: Option<(f64, f64)>,
@@ -36,15 +40,16 @@ pub(crate) struct CursorTrack {
 }
 
 impl CursorTrack {
-    /// How many moves a put-back is waited for; a window that never reports it is not waited on for ever.
-    const WAIT: u32 = 256;
+    /// How many moves a put-back is waited for: the ones queued before it are few.
+    const WAIT: u32 = 16;
 
     /// The cursor is at `now`: how far the mouse moved it.
     pub fn moved(&mut self, now: (f64, f64)) -> (f32, f32) {
+        let far = |a: (f64, f64)| (now.0 - a.0).hypot(now.1 - a.1);
         if let Some((at, n)) = self.put {
-            if (now.0 - at.0).abs() <= 1.5 && (now.1 - at.1).abs() <= 1.5 {
+            if self.last.is_none_or(|last| far(at) < far(last)) {
                 (self.put, self.last) = (None, Some(now));
-                return (0.0, 0.0);
+                return ((now.0 - at.0) as f32, (now.1 - at.1) as f32);
             }
             self.put = (n < Self::WAIT).then_some((at, n + 1));
         }
@@ -168,17 +173,37 @@ mod tests {
         assert!(c.waiting());
         assert_eq!(c.moved((560.0, 300.0)), (10.0, 0.0));
         assert_eq!(c.moved((575.0, 302.0)), (15.0, 2.0));
-        // The put-back itself is no movement, and the trail goes on from there.
-        assert_eq!(c.moved((500.0, 300.0)), (0.0, 0.0));
+        // The put-back comes with what the mouse did since: 6 right and 1 up of the place, not 69 left.
+        assert_eq!(c.moved((506.0, 299.0)), (6.0, -1.0));
         assert!(!c.waiting());
-        assert_eq!(c.moved((504.0, 299.0)), (4.0, -1.0));
+        assert_eq!(c.moved((510.0, 299.0)), (4.0, 0.0));
+    }
+
+    #[test]
+    fn a_drag_across_many_put_backs_adds_up_to_the_mouse() {
+        // 12 px a move to the right, put back whenever 40 px off: the sum is the mouse's own way.
+        let (hold, mut at, mut sum) = ((500.0, 300.0), 500.0, 0.0);
+        let mut c = CursorTrack::default();
+        c.moved(hold);
+        for _ in 0..100 {
+            at += 12.0;
+            sum += c.moved((at, 300.0)).0;
+            if !c.waiting() && at - hold.0 > 40.0 {
+                c.put_back(hold);
+                // One more move was queued before it; the next is reported from the place.
+                at += 12.0;
+                sum += c.moved((at, 300.0)).0;
+                at = hold.0;
+            }
+        }
+        assert!(sum > 100.0 * 12.0, "{sum}");
     }
 
     #[test]
     fn a_put_back_never_heard_of_is_given_up() {
         let mut c = CursorTrack::default();
         c.moved((100.0, 100.0));
-        c.put_back((50.0, 50.0));
+        c.put_back((0.0, 0.0));
         for i in 0..=CursorTrack::WAIT {
             c.moved((100.0 + i as f64, 100.0));
         }
