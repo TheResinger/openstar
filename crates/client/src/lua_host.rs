@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openstar_lua::mlua;
+use openstar_lua::openstar_ui::alpha::{sprite_alpha, AlphaTest};
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
@@ -235,6 +236,8 @@ pub struct LuaHost {
     /// Where the mouse is, and when and where its left button last went down on the stage.
     mouse: Option<(f32, f32)>,
     pressed: Option<(Instant, (f32, f32))>,
+    /// `OPENSTAR_DRIVEN=1`: the window is driven by messages posted to it, so the real mouse leaving it is nothing.
+    driven: bool,
     /// `LoginWindow:CapsLockIndicator`, which the client shows while Caps
     /// Lock is on.
     caps_indicator: Option<WindowId>,
@@ -315,6 +318,7 @@ impl LuaHost {
             models,
             mouse: None,
             pressed: None,
+            driven: std::env::var_os("OPENSTAR_DRIVEN").is_some(),
             files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
             fs,
             runtime: None,
@@ -406,6 +410,9 @@ impl LuaHost {
             self.stage.clear();
         }
         *self.tree.borrow_mut() = WindowTree::new(strata);
+        if let Some(fs) = &self.fs {
+            self.tree.borrow_mut().set_alpha_test(alpha_test(Arc::clone(fs), Rc::clone(&self.res)));
+        }
         self.screen = screen;
         self.characters = None;
         self.caps_indicator = None;
@@ -927,7 +934,7 @@ impl LuaHost {
         }
         match event {
             WindowEvent::CursorMoved { position, .. } => self.mouse = Some((position.x as f32, position.y as f32)),
-            WindowEvent::CursorLeft { .. } => self.mouse = None,
+            WindowEvent::CursorLeft { .. } if !self.driven => self.mouse = None,
             _ => {}
         }
         if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
@@ -1379,6 +1386,30 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
         }
         _ => false,
     }
+}
+
+/// Tells how opaque a sprite is at a place, for the buttons that go by it ([`openstar_lua::openstar_ui::alpha`]). Each
+/// texture is read once, when a button with it is first tried.
+fn alpha_test(fs: Arc<FileSystem>, res: Rc<RefCell<UiResources>>) -> AlphaTest {
+    /// Width and alphas; `None` for a texture that cannot be read, or not of the formats the client reads
+    /// (`FUN_1400ffa10`: those with an alpha of its own per texel).
+    type Alphas = Option<(u32, Vec<u8>)>;
+    let known: RefCell<HashMap<String, Alphas>> = RefCell::default();
+    Rc::new(move |name, state, rect, at| {
+        let texel = |path: &str, x: u32, y: u32| {
+            let mut known = known.borrow_mut();
+            let alphas = known.entry(path.to_owned()).or_insert_with(|| {
+                let texture = openstar_vfs::tex::decode(&read_ui_file(&fs, path)?).ok()?;
+                Some((texture.width, texture.rgba.chunks_exact(4).map(|p| p[3]).collect()))
+            });
+            let Some((width, alphas)) = alphas else { return 1.0 };
+            let i = (y as usize) * (*width as usize) + x as usize;
+            if x < *width { alphas.get(i).map_or(0.0, |&a| f32::from(a) / 255.0) } else { 0.0 }
+        };
+        // The resources are only taken while the UI is laid out and drawn, when no mouse is looked for.
+        let Ok(res) = res.try_borrow() else { return 1.0 };
+        sprite_alpha(&res.sprites, name, state, rect, at, &texel)
+    })
 }
 
 /// Escape going down.

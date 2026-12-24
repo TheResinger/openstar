@@ -43,10 +43,8 @@ pub(crate) fn open_eula(lua: &Lua) -> mlua::Result<()> {
             let handlers = lua.create_table()?;
             handlers.set("OnEULAClose", lua.create_function(|lua, _: Variadic<Value>| close_eula(lua))?)?;
             let source = Value::String(lua.create_string("UI/PreGame/EULA/EULA.xml")?);
-            // **PROVISIONAL**: the stratum. The client names none; ours is the login form's there, where there is no
-            // default one, and the default one elsewhere.
-            let login = ui.tree.borrow().strata().any(|s| s == "Login");
-            let parent = if login { Value::String(lua.create_string("Login")?) } else { Value::Nil };
+            // Over everything (`FUN_1400e7280`).
+            let parent = Value::String(lua.create_string("Top")?);
             match load_form(lua, source, "EULAFrame", parent, Some(handlers))? {
                 Some(id) => id,
                 None => return Ok(()),

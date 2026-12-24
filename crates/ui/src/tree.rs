@@ -253,6 +253,11 @@ pub struct Window {
     pub template_bg: bool,
     pub flags: TextFlags,
     pub ignore_mouse: bool,
+    /// The form loader turns `IgnoreMouse` on by itself for a plain window that does not say it takes the clicks
+    /// ([`passes_mouse`]).
+    pub passes_mouse: bool,
+    /// `TestAlpha` ([`crate::alpha`]).
+    pub test_alpha: bool,
     /// `Moveable`, `Sizable` and `RequireMetaKeyToMove` ([`crate::window_move`]).
     pub moveable: bool,
     pub sizable: bool,
@@ -407,6 +412,8 @@ impl Window {
             template_bg: false,
             flags: TextFlags::default(),
             ignore_mouse: false,
+            passes_mouse: false,
+            test_alpha: false,
             moveable: false,
             sizable: false,
             require_meta_key_to_move: false,
@@ -470,10 +477,18 @@ impl Window {
         }
     }
 
+    /// Whether the mouse goes to what is under the window (flag bit 14).
+    ///
+    /// **PROVISIONAL**: the client hands a press to such a window too and goes on to what is under it unless a handler
+    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself.
+    pub fn lets_mouse_through(&self) -> bool {
+        self.ignore_mouse || self.passes_mouse && self.events.is_empty()
+    }
+
     /// Whether the window has the flag `name` (one of [`crate::template::WINDOW_FLAGS`]).
     pub fn has_flag(&self, name: &str) -> bool {
         match name {
-            "IgnoreMouse" => self.ignore_mouse,
+            "IgnoreMouse" => self.ignore_mouse || self.passes_mouse,
             "Moveable" => self.moveable,
             "Sizable" => self.sizable,
             "RequireMetaKeyToMove" => self.require_meta_key_to_move,
@@ -600,6 +615,7 @@ struct Slot {
 }
 
 pub struct WindowTree {
+    pub(crate) alpha_test: Option<crate::alpha::AlphaTest>,
     /// Tells this tree's costume windows from the other trees' ([`crate::costume::PreviewId`]).
     id: u32,
     slots: Vec<Slot>,
@@ -689,6 +705,7 @@ impl WindowTree {
             .unwrap_or(strata.len() - 1);
         static TREES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         Self {
+            alpha_test: None,
             id: TREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             slots: Vec::new(),
             free: Vec::new(),
@@ -1113,7 +1130,8 @@ impl WindowTree {
             (None, _) => String::new(),
         };
         let template = if template.is_empty() { DEFAULT_TEMPLATE.to_owned() } else { template };
-        let w = window_from_node(node, handler, template, res, self.time);
+        let mut w = window_from_node(node, handler, template, res, self.time);
+        w.passes_mouse = passes_mouse(node, matches!(parent, Parent::Window(_)));
         let id = self.insert(w, parent);
         for child in &node.children {
             self.create_form(child, Parent::Window(id), handler, res);
@@ -1782,6 +1800,14 @@ fn button_base(node: &FormNode, template: &str, res: &UiResources) -> String {
     skin.clone().unwrap_or_default()
 }
 
+/// Whether the form loader gives a window `IgnoreMouse` (bit 14) without the attribute (`0x1400f6dae`..`0x1400f6f0b` of
+/// `FUN_1400f6b10`): one of class `Window` with `SwallowMouseClicks="0"`, or a `nested` one with neither attribute.
+/// The text over the "Create a New Character" button is one.
+fn passes_mouse(node: &FormNode, nested: bool) -> bool {
+    let swallows = node.attr("SwallowMouseClicks").and_then(|v| v.trim().parse::<i32>().ok());
+    node.class == "Window" && swallows.map_or(nested && node.attr("IgnoreMouse").is_none(), |v| v == 0)
+}
+
 fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res: &UiResources, time: f64) -> Window {
     let a = |k: &str| node.attr(k);
     let flag = |k: &str| a(k).is_some_and(|v| v.trim() == "1");
@@ -1833,6 +1859,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
     w.template_bg = flag("UseTemplateBG");
     w.flags = TextFlags::from_attrs(&flag);
     w.ignore_mouse = flag("IgnoreMouse");
+    w.test_alpha = flag("TestAlpha");
     w.moveable = flag("Moveable");
     w.sizable = flag("Sizable");
     w.require_meta_key_to_move = flag("RequireMetaKeyToMove");

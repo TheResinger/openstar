@@ -19,6 +19,7 @@
 //!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
+pub mod alpha;
 pub mod aml;
 pub mod bag;
 mod builtin_colors;

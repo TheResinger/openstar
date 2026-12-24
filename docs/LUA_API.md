@@ -927,6 +927,10 @@ The forms are drawn by our own retained window tree (`crates/ui`,
   rect (`FUN_1400cf460`). In the hit test (`FUN_1400d0f30`) a window has the
   mouse only when it is inside its rect and the mouse is in its parent's
   client rect, unless the window is NoClip.
+  `IgnoreMouse` is flag bit 14, and the form loader (`FUN_1400f6b10`) turns it on by itself for a window of class
+  `Window` with `SwallowMouseClicks="0"`, and for a nested one with neither attribute. The client still gives such
+  a window the press (`MouseButtonDown`, whose handler returning true ends it) and goes on to what is under it
+  (`FUN_1400d2120`); ours gives it to such a window alone if it has handlers of any kind (**PROVISIONAL**).
 - **Which window covers which.** A window's contents lie over its later
   siblings unless `NewControlDepth` raises those higher (it raises a window and
   the siblings after it, and adds up); a `NewWindowDepth="1"`

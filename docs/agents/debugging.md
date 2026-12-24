@@ -151,6 +151,9 @@ The renderer can be checked without anyone looking at the screen:
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`). A name no character has (`-`) stops at character select.
 - `OPENSTAR_MOUSE=<x>,<y>` holds the UI's mouse there (physical pixels), whatever the real one does, to
   capture a tooltip, a hovered window or an actor of the PreGame stage under the mouse.
+- `OPENSTAR_DRIVEN=1` is for a script that drives the window by messages it posts to it (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
+  `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
+  one is elsewhere.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the

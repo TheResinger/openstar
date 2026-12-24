@@ -1933,6 +1933,7 @@ dependencies = [
  "log",
  "mlua",
  "openstar-rules",
+ "openstar-tables",
  "openstar-ui",
  "openstar-wire",
  "roxmltree",

@@ -558,7 +558,7 @@ fn plain_paragraphs(text: &str) -> Vec<Paragraph> {
 /// only recorded. **PROVISIONAL**: names taken from the form attributes.
 fn apply_style(w: &mut Window, name: &str, on: bool) {
     match name {
-        "IgnoreMouse" => w.ignore_mouse = on,
+        "IgnoreMouse" => (w.ignore_mouse, w.passes_mouse) = (on, false),
         "Moveable" => w.moveable = on,
         "Sizable" => w.sizable = on,
         "RequireMetaKeyToMove" => w.require_meta_key_to_move = on,
@@ -1487,7 +1487,7 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
         let Some(d) = ui.tree.borrow().drag().cloned() else { return Ok(calls) };
         let (inside, ignore_mouse, (x, y)) = {
             let t = ui.tree.borrow();
-            (t.mouse_over(id), t.get(id).is_some_and(|w| w.ignore_mouse), t.mouse_in(id))
+            (t.mouse_over(id), t.get(id).is_some_and(|w| w.has_flag("IgnoreMouse")), t.mouse_in(id))
         };
         // FUN_1400d27a0: Ignore, or PassOn for a window that takes no mouse (PROVISIONAL: `+0x290` bit 14 read as
         // IgnoreMouse); a handler's number replaces it. Outside its rect a window ignores the drag.

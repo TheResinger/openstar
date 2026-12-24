@@ -285,7 +285,7 @@ mod tests {
     <Control Class="Window" Name="Src" LAnchorOffset="10" TAnchorOffset="10" RAnchorOffset="50" BAnchorOffset="50">
       <Event Name="QueryBeginDragDrop" Function="OnBegin"/>
     </Control>
-    <Control Class="Window" Name="Dst" LAnchorOffset="100" TAnchorOffset="10" RAnchorOffset="150" BAnchorOffset="50"/>
+    <Control IgnoreMouse="0" Class="Window" Name="Dst" LAnchorOffset="100" TAnchorOffset="10" RAnchorOffset="150" BAnchorOffset="50"/>
   </Form>
 </Forms>"#;
 

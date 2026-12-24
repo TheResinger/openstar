@@ -142,7 +142,7 @@ The connections' `[code]`:
 
 ### 2.6 The license, the credits, the messages
 
-- `OnEULA` (also `PreGameLib.OnEULA`) loads `EULAFrame` of `UI/PreGame/EULA/EULA.xml` the first time, gives `EULAText`
+- `OnEULA` (also `PreGameLib.OnEULA`) loads `EULAFrame` of `UI/PreGame/EULA/EULA.xml` into the stratum `Top` the first time, gives `EULAText`
   the document `UI/EULA.xml` and scrolls it to the top, shows it in front and fires `HideCredits`. `OnEULAClose`
   (`FUN_140042260`) hides it `[code]`.
 - `PreGameLib.GetCredits` (`FUN_14002d4b0`) gives `UI/credits.xml` as a list of `{ strGroupName, arCredits }`, each

@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use openstar_lua::openstar_ui::{CostumeFace, CostumeItem, CostumeLook, CostumeSource, PreviewDraw, PreviewId};
 use openstar_vfs::m3::Model;
@@ -84,6 +84,10 @@ fn key_of(look: &Look, sheathed: bool) -> u64 {
     h.finish()
 }
 
+/// How many models are assembled at once: the character list has one to a character, the create screen's choices one to
+/// each.
+const WORKERS: usize = 3;
+
 /// Has the costume windows' models assembled and uploaded.
 pub struct Previews {
     fs: Arc<FileSystem>,
@@ -102,14 +106,17 @@ impl Previews {
     pub fn new(fs: Arc<FileSystem>) -> std::io::Result<Previews> {
         let (jobs, rx) = mpsc::channel::<(u64, Look, bool)>();
         let (tx, done) = mpsc::channel();
-        let worker_fs = Arc::clone(&fs);
-        std::thread::Builder::new().name("ui-previews".into()).spawn(move || {
-            for (key, look, sheathed) in rx {
-                if tx.send((key, assemble(&worker_fs, &look, sheathed))).is_err() {
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..WORKERS {
+            let (fs, rx, tx) = (Arc::clone(&fs), Arc::clone(&rx), tx.clone());
+            std::thread::Builder::new().name("ui-previews".into()).spawn(move || loop {
+                let job = rx.lock().unwrap().recv();
+                let Ok((key, look, sheathed)) = job else { break };
+                if tx.send((key, assemble(&fs, &look, sheathed))).is_err() {
                     break;
                 }
-            }
-        })?;
+            })?;
+        }
         Ok(Previews {
             fs,
             jobs,

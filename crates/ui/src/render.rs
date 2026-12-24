@@ -318,7 +318,7 @@ impl WindowTree {
     }
 
     /// The AutoButton state to draw a button in (`None` for non-buttons).
-    fn button_state(&self, id: WindowId, w: &Window) -> Option<ButtonState> {
+    pub(crate) fn button_state(&self, id: WindowId, w: &Window) -> Option<ButtonState> {
         w.button.as_ref()?;
         if !self.enabled_in_tree(id) {
             return Some(ButtonState::Disabled);

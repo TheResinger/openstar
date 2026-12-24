@@ -73,7 +73,7 @@ pub struct Figure {
 }
 
 impl Figure {
-    /// A new actor's (`FUN_1400488d0`): of no faction, which has no looks.
+    /// A new actor's (`FUN_1400488d0`): of no faction until a script gives it one.
     fn new(tables: &Customizations, race: u32, gender: u32) -> Figure {
         let mut out = Figure { custom: customization::Figure::new(tables, race, gender, 0), ..Figure::default() };
         out.show_customization(tables);
@@ -1269,6 +1269,87 @@ mod tests {
         assert!(stage.actors()[&1].figure.dress.is_empty());
         lua.load("f:SetWeaponSheath(true)").exec().unwrap();
         assert!(stage.actors()[&5].weapon_drawn);
+    }
+
+    /// Customization tables of a race 1 woman: skins 1 and 6 (label 2) and a face (21) of faction 166 alone, and two
+    /// sliders.
+    fn customized_models() -> Models {
+        use openstar_rules::customization::CustomizationTables;
+        use openstar_tables::format::{Cell, ColType, Model, Tbl};
+        let tbl = |name: &str, columns: &[&str], rows: &[&[u32]]| {
+            let model = Model {
+                name: name.into(),
+                columns: columns.iter().map(|c| (c.to_string(), ColType::U32, 0)).collect(),
+                record_size: columns.len() * 4,
+                cells: rows.iter().flat_map(|r| r.iter().map(|&v| Cell::W(v))).collect(),
+            };
+            Tbl::parse(model.to_bytes()).unwrap()
+        };
+        let looks = [
+            "ID", "raceId", "gender", "itemSlotId", "itemDisplayId", "flags", "characterCustomizationLabelId00",
+            "characterCustomizationLabelId01", "value00", "value01",
+        ];
+        let rows: [&[u32]; 4] = [
+            &[1, 1, 1, 24, 100, 2, 2, 0, 1, 0], &[2, 1, 1, 24, 101, 2, 2, 0, 6, 0], &[3, 1, 1, 25, 200, 2, 21, 0, 1, 0],
+            &[4, 1, 0, 0, 0, 6, 27, 0, 1, 0],
+        ];
+        let customization = tbl("CharacterCustomization", &looks, &rows);
+        let label = ["ID", "localizedTextId", "faction2Id", "displayIndex"];
+        let label = tbl("CharacterCustomizationLabel", &label, &[&[2, 1002, 0, 24], &[21, 1021, 166, 2], &[27, 1027, 166, 0]]);
+        let selection = ["ID", "characterCustomizationLabelId", "value"];
+        let selection = tbl("CharacterCustomizationSelection", &selection, &[&[1, 27, 1]]);
+        let parameter = [
+            "ID", "localizedTextId", "sclX", "sclY", "sclZ", "rotX", "rotY", "rotZ", "posX", "posY", "posZ",
+        ];
+        let parameter = tbl("CustomizationParameter", &parameter, &[
+            &[7, 2007, 1, 0, 0, 0, 0, 0, 0, 0, 0], &[9, 2009, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+        ]);
+        let map = ["ID", "raceId", "genderEnum", "modelBoneId", "customizationParameterId", "dataOrder", "flags"];
+        let parameter_map = tbl("CustomizationParameterMap", &map, &[&[1, 1, 1, 80, 7, 0, 0], &[2, 1, 1, 81, 9, 1, 0]]);
+        let preset = tbl("CharacterCreationPreset", &["ID", "raceId", "gender", "faction2Id", "stringPreset"], &[]);
+        let tables = CustomizationTables {
+            customization: &customization, label: &label, selection: &selection, parameter: &parameter,
+            parameter_map: &parameter_map, preset: &preset,
+        };
+        let tables = Customizations::from_tables(&tables).unwrap();
+        let creation = ["ID", "classId", "raceId", "enabled", "entitlementIdRequired"];
+        let creation = tbl("CharacterCreation", &creation, &[&[1, 3, 1, 1, 0], &[2, 5, 1, 1, 12]]);
+        let available = Availability::from_table(&creation, &tables, |_| 0).unwrap();
+        Models { tables: Rc::new(tables), available: Rc::new(available), ..Models::default() }
+    }
+
+    #[test]
+    fn a_figure_is_customized_by_its_natives() {
+        let lua = Lua::new();
+        let stage = Rc::new(Stage::new(Rc::new(customized_models())));
+        lua.globals().set("scene", manager(&lua, &stage).unwrap()).unwrap();
+        let run = |code: &str| lua.load(code).exec().unwrap_or_else(|e| panic!("{code}: {e}"));
+        let dress = |n: i32| stage.actors()[&n].figure.dress.iter().map(|(s, d)| (*s, d.display)).collect::<Vec<_>>();
+        run("scene:SetMap(1559) a = scene:AddActorByRaceGenderClass(1, 1, 1, 3) b = scene:AddActorByRaceGenderClass(2, 1, 1, 3)");
+        // Of no faction, a figure has everybody's looks alone; its faction's come with it.
+        assert_eq!(dress(1), [(24, 100)]);
+        run("a:SetFaction(166) b:SetFaction(166)");
+        assert_eq!(dress(1), [(24, 100), (25, 200)]);
+        run("l = a:GetLooks() assert(#l == 1 and l[1].sliderId == 2 and l[1].name == 'text 1002' and l[1].nDisplayIndex == 24)
+             assert(l[1].count == 2 and l[1].values[2] == 6 and l[1].valueIdx == 1 and a:GetLookIndexes()[2] == 1)
+             assert(a:SetLook(2, 6) == true and a:SetLook(2, 6) == false and a:SetLook(2, 5) == false)
+             assert(a:GetLookIndexes()[2] == 2)");
+        assert_eq!(dress(1), [(24, 101), (25, 200)]);
+        // The sliders count from 0.
+        run("a:SetBone(1, 0.5) a:SetBone(2, 1) a:SetBone(-1, 1) s = a:GetBones()
+             assert(#s == 2 and s[1].sliderId == 0 and s[1].value == 0 and s[2].sliderId == 1 and s[2].value == 0.5)
+             assert(s[2].name == 'text 2009')");
+        // The code of one is taken by the other, for a class the race can be of.
+        run("code = a:GetSliderCodes() r = b:SetBySliderCodes(code) assert(r.bRaceUnavailable and not r.nRequiredEntitlementId)
+             r = b:SetBySliderCodes(code, 5) assert(r.bRaceUnavailable and r.nRequiredEntitlementId == 12)");
+        assert_eq!(dress(2), [(24, 100), (25, 200)]);
+        run("r = b:SetBySliderCodes(code, 3) assert(r.nRace == 1 and r.nGender == 1 and r.nFaction == 166 and not r.bRaceUnavailable)
+             assert(b:GetSliderCodes() == code and b:SetBySliderCodes('nonsense', 3) == nil and #b:GetPresetSliderCodes() == 0)");
+        assert_eq!(dress(2), dress(1));
+        // A new faction keeps the sliders alone.
+        run("a:SetFaction(166)");
+        let figure = stage.actors()[&1].figure.clone();
+        assert_eq!((dress(1), figure.custom.sliders()), (vec![(24, 100), (25, 200)], &[(7, 0.0), (9, 0.5)][..]));
     }
 
     #[test]
