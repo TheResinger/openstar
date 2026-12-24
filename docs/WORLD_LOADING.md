@@ -295,9 +295,10 @@ What is ours, not the client's (**PROVISIONAL**):
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
-- Only `.m3` props are drawn. The `.i3` and `.dgn` placements, under 1 % of the records, are not read: they are the
+- Only `.m3` props are drawn. The `.i3` and `.dgn` placements, under 1 % of the records, are the
   buildings (`Art\Structure\...`, e.g. Illium's Protostar Housing Extravaganza and its Government building), so
-  those are missing from the world.
+  those are missing from the world. `openstar-vfs` reads the `.i3` files (`i3.rs`, `spec/rules/structure-i3.md`), but
+  nothing draws them yet; `.dgn` files are not read.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
   puts them into the world's as it reads a tile (`area::place_members`). **PROVISIONAL**: worked out from the data,

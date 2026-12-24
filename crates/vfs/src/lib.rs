@@ -28,6 +28,7 @@
 mod archive;
 pub mod area;
 mod compress;
+pub mod i3;
 mod kcap;
 pub mod ltex;
 pub mod m3;
