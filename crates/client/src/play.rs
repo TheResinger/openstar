@@ -40,7 +40,7 @@ use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
+use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
@@ -938,7 +938,7 @@ impl WorldSession {
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,
-            world: &WorldTriangles { areas: &self.areas, props: &self.collision },
+            world: &ViewTriangles { areas: &self.areas, props: &self.collision },
             ground: &ground,
             radius: camera_radius(self.settings.camera.fov_y_deg),
         };
@@ -1492,12 +1492,13 @@ impl WorldSession {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
-                    "world {} loaded in {:.1?}: {} tiles, {} props ({} colliding), {} models{}",
+                    "world {} loaded in {:.1?}: {} tiles, {} props ({} colliding), {} buildings, {} models{}",
                     self.def.id,
                     self.loading_since.elapsed(),
                     stats.tiles,
                     stats.props,
                     self.collision.colliding_props(),
+                    stats.buildings,
                     stats.models,
                     if props { String::new() } else { format!(" ({tiles} tiles still queued; gave up waiting for props)") },
                 );
@@ -1610,9 +1611,17 @@ impl WorldSession {
                         }
                     }
                 }
+                Loaded::Building(building) => {
+                    self.collision.add_building(&building.key, building.building.clone());
+                    if let Some(scene) = gfx.scene_mut() {
+                        scene.world_add_building(building);
+                    }
+                }
                 Loaded::Model(m) => {
                     // A creature display's model is drawn on its unit, not placed as a prop.
-                    if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
+                    if m.sector {
+                        self.collision.add_sector(&m.path, m.solid.clone());
+                    } else if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
                         let _s = crate::frame_profile::span("stream: collision model");
                         self.collision.add_model(&m.path, m.model.as_ref());
                     }

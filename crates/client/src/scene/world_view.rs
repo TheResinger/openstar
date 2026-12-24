@@ -6,7 +6,10 @@
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
 //! docs/WORLD_LOADING.md).
 
+use std::borrow::Cow;
 use std::collections::HashSet;
+
+use glam::Vec4Swizzles;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
@@ -16,7 +19,8 @@ use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
 use crate::shadow::{ShadowFit, ShadowSettings};
 use super::skies::{CloudBlock, Skies};
-use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
+use crate::structure::{self, Building, BuildingRef};
+use crate::world::{LoadedBuilding, LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 pub(crate) const WORLD_NEAR: f32 = 0.25;
@@ -98,11 +102,14 @@ pub(super) struct WorldView {
     textures: RefCell<TextureCache>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
+    /// Placed buildings, likewise, and what each kind of them is made of, by [`BuildingRef::key`].
+    placed_buildings: HashMap<u32, WorldBuilding>,
+    buildings: HashMap<String, Arc<Building>>,
     /// The placement each skinned mesh's billboard bones face from (see
     /// [`WorldView::update`]); `None` after props or models change.
     placements: Option<HashMap<usize, Mat4>>,
-    /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
-    /// a frame does not look each prop's model up by its path.
+    /// Every prop whose model is loaded, the buildings' parts among them, as its model's index and its transform: made
+    /// with `placements`, so that a frame does not look each prop's model up by its path.
     prop_list: Vec<ListedProp>,
     pub(super) skies: Skies,
     /// The time of day the skies were last sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
@@ -450,19 +457,61 @@ struct WorldProp {
     tiles: Vec<TileId>,
 }
 
-/// A prop whose model is loaded: the model's index and the [`WorldProp`]'s fields.
+/// A building placed by one or more loaded tiles ([`crate::structure`]), with a [`WorldProp`]'s fields.
+struct WorldBuilding {
+    /// [`BuildingRef::key`].
+    key: String,
+    world: Mat4,
+    sunlight: f32,
+    casts: bool,
+    tiles: Vec<TileId>,
+}
+
+/// A prop or a building's part whose model is loaded: the model's index and the [`WorldProp`]'s fields.
 #[derive(Clone, Copy)]
 struct ListedProp {
     mesh: usize,
     world: Mat4,
-    sunlight: f32,
+    /// How much of the sun reaches it past the baked shadows, then its tint.
+    light: Vec4,
     casts: bool,
+    /// The sphere around it.
+    centre: Vec3,
+    radius: f32,
+    /// What of it is culled: the back of its faces, which shows nothing unless the material is two-sided (flag `0x4`,
+    /// `m3::Material::is_two_sided`). The city's large models are open shells with a smaller hull inside for the
+    /// camera (`spec/rules/camera.md` §7), so the camera gets behind their walls, and must see through them from there.
+    cull: vk::CullModeFlags,
 }
 
-impl WorldProp {
-    fn listed(&self, mesh: usize) -> ListedProp {
-        ListedProp { mesh, world: self.world, sunlight: self.sunlight, casts: self.casts }
+impl ListedProp {
+    fn new(mesh: usize, of: &PropMesh, world: Mat4, light: Vec4, casts: bool, cull: vk::CullModeFlags) -> ListedProp {
+        // The largest of its scales: a structure's own props have one for each axis.
+        let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
+        ListedProp { mesh, world, light, casts, cull, centre: world.transform_point3(of.center), radius: of.radius * scale }
     }
+}
+
+/// Every placed prop and part of a building whose model is loaded.
+fn list_props(w: &WorldView) -> Vec<ListedProp> {
+    let mesh = |path: &str| w.models.get(path).copied().flatten();
+    let props = w.props.values().filter_map(|p| {
+        let i = mesh(&p.path)?;
+        let light = Vec3::ONE.extend(p.sunlight).wxyz();
+        Some(ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK))
+    });
+    let parts = w.placed_buildings.values().flat_map(|b| {
+        let building = w.buildings.get(&b.key);
+        building.into_iter().flat_map(|building| &building.parts).filter_map(move |part| {
+            let i = mesh(&part.model)?;
+            let light = part.tint.extend(b.sunlight).wxyz();
+            // A prop goes by its own flags, not the building's, and by how much sun reaches the building
+            // (`FUN_140376790`).
+            let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
+            Some(ListedProp::new(i, &w.meshes[i], b.world * part.place, light, casts, vk::CullModeFlags::BACK))
+        })
+    });
+    props.chain(parts).collect()
 }
 
 /// What the world holds, for the log and the loading screen.
@@ -470,7 +519,9 @@ impl WorldProp {
 pub struct WorldStats {
     pub tiles: usize,
     pub props: usize,
-    /// Distinct prop models uploaded.
+    /// Buildings placed.
+    pub buildings: usize,
+    /// Distinct models uploaded.
     pub models: usize,
 }
 
@@ -515,6 +566,8 @@ impl Scene {
             meshes: Vec::new(),
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
+            placed_buildings: HashMap::new(),
+            buildings: HashMap::new(),
             placements: None,
             prop_list: Vec::new(),
             color_lut: None,
@@ -617,6 +670,7 @@ impl Scene {
         self.world.as_ref().map_or_else(WorldStats::default, |w| WorldStats {
             tiles: w.terrain.len(),
             props: w.props.len(),
+            buildings: w.placed_buildings.len(),
             models: w.meshes.len(),
         })
     }
@@ -1030,9 +1084,30 @@ impl Scene {
                 placed.tiles.push(tile.id);
             }
         }
+        for (prop, building) in tile.area.props.iter().filter_map(|p| Some((p, BuildingRef::of(p)?))) {
+            log::debug!("world: {} at {:?}, flags {:#x}", building.key(), prop.position, prop.flags);
+            let placed = w.placed_buildings.entry(prop.unique_id).or_insert_with(|| WorldBuilding {
+                key: building.key(),
+                world: structure::place(prop),
+                sunlight: prop.sunlight,
+                casts: prop.casts_shadow(),
+                tiles: Vec::new(),
+            });
+            if !placed.tiles.contains(&tile.id) {
+                placed.tiles.push(tile.id);
+            }
+        }
     }
 
-    /// Drop a tile that went out of range: its terrain, and the props no
+    /// Take what a kind of building is made of; its placements are drawn as its models arrive.
+    pub fn world_add_building(&mut self, loaded: LoadedBuilding) {
+        if let Some(w) = &mut self.world {
+            w.buildings.insert(loaded.key, loaded.building);
+            w.placements = None;
+        }
+    }
+
+    /// Drop a tile that went out of range: its terrain, and the props and buildings no
     /// other loaded tile places. Models stay uploaded for the world's life.
     /// The GPU must be idle.
     pub fn world_remove_tile(&mut self, id: TileId) {
@@ -1043,10 +1118,12 @@ impl Scene {
         }
         w.terrain_bounds.remove(&id);
         w.placements = None;
-        w.props.retain(|_, p| {
-            p.tiles.retain(|&t| t != id);
-            !p.tiles.is_empty()
-        });
+        let still_placed = |tiles: &mut Vec<TileId>| {
+            tiles.retain(|&t| t != id);
+            !tiles.is_empty()
+        };
+        w.props.retain(|_, p| still_placed(&mut p.tiles));
+        w.placed_buildings.retain(|_, b| still_placed(&mut b.tiles));
     }
 
     /// A unit model's triangles in model space by its key, for picking;
@@ -1075,10 +1152,11 @@ impl Scene {
         let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
         let animator = if is_skinned(model) || creature && !model.bones.is_empty() { PropAnimator::new(model) } else { None };
         let pose = animator.as_ref().map(|a| a.pose(0.0));
+        let layered = if loaded.sector { LayeredMaterials::Structure } else { LayeredMaterials::All };
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
             Some(&loaded.textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE,
-            pose.as_deref(), None, LayeredMaterials::All, self.world.as_ref().map(|w| &w.textures),
+            pose.as_deref(), None, layered, self.world.as_ref().map(|w| &w.textures),
         );
         let Some(w) = &mut self.world else { return };
         let index = match mesh {
@@ -1086,7 +1164,9 @@ impl Scene {
                 let min = Vec3::from_array(model.aabb_min);
                 let max = Vec3::from_array(model.aabb_max);
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
-                w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
+                if !loaded.sector {
+                    w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
+                }
                 // A creature's units each play their own sequences, posed as its shared idle is.
                 if w.meshes.last().is_some_and(|m| creature && m.animator.is_some() && m.mesh.skin_buffer.is_some()) {
                     if let Some(mut anim) = Animator::new(model) {
@@ -1457,25 +1537,16 @@ impl WorldView {
             }
         }
         // The list `update` made; before the first update after a change, the props themselves.
-        let listed = self.placements.is_some();
-        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(prop.path.as_str()) {
-            Some(&Some(i)) => Some(prop.listed(i)),
-            _ => None,
-        });
-        // How much of the sun the props drawn have, by item.
-        let mut sunlight: Vec<(usize, f32)> = Vec::new();
-        for p in self.prop_list.iter().copied().filter(|_| listed).chain(looked_up) {
-            let (i, world) = (p.mesh, p.world);
-            let pm = &self.meshes[i];
-            let scale = world.x_axis.truncate().length();
-            let center = world.transform_point3(pm.center);
-            let radius = pm.radius * scale;
-            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
+        let listed = if self.placements.is_some() { Cow::Borrowed(&self.prop_list) } else { Cow::Owned(list_props(self)) };
+        // How much of the sun the props drawn have and their tint, by item.
+        let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
+        for p in listed.iter() {
+            if (p.centre - camera.eye).length() - p.radius > far || !frustum.intersects_sphere(p.centre, p.radius) {
                 continue;
             }
-            seen[i] = true;
-            sunlight.push((items.len(), p.sunlight));
-            items.push((&pm.mesh, world, vk::CullModeFlags::NONE, None));
+            seen[p.mesh] = true;
+            prop_light.push((items.len(), p.light));
+            items.push((&self.meshes[p.mesh].mesh, p.world, p.cull, None));
         }
         let ground = ground_start..items.len();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
@@ -1565,7 +1636,7 @@ impl WorldView {
             } else {
                 CloudBlock::new(&self.cloud_light, self.fog.cloud_fog, self.focus)
             };
-            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &sunlight, slot);
+            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &prop_light, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
@@ -1604,12 +1675,10 @@ impl WorldView {
         }
         // As in `frame`, the props are listed from the first update on.
         for p in self.prop_list.iter().filter(|p| p.casts && self.placements.is_some()) {
-            let (i, world) = (p.mesh, p.world);
-            let pm = &self.meshes[i];
-            let radius = pm.radius * world.x_axis.truncate().length();
-            if !pm.mesh.shadow_draws.is_empty() && fit.casts(world.transform_point3(pm.center), radius) {
-                seen[i] = true;
-                casters.push((&pm.mesh, world, none, None));
+            let mesh = &self.meshes[p.mesh].mesh;
+            if !mesh.shadow_draws.is_empty() && fit.casts(p.centre, p.radius) {
+                seen[p.mesh] = true;
+                casters.push((mesh, p.world, p.cull, None));
             }
         }
         for u in &self.units {
@@ -1668,18 +1737,15 @@ impl WorldView {
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
-        let (props, models, prop_list) = (&self.props, &self.models, &mut self.prop_list);
-        let placement = self.placements.get_or_insert_with(|| {
+        if self.placements.is_none() {
+            self.prop_list = list_props(self);
             let mut placement = HashMap::new();
-            prop_list.clear();
-            for prop in props.values() {
-                if let Some(&Some(i)) = models.get(prop.path.as_str()) {
-                    placement.entry(i).or_insert(prop.world);
-                    prop_list.push(prop.listed(i));
-                }
+            for p in &self.prop_list {
+                placement.entry(p.mesh).or_insert(p.world);
             }
-            placement
-        });
+            self.placements = Some(placement);
+        }
+        let (placement, models) = (self.placements.as_ref().expect("made above"), &self.models);
         // A unit's model faces the camera from the first unit wearing it.
         let mut unit_placement: HashMap<usize, Mat4> = HashMap::new();
         for u in &self.units {
@@ -2066,6 +2132,7 @@ impl Scene {
                 uv_scale: 1.0,
                 two_sided: false,
                 submesh: 0,
+                decal: false,
                 skin: None,
                 material_set: sets[combos.iter().position(|c| *c == cell.layers).unwrap_or(0)],
                 layered: false,

@@ -295,13 +295,32 @@ What is ours, not the client's (**PROVISIONAL**):
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
-- Only `.m3` props are drawn. The `.i3` and `.dgn` placements, under 1 % of the records, are not read: they are the
-  buildings (`Art\Structure\...`, e.g. Illium's Protostar Housing Extravaganza and its Government building), so
-  those are missing from the world.
+- The `.i3` and `.dgn` placements, under 1 % of the records, are the buildings (`Art\Structure\...`, e.g. Illium's
+  Protostar Housing Extravaganza and its Government building). `structure.rs` reads one on the loading threads as the
+  models it is made of: each sector of the structure in the look the record names, the structure's own props, and
+  those of the one dressing shown (`spec/rules/structure-i3.md`, `structure-dgn.md`). A sector becomes a model, its
+  ranges the submeshes, and goes through the props' path (`LayeredMaterials::Structure`); it is culled by its bounds,
+  back faces too. A building is read once for all placements that show the same, a sector once for each look.
+  Checked offline (2026-12-24): the Housing Extravaganza (world 22) and
+  `STR_Building_SanctuaryCommonB_Construction_000.i3` (world 51, 4084.6, -1056.3, -4025.6) stand on the shadows the map
+  has baked for them.
+  The player collides with a structure's triangles that have bit `0x02` (`spec/rules/structure-i3.md` §3.2), the
+  walls that are never drawn among them, and with a building's props as with a map's; a prop or building whose
+  placement has flag `0x40` is passed through (`FUN_140379200`). Checked offline (2026-12-24): a walk into the Housing
+  Extravaganza's wall stops at it. A prop's collision trees are all taken, whichever keyed parts it shows.
+  The camera is kept out of other triangles than a mover (`spec/rules/camera.md` §7): the drawn ones of the props'
+  submeshes marked for it and a structure's with bit `0x04` (`collision::ViewTriangles`), of props without flag
+  `0x20`. **PROVISIONAL**: a model's are skinned as its sequence starts, not as it plays, and units are not taken.
+  Not done: portals (every sector and prop in view is drawn), the
+  structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
+  materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
+  is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
+  our depth format's units.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
-  puts them into the world's as it reads a tile (`area::place_members`). **PROVISIONAL**: worked out from the data,
-  not from the client's code.
+  puts them into the world's as it reads a tile (`area::place_members`), up the whole chain where a group is in a
+  group, as the client walks it (`FUN_1402e3710`). **PROVISIONAL**: the order of scale and rotation, as every group
+  seen has scale 1.
 - The in-game addons start once the server says `ServerPlayerEnteredWorld`
   (offline: with the world) and draw over the world once the loading screen
   goes (`lua_host.rs`, `ingame_ui.rs`). Input goes to the UI first; the
@@ -688,7 +707,8 @@ props' "has collision" answer.
   visits the sides of each split that the query box reaches. Props use their
   first record, with every tree enabled. Geoset visibility is not
   tracked yet.
-- `CollisionWorld` holds the drawn props of the loaded tiles, bucketed on a
+- `CollisionWorld` holds the drawn props of the loaded tiles, and the sectors and props of the buildings they
+  place, bucketed on a
   32-unit grid once their model has arrived. Terrain triangles come from the
   loaded cells' quad fans, with holes skipped. Units are not collided with.
 - `Mover` follows the traced shape, the 64-slide limit, the step height and

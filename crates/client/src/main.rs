@@ -32,6 +32,7 @@ mod natives_todo;
 mod options_ui;
 mod outline;
 mod store_ui;
+mod structure;
 mod particles;
 mod play;
 mod post;

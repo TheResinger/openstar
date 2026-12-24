@@ -116,7 +116,7 @@ impl ScreenPass {
         for blend in Blend::DRAW_ORDER {
             let pipeline = build_pipeline(
                 device, scene.pipeline_layout, vs, (fs, c"fs_main"), format, vk::Format::UNDEFINED, false, false,
-                blend_state(blend),
+                0.0, blend_state(blend),
             );
             match pipeline {
                 Ok(p) => pass.meshes.push((blend, p)),

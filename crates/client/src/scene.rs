@@ -224,6 +224,9 @@ pub const FRAMES_IN_FLIGHT: usize = 2;
 /// draws without depth, so a small near plane costs no precision.
 const SKY_NEAR: f32 = 0.001;
 
+/// The depth bias of a structure's ranges that lie on another surface (`FUN_1402d3720`, flag 1).
+const DECAL_BIAS: f32 = -8.0;
+
 impl MaterialUniform {
     /// The legacy single-texture path (layer count 0).
     const LEGACY: MaterialUniform = MaterialUniform {
@@ -253,6 +256,15 @@ impl MaterialUniform {
                     maps[i] = t.address[0] as u8 as f32 + 4.0 * t.address[1] as u8 as f32;
                 }
             }
+        }
+        self
+    }
+
+    /// The texture coordinates of a structure's layers are only scaled (`InteriorPS`: `v2 * cb0[28].xxyy`), where a
+    /// model's stay anchored at v = 1 ([`uv_mode_scale`]): the shader's shift is taken off again.
+    fn with_plain_uv_scale(mut self) -> MaterialUniform {
+        for (i, s) in self.uv_scale.iter().enumerate() {
+            self.uv_transform[2 * i + 1][3] = s - 1.0;
         }
         self
     }
@@ -416,6 +428,8 @@ struct DrawCall {
     /// The model's submesh it draws (0 for meshes not built from a model), which a per-submesh draw
     /// ([`Frame::submeshes`]) is looked up by.
     submesh: u32,
+    /// It lies on another surface and is drawn with its depth pulled forward ([`DECAL_BIAS`]).
+    decal: bool,
     /// The model's skin it draws with, whose block [`ItemDraw::skins`] gives.
     skin: Option<DrawSkin>,
 }
@@ -481,6 +495,7 @@ fn build_dome_mesh(
         uv_scale: 1.0,
         two_sided: true,
         submesh: 0,
+        decal: false,
         skin: None,
         material_set: shared.legacy_material_set,
         layered: false,
@@ -523,6 +538,9 @@ enum LayeredMaterials {
     /// Every material, and the model's skins ([`openstar_vfs::m3::Skin`]) with them. **PROVISIONAL**: only the spell
     /// effect models draw theirs so far; about a thousand props, structures and creatures have some too.
     Effect,
+    /// Every material, as `InteriorPS` shades a structure's sector ([`crate::structure`]): as `ModelPS`, but for the
+    /// scale of the texture coordinates.
+    Structure,
 }
 
 /// A GPU buffer plus its allocation.
@@ -716,8 +734,8 @@ impl SceneLighting {
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
     /// (host-mapped; that frame's fence must have been waited on). `added`
     /// gives the items (by index, ascending) that have a colour added to them
-    /// ([`crate::highlight`]), `shadow` where the shadow map lies, if there is one, and `sunlight` the items
-    /// (ascending too) that the map's baked shadows leave less than all of the sun. Returns the dynamic offset to bind
+    /// ([`crate::highlight`]), `shadow` where the shadow map lies, if there is one, and `props` the items (ascending
+    /// too) that are props: how much of the sun the map's baked shadows leave them (x) and their tint (yzw). Returns the dynamic offset to bind
     /// set 3 at.
     fn write(
         &mut self,
@@ -725,7 +743,7 @@ impl SceneLighting {
         shadow: Option<&crate::shadow::ShadowFit>,
         worlds: &[Mat4],
         added: &[(usize, Vec4)],
-        sunlight: &[(usize, f32)],
+        props: &[(usize, Vec4)],
         slot: usize,
     ) -> u32 {
         let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
@@ -757,13 +775,13 @@ impl SceneLighting {
         };
         data[4 * CLOUDS_VEC4..][..clouds.len()].copy_from_slice(clouds);
         let mut added = added.iter().copied().peekable();
-        let mut sunlight = sunlight.iter().copied().peekable();
+        let mut props = props.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             data.extend_from_slice(&m.to_cols_array());
             let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
             data.extend_from_slice(&colour.to_array());
-            let sun = sunlight.next_if(|&(item, _)| item == i).map_or(1.0, |(_, sun)| sun);
-            data.extend_from_slice(&[sun, 0.0, 0.0, 0.0]);
+            let light = props.next_if(|&(item, _)| item == i).map_or(Vec4::ONE, |(_, light)| light);
+            data.extend_from_slice(&light.to_array());
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -1013,6 +1031,9 @@ struct Pipelines {
     scene_alpha: vk::Pipeline,
     scene_additive: vk::Pipeline,
     scene_modulate: vk::Pipeline,
+    /// The scene's opaque and alpha pipelines for what lies on another surface ([`DrawCall::decal`]).
+    decal_opaque: vk::Pipeline,
+    decal_alpha: vk::Pipeline,
     sky_opaque: vk::Pipeline,
     sky_alpha: vk::Pipeline,
     sky_additive: vk::Pipeline,
@@ -1024,6 +1045,15 @@ struct Pipelines {
 }
 
 impl Pipelines {
+    /// The one of the scene's that draws a [`DrawCall::decal`] of `blend`; a glowing or modulating one takes the blend's own.
+    fn for_decal(&self, blend: Blend) -> vk::Pipeline {
+        match blend {
+            Blend::Opaque => self.decal_opaque,
+            Blend::Alpha => self.decal_alpha,
+            _ => self.for_blend(false, blend),
+        }
+    }
+
     fn for_blend(&self, sky: bool, blend: Blend) -> vk::Pipeline {
         match (sky, blend) {
             (false, Blend::Opaque) => self.scene_opaque,
@@ -1319,6 +1349,12 @@ struct PlacedProp {
     backdrops: Vec<Backdrop>,
 }
 
+/// The skinning matrices a prop's model is drawn with as its sequence starts ([`PropAnimator`]); `None` for a model
+/// that is drawn as its vertices are stored.
+pub(crate) fn prop_rest_skin(model: &Model) -> Option<Vec<Mat4>> {
+    PropAnimator::new(model).map(|a| a.pose(0.0))
+}
+
 /// Loops a skinned prop's sequence: `prop_pose(t) · inverse_bind` per bone.
 struct PropAnimator {
     bones: Arc<Vec<Bone>>,
@@ -1612,19 +1648,21 @@ impl Scene {
         };
 
         // scene = depth test on (opaque writes depth); sky = no depth at all.
-        let build = |depth_test: bool, depth_write: bool, blend: Blend| {
+        let biased = |depth_test: bool, depth_write: bool, blend: Blend, bias: f32| {
             build_pipeline(
                 device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format,
-                depth_test, depth_write, blend_state(blend),
+                depth_test, depth_write, bias, blend_state(blend),
             )
         };
+        let build = |depth_test: bool, depth_write: bool, blend: Blend| biased(depth_test, depth_write, blend, 0.0);
         // The sky's models leave the target's alpha as it is (`FUN_1403283c0`: write mask 7, 0xF for the clouds): in the
         // environment cube it is the clouds' alone, which shade the ground.
         let sky = |blend: Blend| {
             let rgb = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
             let state = blend_state(blend).color_write_mask(rgb);
             build_pipeline(
-                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format, false, false, state,
+                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format, false, false, 0.0,
+                state,
             )
         };
         let pipelines = Pipelines {
@@ -1632,6 +1670,8 @@ impl Scene {
             scene_alpha: build(true, false, Blend::Alpha)?,
             scene_additive: build(true, false, Blend::Additive)?,
             scene_modulate: build(true, false, Blend::Modulate)?,
+            decal_opaque: biased(true, true, Blend::Opaque, DECAL_BIAS)?,
+            decal_alpha: biased(true, false, Blend::Alpha, DECAL_BIAS)?,
             sky_opaque: sky(Blend::Opaque)?,
             sky_alpha: sky(Blend::Alpha)?,
             sky_additive: sky(Blend::Additive)?,
@@ -1640,7 +1680,7 @@ impl Scene {
             cloud: build(false, false, Blend::Alpha)?,
             mask: build_pipeline(
                 device, pipeline_layout, vs_module, (fs_module, c"fs_mask"), outline::MASK_FORMAT, depth_format,
-                true, false, blend_state(Blend::Opaque),
+                true, false, 0.0, blend_state(Blend::Opaque),
             )?,
         };
         let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
@@ -2779,8 +2819,9 @@ impl Scene {
             glow: [0.0; 4],
         };
         bound.mesh(self, cb, mesh, skin);
-        bound.pipeline(self, cb, pipeline.unwrap_or_else(|| self.pipelines.for_blend(sky, blend)));
         for d in draws {
+            let of_blend = || if d.decal { self.pipelines.for_decal(blend) } else { self.pipelines.for_blend(sky, blend) };
+            bound.pipeline(self, cb, pipeline.unwrap_or_else(of_blend));
             let mut state = 0;
             if let Some(submeshes) = submeshes {
                 let Some(Some(s)) = submeshes.submeshes.get(d.submesh as usize) else { continue };
@@ -3169,6 +3210,8 @@ impl Drop for Scene {
                 self.pipelines.scene_alpha,
                 self.pipelines.scene_additive,
                 self.pipelines.scene_modulate,
+                self.pipelines.decal_opaque,
+                self.pipelines.decal_alpha,
                 self.pipelines.sky_opaque,
                 self.pipelines.sky_alpha,
                 self.pipelines.sky_additive,
@@ -3362,6 +3405,7 @@ fn build_mesh(
                 submesh: submesh as u32,
                 material_set: shared.legacy_material_set,
                 layered: false,
+                decal: false,
                 skin: None,
             });
             continue;
@@ -3418,6 +3462,8 @@ fn build_mesh(
                 }
                 let offset = uniforms.len();
                 let constants = MaterialUniform::from_material(m).with_uv_sets(sm).with_addresses(m, &model.textures);
+                let structure = layered == LayeredMaterials::Structure;
+                let constants = if structure { constants.with_plain_uv_scale() } else { constants };
                 uniforms.extend_from_slice(bytemuck_cast(&[constants]));
                 uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
                 // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates. An effect's
@@ -3445,6 +3491,7 @@ fn build_mesh(
                     submesh: submesh as u32,
                     material_set: shared.legacy_material_set,
                     layered: true,
+                    decal: structure && crate::structure::is_decal(sm),
                     skin: *skin,
                 };
                 let list = match blend {
@@ -3528,6 +3575,7 @@ fn build_mesh(
             submesh: submesh as u32,
             material_set: shared.legacy_material_set,
             layered: false,
+            decal: false,
             skin: None,
         };
         match blend {
@@ -5029,6 +5077,8 @@ fn build_pipeline(
     depth_format: vk::Format,
     depth_test: bool,
     depth_write: bool,
+    // Added to the depth, in the depth format's units; below 0 is nearer.
+    depth_bias: f32,
     blend: vk::PipelineColorBlendAttachmentState,
 ) -> Result<vk::Pipeline> {
     let stages = [
@@ -5058,6 +5108,8 @@ fn build_pipeline(
         .polygon_mode(vk::PolygonMode::FILL)
         .cull_mode(vk::CullModeFlags::NONE)
         .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .depth_bias_enable(depth_bias != 0.0)
+        .depth_bias_constant_factor(depth_bias)
         .line_width(1.0);
 
     let multisample = vk::PipelineMultisampleStateCreateInfo::default()
@@ -5790,7 +5842,8 @@ mod tests {
         let (a, b) = (vk::DescriptorSet::from_raw(1), vk::DescriptorSet::from_raw(2));
         let cell = |i: u32, material_set| DrawCall {
             first_index: i * 6, index_count: 6, vertex_offset: 0, descriptor_set: a, params: [0.0; 4], glow: [0.0; 2],
-            uv_scale: 1.0, two_sided: false, material_set, layered: false, submesh: 0, skin: None,
+            uv_scale: 1.0, two_sided: false, material_set, layered: false, submesh: 0,
+            decal: false, skin: None,
         };
         let cells = [cell(0, a), cell(1, a), cell(2, b), cell(3, b), cell(4, b), cell(5, b)];
         let runs = |seen: &dyn Fn(usize) -> bool| cells_in_view(&cells, seen).collect::<Vec<_>>();

@@ -7,7 +7,7 @@
 //! - [`WorldDef`]: the World.tbl row (map folder, loading screen, bounds).
 //! - [`terrain_mesh`]: a tile's terrain cells as one triangle mesh.
 //! - [`Streamer`]: background threads that read the tiles around a point and
-//!   the prop models they place, decoding the models' textures too, so the
+//!   the buildings ([`crate::structure`]) and prop models they place, decoding the models' textures too, so the
 //!   render thread only uploads ([`crate::scene`]).
 //!
 //! The client keeps the terrain cells within `lod.viewDistance` of its focus
@@ -32,6 +32,7 @@ use openstar_vfs::FileSystem;
 
 use crate::backdrop;
 use crate::scene::TextureSource;
+use crate::structure::{self, Building, BuildingRef, SectorRef};
 use crate::water::{self, TileWater, WaterTables};
 
 /// Tiles whose square comes within `lod.viewDistance` units (in X/Z) of the
@@ -546,18 +547,30 @@ pub(crate) fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> 
 
 /// A prop model read by the [`Streamer`], with its textures decoded.
 pub struct LoadedModel {
-    /// The prop path as the `.area` stores it, or a creature display's key
-    /// ([`crate::entities::model_key`]).
+    /// The prop path as the `.area` stores it, a creature display's key
+    /// ([`crate::entities::model_key`]) or a building's sector's ([`SectorRef::key`]).
     pub path: String,
-    /// `None` when the model is missing or fails to parse (logged).
+    /// It is a sector of a structure.
+    pub sector: bool,
+    /// `None` when the model is missing or fails to parse (logged), and for a sector that shows nothing.
     pub model: Option<Model>,
+    /// What of a sector is solid.
+    pub solid: Option<Arc<structure::Solid>>,
     pub textures: DecodedTextures,
+}
+
+/// A building read by the [`Streamer`]: what its placements are made of. The models it names follow.
+pub struct LoadedBuilding {
+    /// [`BuildingRef::key`].
+    pub key: String,
+    pub building: Arc<Building>,
 }
 
 /// What the [`Streamer`] delivers.
 pub enum Loaded {
     Tile(Box<LoadedTile>),
     Far(FarTile),
+    Building(LoadedBuilding),
     Model(Box<LoadedModel>),
 }
 
@@ -712,8 +725,7 @@ pub(crate) fn texture_key(path: &str) -> String {
     p.strip_prefix("clientdata://").map(str::to_string).unwrap_or(p)
 }
 
-/// Whether a prop is drawn: `.m3` models only. **PROVISIONAL**: `.i3` and
-/// `.dgn` props (under 1 % of Eastern's) are not read yet.
+/// Whether a prop is drawn as one `.m3` model. The structures, `.i3` and `.dgn`, are [`BuildingRef`]s.
 pub fn is_drawn_prop(prop: &Prop) -> bool {
     !prop.path.is_empty() && prop.model_type == area::ModelType::M3
 }
@@ -721,23 +733,34 @@ pub fn is_drawn_prop(prop: &Prop) -> bool {
 enum Job {
     Tile(TileId),
     Far(TileId),
+    Building(BuildingRef),
     Model(ModelJob),
 }
 
-/// A model to read: a prop's (keyed by its path) or a creature display's (keyed by
-/// [`crate::entities::model_key`], its submeshes gated by the display's mesh keys).
+/// A model to read, with the key it is delivered under.
 struct ModelJob {
     key: String,
-    path: String,
-    mesh_keys: Option<Vec<u16>>,
+    source: ModelSource,
+}
+
+enum ModelSource {
+    /// A prop's `.m3`, keyed by its path, and whether its placement turns on every keyed part that is on by default
+    /// ([`show_prop_parts`]).
+    Prop(bool),
+    /// A creature display's model (keyed by [`crate::entities::model_key`]): its path, and the display's mesh keys,
+    /// which gate its submeshes.
+    Display(String, Vec<u16>),
+    /// A sector of a structure.
+    Sector(SectorRef),
 }
 
 /// The job queue the workers share. Tiles go ahead of models, so the ground
-/// arrives first, then the far land, which is quickly read.
+/// arrives first, then the far land, which is quickly read, and the buildings, which name more models.
 #[derive(Default)]
 struct Queue {
     tiles: VecDeque<TileId>,
     far: VecDeque<TileId>,
+    buildings: VecDeque<BuildingRef>,
     models: VecDeque<ModelJob>,
 }
 
@@ -745,8 +768,10 @@ struct Shared {
     queue: Mutex<Queue>,
     wake: Condvar,
     stop: AtomicBool,
-    /// Model paths already queued in this world (each is read once).
+    /// The keys of the models and buildings already queued in this world (each is read once).
     seen_models: Mutex<HashSet<String>>,
+    /// The structures' indexes read so far, by [`texture_key`]; `None` where it could not be read.
+    structures: Mutex<HashMap<String, Option<Arc<openstar_vfs::i3::Structure>>>>,
     /// `WorldLayer.tbl`, and the ground layers decoded so far.
     layer_rows: HashMap<u32, LayerRow>,
     layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
@@ -777,7 +802,7 @@ pub struct Streamer {
     requested: HashSet<TileId>,
     /// The same of the far land's.
     requested_far: HashSet<TileId>,
-    /// Models delivered by [`Streamer::poll`].
+    /// Models and buildings delivered by [`Streamer::poll`].
     models_delivered: usize,
 }
 
@@ -788,6 +813,7 @@ impl Streamer {
             wake: Condvar::new(),
             stop: AtomicBool::new(false),
             seen_models: Mutex::new(HashSet::new()),
+            structures: Mutex::new(HashMap::new()),
             layer_rows: load_layer_rows(&fs),
             layers: Mutex::new(HashMap::new()),
             water_tables: Arc::new(WaterTables::load(&fs)),
@@ -873,7 +899,7 @@ impl Streamer {
         if !self.shared.seen_models.lock().unwrap().insert(key.clone()) {
             return;
         }
-        self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, path, mesh_keys: Some(mesh_keys) });
+        self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, source: ModelSource::Display(path, mesh_keys) });
         self.shared.wake.notify_all();
     }
 
@@ -895,10 +921,10 @@ impl Streamer {
     /// Reads still queued (tiles and far land, models).
     pub fn queued(&self) -> (usize, usize) {
         let queue = self.shared.queue.lock().unwrap();
-        (queue.tiles.len() + queue.far.len(), queue.models.len())
+        (queue.tiles.len() + queue.far.len(), queue.buildings.len() + queue.models.len())
     }
 
-    /// Models found in the loaded tiles and not delivered yet (queued or
+    /// Models and buildings found in the loaded tiles and not delivered yet (queued or
     /// being read).
     pub fn models_outstanding(&self) -> usize {
         self.shared.seen_models.lock().unwrap().len().saturating_sub(self.models_delivered)
@@ -907,7 +933,7 @@ impl Streamer {
     /// What finished since the last call.
     pub fn poll(&mut self) -> Vec<Loaded> {
         let loaded: Vec<Loaded> = self.rx.try_iter().collect();
-        self.models_delivered += loaded.iter().filter(|l| matches!(l, Loaded::Model(_))).count();
+        self.models_delivered += loaded.iter().filter(|l| matches!(l, Loaded::Model(_) | Loaded::Building(_))).count();
         loaded
     }
 }
@@ -936,6 +962,9 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 if let Some(t) = queue.far.pop_front() {
                     break Job::Far(t);
                 }
+                if let Some(b) = queue.buildings.pop_front() {
+                    break Job::Building(b);
+                }
                 if let Some(m) = queue.models.pop_front() {
                     break Job::Model(m);
                 }
@@ -961,19 +990,14 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let maps = tile_maps(&area);
                 let layers = tile_layers(&fs, &shared, &area);
                 let water = load_water(&fs, &shared, &area);
-                // Queue the models this tile places that no tile has yet.
-                let fresh: Vec<String> = {
+                // Queue the models and buildings this tile places that no tile has yet.
+                shared.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
+                let fresh: Vec<BuildingRef> = {
                     let mut seen = shared.seen_models.lock().unwrap();
-                    area.props
-                        .iter()
-                        .filter(|p| is_drawn_prop(p))
-                        .filter(|p| seen.insert(p.path.clone()))
-                        .map(|p| p.path.clone())
-                        .collect()
+                    area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
                 };
                 if !fresh.is_empty() {
-                    let jobs = fresh.into_iter().map(|path| ModelJob { key: path.clone(), path, mesh_keys: None });
-                    shared.queue.lock().unwrap().models.extend(jobs);
+                    shared.queue.lock().unwrap().buildings.extend(fresh);
                     shared.wake.notify_all();
                 }
                 let gpu_vertices = crate::scene::terrain_vertices(&terrain);
@@ -982,28 +1006,108 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     id, area: Arc::new(area), terrain, gpu_vertices, maps, layers, water, water_tables,
                 }))
             }
-            Job::Model(ModelJob { key, path, mesh_keys }) => {
+            Job::Building(building) => {
+                let (parts, sectors) = structure::load(&fs, &building, |path| shared.structure(&fs, path));
+                // Before the building itself, so that the models are waited for as soon as it is in.
+                let sectors = sectors.into_iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s) });
+                let props = parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags));
+                shared.queue_models(sectors.chain(props));
+                log::debug!("world: read {}: {} parts", building.key(), parts.parts.len());
+                Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts) })
+            }
+            Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
-                let mut model = read_model(&fs, &path);
-                if let (Some(m), Some(keys)) = (&mut model, &mesh_keys) {
-                    crate::costume::apply_geoset_gating(m, keys, &key);
-                }
+                let mut solid = None;
+                let model = match &source {
+                    ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
+                        show_prop_parts(&mut m, *all);
+                        m
+                    }),
+                    ModelSource::Display(path, mesh_keys) => read_model(&fs, path).map(|mut m| {
+                        crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
+                        m
+                    }),
+                    ModelSource::Sector(sector) => {
+                        let (model, walls) = structure::read_sector(&fs, sector);
+                        solid = walls.map(Arc::new);
+                        model
+                    }
+                };
                 let read = start.elapsed();
                 let textures = match &model {
                     Some(m) => DecodedTextures::decode(fs.clone(), &shared, m),
                     None => DecodedTextures { fs: fs.clone(), by_path: HashMap::new() },
                 };
                 log::debug!(
-                    "world: read {path} in {read:.1?}, {} textures in {:.1?}",
+                    "world: read {key} in {read:.1?}, {} textures in {:.1?}",
                     textures.by_path.len(),
                     start.elapsed() - read
                 );
-                Loaded::Model(Box::new(LoadedModel { path: key, model, textures }))
+                let sector = matches!(source, ModelSource::Sector(_));
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, textures }))
             }
         };
         if tx.send(loaded).is_err() {
             return; // the streamer is gone
         }
+    }
+}
+
+/// A placement's flag (`+0x44` of a map's record, a dressing prop's flags) that turns on every keyed part of the model
+/// that is on by default.
+pub const ALL_DEFAULT_PARTS: u32 = 0x800;
+/// The keys a prop's parts may show by without that flag: `FX0` to `FX3` of `ModelMesh.tbl` (the table at `0x140af1418`).
+const PROP_KEYS: std::ops::RangeInclusive<u16> = 61..=64;
+
+/// The job that reads the prop model at `path`, for a placement with `flags`.
+///
+/// **PROVISIONAL**: a model is read once for all its placements, with the flag of the first that asks. In the maps
+/// looked at a model that the flag changes is placed either always with it (weapons on racks) or never (the collision
+/// volumes): none of `Map\Western`'s is placed both ways.
+fn prop_job(path: &str, flags: u32) -> ModelJob {
+    ModelJob { key: path.to_string(), source: ModelSource::Prop(flags & ALL_DEFAULT_PARTS != 0) }
+}
+
+/// Drop the keyed submeshes a placed prop does not show. As it places one the client either turns on every key whose
+/// entry in the model's table is on by default (the model's vtable `+0x2E0`, `FUN_1402f9aa0`), when the placement has
+/// flag `0x800`, or turns every key off and then on again those of 61 to 64 that are on by default (`+0x2E8`,
+/// `FUN_1402f9b90`): `FUN_140376f30` for a map's prop, `FUN_140376790` for a dressing's. A submesh with a key is drawn
+/// only while that key is on (`FUN_1402fd330`). So the collision volumes (`Art\FX\Collision`, key 75, placed without
+/// the flag) are not seen, and a weapon on a rack (keys 166 and 170, placed with it) is whole. Checked against the
+/// real client in Illium: no green boxes in Luminous Gardens.
+pub fn show_prop_parts(model: &mut Model, all_defaults: bool) {
+    let lut = std::mem::take(&mut model.geoset_lut);
+    model.submeshes.retain(|s| prop_part_shown(lut.get(s.geoset_id as usize).copied(), all_defaults));
+    model.geoset_lut = lut;
+}
+
+/// Whether a prop shows a submesh whose geoset has `entry` in the model's table (key in the low word, bit 16 on by
+/// default); `None` for a submesh with no geoset, which is always drawn.
+fn prop_part_shown(entry: Option<u32>, all_defaults: bool) -> bool {
+    entry.is_none_or(|e| e & 0x1_0000 != 0 && (all_defaults || PROP_KEYS.contains(&(e as u16))))
+}
+
+impl Shared {
+    /// Queue those of `jobs` whose model this world has not had yet.
+    fn queue_models(&self, jobs: impl Iterator<Item = ModelJob>) {
+        let fresh: Vec<ModelJob> = {
+            let mut seen = self.seen_models.lock().unwrap();
+            jobs.filter(|j| !seen.contains(&j.key) && seen.insert(j.key.clone())).collect()
+        };
+        if !fresh.is_empty() {
+            self.queue.lock().unwrap().models.extend(fresh);
+            self.wake.notify_all();
+        }
+    }
+
+    /// The structure's index at `path`. Two threads may read the same new one at once; one copy is kept.
+    fn structure(&self, fs: &FileSystem, path: &str) -> Option<Arc<openstar_vfs::i3::Structure>> {
+        let key = texture_key(path);
+        if let Some(known) = self.structures.lock().unwrap().get(&key) {
+            return known.clone();
+        }
+        let read = structure::read_structure(fs, path).map(Arc::new);
+        self.structures.lock().unwrap().entry(key).or_insert(read).clone()
     }
 }
 
@@ -1056,6 +1160,14 @@ fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prop_shows_its_keyed_parts_by_its_placement() {
+        // Key 75 on by default (a collision volume's box), 61 on by default, 62 off, 166 on by default, no geoset.
+        let parts = [Some(0x1_004b), Some(0x1_003d), Some(0x3e), Some(0x1_00a6), None];
+        assert_eq!(parts.map(|e| prop_part_shown(e, false)), [false, true, false, false, true]);
+        assert_eq!(parts.map(|e| prop_part_shown(e, true)), [true, true, false, true, true]);
+    }
 
     #[test]
     fn a_maps_files_are_named_for_its_folder() {

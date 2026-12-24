@@ -6,6 +6,8 @@
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "water:Map/Eastern"
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "text:0x9160f,108"
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "dgn:ClientData://Art/Structure/.../Foo.dgn"
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "i3:ClientData://Art/.../building.i3"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
 //! sample of paths. With one it reads the file and either writes it to `out` or
@@ -70,8 +72,8 @@ fn main() -> ExitCode {
                 let [x, y, z] = p.position;
                 let [qx, qy, qz, qw] = p.rotation;
                 println!(
-                    "{:8x} {:?} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
-                    p.unique_id, p.model_type, p.scale, p.path
+                    "{:8x} {:?} f={:#x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
+                    p.unique_id, p.model_type, p.flags, p.scale, p.path
                 );
             }
             println!("{} props", props.len());
@@ -83,6 +85,10 @@ fn main() -> ExitCode {
         Some(t) if t.starts_with("terrain:") => terrain(&fs, &t["terrain:".len()..]),
         // `water:<map asset>` lists every cell's water: its type, layers, size and box.
         Some(t) if t.starts_with("water:") => water(&fs, &t["water:".len()..]),
+        // `dgn:Archive://path.dgn` prints a building: its structure, its dressings and each one's first props.
+        Some(t) if t.starts_with("dgn:") => dgn(&fs, &t["dgn:".len()..]),
+        // `i3:<path>` summarises a structure's index or one of its sectors.
+        Some(t) if t.starts_with("i3:") => structure(&fs, &t["i3:".len()..]),
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
         Some(t) if t.starts_with("grep:") => {
             let needle = t["grep:".len()..].to_ascii_lowercase();
@@ -742,6 +748,55 @@ fn tile_path(asset: &str, x: u8, z: u8) -> String {
     format!("ClientData://{dir}/{}", openstar_vfs::area::tile_file_name(&stem, x, z))
 }
 
+/// The `dgn:` mode.
+fn dgn(fs: &FileSystem, qualified: &str) -> ExitCode {
+    use openstar_vfs::dgn::{qualified_path, Dgn, Dressing};
+
+    /// Props printed of each dressing.
+    const SHOWN: usize = 5;
+
+    let building = match fs.read(qualified).map_err(|e| e.to_string()).and_then(|b| {
+        Dgn::parse(&b).map_err(|e| e.to_string())
+    }) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{qualified}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("{} {{{}}}\n  structure {}", building.name, building.guid, building.structure);
+    let mut result = ExitCode::SUCCESS;
+    for r in &building.dressings {
+        println!("  dressing {} {:?} {}", r.id, r.name, r.path);
+        let dressing = match fs.read(&qualified_path(&r.path)).map_err(|e| e.to_string()).and_then(|b| {
+            Dressing::parse(&b).map_err(|e| e.to_string())
+        }) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("    {e}");
+                result = ExitCode::FAILURE;
+                continue;
+            }
+        };
+        let flagged = dressing.props.iter().filter(|p| p.is_unqueried()).count();
+        println!("    {} props, {flagged} with flag 0x20", dressing.props.len());
+        for s in &dressing.sector_skies {
+            println!("    sector {:08x} sky {}", s.sector, s.sky);
+        }
+        for p in dressing.props.iter().take(SHOWN) {
+            let ([x, y, z], [qx, qy, qz, qw]) = (p.position, p.rotation);
+            println!(
+                "    {:6} f={:x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) sectors {:?} {}",
+                p.id, p.flags, p.scale, p.sectors, p.path
+            );
+        }
+        if dressing.props.len() > SHOWN {
+            println!("    … {} more", dressing.props.len() - SHOWN);
+        }
+    }
+    result
+}
+
 /// The `terrain:` mode.
 fn terrain(fs: &FileSystem, spec: &str) -> ExitCode {
     use openstar_vfs::area;
@@ -795,4 +850,96 @@ fn terrain(fs: &FileSystem, spec: &str) -> ExitCode {
     println!("{tiles} tiles, {cells} cells, {with_heights} with heights, heights {lo:.2}..{hi:.2}");
     println!("{grounded} of {props} props over terrain are within 1 unit of it");
     ExitCode::SUCCESS
+}
+
+/// The `i3:` mode: what a structure's index or a sector file holds.
+fn structure(fs: &FileSystem, path: &str) -> ExitCode {
+    use openstar_vfs::i3::{Sector, Structure};
+
+    let bytes = match fs.read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("read {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if bytes.starts_with(b"FEDS") {
+        match Sector::parse(&bytes) {
+            Ok(s) => print_sector(&s),
+            Err(e) => {
+                eprintln!("parse {path}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+    let s = match Structure::parse(&bytes) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("parse {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("structure, bounds {:.2?} to {:.2?}", s.min, s.max);
+    println!("{} sectors", s.sectors.len());
+    for (i, r) in s.sectors.iter().enumerate() {
+        let file = s.sector_path(path, i).unwrap_or_default();
+        let found = if fs.find(&file).is_some() { "" } else { " (no such file)" };
+        println!("  {i} {:?} exterior {} {:.2?} to {:.2?}: {file}{found}", r.name, r.exterior, r.min, r.max);
+    }
+    for look in &s.looks {
+        println!("look {:?}: {} materials, {} textures", look.name, look.materials.len(), look.textures.len());
+        for (i, m) in look.materials.iter().enumerate() {
+            println!("  {i} flags {:#x} combine {} blend {} light {:?}", m.flags, m.combine, m.blend, m.light_ids);
+            for l in &m.layers {
+                let path = |t: Option<usize>| t.map_or("-", |t| look.textures[t].path.as_str());
+                println!(
+                    "      {} | {} uv mode {} sources {:?}",
+                    path(l.texture_a), path(l.texture_b), l.uv_mode, l.sources
+                );
+            }
+        }
+    }
+    println!("{} portals", s.portals.len());
+    for (i, p) in s.portals.iter().enumerate() {
+        println!(
+            "  {i} {:?} {} -> {} at {:.2?} turned {:.3?}, {} points {:.2?} to {:.2?}",
+            p.name, p.from, p.to, p.placement.position, p.placement.rotation, p.points.len(), p.min, p.max
+        );
+    }
+    println!("{} props, sets {:?}", s.props.len(), s.prop_sets.iter().map(|(n, p)| (n, p.len())).collect::<Vec<_>>());
+    for p in s.props.iter().take(10) {
+        println!("  {} at {:.2?}: {}", p.name, p.placement.position, p.path);
+    }
+    println!("{} lights", s.lights.len());
+    for l in s.lights.iter().take(10) {
+        println!(
+            "  {:?} kind {} sector {} at {:.2?} colour {:.2?} x {} falloff {:?}",
+            l.name, l.kind, l.sector, l.placement.position, l.colour, l.intensity, l.falloff
+        );
+    }
+    println!("{} attachments, {} hooks", s.attachments.len(), s.hooks.len());
+    ExitCode::SUCCESS
+}
+
+fn print_sector(s: &openstar_vfs::i3::Sector) {
+    println!("sector {:?}, bounds {:.2?} to {:.2?}, exterior {}", s.name, s.min, s.max, s.exterior);
+    println!("sky {} zone {}", s.world_sky, s.world_zone);
+    println!("{} vertices, {} triangles, {} ranges", s.vertices.len(), s.triangles.len(), s.ranges.len());
+    for (i, r) in s.ranges.iter().enumerate() {
+        println!(
+            "  {i} flags {} material {:?} only layer {:?} uv1 {:?} indices {}+{} vertices {}+{}",
+            r.flags, r.material, r.only_layer, r.layer_uses_uv1, r.start_index, r.index_count, r.start_vertex,
+            r.vertex_count
+        );
+    }
+    println!("ranges in each look {:?}", s.looks.iter().map(Vec::len).collect::<Vec<_>>());
+    println!("portals out {:?} in {:?}", s.portals_out, s.portals_in);
+    println!("{} lights, props {:?}", s.lights.len(), s.prop_sets.iter().map(Vec::len).collect::<Vec<_>>());
+    for v in s.vertices.iter().take(5) {
+        println!(
+            "  {:.3?} n {:.2?} t {:.2?} b {:.2?} uv {:?} {:?} colour {:?} weights {:?}",
+            v.position, v.normal, v.tangent, v.bitangent, v.uv0, v.uv1, v.colour, v.blend_weights
+        );
+    }
 }
