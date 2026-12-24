@@ -47,8 +47,8 @@ are matched to the tracks by their order and by what the values do `[inferred]`.
 the distance track, 203 the horizon's and 1211 the gradient. The two `Sky` distances are 0 in those looked at. No
 gradient is turned (pitch and yaw 0 in all), and 48 skies have an alpha other than 1 somewhere in one.
 
-The skies in effect are blended by weight with everything else of theirs (`FUN_1407c4fc0`); what weight is left without
-a distance track takes the default values. The result goes into the frame lighting (sky manager `+0xBC0`, copied to
+The skies in effect are blended by weight with everything else of theirs (`weather.md` §4); a sky without a track leaves it to
+the others, and only what no sky sets takes the default values. The result goes into the frame lighting (sky manager `+0xBC0`, copied to
 scene `+0xAA0` and, in view space, `+0xDB0`):
 
 | Frame lighting | What |
@@ -127,7 +127,8 @@ With the default sky range and view distance the fog is 0.05 at 100 m, 0.20 at 2
       rgb = map.rgb × 2 × HorizonFogMod.rgb,   alpha = map.a × SkyFog × 2 × HorizonFogMod.a
 
   A sky without the distance track has `SkyFog` 0 and is left clear.
-- **Clouds**: `CloudFog` is for the sky's cloud models. Its use is not read `[unproven]`.
+- **Clouds**: they take `CloudFog` of the same `f`, toward the map's colour, by their distance in the sky's space and
+  without the fade at the view distance (`M3CloudVS` cb0[7].x, `clouds.md` §3).
 
 ## 5. The land past the view distance (`FUN_140362750`, `lod.farFogDistance`)
 
@@ -141,32 +142,52 @@ vertices. They are drawn in state 4, after the sky and before the opaque scene, 
 362.04 is a cell's diagonal (256 × √2). With the detailed land wholly in the fog at `vd`, the ground runs on as a
 silhouette in the fog's colour that turns to the colour of the fogged horizon.
 
+**The mesh** (`FUN_14034ea90`, `[code]`): 35 × 35 vertices a cell, the outer ring standing where the edge's do, two triangles a
+square. There are four index buffers, one for each quadrant the cell can lie in from the eye's (cell X below the eye's: 1, Z
+below: 2), so that a cell is drawn from the near side. Quadrants 0 and 3 cut a square along (x+1, z)–(x, z+1), 1 and 2 along
+(x, z)–(x+1, z+1). First come the 128 squares of the skirt, from the edge to the outer ring, then the land's 32 × 32. How far down
+the ring hangs is not read `[unproven]`.
+
 ## 6. Under and behind water
 
-Not built in Openstar, which draws no water. `FogPS` has variants (80 in all) that start or stop the air's fog at the
-water's surface and give the way through the water a fog of its own (`FUN_140261650`): its colour and its range from
-two small tables (t4, t5), twelve kinds of water across and two rows down: the first row's adds colour, the second's
-only dims. That range is `exp2(distance × x)`, linear in the distance where the air's is squared.
-`WorldWaterFog.tbl`'s row of the water the eye is in fills `+0x2C0` / `+0x2C4` (seen from above) and `+0x2C8` /
-`+0x2CC` (from under water) for the shaders of §4, which `FUN_140262750` turns into `−2 / (start + end)` and its scale.
-How the tables t4 and t5 are filled is not read `[unproven]`.
+`spec/rules/water.md` §6 has it. `FogPS` has variants (80 in all) that start or stop the air's fog at the water's surface and
+give the way through the water a fog of its own (`FUN_140261650`): its colour and its range from two small tables (t4, t5),
+twelve kinds of water across and two rows down: the first row's adds colour, the second's only dims. That range is
+`exp2(distance × x)`, linear in the distance where the air's is squared. `WorldWaterFog.tbl`'s row of the water the eye is in
+fills `+0x2C0` / `+0x2C4` (seen from above) and `+0x2C8` / `+0x2CC` (from under water) for the shaders of §4, which
+`FUN_140262750` turns into `−2 / (start + end)` and its scale.
 
 ## 7. In Openstar
 
-`vfs::sky::fog` reads the tracks, `scene/fog.rs` makes the constants and `fog.wgsl` has the shader's part. Built: §1 for
-one sky, §3, §4 but for the clouds, and §5. What differs:
+`vfs::sky::fog` reads the tracks, `scene/fog.rs` makes the constants and `fog.wgsl` has the shader's part. Built: §1, §3, §4
+and §5. What differs:
 
-- There is no fog map. Each pixel works out the map's value for its own direction, so `lod.fogMapSize` has nothing to
-  change; the client's 64 texels across the view are smoother.
+- There is no fog map. Each pixel works out the map's value for its own direction, and `lod.fogMapSize` has nothing to
+  change. The two cannot be told apart by eye: the map holds a function that is straight between the dome's rings, so reading
+  it back with linear filtering is off only where two bands meet. `[measured]` Computed for the 1211 skies with a gradient at
+  four times of day, level and looking up a little, 16:9, the largest difference anywhere in a picture (of 255):
+
+  | Vertical field of view | Map | Median sky | 90 % | 99 % | Worst |
+  |---:|---:|---:|---:|---:|---:|
+  | 50 (default) | 32 | 1.6 | 3.7 | 6.4 | 13 |
+  | 50 | 64 (default) | 0.8 | 1.7 | 2.7 | 6 |
+  | 50 | 128 | 0.5 | 0.8 | 1.1 | 2 |
+  | 120 | 32 | 3.3 | 8.9 | 20 | 30 |
+  | 120 | 64 | 1.5 | 3.9 | 8.7 | 14 |
+
+  Only the smallest map at the widest view comes near showing, as a softer line at the horizon.
 - There are no passes: each solid pixel is fogged as it is shaded. Translucent meshes that the client lights in its
   G-buffer take the solid formula, the forward ones §4's.
 - The sky's own dome has its gradient too (header `+0x140`, added to its light: `SkyVS` variant 0, `FUN_1407cad20`), without
   which the fog and the far land would stand against a black sky.
-- Of the skies in effect, the one a client event sets over the world (`phasing.md` §6.3) and the cell's own are blended
-  by weight, as in §1. The neighbouring cells' are not: of the terrain's skies the fog is the heaviest one's.
-- **PROVISIONAL**: opaque forward materials take the solid formula, for their blend state is not read; the environment
-  cube's sky has the fog over it by direction, where the client lays the main view's map over each face.
-- **PROVISIONAL**: how the `_Low` squares are cut in two, and the skirt the client's cells have, are not read.
+- Opaque forward materials take the solid formula. In the client they are blended like the rest (`FUN_1403283c0`: blends 0
+  to 2 are `SRC_ALPHA`, `INV_SRC_ALPHA` in the forward pass, without depth writes), so that in the fog they give way to what is
+  behind them, which is as deep in it or deeper.
+- The environment cube's sky has the fog over it by direction, where the client lays the main view's map over each face.
+- The `_Low` squares are all cut along (x+1, z)–(x, z+1), and the cells have no skirt.
+- The client's far plane is not read `[unproven]`; ours is past the far land.
+- The terrain's blend and colour maps are read at their one level. Smaller levels, which we made of a tile's 256 maps side by
+  side, ran the cells together and showed as bright dashes along the cells' edges far off.
 - Compared with a screenshot of the client by night in world 1346, at `-3629.148 -910.995 -6216.758`: the hills at the
   end of the view distance stand in the same colour within about 10 % (client (15, 76, 93) low on a hill, ours (14, 71, 86)), as does
   the sky over the horizon ((49, 120, 97) and (49, 118, 95)). The hour of the screenshot is not known, and the plain

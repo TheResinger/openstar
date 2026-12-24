@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
 | **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **65** | |
+| Game rule specs (`spec/rules/`) | **68** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -62,6 +62,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/spell-effects.md`](rules/spell-effects.md) | Client Spell Effects, Crowd Control, Forced Movement, Shields/Absorbs, Stealth, Auras, and Combat Floaters (Phase 1) | `derived` | 582 | 87 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... | `0x00C3`, `0x00C4`, `0x00DE`, `0x0109`, `0x015C`, `0x0169` ... |
 | [`rules/spell-tooltips.md`](rules/spell-tooltips.md) | Spell Tooltip Getters (Game.Spell) | `derived` | 302 | 26 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0914` |
 | [`rules/spell-visuals-and-beams.md`](rules/spell-visuals-and-beams.md) | Aura Spell4Visual Attachment, Late-Viewer 0x0262.entries_c8, Caster-to-Target Channel Beams, and InvisibleMan.m3 Visual Carriers | `derived` | 354 | 46 | Spell4.tbl, Spell4Base.tbl, Spell4TargetMechanics.tbl ... | `0x0262`, `0x0355`, `0x0638`, `0x07F4`, `0x07FE`, `0x07FF` ... |
+| [`rules/clutter.md`](rules/clutter.md) | Ground clutter: which grass grows where, how it is drawn, and the wind that moves it | `derived` | 198 | 22 | WorldClutter.tbl, WorldLayer.tbl, Wind.tbl, WindSpawn.tbl | `0x050E` |
 | [`rules/sun-shadows.md`](rules/sun-shadows.md) | Sun shadows: the shadow map, what casts into it, how the light pass reads it, and the shadows baked into the map | `derived` | 177 | 11 |  |  |
 | [`rules/telegraphs.md`](rules/telegraphs.md) | Client Ground Telegraphs, Anchoring Modes & Multi-Phase Spells | `derived` | 302 | 37 | GameFormula.tbl, Race.tbl, Spell4.tbl ... | `0x07F4`, `0x07F9`, `0x07FA`, `0x07FD`, `0x07FE`, `0x07FF` ... |
 | [`rules/text-formatter.md`](rules/text-formatter.md) | Text Formatter ("Weasel" strings) | `derived` | 246 | 47 | Spell4.tbl, Spell4Base.tbl, Spell4Effects.tbl ... |  |
@@ -91,7 +92,10 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/ui-events.md`](rules/ui-events.md) | Apollo events the client fires for units, items, money, death and loot | `derived` | 156 | 46 |  | `0x0061`, `0x00AD`, `0x00B2`, `0x00BA`, `0x00BC`, `0x00BD` ... |
 | [`rules/unit-highlight.md`](rules/unit-highlight.md) | The unit under the mouse: the selection model, the outline switch and the models' highlight colours | `partial` | 102 | 17 |  |  |
 | [`rules/fog.md`](rules/fog.md) | The world's fog, and the land past the view distance | `derived` | 173 | 4 | WorldWaterFog.tbl |  |
+| [`rules/post-process.md`](rules/post-process.md) | Post Processing (bloom, grade, colour correction, gamma, FXAA) | `derived` | 166 | 15 |  |  |
+| [`rules/water.md`](rules/water.md) | Water: its sheets in the map, its layers, the passes that draw it, its shore, and the fog in it | `derived` | 232 | 24 | WorldWaterFog.tbl, WorldWaterLayer.tbl, WorldWaterType.tbl |  |
 | [`rules/weather.md`](rules/weather.md) | Weather: the sky files' particulate models | `derived` | 49 | 3 |  |  |
+| [`rules/clouds.md`](rules/clouds.md) | Clouds: the drifting cloud models, how they are shaded, and the shadows they cast | `derived` | 122 | 12 | SkyCloudSet.tbl, SkyTrackCloudSet.tbl |  |
 | [`rules/window-fade.md`](rules/window-fade.md) | Window Opacity Fades and the Auto-Fade Styles | `derived` | 102 | 15 |  |  |
 | [`rules/word-filter.md`](rules/word-filter.md) | Word Filter and the Chat Profanity Filter | `derived` | 99 | 10 | WordFilter.tbl |  |
 

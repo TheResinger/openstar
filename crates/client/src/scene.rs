@@ -29,7 +29,7 @@ use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
-use openstar_vfs::sky::{ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
+use openstar_vfs::sky::{ColorLut, ModelLighting, PostProcess, Sky, SH_COEFFICIENTS};
 use openstar_vfs::FileSystem;
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 mod actions;
+mod clutter_pass;
 mod fog;
 mod outline;
 mod particle_pass;
@@ -47,8 +48,10 @@ mod ribbon_pass;
 mod screen_pass;
 mod shadow_pass;
 mod sheath;
+mod skies;
 mod telegraphs;
 mod upload;
+mod water_pass;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
 pub use particle_pass::{ParticleDraw, NO_TINT};
@@ -57,6 +60,7 @@ pub use ribbon_pass::{FxDraw, RibbonDraw};
 pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
+pub use water_pass::SceneTargets;
 pub(crate) use world_view::WORLD_NEAR;
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
@@ -503,6 +507,7 @@ fn build_dome_mesh(
         dome: true,
         terrain: false,
         far_land: false,
+        cells: Vec::new(),
     })
 }
 
@@ -532,7 +537,8 @@ pub(crate) struct GpuBuffer {
 /// colour in the eleventh, the sun's specular colour in the twelfth (w: 1
 /// when the lighting tables loaded), the dome SH in the thirteenth to
 /// twenty-first, the tables' sizes in the twenty-second, and after it the fog
-/// ([`fog::FogBlock`]) and the shadow map's constants; then one
+/// ([`fog::FogBlock`]), the shadow map's constants and the clouds'
+/// ([`skies::CloudBlock`]); then one
 /// model-to-world matrix per drawn item, which the
 /// layered path uses to bring its model-space normals into the SH's world
 /// space. Push constants are full, so the matrices travel here, indexed by
@@ -555,6 +561,8 @@ struct SceneLighting {
     solid: bool,
     /// The fog written with the rest: none but in the world.
     fog: fog::FogBlock,
+    /// The clouds, likewise.
+    clouds: skies::CloudBlock,
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -608,8 +616,11 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, then the shadow map's.
-const LIGHTING_HEADER_VEC4: usize = SHADOW_VEC4 + 5;
+/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, then the clouds'.
+const LIGHTING_HEADER_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
+
+/// First vec4 of the clouds there.
+const CLOUDS_VEC4: usize = SHADOW_VEC4 + 5;
 
 /// First vec4 of the fog in [`SceneLighting`]'s header.
 const FOG_START_VEC4: usize = 22;
@@ -699,7 +710,7 @@ impl SceneLighting {
         shadows.write_set(device, set);
         write_texture_samplers(device, set, texture_samplers);
         let fog = fog::FogBlock::default();
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog })
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog, clouds: skies::CloudBlock::NONE })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
@@ -741,6 +752,10 @@ impl SceneLighting {
             let at = 4 * SHADOW_VEC4;
             data[at..at + 20].copy_from_slice(shadow.constants().as_flattened());
         }
+        let clouds: &[f32] = unsafe {
+            std::slice::from_raw_parts((&raw const self.clouds).cast(), 4 * skies::CLOUD_VEC4)
+        };
+        data[4 * CLOUDS_VEC4..][..clouds.len()].copy_from_slice(clouds);
         let mut added = added.iter().copied().peekable();
         let mut sunlight = sunlight.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
@@ -818,6 +833,8 @@ struct Mesh {
     dome: bool,
     /// World terrain: world-space geometry lit by the shader's terrain path.
     terrain: bool,
+    /// For terrain, the bounding sphere of each of `opaque_draws`, its cells, in the world; empty for the rest.
+    cells: Vec<(Vec3, f32)>,
     /// The land past the view distance: world-space geometry in the fog's colour (`scene/fog.rs`).
     far_land: bool,
 }
@@ -1000,6 +1017,8 @@ struct Pipelines {
     sky_alpha: vk::Pipeline,
     sky_additive: vk::Pipeline,
     sky_modulate: vk::Pipeline,
+    /// The clouds, which alone of the sky leave their opacity in the target's alpha.
+    cloud: vk::Pipeline,
     /// The marked models into the outline's mask, over the scene's depth as it stands.
     mask: vk::Pipeline,
 }
@@ -1223,6 +1242,8 @@ pub struct Scene {
     env_map: EnvMap,
     /// The shadow map and what draws it ([`Scene::draw_shadows`]).
     shadow_pass: shadow_pass::ShadowPass,
+    /// The world's ground clutter ([`Scene::add_clutter`]).
+    clutter_pass: clutter_pass::ClutterPass,
     /// Each screen's model-lighting SH from its sky at the scene's time of day,
     /// indexed like [`Backdrop::ALL`].
     sky_light: [ModelLighting; 2],
@@ -1270,6 +1291,8 @@ pub struct Scene {
     outline: Option<(crate::outline::OutlineDraw, Option<u32>)>,
     outline_pass: Option<outline::OutlinePass>,
     particle_draws: Vec<FxDraw>,
+    /// The world's water and what draws it (`scene/water_pass.rs`).
+    water_pass: Option<water_pass::WaterPass>,
     /// The full screen effects over the world (`scene/screen_pass.rs`).
     screen_pass: Option<screen_pass::ScreenPass>,
     /// The UI's costume windows (`scene/preview.rs`).
@@ -1438,12 +1461,24 @@ fn turned(flags: u16, s: Mat4, view: Option<View>) -> Option<Mat4> {
 pub(crate) fn facing_world_transforms(
     bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>,
 ) -> Vec<Mat4> {
+    held_world_transforms(bones, layers, world, view, &[])
+}
+
+/// [`facing_world_transforms`] with the bones whose id is in `held` standing where that says, in the world, whatever
+/// their tracks and parents (the instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from
+/// `0x140301c5c`).
+pub(crate) fn held_world_transforms(
+    bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
+) -> Vec<Mat4> {
     let locals = stacked_pose(bones, layers).unwrap_or_else(|| local_pose(bones, None));
-    if bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
+    if held.is_empty() && bones.iter().all(|b| b.flags & FACING_FLAGS == 0) {
         return compose_pose(bones, &locals);
     }
     let from_world = world.inverse();
     compose_turned(bones, &locals, |bone, pose| {
+        if let Some((_, at)) = held.iter().find(|(id, _)| *id == bone.id) {
+            return Some(from_world * *at);
+        }
         if bone.flags & FACING_FLAGS == 0 {
             return None;
         }
@@ -1580,7 +1615,16 @@ impl Scene {
         let build = |depth_test: bool, depth_write: bool, blend: Blend| {
             build_pipeline(
                 device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format,
-                depth_test, depth_write, blend,
+                depth_test, depth_write, blend_state(blend),
+            )
+        };
+        // The sky's models leave the target's alpha as it is (`FUN_1403283c0`: write mask 7, 0xF for the clouds): in the
+        // environment cube it is the clouds' alone, which shade the ground.
+        let sky = |blend: Blend| {
+            let rgb = vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B;
+            let state = blend_state(blend).color_write_mask(rgb);
+            build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format, false, false, state,
             )
         };
         let pipelines = Pipelines {
@@ -1588,16 +1632,21 @@ impl Scene {
             scene_alpha: build(true, false, Blend::Alpha)?,
             scene_additive: build(true, false, Blend::Additive)?,
             scene_modulate: build(true, false, Blend::Modulate)?,
-            sky_opaque: build(false, false, Blend::Opaque)?,
-            sky_alpha: build(false, false, Blend::Alpha)?,
-            sky_additive: build(false, false, Blend::Additive)?,
-            sky_modulate: build(false, false, Blend::Modulate)?,
+            sky_opaque: sky(Blend::Opaque)?,
+            sky_alpha: sky(Blend::Alpha)?,
+            sky_additive: sky(Blend::Additive)?,
+            sky_modulate: sky(Blend::Modulate)?,
+            // One over the other: INV_DST_ALPHA, ONE.
+            cloud: build(false, false, Blend::Alpha)?,
             mask: build_pipeline(
                 device, pipeline_layout, vs_module, (fs_module, c"fs_mask"), outline::MASK_FORMAT, depth_format,
-                true, false, Blend::Opaque,
+                true, false, blend_state(Blend::Opaque),
             )?,
         };
         let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
+        let clutter_pass = clutter_pass::ClutterPass::new(
+            device, allocator, queue, command_pool, set_layout, lighting_set_layout, color_format, depth_format,
+        )?;
 
         unsafe {
             device.destroy_shader_module(vs_module, None);
@@ -1848,6 +1897,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             env_map,
             shadow_pass,
+            clutter_pass,
             sky_light,
             backdrop: Backdrop::Login,
             slot: 0,
@@ -1879,6 +1929,7 @@ impl Scene {
             outline: None,
             outline_pass: None,
             particle_draws: Vec::new(),
+            water_pass: None,
             screen_pass: None,
             previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
@@ -1896,6 +1947,11 @@ impl Scene {
         }
         let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
         self.sky_light[screen].post
+    }
+
+    /// The colour correction of the world's skies; `None` for a scene whose skies have none, as the PreGame ones'.
+    pub fn color_lut(&self) -> Option<&Arc<ColorLut>> {
+        self.world.as_ref()?.color_lut()
     }
 
     /// Whether `settings` differ from the texture sampler's, so that
@@ -2060,6 +2116,7 @@ impl Scene {
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
+                    a.objects.extend(piece.object.clone().map(|object| ((piece.slot, piece.side), object)));
                 }
                 let driver = vec![None; bones];
                 attachments.push(Attachment { mesh: pmesh, slot: piece.slot, driver, hold: Some(hold) });
@@ -2224,8 +2281,10 @@ impl Scene {
         let elapsed_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         if let Some(w) = &mut self.world {
             w.free_retired_meshes(&self.device, &self.allocator);
+            self.clutter_pass.free_retired(&self.device, &self.allocator);
             w.update(elapsed_ms, slot);
             self.update_character(elapsed_ms);
+            self.update_water();
             self.updated_ms = elapsed_ms;
             return;
         }
@@ -2329,7 +2388,8 @@ impl Scene {
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats). With telegraphs to draw, the frame is
-    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`].
+    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`]. With water in
+    /// view [`Scene::draw_water`] goes before [`Part::Blended`], which the last of those leaves out.
     /// `mark` labels the GPU time since the last mark (the frame profile's `gpu sky`, `gpu opaque`, ...).
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part, mark: &dyn Fn(&'static str)) {
         let device = &self.device;
@@ -2350,7 +2410,7 @@ impl Scene {
             set_viewport(device, cb, extent);
 
             // Sky first (unlit, no depth).
-            if part != Part::Rest {
+            if matches!(part, Part::All | Part::Ground | Part::Solid) {
                 self.draw_sky(cb, frame, sky_proj, view_rot, camera.forward);
                 mark("gpu sky");
             }
@@ -2368,17 +2428,33 @@ impl Scene {
                 .collect();
             // Then the scene, one blend pass at a time across every mesh, so
             // translucent surfaces land over all the opaque ones.
+            let frustum = Frustum::new(view_proj);
+            let mut bound = Bound::default();
             for blend in Blend::DRAW_ORDER {
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
-                    let ground = blend == Blend::Opaque && frame.ground.contains(&item);
-                    if (part == Part::Ground && !ground) || (part == Part::Rest && ground) {
+                    if !part.has(blend == Blend::Opaque, frame.ground.contains(&item)) {
+                        continue;
+                    }
+                    if mesh.terrain {
+                        if blend == Blend::Opaque {
+                            self.draw_terrain(cb, &mut bound, mesh, mvp, &frustum);
+                        }
                         continue;
                     }
                     let submeshes = frame.submeshes.iter().find(|d| d.item == item);
                     let item = item as u32;
                     self.draw_mesh(
-                        cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin, submeshes, None,
+                        cb, &mut bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin,
+                        submeshes, None,
                     );
+                }
+                if blend == Blend::Opaque && part.has_clutter() {
+                    mark("gpu opaque");
+                    self.draw_clutter(cb, frame, view_proj);
+                    self.bind_lighting(cb, frame);
+                    bound = Bound { draws: bound.draws, triangles: bound.triangles, ..Bound::default() };
+                    mark("gpu clutter");
+                    continue;
                 }
                 mark(match blend {
                     Blend::Opaque => "gpu opaque",
@@ -2386,6 +2462,13 @@ impl Scene {
                     Blend::Modulate => "gpu modulate",
                     Blend::Additive => "gpu additive",
                 });
+            }
+            // Every five seconds, as the scene's other counts.
+            static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let window = self.updated_ms as u64 / 5000;
+            if crate::frame_profile::enabled() && LOGGED.swap(window, std::sync::atomic::Ordering::Relaxed) != window {
+                let (items, Bound { draws, triangles, .. }) = (frame.items.len(), &bound);
+                log::info!(target: "perf", "scene draw ({part:?}): {items} items, {draws} draws, {triangles} triangles");
             }
         }
     }
@@ -2405,7 +2488,7 @@ impl Scene {
                 .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
                 .load_op(vk::AttachmentLoadOp::CLEAR)
                 .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0, 0.0, 0.0, 1.0] } })];
+                .clear_value(vk::ClearValue { color: vk::ClearColorValue { float32: [0.0; 4] } })];
             let depth = vk::RenderingAttachmentInfo::default()
                 .image_view(self.env_map.depth_view)
                 .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
@@ -2511,7 +2594,9 @@ impl Scene {
             ground: 0..0,
             marked: Vec::new(),
             submeshes: Vec::new(),
-            skies: &self.skies[screen],
+            skies: self.skies[screen].iter().collect(),
+            clouds: Vec::new(),
+            sky_fog: None,
             shadow: None,
             lighting_set,
             near: backdrop::CAMERA_NEAR,
@@ -2524,7 +2609,8 @@ impl Scene {
     /// origin looking along `forward`). Billboard sprites get a per-frame
     /// camera-facing matrix.
     unsafe fn draw_sky(&self, cb: vk::CommandBuffer, frame: &Frame, proj: Mat4, view_rot: Mat4, forward: Vec3) {
-        for (i, mesh) in frame.skies.iter().enumerate() {
+        let mut bound = Bound::default();
+        for (i, &mesh) in frame.skies.iter().enumerate() {
             let item = (frame.items.len() + i) as u32;
             // Sky meshes are camera-centred: the eye sits at the model
             // origin and the view axis is the camera's, unrotated.
@@ -2539,10 +2625,52 @@ impl Scene {
             };
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
-                    cb, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item, None,
-                    None, None,
+                    cb, &mut bound, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item,
+                    None, None, None,
                 );
             }
+        }
+        let frustum = Frustum::new(proj * view_rot);
+        for (i, cloud) in frame.clouds.iter().enumerate() {
+            if !frustum.intersects_sphere(cloud.centre, cloud.radius) {
+                continue;
+            }
+            let item = frame.items.len() + frame.skies.len() + i;
+            self.draw_cloud(cb, cloud, proj * view_rot * cloud.world, item as u32);
+        }
+        if let Some(mesh) = frame.sky_fog {
+            let camera = Some((Vec3::ZERO, forward));
+            let (light, cull) = (LEGACY_LIGHT, vk::CullModeFlags::NONE);
+            let mut bound = Bound::default();
+            self.draw_mesh(
+                cb, &mut bound, mesh, proj * view_rot, camera, light, true, cull, Blend::Alpha, 0, None, None, None,
+            );
+        }
+    }
+
+    /// Record one cloud (`scene.wgsl` `cloud`).
+    unsafe fn draw_cloud(&self, cb: vk::CommandBuffer, cloud: &skies::CloudDraw, mvp: Mat4, item: u32) {
+        let (device, mesh, graphics) = (&self.device, cloud.mesh, vk::PipelineBindPoint::GRAPHICS);
+        let push = PushConstants {
+            mvp: mvp.to_cols_array(),
+            light_dir: [0.0, 0.0, 0.0, CLOUD_DRAW],
+            tint: [1.0, 1.0, 1.0, cloud.opacity],
+            params: [0.0, 0.0, 0.0, item as f32],
+            glow: [0.0; 4],
+        };
+        device.cmd_bind_pipeline(cb, graphics, self.pipelines.cloud);
+        device.cmd_set_cull_mode(cb, vk::CullModeFlags::NONE);
+        device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
+        device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
+        let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
+        device.cmd_push_constants(cb, self.pipeline_layout, stages, 0, push_bytes(&push));
+        for d in mesh.opaque_draws.iter().chain(&mesh.alpha_draws) {
+            let material = self.slot as u32 * mesh.material_stride;
+            device.cmd_bind_descriptor_sets(
+                cb, graphics, self.pipeline_layout, 0, &[d.descriptor_set, cloud.skin.0, d.material_set],
+                &[self.slot as u32 * cloud.skin.1, material],
+            );
+            device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
         }
     }
 
@@ -2558,12 +2686,38 @@ impl Scene {
         );
     }
 
-    /// Record one mesh's draws of one blend group. `sky` selects the depth-less
+    /// Record the cells of the terrain tile `mesh` that `frustum` holds.
+    unsafe fn draw_terrain(&self, cb: vk::CommandBuffer, bound: &mut Bound, mesh: &Mesh, mvp: Mat4, frustum: &Frustum) {
+        let Some(first) = mesh.opaque_draws.first() else { return };
+        let seen = |i: usize| mesh.cells.get(i).is_none_or(|&(centre, radius)| frustum.intersects_sphere(centre, radius));
+        let mut runs = cells_in_view(&mesh.opaque_draws, seen).peekable();
+        if runs.peek().is_none() {
+            return;
+        }
+        bound.mesh(self, cb, mesh, None);
+        bound.pipeline(self, cb, self.pipelines.scene_opaque);
+        bound.cull(self, cb, vk::CullModeFlags::NONE);
+        bound.set(self, cb, 0, first.descriptor_set, None);
+        bound.push(self, cb, &PushConstants {
+            mvp: mvp.to_cols_array(),
+            light_dir: [0.0, 0.0, 0.0, 3.0],
+            tint: mesh.tint.to_array(),
+            params: [0.0; 4],
+            glow: [0.0; 4],
+        });
+        for (first_index, index_count, material_set) in runs {
+            bound.set(self, cb, 2, material_set, Some(0));
+            bound.draw(self, cb, &DrawCall { first_index, index_count, ..*first });
+        }
+    }
+
+    /// Record one mesh's draws of one blend group, over what `bound` says is bound. `sky` selects the depth-less
     /// pipelines and the unlit shading flag.
     #[allow(clippy::too_many_arguments)]
     unsafe fn draw_mesh(
         &self,
         cb: vk::CommandBuffer,
+        bound: &mut Bound,
         mesh: &Mesh,
         mvp: Mat4,
         // The camera eye and view depth axis in model space (layered draws).
@@ -2587,24 +2741,27 @@ impl Scene {
             Blend::Additive => &mesh.additive_draws,
             Blend::Modulate => &mesh.modulate_draws,
         };
-        // An effect's opaque and cut-out submeshes are blended while their render state fades them.
-        let fading = |d: &DrawCall| d.layered && submeshes.is_some_and(|s| matches!(s.submeshes.get(d.submesh as usize), Some(Some(s)) if s.fades));
-        let faded = if blend == Blend::Alpha && submeshes.is_some() { &mesh.opaque_draws[..] } else { &[] };
+        // An effect's opaque and cut-out submeshes are blended while their render state fades them, as a sky's are while
+        // it gives way to another (`FUN_1407d6080`).
+        let sky_fades = sky && !mesh.dome && mesh.tint.w < 254.0 / 255.0;
+        let fading = |d: &DrawCall| {
+            d.layered
+                && (sky_fades
+                    || submeshes.is_some_and(|s| matches!(s.submeshes.get(d.submesh as usize), Some(Some(s)) if s.fades)))
+        };
+        let faded = if blend == Blend::Alpha && (submeshes.is_some() || sky_fades) { &mesh.opaque_draws[..] } else { &[] };
         let draws = draws.iter().filter(|d| blend != Blend::Opaque || !fading(d)).chain(faded.iter().filter(|d| fading(d)));
         let mut draws = draws.peekable();
         if draws.peek().is_none() {
             return;
         }
-        let device = &self.device;
         let mut push = PushConstants {
             mvp: mvp.to_cols_array(),
             light_dir: [
                 light.x,
                 light.y,
                 light.z,
-                if mesh.terrain {
-                    3.0
-                } else if mesh.far_land {
+                if mesh.far_land {
                     4.0
                 } else if mesh.dome && blend == Blend::Alpha {
                     // The fog laid over the sky (`fog::build_sky_fog_mesh`).
@@ -2621,22 +2778,8 @@ impl Scene {
             params: [0.0; 4],
             glow: [0.0; 4],
         };
-        device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
-        device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
-        // Set 1: this mesh's skinning matrices (identity for static meshes).
-        device.cmd_bind_descriptor_sets(
-            cb,
-            vk::PipelineBindPoint::GRAPHICS,
-            self.pipeline_layout,
-            1,
-            &[skin.map_or(mesh.skin_set, |s| s.0)],
-            &[self.slot as u32 * skin.map_or(mesh.skin_stride, |s| s.1)],
-        );
-        device.cmd_bind_pipeline(
-            cb,
-            vk::PipelineBindPoint::GRAPHICS,
-            pipeline.unwrap_or_else(|| self.pipelines.for_blend(sky, blend)),
-        );
+        bound.mesh(self, cb, mesh, skin);
+        bound.pipeline(self, cb, pipeline.unwrap_or_else(|| self.pipelines.for_blend(sky, blend)));
         for d in draws {
             let mut state = 0;
             if let Some(submeshes) = submeshes {
@@ -2670,33 +2813,13 @@ impl Scene {
                 };
                 push.glow = [d.glow[0], d.glow[1], output, d.uv_scale];
             }
-            device.cmd_push_constants(
-                cb,
-                self.pipeline_layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                push_bytes(&push),
-            );
-            device.cmd_set_cull_mode(cb, if d.two_sided { vk::CullModeFlags::NONE } else { cull });
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipeline_layout,
-                0,
-                &[d.descriptor_set],
-                &[],
-            );
-            device.cmd_bind_descriptor_sets(
-                cb,
-                vk::PipelineBindPoint::GRAPHICS,
-                self.pipeline_layout,
-                2,
-                &[d.material_set],
-                // Only layered draws point into the mesh's own constants;
-                // the rest use the scene's single-copy legacy set.
-                &[if d.layered { self.slot as u32 * mesh.material_stride } else { 0 }],
-            );
-            device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
+            bound.push(self, cb, &push);
+            bound.cull(self, cb, if d.two_sided { vk::CullModeFlags::NONE } else { cull });
+            bound.set(self, cb, 0, d.descriptor_set, None);
+            // Only layered draws point into the mesh's own constants; the rest use the scene's single-copy legacy set.
+            let offset = if d.layered { self.slot as u32 * mesh.material_stride } else { 0 };
+            bound.set(self, cb, 2, d.material_set, Some(offset));
+            bound.draw(self, cb, d);
         }
     }
 }
@@ -2707,8 +2830,34 @@ pub enum Part {
     All,
     /// The sky and the opaque terrain and props, which telegraphs lie on.
     Ground,
-    /// The opaque units, then everything translucent.
+    /// The opaque units, the clutter, then everything translucent.
     Rest,
+    /// The sky, everything opaque and the clutter, which the water lies over.
+    Solid,
+    /// The opaque units and the clutter.
+    Units,
+    /// Everything translucent, over the water.
+    Blended,
+}
+
+impl Part {
+    /// Whether it has the opaque draws, or the others, of an item that is `ground` (terrain or a prop) or not.
+    fn has(self, opaque: bool, ground: bool) -> bool {
+        match self {
+            Part::All => true,
+            Part::Ground => opaque && ground,
+            Part::Rest => !(opaque && ground),
+            Part::Solid => opaque,
+            Part::Units => opaque && !ground,
+            Part::Blended => !opaque,
+        }
+    }
+
+    /// Whether the ground's clutter goes over what it has of the opaque: once a frame, before the water, which shows
+    /// it through as it does the ground (`spec/rules/water.md` §8).
+    fn has_clutter(self) -> bool {
+        matches!(self, Part::All | Part::Rest | Part::Solid | Part::Units)
+    }
 }
 
 /// How an item with render states is drawn: a spell effect model's mesh ([`Frame::submeshes`]).
@@ -2812,8 +2961,10 @@ pub struct Frame<'a> {
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
     /// `None` leaves a submesh undrawn.
     submeshes: Vec<ItemDraw>,
-    /// The shown sky's meshes (their set-3 matrices follow the items').
-    skies: &'a [Mesh],
+    /// The skies' meshes, then the clouds (their set-3 matrices follow the items'), then the fog laid over both.
+    skies: Vec<&'a Mesh>,
+    clouds: Vec<skies::CloudDraw<'a>>,
+    sky_fog: Option<&'a Mesh>,
     /// The shadow map to draw. **PROVISIONAL**: the PreGame scenes have none; whether the client's do was not read.
     shadow: Option<shadow_pass::ShadowFrame<'a>>,
     /// Set 3 and its dynamic offset (this frame's copy of the buffer).
@@ -2824,6 +2975,91 @@ pub struct Frame<'a> {
     /// The fog, as `lighting_set` has it, for the particles.
     fog: fog::FogBlock,
 }
+
+/// What a command buffer has bound for the scene's draws, so that only what changes from one draw to the next is
+/// recorded. A new one knows of nothing bound.
+#[derive(Default)]
+struct Bound {
+    pipeline: vk::Pipeline,
+    cull: Option<vk::CullModeFlags>,
+    /// Sets 0 to 2, with their dynamic offset.
+    sets: [(vk::DescriptorSet, u32); 3],
+    vertices: vk::Buffer,
+    push: Option<PushConstants>,
+    /// How many draws were recorded, and their triangles.
+    draws: usize,
+    triangles: u64,
+}
+
+impl Bound {
+    /// Bind `mesh`'s vertices and its skin (set 1), its own or `skin`.
+    unsafe fn mesh(&mut self, s: &Scene, cb: vk::CommandBuffer, mesh: &Mesh, skin: Option<SkinBinding>) {
+        // Each mesh has its own two buffers.
+        if self.vertices != mesh.vertex_buffer.buffer {
+            self.vertices = mesh.vertex_buffer.buffer;
+            s.device.cmd_bind_vertex_buffers(cb, 0, &[mesh.vertex_buffer.buffer], &[0]);
+            s.device.cmd_bind_index_buffer(cb, mesh.index_buffer.buffer, 0, vk::IndexType::UINT32);
+        }
+        let (set, stride) = skin.unwrap_or((mesh.skin_set, mesh.skin_stride));
+        self.set(s, cb, 1, set, Some(s.slot as u32 * stride));
+    }
+
+    /// Bind `set` as set `at`, at its dynamic offset if it has one.
+    unsafe fn set(&mut self, s: &Scene, cb: vk::CommandBuffer, at: usize, set: vk::DescriptorSet, offset: Option<u32>) {
+        let bound = (set, offset.unwrap_or(0));
+        if self.sets[at] != bound {
+            self.sets[at] = bound;
+            let graphics = vk::PipelineBindPoint::GRAPHICS;
+            s.device.cmd_bind_descriptor_sets(cb, graphics, s.pipeline_layout, at as u32, &[set], offset.as_slice());
+        }
+    }
+
+    unsafe fn pipeline(&mut self, s: &Scene, cb: vk::CommandBuffer, pipeline: vk::Pipeline) {
+        if self.pipeline != pipeline {
+            self.pipeline = pipeline;
+            s.device.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+        }
+    }
+
+    unsafe fn cull(&mut self, s: &Scene, cb: vk::CommandBuffer, cull: vk::CullModeFlags) {
+        if self.cull != Some(cull) {
+            self.cull = Some(cull);
+            s.device.cmd_set_cull_mode(cb, cull);
+        }
+    }
+
+    unsafe fn push(&mut self, s: &Scene, cb: vk::CommandBuffer, push: &PushConstants) {
+        if self.push.as_ref().is_none_or(|p| push_bytes(p) != push_bytes(push)) {
+            self.push = Some(*push);
+            let stages = vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT;
+            s.device.cmd_push_constants(cb, s.pipeline_layout, stages, 0, push_bytes(push));
+        }
+    }
+
+    unsafe fn draw(&mut self, s: &Scene, cb: vk::CommandBuffer, d: &DrawCall) {
+        self.draws += 1;
+        self.triangles += u64::from(d.index_count / 3);
+        s.device.cmd_draw_indexed(cb, d.index_count, 1, d.first_index, d.vertex_offset, 0);
+    }
+}
+
+/// The draws of a terrain tile's `cells` that `seen` says are in view, by index: those next to one another in the index
+/// buffer with the same layers made one, as (first index, index count, material set).
+fn cells_in_view(
+    cells: &[DrawCall], seen: impl Fn(usize) -> bool,
+) -> impl Iterator<Item = (u32, u32, vk::DescriptorSet)> + '_ {
+    let mut runs: Vec<(u32, u32, vk::DescriptorSet)> = Vec::new();
+    for (_, d) in cells.iter().enumerate().filter(|&(i, _)| seen(i)) {
+        match runs.last_mut() {
+            Some((first, count, set)) if *first + *count == d.first_index && *set == d.material_set => *count += d.index_count,
+            _ => runs.push((d.first_index, d.index_count, d.material_set)),
+        }
+    }
+    runs.into_iter()
+}
+
+/// `scene.wgsl` `shade`'s way for a cloud (light_dir.w).
+const CLOUD_DRAW: f32 = 8.0;
 
 /// The legacy path's stand-in light (skies ignore it; characters still use it
 /// until the CC_LIT rigs' M3 lights are decoded).
@@ -2888,6 +3124,7 @@ impl Drop for Scene {
             self.telegraph_pass = None;
             self.particle_pass = None;
             self.outline_pass = None;
+            self.water_pass = None;
             self.screen_pass = None;
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
@@ -2914,6 +3151,7 @@ impl Drop for Scene {
             }
             self.env_map.destroy(&self.device, &self.allocator);
             self.shadow_pass.destroy(&self.device, &self.allocator);
+            self.clutter_pass.destroy(&self.device, &self.allocator);
             self.device.destroy_sampler(self.sampler, None);
             for sampler in self.texture_samplers {
                 self.device.destroy_sampler(sampler, None);
@@ -2935,6 +3173,7 @@ impl Drop for Scene {
                 self.pipelines.sky_alpha,
                 self.pipelines.sky_additive,
                 self.pipelines.sky_modulate,
+                self.pipelines.cloud,
                 self.pipelines.mask,
             ] {
                 self.device.destroy_pipeline(p, None);
@@ -3364,6 +3603,7 @@ fn build_mesh(
         dome: false,
         terrain: false,
         far_land: false,
+        cells: Vec::new(),
     })
 }
 
@@ -3532,6 +3772,9 @@ fn is_skinned(model: &Model) -> bool {
             .any(|v| v.bone_weights[0] < 0.999 || v.bone_indices != [0; 4])
 }
 
+/// The paths and geoset keys of the item models a body holds, by `ItemSlot` and side.
+type ItemObjects = HashMap<(u16, u8), (Arc<str>, Arc<[u16]>)>;
+
 /// Drives a skinned hero through one looping sequence (its idle). It holds the
 /// skeleton and the precomputed inverse of the rest pose, so each frame only
 /// samples the tracks and multiplies — no per-frame inverse.
@@ -3577,6 +3820,8 @@ struct Animator {
     held: HashMap<(u16, u8, u16), Hold>,
     /// The render states of the item models' points, as [`Animator::held`] keys them ([`HeldState`]).
     held_states: HashMap<(u16, u8, u16), HeldState>,
+    /// The item models' own paths and geoset keys, by `ItemSlot` and side ([`crate::costume::Piece::object`]).
+    objects: ItemObjects,
     /// The model's mesh, for the particle emitters that spawn on the unit's mesh ([`crate::particles::SpawnMesh`]).
     spawn: Option<std::sync::Arc<crate::particles::SpawnMesh>>,
     /// The model's render states (header slot `0x0F0`), which the effects held at its points build on
@@ -3763,6 +4008,7 @@ impl Animator {
                 .collect(),
             held: HashMap::new(),
             held_states: HashMap::new(),
+            objects: HashMap::new(),
             spawn: crate::particles::SpawnMesh::new(model).map(std::sync::Arc::new),
             render_states: model.render_states.clone().into(),
             point_states: model
@@ -4733,6 +4979,46 @@ fn vertex_layout() -> ([vk::VertexInputBindingDescription; 1], [vk::VertexInputA
     (binding, attrs)
 }
 
+/// How a blend group goes over what is drawn.
+fn blend_state(blend: Blend) -> vk::PipelineColorBlendAttachmentState {
+    match blend {
+        Blend::Opaque => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(false),
+        // Premultiplied: the shader scales colour by alpha itself, so glow can add
+        // light that a mostly-clear surface (Mordesh glass) doesn't attenuate.
+        Blend::Alpha => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .alpha_blend_op(vk::BlendOp::ADD),
+        Blend::Additive => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD),
+        // The client's blend 6, DEST_COLOR/SRC_COLOR = 2 × src × dst (blend 5,
+        // DEST_COLOR/ZERO, comes through it with its colour halved).
+        Blend::Modulate => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::DST_COLOR)
+            .dst_color_blend_factor(vk::BlendFactor::SRC_COLOR)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_pipeline(
     device: &ash::Device,
@@ -4743,7 +5029,7 @@ fn build_pipeline(
     depth_format: vk::Format,
     depth_test: bool,
     depth_write: bool,
-    blend: Blend,
+    blend: vk::PipelineColorBlendAttachmentState,
 ) -> Result<vk::Pipeline> {
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
@@ -4782,42 +5068,7 @@ fn build_pipeline(
         .depth_write_enable(depth_write)
         .depth_compare_op(vk::CompareOp::LESS_OR_EQUAL);
 
-    let blend_attachment = [match blend {
-        Blend::Opaque => vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(false),
-        // Premultiplied: the shader scales colour by alpha itself, so glow can add
-        // light that a mostly-clear surface (Mordesh glass) doesn't attenuate.
-        Blend::Alpha => vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::ONE)
-            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .color_blend_op(vk::BlendOp::ADD)
-            .src_alpha_blend_factor(vk::BlendFactor::ONE)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-            .alpha_blend_op(vk::BlendOp::ADD),
-        Blend::Additive => vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
-            .dst_color_blend_factor(vk::BlendFactor::ONE)
-            .color_blend_op(vk::BlendOp::ADD)
-            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
-            .alpha_blend_op(vk::BlendOp::ADD),
-        // The client's blend 6, DEST_COLOR/SRC_COLOR = 2 × src × dst (blend 5,
-        // DEST_COLOR/ZERO, comes through it with its colour halved).
-        Blend::Modulate => vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA)
-            .blend_enable(true)
-            .src_color_blend_factor(vk::BlendFactor::DST_COLOR)
-            .dst_color_blend_factor(vk::BlendFactor::SRC_COLOR)
-            .color_blend_op(vk::BlendOp::ADD)
-            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
-            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
-            .alpha_blend_op(vk::BlendOp::ADD),
-    }];
+    let blend_attachment = [blend];
     let blend_state =
         vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachment);
 
@@ -5518,6 +5769,37 @@ mod tests {
     use openstar_vfs::m3::Animation;
 
     #[test]
+    fn a_frames_parts_draw_everything_once() {
+        let splits: [&[Part]; 4] = [
+            &[Part::All],
+            &[Part::Ground, Part::Rest],
+            &[Part::Solid, Part::Blended],
+            &[Part::Ground, Part::Units, Part::Blended],
+        ];
+        for parts in splits {
+            assert_eq!(parts.iter().filter(|p| p.has_clutter()).count(), 1, "{parts:?}");
+            for (opaque, ground) in [(true, true), (true, false), (false, true), (false, false)] {
+                assert_eq!(parts.iter().filter(|p| p.has(opaque, ground)).count(), 1, "{parts:?} {opaque} {ground}");
+            }
+        }
+    }
+
+    #[test]
+    fn terrain_cells_in_view_side_by_side_are_one_draw() {
+        use vk::Handle;
+        let (a, b) = (vk::DescriptorSet::from_raw(1), vk::DescriptorSet::from_raw(2));
+        let cell = |i: u32, material_set| DrawCall {
+            first_index: i * 6, index_count: 6, vertex_offset: 0, descriptor_set: a, params: [0.0; 4], glow: [0.0; 2],
+            uv_scale: 1.0, two_sided: false, material_set, layered: false, submesh: 0, skin: None,
+        };
+        let cells = [cell(0, a), cell(1, a), cell(2, b), cell(3, b), cell(4, b), cell(5, b)];
+        let runs = |seen: &dyn Fn(usize) -> bool| cells_in_view(&cells, seen).collect::<Vec<_>>();
+        assert_eq!(runs(&|_| true), [(0, 12, a), (12, 24, b)]);
+        assert_eq!(runs(&|i| i != 0 && i != 3), [(6, 6, a), (12, 6, b), (24, 12, b)]);
+        assert!(runs(&|_| false).is_empty());
+    }
+
+    #[test]
     fn path_cache_makes_each_texture_once() {
         let mut cache = PathCache::new();
         // A failure is retried, not remembered.
@@ -5635,6 +5917,7 @@ mod tests {
             layouter[handle].size as usize
         };
         assert_eq!(size("Fog"), std::mem::size_of::<fog::FogBlock>());
+        assert_eq!(size("Clouds"), skies::CLOUD_VEC4 * 16);
         assert_eq!(size("Item"), ITEM_FLOATS * 4);
         assert_eq!(size("Lighting"), LIGHTING_HEADER_VEC4 * 16 + size("Item"));
     }
@@ -5699,6 +5982,7 @@ mod tests {
             billboards: HashMap::new(),
             held: HashMap::new(),
             held_states: HashMap::new(),
+            objects: HashMap::new(),
             spawn: None,
             render_states: Vec::new().into(),
             point_states: HashMap::new(),

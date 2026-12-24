@@ -1,6 +1,6 @@
 //! The world the player is in, as [`Scene`] draws it: the terrain tiles and
-//! props [`crate::world::Streamer`] delivers, and the sky of the cell the
-//! camera is over. While a world is shown the PreGame backdrops are not drawn.
+//! props [`crate::world::Streamer`] delivers, and the skies over them
+//! (`scene/skies.rs`). While a world is shown the PreGame backdrops are not drawn.
 //!
 //! Terrain blends each cell's four `WorldLayer` textures by the cell's blend
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
@@ -10,9 +10,12 @@ use std::collections::HashSet;
 
 use super::*;
 use openstar_lua::openstar_rules::spell_visual::BonePriorities;
+use openstar_vfs::sky::blend::blend;
+use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
 use crate::shadow::{ShadowFit, ShadowSettings};
+use super::skies::{CloudBlock, Skies};
 use crate::world::{LoadedModel, LoadedTile, TileId, WorldDef};
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
@@ -73,8 +76,13 @@ pub(super) struct WorldView {
     fog: SkyFog,
     /// The bands of the skies' dome then.
     gradient: Gradient,
+    /// The skies' colour correction, `None` if none of them has one, and the skies it was made of with their shares.
+    color_lut: Option<Arc<ColorLut>>,
+    lut_parts: Vec<(u32, f32)>,
     /// `OPENSTAR_NO_FOG`: drawn without it, nor the far land, to compare captures.
     no_fog: bool,
+    /// The air's fog does not reach the eye then (`scene/water_pass.rs`).
+    pub(super) eye_under_water: bool,
     pub(super) shadows: ShadowSettings,
     terrain: HashMap<TileId, Mesh>,
     /// Each terrain tile's world-space bounding sphere, for culling.
@@ -82,7 +90,7 @@ pub(super) struct WorldView {
     /// Ground layer textures by `WorldLayer` id, kept for the world's life.
     ground: HashMap<u32, GroundTexture>,
     /// Uploaded prop models by `.area` path (`None`: missing or failed).
-    models: HashMap<String, Option<usize>>,
+    models: HashMap<Arc<str>, Option<usize>>,
     /// Each uploaded model's triangles, by the same key, for picking units.
     model_shapes: HashMap<String, std::sync::Arc<PickShape>>,
     meshes: Vec<PropMesh>,
@@ -96,19 +104,14 @@ pub(super) struct WorldView {
     /// Every prop whose model is loaded, as its model's index and its transform: made with `placements`, so that
     /// a frame does not look each prop's model up by its path.
     prop_list: Vec<ListedProp>,
-    sky_id: Option<u32>,
-    sky: Vec<Mesh>,
-    sky_animators: Vec<Option<PropAnimator>>,
-    /// The sky shown, each of `sky`'s meshes' model in it (`None` for the dome), and the time of day it was last
-    /// sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
-    sky_data: Option<Sky>,
-    /// A second sky and its share of the light and the fog, going over the first's ([`Scene::world_blend_sky`]).
-    sky_other: Option<(Arc<Sky>, f32)>,
-    sky_models: Vec<Option<usize>>,
-    sky_time: u32,
+    pub(super) skies: Skies,
+    /// The time of day the skies were last sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
+    pub(super) sky_time: u32,
+    /// How the clouds are lit then.
+    pub(super) cloud_light: CloudLight,
     pub(super) light: ModelLighting,
     lighting: Mutex<SceneLighting>,
-    camera: CameraPose,
+    pub(super) camera: CameraPose,
     /// Where the player's character stands: its model-to-world transform.
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
@@ -119,12 +122,12 @@ pub(super) struct WorldView {
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
-    characters: HashMap<String, Character>,
+    characters: HashMap<Arc<str>, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
-    creatures: HashMap<String, Animator>,
+    creatures: HashMap<Arc<str>, Animator>,
     /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
     /// display holding the same items shares one set's meshes.
-    held: HashMap<String, HeldSet>,
+    held: HashMap<Arc<str>, HeldSet>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
     /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
@@ -224,7 +227,7 @@ impl PickShape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitDraw {
     pub unit: u32,
-    pub key: String,
+    pub key: Arc<str>,
     pub world: Mat4,
     pub sequences: Vec<u16>,
     /// The bone priority class of `sequences` (`locomotion_class` of the motion's own).
@@ -238,7 +241,7 @@ pub struct UnitDraw {
     /// A dead unit's death, the first the model carries: it plays instead and its last frame stays. Empty: alive.
     pub death: Vec<u16>,
     /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
-    pub held: Option<String>,
+    pub held: Option<Arc<str>>,
     /// What decides whether its weapon is drawn.
     pub weapon: WeaponUse,
     /// How it shows the turn of its body, which `world` has.
@@ -297,19 +300,21 @@ struct HeldSet {
     points: HashMap<(u16, u8, u16), Hold>,
     /// Their points' render states, keyed as [`HeldSet::points`] are ([`HeldState`]).
     states: HashMap<(u16, u8, u16), HeldState>,
+    /// The models' own paths and geoset keys.
+    objects: ItemObjects,
     /// The pool their sets come from, freed with them.
     pool: vk::DescriptorPool,
 }
 
 /// A skin buffer of a unit's own, and its set 1.
-struct SkinCopy {
-    buffer: GpuBuffer,
-    set: vk::DescriptorSet,
-    stride: u32,
+pub(super) struct SkinCopy {
+    pub buffer: GpuBuffer,
+    pub set: vk::DescriptorSet,
+    pub stride: u32,
 }
 
 impl SkinCopy {
-    fn binding(&self) -> SkinBinding {
+    pub fn binding(&self) -> SkinBinding {
         (self.set, self.stride)
     }
 }
@@ -317,7 +322,7 @@ impl SkinCopy {
 /// One unit's pose of a shared figure or creature model: what the animator plays for it, and the skin buffers the
 /// body and its pieces are drawn with for it.
 struct UnitPose {
-    key: String,
+    key: Arc<str>,
     /// Where the unit stands, for a creature's billboard bones.
     world: Mat4,
     pool: vk::DescriptorPool,
@@ -334,7 +339,7 @@ struct UnitPose {
     /// The body's skinning matrices last posed, for its attachment points.
     skin: Vec<Mat4>,
     /// The held set ([`HeldSet`]) a creature's `pieces` pose, `None` for none.
-    held: Option<String>,
+    held: Option<Arc<str>>,
     /// The scene time, ms, the unit took the item models it holds (its held set, or its figure's items), from which
     /// they play their sequence ([`HeldState::state`]): each unit's own, though the models are shared.
     held_since_ms: f32,
@@ -375,14 +380,14 @@ fn new_pose(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     layout: vk::DescriptorSetLayout,
-    key: &str,
+    key: &Arc<str>,
     anim: &Animator,
     body: Option<usize>,
     pieces: &[Option<usize>],
 ) -> Result<UnitPose> {
     let pool = create_descriptor_pool(device, 1 + pieces.len() as u32)?;
     let mut pose = UnitPose {
-        key: key.to_string(),
+        key: key.clone(),
         world: Mat4::IDENTITY,
         pool,
         body: None,
@@ -500,6 +505,7 @@ impl Scene {
             fog: SkyFog::default(),
             gradient: Gradient::default(),
             no_fog: std::env::var_os("OPENSTAR_NO_FOG").is_some(),
+            eye_under_water: false,
             shadows: self.shadow_pass.settings,
             terrain: HashMap::new(),
             terrain_bounds: HashMap::new(),
@@ -511,12 +517,10 @@ impl Scene {
             props: HashMap::new(),
             placements: None,
             prop_list: Vec::new(),
-            sky_id: None,
-            sky_other: None,
-            sky: Vec::new(),
-            sky_animators: Vec::new(),
-            sky_data: None,
-            sky_models: Vec::new(),
+            color_lut: None,
+            lut_parts: Vec::new(),
+            skies: Skies::default(),
+            cloud_light: CloudLight { sh: [[0.0; 3]; SH_COEFFICIENTS], ramp: [[0.0; 4]; RAMP_COLOURS], opacity: 1.0 },
             sky_time: crate::backdrop::SCENE_TIME_OF_DAY,
             light: ModelLighting {
                 sh: [[0.3; 3]; SH_COEFFICIENTS],
@@ -561,12 +565,17 @@ impl Scene {
         }
         self.telegraphs = None;
         self.outline = None;
+        self.clutter_pass.leave_world(&self.device, &self.allocator);
+        if let Some(pass) = &mut self.water_pass {
+            pass.clear();
+        }
         let (device, allocator) = (&self.device, &self.allocator);
         let retired = w.retired_meshes.iter_mut().map(|(_, m)| m);
         let far = w.far_land.values_mut().map(|f| &mut f.mesh);
-        for mesh in w.terrain.values_mut().chain(w.sky.iter_mut()).chain(retired).chain(far) {
+        for mesh in w.terrain.values_mut().chain(retired).chain(far) {
             mesh.destroy(device, allocator);
         }
+        w.skies.destroy(device, allocator);
         for pm in &mut w.meshes {
             pm.mesh.destroy(device, allocator);
         }
@@ -610,11 +619,6 @@ impl Scene {
             props: w.props.len(),
             models: w.meshes.len(),
         })
-    }
-
-    /// The `WorldSky` id the world shows, if one was set.
-    pub fn world_sky(&self) -> Option<u32> {
-        self.world.as_ref().and_then(|w| w.sky_id)
     }
 
     /// What the world's sky multiplies the minimap's tiles by ([`minimap_tint`]); white without a world.
@@ -700,8 +704,8 @@ impl Scene {
             // was playing.
             let held = u.held.clone().filter(|k| w.held.contains_key(k));
             let (mut carried, mut refigured) = (None, None);
-            let creature = w.creatures.contains_key(&u.key);
-            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key || (creature && p.held != held)) {
+            let changed = |p: &UnitPose| p.key != u.key || (p.held != held && w.creatures.contains_key(&u.key));
+            if w.poses.get(&u.unit).is_some_and(changed) {
                 let old = w.poses.remove(&u.unit).expect("checked");
                 if old.key == u.key {
                     carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
@@ -828,6 +832,20 @@ impl Scene {
         }
         let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
         Some(pose.world * anim.point(&pose.skin, id, item, pose.state.actions.weapon.sheathed())?)
+    }
+
+    /// The path of the item model `unit`'s figure or model holds in `item` slot and side, and the geoset keys turned on
+    /// in it; `player` is the shown character. `None` for a unit not drawn or one that holds none there.
+    pub fn unit_item_model(
+        &self, unit: u32, player: Option<u32>, item: (u16, u8),
+    ) -> Option<(Arc<str>, Arc<[u16]>)> {
+        if Some(unit) == player {
+            return self.character.as_ref()?.animator.as_ref()?.objects.get(&item).cloned();
+        }
+        let w = self.world.as_ref()?;
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        figure.map_or_else(|| w.held.get(pose.held.as_ref()?).map(|h| &h.objects), |a| Some(&a.objects))?.get(&item).cloned()
     }
 
     /// Where attachment point `id` of `unit` is, as [`unit_attachment`](Self::unit_attachment) says, but turned with
@@ -975,6 +993,7 @@ impl Scene {
     /// model arrives, see [`Scene::world_add_model`]).
     pub fn world_add_tile(&mut self, tile: &LoadedTile) {
         self.upload_ground(tile);
+        self.add_water(tile.id, &tile.area, &tile.water, &tile.water_tables);
         let terrain = if tile.terrain.indices.is_empty() {
             None
         } else {
@@ -1017,6 +1036,7 @@ impl Scene {
     /// other loaded tile places. Models stay uploaded for the world's life.
     /// The GPU must be idle.
     pub fn world_remove_tile(&mut self, id: TileId) {
+        self.remove_water(id);
         let Some(w) = &mut self.world else { return };
         if let Some(mesh) = w.terrain.remove(&id) {
             w.retired_meshes.push((FRAMES_IN_FLIGHT + 1, mesh));
@@ -1045,7 +1065,7 @@ impl Scene {
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
         let Some(model) = &loaded.model else {
             if let Some(w) = &mut self.world {
-                w.models.insert(loaded.path.clone(), None);
+                w.models.insert(loaded.path.as_str().into(), None);
             }
             return;
         };
@@ -1071,7 +1091,7 @@ impl Scene {
                 if w.meshes.last().is_some_and(|m| creature && m.animator.is_some() && m.mesh.skin_buffer.is_some()) {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
-                        w.creatures.insert(loaded.path.clone(), anim);
+                        w.creatures.insert(loaded.path.as_str().into(), anim);
                     }
                 }
                 Some(w.meshes.len() - 1)
@@ -1081,7 +1101,7 @@ impl Scene {
                 None
             }
         };
-        w.models.insert(loaded.path.clone(), index);
+        w.models.insert(loaded.path.as_str().into(), index);
         w.placements = None;
     }
 
@@ -1095,7 +1115,7 @@ impl Scene {
         fs: &dyn TextureSource,
         animator: FigureAnimator,
     ) {
-        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(&key)) {
+        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
             return;
         }
         let pool = match create_descriptor_pool(&self.device, 64) {
@@ -1119,7 +1139,7 @@ impl Scene {
         }
         if let Some(w) = &mut self.world {
             log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
-            w.characters.insert(key, c);
+            w.characters.insert(key.into(), c);
         }
     }
 
@@ -1221,7 +1241,7 @@ impl Scene {
     /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
     pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &dyn TextureSource) -> bool {
         let Some(w) = &self.world else { return true };
-        if w.held.contains_key(&key) {
+        if w.held.contains_key(key.as_str()) {
             return true;
         }
         let Some(anim) = w.creatures.get(model) else {
@@ -1240,7 +1260,7 @@ impl Scene {
         };
         let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
-        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), pool };
+        let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), objects: HashMap::new(), pool };
         for piece in pieces {
             let Some(points) = piece.hold else { continue };
             let Some(hold) = Hold::of(piece.side, points, |id| anim.points.get(&id).copied()) else {
@@ -1255,6 +1275,7 @@ impl Scene {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
+                    set.objects.extend(piece.object.clone().map(|object| ((piece.slot, piece.side), object)));
                     let driver = vec![None; bones];
                     set.attachments.push(Attachment { mesh, slot: piece.slot, driver, hold: Some(hold) });
                 }
@@ -1264,7 +1285,7 @@ impl Scene {
         log::debug!("world: held items {key} on {model}: {} pieces", set.attachments.len());
         match &mut self.world {
             Some(w) => {
-                w.held.insert(key, set);
+                w.held.insert(key.into(), set);
             }
             None => {
                 for att in &mut set.attachments {
@@ -1276,76 +1297,6 @@ impl Scene {
         true
     }
 
-    /// Show the `WorldSky` read in `sky` (a no-op if it is already shown). The old sky's meshes are retired, so
-    /// no wait for the GPU is needed.
-    pub fn world_set_sky(&mut self, sky: &crate::world::PreparedSky) {
-        let sky_id = sky.id;
-        if self.world.as_ref().is_none_or(|w| w.sky_id == Some(sky_id)) {
-            return;
-        }
-        let Some(path) = sky.path.clone() else {
-            log::warn!("world: WorldSky {sky_id} not found");
-            if let Some(w) = &mut self.world {
-                w.sky_id = Some(sky_id);
-            }
-            return;
-        };
-        let Some(pool) = self.world_pool(256) else { return };
-        let shared = self.shared_sets();
-        let (device, allocator, queue, command_pool) = (&self.device, &self.allocator, self.queue, self.command_pool);
-        let upload = |m: &Model, r: Mat4, t: Vec4, b: bool, pose: Option<&[Mat4]>| {
-            build_mesh(
-                device, allocator, queue, command_pool, pool, &shared, m, Some(sky as &dyn TextureSource), b, r, t,
-                pose, None, LayeredMaterials::All, None,
-            )
-        };
-        let time = self.world.as_ref().map_or(crate::backdrop::SCENE_TIME_OF_DAY, |w| w.sky_time);
-        let loaded = load_sky_meshes(&|p| sky.read(p), &path, time, &upload);
-        let dome = build_dome_mesh(device, allocator, &shared);
-        let sky_fog = super::fog::build_sky_fog_mesh(device, allocator, &shared);
-        let Some(w) = &mut self.world else { return };
-        w.retired_meshes.extend(w.sky.drain(..).map(|m| (FRAMES_IN_FLIGHT + 1, m)));
-        w.sky_animators.clear();
-        w.sky_models.clear();
-        w.sky_data = None;
-        w.sky_id = Some(sky_id);
-        match loaded {
-            Ok((meshes, light, data)) => {
-                match dome {
-                    Ok(dome) => {
-                        w.sky.push(dome);
-                        w.sky_animators.push(None);
-                        w.sky_models.push(None);
-                    }
-                    Err(e) => log::warn!("world sky dome: {e}"),
-                }
-                for (mesh, animator, model) in meshes {
-                    w.sky.push(mesh);
-                    w.sky_animators.push(animator);
-                    w.sky_models.push(Some(model));
-                }
-                // Over all of the sky, as the client's sky pass ends with it (`FUN_1407cbe00`).
-                match sky_fog {
-                    Ok(mesh) => {
-                        w.sky.push(mesh);
-                        w.sky_animators.push(None);
-                        w.sky_models.push(None);
-                    }
-                    Err(e) => log::warn!("world sky fog: {e}"),
-                }
-                w.sky_data = Some(data);
-                w.relight();
-                log::info!("world: sky {sky_id} {path}, light {:?} toward {:?}", light.light_colour, light.light_dir);
-            }
-            Err(e) => {
-                for mut mesh in dome.into_iter().chain(sky_fog) {
-                    mesh.destroy(device, allocator);
-                }
-                log::warn!("world: sky {path}: {e}");
-            }
-        }
-    }
-
     /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
     /// each frame (`FUN_1403e85d0`: the clock of 0x0845 truncated, to the scene's vtable `+0x70`). The sky's light
     /// and each sky model's place and tint are sampled again when it changes.
@@ -1355,28 +1306,14 @@ impl Scene {
             return;
         }
         w.sky_time = seconds;
-        let Some(sky) = &w.sky_data else { return };
-        for (mesh, model) in w.sky.iter_mut().zip(&w.sky_models) {
-            if let Some(model) = model.and_then(|m| sky.models.get(m)) {
-                (mesh.rotation, mesh.tint) = sky_placement(model, seconds);
-            }
-        }
         w.relight();
     }
 
-    /// Light and fog the world by another sky for its share as well, `None` for the shown one's alone.
-    pub fn world_blend_sky(&mut self, other: Option<(&Arc<Sky>, f32)>) {
-        let Some(w) = &mut self.world else { return };
-        if other.is_some() || w.sky_other.is_some() {
-            w.sky_other = other.map(|(sky, share)| (sky.clone(), share));
-            w.relight();
-        }
-    }
 
     /// A descriptor pool of the world's with room for `sets` more sets,
     /// adding one when the current pool is short. Every set of a model's comes
     /// from one pool.
-    fn world_pool(&mut self, sets: u32) -> Option<vk::DescriptorPool> {
+    pub(super) fn world_pool(&mut self, sets: u32) -> Option<vk::DescriptorPool> {
         let w = self.world.as_mut()?;
         if w.sets_left < sets {
             let size = WORLD_POOL_SETS.max(sets);
@@ -1427,11 +1364,26 @@ impl WorldView {
                 self.retired_meshes.push((left - 1, mesh));
             }
         }
+        self.skies.free_retired(device, allocator);
+    }
+
+    /// The textures its models share.
+    pub(super) fn textures(&self) -> &RefCell<TextureCache> {
+        &self.textures
     }
 
     /// Set 3, for rewriting its texture sampler.
     pub(super) fn lighting_set(&self) -> vk::DescriptorSet {
         self.lighting.lock().unwrap().set
+    }
+
+    pub(super) fn eye(&self) -> Vec3 {
+        self.camera.eye
+    }
+
+    /// The skies' fog at the time of day.
+    pub(super) fn sky_fog(&self) -> &SkyFog {
+        &self.fog
     }
 
     /// The far plane, which leaves room for the camera behind the point the distances are from.
@@ -1459,7 +1411,7 @@ impl WorldView {
         let (far_plane, far) = (self.far(), self.models_end());
         let fog = super::fog::FogBlock::new(&self.fog, camera.eye, self.focus, self.view_distance, self.far_distance);
         let fog = fog.with_sky(&self.gradient);
-        let fog = if self.no_fog { fog.clear() } else { fog };
+        let fog = if self.no_fog || self.eye_under_water { fog.clear() } else { fog };
         self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far_plane));
@@ -1506,7 +1458,7 @@ impl WorldView {
         }
         // The list `update` made; before the first update after a change, the props themselves.
         let listed = self.placements.is_some();
-        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(&prop.path) {
+        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(prop.path.as_str()) {
             Some(&Some(i)) => Some(prop.listed(i)),
             _ => None,
         });
@@ -1593,12 +1545,14 @@ impl WorldView {
             effect_items.push((items.len(), &pose.states, &pose.skins));
             items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
         }
+        let (skies, clouds, sky_fog) = (self.skies.meshes(), self.skies.cloud_draws(), self.skies.fog_mesh());
         let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
             let mut worlds: Vec<Mat4> = items
                 .iter()
                 .map(|&(_, world, _, _)| world)
-                .chain(self.sky.iter().map(|m| m.rotation))
+                .chain(skies.iter().map(|m| m.rotation))
+                .chain(clouds.iter().map(|c| c.world))
                 .collect();
             let capacity = lighting.capacity;
             let submeshes = effect_items
@@ -1606,12 +1560,17 @@ impl WorldView {
                 .map(|(item, states, skins)| item_draw(item, states, skins, &mut worlds, capacity))
                 .collect();
             lighting.fog = fog;
+            lighting.clouds = if clouds.is_empty() {
+                CloudBlock::NONE
+            } else {
+                CloudBlock::new(&self.cloud_light, self.fog.cloud_fog, self.focus)
+            };
             let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &sunlight, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies: &self.sky, shadow, lighting_set, near: WORLD_NEAR,
-            far: far_plane, fog,
+            camera, items, ground, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
+            near: WORLD_NEAR, far: far_plane, fog,
         }
     }
 
@@ -1714,7 +1673,7 @@ impl WorldView {
             let mut placement = HashMap::new();
             prop_list.clear();
             for prop in props.values() {
-                if let Some(&Some(i)) = models.get(&prop.path) {
+                if let Some(&Some(i)) = models.get(prop.path.as_str()) {
                     placement.entry(i).or_insert(prop.world);
                     prop_list.push(prop.listed(i));
                 }
@@ -1729,21 +1688,21 @@ impl WorldView {
             }
         }
         let span = crate::frame_profile::span("    update: models");
+        // What of the props' models is to be posed, which is done below with the units.
         // A model the last frame did not draw is left as it was, once it has been posed: animating every loaded
         // model took about 4 ms a frame with 700 of them.
         let seen = self.model_seen.get_mut();
         seen.resize(self.meshes.len(), false);
         self.model_posed.resize(self.meshes.len(), 0);
-        for (i, pm) in self.meshes.iter_mut().enumerate() {
+        let mut animated: Vec<(usize, Mat4)> = Vec::new();
+        for (i, pm) in self.meshes.iter().enumerate() {
             if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
                 continue;
             }
             self.model_posed[i] = self.model_posed[i].saturating_add(1).min(FIRST_POSES);
-            pm.mesh.animate_textures(elapsed_ms, slot);
-            let stride = pm.mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
+            if pm.animator.is_some() && pm.mesh.skin_buffer.is_some() || !pm.mesh.texture_animators.is_empty() {
                 let world = placement.get(&i).or(unit_placement.get(&i)).copied().unwrap_or(Mat4::IDENTITY);
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
+                animated.push((i, world));
             }
         }
         drop(span);
@@ -1753,10 +1712,10 @@ impl WorldView {
             .units
             .iter()
             .filter(|u| !self.poses.get(&u.unit).is_some_and(|p| p.key == u.key && p.body.is_some()))
-            .map(|u| u.key.as_str())
+            .map(|u| &*u.key)
             .collect();
         for (key, c) in &mut self.characters {
-            if !shared.contains(key.as_str()) {
+            if !shared.contains(&**key) {
                 continue;
             }
             let Some(anim) = &mut c.animator else { continue };
@@ -1781,7 +1740,7 @@ impl WorldView {
         let shadow = self.shadow_fit(self.aspect.get());
         // The units by the animator that plays them (a figure's or a creature model's): a unit swaps its own state
         // into that animator to be posed, so the units of one animator are posed in turn, and the animators'
-        // groups side by side on several threads when many units are in view.
+        // groups side by side.
         let mut groups: Vec<PoseGroup> = Vec::new();
         let mut group_of: HashMap<&str, Option<usize>> = HashMap::new();
         for (key, c) in &mut self.characters {
@@ -1790,16 +1749,16 @@ impl WorldView {
                 groups.push(PoseGroup { anim, figure: Some(c.attachments.as_slice()), jobs: Vec::new(), in_view: 0 });
                 groups.len() - 1
             });
-            group_of.insert(key.as_str(), index);
+            group_of.insert(&**key, index);
         }
         for (key, anim) in &mut self.creatures {
-            group_of.entry(key.as_str()).or_insert_with(|| {
+            group_of.entry(&**key).or_insert_with(|| {
                 groups.push(PoseGroup { anim, figure: None, jobs: Vec::new(), in_view: 0 });
                 Some(groups.len() - 1)
             });
         }
         for (&unit, pose) in &mut self.poses {
-            let Some(&Some(group)) = group_of.get(pose.key.as_str()) else { continue };
+            let Some(&Some(group)) = group_of.get(&*pose.key) else { continue };
             let scale = pose.world.x_axis.truncate().length();
             let (centre, radius) = match self.models.get(&pose.key) {
                 Some(&Some(i)) => (pose.world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
@@ -1825,54 +1784,35 @@ impl WorldView {
             held: &self.held,
         };
         let posed: usize = groups.iter().map(|g| g.in_view).sum();
+        // All of it is independent of one another, so shared between threads. The largest groups first, then the models:
+        // the threads take them in order.
+        groups.sort_by_key(|g| std::cmp::Reverse(g.in_view));
+        let mut work: Vec<PoseWork> = groups.into_iter().map(|g| PoseWork::Units(g, Vec::new())).collect();
+        let mut animated = animated.into_iter().peekable();
+        work.extend(self.meshes.iter_mut().enumerate().filter_map(|(i, pm)| {
+            Some(PoseWork::Model(pm, animated.next_if(|&(at, _)| at == i)?.1))
+        }));
         // `OPENSTAR_POSE_THREADS=<n>` fixes the count whatever the number of units, to compare.
         static FORCED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
         let forced = *FORCED.get_or_init(|| std::env::var("OPENSTAR_POSE_THREADS").ok().and_then(|v| v.parse().ok()));
-        let threads = match (forced, posed) {
-            (Some(n), _) => n.clamp(1, 64),
-            (None, n) if n < POSE_THREADS_FROM => 1,
-            _ => std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, POSE_THREADS_MAX),
-        };
+        let threads = forced.map_or_else(crate::workers::available, |n| n.clamp(1, 64));
         if crate::frame_profile::enabled() && (elapsed_ms as u64 / 5000) != (from_ms as u64 / 5000) {
             log::info!(target: "perf", "scene update: {posed} units posed on {threads} thread(s)");
         }
-        if threads == 1 {
-            for g in &mut groups {
-                g.run(&ctx, &mut self.events);
-            }
-        } else {
-            // The largest groups first, each to the thread with the least to pose so far.
-            groups.sort_by_key(|g| std::cmp::Reverse(g.in_view));
-            let mut shares: Vec<(usize, Vec<PoseGroup>)> = (0..threads).map(|_| (0, Vec::new())).collect();
-            for g in groups {
-                let least = shares.iter_mut().min_by_key(|(n, _)| *n).expect("at least one thread");
-                least.0 += g.in_view.max(1);
-                least.1.push(g);
-            }
-            let ctx = &ctx;
-            let heard: Vec<Vec<(u32, u32)>> = std::thread::scope(|scope| {
-                let mut shares = shares.into_iter().map(|(_, share)| share);
-                let own = shares.next().unwrap_or_default();
-                let others: Vec<_> = shares
-                    .map(|mut share| {
-                        scope.spawn(move || {
-                            let mut events = Vec::new();
-                            for g in &mut share {
-                                g.run(ctx, &mut events);
-                            }
-                            events
-                        })
-                    })
-                    .collect();
-                let mut events = Vec::new();
-                for mut g in own {
-                    g.run(ctx, &mut events);
+        crate::workers::for_each(&mut work, threads, |work| match work {
+            PoseWork::Units(group, events) => group.run(&ctx, events),
+            PoseWork::Model(pm, world) => {
+                pm.mesh.animate_textures(elapsed_ms, slot);
+                let stride = pm.mesh.skin_stride;
+                if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
+                    write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, *world, eye, up));
                 }
-                let mut heard = vec![events];
-                heard.extend(others.into_iter().map(|t| t.join().expect("a pose thread panicked")));
-                heard
-            });
-            self.events.extend(heard.into_iter().flatten());
+            }
+        });
+        for work in work {
+            if let PoseWork::Units(_, events) = work {
+                self.events.extend(events);
+            }
         }
         drop(span);
         let span = crate::frame_profile::span("    update: effects");
@@ -1880,38 +1820,39 @@ impl WorldView {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         drop(span);
-        for (mesh, anim) in self.sky.iter_mut().zip(&self.sky_animators) {
-            mesh.animate_textures(elapsed_ms, slot);
-            let stride = mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
-            }
-        }
+        self.skies.animate(elapsed_ms, up, slot);
     }
 
-    /// The light of the skies at the time of day, their fog and their dome's bands: the only place that sets them, as
-    /// both the clock and another sky's share change them. The client adds them all up by the skies' weights
-    /// (`FUN_1407c4fc0`, `spec/rules/fog.md` §1).
-    fn relight(&mut self) {
-        let Some(sky) = &self.sky_data else { return };
-        let time = self.sky_time;
-        (self.light, self.fog, self.gradient) = (sky.model_lighting(time), sky.fog(time), sky.dome_gradient(time));
-        if let Some((other, share)) = &self.sky_other {
-            self.light = self.light.blend(&other.model_lighting(time), *share);
-            self.fog = self.fog.blend(&other.fog(time), *share);
-            self.gradient = self.gradient.blend(&other.dome_gradient(time), *share);
+    /// The light of the skies at the time of day, their fog, their dome's bands, the clouds' light, their models' places and
+    /// their colour correction: the only place that sets them, as both the clock and the skies' weights change them. They
+    /// add up as in the client ([`blend`], `spec/rules/weather.md` §4).
+    pub(super) fn relight(&mut self) {
+        if self.skies.shown.is_empty() {
+            return;
         }
+        let shown = &self.skies.shown;
+        let skies: Vec<(&Sky, _)> = shown.iter().map(|s| (&*s.sky, s.weights)).collect();
+        let sum = blend(&skies, self.skies.over, self.sky_time);
+        (self.light, self.fog, self.gradient, self.cloud_light) = (sum.light, sum.fog, sum.dome, sum.clouds);
+        // The cubes do not change over the day, so they are added up again only when the shares do.
+        let parts = || shown.iter().zip(&sum.color_luts).filter(|p| *p.1 > 0.0);
+        let made_of: Vec<(u32, f32)> = parts().map(|(s, &share)| (s.id, share)).collect();
+        if made_of != self.lut_parts {
+            let cubes: Vec<_> = parts().filter_map(|(s, &share)| Some((s.sky.color_lut.as_ref()?, share))).collect();
+            self.color_lut = (!cubes.is_empty()).then(|| Arc::new(ColorLut::composite(&cubes)));
+            self.lut_parts = made_of;
+        }
+        self.skies.place(self.sky_time, &sum.models);
+    }
+
+    pub(super) fn color_lut(&self) -> Option<&Arc<ColorLut>> {
+        self.color_lut.as_ref()
     }
 
     pub(super) fn post_process(&self) -> PostProcess {
         self.light.post
     }
 }
-
-/// From how many units to pose in a frame the work is shared between threads, and between how many at most. Below
-/// that the threads cost more to start than they save.
-const POSE_THREADS_FROM: usize = 48;
-const POSE_THREADS_MAX: usize = 6;
 
 /// What posing a unit reads besides its own state.
 struct PoseContext<'a> {
@@ -1922,7 +1863,7 @@ struct PoseContext<'a> {
     up: Vec3,
     transitions: &'a HashMap<(u16, u16), u16>,
     bones: Option<&'a BonePriorities>,
-    held: &'a HashMap<String, HeldSet>,
+    held: &'a HashMap<Arc<str>, HeldSet>,
 }
 
 /// A unit to animate, and whether to pose it too (it is in view, or has never been posed).
@@ -1930,6 +1871,14 @@ struct PoseJob<'a> {
     unit: u32,
     pose: &'a mut UnitPose,
     posed: bool,
+}
+
+/// A piece of [`WorldView::update`]'s posing.
+enum PoseWork<'a> {
+    /// The units of one animator, and the (unit, model event)s they came to.
+    Units(PoseGroup<'a>, Vec<(u32, u32)>),
+    /// A model as its placements share it, and the one its billboard bones face from.
+    Model(&'a mut PropMesh, Mat4),
 }
 
 /// The units one animator plays: a figure's, with the figure's pieces, or a creature model's, whose units each
@@ -2122,6 +2071,7 @@ impl Scene {
                 layered: false,
             })
             .collect();
+        let cells = terrain.cells.iter().map(|cell| super::shadow_pass::cell_sphere(terrain, cell)).collect();
         Ok(Mesh {
             vertex_buffer,
             index_buffer,
@@ -2144,6 +2094,7 @@ impl Scene {
             dome: false,
             terrain: true,
             far_land: false,
+            cells,
         })
     }
 }

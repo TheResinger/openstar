@@ -43,8 +43,9 @@ The renderer can be checked without anyone looking at the screen:
   wait, scene update, recording, submit) every N frames.
   `OPENSTAR_FRAME_SLOW_MS=<ms>` with it also logs each frame longer than that, with the phases that took 1 ms or
   more of it (`slow frame <n>: ...`), to see what a hitch was made of.
-  `OPENSTAR_POSE_THREADS=<n>` poses the units in view on that many threads whatever their number (1 for none); by
-  itself the scene uses several from 48 units up. The profile logs how many units it posed, and on how many threads.
+  `OPENSTAR_POSE_THREADS=<n>` poses the units in view and the props' models on that many threads (1 for none); by
+  itself the scene uses up to six (`workers.rs`). The profile logs how many units it posed, and on how many threads,
+  and what the scene drew: its items, draws and triangles.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
   heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.
@@ -76,9 +77,11 @@ The renderer can be checked without anyone looking at the screen:
   <pitch> [<yaw>]` sets its starting camera orbit (radians; the yaw turns it
   from behind the player). Captures wait for the loading screen
   and the player's figure; with `OPENSTAR_FAKE_CHARACTERS` the selected fake
-  character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss]`
+  character is the player. `OPENSTAR_WORLD_CAST=<Spell4 id> [miss] [at] [hold]`
   casts that spell on the player over and over, 6 s apart (its animations, effect models, missiles and telegraphs only); with
-  `miss` it hits nobody, as a cast with no target does. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
+  `miss` it hits nobody, as a cast with no target does, with `at` it is cast at `OPENSTAR_WORLD_CREATURE`'s creature, and
+  with `hold` it stays open until the next one, as a channel does (a beam that is bound to its cast shows only then). Its
+  type-0 missiles, which a server times, fly at the spell's `missileSpeed`. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
   digits, casting from the action bar (with a server).
   `OPENSTAR_WORLD_DASH=<forward|back|left|right> [roll]` dashes that way every 3 s in an offline world, or rolls as out of
@@ -117,9 +120,14 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
-  world, to compare captures, and `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`). The weather takes some seconds
+  world, to compare captures, `OPENSTAR_HIDE_WEATHER=1` the weather (`weather.rs`) and `OPENSTAR_HIDE_CLOUDS=1` the
+  drifting clouds and their shadows (`clouds.rs`), which take some 3 s to come in (`OPENSTAR_CAPTURE_FRAME` 500 or so). The weather takes some seconds
   to fill: give `OPENSTAR_CAPTURE_FRAME` 300 or so, e.g. `OPENSTAR_WORLD="426 4118 -660 -5157"` for snow and
-  `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance. The log target `openstar::weather` at debug names the models that play.
+  `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance.
+  `OPENSTAR_NO_CLUTTER=1` leaves out the grass and stones on the ground (`clutter.rs`), and the profile counts what is drawn of them.
+  `OPENSTAR_NO_WATER=1` leaves out the water. Find some with
+  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box; an offline player sinks, so stand in the
+  shallows (`OPENSTAR_WORLD="51 2400 -920 -2800"`) or capture early. The log target `openstar::weather` at debug names the models that play.
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).

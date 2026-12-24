@@ -1162,6 +1162,5 @@ water; the wind; the snap to the ground; cross-section 4's test of the bone's re
 particles have the light and the normal map, but lack the others they share.
 
 The chains of a unit-to-unit beam model (`Art\FX\Model\Channels\...`, bones 1 and 3 of 4) have both bones in one place
-until the missile that owns the model puts its ends on the two units
-([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §3.2). Openstar does not build those missiles yet, so these
-beams still do not show.
+until the missile that owns the model puts its ends on the two units, which it does by the bones' ids, 60 and 61
+([spell-visuals-and-beams.md](spell-visuals-and-beams.md) §6.4.2; `spell_missile.rs`).

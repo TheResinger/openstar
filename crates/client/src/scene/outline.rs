@@ -243,13 +243,14 @@ impl Scene {
         let view_proj = view_projection(&frame.camera, aspect, frame.near, frame.far);
         unsafe {
             self.bind_lighting(cb, frame);
+            let mut bound = Bound::default();
             for &item in &frame.marked {
                 let (mesh, world, cull, skin) = frame.items[item];
                 let (eye, forward) = in_model(&frame.camera, world);
                 for blend in Blend::DRAW_ORDER {
                     self.draw_mesh(
-                        cb, mesh, view_proj * world, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend,
-                        item as u32, skin, None, Some(self.pipelines.mask),
+                        cb, &mut bound, mesh, view_proj * world, Some((eye, forward)), LEGACY_LIGHT, false, cull,
+                        blend, item as u32, skin, None, Some(self.pipelines.mask),
                     );
                 }
             }

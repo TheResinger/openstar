@@ -100,11 +100,15 @@ impl ShadowFit {
         );
         let reach = fade_distance(map_size);
         let (seen, seen_radius) = slice_sphere(corner, near.min(reach * 0.5), reach);
+        // The map's shadows are gone at `reach` from the eye, measured all round (`sun_shadow` fades by the squared
+        // distance), so nothing farther receives them. In a wide view the slice's sphere is far larger than that:
+        // at 120 degrees it is over three times the reach, and took in every caster of a town.
+        let receivers = if seen_radius > reach { (camera.eye, reach) } else { (camera.eye + camera.forward * seen, seen_radius) };
         ShadowFit {
             view_proj: projection * from_light.inverse(),
             eye: camera.eye,
             map_size,
-            receivers: (camera.eye + camera.forward * seen, seen_radius),
+            receivers,
         }
     }
 
@@ -187,6 +191,21 @@ mod tests {
         }
         // Wide views are held by the far side's own circle.
         assert_eq!(slice_sphere(1.4, 0.25, 32.0).0, 32.0);
+    }
+
+    #[test]
+    fn a_wide_view_takes_no_caster_past_the_reach() {
+        let eye = Vec3::new(-3629.0, -905.0, -6216.0);
+        let forward = Vec3::new(0.0, 0.0, -1.0);
+        let wide = CameraPose { eye, forward, up: Vec3::Y, fov_y: 120f32.to_radians() };
+        let f = ShadowFit::new(&wide, 16.0 / 9.0, 0.25, 640.0, 2048);
+        let reach = fade_distance(2048);
+        // Level with the eye and off to the side, where the wide view's corner would be: out of every receiver's way.
+        let side = Vec3::X.cross(TO_LIGHT).normalize();
+        assert!(!f.casts(eye + side * (reach + 3.0), 1.0));
+        assert!(f.casts(eye + side * (reach - 1.0), 1.0));
+        // Toward the light it still casts, however far.
+        assert!(f.casts(eye + TO_LIGHT * 200.0, 1.0));
     }
 
     #[test]

@@ -85,17 +85,24 @@ Everything else depends on this layer. What the binary showed, and where it is b
   world off between three quarters of the view distance and all of it (`spec/rules/fog.md`).
 - **Gamma.** `ppp.gamma` is the exponent of the final grade (`x^gamma`). `FUN_140258cc0` writes the value
   (`DAT_140c40120`) into the grade's first constant, so a higher value darkens the frame, as in the client.
+- **Colour correction.** `ppp.cc` looks the graded frame up in the cube of colours the sky names, if it names one
+  (`spec/rules/post-process.md` §4): Northern Wilds, Crimson Isle, Levian Bay and Arcterra among others. It changes
+  nothing elsewhere.
+- **Edge smoothing.** `fxaa.enable` runs the client's FXAA over the graded frame, under the full screen effects and the UI, and
+  `fxaa.preset` (0 to 5, default 3) says how far it searches along an edge and what contrast it starts at (§5 there).
 - **Texture filtering.** `lod.textureFilter` is 0 bilinear, 1 trilinear, 2 anisotropic (the Options addon's
   `OnTextureFilteringRadio` and its `CRB_Bilinear` / `CRB_Trilinear` / `CRB_Anisotropic` labels). `lod.texLodBias`
   is taken as the mip bias. Every scene texture reads through one of four samplers in set 3 (from binding 4), by
   how the texture is read outside 0..1 (`spec/rules/spell-animation.md` §5.1). A change
   rewrites those bindings once the frames in flight finish.
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
-  buffer and the bloom chain against the window. The grade stretches the scene over the frame, and the UI stays
-  at full size.
+  buffer and the post chain against the window. A last copy stretches the graded and smoothed frame over the window, and
+  the UI stays at full size.
 - **Shadows.** `draw.shadows` turns the sun's shadow map on, and `lod.shadowMapSize` is its side in texels. The texels
   keep their size in the world, so the size decides how far from the camera shadows are drawn (22.6 units for 1024, 32
   for 2048, 45 for 4096; `spec/rules/sun-shadows.md`). The shadows baked into the map show either way.
+- **Clutter.** `lod.clutterDistance` is how far the grass and stones on the ground are drawn, in metres, and
+  `lod.clutterDensity` whether a quarter, half or all of them stand (`clutter.rs`, `spec/rules/clutter.md` §7).
 - **Updates.** All are read at startup and whenever one changes. Checked with offline world captures at each value
   and with a change made at runtime.
 - **PROVISIONAL.**
@@ -103,10 +110,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
     anisotropy, at most 16.
   - Where the render scale is applied is not traced.
 - **Nothing to drive.**
-  - `ppp.cc` picks `WorldPS` #1, the grade with the sky's colour LUT (`DAT_140c400e0`), which is not applied yet.
   - `lod.fogMapSize` is the side, 32 to 128 texels, of the picture of the fog's colours the client draws each frame
-    (`spec/rules/fog.md` §2). We work the colour out at each pixel instead.
-  - `fxaa.*` needs an FXAA pass.
+    (`spec/rules/fog.md` §2). We work the colour out at each pixel instead, which no eye tells apart (§7 there has the
+    measured differences), so the option has no visible effect.
   - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
   - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
     then sets the LOD variables. It is not ported.
@@ -128,7 +134,6 @@ The rest of the table is still to do:
 
 | Area | Variables | What they would drive |
 |---|---|---|
-| Graphics quality | `fxaa.enable`, `fxaa.preset`, `ppp.cc` | the post pass (`post.rs`) |
 | Camera | `camera.shake`, `camera.lean` | the world camera (`world_camera.rs`) |
 | Movement and mouse look | `player.mouseLookWhile*`, `player.clickToMove` | movement and input in `play.rs` and `world_input.rs`, following `spec/rules` |
 
@@ -144,9 +149,8 @@ These settings can be stored and saved, but they do nothing until the feature be
 - **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
   match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
   long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).
-- **Graphics features.** `lod.clutterDensity`, `lod.clutterDistance` and
-  `particle.envParticleScale` are not read: there is no ground clutter yet, and the weather's particles
-  (`weather.rs`), which the last scales, always spawn at its default of 1.
+- **Graphics features.** `particle.envParticleScale` is not read: the weather's particles (`weather.rs`), which it
+  scales, always spawn at its default of 1.
 - **Other.** `alienwarefx.enable` has no AlienFX runtime, and `AlienFxLib` is a stand-in.
 
 Key bindings are separate. The in-game Keybind addon handles them, not the Options addon. `crates/lua/src/keybinding.rs`
@@ -162,6 +166,7 @@ already keeps the bindings and their 0x0570 / 0x0571 requests. Check in a live s
    So is reorient. Shake, lean, the mouse-look modes and the movement options wait on tracing the client's camera and
    mover.
 4. **Graphics quality settings** that map to features already built. View distance, far fog distance, shadows, gamma,
-   texture filtering and render scale are done (section 2). FXAA, the colour LUT and the texture resolution wait on those features.
+   texture filtering, render scale, FXAA and colour correction are done (section 2). The texture resolution waits on its
+   feature.
 5. **Sound.** The engine and its volumes are done (section 2). Combat
    telegraphs and their settings are done too.

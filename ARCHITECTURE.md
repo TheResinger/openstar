@@ -449,7 +449,7 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   it in world space, like `deferred_light`. Not done: cb2[6..7] (instance colour × renderer values, taken as
   1) and the rim term toward cb2[9] (instance values +0x40..+0x50, not traced). The
   fog is on in the world and neutral in these PreGame scenes; `spec/rules/fog.md` has all of it.
-- We light from block 0 of one sky; the client blends several skies by weight.
+- The skies in effect are added up by their shares (`vfs::sky::blend`, `spec/rules/weather.md` §4).
   Which block feeds the model SH is **PROVISIONAL** (block 0, not traced in the
   client).
 - Login sky 467 at 06:00: SH DC ≈ (0.158, 0.181, 0.187), directional light
@@ -516,7 +516,8 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     below).
   - cb1[8]: +0x90, the colour track × 3; w = +0x2b4, a lerp of the shadow toward 1 (0: no writer found).
   - cb1[9]: +0xa0, the sun track colour × 3, used for specular.
-  - cb1[10]: a cloud-shadow cube transform; w = +0x2e8, the clouds' strength (0.6).
+  - cb1[10]: +0xd0, the point the camera looks at, from which the clouds' shadows are looked up in the cube
+    (`spec/rules/clouds.md` §4); w = +0x2e8, the clouds' strength (0.6).
   - cb1[11..14]: the shadow map's transform and constants (`spec/rules/sun-shadows.md` §4), 0 without one.
   - Login values (Frida, 2026-12-11): cb1[7] = (−0.666, 0.293, −0.686);
     cb1[8] = (0.41, 0.557, 0.621), equal to our colour track × 3;
@@ -570,8 +571,9 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   - We do the same in `env_map.rs` and `Scene::draw_env`: six 90° sky draws
     at the sky's origin in world axes, a full mip chain by linear blits, and
     the lookup with the world-space reflection.
-  - **PROVISIONAL**: the face size (the client's `lod.envMapSize`; we use
-    128); the blit in place of the client's filter kernel; the composited
+  - The faces are 256 texels a side, `lod.envMapSize`'s default. The cube's alpha is the clouds' opacity, which shades
+    the ground (`spec/rules/clouds.md` §4): the sky's pipelines write RGB alone, the clouds' RGBA.
+  - **PROVISIONAL**: the blit in place of the client's filter kernel; the composited
     sky-layer cubes are not drawn.
   - On the login planet the term only touches the oceans (ramp 3 is about 0
     on land and up to about 0.04 over water) and stays under one 8-bit
@@ -583,7 +585,6 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
   fraction per prop). `scene.wgsl` `sun_shadow`; the map is drawn by
   `scene/shadow_pass.rs`. Its light has a fixed direction, not the sky sun's.
 - **Not done:**
-  - the clouds' part of the shadow (the env cube's alpha);
   - mode 1 (lit as mode 0);
   - cb2[1].w, which is instance +0x28 (taken as 1).
   - The rim term needs no light, so a deferred material under an empty sky
@@ -796,12 +797,39 @@ the view distance. We work it out in the shaders as each pixel is shaded:
   the sky's meshes.
 - The far land's squares come from the map's `_Low` tiles through the streamer (`world::FarTile`).
 
-### Post chain: bloom and colour grade
+### Water
 
+`spec/rules/water.md` has the client's: the sheets in the map's cells, their scrolling layers, the G-buffer they are drawn
+into and the shore. `scene/water_pass.rs` draws it between the opaque scene, with the sky and the clutter, and the
+translucent one (`Part::Solid` and `Part::Blended`):
+
+- that scene's colour and its depth in metres are copied, which the surface reads for what shows through it, for its
+  depth and for the mirror image of the screen;
+- `water.wgsl`, put after `scene.wgsl` for its light and fog, does the client's water, light and fog passes in one, with
+  a block, sets 0 and 1 and push constants of its own;
+- with the eye under water the scene is copied again and the water's fog laid over it.
+
+### Ground clutter
+
+`spec/rules/clutter.md` has how the client strews grass and stones over the cells near the camera, draws them into its
+translucent G-buffer and bends them in the wind.
+
+- `clutter.rs`: the tables, `place` (a cell's pieces from its number alone), and `Field`, which keeps the cells around
+  the camera, placed on a thread of its own.
+- `scene/clutter_pass.rs`, `clutter.wgsl`: a pass of its own between the opaque scene and the translucents, with instances of
+  the models. Its pipeline layout shares set 3 (light, fog, shadow map) with the scene's; the shader stands behind
+  `scene.wgsl` and calls its `deferred_light`, `sun_shadow` and `fog_solid`.
+- `wind.rs`, `wind.wgsl`: the gusts of the skies (`vfs::sky::wind`) and what moving units stir up, and the compute
+  shader that lets the grass swing in them.
+
+
+### Post chain: bloom, colour grade and smoothing
+
+`spec/rules/post-process.md` has the order of the whole chain, the colour correction, FXAA and the options.
 Traced 2026-12-11 (`FUN_140262400` → `FUN_140258740` bloom, `FUN_140258cc0`
 grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
 +0x8c0 `BrightPassPS`, +0x8c8 `GaussianBlurPS`, +0x8d0 `AccPS`, +0x8d8
-`WorldPS`). Implemented in `post.rs` / `post.wgsl`.
+`WorldPS`, +0x8e8 `FxaaPS`). Implemented in `post.rs` / `post.wgsl` / `fxaa.wgsl`.
 
 - **Source of the values (verified).** One 24-float record, the sky's
   post-processing track (header +760, descriptor count/keys/values like the
@@ -835,8 +863,12 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
   - `x = x^gamma`; gamma is the user setting `ppp.gamma` (`DAT_140c40120`, the slot at
     `min(DAT_140c40110, current layer)`), 1 by default, applied from `graphics.rs`
   - Variant #1 looks `x·15/16 + 1/32` up in a 3D LUT (texture at the block's
-    +0x60) before the gamma. It is enabled by the setting `ppp.cc`
-    (`DAT_140c400e0`), on by default, but **not implemented**.
+    +0x60) before the gamma, with the setting `ppp.cc` (`DAT_140c400e0`), on by
+    default. The texture is the sum of the cubes the skies name (79 of 1290 do):
+    `sky/color_lut.rs`, put together in `WorldView::relight`.
+- **Smoothing** (`FxaaPS`, `FUN_14025a590`): over the graded frame, with
+  `fxaa.enable`; `fxaa.preset` picks one of six sets of constants. The graded
+  and smoothed frames have the scene target's size, and a copy stretches them.
 - **Effect (Frida, verified).** Each part was turned off in the real client
   (bloom intensity 0; grade values forced to 1) for login screenshots.
   - With the bloom off, the ocean's upper left drops from about (107,149,113)
@@ -846,7 +878,9 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
   - With both off, the real ocean matches our pre-post render. The ocean's
     missing brightness and haze were the bloom, not the light pass.
 - **PROVISIONAL** in our port:
-  - Target formats: the scene is RGBA16F, the bloom targets RGBA8.
+  - Our scene target is RGBA16F, where the client's is 8-bit
+    (`0x1402548bd`, format 0 of `0x140ae8120`) and cuts colours off at 1
+    before the bloom and the grade.
   - The Gaussian tap function `FUN_1408fc7f0` is taken to be `exp(−x²/2σ²)`.
   - The minimum target size (`DAT_140c77768`) is taken to be 1.
   - The block's floats 4, 5, 10–14 and 18–23 are unused by these passes. The

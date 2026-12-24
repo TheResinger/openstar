@@ -45,6 +45,7 @@
 //! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
 //! and fly ground offsets; and the AOI fade.
 
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -150,7 +151,7 @@ pub struct DisplayTables {
 pub struct UnitPlacement {
     pub unit: u32,
     /// The model or figure key ([`model_key`], [`costume_key`]).
-    pub key: String,
+    pub key: Arc<str>,
     pub world: Mat4,
     /// The sequences to play, the first the model carries (each before its own `FallBackID`s).
     pub sequences: Vec<u16>,
@@ -163,7 +164,7 @@ pub struct UnitPlacement {
     pub death: Option<u16>,
     /// The key of the item models a creature holds ([`held_key`]), `None` for none (and for a figure, which holds
     /// its own).
-    pub held: Option<String>,
+    pub held: Option<Arc<str>>,
     /// How its figure shows the turn of its body, which `world` has.
     pub turn: TurnPose,
     /// The colour of a drop's outline, `None` for any other unit.
@@ -323,6 +324,31 @@ impl DisplayTables {
         let visuals: Vec<Visual> =
             self.visuals(&display.items, e).into_iter().filter(|v| self.objects.contains(&v.display)).collect();
         (!visuals.is_empty()).then(|| (held_key(e.display_id, &visuals), visuals))
+    }
+
+    /// What `e` is drawn with, worked out when it is first asked for and kept until its model or gear changes
+    /// ([`Entity::undress`]): it takes a map of its visuals and a hash of them, for every unit several times a frame.
+    fn dressed<'a>(&self, e: &'a Entity) -> &'a Dressed {
+        e.dressed.get_or_init(|| {
+            let appearance = self.appearance(e);
+            let model = self.resolve(e.creature_id, e.display_id).filter(|_| e.drawn());
+            let drawn_as = match (model, &appearance) {
+                (Some((_, scale)), _) => Some((model_key(e.display_id).into(), scale)),
+                (None, _) if UNDRAWN_KINDS.contains(&e.kind) => None,
+                (None, Some((appearance, scale))) => Some((costume_key(appearance).into(), *scale)),
+                (None, None) => None,
+            };
+            let worn = appearance.as_ref().map(|(a, _)| a.visuals.as_slice()).unwrap_or_default();
+            let worn = worn.iter().chain(e.visuals.values()).find(|v| v.slot == costume::WEAPON_PRIMARY);
+            let weapon = worn.map_or(0, |v| v.display);
+            Dressed {
+                drawn_as,
+                held: self.held(e).filter(|_| e.drawn()).map(|(key, visuals)| (key.into(), visuals)),
+                weapon_class: self.item_types.get(&weapon).map_or(0, |&kind| costume::weapon_class(kind)),
+                appearance: appearance.map(|(a, _)| a),
+                assembled: Cell::new(false),
+            }
+        })
     }
 
     /// How far an attach mode stands a spell effect off a unit of `creature_id` with `display_id` (`FUN_14071cfe0`):
@@ -501,6 +527,23 @@ struct Entity {
     flight: Option<(Flight, u32)>,
     /// Whether its landing is raised by what its model reaches under its origin ([`Entities::rest_loot`]).
     rests: bool,
+    /// What it is drawn with ([`DisplayTables::dressed`]), empty until asked for and after [`Entity::undress`].
+    dressed: OnceCell<Dressed>,
+}
+
+/// What a unit is drawn with, of its display, its outfit and its gear.
+#[derive(Debug, Clone)]
+struct Dressed {
+    /// Its model's or its figure's key and its size, `None` for a unit not drawn.
+    drawn_as: Option<(Arc<str>, f32)>,
+    /// A humanoid's look.
+    appearance: Option<Appearance>,
+    /// The key of the item models a creature holds, and the items.
+    held: Option<(Arc<str>, Vec<Visual>)>,
+    /// The weapon class it holds ([`costume::weapon_class`]), 0 for none.
+    weapon_class: u32,
+    /// Whether its figure or its items have been asked of the costume worker.
+    assembled: Cell<bool>,
 }
 
 /// A command that takes effect at its time (the client keeps each on its own channel's track).
@@ -598,6 +641,8 @@ pub struct Entities {
     tables: Option<DisplayTables>,
     pending_tables: Option<Receiver<DisplayTables>>,
     costumes: Option<CostumeWorker>,
+    /// The displays whose models [`Entities::poll_models`] has handed out.
+    asked_models: HashSet<u32>,
     /// The client's millisecond clock (`DAT_140c636a8`) counts from here.
     started: Instant,
     /// The clock at the last [`Entities::tick`].
@@ -624,6 +669,7 @@ impl Entities {
             tables: None,
             pending_tables: Some(rx),
             costumes,
+            asked_models: HashSet::new(),
             started: Instant::now(),
             ticked: 0,
         }
@@ -641,6 +687,7 @@ impl Entities {
             tables: Some(tables),
             pending_tables: None,
             costumes: None,
+            asked_models: HashSet::new(),
             started: Instant::now(),
             ticked: 0,
         }
@@ -910,7 +957,9 @@ impl Entities {
 
     /// The unit whose model or gear a message changes, the player too.
     fn dressed(&mut self, unit: u32) -> Option<&mut Entity> {
-        if Some(unit) == self.player { Some(&mut self.player_look) } else { self.units.get_mut(&unit) }
+        let e = if Some(unit) == self.player { &mut self.player_look } else { self.units.get_mut(&unit)? };
+        e.undress();
+        Some(e)
     }
 
     /// The model a costume window with `costume` shows ([`crate::preview`]): its unit's or creature's, with the
@@ -956,7 +1005,7 @@ impl Entities {
             return slots.map(|slot| self.player_look.visuals.get(&slot).map_or(0, |v| v.display));
         }
         let (Some(tables), Some(e)) = (&self.tables, self.units.get(&unit)) else { return [0; N] };
-        let dressed = tables.appearance(e).map(|(a, _)| a.visuals).unwrap_or_default();
+        let dressed = tables.dressed(e).appearance.as_ref().map(|a| a.visuals.as_slice()).unwrap_or_default();
         slots.map(|slot| {
             let worn = dressed.iter().find(|v| v.slot == slot).copied();
             worn.or_else(|| e.visuals.get(&slot).copied()).map_or(0, |v| v.display)
@@ -985,6 +1034,9 @@ impl Entities {
     /// The weapon class `unit` holds ([`costume::weapon_class`]), 0 for none.
     pub fn weapon_class(&self, unit: u32) -> u32 {
         let Some(tables) = &self.tables else { return 0 };
+        if Some(unit) != self.player {
+            return self.units.get(&unit).map_or(0, |e| tables.dressed(e).weapon_class);
+        }
         let [display] = self.worn(unit, [costume::WEAPON_PRIMARY]);
         tables.item_types.get(&display).map_or(0, |&kind| costume::weapon_class(kind))
     }
@@ -1070,11 +1122,20 @@ impl Entities {
         self.units.get(&unit).and_then(|e| e.state).unwrap_or(0)
     }
 
-    /// The display rows the drawn units use: `(key, path, mesh keys)`, one per display.
+    /// [`Entities::models`], each handed out once.
+    pub fn poll_models(&mut self) -> Vec<(String, String, Vec<u16>)> {
+        let models = self.models();
+        if self.tables.is_some() {
+            self.asked_models.extend(self.units.values().filter(|e| e.drawn()).map(|e| e.display_id));
+        }
+        models
+    }
+
+    /// The display rows the drawn units use that are not yet handed out: `(key, path, mesh keys)`, one per display.
     pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut nearest: HashMap<u32, f32> = HashMap::new();
-        for e in self.units.values().filter(|e| e.drawn()) {
+        for e in self.units.values().filter(|e| e.drawn() && !self.asked_models.contains(&e.display_id)) {
             let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
             *near = near.min(self.distance(e));
         }
@@ -1092,15 +1153,9 @@ impl Entities {
             .filter(|(_, e)| e.drawn() || e.race != 0)
             .filter_map(|(&unit, e)| {
                 let position = e.position?;
-                let held = tables.held(e).filter(|_| e.drawn()).map(|(key, _)| key);
-                let (key, scale) = match tables.resolve(e.creature_id, e.display_id) {
-                    Some((_, scale)) if e.drawn() => (model_key(e.display_id), scale),
-                    _ if UNDRAWN_KINDS.contains(&e.kind) => return None,
-                    _ => {
-                        let (appearance, scale) = tables.appearance(e)?;
-                        (costume_key(&appearance), scale)
-                    }
-                };
+                let dressed = tables.dressed(e);
+                let (key, scale) = dressed.drawn_as.clone()?;
+                let held = dressed.held.as_ref().map(|(key, _)| key.clone());
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
                     Quat::from_rotation_y(e.yaw + e.body.offset + std::f32::consts::PI),
@@ -1122,32 +1177,34 @@ impl Entities {
             .collect()
     }
 
-    /// The humanoid appearances not yet asked for, each with its figure key.
-    pub fn appearances(&self) -> Vec<(String, Appearance)> {
+    /// The appearances of the humanoid units not yet asked of the costume worker, each with its figure key.
+    pub fn appearances(&self) -> Vec<(Arc<str>, Appearance)> {
         let Some(tables) = &self.tables else { return Vec::new() };
-        let mut out: HashMap<String, Appearance> = HashMap::new();
-        let mut nearest: HashMap<String, f32> = HashMap::new();
+        let mut out: HashMap<Arc<str>, &Appearance> = HashMap::new();
+        let mut nearest: HashMap<Arc<str>, f32> = HashMap::new();
         for e in self.units.values().filter(|e| !UNDRAWN_KINDS.contains(&e.kind)) {
-            if let Some((appearance, _)) = tables.appearance(e) {
-                let key = costume_key(&appearance);
+            let dressed = tables.dressed(e);
+            if let (Some((key, _)), Some(appearance), false) = (&dressed.drawn_as, &dressed.appearance, dressed.assembled.get()) {
                 let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
                 *near = near.min(self.distance(e));
-                out.entry(key).or_insert(appearance);
+                out.entry(key.clone()).or_insert(appearance);
             }
         }
-        nearest_first(nearest).into_iter().filter_map(|key| out.remove(&key).map(|a| (key, a))).collect()
+        nearest_first(nearest).into_iter().filter_map(|key| out.remove(&key).map(|a| (key, a.clone()))).collect()
     }
 
-    /// The item sets the creature units hold: each one's key, its creature's model key and its visuals.
-    pub fn held_sets(&self) -> Vec<(String, String, Vec<Visual>)> {
+    /// The item sets the creature units hold that are not yet asked of the costume worker: each one's key, its
+    /// creature's model key and its visuals.
+    pub fn held_sets(&self) -> Vec<(Arc<str>, String, Vec<Visual>)> {
         let Some(tables) = &self.tables else { return Vec::new() };
-        let mut out: HashMap<String, (String, Vec<Visual>)> = HashMap::new();
-        let mut nearest: HashMap<String, f32> = HashMap::new();
+        let mut out: HashMap<Arc<str>, (String, Vec<Visual>)> = HashMap::new();
+        let mut nearest: HashMap<Arc<str>, f32> = HashMap::new();
         for e in self.units.values().filter(|e| e.drawn()) {
-            if let Some((key, visuals)) = tables.held(e) {
+            let dressed = tables.dressed(e);
+            if let (Some((key, visuals)), false) = (&dressed.held, dressed.assembled.get()) {
                 let near = nearest.entry(key.clone()).or_insert(f32::INFINITY);
                 *near = near.min(self.distance(e));
-                out.entry(key).or_insert_with(|| (model_key(e.display_id), visuals));
+                out.entry(key.clone()).or_insert_with(|| (model_key(e.display_id), visuals.clone()));
             }
         }
         nearest_first(nearest)
@@ -1162,7 +1219,12 @@ impl Entities {
         let wanted = self.appearances();
         let held = self.held_sets();
         let Some(worker) = &mut self.costumes else { return Vec::new() };
+        // A unit not known yet has no key to ask for: only one dressed is done with.
+        for dressed in self.units.values().filter_map(|e| e.dressed.get()) {
+            dressed.assembled.set(true);
+        }
         for (key, appearance) in wanted {
+            let key = key.to_string();
             if worker.asked.insert(key.clone()) {
                 log::debug!(
                     "entities: figure {key}: race {} sex {}, {} visuals",
@@ -1174,6 +1236,7 @@ impl Entities {
             }
         }
         for (key, model, visuals) in held {
+            let key = key.to_string();
             if worker.asked.insert(key.clone()) {
                 log::debug!("entities: held items {key}: {visuals:?}");
                 let _ = worker.jobs.send((key, Job::Held { model, visuals }));
@@ -1220,9 +1283,15 @@ impl Entity {
         self.display_id != 0 && !UNDRAWN_KINDS.contains(&self.kind)
     }
 
+    /// Forget what it is drawn with, as its model or its gear is about to change.
+    fn undress(&mut self) {
+        self.dressed.take();
+    }
+
     /// Replace the wire visuals (0x0262 `entries_b8`).
     fn set_visuals(&mut self, visuals: &[RegisterUnitEntriesB8]) {
         self.visuals.clear();
+        self.undress();
         for v in visuals {
             self.put_visual(v);
         }
@@ -1593,6 +1662,24 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_is_drawn_in_its_new_gear_and_model_at_once() {
+        use openstar_protocol::wire::UnitModelUpdate;
+        let mut e = Entities::with_tables(tables());
+        e.on_net_event(&register(7, 32799, [0.0; 3]));
+        let look = |e: &Entities| (e.placements()[0].key.clone(), e.worn(7, [2, 20]), e.weapon_class(7));
+        let (before, worn, class) = look(&e);
+        assert_eq!((worn, class), ([3074, 0], 0));
+        let visuals = vec![RegisterUnitEntriesB8 { value_0: 20, value_1: 9000, value_2: 0, value_3: 0 }];
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id: 7, visuals }))));
+        let (armed, worn, class) = look(&e);
+        assert_eq!((worn, class), ([3074, 9000], 5));
+        assert_ne!(armed, before);
+        let creature = UnitModelUpdate { unit_id: 7, display_info_id: 21312, ..Default::default() };
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitModelUpdate(creature))));
+        assert_eq!(&*look(&e).0, "display:21312");
+    }
+
+    #[test]
     fn players_take_their_race_from_the_register_body() {
         let mut e = Entities::with_tables(tables());
         let body = RegisterUnitKind20 { race: 4, sex: 1, ..Default::default() };
@@ -1825,9 +1912,10 @@ mod tests {
         assert!(e.place_creature(8, 777, Vec3::ZERO, 0.0).is_none());
         assert!(e.place_creature(8, 500, Vec3::new(1.0, 2.0, 3.0), 0.5).is_some());
         let placed = e.placements();
-        assert_eq!((placed.len(), placed[0].unit, placed[0].key.as_str()), (1, 8, "display:21312"));
+        assert_eq!((placed.len(), placed[0].unit, &*placed[0].key), (1, 8, "display:21312"));
         assert_eq!(placed[0].world.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
-        assert_eq!(e.models()[0].2, [74]);
+        assert_eq!(e.poll_models()[0].2, [74]);
+        assert!(e.poll_models().is_empty(), "handed out once");
     }
 
     #[test]

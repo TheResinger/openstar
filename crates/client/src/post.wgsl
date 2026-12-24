@@ -90,17 +90,30 @@ fn fs_acc(i: VsOut) -> @location(0) vec4<f32> {
     return s * 0.2 * pc.a.x;
 }
 
-// WorldPS #0 (#1 also looks the result up in a 3D colour LUT before the
-// gamma; not done here): scene^exponent + bloom, then saturation, contrast,
-// brightness and gamma.
-@fragment
-fn fs_final(i: VsOut) -> @location(0) vec4<f32> {
-    let scene = textureSample(t0, samp, i.uv);
-    var x = pow(abs(scene.rgb), vec3<f32>(pc.a.w)) + textureSample(t1, samp, i.uv).rgb;
+// scene^exponent + bloom, then saturation, contrast and brightness.
+fn grade(scene: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    var x = pow(abs(scene), vec3<f32>(pc.a.w)) + textureSample(t1, samp, uv).rgb;
     let luma = dot(x, vec3<f32>(0.2125, 0.7154, 0.0721));
     let grey = luma * pc.b.rgb;
     x = pc.a.x * (x - grey) + grey;
     x = pc.a.y * (x - pc.c.rgb) + pc.c.rgb;
-    x = x * pc.a.z;
+    return x * pc.a.z;
+}
+
+// WorldPS #0: the grade and the gamma.
+@fragment
+fn fs_final(i: VsOut) -> @location(0) vec4<f32> {
+    let scene = textureSample(t0, samp, i.uv);
+    return vec4<f32>(pow(abs(grade(scene.rgb, i.uv)), vec3<f32>(pc.b.w)), scene.a);
+}
+
+// The skies' colour correction, 16 texels a side.
+@group(1) @binding(0) var color_lut: texture_3d<f32>;
+
+// WorldPS #1: the graded colour looked up in the cube, between its outer texels' centres, before the gamma.
+@fragment
+fn fs_final_corrected(i: VsOut) -> @location(0) vec4<f32> {
+    let scene = textureSample(t0, samp, i.uv);
+    let x = textureSampleLevel(color_lut, samp, grade(scene.rgb, i.uv) * 0.9375 + 0.03125, 0.0).rgb;
     return vec4<f32>(pow(abs(x), vec3<f32>(pc.b.w)), scene.a);
 }

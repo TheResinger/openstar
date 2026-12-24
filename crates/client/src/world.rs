@@ -32,6 +32,7 @@ use openstar_vfs::FileSystem;
 
 use crate::backdrop;
 use crate::scene::TextureSource;
+use crate::water::{self, TileWater, WaterTables};
 
 /// Tiles whose square comes within `lod.viewDistance` units (in X/Z) of the
 /// camera are loaded; this is the client's default (settings defaults at
@@ -353,12 +354,6 @@ fn cell_origin(tile: TileId, cell: &TerrainCell) -> (f32, f32) {
     )
 }
 
-/// The `WorldSky.tbl` id that weighs the most at world `(x, z)` of `area` (tile `tile`), of [`skies_at`]'s.
-/// **PROVISIONAL**: the client blends them; this takes the main one.
-pub fn sky_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<u32> {
-    skies_at(area, tile, x, z).first().map(|&(id, _)| id)
-}
-
 /// The skies the client blends at most at one place (`FUN_140356560`).
 const MAX_SKIES: usize = 4;
 
@@ -435,6 +430,9 @@ pub struct LoadedTile {
     pub maps: TileMaps,
     /// The ground layers its cells name, decoded (shared across tiles).
     pub layers: Vec<Arc<GroundLayer>>,
+    /// Its water, with the textures decoded, and the tables that describe it.
+    pub water: TileWater,
+    pub water_tables: Arc<WaterTables>,
 }
 
 /// A `WorldLayer.tbl` row's colour map with its mip chain, decoded on a
@@ -502,24 +500,29 @@ pub fn ground_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<[(u32, u8)
 /// Decode a ground layer's colour map and build its mips (2 × 2 box filter).
 fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer {
     let meters_per_tile = row.map_or(0.0, |r| r.meters_per_tile);
-    let colour = row.filter(|r| !r.colour_map.is_empty()).and_then(|r| {
-        let path = backdrop::qualify(&r.colour_map);
-        match fs.read(&path).map_err(anyhow::Error::from).and_then(|b| {
-            openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
-        }) {
-            Ok(tex) => Some((tex.width, tex.height, mip_chain(tex.width, tex.height, tex.rgba))),
-            Err(e) => {
-                log::warn!("world: ground layer {id} {path}: {e}");
-                None
-            }
-        }
-    });
+    let colour = row
+        .filter(|r| !r.colour_map.is_empty())
+        .and_then(|r| decode_mips(fs, &r.colour_map, &format!("ground layer {id}")));
     GroundLayer { id, meters_per_tile, colour }
+}
+
+/// The texture at `path` as the data names it, for `what`: its width, height and mips. `None` when it is missing or
+/// fails to decode (logged).
+fn decode_mips(fs: &FileSystem, path: &str, what: &str) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+    let path = backdrop::qualify(path);
+    let bytes = fs.read(&path).map_err(anyhow::Error::from);
+    match bytes.and_then(|b| openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)) {
+        Ok(tex) => Some((tex.width, tex.height, mip_chain(tex.width, tex.height, tex.rgba))),
+        Err(e) => {
+            log::warn!("world: {what} {path}: {e}");
+            None
+        }
+    }
 }
 
 /// `rgba` (`width` × `height`) and its halvings down to 1 × 1, each texel
 /// the mean of the 2 × 2 above it (edges clamp on odd sizes).
-fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
+pub(crate) fn mip_chain(width: u32, height: u32, rgba: Vec<u8>) -> Vec<Vec<u8>> {
     let (mut w, mut h) = (width.max(1) as usize, height.max(1) as usize);
     let mut levels = vec![rgba];
     while w > 1 || h > 1 {
@@ -553,7 +556,7 @@ pub struct LoadedModel {
 
 /// What the [`Streamer`] delivers.
 pub enum Loaded {
-    Tile(LoadedTile),
+    Tile(Box<LoadedTile>),
     Far(FarTile),
     Model(Box<LoadedModel>),
 }
@@ -657,7 +660,8 @@ impl PreparedSky {
         let mut models = Vec::new();
         let mut parsed = None;
         if let Some(bytes) = path.as_deref().and_then(|p| fs.read(p).ok()) {
-            if let Ok(sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+            if let Ok(mut sky) = openstar_vfs::sky::Sky::parse(&bytes) {
+                sky.read_color_lut(|p| fs.read(&crate::scene::qualify_path(p)));
                 for sm in &sky.models {
                     let qualified = crate::scene::qualify_path(&sm.path);
                     if files.contains_key(&qualified) {
@@ -746,6 +750,9 @@ struct Shared {
     /// `WorldLayer.tbl`, and the ground layers decoded so far.
     layer_rows: HashMap<u32, LayerRow>,
     layers: Mutex<HashMap<u32, Arc<GroundLayer>>>,
+    /// The tables of the water, and its textures decoded so far, by path.
+    water_tables: Arc<WaterTables>,
+    water_textures: Mutex<HashMap<String, Arc<water::Texture>>>,
     textures: Mutex<TextureShare>,
     /// The map's `_Low` tiles read so far, by an eighth of the ordinary tiles' numbers; `None` where it has none.
     low: Mutex<HashMap<TileId, Option<Arc<Area>>>>,
@@ -783,6 +790,8 @@ impl Streamer {
             seen_models: Mutex::new(HashSet::new()),
             layer_rows: load_layer_rows(&fs),
             layers: Mutex::new(HashMap::new()),
+            water_tables: Arc::new(WaterTables::load(&fs)),
+            water_textures: Mutex::new(HashMap::new()),
             textures: Mutex::new(TextureShare::default()),
             low: Mutex::new(HashMap::new()),
         });
@@ -951,6 +960,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let terrain = terrain_mesh(&area, id);
                 let maps = tile_maps(&area);
                 let layers = tile_layers(&fs, &shared, &area);
+                let water = load_water(&fs, &shared, &area);
                 // Queue the models this tile places that no tile has yet.
                 let fresh: Vec<String> = {
                     let mut seen = shared.seen_models.lock().unwrap();
@@ -967,7 +977,10 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     shared.wake.notify_all();
                 }
                 let gpu_vertices = crate::scene::terrain_vertices(&terrain);
-                Loaded::Tile(LoadedTile { id, area: Arc::new(area), terrain, gpu_vertices, maps, layers })
+                let water_tables = shared.water_tables.clone();
+                Loaded::Tile(Box::new(LoadedTile {
+                    id, area: Arc::new(area), terrain, gpu_vertices, maps, layers, water, water_tables,
+                }))
             }
             Job::Model(ModelJob { key, path, mesh_keys }) => {
                 let start = std::time::Instant::now();
@@ -1007,6 +1020,25 @@ fn tile_layers(fs: &FileSystem, shared: &Shared, area: &Area) -> Vec<Arc<GroundL
             shared.layers.lock().unwrap().entry(id).or_insert(layer).clone()
         })
         .collect()
+}
+
+/// `area`'s water laid out, with the textures its layers name, decoding those no tile had yet.
+fn load_water(fs: &FileSystem, shared: &Shared, area: &Area) -> TileWater {
+    let tables = &shared.water_tables;
+    let mut water = water::tile_water(area, tables);
+    let layers: HashSet<u32> = water.draws.iter().flat_map(|d| d.material.layers).collect();
+    let paths: HashSet<&str> = layers.iter().flat_map(|&l| tables.textures(l)).filter(|p| !p.is_empty()).collect();
+    water.textures = paths
+        .into_iter()
+        .map(|path| {
+            if let Some(texture) = shared.water_textures.lock().unwrap().get(path) {
+                return texture.clone();
+            }
+            let texture = Arc::new(water::Texture { path: path.to_string(), image: decode_mips(fs, path, "water") });
+            shared.water_textures.lock().unwrap().entry(path.to_string()).or_insert(texture).clone()
+        })
+        .collect();
+    water
 }
 
 fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
@@ -1060,6 +1092,9 @@ mod tests {
             colour_map: None,
             zone_ids: None,
             zone_map: None,
+            blend_detail: None,
+            clutter_map: None,
+            water: Vec::new(),
         }
     }
 
@@ -1161,8 +1196,9 @@ mod tests {
         (ids[2], weights[2]) = (0, 255);
         (c.sky_ids, c.sky_weights) = (Some(ids), Some(weights));
         let area = Area { props: Vec::new(), cells: vec![c] };
-        assert_eq!(sky_at(&area, (64, 64), 5.0, 5.0), Some(380));
-        assert_eq!(sky_at(&area, (64, 64), 40.0, 5.0), None);
+        let sky_at = |x, z| skies_at(&area, (64, 64), x, z).first().map(|s| s.0);
+        assert_eq!(sky_at(5.0, 5.0), Some(380));
+        assert_eq!(sky_at(40.0, 5.0), None);
     }
 
     #[test]

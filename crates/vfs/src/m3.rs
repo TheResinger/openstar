@@ -435,6 +435,9 @@ pub struct Vertex {
     /// the base layers' height blend, w scales the top layer. `[255; 4]` when
     /// absent (**PROVISIONAL**, as for `colour`).
     pub blend_weights: [u8; 4],
+    /// How far the wind moves it, of 255 (slot 10, one byte; 0 when absent, `FUN_140327110`): the ground clutter's
+    /// grass has it (`spec/rules/clutter.md` §2).
+    pub sway: u8,
 }
 
 /// A contiguous slice of the index buffer drawn with one material.
@@ -743,6 +746,7 @@ const SLOT_COLOUR: usize = 6;
 const SLOT_BLEND_WEIGHTS: usize = 7;
 const SLOT_UV0: usize = 8;
 const SLOT_UV1: usize = 9;
+const SLOT_SWAY: usize = 10;
 
 // Header slot offsets.
 const SLOT_ANIMATIONS: usize = 0x010;
@@ -1797,6 +1801,7 @@ fn read_geometry(
             bone_weights: [1.0, 0.0, 0.0, 0.0],
             colour: read_bgra4(v, colour).unwrap_or([128, 128, 128, 255]),
             blend_weights: read_bgra4(v, blend_weights).unwrap_or([255; 4]),
+            sway: fields[SLOT_SWAY].offset.and_then(|o| v.get(o)).copied().unwrap_or(0),
         });
     }
 

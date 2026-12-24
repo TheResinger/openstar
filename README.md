@@ -28,7 +28,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - Entering the world from character select (0x00AD WorldEntryPrepare).
 - The world's loading screen, while the map's terrain tiles and props stream
   in around the player on background threads.
-- Textured terrain, placed props and the cell's sky, with the client's
+- Textured terrain, placed props, the skies and their drifting clouds, with the client's
   lighting, bloom and colour grade.
 - The player's own character, moving as the client's does:
   - it runs, sprints, walks, backpedals, strafes, autoruns, jumps and double jumps;
@@ -46,7 +46,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - Targeting with the mouse, Tab and the function keys, and casting from the
   action bar keys.
 - Spells animate their caster and targets, play their effect models and
-  particles, launch their missiles and draw their telegraphs on the ground.
+  particles, launch their missiles and beams and draw their telegraphs on the ground.
   Units play their death and stay down.
 - Music, zone ambience, the UI's sounds and the units' spells, steps and
   battle cries.
@@ -131,12 +131,9 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** Voices, reverb and underwater ambience.
-- **Spell visuals.** Beams and some kinds of missile.
 - **World detail:**
-  - water;
   - terrain normal maps;
-  - ground clutter and the clouds' shadows; wind on the weather's particles;
-  - the sky at the server's time of day (it stays at 06:00);
+  - wind on the weather's particles;
   - swimming;
   - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open

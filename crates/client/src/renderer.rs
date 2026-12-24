@@ -13,8 +13,8 @@
 //! shared render targets are ordered after the previous frame by barriers.
 
 use crate::graphics::GraphicsSettings;
-use crate::post::{self, PostChain};
-use crate::scene::{Part, Scene, FRAMES_IN_FLIGHT};
+use crate::post::{self, PostChain, PostOptions};
+use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -50,7 +50,7 @@ pub struct GfxContext {
     /// swapchain stale, rebuilt before the next frame.
     vsync: bool,
     swapchain_stale: bool,
-    /// The graphics quality settings ([`crate::graphics`]): the gamma the grade applies, the scene target's scale
+    /// The graphics quality settings ([`crate::graphics`]): the post chain's options, the scene target's scale
     /// (the depth buffer and the post chain's targets are that fraction of `extent`), the texture sampler and the
     /// view distance the scene is given.
     graphics: GraphicsSettings,
@@ -312,9 +312,13 @@ impl GfxContext {
         let mut scene = scene;
         scene.set_view_distance(self.graphics.view_distance, self.graphics.far_fog_distance);
         scene.set_shadows(self.graphics.shadows)?;
+        scene.set_clutter(self.graphics.clutter);
         scene.resize_telegraphs(Some(fs), target, self.depth_view);
         scene.resize_particles(self.depth_view, self.depth_format);
         scene.resize_outline(target, self.depth_view);
+        if let Some(post) = &self.post {
+            scene.resize_water(target, post.scene_view(), self.depth_view, self.depth_format);
+        }
         scene.set_up_screen_effects(self.surface_format.format);
         self.scene = Some(scene);
         Ok(())
@@ -458,6 +462,7 @@ impl GfxContext {
         if let Some(scene) = self.scene.as_mut() {
             scene.set_view_distance(graphics.view_distance, graphics.far_fog_distance);
             scene.set_shadows(graphics.shadows)?;
+            scene.set_clutter(graphics.clutter);
         }
         self.graphics = graphics;
         Ok(())
@@ -503,6 +508,9 @@ impl GfxContext {
             scene.resize_telegraphs(None, target, self.depth_view);
             scene.resize_particles(self.depth_view, self.depth_format);
             scene.resize_outline(target, self.depth_view);
+            if let Some(post) = &self.post {
+                scene.resize_water(target, post.scene_view(), self.depth_view, self.depth_format);
+            }
         }
         Ok(())
     }
@@ -667,7 +675,7 @@ impl GfxContext {
             }
 
             // ---- Pass 1: the 3D scene (colour cleared + depth tested) -------
-            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_ref()) {
+            if let (Some(scene), Some(post)) = (self.scene.as_ref(), self.post.as_mut()) {
                 // The scene is drawn at `lod.renderTargetScale` of the frame; the grade stretches it over the frame.
                 let target = scene_extent(extent, self.graphics.render_scale);
                 // This frame's items and lighting, shared by both passes.
@@ -683,6 +691,8 @@ impl GfxContext {
                     scene.draw_shadows(cb, &frame);
                 }
                 gpu_mark("gpu shadow map");
+                scene.draw_wind(cb);
+                gpu_mark("gpu wind");
                 post.begin_scene(cb);
 
                 // UNDEFINED -> DEPTH_ATTACHMENT_OPTIMAL
@@ -716,19 +726,37 @@ impl GfxContext {
                 use vk::{AttachmentLoadOp as Load, AttachmentStoreOp as Store};
                 // The particles and the outline test and read the scene's depth after it.
                 let (particles, outline) = (scene.has_particles(), scene.has_outline(&frame));
-                let last_store = if particles || outline { Store::STORE } else { Store::DONT_CARE };
-                if scene.has_telegraphs() {
+                let (water, underwater) = (scene.has_water(&frame, target), scene.is_underwater());
+                let targets = SceneTargets {
+                    colour: (post.scene_image(), post.scene_view()),
+                    depth: (self.depth_image, self.depth_view),
+                };
+                let last_store = if particles || outline || underwater { Store::STORE } else { Store::DONT_CARE };
+                let telegraphs = scene.has_telegraphs();
+                if telegraphs {
                     // The ground telegraphs lie on the terrain and props, under the units and anything translucent.
                     draw(Part::Ground, Load::CLEAR, Store::STORE);
                     gpu_mark("gpu scene ground");
                     scene.draw_telegraphs(cb, target, &frame, post.scene_view(), self.depth_image);
                     gpu_mark("gpu telegraphs");
-                    draw(Part::Rest, Load::LOAD, last_store);
-                } else {
-                    {
-                        let _t = crate::frame_profile::span("  scene draw");
-                        draw(Part::All, Load::CLEAR, last_store);
+                }
+                {
+                    let _t = crate::frame_profile::span("  scene draw");
+                    let load = if telegraphs { Load::LOAD } else { Load::CLEAR };
+                    if water {
+                        // The water lies over what is opaque and shows it through, under what is translucent.
+                        draw(if telegraphs { Part::Units } else { Part::Solid }, load, Store::STORE);
+                        gpu_mark("gpu scene solid");
+                        scene.draw_water(cb, target, &frame, targets);
+                        gpu_mark("gpu water");
+                        draw(Part::Blended, Load::LOAD, last_store);
+                    } else {
+                        draw(if telegraphs { Part::Rest } else { Part::All }, load, last_store);
                     }
+                }
+                if underwater {
+                    scene.draw_underwater(cb, target, &frame, targets);
+                    gpu_mark("gpu under water");
                 }
                 gpu_mark("gpu scene");
                 if particles {
@@ -741,15 +769,14 @@ impl GfxContext {
                     gpu_mark("gpu outline");
                 }
 
-                // Bloom and the colour grade write the frame.
-                // OPENSTAR_NO_POST=1 skips the bloom and grade (the scene as drawn).
-                let (settings, gamma) = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
-                    (openstar_vfs::sky::PostProcess::NEUTRAL, 1.0)
+                // Bloom, the colour grade and the smoothing write the frame.
+                // OPENSTAR_NO_POST=1 skips them all (the scene as drawn).
+                let (settings, options) = if std::env::var_os("OPENSTAR_NO_POST").is_some() {
+                    (openstar_vfs::sky::PostProcess::NEUTRAL, PostOptions::NONE)
                 } else {
-                    (scene.post_process(), self.graphics.gamma)
+                    (scene.post_process(), self.graphics.post)
                 };
-                post.run(cb, &settings, gamma, view, extent);
-                gpu_mark("gpu post");
+                post.run(cb, &settings, scene.color_lut(), &options, view, extent, &gpu_mark);
                 scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");

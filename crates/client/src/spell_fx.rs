@@ -591,6 +591,11 @@ pub trait FxUnits {
     /// of the item model it holds there; `None` for a unit not drawn, without that item model, or a model without
     /// that point.
     fn attachment(&self, unit: u32, id: u16, item: (u16, u8)) -> Option<Mat4>;
+    /// The path of the model `unit` holds in `item` slot and side, and the geoset keys turned on in it; `None` for a
+    /// unit not drawn or one that holds none there.
+    fn item_model(&self, _unit: u32, _item: (u16, u8)) -> Option<(Arc<str>, Arc<[u16]>)> {
+        None
+    }
     /// Where `unit` stands (unit `+0x1230`).
     fn position(&self, unit: u32) -> Option<Vec3>;
     /// How far an attach mode stands an effect off `unit`'s point: its hit radius times its size

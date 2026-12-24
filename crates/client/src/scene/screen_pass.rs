@@ -115,7 +115,8 @@ impl ScreenPass {
         let mut made = Ok(());
         for blend in Blend::DRAW_ORDER {
             let pipeline = build_pipeline(
-                device, scene.pipeline_layout, vs, (fs, c"fs_main"), format, vk::Format::UNDEFINED, false, false, blend,
+                device, scene.pipeline_layout, vs, (fs, c"fs_main"), format, vk::Format::UNDEFINED, false, false,
+                blend_state(blend),
             );
             match pipeline {
                 Ok(p) => pass.meshes.push((blend, p)),
@@ -343,8 +344,8 @@ impl Scene {
                         );
                         for &(blend, pipeline) in &pass.meshes {
                             self.draw_mesh(
-                                cb, &model.mesh, screen_projection(), Some((eye, Vec3::NEG_Z)), LEGACY_LIGHT, false,
-                                vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Some(pipeline),
+                                cb, &mut Bound::default(), &model.mesh, screen_projection(), Some((eye, Vec3::NEG_Z)),
+                                LEGACY_LIGHT, false, vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Some(pipeline),
                             );
                         }
                     }
