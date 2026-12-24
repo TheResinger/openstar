@@ -1954,6 +1954,12 @@ fn reward_property_name_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> H
     (0..t.row_count).map(|r| (t.u32(r, id), text(t.u32(r, name)))).collect()
 }
 
+/// A store with only what the character screen's `AccountItemLib` reads (the static reward properties), for a sample
+/// roster without a session.
+pub fn account_only(fs: Option<&FileSystem>) -> Units {
+    Units::new(Formulas::from_rows([])).with_static_reward_tables(fs.map(static_reward_tables).unwrap_or_default())
+}
+
 /// `RewardPropertyPremiumModifier.tbl` and `RewardProperty.tbl`'s value types, which the static per-tier reward
 /// properties are built from (`FUN_140436310`).
 fn static_reward_tables(fs: &FileSystem) -> openstar_lua::reward_property::StaticRewardTables {
@@ -4827,7 +4833,7 @@ pub fn items(fs: Option<&FileSystem>) -> ItemData {
     data
 }
 
-fn language(fs: &FileSystem) -> Result<openstar_vfs::ltex::LanguageFile, String> {
+pub(crate) fn language(fs: &FileSystem) -> Result<openstar_vfs::ltex::LanguageFile, String> {
     let bytes = fs.read(LANGUAGE).map_err(|e| e.to_string())?;
     openstar_vfs::ltex::LanguageFile::parse(&bytes).map_err(|e| e.to_string())
 }

@@ -4,7 +4,9 @@
 //! length bound at `+0x10`). Entry 27's bound is `GameFormula` row 1213 (`0x4bd`) `dataint0`, 500 000 without the
 //! row. `GetTextTypeMaxLength(eType)` (`FUN_1407014c0`, `luaL_checkinteger`) returns nothing for a type outside
 //! `0..=28`, otherwise the bound less one (0 for a bound of 0). PreGame's twin (`FUN_140041d40`) subtracts 2 for
-//! type 0; PreGame still answers from its stand-in (`pregame.rs`).
+//! type 0, and PreGame has `GetTextTypeMinLength` (`FUN_140041dc0`), the minimum length less one
+//! ([`pregame_max_length`], [`pregame_min_length`]). Startup fills the table (`0x14000cce7`, `FUN_14000b690`), so
+//! it is there before the first PreGame screen.
 //!
 //! `IsTextValid(strText, eType[, eFilterClass])` (`FUN_1407013d0`) runs the validator `FUN_1403e1170` over the
 //! UTF-16 text with the entry's flags (`+0`) and minimum length (`+8`); see [`is_valid`].
@@ -202,8 +204,26 @@ fn bound_in(lua: &Lua, kind: i64) -> Option<i64> {
     bound(kind, formula)
 }
 
+/// `PreGameLib.GetTextTypeMaxLength(kind)` (`FUN_140041d40`): the bound less one, less two for a character name;
+/// `None` outside the table.
+pub(crate) fn pregame_max_length(lua: &Lua, kind: i64) -> Option<i64> {
+    let bound = bound_in(lua, kind)?;
+    Some(if bound == 0 { 0 } else { bound - if kind == CHARACTER_NAME { 2 } else { 1 } })
+}
+
+/// `PreGameLib.GetTextTypeMinLength(kind)` (`FUN_140041dc0`): the minimum length less one, `None` outside the table.
+pub(crate) fn pregame_min_length(kind: i64) -> Option<i64> {
+    let (_, min) = RULES.get(usize::try_from(kind).ok()?)?;
+    Some(min.saturating_sub(1) as i64)
+}
+
+/// `CodeEnumUserText.CharacterName`: a whole name, "First Last".
+pub const CHARACTER_NAME: i64 = 0;
+/// `CodeEnumUserText.CharacterNamePart`: a first or last name.
+pub const CHARACTER_NAME_PART: i64 = 25;
+
 /// `FUN_1403e1170(text, kind)` as other natives call it: whether `text` is a valid text of `kind`.
-pub(crate) fn is_valid_text(lua: &Lua, text: &str, kind: i64) -> bool {
+pub fn is_valid_text(lua: &Lua, text: &str, kind: i64) -> bool {
     let wide: Vec<u16> = text.encode_utf16().take_while(|&c| c != 0).collect();
     bound_in(lua, kind).is_some_and(|max| is_valid(&wide, kind, max))
 }

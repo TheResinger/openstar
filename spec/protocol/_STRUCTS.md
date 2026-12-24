@@ -109,22 +109,24 @@ Derived 2026-11-13, pilot derivation. Each table is the ordered list of primitiv
 
 ## CreateOption64
 
-`read FUN_14007f510 (0x40-byte struct)`, in-memory size 0x40.
+`read FUN_14007f510 (0x40-byte struct)`, in-memory size 0x40. A deleted character that can still be restored:
+`CharacterScreenLib.GetDeletedCharacterInfo` (`FUN_140028020`) lists the array kept at `character_select + 0x118` as
+Lua tables with the keys below `[code]`.
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 64 | u64 | `unknown_0` |  |
-| 1 | 32 | u32 | `unknown_8` |  |
-| 2 | str | wstring | `name` |  |
-| 3 | 32 | u32 | `unknown_18` |  |
-| 4 | 14 | bits | `unknown_1c` |  |
-| 5 | 14 | bits | `unknown_20` |  |
-| 6 | 2 | bits | `unknown_24` |  |
-| 7 | 14 | bits | `unknown_28` |  |
-| 8 | 3 | bits | `unknown_2c` |  |
-| 9 | 15 | bits | `unknown_30` |  |
-| 10 | 15 | bits | `unknown_34` |  |
-| 11 | 32 | u32/f32 | `unknown_38` | 32-bit read (FUN_14006c1c0) |
+| 0 | 64 | u64 | `unknown_0` | not pushed to Lua; the deleted character's id is likely `[unproven]` |
+| 1 | 32 | u32 | `unknown_8` | not pushed to Lua `[unproven]` |
+| 2 | str | wstring | `name` | character name (`+0x10`), Lua `name` `[code]` |
+| 3 | 32 | u32 | `level` | character level (`+0x18`), Lua `level` `[code]` |
+| 4 | 14 | bits | `class_id` | class (`+0x1C`), Lua `classId` `[code]` |
+| 5 | 14 | bits | `race_id` | race (`+0x20`), Lua `raceId` `[code]` |
+| 6 | 2 | bits | `gender` | gender (`+0x24`), Lua `genderId` `[code]` |
+| 7 | 14 | bits | `faction_id` | faction (`+0x28`), Lua `factionId` `[code]` |
+| 8 | 3 | bits | `path` | player path (`+0x2C`), Lua `path` `[code]` |
+| 9 | 15 | bits | `world_id` | world (`+0x30`), Lua `worldId` `[code]` |
+| 10 | 15 | bits | `world_zone_id` | zone (`+0x34`), Lua `worldZoneId` `[code]` |
+| 11 | 32 | f32 | `purge_date` | Lua `purgeDate` (`+0x38`, `FUN_1400f07b0`), read with `FUN_14006c1c0` `[code]`; its unit is not known, no stock addon reads it `[unproven]` |
 
 ## HardwareA
 

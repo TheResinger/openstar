@@ -28,6 +28,10 @@ DONE = {
     0x0244,  # EncryptedEnvelope
     0x07E0,  # CharacterListRequest
     0x07DD,  # CharacterSelect
+    0x025B,  # CharacterCreate
+    0x025C,  # PlainEnvelope, which carries CharacterCreate
+    0x0352,  # CharacterDelete
+    0x0786,  # CharacterRename
     0x00F2,  # WorldLoaded
     0x0635,  # ControlAck: net acks every SetControlledUnit
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)

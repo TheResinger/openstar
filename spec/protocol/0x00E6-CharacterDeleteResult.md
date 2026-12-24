@@ -20,7 +20,7 @@ Server result of [0x0352 CharacterDelete](0x0352-CharacterDelete.md) `[code]`.
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 6 | bits | `result` | delete result code (`+0x00`; `0` = deleted, removing the pending entry from the character list; non-zero leaves it in place) `[code]` |
-| 1 | 32 | u32 | `value` | second argument passed to Apollo event `CharacterDelete(result, value)` (`+0x04`, e.g. remaining cooldown/timer or error detail) `[code]` |
+| 1 | 32 | u32 | `value` | second argument passed to Apollo event `CharacterDelete(result, value)` (`+0x04`); for `DeleteFailed_GuildMaster` (2) `CharacterSelect.lua` shows it as the number of guilds the character leads `[code][lua]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `wstring` = 1 bit long-flag, 7 or 15 bits
 length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are in `_STRUCTS.md`. Offsets in the

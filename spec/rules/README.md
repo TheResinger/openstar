@@ -120,6 +120,7 @@ Every rule and constant in `rules/*.md` carries an explicit provenance tag:
 | **Clouds** | [clouds.md](clouds.md) | The cloud models that drift over (`SkyCloudSet.tbl`, `FUN_1407c4fc0`), their shader, and the shadows they cast. | Nothing server-side. |
 | **Structures** | [structure-i3.md](structure-i3.md) | The `.i3` index and sector files of buildings, caves and dungeon halls (`FUN_1402c9270`, `FUN_1402d2e30`): sectors, looks and their materials, portals, props, lights, vertices, draw ranges and which pass draws them (`FUN_1402d3720`), triangle flags and the kd-tree. | Nothing server-side. |
 | **Window Fades** | [window-fade.md](window-fade.md) | A window's animated background, frame and window opacities (`FUN_1400c5690`), their script setters and the auto-fade styles. | Nothing server-side. |
+| **Character List** | [character-creation.md](character-creation.md) | Creating, deleting and renaming: the one request at a time, which `CharacterCreation.tbl` rows are offered (`FUN_140021bb0`) and allowed (`FUN_140021d40`), what stops `CreateCharacter` (`FUN_140023e90`), slots, names (`FUN_1403e1170`) and random names (`FUN_140041420`). | Whether the account has a slot, taken and forbidden names, the looks sent. |
 | **Word Filter** | [word-filter.md](word-filter.md) | The profanity list of `WordFilter.tbl` (`FUN_1403e0b60`), its search, and how the chat manager masks and garbles hits (`FUN_140402f20`). | Nothing: the server sends the text unchanged. |
 
 ---

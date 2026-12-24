@@ -33,7 +33,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `window_methods`: every method name of the window classes (generated): those not built are logged no-ops.
 - `apollo`: the `Apollo` library (with `SetNavTextAnchor`'s anchor) and the `ApolloTimer` class.
 - `color`, `ccolor`, `vector`: `ApolloColor`, `CColor` and `Vector3`.
-- `pregame`: `PreGameLib`.
+- `pregame`: `PreGameLib`, and `ActorLooks`, through which `CreateCharacter` reads an actor's looks (`spec/rules/character-creation.md`).
 - `weasel`: the client's text formatter behind `String_GetWeaselString` (`spec/rules/text-formatter.md`).
 - `spell_tokens`: the game values the formatter's `$(eff=...)` / `$(spell=...)` tokens read.
 - `stored`: Lua values the host keeps between calls, clear of Lua 5.1's stack cap.
@@ -169,7 +169,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit_lib`: The `Unit` library and its enums.
 - `unit_property`: `Unit:GetUnitProperty` over `UnitProperty2.tbl`.
 - `unit_tooltip`: The `Unit` methods the unit tooltip reads, with the instance portals' and harvestables' rows.
-- `user_text`: `GameLib.GetTextTypeMaxLength` and `GameLib.IsTextValid`.
+- `user_text`: the text types' rules behind `GameLib.GetTextTypeMaxLength`, `GameLib.IsTextValid`, their PreGame twins and the character name checks.
 - `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted` and `Unit:IsInVehicle`.
 - `wall_clock`: `GameLib.GetLocalTime` / `GetServerTime` over a host `WallClock` and 0x0117's server time offset and the `Time` object.
 - `word_filter`: The profanity list of `WordFilter.tbl` and the search over received chat lines (`spec/rules/word-filter.md`).

@@ -204,6 +204,60 @@ fn realm_handshake_rekeys_and_reaches_the_world() {
 }
 
 #[test]
+fn the_character_lists_requests_and_answers() {
+    use openstar_protocol::wire::{
+        CharacterCreate, CharacterCreateResult, CharacterDelete, CharacterRename, CharacterSelectFail,
+    };
+    let cipher = FrameCipher::session(&SessionKey::from_guid(&session())).unwrap();
+    let mut c = Conn::new(Pipe::default(), ConnState::CharacterSelect);
+    c.rekey(cipher.clone());
+    let create = CharacterCreate {
+        creation_id: 510,
+        name: "Ztest Alpha".into(),
+        path: 2,
+        custom_labels: vec![1, 25],
+        custom_values: vec![4, 2],
+        bones: vec![0.5f32.to_bits()],
+    };
+    let delete = CharacterDelete { character_id: 77 };
+    let rename = CharacterRename { character_id: 77, new_name: "Ztest Beta".into() };
+    send_or_log(&mut c, InnerFrame::from_message(&create).unwrap()).unwrap();
+    send_or_log(&mut c, InnerFrame::from_message(&delete).unwrap()).unwrap();
+    send_or_log(&mut c, InnerFrame::from_message(&rename).unwrap()).unwrap();
+    // The creation alone goes in 0x025C.
+    assert_eq!(
+        c.sent(&cipher, ConnState::CharacterSelect),
+        vec![
+            (C2sPath::CharacterCreate, AnyMessage::CharacterCreate(create)),
+            (C2sPath::Pregame, AnyMessage::CharacterDelete(delete)),
+            (C2sPath::Pregame, AnyMessage::CharacterRename(rename)),
+        ]
+    );
+
+    let result = CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 };
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &result));
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &CharacterList { list_b: vec![510], ..Default::default() }));
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &CharacterSelectFail { result: 2 }));
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..3 {
+        realm_incoming(c.poll().unwrap().expect("a message"), &tx);
+    }
+    let messages: Vec<AnyMessage> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            NetEvent::Message(m) => Some(*m),
+            NetEvent::Status(Status::Failed(e)) => panic!("{e}"),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(&messages[..], [
+        AnyMessage::CharacterCreateResult(r),
+        AnyMessage::CharacterList(l),
+        AnyMessage::CharacterSelectFail(f),
+    ] if *r == result && l.list_b == [510] && f.result == 2));
+}
+
+#[test]
 fn world_sends_go_in_038c_with_their_selector() {
     let cipher = FrameCipher::session(&SessionKey::from_guid(&session())).unwrap();
     let mut c = Conn::new(Pipe::default(), ConnState::World);
