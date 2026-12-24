@@ -966,7 +966,7 @@ impl WorldSession {
         let ndc = (2.0 * cx as f32 / size.0 as f32 - 1.0, 1.0 - 2.0 * cy as f32 / size.1 as f32);
         let near = inv.project_point3(Vec3::new(ndc.0, ndc.1, 0.0));
         let far = inv.project_point3(Vec3::new(ndc.0, ndc.1, 1.0));
-        let mut best: Option<(f32, u32, String)> = None;
+        let mut best: Option<(f32, u32, std::sync::Arc<str>)> = None;
         for p in self.entities.placements().into_iter().filter(|p| pickable(p.unit)) {
             let to_model = p.world.inverse();
             let (o, e) = (to_model.transform_point3(near), to_model.transform_point3(far));
@@ -979,7 +979,7 @@ impl WorldSession {
                 best = Some((t, p.unit, p.key));
             }
         }
-        best.map_or((0, String::new()), |(_, id, key)| (id, key))
+        best.map_or((0, String::new()), |(_, id, key)| (id, key.to_string()))
     }
 
     /// Outline the unit `units` marks this frame (`spec/rules/unit-highlight.md`), once its mouse-over unit is set; none
@@ -1633,7 +1633,7 @@ impl WorldSession {
             log::info!("world: creature displays read; {} units registered so far", self.entities.len());
         }
         self.place_offline_creature(units);
-        for (key, path, mesh_keys) in self.entities.models() {
+        for (key, path, mesh_keys) in self.entities.poll_models() {
             self.streamer.request_display_model(key, path, mesh_keys);
         }
         // The humanoid units' figures, assembled once per appearance, and the creature units' held items.

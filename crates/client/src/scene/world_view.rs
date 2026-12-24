@@ -90,7 +90,7 @@ pub(super) struct WorldView {
     /// Ground layer textures by `WorldLayer` id, kept for the world's life.
     ground: HashMap<u32, GroundTexture>,
     /// Uploaded prop models by `.area` path (`None`: missing or failed).
-    models: HashMap<String, Option<usize>>,
+    models: HashMap<Arc<str>, Option<usize>>,
     /// Each uploaded model's triangles, by the same key, for picking units.
     model_shapes: HashMap<String, std::sync::Arc<PickShape>>,
     meshes: Vec<PropMesh>,
@@ -122,12 +122,12 @@ pub(super) struct WorldView {
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
-    characters: HashMap<String, Character>,
+    characters: HashMap<Arc<str>, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
-    creatures: HashMap<String, Animator>,
+    creatures: HashMap<Arc<str>, Animator>,
     /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
     /// display holding the same items shares one set's meshes.
-    held: HashMap<String, HeldSet>,
+    held: HashMap<Arc<str>, HeldSet>,
     /// Each unit's own pose of its figure or creature model, by unit id.
     poses: HashMap<u32, UnitPose>,
     /// The scene time of the last update, and the (unit, model event)s the units' sequences came to since.
@@ -227,7 +227,7 @@ impl PickShape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnitDraw {
     pub unit: u32,
-    pub key: String,
+    pub key: Arc<str>,
     pub world: Mat4,
     pub sequences: Vec<u16>,
     /// The bone priority class of `sequences` (`locomotion_class` of the motion's own).
@@ -241,7 +241,7 @@ pub struct UnitDraw {
     /// A dead unit's death, the first the model carries: it plays instead and its last frame stays. Empty: alive.
     pub death: Vec<u16>,
     /// The key of the item models a creature holds ([`crate::entities::held_key`]), `None` for none.
-    pub held: Option<String>,
+    pub held: Option<Arc<str>>,
     /// What decides whether its weapon is drawn.
     pub weapon: WeaponUse,
     /// How it shows the turn of its body, which `world` has.
@@ -322,7 +322,7 @@ impl SkinCopy {
 /// One unit's pose of a shared figure or creature model: what the animator plays for it, and the skin buffers the
 /// body and its pieces are drawn with for it.
 struct UnitPose {
-    key: String,
+    key: Arc<str>,
     /// Where the unit stands, for a creature's billboard bones.
     world: Mat4,
     pool: vk::DescriptorPool,
@@ -339,7 +339,7 @@ struct UnitPose {
     /// The body's skinning matrices last posed, for its attachment points.
     skin: Vec<Mat4>,
     /// The held set ([`HeldSet`]) a creature's `pieces` pose, `None` for none.
-    held: Option<String>,
+    held: Option<Arc<str>>,
     /// The scene time, ms, the unit took the item models it holds (its held set, or its figure's items), from which
     /// they play their sequence ([`HeldState::state`]): each unit's own, though the models are shared.
     held_since_ms: f32,
@@ -380,14 +380,14 @@ fn new_pose(
     device: &ash::Device,
     allocator: &Arc<Mutex<Allocator>>,
     layout: vk::DescriptorSetLayout,
-    key: &str,
+    key: &Arc<str>,
     anim: &Animator,
     body: Option<usize>,
     pieces: &[Option<usize>],
 ) -> Result<UnitPose> {
     let pool = create_descriptor_pool(device, 1 + pieces.len() as u32)?;
     let mut pose = UnitPose {
-        key: key.to_string(),
+        key: key.clone(),
         world: Mat4::IDENTITY,
         pool,
         body: None,
@@ -704,8 +704,8 @@ impl Scene {
             // was playing.
             let held = u.held.clone().filter(|k| w.held.contains_key(k));
             let (mut carried, mut refigured) = (None, None);
-            let creature = w.creatures.contains_key(&u.key);
-            if w.poses.get(&u.unit).is_some_and(|p| p.key != u.key || (creature && p.held != held)) {
+            let changed = |p: &UnitPose| p.key != u.key || (p.held != held && w.creatures.contains_key(&u.key));
+            if w.poses.get(&u.unit).is_some_and(changed) {
                 let old = w.poses.remove(&u.unit).expect("checked");
                 if old.key == u.key {
                     carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
@@ -1065,7 +1065,7 @@ impl Scene {
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
         let Some(model) = &loaded.model else {
             if let Some(w) = &mut self.world {
-                w.models.insert(loaded.path.clone(), None);
+                w.models.insert(loaded.path.as_str().into(), None);
             }
             return;
         };
@@ -1091,7 +1091,7 @@ impl Scene {
                 if w.meshes.last().is_some_and(|m| creature && m.animator.is_some() && m.mesh.skin_buffer.is_some()) {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
-                        w.creatures.insert(loaded.path.clone(), anim);
+                        w.creatures.insert(loaded.path.as_str().into(), anim);
                     }
                 }
                 Some(w.meshes.len() - 1)
@@ -1101,7 +1101,7 @@ impl Scene {
                 None
             }
         };
-        w.models.insert(loaded.path.clone(), index);
+        w.models.insert(loaded.path.as_str().into(), index);
         w.placements = None;
     }
 
@@ -1115,7 +1115,7 @@ impl Scene {
         fs: &dyn TextureSource,
         animator: FigureAnimator,
     ) {
-        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(&key)) {
+        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
             return;
         }
         let pool = match create_descriptor_pool(&self.device, 64) {
@@ -1139,7 +1139,7 @@ impl Scene {
         }
         if let Some(w) = &mut self.world {
             log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
-            w.characters.insert(key, c);
+            w.characters.insert(key.into(), c);
         }
     }
 
@@ -1241,7 +1241,7 @@ impl Scene {
     /// yet (try again later), `true` once done or when it can never be (outside a world, a model with no skeleton).
     pub fn world_add_held(&mut self, key: String, model: &str, pieces: &[Piece], fs: &dyn TextureSource) -> bool {
         let Some(w) = &self.world else { return true };
-        if w.held.contains_key(&key) {
+        if w.held.contains_key(key.as_str()) {
             return true;
         }
         let Some(anim) = w.creatures.get(model) else {
@@ -1285,7 +1285,7 @@ impl Scene {
         log::debug!("world: held items {key} on {model}: {} pieces", set.attachments.len());
         match &mut self.world {
             Some(w) => {
-                w.held.insert(key, set);
+                w.held.insert(key.into(), set);
             }
             None => {
                 for att in &mut set.attachments {
@@ -1458,7 +1458,7 @@ impl WorldView {
         }
         // The list `update` made; before the first update after a change, the props themselves.
         let listed = self.placements.is_some();
-        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(&prop.path) {
+        let looked_up = self.props.values().filter(|_| !listed).filter_map(|prop| match self.models.get(prop.path.as_str()) {
             Some(&Some(i)) => Some(prop.listed(i)),
             _ => None,
         });
@@ -1673,7 +1673,7 @@ impl WorldView {
             let mut placement = HashMap::new();
             prop_list.clear();
             for prop in props.values() {
-                if let Some(&Some(i)) = models.get(&prop.path) {
+                if let Some(&Some(i)) = models.get(prop.path.as_str()) {
                     placement.entry(i).or_insert(prop.world);
                     prop_list.push(prop.listed(i));
                 }
@@ -1712,10 +1712,10 @@ impl WorldView {
             .units
             .iter()
             .filter(|u| !self.poses.get(&u.unit).is_some_and(|p| p.key == u.key && p.body.is_some()))
-            .map(|u| u.key.as_str())
+            .map(|u| &*u.key)
             .collect();
         for (key, c) in &mut self.characters {
-            if !shared.contains(key.as_str()) {
+            if !shared.contains(&**key) {
                 continue;
             }
             let Some(anim) = &mut c.animator else { continue };
@@ -1749,16 +1749,16 @@ impl WorldView {
                 groups.push(PoseGroup { anim, figure: Some(c.attachments.as_slice()), jobs: Vec::new(), in_view: 0 });
                 groups.len() - 1
             });
-            group_of.insert(key.as_str(), index);
+            group_of.insert(&**key, index);
         }
         for (key, anim) in &mut self.creatures {
-            group_of.entry(key.as_str()).or_insert_with(|| {
+            group_of.entry(&**key).or_insert_with(|| {
                 groups.push(PoseGroup { anim, figure: None, jobs: Vec::new(), in_view: 0 });
                 Some(groups.len() - 1)
             });
         }
         for (&unit, pose) in &mut self.poses {
-            let Some(&Some(group)) = group_of.get(pose.key.as_str()) else { continue };
+            let Some(&Some(group)) = group_of.get(&*pose.key) else { continue };
             let scale = pose.world.x_axis.truncate().length();
             let (centre, radius) = match self.models.get(&pose.key) {
                 Some(&Some(i)) => (pose.world.transform_point3(self.meshes[i].center), self.meshes[i].radius * scale),
@@ -1887,7 +1887,7 @@ struct PoseContext<'a> {
     up: Vec3,
     transitions: &'a HashMap<(u16, u16), u16>,
     bones: Option<&'a BonePriorities>,
-    held: &'a HashMap<String, HeldSet>,
+    held: &'a HashMap<Arc<str>, HeldSet>,
 }
 
 /// A unit to animate, and whether to pose it too (it is in view, or has never been posed).
