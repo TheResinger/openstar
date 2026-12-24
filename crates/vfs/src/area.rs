@@ -26,6 +26,7 @@
 //! | 0x04, 0x08, 0x0C | u32 | ids of other props (**PROVISIONAL**: links/groups; not read) |
 //! | 0x10 | u32 | model type: 0 `.m3`, 1 `.i3`, 3 `.dgn`, 4 no model |
 //! | 0x14 | u32 | model path offset (0 = none) |
+//! | 0x18 | u32 | details offset (0 = none): `count u32`, then [`Detail`]s; read for structures |
 //! | 0x1C | f32 | uniform scale |
 //! | 0x20 | f32×4 | rotation quaternion (x, y, z, w) |
 //! | 0x30 | f32×3 | world position |
@@ -34,6 +35,7 @@
 //! | 0x50 | u32 | colour, `0xAARRGGBB` (**PROVISIONAL**: `ff7f7f7f` on 95 % of props) |
 //! | 0x54 | u16 | how much of the sun the shadows baked into the map leave it, over 65535 (`FUN_1402e3b50`, [`Prop::sunlight`]) |
 //! | 0x56 | u16 | over 65535 (`FUN_1402e3b70`); 65535 on every prop checked; not read |
+//! | 0x60 | u32 | of a `.dgn`: the dressing it shows, 0xFFFFFFFF for none named (`FUN_1402e3ba0`, `spec/rules/structure-dgn.md` §4) |
 //!
 //! ## `CHNK`
 //!
@@ -151,7 +153,7 @@ pub enum ModelType {
     M3,
     /// A static structure model (`.i3`).
     I3,
-    /// A dungeon piece (`.dgn`).
+    /// A building with its dressings (`.dgn`, [`crate::dgn`]).
     Dgn,
     /// No model: the record only groups or links other props (**PROVISIONAL**).
     None,
@@ -169,6 +171,16 @@ impl ModelType {
             other => ModelType::Other(other),
         }
     }
+}
+
+/// One of the values a prop's record adds to what its model says, looked up by kind and key. What the kinds mean is in
+/// `spec/rules/structure-dgn.md` §4.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detail {
+    pub kind: u32,
+    /// What in the model it is about, 0 for the whole.
+    pub key: u32,
+    pub value: u32,
 }
 
 /// One prop placed in a map tile.
@@ -193,6 +205,11 @@ pub struct Prop {
     /// How much of the sun reaches it past the shadows baked into the map, 0..1: what lights it where the shadow map
     /// does not.
     pub sunlight: f32,
+    /// The dressing a `.dgn`'s record names; `None` when it names none, which shows the default
+    /// ([`Dgn::dressing`](crate::dgn::Dgn::dressing)), and for other models.
+    pub dressing: Option<u32>,
+    /// The details of a structure's record (`.i3` or `.dgn`); not read for other models.
+    pub details: Vec<Detail>,
 }
 
 impl Prop {
@@ -473,10 +490,17 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
         } else {
             read_utf16z(block, path_offset)?
         };
+        let model_type = ModelType::from_u32(u32_at(block, r + 0x10)?);
+        let details = match (model_type, u32_at(block, r + 0x18)? as usize) {
+            (_, 0) => Vec::new(),
+            (ModelType::I3 | ModelType::Dgn, at) => read_details(block, at)?,
+            _ => Vec::new(),
+        };
+        let dressing = u32_at(block, r + 0x60)?;
         out.push(Prop {
             unique_id: u32_at(block, r)?,
             parent: u32_at(block, r + 0x04)?,
-            model_type: ModelType::from_u32(u32_at(block, r + 0x10)?),
+            model_type,
             path,
             scale: f32_at(block, r + 0x1C)?,
             rotation: [
@@ -492,10 +516,24 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
             ],
             flags: u32_at(block, r + 0x44)?,
             sunlight: (u32_at(block, r + 0x54)? & 0xFFFF) as f32 / 65535.0,
+            dressing: (model_type == ModelType::Dgn && dressing != u32::MAX).then_some(dressing),
+            details,
         });
     }
     place_members(&mut out[first..]);
     Ok(())
+}
+
+/// The details at `at` of the block.
+fn read_details(block: &[u8], at: usize) -> Result<Vec<Detail>> {
+    let count = u32_at(block, at)? as usize;
+    // Bounded by the block: a wild count fails at the first record past its end.
+    (0..count)
+        .map(|i| {
+            let d = at + 4 + i * 12;
+            Ok(Detail { kind: u32_at(block, d)?, key: u32_at(block, d + 4)?, value: u32_at(block, d + 8)? })
+        })
+        .collect()
 }
 
 /// Put the members of groups into the world's frame: `position = group.position + group.rotation * (group.scale *
@@ -519,14 +557,14 @@ fn place_members(props: &mut [Prop]) {
 }
 
 /// `v` turned by the quaternion `q` (x, y, z, w).
-fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+pub(crate) fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     let [x, y, z, w] = q;
     let c = [y * v[2] - z * v[1] + w * v[0], z * v[0] - x * v[2] + w * v[1], x * v[1] - y * v[0] + w * v[2]];
     [v[0] + 2.0 * (y * c[2] - z * c[1]), v[1] + 2.0 * (z * c[0] - x * c[2]), v[2] + 2.0 * (x * c[1] - y * c[0])]
 }
 
 /// The quaternion that turns by `b`, then by `a`.
-fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(crate) fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
     [
         aw * bx + ax * bw + ay * bz - az * by,
@@ -1025,6 +1063,32 @@ mod tests {
         block.extend_from_slice(&[0; 16]);
         let bytes = area_file(&[(TAG_PROP, block)]);
         assert!(matches!(Area::parse(&bytes), Err(AreaError::Malformed(_))));
+    }
+
+    #[test]
+    fn a_structure_s_record_carries_its_dressing_and_details() {
+        let read = |model_type: u32, dressing: u32| {
+            let rec =
+                Rec { id: 1, model_type, path: "a", scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], position: [0.0; 3] };
+            let mut block = prop_block(&[rec]);
+            let at = block.len() as u32;
+            block[4 + 0x18..4 + 0x1C].copy_from_slice(&at.to_le_bytes());
+            block[4 + 0x60..4 + 0x64].copy_from_slice(&dressing.to_le_bytes());
+            for v in [2u32, 2, 0, 0x3B55_F8A9, 0, 0x04EC_49A9, 2280] {
+                block.extend_from_slice(&v.to_le_bytes());
+            }
+            Area::parse(&area_file(&[(TAG_PROP, block)])).unwrap().props.remove(0)
+        };
+        let building = read(3, 1);
+        assert_eq!((building.model_type, building.dressing), (ModelType::Dgn, Some(1)));
+        let details =
+            [Detail { kind: 2, key: 0, value: 0x3B55_F8A9 }, Detail { kind: 0, key: 0x04EC_49A9, value: 2280 }];
+        assert_eq!(building.details, details);
+        assert_eq!(read(3, u32::MAX).dressing, None);
+        let structure = read(1, 0);
+        assert_eq!((structure.dressing, structure.details.len()), (None, 2));
+        let model = read(0, 0);
+        assert_eq!((model.dressing, model.details.len()), (None, 0));
     }
 
     #[test]
