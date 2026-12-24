@@ -9,7 +9,7 @@ The client's view of the protocol over `openstar-wire` (re-exported as `wire`): 
 
 ## `openstar-net` (`crates/net`)
 
-TCP connections: STS auth (`sts`, port 6600), and the realm (23115) and world connections (`conn`: frames opened and sealed with `openstar-wire` per connection state, ping/pong, rekey). Emits `NetEvent`s to the client, with every message it does not handle itself as `NetEvent::Message(AnyMessage)`.
+TCP connections: STS auth (`sts`, port 6600, with its two-step and new-address codes), then the login server (23115), the realm it names and another one picked from the realm list (`lib.rs`, one thread per session; `conn`: frames opened and sealed with `openstar-wire` per connection state, ping/pong, rekey). Emits `NetEvent`s to the client, with every message it does not handle itself as `NetEvent::Message(AnyMessage)`. What the session is doing is a `Progress`, and what ended it a `Failure` (`failure`), both by the `LocalizedText` id the client shows for it (`spec/rules/login-and-realm-select.md`).
 
 ## `openstar-vfs` (`crates/vfs`)
 

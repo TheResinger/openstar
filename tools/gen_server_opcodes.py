@@ -28,6 +28,11 @@ DONE = {
     0x0244,  # EncryptedEnvelope
     0x07E0,  # CharacterListRequest
     0x07DD,  # CharacterSelect
+    0x07A4,  # RealmListRefreshRequest (the character screen's realm button)
+    0x07DF,  # SelectRealm (the realm-select screen)
+    0x0241,  # PregameKeepAlive (while the player is there)
+    0x00BF,  # LogoutRequest (camp, exit and their cancel)
+    0x00C0,  # LogoutConfirm
     0x00F2,  # WorldLoaded
     0x0635,  # ControlAck: net acks every SetControlledUnit
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)

@@ -11,8 +11,8 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
 | Specified (`spec/protocol/0x*.md`) | **971** | **85.6%** (`verified`: 260, `derived`: 706, `complete`: 4, `partial`: 1) |
 | Specified, by direction | | `C2S`: 339, `S2C`: 632 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **874** | 90.0% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
+| Specs with **0** `[unproven]` / `unknown_` fields | **875** | 90.1% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
 | **Not yet specified** | **164** | **70** with a known world handler, sender or Lua binding; 94 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **69** | |
@@ -47,6 +47,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/key-bindings.md`](rules/key-bindings.md) | Key Bindings and GetKeyBinding | `derived` | 69 | 8 | InputAction.tbl | `0x056F` |
 | [`rules/launch-pads-and-model-poses.md`](rules/launch-pads-and-model-poses.md) | Launch Pads, Skinned Prop Poses, Ground-Normal Alignment & SetRotation 3D Gating (STL World 382) | `derived` | 268 | 26 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0000`, `0x0100`, `0x0112`, `0x0132`, `0x0134`, `0x0262` ... |
 | [`rules/locomotion.md`](rules/locomotion.md) | Non-Player & Remote-Player Locomotion, Gears, SetState / SetMode & Minimal Server Commands | `derived` | 369 | 47 | Creature2DisplayInfo.tbl, GameFormula.tbl, ModelSequence.tbl ... | `0x0100`, `0x015C`, `0x0262`, `0x037E`, `0x0636`, `0x0637` ... |
+| [`rules/login-and-realm-select.md`](rules/login-and-realm-select.md) | The login, error and realm-select screens and the moves between the screens before the world | `derived` | 245 | 61 | LocalizedText.tbl, SoundContext.tbl, RealmDataCenter.tbl ... | `0x0003`, `0x0241`, `0x036A`, `0x03DB`, `0x03E1`, `0x058F` ... |
 | [`rules/lore.md`](rules/lore.md) | Lore Collection — Datacubes, Chronicles, Volume-Linked Journals, Checklist Bits, 0x00AD Persistence & Per-Player Exhaustion | `derived` | 346 | 78 | Creature2.tbl, Datacube.tbl, DatacubeVolume.tbl ... | `0x0097`, `0x00AD`, `0x00B3`, `0x00E0`, `0x00E1`, `0x00E2` ... |
 | [`rules/map-transfers.md`](rules/map-transfers.md) | Map Transfers, Load-Screen Gates, Underwater Teleport Grey-Void Diagnosis & Swim-Mode Reset | `derived` | 401 | 64 | GameFormula.tbl, Hazard.tbl, MatchingGameMap.tbl ... | `0x0061`, `0x00AD`, `0x00E0`, `0x00F1`, `0x00F2`, `0x00FC` ... |
 | [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 238 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
@@ -144,7 +145,6 @@ Total: **97** specified opcodes still have unproven or unknown fields.
 | `0x03EF` | [LoginBlob](protocol/0x03EF-LoginBlob.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) |
 | `0x056B` | [ItemInstanceData](protocol/0x056B-ItemInstanceData.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403b85a0 |
 | `0x056C` | [ItemMultipliers](protocol/0x056C-ItemMultipliers.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403b8540 |
-| `0x0717` | [QueueStatus](protocol/0x0717-QueueStatus.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) |
 | `0x08A6` | [LootItemNotice](protocol/0x08A6-LootItemNotice.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403db1f0 |
 | `0x0958` | [WarplotBattleStateUpdate](protocol/0x0958-WarplotBattleStateUpdate.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1405c16d0 |
 | `0x00AD` | [WorldEntryPrepare](protocol/0x00AD-WorldEntryPrepare.md) | `S2C` | `derived` | 2 | Resolve 2 unproven/unknown field(s) via FUN_1403b6de0 |

@@ -154,6 +154,9 @@ fn signing_in_and_the_remembered_name() {
     let saved = [("login.saveAccount", CVar::Bool(true)), ("login.account", string("Ana@x.com"))];
     let s = Screen::new(&saved, None);
     assert_eq!((s.text("Account"), s.focused()), ("Ana@x.com".into(), "Password".into()));
+    // Back from the error screen it is the one typed.
+    let back = Screen::new(&[], Some("Bob"));
+    assert_eq!((back.text("Account"), back.focused()), ("Bob".into(), "Password".into()));
     s.check("Save", false);
     s.call("OnLoginSaveCheck");
     assert_eq!(s.rt.console_variable("login.account"), Some(string("")));

@@ -479,7 +479,7 @@ impl App {
     }
 
     /// Ask for the characters again on the realm's connection, for the character screen that comes with them
-    /// (`FUN_140020bc0`). `realm`: from the realm list, with the realm that is joined already (`FUN_140047730`).
+    /// (`FUN_140020bc0`). `from_realm_list`: naming the realm that is joined already (`FUN_140047730`).
     fn return_to_characters(&mut self, from_realm_list: bool) {
         let Some(net) = &self.net else {
             self.show_login(None);

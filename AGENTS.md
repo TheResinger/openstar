@@ -10,7 +10,7 @@ binary (`Client64/WildStar64.exe`), its game data and its own UI scripts. The
 client's protocol and game rules are written up in `spec/` (see "Provenance"
 below), which is the source of truth for anything the binary decides.
 
-Current scope: the full login (STS/SRP6, realm handshake, world connection), the login and
+Current scope: the full login (STS/SRP6, realm handshake, world connection), the login, realm-select and
 character-select screens, and the world. Both PreGame screens and the in-game UI are the game's own Lua addons
 and form XML, run by `openstar-lua` and drawn through `openstar-ui` and our Vulkan renderer. In the world the
 client streams and draws terrain, props and sky; moves the player with the client's controls, camera, ground

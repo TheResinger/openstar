@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn camping_and_thinking_again() {
-        let u = Units::default();
+        let u = Units::new(openstar_rules::Formulas::from_rows([]));
         let sent = |u: &Units| {
             let requests = u.drain_requests();
             requests.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>().join(" ")

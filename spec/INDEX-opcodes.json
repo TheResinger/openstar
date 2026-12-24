@@ -19519,7 +19519,7 @@
       "direction": "S2C",
       "spec_status": "derived",
       "date": "2026-11-19",
-      "unknown_fields": 3,
+      "unknown_fields": 0,
       "struct_size": 12,
       "size_fn": "",
       "write_fn": "",
@@ -19529,7 +19529,7 @@
       "lua_bindings": [],
       "spec_file": "protocol/0x0717-QueueStatus.md",
       "topic_docs": [],
-      "provenance_next_step": "Resolve 3 unproven/unknown field(s)"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1816,
