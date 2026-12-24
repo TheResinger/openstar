@@ -13,7 +13,7 @@ TCP connections: STS auth (`sts`, port 6600), and the realm (23115) and world co
 
 ## `openstar-vfs` (`crates/vfs`)
 
-Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation, collision, and the particle effects: emitter and ribbon blocks, their tracks, life curves and spawn shapes, and the force fields, in `m3/particle.rs`), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers), `.dgn` buildings and their dressings (`dgn`), the localised text file (`ltex`). `kcap` and `compress` read the containers and their zlib / LZMA payloads; `tex_dct` is the `.tex` DCT codec.
+Game data: KCAP `.index`/`.archive` mounting, `.tex` (raw + DCT codec), `.m3` models (geometry, skinning, bones, animation, collision, and the particle effects: emitter and ribbon blocks, their tracks, life curves and spawn shapes, and the force fields, in `m3/particle.rs`), `.i3` structures (`i3`: a building's index of looks, sectors, portals, props and lights, and its sectors' geometry; `spec/rules/structure-i3.md`), `.sky`, `.tbl` tables, `.area` map tiles (placed props, terrain heights and layers), `.dgn` buildings and their dressings (`dgn`), the localised text file (`ltex`). `kcap` and `compress` read the containers and their zlib / LZMA payloads; `tex_dct` is the `.tex` DCT codec.
 
 ## `openstar-ui` (`crates/ui`)
 

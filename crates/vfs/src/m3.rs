@@ -799,7 +799,7 @@ const GEOMETRY_RECORD_SIZE: usize = 200;
 const SUBMESH_RECORD_SIZE: usize = 112;
 const TEXTURE_RECORD_SIZE: usize = 32;
 const MATERIAL_RECORD_SIZE: usize = 48;
-const MATERIAL_LAYER_SIZE: usize = 296;
+pub(crate) const MATERIAL_LAYER_SIZE: usize = 296;
 const BONE_RECORD_SIZE: usize = 352;
 const ANIMATION_RECORD_SIZE: usize = 112;
 
@@ -1020,7 +1020,7 @@ impl Model {
 
 /// Resolve a slot descriptor at `descriptor` relative to `nested`, returning
 /// `(count, data_start)` and verifying `count * element_size` stays in bounds.
-fn resolve_array(
+pub(crate) fn resolve_array(
     bytes: &[u8],
     descriptor: usize,
     nested: usize,
@@ -1047,7 +1047,7 @@ fn resolve_array(
     Ok((raw_count, start))
 }
 
-fn align_up_16(v: usize) -> usize {
+pub(crate) fn align_up_16(v: usize) -> usize {
     (v + 15) & !15
 }
 
@@ -1060,7 +1060,11 @@ fn read_textures(bytes: &[u8]) -> Result<Vec<TextureRef>> {
     if offset < 0 {
         return Ok(Vec::new());
     }
-    let data = HEADER_SIZE + offset as usize;
+    read_texture_records(bytes, HEADER_SIZE + offset as usize, count)
+}
+
+/// The `count` texture records at `data` (`FUN_1402ca530` reads the same ones in an `.i3`); their paths follow them.
+pub(crate) fn read_texture_records(bytes: &[u8], data: usize, count: usize) -> Result<Vec<TextureRef>> {
     if data + count * TEXTURE_RECORD_SIZE > bytes.len() {
         return Err(M3Error::Malformed("texture table out of bounds".into()));
     }
@@ -1109,47 +1113,7 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
         if layer_count > 0 && layer_offset >= 0 {
             let layers_at = nested + layer_offset as usize;
             if layers_at + layer_count * MATERIAL_LAYER_SIZE <= bytes.len() {
-                for k in 0..layer_count {
-                    let l = layers_at + k * MATERIAL_LAYER_SIZE;
-                    let a = u16_at(bytes, l)?;
-                    let b = u16_at(bytes, l + 2)?;
-                    let mut sources = [0u32; 5];
-                    for (c, src) in sources.iter_mut().enumerate() {
-                        *src = u32_at(bytes, l + 0x04 + c * 4)?;
-                    }
-                    let mut gates = [0u32; 5];
-                    for (c, gate) in gates.iter_mut().enumerate() {
-                        *gate = u32_at(bytes, l + 0x90 + c * 4)?;
-                    }
-                    // Tracks' key/value offsets are relative to the data that follows
-                    // the layer array.
-                    let layer_nested = layers_at + align_up_16(layer_count * MATERIAL_LAYER_SIZE);
-                    let channel_values =
-                        std::array::from_fn(|c| first_track_value(bytes, l + 0x18 + c * 0x18, layer_nested, 1))
-                            .map(|v| v.map(|v| v[0]));
-                    let glow_colour = first_track_value(bytes, l + 0x108, layer_nested, 3)
-                        .map(|v| [v[0], v[1], v[2]]);
-                    let extra_values =
-                        std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
-                            .map(|v| v.map(|v| v[0]));
-                    let uv_mode = u32_at(bytes, l + 0x120)?;
-                    let channel_tracks = std::array::from_fn(|c| {
-                        read_f32_track(bytes, layer_nested, l + 0x18 + c * 0x18).unwrap_or_default()
-                    });
-                    let glow_colour_track = read_vec3_track(bytes, layer_nested, l + 0x108).unwrap_or_default();
-                    layers.push(MaterialLayer {
-                        texture_a: texture_index(a),
-                        texture_b: texture_index(b),
-                        sources,
-                        gates,
-                        channel_values,
-                        glow_colour,
-                        channel_tracks,
-                        glow_colour_track,
-                        extra_values,
-                        uv_mode,
-                    });
-                }
+                layers = read_layers(bytes, layers_at, layer_count)?;
             }
         }
 
@@ -1164,6 +1128,54 @@ fn read_materials(bytes: &[u8]) -> Result<Vec<Material>> {
         });
     }
     Ok(materials)
+}
+
+/// The `count` layer records at `layers_at`, the layout a structure's materials share (`crate::i3`): their tracks' keys
+/// follow them.
+pub(crate) fn read_layers(bytes: &[u8], layers_at: usize, count: usize) -> Result<Vec<MaterialLayer>> {
+    let mut layers = Vec::with_capacity(count);
+    for k in 0..count {
+        let l = layers_at + k * MATERIAL_LAYER_SIZE;
+        let a = u16_at(bytes, l)?;
+        let b = u16_at(bytes, l + 2)?;
+        let mut sources = [0u32; 5];
+        for (c, src) in sources.iter_mut().enumerate() {
+            *src = u32_at(bytes, l + 0x04 + c * 4)?;
+        }
+        let mut gates = [0u32; 5];
+        for (c, gate) in gates.iter_mut().enumerate() {
+            *gate = u32_at(bytes, l + 0x90 + c * 4)?;
+        }
+        // Tracks' key/value offsets are relative to the data that follows
+        // the layer array.
+        let layer_nested = layers_at + align_up_16(count * MATERIAL_LAYER_SIZE);
+        let channel_values =
+            std::array::from_fn(|c| first_track_value(bytes, l + 0x18 + c * 0x18, layer_nested, 1))
+                .map(|v| v.map(|v| v[0]));
+        let glow_colour = first_track_value(bytes, l + 0x108, layer_nested, 3)
+            .map(|v| [v[0], v[1], v[2]]);
+        let extra_values =
+            std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
+                .map(|v| v.map(|v| v[0]));
+        let uv_mode = u32_at(bytes, l + 0x120)?;
+        let channel_tracks = std::array::from_fn(|c| {
+            read_f32_track(bytes, layer_nested, l + 0x18 + c * 0x18).unwrap_or_default()
+        });
+        let glow_colour_track = read_vec3_track(bytes, layer_nested, l + 0x108).unwrap_or_default();
+        layers.push(MaterialLayer {
+            texture_a: texture_index(a),
+            texture_b: texture_index(b),
+            sources,
+            gates,
+            channel_values,
+            glow_colour,
+            channel_tracks,
+            glow_colour_track,
+            extra_values,
+            uv_mode,
+        });
+    }
+    Ok(layers)
 }
 
 /// A layer's texture reference is a `u16` index; `0xFFFF` means "none".
@@ -1936,7 +1948,7 @@ fn read_position(vertex: &[u8], field: Field) -> Result<[f32; 3]> {
     }
 }
 
-fn read_half2(vertex: &[u8], at: usize) -> [f32; 2] {
+pub(crate) fn read_half2(vertex: &[u8], at: usize) -> [f32; 2] {
     [
         half_to_f32(u16_le(vertex, at)),
         half_to_f32(u16_le(vertex, at + 2)),
@@ -1944,7 +1956,7 @@ fn read_half2(vertex: &[u8], at: usize) -> [f32; 2] {
 }
 
 /// Decode an octahedron-packed unit normal (two bytes).
-fn decode_oct(vertex: &[u8], at: usize) -> [f32; 3] {
+pub(crate) fn decode_oct(vertex: &[u8], at: usize) -> [f32; 3] {
     let mut u = vertex[at] as f32 * WEIGHT_SCALE * 2.0 - 1.0;
     let mut v = vertex[at + 1] as f32 * WEIGHT_SCALE * 2.0 - 1.0;
     let z = 1.0 - (u.abs() + v.abs());
@@ -1965,7 +1977,7 @@ fn decode_oct(vertex: &[u8], at: usize) -> [f32; 3] {
 
 /// Read a UTF-16LE string from a slot descriptor at `array_at` relative to
 /// `nested`, trimming at the first NUL.
-fn read_utf16(bytes: &[u8], nested: usize, array_at: usize) -> Result<String> {
+pub(crate) fn read_utf16(bytes: &[u8], nested: usize, array_at: usize) -> Result<String> {
     let count = u32_at(bytes, array_at)? as usize;
     let offset = i64_at(bytes, array_at + 8)?;
     if count == 0 || offset < 0 {
@@ -2008,11 +2020,11 @@ fn half_to_f32(h: u16) -> f32 {
 
 // --- little-endian readers ----------------------------------------------------
 
-fn u16_le(b: &[u8], at: usize) -> u16 {
+pub(crate) fn u16_le(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
 }
 
-fn u16_at(b: &[u8], at: usize) -> Result<u16> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Result<u16> {
     b.get(at..at + 2)
         .map(|s| u16::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| M3Error::Malformed(format!("read past end at 0x{at:X}")))
@@ -2024,19 +2036,19 @@ fn i16_at(b: &[u8], at: usize) -> Result<i16> {
         .ok_or_else(|| M3Error::Malformed(format!("read past end at 0x{at:X}")))
 }
 
-fn u32_at(b: &[u8], at: usize) -> Result<u32> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Result<u32> {
     b.get(at..at + 4)
         .map(|s| u32::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| M3Error::Malformed(format!("read past end at 0x{at:X}")))
 }
 
-fn i64_at(b: &[u8], at: usize) -> Result<i64> {
+pub(crate) fn i64_at(b: &[u8], at: usize) -> Result<i64> {
     b.get(at..at + 8)
         .map(|s| i64::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| M3Error::Malformed(format!("read past end at 0x{at:X}")))
 }
 
-fn f32_at(b: &[u8], at: usize) -> Result<f32> {
+pub(crate) fn f32_at(b: &[u8], at: usize) -> Result<f32> {
     b.get(at..at + 4)
         .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
         .ok_or_else(|| M3Error::Malformed(format!("read past end at 0x{at:X}")))
