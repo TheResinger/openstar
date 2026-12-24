@@ -237,7 +237,7 @@ of them within two metres of y −903; the ground there is at −905.25. No pict
 `crates/vfs/src/dgn.rs` reads both files, `crates/vfs/src/area.rs` the placement (`Prop::dressing`, `Prop::details`), and
 `vfs_ls dgn:<path>` prints a building. Departures and gaps:
 
-- `DressedProp::placed` multiplies quaternions, where the client multiplies matrices: the same, but for the rotations not
-  of unit length.
-- `area.rs` puts a group's members through that group only, not through the group it is in itself (§5).
+- `crates/client/src/structure.rs` draws a building from both files, multiplying matrices as the client does.
+  `DressedProp::placed` multiplies quaternions: the same, but for the rotations not of unit length.
+- Details of kinds 0, 1 and 3 to 7 are not used yet, nor are the dressings' skies.
 - `openstar-nav` takes `0xFFFFFFFF` for no dressing (`area::dressings`), so it misses the default dressings of 175 placements.

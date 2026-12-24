@@ -139,6 +139,8 @@ combine 6 a range that shows one layer (§3.3) takes one of those in place of 9.
 A **layer** is an `.m3`'s 296 bytes (`FUN_1402c8f30` fixes up the same tracks): two `u16` textures, colour and normal; the
 channels' sources, gates and tracks; the glow. Its `+0x120` scales the texture coordinates by
 `2^(mode − 3)` (the table at `0x140c58b38`: ⅛, ¼, ½, 1, 2, 4, 8, 16), so the usual 3 leaves them.
+`InteriorPS` multiplies the coordinates by it and no more (`mul r0, v2, cb0[28].xxyy`), where an `.m3`'s are also shifted by
+1 − the scale in v.
 
 ### 2.3 Portals
 

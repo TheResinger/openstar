@@ -1,0 +1,444 @@
+//! The buildings a map places: structures (`.i3`), alone or as a `.dgn` furnishes them (`spec/rules/structure-i3.md`,
+//! `spec/rules/structure-dgn.md`). This is the CPU side, run on the world's loading threads ([`crate::world::Streamer`]).
+//!
+//! A placement's record says what it shows ([`BuildingRef`]): the building, one of its dressings, and the structure's
+//! looks. [`load`] turns that into a [`Building`], the models it is made of and where each stands in the building's
+//! frame: the structure's sectors, the props it brings itself, and the dressing's. The props are ordinary `.m3` models. A
+//! sector is made into a [`Model`] too ([`sector_model`]), so the scene draws it as one, with what `InteriorPS` does
+//! otherwise (`scene::LayeredMaterials::Structure`).
+//!
+//! **PROVISIONAL**: every sector is drawn, and every prop, where the client goes from sector to sector through the
+//! portals; the structure's lights and its sectors' own skies are left out, so its rooms are lit as the open air is.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glam::{Mat4, Quat, Vec3};
+use openstar_vfs::area::{self, ModelType};
+use openstar_vfs::dgn::{name_hash, Dgn, Dressing};
+use openstar_vfs::i3::{Range, Sector, Structure};
+use openstar_vfs::m3::{Material, Model, Submesh, Vertex};
+use openstar_vfs::FileSystem;
+
+use crate::backdrop;
+
+/// What [`BuildingRef::key`] starts with.
+const BUILDING_KEY_PREFIX: &str = "building:";
+/// The detail that names the look of a sector, or of all of them with key 0 (`structure-dgn.md` §4.2).
+const DETAIL_LOOK: u32 = 2;
+/// A record's flag for what starts hidden.
+const HIDDEN: u32 = 0x20;
+/// A submesh's flags (`m3::Submesh::flags`): not in the colour pass, not in the shadow map.
+const NOT_COLOURED: u8 = 0x02;
+const NOT_SHADOWING: u8 = 0x08;
+/// A structure material's flags that are read: `0x2` forward, `0x4` both sides (`structure-i3.md` §2.2). The others mean
+/// something else in an `.m3`'s material. **PROVISIONAL**: `0x1`, on 4 of 4,409 materials, is left out: it changes a
+/// device state taken to be the depth test.
+const MATERIAL_FLAGS: u32 = 0x2 | 0x4;
+/// The combine whose ranges can show one layer alone.
+const COMBINE_BY_HEIGHT: u32 = 6;
+
+/// A building as a map's record places it, without where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildingRef {
+    /// The `.dgn` or `.i3`, as stored.
+    path: String,
+    model_type: ModelType,
+    dressing: Option<u32>,
+    /// The hashes of the names of a sector (0: all) and of its look.
+    looks: Vec<(u32, u32)>,
+}
+
+impl BuildingRef {
+    /// The building `prop` places; `None` for any other prop, and for one that starts hidden.
+    pub fn of(prop: &area::Prop) -> Option<BuildingRef> {
+        if prop.path.is_empty() || !matches!(prop.model_type, ModelType::I3 | ModelType::Dgn) || prop.flags & HIDDEN != 0 {
+            return None;
+        }
+        let looks = prop.details.iter().filter(|d| d.kind == DETAIL_LOOK).map(|d| (d.key, d.value)).collect();
+        Some(BuildingRef { path: prop.path.clone(), model_type: prop.model_type, dressing: prop.dressing, looks })
+    }
+
+    /// What every placement that shows the same goes by.
+    pub fn key(&self) -> String {
+        format!("{BUILDING_KEY_PREFIX}{}|{:?}|{:x?}", crate::world::texture_key(&self.path), self.dressing, self.looks)
+    }
+
+    /// The hash of the name of the look sector `name` is to show: its own detail's, else the one for all sectors.
+    fn look(&self, name: &str) -> Option<u32> {
+        let named = |key: u32| self.looks.iter().find(|l| l.0 == key).map(|l| l.1);
+        named(name_hash(name)).or_else(|| named(0))
+    }
+}
+
+/// One model of a building.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// The key its model is delivered under: a prop's `.m3` path as stored, or a [`SectorRef`]'s key.
+    pub model: Arc<str>,
+    /// Its place in the building's frame.
+    pub place: Mat4,
+    /// Multiplies its colours.
+    pub tint: Vec3,
+    /// Whether its own flags let it cast a shadow.
+    pub casts: bool,
+    /// It is a sector of the structure, not a prop.
+    pub sector: bool,
+}
+
+/// The parts of a building, shared by its placements.
+#[derive(Debug, Clone, Default)]
+pub struct Building {
+    pub parts: Vec<Part>,
+}
+
+/// A sector to read, in one of the looks of its structure.
+pub struct SectorRef {
+    pub key: Arc<str>,
+    pub path: String,
+    structure: Arc<Structure>,
+    look: usize,
+}
+
+/// A transform as the client composes it, scale, rotation, position, the quaternion taken as it is (`FUN_1401aff00`): some
+/// props' are not of unit length, which skews them.
+fn transform(scale: Vec3, rotation: [f32; 4], position: [f32; 3]) -> Mat4 {
+    Mat4::from_scale_rotation_translation(scale, Quat::from_array(rotation), Vec3::from_array(position))
+}
+
+/// Where a building's record puts it in the world.
+pub fn place(prop: &area::Prop) -> Mat4 {
+    transform(Vec3::splat(prop.scale), prop.rotation, prop.position)
+}
+
+/// Read what `building` is made of, and the sectors its parts name. `structure` reads an index, or hands out one read
+/// before. What is missing is logged and left out, as the client does with an empty file in its place.
+pub fn load(
+    fs: &FileSystem,
+    building: &BuildingRef,
+    structure: impl FnOnce(&str) -> Option<Arc<Structure>>,
+) -> (Building, Vec<SectorRef>) {
+    let (structure_path, dressing) = if building.model_type == ModelType::Dgn {
+        let Some(dgn) = read(fs, &building.path, Dgn::parse) else { return Default::default() };
+        let dressing = dgn.dressing(building.dressing).and_then(|d| read(fs, &d.path, Dressing::parse));
+        (dgn.structure, dressing)
+    } else {
+        (building.path.clone(), None)
+    };
+    let (mut parts, mut sectors) = (Vec::new(), Vec::new());
+    if let Some(structure) = structure(&structure_path) {
+        for (i, sector) in structure.sectors.iter().enumerate() {
+            let Some(path) = structure.sector_path(&structure_path, i) else { continue };
+            let wanted = building.look(&sector.name);
+            let look = structure.looks.iter().position(|l| Some(name_hash(&l.name)) == wanted).unwrap_or(0);
+            let key: Arc<str> = format!("{}#{look}", crate::world::texture_key(&path)).into();
+            parts.push(Part { model: key.clone(), place: Mat4::IDENTITY, tint: Vec3::ONE, casts: true, sector: true });
+            sectors.push(SectorRef { key, path, structure: structure.clone(), look });
+        }
+        // The structure's own come before the dressing's, whichever that is (`FUN_1402cd310`).
+        for prop in &structure.props {
+            let p = &prop.placement;
+            let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
+            parts.push(Part { model: prop.path.as_str().into(), place, tint: Vec3::ONE, casts: true, sector: false });
+        }
+    }
+    for prop in dressing.iter().flat_map(|d| &d.props).filter(|p| !p.is_hidden()) {
+        let [r, g, b, _] = prop.colour;
+        parts.push(Part {
+            model: prop.path.as_str().into(),
+            place: transform(Vec3::splat(prop.scale), prop.rotation, prop.position),
+            tint: Vec3::new(r, g, b),
+            casts: prop.casts_shadow(),
+            sector: false,
+        });
+    }
+    parts.retain(|p| !p.model.is_empty());
+    (Building { parts }, sectors)
+}
+
+/// Read a structure's index.
+pub fn read_structure(fs: &FileSystem, path: &str) -> Option<Structure> {
+    read(fs, path, Structure::parse)
+}
+
+/// Read `sector` as a model; `None` when it is missing or shows nothing.
+pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> Option<Model> {
+    let geometry = read(fs, &sector.path, Sector::parse)?;
+    let look = sector.structure.looks.get(sector.look)?;
+    let shown = geometry.looks.get(sector.look)?;
+    let model = sector_model(&geometry, shown, &look.materials);
+    (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
+}
+
+fn read<T, E: std::fmt::Display>(fs: &FileSystem, path: &str, parse: impl Fn(&[u8]) -> Result<T, E>) -> Option<T> {
+    let qualified = backdrop::qualify(path);
+    let parsed = fs.read(&qualified).map_err(|e| e.to_string()).and_then(|b| parse(&b).map_err(|e| e.to_string()));
+    parsed.map_err(|e| log::warn!("world: structure {qualified}: {e}")).ok()
+}
+
+/// A run of `sector`'s ranges that are drawn alike.
+struct Run {
+    range: Range,
+    indices: Vec<u32>,
+}
+
+/// Whether two ranges are drawn alike.
+fn alike(a: &Range, b: &Range) -> bool {
+    (a.flags, a.material, a.only_layer, a.layer_uses_uv1) == (b.flags, b.material, b.only_layer, b.layer_uses_uv1)
+}
+
+/// The ranges `shown` of `sector` with a look's `materials` as a model, without its textures. A submesh with
+/// [`Submesh::group_id`] 1 is one that lies on another surface ([`is_decal`]).
+///
+/// Solid ranges that are alike are joined, wherever they are; the client joins neighbours only (`FUN_1402d9150`), which
+/// the blended ones keep to, as they show in what order they are drawn. The vertices of the walls that are never drawn
+/// are left out.
+fn sector_model(sector: &Sector, shown: &[usize], materials: &[Material]) -> Model {
+    let solid = |r: &Range| {
+        r.material.and_then(|m| materials.get(m)).is_some_and(|m| m.blend <= 1 && m.flags & 0x2 == 0) && !r.is_decal()
+    };
+    let mut runs: Vec<Run> = Vec::new();
+    for range in shown.iter().filter_map(|&i| sector.ranges.get(i)) {
+        if !range.in_colour_pass() && !range.in_shadow_pass() || range.material.is_none_or(|m| m >= materials.len()) {
+            continue;
+        }
+        let first = range.start_index as usize;
+        let indices = &sector.indices[first..first + range.index_count as usize];
+        let run = if solid(range) {
+            runs.iter_mut().find(|r| alike(&r.range, range))
+        } else {
+            runs.last_mut().filter(|r| alike(&r.range, range))
+        };
+        match run {
+            Some(run) => run.indices.extend_from_slice(indices),
+            None => runs.push(Run { range: *range, indices: indices.to_vec() }),
+        }
+    }
+
+    let mut model = Model::default();
+    let mut moved: HashMap<u32, u32> = HashMap::new();
+    for Run { range, indices } in runs {
+        let start_index = model.indices.len() as u32;
+        for i in indices {
+            let at = *moved.entry(i).or_insert_with(|| {
+                model.vertices.push(sector.vertices[i as usize]);
+                model.vertices.len() as u32 - 1
+            });
+            model.indices.push(at);
+        }
+        let (material, layers) = range_material(&materials[range.material.unwrap_or_default()], &range);
+        // Blends 2 and 7 go into the second queue as the ranges on other surfaces do, which the light's pass does not
+        // draw, nor the forward one.
+        let casts = range.in_shadow_pass() && material.blend <= 1 && material.flags & 0x2 == 0 && !range.is_decal();
+        let flags = if range.in_colour_pass() { 0 } else { NOT_COLOURED } | if casts { 0 } else { NOT_SHADOWING };
+        model.submeshes.push(Submesh {
+            start_index,
+            index_count: model.indices.len() as u32 - start_index,
+            start_vertex: 0,
+            vertex_count: 0,
+            material: Some(model.materials.len()),
+            group_id: i8::from(range.is_decal()),
+            anatomy_id: 0,
+            geoset_id: 0xFFFF,
+            flags,
+            uv_animations: [0xFFFF; 4],
+            field_18: 0,
+            layer_uv_sets: layers.map(|second| if second { 2 } else { 1 }),
+            skin: None,
+        });
+        model.materials.push(material);
+    }
+    for s in &mut model.submeshes {
+        s.vertex_count = model.vertices.len() as u32;
+    }
+    (model.aabb_min, model.aabb_max) = bounds(&model.vertices);
+    model
+}
+
+/// Whether a submesh of a sector's model lies on another surface, so that it is drawn pulled forward over it.
+pub fn is_decal(submesh: &Submesh) -> bool {
+    submesh.group_id == 1
+}
+
+/// The material a range is drawn with, as an `.m3`'s, and which of its layers take the second texture coordinates.
+/// The families of `InteriorPS` for combines 0 to 11 are `ModelPS`'s, and its other three show one layer alone
+/// (`structure-i3.md` §2.2): those become a material of that layer.
+fn range_material(material: &Material, range: &Range) -> (Material, [bool; 4]) {
+    let mut m = material.clone();
+    m.flags &= MATERIAL_FLAGS;
+    // Queued with blend 2. **PROVISIONAL**: how it blends is not read.
+    if m.blend == 7 {
+        m.blend = 2;
+    }
+    let mut second = range.layer_uses_uv1;
+    let alone = range.only_layer.filter(|&l| m.combine == COMBINE_BY_HEIGHT && l < m.layers.len());
+    if let Some(layer) = alone {
+        m.layers = vec![m.layers.swap_remove(layer)];
+        m.combine = 0;
+        second = [second.get(layer).copied().unwrap_or(false), false, false, false];
+    }
+    (m, second)
+}
+
+fn bounds(vertices: &[Vertex]) -> ([f32; 3], [f32; 3]) {
+    let points = vertices.iter().map(|v| Vec3::from_array(v.position));
+    let (min, max) = points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    if vertices.is_empty() { Default::default() } else { (min.to_array(), max.to_array()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openstar_vfs::area::Detail;
+    use openstar_vfs::m3::MaterialLayer;
+
+    fn record(model_type: ModelType, flags: u32, details: Vec<Detail>) -> area::Prop {
+        area::Prop {
+            unique_id: 1,
+            parent: 0,
+            model_type,
+            path: r"Art\Foo.dgn".into(),
+            scale: 2.0,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: [10.0, 0.0, 0.0],
+            flags,
+            sunlight: 1.0,
+            dressing: Some(3),
+            details,
+        }
+    }
+
+    #[test]
+    fn placements_that_show_the_same_share_a_building() {
+        let detail = |key, value| Detail { kind: DETAIL_LOOK, key, value };
+        let of = |details| BuildingRef::of(&record(ModelType::Dgn, 0, details)).unwrap();
+        assert_eq!(of(vec![detail(0, 5)]).key(), of(vec![detail(0, 5), Detail { kind: 1, key: 0, value: 9 }]).key());
+        assert_ne!(of(vec![detail(0, 5)]).key(), of(vec![detail(0, 6)]).key());
+        // A sector's own look goes before the one for all.
+        let b = of(vec![detail(0, 5), detail(name_hash("Sector_Exterior"), 6)]);
+        assert_eq!((b.look("Sector_Exterior"), b.look("Sector_01")), (Some(6), Some(5)));
+        assert_eq!(of(vec![]).look("Sector_01"), None);
+    }
+
+    #[test]
+    fn hidden_and_other_records_place_no_building() {
+        assert!(BuildingRef::of(&record(ModelType::M3, 0, vec![])).is_none());
+        assert!(BuildingRef::of(&record(ModelType::I3, HIDDEN, vec![])).is_none());
+        assert!(BuildingRef::of(&record(ModelType::I3, 0, vec![])).is_some());
+    }
+
+    #[test]
+    fn a_prop_stands_in_the_buildings_frame() {
+        let mut building = record(ModelType::Dgn, 0, vec![]);
+        // A quarter turn about y.
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        building.rotation = [0.0, half, 0.0, half];
+        let at = place(&building) * transform(Vec3::splat(3.0), [0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let p = at.transform_point3(Vec3::X);
+        assert!((p - Vec3::new(10.0, 0.0, -8.0)).length() < 1e-4, "{p}");
+    }
+
+    fn sector(ranges: Vec<Range>) -> Sector {
+        let vertex = Vertex {
+            position: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            tangent: [0.0; 3],
+            bitangent: [0.0; 3],
+            uv0: [0.0; 2],
+            uv1: [0.0; 2],
+            bone_indices: [0; 4],
+            bone_weights: [1.0, 0.0, 0.0, 0.0],
+            colour: [128; 4],
+            blend_weights: [0; 4],
+            sway: 0,
+        };
+        let count = ranges.len() as u32 * 3;
+        Sector {
+            name: "Sector_01".into(),
+            world_sky: 0,
+            world_zone: 0,
+            exterior: false,
+            min: [0.0; 3],
+            max: [0.0; 3],
+            vertices: (0..count).map(|i| Vertex { position: [i as f32, 0.0, 0.0], ..vertex }).collect(),
+            indices: (0..count).collect(),
+            triangles: Vec::new(),
+            looks: vec![(0..ranges.len()).collect()],
+            ranges,
+            portals_out: Vec::new(),
+            portals_in: Vec::new(),
+            attachments: Vec::new(),
+            lights: Vec::new(),
+            hooks: Vec::new(),
+            prop_sets: Vec::new(),
+            tree: Default::default(),
+        }
+    }
+
+    fn range(i: u32, flags: u32, material: Option<usize>) -> Range {
+        Range {
+            flags,
+            start_index: i * 3,
+            index_count: 3,
+            start_vertex: i * 3,
+            vertex_count: 3,
+            material,
+            only_layer: None,
+            layer_uses_uv1: [false; 4],
+        }
+    }
+
+    fn material(blend: u32) -> Material {
+        Material { blend, layers: vec![MaterialLayer::default(); 2], ..Default::default() }
+    }
+
+    #[test]
+    fn a_sectors_ranges_become_submeshes() {
+        let both = Range::COLOUR | Range::SHADOW;
+        let s = sector(vec![
+            range(0, both, Some(0)),
+            // An invisible wall, whose vertices go.
+            range(1, 0, None),
+            range(2, both, Some(1)),
+            range(3, both, Some(0)),
+            // A stand-in that only casts, and a surface on another.
+            range(4, Range::SHADOW, Some(0)),
+            range(5, both | Range::DECAL, Some(0)),
+        ]);
+        let m = sector_model(&s, &s.looks[0], &[material(0), material(2)]);
+        assert_eq!(m.vertices.len(), 15);
+        let of = |i: usize| (m.submeshes[i].index_count, m.submeshes[i].flags, is_decal(&m.submeshes[i]));
+        assert_eq!(m.submeshes.len(), 4);
+        // The two alike are one draw.
+        assert_eq!(of(0), (6, 0, false));
+        assert_eq!(of(1), (3, NOT_SHADOWING, false));
+        assert_eq!(of(2), (3, NOT_COLOURED, false));
+        assert_eq!(of(3), (3, NOT_SHADOWING, true));
+        let first: Vec<f32> = m.indices[..6].iter().map(|&i| m.vertices[i as usize].position[0]).collect();
+        assert_eq!(first, [0.0, 1.0, 2.0, 9.0, 10.0, 11.0]);
+        assert_eq!((m.aabb_min[0], m.aabb_max[0]), (0.0, 17.0));
+    }
+
+    #[test]
+    fn blended_ranges_keep_their_order() {
+        let ranges = vec![range(0, 2, Some(0)), range(1, 2, Some(1)), range(2, 2, Some(0)), range(3, 2, Some(0))];
+        let s = sector(ranges);
+        let m = sector_model(&s, &s.looks[0], &[material(2), material(3)]);
+        assert_eq!(m.submeshes.iter().map(|s| s.index_count).collect::<Vec<_>>(), [3, 3, 6]);
+    }
+
+    #[test]
+    fn a_range_of_one_layer_is_drawn_with_it_alone() {
+        let mut m = material(0);
+        m.combine = COMBINE_BY_HEIGHT;
+        m.flags = 0x6004;
+        m.layers[1].uv_mode = 5;
+        let r = Range { only_layer: Some(1), layer_uses_uv1: [false, true, false, false], ..range(0, 6, Some(0)) };
+        let (one, second) = range_material(&m, &r);
+        assert_eq!((one.layers.len(), one.layers[0].uv_mode, one.combine, one.flags), (1, 5, 0, 4));
+        assert_eq!(second, [true, false, false, false]);
+        // Only for that combine.
+        m.combine = 10;
+        assert_eq!(range_material(&m, &r).0.layers.len(), 2);
+    }
+}

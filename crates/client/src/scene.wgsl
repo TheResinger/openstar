@@ -159,7 +159,8 @@ struct Item {
     // (`scene.rs` `packed_outline`), 0 for a model with none.
     added: vec4<f32>,
     // x: how much of the sun the shadows baked into the map leave it, 1 for
-    // what is not a map's prop.
+    // what is not a map's prop. yzw: the tint of a building's prop, 1 for the
+    // rest (`structure.rs`).
     light: vec4<f32>,
 };
 // How the clouds are lit and what they shade (`scene/skies.rs` `CloudBlock`,
@@ -675,6 +676,11 @@ fn layered(in: VsOut) -> vec4<f32> {
         }
     }
 
+    let item = u32(pc.params.w + 0.5);
+    // An instance's colour multiplies what its layers reflect and emit (`ModelPS` cb2[6..7], `InteriorPS` cb0[33..34]).
+    diffuse *= lighting.items[item].light.yzw;
+    emissive *= lighting.items[item].light.yzw;
+
     // The push tint is the sky model's time-of-day tint (white for props).
     let alpha = opacity * in.colour.a * pc.tint.a;
     var tested = alpha;
@@ -705,7 +711,6 @@ fn layered(in: VsOut) -> vec4<f32> {
     }
     // Diffuse is lit by the sky SH on the normal brought to world space. An
     // empty sky gives no diffuse light at all; only emissive shows.
-    let item = u32(pc.params.w + 0.5);
     let world = lighting.items[item].world;
     // The normal map bends the normal in every family, in the deferred, the
     // translucent and the forward `ModelPS` (shaders 1465, 1481, 1509, 1533,
