@@ -129,11 +129,6 @@ fn free(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, retired: Retire
     }
 }
 
-/// The skinning matrices of a model with no sequence.
-fn rest_skin(bones: &[Bone]) -> Vec<Mat4> {
-    world_transforms(bones, None).iter().zip(bones).map(|(m, b)| *m * Mat4::from_cols_array(&b.inverse_bind)).collect()
-}
-
 /// The light on a preview's creature (a figure's comes from the shader's legacy path).
 fn preview_light() -> ModelLighting {
     let mut sh = [[0.0; 3]; SH_COEFFICIENTS];

@@ -146,7 +146,8 @@ character, number 1, is behind the turntable, 10001, which is behind the pedesta
 
 **An attachment point is its bone's skinning matrix** (`FUN_1402fb310`: the instance's palette `+0x338`, which
 `FUN_140300fd0` fills with pose × inverse bind and from which it goes back to the pose through the bone's bind,
-`+0xd0`). A point's bone usually has an identity bind, and then this is its pose. One with no tracks has the identity as
+`+0xd0`). A point's bone often has an identity bind, and then this is its pose; a body's weapon points do not all
+([spell-animation.md](spell-animation.md) §4.2). One with no tracks has the identity as
 its pose, and sits at its **inverse** bind `[data]`: the fifteen places of the creation's line-up on
 `CharacterCreation_MainScene.m3`, and `Camera_RealmSelect_000.m3`'s point 78, whose inverse bind also scales the ship by
 0.03.

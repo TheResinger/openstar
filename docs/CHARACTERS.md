@@ -246,10 +246,18 @@ and claws nowhere (point 0, taken as not shown: **PROVISIONAL**). Drawn, they
 are in the hands, claws at `CLAW_RT/LF` (204/203). When a weapon is drawn,
 the hands' poses and the sequences that draw and sheathe it are
 `scene/sheath.rs`'s: `spec/rules/spell-animation.md` §4.2. The character
-select stage always shows it sheathed. The body's attachment bones carry all-zero
-bind matrices, so `scene::attachment_anchor` places a point from its nearest
-bound ancestor and the rest-pose offset down to it. Weapons stay at their
+select stage always shows it sheathed. Weapons stay at their
 bind pose (sequence 150 is not played).
+
+**A point is its bone's skinning matrix**, `world · inverse_bind`
+(`scene::attachment_anchor`; `FUN_140305b60`, `FUN_140300fd0`), not the bone's
+pose. Both models of a paired weapon are the same and nothing mirrors the left
+one: what puts each the right way round and at the right size is in the body's
+data. The Human male's right-hand points (3 and 204) have inverse bind −I, which
+turns their mirrored bones back; the other races' weapon points scale what they
+hold (Chua 1.25, Draken 0.925, Mordesh and Mechari 0.85, Granok 0.825, and
+some of the back points of the female Human and Aurin). Ignoring it drew the
+Human male's right claw, sword and gun back to front.
 
 ## Still open / deferred
 

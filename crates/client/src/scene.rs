@@ -912,7 +912,7 @@ impl Attachment {
     }
 }
 
-/// A point an item model hangs from: the body bone that carries it and its transform in that bone's bind frame
+/// A point an item model hangs from: a body bone, and the point's transform on top of that bone's skinning matrix
 /// ([`attachment_anchor`]).
 type Anchor = (usize, Mat4);
 
@@ -1890,7 +1890,7 @@ impl Scene {
         let pose: Option<Vec<Mat4>> = if is_skinned(model) {
             Some(match &animator {
                 Some(a) => a.pose(0.0),
-                None => vec![Mat4::IDENTITY; model.bones.len()],
+                None => rest_skin(&model.bones),
             })
         } else {
             None
@@ -2141,9 +2141,7 @@ impl Scene {
                         )
                     }
                 }
-                None if !c.attachments.is_empty() => {
-                    Some(skin_matrices(&c.body_bones, None))
-                }
+                None if !c.attachments.is_empty() => Some(rest_skin(&c.body_bones)),
                 None => None,
             };
             if let Some(body_skin) = body_skin {
@@ -4119,7 +4117,7 @@ pub fn debug_costume_bounds(costume: &Costume, t_ms_in: f32) {
     let animator = Animator::new(body);
     let body_skin = match &animator {
         Some(a) => a.pose(t_ms),
-        None => skin_matrices(&body.bones, None),
+        None => rest_skin(&body.bones),
     };
     let (bc, be) = posed_bounds(body, Some(&body_skin));
     println!(
@@ -4218,15 +4216,29 @@ fn attachment_skin(driver: &[Option<usize>], body_skin: &[Mat4]) -> Vec<Mat4> {
         .collect()
 }
 
-/// Where a body attachment point (bone `bone`) sits: the nearest ancestor
-/// bone with a bind matrix, and the point's transform relative to that bone's
-/// bind frame. The attachment bones themselves carry all-zero bind matrices
-/// (they skin no vertex), so their skinning matrices hold nothing; the
-/// offset comes from the rest pose (each track's first key) between the
-/// ancestor and the point. A point with no such ancestor sits on its own bone,
-/// if that skins.
+/// Whether `bone` has an inverse bind, and so a skinning matrix.
+fn has_bind(bone: &Bone) -> bool {
+    Mat4::from_cols_array(&bone.inverse_bind).determinant().abs() > 1e-12
+}
+
+/// Where an attachment point on bone `bone` is: that bone's skinning matrix, `world · inverse_bind`, as the client has
+/// it. A model attached at a point is built on the parent's bone matrix there (`FUN_140305b60`: parent `+0x338`),
+/// which is the skinning matrix `FUN_140300fd0` writes, and the point queries read the same one (`FUN_1402fb0f0`,
+/// `FUN_1402fb310`). A point's inverse bind is not the inverse of its bone's rest: it gives the point a turn, a size or
+/// a place of its own. On the Human male's mirrored right side it is −I, which with the bone's mirrored rest keeps a
+/// right claw or sword from hanging back to front; on most other races it scales what is held; on creatures and item
+/// models it places the point. So a point also moves with its own bone's animation.
+///
+/// **PROVISIONAL**: a point whose bone has no inverse bind (none in the game's characters, creatures, items, props or
+/// effects) goes by the bone it hangs from ([`bone_anchor`]).
 fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
-    let has_bind = |b: &Bone| Mat4::from_cols_array(&b.inverse_bind).determinant().abs() > 1e-12;
+    if has_bind(bones.get(bone)?) { Some((bone, Mat4::IDENTITY)) } else { bone_anchor(bones, bone) }
+}
+
+/// Where the bone `bone` itself stands, for one that may skin nothing: the nearest ancestor bone with an inverse bind,
+/// and the bone's transform relative to that ancestor's bind frame, from the rest pose (each track's first key)
+/// between the two. A bone with no such ancestor stands on its own, if it skins.
+fn bone_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
     let mut ancestor = bones.get(bone)?.parent;
     while let Some(a) = ancestor {
         if has_bind(&bones[a]) {
@@ -4235,7 +4247,6 @@ fn attachment_anchor(bones: &[Bone], bone: usize) -> Option<(usize, Mat4)> {
         ancestor = bones[a].parent;
     }
     let Some(a) = ancestor else {
-        // A point on a root that skins, as the icon models of the drops on the ground have: the bone's own place.
         return has_bind(&bones[bone]).then(|| (bone, Mat4::from_cols_array(&bones[bone].inverse_bind).inverse()));
     };
     let rest = world_transforms(bones, None);
@@ -4262,16 +4273,18 @@ struct Billboard {
 
 impl Billboard {
     fn of(bones: &[Bone], point: usize) -> Option<Billboard> {
-        let (skinned, _) = attachment_anchor(bones, point)?;
+        let (skinned, _) = bone_anchor(bones, point)?;
         let mut parents = std::iter::successors(bones[point].parent, |&i| bones[i].parent);
         // Past the skinned bone the turn is in its pose, if anywhere.
         let bone = parents.find(|&i| i == skinned || is_billboard(&bones[i])).filter(|&i| is_billboard(&bones[i]))?;
         let rest = world_transforms(bones, None);
         let bind = || Mat4::from_cols_array(&bones[bone].inverse_bind).inverse();
+        // The point's own place on its bone ([`attachment_anchor`]).
+        let on = if has_bind(&bones[point]) { Mat4::from_cols_array(&bones[point].inverse_bind) } else { Mat4::IDENTITY };
         Some(Billboard {
             bone: bones[bone].clone(),
-            anchor: if bone == skinned { (bone, bind()) } else { attachment_anchor(bones, bone)? },
-            offset: (rest[bone].inverse() * rest[point]).w_axis.truncate(),
+            anchor: if bone == skinned { (bone, bind()) } else { bone_anchor(bones, bone)? },
+            offset: (rest[bone].inverse() * rest[point] * on).w_axis.truncate(),
         })
     }
 
@@ -4402,22 +4415,10 @@ const NO_INHERIT_SCALE: u16 = 0x0010;
 const NO_INHERIT_ROTATION: u16 = 0x0020;
 const NO_INHERIT_TRANSLATION: u16 = 0x0040;
 
-/// Build the skinning matrices for a pose. With `t_ms = None` the model is at its
-/// bind pose, so every matrix is identity (it renders undeformed as authored).
-///
-/// When posing, the skinning matrix is `world(t) * inverse(world(rest))`, where
-/// `world(rest)` uses each track's first key. Deriving the inverse-bind from the same accumulation (rather
-/// than the file's stored matrix) guarantees the rest pose is the identity and
-/// avoids any convention mismatch, so deformation is relative to the rest.
-fn skin_matrices(bones: &[Bone], t_ms: Option<f32>) -> Vec<Mat4> {
-    let Some(t) = t_ms else {
-        return vec![Mat4::IDENTITY; bones.len()];
-    };
-    let rest = world_transforms(bones, None);
-    let pose = world_transforms(bones, Some(t));
-    (0..bones.len())
-        .map(|i| pose[i] * rest[i].inverse())
-        .collect()
+/// The skinning matrices of a model with no sequence: its rest pose (each track's first key) by its inverse binds,
+/// which leaves what it skins as authored and gives its attachment points theirs ([`attachment_anchor`]).
+fn rest_skin(bones: &[Bone]) -> Vec<Mat4> {
+    world_transforms(bones, None).iter().zip(bones).map(|(m, b)| *m * Mat4::from_cols_array(&b.inverse_bind)).collect()
 }
 
 /// Accumulate each bone's world transform down the hierarchy: world scale, rotation and translation are carried
@@ -5755,6 +5756,27 @@ mod tests {
         assert_eq!([at(&left, [true, false]), at(&left, [false, true])], [None, Some(0)]);
         // A body with neither point holds nothing.
         assert!(Hold::of(0, HoldPoints { sheathed: 0, drawn: 204 }, find).is_none());
+    }
+
+    #[test]
+    fn an_attachment_point_is_its_bones_skinning_matrix() {
+        // As the Human male's right claw: the point's bone ends up mirrored, and its inverse bind −I turns it back.
+        let mut bones = vec![animator().bones[0].clone(), animator().bones[0].clone()];
+        for b in &mut bones {
+            b.translation = Vec::new();
+        }
+        bones[0].scale = vec![(0, [-1.0; 3])];
+        (bones[1].parent, bones[1].inverse_bind) = (Some(0), Mat4::from_scale(Vec3::NEG_ONE).to_cols_array());
+        let at = |bones: &[Bone], bone| attachment_anchor(bones, bone).map(|(b, offset)| rest_skin(bones)[b] * offset);
+        assert_eq!(at(&bones, 1), Some(Mat4::IDENTITY));
+        // As a creature's name point: the inverse bind alone places it.
+        bones[0].scale = Vec::new();
+        let up = Mat4::from_translation(Vec3::new(0.0, 2.5, 0.0));
+        bones[1].inverse_bind = up.to_cols_array();
+        assert_eq!(at(&bones, 1), Some(up));
+        // Without one it goes by the bone it hangs from.
+        bones[1].inverse_bind = [0.0; 16];
+        assert_eq!(at(&bones, 1), Some(Mat4::IDENTITY));
     }
 
     #[test]
