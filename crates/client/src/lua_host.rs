@@ -37,7 +37,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openstar_lua::mlua::{self};
+use openstar_lua::mlua;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
@@ -1517,7 +1517,7 @@ mod tests {
         let answer = |host: &LuaHost, m: AnyMessage| host.fire_character_events(&screen.apply(&m));
         let run = |host: &LuaHost, code: &str| {
             let rt = host.runtime.as_ref().unwrap();
-            rt.lua().load(code).eval::<Value>().unwrap_or_else(|e| panic!("{code}: {e}"))
+            rt.lua().load(code).eval::<mlua::Value>().unwrap_or_else(|e| panic!("{code}: {e}"))
         };
         let errors = |host: &LuaHost| -> Vec<String> {
             host.runtime.as_ref().unwrap().addons().into_iter().flat_map(|a| a.errors).collect()

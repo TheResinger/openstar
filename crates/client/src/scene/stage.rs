@@ -24,7 +24,7 @@ use super::*;
 use crate::costume::Appearance;
 use crate::loader::{CostumeLoader, Lookup};
 use crate::outline::OutlineDraw;
-use crate::particles::{FxModel, FxSims, MeshPose};
+use crate::particles::{EffectSubmesh, FxModel, FxSims, MeshPose, MeshStates};
 use crate::stage::{appearance, PosedActor, Sequences, StageModels};
 
 /// How far around an actor's own place its model may reach, m, for leaving out the ones the camera does not see.
@@ -49,6 +49,9 @@ struct ActorModel {
     /// What is drawn of it, and for a figure what it wears.
     drawn: Option<Character>,
     look: Option<Appearance>,
+    /// A file actor's render states, and what they make of its submeshes this frame.
+    states: Option<MeshStates>,
+    submeshes: Vec<Option<EffectSubmesh>>,
     /// Its particle effects, as they are.
     fx: Option<(Arc<FxModel>, FxSims)>,
     /// Nothing more of it is on the way.
@@ -78,6 +81,9 @@ pub(super) struct StageView {
     actors: HashMap<ActorId, ActorModel>,
     retired: Vec<(u8, Character)>,
     pub(super) skies: Vec<StageSky>,
+    /// Of the props that have render states, by mesh: those, when their sequence starts and how long it is, ms, and
+    /// what the states make of the submeshes this frame.
+    prop_states: HashMap<usize, (MeshStates, (f32, f32), Vec<Option<EffectSubmesh>>)>,
     retired_skies: Vec<(u8, StageSky)>,
     sky: Option<usize>,
     /// Skies that could not be read.
@@ -96,6 +102,8 @@ impl ActorModel {
             rig: None,
             drawn: None,
             look: None,
+            states: None,
+            submeshes: Vec::new(),
             fx: None,
             complete: false,
             sequences: None,
@@ -337,7 +345,11 @@ impl Scene {
             Ok(mesh) => {
                 let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
                 self.prop_meshes.push(PropMesh { mesh, animator, center, radius });
-                Some(self.prop_meshes.len() - 1)
+                let index = self.prop_meshes.len() - 1;
+                if let Some((states, sequence)) = MeshStates::of(&model).zip(PropAnimator::sequence(&model)) {
+                    self.stage.prop_states.insert(index, (states, sequence, Vec::new()));
+                }
+                Some(index)
             }
             Err(e) => {
                 log::warn!("scene prop {path}: {e}");
@@ -615,6 +627,7 @@ impl Scene {
         if file.model.indices.is_empty() {
             return;
         }
+        m.states = MeshStates::of(&file.model);
         // A creature is lit as the figures are: the room's sky lights nothing.
         let creature = path.to_ascii_lowercase().starts_with("art\\creature\\");
         let layered = if creature { LayeredMaterials::None } else { LayeredMaterials::All };
@@ -695,7 +708,15 @@ impl Scene {
         let Some(camera) = v.camera else { return };
         let (eye, view) = (camera.eye, camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
+        for (states, (start, length), drawn) in v.prop_states.values_mut() {
+            *drawn = states.at(*start + elapsed_ms.rem_euclid(length.max(1.0)));
+        }
         for m in v.actors.values_mut().filter(|m| m.seen) {
+            // The part of a sequence that blends in over another is not told apart: the last one's time counts.
+            m.submeshes = match (&m.states, &m.clip) {
+                (Some(states), Some(clip)) => states.at(clip.track_time(elapsed_ms)),
+                _ => Vec::new(),
+            };
             let Some(c) = &mut m.drawn else { continue };
             if let Some(skin) = &m.skin {
                 write_character_pose(c, skin, slot);
@@ -740,10 +761,13 @@ impl Scene {
         // wound opposite the skin.
         let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
         let mut marked = Vec::new();
+        // The items drawn with render states.
+        let mut stated: Vec<(usize, &[Option<EffectSubmesh>])> = Vec::new();
         if v.camera.is_some() {
             for prop in &self.props {
                 let pm = &self.prop_meshes[prop.mesh];
                 if in_reach(prop, (pm.center, pm.radius), camera.eye, v.far) {
+                    stated.extend(v.prop_states.get(&prop.mesh).map(|s| (items.len(), s.2.as_slice())));
                     items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
                 }
             }
@@ -753,6 +777,7 @@ impl Scene {
         for (id, m) in actors {
             let Some(c) = &m.drawn else { continue };
             let first = items.len();
+            stated.extend((!m.submeshes.is_empty()).then_some((first, m.submeshes.as_slice())));
             let body = if m.rig.is_some() { vk::CullModeFlags::NONE } else { vk::CullModeFlags::BACK };
             items.push((&c.mesh, m.world, body, None));
             let sheathed = c.sheathed();
@@ -767,20 +792,23 @@ impl Scene {
         // Set 3: this place's sky SH and every item's model-to-world matrix.
         let sky = self.stage_sky();
         let skies: Vec<&Mesh> = sky.map(|s| s.meshes.iter().collect()).unwrap_or_default();
-        let lighting_set = {
+        let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
             // Sky meshes follow the items: their world is their sky rotation.
-            let worlds: Vec<Mat4> =
+            let mut worlds: Vec<Mat4> =
                 items.iter().map(|&(_, world, _, _)| world).chain(skies.iter().map(|m| m.rotation)).collect();
+            let capacity = lighting.capacity;
+            let submeshes: Vec<ItemDraw> =
+                stated.into_iter().map(|(item, states)| item_draw(item, states, &[], &mut worlds, capacity)).collect();
             let offset = lighting.write(sky.map_or(&DARK, |s| &s.light), None, &worlds, &[], &[], self.slot);
-            (lighting.set, offset)
+            ((lighting.set, offset), submeshes)
         };
         Frame {
             camera,
             items,
             ground: 0..0,
             marked,
-            submeshes: Vec::new(),
+            submeshes,
             skies,
             clouds: Vec::new(),
             sky_fog: None,

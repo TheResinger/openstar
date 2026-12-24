@@ -337,6 +337,14 @@ with D3DCompiler_47 `D3DDisassemble`).
   those submeshes draw unfaded. The only one in the PreGame scenes is the
   planets' atmosphere glow (see *Atmosphere glow* below), where the planet
   hides the quad's inner part anyway (**PROVISIONAL**).
+- **Render states of props and stage actors.** `PRP_Planet_All_000` has four
+  (`spec/rules/spell-animation.md` §5.1). Its second planet (submeshes 9 to
+  12, state 2) shows during sequences 150 and 1118 and not during 1120. The
+  hologram over it (submesh 13, state 3) is at 0 but for flares: up to 255 in
+  0.25 s and back in some 1.5 s, every few seconds (`[data]`). The PreGame
+  stage's props and file actors are drawn with theirs
+  (`particles.rs` `MeshStates`); the streamed world's props and the skies are
+  not yet. Without them the planet was yellow-green all the time.
 - **Atmosphere glow.** `PRP_Planet_All_000` material 11 (blend 4, family 6,
   flags 0x6002; layer 1 = `PRP_Planet_Glow_001`, a soft white disc) is
   submeshes 8 and 12: flat quads (±5.2 in XZ, normal +Y) through the centre
