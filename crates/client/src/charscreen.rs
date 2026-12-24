@@ -1149,7 +1149,8 @@ mod tests {
 
         let ok = CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 };
         assert_eq!(s.apply(&AnyMessage::CharacterCreateResult(ok.clone())), []);
-        assert_eq!(s.take_actions(), [PreGameAction::EnterWorld(77)]);
+        // An Exile novice: their story intro comes first.
+        assert_eq!(s.take_actions(), [PreGameAction::PlayIntro { movie: 4, character: 77 }]);
         let (c, row) = s.created().unwrap();
         assert_eq!((c.name.as_str(), c.race, c.class, c.path), ("Ztest Alpha", 1, 1, 2));
         assert_eq!((c.id, row), (77, HUMAN));
@@ -1161,6 +1162,18 @@ mod tests {
         let fail = AnyMessage::CharacterSelectFail(CharacterSelectFail { result: 2 });
         assert_eq!(s.apply(&fail), [Event::SelectFail(2)]);
         assert!(s.idle());
+    }
+
+    #[test]
+    fn a_character_that_starts_on_nexus_has_no_intro() {
+        let s = screen(&[]);
+        // The start needs a level the account has reached.
+        s.apply(&AnyMessage::MaxCharacterLevelAchieved(openstar_protocol::wire::MaxCharacterLevelAchieved { level: 50 }));
+        let rt = runtime(&s);
+        eval::<()>(&rt, "CharacterScreenLib.CreateCharacter('Ztest Alpha', 501, nil, 2)");
+        assert!(matches!(s.take_actions()[..], [PreGameAction::CreateCharacter(_)]));
+        s.apply(&AnyMessage::CharacterCreateResult(CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 }));
+        assert_eq!(s.take_actions(), [PreGameAction::EnterWorld(77)]);
     }
 
     #[test]

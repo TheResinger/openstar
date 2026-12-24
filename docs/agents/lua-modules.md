@@ -90,6 +90,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `contracts`: `ContractsLib`'s contract limit from reward property 37, its per-type contract lists and the contract-board check.
 - `costume`: `CostumesLib`'s active slot, slot count and maximum, `SetCostumeIndex` with its 0x0256 request and cooldown, and the Holo-Wardrobe's unlocked items from 0x025A / 0x0259 / 0x0258.
 - `costume_window`: The `CostumeWindow` methods over `openstar_ui`'s `CostumeData`: which model a window shows, its own items, dyes and attachments, camera, mask, sequence, spin and zoom (`spec/rules/costume-window.md`).
+- `movie_window`: The `BinkWindow` methods over `openstar_ui`'s `MovieData`: the movie a window plays, its audio tracks, overlay, mask, looping and holding, and `Play`, `Pause`, `Resume`, `IsPlaying`, `Finish` (`spec/rules/movies.md`).
 - `crafting`: `CraftingLib` over the universal schematics' materials, the tradeskill talents with their pick and reset requests (0x084E / 0x0858), the station checks, the professions, schematics and schematic lists, current craft, power cores, circuit board crafting groups and the additive and catalyst lists.
 - `credd`: `CREDDExchangeLib.RequestExchangeInfo`'s 0x0269, `GetCREDDHistory`'s 0x03E7 and `CancelOrder`'s 0x0267 requests and the `Game.CREDDExchangeOrder` object.
 - `csi`: `CSIsLib.IsCSIRunning`.

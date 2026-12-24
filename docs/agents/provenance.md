@@ -39,3 +39,7 @@ Openstar is MIT licensed (`LICENSE`). The spec and the crates `openstar-wire`,
 by the Nexus Ascension Contributors (MIT); `NOTICE.md` records the attribution.
 Keep each imported crate's `LICENSE` file with its code, and update
 `NOTICE.md` if more of that work is imported.
+
+The Bink 2 decoder of the movies is an outside crate (`bink2`, `NOTICE.md`), pinned to a commit and used by
+`openstar_vfs::bink` alone. It is a decoder for a third party's file format, not evidence of what the client does: how the
+client plays its movies is read from the client (`spec/rules/movies.md`).

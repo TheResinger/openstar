@@ -76,6 +76,7 @@ mod telegraph;
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
 use openstar_lua::openstar_rules::movies as movie_rules;
+use openstar_lua::openstar_ui::{DrawList, Rect};
 use openstar_lua::stage::Body;
 use openstar_lua::floater::FloaterStage;
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
@@ -251,6 +252,9 @@ struct App {
     movies: movies::Movies,
     /// The movie on the whole screen, over everything else and with all the input.
     cinematic: Option<(cinematic::Cinematic, AfterMovie)>,
+    /// The world is asked for after a story intro: the character screen, which it hid for good, is not drawn again
+    /// (`FUN_140021fb0` sets its state to 4, `+0x28`).
+    after_intro: bool,
     /// `GameFormula` 1125's `datafloat0`, which every movie's volume is multiplied by.
     movie_loudness: Option<f32>,
     /// The sound system, unless it is turned off.
@@ -351,6 +355,7 @@ impl App {
             previews,
             movies: movies::Movies::default(),
             cinematic: None,
+            after_intro: false,
             movie_loudness,
             sound,
             world: None,
@@ -493,7 +498,10 @@ impl App {
         let Some((_, after)) = self.cinematic.take() else { return };
         match after {
             AfterMovie::StartUp(next) => self.start_up(next),
-            AfterMovie::EnterWorld(character) => self.handle_action(PreGameAction::EnterWorld(character), event_loop),
+            AfterMovie::EnterWorld(character) => {
+                self.handle_action(PreGameAction::EnterWorld(character), event_loop);
+                self.after_intro = true;
+            }
             AfterMovie::Nothing => {}
         }
         if let (None, Some(sound)) = (&self.cinematic, &self.sound) {
@@ -994,6 +1002,11 @@ impl App {
                 movie_over = movie.tick(|id| self.lua.text(id));
                 movie_views.extend(movie.view());
                 movie_list = Some(movie.draw((size.width as f32, size.height as f32), &mut self.lua.resources().borrow_mut()));
+            } else if self.after_intro && self.entering.is_some() && self.world.is_none() && self.lua.screen() == Screen::Character {
+                let mut black = DrawList::default();
+                let screen = Rect::new(0.0, 0.0, size.width as f32, size.height as f32);
+                black.fill(screen, [0.0, 0.0, 0.0, 1.0], &screen);
+                movie_list = Some(black);
             } else {
                 movie_views.extend(self.movies.views(&windows));
             }
@@ -1149,6 +1162,7 @@ impl App {
                 }
             }
             PreGameAction::EnterWorld(id) => {
+                self.after_intro = false;
                 self.ensure_game();
                 if let Some(h) = &self.net {
                     h.select_character(id);
@@ -1209,6 +1223,9 @@ impl App {
     fn on_failure(&mut self, failure: &openstar_net::Failure) {
         let text = self.lua.format_text(failure.text_id, &failure.arg);
         self.net = None;
+        if let (Some(_), Some(sound)) = (self.cinematic.take(), &self.sound) {
+            sound.set_movie(false);
+        }
         if self.lua.screen() == Screen::Login {
             let (shown, account) = self.lua.login_failed(&text);
             self.game = None;

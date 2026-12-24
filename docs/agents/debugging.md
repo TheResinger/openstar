@@ -31,6 +31,17 @@ The renderer can be checked without anyone looking at the screen:
   match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
   starts the scene clock (animated props) and the stage's looping sequences (the login's camera) that far in, so
   captures are reproducible.
+- `OPENSTAR_MOVIE=<BinkMovie.tbl id or path>` plays that movie on the whole screen over whatever the other switches start (4 and
+  5 are the story intros, 3 the trailer), and `OPENSTAR_MOVIE_TIME=<seconds>` has every movie, a window's too, go to that
+  time and stay there without sound. Captures wait for it: `OPENSTAR_MOVIE=5 OPENSTAR_MOVIE_TIME=10 OPENSTAR_CAPTURE=...`. A
+  window's movie shows once a script has opened its page (`OPENSTAR_LUA_SCRIPT`, `OnClassBtnCheck` or `OnPathBtnCheck` of the
+  addon `Character`).
+  `RUST_LOG=info,movies=debug` logs each second how far the picture and the sound of a movie are, and at its end how many
+  pictures were shown and left out, how much sound the mixer took and missed, and how far the two were apart at most.
+  `OPENSTAR_START_MOVIES=0` leaves out the logos and the trailer of a first start (`app.introVideoPlayedStory` not set in the user
+  folder's `Machine.ini`), and `1` plays them again. Starts that a switch drives or takes somewhere have none anyway.
+- `openstar --dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says: size, frames, rate and audio tracks.
+  Without one it lists `BinkMovie.tbl`.
 - `openstar --dump-customization [<race> <sex> [<faction>] [<look>]]` prints what the create screen offers a race and sex:
   the looks and their values, the face's sliders, the presets, and for `<look>` (as in `OPENSTAR_FAKE_LOOK`) the displays, the
   slider code and the values a creation sends. Without a race it lists them.

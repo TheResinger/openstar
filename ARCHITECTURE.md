@@ -25,7 +25,7 @@ this repo is decompiler output, not original source.
 | Subsystem | In the binary | Openstar plan |
 |-----------|---------------|---------------|
 | Rendering | **DirectX** (`d3dx11_43.dll`, `d3dx9_43.dll`) | **Port to Vulkan** (`ash`) |
-| Video | `bink2w64.dll` (Bink) | not implemented |
+| Video | `bink2w64.dll` (Bink 2) | the `bink2` crate in `openstar-vfs::bink`, played by the client's `movies.rs` (`spec/rules/movies.md`) |
 | Game transport | **WS2_32** raw TCP, class `CNetworkDriverIOCompletion` (IOCP/overlapped) | `openstar-net` (blocking I/O thread per connection) |
 | Platform / auth | **STS** = NCSoft Platform (`CNpStsConnectionManager`, `IStsUniTxn`), over **WinHTTP**; `StsConnLib64.MT.dll` | `openstar-net::sts`, implemented (below) |
 | Crypto | statically linked (only `WINTRUST` imported — Authenticode) → custom packet crypto | `openstar-wire::cipher` (frames), `openstar-protocol` SRP6 + RC4 (STS), implemented (below) |

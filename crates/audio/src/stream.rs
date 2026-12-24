@@ -90,7 +90,7 @@ impl Stream {
         // The movies' sound is at our rate already; another one goes through straight lines between the samples.
         let step = f64::from(s.rate) / f64::from(RATE);
         let gain = s.volume / 32_768.0;
-        for frame in out.chunks_exact_mut(2) {
+        for frame in out.as_chunks_mut::<2>().0 {
             if s.queue.len() < s.channels {
                 s.missed += 1;
                 continue;

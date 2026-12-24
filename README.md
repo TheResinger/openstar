@@ -64,6 +64,9 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - The Options screen. Its window, display, camera, graphics quality, sound
   and telegraph settings take effect; the others are saved but do nothing yet
   ([`docs/OPTIONS_SETTINGS.md`](docs/OPTIONS_SETTINGS.md)).
+- The game's movies: the logos and the trailer of a first start, the story intro
+  of a new character and the previews of the character creation. Escape or the
+  space bar skips one.
 - The same user folder as the real client (`%APPDATA%\NCSOFT\WildStar`,
   `~/.local/share/Wildstar` on Linux): the downloaded addons in `Addons`,
   `Addons.xml`, the addons' saved data in `AddonSaveData` and the settings
@@ -97,6 +100,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   - `.m3` models: geometry, skinning, animation, materials, cameras,
     collision;
   - `.tbl` tables, `.area` map tiles, `.sky` files and the string tables.
+- Bink 2 movies (`.bk2`), with the [`bink2`](https://github.com/codingkoala/bink2-decoder)
+  crate.
 - An audio engine for the game's sound banks: events, random, sequence, switch
   and blend containers, interactive music, buses and volume settings, and
   sounds heard from where they are, with distance attenuation and panning. Music
@@ -128,7 +133,6 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   server sends it, and some natives are partial. The minimap shows no interiors
   and does not mark quest targets, the store lists no offers, chat bubbles are not drawn, and some events the
   addons wait for are never fired.
-- **The opening cinematic** after creating a character.
 - **Most gameplay requests.** 192 of the 386 client→server messages are
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
