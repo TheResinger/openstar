@@ -187,6 +187,19 @@ fn new_floaters_keep_clear_of_their_units_others() {
 }
 
 #[test]
+fn a_floater_hidden_by_its_handle_goes_and_one_that_runs_out_is_told() {
+    let mut t = Test::new();
+    t.run("first = show(u, 'a', { fDuration = 9, eCollisionMode = 2 }) show(u, 'b', { fDuration = 1, eCollisionMode = 2 })");
+    assert_eq!(t.layer.len(), 2);
+    t.run("CombatFloater.HideTextFloater(first)");
+    assert_eq!(t.layer.len(), 1);
+    // Hidden: the addon knows. Run out: `MessageFinished` is owed.
+    assert!(t.layer.take_ended().is_empty());
+    t.tick(2.0);
+    assert_eq!((t.layer.len(), t.layer.take_ended().len()), (0, 1));
+}
+
+#[test]
 fn the_oldest_goes_past_the_limits() {
     let mut t = Test::new();
     t.run(

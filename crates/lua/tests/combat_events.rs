@@ -39,7 +39,15 @@ fn store() -> Rc<Units> {
             .with_cast_results(HashMap::from([
                 (2, CastResultRow { message_type: 49, text: "Moving".into() }),
                 (20, CastResultRow { message_type: 49, text: "Out of range".into() }),
-            ])),
+                (50, CastResultRow { message_type: 48, text: "Not enough Resources".into() }),
+                (177, CastResultRow { message_type: 48, text: "Not enough Resources".into() }),
+            ]))
+            // The player's class (0 here) names its eighth resource's alert and not its first.
+            .with_resource_alerts(HashMap::from([(0, {
+                let mut alerts: [String; 8] = Default::default();
+                alerts[7] = "Dash is not ready".into();
+                alerts
+            })])),
     );
     for id in [PLAYER, MOB, OTHER_MOB, OTHER_PLAYER] {
         units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: id, ..Default::default() }));
@@ -256,6 +264,20 @@ fn damage_and_heal_effects_write_the_combat_log() {
         units.apply(&m);
     }
     assert!(units.drain_ui_events().iter().all(|e| !e.name.starts_with("CombatLog")));
+}
+
+#[test]
+fn a_cost_the_caster_cannot_pay_is_told_in_the_class_s_words_where_it_has_them() {
+    let units = store();
+    let refuse = |reason| AnyMessage::SpellCastResult(SpellCastResult { client_cast_id: 1, spell4_id: BOLT, reason });
+    let said = |reason| {
+        units.apply(&refuse(reason));
+        let ev = units.drain_ui_events();
+        assert_eq!(names(&ev), ["SpellCastFailed"]);
+        ev[0].args[4].clone()
+    };
+    assert_eq!(said(177), EventArg::Str("Dash is not ready".into()));
+    assert_eq!(said(50), EventArg::Str("Not enough Resources".into()));
 }
 
 #[test]

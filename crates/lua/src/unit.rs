@@ -350,6 +350,8 @@ pub struct Units {
     pub(crate) spell_screen_effects: openstar_rules::screen_effect::SpellScreenEffects,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
+    /// `Class.tbl` by `ID`: the `localizedTextIdResourceAlert00..07` texts.
+    pub(crate) resource_alerts: HashMap<u32, [String; 8]>,
     /// `Vital.tbl` `localizedTextIdDisplayText` by `ID`, as text, for `Unit.GetVitalTable`.
     vital_names: BTreeMap<u32, String>,
     /// The names each class gives its resource vitals, by class and vital ([`crate::unit_lib`]).
@@ -1075,6 +1077,7 @@ impl Units {
             knockdown_lockout: Cell::new(None),
             spell_screen_effects: Default::default(),
             cast_results: HashMap::new(),
+            resource_alerts: HashMap::new(),
             vital_names: BTreeMap::new(),
             class_vital_names: HashMap::new(),
             ui_texts: HashMap::new(),
@@ -1278,6 +1281,12 @@ impl Units {
     /// The vital names by `Vital.tbl` id.
     pub fn vital_names(&self) -> &BTreeMap<u32, String> {
         &self.vital_names
+    }
+
+    /// The same store with each class's resource alert texts (`Class.tbl`).
+    pub fn with_resource_alerts(mut self, rows: HashMap<u32, [String; 8]>) -> Units {
+        self.resource_alerts = rows;
+        self
     }
 
     /// The same store with these `Spell4CastResult.tbl` rows.

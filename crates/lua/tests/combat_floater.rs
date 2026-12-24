@@ -145,6 +145,22 @@ fn hiding_a_unit_takes_back_what_was_asked_before() {
 }
 
 #[test]
+fn hiding_what_show_returned_takes_that_floater_alone() {
+    let (rt, floaters) = runtime();
+    rt.eval(
+        "t",
+        "require 'CombatFloater' local c = CombatFloater \
+         local first = c.ShowTextFloater(u, 'first', {}) c.ShowTextFloater(u, 'second', {}) c.HideTextFloater(first)",
+    )
+    .unwrap();
+    let text = floaters.drain_text();
+    assert_eq!(text.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["second"]);
+    // The one hidden is named for a host that already shows it; no unit's floaters go.
+    assert_eq!(floaters.drain_hidden().len(), 1);
+    assert!(floaters.drain_hides().is_empty());
+}
+
+#[test]
 fn particles_and_hides() {
     let (rt, floaters) = runtime();
     rt.eval(
