@@ -294,7 +294,7 @@ impl WorldCamera {
             if self.blocked_left == 0.0 {
                 self.blocked_left = BLOCKED_TIME;
             }
-            if let Some(t) = sweep_sphere(at.world, at.radius, focus, focus + back * max * nearer) {
+            if let Some(t) = reach(at.world, at.radius, focus, focus + back * max * nearer) {
                 if t * max < self.distance {
                     (self.distance, self.clear) = (t * max, t * max);
                     self.shortened = true;
@@ -360,6 +360,23 @@ fn ground_clearance(distance: f32, radius: f32) -> f32 {
         _ => return GROUND_CLEARANCE,
     };
     share * (GROUND_CLEARANCE - radius) * 0.5 + radius
+}
+
+/// How far (0..1) the camera's shape gets from `from` to `to`. A sweep passes what its shape touches at the start, and
+/// the shape at the focus is wider than a figure's gap to a wall it stands by, so that wall would never stop it: a
+/// thin sweep along the same line finds it, and the shape is held its own size short of that.
+///
+/// **PROVISIONAL**: ours. The client sweeps a box (`FUN_1405d0300`); what it does with one that starts in a wall
+/// was not read.
+fn reach<W: TriangleSource>(world: &W, radius: f32, from: Vec3, to: Vec3) -> Option<f32> {
+    const THIN: f32 = 0.02;
+    let length = from.distance(to).max(1e-6);
+    let wide = sweep_sphere(world, radius, from, to);
+    let thin = sweep_sphere(world, THIN, from, to).map(|t| ((t * length - radius).max(0.0)) / length);
+    match (wide, thin) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Whether the world hides the figure's feet, middle and top from `eye`.
@@ -489,6 +506,12 @@ mod tests {
         let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
         follow(&mut cam, 2.0, &wall(4.0, 40.0));
         assert!((cam.pose().eye - focus()).z < 3.75);
+
+        // A wall the figure stands right in front of, nearer than the camera's shape is wide: the shape touches it
+        // from the start, and the eye must still stay on the figure's side.
+        let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
+        follow(&mut cam, 2.0, &wall(0.2, 40.0));
+        assert!(cam.pose().eye.z < 0.2, "{}", cam.pose().eye.z);
 
         let ground = |_: f32, _: f32| Some(0.0);
         let world = Tris(Vec::new());
