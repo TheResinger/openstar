@@ -72,7 +72,8 @@ const UNSEEN: u32 = 0x20;
 /// The drawn triangles of a model's submeshes that the camera is kept out of ([`Submesh::blocks_view`]), in a grid
 /// over their bounds.
 ///
-/// **PROVISIONAL**: as the model is bound, not as it is posed; the client takes them as drawn (`FUN_1402fd530`).
+/// **PROVISIONAL**: skinned as the model's sequence starts, not as it plays; the client takes them as drawn
+/// (`FUN_1402fd530`).
 struct Drawn {
     positions: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
@@ -86,6 +87,17 @@ struct Drawn {
 
 impl Drawn {
     fn of(model: &Model) -> Option<Drawn> {
+        // Many props are shaped by their bones: a buttress is a stub until its bones stretch it.
+        let skin = crate::scene::prop_rest_skin(model);
+        let placed = |v: &openstar_vfs::m3::Vertex| {
+            let p = Vec3::from_array(v.position);
+            let Some(skin) = &skin else { return p };
+            let mut sum = Vec3::ZERO;
+            for (bone, weight) in v.bone_indices.iter().zip(v.bone_weights).filter(|(_, w)| *w > 0.0) {
+                sum += skin.get(*bone as usize).map_or(p, |m| m.transform_point3(p)) * weight;
+            }
+            sum
+        };
         let mut remap = vec![u32::MAX; model.vertices.len()];
         let (mut positions, mut triangles) = (Vec::new(), Vec::new());
         for s in model.submeshes.iter().filter(|s| s.blocks_view()) {
@@ -97,7 +109,7 @@ impl Drawn {
                     let Some(slot) = remap.get_mut(v) else { return None };
                     if *slot == u32::MAX {
                         *slot = positions.len() as u32;
-                        positions.push(model.vertices[v].position);
+                        positions.push(placed(&model.vertices[v]).to_array());
                     }
                     *corner = *slot;
                 }

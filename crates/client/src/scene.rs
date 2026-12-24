@@ -1349,6 +1349,12 @@ struct PlacedProp {
     backdrops: Vec<Backdrop>,
 }
 
+/// The skinning matrices a prop's model is drawn with as its sequence starts ([`PropAnimator`]); `None` for a model
+/// that is drawn as its vertices are stored.
+pub(crate) fn prop_rest_skin(model: &Model) -> Option<Vec<Mat4>> {
+    PropAnimator::new(model).map(|a| a.pose(0.0))
+}
+
 /// Loops a skinned prop's sequence: `prop_pose(t) · inverse_bind` per bone.
 struct PropAnimator {
     bones: Arc<Vec<Bone>>,

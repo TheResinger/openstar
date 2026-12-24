@@ -310,7 +310,7 @@ What is ours, not the client's (**PROVISIONAL**):
   Extravaganza's wall stops at it. A prop's collision trees are all taken, whichever keyed parts it shows.
   The camera is kept out of other triangles than a mover (`spec/rules/camera.md` §7): the drawn ones of the props'
   submeshes marked for it and a structure's with bit `0x04` (`collision::ViewTriangles`), of props without flag
-  `0x20`. **PROVISIONAL**: a model's are taken as it is bound, not as it is posed, and units are not taken.
+  `0x20`. **PROVISIONAL**: a model's are skinned as its sequence starts, not as it plays, and units are not taken.
   Not done: portals (every sector and prop in view is drawn), the
   structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
   materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
