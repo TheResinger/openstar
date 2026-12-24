@@ -295,10 +295,20 @@ What is ours, not the client's (**PROVISIONAL**):
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
-- Only `.m3` props are drawn. The `.i3` and `.dgn` placements, under 1 % of the records, are the
-  buildings (`Art\Structure\...`, e.g. Illium's Protostar Housing Extravaganza and its Government building), so
-  those are missing from the world. `openstar-vfs` reads the `.i3` files (`i3.rs`, `spec/rules/structure-i3.md`), but
-  nothing draws them yet; `.dgn` files are not read.
+- The `.i3` and `.dgn` placements, under 1 % of the records, are the buildings (`Art\Structure\...`, e.g. Illium's
+  Protostar Housing Extravaganza and its Government building). `structure.rs` reads one on the loading threads as the
+  models it is made of: each sector of the structure in the look the record names, the structure's own props, and
+  those of the one dressing shown (`spec/rules/structure-i3.md`, `structure-dgn.md`). A sector becomes a model, its
+  ranges the submeshes, and goes through the props' path (`LayeredMaterials::Structure`); it is culled by its bounds,
+  back faces too. A building is read once for all placements that show the same, a sector once for each look.
+  Checked offline (2026-12-24): the Housing Extravaganza (world 22) and
+  `STR_Building_SanctuaryCommonB_Construction_000.i3` (world 51, 4084.6, -1056.3, -4025.6) stand on the shadows the map
+  has baked for them.
+  Not done: collision with structures and with their props, portals (every sector and prop in view is drawn), the
+  structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
+  materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
+  is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
+  our depth format's units.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
   puts them into the world's as it reads a tile (`area::place_members`), up the whole chain where a group is in a

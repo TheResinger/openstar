@@ -23,7 +23,7 @@ pub use particle::{Curve, Effect, Emitter, ForceField, Ribbon, ShapeParams, Trac
 
 /// A decoded M3 model: one shared vertex/index buffer carved into submeshes,
 /// each pointing at a material, each material pointing at textures by path.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Model {
     /// Interleaved, fully decoded vertices (position / normal / uv).
     pub vertices: Vec<Vertex>,

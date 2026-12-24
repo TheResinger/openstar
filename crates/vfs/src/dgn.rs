@@ -147,6 +147,11 @@ impl DressedProp {
         self.flags & 0x20 != 0
     }
 
+    /// Whether it is drawn into the sun's shadow map, as [`Prop::casts_shadow`] says of a map's prop.
+    pub fn casts_shadow(&self) -> bool {
+        self.flags & 0x80 == 0
+    }
+
     /// Whether nothing collides with it (`FUN_140376790`).
     pub fn is_passable(&self) -> bool {
         self.flags & 0x40 != 0

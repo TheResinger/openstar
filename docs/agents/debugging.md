@@ -128,6 +128,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_NO_WATER=1` leaves out the water. Find some with
   `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box; an offline player sinks, so stand in the
   shallows (`OPENSTAR_WORLD="51 2400 -920 -2800"`) or capture early. The log target `openstar::weather` at debug names the models that play.
+- `RUST_LOG=info,openstar::scene=debug,openstar::world=debug` also names each building a tile places, with where it stands,
+  and how many parts it was read as (`structure.rs`).
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).

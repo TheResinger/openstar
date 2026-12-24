@@ -1492,12 +1492,13 @@ impl WorldSession {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
-                    "world {} loaded in {:.1?}: {} tiles, {} props ({} colliding), {} models{}",
+                    "world {} loaded in {:.1?}: {} tiles, {} props ({} colliding), {} buildings, {} models{}",
                     self.def.id,
                     self.loading_since.elapsed(),
                     stats.tiles,
                     stats.props,
                     self.collision.colliding_props(),
+                    stats.buildings,
                     stats.models,
                     if props { String::new() } else { format!(" ({tiles} tiles still queued; gave up waiting for props)") },
                 );
@@ -1608,6 +1609,11 @@ impl WorldSession {
                         if let Some(scene) = gfx.scene_mut() {
                             scene.world_add_far(&tile);
                         }
+                    }
+                }
+                Loaded::Building(building) => {
+                    if let Some(scene) = gfx.scene_mut() {
+                        scene.world_add_building(building);
                     }
                 }
                 Loaded::Model(m) => {
