@@ -1703,6 +1703,11 @@ fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
     }
 }
 
+/// A colour track of a model at `time_ms` of its timeline ([`colour_at`]).
+pub fn colour_track(track: &[(u32, [u8; 4])], time_ms: f32) -> glam::Vec4 {
+    colour_at(track, At { main: time_ms.max(0.0) as u32, layers: &[] })
+}
+
 /// Packed `u32` colour bytes B, G, R, A as R, G, B, A over 255.
 fn bgra([b, g, r, a]: [u8; 4]) -> glam::Vec4 {
     glam::Vec4::new(r.into(), g.into(), b.into(), a.into()) / 255.0

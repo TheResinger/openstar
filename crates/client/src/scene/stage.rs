@@ -8,11 +8,11 @@
 //! **PROVISIONAL**:
 //! - The followers are placed in the order they hang, where the client goes by the scripts' numbers and leaves one a
 //!   frame behind a leader with a higher number.
-//! - The light models (`CC_LIT_*`) play and stand where they are put, but light nothing: the models' lights are not read.
+//! - A light model (`CC_LIT_*`) goes over to its next sequence at once, where the client blends the two as it does the
+//!   bones. `spec/rules/model-lights.md`.
 //! - An actor under the mouse is found by the triangles drawn of it, but for what it holds; how closely the client's
 //!   ray fits a model (`FUN_14004c4f0`, the map's `+0x1a8`) was not read.
 //! - Only slot 0 is shown; no stock script plays another.
-//! - The figures and creatures have the renderer's stand-in light.
 //! - A model's camera gives no clip planes: the scripts' stay (the client takes the model's own, `FUN_1402fc550`).
 
 use std::collections::HashSet;
@@ -22,6 +22,7 @@ use openstar_lua::stage::{Actor, ActorId, Body, Play, Stage, View as StageCamera
 
 use super::*;
 use crate::costume::Appearance;
+use crate::lights::{ModelLights, MAX_LIGHTS};
 use crate::loader::{CostumeLoader, Lookup};
 use crate::outline::OutlineDraw;
 use crate::particles::{EffectSubmesh, FxModel, FxSims, MeshPose, MeshStates};
@@ -46,6 +47,9 @@ pub(super) struct StageSky {
 struct ActorModel {
     /// A file actor's rig.
     rig: Option<Rc<Rig>>,
+    /// The lights it carries, and those that shine this frame.
+    lights: Option<ModelLights>,
+    lit: Vec<LightBlock>,
     /// What is drawn of it, and for a figure what it wears.
     drawn: Option<Character>,
     look: Option<Appearance>,
@@ -103,6 +107,8 @@ impl ActorModel {
     fn new() -> ActorModel {
         ActorModel {
             rig: None,
+            lights: None,
+            lit: Vec::new(),
             drawn: None,
             look: None,
             states: None,
@@ -139,6 +145,14 @@ impl ActorModel {
             let blend = if first || clip.speed == 0.0 { 0.0 } else { f32::from(a.blend_ms) / clip.speed.abs().max(1.0) };
             anim.begin(clip, blend, now_ms);
         }
+    }
+
+    /// Light its lights, once it stands where it is this frame.
+    fn shine(&mut self, now_ms: f32) {
+        self.lit.clear();
+        let (Some(rig), Some(lights)) = (&self.rig, &self.lights) else { return };
+        let time = self.clip.map_or(0.0, |c| c.track_time(now_ms));
+        self.lit = lights.at(time, self.world, &rig.pose(time));
     }
 
     /// Pose the rig of a file's actor: its points.
@@ -530,6 +544,7 @@ impl Scene {
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
         for m in self.stage.actors.values_mut() {
             let scale = m.world.x_axis.truncate().length();
+            m.shine(now_ms);
             m.seen = m.drawn.is_some() && frustum.intersects_sphere(m.world.w_axis.truncate(), REACH * scale);
             if m.seen || m.skin.is_none() {
                 m.pose_drawn(now_ms, camera.eye, up);
@@ -608,6 +623,7 @@ impl Scene {
         if m.rig.is_none() {
             m.rig = models.file(path);
             m.sequences = m.rig.as_ref().map(|r| models.sequences(&r.model));
+            m.lights = m.rig.as_ref().and_then(|r| ModelLights::of(&r.model));
         }
         let Some(file) = models.drawn_file(path) else { return };
         m.complete = true;
@@ -631,11 +647,8 @@ impl Scene {
             return;
         }
         m.states = MeshStates::of(&file.model);
-        // A creature is lit as the figures are: the room's sky lights nothing.
-        let creature = path.to_ascii_lowercase().starts_with("art\\creature\\");
-        let layered = if creature { LayeredMaterials::None } else { LayeredMaterials::All };
         let built = create_descriptor_pool(&self.device, world_view::sets_needed(&file.model) + 1).and_then(|pool| {
-            self.build_creature(&file.model, &file.textures, &[], layered, models.fs(), pool)
+            self.build_creature(&file.model, &file.textures, &[], LayeredMaterials::All, models.fs(), pool)
                 .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
         });
         match built {
@@ -669,8 +682,9 @@ impl Scene {
         };
         *uploaded = true;
         let start = Instant::now();
-        let built = create_descriptor_pool(&self.device, 64).and_then(|pool| {
-            self.build_character(costume, Some(&**models.fs() as &dyn TextureSource), pool, None)
+        let sets: u32 = costume.pieces.iter().map(|p| &p.model).chain([&costume.body]).map(world_view::sets_needed).sum();
+        let built = create_descriptor_pool(&self.device, sets + 2).and_then(|pool| {
+            self.build_character(costume, Some(&**models.fs() as &dyn TextureSource), pool, None, LayeredMaterials::All)
                 .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
         });
         match built {
@@ -803,6 +817,8 @@ impl Scene {
             let capacity = lighting.capacity;
             let submeshes: Vec<ItemDraw> =
                 stated.into_iter().map(|(item, states)| item_draw(item, states, &[], &mut worlds, capacity)).collect();
+            lighting.lights.clear();
+            lighting.lights.extend(v.actors.values().flat_map(|m| &m.lit).take(MAX_LIGHTS));
             let offset = lighting.write(sky.map_or(&DARK, |s| &s.light), None, &worlds, &[], &[], self.slot);
             ((lighting.set, offset), submeshes)
         };
@@ -832,6 +848,7 @@ impl Scene {
         }
         (self.stage.camera, self.stage.hovered, self.outline) = (None, None, None);
         self.particle_draws.clear();
+        self.lighting.lock().unwrap().lights.clear();
     }
 
     /// Free the stage's models and skies. The GPU must be idle.

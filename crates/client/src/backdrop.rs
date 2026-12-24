@@ -252,7 +252,7 @@ pub fn prop_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
     world
 }
 
-fn sample_scalar(track: &[(u32, f32)], t_ms: f32) -> Option<f32> {
+pub(crate) fn sample_scalar(track: &[(u32, f32)], t_ms: f32) -> Option<f32> {
     let (i, f) = segment(track, t_ms)?;
     let a = track[i].1;
     let b = track.get(i + 1).map_or(a, |k| k.1);

@@ -253,7 +253,7 @@ impl Scene {
         };
         let pool = create_descriptor_pool(&self.device, pool_size)?;
         let built = match model {
-            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None).map(|c| (c, &costume.body)),
+            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None).map(|c| (c, &costume.body)),
             PreviewModel::Creature { model, textures, pieces } => {
                 self.build_creature(model, textures, pieces, LayeredMaterials::All, fs, pool).map(|c| (c, &**model))
             }
@@ -325,7 +325,9 @@ impl Scene {
             };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &skin);
-            let mesh = self.build_character_mesh(&piece.model, Some(&init), None, Some(fs as &dyn TextureSource), pool)?;
+            let mesh = self.build_character_mesh(
+                &piece.model, Some(&init), None, LayeredMaterials::None, Some(fs as &dyn TextureSource), pool,
+            )?;
             attachments.push(Attachment { mesh, slot: piece.slot, driver: vec![None; bones], hold: Some(hold) });
         }
         Ok(Character {
@@ -333,8 +335,7 @@ impl Scene {
             animator,
             body_bones: model.bones.clone(),
             attachments,
-            skin_atlas: None,
-            armor_atlas: None,
+            atlases: Vec::new(),
             descriptor_pool: pool,
         })
     }

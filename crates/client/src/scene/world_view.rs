@@ -1211,7 +1211,7 @@ impl Scene {
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator)) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::None) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1357,7 +1357,7 @@ impl Scene {
             let Some(anchor) = hold.at([false; 2]) else { continue };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &body_skin0);
-            match self.build_character_mesh(&piece.model, Some(&init), None, Some(fs), pool) {
+            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::None, Some(fs), pool) {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);

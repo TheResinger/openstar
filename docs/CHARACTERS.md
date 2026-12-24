@@ -253,9 +253,10 @@ bind pose (sequence 150 is not played).
 
 ## Still open / deferred
 
-- **Normal atlas is built but not sampled.** `SkinAtlas.normal` (slot 2) is
-  composited, but the scene shader is a single-texture Lambert lit from vertex
-  normals; wire a second binding when it gains normal mapping.
+- **The normal atlases are read on the PreGame stage only.** Its figures are drawn through their materials' layers
+  (`scene.rs` `CharacterAtlas`), with their normal maps, gloss, glow and lighting ids, and lit by the light rigs
+  (`spec/rules/model-lights.md`). The world's figures and the costume windows' still take the legacy path: the colour
+  atlas alone, lit from vertex normals by a stand-in light.
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
 
