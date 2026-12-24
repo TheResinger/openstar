@@ -38,14 +38,13 @@ Two sources, used at different times:
    `ItemDisplay`. (NB the `OPENSTAR_FAKE_CHARACTERS` roster has an EMPTY
    appearance list, so this can only be exercised against the real server.)
 
-2. **At the creation screen (later, slice 2):** `CharacterCustomization.tbl`
-   maps `(raceId, gender, itemSlotId, labelId00/01, value00/01)` →
-   `itemDisplayId`. i.e. it turns the slider/選択 choices (label = "Face",
-   value = 3, …) into the `itemDisplayId` that then feeds source #1. Supporting
-   tables: `CharacterCustomizationLabel` (27 labels, localizedTextId),
-   `CharacterCustomizationSelection` (label → allowed value + unlock cost),
-   `CustomizationParameter`(+`Map`) (bone-slider parameters: scl/rot/pos per
-   `body` bone). Not needed to just DISPLAY an existing character.
+2. **At the creation screen:** `CharacterCustomization.tbl` turns the chosen
+   `(label, value)` pairs into the display of each slot, which then feeds the
+   same assembly. `openstar_rules::customization` has these rules, the face's
+   bone sliders and the slider codes (`spec/rules/character-customization.md`);
+   `costume::customized::appearance` makes of such a figure what
+   `costume::assemble_appearance` builds. Not needed to just DISPLAY an existing
+   character.
 
 ## The body slots (`ItemSlot.tbl`, EnumName)
 
@@ -61,6 +60,8 @@ Customization-relevant slots (the `Body*` block):
 | 29 | BodyTatoo | tattoo/warpaint overlay                 |
 | 30 | BodyTail  | tail (tailed races)                     |
 | 31 | BodyHand  | hands                                   |
+| 39 | BodyFacialHair | facial hair, jewelry               |
+| 70 | BodyType  | no piece: a pose the body holds (below) |
 
 (1–23 are armor/weapon/held slots; gear uses the same `ItemDisplay` resolution.)
 
@@ -191,10 +192,19 @@ The fields that matter for body pieces:
 - **Model path token** (`Face_01.M3` → `Face_01_Human_M.m3`) handled by
   `rewrite_skinned_path` (reads race/sex from the path's own folders).
 - **Default appearance.** When the summary's `appearance` list is empty (offline
-  dev roster), defaults come from the first `CharacterCustomization` row per
-  (race, gender, body slot) — so the fake roster shows a face/ears/hair too.
+  dev roster), the character looks as a new one of its race, sex and faction does
+  before anything is chosen (the smallest value of every label).
+- **The face's bones.** A character's `bones` (and the sliders of one being made)
+  move eleven bones of the BodyFace model, within the limits that model carries.
+  `customized::FaceBones::shape` moves the face's vertices once, when the costume
+  is assembled (`spec/rules/character-customization.md` §4). No other piece moves.
+- **The body type.** The display in slot 70 names a `ModelPose.tbl` pose and its
+  weight (`modelPoseId`, `modelPoseBlend`), which the body holds over all its
+  animations (`Costume::body_pose`, `scene/poses.rs`).
 - Dev tools (no window): `--dump-costume <race> <sex>` prints the assembled costume
   (body, skin-atlas size, pieces) from `CharacterCustomization` defaults;
+  `--dump-customization <race> <sex>` lists what can be chosen, and
+  `OPENSTAR_FAKE_LOOK` dresses the fake characters in a look (`docs/agents/debugging.md`);
   `--dump-atlas <race> <sex> <out_dir>` writes the composited colour + normal atlas
   as raw RGBA8 (`<w>x<h>.rgba`) for off-line inspection; `--dump-account <email>
   <password>` logs in against the live server and dumps each real character's costume
@@ -352,6 +362,11 @@ legitimately differ from the reference shots. Only compare structure and texturi
   colour arrives via the server `dye_data`. Live check (`--dump-account`): the real
   Mordesh Woman's hair is display 5996 `Hair_Purple_07` → ramp row 28, the same
   purple that matches her reference shot.
+
+### Draken — Male
+
+- [ ] Horns 5 (`CHR_Draken_M_Horns_05`, display 1777) are black over their lower half. Seen with
+  `OPENSTAR_FAKE_CHARACTERS=5:0 OPENSTAR_FAKE_LOOK=preset:1`; not looked into.
 
 ### Aurin — Female
 

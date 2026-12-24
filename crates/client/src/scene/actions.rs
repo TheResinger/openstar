@@ -623,6 +623,7 @@ mod tests {
             queued: None,
             legs_class: None,
             poses: Default::default(),
+            body_type: None,
             pose_layers: Default::default(),
             shuffles: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],

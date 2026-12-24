@@ -340,7 +340,8 @@ unless marked.
   by weight (each on the side of the sum so far), normalised, slerped from the identity by the weights' total and
   applied in the bone's own frame, `local · pose`.
 
-**In Openstar** `scene/poses.rs` plays the channels of the body's turn, 1 and 10 (`locomotion.md` §5.2). The others are
+**In Openstar** `scene/poses.rs` plays the channels of the body's turn, 1 and 10 (`locomotion.md` §5.2), and holds the body
+type's pose, channel 0 (`character-customization.md` §1.3). The others are
 not built: 2 to 4 the aim, 5 the lean, 6 the pitch, 8 and 9 the claws. Class 0 alone is supported.
 
 ## 5. Effect models on a unit (type 5)

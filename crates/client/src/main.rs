@@ -17,6 +17,7 @@ mod clutter;
 mod collision;
 mod config;
 mod costume;
+mod customize_dump;
 mod dye;
 mod entities;
 mod env_map;
@@ -257,6 +258,14 @@ struct App {
 impl App {
     fn new(cfg: ServerConfig, fs: FileSystem) -> Self {
         let mut login = LoginState::new();
+        // Dev hook: `OPENSTAR_FAKE_LOOK` customizes the fake characters (docs/agents/debugging.md).
+        if let (Ok(look), Ok(_)) = (std::env::var("OPENSTAR_FAKE_LOOK"), std::env::var("OPENSTAR_FAKE_CHARACTERS")) {
+            for ch in &mut login.characters {
+                if let Err(e) = customize_dump::dress_fake(&fs, ch, &look) {
+                    log::warn!("OPENSTAR_FAKE_LOOK on race {} sex {}: {e}", ch.race, ch.sex);
+                }
+            }
+        }
         let vfs = Some(Arc::new(fs));
         // First: the game tables take a few seconds, read while the PreGame screens start and the player logs in.
         let tables_load = ingame_ui::GameTablesLoad::new(vfs.clone());
@@ -1173,6 +1182,11 @@ fn main() -> anyhow::Result<()> {
         let sex: u8 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(0);
         return dump_costume(&data_cfg, race, sex);
     }
+    // Dev tool: `--dump-customization [<race> <sex> [<faction>] [<look>]]` prints
+    // what the create screen offers a race and sex, and what a look sends.
+    if let Some(i) = args.iter().position(|a| a == "--dump-customization") {
+        return customize_dump::dump(&FileSystem::mount(data_cfg.resolve_data_dir())?, &args[i + 1..]);
+    }
     // Dev tool: `--dump-atlas <race> <sex> <out_dir>` assembles the costume and
     // writes the composited skin atlas (colour + normal) as raw RGBA8 files, for
     // off-line inspection of what the character is actually textured with.
@@ -1390,6 +1404,7 @@ fn dump_account(
         println!("  appearance slots: {vis:?}");
         let gear: Vec<_> = ch.gear.iter().map(|v| (v.slot, v.display_id, v.colour_set_id, v.dye_data)).collect();
         println!("  gear (slot, display, colour set, dye): {gear:?}");
+        customize_dump::check_roster(&fs, ch);
         print_costume(&fs, ch);
     }
     Ok(())

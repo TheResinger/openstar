@@ -1970,6 +1970,7 @@ dependencies = [
 name = "openstar-rules"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "openstar-tables",
  "thiserror 1.0.69",
 ]

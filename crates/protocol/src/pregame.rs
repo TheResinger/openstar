@@ -74,8 +74,7 @@ pub struct CharacterSummary {
     pub requires_rename: bool,
     /// Customization `(label, value)` pairs.
     pub customization: Vec<(u32, u32)>,
-    /// Body bone-scale sliders. The spec leaves the element type open
-    /// (`f32` or `u32`); read as `f32` here, as the costume code uses them.
+    /// How the face's bones differ from its model's (`spec/rules/character-customization.md` §4.4).
     pub bones: Vec<f32>,
     /// `fLastLoggedOutDays`.
     pub last_logged_out_days: f32,

@@ -59,6 +59,8 @@ pub struct Model {
     /// (`AttachToActor` / `FollowActor` in the PreGame Lua). Look up by id with
     /// [`Model::attachment`].
     pub attachments: Vec<Attachment>,
+    /// How far the create screen's sliders may change a face's bones (header slot `0x598`, see [`BoneLimits`]).
+    pub bone_limits: Vec<BoneLimits>,
     /// Geoset look-up table (header slot `0x200`, one `u32` per geoset id): low 16
     /// bits = the geoset's **key** (0 = never drawn unless a key selects it… see
     /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
@@ -398,6 +400,20 @@ pub struct Attachment {
     pub id: u16,
     /// Index into [`Model::bones`].
     pub bone: usize,
+}
+
+/// The most and the least a bone of a face can be changed by its sliders (`spec/rules/character-customization.md` §3).
+///
+/// Records are 76 bytes: the bone (`u32@0`), then the lower and upper position, rotation (radians) and scale, three
+/// floats each. The slot at `0x5A8` holds a `u16` bone → record lookup, which agrees with the records' own bones on
+/// all 122 player faces, and those bones are the 11 with key bone ids 79 to 89 on each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoneLimits {
+    /// Index into [`Model::bones`].
+    pub bone: usize,
+    pub position: [[f32; 3]; 2],
+    pub rotation: [[f32; 3]; 2],
+    pub scale: [[f32; 3]; 2],
 }
 
 /// A single decoded vertex.
@@ -791,6 +807,9 @@ const SLOT_GEOSET_LUT: usize = 0x200;
 /// searches the records.
 const SLOT_ATTACHMENTS: usize = 0x260;
 const ATTACHMENT_RECORD_SIZE: usize = 4;
+/// Limits of the customizable bones (see [`BoneLimits`]).
+const SLOT_BONE_LIMITS: usize = 0x598;
+const BONE_LIMITS_RECORD_SIZE: usize = 0x4C;
 /// Cameras (56-byte records; see [`Camera`]). An earlier reading took these
 /// for physics presets; the id lookup at `0x338` and the PreGame scripts'
 /// camera ids show they are cameras. As with attachments, the lookup is not read.
@@ -944,6 +963,7 @@ impl Model {
             collision_max[c] = f32_at(bytes, collision::HEADER_COLLISION_MAX + c * 4)?;
         }
 
+        let bone_count = bones.len();
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
             (Vec::new(), Vec::new(), Vec::new())
@@ -968,6 +988,11 @@ impl Model {
             })),
             cameras,
             attachments,
+            // Not needed to draw the model: without them the sliders do nothing.
+            bone_limits: read_bone_limits(bytes, bone_count).unwrap_or_else(|e| {
+                log::warn!("m3: bone limits unreadable: {e}");
+                Vec::new()
+            }),
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
             events: read_events(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: animation events: {e}");
@@ -1331,6 +1356,29 @@ fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> 
         attachments.push(Attachment { id, bone });
     }
     Ok(attachments)
+}
+
+/// Read the limits of the customizable bones (`SLOT_BONE_LIMITS`).
+fn read_bone_limits(bytes: &[u8], bone_count: usize) -> Result<Vec<BoneLimits>> {
+    if u32_at(bytes, SLOT_BONE_LIMITS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(bytes, SLOT_BONE_LIMITS, HEADER_SIZE, BONE_LIMITS_RECORD_SIZE)?;
+    let mut limits = Vec::with_capacity(count);
+    for r in (0..count).map(|i| data + i * BONE_LIMITS_RECORD_SIZE) {
+        let bone = u32_at(bytes, r)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: limits of bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        let mut v = [[[0.0f32; 3]; 2]; 3];
+        for (i, f) in v.iter_mut().flatten().flatten().enumerate() {
+            *f = f32_at(bytes, r + 4 + i * 4)?;
+        }
+        let [position, rotation, scale] = v;
+        limits.push(BoneLimits { bone, position, rotation, scale });
+    }
+    Ok(limits)
 }
 
 /// Read the skeleton bones with their translation + rotation tracks (slot
@@ -2431,6 +2479,28 @@ mod tests {
         assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [2, 3]);
         assert_eq!(model.submesh_skins(&submesh(None)).collect::<Vec<_>>(), [0, 1]);
         assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 0);
+    }
+
+    #[test]
+    fn parses_the_limits_of_a_faces_bones() {
+        // The chin of Face_01_Human_M.m3 (bone 31 there), and one of a bone that is not.
+        let (mut buf, at) = model_with_bones(3, 512);
+        write_u32(&mut buf, SLOT_BONE_LIMITS, 2);
+        write_i64(&mut buf, SLOT_BONE_LIMITS + 8, (at - HEADER_SIZE) as i64);
+        write_u32(&mut buf, at, 2);
+        write_f32(&mut buf, at + 0x04, -0.5);
+        write_f32(&mut buf, at + 0x18, 0.5);
+        write_f32(&mut buf, at + 0x1C, 0.2618);
+        write_f32(&mut buf, at + 0x28, -0.5236);
+        write_f32(&mut buf, at + 0x34, 0.6);
+        write_f32(&mut buf, at + 0x48, 1.375);
+        write_u32(&mut buf, at + BONE_LIMITS_RECORD_SIZE, 3);
+        assert_eq!(Model::parse(&buf).unwrap().bone_limits, [BoneLimits {
+            bone: 2,
+            position: [[-0.5, 0.0, 0.0], [0.0, 0.0, 0.5]],
+            rotation: [[0.2618, 0.0, 0.0], [-0.5236, 0.0, 0.0]],
+            scale: [[0.6, 0.0, 0.0], [0.0, 0.0, 1.375]],
+        }]);
     }
 
     #[test]

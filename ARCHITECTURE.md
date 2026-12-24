@@ -1040,6 +1040,10 @@ at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
   attachment id. Lookup and records agreed on all 7 models with attachments.
   Checked against the Lua: `PropMisc01` = 17 → bone 13 on `MainScene`, and the
   alarm-light ids 76/77 resolve.
+- Slot **0x598** = limits of the bones the create screen's sliders move, 76-byte
+  records (bone u32, then the lower and upper position, rotation and scale), and
+  slot **0x5A8** = their lookup, a u16 array indexed by bone
+  (`Model::bone_limits`, `spec/rules/character-customization.md` §4.2).
 - A sample of 600 models (every 50th `.m3` in the archive) parses with no
   warnings: 61 cameras, all with 0.1 at +0x28 and aspect 1.0, 1.333 or 1.778.
 

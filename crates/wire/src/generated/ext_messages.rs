@@ -10439,7 +10439,7 @@ pub struct UnitIdListUpdate {
     /// target unit ID (`+0x00`)
     /// Wire: 32 bits.
     pub unit_id: u32,
-    /// raw block of `count x 4` bytes (`*(+0x08)`, `FUN_140337160`), copied into `unit + 0xd28` (same array initialized from `0x0262` player `bones` and `CharacterEntry.bones`)
+    /// raw block of `count x 4` bytes (`*(+0x08)`, `FUN_140337160`), copied into `unit + 0xd28` (same array initialized from `0x0262` player `bones` and `CharacterEntry.bones`). What each value is: [character-customization.md](../rules/character-customization.md) §4.1, §4.4
     /// Wire: a 32-bit count (`count`), then the elements.
     pub bones: Vec<f32>,
 }

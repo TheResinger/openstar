@@ -93,7 +93,7 @@ Derived 2026-11-13, pilot derivation. Each table is the ordered list of primitiv
 | 20 | custom_count x 32 | u32[custom_count] | `custom_labels` | raw `u32` customization slider/slot IDs (`+0x78`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
 | 21 | custom_count x 32 | u32[custom_count] | `custom_values` | raw `u32` customization values (`+0x80`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
 | 22 | 32 | u32 | `bone_count` | bone customization count (`+0x88`) `[code]` |
-| 23 | bone_count x 32 | u32[bone_count] | `bones` | raw 32-bit bone array (`+0x90`, copied to `entry+0x308` via `FUN_140020590`; float or u32 not determined from the reader) `[code]` |
+| 23 | bone_count x 32 | u32[bone_count] | `bones` | raw 32-bit bone array (`+0x90`, copied to `entry+0x308` via `FUN_140020590`): `f32` changes to the face's bones, applied by costume `+0x138` in `FUN_140027380` ([character-customization.md](../rules/character-customization.md) §4.4) `[code]` |
 | 24 | 32 | f32 | `unknown_98` | last-logged-out elapsed days (`+0x98`, `*(float *)(param_2 + 0x98)` passed to `FUN_1401e82f0` -> `entry+0x328`, read via `FUN_1401e83a0` as Lua `tChar.fLastLoggedOutDays`) `[code]` |
 
 ## Visual16

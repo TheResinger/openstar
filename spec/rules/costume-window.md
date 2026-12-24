@@ -227,7 +227,8 @@ white `[table]`.
 
 `SetOverlay`, `SetToolEquipped`, `SetVisualFromItem`, `SetItemsByCreationId`,
 `SetCostumeToActor`, `SetCostumeToGuildStandard` and `SetGuildStandardPart`, `SetQuality`, `SetFrame`, `SetSpeed`, and
-the bones, looks, slider codes, races and prices of the character customisation. Calling one logs once and does
+the bones, looks, slider codes, races and prices of the character customisation (what the first three do is in
+[character-customization.md](character-customization.md)). Calling one logs once and does
 nothing. Particle effects of the models are not drawn either.
 
 ## 7. Not read

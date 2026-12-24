@@ -28,7 +28,7 @@ Requests creating a new character on the current realm `[code]`. Serialized into
 | 4 | custom_count x 32 | u32[custom_count] | `custom_labels` | raw block of `custom_count * 4` bytes (`+0x18`, `FUN_1403360d0`): `CharacterCustomizationLabel.tbl` ids, ascending: the keys (`node + 0x20`) of the actor's whole customization map (`actor + 0x1298`), so also the labels with a single value that `GetLooks` leaves out `[code]` |
 | 5 | custom_count x 32 | u32[custom_count] | `custom_values` | raw block of `custom_count * 4` bytes (`+0x20`, `FUN_1403360d0`): the value chosen for each label (`node + 0x24`), as `CharacterCustomization.tbl` `value00` / `value01` hold it `[code][table]` |
 | 6 | 32 | u32 | `bone_count` | number of bone-slider values (`+0x28`) `[code]` |
-| 7 | bone_count x 32 | u32[bone_count] | `bones` | raw block of `bone_count * 4` bytes (`+0x30`, `FUN_1403360d0`): IEEE 754 floats the actor's model gives for its bone sliders (`vtable + 0x140` of the model at `actor + 0x10`, over the sliders at `actor + 0x12D0`): the list the server sends back in `CharacterEntry.bones`, not the slider values of `GetBones` `[code]` |
+| 7 | bone_count x 32 | u32[bone_count] | `bones` | raw block of `bone_count * 4` bytes (`+0x30`, `FUN_1403360d0`): 32-bit IEEE 754 floats read from the preview actor's costume `vtable + 0x140`: the changes to the face's bones, not the sliders' values ([character-customization.md](../rules/character-customization.md) §4.4) `[code]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `wstring` = 1 bit long-flag, 7 or 15 bits
 length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are in `_STRUCTS.md`. Offsets in the

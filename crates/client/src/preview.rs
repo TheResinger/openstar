@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_look_is_another_model_when_anything_of_it_changes() {
-        let look = |visuals| Look::Figure(Appearance { race: 1, sex: 0, visuals });
+        let look = |visuals| Look::Figure(Appearance { race: 1, sex: 0, visuals, bones: Default::default() });
         let hat = Visual { slot: 3, display: 7, color_set: 0, dye: 0 };
         let key = key_of(&look(vec![hat]), true);
         assert_eq!(key, key_of(&look(vec![hat]), true));
