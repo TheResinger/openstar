@@ -1901,6 +1901,7 @@ name = "openstar-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "ash",
  "ash-window",
  "egui",

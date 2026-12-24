@@ -1362,6 +1362,11 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
                 _ => None,
             };
             let edit = tree.edit_focused();
+            if edit && keys.control && !keys.alt {
+                if let Some(used) = edit_shortcut(tree, &event.logical_key) {
+                    return used;
+                }
+            }
             let mut used = key.is_some_and(|k| tree.key_down(k));
             // Any other window with the focus gets the key as `WindowKeyDown` (the Keybind addon's bind buttons).
             let code = match event.physical_key {
@@ -1385,6 +1390,28 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
             used
         }
         _ => false,
+    }
+}
+
+/// Ctrl with A, C, X or V in an edit box. **PROVISIONAL**: the usual keys; how the client's edit box takes them was not
+/// read.
+fn edit_shortcut(tree: &mut WindowTree, key: &WKey) -> Option<bool> {
+    let WKey::Character(c) = key else { return None };
+    let clipboard = || arboard::Clipboard::new().map_err(|e| log::warn!(target: "ui", "clipboard: {e}")).ok();
+    match c.to_ascii_lowercase().as_str() {
+        "a" => Some(tree.select_all()),
+        cut @ ("c" | "x") => {
+            if let Some((text, mut to)) = tree.selected_text().zip(clipboard()) {
+                match to.set_text(text) {
+                    Ok(()) if cut == "x" => drop(tree.key_down(Key::Delete)),
+                    Ok(()) => {}
+                    Err(e) => log::warn!(target: "ui", "clipboard: {e}"),
+                }
+            }
+            Some(true)
+        }
+        "v" => Some(clipboard().and_then(|mut c| c.get_text().ok()).is_some_and(|text| tree.text_input(&text))),
+        _ => None,
     }
 }
 

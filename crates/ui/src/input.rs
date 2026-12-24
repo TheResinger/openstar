@@ -769,6 +769,23 @@ impl WindowTree {
         true
     }
 
+    /// Select all of the focused edit box's text; false without one.
+    pub fn select_all(&mut self) -> bool {
+        let Some(w) = self.focus.and_then(|f| self.get_mut(f)) else { return false };
+        let n = w.text.chars().count();
+        let Some(e) = w.edit.as_mut() else { return false };
+        (e.anchor, e.cursor) = (0, n);
+        true
+    }
+
+    /// The focused edit box's selected text, `None` for none or a password's.
+    pub fn selected_text(&self) -> Option<String> {
+        let w = self.get(self.focus?)?;
+        let e = w.edit.as_ref().filter(|e| !e.password)?;
+        let (from, to) = (e.cursor.min(e.anchor), e.cursor.max(e.anchor));
+        (from < to).then(|| w.text.chars().skip(from).take(to - from).collect())
+    }
+
     /// A key press. Returns true if the UI used it.
     pub fn key_down(&mut self, key: Key) -> bool {
         let focus = self.focus.filter(|f| self.contains(*f));
@@ -1197,6 +1214,24 @@ mod tests {
         };
         assert_eq!([over(""), over(r#"SwallowMouseClicks="0""#)], ["B", "B"]);
         assert_eq!([over(r#"SwallowMouseClicks="1""#), over(r#"IgnoreMouse="0""#)], ["Over", "Over"]);
+    }
+
+    #[test]
+    fn an_edit_boxes_text_is_selected_and_replaced() {
+        let doc = FormDoc::parse(r#"<Forms><Form Class="EditBox" Name="E" Text="one two"/></Forms>"#).unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        let id = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        assert!(!tree.select_all());
+        tree.set_focus(Some(id));
+        assert_eq!(tree.selected_text(), None);
+        assert!(tree.select_all());
+        assert_eq!(tree.selected_text().as_deref(), Some("one two"));
+        tree.text_input("three");
+        assert_eq!(tree.get(id).unwrap().text, "three");
+        tree.select_all();
+        tree.get_mut(id).unwrap().edit.as_mut().unwrap().password = true;
+        assert_eq!(tree.selected_text(), None);
     }
 
     #[test]

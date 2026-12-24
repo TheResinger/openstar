@@ -1690,9 +1690,14 @@ impl ApiModule for WindowLib {
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
+        // 0x1400d6390: whether its metatable is `Apollo.Window` itself, not another window class's. The character
+        // creation tells a plain window with a button in it from a button so.
         t.set(
             "is",
-            lua.create_function(|_, v: Value| Ok(wnd_arg(&v).is_some()))?,
+            lua.create_function(|lua, v: Value| {
+                let Some(id) = wnd_arg(&v) else { return Ok(false) };
+                Ok(read(lua, id, |w| w.class == "Window")?.unwrap_or(true))
+            })?,
         )?;
         crate::apollo::set_enum(
             lua,
@@ -4310,7 +4315,7 @@ mod tests {
             assert(w:SetOverlay('') == nil)                -- CostumeWindow
             assert(not pcall(function() w:NoSuchMethod() end))
             local Window = require "Window"
-            assert(Window.is(w) and not Window.is({}))
+            assert(Window.is(w) and not Window.is({}) and not Window.is(w:FindChild('Ok')))
             assert(Window.CodeEnumArrangeOrigin.Middle == 1)
             "#,
         )
