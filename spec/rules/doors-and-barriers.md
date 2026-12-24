@@ -138,8 +138,8 @@ This document specifies how the unmodified WildStar client loads, indexes, rende
      - `rec + 0x10`: `u32 prop_type` (`0` = `.m3` model, `3` = `.dgn` dungeon micro-structure; `vt+0x028`)
      - `rec + 0x14`: `u32 path_byte_offset` (UTF-16LE asset path)
      - `rec + 0x1c`: `f32 scale` (`vt+0x080`)
-     - `rec + 0x20..0x28`: `f32 pos[3]` `(x, y, z)` (`vt+0x090` loads `(x, y, z)`)
-     - `rec + 0x2c..0x38`: `f32 quat[4]` `(qx, qy, qz, qw)` (`vt+0x0a0`)
+     - `rec + 0x20..0x2c`: `f32 quat[4]` `(qx, qy, qz, qw)` (`vt+0x090`)
+     - `rec + 0x30..0x38`: `f32 pos[3]` `(x, y, z)` (`vt+0x0a0`)
      - `rec + 0x5c`: **`u32 area_prop_id`** (`AreaPropDesc::vt[+0xd8] = 0x1402e3b10`: `mov rax, [rcx+0x20]; mov eax, [rax+0x5c]; ret`)
      - `rec + 0x60`: `u32 dgn_dressing_id` (`vt+0x040` / `vt+0x158 = 0x1402e3ba0`; selects `.N.dgn` subfile when `prop_type == 3`)
 2. **`.dgn` Base File & `.N.dgn` Dressing Subfile (`CDgnInstance` vtable `0x140b628d0`, `FUN_1402cd310..1402cd870`, `FUN_140395080`, `FUN_140395240`) `[code][table]`**:
@@ -147,7 +147,7 @@ This document specifies how the unmodified WildStar client loads, indexes, rende
      `{ u64 dressing_id, u64 prop_count, u64 runtime_arr_ptr, u64 extra_count, u64 extra_offset, u64 runtime_extra_ptr }`.
    - Immediately at **`+0x30`** sits `prop_count` child records of **`0x80` (`128`) bytes**, followed at `0x30 + prop_count * 0x80` by the UTF-16LE model-path string pool:
      - `child + 0x00`: **`u32 dgn_child_id`** (`CDgnInstance::vt[+0x170] = FUN_1402cd7b0`)
-     - `child + 0x08`: `u32 path_char_offset` (UTF-16 character index into string pool at `0x30 + prop_count * 0x80`)
+     - `child + 0x08`: `u32` path length with its NUL; `child + 0x10`: `u64` byte offset of the path from `0x30 + prop_count * 0x80` (the whole layout: [structure-dgn.md](structure-dgn.md) §2)
      - `child + 0x30`: `f32 scale`
      - `child + 0x40..0x48`: `f32 local_pos[3]` `(x, y, z)` (`CDgnInstance::vt[+0x158] = FUN_1402cd410`)
      - `child + 0x50..0x5c`: `f32 local_quat[4]` `(qx, qy, qz, qw)`
