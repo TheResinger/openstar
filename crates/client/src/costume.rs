@@ -74,6 +74,27 @@ pub struct Appearance {
     pub visuals: Vec<Visual>,
 }
 
+impl Appearance {
+    /// Of `visuals`, one to a slot: the body's own first, as [`slot::ALL`] has them, then the gear by slot.
+    pub fn dressed(race: u8, sex: u8, visuals: impl IntoIterator<Item = Visual>) -> Appearance {
+        let mut visuals: Vec<Visual> = visuals.into_iter().collect();
+        let place = |v: &Visual| (slot::ALL.iter().position(|&s| s == v.slot).unwrap_or(slot::ALL.len()), v.slot);
+        visuals.sort_by_key(place);
+        Appearance { race, sex, visuals }
+    }
+
+    /// A roster character's: the body visuals it came with and its gear (`CharacterSummary.gear`), which replaces a
+    /// body visual in the same slot as the wire visuals do for world units (`FUN_1404674c0`).
+    pub fn of(ch: &Character) -> Appearance {
+        let body = ch.appearance.iter().filter(|v| slot::ALL.contains(&v.slot) && !ch.gear.iter().any(|g| g.slot == v.slot));
+        let body = body.map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data });
+        let gear = ch.gear.iter().map(|g| Visual {
+            slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data,
+        });
+        Appearance::dressed(ch.race, ch.sex, body.chain(gear))
+    }
+}
+
 /// The armour item slots whose gear hides the race's default underwear
 /// (`ItemSlot.tbl`: 1 `ArmorChest`, 2 `ArmorLegs`).
 pub const ARMOR_CHEST: u16 = 1;
@@ -174,22 +195,9 @@ pub struct Costume {
     pub pieces: Vec<Piece>,
 }
 
-/// Assemble `ch`'s visible costume from the mounted game data, or `None` if the
-/// base body can't be resolved. Missing pieces are logged and skipped — the body
-/// still shows. The body visuals come first, then the character list's gear
-/// (`CharacterSummary.gear`), which replaces a body visual in the same slot as
-/// the wire visuals do for world units (`FUN_1404674c0`).
-pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
-    let mut visuals = body_visuals(fs, ch);
-    for g in &ch.gear {
-        visuals.retain(|v| v.slot != g.slot);
-        visuals.push(Visual { slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data });
-    }
-    assemble_visuals(fs, ch.race, ch.sex, visuals)
-}
-
-/// Assemble a world unit's costume: its race's body with every visual of
-/// `appearance` (body visuals and gear) layered on it.
+/// Assemble a figure's visible costume from the mounted game data: its race's body with every visual of
+/// `appearance` (body visuals and gear) layered on it, or `None` if the base body can't be resolved. Missing pieces
+/// are logged and skipped: the body still shows.
 pub fn assemble_appearance(fs: &FileSystem, appearance: &Appearance) -> Option<Costume> {
     let mut visuals = appearance.visuals.clone();
     // A unit that carries no body visuals of its own shows the race's defaults
@@ -1102,22 +1110,6 @@ fn race_sex_token(qualified: &str) -> Option<String> {
 }
 
 // --- visuals / defaults ------------------------------------------------------
-
-/// The (slot, displayId) pairs to assemble: the character's own appearance body
-/// visuals if present, otherwise a default per slot from `CharacterCustomization`.
-fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<Visual> {
-    let from_appearance: Vec<Visual> = ch
-        .appearance
-        .iter()
-        .filter(|v| slot::ALL.contains(&v.slot))
-        .map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data })
-        .collect();
-    if !from_appearance.is_empty() {
-        return from_appearance;
-    }
-    log::info!("character has no appearance visuals; using CharacterCustomization defaults");
-    default_visuals(fs, ch.race, ch.sex)
-}
 
 /// A default display id per body slot for a race/sex, taken from the first
 /// matching `CharacterCustomization` row. Used for the offline dev roster and as

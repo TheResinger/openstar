@@ -22,10 +22,12 @@ The renderer can be checked without anyone looking at the screen:
   materials can be shaded (`backdrop::is_unshaded_prop`).
 - `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
   match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
-  starts the scene clock (camera loop, animated props) that far in, so
+  starts the scene clock (animated props) and the stage's looping sequences (the login's camera) that far in, so
   captures are reproducible.
-- `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
-  scenes' cameras, the char-select stage layout and the nearby map props.
+- `openstar --dump-backdrop` prints the skies and the map props of the PreGame map's two places. The stage itself is
+  the scripts': `RUST_LOG=info,openstar=debug` logs its models as they come up, and an `OPENSTAR_LUA_SCRIPT` can drive
+  the addons (`Apollo.GetAddon("CharacterSelection"):HelperCreateCharacter()` opens the creation) and read
+  `g_arActors`. Captures wait for every actor's model; a script's timers do not.
 - `openstar --dump-costume <race> <sex>` prints an assembled costume;
   `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
   `--dump-account <email> <password>` logs in to the live server and dumps
@@ -133,8 +135,8 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
   character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
-- `OPENSTAR_MOUSE=<x>,<y>` holds the in-game UI's mouse there (physical pixels), whatever the real one does, to
-  capture a tooltip or a hovered window.
+- `OPENSTAR_MOUSE=<x>,<y>` holds the UI's mouse there (physical pixels), whatever the real one does, to
+  capture a tooltip, a hovered window or an actor of the PreGame stage under the mouse.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the

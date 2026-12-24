@@ -16,15 +16,17 @@
 //! eFactionRestriction`, Character.lua `OnCharacterList`). The selected
 //! character is reported back through the generic `Select_SetModel` event
 //! CharacterSelect.lua fires, whose last argument is the roster index.
-//! The 3D stage stays native (scene.rs): `PreGameLib.uScene` is a stub.
+//! `ApplyCharacterToActor` dresses an actor of the 3D stage ([`openstar_lua::stage`]) as a roster character.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use openstar_lua::mlua::{self, Lua, Table, Value, Variadic};
+use openstar_lua::stage::{self, Dress, Stage};
 use openstar_lua::{stub_object, ApiModule, LuaRuntime, SoundLib};
 use openstar_net::Character;
 
+use crate::costume::Appearance;
 use crate::lua_host::PreGameAction;
 
 /// Character slots reported to the addons. **PROVISIONAL**: the server does
@@ -33,6 +35,7 @@ const CHARACTER_SLOTS: i64 = 12;
 
 struct CharacterScreenLib {
     roster: Vec<Character>,
+    stage: Rc<Stage>,
     actions: Rc<RefCell<Vec<PreGameAction>>>,
 }
 
@@ -96,10 +99,24 @@ impl ApiModule for CharacterScreenLib {
             lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
         )?;
         t.set("GetPlayerPaths", lua.create_function(|lua, ()| lua.create_table())?)?;
-        // The native stage shows the selected character (scene.rs).
-        for name in ["ApplyCharacterToActor", "ApplyCharacterToCostumeWindow"] {
-            t.set(name, lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
-        }
+        // FUN_140027380(nIndex, actor): the character's visual in each of the actor's 72 slots, with its colours, and
+        // the body's bone values. **PROVISIONAL**: the costume it wears over its gear (the record's `+0x2cc`) is not
+        // told apart; the list's gear visuals are shown as they come.
+        let (stage, roster) = (Rc::clone(&self.stage), self.roster.clone());
+        t.set(
+            "ApplyCharacterToActor",
+            lua.create_function(move |_, (index, actor): (usize, Value)| {
+                let Some(ch) = index.checked_sub(1).and_then(|i| roster.get(i)) else { return Ok(()) };
+                if let Some(actor) = stage::actor_arg(&actor) {
+                    let visuals = Appearance::of(ch).visuals.into_iter().map(|v| {
+                        (u32::from(v.slot), Dress { display: v.display, color_set: v.color_set, dye: v.dye })
+                    });
+                    stage.apply_character(actor, visuals, ch.bones.clone());
+                }
+                Ok(())
+            })?,
+        )?;
+        t.set("ApplyCharacterToCostumeWindow", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
         let game_mode = lua.create_table()?;
         game_mode.set("West", 0)?;
         game_mode.set("China", 1)?;
@@ -187,6 +204,7 @@ return L
 pub fn install(
     rt: &mut LuaRuntime,
     roster: Vec<Character>,
+    stage: Rc<Stage>,
     sound: SoundLib,
     actions: Rc<RefCell<Vec<PreGameAction>>>,
 ) -> mlua::Result<()> {
@@ -197,6 +215,7 @@ pub fn install(
     let ids: Vec<u64> = roster.iter().map(|c| c.id).collect();
     let lib = CharacterScreenLib {
         roster,
+        stage,
         actions: Rc::clone(&actions),
     };
     if let Err(e) = rt.register(lib) {

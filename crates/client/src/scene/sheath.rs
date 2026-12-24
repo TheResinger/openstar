@@ -136,6 +136,12 @@ impl Weapon {
         self.sheathed
     }
 
+    /// Put both models at their sheathed or their drawn points at once, whatever the unit does (the costume's vtable
+    /// `+0xa8` with mask 3, as `FUN_14004b2b0` calls it).
+    pub(super) fn put(&mut self, sheathed: bool) {
+        (self.sheathed, self.moves) = ([sheathed; 2], [None; 2]);
+    }
+
     /// What each hand holds, left then right.
     pub(super) fn hands(&self) -> [Option<ActionClip>; 2] {
         [0, 1].map(|side| self.hands[side].filter(|_| !self.sheathed[side]))

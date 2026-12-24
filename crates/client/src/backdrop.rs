@@ -1,24 +1,12 @@
-//! The PreGame backdrops: the login and character-select 3D scenes, described
-//! the way the real client builds them. No GPU here: [`crate::scene`] uploads and
-//! draws what this module lays out.
+//! The place the PreGame screens are set in: World 1559 (`Map\CharacterSelectionLighting`), at 06:00, which the
+//! scripts name (`Login.lua` and `Character.lua`: `SetMap(1559)`, `SetMapTimeOfDay(6*60*60)`), and the rigs of its
+//! actors ([`Rig`]: cameras and attachment points). No GPU here: `scene/stage.rs` draws what the scripts build in it.
 //!
-//! Both screens show the same map, World 1559 (`Map\CharacterSelectionLighting`),
-//! at 06:00, with a 50° camera and a 0.1–512 depth range (`Login.lua` and
-//! `Character.lua`: `SetMap(1559)`, `SetCameraFoVNearFar(50, .1, 512)`,
-//! `SetMapTimeOfDay(6*60*60)`). What differs is where the camera is and which
-//! actors the scripts add:
+//! Two of its places are read as the client starts ([`Backdrop`]): the planet the login's camera rig is put at, and
+//! the room round the origin where the characters stand.
 //!
-//! - **Login** (`Login.lua`): the camera rig `Camera_Login.m3` is placed at
-//!   `tPlanetPosition`, attaches camera 6 and loops sequence 150. The map's own
-//!   props there (the composite planet and a star shell) are the scene.
-//! - **Character select** (`Character.lua`, `CharacterSelect.lua`): the rig
-//!   `CharacterCreation_MainScene.m3` at the origin carries camera 7 and the
-//!   attachment points. The pedestal follows its `PropMisc01`, the turntable rig
-//!   follows the pedestal's, and the character follows the turntable's. Two alarm
-//!   lights hang off points 76 and 77. The surrounding room is a map prop.
-//!
-//! ARCHITECTURE.md ("How the real client builds the PreGame backdrops") has the
-//! evidence for each constant.
+//! ARCHITECTURE.md ("How the real client builds the PreGame backdrops") has the evidence, and
+//! `spec/rules/screen-model-stage.md` what the scripts do there.
 
 use glam::{Mat4, Quat, Vec3};
 use openstar_vfs::m3::{Bone, Model};
@@ -37,38 +25,8 @@ pub const CAMERA_FAR: f32 = 512.0;
 /// The script FOV, used when a rig has no camera track.
 pub const CAMERA_FOV_DEG: f32 = 50.0;
 
-/// `Login.lua`: `AddActorByFile(1, ...)`, positioned at `tPlanetPosition`.
-pub const LOGIN_CAMERA_RIG: &str = r"Art\Cinematics\Zones\Login\Camera_Login.m3";
 /// `Login.lua` `tPlanetPosition`. Map tile `3a37` places the planet props here.
 pub const LOGIN_PLANET_POSITION: Vec3 = Vec3::new(-4369.47, -879.143, -2812.23);
-/// `AttachCamera(6) -- ModelCamera_Cinematic`.
-const LOGIN_CAMERA_ID: u16 = 6;
-/// `Animate(0, 150, 1, true, false, 1, 0)`: sequence 150 at speed 1 from 0.
-const LOGIN_SEQUENCE: u16 = 150;
-
-/// `Character.lua`: the camera and anchor rig, `AddActorByFile(10000, ...)` at
-/// `kvecPositionShowCenter` (the origin) with scale 1 and no rotation.
-pub const MAIN_SCENE_RIG: &str =
-    r"Art\Prop\Character_Creation\MainScene\CharacterCreation_MainScene.m3";
-/// `AttachCamera(7) -- Cinematic_01`.
-const MAIN_SCENE_CAMERA_ID: u16 = 7;
-/// `g_cameraAnimation = 150` before a character is chosen.
-const MAIN_SCENE_DEFAULT_SEQUENCE: u16 = 150;
-/// The turntable rig the character stands on (`AddActorByFile(10001, ...)`).
-pub const ROTATION_RIG: &str =
-    r"Art\Prop\Character_Creation\MainScene\CharacterCreation_MainScene_CharacterRotation.m3";
-/// `characterAttach:Animate(0, APState1Idle, 0, true, false, 0, g_nCharCurrentRot)`:
-/// sequence 1120 at speed 0, where the slider is the turn (0..1 = one revolution).
-const ROTATION_SEQUENCE: u16 = 1120;
-/// `AddActorByFile(10002, ...)`, following `MainScene`'s `PropMisc01`.
-pub const PEDESTAL: &str =
-    r"Art\Prop\Character_Creation\Background\PRP_CharacterCreation_BG_Pedistal_000.m3";
-/// `warningLight1/2`, attached to `MainScene` points 76 and 77.
-pub const ALARM_LIGHT: &str = r"Art\Prop\Constructed\Light\Marauder\PRP_AlarmLight_RMC_Red_000.m3";
-const ALARM_LIGHT_POINTS: [u16; 2] = [76, 77];
-/// `CodeEnumModelAttachment.PropMisc01`.
-const PROP_MISC_01: u16 = 17;
-
 /// WorldSky ids the map's `.area` sky layers assign at each screen's position
 /// (summed CHNK sky weights; see ARCHITECTURE.md). Resolved through
 /// `WorldSky.tbl`: 467 = `Sky\Planets_Character_Login.sky`, 383 =
@@ -76,7 +34,7 @@ const PROP_MISC_01: u16 = 17;
 const LOGIN_SKY_ID: u32 = 467;
 const CHARACTER_SELECT_SKY_ID: u32 = 383;
 
-/// Which PreGame screen the 3D scene shows.
+/// The places of the map the PreGame scripts go to first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backdrop {
     Login,
@@ -86,7 +44,7 @@ pub enum Backdrop {
 impl Backdrop {
     pub const ALL: [Backdrop; 2] = [Backdrop::Login, Backdrop::CharacterSelect];
 
-    /// The WorldSky id shown on this screen.
+    /// The WorldSky id over it.
     pub fn sky_id(self) -> u32 {
         match self {
             Backdrop::Login => LOGIN_SKY_ID,
@@ -101,33 +59,6 @@ impl Backdrop {
             Backdrop::Login => LOGIN_PLANET_POSITION,
             Backdrop::CharacterSelect => Vec3::ZERO,
         }
-    }
-}
-
-/// The `MainScene` camera sequence for a character: `Character.lua`
-/// `c_cameraZoomAnimation[race][gender][faction]`, which `OnConfigureModel`
-/// plays (speed 0, slider 0 = full body, 1 = face). Humans differ by faction
-/// (Exile 167, Dominion 166); every other race uses one sequence per sex.
-pub fn camera_sequence(race: u32, sex: u32, faction: u32) -> u16 {
-    const DOMINION: u32 = 166;
-    let female = sex == 1;
-    match (race, female) {
-        (1, false) if faction == DOMINION => 7738,
-        (1, false) => 7725,
-        (1, true) if faction == DOMINION => 7739,
-        (1, true) => 7726,
-        (4, false) => 7727,
-        (4, true) => 7728,
-        (13, _) => 7729,
-        (5, false) => 7730,
-        (5, true) => 7731,
-        (16, false) => 7732,
-        (16, true) => 7733,
-        (12, false) => 7734,
-        (12, true) => 7735,
-        (3, false) => 7736,
-        (3, true) => 7737,
-        _ => MAIN_SCENE_DEFAULT_SEQUENCE,
     }
 }
 
@@ -221,16 +152,13 @@ impl CameraPose {
         }
         2.0 * ((self.fov_y * 0.5).tan() * AUTHORED_ASPECT / aspect).atan()
     }
-}
 
-/// How a script plays an actor's sequence: `Animate(slot, sequence, ..., speed,
-/// start)`. Speed 0 holds the sequence at `start` (0..1 of its length), which
-/// is how the PreGame scripts drive the camera zoom and the turntable.
-#[derive(Debug, Clone, Copy)]
-pub struct Playback {
-    pub sequence: u16,
-    pub speed: f32,
-    pub start: f32,
+    /// The camera whose [`fov_for_aspect`](Self::fov_for_aspect) is this one's field of view: `SetCameraFoVNearFar`'s
+    /// is not widened in a narrow viewport (`FUN_14004d360`, `0x14004d63d`).
+    pub fn unwidened(self, aspect: f32) -> CameraPose {
+        let widened = (self.fov_for_aspect(aspect) * 0.5).tan() / (self.fov_y * 0.5).tan();
+        CameraPose { fov_y: 2.0 * ((self.fov_y * 0.5).tan() / widened).atan(), ..self }
+    }
 }
 
 /// A model used as an actor: its skeleton, animations, cameras and attachment
@@ -255,60 +183,30 @@ impl Rig {
         }
     }
 
-    /// The track time (ms on the model's shared timeline) of `playback` after
-    /// `elapsed` seconds. A sequence the model lacks plays from time 0.
-    pub fn time(&self, playback: Playback, elapsed: f32) -> f32 {
-        let Some(anim) = self
-            .model
-            .animations
-            .iter()
-            .find(|a| a.sequence_id == playback.sequence)
-        else {
-            return 0.0;
-        };
-        let start = anim.start_ms as f32;
-        let length = anim.end_ms.saturating_sub(anim.start_ms) as f32;
-        let offset = playback.start.clamp(0.0, 1.0) * length;
-        if playback.speed == 0.0 || length <= 0.0 {
-            return start + offset;
-        }
-        let played = offset + elapsed * 1000.0 * playback.speed;
-        if anim.loops() {
-            start + played.rem_euclid(length)
-        } else {
-            start + played.clamp(0.0, length)
-        }
-    }
-
-    /// Each bone's model-space transform at track time `t_ms`.
+    /// Each bone's skinning matrix at track time `t_ms`, its pose times its inverse bind ([`prop_pose`]). An
+    /// attachment point is its bone's (`FUN_1402fb310`, from the instance's palette `+0x338`), so a point whose bone has
+    /// no tracks sits at the *inverse* of its bind: the character creation's line-up on `MainScene`, and
+    /// `Camera_RealmSelect_000`'s ship, a thirtieth of its size.
+    /// **PROVISIONAL**: a bone with no inverse bind at all (a creature's points) is taken at its pose; what the client
+    /// has there was not read.
     pub fn pose(&self, t_ms: f32) -> Vec<Mat4> {
-        rig_pose(&self.model.bones, t_ms)
+        let skin = |(pose, bone): (Mat4, &Bone)| {
+            let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
+            if inverse_bind.determinant() == 0.0 { pose } else { pose * inverse_bind }
+        };
+        prop_pose(&self.model.bones, t_ms).into_iter().zip(self.model.bones.iter()).map(skin).collect()
     }
 
-    /// The model-space transform of attachment point `id`, if the model has it.
-    pub fn attachment(&self, pose: &[Mat4], id: u16) -> Option<Mat4> {
-        let point = self.model.attachment(id)?;
-        pose.get(point.bone).copied()
-    }
-
-    /// Camera `id` in world space, for this rig placed at `world` and posed at
-    /// `t_ms`. The camera looks down its bone's −Z with +Y up.
-    pub fn camera(&self, world: Mat4, pose: &[Mat4], t_ms: f32, id: u16) -> Option<CameraPose> {
+    /// Camera `id` in world space, for this rig placed at `world` and posed as
+    /// `skin` at `t_ms`. The camera looks down its bone's −Z with +Y up.
+    pub fn camera(&self, world: Mat4, skin: &[Mat4], t_ms: f32, id: u16) -> Option<CameraPose> {
         let camera = self.model.camera(id)?;
         // The client places a model camera by its bone's *skinning* matrix,
         // pose · inverse bind (`FUN_1402fc550`: view = inverse(bones[bone]) ·
         // inverse(world), from the instance's 0x40-byte matrix palette).
         // Camera_Login.m3's camera bone has a 14.5° roll in its inverse bind;
         // without it the login planet sits high and the horizon over-tilts.
-        // **PROVISIONAL**: that the palette holds pose · inverse bind (not the
-        // bare pose) is inferred from the rendered login matching the real
-        // client's framing, not read from the palette's writer.
-        let inverse_bind = self
-            .model
-            .bones
-            .get(camera.bone)
-            .map_or(Mat4::IDENTITY, |b| Mat4::from_cols_array(&b.inverse_bind));
-        let bone = world * *pose.get(camera.bone)? * inverse_bind;
+        let bone = world * *skin.get(camera.bone)?;
         let fov_y = sample_scalar(&camera.fov, t_ms)
             .filter(|f| *f > 0.01 && *f < 3.0)
             .unwrap_or(CAMERA_FOV_DEG.to_radians());
@@ -319,19 +217,6 @@ impl Rig {
             fov_y,
         })
     }
-}
-
-/// Model-space bone transforms of an actor rig at `t_ms`.
-///
-/// A bone with animation tracks is placed by them (translation, rotation,
-/// scale, relative to its parent). A bone with no tracks at all sits at its
-/// bind matrix, carried along by its parent's motion: the `MainScene` rig keeps
-/// its fixed attachment points (the alarm lights' ceiling mounts at y = 8.5,
-/// turned upside down) only in the bind matrix, with no tracks.
-/// **PROVISIONAL**: bones with some tracks ignore the bind matrix, which holds
-/// for every rig used here (their tracked bones have identity binds).
-pub fn rig_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
-    pose_bones(bones, t_ms, true)
 }
 
 /// Model-space bone transforms of a skinned prop or sky model at `t_ms`, as
@@ -345,126 +230,26 @@ pub fn rig_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
 /// fought it in dashes along the limb.
 /// **PROVISIONAL**: the client also inherits the parent's scale and rotation
 /// into an untracked bone unless its flags 0x10 / 0x20 are set; that is not
-/// done (the planet's untracked bones hang off the identity root). The actor
-/// rigs keep [`rig_pose`], whose attachment mounts need the bind matrix,
-/// though the client reaches them some other way that isn't traced.
+/// done (the planet's untracked bones hang off the identity root).
 pub fn prop_pose(bones: &[Bone], t_ms: f32) -> Vec<Mat4> {
-    pose_bones(bones, t_ms, false)
-}
-
-fn pose_bones(bones: &[Bone], t_ms: f32, untracked_at_bind: bool) -> Vec<Mat4> {
     let mut world: Vec<Mat4> = Vec::with_capacity(bones.len());
     for bone in bones {
-        let parent = bone.parent.and_then(|p| world.get(p).copied());
-        let untracked =
-            bone.translation.is_empty() && bone.rotation.is_empty() && bone.scale.is_empty();
-        let m = if untracked && untracked_at_bind {
-            let bind = Mat4::from_cols_array(&bone.bind);
-            match (parent, bone.parent) {
-                (Some(pw), Some(p)) => {
-                    pw * Mat4::from_cols_array(&bones[p].bind).inverse() * bind
-                }
-                _ => bind,
-            }
-        } else {
-            // The scale divided per component by the scale-divisor track, as
-            // the bone update does (`m3::Bone::scale_divisor`, and the
-            // character path's `scene::local_pose`). A creature's leg or a
-            // mushroom stalk keyed at 4x with a matching divisor otherwise
-            // drew 4x its size.
-            let divisor = sample_vec3(&bone.scale_divisor, t_ms, Vec3::ONE);
-            let scale = sample_vec3(&bone.scale, t_ms, Vec3::ONE);
-            let scale = Vec3::select(divisor.abs().cmpgt(Vec3::splat(1e-5)), scale / divisor, scale);
-            let local = Mat4::from_scale_rotation_translation(
-                scale,
-                sample_quat(&bone.rotation, t_ms),
-                sample_vec3(&bone.translation, t_ms, Vec3::ZERO),
-            );
-            parent.map_or(local, |pw| pw * local)
-        };
-        world.push(m);
+        // The scale divided per component by the scale-divisor track, as
+        // the bone update does (`m3::Bone::scale_divisor`, and the
+        // character path's `scene::local_pose`). A creature's leg or a
+        // mushroom stalk keyed at 4x with a matching divisor otherwise
+        // drew 4x its size.
+        let divisor = sample_vec3(&bone.scale_divisor, t_ms, Vec3::ONE);
+        let scale = sample_vec3(&bone.scale, t_ms, Vec3::ONE);
+        let scale = Vec3::select(divisor.abs().cmpgt(Vec3::splat(1e-5)), scale / divisor, scale);
+        let local = Mat4::from_scale_rotation_translation(
+            scale,
+            sample_quat(&bone.rotation, t_ms),
+            sample_vec3(&bone.translation, t_ms, Vec3::ZERO),
+        );
+        world.push(bone.parent.and_then(|p| world.get(p)).map_or(local, |parent| *parent * local));
     }
     world
-}
-
-/// The login camera at `elapsed` seconds: `Camera_Login.m3` placed at
-/// `tPlanetPosition` (zero rotation, scale 1), looping sequence 150.
-pub fn login_camera(rig: &Rig, elapsed: f32) -> Option<CameraPose> {
-    let playback = Playback { sequence: LOGIN_SEQUENCE, speed: 1.0, start: 0.0 };
-    let t = rig.time(playback, elapsed);
-    let pose = rig.pose(t);
-    let world = Mat4::from_translation(LOGIN_PLANET_POSITION);
-    rig.camera(world, &pose, t, LOGIN_CAMERA_ID)
-}
-
-/// The character-select actor rigs.
-pub struct CharacterStage {
-    pub main_scene: Rig,
-    pub rotation: Option<Rig>,
-    pub pedestal: Option<Rig>,
-}
-
-/// Where everything on the character-select stage is this frame.
-#[derive(Debug, Clone)]
-pub struct StageLayout {
-    pub camera: Option<CameraPose>,
-    pub pedestal: Mat4,
-    pub alarm_lights: Vec<Mat4>,
-    /// Where the character's model origin goes.
-    pub character: Mat4,
-}
-
-impl CharacterStage {
-    pub fn load(fs: &FileSystem) -> Option<CharacterStage> {
-        Some(CharacterStage {
-            main_scene: Rig::load(fs, MAIN_SCENE_RIG)?,
-            rotation: Rig::load(fs, ROTATION_RIG),
-            pedestal: Rig::load(fs, PEDESTAL),
-        })
-    }
-
-    /// Lay out the stage. `camera_sequence` is the `MainScene` sequence for the
-    /// shown character ([`camera_sequence`], or 150 with none), `zoom` the
-    /// camera slider (0 = full body, 1 = face) and `turn` the turntable slider
-    /// (`g_nCharCurrentRot`, 0..1 = one revolution).
-    pub fn layout(&self, camera_sequence: u16, zoom: f32, turn: f32) -> StageLayout {
-        let main = &self.main_scene;
-        let t_main = main.time(
-            Playback { sequence: camera_sequence, speed: 0.0, start: zoom },
-            0.0,
-        );
-        let main_pose = main.pose(t_main);
-        let main_world = Mat4::IDENTITY;
-        let camera = main.camera(main_world, &main_pose, t_main, MAIN_SCENE_CAMERA_ID);
-
-        // pedestal:FollowActor(mainScene, PropMisc01)
-        let pedestal = main_world * main.attachment(&main_pose, PROP_MISC_01).unwrap_or_default();
-        // characterAttach:FollowActor(pedestal, PropMisc01). The pedestal's
-        // sequence holds a still skeleton, so its rest pose is used.
-        let pedestal_point = self
-            .pedestal
-            .as_ref()
-            .and_then(|p| p.attachment(&p.pose(0.0), PROP_MISC_01))
-            .unwrap_or_default();
-        let turntable = pedestal * pedestal_point;
-        // primary:FollowActor(characterAttach, PropMisc01)
-        let character = match &self.rotation {
-            Some(rot) => {
-                let t = rot.time(
-                    Playback { sequence: ROTATION_SEQUENCE, speed: 0.0, start: turn.rem_euclid(1.0) },
-                    0.0,
-                );
-                turntable * rot.attachment(&rot.pose(t), PROP_MISC_01).unwrap_or_default()
-            }
-            None => turntable,
-        };
-        let alarm_lights = ALARM_LIGHT_POINTS
-            .iter()
-            .filter_map(|&id| main.attachment(&main_pose, id))
-            .map(|m| main_world * m)
-            .collect();
-        StageLayout { camera, pedestal, alarm_lights, character }
-    }
 }
 
 fn sample_scalar(track: &[(u32, f32)], t_ms: f32) -> Option<f32> {
@@ -536,11 +321,16 @@ mod tests {
     }
 
     #[test]
-    fn untracked_bone_sits_at_its_bind() {
-        let mut fixed = bone(Some(0));
-        fixed.bind = Mat4::from_translation(Vec3::new(1.0, 8.5, -13.0)).to_cols_array();
-        let pose = rig_pose(&[bone(None), fixed], 0.0);
-        assert_eq!(pose[1].transform_point3(Vec3::ZERO), Vec3::new(1.0, 8.5, -13.0));
+    fn an_untracked_point_sits_at_its_inverse_bind() {
+        let mut point = bone(Some(0));
+        point.inverse_bind = Mat4::from_translation(Vec3::new(-1.4, -0.7, 0.9)).to_cols_array();
+        // One with no inverse bind is taken at its pose.
+        let mut bare = bone(Some(0));
+        bare.inverse_bind = [0.0; 16];
+        bare.translation = vec![(0, [0.0, 2.0, 0.0])];
+        let model = Model { bones: vec![bone(None), point, bare].into(), ..Default::default() };
+        let at = |i: usize| Rig { model: model.clone() }.pose(0.0)[i].transform_point3(Vec3::ZERO);
+        assert_eq!([at(1), at(2)], [Vec3::new(-1.4, -0.7, 0.9), Vec3::new(0.0, 2.0, 0.0)]);
     }
 
     #[test]
@@ -558,7 +348,7 @@ mod tests {
         let mut spun = bone(Some(0));
         spun.translation = vec![(0, [0.0, -0.4, -1.25])];
         spun.rotation = vec![(0, [0.0, 0.0, 0.0, 1.0]), (1000, [0.0, 1.0, 0.0, 0.0])];
-        let pose = rig_pose(&[bone(None), spun], 500.0);
+        let pose = prop_pose(&[bone(None), spun], 500.0);
         let p = pose[1].transform_point3(Vec3::ZERO);
         assert!((p - Vec3::new(0.0, -0.4, -1.25)).length() < 1e-5);
         // Halfway through a 180° turn about Y: +X maps to -Z.
@@ -590,15 +380,9 @@ mod tests {
         let h169 = (c.fov_y * 0.5).tan() * 16.0 / 9.0;
         assert!(((fov * 0.5).tan() * 1.6 - h169).abs() < 1e-5);
         assert!(fov > c.fov_y);
-    }
-
-    #[test]
-    fn camera_sequences_match_character_lua() {
-        assert_eq!(camera_sequence(1, 0, 167), 7725);
-        assert_eq!(camera_sequence(1, 0, 166), 7738);
-        assert_eq!(camera_sequence(4, 1, 166), 7728);
-        assert_eq!(camera_sequence(13, 1, 167), 7729);
-        assert_eq!(camera_sequence(16, 0, 166), 7732);
-        assert_eq!(camera_sequence(99, 0, 166), 150);
+        // One that is not to be widened is seen as it says.
+        for aspect in [1.6, 2.39] {
+            assert!((c.unwidened(aspect).fov_for_aspect(aspect) - c.fov_y).abs() < 1e-5);
+        }
     }
 }

@@ -40,6 +40,7 @@ use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::combat_floater::Floaters;
+use openstar_lua::stage::{Stage, StageHost};
 use openstar_lua::floater::{FloaterLayer, FloaterStage};
 use openstar_lua::{
     AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, Placing, PreGameLib, PreGameRequest,
@@ -50,6 +51,12 @@ use openstar_net::Character;
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key as WKey, NamedKey, PhysicalKey};
+
+use crate::stage::StageModels;
+
+/// How soon a second press makes a double click. **PROVISIONAL**: Windows' default; the client has the user's setting
+/// (`GetDoubleClickTime`).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Addon name the startup debug script is attributed to.
 const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
@@ -189,6 +196,12 @@ pub struct LuaHost {
     actions: Rc<RefCell<Vec<PreGameAction>>>,
     requests: Rc<RefCell<Vec<PreGameRequest>>>,
     screen: Screen,
+    /// The 3D stage behind the PreGame screens, which each of them sets anew, and its models.
+    stage: Rc<Stage>,
+    models: Option<Rc<StageModels>>,
+    /// Where the mouse is, and when and where its left button last went down on the stage.
+    mouse: Option<(f32, f32)>,
+    pressed: Option<(Instant, (f32, f32))>,
     /// `LoginWindow:CapsLockIndicator`, which the client shows while Caps
     /// Lock is on.
     caps_indicator: Option<WindowId>,
@@ -196,7 +209,7 @@ pub struct LuaHost {
     overlay_open: bool,
     last_frame: FrameSample,
     last_update: Instant,
-    /// `OPENSTAR_MOUSE=<x>,<y>`: the in-game UI's mouse stays there, whatever the real one does, to capture what
+    /// `OPENSTAR_MOUSE=<x>,<y>`: the UI's mouse stays there, whatever the real one does, to capture what
     /// shows under it. Moved there again every second, as windows come and go; then when it was last.
     held_mouse: Option<((f32, f32), Option<Instant>)>,
     version: String,
@@ -245,7 +258,20 @@ impl LuaHost {
             // The display modes follow once the window knows its monitor (`set_display_modes`).
             crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), Vec::new(), &mut log_line)
         });
+        let models = fs.as_ref().map(|fs| Rc::new(StageModels::new(Arc::clone(fs))));
+        let stage = Rc::new(match &models {
+            Some(models) => Stage::new(Rc::clone(models) as Rc<dyn StageHost>),
+            None => Stage::default(),
+        });
+        // `OPENSTAR_SCENE_TIME=<seconds>` has the stage's loops begin that far in, for reproducible captures.
+        if let Some(secs) = std::env::var("OPENSTAR_SCENE_TIME").ok().and_then(|s| s.parse::<f64>().ok()) {
+            stage.set_lead(secs.max(0.0) * 1000.0);
+        }
         Self {
+            stage,
+            models,
+            mouse: None,
+            pressed: None,
             files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
             fs,
             runtime: None,
@@ -282,6 +308,34 @@ impl LuaHost {
         self.screen
     }
 
+    /// The PreGame screens' 3D stage and its models; `None` without game data.
+    pub fn stage(&self) -> Option<(&Rc<Stage>, &Rc<StageModels>)> {
+        Some((&self.stage, self.models.as_ref()?))
+    }
+
+    /// Where the mouse is on the stage, `None` while the Options screen is over it.
+    pub fn stage_cursor(&self) -> Option<(f32, f32)> {
+        let covered = self.options.as_ref().is_some_and(|o| o.visible());
+        self.held_mouse.map(|(at, _)| at).or(self.mouse).filter(|_| !covered)
+    }
+
+    /// The left mouse button on a PreGame screen, where no window took it: a click as it comes up, and a double one
+    /// as it goes down again soon after in the same place (`FUN_14004d2b0`).
+    fn click_stage(&mut self, state: ElementState) {
+        let Some(at) = self.mouse.or(self.held_mouse.map(|(at, _)| at)) else { return };
+        if state == ElementState::Released {
+            return self.stage.click(false);
+        }
+        let again = |(when, was): (Instant, (f32, f32))| {
+            when.elapsed() < DOUBLE_CLICK && (at.0 - was.0).abs() <= 2.0 && (at.1 - was.1).abs() <= 2.0
+        };
+        if self.pressed.take().is_some_and(again) {
+            self.stage.click(true);
+        } else {
+            self.pressed = Some((Instant::now(), at));
+        }
+    }
+
     /// Start a screen: a new Lua state and window tree, the screen's addons,
     /// then `OnLoad`. `setup` registers screen libraries before the addons
     /// run.
@@ -297,6 +351,10 @@ impl LuaHost {
         self.save_ingame_data();
         self.store = None;
         self.runtime = None;
+        if screen == Screen::InGame {
+            // The PreGame UI goes with its stage.
+            self.stage.clear();
+        }
         *self.tree.borrow_mut() = WindowTree::new(strata);
         self.screen = screen;
         self.caps_indicator = None;
@@ -383,6 +441,7 @@ impl LuaHost {
             version: self.version.clone(),
             realm_messages: Vec::new(),
             requests: Rc::clone(&self.requests),
+            stage: Rc::clone(&self.stage),
         })
         .map_err(mlua::Error::external)
     }
@@ -418,7 +477,7 @@ impl LuaHost {
         mut log_line: impl FnMut(String),
     ) {
         let roster = characters.to_vec();
-        let actions = Rc::clone(&self.actions);
+        let (actions, stage) = (Rc::clone(&self.actions), Rc::clone(&self.stage));
         let addons = pregame_addons(CHARACTER_ADDONS);
         let sound = SoundLib::default();
         let library = sound.clone();
@@ -430,13 +489,24 @@ impl LuaHost {
                 host.register_pregame(rt)?;
                 // The rows `Sound`'s constants are named after.
                 rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
-                crate::charscreen::install(rt, roster, library, actions)
+                crate::charscreen::install(rt, roster, stage, library, actions)
             },
             &mut log_line,
         );
         self.sound = Some(sound);
         if let Some(rt) = &self.runtime {
             crate::charscreen::fire_character_list(rt, characters);
+            // `OPENSTAR_CHAR_ZOOM=<0..1>` moves Character.lua's camera slider (1 = the face close-up it zooms to), for
+            // render-accuracy captures.
+            if let Some(zoom) = std::env::var("OPENSTAR_CHAR_ZOOM").ok().and_then(|s| s.parse::<f32>().ok()) {
+                let script = format!(
+                    "g_cameraSlider = {}\ng_arActors.mainScene:Animate(0, g_cameraAnimation, 0, true, false, 0, g_cameraSlider)",
+                    zoom.clamp(0.0, 1.0),
+                );
+                if let Err(e) = rt.exec("Openstar", "zoom", script.as_bytes()) {
+                    log::warn!("OPENSTAR_CHAR_ZOOM: {e}");
+                }
+            }
         }
     }
 
@@ -590,6 +660,11 @@ impl LuaHost {
             };
             return false;
         }
+        match event {
+            WindowEvent::CursorMoved { position, .. } => self.mouse = Some((position.x as f32, position.y as f32)),
+            WindowEvent::CursorLeft { .. } => self.mouse = None,
+            _ => {}
+        }
         if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
             if let WindowEvent::KeyboardInput { event: key, .. } = event {
                 if key.state == ElementState::Pressed {
@@ -625,7 +700,13 @@ impl LuaHost {
         if self.held_mouse.is_some() && matches!(event, WindowEvent::CursorMoved { .. }) {
             return true;
         }
-        tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name)
+        let took = tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name);
+        if let (false, WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. }) = (took, event) {
+            if matches!(self.screen, Screen::Login | Screen::Character) {
+                self.click_stage(*state);
+            }
+        }
+        took
     }
 
     /// The world's Escape action going down or up (`FUN_1404d8a90`, [`openstar_lua::escape`]): closes the in-game
@@ -705,7 +786,7 @@ impl LuaHost {
                 let _t = crate::frame_profile::span("  lua: tree advance");
                 tree.advance(dt);
             }
-            if let Some(((x, y), last)) = self.held_mouse.as_mut().filter(|_| self.screen == Screen::InGame) {
+            if let Some(((x, y), last)) = self.held_mouse.as_mut() {
                 if last.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0) {
                     tree.mouse_move(*x, *y);
                     *last = Some(now);
@@ -729,6 +810,8 @@ impl LuaHost {
                     rt.place_world_windows(world, Placing::All);
                 }
             }
+            // The manager's frame, which comes before the UI's (`FUN_14003dfb0`, `0x14003e0e4`).
+            rt.fire_stage_events();
             {
                 let _t = crate::frame_profile::span("  lua: update");
                 rt.update(dt);
@@ -744,6 +827,7 @@ impl LuaHost {
                     rt.place_world_windows(world, Placing::New);
                 }
             }
+            rt.place_actor_windows();
         }
         // The store, whose requests the in-game UI's calls above queued.
         if let Some(store) = &self.store {

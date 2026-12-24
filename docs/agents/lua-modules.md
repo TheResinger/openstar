@@ -34,6 +34,7 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `apollo`: the `Apollo` library (with `SetNavTextAnchor`'s anchor) and the `ApolloTimer` class.
 - `color`, `ccolor`, `vector`: `ApolloColor`, `CColor` and `Vector3`.
 - `pregame`: `PreGameLib`.
+- `stage`: `PreGameLib.uScene`, the PreGame screens' 3D stage: the manager's and the actors' natives, their events, and the windows that hang from actors (`ActorFixedWindow`); the host lends it the models (`spec/rules/screen-model-stage.md`).
 - `weasel`: the client's text formatter behind `String_GetWeaselString` (`spec/rules/text-formatter.md`).
 - `spell_tokens`: the game values the formatter's `$(eff=...)` / `$(spell=...)` tokens read.
 - `stored`: Lua values the host keeps between calls, clear of Lua 5.1's stack cap.
