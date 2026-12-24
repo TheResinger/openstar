@@ -129,11 +129,6 @@ fn free(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, retired: Retire
     }
 }
 
-/// The skinning matrices of a model with no sequence.
-fn rest_skin(bones: &[Bone]) -> Vec<Mat4> {
-    world_transforms(bones, None).iter().zip(bones).map(|(m, b)| *m * Mat4::from_cols_array(&b.inverse_bind)).collect()
-}
-
 /// The light on a preview's creature (a figure's comes from the shader's legacy path).
 fn preview_light() -> ModelLighting {
     let mut sh = [[0.0; 3]; SH_COEFFICIENTS];
@@ -253,9 +248,9 @@ impl Scene {
         };
         let pool = create_descriptor_pool(&self.device, pool_size)?;
         let built = match model {
-            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None).map(|c| (c, &costume.body)),
+            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None).map(|c| (c, &costume.body)),
             PreviewModel::Creature { model, textures, pieces } => {
-                self.build_creature(model, textures, pieces, fs, pool).map(|c| (c, &**model))
+                self.build_creature(model, textures, pieces, LayeredMaterials::All, fs, pool).map(|c| (c, &**model))
             }
         };
         let (mut character, body) = built.inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })?;
@@ -293,11 +288,12 @@ impl Scene {
 
     /// A creature's model with the items it holds, as the world draws one ([`Scene::world_add_model`],
     /// [`Scene::world_add_held`]).
-    fn build_creature(
+    pub(super) fn build_creature(
         &self,
         model: &Model,
         textures: &crate::world::DecodedTextures,
         pieces: &[crate::costume::Piece],
+        layered: LayeredMaterials,
         fs: &FileSystem,
         pool: vk::DescriptorPool,
     ) -> Result<Character> {
@@ -311,7 +307,7 @@ impl Scene {
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &self.shared_sets(), model,
             Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, pose.as_deref(), None,
-            LayeredMaterials::All, None,
+            layered, None,
         )?;
         let skin = pose.unwrap_or_else(|| rest_skin(&model.bones));
         let mut attachments = Vec::new();
@@ -324,7 +320,9 @@ impl Scene {
             };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &skin);
-            let mesh = self.build_character_mesh(&piece.model, Some(&init), None, Some(fs as &dyn TextureSource), pool)?;
+            let mesh = self.build_character_mesh(
+                &piece.model, Some(&init), None, LayeredMaterials::None, Some(fs as &dyn TextureSource), pool,
+            )?;
             attachments.push(Attachment { mesh, slot: piece.slot, driver: vec![None; bones], hold: Some(hold) });
         }
         Ok(Character {
@@ -332,8 +330,7 @@ impl Scene {
             animator,
             body_bones: model.bones.clone(),
             attachments,
-            skin_atlas: None,
-            armor_atlas: None,
+            atlases: Vec::new(),
             descriptor_pool: pool,
         })
     }

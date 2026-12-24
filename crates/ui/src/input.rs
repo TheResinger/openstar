@@ -74,7 +74,7 @@ impl WindowTree {
             // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
             // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
             let takes = |id, w: &crate::tree::Window| {
-                (!w.ignore_mouse || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
+                (!w.lets_mouse_through() || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
             };
             // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
             // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
@@ -137,7 +137,7 @@ impl WindowTree {
                 return Some(hit);
             }
         }
-        if inside { f(id, w) } else { None }
+        if inside && self.solid_at(id, w, x, y) { f(id, w) } else { None }
     }
 
     /// Roots ordered for hit testing: topmost stratum first, last-drawn first, without the tooltip forms
@@ -769,6 +769,23 @@ impl WindowTree {
         true
     }
 
+    /// Select all of the focused edit box's text; false without one.
+    pub fn select_all(&mut self) -> bool {
+        let Some(w) = self.focus.and_then(|f| self.get_mut(f)) else { return false };
+        let n = w.text.chars().count();
+        let Some(e) = w.edit.as_mut() else { return false };
+        (e.anchor, e.cursor) = (0, n);
+        true
+    }
+
+    /// The focused edit box's selected text, `None` for none or a password's.
+    pub fn selected_text(&self) -> Option<String> {
+        let w = self.get(self.focus?)?;
+        let e = w.edit.as_ref().filter(|e| !e.password)?;
+        let (from, to) = (e.cursor.min(e.anchor), e.cursor.max(e.anchor));
+        (from < to).then(|| w.text.chars().skip(from).take(to - from).collect())
+    }
+
     /// A key press. Returns true if the UI used it.
     pub fn key_down(&mut self, key: Key) -> bool {
         let focus = self.focus.filter(|f| self.contains(*f));
@@ -1092,8 +1109,8 @@ mod tests {
     fn only_no_clip_windows_take_the_mouse_outside_their_parent() {
         let doc = FormDoc::parse(
             r#"<Forms><Form Name="P" NoClip="1" RAnchorOffset="100" BAnchorOffset="100">
-                <Control Name="Inner" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="200"/>
-                <Control Name="Free" NoClip="1" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+                <Control IgnoreMouse="0" Name="Inner" LAnchorOffset="0" TAnchorOffset="50" RAnchorOffset="100" BAnchorOffset="200"/>
+                <Control IgnoreMouse="0" Name="Free" NoClip="1" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
             </Form></Forms>"#,
         )
         .unwrap();
@@ -1112,8 +1129,8 @@ mod tests {
     fn a_form_keeps_the_mouse_while_it_goes_between_its_children() {
         let doc = FormDoc::parse(
             r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
-                <Control Name="A" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100"/>
-                <Control Name="B" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+                <Control IgnoreMouse="0" Name="A" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100"/>
+                <Control IgnoreMouse="0" Name="B" LAnchorOffset="100" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
             </Form></Forms>"#,
         )
         .unwrap();
@@ -1137,11 +1154,11 @@ mod tests {
     fn a_new_window_depth_window_takes_the_mouse_under_a_later_sibling() {
         let doc = FormDoc::parse(
             r#"<Forms><Form Name="P" RAnchorOffset="200" BAnchorOffset="100">
-                <Control Name="Box" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100">
-                    <Control Name="Raised" NewWindowDepth="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="50" BAnchorOffset="50"/>
-                    <Control Name="Flat" LAnchorOffset="50" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="50"/>
+                <Control IgnoreMouse="0" Name="Box" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="100">
+                    <Control IgnoreMouse="0" Name="Raised" NewWindowDepth="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="50" BAnchorOffset="50"/>
+                    <Control IgnoreMouse="0" Name="Flat" LAnchorOffset="50" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="50"/>
                 </Control>
-                <Control Name="Cover" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
+                <Control IgnoreMouse="0" Name="Cover" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="200" BAnchorOffset="100"/>
             </Form></Forms>"#,
         )
         .unwrap();
@@ -1176,6 +1193,45 @@ mod tests {
         tree.mouse_button(MouseButton::Right, true);
         tree.mouse_button(MouseButton::Left, true);
         assert_eq!(tree.take_zone_map_presses().iter().map(|p| p.1).collect::<Vec<_>>(), [(40, 30)]);
+    }
+
+    #[test]
+    fn a_plain_window_lets_the_mouse_through_unless_it_says_otherwise() {
+        let over = |attrs: &str| {
+            let doc = FormDoc::parse(&format!(
+                r#"<Forms><Form Name="F" RAnchorOffset="100" BAnchorOffset="100" SwallowMouseClicks="1">
+                    <Control Class="Button" Name="B" RAnchorOffset="100" BAnchorOffset="100"/>
+                    <Control Class="Window" Name="Over" RAnchorOffset="100" BAnchorOffset="100" {attrs}/>
+                </Form></Forms>"#
+            ))
+            .unwrap();
+            let res = UiResources::empty();
+            let mut tree = WindowTree::default();
+            tree.set_screen_size(800.0, 600.0);
+            tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+            tree.layout(&res);
+            tree.get(tree.hit_test(50.0, 50.0).unwrap()).unwrap().name.clone()
+        };
+        assert_eq!([over(""), over(r#"SwallowMouseClicks="0""#)], ["B", "B"]);
+        assert_eq!([over(r#"SwallowMouseClicks="1""#), over(r#"IgnoreMouse="0""#)], ["Over", "Over"]);
+    }
+
+    #[test]
+    fn an_edit_boxes_text_is_selected_and_replaced() {
+        let doc = FormDoc::parse(r#"<Forms><Form Class="EditBox" Name="E" Text="one two"/></Forms>"#).unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        let id = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        assert!(!tree.select_all());
+        tree.set_focus(Some(id));
+        assert_eq!(tree.selected_text(), None);
+        assert!(tree.select_all());
+        assert_eq!(tree.selected_text().as_deref(), Some("one two"));
+        tree.text_input("three");
+        assert_eq!(tree.get(id).unwrap().text, "three");
+        tree.select_all();
+        tree.get_mut(id).unwrap().edit.as_mut().unwrap().password = true;
+        assert_eq!(tree.selected_text(), None);
     }
 
     #[test]

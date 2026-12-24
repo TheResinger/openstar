@@ -439,19 +439,26 @@ fn mix(parts: &[Part], bones: usize) -> (Vec<LocalTransform>, Vec<f32>) {
         .unzip()
 }
 
+/// Which of the `variants` of a sequence `seed` picks, each as likely as its weight (`FUN_1402f6c40`).
+pub(crate) fn pick_variant<'a, I: Iterator<Item = &'a openstar_vfs::m3::Animation>>(
+    variants: impl Fn() -> I,
+    seed: u16,
+) -> Option<&'a openstar_vfs::m3::Animation> {
+    let total: u32 = variants().map(|a| a.weight as u32).sum();
+    let mut pick = ((total as u64 * seed as u64) >> 16) as u32;
+    for a in variants() {
+        if pick < a.weight as u32 {
+            return Some(a);
+        }
+        pick -= a.weight as u32;
+    }
+    variants().next()
+}
+
 impl Animator {
     /// The variant of sequence `id` that `seed` picks, each as likely as its weight (`FUN_1402f6c40`).
     pub(super) fn variant(&self, id: u16, seed: u16) -> Option<&openstar_vfs::m3::Animation> {
-        let of_id = || self.sequences.iter().filter(move |a| a.sequence_id == id && a.end_ms > a.start_ms);
-        let total: u32 = of_id().map(|a| a.weight as u32).sum();
-        let mut pick = ((total as u64 * seed as u64) >> 16) as u32;
-        for a in of_id() {
-            if pick < a.weight as u32 {
-                return Some(a);
-            }
-            pick -= a.weight as u32;
-        }
-        of_id().next()
+        pick_variant(|| self.sequences.iter().filter(move |a| a.sequence_id == id && a.end_ms > a.start_ms), seed)
     }
 
     /// Work out how strongly `classes` hold each bone, the ones not known yet.
@@ -623,6 +630,7 @@ mod tests {
             queued: None,
             legs_class: None,
             poses: Default::default(),
+            body_type: None,
             pose_layers: Default::default(),
             shuffles: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],

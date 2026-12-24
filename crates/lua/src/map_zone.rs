@@ -509,6 +509,12 @@ impl Units {
         self.map_zones.find(l.world, l.zone, hex, None, |a, b| self.zone_within(a, b)).map_or(0, |z| z.id)
     }
 
+    /// The name of the map zone the search (no hint) finds at a position of `world` and `WorldZone` `zone`, `None` when
+    /// it finds none: a character's `strZone` on the character list (`FUN_1400235d0`).
+    pub fn map_zone_name_at(&self, world: u32, zone: u32, [x, _, z]: [f32; 3]) -> Option<String> {
+        self.map_zones.find(world, zone, hex_at(x, z), None, |a, b| self.zone_within(a, b)).map(|z| z.name.clone())
+    }
+
     /// `FUN_1403c9450`: `a == b`, or `b` is on `a`'s `WorldZone.tbl` parent chain.
     pub fn zone_within(&self, a: u32, b: u32) -> bool {
         if a == b {

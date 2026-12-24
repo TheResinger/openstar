@@ -6,14 +6,14 @@ client_functions:
   read: FUN_1400ac9d0 (nested FUN_1400ac130, FUN_1400abc00, FUN_1400ac590)
   write: FUN_1400ac770
   handler: FUN_140045e30 (`realm_select`, fires `RealmListChanged`); FUN_140020ea0 (`character_select`, ignores)
-  uses: FUN_1400a7cf0 (copy entry), FUN_140046790 (`PreGameLib.GetRealmList`)
+  uses: FUN_1400a7cf0 (copy entry), FUN_140046790 (`RealmSelectScreenLib.GetRealmList`)
 status: derived
 date: 2026-11-19
 ---
 
 # 0x0761 RealmList (S2C)
 
-Delivers the realm directory (`PreGameLib.GetRealmList`) and realm broadcast message groups (`PreGameLib.GetLastRealmMessages`) and fires `RealmListChanged()` `[code]`.
+Delivers the realm directory (`RealmSelectScreenLib.GetRealmList`) and realm broadcast message groups (`RealmSelectScreenLib.GetRealmMessages`, `FUN_140047480`) and fires `RealmListChanged()` `[code]`.
 
 **Where in the flow:** `realm_select` (`FUN_140045a70` -> `FUN_140045e30`); accepted and ignored (`return 0`) in `character_select` (`FUN_140020ea0`) `[code]`.
 

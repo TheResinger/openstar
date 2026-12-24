@@ -76,7 +76,8 @@ pub enum CostumeSource {
     Unit(u32),
     /// A `Creature2` row (`SetCostumeToCreatureId`).
     Creature(u32),
-    /// A race's undressed figure (`SetCostumeToRaceGender`).
+    /// A race's figure: undressed (`SetCostumeToRaceGender`), or in what an actor of the PreGame stage or a character
+    /// of the list wears ([`CostumeData::dress`]).
     Figure { race: u8, sex: u8 },
 }
 
@@ -100,6 +101,22 @@ pub struct CostumeLook {
     pub pick: u32,
     /// What `SetItem` and `SetAttachment` (an item) and `RemoveItem` (`None`) changed, by `ItemSlot`.
     pub items: BTreeMap<u16, Option<CostumeItem>>,
+    pub face: CostumeFace,
+}
+
+/// How a figure's face differs from its model, as `f32` bits.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CostumeFace {
+    /// The create screen's sliders: `CustomizationParameter.tbl` id and value.
+    Sliders(Vec<(u32, u32)>),
+    /// The changes to the bones a character has on the wire.
+    Bones(Vec<u32>),
+}
+
+impl Default for CostumeFace {
+    fn default() -> CostumeFace {
+        CostumeFace::Sliders(Vec::new())
+    }
 }
 
 /// A costume window's state.
@@ -169,6 +186,13 @@ impl CostumeData {
         self.look = CostumeLook { source, pick, ..CostumeLook::default() };
         self.sequence = None;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// A race's figure in these items, its body's own with the gear (`FUN_1404f75d0`).
+    pub fn dress(&mut self, race: u8, sex: u8, items: impl IntoIterator<Item = (u16, CostumeItem)>, face: CostumeFace) {
+        self.show(CostumeSource::Figure { race, sex });
+        self.look.items = items.into_iter().map(|(slot, item)| (slot, Some(item))).collect();
+        self.look.face = face;
     }
 
     /// `SetItem` / `RemoveItem`.

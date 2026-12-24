@@ -59,6 +59,8 @@ pub struct Model {
     /// (`AttachToActor` / `FollowActor` in the PreGame Lua). Look up by id with
     /// [`Model::attachment`].
     pub attachments: Vec<Attachment>,
+    /// How far the create screen's sliders may change a face's bones (header slot `0x598`, see [`BoneLimits`]).
+    pub bone_limits: Vec<BoneLimits>,
     /// Geoset look-up table (header slot `0x200`, one `u32` per geoset id): low 16
     /// bits = the geoset's **key** (0 = never drawn unless a key selects it… see
     /// [`Model::geoset_key`]), bit 16 = on by default. Indexed by
@@ -87,6 +89,56 @@ pub struct Model {
     pub render_states: Vec<RenderState>,
     /// The skins that dissolve the submeshes or draw a glow over them (header slot `0x560`, see [`Skin`]).
     pub skins: Vec<Skin>,
+    /// The lights the model carries (header slot `0x318`, see [`Light`]).
+    pub lights: Vec<Light>,
+}
+
+/// What a [`Light`] shines like (record `+0x00`, the client's table at `0x140b60438` being the identity over them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightKind {
+    /// All round, from its bone.
+    Point,
+    /// A round cone down its bone's -z.
+    Cone,
+    /// A cone with an angle of its own along x and along y.
+    Pyramid,
+    /// Parallel light in a round beam down the bone's -z.
+    Cylinder,
+    /// Parallel light in a rectangular beam.
+    Box,
+}
+
+/// One 400-byte record of header slot `0x318`: a light on a bone, sixteen of whose values are animated
+/// (`FUN_140300fd0` evaluates them on the bone's time, `FUN_1402fc240` hands them to the renderer;
+/// `spec/rules/model-lights.md`). A track without keys keeps [`Light`]'s default, which is 0 where none is named.
+///
+/// Not read, as nothing traced uses them: `+0x04` (0 to 2) and `+0x0A` (0 or 1), and the last two tracks (`+0x160`,
+/// `+0x178`), which the client evaluates and no light seen has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Light {
+    pub kind: LightKind,
+    /// `+0x02`.
+    pub bone: usize,
+    /// `+0x06`, `+0x08`: what masks the light near by and far off, indices into [`Model::textures`].
+    pub masks: [Option<usize>; 2],
+    /// `+0x10`: how far up the bone's z a cone's tip is, m.
+    pub tip: Vec<(u32, f32)>,
+    /// `+0x28`, `+0x40`: how far a beam slants towards the bone's x and y, radians.
+    pub slant: [Vec<(u32, f32)>; 2],
+    /// `+0x58`: the light that comes from no direction (packed `u32`, bytes B, G, R, A), black by default.
+    pub ambient: Vec<(u32, [u8; 4])>,
+    /// `+0x70`: the light that does, white by default.
+    pub colour: Vec<(u32, [u8; 4])>,
+    /// `+0x88`: what both are multiplied by, 1 by default.
+    pub intensity: Vec<(u32, f32)>,
+    /// `+0xA0` to `+0xE8`: where the edge begins and where it ends, all round (`edge[0]`, `edge[1]`), or along x and
+    /// then along y ([`LightKind::Pyramid`], [`LightKind::Box`]). Half angles of a cone in radians, half widths of a
+    /// beam in m.
+    pub edge: [Vec<(u32, f32)>; 4],
+    /// `+0x100`, `+0x118`: the distances over which it comes up from nothing, m.
+    pub near: [Vec<(u32, f32)>; 2],
+    /// `+0x130`, `+0x148`: the distances over which it goes down to nothing.
+    pub far: [Vec<(u32, f32)>; 2],
 }
 
 /// One `0xA0`-byte record of header slot `0x560`: a masked pass over a submesh ([`Model::submesh_skins`]), which
@@ -398,6 +450,20 @@ pub struct Attachment {
     pub id: u16,
     /// Index into [`Model::bones`].
     pub bone: usize,
+}
+
+/// The most and the least a bone of a face can be changed by its sliders (`spec/rules/character-customization.md` §3).
+///
+/// Records are 76 bytes: the bone (`u32@0`), then the lower and upper position, rotation (radians) and scale, three
+/// floats each. The slot at `0x5A8` holds a `u16` bone → record lookup, which agrees with the records' own bones on
+/// all 122 player faces, and those bones are the 11 with key bone ids 79 to 89 on each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoneLimits {
+    /// Index into [`Model::bones`].
+    pub bone: usize,
+    pub position: [[f32; 3]; 2],
+    pub rotation: [[f32; 3]; 2],
+    pub scale: [[f32; 3]; 2],
 }
 
 /// A single decoded vertex.
@@ -782,6 +848,9 @@ const RECORD_0F0_SIZE: usize = 0xB8;
 /// Masked passes over submeshes (`0xA0`-byte records; see [`Skin`]).
 const SLOT_SKINS: usize = 0x560;
 const SKIN_RECORD_SIZE: usize = 0xA0;
+/// The model's lights (`0x190`-byte records; see [`Light`]).
+const SLOT_LIGHTS: usize = 0x318;
+const LIGHT_RECORD_SIZE: usize = 0x190;
 const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
 const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
@@ -791,6 +860,9 @@ const SLOT_GEOSET_LUT: usize = 0x200;
 /// searches the records.
 const SLOT_ATTACHMENTS: usize = 0x260;
 const ATTACHMENT_RECORD_SIZE: usize = 4;
+/// Limits of the customizable bones (see [`BoneLimits`]).
+const SLOT_BONE_LIMITS: usize = 0x598;
+const BONE_LIMITS_RECORD_SIZE: usize = 0x4C;
 /// Cameras (56-byte records; see [`Camera`]). An earlier reading took these
 /// for physics presets; the id lookup at `0x338` and the PreGame scripts'
 /// camera ids show they are cameras. As with attachments, the lookup is not read.
@@ -944,6 +1016,7 @@ impl Model {
             collision_max[c] = f32_at(bytes, collision::HEADER_COLLISION_MAX + c * 4)?;
         }
 
+        let bone_count = bones.len();
         let geometry_count = u32_at(bytes, SLOT_GEOMETRY)? as usize;
         let (vertices, indices, submeshes) = if geometry_count == 0 {
             (Vec::new(), Vec::new(), Vec::new())
@@ -968,6 +1041,11 @@ impl Model {
             })),
             cameras,
             attachments,
+            // Not needed to draw the model: without them the sliders do nothing.
+            bone_limits: read_bone_limits(bytes, bone_count).unwrap_or_else(|e| {
+                log::warn!("m3: bone limits unreadable: {e}");
+                Vec::new()
+            }),
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
             events: read_events(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: animation events: {e}");
@@ -991,6 +1069,10 @@ impl Model {
             }),
             render_states: read_render_states(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: render states: {e}");
+                Vec::new()
+            }),
+            lights: read_lights(bytes, bone_count).unwrap_or_else(|e| {
+                log::warn!("m3: lights unreadable: {e}");
                 Vec::new()
             }),
             skins: read_skins(bytes).unwrap_or_else(|e| {
@@ -1331,6 +1413,29 @@ fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> 
         attachments.push(Attachment { id, bone });
     }
     Ok(attachments)
+}
+
+/// Read the limits of the customizable bones (`SLOT_BONE_LIMITS`).
+fn read_bone_limits(bytes: &[u8], bone_count: usize) -> Result<Vec<BoneLimits>> {
+    if u32_at(bytes, SLOT_BONE_LIMITS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(bytes, SLOT_BONE_LIMITS, HEADER_SIZE, BONE_LIMITS_RECORD_SIZE)?;
+    let mut limits = Vec::with_capacity(count);
+    for r in (0..count).map(|i| data + i * BONE_LIMITS_RECORD_SIZE) {
+        let bone = u32_at(bytes, r)? as usize;
+        if bone >= bone_count {
+            log::warn!("m3: limits of bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        let mut v = [[[0.0f32; 3]; 2]; 3];
+        for (i, f) in v.iter_mut().flatten().flatten().enumerate() {
+            *f = f32_at(bytes, r + 4 + i * 4)?;
+        }
+        let [position, rotation, scale] = v;
+        limits.push(BoneLimits { bone, position, rotation, scale });
+    }
+    Ok(limits)
 }
 
 /// Read the skeleton bones with their translation + rotation tracks (slot
@@ -1683,6 +1788,55 @@ fn read_skins(bytes: &[u8]) -> Result<Vec<Skin>> {
             })
         })
         .collect()
+}
+
+/// Read the lights (slot `0x318`). One of an unknown kind or on a bone that is out of range is skipped with a warning.
+fn read_lights(bytes: &[u8], bone_count: usize) -> Result<Vec<Light>> {
+    if u32_at(bytes, SLOT_LIGHTS)? == 0 {
+        return Ok(Vec::new());
+    }
+    let (count, data) = resolve_array(bytes, SLOT_LIGHTS, HEADER_SIZE, LIGHT_RECORD_SIZE)?;
+    let nested = data + align_up_16(count * LIGHT_RECORD_SIZE);
+    let mut lights = Vec::with_capacity(count);
+    for i in 0..count {
+        let r = data + i * LIGHT_RECORD_SIZE;
+        let bone = usize::from(u16_at(bytes, r + 0x02)?);
+        let kind = match u16_at(bytes, r)? {
+            0 => LightKind::Point,
+            1 => LightKind::Cone,
+            2 => LightKind::Pyramid,
+            3 => LightKind::Cylinder,
+            4 => LightKind::Box,
+            kind => {
+                log::warn!("m3: light {i} is of unknown kind {kind}; skipped");
+                continue;
+            }
+        };
+        if bone >= bone_count {
+            log::warn!("m3: light {i} sits on bone {bone} of {bone_count}; skipped");
+            continue;
+        }
+        let half = |at: usize| read_half_track(bytes, nested, r + at);
+        let packed = |at: usize| -> Result<Vec<(u32, [u8; 4])>> {
+            let (times, values) = read_track_header(bytes, nested, r + at, 4)?;
+            Ok(times.iter().zip(bytes[values..].as_chunks::<4>().0).map(|(&t, &b)| (t, b)).collect())
+        };
+        let texture = |at: usize| u16_at(bytes, r + at).map(|t| (t != 0xFFFF).then_some(usize::from(t)));
+        lights.push(Light {
+            kind,
+            bone,
+            masks: [texture(0x06)?, texture(0x08)?],
+            tip: half(0x10)?,
+            slant: [half(0x28)?, half(0x40)?],
+            ambient: packed(0x58)?,
+            colour: packed(0x70)?,
+            intensity: half(0x88)?,
+            edge: [half(0xA0)?, half(0xB8)?, half(0xD0)?, half(0xE8)?],
+            near: [half(0x100)?, half(0x118)?],
+            far: [half(0x130)?, half(0x148)?],
+        });
+    }
+    Ok(lights)
 }
 
 /// The first geometry record's mesh spawn tables ([`SpawnTables`]).
@@ -2434,6 +2588,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_the_limits_of_a_faces_bones() {
+        // The chin of Face_01_Human_M.m3 (bone 31 there), and one of a bone that is not.
+        let (mut buf, at) = model_with_bones(3, 512);
+        write_u32(&mut buf, SLOT_BONE_LIMITS, 2);
+        write_i64(&mut buf, SLOT_BONE_LIMITS + 8, (at - HEADER_SIZE) as i64);
+        write_u32(&mut buf, at, 2);
+        write_f32(&mut buf, at + 0x04, -0.5);
+        write_f32(&mut buf, at + 0x18, 0.5);
+        write_f32(&mut buf, at + 0x1C, 0.2618);
+        write_f32(&mut buf, at + 0x28, -0.5236);
+        write_f32(&mut buf, at + 0x34, 0.6);
+        write_f32(&mut buf, at + 0x48, 1.375);
+        write_u32(&mut buf, at + BONE_LIMITS_RECORD_SIZE, 3);
+        assert_eq!(Model::parse(&buf).unwrap().bone_limits, [BoneLimits {
+            bone: 2,
+            position: [[-0.5, 0.0, 0.0], [0.0, 0.0, 0.5]],
+            rotation: [[0.2618, 0.0, 0.0], [-0.5236, 0.0, 0.0]],
+            scale: [[0.6, 0.0, 0.0], [0.0, 0.0, 1.375]],
+        }]);
+    }
+
+    #[test]
     fn parses_cameras_and_attachments() {
         // Shaped like CharacterCreation_MainScene.m3: camera 7 on a bone with an
         // animated FOV (35° → 30°), plus attachment points such as PropMisc01.
@@ -2485,6 +2661,57 @@ mod tests {
         assert_eq!(model.attachment(17), Some(&Attachment { id: 17, bone: 1 }));
         assert_eq!(model.attachment(76).map(|a| a.bone), Some(2));
         assert!(model.attachment(99).is_none());
+    }
+
+    #[test]
+    fn parses_lights() {
+        // The first light of CC_LIT_CharacterSelected.m3, but for its keys of intensity, then one of no kind there is
+        // and one on a bone the model does not have.
+        let (mut buf, at) = model_with_bones(2, 3 * LIGHT_RECORD_SIZE + 512);
+        write_u32(&mut buf, SLOT_LIGHTS, 3);
+        write_i64(&mut buf, SLOT_LIGHTS + 8, (at - HEADER_SIZE) as i64);
+        let nested = at + align_up_16(3 * LIGHT_RECORD_SIZE);
+        for (i, (kind, bone)) in [(3, 1), (9, 0), (0, 7)].into_iter().enumerate() {
+            let r = at + i * LIGHT_RECORD_SIZE;
+            for (k, v) in [kind, bone, 0, 0xFFFF, 4].into_iter().enumerate() {
+                write_u16(&mut buf, r + 2 * k, v);
+            }
+        }
+        // Tracks: where each is, and its keys' values. They lie one after another, 32 bytes each: times, then values.
+        let halves: [(usize, &[u16]); 8] = [
+            (0x28, &[0x3800]), (0x88, &[0, 0x3C00]), (0xA0, &[0x3400]), (0xB8, &[0x3800]), (0x100, &[0x3000]),
+            (0x118, &[0x3400]), (0x130, &[0x4200]), (0x148, &[0x4580]),
+        ];
+        for (i, (desc, values)) in halves.iter().enumerate() {
+            let (track, own) = (at + desc, 32 * i);
+            write_u32(&mut buf, track, values.len() as u32);
+            write_i64(&mut buf, track + TRACK_KEYS_PTR, own as i64);
+            write_i64(&mut buf, track + TRACK_VALUES_PTR, own as i64 + 16);
+            for (k, v) in values.iter().enumerate() {
+                write_u32(&mut buf, nested + own + 4 * k, 1000 * k as u32);
+                write_u16(&mut buf, nested + own + 16 + 2 * k, *v);
+            }
+        }
+        write_u32(&mut buf, at + 0x70, 1);
+        write_i64(&mut buf, at + 0x70 + TRACK_KEYS_PTR, 256);
+        write_i64(&mut buf, at + 0x70 + TRACK_VALUES_PTR, 272);
+        buf[nested + 272..nested + 276].copy_from_slice(&[52, 154, 255, 0]);
+
+        let model = Model::parse(&buf).expect("model parses");
+        let one = |v: f32| vec![(0, v)];
+        assert_eq!(model.lights, vec![Light {
+            kind: LightKind::Cylinder,
+            bone: 1,
+            masks: [None, Some(4)],
+            tip: Vec::new(),
+            slant: [one(0.5), Vec::new()],
+            ambient: Vec::new(),
+            colour: vec![(0, [52, 154, 255, 0])],
+            intensity: vec![(0, 0.0), (1000, 1.0)],
+            edge: [one(0.25), one(0.5), Vec::new(), Vec::new()],
+            near: [one(0.125), one(0.25)],
+            far: [one(3.0), one(5.5)],
+        }]);
     }
 
     #[test]

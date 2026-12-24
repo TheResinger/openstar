@@ -21,7 +21,7 @@ Replaces the `ModelBone` customization slider float array stored on a unit at `u
 |---|---|---|---|---|
 | 0 | 32 | u32 | `unit_id` | target unit ID (`+0x00`) `[code]` |
 | 1 | 32 | u32 | `count` | number of 32-bit `ModelBone` slider floats (`+0x04`) `[code]` |
-| 2 | count x 32 | f32[count] | `bones` | raw block of `count x 4` bytes (`*(+0x08)`, `FUN_140337160`), copied into `unit + 0xd28` (same array initialized from `0x0262` player `bones` and `CharacterEntry.bones`) `[code]` |
+| 2 | count x 32 | f32[count] | `bones` | raw block of `count x 4` bytes (`*(+0x08)`, `FUN_140337160`), copied into `unit + 0xd28` (same array initialized from `0x0262` player `bones` and `CharacterEntry.bones`) `[code]`. What each value is: [character-customization.md](../rules/character-customization.md) §4.1, §4.4 |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool` = 1 bit; `f32` = 32-bit IEEE 754 float; `s32` = 32-bit signed integer; `wstring` = length-prefixed UTF-16LE string (`FUN_140336040` / `FUN_140336a40`); nested `struct`s are defined in [_STRUCTS.md](_STRUCTS.md).
 

@@ -77,6 +77,8 @@ pub struct UiHost {
     buff_units: RefCell<HashMap<WindowId, u32>>,
     /// What each `WorldFixedWindow` follows ([`crate::world_window`]).
     pub(crate) world_windows: RefCell<HashMap<WindowId, crate::world_window::WorldWindow>>,
+    /// What each `ActorFixedWindow` hangs from ([`crate::stage`]).
+    pub(crate) actor_windows: RefCell<HashMap<WindowId, crate::stage::ActorWindow>>,
     /// The world tooltip container (`*(world + 0x7340) + 0xe80`, `GameLib.SetWorldTooltipContainer`).
     world_tooltip_container: std::cell::Cell<Option<WindowId>>,
     /// The cell (row and column from 0) each grid last made a tooltip for (`+0x418` / `+0x41c`).
@@ -114,6 +116,7 @@ impl UiHost {
             warned: RefCell::default(),
             buff_units: RefCell::default(),
             world_windows: RefCell::default(),
+            actor_windows: RefCell::default(),
             world_tooltip_container: Default::default(),
             tooltip_cells: RefCell::default(),
             tooltip_cash: RefCell::default(),
@@ -137,6 +140,7 @@ impl UiHost {
         // The destructor (FUN_1405bab80) leaves the buff manager.
         self.buff_units.borrow_mut().retain(|k, _| !gone.contains(k));
         self.world_windows.borrow_mut().retain(|k, _| !gone.contains(k));
+        self.actor_windows.borrow_mut().retain(|k, _| !gone.contains(k));
         self.tooltip_cells.borrow_mut().retain(|k, _| !gone.contains(k));
         self.tooltip_cash.borrow_mut().retain(|k, _| !gone.contains(k));
         self.action_data.borrow_mut().retain(|k, _| !gone.contains(k));
@@ -159,6 +163,12 @@ impl UiHost {
         }
         handlers.push((table, addon));
         Some(handlers.len() as u32)
+    }
+
+    /// A data file's text. One that is not UTF-8 is taken as Latin-1 (`UI/eula.xml` has a bare 0xAE).
+    pub(crate) fn read_text(&self, path: &str) -> Option<String> {
+        let bytes = self.files.read(path)?;
+        Some(String::from_utf8(bytes).unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect()))
     }
 
     /// Read and parse a form file (cached).
@@ -356,6 +366,11 @@ pub(crate) fn write(lua: &Lua, id: WindowId, f: impl FnOnce(&mut Window)) -> mlu
     Ok(())
 }
 
+/// Whether `id` is an `ActorFixedWindow`.
+fn actor_fixed(lua: &Lua, id: WindowId) -> mlua::Result<bool> {
+    Ok(read(lua, id, |w| w.class == crate::stage::WINDOW_CLASS)?.unwrap_or(false))
+}
+
 /// Whether `id` is a `WorldFixedWindow`; another class's `method` is not modelled, which is logged once.
 fn world_fixed(lua: &Lua, id: WindowId, method: &str) -> mlua::Result<bool> {
     let class = read(lua, id, |w| w.class.clone())?.unwrap_or_default();
@@ -393,7 +408,7 @@ fn scroll_range(lua: &Lua, id: WindowId, vertical: bool) -> mlua::Result<Option<
 }
 
 /// `Set(V|H)ScrollPos`: kept within the range (`FUN_1400deb70`).
-fn set_scroll_pos(lua: &Lua, id: WindowId, vertical: bool, pos: f32) -> mlua::Result<()> {
+pub(crate) fn set_scroll_pos(lua: &Lua, id: WindowId, vertical: bool, pos: f32) -> mlua::Result<()> {
     scroll_range(lua, id, vertical)?;
     with_tree(lua, |t, _| {
         t.scroll_to(id, vertical, pos as i32);
@@ -500,7 +515,7 @@ fn set_flag(flags: &mut TextFlags, name: &str, on: bool) -> bool {
 }
 
 /// Set a window's text the way each class shows it.
-fn set_text(w: &mut Window, text: String) {
+pub(crate) fn set_text(w: &mut Window, text: String) {
     if let Some(e) = &mut w.edit {
         let n = text.chars().count();
         e.cursor = n;
@@ -543,7 +558,7 @@ fn plain_paragraphs(text: &str) -> Vec<Paragraph> {
 /// only recorded. **PROVISIONAL**: names taken from the form attributes.
 fn apply_style(w: &mut Window, name: &str, on: bool) {
     match name {
-        "IgnoreMouse" => w.ignore_mouse = on,
+        "IgnoreMouse" => (w.ignore_mouse, w.passes_mouse) = (on, false),
         "Moveable" => w.moveable = on,
         "Sizable" => w.sizable = on,
         "RequireMetaKeyToMove" => w.require_meta_key_to_move = on,
@@ -1472,7 +1487,7 @@ fn drag_update(lua: &Lua) -> mlua::Result<usize> {
         let Some(d) = ui.tree.borrow().drag().cloned() else { return Ok(calls) };
         let (inside, ignore_mouse, (x, y)) = {
             let t = ui.tree.borrow();
-            (t.mouse_over(id), t.get(id).is_some_and(|w| w.ignore_mouse), t.mouse_in(id))
+            (t.mouse_over(id), t.get(id).is_some_and(|w| w.has_flag("IgnoreMouse")), t.mouse_in(id))
         };
         // FUN_1400d27a0: Ignore, or PassOn for a window that takes no mouse (PROVISIONAL: `+0x290` bit 14 read as
         // IgnoreMouse); a handler's number replaces it. Outside its rect a window ignores the drag.
@@ -1675,9 +1690,14 @@ impl ApiModule for WindowLib {
 
     fn build(&self, lua: &Lua) -> mlua::Result<Table> {
         let t = lua.create_table()?;
+        // 0x1400d6390: whether its metatable is `Apollo.Window` itself, not another window class's. The character
+        // creation tells a plain window with a button in it from a button so.
         t.set(
             "is",
-            lua.create_function(|_, v: Value| Ok(wnd_arg(&v).is_some()))?,
+            lua.create_function(|lua, v: Value| {
+                let Some(id) = wnd_arg(&v) else { return Ok(false) };
+                Ok(read(lua, id, |w| w.class == "Window")?.unwrap_or(true))
+            })?,
         )?;
         crate::apollo::set_enum(
             lua,
@@ -2053,12 +2073,16 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("GetName", |lua, this, ()| read(lua, this.0, |w| w.name.clone()));
     // `BuffContainerWindow:SetUnit` (FUN_1405bac80): the window shows that unit's buffs, and the unit's buff events
     // fire while it does; nil clears it. `WorldFixedWindow:SetUnit` hangs the window from the unit
-    // ([`crate::world_window`]). Other classes' `SetUnit` (costume windows and the like) is not modelled.
+    // ([`crate::world_window`]), `ActorFixedWindow:SetUnit` from a PreGame actor ([`crate::stage`]). Other classes'
+    // `SetUnit` (costume windows and the like) is not modelled.
     m.add_method("SetUnit", |lua, this, (unit, attachment): (Value, Option<f64>)| {
         let ui = ui(lua)?;
         let class = read(lua, this.0, |w| w.class.clone())?;
         if class.as_deref() == Some(crate::world_window::CLASS) {
             return crate::world_window::set_unit(lua, this.0, &unit, attachment);
+        }
+        if class.as_deref() == Some(crate::stage::WINDOW_CLASS) {
+            return crate::stage::hang_window(lua, this.0, &unit, attachment);
         }
         if class.as_deref() != Some("BuffContainerWindow") {
             ui.warn_once(&format!("{}:SetUnit", class.unwrap_or_default()));
@@ -2075,17 +2099,32 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         };
         Ok(())
     });
-    // `WorldFixedWindow`'s own (its method table `0x140c5e430`); the other classes with these names are not modelled.
-    m.add_method("GetUnit", |lua, this, ()| match world_fixed(lua, this.0, "GetUnit")? {
-        true => crate::world_window::unit_of(lua, this.0),
-        false => Ok(Value::Nil),
+    // `WorldFixedWindow`'s own (its method table `0x140c5e430`) and `ActorFixedWindow`'s (`0x140c562c0`); the other
+    // classes with these names are not modelled.
+    m.add_method("GetUnit", |lua, this, ()| {
+        if actor_fixed(lua, this.0)? {
+            return crate::stage::window_actor(lua, this.0);
+        }
+        match world_fixed(lua, this.0, "GetUnit")? {
+            true => crate::world_window::unit_of(lua, this.0),
+            false => Ok(Value::Nil),
+        }
     });
     // FUN_1406c36b0.
-    m.add_method("SetNowhere", |lua, this, ()| match world_fixed(lua, this.0, "SetNowhere")? {
-        true => crate::world_window::set_unit(lua, this.0, &Value::Nil, None),
-        false => Ok(()),
+    m.add_method("SetNowhere", |lua, this, ()| {
+        if actor_fixed(lua, this.0)? {
+            return crate::stage::hang_window(lua, this.0, &Value::Nil, None);
+        }
+        match world_fixed(lua, this.0, "SetNowhere")? {
+            true => crate::world_window::set_unit(lua, this.0, &Value::Nil, None),
+            false => Ok(()),
+        }
     });
     m.add_method("IsOnScreen", |lua, this, ()| {
+        // FUN_1400013d0 answers `+0x42d`, which nothing read here sets.
+        if actor_fixed(lua, this.0)? {
+            return Ok(Some(false));
+        }
         Ok(match world_fixed(lua, this.0, "IsOnScreen")? {
             true => Some(crate::world_window::is_on_screen(lua, this.0)?),
             false => None,
@@ -2351,12 +2390,13 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     };
     m.add_method("MoveToLocation", move_to);
     m.add_method("MoveToLoc", move_to);
+    // `0x1400d8eb0`: where the window is, or is moving to while it moves (its transition's `+0x70`).
     m.add_method("GetLocation", |lua, this, ()| {
-        let l = read(lua, this.0, |w| WindowLocation {
-            points: w.anchor_points,
-            offsets: w.anchor_offsets,
-        })?;
-        Ok(l)
+        read(lua, this.0, |w| {
+            let (points, offsets) =
+                w.transition.as_ref().map_or((w.anchor_points, w.anchor_offsets), |t| t.to);
+            WindowLocation { points, offsets }
+        })
     });
     m.add_method("GetOriginalLocation", |lua, this, ()| {
         read(lua, this.0, |w| WindowLocation {
@@ -2364,14 +2404,10 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             offsets: w.original_offsets,
         })
     });
+    // `0x1400d8e40`: where it is right now, on its way or not (`+0x40`). `Credits.lua` drops a line once it is off
+    // the top.
     m.add_method("GetTransLocation", |lua, this, ()| {
-        read(lua, this.0, |w| {
-            let (points, offsets) = w
-                .transition
-                .as_ref()
-                .map_or((w.anchor_points, w.anchor_offsets), |t| t.to);
-            WindowLocation { points, offsets }
-        })
+        read(lua, this.0, |w| WindowLocation { points: w.anchor_points, offsets: w.anchor_offsets })
     });
     m.add_method(
         "TransitionMove",
@@ -4229,6 +4265,11 @@ mod tests {
         assert!(eval_bool(&rt, "return A.loaded == true"));
         tree.borrow_mut().advance(0.5);
         assert!(eval_bool(&rt, "local l, t, r, b = W:GetAnchorOffsets() return l == 5 and r == 155"));
+        // On its way: where it goes, and where it is.
+        assert!(eval_bool(
+            &rt,
+            "return W:GetLocation():ToTable().nOffsets[3] == 100 and W:GetTransLocation():ToTable().nOffsets[3] == 155"
+        ));
         tree.borrow_mut().advance(1.0);
         assert!(eval_bool(
             &rt,
@@ -4274,7 +4315,7 @@ mod tests {
             assert(w:SetOverlay('') == nil)                -- CostumeWindow
             assert(not pcall(function() w:NoSuchMethod() end))
             local Window = require "Window"
-            assert(Window.is(w) and not Window.is({}))
+            assert(Window.is(w) and not Window.is({}) and not Window.is(w:FindChild('Ok')))
             assert(Window.CodeEnumArrangeOrigin.Middle == 1)
             "#,
         )

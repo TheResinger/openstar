@@ -14,4 +14,5 @@ openstar-rules.workspace = true
 openstar-wire.workspace = true
 
 [dev-dependencies]
+openstar-tables.workspace = true
 env_logger.workspace = true

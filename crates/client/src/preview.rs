@@ -8,13 +8,13 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use openstar_lua::openstar_ui::{PreviewDraw, PreviewId};
+use openstar_lua::openstar_ui::{CostumeFace, CostumeItem, CostumeLook, CostumeSource, PreviewDraw, PreviewId};
 use openstar_vfs::m3::Model;
 use openstar_vfs::FileSystem;
 
-use crate::costume::{self, Appearance, Costume, Piece, Visual};
+use crate::costume::{self, Appearance, Costume, FaceBones, Piece, Visual};
 use crate::entities::Entities;
 use crate::scene::Scene;
 use crate::world::DecodedTextures;
@@ -40,6 +40,20 @@ fn place(pieces: &mut [Piece], sheathed: bool) {
     for hold in pieces.iter_mut().filter_map(|p| p.hold.as_mut()) {
         *hold = hold.fixed(sheathed);
     }
+}
+
+/// What a costume window that shows a race's figure is made of ([`CostumeSource::Figure`]).
+pub fn figure(costume: &CostumeLook) -> Option<Look> {
+    let CostumeSource::Figure { race, sex } = costume.source else { return None };
+    let visuals = costume.items.iter().filter_map(|(&slot, item)| {
+        let CostumeItem { display, color_set, dye } = item.filter(|i| i.display != 0)?;
+        Some(Visual { slot, display, color_set, dye })
+    });
+    let bones = match &costume.face {
+        CostumeFace::Sliders(s) => FaceBones::Sliders(s.clone()),
+        CostumeFace::Bones(b) => FaceBones::Wire(b.clone()),
+    };
+    Some(Look::Figure(Appearance { bones, ..Appearance::dressed(race, sex, visuals) }))
 }
 
 fn assemble(fs: &Arc<FileSystem>, look: &Look, sheathed: bool) -> Option<PreviewModel> {
@@ -70,6 +84,10 @@ fn key_of(look: &Look, sheathed: bool) -> u64 {
     h.finish()
 }
 
+/// How many models are assembled at once: the character list has one to a character, the create screen's choices one to
+/// each.
+const WORKERS: usize = 3;
+
 /// Has the costume windows' models assembled and uploaded.
 pub struct Previews {
     fs: Arc<FileSystem>,
@@ -88,14 +106,17 @@ impl Previews {
     pub fn new(fs: Arc<FileSystem>) -> std::io::Result<Previews> {
         let (jobs, rx) = mpsc::channel::<(u64, Look, bool)>();
         let (tx, done) = mpsc::channel();
-        let worker_fs = Arc::clone(&fs);
-        std::thread::Builder::new().name("ui-previews".into()).spawn(move || {
-            for (key, look, sheathed) in rx {
-                if tx.send((key, assemble(&worker_fs, &look, sheathed))).is_err() {
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..WORKERS {
+            let (fs, rx, tx) = (Arc::clone(&fs), Arc::clone(&rx), tx.clone());
+            std::thread::Builder::new().name("ui-previews".into()).spawn(move || loop {
+                let job = rx.lock().unwrap().recv();
+                let Ok((key, look, sheathed)) = job else { break };
+                if tx.send((key, assemble(&fs, &look, sheathed))).is_err() {
                     break;
                 }
-            }
-        })?;
+            })?;
+        }
         Ok(Previews {
             fs,
             jobs,
@@ -108,8 +129,8 @@ impl Previews {
     }
 
     /// Bring the scene's models in step with the costume windows drawn this frame. Hands back the windows whose
-    /// model just came up, with its generation.
-    pub fn sync(&mut self, draws: &[PreviewDraw], entities: &Entities, scene: &mut Scene) -> Vec<(PreviewId, u32)> {
+    /// model just came up, with its generation. Without `entities`, out of the world, only figures have a model.
+    pub fn sync(&mut self, draws: &[PreviewDraw], entities: Option<&Entities>, scene: &mut Scene) -> Vec<(PreviewId, u32)> {
         for (key, model) in self.done.try_iter() {
             self.asked.remove(&key);
             match model {
@@ -123,7 +144,11 @@ impl Previews {
         let mut wanted = HashSet::new();
         let mut loaded = Vec::new();
         for d in draws {
-            let Some(look) = entities.look(&d.costume.look) else {
+            let look = match entities {
+                Some(e) => e.look(&d.costume.look),
+                None => figure(&d.costume.look),
+            };
+            let Some(look) = look else {
                 scene.remove_preview(d.id);
                 continue;
             };
@@ -175,7 +200,7 @@ mod tests {
 
     #[test]
     fn a_look_is_another_model_when_anything_of_it_changes() {
-        let look = |visuals| Look::Figure(Appearance { race: 1, sex: 0, visuals });
+        let look = |visuals| Look::Figure(Appearance { race: 1, sex: 0, visuals, bones: Default::default() });
         let hat = Visual { slot: 3, display: 7, color_set: 0, dye: 0 };
         let key = key_of(&look(vec![hat]), true);
         assert_eq!(key, key_of(&look(vec![hat]), true));

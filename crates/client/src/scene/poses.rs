@@ -3,7 +3,8 @@
 //!
 //! A pose (`ModelPose.tbl`) moves bones by its own tracks, which hold changes to what the sequences give them, scaled
 //! by its weight (`spec/rules/spell-animation.md` §4.3). Each of the client's pose channels shows one, fading over the
-//! one before it. The two used here are its 1 and 10; the aim, the lean and the claws' poses are not built.
+//! one before it. The two used here are its 1 and 10; the aim, the lean and the claws' poses are not built. Channel 0
+//! holds the pose of a figure's body type (`spec/rules/character-customization.md` §4), which never changes on it.
 
 use super::*;
 use openstar_lua::openstar_rules::locomotion::{
@@ -148,10 +149,17 @@ impl Animator {
         self.shuffle(turn.shuffle.filter(|_| table.is_some()), now_ms, table);
     }
 
+    /// Hold pose `id` (`ModelPose.tbl`) at `weight` over all the figure plays, if the model has it (`FUN_1401e4220`: on
+    /// channel 0, at once and with no end).
+    pub(super) fn hold_body_type(&mut self, id: u16, weight: f32) {
+        self.body_type = self.poses.get(id).map(|p| (*p, weight));
+    }
+
     /// Lay the poses over `locals`; `held_off(bone)` is how much of the bone the sequences that keep the look poses off
     /// hold.
     pub(super) fn lay_poses(&self, locals: &mut [LocalTransform], held_off: impl Fn(usize) -> f32, now_ms: f32) {
-        let showing = self.pose_layers.showing(now_ms);
+        let mut showing = self.pose_layers.showing(now_ms);
+        showing.extend(self.body_type.map(|(pose, weight)| (pose.end_ms as f32, weight, 0)));
         if showing.is_empty() {
             return;
         }

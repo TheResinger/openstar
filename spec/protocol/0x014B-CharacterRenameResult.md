@@ -27,6 +27,12 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `wstr
 length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are in `_STRUCTS.md`. Offsets in the
 `unknown_<hex>` names are the field's offset in the client's in-memory struct, which is how the reader addresses it.
 
+## Behaviour
+
+- Ignored unless a rename is under way (`character_select + 0x170 == 3`), which it ends `[code]`.
+- The client runs the same handler itself, with `result` 15 (`RenameFailed_InvalidName`), id 0 and no name, when
+  `RenameCharacter` is given a name that is not valid (`FUN_140024dd0`) `[code]`.
+
 ## Evidence
 
 - Registry entry: opcode 331 (`struct_size = 24`, `read = FUN_140080460`), from `FUN_14006c290` at `0x14006d58f` `[code]`.

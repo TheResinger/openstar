@@ -95,7 +95,6 @@ pub(crate) fn set_unit(lua: &mlua::Lua, id: WindowId, given: &Value, attachment:
     };
     let ui = ui(lua)?;
     if unit.is_none() && !given.is_nil() {
-        // The PreGame screens hang windows from their actors.
         ui.warn_once(&format!("{CLASS}:SetUnit with an actor"));
     }
     let mut windows = ui.world_windows.borrow_mut();

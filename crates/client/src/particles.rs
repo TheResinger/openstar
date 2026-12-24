@@ -1166,19 +1166,12 @@ impl FxModel {
     /// state the records without a parent build on ([`render_states`]).
     pub fn submesh_states(&self, layers: &[Layer], tint: [f32; 4], root: StateValue) -> Vec<Option<EffectSubmesh>> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
-        let main = time as u32;
         let tint = (tint[3] != 0.0).then(|| glam::Vec4::from_array(tint));
-        let states = render_states(&self.model.render_states, At { main, layers }, tint, root);
-        let default = StateValue::DEFAULT;
-        self.model
-            .submeshes
-            .iter()
-            .map(|s| {
-                let blend = s.material.and_then(|m| self.model.materials.get(m)).map_or(0, |m| m.blend);
-                let state = states.get(usize::from(s.field_18)).unwrap_or(&default).draw(blend)?;
-                Some(EffectSubmesh { uv: self.texture_rows(s, time), ..state })
-            })
-            .collect()
+        let at = At { main: time as u32, layers };
+        let submeshes = &self.model.submeshes;
+        let drawn = submesh_draws(&self.model.render_states, submeshes.iter().map(|s| state_and_blend(&self.model, s)), at, tint, root);
+        let uv = |(s, draw): (_, Option<EffectSubmesh>)| Some(EffectSubmesh { uv: self.texture_rows(s, time), ..draw? });
+        submeshes.iter().zip(drawn).map(uv).collect()
     }
 
     /// The texture coordinates of `submesh`'s layers at model time `time_ms`, `None` when no layer's are animated. The
@@ -1659,6 +1652,47 @@ pub fn render_states(
     out
 }
 
+/// The render state a submesh takes and its material's blend.
+fn state_and_blend(model: &openstar_vfs::m3::Model, s: &openstar_vfs::m3::Submesh) -> (u16, u32) {
+    (s.field_18, s.material.and_then(|m| model.materials.get(m)).map_or(0, |m| m.blend))
+}
+
+/// What submeshes of these render states and blends are drawn with ([`render_states`], [`StateValue::draw`]): `None`
+/// for one not drawn.
+fn submesh_draws(
+    records: &[openstar_vfs::m3::RenderState], submeshes: impl Iterator<Item = (u16, u32)>, at: At,
+    tint: Option<glam::Vec4>, root: StateValue,
+) -> Vec<Option<EffectSubmesh>> {
+    let states = render_states(records, at, tint, root);
+    submeshes.map(|(state, blend)| states.get(usize::from(state)).unwrap_or(&StateValue::DEFAULT).draw(blend)).collect()
+}
+
+/// A model's render states apart from it, for one that is drawn as a prop is: its texture animations run on the
+/// scene's clock.
+pub struct MeshStates {
+    records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
+    submeshes: Vec<(u16, u32)>,
+}
+
+impl MeshStates {
+    /// `None` when they change nothing about how `model` is drawn.
+    pub fn of(model: &openstar_vfs::m3::Model) -> Option<MeshStates> {
+        let submeshes: Vec<(u16, u32)> = model.submeshes.iter().map(|s| state_and_blend(model, s)).collect();
+        let plain = |r: &openstar_vfs::m3::RenderState| {
+            r.colour.is_empty() && r.add.is_empty() && r.scalar_38.is_empty() && r.scalar_50.is_empty()
+                && r.visible.is_empty() && r.colour_98.is_empty()
+        };
+        let changes = !model.render_states.iter().all(plain);
+        changes.then(|| MeshStates { records: model.render_states.clone().into(), submeshes })
+    }
+
+    /// What each submesh is drawn with at `time_ms` of the model's timeline.
+    pub fn at(&self, time_ms: f32) -> Vec<Option<EffectSubmesh>> {
+        let at = At { main: time_ms.max(0.0) as u32, layers: &[] };
+        submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, StateValue::DEFAULT)
+    }
+}
+
 /// A render state's colour track (`FUN_1403068b0`): packed `u32`s whose bytes are B, G, R, A over 255, linear between
 /// keys and blended over the sequences as the half-float tracks are ([`At::blend`]). A single key is read with its
 /// alpha forced to 255.
@@ -1667,6 +1701,11 @@ fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
         [(_, v)] => bgra(*v).truncate().extend(1.0),
         _ => colour_with_alpha_at(track, at),
     }
+}
+
+/// A colour track of a model at `time_ms` of its timeline ([`colour_at`]).
+pub fn colour_track(track: &[(u32, [u8; 4])], time_ms: f32) -> glam::Vec4 {
+    colour_at(track, At { main: time_ms.max(0.0) as u32, layers: &[] })
 }
 
 /// Packed `u32` colour bytes B, G, R, A as R, G, B, A over 255.
@@ -2272,6 +2311,17 @@ mod tests {
         // The instance's tint replaces the colour tracks.
         let tint = glam::Vec4::new(0.5, 0.5, 0.5, 1.0);
         assert_eq!(render_states(&records, at(&[(50.0, 1.0)]), Some(tint), StateValue::DEFAULT)[1].colour, tint);
+    }
+
+    #[test]
+    fn a_props_overlay_comes_and_goes_with_its_state() {
+        // The login planet's hologram: nothing, then a flare.
+        let mut flare = state(0);
+        flare.scalar_38 = vec![(1000, 0), (1100, 255), (2000, 0)];
+        let states = MeshStates { records: vec![state(u16::MAX), flare].into(), submeshes: vec![(0, 0), (1, 4)] };
+        assert!(states.at(500.0)[0].is_some() && states.at(500.0)[1].is_none());
+        assert_eq!(states.at(1100.0)[1].unwrap().tint, [1.0; 4]);
+        assert_eq!(states.at(1550.0)[1].unwrap().tint[3], 0.5);
     }
 
     #[test]

@@ -9,13 +9,13 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **970** | **85.5%** (`verified`: 260, `derived`: 705, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 339, `S2C`: 631 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **873** | 90.0% of specs fully named |
-| Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
-| **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
+| Specified (`spec/protocol/0x*.md`) | **971** | **85.6%** (`verified`: 260, `derived`: 706, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 339, `S2C`: 632 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **875** | 90.1% of specs fully named |
+| Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
+| **Not yet specified** | **164** | **70** with a known world handler, sender or Lua binding; 94 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **68** | |
+| Game rule specs (`spec/rules/`) | **69** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -47,6 +47,7 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/key-bindings.md`](rules/key-bindings.md) | Key Bindings and GetKeyBinding | `derived` | 69 | 8 | InputAction.tbl | `0x056F` |
 | [`rules/launch-pads-and-model-poses.md`](rules/launch-pads-and-model-poses.md) | Launch Pads, Skinned Prop Poses, Ground-Normal Alignment & SetRotation 3D Gating (STL World 382) | `derived` | 268 | 26 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... | `0x0000`, `0x0100`, `0x0112`, `0x0132`, `0x0134`, `0x0262` ... |
 | [`rules/locomotion.md`](rules/locomotion.md) | Non-Player & Remote-Player Locomotion, Gears, SetState / SetMode & Minimal Server Commands | `derived` | 369 | 47 | Creature2DisplayInfo.tbl, GameFormula.tbl, ModelSequence.tbl ... | `0x0100`, `0x015C`, `0x0262`, `0x037E`, `0x0636`, `0x0637` ... |
+| [`rules/login-and-realm-select.md`](rules/login-and-realm-select.md) | The login, error and realm-select screens and the moves between the screens before the world | `derived` | 245 | 61 | LocalizedText.tbl, SoundContext.tbl, RealmDataCenter.tbl ... | `0x0003`, `0x0241`, `0x036A`, `0x03DB`, `0x03E1`, `0x058F` ... |
 | [`rules/lore.md`](rules/lore.md) | Lore Collection — Datacubes, Chronicles, Volume-Linked Journals, Checklist Bits, 0x00AD Persistence & Per-Player Exhaustion | `derived` | 346 | 78 | Creature2.tbl, Datacube.tbl, DatacubeVolume.tbl ... | `0x0097`, `0x00AD`, `0x00B3`, `0x00E0`, `0x00E1`, `0x00E2` ... |
 | [`rules/map-transfers.md`](rules/map-transfers.md) | Map Transfers, Load-Screen Gates, Underwater Teleport Grey-Void Diagnosis & Swim-Mode Reset | `derived` | 401 | 64 | GameFormula.tbl, Hazard.tbl, MatchingGameMap.tbl ... | `0x0061`, `0x00AD`, `0x00E0`, `0x00F1`, `0x00F2`, `0x00FC` ... |
 | [`rules/map-zones.md`](rules/map-zones.md) | Map Zones and GetCurrentZoneMap | `derived` | 238 | 14 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... | |
@@ -77,6 +78,9 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/item-slot-window.md`](rules/item-slot-window.md) | The Item Slot Window (one equipped slot) | `derived` | 138 | 24 |  | `0x0182` |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
 | [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
+| [`rules/character-customization.md`](rules/character-customization.md) | Character Customization (looks, face sliders, slider codes) | `derived` | 294 | 52 | CharacterCreation.tbl, CharacterCreationPreset.tbl, CharacterCustomization.tbl ... | `0x0117`, `0x025B`, `0x0262`, `0x0931` |
+| [`rules/screen-model-stage.md`](rules/screen-model-stage.md) | The Screen-Model Stage (the PreGame screens' 3D scene and its actors) | `partial` | 282 | 61 | CharacterCreation.tbl, CharacterCreationArmorSet.tbl, Item2.tbl ... |  |
+| [`rules/model-lights.md`](rules/model-lights.md) | The Lights That Models Carry (point, cone and beam lights of the .m3) | `partial` | 176 | 14 |  |  |
 | [`rules/ui-tooltips.md`](rules/ui-tooltips.md) | UI Tooltips (which window's shows, when, where and how it is drawn) | `derived` | 155 | 34 |  |  |
 | [`rules/zone-map-window.md`](rules/zone-map-window.md) | The Zone Map Window (what it draws, in which order and from what) | `partial` | 295 | 34 | MapZone.tbl, MapContinent.tbl, MapZoneHex.tbl ... |  |
 | [`rules/text-layout.md`](rules/text-layout.md) | Text Layout (glyph advances, line breaks and placement) | `derived` | 127 | 10 |  |  |
@@ -144,7 +148,6 @@ Total: **97** specified opcodes still have unproven or unknown fields.
 | `0x03EF` | [LoginBlob](protocol/0x03EF-LoginBlob.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) |
 | `0x056B` | [ItemInstanceData](protocol/0x056B-ItemInstanceData.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403b85a0 |
 | `0x056C` | [ItemMultipliers](protocol/0x056C-ItemMultipliers.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403b8540 |
-| `0x0717` | [QueueStatus](protocol/0x0717-QueueStatus.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) |
 | `0x08A6` | [LootItemNotice](protocol/0x08A6-LootItemNotice.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1403db1f0 |
 | `0x0958` | [WarplotBattleStateUpdate](protocol/0x0958-WarplotBattleStateUpdate.md) | `S2C` | `derived` | 3 | Resolve 3 unproven/unknown field(s) via FUN_1405c16d0 |
 | `0x00AD` | [WorldEntryPrepare](protocol/0x00AD-WorldEntryPrepare.md) | `S2C` | `derived` | 2 | Resolve 2 unproven/unknown field(s) via FUN_1403b6de0 |
@@ -371,7 +374,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x0718` | `S2C` | 32 | - | - | `FUN_14008bf80` | Decompile read=FUN_14008bf80 |
 | `0x0760` | `BOTH` | 88 | `FUN_1400abc90` | `FUN_1400abd30` | `FUN_1400ac130` | Decompile read=FUN_1400ac130, write=FUN_1400abd30, size=FUN_1400abc90 |
 | `0x0762` | `BOTH` | 16 | `FUN_1400ac3a0` | `FUN_1400ac410` | `FUN_1400ac590` | Decompile read=FUN_1400ac590, write=FUN_1400ac410, size=FUN_1400ac3a0 |
-| `0x0763` | `S2C` | 16 | - | - | `FUN_1400a2050` | Decompile read=FUN_1400a2050 |
 | `0x0775` | `S2C` | 8 | - | - | `FUN_140079f70` | Decompile read=FUN_140079f70 |
 | `0x078F` | `C2S` | 1 | `FUN_140001b70` | `FUN_140001ba0` | - | Decompile write=FUN_140001ba0, size=FUN_140001b70 |
 | `0x0795` | `C2S` | 1016 | `FUN_14007df70` | `FUN_14007e070` | - | Decompile write=FUN_14007e070, size=FUN_14007df70 |

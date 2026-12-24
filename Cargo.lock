@@ -1901,6 +1901,7 @@ name = "openstar-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "ash",
  "ash-window",
  "egui",
@@ -1933,6 +1934,7 @@ dependencies = [
  "log",
  "mlua",
  "openstar-rules",
+ "openstar-tables",
  "openstar-ui",
  "openstar-wire",
  "roxmltree",
@@ -1970,6 +1972,7 @@ dependencies = [
 name = "openstar-rules"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "openstar-tables",
  "thiserror 1.0.69",
 ]

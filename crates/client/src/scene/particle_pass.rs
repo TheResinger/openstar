@@ -443,7 +443,7 @@ impl Scene {
 
     /// Whether this frame has particles or ribbons to draw after the scene.
     pub fn has_particles(&self) -> bool {
-        self.world.is_some() && !self.particle_draws.is_empty() && self.particle_pass.is_some()
+        !self.particle_draws.is_empty() && self.particle_pass.is_some()
     }
 
     /// Draw the particles and ribbons over `target` (a colour attachment, left so), outside any rendering pass.

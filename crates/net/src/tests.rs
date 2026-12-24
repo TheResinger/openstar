@@ -103,7 +103,7 @@ fn login_connection_opens_hello_flag_and_redirect() {
     assert_eq!(c.next_message(), AnyMessage::LoginFlag(LoginFlag { flags: 1 }));
     match c.next_message() {
         AnyMessage::RealmRedirect(r) => {
-            assert_eq!(redirect_ipv4(&r), "127.0.0.1");
+            assert_eq!(redirect_ipv4(r.ip), "127.0.0.1");
             assert_eq!(r, redirect);
         }
         other => panic!("{other:?}"),
@@ -145,7 +145,7 @@ fn realm_handshake_rekeys_and_reaches_the_world() {
     c.push(&wrapped);
     assert!(matches!(c.next_message(), AnyMessage::ServerHello(_)));
 
-    c.send(&session_auth(&redirect, "player@example.com")).unwrap();
+    c.send(&session_auth(redirect.realm_token, &redirect.session, "player@example.com")).unwrap();
     match c.sent(&startup, ConnState::RealmAuth).as_slice() {
         [(C2sPath::Pregame, AnyMessage::SessionAuth(m))] => {
             assert_eq!(m.realm_token, 42);
@@ -201,6 +201,60 @@ fn realm_handshake_rekeys_and_reaches_the_world() {
     // A message the client has no special handling for arrives typed.
     assert!(events.iter().any(|e| matches!(e,
         NetEvent::Message(m) if **m == AnyMessage::UnitCombatState(UnitCombatState { unit_id: 77, in_combat: true }))));
+}
+
+#[test]
+fn the_character_lists_requests_and_answers() {
+    use openstar_protocol::wire::{
+        CharacterCreate, CharacterCreateResult, CharacterDelete, CharacterRename, CharacterSelectFail,
+    };
+    let cipher = FrameCipher::session(&SessionKey::from_guid(&session())).unwrap();
+    let mut c = Conn::new(Pipe::default(), ConnState::CharacterSelect);
+    c.rekey(cipher.clone());
+    let create = CharacterCreate {
+        creation_id: 510,
+        name: "Ztest Alpha".into(),
+        path: 2,
+        custom_labels: vec![1, 25],
+        custom_values: vec![4, 2],
+        bones: vec![0.5f32.to_bits()],
+    };
+    let delete = CharacterDelete { character_id: 77 };
+    let rename = CharacterRename { character_id: 77, new_name: "Ztest Beta".into() };
+    send_or_log(&mut c, InnerFrame::from_message(&create).unwrap()).unwrap();
+    send_or_log(&mut c, InnerFrame::from_message(&delete).unwrap()).unwrap();
+    send_or_log(&mut c, InnerFrame::from_message(&rename).unwrap()).unwrap();
+    // The creation alone goes in 0x025C.
+    assert_eq!(
+        c.sent(&cipher, ConnState::CharacterSelect),
+        vec![
+            (C2sPath::CharacterCreate, AnyMessage::CharacterCreate(create)),
+            (C2sPath::Pregame, AnyMessage::CharacterDelete(delete)),
+            (C2sPath::Pregame, AnyMessage::CharacterRename(rename)),
+        ]
+    );
+
+    let result = CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 };
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &result));
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &CharacterList { list_b: vec![510], ..Default::default() }));
+    c.push(&server_frame(&cipher, ConnState::CharacterSelect, &CharacterSelectFail { result: 2 }));
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..3 {
+        realm_incoming(c.poll().unwrap().expect("a message"), &tx);
+    }
+    let messages: Vec<AnyMessage> = rx
+        .try_iter()
+        .filter_map(|e| match e {
+            NetEvent::Message(m) => Some(*m),
+            NetEvent::Status(Status::Failed(e)) => panic!("{e}"),
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(&messages[..], [
+        AnyMessage::CharacterCreateResult(r),
+        AnyMessage::CharacterList(l),
+        AnyMessage::CharacterSelectFail(f),
+    ] if *r == result && l.list_b == [510] && f.result == 2));
 }
 
 #[test]
@@ -303,4 +357,123 @@ fn character_list_with_an_unexpected_tail_still_lists_characters() {
 fn default_targets_lan_server() {
     let cfg = ServerConfig::default();
     assert_eq!(cfg.host, "192.168.1.11");
+}
+
+/// A login over an in-memory connection that already holds what the server says.
+fn login_with(frames: &[Vec<u8>]) -> (anyhow::Result<Option<RealmRedirect>>, Vec<NetEvent>) {
+    let mut c = Conn::new(Pipe::default(), ConnState::Login);
+    c.push(&server_frame(&FrameCipher::startup(), ConnState::Login, &hello()));
+    for f in frames {
+        c.push(f);
+    }
+    let (tx, rx) = mpsc::channel();
+    let (_ui, cmds) = mpsc::channel();
+    let login = sts::StsLogin { user_id: None, game_token: [0; 16] };
+    let out = run_login(c, "player@example.com", &login, &tx, &Commands::new(cmds));
+    (out, rx.try_iter().collect())
+}
+
+#[test]
+fn a_login_ends_in_a_redirect_or_the_clients_words() {
+    use openstar_protocol::wire::{LoginFailure, QueueFinished, RealmMessageGroup, RealmMessages};
+    let startup = FrameCipher::startup();
+    let redirect = RealmRedirect { port: 24000, realm_name: "Nexus".into(), ..Default::default() };
+    let messages = RealmMessages { messages: vec![RealmMessageGroup { unknown_0: 0, messages: vec!["Hi".into()] }] };
+    let (out, events) = login_with(&[
+        server_frame(&startup, ConnState::Login, &messages),
+        server_frame(&startup, ConnState::Login, &redirect),
+        server_frame(&startup, ConnState::Login, &LoginFlag { flags: 1 }),
+    ]);
+    assert_eq!(out.unwrap(), Some(redirect));
+    assert!(events.iter().any(|e| matches!(e, NetEvent::Message(m) if m.opcode() == 0x0763)));
+
+    let refused = LoginFailure { code: 18, detail: 0, retry_seconds: 0.0 };
+    let (out, _) = login_with(&[server_frame(&startup, ConnState::Login, &refused)]);
+    assert_eq!(Failure::of(out.unwrap_err()).text_id, 0x7bec6);
+
+    let (out, _) = login_with(&[frame_bytes(QueueFinished::OPCODE, &[]).unwrap()]);
+    let failure = Failure::of(out.unwrap_err());
+    assert_eq!((failure.text_id, failure.arg), (0x801b2, FailureArg::First(0x0715.to_string())));
+}
+
+#[test]
+fn picking_another_realm_leaves_with_its_redirect() {
+    use openstar_protocol::wire::{HostPort, RealmList, SelectRealm};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let cipher = FrameCipher::session(&SessionKey::from_guid(&session())).unwrap();
+    let join = RealmJoinRedirect {
+        session: Guid16 { data1: 9, ..session() },
+        address: HostPort { ip: 0x7f00_0001, port: 24001 },
+        realm_name: "Entity".into(),
+        ..Default::default()
+    };
+    let server = {
+        let (cipher, join) = (cipher.clone(), join.clone());
+        thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.write_all(&server_frame(&FrameCipher::startup(), ConnState::RealmAuth, &hello())).unwrap();
+            let mut buf = Vec::new();
+            let mut state = ConnState::RealmAuth;
+            let mut got = Vec::new();
+            while got.last() != Some(&SelectRealm::OPCODE) {
+                let mut chunk = [0u8; 4096];
+                let n = s.read(&mut chunk).unwrap();
+                assert!(n > 0, "closed after {got:x?}");
+                buf.extend_from_slice(&chunk[..n]);
+                loop {
+                    let startup = FrameCipher::startup();
+                    let c = if state == ConnState::RealmAuth { &startup } else { &cipher };
+                    let Ok(Some(o)) = envelope::open_c2s(c, state, &buf) else { break };
+                    let opcode = o.message().unwrap().opcode();
+                    let used = o.consumed;
+                    buf.drain(..used);
+                    match opcode {
+                        SessionAuth::OPCODE => state = ConnState::CharacterSelect,
+                        RealmListRefreshRequest::OPCODE => {
+                            state = ConnState::RealmSelect;
+                            s.write_all(&server_frame(&cipher, state, &RealmList::default())).unwrap();
+                        }
+                        SelectRealm::OPCODE => s.write_all(&server_frame(&cipher, state, &join)).unwrap(),
+                        _ => {}
+                    }
+                    if opcode > 2 {
+                        got.push(opcode);
+                    }
+                }
+            }
+            got
+        })
+    };
+
+    let cfg = ServerConfig { host: "127.0.0.1".into(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    let (ui, cmds) = mpsc::channel();
+    ui.send(NetCommand::Send(frame_of(&RealmListRefreshRequest {}))).unwrap();
+    ui.send(NetCommand::Send(frame_of(&SelectRealm { realm_id: 2 }))).unwrap();
+    let target = RealmTarget { ip: 0, port, session: session() };
+    let next = run_realm(&target, 42, "player@example.com", &cfg, &tx, &Commands::new(cmds)).unwrap();
+    assert_eq!(next, Some(join));
+    let got = server.join().unwrap();
+    assert_eq!(got, [0x058F, 0x07E0, 0x07A4, 0x07DF]);
+    let progress = |e: &NetEvent| matches!(e, NetEvent::Progress(Progress::RetrievingCharacters));
+    assert!(rx.try_iter().any(|e| progress(&e)));
+}
+
+#[test]
+fn a_logout_asks_for_the_characters_again() {
+    use openstar_protocol::wire::LeaveWorld;
+    let (tx, _rx) = mpsc::channel();
+    let leave = |to_character_select, reason| {
+        let m = AnyMessage::LeaveWorld(LeaveWorld { to_character_select, reason });
+        realm_incoming(Incoming::Message(Box::new(m)), &tx)
+    };
+    let replies = leave(true, 0);
+    assert_eq!(replies[0].opcode().unwrap(), CharacterListRequest::OPCODE);
+    // Idle too long, and to the error screen: nothing yet.
+    assert!(leave(true, 7).is_empty() && leave(false, 0).is_empty());
+
+    let mut c = Conn::new(Pipe::default(), ConnState::World);
+    send_or_log(&mut c, frame_of(&CharacterListRequest {})).unwrap();
+    assert_eq!(c.state, ConnState::CharacterSelect);
 }

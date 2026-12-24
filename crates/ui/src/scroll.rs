@@ -341,7 +341,7 @@ impl WindowTree {
             };
             let hit = [true, false].into_iter().find(|&v| on(v)).map(|v| (id, v));
             // `Some(None)` where a window without a bar there takes the mouse.
-            hit.map(Some).or((!w.ignore_mouse).then_some(None))
+            hit.map(Some).or((!w.lets_mouse_through()).then_some(None))
         };
         self.roots_topmost_first().into_iter().find_map(|r| self.find_under(r, x, y, true, &bar_of)).flatten()
     }
@@ -479,7 +479,7 @@ impl WindowTree {
         if takes {
             return Some(Some(id));
         }
-        hit.or((!w.ignore_mouse).then_some(None))
+        hit.or((!w.lets_mouse_through()).then_some(None))
     }
 
     /// Draw `id`'s bars (`FUN_1400cf460`, each by `FUN_1400c4790`).

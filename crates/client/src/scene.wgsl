@@ -96,7 +96,8 @@ struct Material {
     // alpha 1 (blend 3, the client's ONE/ONE), 3 colour × opacity with the
     // output alpha (blend 4, SRC_ALPHA/ONE), 4 lerp(0.5, colour, opacity)
     // (blend 6, 2× modulate), 5 lerp(1, colour, opacity) / 2 (blend 5,
-    // multiply, through the same 2× pipeline). z: alpha-test cutoff (discard
+    // multiply, through the same 2× pipeline), 6 glass (a figure's blend 7, see
+    // `layered`). z: alpha-test cutoff (discard
     // below). w: opacity floor.
     info: vec4<f32>,
     // Channel c of layer i at [4c + i]: a selector dotted with the layer's
@@ -148,7 +149,8 @@ struct Material {
 // sh[11] (w: 1 when the lighting tables loaded; sh[10].w: 1 when opaque draws
 // write alpha 1, for a target drawn over something else), the sky dome's SH in
 // sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
-// w, h); the fog (`fog.wgsl`); the shadow map's constants; then each
+// w, h); the fog (`fog.wgsl`); the shadow map's constants; the clouds; the
+// models' lights; then each
 // drawn item, indexed by the draw's params.w.
 struct Item {
     // Model-to-world.
@@ -176,6 +178,24 @@ struct Clouds {
     // x: how much of the fog they take.
     fog: vec4<f32>,
 };
+// A light that a model carries (`lights.rs` `LightBlock`): LightPS's cb0[7..16], in world space.
+struct ModelLight {
+    // Where it shines from; w: its intensity.
+    position: vec4<f32>,
+    // Which way; w: what a depth along -z is multiplied by for the way the light went.
+    direction: vec4<f32>,
+    // Its bone's axes. x.w: its kind, 0 a point, 1 a round cone, 2 one with an angle along x and one along y, 3 a round
+    // beam, 4 a rectangular one.
+    x: vec4<f32>,
+    y: vec4<f32>,
+    z: vec4<f32>,
+    ambient: vec4<f32>,
+    colour: vec4<f32>,
+    // Ramps as (scale, bias): its edge, the second pair along y; and over the distance, up nearby and down far off.
+    edge: vec4<f32>,
+    reach: vec4<f32>,
+};
+const MODEL_LIGHTS: u32 = 32u;
 struct Lighting {
     sh: array<vec4<f32>, 22>,
     fog: Fog,
@@ -185,6 +205,9 @@ struct Lighting {
     // whether there is a map (w).
     shadow: array<vec4<f32>, 5>,
     clouds: Clouds,
+    // x: how many of `lights` there are.
+    light_count: vec4<f32>,
+    lights: array<ModelLight, MODEL_LIGHTS>,
     items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -424,6 +447,80 @@ fn deferred_light(
     env = mix(env, vec3<f32>(dot(env, vec3<f32>(0.2125, 0.7154, 0.0721))), env_ramp.w);
     c += env * metal * env_ramp.rgb * gloss;
     return c;
+}
+
+fn ramp(r: vec2<f32>, x: f32) -> f32 {
+    return clamp(x * r.x + r.y, 0.0, 1.0);
+}
+
+// How much of light `l` reaches `d`, a point as seen from where it shines from: over the distance, and by its edge
+// (`LightPS`, a variant for each kind; `spec/rules/model-lights.md` §4).
+fn light_reach(l: ModelLight, d: vec3<f32>) -> f32 {
+    let kind = l.x.w;
+    if (kind > 2.5) {
+        // Parallel: by the depth down -z, and by how far off the way the light went the point is.
+        let depth = -dot(d, l.z.xyz);
+        if (depth < 0.0) {
+            return 0.0;
+        }
+        let off = d - l.direction.xyz * (depth * l.direction.w);
+        var edge: f32;
+        if (kind < 3.5) {
+            edge = ramp(l.edge.xy, length(off));
+        } else {
+            edge = ramp(l.edge.xy, abs(dot(off, l.x.xyz))) * ramp(l.edge.zw, abs(dot(off, l.y.xyz)));
+        }
+        return edge * ramp(l.reach.xy, depth) * ramp(l.reach.zw, depth);
+    }
+    let distance = length(d);
+    var edge = 1.0;
+    if (kind > 1.5) {
+        let along_x = normalize(d - dot(d, l.y.xyz) * l.y.xyz);
+        let along_y = normalize(d - dot(d, l.x.xyz) * l.x.xyz);
+        edge = ramp(l.edge.xy, dot(along_x, l.direction.xyz)) * ramp(l.edge.zw, dot(along_y, l.direction.xyz));
+    } else if (kind > 0.5) {
+        edge = ramp(l.edge.xy, dot(d, l.direction.xyz) / max(distance, 1e-6));
+    }
+    return edge * ramp(l.reach.xy, distance) * ramp(l.reach.zw, distance);
+}
+
+// What the models' lights add at world position `p` to what `deferred_light` gives there, whose arguments the rest
+// are (`LightPS.ps_4_0.sho`, its lighting-mode-0 case, a pass per light drawn ONE/ONE):
+//
+//   (albedo · (ambient · const.rgb + ramp0(n·l · 0.5 + 0.5) · colour)
+//    + ramp1((n·h)⁴) · colour · lerp(1, albedo, ramp1.w) · gloss · ramp0.w) · reach · intensity
+//
+// There is no rim, no environment and no shadow.
+fn model_lights(
+    p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, gloss: f32, s: f32, ids: vec2<f32>,
+) -> vec3<f32> {
+    let count = min(u32(lighting.light_count.x + 0.5), MODEL_LIGHTS);
+    var sum = vec3<f32>(0.0);
+    if (count == 0u) {
+        return sum;
+    }
+    let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s).rgb;
+    for (var i = 0u; i < count; i++) {
+        let l = lighting.lights[i];
+        let d = p - l.position.xyz;
+        let reach = light_reach(l, d) * l.position.w;
+        if (reach <= 0.0) {
+            continue;
+        }
+        var way = l.direction.xyz;
+        if (l.x.w < 2.5) {
+            way = d / max(length(d), 1e-6);
+        }
+        let half_lambert = 0.5 - 0.5 * dot(n, way);
+        let n_h = clamp(-dot(n, normalize(v + way)), 0.0, 1.0);
+        let n_h4 = n_h * n_h * n_h * n_h;
+        let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
+        let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
+        let metal = vec3<f32>(1.0) + spec.w * (albedo - vec3<f32>(1.0));
+        sum += reach * (albedo * (l.ambient.rgb * ambient + diffuse.rgb * l.colour.rgb)
+            + spec.rgb * l.colour.rgb * metal * (gloss * diffuse.w));
+    }
+    return sum;
 }
 
 // One layer after sampling: colour split by its glow, plus its channels.
@@ -676,6 +773,15 @@ fn layered(in: VsOut) -> vec4<f32> {
         }
     }
 
+    // Glass (the deferred `ModelPS` of blend 7, key 0x7990, shader 7969): its opacity is the share of the diffuse that
+    // is lit, and what is left of it colours the lit scene behind (t10), which joins what it emits.
+    // **PROVISIONAL**: the blend takes the scene's part by the colour's luminance, not by each channel.
+    var through = 0.0;
+    if (mat.info.y > 5.5) {
+        through = dot(diffuse, vec3<f32>(0.2125, 0.7154, 0.0721)) * (1.0 - opacity);
+        diffuse *= opacity;
+    }
+
     let item = u32(pc.params.w + 0.5);
     // An instance's colour multiplies what its layers reflect and emit (`ModelPS` cb2[6..7], `InteriorPS` cb0[33..34]).
     diffuse *= lighting.items[item].light.yzw;
@@ -772,11 +878,14 @@ fn layered(in: VsOut) -> vec4<f32> {
         let whole = diffuse * in.colour.rgb + emissive;
         let share = clamp(dot(emissive, luma) / (dot(whole, luma) + 0.001), 0.0, 1.0);
         let stored = clamp(whole, vec3<f32>(0.0), vec3<f32>(1.0));
+        let at = (world * vec4<f32>(in.model_pos, 1.0)).xyz;
+        let albedo = stored * (1.0 - share);
+        gloss = clamp(gloss, 0.0, 1.0);
         rgb = deferred_light(
-            world_normal, view, stored * (1.0 - share), stored * share,
-            clamp(gloss, 0.0, 1.0), shader, mat.combine.zw,
-            sun_shadow((world * vec4<f32>(in.model_pos, 1.0)).xyz, lighting.items[item].light.x),
+            world_normal, view, albedo, stored * share, gloss, shader, mat.combine.zw,
+            sun_shadow(at, lighting.items[item].light.x),
         );
+        rgb += model_lights(at, world_normal, view, albedo, gloss, shader, mat.combine.zw);
     } else {
         rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
@@ -814,6 +923,9 @@ fn layered(in: VsOut) -> vec4<f32> {
                 a *= clear;
             }
         }
+    }
+    if (mode == 6) {
+        return vec4<f32>(rgb, 1.0 - clamp(through, 0.0, 1.0));
     }
     if (mode == 1 || fades) {
         return vec4<f32>(rgb * a * fade, a * fade);
@@ -950,8 +1062,8 @@ fn shade(in: VsOut) -> vec4<f32> {
     if (mat.info.x > 0.5) {
         return layered(in);
     }
-    // Legacy path: a stand-in directional light with generous ambient
-    // (characters, until their CC_LIT light rigs are decoded).
+    // Legacy path: a stand-in directional light with generous ambient (the world's figures and the costume windows';
+    // the PreGame stage's go through `layered`, whose light their rigs give).
     let ndl = clamp(dot(n, normalize(pc.light_dir.xyz)), 0.0, 1.0);
     let lit = 0.45 + 0.55 * ndl;
     // Skybox models are emissive (stars, nebula) and drawn full-bright.

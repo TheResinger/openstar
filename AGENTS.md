@@ -10,7 +10,7 @@ binary (`Client64/WildStar64.exe`), its game data and its own UI scripts. The
 client's protocol and game rules are written up in `spec/` (see "Provenance"
 below), which is the source of truth for anything the binary decides.
 
-Current scope: the full login (STS/SRP6, realm handshake, world connection), the login and
+Current scope: the full login (STS/SRP6, realm handshake, world connection), the login, realm-select and
 character-select screens, and the world. Both PreGame screens and the in-game UI are the game's own Lua addons
 and form XML, run by `openstar-lua` and drawn through `openstar-ui` and our Vulkan renderer. In the world the
 client streams and draws terrain, props and sky; moves the player with the client's controls, camera, ground
@@ -21,7 +21,7 @@ casts from the action bar. A headless mode enters the world without a window: it
 the units and their combat, and casts. Every library native the stock addons
 call is built, some in part (`docs/LUA_NATIVES_TODO.md`).
 
-Not built yet: character create and delete, the minimap inside buildings, swimming,
+Not built yet: the opening cinematic, the minimap inside buildings, swimming,
 voices and reverb, and most other gameplay requests (`docs/SERVER_OPCODES_TODO.md`).
 `README.md` has the user-facing summary, and the GitHub issues track the open work.
 

@@ -4,33 +4,122 @@
 //! Implemented: `Event_FireGenericEvent`, `IsDemo`, `GetDemoType`,
 //! `GetGameMode`, `GetVersionString`, `GetTimeBasedSeed`,
 //! `String_GetWeaselString`, `GetLastRealmMessages`, `GetTextTypeMaxLength`,
-//! `GetTextTypeMinLength` and every enum. `SetMusic`, `InvokeOptions`,
-//! `OnEULA`, `OnEULAClose`, `OnCredits`, `HideCredits` are recorded as
-//! [`PreGameRequest`]s for the client to act on. `uScene` (the PreGame 3D
-//! scene) is a stub object whose methods do nothing yet: the client stages
-//! the login and character scenes natively.
+//! `GetTextTypeMinLength` (`user_text`), `GetRandomName`, `OnEULA`, `OnEULAClose`, `OnCredits`, `HideCredits`,
+//! `GetCredits` and every enum. `SetMusic` and `InvokeOptions` are recorded as [`PreGameRequest`]s for the client to
+//! act on. `uScene` (the PreGame 3D scene) is the manager of [`crate::stage`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 use crate::apollo::set_enum;
 use crate::host::host;
-use crate::stub::stub_object;
+use crate::stage::Stage;
+use crate::window::{load_form, ui, write};
 use crate::ApiModule;
 
-/// A PreGameLib call the client handles (it owns music, the options screen,
-/// and the EULA and credits screens).
+use openstar_rules::character_creation::{random_name, NameFragment};
+
+/// A PreGameLib call the client handles (it owns music and the options screen).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PreGameRequest {
     /// `SetMusic(eMusic)` (`CodeEnumMusic`).
     SetMusic(i64),
     InvokeOptions,
-    OnEULA,
-    OnEULAClose,
-    OnCredits,
-    HideCredits,
+}
+
+/// The license window over the screen (`FUN_140041e90`): the form `EULAFrame` with the text of `UI/EULA.xml`, which
+/// the localised archive has. The credits go away for it.
+pub(crate) fn open_eula(lua: &Lua) -> mlua::Result<()> {
+    let ui = ui(lua)?;
+    let find = |name: &str| {
+        let tree = ui.tree.borrow();
+        tree.all_windows().into_iter().find(|id| tree.get(*id).is_some_and(|w| w.name == name))
+    };
+    let frame = match find("EULAFrame") {
+        Some(id) => id,
+        None => {
+            let handlers = lua.create_table()?;
+            handlers.set("OnEULAClose", lua.create_function(|lua, _: Variadic<Value>| close_eula(lua))?)?;
+            let source = Value::String(lua.create_string("UI/PreGame/EULA/EULA.xml")?);
+            // Over everything (`FUN_1400e7280`).
+            let parent = Value::String(lua.create_string("Top")?);
+            match load_form(lua, source, "EULAFrame", parent, Some(handlers))? {
+                Some(id) => id,
+                None => return Ok(()),
+            }
+        }
+    };
+    // The document's own element is not one of the text's.
+    let inside = |text: String| {
+        let text = text.trim();
+        text.strip_prefix("<Eula>").and_then(|t| t.strip_suffix("</Eula>")).unwrap_or(text).trim().to_owned()
+    };
+    match (ui.read_text("UI/EULA.xml").map(inside), find("EULAText")) {
+        (Some(text), Some(id)) => {
+            write(lua, id, |w| {
+                w.ml = Some(openstar_ui::aml::parse(&text));
+                w.ml_document = true;
+                w.text = openstar_ui::aml::plain_text(&text);
+                w.ml_source = text;
+            })?;
+            crate::window::set_scroll_pos(lua, id, true, 0.0)?;
+        }
+        _ => log::warn!(target: "ui", "UI/EULA.xml: no such file"),
+    }
+    write(lua, frame, |w| w.shown = true)?;
+    {
+        let mut tree = ui.tree.borrow_mut();
+        tree.bring_to_top(frame);
+        tree.set_focus(None);
+    }
+    crate::login::fire(lua, "HideCredits");
+    Ok(())
+}
+
+/// `FUN_140042260`.
+fn close_eula(lua: &Lua) -> mlua::Result<()> {
+    let ui = ui(lua)?;
+    let frame = {
+        let tree = ui.tree.borrow();
+        tree.all_windows().into_iter().find(|id| tree.get(*id).is_some_and(|w| w.name == "EULAFrame"))
+    };
+    match frame {
+        Some(id) => write(lua, id, |w| w.shown = false),
+        None => Ok(()),
+    }
+}
+
+/// `UI/credits.xml` as `GetCredits` gives it (`FUN_14002ce60`, `FUN_14002d4b0`): `{ strGroupName, arCredits = {
+/// { strPersonName, strImage, arTitles } } }` for each group. A credit's titles are its attributes `Title`, `Title2`
+/// to `Title16`, up to the first it lacks.
+fn credits(lua: &Lua, xml: &str) -> mlua::Result<Table> {
+    let out = lua.create_table()?;
+    let doc = match roxmltree::Document::parse(xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            log::warn!(target: "ui", "UI/credits.xml: {e}");
+            return Ok(out);
+        }
+    };
+    let titles: Vec<String> = (1..=16).map(|i| if i == 1 { "Title".into() } else { format!("Title{i}") }).collect();
+    for group in doc.root_element().children().filter(|n| n.has_tag_name("Group")) {
+        let credits = lua.create_table()?;
+        for c in group.children().filter(|n| n.has_tag_name("Credit")) {
+            let t = lua.create_table()?;
+            t.set("strPersonName", c.attribute("Person").unwrap_or_default())?;
+            t.set("strImage", c.attribute("Image").unwrap_or_default())?;
+            let has: Vec<&str> = titles.iter().map_while(|a| c.attribute(a.as_str())).collect();
+            t.set("arTitles", has)?;
+            credits.push(t)?;
+        }
+        let t = lua.create_table()?;
+        t.set("strGroupName", group.attribute("Name").unwrap_or_default())?;
+        t.set("arCredits", credits)?;
+        out.push(t)?;
+    }
+    Ok(out)
 }
 
 /// Enum tables, generated from `docs/lua_api_catalogue.md` (FUN_14003e5b0).
@@ -57,15 +146,55 @@ const ENUMS: &[(&str, &[(&str, i64)])] = &[    ("CodeEnumAccountCurrency", &[("C
     ("CodeEnumUserText", &[("CharacterName", 0), ("CharacterNamePart", 25)]),
 ];
 
+/// What `CreateCharacter` sends of the `Client.ScreenModelActor` it is given (`FUN_140023e90`, the end of 0x025B).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActorLook {
+    /// The actor's whole customisation map (`actor + 0x1298`), by ascending `CharacterCustomizationLabel` id: every
+    /// label with its chosen value, also those with a single value, which `GetLooks` leaves out.
+    pub labels: Vec<(u32, u32)>,
+    /// What the actor's model gives for its bone sliders (`vtable + 0x140` of the model at `actor + 0x10`, over the
+    /// sliders at `actor + 0x12d0`): the floats 0x0117 lists for the character afterwards, not the slider values
+    /// `GetBones` returns. Empty without a model.
+    pub bones: Vec<f32>,
+}
+
+/// How to read an [`ActorLook`] from the value a script holds as an actor. Whoever builds the actors sets it as the
+/// Lua state's app data; `None` for a value that is not one of its actors.
+pub struct ActorLooks(pub ReadActorLook);
+
+/// Reads a script's value as an actor.
+pub type ReadActorLook = Rc<dyn Fn(&Lua, &Value) -> Option<ActorLook>>;
+
 /// `PreGameLib` (eager).
 #[derive(Default)]
 pub struct PreGameLib {
     /// `GetVersionString()`.
     pub version: String,
-    /// `GetLastRealmMessages()`.
-    pub realm_messages: Vec<String>,
+    /// `GetLastRealmMessages()`: the last 0x0763's, in the client's language.
+    pub realm_messages: Rc<RefCell<Vec<String>>>,
+    /// `RandomPlayerName.tbl`, for `GetRandomName`.
+    pub names: Rc<Vec<NameFragment>>,
     /// Calls the client acts on, in order.
     pub requests: Rc<RefCell<Vec<PreGameRequest>>>,
+    /// `uScene`'s stage.
+    pub stage: Rc<Stage>,
+}
+
+/// The client's language (`*DAT_140c7aac0 + 8`): 1 English, the only one Openstar reads texts of.
+const ENGLISH: u32 = 1;
+
+/// A seed for `GetRandomName` from the clock. The client draws from its own generator (`DAT_140c77890`).
+fn seed() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1
+}
+
+/// 32 random bits (splitmix64).
+fn next_random(state: &Cell<u64>) -> u32 {
+    let s = state.get().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    state.set(s);
+    let z = (s ^ (s >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 32) as u32
 }
 
 impl ApiModule for PreGameLib {
@@ -97,10 +226,9 @@ impl ApiModule for PreGameLib {
         t.set(
             "GetTimeBasedSeed",
             lua.create_function(|_, ()| {
-                let secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                Ok((secs % 0x7fff_ffff) as i64)
+                // `FUN_140040c70`: the low word of the system time in 100 ns, as an `int`.
+                let ticks = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos() / 100);
+                Ok(ticks as i32)
             })?,
         )?;
         t.set(
@@ -109,22 +237,48 @@ impl ApiModule for PreGameLib {
                 Ok(crate::spell_tokens::format(lua, &format.unwrap_or_default(), &crate::weasel::lua_args(lua, &args)?))
             })?,
         )?;
-        let messages = self.realm_messages.clone();
+        // `FUN_140041290`: nothing at all, not an empty table, while there are none. The stock `RealmSelect` raises an
+        // error over that at the end of its `OnRealmListChanged`, its list already up.
+        let messages = Rc::clone(&self.realm_messages);
         t.set(
             "GetLastRealmMessages",
-            lua.create_function(move |_, ()| Ok(messages.clone()))?,
+            lua.create_function(move |lua, ()| {
+                let messages = messages.borrow();
+                if messages.is_empty() {
+                    return Ok(MultiValue::new());
+                }
+                Ok(MultiValue::from_vec(vec![Value::Table(lua.create_sequence_from(messages.iter().cloned())?)]))
+            })?,
         )?;
-        // PROVISIONAL: limits of CodeEnumUserText (character names), taken
-        // from the shipped UI's own checks rather than the client. The client's
-        // (FUN_140041d40) reads the table `user_text` describes, less 2 for
-        // type 0; whether that table is filled before PreGame is not traced.
+        // FUN_140041d40 / FUN_140041dc0 (`user_text`): nothing for a type outside the table.
         t.set(
             "GetTextTypeMaxLength",
-            lua.create_function(|_, _kind: Value| Ok(24))?,
+            lua.create_function(|lua, kind: f64| {
+                Ok(Variadic::from_iter(crate::user_text::pregame_max_length(lua, kind as i32 as i64)))
+            })?,
         )?;
         t.set(
             "GetTextTypeMinLength",
-            lua.create_function(|_, _kind: Value| Ok(3))?,
+            lua.create_function(|_, kind: f64| {
+                Ok(Variadic::from_iter(crate::user_text::pregame_min_length(kind as i32 as i64)))
+            })?,
+        )?;
+        // FUN_140041420(eRace, eGender, eFaction): `{ strFirstName, strLastName }`, empty when the table has no
+        // fragment for one of the four halves.
+        let names = Rc::clone(&self.names);
+        let random = Cell::new(seed());
+        t.set(
+            "GetRandomName",
+            lua.create_function(move |lua, (race, gender, faction): (Option<f64>, Option<f64>, Option<f64>)| {
+                let t = lua.create_table()?;
+                let int = |v: Option<f64>| v.unwrap_or(0.0) as i32 as u32;
+                let name = random_name(&names, int(race), int(gender), int(faction), ENGLISH, || next_random(&random));
+                if let Some((first, last)) = name {
+                    t.set("strFirstName", first)?;
+                    t.set("strLastName", last)?;
+                }
+                Ok(t)
+            })?,
         )?;
         let push = |req: fn(Option<i64>) -> PreGameRequest| {
             let requests = Rc::clone(&self.requests);
@@ -134,12 +288,33 @@ impl ApiModule for PreGameLib {
             })
         };
         t.set("SetMusic", push(|m| PreGameRequest::SetMusic(m.unwrap_or(0)))?)?;
-        t.set("InvokeOptions", push(|_| PreGameRequest::InvokeOptions)?)?;
-        t.set("OnEULA", push(|_| PreGameRequest::OnEULA)?)?;
-        t.set("OnEULAClose", push(|_| PreGameRequest::OnEULAClose)?)?;
-        t.set("OnCredits", push(|_| PreGameRequest::OnCredits)?)?;
-        t.set("HideCredits", push(|_| PreGameRequest::HideCredits)?)?;
-        t.set("uScene", stub_object(lua, "PreGameLib.uScene")?)?;
+        let requests = Rc::clone(&self.requests);
+        // `FUN_140040d00`.
+        t.set(
+            "InvokeOptions",
+            lua.create_function(move |lua, ()| {
+                requests.borrow_mut().push(PreGameRequest::InvokeOptions);
+                crate::login::fire(lua, "HideCredits");
+                Ok(())
+            })?,
+        )?;
+        t.set("OnEULA", lua.create_function(|lua, ()| open_eula(lua))?)?;
+        t.set("OnEULAClose", lua.create_function(|lua, ()| close_eula(lua))?)?;
+        for (name, event) in [("OnCredits", "ShowCredits"), ("HideCredits", "HideCredits")] {
+            let f = lua.create_function(move |lua, ()| {
+                crate::login::fire(lua, event);
+                Ok(())
+            })?;
+            t.set(name, f)?;
+        }
+        t.set(
+            "GetCredits",
+            lua.create_function(|lua, ()| match ui(lua)?.read_text("UI/credits.xml") {
+                Some(xml) => credits(lua, &xml),
+                None => lua.create_table(),
+            })?,
+        )?;
+        t.set("uScene", crate::stage::manager(lua, &self.stage)?)?;
         for (name, values) in ENUMS {
             set_enum(lua, &t, name, values)?;
         }
@@ -149,6 +324,55 @@ impl ApiModule for PreGameLib {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn library(names: Vec<NameFragment>) -> crate::LuaRuntime {
+        let mut rt = crate::LuaRuntime::new().unwrap();
+        rt.register(PreGameLib { names: Rc::new(names), ..Default::default() }).unwrap();
+        rt
+    }
+
+    #[test]
+    fn text_lengths_are_the_clients() {
+        let rt = library(Vec::new());
+        let get = |call: &str| -> Option<i64> { rt.lua().load(format!("return PreGameLib.{call}")).eval().unwrap() };
+        assert_eq!(get("GetTextTypeMaxLength(PreGameLib.CodeEnumUserText.CharacterName)"), Some(29));
+        assert_eq!(get("GetTextTypeMinLength(PreGameLib.CodeEnumUserText.CharacterName)"), Some(4));
+        assert_eq!(get("GetTextTypeMaxLength(PreGameLib.CodeEnumUserText.CharacterNamePart)"), Some(28));
+        assert_eq!(get("GetTextTypeMinLength(PreGameLib.CodeEnumUserText.CharacterNamePart)"), Some(0));
+        assert_eq!((get("GetTextTypeMaxLength(29)"), get("GetTextTypeMinLength(-1)")), (None, None));
+        let valid = |text: &str, kind| crate::user_text::is_valid_text(rt.lua(), text, kind);
+        use crate::user_text::{CHARACTER_NAME, CHARACTER_NAME_PART};
+        assert!(valid("Ztest Alpha", CHARACTER_NAME) && valid("A Bcd", CHARACTER_NAME));
+        for bad in ["", "Ztest", "Zt A B", "Z2 Abc", " Zt Abc", "Zt Abc ", "Zt-a Abc", "Z Ab"] {
+            assert!(!valid(bad, CHARACTER_NAME), "{bad:?}");
+        }
+        assert!(valid("Z", CHARACTER_NAME_PART) && valid("Zoë", CHARACTER_NAME_PART));
+        for bad in ["", "Zt Abc", "Zt3", "Z'ta"] {
+            assert!(!valid(bad, CHARACTER_NAME_PART), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_random_name_needs_its_four_halves() {
+        let f = |text: &str, kind| NameFragment {
+            text: text.into(),
+            kind,
+            race: 1,
+            gender: 0,
+            faction: 167,
+            languages: 14,
+        };
+        let rt = library(vec![f("Ab", 0), f("ram", 1), f("Stone", 2), f("hill", 3)]);
+        let (first, last): (Option<String>, Option<String>) = rt
+            .lua()
+            .load("local t = PreGameLib.GetRandomName(1, 0, 167) return t.strFirstName, t.strLastName")
+            .eval()
+            .unwrap();
+        assert_eq!((first.as_deref(), last.as_deref()), (Some("Abram"), Some("Stonehill")));
+        assert!(rt.lua().load("return next(PreGameLib.GetRandomName(4, 0, 167)) == nil").eval::<bool>().unwrap());
+    }
+
     #[test]
     fn enum_values_match_catalogue_spot_checks() {
         let find = |n: &str| super::ENUMS.iter().find(|(k, _)| *k == n).unwrap().1;

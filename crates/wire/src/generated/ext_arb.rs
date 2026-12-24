@@ -2648,6 +2648,14 @@ impl Arb for RealmFirstAchievementAnnounce {
     }
 }
 
+impl Arb for RealmMessages {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_messages = (0..n_count).map(|_| RealmMessageGroup::arb(g)).collect();
+        Self { messages: f_messages }
+    }
+}
+
 impl Arb for PvpLeaderboardRequest {
     fn arb(g: &mut Gen) -> Self {
         let f_leaderboard_type = g.uint(4) as u8;

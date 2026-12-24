@@ -33,11 +33,17 @@ pub struct CreationRow {
     /// `entitlementIdRequired`: the account entitlement (0x0968 id) the client offers this combination only for, and
     /// the server holds a creation to; 0 when none.
     pub entitlement_required: u32,
+    /// `accountCurrencyTypeIdCost` and `accountCurrencyAmountCost`: what the combination costs of an account
+    /// currency (one promotion token, 13, for a level 50 start; 0 for the rest).
+    pub cost_currency: u32,
+    pub cost_amount: u32,
 }
 
 /// CharacterCreation rows by id, with their levels.
 pub struct CreationTable {
     rows: Vec<CreationRow>,
+    /// `XpPerLevel.tbl` in row order: (`ID`, `minXpForLevel`).
+    levels: Vec<(u32, u32)>,
 }
 
 fn col(t: &Tbl, name: &str) -> Result<usize, Error> {
@@ -60,15 +66,25 @@ fn level_of(levels: &[(u32, u32)], xp: u32) -> u32 {
 impl CreationTable {
     /// Read `CharacterCreation.tbl` and `XpPerLevel.tbl` from the client's table directory.
     pub fn load(dir: &Path) -> Result<CreationTable, Error> {
-        let xp = Tbl::open(dir.join("XpPerLevel.tbl"))?;
-        let (x_id, x_min) = (col(&xp, "ID")?, col(&xp, "minXpForLevel")?);
+        Self::from_tables(&Tbl::open(dir.join("CharacterCreation.tbl"))?, &Tbl::open(dir.join("XpPerLevel.tbl"))?)
+    }
+
+    /// A table of these rows, over these (`ID`, `minXpForLevel`) levels.
+    pub fn new(mut rows: Vec<CreationRow>, levels: Vec<(u32, u32)>) -> CreationTable {
+        rows.sort_by_key(|r| r.id);
+        CreationTable { rows, levels }
+    }
+
+    /// The table from `CharacterCreation.tbl` (`t`) and `XpPerLevel.tbl` (`xp`) already read.
+    pub fn from_tables(t: &Tbl, xp: &Tbl) -> Result<CreationTable, Error> {
+        let (x_id, x_min) = (col(xp, "ID")?, col(xp, "minXpForLevel")?);
         let levels: Vec<(u32, u32)> = (0..xp.row_count).map(|r| (xp.u32(r, x_id), xp.u32(r, x_min))).collect();
-        let t = Tbl::open(dir.join("CharacterCreation.tbl"))?;
-        let c = |n| col(&t, n);
+        let c = |n| col(t, n);
         let (id, class, race, sex, faction) = (c("ID")?, c("classId")?, c("raceId")?, c("sex")?, c("factionId")?);
         let (xp_c, enabled, costume, start) = (c("xp")?, c("enabled")?, c("costumeOnly")?, c("characterCreationStartEnum")?);
         let entitlement = c("entitlementIdRequired")?;
-        let mut rows: Vec<CreationRow> = (0..t.row_count)
+        let (currency, amount) = (c("accountCurrencyTypeIdCost")?, c("accountCurrencyAmountCost")?);
+        let rows = (0..t.row_count)
             .map(|r| {
                 let x = t.u32(r, xp_c);
                 CreationRow {
@@ -83,11 +99,12 @@ impl CreationTable {
                     costume_only: t.bool(r, costume),
                     start: t.u32(r, start),
                     entitlement_required: t.u32(r, entitlement),
+                    cost_currency: t.u32(r, currency),
+                    cost_amount: t.u32(r, amount),
                 }
             })
             .collect();
-        rows.sort_by_key(|r| r.id);
-        Ok(CreationTable { rows })
+        Ok(CreationTable::new(rows, levels))
     }
 
     pub fn get(&self, creation_id: u32) -> Option<&CreationRow> {
@@ -102,9 +119,45 @@ impl CreationTable {
         self.rows.is_empty()
     }
 
+    /// The rows by ascending id, which is also the shipped table's order.
     pub fn rows(&self) -> &[CreationRow] {
         &self.rows
     }
+
+    /// `XpPerLevel.tbl`'s (`ID`, `minXpForLevel`) in row order.
+    pub fn levels(&self) -> &[(u32, u32)] {
+        &self.levels
+    }
+}
+
+/// The looks a character of this race, sex and faction starts from, as 0x025B carries them: for each customisation
+/// label its rows of `CharacterCustomization.tbl` offer, the smallest value, by ascending label. `labels` is
+/// `CharacterCustomizationLabel.tbl`, whose `faction2Id` limits some labels to one faction. The rows are chosen as
+/// [`crate::appearance::Looks::body`] chooses them.
+pub fn default_looks(looks: &Tbl, labels: &Tbl, race: u32, sex: u32, faction: u32) -> Result<Vec<(u32, u32)>, Error> {
+    let (l_id, l_faction) = (col(labels, "ID")?, col(labels, "faction2Id")?);
+    let faction_of: std::collections::BTreeMap<u32, u32> =
+        (0..labels.row_count).map(|r| (labels.u32(r, l_id), labels.u32(r, l_faction))).collect();
+    let c = |n| col(looks, n);
+    let (race_c, sex_c, flags) = (c("raceId")?, c("gender")?, c("flags")?);
+    let conditions = [
+        (c("characterCustomizationLabelId00")?, c("value00")?),
+        (c("characterCustomizationLabelId01")?, c("value01")?),
+    ];
+    let mut out = std::collections::BTreeMap::new();
+    for r in (0..looks.row_count).filter(|&r| looks.u32(r, race_c) == race && looks.u32(r, sex_c) == sex) {
+        let conditions = conditions.map(|(l, v)| (looks.u32(r, l), looks.u32(r, v)));
+        // A row for another faction, by either label.
+        let other = conditions.iter().any(|(l, _)| faction_of.get(l).is_some_and(|&f| f != 0 && f != faction));
+        if looks.u32(r, flags) & 7 != 2 || other {
+            continue;
+        }
+        for (label, value) in conditions.into_iter().filter(|&(l, v)| l != 0 && v != 0) {
+            let least = out.entry(label).or_insert(value);
+            *least = value.min(*least);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 #[cfg(test)]

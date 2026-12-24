@@ -668,6 +668,9 @@ pub struct Units {
 /// A message a Lua call asks the client to send to the server.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClientRequest {
+    /// 0x00BF and 0x00C0, leaving the world ([`crate::game_exit`]).
+    LogoutRequest(openstar_wire::LogoutRequest),
+    LogoutConfirm(openstar_wire::LogoutConfirm),
     /// 0x04DB, an action bar press or release ([`crate::action_bar`]).
     AbilityButton(openstar_wire::AbilityButton),
     /// 0x009A, an action bar cast ([`crate::action_bar`]).

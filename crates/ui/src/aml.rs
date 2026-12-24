@@ -58,6 +58,8 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
     let mut i = 0;
     let bytes = src.as_bytes();
     let mut text = String::new();
+    // The lines a `</P>` began.
+    let mut ended: Vec<usize> = Vec::new();
 
     let flush = |text: &mut String, out: &mut Vec<Paragraph>, style: &Style| {
         if !text.is_empty() {
@@ -89,6 +91,7 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                     if let Some(pos) = stack.iter().rposition(|(n, _)| *n == name) {
                         stack.truncate(pos.max(1));
                         if name == "P" {
+                            ended.push(out.len());
                             out.push(Paragraph {
                                 align: stack.last().unwrap().1.align,
                                 runs: Vec::new(),
@@ -127,11 +130,9 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                                 _ => {}
                             }
                         }
+                        // The start of a paragraph breaks no line (`FUN_14013f3c0`), only its end does (0x14013faa0): one
+                        // inside another goes on in the outer one's line.
                         if name == "P" {
-                            // A paragraph starts on a fresh line.
-                            if !out.last().unwrap().runs.is_empty() {
-                                out.push(Paragraph::default());
-                            }
                             out.last_mut().unwrap().align = s.align;
                         }
                         if !self_closing {
@@ -152,10 +153,14 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
     }
     let style = stack.last().unwrap().1.clone();
     flush(&mut text, &mut out, &style);
-    // Drop empty trailing paragraphs (from a closing `</P>`).
+    // Drop the empty line begun by the last `</P>`; the ones that further `</P>`s ended are blank lines
+    // (`FUN_140140390`). **PROVISIONAL**: a trailing `<BR/>` counts for nothing.
+    let mut blank = 0;
     while out.len() > 1 && out.last().is_some_and(|p| p.runs.is_empty()) {
+        blank += usize::from(ended.contains(&(out.len() - 1)));
         out.pop();
     }
+    out.extend(std::iter::repeat_n(Paragraph::default(), blank.saturating_sub(1)));
     out
 }
 
@@ -231,6 +236,17 @@ pub fn plain_text(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_end_of_a_paragraph_breaks_the_line() {
+        let lines = |src: &str| -> Vec<String> {
+            parse(src).iter().map(|p| p.runs.iter().map(|r| r.text.as_str()).collect()).collect()
+        };
+        assert_eq!(lines("<P>a</P><P>b</P>"), ["a", "b"]);
+        // The inner one goes on in the line, and the outer one's end leaves a blank line.
+        assert_eq!(lines("<P>Faction:<P>Dominion</P></P>"), ["Faction:Dominion", ""]);
+        assert_eq!(lines("a<P>b</P>c"), ["ab", "c"]);
+    }
 
     #[test]
     fn login_realm_message() {

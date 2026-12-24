@@ -25,7 +25,7 @@ fn main() {
     }
 
     println!("probing {}:{} …", cfg.host, cfg.port);
-    let handle = openstar_net::connect(cfg);
+    let handle = openstar_net::probe(cfg);
 
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {

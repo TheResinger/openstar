@@ -5,12 +5,15 @@
 //! Each screen gets a fresh Lua state and window tree, as the client's PreGame
 //! screens each set up their own strata and addons (FUN_140040310):
 //! - **Login**: strata `Top`, `Login`; addons `UI/Util`, `UI/PreGame/Login`,
-//!   plus the client's own `LoginWindow` form (`UI/ClientLoginForms.xml`),
-//!   whose handlers are native ([`login_handlers`], the 23-entry table at
-//!   0x140c56540).
+//!   `UI/PreGame/Credits`, plus the client's own `LoginWindow` form (`UI/ClientLoginForms.xml`),
+//!   whose handlers are native ([`openstar_lua::login`]).
+//! - **Realm select**: strata `Realm`, `DefaultStratum`; addons `UI/Util`,
+//!   `UI/PreGame/RealmSelect` over [`openstar_lua::RealmSelect`].
+//! - **Error**: strata `ErrorScreen`, `DefaultStratum`; no addon, only the
+//!   client's form `UI/PreGame/ErrorScreen/ErrorScreen.xml` (`FUN_140033780`).
 //! - **Character select**: strata `Top`, `AccountServices`, `Navigation`,
 //!   `DefaultStratum`, `TempBlocker`; addons `UI/Util`, `UI/PreGame/Character`,
-//!   `UI/PreGame/CharacterSelection` (see [`crate::charscreen`]).
+//!   `UI/PreGame/CharacterSelection`, `UI/PreGame/Credits` (see [`crate::charscreen`]).
 //! - **In game**: the in-game addons and libraries of [`crate::ingame_ui`],
 //!   over the session's [`Units`] and [`GameInfo`], started once the server
 //!   has put the player in the world.
@@ -34,22 +37,32 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use openstar_lua::mlua::{self, Lua, Table, Value, Variadic};
+use openstar_lua::mlua;
+use openstar_lua::openstar_ui::alpha::{sprite_alpha, AlphaTest};
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::combat_floater::Floaters;
+use openstar_lua::stage::{actor_arg, Stage, StageHost};
 use openstar_lua::floater::{FloaterLayer, FloaterStage};
 use openstar_lua::{
-    AddonStatus, ConsoleVariables, FrameSample, GameInfo, KeyMods, LuaRuntime, Placing, PreGameLib, PreGameRequest,
-    SoundLib, SoundRequest,
-    Units, WorldView,
+    ActorLooks, AddonStatus, CVar, ConsoleVariables, FrameSample, GameInfo, KeyMods, LoginForm, LoginRequest, LuaRuntime, Placing,
+    PreGameLib, PreGameRequest, RealmSelect, RealmSelectRequest, RealmSelectScreenLib, SoundLib, SoundRequest, Units,
+    WorldView,
 };
-use openstar_net::Character;
+use openstar_net::FailureArg;
+use openstar_protocol::wire::{CharacterCreate, CharacterDelete, CharacterRename};
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key as WKey, NamedKey, PhysicalKey};
+
+use crate::charscreen::{CharScreen, CreationData, Event};
+use crate::stage::StageModels;
+
+/// How soon a second press makes a double click. **PROVISIONAL**: Windows' default; the client has the user's setting
+/// (`GetDoubleClickTime`).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Addon name the startup debug script is attributed to.
 const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
@@ -58,8 +71,15 @@ const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
 const PREGAME_BASE_ADDONS: &[&str] = &["UI/Util"];
 
 const LOGIN_STRATA: &[&str] = &["Top", "Login"];
-const LOGIN_ADDONS: &[&str] = &["UI/PreGame/Login"];
-const LOGIN_FORMS: &str = "UI/ClientLoginForms.xml";
+const LOGIN_ADDONS: &[&str] = &["UI/PreGame/Login", "UI/PreGame/Credits"];
+
+/// `FUN_140045760`.
+const REALM_STRATA: &[&str] = &["Realm", "DefaultStratum"];
+const REALM_ADDONS: &[&str] = &["UI/PreGame/RealmSelect"];
+
+/// `FUN_140033780`.
+const ERROR_STRATA: &[&str] = &["ErrorScreen", "DefaultStratum"];
+const ERROR_FORM: &str = "UI/PreGame/ErrorScreen/ErrorScreen.xml";
 
 const CHARACTER_STRATA: &[&str] = &[
     "Top",
@@ -68,13 +88,23 @@ const CHARACTER_STRATA: &[&str] = &[
     "DefaultStratum",
     "TempBlocker",
 ];
-const CHARACTER_ADDONS: &[&str] = &["UI/PreGame/Character", "UI/PreGame/CharacterSelection"];
+const CHARACTER_ADDONS: &[&str] = &["UI/PreGame/Character", "UI/PreGame/CharacterSelection", "UI/PreGame/Credits"];
 
 /// What the PreGame UI asks the client to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PreGameAction {
     /// The login form was submitted.
     Login { account: String, password: String },
+    /// The one-time password, or the code mailed for a new address.
+    SubmitCode { code: String, remember: bool },
+    /// The login under way was given up.
+    CancelLogin,
+    /// Any key on the error screen.
+    LeaveError,
+    /// Character select's realm button (`CharacterScreenLib.ExitToRealmSelect`).
+    ExitToRealmSelect,
+    /// The realm-select screen's.
+    RealmSelect(RealmSelectRequest),
     /// Quit the game (the login screen's exit button).
     Exit,
     /// Back to the login screen (character select's logout).
@@ -83,13 +113,20 @@ pub enum PreGameAction {
     SelectCharacter(u64),
     /// Enter the world as this character.
     EnterWorld(u64),
+    /// The character list's other requests, to send; the screen holds them as under way until the answer.
+    CreateCharacter(CharacterCreate),
+    DeleteCharacter(CharacterDelete),
+    RenameCharacter(CharacterRename),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     None,
     Login,
+    RealmSelect,
     Character,
+    /// The error screen, with nothing but its text.
+    Error,
     InGame,
 }
 
@@ -189,6 +226,18 @@ pub struct LuaHost {
     actions: Rc<RefCell<Vec<PreGameAction>>>,
     requests: Rc<RefCell<Vec<PreGameRequest>>>,
     screen: Screen,
+    /// The character screen's state, while it is shown.
+    characters: Option<Rc<CharScreen>>,
+    /// What the character screen reads of the game data, loaded once.
+    creation: Option<Rc<CreationData>>,
+    /// The 3D stage behind the PreGame screens, which each of them sets anew, and its models.
+    stage: Rc<Stage>,
+    models: Option<Rc<StageModels>>,
+    /// Where the mouse is, and when and where its left button last went down on the stage.
+    mouse: Option<(f32, f32)>,
+    pressed: Option<(Instant, (f32, f32))>,
+    /// `OPENSTAR_DRIVEN=1`: the window is driven by messages posted to it, so the real mouse leaving it is nothing.
+    driven: bool,
     /// `LoginWindow:CapsLockIndicator`, which the client shows while Caps
     /// Lock is on.
     caps_indicator: Option<WindowId>,
@@ -196,11 +245,11 @@ pub struct LuaHost {
     overlay_open: bool,
     last_frame: FrameSample,
     last_update: Instant,
-    /// `OPENSTAR_MOUSE=<x>,<y>`: the in-game UI's mouse stays there, whatever the real one does, to capture what
+    /// `OPENSTAR_MOUSE=<x>,<y>`: the UI's mouse stays there, whatever the real one does, to capture what
     /// shows under it. Moved there again every second, as windows come and go; then when it was last.
     held_mouse: Option<((f32, f32), Option<Instant>)>,
     version: String,
-    /// In game and on the character screen: `Sound`, for its play requests.
+    /// In game and on the PreGame screens whose addons use it: `Sound`, for its play requests.
     sound: Option<SoundLib>,
     /// In game: the text floaters the addons asked `CombatFloater` for, and the ones shown.
     floater_queue: Option<Rc<Floaters>>,
@@ -219,6 +268,16 @@ pub struct LuaHost {
     store: Option<crate::store_ui::StoreUi>,
     /// The console variables' settings files in the user folder.
     settings: crate::user_data::SettingsFiles,
+    /// The login screen's form.
+    login: Option<Rc<LoginForm>>,
+    /// The realm-select screen's state.
+    realms: Option<Rc<RealmSelect>>,
+    /// `PreGameLib.GetLastRealmMessages` (`DAT_140c635f0 + 0x1738`).
+    realm_messages: Rc<RefCell<Vec<String>>>,
+    /// `PreGameLib.SetMusic`'s `SoundContext` row (`DAT_140c1bd5c`), which stays as the screens change.
+    music: Option<u32>,
+    /// `LocalizedText.tbl`, for the client's own texts; read when the first is wanted.
+    texts: std::cell::OnceCell<Option<openstar_vfs::ltex::LanguageFile>>,
 }
 
 /// Quitting from the world closes the in-game UI too, so its addons save.
@@ -245,7 +304,21 @@ impl LuaHost {
             // The display modes follow once the window knows its monitor (`set_display_modes`).
             crate::options_ui::OptionsUi::new(fs, Rc::clone(&res), Rc::clone(&cvars), Vec::new(), &mut log_line)
         });
+        let models = fs.as_ref().map(|fs| Rc::new(StageModels::new(Arc::clone(fs))));
+        let stage = Rc::new(match &models {
+            Some(models) => Stage::new(Rc::clone(models) as Rc<dyn StageHost>),
+            None => Stage::default(),
+        });
+        // `OPENSTAR_SCENE_TIME=<seconds>` has the stage's loops begin that far in, for reproducible captures.
+        if let Some(secs) = std::env::var("OPENSTAR_SCENE_TIME").ok().and_then(|s| s.parse::<f64>().ok()) {
+            stage.set_lead(secs.max(0.0) * 1000.0);
+        }
         Self {
+            stage,
+            models,
+            mouse: None,
+            pressed: None,
+            driven: std::env::var_os("OPENSTAR_DRIVEN").is_some(),
             files: fs.as_ref().map(|fs| Rc::new(VfsFiles(Arc::clone(fs)))),
             fs,
             runtime: None,
@@ -255,6 +328,8 @@ impl LuaHost {
             actions: Rc::default(),
             requests: Rc::default(),
             screen: Screen::None,
+            characters: None,
+            creation: None,
             keys: KeyMods::default(),
             caps_indicator: None,
             overlay_open: std::env::var("OPENSTAR_LUA_OVERLAY").is_ok(),
@@ -275,11 +350,44 @@ impl LuaHost {
             options,
             store: None,
             settings,
+            login: None,
+            realms: None,
+            realm_messages: Rc::default(),
+            music: None,
+            texts: Default::default(),
         }
     }
 
     pub fn screen(&self) -> Screen {
         self.screen
+    }
+
+    /// The PreGame screens' 3D stage and its models; `None` without game data.
+    pub fn stage(&self) -> Option<(&Rc<Stage>, &Rc<StageModels>)> {
+        Some((&self.stage, self.models.as_ref()?))
+    }
+
+    /// Where the mouse is on the stage, `None` while the Options screen is over it.
+    pub fn stage_cursor(&self) -> Option<(f32, f32)> {
+        let covered = self.options.as_ref().is_some_and(|o| o.visible());
+        self.held_mouse.map(|(at, _)| at).or(self.mouse).filter(|_| !covered)
+    }
+
+    /// The left mouse button on a PreGame screen, where no window took it: a click as it comes up, and a double one
+    /// as it goes down again soon after in the same place (`FUN_14004d2b0`).
+    fn click_stage(&mut self, state: ElementState) {
+        let Some(at) = self.mouse.or(self.held_mouse.map(|(at, _)| at)) else { return };
+        if state == ElementState::Released {
+            return self.stage.click(false);
+        }
+        let again = |(when, was): (Instant, (f32, f32))| {
+            when.elapsed() < DOUBLE_CLICK && (at.0 - was.0).abs() <= 2.0 && (at.1 - was.1).abs() <= 2.0
+        };
+        if self.pressed.take().is_some_and(again) {
+            self.stage.click(true);
+        } else {
+            self.pressed = Some((Instant::now(), at));
+        }
     }
 
     /// Start a screen: a new Lua state and window tree, the screen's addons,
@@ -297,9 +405,19 @@ impl LuaHost {
         self.save_ingame_data();
         self.store = None;
         self.runtime = None;
+        if screen == Screen::InGame {
+            // The PreGame UI goes with its stage.
+            self.stage.clear();
+        }
         *self.tree.borrow_mut() = WindowTree::new(strata);
+        if let Some(fs) = &self.fs {
+            self.tree.borrow_mut().set_alpha_test(alpha_test(Arc::clone(fs), Rc::clone(&self.res)));
+        }
         self.screen = screen;
+        self.characters = None;
         self.caps_indicator = None;
+        self.login = None;
+        self.realms = None;
         self.sound = None;
         self.floater_queue = None;
         self.floaters.clear();
@@ -377,48 +495,222 @@ impl LuaHost {
         self.runtime = Some(runtime);
     }
 
-    /// `PreGameLib`, which both PreGame screens have.
+    /// `PreGameLib`, which every PreGame screen has.
     fn register_pregame(&self, runtime: &mut LuaRuntime) -> mlua::Result<()> {
         runtime.register(PreGameLib {
             version: self.version.clone(),
-            realm_messages: Vec::new(),
+            realm_messages: Rc::clone(&self.realm_messages),
+            names: self.creation.as_ref().map(|c| c.names()).unwrap_or_default(),
             requests: Rc::clone(&self.requests),
+            stage: Rc::clone(&self.stage),
         })
         .map_err(mlua::Error::external)
     }
 
-    /// The login screen.
-    pub fn enter_login(&mut self, mut log_line: impl FnMut(String)) {
+    /// The login screen. `account`: back from its error screen, the account last signed in with. `servers`: the line
+    /// that names the servers.
+    pub fn enter_login(&mut self, account: Option<&str>, servers: &str, mut log_line: impl FnMut(String)) {
         let addons = pregame_addons(LOGIN_ADDONS);
         self.start_screen(Screen::Login, LOGIN_STRATA, ScreenAddons::Folders(&addons), |rt, host| host.register_pregame(rt), &mut log_line);
+        self.pump_requests();
         let Some(rt) = &self.runtime else { return };
-        let handlers = match login_handlers(rt.lua(), &self.tree, &self.actions) {
-            Ok(h) => h,
-            Err(e) => {
-                log_line(format!("login handlers: {e}"));
-                return;
+        let form = LoginForm::new();
+        match form.load(rt, account, servers) {
+            Ok(true) => {
+                let tree = self.tree.borrow();
+                self.caps_indicator = (tree.all_windows().into_iter())
+                    .find(|id| tree.get(*id).is_some_and(|w| w.name == "CapsLockIndicator"));
             }
-        };
-        match rt.load_form(LOGIN_FORMS, "LoginWindow", Some("Login"), handlers) {
+            Ok(false) => log_line("UI/ClientLoginForms.xml: no LoginWindow form".into()),
+            Err(e) => log_line(format!("login form: {e}")),
+        }
+        self.login = Some(form);
+    }
+
+    /// The realm-select screen, its list still to come ([`Self::set_realm_list`]).
+    pub fn enter_realm_select(&mut self, mut log_line: impl FnMut(String)) {
+        let addons = pregame_addons(REALM_ADDONS);
+        let (sound, realms) = (SoundLib::default(), Rc::new(RealmSelect::default()));
+        let (library, state) = (sound.clone(), Rc::clone(&realms));
+        self.start_screen(
+            Screen::RealmSelect,
+            REALM_STRATA,
+            ScreenAddons::Folders(&addons),
+            move |rt, host| {
+                host.register_pregame(rt)?;
+                rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
+                rt.register(library).map_err(mlua::Error::external)?;
+                rt.register(RealmSelectScreenLib(state)).map_err(mlua::Error::external)
+            },
+            &mut log_line,
+        );
+        self.sound = Some(sound);
+        self.realms = Some(realms);
+        self.pump_requests();
+    }
+
+    /// 0x0761 on the realm-select screen (`FUN_140045e30`): the list, `RealmListChanged`, then no network status.
+    pub fn set_realm_list(&self, list: &openstar_protocol::wire::RealmList) {
+        let Some(realms) = &self.realms else { return };
+        realms.set_list(list, |id| self.text(id));
+        self.fire("RealmListChanged", ());
+        self.network_status(None);
+    }
+
+    /// 0x0763.
+    pub fn set_realm_messages(&self, messages: Vec<String>) {
+        self.realm_messages.replace(messages);
+    }
+
+    /// The error screen (`FUN_1400481b0`): `text` large on black, until a key is pressed.
+    pub fn enter_error(&mut self, text: &str) {
+        let mut log = |line: String| log::warn!(target: "ui", "{line}");
+        self.start_screen(Screen::Error, ERROR_STRATA, ScreenAddons::Folders(&[]), |_, _| Ok(()), &mut log);
+        let Some(rt) = &self.runtime else { return };
+        let form = rt.lua().create_table().map_err(Into::into);
+        let form = form.and_then(|handlers| rt.load_form(ERROR_FORM, "ErrorMessage", Some("ErrorScreen"), handlers));
+        match form {
             Ok(Some(root)) => {
                 let mut tree = self.tree.borrow_mut();
-                let account = tree.find_child(root, "Account");
-                tree.set_focus(account);
-                self.caps_indicator = tree.find_child(root, "CapsLockIndicator");
+                // Half black over a screen the client has drawn nothing on. Ours still has the PreGame scene there.
+                if let Some(w) = tree.get_mut(root) {
+                    w.bg_color.a = 1.0;
+                }
+                let label = tree.find_child(root, "ErrorMessageText");
+                if let Some(w) = label.and_then(|id| tree.get_mut(id)) {
+                    w.text = text.to_owned();
+                }
             }
-            Ok(None) => log_line(format!("{LOGIN_FORMS}: no LoginWindow form")),
-            Err(e) => log_line(format!("{LOGIN_FORMS}: {e}")),
+            Ok(None) => log::warn!(target: "ui", "{ERROR_FORM}: no ErrorMessage form"),
+            Err(e) => log::warn!(target: "ui", "{ERROR_FORM}: {e}"),
         }
     }
 
-    /// The character-select screen for `characters`.
-    pub fn enter_character_select(
-        &mut self,
-        characters: &[Character],
-        mut log_line: impl FnMut(String),
-    ) {
-        let roster = characters.to_vec();
-        let actions = Rc::clone(&self.actions);
+    /// The character screen's game data, read on the first call.
+    pub fn creation_data(&mut self) -> Rc<CreationData> {
+        let fs = self.fs.as_deref();
+        Rc::clone(self.creation.get_or_insert_with(|| {
+            let start = Instant::now();
+            let data = Rc::new(CreationData::load(fs));
+            log::debug!(target: "tables", "character screen data read in {:.1?}", start.elapsed());
+            data
+        }))
+    }
+
+    /// A `LocalizedText.tbl` row, empty without one (`FUN_14034bdd0`).
+    pub fn text(&self, id: u32) -> String {
+        let texts = self.texts.get_or_init(|| {
+            let bytes = self.fs.as_ref()?.read("ClientDataEN://en-US.bin").ok()?;
+            openstar_vfs::ltex::LanguageFile::parse(&bytes).ok()
+        });
+        texts.as_ref().filter(|_| id != 0).and_then(|t| t.get(id)).unwrap_or_default()
+    }
+
+    /// [`Self::text`] with what fills it in.
+    pub fn format_text(&self, id: u32, arg: &FailureArg) -> String {
+        let text = self.text(id);
+        match arg {
+            FailureArg::None => openstar_lua::weasel::format_texts(&text, &[]),
+            FailureArg::First(a) => openstar_lua::weasel::format_texts(&text, std::slice::from_ref(a)),
+            FailureArg::Named(name, a) => openstar_lua::weasel::format_named(&text, &[(name, a.clone())]),
+        }
+    }
+
+    /// `NetworkStatus` (`FUN_14003e470`): the status, or no argument to take it down.
+    pub fn network_status(&self, status: Option<String>) {
+        match status {
+            Some(s) => self.fire("NetworkStatus", s),
+            None => self.fire("NetworkStatus", ()),
+        }
+    }
+
+    /// Run something of the login form's, on its screen.
+    fn login_form<R>(&self, f: impl FnOnce(&LoginForm, &mlua::Lua) -> mlua::Result<R>) -> Option<R> {
+        let (form, rt) = (self.login.as_ref()?, self.runtime.as_ref()?);
+        f(form, rt.lua()).map_err(|e| log::warn!(target: "ui", "login form: {e}")).ok()
+    }
+
+    /// The account wants its one-time password.
+    pub fn one_time_password(&self) {
+        self.login_form(LoginForm::one_time_password);
+        self.network_status(None);
+    }
+
+    /// The account wants the code mailed for this address.
+    pub fn ip_verification(&self) {
+        self.login_form(LoginForm::ip_verification);
+        self.network_status(None);
+    }
+
+    /// Fill in the form and sign in, as `OPENSTAR_AUTO_LOGIN` does.
+    pub fn sign_in(&self, account: String, password: String) {
+        self.login_form(|form, _| {
+            form.sign_in(account, password);
+            Ok(())
+        });
+    }
+
+    /// The login failed. Returns whether the screen's addon showed it, and the account it was for.
+    pub fn login_failed(&self, error: &str) -> (bool, String) {
+        let taken = self.login_form(|form, lua| form.failed(lua, error)).unwrap_or(false);
+        (taken, self.login.as_ref().map(|f| f.account()).unwrap_or_default())
+    }
+
+    /// The line that names the servers (`FUN_140036cf0` writes it every frame).
+    pub fn set_servers(&self, line: &str) {
+        let mut tree = self.tree.borrow_mut();
+        let id = tree.all_windows().into_iter().find(|id| tree.get(*id).is_some_and(|w| w.name == "AuthString"));
+        if let Some(w) = id.filter(|id| tree.get(*id).is_some_and(|w| w.text != line)).and_then(|id| tree.get_mut(id)) {
+            w.text = line.to_owned();
+        }
+    }
+
+    /// The `SoundContext` row of the PreGame screens' music and ambience, if `SetMusic` named one.
+    pub fn music(&self) -> Option<u32> {
+        self.music
+    }
+
+    /// The session joined this realm: its account's settings are open and `login.realm` names the realm
+    /// (`FUN_1400114e0`, `FUN_140011800`).
+    pub fn joined_realm(&mut self, account: &openstar_lua::SaveIdentity, realm: &str) {
+        self.settings.follow(&self.cvars, account);
+        self.cvars.borrow_mut().set(openstar_lua::cvars::LOGIN_ACCOUNT, CVar::String(
+            account.account.as_ref().map(|(a, _)| a.clone()).unwrap_or_default(),
+        ));
+        self.cvars.borrow_mut().set(openstar_lua::cvars::LOGIN_REALM, CVar::String(realm.to_owned()));
+    }
+
+    /// The character screen before the server's character list, for the realm's queue.
+    pub fn enter_character_wait(&mut self, characters: &Rc<CharScreen>, log_line: impl FnMut(String)) {
+        self.build_character_screen(characters, log_line);
+    }
+
+    /// The character screen over `characters`, whose list the addons are told of (`CharacterList`).
+    pub fn enter_character_select(&mut self, characters: &Rc<CharScreen>, log_line: impl FnMut(String)) {
+        self.build_character_screen(characters, log_line);
+        self.fire_character_events(&[Event::CharacterList]);
+        // `OPENSTAR_CHAR_ZOOM=<0..1>` moves Character.lua's camera slider (1 = the face close-up it zooms to), for
+        // render-accuracy captures.
+        let zoom = std::env::var("OPENSTAR_CHAR_ZOOM").ok().and_then(|s| s.parse::<f32>().ok());
+        if let (Some(rt), Some(zoom)) = (&self.runtime, zoom) {
+            let script = format!(
+                "g_cameraSlider = {}\ng_arActors.mainScene:Animate(0, g_cameraAnimation, 0, true, false, 0, g_cameraSlider)",
+                zoom.clamp(0.0, 1.0),
+            );
+            if let Err(e) = rt.exec("Openstar", "zoom", script.as_bytes()) {
+                log::warn!("OPENSTAR_CHAR_ZOOM: {e}");
+            }
+        }
+    }
+
+    fn build_character_screen(&mut self, characters: &Rc<CharScreen>, mut log_line: impl FnMut(String)) {
+        // `GetRandomName` reads its data.
+        self.creation_data();
+        characters.enter();
+        let (state, stage) = (Rc::clone(characters), Rc::clone(&self.stage));
+        if let Some(models) = &self.models {
+            models.set_account(characters.units());
+        }
         let addons = pregame_addons(CHARACTER_ADDONS);
         let sound = SoundLib::default();
         let library = sound.clone();
@@ -430,13 +722,30 @@ impl LuaHost {
                 host.register_pregame(rt)?;
                 // The rows `Sound`'s constants are named after.
                 rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
-                crate::charscreen::install(rt, roster, library, actions)
+                rt.attach_currencies(Rc::new(crate::units::currencies(host.fs.as_deref())));
+                if let Some(models) = &host.models {
+                    let (stage, models) = (Rc::clone(&stage), Rc::clone(models));
+                    rt.lua().set_app_data(ActorLooks(Rc::new(move |_, actor| {
+                        Some(models.creation_look(&stage.figure(actor_arg(actor)?)?))
+                    })));
+                }
+                crate::charscreen::install(rt, state, stage, host.models.clone(), library)
             },
             &mut log_line,
         );
         self.sound = Some(sound);
-        if let Some(rt) = &self.runtime {
-            crate::charscreen::fire_character_list(rt, characters);
+        self.characters = Some(Rc::clone(characters));
+        self.pump_requests();
+    }
+
+    /// Tell the character screen's addons what its messages changed ([`CharScreen::apply`]); nothing on another
+    /// screen.
+    pub fn fire_character_events(&self, events: &[Event]) {
+        let (Some(rt), Some(characters)) = (&self.runtime, &self.characters) else { return };
+        for event in events {
+            if let Err(e) = characters.fire(rt.lua(), event) {
+                log::warn!(target: "lua", "{event:?}: {e}");
+            }
         }
     }
 
@@ -567,12 +876,45 @@ impl LuaHost {
         }
     }
 
-    pub fn take_actions(&self) -> Vec<PreGameAction> {
-        std::mem::take(&mut *self.actions.borrow_mut())
+    pub fn take_actions(&mut self) -> Vec<PreGameAction> {
+        self.pump_requests();
+        let mut actions = std::mem::take(&mut *self.actions.borrow_mut());
+        if let Some(characters) = &self.characters {
+            actions.extend(characters.take_actions());
+        }
+        actions
     }
 
-    pub fn take_requests(&self) -> Vec<PreGameRequest> {
-        std::mem::take(&mut *self.requests.borrow_mut())
+    /// Carry out what the screen's natives asked for: the music and the Options screen here, the rest as actions.
+    fn pump_requests(&mut self) {
+        let mut options = false;
+        for r in self.requests.take() {
+            match r {
+                PreGameRequest::SetMusic(m) => self.music = u32::try_from(m).ok(),
+                PreGameRequest::InvokeOptions => options = true,
+            }
+        }
+        let mut actions = self.actions.borrow_mut();
+        for r in self.login.as_ref().map(|f| f.take_requests()).unwrap_or_default() {
+            actions.push(match r {
+                LoginRequest::SignIn { account, password } => PreGameAction::Login { account, password },
+                LoginRequest::Code { code, remember } => PreGameAction::SubmitCode { code, remember },
+                LoginRequest::Cancel => PreGameAction::CancelLogin,
+                LoginRequest::Quit => PreGameAction::Exit,
+                LoginRequest::InvokeOptions => {
+                    options = true;
+                    continue;
+                }
+                // The stock form has no button for it.
+                LoginRequest::OpenWebsite => continue,
+            });
+        }
+        let realms = self.realms.as_ref().map(|r| r.take_requests()).unwrap_or_default();
+        actions.extend(realms.into_iter().map(PreGameAction::RealmSelect));
+        drop(actions);
+        if let Some(screen) = self.options.as_ref().filter(|_| options) {
+            screen.open();
+        }
     }
 
     /// Feed a window event to the UI. Returns true if a window took it.
@@ -589,6 +931,11 @@ impl LuaHost {
                 alt: s.alt_key(),
             };
             return false;
+        }
+        match event {
+            WindowEvent::CursorMoved { position, .. } => self.mouse = Some((position.x as f32, position.y as f32)),
+            WindowEvent::CursorLeft { .. } if !self.driven => self.mouse = None,
+            _ => {}
         }
         if let Some(options) = self.options.as_ref().filter(|o| o.visible()) {
             if let WindowEvent::KeyboardInput { event: key, .. } = event {
@@ -611,6 +958,31 @@ impl LuaHost {
             tree_event(&mut store.tree.borrow_mut(), self.keys, event, &|_| String::new());
             return true;
         }
+        if self.screen == Screen::Error {
+            // Any character typed (`FUN_140033be0`: WM_CHAR, so not a click nor an arrow).
+            if matches!(event, WindowEvent::KeyboardInput { event: k, .. } if k.state == ElementState::Pressed && k.text.is_some()) {
+                self.actions.borrow_mut().push(PreGameAction::LeaveError);
+            }
+            return true;
+        }
+        // Escape is the screen's before it is its windows' (`FUN_140037000`, `FUN_140045990`, `FUN_140020e30`).
+        if is_escape_press(event) {
+            match self.screen {
+                Screen::Login => {
+                    self.login_form(LoginForm::escape);
+                    return true;
+                }
+                Screen::RealmSelect => {
+                    self.fire("RealmBack", ());
+                    return true;
+                }
+                Screen::Character => {
+                    self.fire("CharacterBack", ());
+                    return true;
+                }
+                _ => {}
+            }
+        }
         // In the world Escape is the game's (`InputAction.tbl` 7, [`LuaHost::escape`]) unless an edit box has the
         // focus.
         if self.screen == Screen::InGame && is_escape_press(event) && !self.tree.borrow().edit_focused() {
@@ -625,7 +997,13 @@ impl LuaHost {
         if self.held_mouse.is_some() && matches!(event, WindowEvent::CursorMoved { .. }) {
             return true;
         }
-        tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name)
+        let took = tree_event(&mut self.tree.borrow_mut(), self.keys, event, &key_name);
+        if let (false, WindowEvent::MouseInput { state, button: winit::event::MouseButton::Left, .. }) = (took, event) {
+            if matches!(self.screen, Screen::Login | Screen::RealmSelect | Screen::Character) {
+                self.click_stage(*state);
+            }
+        }
+        took
     }
 
     /// The world's Escape action going down or up (`FUN_1404d8a90`, [`openstar_lua::escape`]): closes the in-game
@@ -705,7 +1083,7 @@ impl LuaHost {
                 let _t = crate::frame_profile::span("  lua: tree advance");
                 tree.advance(dt);
             }
-            if let Some(((x, y), last)) = self.held_mouse.as_mut().filter(|_| self.screen == Screen::InGame) {
+            if let Some(((x, y), last)) = self.held_mouse.as_mut() {
                 if last.is_none_or(|t| now.duration_since(t).as_secs_f64() >= 1.0) {
                     tree.mouse_move(*x, *y);
                     *last = Some(now);
@@ -729,6 +1107,8 @@ impl LuaHost {
                     rt.place_world_windows(world, Placing::All);
                 }
             }
+            // The manager's frame, which comes before the UI's (`FUN_14003dfb0`, `0x14003e0e4`).
+            rt.fire_stage_events();
             {
                 let _t = crate::frame_profile::span("  lua: update");
                 rt.update(dt);
@@ -744,6 +1124,7 @@ impl LuaHost {
                     rt.place_world_windows(world, Placing::New);
                 }
             }
+            rt.place_actor_windows();
         }
         // The store, whose requests the in-game UI's calls above queued.
         if let Some(store) = &self.store {
@@ -937,7 +1318,6 @@ impl LuaHost {
     }
 }
 
-/// The PreGame base addons followed by a screen's own.
 /// Feed a window event to `tree`, with `keys` the modifiers held. Returns true if a window took it.
 fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_name: &dyn Fn(u32) -> String) -> bool {
     let modifiers = u32::from(keys.shift) | u32::from(keys.control) << 1 | u32::from(keys.alt) << 2;
@@ -982,6 +1362,11 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
                 _ => None,
             };
             let edit = tree.edit_focused();
+            if edit && keys.control && !keys.alt {
+                if let Some(used) = edit_shortcut(tree, &event.logical_key) {
+                    return used;
+                }
+            }
             let mut used = key.is_some_and(|k| tree.key_down(k));
             // Any other window with the focus gets the key as `WindowKeyDown` (the Keybind addon's bind buttons).
             let code = match event.physical_key {
@@ -1008,123 +1393,61 @@ fn tree_event(tree: &mut WindowTree, keys: KeyMods, event: &WindowEvent, key_nam
     }
 }
 
+/// Ctrl with A, C, X or V in an edit box. **PROVISIONAL**: the usual keys; how the client's edit box takes them was not
+/// read.
+fn edit_shortcut(tree: &mut WindowTree, key: &WKey) -> Option<bool> {
+    let WKey::Character(c) = key else { return None };
+    let clipboard = || arboard::Clipboard::new().map_err(|e| log::warn!(target: "ui", "clipboard: {e}")).ok();
+    match c.to_ascii_lowercase().as_str() {
+        "a" => Some(tree.select_all()),
+        cut @ ("c" | "x") => {
+            if let Some((text, mut to)) = tree.selected_text().zip(clipboard()) {
+                match to.set_text(text) {
+                    Ok(()) if cut == "x" => drop(tree.key_down(Key::Delete)),
+                    Ok(()) => {}
+                    Err(e) => log::warn!(target: "ui", "clipboard: {e}"),
+                }
+            }
+            Some(true)
+        }
+        "v" => Some(clipboard().and_then(|mut c| c.get_text().ok()).is_some_and(|text| tree.text_input(&text))),
+        _ => None,
+    }
+}
+
+/// Tells how opaque a sprite is at a place, for the buttons that go by it ([`openstar_lua::openstar_ui::alpha`]). Each
+/// texture is read once, when a button with it is first tried.
+fn alpha_test(fs: Arc<FileSystem>, res: Rc<RefCell<UiResources>>) -> AlphaTest {
+    /// Width and alphas; `None` for a texture that cannot be read, or not of the formats the client reads
+    /// (`FUN_1400ffa10`: those with an alpha of its own per texel).
+    type Alphas = Option<(u32, Vec<u8>)>;
+    let known: RefCell<HashMap<String, Alphas>> = RefCell::default();
+    Rc::new(move |name, state, rect, at| {
+        let texel = |path: &str, x: u32, y: u32| {
+            let mut known = known.borrow_mut();
+            let alphas = known.entry(path.to_owned()).or_insert_with(|| {
+                let texture = openstar_vfs::tex::decode(&read_ui_file(&fs, path)?).ok()?;
+                Some((texture.width, texture.rgba.iter().skip(3).step_by(4).copied().collect()))
+            });
+            let Some((width, alphas)) = alphas else { return 1.0 };
+            let i = (y as usize) * (*width as usize) + x as usize;
+            if x < *width { alphas.get(i).map_or(0.0, |&a| f32::from(a) / 255.0) } else { 0.0 }
+        };
+        // The resources are only taken while the UI is laid out and drawn, when no mouse is looked for.
+        let Ok(res) = res.try_borrow() else { return 1.0 };
+        sprite_alpha(&res.sprites, name, state, rect, at, &texel)
+    })
+}
+
 /// Escape going down.
 fn is_escape_press(event: &WindowEvent) -> bool {
     matches!(event, WindowEvent::KeyboardInput { event: k, .. }
         if k.state == ElementState::Pressed && k.logical_key == WKey::Named(NamedKey::Escape))
 }
 
-/// The display modes `EnumerateDisplayModes` lists. **PROVISIONAL**: the client enumerates the adapter's modes
-/// (0x140042c70); the window's monitor is not read here yet, so the one mode is the default window size, current.
+/// The PreGame base addons followed by a screen's own.
 fn pregame_addons(screen: &[&str]) -> Vec<String> {
     PREGAME_BASE_ADDONS.iter().chain(screen).map(|s| s.to_string()).collect()
-}
-
-/// The text of the first edit box named `name` (the login form's fields).
-fn edit_text(tree: &WindowTree, name: &str) -> String {
-    tree.all_windows()
-        .into_iter()
-        .filter_map(|id| tree.get(id))
-        .find(|w| w.name == name && w.edit.is_some())
-        .map(|w| w.text.clone())
-        .unwrap_or_default()
-}
-
-fn find_edit(tree: &WindowTree, name: &str) -> Option<WindowId> {
-    tree.all_windows()
-        .into_iter()
-        .find(|id| tree.get(*id).is_some_and(|w| w.name == name && w.edit.is_some()))
-}
-
-/// The native handlers of `LoginWindow` (the client's table at 0x140c56540).
-/// Credential submission, tab and exit are implemented; the two-step
-/// verification, IP verification, EULA, credits and options handlers only
-/// log for now.
-fn login_handlers(
-    lua: &Lua,
-    tree: &Rc<RefCell<WindowTree>>,
-    actions: &Rc<RefCell<Vec<PreGameAction>>>,
-) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
-    {
-        let (tree, actions) = (Rc::clone(tree), Rc::clone(actions));
-        t.set(
-            "OnLoginReturn",
-            lua.create_function(move |_, _: Variadic<Value>| {
-                let tr = tree.borrow();
-                let account = edit_text(&tr, "Account");
-                let password = edit_text(&tr, "Password");
-                if !account.is_empty() && !password.is_empty() {
-                    actions
-                        .borrow_mut()
-                        .push(PreGameAction::Login { account, password });
-                }
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let tree = Rc::clone(tree);
-        t.set(
-            "OnLoginTab",
-            lua.create_function(move |_, _: Variadic<Value>| {
-                let mut tr = tree.borrow_mut();
-                let account = find_edit(&tr, "Account");
-                let next = if tr.focus() == account {
-                    find_edit(&tr, "Password")
-                } else {
-                    account
-                };
-                tr.set_focus(next);
-                Ok(())
-            })?,
-        )?;
-    }
-    {
-        let actions = Rc::clone(actions);
-        t.set(
-            "OnLoginEscape",
-            lua.create_function(move |_, _: Variadic<Value>| {
-                actions.borrow_mut().push(PreGameAction::Exit);
-                Ok(())
-            })?,
-        )?;
-    }
-    for name in [
-        "OnLoginSaveCheck",
-        "OnLoginOptions",
-        "OnEULA",
-        "OnEULAAccept",
-        "OnEULADecline",
-        "OnCredits",
-        "OnIpVerifyOkay",
-        "OnSaveIpCheck",
-        "OnOtpAuthSubmit",
-        "OnOtpAuthCancel",
-        "OnOtpAuthBackspace",
-        "OnCharacterDeleteYes",
-        "OnCharacterDeleteNo",
-    ] {
-        t.set(
-            name,
-            lua.create_function(move |_, _: Variadic<Value>| {
-                log::info!(target: "ui", "login form: {name} is not implemented yet");
-                Ok(())
-            })?,
-        )?;
-    }
-    for c in 'A'..='J' {
-        let name = format!("OnOtpAuthInput{c}");
-        let label = name.clone();
-        t.set(
-            name,
-            lua.create_function(move |_, _: Variadic<Value>| {
-                log::info!(target: "ui", "login form: {label} is not implemented yet");
-                Ok(())
-            })?,
-        )?;
-    }
-    Ok(t)
 }
 
 /// Bar graph of Lua time per frame, scaled to twice the budget, with the
@@ -1218,5 +1541,105 @@ mod tests {
         fire_resized(&rt, 1920.0, 1080.0);
         let log = format!("{:?}", rt.eval("t", "return table.concat(Log, ' ')").unwrap());
         assert!(log.contains("app 1920x1080"), "{log}");
+    }
+
+    /// The stock character screen's own handlers create, rename and delete, against the answers a server gives. Needs
+    /// game data: `OPENSTAR_DATA_PATH=<Patch> cargo test -p openstar-client -- --ignored stock_character_screen`.
+    #[test]
+    #[ignore]
+    fn stock_character_screen_runs_its_actions() {
+        use openstar_protocol::wire::{
+            AnyMessage, CharacterCreateResult, CharacterDeleteResult, CharacterEntry, CharacterList,
+            CharacterRenameResult,
+        };
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let fs = Arc::new(fs);
+        let mut host = LuaHost::new(Some(Arc::clone(&fs)), |line| println!("{line}"));
+        let account = Rc::new(crate::units::account_only(Some(&fs)));
+        let screen = Rc::new(CharScreen::new(host.creation_data(), account));
+        let entry = |id: u64, name: &str, rename| CharacterEntry {
+            character_id: id,
+            name: name.into(),
+            unknown_14: 4,
+            unknown_18: 3,
+            unknown_1c: 167,
+            unknown_20: 5,
+            unknown_68: rename,
+            ..Default::default()
+        };
+        let characters = vec![entry(10, "Ztest One", false), entry(11, "Ztest Two", true)];
+        screen.apply(&AnyMessage::CharacterList(CharacterList { characters, ..Default::default() }));
+        host.enter_character_select(&screen, |line| println!("{line}"));
+        host.frame(1920.0, 1080.0, None, None);
+        host.take_actions();
+        let answer = |host: &LuaHost, m: AnyMessage| host.fire_character_events(&screen.apply(&m));
+        let run = |host: &LuaHost, code: &str| {
+            let rt = host.runtime.as_ref().unwrap();
+            rt.lua().load(code).eval::<mlua::Value>().unwrap_or_else(|e| panic!("{code}: {e}"))
+        };
+        let errors = |host: &LuaHost| -> Vec<String> {
+            host.runtime.as_ref().unwrap().addons().into_iter().flat_map(|a| a.errors).collect()
+        };
+        assert_eq!(errors(&host), Vec::<String>::new());
+
+        // The character that must be renamed: Enter opens the rename form, its confirm button sends.
+        run(&host, "Character = Apollo.GetAddon('Character') Select = Apollo.GetAddon('CharacterSelection')
+            Select:OnCharacterSelectCheck(Select.arItems[2]:FindChild('CharacterOptionFrameBtn'),
+                Select.arItems[2]:FindChild('CharacterOptionFrameBtn'))
+            Select:OnSelectCharacter(2)
+            assert(Select.wndRename:IsShown())
+            Select.wndRename:FindChild('RenameCharacterFirstNameEntry'):SetText('Ztest')
+            Select.wndRename:FindChild('RenameCharacterLastNameEntry'):SetText('Three')
+            Select:OnRenameNameChanged()
+            Select:OnRenameConfirm()");
+        let sent = CharacterRename { character_id: 11, new_name: "Ztest Three".into() };
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::RenameCharacter(sent)));
+        let renamed = CharacterRenameResult { result: 18, character_id: 11, new_name: "Ztest Three".into() };
+        answer(&host, AnyMessage::CharacterRenameResult(renamed));
+        run(&host, "assert(g_arCharacters[2].strName == 'Ztest Three' and not g_arCharacters[2].bRequiresRename)");
+
+        // Deleting the first one, by the delete form.
+        run(&host, "local btn = Select.arItems[1]:FindChild('CharacterOptionFrameBtn')
+            Select:OnCharacterSelectCheck(btn, btn)
+            Select:OnDeleteBtn()
+            Select.wndDelete:FindChild('Delete_CharacterNameEntry'):SetText('ztest one')
+            Select:OnDeleteNameChanged()
+            assert(Select.wndDelete:FindChild('Delete_ConfirmDeleteBtn'):IsEnabled())
+            Select:OnDeleteConfirm()");
+        let sent = CharacterDelete { character_id: 10 };
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::DeleteCharacter(sent)));
+        answer(&host, AnyMessage::CharacterDeleteResult(CharacterDeleteResult { result: 0, value: 0 }));
+        run(&host, "assert(#g_arCharacters == 1 and g_arCharacters[1].strName == 'Ztest Three')");
+
+        // Creating: the create screen's choices, then its Enter button; refused once, then accepted.
+        run(&host, "Select:OnCreateBtn()
+            Character.eTutorialLevel = PreGameLib.CodeEnumCharacterCreationStart.PreTutorial
+            Character.eFaction, Character.eRace, Character.eGender = 167, 4, 1
+            Character.eClass, Character.ePath = 3, 2
+            Character:SetCharacterCreateIndex(Character:GetCharacterCreateId(167, 4, 3, 1))
+            Character.wndFirstNameEntry:SetText('Ztest') Character.wndLastNameEntry:SetText('Four')
+            Character:OnNameChanged(Character.wndLastNameEntry, Character.wndLastNameEntry, 'Four')
+            g_eState = LuaEnumState.Create
+            local btn = g_controls:FindChild('EnterBtn')
+            Character:OnEnterBtn(btn, btn)");
+        let created = host.take_actions().into_iter().find_map(|a| match a {
+            PreGameAction::CreateCharacter(m) => Some(m),
+            _ => None,
+        });
+        let created = created.expect("a create request");
+        assert_eq!((created.creation_id, created.path), (510, 2));
+        assert_eq!(created.name.to_string_lossy(), "Ztest Four");
+        assert_eq!(created.custom_labels, [1, 2, 3, 4, 7, 10, 16, 25]);
+        let full = CharacterCreateResult { character_id: 0, unknown_8: 0, result: 9 };
+        answer(&host, AnyMessage::CharacterCreateResult(full));
+        run(&host, "assert(Character.wndCreateFailed:IsShown())
+            assert(Character.wndCreateFailed:FindChild('CreateError_Body'):GetText() ==
+                Apollo.GetString('Pregame_AccountFull'))
+            CharacterScreenLib.CreateCharacter(Character.strName, 510, g_arActors.primary, 2)");
+        host.take_actions();
+        let ok = CharacterCreateResult { character_id: 12, unknown_8: 0, result: 3 };
+        answer(&host, AnyMessage::CharacterCreateResult(ok));
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::EnterWorld(12)));
+        assert_eq!(errors(&host), Vec::<String>::new());
     }
 }

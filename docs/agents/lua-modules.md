@@ -33,7 +33,10 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `window_methods`: every method name of the window classes (generated): those not built are logged no-ops.
 - `apollo`: the `Apollo` library (with `SetNavTextAnchor`'s anchor) and the `ApolloTimer` class.
 - `color`, `ccolor`, `vector`: `ApolloColor`, `CColor` and `Vector3`.
-- `pregame`: `PreGameLib`.
+- `pregame`: `PreGameLib`, with the license window and the credits, and `ActorLooks`, through which `CreateCharacter` reads an actor's looks (`spec/rules/character-creation.md`).
+- `stage`: `PreGameLib.uScene`, the PreGame screens' 3D stage: the manager's and the actors' natives, their events, and the windows that hang from actors (`ActorFixedWindow`); the host lends it the models (`spec/rules/screen-model-stage.md`).
+- `login`: the client's own login form (`LoginWindow`): its 23 native handlers, the remembered account, the one-time password's keypad and the mailed code, as `LoginRequest`s to the host.
+- `realm_select`: `RealmSelectScreenLib` over 0x0761 RealmList.
 - `weasel`: the client's text formatter behind `String_GetWeaselString` (`spec/rules/text-formatter.md`).
 - `spell_tokens`: the game values the formatter's `$(eff=...)` / `$(spell=...)` tokens read.
 - `stored`: Lua values the host keeps between calls, clear of Lua 5.1's stack cap.
@@ -102,7 +105,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `friendship`: The character friends, ignores, rivals and friend invites from 0x03BE / 0x03B5 / 0x03C3 / 0x03CB / 0x03CA / 0x03BA / 0x03BB, `FriendshipLib.GetList` / `GetById` / `GetInviteList` / `GetInviteById` / `IsLoaded` / `IsLocked`, the account friends and invites from 0x03A3 / 0x03B0 / 0x039F / 0x03A0 with `GetAccountById` / `GetAccountInviteById`, the `AddByName` / `Remove` / `RespondToInvite` requests, and the note, type, lock, account-invite, display-name, private-note and residence setters.
 - `galactic_archive`: The Galactic Archive's articles from 0x0104 / 0x0102, `GalacticArchiveArticle.GetArticles` and the article and entry objects.
 - `game_command`: The game commands of `GameLib.GetGameCommand`.
-- `game_exit`: The exit manager's logout countdown from 0x0092 and `GameLib.GetGameExitInfo`.
+- `game_exit`: The exit manager's logout countdown from 0x0092, `GameLib.GetGameExitInfo`, and `Camp`, `CancelExit`, `ConfirmCamp` and `ExitNow` with 0x00BF / 0x00C0.
 - `gc_bar`: The world's 36 built-in shortcuts (`GCBar`) an `ActionBarButton` can show.
 - `generic_error`: The `GenericError` event of 0x0106, 0x0110 and 0x056A and of the client's own refusals, with the two code-to-text tables (`Units::generic_error`, `Units::item_error`).
 - `generic_unlock`: The generic unlocks from 0x0981..0x0985, `GameLib.GetUnlocksForType` and `GameLib.ConfirmPartialUnlock` with its 0x0400 request.
@@ -169,7 +172,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit_lib`: The `Unit` library and its enums.
 - `unit_property`: `Unit:GetUnitProperty` over `UnitProperty2.tbl`.
 - `unit_tooltip`: The `Unit` methods the unit tooltip reads, with the instance portals' and harvestables' rows.
-- `user_text`: `GameLib.GetTextTypeMaxLength` and `GameLib.IsTextValid`.
+- `user_text`: the text types' rules behind `GameLib.GetTextTypeMaxLength`, `GameLib.IsTextValid`, their PreGame twins and the character name checks.
 - `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted` and `Unit:IsInVehicle`.
 - `wall_clock`: `GameLib.GetLocalTime` / `GetServerTime` over a host `WallClock` and 0x0117's server time offset and the `Time` object.
 - `word_filter`: The profanity list of `WordFilter.tbl` and the search over received chat lines (`spec/rules/word-filter.md`).

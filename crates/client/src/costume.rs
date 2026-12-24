@@ -6,8 +6,8 @@
 //! The server character summary's `appearance` list already carries the resolved
 //! `itemDisplayId` per body slot, so to DISPLAY a character we only need
 //! `ItemDisplay.tbl` (not the full customization lookup chain, which is for the
-//! create screen). When that list is empty (e.g. the offline dev roster), we
-//! synthesize a sensible default per slot from `CharacterCustomization.tbl`.
+//! create screen: [`customized`]). When that list has no skin, the character gets
+//! the looks a new one of its race and sex begins with.
 //!
 //! ## How WildStar actually textures skin (the component system)
 //!
@@ -48,6 +48,8 @@ use openstar_vfs::FileSystem;
 
 use crate::dye::{self, SkinDyes};
 
+pub mod customized;
+
 /// One visual to assemble: the item slot, its `ItemDisplay` id, the colour set
 /// that dyes it (0: the display's own `itemColorSetId`) and the packed dye
 /// (`ItemVisual.dye_data` / `Visual16`; only honoured when its high bit is set).
@@ -72,6 +74,44 @@ pub struct Appearance {
     pub race: u8,
     pub sex: u8,
     pub visuals: Vec<Visual>,
+    pub bones: FaceBones,
+}
+
+/// How a figure's face differs from its model, as `f32` bits so that a look can be a key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FaceBones {
+    /// The create screen's sliders: `CustomizationParameter.tbl` id and value.
+    Sliders(Vec<(u32, u32)>),
+    /// The changes to the bones that a character's `bones` are on the wire.
+    Wire(Vec<u32>),
+}
+
+impl Default for FaceBones {
+    fn default() -> Self {
+        FaceBones::Sliders(Vec::new())
+    }
+}
+
+impl Appearance {
+    /// Of `visuals`, one to a slot: the body's own first, as [`slot::ALL`] has them, then the gear by slot.
+    pub fn dressed(race: u8, sex: u8, visuals: impl IntoIterator<Item = Visual>) -> Appearance {
+        let mut visuals: Vec<Visual> = visuals.into_iter().collect();
+        let place = |v: &Visual| (slot::ALL.iter().position(|&s| s == v.slot).unwrap_or(slot::ALL.len()), v.slot);
+        visuals.sort_by_key(place);
+        Appearance { race, sex, visuals, bones: FaceBones::default() }
+    }
+
+    /// A roster character's: the body visuals it came with and its gear (`CharacterSummary.gear`), which replaces a
+    /// body visual in the same slot as the wire visuals do for world units (`FUN_1404674c0`), and its face's bones.
+    pub fn of(ch: &Character) -> Appearance {
+        let body = ch.appearance.iter().filter(|v| slot::ALL.contains(&v.slot) && !ch.gear.iter().any(|g| g.slot == v.slot));
+        let body = body.map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data });
+        let gear = ch.gear.iter().map(|g| Visual {
+            slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data,
+        });
+        let visuals = body.chain(gear).filter(|v| v.display != 0);
+        Appearance { bones: FaceBones::wire(&ch.bones), ..Appearance::dressed(ch.race, ch.sex, visuals) }
+    }
 }
 
 /// The armour item slots whose gear hides the race's default underwear
@@ -92,13 +132,15 @@ mod slot {
     pub const BODY_HAIR: u16 = 28;
     pub const BODY_TAIL: u16 = 30;
     pub const BODY_FACIAL_HAIR: u16 = 39;
+    /// The body type: no model or map, only the pose its display names ([`super::Costume::body_pose`]).
+    pub const BODY_TYPE: u16 = 70;
     /// Pseudo-slots (not `ItemSlot` ids) for the default underwear the client
     /// shows when no legs/chest gear is equipped (see [`super::underwear_visuals`]).
     pub const UNDERWEAR_LEGS: u16 = 0xFF00;
     pub const UNDERWEAR_CHEST: u16 = 0xFF01;
     /// Slots we assemble, in draw order (skin first as it seeds the atlas).
-    pub const ALL: [u16; 7] =
-        [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL, BODY_FACIAL_HAIR];
+    pub const ALL: [u16; 8] =
+        [BODY_SKIN, BODY_FACE, BODY_EYE, BODY_EAR, BODY_HAIR, BODY_TAIL, BODY_FACIAL_HAIR, BODY_TYPE];
 }
 
 /// A costume piece. Without a `hold` it is a skinned model that rides the
@@ -153,11 +195,9 @@ pub struct SkinAtlas {
     pub width: u32,
     pub height: u32,
     pub color: Vec<u8>,
-    /// The composited normal atlas (substitution slot 2). Built here so the whole
-    /// component system is in place, but not yet uploaded: the scene shader is a
-    /// single-texture Lambert that lights from vertex normals and samples no normal
-    /// map. Wire this into a second binding when the shader gains normal mapping.
-    #[allow(dead_code)]
+    /// The composited normal and mask atlas (substitution slot 2), which the figures
+    /// that are shaded through their materials' layers read: the PreGame stage's. The
+    /// legacy path of the others lights from vertex normals.
     pub normal: Vec<u8>,
 }
 
@@ -172,43 +212,36 @@ pub struct Costume {
     /// without gear.
     pub armor: Option<SkinAtlas>,
     pub pieces: Vec<Piece>,
+    /// The body type: a `ModelPose.tbl` id the body holds over all it plays, and its weight (`ItemDisplay.modelPoseId`
+    /// and `modelPoseBlend` of the display in slot 70, on the model's pose channel 0, `FUN_1401e4220`).
+    pub body_pose: Option<(u16, f32)>,
 }
 
-/// Assemble `ch`'s visible costume from the mounted game data, or `None` if the
-/// base body can't be resolved. Missing pieces are logged and skipped — the body
-/// still shows. The body visuals come first, then the character list's gear
-/// (`CharacterSummary.gear`), which replaces a body visual in the same slot as
-/// the wire visuals do for world units (`FUN_1404674c0`).
-pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
-    let mut visuals = body_visuals(fs, ch);
-    for g in &ch.gear {
-        visuals.retain(|v| v.slot != g.slot);
-        visuals.push(Visual { slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data });
-    }
-    assemble_visuals(fs, ch.race, ch.sex, visuals)
-}
-
-/// Assemble a world unit's costume: its race's body with every visual of
-/// `appearance` (body visuals and gear) layered on it.
+/// Assemble a figure's visible costume from the mounted game data: its race's body with every visual of
+/// `appearance` (body visuals and gear) layered on it, or `None` if the base body can't be resolved. Missing pieces
+/// are logged and skipped: the body still shows.
 pub fn assemble_appearance(fs: &FileSystem, appearance: &Appearance) -> Option<Costume> {
     let mut visuals = appearance.visuals.clone();
     // A unit that carries no body visuals of its own shows the race's defaults
     // (**PROVISIONAL**: what the client shows for an unset body slot is not traced).
     if !visuals.iter().any(|v| v.slot == slot::BODY_SKIN) {
         let have: Vec<u16> = visuals.iter().map(|v| v.slot).collect();
-        visuals.extend(default_visuals(fs, appearance.race, appearance.sex).into_iter().filter(|v| !have.contains(&v.slot)));
+        let default = default_visuals(fs, appearance.race, appearance.sex);
+        visuals.extend(default.into_iter().filter(|v| !have.contains(&v.slot)));
     }
-    assemble_visuals(fs, appearance.race, appearance.sex, visuals)
+    assemble_visuals(fs, appearance.race, appearance.sex, visuals, &appearance.bones)
 }
 
-fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>) -> Option<Costume> {
+fn assemble_visuals(
+    fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>, bones: &FaceBones,
+) -> Option<Costume> {
     let body_path = resolve_body_path(fs, race, sex)?;
     let mut body = load_model(fs, &body_path)?;
 
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
         log::warn!("ItemDisplay.tbl unavailable; showing bare body");
-        return Some(Costume { body, skin: None, armor: None, pieces: Vec::new() });
+        return Some(Costume { body, skin: None, armor: None, pieces: Vec::new(), body_pose: None });
     };
 
     // The race's underwear shows where no chest or legs gear covers the body.
@@ -245,8 +278,11 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
             continue;
         };
         match load_model(fs, &path) {
-            Some(model) => {
+            Some(mut model) => {
                 log::info!("costume slot {slot_id}: model {path}");
+                if slot_id == slot::BODY_FACE {
+                    bones.shape(fs, race, sex, &mut model);
+                }
                 pieces.push(Piece { slot: slot_id, side: 0, model, hold: None, object: None });
             }
             None => log::warn!("costume slot {slot_id}: model {path} unavailable"),
@@ -281,7 +317,16 @@ fn assemble_visuals(fs: &FileSystem, race: u8, sex: u8, mut visuals: Vec<Visual>
         pieces.extend(object_pieces(fs, itd, v.slot, v.display));
     }
 
-    Some(Costume { body, skin, armor, pieces })
+    let body_pose = visuals.iter().find(|v| v.slot == slot::BODY_TYPE).and_then(|v| body_pose(itd, v.display));
+    Some(Costume { body, skin, armor, pieces, body_pose })
+}
+
+/// The pose of a body type's display, `None` for one with no weight (`FUN_1401e4220`).
+fn body_pose(itd: &Tbl, display: u32) -> Option<(u16, f32)> {
+    let rec = itd.record_for_id(display)?;
+    let weight = f32::from_bits(itd.get_uint(rec, itd.field_index("modelPoseBlend")?));
+    let id = itd.get_uint(rec, itd.field_index("modelPoseId")?);
+    (weight != 0.0 && id != 0).then_some((id as u16, weight))
 }
 
 /// The item models a creature model holds: the object models of `visuals` (a creature's costume, `FUN_1401e6bf0`,
@@ -507,6 +552,10 @@ impl Rect {
     }
 }
 
+/// A normal map's texel that bends nothing (x in alpha, y in green), as in `Art\Dev\BLANK_Normal.tex`: what the normal
+/// atlases have where nothing is laid. **PROVISIONAL**: what the client clears them with was not read.
+const FLAT_NORMAL: [u8; 4] = [0, 128, 255, 128];
+
 /// Build the character's colour + normal skin atlas by compositing each body
 /// visual's region crops over the body's own default skin atlas. `None` if the
 /// region layout can't be resolved (callers fall back to embedded textures).
@@ -535,7 +584,7 @@ fn build_skin_atlas(
     // default for the race); fall back to a flat fill if they don't decode.
     let (base_color, base_normal) = body_embedded_maps(body);
     let mut color = base_layer(fs, base_color.as_deref(), width, height, [180, 150, 130, 255]);
-    let mut normal = base_layer(fs, base_normal.as_deref(), width, height, [128, 128, 255, 255]);
+    let mut normal = base_layer(fs, base_normal.as_deref(), width, height, FLAT_NORMAL);
 
     // Composite each body visual's region crops on top — but ONLY into the regions
     // that visual's ItemDisplay actually owns, per its `componentRegionFlags`
@@ -726,7 +775,7 @@ fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) ->
         return None;
     }
     let fill = |px: [u8; 4]| px.iter().copied().cycle().take((width * height * 4) as usize).collect::<Vec<u8>>();
-    let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill([128, 128, 255, 255]));
+    let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill(FLAT_NORMAL));
     let sex_letter = if sex == 1 { "F" } else { "M" };
     let dyes = SkinDyes::load(fs);
     for (visual, row) in &ordered {
@@ -1103,53 +1152,16 @@ fn race_sex_token(qualified: &str) -> Option<String> {
 
 // --- visuals / defaults ------------------------------------------------------
 
-/// The (slot, displayId) pairs to assemble: the character's own appearance body
-/// visuals if present, otherwise a default per slot from `CharacterCustomization`.
-fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<Visual> {
-    let from_appearance: Vec<Visual> = ch
-        .appearance
-        .iter()
-        .filter(|v| slot::ALL.contains(&v.slot))
-        .map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data })
-        .collect();
-    if !from_appearance.is_empty() {
-        return from_appearance;
-    }
-    log::info!("character has no appearance visuals; using CharacterCustomization defaults");
-    default_visuals(fs, ch.race, ch.sex)
-}
-
-/// A default display id per body slot for a race/sex, taken from the first
-/// matching `CharacterCustomization` row. Used for the offline dev roster and as
-/// a fallback for slots the server omitted.
+/// The looks a new character of a race and sex begins with ([`Figure::new`]), in the race's own faction: a fallback
+/// for a figure the server gave no body.
+///
+/// [`Figure::new`]: openstar_lua::openstar_rules::customization::Figure::new
 fn default_visuals(fs: &FileSystem, race: u8, sex: u8) -> Vec<Visual> {
-    let Some(cc) = read_tbl(fs, "ClientData://DB/CharacterCustomization.tbl") else {
-        return Vec::new();
-    };
-    let (Some(f_race), Some(f_gender), Some(f_slot), Some(f_display)) = (
-        cc.field_index("raceId"),
-        cc.field_index("gender"),
-        cc.field_index("itemSlotId"),
-        cc.field_index("itemDisplayId"),
-    ) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &want_slot in &slot::ALL {
-        for r in 0..cc.record_count() {
-            if cc.get_uint(r, f_race) == race as u32
-                && cc.get_uint(r, f_gender) == sex as u32
-                && cc.get_uint(r, f_slot) == want_slot as u32
-            {
-                let display = cc.get_uint(r, f_display);
-                if display != 0 {
-                    out.push(Visual::new(want_slot, display));
-                    break;
-                }
-            }
-        }
-    }
-    out
+    let Some(tables) = customized::customizations(fs) else { return Vec::new() };
+    let race = u32::from(race);
+    let figure =
+        openstar_lua::openstar_rules::customization::Figure::new(&tables, race, u32::from(sex), tables.faction_of(race));
+    customized::visuals(&tables, &figure)
 }
 
 /// The `ItemDisplay` fields a body piece needs: its skinned model and its skin

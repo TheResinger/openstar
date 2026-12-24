@@ -327,6 +327,21 @@ impl Units {
         self.wallet.borrow_mut().trade_limit = limit;
     }
 
+    /// The account's currencies as they arrive before the world (0x0966, 0x0967), without the in-game event.
+    /// Returns whether `msg` was one.
+    pub(crate) fn apply_pregame_wallet(&self, msg: &AnyMessage) -> bool {
+        match msg {
+            AnyMessage::AccountCurrencyUpdate(m) => {
+                if (4..19).contains(&m.currency_type) {
+                    self.wallet.borrow_mut().account[usize::from(m.currency_type)] = m.total;
+                }
+                true
+            }
+            AnyMessage::AccountCurrencyList(_) => self.apply_wallet(msg),
+            _ => false,
+        }
+    }
+
     /// Applies `msg` if it is a currency message; returns whether it was one.
     pub(crate) fn apply_wallet(&self, msg: &AnyMessage) -> bool {
         match msg {

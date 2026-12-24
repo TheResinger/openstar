@@ -228,6 +228,10 @@ draws nothing. `ChallengeLog.lua`'s `DrawTierInfo` passes `<P Font="CRB_Interfac
 2026-12-21). **PROVISIONAL**: that the whole text is dropped rather than the open element alone; the parser was not
 read.
 
+A line ends at a `</P>` (`0x14013faa0` -> `FUN_140140390`), which moves down by the line's height even when the line is
+empty; the start of a `<P>` breaks none `[code]`. So the character creation's `<P>Faction:<P>Dominion</P></P>` is one line and a
+blank one.
+
 A click on a link (`FUN_140431a00`) reads its kind: `Location:<WorldLocation2 id>` (`FUN_140426630`), `Schematic:<id>`
 (the event `WorkOrderLocate`) and `Archive:<title>`. The quest texts use `Location` and `Schematic`.
 

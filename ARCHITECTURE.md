@@ -337,6 +337,14 @@ with D3DCompiler_47 `D3DDisassemble`).
   those submeshes draw unfaded. The only one in the PreGame scenes is the
   planets' atmosphere glow (see *Atmosphere glow* below), where the planet
   hides the quad's inner part anyway (**PROVISIONAL**).
+- **Render states of props and stage actors.** `PRP_Planet_All_000` has four
+  (`spec/rules/spell-animation.md` §5.1). Its second planet (submeshes 9 to
+  12, state 2) shows during sequences 150 and 1118 and not during 1120. The
+  hologram over it (submesh 13, state 3) is at 0 but for flares: up to 255 in
+  0.25 s and back in some 1.5 s, every few seconds (`[data]`). The PreGame
+  stage's props and file actors are drawn with theirs
+  (`particles.rs` `MeshStates`); the streamed world's props and the skies are
+  not yet. Without them the planet was yellow-green all the time.
 - **Atmosphere glow.** `PRP_Planet_All_000` material 11 (blend 4, family 6,
   flags 0x6002; layer 1 = `PRP_Planet_Glow_001`, a soft white disc) is
   submeshes 8 and 12: flat quads (±5.2 in XZ, normal +Y) through the centre
@@ -374,10 +382,12 @@ Known gaps:
     opacity in o2.w.
   - The composite is traced under *Deferred translucency* below.
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
-  *Sky lighting* below). The legacy path, which draws the characters, still
-  uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
-  CC_LIT light rigs, whose M3 lights are not decoded. The layers' normal maps
-  bend the lighting normal in every combine family.
+  *Sky lighting* below). The PreGame stage's figures are drawn through them
+  too, their slots' textures read from the composited atlases (slots 1 and 2
+  the skin's colour and normal, 5 and 6 the armour's), and lit by the CC_LIT
+  rigs (`spec/rules/model-lights.md`). The legacy path, which draws the
+  world's figures and the costume windows', still uses a stand-in
+  `0.45 + 0.55 · N·L`. The layers' normal maps bend the lighting normal in every combine family.
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
   `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
@@ -457,10 +467,10 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   (× 3 for the specular colour).
 - Char-select sky 383 has empty lighting blocks and no colour or sun keys, so
   the room gets no diffuse light and shows only its emissive layers.
-- CC_LIT M3 lights (header slot 0x318, 400-byte records of 16 tracks;
-  `CC_LIT_CharacterSelected` has 2, `CC_LIT_CharacterSolo` 4) are not decoded.
-  The deferred `ModelPS` permutations write a G-buffer, so the real client
-  probably applies those lights in a light pass (`LightPS.sho`, not traced).
+- The figures in it are lit by the scripts' CC_LIT rigs, whose M3 lights
+  (header slot 0x318) the client adds to what is deferred in a pass of their
+  own (`LightPS.sho`): `spec/rules/model-lights.md`, `lights.rs`,
+  `scene.wgsl` `model_lights`.
 
 ### Deferred sun-and-sky light
 
@@ -893,9 +903,9 @@ grade). Shaders loaded in `FUN_140253a90` (renderer +0x8b8 `Downsample1_2PS`,
 
 Both PreGame backdrops are real-time 3D scenes in the same map: neither is a
 static image or a video. Each is built from the map's own placed props plus
-actors that the PreGame Lua adds through `PreGameLib.uScene`. `backdrop.rs`
-encodes the findings below and `scene.rs` draws both screens from them (see
-"Implementation" at the end of this section). Sources: `UI/PreGame/Login/Login.lua`, `UI/PreGame/Character/Character.lua`,
+actors that the PreGame Lua adds through `PreGameLib.uScene` (see
+"Implementation" at the end of this section, and `spec/rules/screen-model-stage.md`
+for the manager and the actors). Sources: `UI/PreGame/Login/Login.lua`, `UI/PreGame/Character/Character.lua`,
 `UI/PreGame/CharacterSelection/CharacterSelect.lua`, and the map's `.area` files,
 all read from the shipped archives.
 
@@ -1040,6 +1050,10 @@ at scale 0.21, position (0.3, -12.0, -38.6). The same tiles also place an editor
   attachment id. Lookup and records agreed on all 7 models with attachments.
   Checked against the Lua: `PropMisc01` = 17 → bone 13 on `MainScene`, and the
   alarm-light ids 76/77 resolve.
+- Slot **0x598** = limits of the bones the create screen's sliders move, 76-byte
+  records (bone u32, then the lower and upper position, rotation and scale), and
+  slot **0x5A8** = their lookup, a u16 array indexed by bone
+  (`Model::bone_limits`, `spec/rules/character-customization.md` §4.2).
 - A sample of 600 models (every 50th `.m3` in the archive) parses with no
   warnings: 61 cameras, all with 0.1 at +0x28 and aspect 1.0, 1.333 or 1.778.
 
@@ -1075,44 +1089,38 @@ client ran a soft-body simulation over them. Removed after checking:
   layered material path is described under **Layered M3 materials** below.
   UV animation (the scrolling tech textures) and the per-layer UV mode are not
   handled.
-- The map's `LIT_*` light props (point and spot lights) are not handled.
+- The map's `LIT_*` light props (point and spot lights) light nothing yet; the scripts' `CC_LIT_*` actors do
+  (`spec/rules/model-lights.md`).
 
-**Implementation (`backdrop.rs`, `scene.rs`).** `Scene::new` loads every
-`PROp` of map 1559 (via `World.tbl` `assetPath`) whose bounds come within the
-far plane (512) of either screen's rig, both skies (`WorldSky.tbl` 467 and 383
-→ `assetPath`), `Camera_Login.m3` and the `MainScene`, turntable, pedestal and
-alarm-light models. `set_backdrop` switches screens, following the active Lua
-screen. Each frame:
+**Implementation (`backdrop.rs`, `stage.rs`, `scene/stage.rs`).** The scripts build the scene themselves:
+`openstar-lua`'s `stage` keeps what `uScene` and its actors were asked for, and `Scene::show_stage` takes up their
+models, plays their sequences, hangs them from one another and looks through the attached camera each frame
+(`spec/rules/screen-model-stage.md`). Around them, `Scene::load_stage_map` reads every `PROp` of map 1559 (via
+`World.tbl` `assetPath`) whose bounds come within the far plane (512) of the login's or the character room's place,
+and both skies (`WorldSky.tbl` 467 and 383 → `assetPath`); the sky drawn is the heaviest one of the map's cell the
+camera is in, at the script's time of day, read when it is first needed.
 
-- **Login:** the camera is camera 6 of `Camera_Login.m3`, translated to
-  `tPlanetPosition`, at `elapsed mod 106.667 s` of sequence 150. Its FOV comes
-  from the camera's track (50°). Near and far are 0.1 and 512. `--dump-backdrop`
-  shows it 15.6–16.1 units from the planet's centre, looking down −Z with the
-  authored roll, and where the planet's centre lands on screen. The camera
-  bone's inverse bind is applied (see "How the client places a model camera").
-- **Character select:** `MainScene` is held at `start + slider · length` of
-  the character's camera sequence (`Character.lua` `c_cameraZoomAnimation`:
-  7725–7739 by race, sex and, for humans, faction; 150 with no character). Its
-  camera 7 stands at (0, 1.13, 5.33) looking down −Z at slider 0, and at about
-  1.3 units from the face at slider 1. The pedestal follows `PropMisc01` (bone
-  13, at (0.04, −0.41, −1.25)). The turntable follows the pedestal's
-  `PropMisc01` (bone 0), and the character follows the turntable's
-  `PropMisc01` (bone 1), whose sequence 1120 turns one revolution over 0–33.3 s
-  (slider = `g_nCharCurrentRot`). The alarm lights sit on points 76/77 at
-  (5.70, 8.48, −13.27) and (−6.77, 8.48, −13.27).
-- **Rig bones with no tracks sit at their `bind` matrix.** `MainScene`'s
-  attachment points 76/77 (bones 17/18) have no animation tracks at all. Their
-  placement, including a 180° flip about X (they hang from the ceiling), is
-  only in the bind matrix. Bones with tracks have identity binds on every rig
-  used here. **PROVISIONAL** for bones that have only some tracks.
-  - That is not what the client's bone update does for a model it skins
-    (`FUN_140300fd0`). There, a missing scale, rotation or translation track
-    takes the parent's scale (unless bone flag 0x10), the parent's rotation
-    (unless 0x20) and zero translation; the bind matrix isn't read. Skinned
-    props and sky models are posed that way (`backdrop::prop_pose`, without
-    the inheritance; **PROVISIONAL**). The rigs keep the bind for their
-    attachment points; how the client places those is not traced.
-  - `PRP_Planet_All_000` shows the difference: its untracked limb-shell bone
+- **Login:** the camera is camera 6 of `Camera_Login.m3`, put at `tPlanetPosition`, looping the 106.667 s of sequence
+  150. Its FOV comes from the camera's track (50°). It stays 15.6–16.1 units from the planet's centre, looking down −Z
+  with the authored roll. The camera bone's inverse bind is applied (see "How the client places a model camera").
+- **Character select:** `MainScene` is held at `start + slider · (length − 1)` of the character's camera sequence
+  (`Character.lua` `c_cameraZoomAnimation`: 7725–7739 by race, sex and, for humans, faction; 150 with no character).
+  Its camera 7 stands at (0, 1.13, 5.33) looking down −Z at slider 0, and at about 1.3 units from the face at slider 1.
+  The pedestal follows `PropMisc01` (bone 13, at (0.04, −0.41, −1.25)), the turntable the pedestal's (bone 0), and the
+  character the turntable's (bone 1), whose sequence 1120 turns one revolution over 0–33.3 s (slider =
+  `g_nCharCurrentRot`). The alarm lights sit on points 76 and 77 at (−5.70, 8.48, −13.27) and (6.77, 8.48, −13.27).
+- **A point of a rig is its bone's skinning matrix**, pose × inverse bind (`FUN_1402fb310` reads the palette that
+  `FUN_140300fd0` fills), so one whose bone has no tracks sits at its *inverse* bind (`backdrop::Rig::pose`). An
+  earlier version used the bind itself, which on the only two such points it met, the alarm lights', differs in the
+  sign of x alone. The character creation's line-up tells: at the binds its figures stand in the air before the camera,
+  at the inverse binds in two groups either side.
+  - The same holds for every model's points, and for what is attached at them (`FUN_140305b60` builds an attached model
+    on that matrix): a body's weapon points carry a turn or a size in their inverse bind, and a creature's name point is
+    often placed by it alone (`spec/rules/spell-animation.md` §4.2, `scene::attachment_anchor`).
+  - A missing scale, rotation or translation track takes the parent's scale (unless bone flag 0x10), the parent's
+    rotation (unless 0x20) and zero translation; the bind matrix isn't read. Skinned props, sky models and rigs are
+    posed that way (`backdrop::prop_pose`, without the inheritance; **PROVISIONAL**).
+  - `PRP_Planet_All_000` depends on it: its untracked limb-shell bone
     10 has inverse-bind scale 1.0127 and its halo bone 11 has 0.794. Posed
     at the bind, the shell lay exactly on the planet surface (same radius,
     2.913) and the two fought in dashes along the limb, and the halo was
@@ -1128,11 +1136,11 @@ What is still missing:
 
 - The room `CharacterCreation_BG_001.m3` now draws, lit by the sky's model
   lighting (none, for sky 383), so only its emissive teal shell and scanlines
-  show. The CC_LIT rig lights, which would add local light, are not drawn.
+  show. The CC_LIT rig lights do not reach it: its materials are drawn in the
+  forward pass.
 - Soft-particle submeshes (material flag 0x2000, e.g. `PRP_Planet_All_000`
   material 11) are skipped until the depth fade exists (see **Layered M3
   materials**).
 - Which sequence a prop or an actor plays when no script animates it is
   unconfirmed. Skinned props loop sequence 150, else their first looping
-  sequence (**PROVISIONAL**). The CC_LIT light rigs and the no-character
-  Rowsdower are not added.
+  sequence (**PROVISIONAL**).

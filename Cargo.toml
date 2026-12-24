@@ -55,6 +55,8 @@ winit = "0.30"
 ash = { version = "0.38" } # default features include "loaded" (runtime vulkan-1.dll via Entry::load)
 ash-window = "0.13"
 raw-window-handle = "0.6"
+# The clipboard egui-winit has too.
+arboard = { version = "3", default-features = false }
 egui = "0.30"
 egui-winit = "0.30"
 egui-ash-renderer = { version = "0.7", features = ["dynamic-rendering", "gpu-allocator"] }

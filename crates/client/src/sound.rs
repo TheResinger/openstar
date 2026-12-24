@@ -33,9 +33,9 @@ const VOLUMES: [(&str, u32); 6] = [
 const MUTE: &str = "sound.mute";
 const PLAY_IN_BACKGROUND: &str = "sound.playInBackground";
 
-/// The `SoundContext` rows of the PreGame screens (`FUN_1400338f0`), the loading screen after them (`FUN_1400344d0`)
+/// The `SoundContext` rows of the error screen (`FUN_1400338f0`), the loading screen after them (`FUN_1400344d0`)
 /// and a dead player (`FUN_1406139c0`). They are of type 6: a `SoundZoneKit` ID.
-const PREGAME_CONTEXT: u32 = 8;
+pub const ERROR_CONTEXT: u32 = 8;
 const FIRST_LOADING_CONTEXT: u32 = 9;
 const GHOST_CONTEXT: u32 = 0x61;
 
@@ -149,14 +149,16 @@ fn load_kits(fs: &FileSystem) -> Option<Kits> {
 /// Where the player is, as far as the music and ambience go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Place {
-    PreGame,
+    /// A PreGame screen, with the `SoundContext` row its music is of.
+    PreGame(u32),
     Loading,
     World(InWorld),
 }
 
 impl Place {
-    pub fn of(session: Option<&WorldSession>, game: Option<&GameState>) -> Place {
-        let Some(session) = session else { return Place::PreGame };
+    /// `music`: what `PreGameLib.SetMusic` was last given, on the screens before the world.
+    pub fn of(session: Option<&WorldSession>, game: Option<&GameState>, music: Option<u32>) -> Place {
+        let Some(session) = session else { return Place::PreGame(music.unwrap_or(ERROR_CONTEXT)) };
         if session.is_loading() {
             return Place::Loading;
         }
@@ -217,8 +219,9 @@ pub struct Sound {
     /// Each volume setting with its game parameter's hash.
     volumes: Vec<(&'static str, u32)>,
     kits: Kits,
-    /// The kits of [`PREGAME_CONTEXT`], [`FIRST_LOADING_CONTEXT`] and [`GHOST_CONTEXT`].
-    pregame: Kit,
+    /// The kits of the `SoundContext` rows that name one (type 6), which `PreGameLib.SetMusic` picks from.
+    contexts: HashMap<u32, Kit>,
+    /// The kits of [`FIRST_LOADING_CONTEXT`] and [`GHOST_CONTEXT`].
     first_loading: Kit,
     ghost: Kit,
     playing: ZoneSound,
@@ -249,7 +252,8 @@ impl Sound {
         let kits = load_kits(fs).unwrap_or_default();
         let mut volumes = Vec::new();
         let mut health = None;
-        let [mut pregame, mut first_loading, mut ghost] = [Kit::default(); 3];
+        let [mut first_loading, mut ghost] = [Kit::default(); 2];
+        let mut zone_contexts = HashMap::new();
         if let Some(contexts) = Table::load(fs, "SoundContext") {
             if let Some(parameters) = Table::load(fs, "SoundParameter") {
                 volumes = (VOLUMES.iter())
@@ -260,7 +264,9 @@ impl Sound {
             }
             health = Table::load(fs, "SoundParameter").and_then(|p| p.get(contexts.get(HEALTH_CONTEXT, "eventId")?, "hash"));
             let kit = |context| kits.kit(contexts.get(context, "eventId").unwrap_or(0));
-            [pregame, first_loading, ghost] = [PREGAME_CONTEXT, FIRST_LOADING_CONTEXT, GHOST_CONTEXT].map(kit);
+            [first_loading, ghost] = [FIRST_LOADING_CONTEXT, GHOST_CONTEXT].map(kit);
+            let rows = contexts.rows(["type"], [], |[kind], []| kind);
+            zone_contexts = rows.iter().filter(|(_, kind)| **kind == 6).map(|(id, _)| (*id, kit(*id))).collect();
         }
         system.set_state(DIFFICULTY_GROUP, NO_DIFFICULTY);
         let seed = std::time::SystemTime::UNIX_EPOCH.elapsed().map_or(1, |t| t.as_nanos() as u64);
@@ -272,7 +278,7 @@ impl Sound {
             health,
             volumes,
             kits,
-            pregame,
+            contexts: zone_contexts,
             first_loading,
             ghost,
             playing: ZoneSound::new(seed),
@@ -324,9 +330,10 @@ impl Sound {
     pub fn set_place(&mut self, place: Place) {
         let before = self.kit;
         match place {
-            Place::PreGame => {
+            Place::PreGame(context) => {
                 self.was_in_world = false;
-                self.kit = (self.pregame, false);
+                // A row that names no kit is silent (`FUN_1400518a0`).
+                self.kit = (self.contexts.get(&context).copied().unwrap_or_default(), false);
             }
             Place::Loading if !self.was_in_world => self.kit = (self.first_loading, false),
             // Going from one world to another, what was playing goes on (`FUN_14003dea0`).

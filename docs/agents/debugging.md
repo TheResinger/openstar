@@ -15,21 +15,33 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses the fake characters (`20:8133`: a two-handed sword, to
   capture the effects held on a weapon; `20:1352` a Psyblade, `20:1057` pistols, `20:1063` claws, `20:2192` resonators,
   `20:21` a rifle, `20:1946` a heavy gun).
+  `OPENSTAR_FAKE_LOOK=<look>` customizes them as the create screen would, and gives them what the server would send for it:
+  a slider code, `preset:<n>` (1 or 2), `random:<seed>`, or `<label>=<value>,...,bone<sliderId>=<-1..1>,...` with the ids
+  `--dump-customization` lists (`OPENSTAR_FAKE_CHARACTERS=1:0 OPENSTAR_FAKE_LOOK=21=3,25=50,bone23=1 OPENSTAR_CHAR_ZOOM=1`).
   `OPENSTAR_CHAR_ZOOM=<0..1>` sets the char-select camera slider (1 = the
   client's face close-up). `OPENSTAR_HIDE_PROPS=<substr>,...` drops map props
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
   `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
   materials can be shaded (`backdrop::is_unshaded_prop`).
+- `OPENSTAR_FAKE_REALMS=1` starts on the realm-select screen with a made-up list. `OPENSTAR_FAKE_LOGIN=<state>` puts the
+  login screen in a state a server brings about: `otp` (the one-time password's keypad), `ip` (the mailed code) or
+  `error:<LocalizedText id>` (the error screen with that text). The license and the credits come up from an
+  `OPENSTAR_LUA_SCRIPT` that calls `OnEULA()` or `OnCredits()` in a timer of 2 s or so.
 - `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
   match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
-  starts the scene clock (camera loop, animated props) that far in, so
+  starts the scene clock (animated props) and the stage's looping sequences (the login's camera) that far in, so
   captures are reproducible.
-- `openstar --dump-backdrop [<race> <sex> <faction>]` prints both PreGame
-  scenes' cameras, the char-select stage layout and the nearby map props.
+- `openstar --dump-customization [<race> <sex> [<faction>] [<look>]]` prints what the create screen offers a race and sex:
+  the looks and their values, the face's sliders, the presets, and for `<look>` (as in `OPENSTAR_FAKE_LOOK`) the displays, the
+  slider code and the values a creation sends. Without a race it lists them.
+- `openstar --dump-backdrop` prints the skies and the map props of the PreGame map's two places. The stage itself is
+  the scripts': `RUST_LOG=info,openstar=debug` logs its models as they come up, and an `OPENSTAR_LUA_SCRIPT` can drive
+  the addons (`Apollo.GetAddon("CharacterSelection"):HelperCreateCharacter()` opens the creation) and read
+  `g_arActors`. Captures wait for every actor's model; a script's timers do not.
 - `openstar --dump-costume <race> <sex>` prints an assembled costume;
   `--dump-atlas <race> <sex> <out_dir>` writes the composited skin atlas;
   `--dump-account <email> <password>` logs in to the live server and dumps
-  each character's real costume. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
+  each character's real costume, and whether its customization values give the same one. `OPENSTAR_ATLAS_SKIP=<slot>,...` drops atlas layers.
   `--dump-change-world <email> <password> [<index>]` enters the world with
   that character and prints the decoded `ServerChangeWorld`, its World.tbl row
   and the terrain under the spawn. `--dump-spawn <world> <x> <y> <z>` prints
@@ -59,7 +71,7 @@ The renderer can be checked without anyone looking at the screen:
   runs one in the Options screen's environment each time it opens, e.g. to pick
   a page for a capture (`crates/client/src/options_ui.rs`). F8 toggles the dev log
   (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
-- `openstar --headless [<email> <password>] [--host <h>] [--char <i|name>]
+- `openstar --headless [<email> <password>] [--host <h>] [--roster "a; b"] [--char <i|name>]
   [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
   enters the world with no window, loads the in-game addons and takes movement
   commands (`help`); `--verify` walks and checks the server followed via the
@@ -67,6 +79,10 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
+  `--roster` runs character list commands before the world (`crates/client/src/roster.rs`): `list`, `create <race>
+  <class> <male|female> <exile|dominion> <path> [novice|expert|50] <First Last>` with default looks, `rename <First Last>
+  = <First Last>` and `delete <First Last>` (at once, without asking). Each prints the server's answer and the list;
+  alone they end the run, with `--char` or `--cmd` it goes on into the world.
   `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
@@ -132,9 +148,12 @@ The renderer can be checked without anyone looking at the screen:
   and how many parts it was read as (`structure.rs`).
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
-  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
-- `OPENSTAR_MOUSE=<x>,<y>` holds the in-game UI's mouse there (physical pixels), whatever the real one does, to
-  capture a tooltip or a hovered window.
+  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`). A name no character has (`-`) stops at character select.
+- `OPENSTAR_MOUSE=<x>,<y>` holds the UI's mouse there (physical pixels), whatever the real one does, to
+  capture a tooltip, a hovered window or an actor of the PreGame stage under the mouse.
+- `OPENSTAR_DRIVEN=1` is for a script that drives the window by messages it posts to it (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
+  `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
+  one is elsewhere.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the

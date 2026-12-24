@@ -399,16 +399,18 @@ fn main() -> ExitCode {
                     }
                     for (i, mat) in m.materials.iter().enumerate() {
                         println!(
-                            "  material {i}: type={} blend={} flags=0x{:X} layers={}",
+                            "  material {i}: type={} blend={} flags=0x{:X} light ids {:?} layers={}",
                             mat.type_id,
                             mat.blend,
                             mat.flags,
+                            mat.light_ids,
                             mat.layers.len(),
                         );
                         for (li, l) in mat.layers.iter().enumerate() {
                             let tex = |t: Option<usize>| {
                                 t.and_then(|t| m.textures.get(t)).map_or("-".to_string(), |t| {
-                                    t.path.rsplit('\\').next().unwrap_or(&t.path).to_string()
+                                    let name = t.path.rsplit('\\').next().unwrap_or(&t.path);
+                                    t.slot.map_or(name.to_string(), |slot| format!("{name} (slot {slot})"))
                                 })
                             };
                             println!(
@@ -457,6 +459,24 @@ fn main() -> ExitCode {
                             c.far,
                             if c.orthographic { format!(" ortho size {}", c.ortho_size) } else { String::new() },
                         );
+                    }
+                    for (i, l) in m.lights.iter().enumerate() {
+                        let masks = l.masks.map(|t| t.and_then(|t| m.textures.get(t)).map_or("-", |t| t.path.as_str()));
+                        println!("  light {i}: {:?} on bone {} masks {masks:?}", l.kind, l.bone);
+                        let halves = [
+                            ("tip", &l.tip), ("slant x", &l.slant[0]), ("slant y", &l.slant[1]),
+                            ("intensity", &l.intensity), ("edge 0", &l.edge[0]), ("edge 1", &l.edge[1]),
+                            ("edge 2", &l.edge[2]), ("edge 3", &l.edge[3]), ("near 0", &l.near[0]),
+                            ("near 1", &l.near[1]), ("far 0", &l.far[0]), ("far 1", &l.far[1]),
+                        ];
+                        for (name, colours) in [("ambient", &l.ambient), ("colour", &l.colour)] {
+                            for (t, [b, g, r, _]) in colours {
+                                println!("      {name} at {t}: ({r}, {g}, {b})");
+                            }
+                        }
+                        for (name, track) in halves.into_iter().filter(|(_, t)| !t.is_empty()) {
+                            println!("      {name}: {track:?}");
+                        }
                     }
                     if !m.attachments.is_empty() {
                         let list: Vec<String> =

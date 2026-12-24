@@ -27,4 +27,4 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Confidence and open questions
 
 - Wire layout (0 bits) and pregame `0x0244` send site `FUN_140045760` -> `FUN_140332920(..., 0x7a4, ...)` are `[code]`-proven.
-- Unproven: exact server rate-limiting or whether the server replies with [0x07A1](0x07A1-RealmJoinRedirect.md) every time; no live capture.
+- The screen waits for [0x0761 RealmList](0x0761-RealmList.md), and shows "Retrieving realm list" until it comes (`spec/rules/login-and-realm-select.md`).

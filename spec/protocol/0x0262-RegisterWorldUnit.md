@@ -288,7 +288,7 @@ Kind 20 selects reader `FUN_1400962d0` and setup branch `0x140456be5`. The setup
 | 11 | 5 | bits | `count_54` |
 | 12 | 64 × count_54 | u64[] | `words_58` |
 | 13 | 6 | bits | `count_60` |
-| 14 | 32 × count_60 | u32[] | `words_68` |
+| 14 | 32 × count_60 | u32[] | `words_68`: the `f32` bits of how the player's face differs from its model, copied to `unit + 0xd28` at `0x140456eeb` ([character-customization.md](../rules/character-customization.md) §4.4) |
 | 15 | 3 | bits | `unknown_70`: the unit's PvP flags, stored to `unit + 0x15a8` at `0x140456f3a` (`MOV EAX, [RBX + 0x70]`; the field 0x08BD UnitPvpFlagsUpdate sets: bit 0 flagged, bit 1 forced) |
 | 16 | 8 | u8 | `unknown_74`: the unit's premium tier (`unit + 0x1b2`, `Unit:GetPremiumTier` `FUN_140662110`; `0xff` is stored as `0`) |
 | 17 | 14 | bits | `title_id` (`unknown_78`) |

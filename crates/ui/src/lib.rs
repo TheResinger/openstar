@@ -19,6 +19,7 @@
 //!   [`input`]: events; [`drag`]: drag and drop;
 //!   [`tooltip`]: tooltips; [`render`]: drawing.
 
+pub mod alpha;
 pub mod aml;
 pub mod bag;
 mod builtin_colors;
@@ -51,7 +52,7 @@ pub mod zone_map;
 
 pub use bag::{BagAction, BagCell, BagData, BagItem};
 pub use color::{Color, ColorTable};
-pub use costume::{CostumeData, CostumeItem, CostumeLook, CostumeSource, PreviewDraw, PreviewId, Spin};
+pub use costume::{CostumeData, CostumeFace, CostumeItem, CostumeLook, CostumeSource, PreviewDraw, PreviewId, Spin};
 pub use drag::{DragAction, DragDrop, DragResult};
 pub use draw::{DrawList, PreviewMask, Quad, TexRef};
 pub use form::{FormDoc, FormNode};
