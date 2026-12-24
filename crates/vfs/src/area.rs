@@ -176,6 +176,9 @@ impl ModelType {
 pub struct Prop {
     /// Map-wide unique id. The same prop appears in every tile it overlaps.
     pub unique_id: u32,
+    /// The group this one belongs to (record `+0x04`), 0 for none: a record of type 4 with no model. A member's
+    /// scale, rotation and position are stored in its group's frame; they are given here in the world's.
+    pub parent: u32,
     pub model_type: ModelType,
     /// Model path as stored (`Art\Prop\...\Foo.m3`: backslashes, no archive
     /// prefix). Empty when the record has no model.
@@ -457,6 +460,7 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
         .filter(|&end| end <= block.len())
         .ok_or_else(|| AreaError::Malformed(format!("{count} props overrun the block")))?;
     out.reserve(count);
+    let first = out.len();
     for i in 0..count {
         let r = 4 + i * PROP_RECORD_SIZE;
         let path_offset = u32_at(block, r + 0x14)? as usize;
@@ -471,6 +475,7 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
         };
         out.push(Prop {
             unique_id: u32_at(block, r)?,
+            parent: u32_at(block, r + 0x04)?,
             model_type: ModelType::from_u32(u32_at(block, r + 0x10)?),
             path,
             scale: f32_at(block, r + 0x1C)?,
@@ -489,7 +494,46 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
             sunlight: (u32_at(block, r + 0x54)? & 0xFFFF) as f32 / 65535.0,
         });
     }
+    place_members(&mut out[first..]);
     Ok(())
+}
+
+/// Put the members of groups into the world's frame: `position = group.position + group.rotation * (group.scale *
+/// position)`, the rotations multiplied and the scales too. In the maps a group is in the same block as its members
+/// (every one of `Map\Western`'s tile 3e39's 284 members of 31 groups), and no group is itself a member.
+///
+/// **PROVISIONAL**: the client's function was not read. The members' stored places are a few units from zero, and
+/// put through their group they land where the map has them (hedges either side of a gate, benches round a square);
+/// the order of scale and rotation, and a group inside a group, are untested, as every group seen has scale 1.
+fn place_members(props: &mut [Prop]) {
+    let groups: std::collections::HashMap<u32, (f32, [f32; 4], [f32; 3])> =
+        props.iter().filter(|p| p.model_type == ModelType::None).map(|p| (p.unique_id, (p.scale, p.rotation, p.position))).collect();
+    for p in props.iter_mut().filter(|p| p.parent != 0) {
+        let Some(&(scale, rotation, position)) = groups.get(&p.parent) else { continue };
+        let local = p.position.map(|c| c * scale);
+        let turned = rotate(rotation, local);
+        p.position = [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]];
+        p.rotation = multiply(rotation, p.rotation);
+        p.scale *= scale;
+    }
+}
+
+/// `v` turned by the quaternion `q` (x, y, z, w).
+fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = q;
+    let c = [y * v[2] - z * v[1] + w * v[0], z * v[0] - x * v[2] + w * v[1], x * v[1] - y * v[0] + w * v[2]];
+    [v[0] + 2.0 * (y * c[2] - z * c[1]), v[1] + 2.0 * (z * c[0] - x * c[2]), v[2] + 2.0 * (x * c[1] - y * c[0])]
+}
+
+/// The quaternion that turns by `b`, then by `a`.
+fn multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let ([ax, ay, az, aw], [bx, by, bz, bw]) = (a, b);
+    [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ]
 }
 
 fn read_cells(block: &[u8], out: &mut Vec<TerrainCell>) -> Result<()> {
@@ -932,6 +976,43 @@ mod tests {
         assert_eq!(group.model_type, ModelType::None);
         assert!(group.path.is_empty());
         assert_eq!(group.qualified_path(), None);
+    }
+
+    #[test]
+    fn a_group_s_members_are_put_into_the_world() {
+        // A group and one of its hedges, as in `Map\Western`'s tile 3e39.
+        let mut props = prop_block(&[
+            Rec {
+                id: 0x041F_5F39,
+                model_type: 4,
+                path: "",
+                scale: 1.0,
+                rotation: [0.0, -0.0423, 0.0, 0.9991],
+                position: [-3344.436, -892.826, -783.129],
+            },
+            Rec {
+                id: 0x041F_9F39,
+                model_type: 0,
+                path: r"Art\Prop\Hedge.m3",
+                scale: 1.0,
+                rotation: [0.0, -0.712, 0.0, 0.702],
+                position: [0.111, 0.332, 1.932],
+            },
+        ]);
+        // The member's `+0x04` names its group.
+        let member = 4 + PROP_RECORD_SIZE;
+        props[member + 4..member + 8].copy_from_slice(&0x041F_5F39u32.to_le_bytes());
+        let area = Area::parse(&area_file(&[(TAG_PROP, props)])).expect("parses");
+        let (group, hedge) = (&area.props[0], &area.props[1]);
+        assert_eq!((group.parent, hedge.parent), (0, 0x041F_5F39));
+        // Two metres along the group's Z, which is turned a little about Y.
+        for (got, want) in hedge.position.iter().zip([-3344.49, -892.49, -781.19]) {
+            assert!((got - want).abs() < 0.02, "{:?}", hedge.position);
+        }
+        // Both turns add up: about -90.8 and -4.8 degrees about Y.
+        let angle = 2.0 * hedge.rotation[1].atan2(hedge.rotation[3]).to_degrees();
+        assert!((angle + 95.6).abs() < 0.5, "{angle}");
+        assert_eq!(group.position, [-3344.436, -892.826, -783.129]);
     }
 
     #[test]
