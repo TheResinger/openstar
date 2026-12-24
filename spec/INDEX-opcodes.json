@@ -20188,10 +20188,10 @@
     {
       "opcode": 1891,
       "opcode_hex": "0x0763",
-      "spec_name": "",
+      "spec_name": "RealmMessages",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "derived",
+      "date": "2026-12-24",
       "unknown_fields": 0,
       "struct_size": 16,
       "size_fn": "",
@@ -20200,11 +20200,11 @@
       "world_handlers": [],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x0763-RealmMessages.md",
       "topic_docs": [
         "protocol/_MACHINERY.md"
       ],
-      "provenance_next_step": "Decompile read=FUN_1400a2050"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 1893,

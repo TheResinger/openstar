@@ -6,7 +6,8 @@
 //! 5 float (`PTR_FUN_140b55190`), 7 (`video.windowPos` / `windowSize`), 8, 9 vector (`PTR_FUN_140b550a0`, built by
 //! `FUN_140019cb0`), 0xc colour (`ui.zoneMap.POIDotColor`). The table of the bool, int, uint and float ones is
 //! generated from their initializers ([`crate::generated::cvar_defaults`], `tools/gen_cvar_defaults.py`); the vector
-//! `video.exclusiveDisplayMode` is added here.
+//! `video.exclusiveDisplayMode` and the strings (type 8, `PTR_FUN_140b55270`, built by `FUN_1400198c0`) of the login
+//! ([`LOGIN_ACCOUNT`] and its neighbours) are added here.
 //!
 //! The natives over them:
 //! - Names are looked up in the registry map (`FUN_14019d200`), whose compare (`FUN_14018e2c0`) folds case, so
@@ -34,7 +35,7 @@
 //!
 //! A number with a range keeps to it whenever it is set (the clamp flag at `+0x48`, the range at `+0x34` / `+0x38`).
 //!
-//! **PROVISIONAL**: the colour, string and type 8 are not kept, so they read as unknown and their lines in
+//! **PROVISIONAL**: the colour and the other strings (the chat tabs') are not kept, so they read as unknown and their lines in
 //! the settings files are kept as they are. A value `SetConsoleVariable` would parse from its string form (nil, a
 //! non-numeric string for a number, a number for a vector) leaves the variable as it is: the per-type parsers
 //! (vtable `+0x18`) are not traced beyond the float's (`FUN_14019b590`), and a settings file's bool is read as
@@ -86,6 +87,8 @@ pub enum Kind {
     /// 7: a pair of ints per layer (8 bytes a slot from `+0x20`), `video.windowPos` and `video.windowSize`, kept as
     /// a vector with `z` 0. Lua does not see them ([`ConsoleVars::get`]): the type's getter is not traced.
     Int2,
+    /// 8: a wide string.
+    Text,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +128,16 @@ pub const EXCLUSIVE_DISPLAY_MODE: &str = "video.exclusiveDisplayMode";
 /// ChatLog's option sets it and each channel's own flag together.
 pub const CHAT_FILTER: &str = "chat.filter";
 
+/// `login.account` (`FUN_140936aa0`, `DAT_140c667c0`): the account name the login screen starts with, kept while
+/// `login.saveAccount` is on.
+pub const LOGIN_ACCOUNT: &str = "login.account";
+
+/// `login.realm` (`FUN_140936c50`, `DAT_140c66900`): the realm last joined (`FUN_140011800`).
+pub const LOGIN_REALM: &str = "login.realm";
+
+/// `login.character` (`FUN_140936d10`): the character last selected on the realm.
+pub const LOGIN_CHARACTER: &str = "login.character";
+
 /// `video.windowPos`: the window's position, `(x, y)`.
 pub const WINDOW_POS: &str = "video.windowPos";
 
@@ -157,6 +170,9 @@ fn coerce(kind: Kind, value: &CVar) -> Option<CVar> {
         (Kind::Vector, _) => None,
         (Kind::Int2, CVar::Vector([x, y, _])) => Some(CVar::Vector([f64::from(*x as i32), f64::from(*y as i32), 0.0])),
         (Kind::Int2, _) => None,
+        (Kind::Text, CVar::String(s)) => Some(CVar::String(s.clone())),
+        (Kind::Text, CVar::Number(n)) => Some(CVar::String(format_g(*n))),
+        (Kind::Text, _) => None,
         (Kind::Bool, CVar::Bool(b)) => Some(CVar::Bool(*b)),
         (Kind::Bool, _) => number.map(|n| CVar::Bool(n as f32 != 0.0)),
         (Kind::Int, _) => number.map(|n| CVar::Number(f64::from(n as i32))),
@@ -182,6 +198,9 @@ impl ConsoleVars {
         // FUN_1409371a0 / FUN_140937230: type 7 (vtable 0x140b551c8), home layer 1, flags 2, zero.
         for name in [WINDOW_POS, WINDOW_SIZE] {
             vars.insert(key(name), Entry::new(name, Kind::Int2, 1, 2, zero.clone()));
+        }
+        for (name, home) in [(LOGIN_ACCOUNT, 1), (LOGIN_REALM, 2), (LOGIN_CHARACTER, 3)] {
+            vars.insert(key(name), Entry::new(name, Kind::Text, home, 2, CVar::String(String::new())));
         }
         ConsoleVars { vars, layer: Layer::User as usize, changed: Vec::new() }
     }
@@ -373,6 +392,7 @@ fn parse_value(kind: Kind, value: &str) -> Option<CVar> {
             "false" => Some(CVar::Bool(false)),
             _ => coerce(kind, &CVar::String(v.to_owned())),
         },
+        Kind::Text => Some(CVar::String(unquote(v))),
         Kind::Int2 => {
             let parts: Vec<f64> = v.split(',').map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
             let [x, y]: [f64; 2] = parts.try_into().ok()?;
@@ -393,6 +413,47 @@ fn parse_value(kind: Kind, value: &str) -> Option<CVar> {
     }
 }
 
+/// A settings file's string: in quotes with `\` escapes, or bare (`FUN_14019bb20`, taken to undo [`quote`]).
+fn unquote(v: &str) -> String {
+    let Some(inner) = v.strip_prefix('"') else { return v.to_owned() };
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => out.push(other),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A string as the settings files write it (`FUN_14019afe0`): bare, or in quotes when it has a blank or a quote.
+fn quote(s: &str) -> String {
+    if !s.contains(['\t', '\n', '\r', ' ', '"']) {
+        return s.to_owned();
+    }
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// A value as the settings files write it (vtable `+0x10`): a bool as `true` / `false`, a float with `%g`
 /// (`FUN_14019ae10`), an integer in decimal, a vector's components joined by commas.
 fn format_value(kind: Kind, value: &CVar) -> String {
@@ -400,7 +461,7 @@ fn format_value(kind: Kind, value: &CVar) -> String {
         CVar::Bool(b) => b.to_string(),
         CVar::Number(n) if kind == Kind::Float => format_g(*n),
         CVar::Number(n) => format!("{}", *n as i64),
-        CVar::String(s) => s.clone(),
+        CVar::String(s) => quote(s),
         CVar::Vector([x, y, _]) if kind == Kind::Int2 => format!("{},{}", *x as i64, *y as i64),
         CVar::Vector(v) => v.iter().map(|c| format_g(*c)).collect::<Vec<_>>().join(","),
     }
@@ -534,6 +595,24 @@ mod tests {
         );
         // A layer above the current one is not read.
         assert_eq!(v.load_ini(Layer::Character, "hud.xpBarDisplay=1"), 0);
+    }
+
+    #[test]
+    fn the_logins_strings_as_the_client_writes_them() {
+        let mut v = ConsoleVars::builtin();
+        // Lines of a real client's `User.ini`, `Account.<account>.ini` and `Realm.<account>.<realm>.ini`.
+        v.load_ini(Layer::User, "login.account=1@test.com\r\nlogin.saveAccount=true\r\n");
+        assert_eq!(v.get("login.account"), Some(&CVar::String("1@test.com".into())));
+        v.set_layer(Layer::Account);
+        let line = "login.realm=\"Halon Ring (Sandbox - US East)\"\r\n";
+        v.load_ini(Layer::Account, line);
+        assert_eq!(v.get("Login.Realm"), Some(&CVar::String("Halon Ring (Sandbox - US East)".into())));
+        assert_eq!(v.save_ini(Layer::Account, None), line);
+        let odd = "a \"b\"\\c";
+        assert_eq!(unquote(&quote(odd)), odd);
+        // Going back to the login screen forgets the account's.
+        v.set_layer(Layer::User);
+        assert_eq!(v.get("login.realm"), Some(&CVar::String(String::new())));
     }
 
     #[test]

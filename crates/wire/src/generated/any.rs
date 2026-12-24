@@ -910,6 +910,7 @@ pub enum AnyMessage {
     GenericMapShow(GenericMapShow),
     StoryPanelDialogHide(StoryPanelDialogHide),
     RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce),
+    RealmMessages(RealmMessages),
     PvpLeaderboardRequest(PvpLeaderboardRequest),
     PveLeaderboardRequest(PveLeaderboardRequest),
     PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest),
@@ -1873,6 +1874,7 @@ impl AnyMessage {
             GenericMapShow::OPCODE => Self::GenericMapShow(GenericMapShow::decode(&mut r)?),
             StoryPanelDialogHide::OPCODE => Self::StoryPanelDialogHide(StoryPanelDialogHide::decode(&mut r)?),
             RealmFirstAchievementAnnounce::OPCODE => Self::RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce::decode(&mut r)?),
+            RealmMessages::OPCODE => Self::RealmMessages(RealmMessages::decode(&mut r)?),
             PvpLeaderboardRequest::OPCODE => Self::PvpLeaderboardRequest(PvpLeaderboardRequest::decode(&mut r)?),
             PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
             PlayerLevelUpBroadcastRequest::OPCODE => Self::PlayerLevelUpBroadcastRequest(PlayerLevelUpBroadcastRequest::decode(&mut r)?),
@@ -2837,6 +2839,7 @@ impl AnyMessage {
             Self::GenericMapShow(_) => GenericMapShow::OPCODE,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::OPCODE,
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::OPCODE,
+            Self::RealmMessages(_) => RealmMessages::OPCODE,
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::OPCODE,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::OPCODE,
@@ -3798,6 +3801,7 @@ impl AnyMessage {
             Self::GenericMapShow(_) => GenericMapShow::NAME,
             Self::StoryPanelDialogHide(_) => StoryPanelDialogHide::NAME,
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::NAME,
+            Self::RealmMessages(_) => RealmMessages::NAME,
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::NAME,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
             Self::PlayerLevelUpBroadcastRequest(_) => PlayerLevelUpBroadcastRequest::NAME,
@@ -4760,6 +4764,7 @@ impl AnyMessage {
             Self::GenericMapShow(m) => m.encode(&mut w)?,
             Self::StoryPanelDialogHide(m) => m.encode(&mut w)?,
             Self::RealmFirstAchievementAnnounce(m) => m.encode(&mut w)?,
+            Self::RealmMessages(m) => m.encode(&mut w)?,
             Self::PvpLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PlayerLevelUpBroadcastRequest(m) => m.encode(&mut w)?,
@@ -10217,6 +10222,12 @@ impl From<StoryPanelDialogHide> for AnyMessage {
 impl From<RealmFirstAchievementAnnounce> for AnyMessage {
     fn from(m: RealmFirstAchievementAnnounce) -> Self {
         Self::RealmFirstAchievementAnnounce(m)
+    }
+}
+
+impl From<RealmMessages> for AnyMessage {
+    fn from(m: RealmMessages) -> Self {
+        Self::RealmMessages(m)
     }
 }
 

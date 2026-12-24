@@ -161,6 +161,12 @@ impl UiHost {
         Some(handlers.len() as u32)
     }
 
+    /// A data file's text. One that is not UTF-8 is taken as Latin-1 (`UI/eula.xml` has a bare 0xAE).
+    pub(crate) fn read_text(&self, path: &str) -> Option<String> {
+        let bytes = self.files.read(path)?;
+        Some(String::from_utf8(bytes).unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect()))
+    }
+
     /// Read and parse a form file (cached).
     fn doc(&self, path: &str) -> Option<Rc<FormDoc>> {
         let key = path.to_ascii_lowercase();
@@ -393,7 +399,7 @@ fn scroll_range(lua: &Lua, id: WindowId, vertical: bool) -> mlua::Result<Option<
 }
 
 /// `Set(V|H)ScrollPos`: kept within the range (`FUN_1400deb70`).
-fn set_scroll_pos(lua: &Lua, id: WindowId, vertical: bool, pos: f32) -> mlua::Result<()> {
+pub(crate) fn set_scroll_pos(lua: &Lua, id: WindowId, vertical: bool, pos: f32) -> mlua::Result<()> {
     scroll_range(lua, id, vertical)?;
     with_tree(lua, |t, _| {
         t.scroll_to(id, vertical, pos as i32);
@@ -500,7 +506,7 @@ fn set_flag(flags: &mut TextFlags, name: &str, on: bool) -> bool {
 }
 
 /// Set a window's text the way each class shows it.
-fn set_text(w: &mut Window, text: String) {
+pub(crate) fn set_text(w: &mut Window, text: String) {
     if let Some(e) = &mut w.edit {
         let n = text.chars().count();
         e.cursor = n;
@@ -2351,12 +2357,13 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     };
     m.add_method("MoveToLocation", move_to);
     m.add_method("MoveToLoc", move_to);
+    // `0x1400d8eb0`: where the window is, or is moving to while it moves (its transition's `+0x70`).
     m.add_method("GetLocation", |lua, this, ()| {
-        let l = read(lua, this.0, |w| WindowLocation {
-            points: w.anchor_points,
-            offsets: w.anchor_offsets,
-        })?;
-        Ok(l)
+        read(lua, this.0, |w| {
+            let (points, offsets) =
+                w.transition.as_ref().map_or((w.anchor_points, w.anchor_offsets), |t| t.to);
+            WindowLocation { points, offsets }
+        })
     });
     m.add_method("GetOriginalLocation", |lua, this, ()| {
         read(lua, this.0, |w| WindowLocation {
@@ -2364,14 +2371,10 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             offsets: w.original_offsets,
         })
     });
+    // `0x1400d8e40`: where it is right now, on its way or not (`+0x40`). `Credits.lua` drops a line once it is off
+    // the top.
     m.add_method("GetTransLocation", |lua, this, ()| {
-        read(lua, this.0, |w| {
-            let (points, offsets) = w
-                .transition
-                .as_ref()
-                .map_or((w.anchor_points, w.anchor_offsets), |t| t.to);
-            WindowLocation { points, offsets }
-        })
+        read(lua, this.0, |w| WindowLocation { points: w.anchor_points, offsets: w.anchor_offsets })
     });
     m.add_method(
         "TransitionMove",
@@ -4229,6 +4232,11 @@ mod tests {
         assert!(eval_bool(&rt, "return A.loaded == true"));
         tree.borrow_mut().advance(0.5);
         assert!(eval_bool(&rt, "local l, t, r, b = W:GetAnchorOffsets() return l == 5 and r == 155"));
+        // On its way: where it goes, and where it is.
+        assert!(eval_bool(
+            &rt,
+            "return W:GetLocation():ToTable().nOffsets[3] == 100 and W:GetTransLocation():ToTable().nOffsets[3] == 155"
+        ));
         tree.borrow_mut().advance(1.0);
         assert!(eval_bool(
             &rt,

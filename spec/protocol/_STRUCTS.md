@@ -62,7 +62,7 @@ Derived 2026-11-13, pilot derivation. Each table is the ordered list of primitiv
 |---|---|---|---|---|
 | 0 | 32 | u32 | `unknown_0` |  |
 | 1 | 8 | u8 | `count` | number of strings |
-| 2 | count x str | wstring[count] | `messages` | realm messages; FUN_140045e30 copies them into the list PreGameLib.GetLastRealmMessages returns |
+| 2 | count x str | wstring[count] | `messages` | one text per language, the client's first language being 1. In `0x0761`, `FUN_140045e30` copies the groups to `realm_select + 0xD8`, which `RealmSelectScreenLib.GetRealmMessages` (`FUN_140047480`) reads; in `0x0763`, `FUN_140014f10` copies them to the list `PreGameLib.GetLastRealmMessages` (`FUN_140041290`) returns `[code]` |
 
 ## CharacterEntry
 

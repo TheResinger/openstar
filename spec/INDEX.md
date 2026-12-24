@@ -9,13 +9,13 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **970** | **85.5%** (`verified`: 260, `derived`: 705, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 339, `S2C`: 631 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **873** | 90.0% of specs fully named |
+| Specified (`spec/protocol/0x*.md`) | **971** | **85.6%** (`verified`: 260, `derived`: 706, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 339, `S2C`: 632 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **874** | 90.0% of specs fully named |
 | Specs with remaining `[unproven]` / `unknown_` fields | **97** | listed below |
-| **Not yet specified** | **165** | **70** with a known world handler, sender or Lua binding; 95 other |
+| **Not yet specified** | **164** | **70** with a known world handler, sender or Lua binding; 94 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **68** | |
+| Game rule specs (`spec/rules/`) | **69** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -371,7 +371,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x0718` | `S2C` | 32 | - | - | `FUN_14008bf80` | Decompile read=FUN_14008bf80 |
 | `0x0760` | `BOTH` | 88 | `FUN_1400abc90` | `FUN_1400abd30` | `FUN_1400ac130` | Decompile read=FUN_1400ac130, write=FUN_1400abd30, size=FUN_1400abc90 |
 | `0x0762` | `BOTH` | 16 | `FUN_1400ac3a0` | `FUN_1400ac410` | `FUN_1400ac590` | Decompile read=FUN_1400ac590, write=FUN_1400ac410, size=FUN_1400ac3a0 |
-| `0x0763` | `S2C` | 16 | - | - | `FUN_1400a2050` | Decompile read=FUN_1400a2050 |
 | `0x0775` | `S2C` | 8 | - | - | `FUN_140079f70` | Decompile read=FUN_140079f70 |
 | `0x078F` | `C2S` | 1 | `FUN_140001b70` | `FUN_140001ba0` | - | Decompile write=FUN_140001ba0, size=FUN_140001b70 |
 | `0x0795` | `C2S` | 1016 | `FUN_14007df70` | `FUN_14007e070` | - | Decompile write=FUN_14007e070, size=FUN_14007df70 |

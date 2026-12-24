@@ -5,7 +5,7 @@ direction: C2S
 client_functions:
   write: FUN_14007d010
   size: FUN_14007d000
-  sender: FUN_140045b70 (`PreGameLib.SelectRealm` via FUN_140047680), FUN_140047730 (`PreGameLib.ExitToCharacter`), inside 0x0244
+  sender: FUN_140045b70 (`RealmSelectScreenLib.SelectRealm` via FUN_140047680), FUN_140047730 (`RealmSelectScreenLib.ExitToCharacter`), inside 0x0244
 status: verified
 date: 2026-11-19
 ---

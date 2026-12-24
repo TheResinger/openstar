@@ -9231,6 +9231,43 @@ impl Message for RealmFirstAchievementAnnounce {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0763 RealmMessages (S2C).
+///
+/// Spec: `spec/protocol/0x0763-RealmMessages.md` (status derived).
+///
+/// Client functions: read `FUN_1400a2050 (nested FUN_1400ac590)`; handler `FUN_140014f10 (at 0x1400156f4, before the screen's own handler)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RealmMessages {
+    /// the messages, each in every language (`*(+0x08)`, stride `0x10`, `FUN_1400ac590`; see [RealmMessageGroup](_STRUCTS.md#realmmessagegroup))
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub messages: Vec<RealmMessageGroup>,
+}
+
+impl Wire for RealmMessages {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.messages.len(), 32, "RealmMessages.count")?;
+        for e in self.messages.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <RealmMessageGroup as Wire>::MIN_BITS, "RealmMessages.count")?;
+        let mut f_messages = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_messages.push(RealmMessageGroup::decode(r)?); }
+        Ok(Self { messages: f_messages })
+    }
+}
+
+impl Message for RealmMessages {
+    const OPCODE: u16 = 0x0763;
+    const NAME: &'static str = "RealmMessages";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0799 PvpLeaderboardRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x0799-PvpLeaderboardRequest.md` (status derived).

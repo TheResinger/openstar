@@ -69,6 +69,17 @@ impl ApiModule for CharacterScreenLib {
                 })?,
             )?;
         }
+        {
+            // `FUN_140023d50`.
+            let actions = Rc::clone(&self.actions);
+            t.set(
+                "ExitToRealmSelect",
+                lua.create_function(move |_, ()| {
+                    actions.borrow_mut().push(PreGameAction::ExitToRealmSelect);
+                    Ok(())
+                })?,
+            )?;
+        }
         t.set(
             "GetRealmInfo",
             lua.create_function(|lua, ()| {

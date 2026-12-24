@@ -328,6 +328,8 @@ pub(crate) fn add_ingame_addons(runtime: &LuaRuntime, fs: &FileSystem, info: &Ga
 /// Sends a request the in-game libraries queued (`Units::drain_requests`) to the server.
 pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
     match request {
+        ClientRequest::LogoutRequest(m) => net.send(&m),
+        ClientRequest::LogoutConfirm(m) => net.send(&m),
         ClientRequest::Resurrect(m) => net.send(&m),
         ClientRequest::ItemMove(m) => net.send(&m),
         ClientRequest::ItemSplit(m) => net.send(&m),
@@ -611,7 +613,7 @@ impl GameState {
         self.units.set_time(self.started.elapsed().as_millis() as u32);
         match ev {
             NetEvent::Characters(_) => self.pregame = false,
-            NetEvent::Realm { account, name, token } => {
+            NetEvent::Realm { account, name, token, .. } => {
                 *self.info.account_name.borrow_mut() = account.clone();
                 *self.info.realm_name.borrow_mut() = Some(name.clone());
                 self.info.realm_token.set(*token);

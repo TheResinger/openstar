@@ -11,9 +11,9 @@
 //! 4. `POST /Auth/KeyData` — `A` + `M1`; a 200 reply means the password proof was
 //!    accepted. **Both sides switch to RC4** (keyed by the session key) *after*
 //!    this reply — it is the last plaintext message.
-//! 5. `POST /Auth/LoginFinish` — completes login (unless the account has 2-step
-//!    verification, which this client does not yet drive); the reply's
-//!    `<UserId>` GUID is 0x0592's `guid_a`.
+//! 5. `POST /Auth/LoginFinish` — completes login; the reply's `<UserId>` GUID is 0x0592's `guid_a`. Its `<AuthType>`
+//!    may ask for more first ([`Step`]): 5 a one-time password, 8 the code mailed for an address the account was not
+//!    used from before. `POST /Auth/VerifySecondaryAuth` answers either, and `LoginFinish` goes out again.
 //! 6. `POST /Auth/RequestGameToken` — reply `<Token>` is a GUID; its 16 bytes
 //!    (`UuidFromStringA` memory order) are 0x0592's `guid_b`.
 
@@ -22,6 +22,8 @@ use openstar_protocol::{game_token_from_guid, srp6_respond, Rc4};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
+
+use crate::failure::{Failure, Phase, TIMED_OUT};
 
 const B64: base64::engine::general_purpose::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
@@ -38,82 +40,156 @@ pub struct StsLogin {
     pub game_token: [u8; 16],
 }
 
-/// Run the full STS login and return the user id and game token on success.
-pub fn obtain_game_token(
-    host: &str,
-    port: u16,
-    email: &str,
-    password: &str,
-    timeout: Duration,
-    log: &Logger,
-) -> anyhow::Result<StsLogin> {
-    log(format!("STS: connecting to {host}:{port}"));
-    let stream = crate::connect_host(host, port, timeout)?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(Duration::from_millis(250)))?;
+/// Where a sign-in stands after a [`SignIn`] call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Signed in, with the game token.
+    Done(StsLogin),
+    /// The account wants its one-time password (`AuthType` 5, `FUN_1400b3360`).
+    OneTimePassword,
+    /// The account wants the code mailed for this address (`AuthType` 8, `FUN_1400b3480`).
+    IpVerification,
+}
 
-    let mut client = StsClient::new(stream, timeout);
+/// `AuthType` of the two verifications.
+const AUTH_ONE_TIME_PASSWORD: u32 = 5;
+const AUTH_IP: u32 = 8;
+/// The client pings the STS server this often while it waits (`_STS.md`).
+pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(30);
 
-    // 1. Connect (no reply).
-    let connect_xml = format!(
-        "<Connect>\n<ConnType>400</ConnType>\n<Address>{host}</Address>\n\
-         <ProductType>0</ProductType>\n<AppIndex>1</AppIndex>\n<Epoch>1</Epoch>\n\
-         <Program>4</Program>\n<Build>16042</Build>\n<Process>1</Process>\n</Connect>\n"
-    );
-    client.send("/Sts/Connect", &connect_xml)?;
+/// A sign-in under way.
+pub struct SignIn {
+    client: StsClient,
+    /// The verification asked for, if any.
+    wants: Option<u32>,
+}
 
-    // 2. LoginStart → salt + B.
-    log(format!("STS: LoginStart for {email}"));
-    let body = format!("<Request>\n<LoginName>{email}</LoginName>\n</Request>\n");
-    let (status, reply) = client.request("/Auth/LoginStart", &body)?;
-    if status != 200 {
-        anyhow::bail!("STS LoginStart refused: {}", describe(status, &reply));
+impl SignIn {
+    /// Connect and sign in with `email` and `password`.
+    pub fn start(
+        host: &str,
+        port: u16,
+        email: &str,
+        password: &str,
+        timeout: Duration,
+        log: &Logger,
+    ) -> Result<(SignIn, Step), Failure> {
+        log(format!("STS: connecting to {host}:{port}"));
+        let stream = crate::connect_host(host, port, timeout).map_err(|e| Failure::sts_unreachable(e.to_string()))?;
+        let lost = |e: std::io::Error| Failure::sts_lost(e.to_string());
+        stream.set_nodelay(true).map_err(lost)?;
+        stream.set_read_timeout(Some(Duration::from_millis(250))).map_err(lost)?;
+        let mut client = StsClient::new(stream, timeout);
+        // The client signs in with the name in lower case (`FUN_1400b4500`), the password as typed.
+        let email = email.to_lowercase();
+
+        // 1. Connect (no reply).
+        let connect_xml = format!(
+            "<Connect>\n<ConnType>400</ConnType>\n<Address>{host}</Address>\n\
+             <ProductType>0</ProductType>\n<AppIndex>1</AppIndex>\n<Epoch>1</Epoch>\n\
+             <Program>4</Program>\n<Build>16042</Build>\n<Process>1</Process>\n</Connect>\n"
+        );
+        client.send("/Sts/Connect", &connect_xml)?;
+
+        // 2. LoginStart → salt + B.
+        log(format!("STS: LoginStart for {email}"));
+        let body = format!("<Request>\n<LoginName>{}</LoginName>\n</Request>\n", escape(&email));
+        let reply = client.request(Phase::Start, "/Auth/LoginStart", &body)?;
+        let bad = |what: &str| Failure::sts_reply(format!("STS LoginStart reply: {what}"));
+        let key_data = extract_tag(&reply, "KeyData").ok_or_else(|| bad("no <KeyData>"))?;
+        let key_data = B64.decode(key_data.trim()).map_err(|e| bad(&e.to_string()))?;
+        let (salt, b) = decode_salt_and_b(&key_data).map_err(|e| bad(&e.to_string()))?;
+
+        // 3. SRP6 client response.
+        let srp = srp6_respond(&email, password, &salt, &b);
+
+        // 4. KeyData → proof; arm RC4 afterwards.
+        log("STS: KeyData (SRP6 proof)".into());
+        let mut data = Vec::new();
+        data.extend_from_slice(&(srp.a.len() as u32).to_le_bytes());
+        data.extend_from_slice(&srp.a);
+        data.extend_from_slice(&(srp.m1.len() as u32).to_le_bytes());
+        data.extend_from_slice(&srp.m1);
+        let body = format!("<Request>\n<KeyData>{}</KeyData>\n</Request>\n", B64.encode(&data));
+        client.request(Phase::Start, "/Auth/KeyData", &body)?;
+        // The KeyData reply was the last plaintext message; everything after is RC4.
+        client.arm_rc4(&srp.key);
+
+        let mut sign_in = SignIn { client, wants: None };
+        let step = sign_in.finish(None, log)?;
+        Ok((sign_in, step))
     }
-    let key_data = extract_tag(&reply, "KeyData")
-        .ok_or_else(|| anyhow::anyhow!("STS LoginStart reply had no <KeyData>"))?;
-    let (salt, b) = decode_salt_and_b(&B64.decode(key_data.trim())?)?;
 
-    // 3. SRP6 client response.
-    let srp = srp6_respond(email, password, &salt, &b);
+    /// Steps 5 and 6. `register_ip`, after a one-time password: whether to trust this address from now on.
+    fn finish(&mut self, register_ip: Option<bool>, log: &Logger) -> Result<Step, Failure> {
+        log("STS: LoginFinish".into());
+        let register = register_ip
+            .map(|on| format!("<RegisterVerifiedIp>{}</RegisterVerifiedIp>\n", u8::from(on)))
+            .unwrap_or_default();
+        let body = format!("<Request>\n{register}</Request>\n");
+        let reply = self.client.request(Phase::Finish, "/Auth/LoginFinish", &body)?;
+        let auth_type = extract_tag(&reply, "AuthType").and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        match auth_type {
+            0 => {}
+            AUTH_ONE_TIME_PASSWORD => {
+                self.wants = Some(auth_type);
+                return Ok(Step::OneTimePassword);
+            }
+            AUTH_IP => {
+                self.wants = Some(auth_type);
+                return Ok(Step::IpVerification);
+            }
+            other => return Err(Failure::auth_type(other)),
+        }
+        let user_id = extract_tag(&reply, "UserId").and_then(game_token_from_guid);
 
-    // 4. KeyData → proof; arm RC4 afterwards.
-    log("STS: KeyData (SRP6 proof)".into());
-    let mut data = Vec::new();
-    data.extend_from_slice(&(srp.a.len() as u32).to_le_bytes());
-    data.extend_from_slice(&srp.a);
-    data.extend_from_slice(&(srp.m1.len() as u32).to_le_bytes());
-    data.extend_from_slice(&srp.m1);
-    let body = format!("<Request>\n<KeyData>{}</KeyData>\n</Request>\n", B64.encode(&data));
-    let (status, reply) = client.request("/Auth/KeyData", &body)?;
-    if status != 200 {
-        anyhow::bail!("STS KeyData refused (bad password?): {}", describe(status, &reply));
+        log("STS: RequestGameToken".into());
+        let reply = self.client.request(Phase::Token, "/Auth/RequestGameToken", "<Request>\n</Request>\n")?;
+        let game_token = extract_tag(&reply, "Token")
+            .and_then(|guid| game_token_from_guid(guid.trim()))
+            .ok_or_else(|| Failure::sts_reply("STS RequestGameToken reply: no token".into()))?;
+        log("STS: game token obtained".into());
+        Ok(Step::Done(StsLogin { user_id, game_token }))
     }
-    // The KeyData reply was the last plaintext message; everything after is RC4.
-    client.arm_rc4(&srp.key);
 
-    // 5. LoginFinish.
-    log("STS: LoginFinish".into());
-    let (status, reply) = client.request("/Auth/LoginFinish", "<Request>\n</Request>\n")?;
-    if reply.contains("<AuthType>5</AuthType>") {
-        anyhow::bail!("account requires 2-step verification, which this client does not support yet");
+    /// Answer the verification asked for (`DAT_140c67080` slot `+0x68`). `remember`: trust this address from now on.
+    /// An empty code is refused without asking (`FUN_1400b3360`, `FUN_1400b3480`).
+    ///
+    /// **PROVISIONAL**: no server that asks for one was at hand; the request is as `StsConnLib64.MT.dll` writes it
+    /// (`0x180004670`).
+    pub fn verify(&mut self, code: &str, remember: bool, log: &Logger) -> Result<Step, Failure> {
+        let auth_type = self.wants.take().unwrap_or(AUTH_ONE_TIME_PASSWORD);
+        if code.is_empty() {
+            return Err(Failure::sts(Phase::Verify, 3002));
+        }
+        log(format!("STS: VerifySecondaryAuth, type {auth_type}"));
+        self.client.request(Phase::Verify, "/Auth/VerifySecondaryAuth", &verify_body(auth_type, code))?;
+        self.finish((auth_type == AUTH_ONE_TIME_PASSWORD).then_some(remember), log)
     }
-    if status != 200 {
-        anyhow::bail!("STS LoginFinish refused: {}", describe(status, &reply));
-    }
-    let user_id = extract_tag(&reply, "UserId").and_then(game_token_from_guid);
 
-    // 6. RequestGameToken.
-    log("STS: RequestGameToken".into());
-    let (status, reply) = client.request("/Auth/RequestGameToken", "<Request>\n</Request>\n")?;
-    if status != 200 {
-        anyhow::bail!("STS RequestGameToken refused: {}", describe(status, &reply));
+    /// Have the code for a new address mailed (`FUN_1400b4840`). Its reply is not waited for by the login screen.
+    ///
+    /// **PROVISIONAL**: the client hands `IpAuthz` / `SendIpAuthCode` to its STS library as a request to another
+    /// service (30002, `FUN_1400b19c0`); how that is addressed on the wire is not traced.
+    pub fn send_ip_code(&mut self, locale: &str) -> Result<(), Failure> {
+        let body = format!("<Request><Locale>{locale}</Locale></Request>\n");
+        self.client.request(Phase::Token, "/IpAuthz/SendIpAuthCode", &body).map(|_| ())
     }
-    let guid = extract_tag(&reply, "Token")
-        .ok_or_else(|| anyhow::anyhow!("STS reply had no <Token>"))?;
-    let token = game_token_from_guid(guid.trim())
-        .ok_or_else(|| anyhow::anyhow!("malformed game token GUID: {guid:?}"))?;
-    log("STS: game token obtained".into());
-    Ok(StsLogin { user_id, game_token: token })
+
+    /// `/Sts/Ping`, no reply.
+    pub fn ping(&mut self) -> Result<(), Failure> {
+        self.client.send_raw("POST /Sts/Ping STS/1.0\r\nl:0\r\n\r\n".to_owned())
+    }
+}
+
+/// `VerifySecondaryAuth`'s body (`0x180004670`).
+fn verify_body(auth_type: u32, code: &str) -> String {
+    format!("<Request>\n<AuthType>{auth_type}</AuthType>\n<Value>{}</Value>\n</Request>\n", escape(code))
+}
+
+/// Text for an XML element.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// A minimal STS/1.0 client over one TCP connection.
@@ -138,40 +214,50 @@ impl StsClient {
     }
 
     /// Send a request (encrypting once RC4 is armed); does not read a reply.
-    fn send(&mut self, uri: &str, body: &str) -> anyhow::Result<()> {
+    fn send(&mut self, uri: &str, body: &str) -> Result<(), Failure> {
         let packet = format!(
             "POST {uri} STS/1.0\r\nl:{}\r\ns:{}\r\n\r\n{body}",
             body.len(),
             self.seq
         );
         self.seq += 1;
+        self.send_raw(packet)
+    }
+
+    fn send_raw(&mut self, packet: String) -> Result<(), Failure> {
         let mut bytes = packet.into_bytes();
         if let Some(rc4) = self.rc4_out.as_mut() {
             rc4.apply(&mut bytes);
         }
-        self.stream.write_all(&bytes)?;
-        self.stream.flush()?;
-        Ok(())
+        let sent = self.stream.write_all(&bytes).and_then(|_| self.stream.flush());
+        sent.map_err(|e| Failure::sts_lost(format!("STS: {e}")))
     }
 
-    /// Send a request and read one reply: `(status_code, body)`.
-    fn request(&mut self, uri: &str, body: &str) -> anyhow::Result<(u16, String)> {
+    /// Send a request and read its reply's body. A refusal is told by its error code.
+    fn request(&mut self, phase: Phase, uri: &str, body: &str) -> Result<String, Failure> {
         self.send(uri, body)?;
-        self.read_reply()
+        let (status, reply) = self.read_reply(phase)?;
+        if status == 200 {
+            return Ok(reply);
+        }
+        match extract_attr(&reply, "code").and_then(|c| c.trim().parse().ok()) {
+            Some(code) => Err(Failure::sts(phase, code)),
+            None => Err(Failure::sts_reply(format!("STS {uri} refused: status {status}"))),
+        }
     }
 
-    fn read_reply(&mut self) -> anyhow::Result<(u16, String)> {
+    fn read_reply(&mut self, phase: Phase) -> Result<(u16, String), Failure> {
         let start = Instant::now();
         loop {
-            if let Some(reply) = self.try_parse()? {
+            if let Some(reply) = self.try_parse().map_err(|e| Failure::sts_reply(e.to_string()))? {
                 return Ok(reply);
             }
             if start.elapsed() > self.deadline {
-                anyhow::bail!("STS reply timed out");
+                return Err(Failure::sts(phase, TIMED_OUT));
             }
             let mut buf = [0u8; 4096];
             match self.stream.read(&mut buf) {
-                Ok(0) => anyhow::bail!("STS connection closed by server"),
+                Ok(0) => return Err(Failure::sts_lost("STS connection closed by server".into())),
                 Ok(n) => {
                     let mut chunk = buf[..n].to_vec();
                     // RC4 is a stream cipher: decrypt each chunk exactly once on
@@ -182,7 +268,7 @@ impl StsClient {
                     self.plain.extend_from_slice(&chunk);
                 }
                 Err(e) if is_timeout(&e) => continue,
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(Failure::sts_lost(format!("STS: {e}"))),
             }
         }
     }
@@ -253,18 +339,6 @@ fn decode_salt_and_b(data: &[u8]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     Ok((salt, b))
 }
 
-/// Human-readable reason for a non-200 reply, mapping STS error codes.
-fn describe(status: u16, body: &str) -> String {
-    let code = extract_attr(body, "code");
-    match code.as_deref() {
-        Some("3002") => "invalid account name or password".into(),
-        Some("3320") => "email address not verified".into(),
-        Some("3023") => "account suspended".into(),
-        Some(c) => format!("HTTP {status}, STS error {c}"),
-        None => format!("HTTP {status}"),
-    }
-}
-
 fn extract_attr(xml: &str, attr: &str) -> Option<String> {
     let needle = format!("{attr}=\"");
     let start = xml.find(&needle)? + needle.len();
@@ -298,8 +372,10 @@ mod tests {
     }
 
     #[test]
-    fn describes_known_error_codes() {
-        assert_eq!(describe(401, "<Error code=\"3002\"/>"), "invalid account name or password");
-        assert_eq!(describe(403, "<Error code=\"3023\"/>"), "account suspended");
+    fn the_body_of_a_verification() {
+        assert_eq!(
+            verify_body(5, "12<3"),
+            "<Request>\n<AuthType>5</AuthType>\n<Value>12&lt;3</Value>\n</Request>\n"
+        );
     }
 }

@@ -15,16 +15,19 @@
 //! `tAccountCurrencies[i]`.
 //!
 //! **PROVISIONAL:** `nElderPoints` is taken from the info's second word (`unknown_4`); the call that stores it lost
-//! its arguments in the decompilation. `Camp`, `ExitGame`, `CancelExit` and the 0x00C0 confirmation are not built,
-//! so the local request and the confirmed flag stay 0.
+//! its arguments in the decompilation.
+//!
+//! The globals `Camp` (`0x14050c3d0`, manager `+0x18` `FUN_14054f110`), `CancelExit` (`0x14050c480`, `+0x28`
+//! `FUN_14054f190`), `ConfirmCamp` (`0x14050c3f0`, `+0x30` `FUN_14054f1d0`) and `ExitNow` (`0x14050c430`), and the
+//! Options screen's camp and exit, send 0x00BF LogoutRequest and 0x00C0 LogoutConfirm.
 
 use std::cell::RefCell;
 
 use mlua::{Lua, Table};
-use openstar_wire::{AnyMessage, LogoutInfo, LogoutUpdate};
+use openstar_wire::{AnyMessage, LogoutConfirm, LogoutInfo, LogoutRequest, LogoutUpdate};
 
 use crate::money::Money;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 
 /// The exit manager's state.
 #[derive(Debug, Clone, Default)]
@@ -39,7 +42,13 @@ pub struct ExitState {
     pub end: u32,
     /// `+0x20`.
     pub info: Option<LogoutInfo>,
+    /// `ExitNow` posted `WM_QUIT`.
+    pub quit: bool,
 }
+
+/// `+0x08`: what the player asked for.
+pub const CAMP: u32 = 1;
+pub const QUIT: u32 = 2;
 
 /// The exit manager, kept in [`Units`].
 pub type ExitManager = RefCell<ExitState>;
@@ -67,6 +76,39 @@ impl Units {
             drop(e);
             self.fire("PlayerCampStart", vec![]);
         }
+    }
+
+    /// `FUN_14054f110` ([`CAMP`]) / `FUN_14054f150` ([`QUIT`]): ask the server for the countdown, unless one runs.
+    pub fn request_exit(&self, what: u32) {
+        let mut e = self.game_exit.borrow_mut();
+        if e.pending == 0 {
+            e.requested = what;
+            self.push_request(ClientRequest::LogoutRequest(LogoutRequest { start: true }));
+        }
+    }
+
+    /// `FUN_14054f190`.
+    fn cancel_exit(&self) {
+        self.push_request(ClientRequest::LogoutRequest(LogoutRequest { start: false }));
+        let mut e = self.game_exit.borrow_mut();
+        (e.requested, e.pending, e.end) = (0, 0, 0);
+    }
+
+    /// `FUN_14054f1d0`: leave at once, once per countdown.
+    fn confirm_exit(&self) {
+        let mut e = self.game_exit.borrow_mut();
+        if e.pending != 0 && !e.confirmed {
+            e.confirmed = true;
+            self.push_request(ClientRequest::LogoutConfirm(LogoutConfirm {}));
+        }
+    }
+
+    /// Whether the player left for good: `ExitNow`, or a countdown to quit that ended.
+    ///
+    /// **PROVISIONAL**: that the client closes when 0x0594 ends a countdown to quit; `FUN_1403b6a80` does not show it.
+    pub fn quits(&self, left_world: bool) -> bool {
+        let e = self.game_exit.borrow();
+        e.quit || (left_world && e.requested == QUIT)
     }
 
     /// `0x14054f0d0`: the seconds until the countdown ends, 0 with none or once passed.
@@ -98,6 +140,29 @@ fn money_table(lua: &Lua, amounts: &[u64], money: impl Fn(i32, i64) -> Money) ->
     Ok(t)
 }
 
+/// The in-game global `name`, if it is one of these.
+pub(crate) fn global(lua: &Lua, name: &str) -> mlua::Result<Option<mlua::Function>> {
+    let call: fn(&Units) = match name {
+        "Camp" => |u| u.request_exit(CAMP),
+        "CancelExit" => Units::cancel_exit,
+        "ConfirmCamp" => Units::confirm_exit,
+        "ExitNow" => |u| {
+            if u.game_exit.borrow().pending == QUIT {
+                u.confirm_exit();
+                u.game_exit.borrow_mut().quit = true;
+            }
+        },
+        _ => return Ok(None),
+    };
+    lua.create_function(move |lua, ()| {
+        if let Some(u) = units(lua) {
+            call(&u);
+        }
+        Ok(())
+    })
+    .map(Some)
+}
+
 /// Adds `GetGameExitInfo` to `GameLib`.
 pub(crate) fn add_game_exit_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     t.set(
@@ -127,4 +192,34 @@ pub(crate) fn add_game_exit_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn camping_and_thinking_again() {
+        let u = Units::default();
+        let sent = |u: &Units| {
+            let requests = u.drain_requests();
+            requests.iter().map(|r| format!("{r:?}")).collect::<Vec<_>>().join(" ")
+        };
+        u.request_exit(CAMP);
+        assert!(sent(&u).contains("start: true"));
+        u.confirm_exit();
+        assert!(sent(&u).is_empty(), "no countdown yet");
+        let update = LogoutUpdate { time_remaining_ms: 30_000, cancel: false, info: LogoutInfo::default() };
+        u.logout_update(&update);
+        u.request_exit(QUIT);
+        assert!(sent(&u).is_empty(), "one runs already");
+        u.confirm_exit();
+        u.confirm_exit();
+        assert_eq!(sent(&u).matches("LogoutConfirm(").count(), 1);
+        u.cancel_exit();
+        assert!(sent(&u).contains("start: false"));
+        assert!(!u.quits(true));
+        u.request_exit(QUIT);
+        assert!(u.quits(true) && !u.quits(false));
+    }
 }
