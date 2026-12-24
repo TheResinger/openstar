@@ -2093,7 +2093,7 @@ impl Scene {
     ) -> Result<Character> {
         let model = &costume.body;
 
-        let FigureAnimator(mut animator, body_bones) = animator.unwrap_or_else(|| FigureAnimator::of(model));
+        let FigureAnimator(mut animator, body_bones) = animator.unwrap_or_else(|| FigureAnimator::of(costume));
         // Build it at the first idle frame (or bind pose) so it stands correctly
         // from the very first rendered frame.
         let pose: Option<Vec<Mat4>> = if is_skinned(model) {
@@ -3847,6 +3847,8 @@ struct Animator {
     /// The model's poses, and the ones laid over the layers and the actions ([`poses`]).
     poses: Arc<openstar_vfs::m3::Poses>,
     pose_layers: poses::PoseLayers,
+    /// The pose of its body type, held under those at a weight ([`Animator::hold_body_type`]).
+    body_type: Option<(openstar_vfs::m3::Pose, f32)>,
     /// How long its shuffles last, s, left then right, if it has both.
     shuffles: Option<[f32; 2]>,
     /// The model's events, on the sequences' timeline.
@@ -3979,8 +3981,13 @@ impl Clip {
 pub(crate) struct FigureAnimator(Option<Animator>, Arc<Vec<Bone>>);
 
 impl FigureAnimator {
-    pub(crate) fn of(body: &Model) -> FigureAnimator {
-        FigureAnimator(if is_skinned(body) { Animator::new(body) } else { None }, body.bones.clone())
+    pub(crate) fn of(costume: &Costume) -> FigureAnimator {
+        let body = &costume.body;
+        let mut animator = if is_skinned(body) { Animator::new(body) } else { None };
+        if let (Some(a), Some((id, weight))) = (&mut animator, costume.body_pose) {
+            a.hold_body_type(id, weight);
+        }
+        FigureAnimator(animator, body.bones.clone())
     }
 }
 
@@ -4039,6 +4046,7 @@ impl Animator {
             legs_class: None,
             poses: model.poses.clone(),
             pose_layers: Default::default(),
+            body_type: None,
             shuffles: shuffle_seconds(anims),
             events: model.events.clone(),
             priorities: HashMap::new(),
@@ -4766,6 +4774,15 @@ pub(crate) fn world_transforms(bones: &[Bone], time: Option<f32>) -> Vec<Mat4> {
     compose_pose(bones, &local_pose(bones, time))
 }
 
+/// The rest pose, with what `change` makes of a bone's own scale, rotation and translation in model space, for its
+/// children too.
+pub(crate) fn rest_transforms(bones: &[Bone], change: impl Fn(&Bone, &mut Vec3, &mut Quat, &mut Vec3)) -> Vec<Mat4> {
+    compose_changed(bones, &local_pose(bones, None), |bone, scale, rot, trans| {
+        change(bone, scale, rot, trans);
+        None
+    })
+}
+
 /// Each bone's world transform with several sequences playing: `layers` are their track times and weights, the
 /// oldest first ([`stacked_pose`]). The rest pose without layers.
 pub(crate) fn blended_world_transforms(bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>) -> Vec<Mat4> {
@@ -4871,12 +4888,27 @@ fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTr
 /// Compose local transforms down the hierarchy into model-space bone
 /// matrices, honouring the bones' no-inherit flags.
 fn compose_pose(bones: &[Bone], locals: &[LocalTransform]) -> Vec<Mat4> {
-    compose_turned(bones, locals, |_, _| None)
+    compose_changed(bones, locals, |_, _, _, _| None)
 }
 
 /// [`compose_pose`], with what `turn` makes of a bone's matrix, if anything, in its place, for its children too.
 fn compose_turned(
     bones: &[Bone], locals: &[LocalTransform], turn: impl Fn(&Bone, Mat4) -> Option<Mat4>,
+) -> Vec<Mat4> {
+    compose_changed(bones, locals, |bone, scale, rot, trans| {
+        let m = turn(bone, Mat4::from_scale_rotation_translation(*scale, *rot, *trans))?;
+        (*scale, *rot, _) = m.to_scale_rotation_translation();
+        Some(m)
+    })
+}
+
+/// [`compose_pose`], with each bone's own scale, rotation and translation in model space as `change` leaves them for
+/// its children, and its matrix made of them unless `change` gives one. The parts are changed as they are kept: taking
+/// them back out of a matrix turns a mirrored bone, which would turn its children.
+fn compose_changed(
+    bones: &[Bone],
+    locals: &[LocalTransform],
+    change: impl Fn(&Bone, &mut Vec3, &mut Quat, &mut Vec3) -> Option<Mat4>,
 ) -> Vec<Mat4> {
     let mut w_scale: Vec<Vec3> = Vec::with_capacity(bones.len());
     let mut w_rot: Vec<Quat> = Vec::with_capacity(bones.len());
@@ -4905,12 +4937,9 @@ fn compose_turned(
         };
 
         let mut rot = rot.normalize();
-        let mut scale = scale;
-        let mut mat = Mat4::from_scale_rotation_translation(scale, rot, trans);
-        if let Some(m) = turn(bone, mat) {
-            mat = m;
-            (scale, rot, _) = m.to_scale_rotation_translation();
-        }
+        let (mut scale, mut trans) = (scale, trans);
+        let given = change(bone, &mut scale, &mut rot, &mut trans);
+        let mat = given.unwrap_or_else(|| Mat4::from_scale_rotation_translation(scale, rot, trans));
         w_scale.push(scale);
         w_rot.push(rot);
         w_mat.push(mat);
@@ -6025,6 +6054,7 @@ mod tests {
             queued: None,
             legs_class: None,
             poses: Default::default(),
+            body_type: None,
             pose_layers: Default::default(),
             shuffles: None,
             events: Vec::new(),

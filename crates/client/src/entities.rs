@@ -72,7 +72,7 @@ use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 /// turns at 8, not applied.
 pub(crate) const BODY_TURN_RATE: f32 = 32.0;
 
-use crate::costume::{self, Appearance, Costume, Visual};
+use crate::costume::{self, Appearance, Costume, FaceBones, Visual};
 use crate::scene::FigureAnimator;
 use crate::world::DecodedTextures;
 use crate::preview::Look;
@@ -283,7 +283,9 @@ impl DisplayTables {
         let sex = display.filter(|d| d.race != 0).map_or(e.sex, |d| d.sex);
         let visuals = self.visuals(display.map(|d| d.items.as_slice()).unwrap_or_default(), e);
         let scale = display.map_or(1.0, |d| d.scale) * self.creature_scales.get(&e.creature_id).copied().unwrap_or(1.0);
-        Some((Appearance { race, sex, visuals }, scale))
+        // `FUN_140466ec0`: a unit with a display of its own or in another's shape has none.
+        let bones = if display.is_none() && !e.morphed { e.bones.clone() } else { FaceBones::default() };
+        Some((Appearance { race, sex, visuals, bones }, scale))
     }
 
     /// The visuals a unit wears over its display's `items`, one per item slot, as `FUN_1404674c0` layers them into
@@ -483,6 +485,10 @@ struct Entity {
     sex: u8,
     /// The wire visuals by item slot (display 0: emptied).
     visuals: BTreeMap<u16, Visual>,
+    /// How its face differs from its model (unit `+0xd28`): from the player body's `words_68` or 0x0931.
+    bones: FaceBones,
+    /// 0x0905's `is_morphed` (unit `+0xf0`).
+    morphed: bool,
     /// The position and facing shown this frame.
     position: Option<Vec3>,
     yaw: f32,
@@ -603,7 +609,7 @@ impl CostumeWorker {
                         costume.map(|c| {
                             let models = std::iter::once(&c.body).chain(c.pieces.iter().map(|p| &p.model));
                             let textures = DecodedTextures::decode_all(fs.clone(), models);
-                            let animator = FigureAnimator::of(&c.body);
+                            let animator = FigureAnimator::of(&c);
                             Assembled::Figure(Box::new(c), textures, animator)
                         })
                     }
@@ -835,6 +841,7 @@ impl Entities {
                     e.outfit_id = u.outfit_info_id as u32;
                     e.race = u.race_id;
                     e.sex = u.gender;
+                    e.morphed = u.is_morphed;
                     if u.creature_id != 0 {
                         e.creature_id = u.creature_id;
                     }
@@ -845,6 +852,12 @@ impl Entities {
                             slot, display: v.unknown_4 as u32, color_set: v.unknown_8 as u32, dye: v.unknown_c,
                         });
                     }
+                }
+            }
+            // `FUN_1403da5c0`
+            AnyMessage::UnitIdListUpdate(u) => {
+                if let Some(e) = self.dressed(u.unit_id) {
+                    e.bones = FaceBones::wire(&u.bones);
                 }
             }
             AnyMessage::UnitItemVisuals(u) => {
@@ -1261,9 +1274,10 @@ fn nearest_first<K: Ord>(nearest: HashMap<K, f32>) -> Vec<K> {
 impl Entity {
     /// A registered unit's kind, model and gear.
     fn registered(r: &RegisterWorldUnit) -> Entity {
-        let (race, sex) = match &r.kind_body_08 {
-            RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex),
-            _ => (0, 0),
+        let (race, sex, bones) = match &r.kind_body_08 {
+            // `0x140456eeb` copies the last list to unit `+0xd28`.
+            RegisterUnitKindBody::PlayerCandidate(p) => (p.race, p.sex, FaceBones::Wire(p.words_68.clone())),
+            _ => (0, 0, FaceBones::default()),
         };
         let mut e = Entity {
             kind: r.kind_body_08.tag(),
@@ -1272,6 +1286,7 @@ impl Entity {
             outfit_id: r.field_11c as u32,
             race,
             sex,
+            bones,
             ..Default::default()
         };
         e.set_visuals(&r.entries_b8);
@@ -1695,6 +1710,28 @@ mod tests {
         assert_eq!(figures.len(), 1);
         assert_eq!((figures[0].1.race, figures[0].1.sex), (4, 1));
         assert_eq!(figures[0].1.visuals.len(), 1);
+    }
+
+    #[test]
+    fn a_players_face_differs_until_it_takes_another_shape() {
+        let mut e = Entities::with_tables(tables());
+        let bones = [0.5f32, 0.0, -0.25];
+        let body = RegisterUnitKind20 { race: 4, sex: 1, words_68: bones.map(f32::to_bits).to_vec(), ..Default::default() };
+        let m = RegisterWorldUnit {
+            unit_id: 10,
+            kind_body_08: RegisterUnitKindBody::PlayerCandidate(body),
+            entries_98: vec![set_position([0.0; 3], false)],
+            ..Default::default()
+        };
+        let send = |e: &mut Entities, m: AnyMessage| e.on_net_event(&NetEvent::Message(Box::new(m)));
+        send(&mut e, AnyMessage::RegisterWorldUnit(m));
+        assert_eq!(e.appearances()[0].1.bones, FaceBones::wire(&bones));
+        let list = openstar_protocol::wire::UnitIdListUpdate { unit_id: 10, bones: vec![0.75] };
+        send(&mut e, AnyMessage::UnitIdListUpdate(list));
+        assert_eq!(e.appearances()[0].1.bones, FaceBones::wire(&[0.75]));
+        let morph = openstar_protocol::wire::UnitModelUpdate { unit_id: 10, race_id: 3, is_morphed: true, ..Default::default() };
+        send(&mut e, AnyMessage::UnitModelUpdate(morph));
+        assert_eq!(e.appearances()[0].1.bones, FaceBones::default());
     }
 
     #[test]

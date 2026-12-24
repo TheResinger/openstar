@@ -9,3 +9,5 @@ publish = false
 [dependencies]
 openstar-tables.workspace = true
 thiserror.workspace = true
+# The slider codes of a customized character are zlib streams.
+flate2.workspace = true

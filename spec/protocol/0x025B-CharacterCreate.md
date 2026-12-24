@@ -28,7 +28,7 @@ Requests creating a new character on the current realm `[code]`. Serialized into
 | 4 | custom_count x 32 | u32[custom_count] | `custom_labels` | raw block of `custom_count * 4` bytes (`+0x18`, `FUN_1403360d0`): customization map keys (`node + 0x20`) `[code]` |
 | 5 | custom_count x 32 | u32[custom_count] | `custom_values` | raw block of `custom_count * 4` bytes (`+0x20`, `FUN_1403360d0`): customization map values (`node + 0x24`) `[code]` |
 | 6 | 32 | u32 | `bone_count` | number of bone-slider values (`+0x28`) `[code]` |
-| 7 | bone_count x 32 | u32[bone_count] | `bones` | raw block of `bone_count * 4` bytes (`+0x30`, `FUN_1403360d0`): 32-bit IEEE 754 float bone-slider weights read from preview actor `vtable + 0x140` `[code]` |
+| 7 | bone_count x 32 | u32[bone_count] | `bones` | raw block of `bone_count * 4` bytes (`+0x30`, `FUN_1403360d0`): 32-bit IEEE 754 floats read from the preview actor's costume `vtable + 0x140`: the changes to the face's bones, not the sliders' values ([character-customization.md](../rules/character-customization.md) §4.4) `[code]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `wstring` = 1 bit long-flag, 7 or 15 bits
 length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are in `_STRUCTS.md`. Offsets in the
