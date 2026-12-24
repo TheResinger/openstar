@@ -162,6 +162,7 @@ commands:
   face <degrees>        face an absolute yaw
   stop                  stop walking
   dash [forward|back|left|right]  dash that way and wait for its end: an evade dash (0x00DE), or out of a knockdown (0x015C)
+  energy                our dash resource (stamina) as the server last told it, with the time
   speed <m/s>           walking speed (default 7)
   say <text>            send a chat line on Say (a leading ! is a server command)
   sprint on|off         tell the server the sprint started or stopped (0x017E Sprint)
@@ -853,6 +854,9 @@ impl Session {
                 self.dash(direction);
                 return Ok(Some(Flow::Block(Block::Stopped)));
             }
+            "energy" => {
+                println!("dash energy {} at {} ms", self.dash_energy(), self.started.elapsed().as_millis());
+            }
             "stop" => {
                 self.target = None;
                 self.send_movement(true);
@@ -1540,7 +1544,12 @@ impl Session {
         let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(&self.cvars).queue_max_ms;
         match self.units.ask_dash(asked, true, queue_max_ms) {
             Some(kind) => {
-                println!("{kind:?} {direction:?} from {}, dash energy {}", fmt_pos(self.position), self.dash_energy());
+                println!(
+                    "{kind:?} {direction:?} from {}, dash energy {} at {} ms",
+                    fmt_pos(self.position),
+                    self.dash_energy(),
+                    self.started.elapsed().as_millis()
+                );
                 self.target = None;
                 self.dash = Some((Dash::new(kind, asked, self.units.formulas()), Instant::now(), self.position));
             }

@@ -610,6 +610,7 @@ impl App {
             {
                 let _t = frame_profile::span("  lua: unit events");
                 self.lua.fire_unit_events();
+                self.lua.fire_floaters_ended();
             }
             let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
             let changed = self.lua.follow_settings(&session);

@@ -269,6 +269,8 @@ fn clearance(rect: Rect, others: &[Rect], way: (f32, f32)) -> f32 {
 #[derive(Default)]
 pub struct FloaterLayer {
     active: Vec<Active>,
+    /// The floaters that ran out or were pushed out since [`FloaterLayer::take_ended`], by handle.
+    ended: Vec<u64>,
 }
 
 impl FloaterLayer {
@@ -285,15 +287,29 @@ impl FloaterLayer {
         self.active.clear();
     }
 
+    /// The floaters that ended by themselves since the last call, for `MessageFinished`: the client fires it with
+    /// the floater (`0x1403c65c8`, and `0x1403c62db` in the function that makes one, taken to be the one pushed out).
+    /// One that `HideTextFloater` took is not among them: the stock MessageManager forgets that one itself.
+    pub fn take_ended(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.ended)
+    }
+
     /// Age the floaters by `dt` seconds, then take up what `queue` asks for.
     pub fn tick(&mut self, queue: &Floaters, dt: f64) {
         for f in &mut self.active {
             f.advance((dt * 1000.0) as f32);
         }
-        self.active.retain(|f| f.age_ms < f.life_ms);
+        let ended = &mut self.ended;
+        self.active.retain(|f| {
+            let lives = f.age_ms < f.life_ms;
+            if !lives {
+                ended.push(f.request.handle);
+            }
+            lives
+        });
         // `HideTextFloater` has already taken what it hides out of the queue.
-        let hidden = queue.drain_hides();
-        self.active.retain(|f| !hidden.contains(&f.request.unit));
+        let (hidden, gone) = (queue.drain_hides(), queue.drain_hidden());
+        self.active.retain(|f| !hidden.contains(&f.request.unit) && !gone.contains(&f.request.handle));
         let limit = |n: i32| usize::try_from(n).unwrap_or(0);
         let (most, per_unit) = (limit(queue.max_count()), limit(queue.max_per_unit()));
         for request in queue.drain_text() {
@@ -305,10 +321,12 @@ impl FloaterLayer {
             self.active.push(floater);
             if self.active.iter().filter(|f| f.request.unit == unit).count() > per_unit {
                 let oldest = self.active.iter().position(|f| f.request.unit == unit);
-                oldest.map(|i| self.active.remove(i));
+                if let Some(i) = oldest {
+                    self.ended.push(self.active.remove(i).request.handle);
+                }
             }
             if self.active.len() > most {
-                self.active.remove(0);
+                self.ended.push(self.active.remove(0).request.handle);
             }
         }
     }

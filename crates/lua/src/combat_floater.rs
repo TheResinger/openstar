@@ -137,6 +137,8 @@ struct FloaterState {
     text: Vec<TextFloater>,
     particles: Vec<ParticleEffect>,
     hides: Vec<u32>,
+    /// The floaters `HideTextFloater` was called for by what `ShowTextFloater` returned.
+    hidden: Vec<u64>,
     digit_sprite_sets: Vec<String>,
     bg_sprites: Vec<String>,
     max_count: i32,
@@ -151,6 +153,7 @@ impl Default for Floaters {
                 text: Vec::new(),
                 particles: Vec::new(),
                 hides: Vec::new(),
+                hidden: Vec::new(),
                 digit_sprite_sets: Vec::new(),
                 bg_sprites: Vec::new(),
                 // The initial values of `DAT_140c1e6c4` and `DAT_140c1e6a4`.
@@ -177,12 +180,18 @@ impl Floaters {
         std::mem::take(&mut self.state.borrow_mut().hides)
     }
 
+    /// The floaters `HideTextFloater` was called for since the last call, each by its `ShowTextFloater` handle.
+    pub fn drain_hidden(&self) -> Vec<u64> {
+        std::mem::take(&mut self.state.borrow_mut().hidden)
+    }
+
     /// Forget every request, for a host that shows none.
     pub fn discard(&self) {
         let mut state = self.state.borrow_mut();
         state.text.clear();
         state.particles.clear();
         state.hides.clear();
+        state.hidden.clear();
     }
 
     /// The sprite names `AddDigitSpriteSet` registered, by the index it returned.
@@ -261,13 +270,21 @@ impl ApiModule for CombatFloaterLib {
             })?,
         )?;
 
-        // FUN_140751f40: `HideTextFloater(unit)` calls the unit's floater component (vfunc 0xa8 with 0) when the
-        // client knows the unit. Returns nothing.
+        // FUN_140751f40: `HideTextFloater(floater)` takes what `ShowTextFloater` returned, a light userdata (Lua
+        // type 2), and calls vfunc 0xa8 with 0 on the object at its `+0x40`: that one floater goes. The stock
+        // MessageManager hides the message on screen this way before it shows the next one in the same field, so a
+        // new cast error takes the place of the last. Returns nothing. **PROVISIONAL**: given a unit (a full
+        // userdata, type 7, read at its `+0x30`) every text floater of the unit is taken to go.
         let f = Rc::clone(&self.floaters);
         t.set(
             "HideTextFloater",
             lua.create_function(move |lua, args: MultiValue| {
-                if let Some(unit) = args.front().and_then(|v| known_unit(lua, v)) {
+                if let Some(Value::LightUserData(handle)) = args.front() {
+                    let handle = handle.0 as usize as u64;
+                    let mut state = f.state.borrow_mut();
+                    state.text.retain(|t| t.handle != handle);
+                    state.hidden.push(handle);
+                } else if let Some(unit) = args.front().and_then(|v| known_unit(lua, v)) {
                     let mut state = f.state.borrow_mut();
                     state.text.retain(|t| t.unit != unit);
                     state.hides.push(unit);

@@ -180,6 +180,12 @@ pub struct Frame {
     pub speed: f32,
     /// The first frame, on which the unit takes the move's velocity at once.
     pub starts: bool,
+    /// The unit's velocity is the move's on this frame: every frame of an evade dash's run, and a knockdown break's
+    /// first. **PROVISIONAL** for the evade dash past its first frame: `FUN_1403a25c0` (`0x1403a4b2a`) is read as
+    /// setting it on the first frame only, but the real client's unit keeps to the move frame by frame (18.4, 17.3,
+    /// 16.0, 11.2 and 6.7 m/s at 17, 203, 304, 404 and 471 ms, the move one frame earlier each time), where a
+    /// velocity the ground steers would be at 10 m/s as the dash ends (`spec/rules/forced-movement.md` §3.4.2).
+    pub takes: bool,
     /// The `SetState` bits to add.
     pub state: u32,
 }
@@ -209,13 +215,14 @@ impl Dash {
                 (Kind::KnockdownBreak, true) => STATE_ROLL_BACK,
             };
             let speed = speed * (1.0 - (at / run_ms).powi(4));
-            return Some(Frame { ahead: self.ahead, side: self.side, speed, starts, state });
+            let takes = starts || self.kind == Kind::Evade;
+            return Some(Frame { ahead: self.ahead, side: self.side, speed, starts, takes, state });
         }
         let state = match self.kind {
             Kind::Evade => STATE_EVADE_RECOVERY,
             Kind::KnockdownBreak => STATE_ROLL_RECOVERY,
         };
-        (at < run_ms + recovery_ms).then_some(Frame { ahead: 0, side: 0, speed: 0.0, starts, state })
+        (at < run_ms + recovery_ms).then_some(Frame { ahead: 0, side: 0, speed: 0.0, starts, takes: starts, state })
     }
 }
 

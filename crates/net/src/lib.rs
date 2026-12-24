@@ -310,8 +310,9 @@ fn tcp_connect(host: &str, port: u16, cfg: &ServerConfig) -> anyhow::Result<TcpS
     let stream = connect_host(host, port, Duration::from_millis(cfg.connect_timeout_ms))?;
     // Match CNetworkDriverIOCompletion::CreateSocket: TCP_NODELAY on.
     stream.set_nodelay(true)?;
-    // Give reads a cadence so we can also poll UI commands.
-    stream.set_read_timeout(Some(Duration::from_millis(200)))?;
+    // Give reads a cadence so we can also poll UI commands: a read that finds nothing gives up after this long,
+    // which is the longest a message waits to be sent while the server is quiet.
+    stream.set_read_timeout(Some(Duration::from_millis(10)))?;
     Ok(stream)
 }
 
@@ -601,20 +602,24 @@ fn run_realm(
 
     loop {
         conn.ping_if_due()?;
-        match cmds.try_recv() {
-            Ok(NetCommand::SelectCharacter { id }) => {
-                conn.send(&CharacterSelect { character_id: id })?;
-                emit(tx, NetEvent::Status(Status::EnteringWorld));
-                emit(tx, NetEvent::Log(format!("-> CharacterSelect (character {id})")));
+        // Everything asked for goes out before the next read: one message a turn left the rest waiting on the
+        // socket, so a burst (a dash's movement every frame) held what followed it back for seconds.
+        loop {
+            match cmds.try_recv() {
+                Ok(NetCommand::SelectCharacter { id }) => {
+                    conn.send(&CharacterSelect { character_id: id })?;
+                    emit(tx, NetEvent::Status(Status::EnteringWorld));
+                    emit(tx, NetEvent::Log(format!("-> CharacterSelect (character {id})")));
+                }
+                Ok(NetCommand::Send(frame)) => send_or_log(&mut conn, frame)?,
+                Ok(NetCommand::Disconnect) => {
+                    emit(tx, NetEvent::Log("disconnecting".into()));
+                    return Ok(());
+                }
+                Ok(NetCommand::SubmitCredentials { .. }) => {} // already signed in
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
             }
-            Ok(NetCommand::Send(frame)) => send_or_log(&mut conn, frame)?,
-            Ok(NetCommand::Disconnect) => {
-                emit(tx, NetEvent::Log("disconnecting".into()));
-                return Ok(());
-            }
-            Ok(NetCommand::SubmitCredentials { .. }) => {} // already signed in
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => return Ok(()),
         }
 
         if let Some(incoming) = conn.poll()? {

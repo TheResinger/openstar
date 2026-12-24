@@ -346,6 +346,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let race_names = fs.map(|fs| name_ids(fs, RACE)).unwrap_or_default();
     let mut class_vitals = HashMap::new();
     let (mut cc_states, mut cast_results, mut vitals) = (CcStateNames::new(), HashMap::new(), BTreeMap::new());
+    let mut resource_alerts = HashMap::new();
     if let Some(fs) = fs {
         match language(fs) {
             Ok(lang) => {
@@ -357,6 +358,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 let text = |id: u32| if id == 0 { String::new() } else { lang.get(id).unwrap_or_default() };
                 cc_states = cc_state_names(fs, &text);
                 cast_results = cast_result_rows(fs, &text);
+                resource_alerts = class_resource_alerts(fs, &text);
                 vitals = vital_names(fs, &text);
                 class_vitals = openstar_lua::class_vital_names(&class_resources(fs), &vitals, &text);
                 level_up_unlocks = level_up_unlock_rows(fs, &text, &spells);
@@ -541,6 +543,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_knockdown_lockouts(knockdown_lockouts)
             .with_spell_screen_effects(screen_effects)
             .with_cast_results(cast_results)
+            .with_resource_alerts(resource_alerts)
             .with_vital_names(vitals)
             .with_class_vital_names(class_vitals)
             .with_open_tag_creatures(open_tag)
@@ -1133,6 +1136,25 @@ fn name_ids(fs: &FileSystem, path: &str) -> HashMap<u32, openstar_lua::player_in
 }
 
 /// `Class.tbl`'s `vitalEnumResource00`..`07` by `ID`, for `Unit.GetVitalTable`'s names.
+/// `Class.tbl` by `ID`: `localizedTextIdResourceAlert00..07` as text, what the client says of a cost the caster
+/// cannot pay in that resource (`FUN_1405648a0`, the row's `+0x84..+0xa0`).
+fn class_resource_alerts(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> HashMap<u32, [String; 8]> {
+    let Some(t) = table(fs, CLASS) else { return HashMap::new() };
+    let cols = [
+        "ID",
+        "localizedTextIdResourceAlert00",
+        "localizedTextIdResourceAlert01",
+        "localizedTextIdResourceAlert02",
+        "localizedTextIdResourceAlert03",
+        "localizedTextIdResourceAlert04",
+        "localizedTextIdResourceAlert05",
+        "localizedTextIdResourceAlert06",
+        "localizedTextIdResourceAlert07",
+    ];
+    let Some([id, alerts @ ..]) = columns(&t, CLASS, cols) else { return HashMap::new() };
+    (0..t.row_count).map(|r| (t.u32(r, id), alerts.map(|c| text(t.u32(r, c))))).collect()
+}
+
 fn class_resources(fs: &FileSystem) -> HashMap<u32, [u32; openstar_lua::CLASS_RESOURCES]> {
     let Some(t) = table(fs, CLASS) else { return HashMap::new() };
     let cols = [

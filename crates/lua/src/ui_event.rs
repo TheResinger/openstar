@@ -352,7 +352,19 @@ impl Units {
         }
         let (Some(player), Some(_)) = (self.player(), self.spells.get(spell4_id)) else { return };
         let Some(row) = self.cast_results.get(&u32::from(reason)) else { return };
-        if row.text.is_empty() {
+        // A cost the caster cannot pay in one of their class's resources (reasons 50..56 and 177, the eighth) is
+        // told in the class's own words where it has them (`Class.localizedTextIdResourceAlert00..07`,
+        // `FUN_1405648a0`): every class's eighth is "Dash is not ready". **PROVISIONAL**: reasons 151 and 281..283
+        // take the failure text of the spell's prerequisite there (descriptor `+0x168..+0x174`), which is not done.
+        let alert = match reason {
+            50..=56 => Some(usize::from(reason) - 50),
+            177 => Some(7),
+            _ => None,
+        };
+        let class = self.get(player).map_or(0, |u| u.class_id);
+        let alert = alert.and_then(|i| self.resource_alerts.get(&class)?.get(i).filter(|t| !t.is_empty()).cloned());
+        let text = alert.unwrap_or_else(|| row.text.clone());
+        if text.is_empty() {
             return;
         }
         let args = vec![
@@ -360,7 +372,7 @@ impl Units {
             EventArg::Int(reason.into()),
             self.unit_arg(player),
             self.unit_arg(player),
-            EventArg::Str(row.text.clone()),
+            EventArg::Str(text),
             EventArg::Str(self.spell_name(spell4_id)),
         ];
         self.fire("SpellCastFailed", args);

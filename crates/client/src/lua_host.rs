@@ -540,6 +540,19 @@ impl LuaHost {
         rt.fire_unit_events();
     }
 
+    /// Tell the addons of the text floaters that ended since the last call (`MessageFinished`, with what
+    /// `ShowTextFloater` returned): the stock MessageManager shows the next message of a field only then.
+    pub fn fire_floaters_ended(&mut self) {
+        let ended = self.floaters.take_ended();
+        let Some(rt) = self.runtime.as_ref().filter(|_| self.screen == Screen::InGame) else { return };
+        for handle in ended {
+            let floater = mlua::Value::LightUserData(mlua::LightUserData(handle as usize as *mut std::ffi::c_void));
+            if let Err(e) = rt.fire_event("MessageFinished", floater) {
+                log::warn!(target: "lua", "MessageFinished: {e}");
+            }
+        }
+    }
+
     /// What the addons asked `Sound` to play since the last call.
     pub fn take_sounds(&self) -> Vec<SoundRequest> {
         self.sound.as_ref().map(SoundLib::drain).unwrap_or_default()

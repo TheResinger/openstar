@@ -290,6 +290,8 @@ const WALKABLE_COS: f32 = 0.6428;
 /// The steepest ground a shape that is already sliding comes to rest on (cosine of 45°): while sliding the
 /// controller uses its kinetic friction, `tan 45°` (`+0x114`), so it slides on until the ground is flatter than that.
 const SLIDING_COS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The static friction (`tan 50°`, `+0x110`): what holds on ground the shape stands on.
+const STATIC_FRICTION: f32 = 1.191_753_6;
 /// The kinetic friction itself (`tan 45°`): what holds a slide back.
 const KINETIC_FRICTION: f32 = 1.0;
 /// The steepest face a walk runs up as a slide rather than stops at as a wall (cosine of about 75°).
@@ -475,8 +477,21 @@ impl Mover {
         let n = body.slope.normalize_or_zero();
         let along = |v: Vec3| v - n * v.dot(n);
         let pull = Vec3::NEG_Y * GRAVITY - *velocity * SLIDE_DRAG;
-        let (pull_along, wanted) = (along(pull), along((target - *velocity) * SLIDE_RATE));
-        let grip = KINETIC_FRICTION * (pull - pull_along).length();
+        // The move is laid along the face at its full speed, as it is on ground that holds (`FUN_1407b8e80`): taken
+        // level, a run up the face would ask to be slowed by its whole climb.
+        let level = Vec3::new(target.x, 0.0, target.z);
+        let laid = if n.y > 1e-3 {
+            Vec3::new(level.x, -(n.x * level.x + n.z * level.z) / n.y, level.z).normalize_or_zero() * level.length()
+        } else {
+            along(level)
+        };
+        let (pull_along, wanted) = (along(pull), along((laid - *velocity) * SLIDE_RATE));
+        // **PROVISIONAL**: a run up the face keeps the friction of ground that holds. By the code a sliding unit has
+        // the kinetic one (`+0x114`), but the real client's unit, with its sliding state bit (0x10) on, lost 1.2 and
+        // 2.0 m/s over the 3 m of a 54° face it ran up at 7.5 and 8.6 m/s (world 426, 4124 -720 -5409), where the
+        // kinetic friction would have taken 5 m/s and stopped the slower run short of the top.
+        let driven = velocity.y > 0.0 && laid.y > 0.0;
+        let grip = if driven { STATIC_FRICTION } else { KINETIC_FRICTION } * (pull - pull_along).length();
         *velocity = along(*velocity) + (pull_along + (wanted - pull_along).clamp_length_max(grip)) * dt;
 
         let step = *velocity * dt;
@@ -679,12 +694,16 @@ impl Space {
     /// world normal of the last hit.
     fn slide(&self, mut p: Vec3, mut v: Vec3, walls: bool) -> (Vec3, Option<Vec3>) {
         let mut planes: Vec<Vec3> = Vec::new();
-        // Contacts it starts against.
+        // Contacts it starts against, each with the face's own direction: a steep face slides as an upright wall
+        // (`slide_plane`), but what is told of the hit is the face, so that the caller can tell steep ground from
+        // a wall when the move begins already against it.
+        let mut faces: Vec<Vec3> = Vec::new();
         for tri in &self.tris {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
                 planes.push(self.slide_plane((p - q) / d, walls));
+                faces.push((p - q) / d);
             }
         }
         // A contact the move pushes into counts as hit (standing on the
@@ -692,9 +711,10 @@ impl Space {
         let dir = v.normalize_or_zero();
         let mut last = planes
             .iter()
-            .filter(|n| dir.dot(**n) < -1e-3)
-            .min_by(|a, b| dir.dot(**a).total_cmp(&dir.dot(**b)))
-            .map(|n| self.normal_from(*n));
+            .zip(&faces)
+            .filter(|(n, _)| dir.dot(**n) < -1e-3)
+            .min_by(|a, b| dir.dot(*a.0).total_cmp(&dir.dot(*b.0)))
+            .map(|(_, face)| self.normal_from(*face));
         for _ in 0..MAX_SLIDES {
             v = clip(v, &planes);
             let len = v.length();
@@ -1044,6 +1064,26 @@ mod tests {
         let mut jog = standing(Vec3::ZERO);
         let top = drive(&mover, &world, &mut jog, 7.0, 120);
         assert!(top < 1.5 && jog.position.y < 1.5, "a jog got to {top}: {jog:?}");
+    }
+
+    #[test]
+    fn a_run_up_a_ramp_goes_on_over_a_steeper_face() {
+        // As by the spawn in world 426: a 43° ramp, then 3 m of a 54° face, then flat. The real client's unit
+        // ran up it at 7.5 m/s along the ground and came over the top at 6.3.
+        let (ramp, face) = (1.2 / 43f32.to_radians().tan(), 2.4 / 54f32.to_radians().tan());
+        let mut tris = floor(0.0, 50.0);
+        let xs = [(1.0, 0.0), (1.0 + ramp, 1.2), (1.0 + ramp + face, 3.6), (60.0, 3.6)];
+        for w in xs.windows(2) {
+            let (a, b) = (Vec3::new(w[0].0, w[0].1, -50.0), Vec3::new(w[1].0, w[1].1, -50.0));
+            let (c, d) = (Vec3::new(w[1].0, w[1].1, 50.0), Vec3::new(w[0].0, w[0].1, 50.0));
+            tris.extend([[a, b, c], [a, c, d]]);
+        }
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        // 5.5 m/s across the map is 7.5 m/s up the ramp.
+        drive(&mover, &world, &mut body, 5.5, 180);
+        assert!(body.grounded && body.position.y > 3.5, "{body:?}");
     }
 
     /// A slope of `degrees` down along +x through the origin.
