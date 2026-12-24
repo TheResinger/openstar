@@ -73,23 +73,28 @@ pub(super) fn terrain_casters(terrain: &world::TerrainMesh) -> Vec<ShadowDraw> {
     let cells = terrain.cells.iter();
     cells
         .map(|cell| {
-            let first = cell.first_index as usize;
-            let indices = terrain.indices.get(first..first + cell.index_count as usize).unwrap_or_default();
-            let (min, max) = indices
-                .iter()
-                .filter_map(|&i| terrain.vertices.get(i as usize))
-                .map(|v| Vec3::from_array(v.position))
-                .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(p), max.max(p)));
             ShadowDraw {
                 first_index: cell.first_index,
                 index_count: cell.index_count,
                 vertex_offset: 0,
                 two_sided: false,
                 cutout: None,
-                sphere: Some(((min + max) * 0.5, (max - min).length() * 0.5)),
+                sphere: Some(cell_sphere(terrain, cell)),
             }
         })
         .collect()
+}
+
+/// The sphere around a terrain cell.
+pub(super) fn cell_sphere(terrain: &world::TerrainMesh, cell: &world::CellDraw) -> (Vec3, f32) {
+    let first = cell.first_index as usize;
+    let indices = terrain.indices.get(first..first + cell.index_count as usize).unwrap_or_default();
+    let (min, max) = indices
+        .iter()
+        .filter_map(|&i| terrain.vertices.get(i as usize))
+        .map(|v| Vec3::from_array(v.position))
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(p), max.max(p)));
+    ((min + max) * 0.5, (max - min).length() * 0.5)
 }
 
 /// A mesh to draw into the map: where it stands, how it is culled, and its unit's own pose.

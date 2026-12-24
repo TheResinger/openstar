@@ -470,11 +470,12 @@ impl Scene {
         let mvp = proj * camera.view() * world;
         let eye = world.inverse().transform_point3(camera.eye);
         let forward = Mat3::from_mat4(world).transpose() * camera.forward;
+        let mut bound = Bound::default();
         for blend in Blend::DRAW_ORDER {
             for (i, (mesh, cull)) in p.items().enumerate() {
                 self.draw_mesh(
-                    cb, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, p.item + i as u32,
-                    None, None, None,
+                    cb, &mut bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend,
+                    p.item + i as u32, None, None, None,
                 );
             }
         }
