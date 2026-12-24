@@ -18,6 +18,7 @@ pub mod innate;
 pub mod prerequisite;
 pub mod account_item;
 pub mod entitlement;
+pub mod cinematic;
 pub mod confirm;
 mod bag_window;
 mod item_slot_window;

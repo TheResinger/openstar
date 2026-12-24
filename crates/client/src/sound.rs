@@ -12,11 +12,13 @@ use std::time::Instant;
 use openstar_audio::{AudioSystem, Codebooks, Handle, StreamOpener, VfsAudioFiles};
 use openstar_audio::Place as Heard;
 use openstar_lua::{CVar, ConsoleVariables, SoundRequest};
+use openstar_lua::openstar_rules::cinematic::{SOUND_CAMERA, SOUND_CINEMATIC};
 use openstar_lua::openstar_rules::movies::{SOUND_CONTEXT_ENDED, SOUND_CONTEXT_STARTED};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 
 use crate::ingame_ui::GameState;
+use crate::play::cutscene::CinematicSound;
 use crate::play::WorldSession;
 use crate::unit_sound::{UnitAudio, UnitSoundCommand};
 use crate::zone_sound::{Kit, KitRow, Kits, MusicSet, Poster, ZoneSound};
@@ -221,6 +223,12 @@ pub struct Sound {
     movie_states: [Option<(u32, u32)>; 2],
     /// Each volume setting with its game parameter's hash.
     volumes: Vec<(&'static str, u32)>,
+    /// The events a cinematic and its camera post as they come and go, whether they are there, its music's kit and what
+    /// plays its voice.
+    cinematic_events: [[u32; 2]; 2],
+    cinematic: [bool; 2],
+    cinematic_kit: Option<u32>,
+    voice: Handle,
     kits: Kits,
     /// The kits of the `SoundContext` rows that name one (type 6), which `PreGameLib.SetMusic` picks from.
     contexts: HashMap<u32, Kit>,
@@ -257,6 +265,7 @@ impl Sound {
         let mut health = None;
         let [mut first_loading, mut ghost] = [Kit::default(); 2];
         let mut movie_states = [None; 2];
+        let mut cinematic_events = [[0; 2]; 2];
         let mut zone_contexts = HashMap::new();
         if let Some(contexts) = Table::load(fs, "SoundContext") {
             if let Some(parameters) = Table::load(fs, "SoundParameter") {
@@ -274,6 +283,9 @@ impl Sound {
                     Some((states.get(state, "soundGroupHash")?, states.get(state, "nameHash")?))
                 });
             }
+            // Rows of type 1: a `SoundEvent` ID.
+            let event = |context| contexts.get(context, "eventId").unwrap_or(0);
+            cinematic_events = [SOUND_CINEMATIC, SOUND_CAMERA].map(|rows| rows.map(event));
             let kit = |context| kits.kit(contexts.get(context, "eventId").unwrap_or(0));
             [first_loading, ghost] = [FIRST_LOADING_CONTEXT, GHOST_CONTEXT].map(kit);
             let rows = contexts.rows(["type"], [], |[kind], []| kind);
@@ -289,6 +301,10 @@ impl Sound {
             health,
             movie_states,
             volumes,
+            cinematic_events,
+            cinematic: [false; 2],
+            cinematic_kit: None,
+            voice: Handle::default(),
             kits,
             contexts: zone_contexts,
             first_loading,
@@ -366,6 +382,8 @@ impl Sound {
                 self.was_in_world = true;
                 let zone = here.zone.map_or(Kit::default(), |zone| self.kits.of_zone(zone));
                 let kit = if here.dead && here.zone.is_some() { self.ghost.over(zone) } else { zone };
+                // **PROVISIONAL**: a visual effect's layer is taken to be over them all.
+                let kit = self.cinematic_kit.map_or(kit, |id| self.kits.kit(id).over(kit));
                 // **PROVISIONAL**: day until the server says what time it is.
                 self.kit = (kit, here.time_of_day.is_some_and(|time| !DAYTIME.contains(&time)));
                 if self.in_combat.replace(here.in_combat) != Some(here.in_combat) {
@@ -386,6 +404,25 @@ impl Sound {
         let now = self.started.elapsed().as_millis() as u64;
         let mut events = Events { system: &self.system, table: self.events.as_ref() };
         self.playing.update(&self.kit.0, self.kit.1, now, &mut events);
+    }
+
+    /// Follow a cinematic (`FUN_1406139c0`): what mutes the world for it and gives it back, its music and its voices.
+    pub fn play_cinematic(&mut self, now: CinematicSound) {
+        let mut events = Events { system: &self.system, table: self.events.as_ref() };
+        let is = [now.on, now.camera];
+        for (i, was) in self.cinematic.iter_mut().enumerate() {
+            if std::mem::replace(was, is[i]) != is[i] {
+                match self.cinematic_events[i][usize::from(!is[i])] {
+                    0 => {}
+                    event => drop(events.post(event, UI)),
+                }
+            }
+        }
+        for voice in now.voices {
+            events.stop(&self.voice, 0);
+            self.voice = if voice == 0 { Handle::default() } else { events.post(voice, UI) };
+        }
+        self.cinematic_kit = now.kit;
     }
 
     /// Place the units and play what they ask for. Called every frame in the world.

@@ -192,6 +192,13 @@ impl WorldCamera {
         self.wanted = to;
     }
 
+    /// Look along `yaw`, up by `pitch` (`FUN_14062d0f0`): the figure is turned with it.
+    pub fn look_along(&mut self, yaw: f32, pitch: f32) {
+        self.base = Vec2::new(pitch.clamp(-FRAC_PI_2, FRAC_PI_2), wrap(yaw));
+        (self.offset, self.eased_offset) = (Vec2::ZERO, Vec2::ZERO);
+        self.cut();
+    }
+
     /// The view is elsewhere at once (a teleport, a new world): do not sweep there from the last eye.
     pub fn cut(&mut self) {
         self.last_eye = None;

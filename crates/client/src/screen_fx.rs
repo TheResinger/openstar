@@ -101,6 +101,16 @@ impl ScreenFx {
         }
     }
 
+    /// Start or stop effect `id` for a cinematic (`FUN_1403eb430`, `FUN_1403eb690`).
+    pub fn set(&mut self, id: u32, on: bool) {
+        if on {
+            self.effects.start(id, 0, (0, 0));
+        } else {
+            let playing = self.effects.list().iter().find(|e| e.row.id == id).and_then(|e| self.playing.get(&e.key));
+            self.effects.stop(id, (0, 0), playing.is_some_and(|p| p.life.has_death()));
+        }
+    }
+
     /// One frame, `dt` seconds on.
     pub fn tick(&mut self, dt: f32, units: Option<&Units>) -> ScreenEffectsDraw {
         self.clock_ms += f64::from(dt) * 1000.0;

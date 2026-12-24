@@ -75,6 +75,7 @@ mod telegraph;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
+use openstar_lua::openstar_rules::cinematic::Overlay;
 use openstar_lua::openstar_rules::movies as movie_rules;
 use openstar_lua::openstar_ui::{DrawList, Rect};
 use openstar_lua::stage::Body;
@@ -808,6 +809,18 @@ impl App {
                 }
             }
             let _t = frame_profile::span("world tick");
+            if let Some(window) = self.window.as_ref() {
+                let size = window.inner_size();
+                session.set_screen_size((size.width, size.height));
+            }
+            for request in self.game.as_ref().map(|g| g.units.drain_cinematic_requests()).unwrap_or_default() {
+                use openstar_lua::cinematic::CinematicRequest;
+                match request {
+                    CinematicRequest::Play => session.accept_cinematic(),
+                    CinematicRequest::Bars(on) => session.set_bars(on),
+                    CinematicRequest::WhiteOut(on) => session.white_out(on),
+                }
+            }
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
@@ -829,6 +842,8 @@ impl App {
                         &bounds,
                         &|u| game.units.pickable(u),
                     );
+                    // `0x1403e9e80`: nothing is while the bars are there.
+                    let over = if session.overlay().interface < 1.0 { 0 } else { over };
                     if over != game.units.mouse_over() {
                         log::debug!(target: "targeting", "under the mouse: {over} ({key})");
                     }
@@ -856,7 +871,8 @@ impl App {
 
         let hide_cursor = match &self.cinematic {
             Some((movie, _)) => !movie.shows_cursor(),
-            None => self.world.as_ref().is_some_and(|s| s.mouse_captured()),
+            // `FUN_1403ebfa0`: nor over a cinematic's picture.
+            None => self.world.as_ref().is_some_and(|s| s.mouse_captured() || s.is_locked()),
         };
         if hide_cursor != self.cursor_hidden {
             window.set_cursor_visible(!hide_cursor);
@@ -904,8 +920,11 @@ impl App {
                         self.lua.music().filter(|_| self.lua.screen() != Screen::Error),
                     ));
                 }
-                if let Some(audio) = self.world.as_mut().and_then(|w| w.take_unit_audio()) {
-                    sound.play_units(audio);
+                if let Some(session) = &mut self.world {
+                    if let Some(audio) = session.take_unit_audio() {
+                        sound.play_units(audio);
+                    }
+                    sound.play_cinematic(session.take_cinematic_sound());
                 }
             }
             // The camera and turning settings (`play::PlaySettings`).
@@ -1054,9 +1073,25 @@ impl App {
         // ToggleInterface / `GameLib.ShowUI` hide the in-game UI's draw (`openstar_lua::interface`).
         let ingame_ui = self.lua.screen() == Screen::InGame
             && !self.game.as_ref().is_some_and(|g| g.units.interface_hidden());
+        // What a cinematic puts over the picture, and what it leaves of the interface under it.
+        let overlay = self.world.as_ref().filter(|w| !w.is_loading()).map(|w| w.overlay());
+        let overlay = overlay.filter(|o| *o != Overlay { interface: 1.0, ..Overlay::default() }).map(|mut o| {
+            let subtitles = matches!(self.lua.cvars().borrow().value(movie_rules::SUBTITLES), Some(openstar_lua::CVar::Bool(true)));
+            o.text = o.text.filter(|&(_, forced)| forced || subtitles);
+            let text = |id| {
+                let text = self.lua.text(id);
+                self.game.as_ref().map_or(text.clone(), |g| g.units.cinematic_text(&text))
+            };
+            let resources = self.lua.resources().clone();
+            let size = (size.width as f32, size.height as f32);
+            self.lua.with_draw_data(|list, _| {
+                let interface = Some(list).filter(|_| ingame_ui && !scene_only);
+                play::cutscene::draw(interface, &o, size, text, &mut resources.borrow_mut())
+            })
+        });
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
-            let ui = match movie_list.as_ref().or(loading.as_ref()) {
+            let ui = match movie_list.as_ref().or(loading.as_ref()).or(overlay.as_ref()) {
                 Some(over) => Some((over, atlas)),
                 None if scene_only || (in_world && !ingame_ui) => None,
                 None => Some((list, atlas)),
@@ -1489,7 +1524,10 @@ impl ApplicationHandler for App {
                 // always the cursor and button releases so a camera drag ends
                 // (key releases are never the UI's, so held keys let go too).
                 // While a mouse look holds the cursor, its movement is not the UI's.
-                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. });
+                // Nor is anything while a cinematic has the picture. **PROVISIONAL**: the client only draws the windows no
+                // more; whether they still take the mouse was not read.
+                let held = session.mouse_captured() && matches!(event, WindowEvent::CursorMoved { .. })
+                    || session.is_locked() && !matches!(event, WindowEvent::ModifiersChanged(_));
                 let ui_took = !held && self.lua.screen() == Screen::InGame && self.lua.window_event(&event);
                 let always = matches!(
                     event,
@@ -2119,6 +2157,10 @@ fn world_action(
     lua: &mut LuaHost,
     now_ms: u64,
 ) {
+    // A cinematic hears Escape first, and leaves the rest nothing (`FUN_1404d7a10`, `FUN_1404d8a90`).
+    if ev.action == openstar_lua::input_dispatch::ACTION_ESCAPE && session.escape_cinematic(ev.down) || session.is_locked() {
+        return;
+    }
     let input = game.units.key_bindings();
     session.input_action(&ev, input);
     let queue_max_ms = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars()).queue_max_ms;

@@ -922,6 +922,10 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
         }
         other => {
             log::trace!("<- {} (0x{:04X})", other.name(), other.opcode());
+            // The scripted cinematics (`spec/rules/cinematics.md`), whole: `RUST_LOG=info,cinematics=debug`.
+            if (0x0210..=0x0232).contains(&other.opcode()) {
+                log::debug!(target: "cinematics", "<- 0x{:04X} {other:?}", other.opcode());
+            }
             emit(tx, NetEvent::Message(Box::new(other)));
         }
     }

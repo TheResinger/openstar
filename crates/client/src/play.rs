@@ -26,6 +26,7 @@
 //!   `spec/rules/key-bindings.md` §6.7), the turning and the camera
 //!   `spec/rules/camera.md` (`world_camera.rs`).
 //! - The units' spells, steps and cries sound from where they are ([`crate::unit_sound`]), heard from the camera.
+//! - A scripted cinematic takes the camera, the keys and the units over while it lasts ([`cutscene`]).
 //! - A unit that damage reaches flashes, white for the player and red for the others ([`crate::highlight`]).
 
 use std::collections::{HashMap, VecDeque};
@@ -70,6 +71,7 @@ use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
+pub mod cutscene;
 mod dash;
 
 /// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
@@ -543,6 +545,9 @@ pub struct WorldSession {
     spell_fx: crate::spell_fx::SpellEffects,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
+    /// The scripted cinematics, and whether the world around is there for one to start.
+    cutscene: cutscene::Cutscene,
+    world_ready: bool,
     /// The skies' snow, rain, dust and the like around the camera.
     weather: crate::weather::Weather,
     /// The ground's clutter around the camera, `None` with `OPENSTAR_NO_CLUTTER`, and the wind that moves it.
@@ -861,6 +866,8 @@ impl WorldSession {
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
+            cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
+            world_ready: false,
             weather: crate::weather::Weather::new(fs_for_tables.clone()),
             clutter: crate::clutter::Field::new(fs_for_tables.clone()),
             winds: crate::wind::Winds::new(&fs_for_tables),
@@ -923,9 +930,9 @@ impl WorldSession {
         Some(tile.zone_at(x - area::tile_origin(id.0), z - area::tile_origin(id.1)))
     }
 
-    /// This frame's camera, behind the player (`world_camera.rs`).
+    /// This frame's camera: a scripted cinematic's, or the one behind the player (`world_camera.rs`).
     pub fn camera(&self) -> CameraPose {
-        self.camera.pose()
+        self.cutscene.view.unwrap_or_else(|| self.camera.pose())
     }
 
     /// Bring the camera along once the figure has moved.
@@ -1085,6 +1092,8 @@ impl WorldSession {
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
         self.highlights.on_events(&units.drain_events(), units);
+        let now = self.cinematic_now();
+        self.cutscene.on_message(m, now);
         match m {
             // `FUN_1403dc950`: only the player hears the cry at them.
             AnyMessage::PlayUnitVoiceSound(v) if Some(v.listener_unit_id) == self.unit => self.sounds.cry(v.source_unit_id, true),
@@ -1105,6 +1114,7 @@ impl WorldSession {
                 self.loot.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
+                self.cutscene.clear();
                 self.weather.clear();
                 self.screen_fx.clear();
                 self.telegraphs.clear();
@@ -1250,6 +1260,12 @@ impl WorldSession {
         }
         // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
+        // Nor does the figure move by itself while a cinematic has the keys (`FUN_1403a25c0`).
+        let locked = self.is_locked();
+        let cc = if locked { CcHold { no_move: true, no_turn: true, ..cc } } else { cc };
+        if locked {
+            (self.dragging, self.cursor_hold, self.autorun) = (false, None, false);
+        }
         let walk_span = crate::frame_profile::span("tick: walk");
         if !self.loading {
             self.dash.demo(dt, units);
@@ -1265,12 +1281,15 @@ impl WorldSession {
         self.set_offline_health(units);
         drop(stream_span);
         self.follow_with_camera(dt);
+        if let Some(scene) = gfx.scene_mut() {
+            self.tick_cinematic(self.world_ready || !self.loading, scene, net, units);
+        }
         self.send_movement(net);
         let _scene_span = crate::frame_profile::span("tick: scene");
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             // The camera looks at the player, and only where that is on the ground's plane counts.
-            scene.set_world_focus(self.position);
+            scene.set_world_focus(self.interest());
             // The sky and its light follow the server's clock (0x0845). **PROVISIONAL**: with no clock (offline, or
             // before the message) the client's own runs from midnight; ours stays at the login scenes' 06:00, which
             // keeps the offline captures as they were. `OPENSTAR_WORLD_TIME=<seconds>` sets it for captures.
@@ -1279,8 +1298,10 @@ impl WorldSession {
             scene.world_set_time_of_day(time);
             scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
             scene.set_world_player_turn(&self.turn_pose);
-            scene.hide_world_player(self.camera.first_person());
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+            let director = &self.cutscene.director;
+            let looked_through = self.cutscene.view.is_none() && self.camera.first_person();
+            scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
             scene.set_world_player_added(self.highlights.player(player));
             if self.sheath_sequences.is_empty() && self.casts.has_tables() {
@@ -1334,6 +1355,12 @@ impl WorldSession {
                         turn: p.turn,
                         added: self.highlights.other(p.unit),
                         outline: p.outline,
+                        shown: match p.actor {
+                            Some(actor) => actor.shown,
+                            None => !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
+                        },
+                        acts: p.actor.is_some(),
+                        attached: p.actor.and_then(|a| a.attached),
                     }
                 });
                 let draws = draws.collect();
@@ -1440,6 +1467,9 @@ impl WorldSession {
                 if let (crate::loot::EVENT_BURST, Some(units)) = (event, units) {
                     units.burst_loot(unit);
                 }
+                if self.cutscene.director.quiets_units() {
+                    continue;
+                }
                 let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
                 let ground = at.and_then(|at| self.material_at(at));
                 self.sounds.model_event(unit, event, ground);
@@ -1488,7 +1518,9 @@ impl WorldSession {
             // The first sky is shown before the loading screen goes.
             let sky = !self.skies.reading();
             let clutter = self.clutter.as_ref().is_none_or(|c| c.settled());
-            if self.server_ready && ground && sky && (props && clutter || timed_out) {
+            // A cinematic that is waited for starts under the loading screen, which goes once it has (`0x1405cc773`).
+            self.world_ready |= self.server_ready && ground && sky && (props && clutter || timed_out);
+            if self.world_ready && !self.cutscene.director.is_waiting() {
                 self.loading = false;
                 let stats = gfx.scene_mut().map(|s| s.world_stats()).unwrap_or_default();
                 log::info!(
@@ -1549,7 +1581,8 @@ impl WorldSession {
             camera: camera.eye.to_array(),
             front: camera.forward.to_array(),
             top: camera.up.to_array(),
-            unit: player.map(|_| self.position.to_array()),
+            // Under a scripted camera it is all heard from there (`0x140613b13`).
+            unit: player.filter(|_| self.cutscene.view.is_none()).map(|_| self.position.to_array()),
         };
         self.sounds.tick(&here, look);
         let places = here.iter().map(|h| (h.unit, h.at)).collect();
@@ -1572,7 +1605,8 @@ impl WorldSession {
     }
 
     fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
-        let far = self.streamer.update(self.position.x, self.position.z, self.view_distance);
+        let interest = self.interest();
+        let far = self.streamer.update(interest.x, interest.z, self.view_distance);
         if !far.is_empty() {
             let _s = crate::frame_profile::span("stream: remove tiles");
             // The scene frees their meshes once no frame in flight draws them.
@@ -1586,7 +1620,7 @@ impl WorldSession {
                 self.collision.remove_tile(*t);
             }
         }
-        for t in self.streamer.update_far(self.position.x, self.position.z, self.far_fog_distance) {
+        for t in self.streamer.update_far(interest.x, interest.z, self.far_fog_distance) {
             if let Some(scene) = gfx.scene_mut() {
                 scene.world_remove_far(t);
             }
@@ -1650,8 +1684,8 @@ impl WorldSession {
             log::info!("world: creature displays read; {} units registered so far", self.entities.len());
         }
         self.place_offline_creature(units);
-        for (key, path, mesh_keys) in self.entities.poll_models() {
-            self.streamer.request_display_model(key, path, mesh_keys);
+        for job in self.entities.poll_models() {
+            self.streamer.request_display_model(job.key, job.path, job.mesh_keys, job.textures);
         }
         // The humanoid units' figures, assembled once per appearance, and the creature units' held items.
         self.figures.extend(self.entities.poll_costumes());
@@ -1690,9 +1724,9 @@ impl WorldSession {
             log::debug!("world: uploaded figure {key} in {:.1?}", t.elapsed());
         }
         self.figures.extend(waiting);
-        // The skies where the player stands, which is where the camera looks.
-        let skies = area::tile_at(self.position.x, self.position.z).and_then(|t| {
-            Some(world::skies_at(self.areas.get(&t)?, t, self.position.x, self.position.z))
+        // The skies where the player stands, which is where the camera looks, or where a scripted one is.
+        let skies = area::tile_at(interest.x, interest.z).and_then(|t| {
+            Some(world::skies_at(self.areas.get(&t)?, t, interest.x, interest.z))
         });
         let eye = self.camera().eye;
         if let (Some(scene), Some(clutter)) = (gfx.scene_mut(), &mut self.clutter) {

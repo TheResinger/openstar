@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_rules::dash::{Asked, Dash, Direction, Kind};
-use openstar_lua::openstar_rules::{CcHold, CombatUnit};
+use openstar_lua::openstar_rules::{cinematic, CcHold, CombatUnit};
 use openstar_lua::{rez_type, AddonStatus, ClientRequest, CombatEvent, GameInfo, LuaRuntime, Units};
 use openstar_net::{NetEvent, NetHandle, ServerConfig, Status};
 use openstar_protocol::commands::{
@@ -41,6 +41,7 @@ use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
 use crate::lua_host::{load_ui_resources, VfsFiles};
+use crate::play::cutscene;
 
 /// Walking speed, kept low so the test server accepts every step.
 /// **PROVISIONAL**: the real client's run speed is a unit property.
@@ -392,6 +393,8 @@ struct Session {
     failures: Vec<String>,
     /// The terrain zone under our unit, read each loop (`None` without game data).
     zones: Option<crate::world::ZoneProbe>,
+    /// The scripted cinematics: nothing is shown of them, but the server is told what a client that shows them tells it.
+    director: cinematic::Director,
 }
 
 /// Which combat events the session prints.
@@ -449,6 +452,7 @@ impl Session {
             verify: None,
             failures: Vec::new(),
             zones: None,
+            director: cinematic::Director::default(),
         }
     }
 
@@ -567,6 +571,9 @@ impl Session {
                 }
             }
             NetEvent::Message(m) => {
+                let now = self.started.elapsed().as_millis() as u64;
+                let relocation_ms = self.units.formulas().int(cinematic::RELOCATION_FORMULA, 0, 0);
+                cutscene::direct(&mut self.director, &m, relocation_ms, now);
                 match &*m {
                     // 0x0162: the world was refused.
                     AnyMessage::CharacterSelectFail(f) => {
@@ -674,6 +681,7 @@ impl Session {
                 }
             }
             self.tell_move_speed();
+            self.direct_cinematic();
             self.print_combat();
             // The Apollo events the messages raised (`CombatLog*`, `DamageOrHealingDone`, buffs, ...); without
             // addons they are dropped.
@@ -733,6 +741,28 @@ impl Session {
                 last_frame = Instant::now();
             }
             std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Go on with a cinematic, and answer the server for it. The paths are not read here: a camera along one reports no
+    /// speed, as the client does for a path it does not have.
+    fn direct_cinematic(&mut self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        for request in self.units.drain_cinematic_requests() {
+            if request == openstar_lua::cinematic::CinematicRequest::Play {
+                self.director.accept();
+            }
+        }
+        self.director.tick(true, true, now);
+        for act in self.director.take_acts() {
+            if act == cinematic::Act::Notify {
+                self.units.notify_cinematic();
+            }
+            if act == cinematic::Act::HideStoryPanel {
+                self.units.hide_story_panel();
+            }
+            cutscene::tell(Some(&self.net), &act, |_| 0.0);
+            log::debug!(target: "cinematics", "{act:?}");
         }
     }
 

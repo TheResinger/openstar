@@ -650,6 +650,16 @@ impl SpellVisuals {
         plays
     }
 
+    /// The model `VisualEffect` `id` puts at a place when it is started by itself on no unit (`FUN_1405787d0`), `None` for
+    /// one with no model.
+    pub fn effect_at(&self, id: u32) -> Option<ModelPlay> {
+        let effect = self.effects.get(&id).filter(|e| !matches!(e, Effect::Sequence(_)))?;
+        match self.play(&VisualCast::default(), effect, (0, 0), 0, None) {
+            VisualPlay::Model(model) | VisualPlay::World(WorldModelPlay { model, .. }) => Some(model),
+            _ => None,
+        }
+    }
+
     /// Adds `row`'s world model, on no unit; its sounds and any other effect need one.
     fn add_world(&self, plays: &mut Vec<VisualPlay>, cast: &VisualCast, row: &VisualRow, stage: u32) {
         if let Some(effect @ Effect::World(_)) = &row.effect {

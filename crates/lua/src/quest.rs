@@ -82,7 +82,7 @@ impl Units {
 
     /// `FUN_1404db7e0`: the local player as an argument, which is also called `player`. PROVISIONAL: without its
     /// `title` (`FUN_1403ca5f0`) and the properties named after the paths and races.
-    fn player_arg(&self) -> Option<Arg> {
+    pub(crate) fn player_arg(&self) -> Option<Arg> {
         let p = self.player().and_then(|p| self.get(p))?;
         let mut props = self.faction_props(p.initial_faction);
         let level = if p.scaled_level != 0 { p.scaled_level } else { p.level };

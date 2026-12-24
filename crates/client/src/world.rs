@@ -748,8 +748,8 @@ enum ModelSource {
     /// ([`show_prop_parts`]).
     Prop(bool),
     /// A creature display's model (keyed by [`crate::entities::model_key`]): its path, and the display's mesh keys,
-    /// which gate its submeshes.
-    Display(String, Vec<u16>),
+    /// which gate its submeshes, and the textures put in its substitution slots.
+    Display(String, Vec<u16>, Vec<(u16, String)>),
     /// A sector of a structure.
     Sector(SectorRef),
 }
@@ -895,11 +895,12 @@ impl Streamer {
 
     /// Read a creature display's model under `key` (once per world), its
     /// submeshes gated by `mesh_keys` as a costume piece's are.
-    pub fn request_display_model(&mut self, key: String, path: String, mesh_keys: Vec<u16>) {
+    pub fn request_display_model(&mut self, key: String, path: String, mesh_keys: Vec<u16>, textures: Vec<(u16, String)>) {
         if !self.shared.seen_models.lock().unwrap().insert(key.clone()) {
             return;
         }
-        self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, source: ModelSource::Display(path, mesh_keys) });
+        let source = ModelSource::Display(path, mesh_keys, textures);
+        self.shared.queue.lock().unwrap().models.push_back(ModelJob { key, source });
         self.shared.wake.notify_all();
     }
 
@@ -1023,7 +1024,10 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         show_prop_parts(&mut m, *all);
                         m
                     }),
-                    ModelSource::Display(path, mesh_keys) => read_model(&fs, path).map(|mut m| {
+                    ModelSource::Display(path, mesh_keys, textures) => read_model(&fs, path).map(|mut m| {
+                        for (slot, texture) in textures {
+                            crate::costume::substitute_texture(&mut m, *slot, texture);
+                        }
                         crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
                         m
                     }),

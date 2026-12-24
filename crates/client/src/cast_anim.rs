@@ -481,6 +481,25 @@ impl CastAnimations {
         key
     }
 
+    /// Start the model of `VisualEffect` `id` at a place in the world. Its key, as [`start_effect_on`](Self::start_effect_on)
+    /// says. **PROVISIONAL**: its sounds, which have no unit to come from, are left out.
+    pub fn start_effect_at(&mut self, at: Vec3, id: u32) -> u32 {
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        if let Some(play) = self.tables.as_ref().and_then(|t| t.visuals.effect_at(id)) {
+            let place = WorldPlace { anchored: false, frame: Mat4::from_translation(at), platform: 0 };
+            self.effects.push(EffectCommand::Place { cast: key, play, place, event: None, seed: key as u16 });
+        }
+        key
+    }
+
+    /// End what was started by itself under `key`.
+    pub fn end_effect(&mut self, key: u32) {
+        self.commands.push(ActionCommand::End { cast: key });
+        self.sounds.push(CastSound::Stop { cast: key });
+        self.effects.push(EffectCommand::End { cast: key });
+    }
+
     fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage) {
         let Some(t) = &self.tables else { return };
         let controlled = Some(unit) == stage.player();
