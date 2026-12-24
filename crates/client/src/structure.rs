@@ -26,8 +26,6 @@ use crate::backdrop;
 const BUILDING_KEY_PREFIX: &str = "building:";
 /// The detail that names the look of a sector, or of all of them with key 0 (`structure-dgn.md` §4.2).
 const DETAIL_LOOK: u32 = 2;
-/// A record's flag for what starts hidden.
-const HIDDEN: u32 = 0x20;
 /// A submesh's flags (`m3::Submesh::flags`): not in the colour pass, not in the shadow map.
 const NOT_COLOURED: u8 = 0x02;
 const NOT_SHADOWING: u8 = 0x08;
@@ -50,9 +48,9 @@ pub struct BuildingRef {
 }
 
 impl BuildingRef {
-    /// The building `prop` places; `None` for any other prop, and for one that starts hidden.
+    /// The building `prop` places; `None` for any other prop.
     pub fn of(prop: &area::Prop) -> Option<BuildingRef> {
-        if prop.path.is_empty() || !matches!(prop.model_type, ModelType::I3 | ModelType::Dgn) || prop.flags & HIDDEN != 0 {
+        if prop.path.is_empty() || !matches!(prop.model_type, ModelType::I3 | ModelType::Dgn) {
             return None;
         }
         let looks = prop.details.iter().filter(|d| d.kind == DETAIL_LOOK).map(|d| (d.key, d.value)).collect();
@@ -84,6 +82,9 @@ pub struct Part {
     pub casts: bool,
     /// It is a sector of the structure, not a prop.
     pub sector: bool,
+    /// A prop's flags, for the keyed parts of its model ([`crate::world::show_prop_parts`]). **PROVISIONAL**: a
+    /// structure's own props have none here; how the client sets theirs was not read.
+    pub flags: u32,
 }
 
 /// The parts of a building, shared by its placements.
@@ -132,17 +133,17 @@ pub fn load(
             let wanted = building.look(&sector.name);
             let look = structure.looks.iter().position(|l| Some(name_hash(&l.name)) == wanted).unwrap_or(0);
             let key: Arc<str> = format!("{}#{look}", crate::world::texture_key(&path)).into();
-            parts.push(Part { model: key.clone(), place: Mat4::IDENTITY, tint: Vec3::ONE, casts: true, sector: true });
+            parts.push(Part { model: key.clone(), place: Mat4::IDENTITY, tint: Vec3::ONE, casts: true, sector: true, flags: 0 });
             sectors.push(SectorRef { key, path, structure: structure.clone(), look });
         }
         // The structure's own come before the dressing's, whichever that is (`FUN_1402cd310`).
         for prop in &structure.props {
             let p = &prop.placement;
             let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
-            parts.push(Part { model: prop.path.as_str().into(), place, tint: Vec3::ONE, casts: true, sector: false });
+            parts.push(Part { model: prop.path.as_str().into(), place, tint: Vec3::ONE, casts: true, sector: false, flags: 0 });
         }
     }
-    for prop in dressing.iter().flat_map(|d| &d.props).filter(|p| !p.is_hidden()) {
+    for prop in dressing.iter().flat_map(|d| &d.props) {
         let [r, g, b, _] = prop.colour;
         parts.push(Part {
             model: prop.path.as_str().into(),
@@ -150,6 +151,7 @@ pub fn load(
             tint: Vec3::new(r, g, b),
             casts: prop.casts_shadow(),
             sector: false,
+            flags: prop.flags,
         });
     }
     parts.retain(|p| !p.model.is_empty());
@@ -321,9 +323,10 @@ mod tests {
     }
 
     #[test]
-    fn hidden_and_other_records_place_no_building() {
+    fn other_records_place_no_building() {
         assert!(BuildingRef::of(&record(ModelType::M3, 0, vec![])).is_none());
-        assert!(BuildingRef::of(&record(ModelType::I3, HIDDEN, vec![])).is_none());
+        // Flag 0x20 does not hide: the real client draws the map's props that have it.
+        assert!(BuildingRef::of(&record(ModelType::I3, 0x20, vec![])).is_some());
         assert!(BuildingRef::of(&record(ModelType::I3, 0, vec![])).is_some());
     }
 

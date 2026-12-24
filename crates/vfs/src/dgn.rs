@@ -125,7 +125,9 @@ pub struct SectorSky {
 pub struct DressedProp {
     /// Its id in the dressing. With the placement's it names the prop to the server (`spec/rules/doors-and-barriers.md`).
     pub id: u32,
-    /// As a map prop's: 0x20 hidden, 0x40 without collision, 0x80 casts no shadow.
+    /// As a map prop's: 0x40 without collision, 0x80 casts no shadow, 0x800 shows every keyed part of the model that is
+    /// on by default (`spec/rules/structure-dgn.md` §2.1).
+    /// 0x20 does not hide it.
     pub flags: u32,
     /// The `.m3`, as stored.
     pub path: String,
@@ -142,8 +144,10 @@ pub struct DressedProp {
 }
 
 impl DressedProp {
-    /// Whether it starts out hidden (`FUN_140376790`).
-    pub fn is_hidden(&self) -> bool {
+    /// Flag 0x20 (`FUN_140376790`): it answers no at the prop's vtable `+0x110`, which keeps its drawn triangles out of
+    /// one of the client's triangle queries. It is still drawn: the real client draws the map's props that have it.
+    /// **PROVISIONAL**: what the query is for.
+    pub fn is_unqueried(&self) -> bool {
         self.flags & 0x20 != 0
     }
 
@@ -331,9 +335,9 @@ mod tests {
         assert_eq!((d.id, d.props.len()), (7, 2));
         let (a, b) = (&d.props[0], &d.props[1]);
         assert_eq!((a.id, a.path.as_str(), a.flags), (100, "Art\\A.m3", 0));
-        assert!(!a.is_hidden() && !a.is_passable() && a.sectors.is_empty() && a.details.is_empty());
+        assert!(!a.is_unqueried() && !a.is_passable() && a.sectors.is_empty() && a.details.is_empty());
         assert_eq!((b.id, b.path.as_str()), (101, "Art\\B.m3"));
-        assert!(b.is_hidden() && b.is_passable());
+        assert!(b.is_unqueried() && b.is_passable());
         assert_eq!((b.colour, b.scale), ([0.5, 0.25, 1.0, 1.0], 2.0));
         assert_eq!((b.position, b.rotation), ([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0]));
         assert_eq!(b.sectors, [1, 4]);

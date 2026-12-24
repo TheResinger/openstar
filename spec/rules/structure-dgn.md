@@ -112,11 +112,11 @@ Offsets in it count from the end of the props' table.
 
 | Bit | Props `[data]` | Meaning |
 |---|---|---|
-| `0x20` | 7,886 | starts hidden |
+| `0x20` | 7,886 | answers no at the prop's vtable `+0x110` (`FUN_14037a110`), which keeps its drawn triangles out of one of the triangle queries (`FUN_140379200`, query bit `0x10`). It does not hide the prop: the real client draws the map's plants that have it (checked in Illium, 2026-12-24). **PROVISIONAL**: what the query is for |
 | `0x40` | 16,866 | starts without collision |
 | `0x80` | 328 | casts no shadow (`area.rs`, `FUN_1403640d0`) |
 | `0x100`, `0x200`, `0x400` | 480, 602, 24,283 | copied to the prop's own flags at the same bits; what reads them there was not traced |
-| `0x800` | 2,441 | chooses which of two methods of the model is called (`+0x2E0` if set, else `+0x2E8`); not traced |
+| `0x800` | 2,441 | the model's keyed parts: set, every key that is on by default in the model's table is turned on (`+0x2E0`, `FUN_1402f9aa0`); clear, every key is turned off and then those of 61 to 64 that are on by default are turned on (`+0x2E8`, `FUN_1402f9b90`, table at `0x140af1418`). A submesh with a key is drawn only while its key is on (`FUN_1402fd330`). In `Map\Western` the weapons placed as props always have the flag and the collision volumes (`Art\FX\Collision`, key 75) never do, so those are not seen `[data]`; the real client shows none in Luminous Gardens |
 | `0x2` | none | copied to the prop's own flags; not traced |
 
 **Rotations** of 3,057 props of 386,573 have a length more than about half a percent off 1 (from 0.7 to 1.7) `[data]`. The client builds

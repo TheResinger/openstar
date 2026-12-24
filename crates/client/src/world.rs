@@ -742,8 +742,9 @@ struct ModelJob {
 }
 
 enum ModelSource {
-    /// A prop's `.m3`, keyed by its path.
-    Prop,
+    /// A prop's `.m3`, keyed by its path, and whether its placement turns on every keyed part that is on by default
+    /// ([`show_prop_parts`]).
+    Prop(bool),
     /// A creature display's model (keyed by [`crate::entities::model_key`]): its path, and the display's mesh keys,
     /// which gate its submeshes.
     Display(String, Vec<u16>),
@@ -988,7 +989,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let layers = tile_layers(&fs, &shared, &area);
                 let water = load_water(&fs, &shared, &area);
                 // Queue the models and buildings this tile places that no tile has yet.
-                shared.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path)));
+                shared.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
                 let fresh: Vec<BuildingRef> = {
                     let mut seen = shared.seen_models.lock().unwrap();
                     area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
@@ -1007,7 +1008,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let (parts, sectors) = structure::load(&fs, &building, |path| shared.structure(&fs, path));
                 // Before the building itself, so that the models are waited for as soon as it is in.
                 let sectors = sectors.into_iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s) });
-                let props = parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model));
+                let props = parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags));
                 shared.queue_models(sectors.chain(props));
                 log::debug!("world: read {}: {} parts", building.key(), parts.parts.len());
                 Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts) })
@@ -1015,7 +1016,10 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
                 let model = match &source {
-                    ModelSource::Prop => read_model(&fs, &key),
+                    ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
+                        show_prop_parts(&mut m, *all);
+                        m
+                    }),
                     ModelSource::Display(path, mesh_keys) => read_model(&fs, path).map(|mut m| {
                         crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
                         m
@@ -1042,9 +1046,38 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
     }
 }
 
-/// The job that reads the prop model at `path`.
-fn prop_job(path: &str) -> ModelJob {
-    ModelJob { key: path.to_string(), source: ModelSource::Prop }
+/// A placement's flag (`+0x44` of a map's record, a dressing prop's flags) that turns on every keyed part of the model
+/// that is on by default.
+pub const ALL_DEFAULT_PARTS: u32 = 0x800;
+/// The keys a prop's parts may show by without that flag: `FX0` to `FX3` of `ModelMesh.tbl` (the table at `0x140af1418`).
+const PROP_KEYS: std::ops::RangeInclusive<u16> = 61..=64;
+
+/// The job that reads the prop model at `path`, for a placement with `flags`.
+///
+/// **PROVISIONAL**: a model is read once for all its placements, with the flag of the first that asks. In the maps
+/// looked at a model that the flag changes is placed either always with it (weapons on racks) or never (the collision
+/// volumes): none of `Map\Western`'s is placed both ways.
+fn prop_job(path: &str, flags: u32) -> ModelJob {
+    ModelJob { key: path.to_string(), source: ModelSource::Prop(flags & ALL_DEFAULT_PARTS != 0) }
+}
+
+/// Drop the keyed submeshes a placed prop does not show. As it places one the client either turns on every key whose
+/// entry in the model's table is on by default (the model's vtable `+0x2E0`, `FUN_1402f9aa0`), when the placement has
+/// flag `0x800`, or turns every key off and then on again those of 61 to 64 that are on by default (`+0x2E8`,
+/// `FUN_1402f9b90`): `FUN_140376f30` for a map's prop, `FUN_140376790` for a dressing's. A submesh with a key is drawn
+/// only while that key is on (`FUN_1402fd330`). So the collision volumes (`Art\FX\Collision`, key 75, placed without
+/// the flag) are not seen, and a weapon on a rack (keys 166 and 170, placed with it) is whole. Checked against the
+/// real client in Illium: no green boxes in Luminous Gardens.
+pub fn show_prop_parts(model: &mut Model, all_defaults: bool) {
+    let lut = std::mem::take(&mut model.geoset_lut);
+    model.submeshes.retain(|s| prop_part_shown(lut.get(s.geoset_id as usize).copied(), all_defaults));
+    model.geoset_lut = lut;
+}
+
+/// Whether a prop shows a submesh whose geoset has `entry` in the model's table (key in the low word, bit 16 on by
+/// default); `None` for a submesh with no geoset, which is always drawn.
+fn prop_part_shown(entry: Option<u32>, all_defaults: bool) -> bool {
+    entry.is_none_or(|e| e & 0x1_0000 != 0 && (all_defaults || PROP_KEYS.contains(&(e as u16))))
 }
 
 impl Shared {
@@ -1120,6 +1153,14 @@ fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prop_shows_its_keyed_parts_by_its_placement() {
+        // Key 75 on by default (a collision volume's box), 61 on by default, 62 off, 166 on by default, no geoset.
+        let parts = [Some(0x1_004b), Some(0x1_003d), Some(0x3e), Some(0x1_00a6), None];
+        assert_eq!(parts.map(|e| prop_part_shown(e, false)), [false, true, false, false, true]);
+        assert_eq!(parts.map(|e| prop_part_shown(e, true)), [true, true, false, true, true]);
+    }
 
     #[test]
     fn a_maps_files_are_named_for_its_folder() {

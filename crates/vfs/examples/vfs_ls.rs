@@ -72,8 +72,8 @@ fn main() -> ExitCode {
                 let [x, y, z] = p.position;
                 let [qx, qy, qz, qw] = p.rotation;
                 println!(
-                    "{:8x} {:?} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
-                    p.unique_id, p.model_type, p.scale, p.path
+                    "{:8x} {:?} f={:#x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) {}",
+                    p.unique_id, p.model_type, p.flags, p.scale, p.path
                 );
             }
             println!("{} props", props.len());
@@ -778,8 +778,8 @@ fn dgn(fs: &FileSystem, qualified: &str) -> ExitCode {
                 continue;
             }
         };
-        let hidden = dressing.props.iter().filter(|p| p.is_hidden()).count();
-        println!("    {} props, {hidden} hidden", dressing.props.len());
+        let flagged = dressing.props.iter().filter(|p| p.is_unqueried()).count();
+        println!("    {} props, {flagged} with flag 0x20", dressing.props.len());
         for s in &dressing.sector_skies {
             println!("    sector {:08x} sky {}", s.sector, s.sky);
         }
