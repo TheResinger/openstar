@@ -537,22 +537,49 @@ fn read_details(block: &[u8], at: usize) -> Result<Vec<Detail>> {
 }
 
 /// Put the members of groups into the world's frame: `position = group.position + group.rotation * (group.scale *
-/// position)`, the rotations multiplied and the scales too. In the maps a group is in the same block as its members
-/// (every one of `Map\Western`'s tile 3e39's 284 members of 31 groups), and no group is itself a member.
+/// position)`, the rotations multiplied and the scales too, up the whole chain of groups, as the client walks it
+/// (`FUN_1402e3710`). In the maps a group is in the same block as its members, and a group may itself be a member:
+/// 19,304 records of the shipped maps sit in a group inside a group, and fall within their own bounds only with the
+/// whole chain.
 ///
-/// **PROVISIONAL**: the client's function was not read. The members' stored places are a few units from zero, and
-/// put through their group they land where the map has them (hedges either side of a gate, benches round a square);
-/// the order of scale and rotation, and a group inside a group, are untested, as every group seen has scale 1.
+/// **PROVISIONAL**: the order of scale and rotation is taken from the data, where every group seen has scale 1.
 fn place_members(props: &mut [Prop]) {
-    let groups: std::collections::HashMap<u32, (f32, [f32; 4], [f32; 3])> =
-        props.iter().filter(|p| p.model_type == ModelType::None).map(|p| (p.unique_id, (p.scale, p.rotation, p.position))).collect();
-    for p in props.iter_mut().filter(|p| p.parent != 0) {
-        let Some(&(scale, rotation, position)) = groups.get(&p.parent) else { continue };
-        let local = p.position.map(|c| c * scale);
-        let turned = rotate(rotation, local);
-        p.position = [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]];
-        p.rotation = multiply(rotation, p.rotation);
-        p.scale *= scale;
+    let index: std::collections::HashMap<u32, usize> = props.iter().enumerate().map(|(i, p)| (p.unique_id, i)).collect();
+    // Each record's frame in the world, groups first resolved through their own groups.
+    let mut placed: Vec<Option<(f32, [f32; 4], [f32; 3])>> = vec![None; props.len()];
+    for i in 0..props.len() {
+        // The chain from this record up to one already placed or with no group; a loop or a missing group ends it.
+        let mut chain = vec![i];
+        while let Some(&at) = chain.last() {
+            let parent = match index.get(&props[at].parent) {
+                Some(&g) if props[at].parent != 0 && props[g].model_type == ModelType::None => g,
+                _ => break,
+            };
+            if placed[parent].is_some() || chain.contains(&parent) || chain.len() > 32 {
+                break;
+            }
+            chain.push(parent);
+        }
+        for &at in chain.iter().rev() {
+            if placed[at].is_some() {
+                continue;
+            }
+            let own = (props[at].scale, props[at].rotation, props[at].position);
+            let group = index.get(&props[at].parent).filter(|_| props[at].parent != 0).and_then(|&g| placed[g]);
+            placed[at] = Some(match group {
+                Some((scale, rotation, position)) => {
+                    let turned = rotate(rotation, own.2.map(|c| c * scale));
+                    let at_world = [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]];
+                    (own.0 * scale, multiply(rotation, own.1), at_world)
+                }
+                None => own,
+            });
+        }
+    }
+    for (p, world) in props.iter_mut().zip(placed) {
+        if let Some((scale, rotation, position)) = world {
+            (p.scale, p.rotation, p.position) = (scale, rotation, position);
+        }
     }
 }
 
@@ -1051,6 +1078,24 @@ mod tests {
         let angle = 2.0 * hedge.rotation[1].atan2(hedge.rotation[3]).to_degrees();
         assert!((angle + 95.6).abs() < 0.5, "{angle}");
         assert_eq!(group.position, [-3344.436, -892.826, -783.129]);
+    }
+
+    #[test]
+    fn a_group_inside_a_group_goes_through_both() {
+        let rec = |id, model_type, path, position| Rec { id, model_type, path, scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], position };
+        // The member comes first in the block, its group next and the outer group last.
+        let mut props = prop_block(&[
+            rec(3, 0, r"Art\Prop\Bench.m3", [1.0, 0.0, 0.0]),
+            rec(2, 4, "", [0.0, 5.0, 0.0]),
+            rec(1, 4, "", [100.0, 0.0, 200.0]),
+        ]);
+        for (record, parent) in [(0usize, 2u32), (1, 1)] {
+            let at = 4 + record * PROP_RECORD_SIZE + 4;
+            props[at..at + 4].copy_from_slice(&parent.to_le_bytes());
+        }
+        let area = Area::parse(&area_file(&[(TAG_PROP, props)])).expect("parses");
+        assert_eq!(area.props[1].position, [100.0, 5.0, 200.0]);
+        assert_eq!(area.props[0].position, [101.0, 5.0, 200.0]);
     }
 
     #[test]

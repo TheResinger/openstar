@@ -300,8 +300,9 @@ What is ours, not the client's (**PROVISIONAL**):
   those are missing from the world.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
-  puts them into the world's as it reads a tile (`area::place_members`). **PROVISIONAL**: worked out from the data,
-  not from the client's code.
+  puts them into the world's as it reads a tile (`area::place_members`), up the whole chain where a group is in a
+  group, as the client walks it (`FUN_1402e3710`). **PROVISIONAL**: the order of scale and rotation, as every group
+  seen has scale 1.
 - The in-game addons start once the server says `ServerPlayerEnteredWorld`
   (offline: with the world) and draw over the world once the loading screen
   goes (`lua_host.rs`, `ingame_ui.rs`). Input goes to the UI first; the
