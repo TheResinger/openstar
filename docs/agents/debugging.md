@@ -44,7 +44,8 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_FRAME_SLOW_MS=<ms>` with it also logs each frame longer than that, with the phases that took 1 ms or
   more of it (`slow frame <n>: ...`), to see what a hitch was made of.
   `OPENSTAR_POSE_THREADS=<n>` poses the units in view and the props' models on that many threads (1 for none); by
-  itself the scene uses up to six (`workers.rs`). The profile logs how many units it posed, and on how many threads.
+  itself the scene uses up to six (`workers.rs`). The profile logs how many units it posed, and on how many threads,
+  and what the scene drew: its items, draws and triangles.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
   heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.

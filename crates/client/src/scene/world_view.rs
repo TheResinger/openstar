@@ -2071,6 +2071,7 @@ impl Scene {
                 layered: false,
             })
             .collect();
+        let cells = terrain.cells.iter().map(|cell| super::shadow_pass::cell_sphere(terrain, cell)).collect();
         Ok(Mesh {
             vertex_buffer,
             index_buffer,
@@ -2093,6 +2094,7 @@ impl Scene {
             dome: false,
             terrain: true,
             far_land: false,
+            cells,
         })
     }
 }
