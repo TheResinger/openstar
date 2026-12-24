@@ -72,6 +72,8 @@ pub struct CharacterSummary {
     pub is_locked: bool,
     /// `bRequiresRename`.
     pub requires_rename: bool,
+    /// The entry's 32 bits at `+0x6c` (client record `+0x2cc`): a bit for each of the slots 1 to 6 and 20 that shows its gear.
+    pub gear_mask: u32,
     /// Customization `(label, value)` pairs.
     pub customization: Vec<(u32, u32)>,
     /// How the face's bones differ from its model's (`spec/rules/character-customization.md` §4.4).
@@ -102,6 +104,7 @@ impl From<&CharacterEntry> for CharacterSummary {
             path: e.unknown_60,
             is_locked: e.unknown_64,
             requires_rename: e.unknown_68,
+            gear_mask: e.unknown_6c,
             customization: e.custom_labels.iter().copied().zip(e.custom_values.iter().copied()).collect(),
             bones: e.bones.iter().map(|&b| f32::from_bits(b)).collect(),
             last_logged_out_days: f32::from_bits(e.unknown_98),

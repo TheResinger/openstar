@@ -43,10 +43,10 @@ use openstar_lua::openstar_ui::{
     DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::combat_floater::Floaters;
-use openstar_lua::stage::{Stage, StageHost};
+use openstar_lua::stage::{actor_arg, Stage, StageHost};
 use openstar_lua::floater::{FloaterLayer, FloaterStage};
 use openstar_lua::{
-    AddonStatus, CVar, ConsoleVariables, FrameSample, GameInfo, KeyMods, LoginForm, LoginRequest, LuaRuntime, Placing,
+    ActorLooks, AddonStatus, CVar, ConsoleVariables, FrameSample, GameInfo, KeyMods, LoginForm, LoginRequest, LuaRuntime, Placing,
     PreGameLib, PreGameRequest, RealmSelect, RealmSelectRequest, RealmSelectScreenLib, SoundLib, SoundRequest, Units,
     WorldView,
 };
@@ -701,6 +701,9 @@ impl LuaHost {
         self.creation_data();
         characters.enter();
         let (state, stage) = (Rc::clone(characters), Rc::clone(&self.stage));
+        if let Some(models) = &self.models {
+            models.set_account(characters.units());
+        }
         let addons = pregame_addons(CHARACTER_ADDONS);
         let sound = SoundLib::default();
         let library = sound.clone();
@@ -713,7 +716,13 @@ impl LuaHost {
                 // The rows `Sound`'s constants are named after.
                 rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
                 rt.attach_currencies(Rc::new(crate::units::currencies(host.fs.as_deref())));
-                crate::charscreen::install(rt, state, stage, library)
+                if let Some(models) = &host.models {
+                    let (stage, models) = (Rc::clone(&stage), Rc::clone(models));
+                    rt.lua().set_app_data(ActorLooks(Rc::new(move |_, actor| {
+                        Some(models.creation_look(&stage.figure(actor_arg(actor)?)?))
+                    })));
+                }
+                crate::charscreen::install(rt, state, stage, host.models.clone(), library)
             },
             &mut log_line,
         );

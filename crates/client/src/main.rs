@@ -170,6 +170,7 @@ fn sample_characters() -> Vec<Character> {
         path: 0,
         is_locked: locked,
         requires_rename: rename,
+        gear_mask: 0x7f,
         customization: Vec::new(),
         bones: Vec::new(),
         last_logged_out_days: 0.0,
@@ -653,7 +654,7 @@ impl App {
         }
         costumes.poll();
         let roster: Vec<costume::Appearance> = match lua.screen() {
-            Screen::Character => characters.iter().map(costume::Appearance::of).collect(),
+            Screen::Character => characters.iter().map(|c| stage::appearance(&models.character(c))).collect(),
             _ => Vec::new(),
         };
         let worn: Vec<costume::Appearance> =
@@ -875,10 +876,10 @@ impl App {
             let size = (size.width as f32, size.height as f32);
             Self::show_stage(gfx, costumes, &self.lua, &self.login.characters, self.game.as_ref(), size);
         }
-        if let (Some(previews), Some(session), Some(scene)) = (&mut self.previews, &self.world, gfx.scene_mut()) {
+        if let (Some(previews), Some(scene)) = (&mut self.previews, gfx.scene_mut()) {
             let _t = frame_profile::span("costume windows");
             let draws = self.lua.with_draw_data(|list, _| list.previews.clone());
-            for (id, generation) in previews.sync(&draws, session.entities(), scene) {
+            for (id, generation) in previews.sync(&draws, self.world.as_ref().map(|w| w.entities()), scene) {
                 self.lua.model_loaded(id, generation);
             }
         }

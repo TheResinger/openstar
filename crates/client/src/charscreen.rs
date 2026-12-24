@@ -9,8 +9,9 @@
 //! Built here: `SelectCharacter`, `CreateCharacter`, `DeleteCharacter`, `RenameCharacter`, the creation data
 //! (`GetCharacterCreation`, `...ById`, `...IdsByValues`, `IsCharacterCreationStartAllowed`, `GetRaceName`,
 //! `GetClassName`, `GetPlayerPaths`), the name checks and what the server said of the account and the realm.
-//! `ApplyCharacterToActor` dresses an actor of the 3D stage ([`openstar_lua::stage`]) as a roster character.
-//! Not built: `GetRealmTransferDestinations`, `RealmTransfer` and `InitiatePTRCharacterCopy` only log; `ApplyCharacterToCostumeWindow` does nothing.
+//! `ApplyCharacterToActor` dresses an actor of the 3D stage ([`openstar_lua::stage`]) as a roster character, and
+//! `ApplyCharacterToCostumeWindow` a costume window.
+//! Not built: `GetRealmTransferDestinations`, `RealmTransfer` and `InitiatePTRCharacterCopy` only log.
 //!
 //! `AccountItemLib` and `Money` are the in-game ones over the session's account state, as in the client.
 //! `StorefrontLib` and `AlienFxLib` are stand-ins that report no store and no AlienFX lighting, so the addons take
@@ -26,7 +27,8 @@ use openstar_lua::mlua::{self, Function, IntoLuaMulti, Lua, LuaString, MultiValu
 use openstar_lua::openstar_rules::character_creation::{
     self as rules, check, free_level_50s, is_allowed, is_offered, matching, result, Account, ListRules, NameFragment,
 };
-use openstar_lua::stage::{self, Dress, Stage};
+use openstar_lua::costume_window::dress_window;
+use openstar_lua::stage::{self, Stage};
 use openstar_lua::user_text::{is_valid_text, CHARACTER_NAME, CHARACTER_NAME_PART};
 use openstar_lua::{
     fire_event, stub_object, AccountItemLib, ActorLook, ActorLooks, ApiModule, LuaRuntime, Money, MoneyLib, SoundLib,
@@ -38,8 +40,8 @@ use openstar_tables::creation::{default_looks, CreationRow, CreationTable};
 use openstar_tables::format::Tbl;
 use openstar_vfs::FileSystem;
 
-use crate::costume::Appearance;
 use crate::lua_host::PreGameAction;
+use crate::stage::StageModels;
 use crate::units::{columns, table};
 
 /// `LocalizedText` ids of the names the natives give: the paths in `CodeEnumPlayerPathType` order (`FUN_140026250`)
@@ -300,6 +302,11 @@ impl CharScreen {
 
     pub fn roster(&self) -> Vec<Character> {
         self.st.borrow().roster.clone()
+    }
+
+    /// The character of the addons' `nIndex`.
+    fn listed(&self, index: usize) -> Option<Character> {
+        self.st.borrow().roster.get(index.checked_sub(1)?).cloned()
     }
 
     /// A character by id: of the roster, or the one just created.
@@ -655,8 +662,8 @@ impl CharScreen {
         Ok(())
     }
 
-    /// What `CreateCharacter` takes from the actor it is given: nothing without one, as in the client; the default
-    /// looks when the actor is not one the 3D stage made (it is a stub until that stage exists).
+    /// What `CreateCharacter` takes from the actor it is given: nothing without one, as in the client. **PROVISIONAL**:
+    /// the default looks when the actor is not one that can be read.
     fn actor_look(&self, lua: &Lua, actor: &Value, row: &CreationRow) -> ActorLook {
         if actor.is_nil() {
             return ActorLook::default();
@@ -692,6 +699,7 @@ fn created_character(id: u64, row: &CreationRow, name: String, path: u8) -> Char
         path,
         is_locked: false,
         requires_rename: false,
+        gear_mask: 0x7f,
         customization: Vec::new(),
         bones: Vec::new(),
         last_logged_out_days: 0.0,
@@ -706,6 +714,8 @@ fn int(v: Option<f64>) -> Option<u32> {
 struct CharacterScreenLib {
     screen: Rc<CharScreen>,
     stage: Rc<Stage>,
+    /// What dresses a character of the list; `None` without game data.
+    models: Option<Rc<StageModels>>,
 }
 
 impl CharacterScreenLib {
@@ -913,22 +923,22 @@ impl ApiModule for CharacterScreenLib {
         })?;
         t.set("GetGameMode", lua.create_function(|_, ()| Ok(0))?)?;
 
-        // FUN_140027380(nIndex, actor): the character's visual in each of the actor's 72 slots, with its colours, and
-        // the body's bone values. **PROVISIONAL**: the costume it wears over its gear (the record's `+0x2cc`) is not
-        // told apart; the list's gear visuals are shown as they come.
-        let stage = Rc::clone(&self.stage);
+        // FUN_140027380(nIndex, actor), FUN_1400275b0(nIndex, wndCostume).
+        let (stage, models) = (Rc::clone(&self.stage), self.models.clone());
         self.add(lua, &t, "ApplyCharacterToActor", move |_, s, (index, actor): (usize, Value)| {
-            let st = s.st.borrow();
-            let Some(ch) = index.checked_sub(1).and_then(|i| st.roster.get(i)) else { return Ok(()) };
-            if let Some(actor) = stage::actor_arg(&actor) {
-                let visuals = Appearance::of(ch).visuals.into_iter().map(|v| {
-                    (u32::from(v.slot), Dress { display: v.display, color_set: v.color_set, dye: v.dye })
-                });
-                stage.apply_character(actor, visuals, ch.bones.clone());
+            let figure = models.as_ref().and_then(|m| Some(m.character(&s.listed(index)?)));
+            if let (Some(actor), Some(figure)) = (stage::actor_arg(&actor), figure) {
+                stage.apply_character(actor, &figure);
             }
             Ok(())
         })?;
-        t.set("ApplyCharacterToCostumeWindow", lua.create_function(|_, _: Variadic<Value>| Ok(()))?)?;
+        let models = self.models.clone();
+        self.add(lua, &t, "ApplyCharacterToCostumeWindow", move |lua, s, (index, window): (usize, Value)| {
+            match models.as_ref().and_then(|m| Some(m.character(&s.listed(index)?))) {
+                Some(figure) => dress_window(lua, &window, &figure),
+                None => Ok(()),
+            }
+        })?;
         let game_mode = lua.create_table()?;
         game_mode.set("West", 0)?;
         game_mode.set("China", 1)?;
@@ -993,13 +1003,15 @@ return L
 
 /// Register the screen's libraries on a fresh runtime (before its addons
 /// run) and the native listener that reports the selected character.
-pub fn install(rt: &mut LuaRuntime, screen: Rc<CharScreen>, stage: Rc<Stage>, sound: SoundLib) -> mlua::Result<()> {
+pub fn install(
+    rt: &mut LuaRuntime, screen: Rc<CharScreen>, stage: Rc<Stage>, models: Option<Rc<StageModels>>, sound: SoundLib,
+) -> mlua::Result<()> {
     let lua = rt.lua().clone();
     lua.load(format!("{ENUM_HELPER}\n_G.__openstar_enum = enum\n_G.__openstar_stub = stub"))
         .exec()?;
     rt.attach_units(screen.units());
     for (name, registered) in [
-        ("CharacterScreenLib", rt.register(CharacterScreenLib { screen: Rc::clone(&screen), stage })),
+        ("CharacterScreenLib", rt.register(CharacterScreenLib { screen: Rc::clone(&screen), stage, models })),
         ("AccountItemLib", rt.register(AccountItemLib::default())),
         ("Money", rt.register(MoneyLib)),
         ("Sound", rt.register(sound)),
@@ -1091,7 +1103,7 @@ mod tests {
     fn runtime(s: &Rc<CharScreen>) -> LuaRuntime {
         let mut rt = LuaRuntime::new().unwrap();
         rt.register(openstar_lua::PreGameLib::default()).unwrap();
-        install(&mut rt, Rc::clone(s), Rc::default(), SoundLib::default()).unwrap();
+        install(&mut rt, Rc::clone(s), Rc::default(), None, SoundLib::default()).unwrap();
         rt.exec(
             "Test",
             "test",

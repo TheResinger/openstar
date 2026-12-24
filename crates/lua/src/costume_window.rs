@@ -6,14 +6,16 @@
 //! read: **PROVISIONAL**, what they do comes from their names and from how the stock addons call them.
 //!
 //! Not built (logged no-ops): `SetOverlay`, `SetFrame`, `SetSpeed`, `SetToolEquipped`,
-//! `SetCostumeToActor`, `SetCostumeToGuildStandard`, `SetItemsByCreationId`, `SetVisualFromItem`, `IsDirty` and the
-//! character customization's natives.
+//! `SetCostumeToGuildStandard`, `SetVisualFromItem`, `IsDirty` and the character customization's natives.
+
+use std::rc::Rc;
 
 use mlua::{Lua, UserDataMethods, Value, Variadic};
-use openstar_ui::{CostumeData, CostumeItem, CostumeSource, Spin, WindowId};
+use openstar_ui::{CostumeData, CostumeFace, CostumeItem, CostumeSource, Spin, WindowId};
 
 use crate::costume::to_integer;
 use crate::item::{instance_of, with_def};
+use crate::stage::{actor_arg, Dress, Figure, Stage};
 use crate::unit::{units, LuaUnit};
 use crate::window::{read, string_arg, ui, wnd_arg, Wnd};
 
@@ -54,6 +56,29 @@ fn worn(lua: &Lua, v: &Value) -> Option<(u16, CostumeItem)> {
     (slot != 0 && display != 0).then_some((slot, CostumeItem { display, color_set, dye }))
 }
 
+/// Show `figure` in the window.
+fn dress_as(c: &mut CostumeData, figure: &Figure) {
+    let item = |d: &Dress| CostumeItem { display: d.display, color_set: d.color_set, dye: d.dye };
+    let face = match &figure.character_bones {
+        Some(bones) => CostumeFace::Bones(bones.iter().map(|b| b.to_bits()).collect()),
+        None => {
+            let moved = figure.custom.sliders().iter().filter(|s| s.1 != 0.0);
+            CostumeFace::Sliders(moved.map(|&(id, value)| (id, value.to_bits())).collect())
+        }
+    };
+    let items = figure.dress.iter().map(|(&slot, d)| (slot as u16, item(d)));
+    c.dress(figure.custom.race() as u8, figure.custom.sex() as u8, items, face);
+}
+
+/// Show `figure` in the costume window a script's value names (`CharacterScreenLib.ApplyCharacterToCostumeWindow`,
+/// `FUN_1404f87c0`).
+pub fn dress_window(lua: &Lua, window: &Value, figure: &Figure) -> mlua::Result<()> {
+    match wnd_arg(window) {
+        Some(id) => with(lua, id, |c| dress_as(c, figure)),
+        None => Ok(()),
+    }
+}
+
 /// The most items `SetItemDye` takes in a table.
 const DYE_ITEMS: usize = 6;
 
@@ -80,6 +105,22 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetCostumeToRaceGender", |lua, this, args: Args| {
         let (race, sex) = (int(lua, &args, 0) as u8, int(lua, &args, 1) as u8);
         with(lua, this.0, |c| c.show(CostumeSource::Figure { race, sex }))
+    });
+    // 0x1404f9500 (`FUN_1404f73e0`): an actor of the PreGame stage as it is now; nothing for one that is no figure.
+    m.add_method("SetCostumeToActor", |lua, this, actor: Value| {
+        let Some(stage) = lua.app_data_ref::<Rc<Stage>>().map(|s| Rc::clone(&s)) else { return Ok(()) };
+        let Some(figure) = actor_arg(&actor).and_then(|a| stage.figure(a)) else { return Ok(()) };
+        with(lua, this.0, |c| dress_as(c, &figure))
+    });
+    // 0x1404f9ee0: the items of a `CharacterCreation.tbl` row, over what the model has on.
+    m.add_method("SetItemsByCreationId", |lua, this, args: Args| {
+        let Some(stage) = lua.app_data_ref::<Rc<Stage>>().map(|s| Rc::clone(&s)) else { return Ok(()) };
+        let gear = stage.creation_gear(int(lua, &args, 0) as u32);
+        with(lua, this.0, |c| {
+            for (slot, display) in gear.unwrap_or_default() {
+                c.set_item(slot as u16, Some(CostumeItem { display, ..CostumeItem::default() }));
+            }
+        })
     });
     // 0x1404f9970: true when the other window has a model to copy.
     m.add_method("SetCostumeFromCostumeWindow", |lua, this, args: Args| {

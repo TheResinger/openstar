@@ -9,14 +9,16 @@
 //!
 //! `Apollo.ActorFixedWindow` hangs a window from an actor's attachment point ([`LuaRuntime::place_actor_windows`]).
 //!
-//! **Not here**: what an actor's looks and bones do to its figure. `SetLook` and `SetBone` keep the value for
-//! [`Figure`], and the getters tell only what was set; `GetLookIndexes` and the slider codes answer nothing.
+//! A figure's looks, sliders and slider codes are [`openstar_rules::customization`]'s
+//! (`spec/rules/character-customization.md`): the natives here give them to the scripts, and put the looks' displays
+//! among what the figure wears.
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use mlua::{Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
+use openstar_rules::customization::{self, Availability, CodeError, CodeReport, Customizations};
 use openstar_ui::WindowId;
 
 use crate::window::{color_arg, ui};
@@ -61,18 +63,43 @@ pub struct Dress {
 /// Everything a figure is built from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Figure {
-    /// `+0x1314`, `+0x1318` and `+0x131c`.
-    pub race: u32,
-    pub gender: u32,
-    pub faction: u32,
+    /// The customization (`+0x20`): its race, sex and faction (`+0x1314`, `+0x1318`, `+0x131c`), the looks chosen and
+    /// the sliders.
+    pub custom: customization::Figure,
     /// By `ItemSlot`, the body's own (skin, face, hair) with the gear.
     pub dress: BTreeMap<u32, Dress>,
-    /// `SetLook`'s values by slider.
-    pub looks: BTreeMap<u32, u32>,
-    /// `SetBone`'s values by slider.
-    pub bones: BTreeMap<u32, f32>,
-    /// The body's bone values a roster character came with (`+0x1328`).
-    pub character_bones: Vec<f32>,
+    /// The changes to the face's bones a roster character came with (`+0x1328`), in place of the sliders'.
+    pub character_bones: Option<Vec<f32>>,
+}
+
+impl Figure {
+    /// A new actor's (`FUN_1400488d0`): of no faction, which has no looks.
+    fn new(tables: &Customizations, race: u32, gender: u32) -> Figure {
+        let mut out = Figure { custom: customization::Figure::new(tables, race, gender, 0), ..Figure::default() };
+        out.show_customization(tables);
+        out
+    }
+
+    /// A roster character's, in these clothes and with these changes to its face's bones.
+    pub fn character(race: u32, gender: u32, dress: impl IntoIterator<Item = (u32, Dress)>, bones: Vec<f32>) -> Figure {
+        Figure {
+            custom: customization::Figure::new(&Customizations::default(), race, gender, 0),
+            dress: dress.into_iter().filter(|(_, d)| d.display != 0).collect(),
+            character_bones: Some(bones),
+        }
+    }
+
+    /// Give the costume the displays of the looks and the sliders' changes (`FUN_14002f5d0`, `FUN_14002fe90`,
+    /// `FUN_140030080`): a slot the looks can fill but do not now is emptied, and one they have no display for stays.
+    fn show_customization(&mut self, tables: &Customizations) {
+        for shown in self.custom.visuals(tables) {
+            match shown.display {
+                0 => self.dress.remove(&shown.slot),
+                display => self.dress.insert(shown.slot, Dress { display, ..Dress::default() }),
+            };
+        }
+        self.character_bones = None;
+    }
 }
 
 /// What an actor hangs from (`+0x13b0`, `+0x13dc`).
@@ -226,6 +253,12 @@ pub trait StageHost {
     fn length(&self, actor: ActorId, play: &Play) -> Option<f32>;
     /// Where a place of the stage is on the screen.
     fn project(&self, at: [f32; 3]) -> ScreenPoint;
+    /// The customization tables, empty ones without the data.
+    fn customizations(&self) -> Rc<Customizations>;
+    /// The races and classes the account can create, for `SetBySliderCodes`.
+    fn availability(&self) -> Rc<Availability>;
+    /// A `LocalizedText.tbl` text.
+    fn text(&self, id: u32) -> String;
 }
 
 struct State {
@@ -341,6 +374,15 @@ impl StageHost for EmptyHost {
     fn project(&self, _: [f32; 3]) -> ScreenPoint {
         ScreenPoint::default()
     }
+    fn customizations(&self) -> Rc<Customizations> {
+        Rc::default()
+    }
+    fn availability(&self) -> Rc<Availability> {
+        Rc::default()
+    }
+    fn text(&self, _: u32) -> String {
+        String::new()
+    }
 }
 
 impl Stage {
@@ -420,11 +462,27 @@ impl Stage {
 
     /// The actor's figure in the clothes of a roster character: every slot's visual and the body's bone values
     /// (`CharacterScreenLib.ApplyCharacterToActor`, `FUN_140027380`).
-    pub fn apply_character(&self, actor: ActorId, dress: impl IntoIterator<Item = (u32, Dress)>, bones: Vec<f32>) {
+    pub fn apply_character(&self, actor: ActorId, character: &Figure) {
         if let Some(a) = self.state.borrow_mut().actor_mut(actor) {
-            a.figure.dress = dress.into_iter().filter(|(_, d)| d.display != 0).collect();
-            a.figure.character_bones = bones;
+            a.figure.dress.clone_from(&character.dress);
+            a.figure.character_bones.clone_from(&character.character_bones);
         }
+    }
+
+    /// The figure of an actor that is one, for `CreateCharacter` and the costume windows.
+    pub fn figure(&self, actor: ActorId) -> Option<Figure> {
+        let s = self.state.borrow();
+        s.actor(actor).filter(|a| a.body == Body::Figure).map(|a| a.figure.clone())
+    }
+
+    /// What a `CharacterCreation.tbl` row wears.
+    pub(crate) fn creation_gear(&self, id: u32) -> Option<Vec<(u32, u32)>> {
+        self.host().creation_gear(id)
+    }
+
+    /// The customization tables the figures are of.
+    pub fn customizations(&self) -> Rc<Customizations> {
+        self.host().customizations()
     }
 
     /// The actor under the mouse, to highlight.
@@ -632,7 +690,8 @@ impl UserData for LuaManager {
             }
             push(lua, &this.0, this.0.add(number(&n) as i32, Body::File(path.into()), Figure::default()))
         });
-        // FUN_14004e250. PROVISIONAL: the class is only told apart as 1, 10, 11 and 12 or any other (the display's
+        // FUN_14004e250. The class does not reach the customization, whose own stays 0x17, none: `SetBySliderCodes`
+        // is told it by the script. PROVISIONAL: it is told apart as 1, 10, 11 and 12 or any other (the display's
         // `+0x14`), whose use was not read; it changes nothing here.
         m.add_method("AddActorByRaceGenderClass", |lua, this, (n, race, gender, _class): (Value, Value, Value, Value)| {
             let (race, gender) = (number(&race) as u32, number(&gender) as u32);
@@ -640,7 +699,7 @@ impl UserData for LuaManager {
                 log::warn!(target: "lua", "AddActorByRaceGenderClass: no body for race {race}, gender {gender}");
                 return Ok(Value::Nil);
             }
-            let figure = Figure { race, gender, ..Figure::default() };
+            let figure = Figure::new(&this.0.customizations(), race, gender);
             push(lua, &this.0, this.0.add(number(&n) as i32, Body::Figure, figure))
         });
         // FUN_14004e540.
@@ -823,58 +882,129 @@ impl UserData for LuaActor {
             Ok(())
         });
 
-        // FUN_14004b1d0 and the getters FUN_14004c150, FUN_14004c1d0 and FUN_14004c250.
+        // FUN_14004b1d0 and the getters FUN_14004c150, FUN_14004c1d0 and FUN_14004c250. The looks are the faction's
+        // first again, the sliders stay.
         m.add_method("SetFaction", |_, this, faction: Value| {
-            this.with(|a| a.figure.faction = number(&faction) as u32);
-            Ok(())
-        });
-        m.add_method("GetFaction", |_, this, ()| Ok(this.with(|a| a.figure.faction)));
-        m.add_method("GetRace", |_, this, ()| Ok(this.with(|a| a.figure.race)));
-        m.add_method("GetGender", |_, this, ()| Ok(this.with(|a| a.figure.gender)));
-
-        // The customization (FUN_14004a960 to FUN_14004aca0, FUN_14004b360 to FUN_14004bb50): the values are kept
-        // for the figure. PROVISIONAL: the client's getters list every slider the race has, with its choices; these
-        // tell the ones set, and the slider codes are not made or read.
-        m.add_method("SetBone", |_, this, (slider, value): (Value, Value)| {
-            this.figure(|a| a.figure.bones.insert(number(&slider) as u32, given(&value).unwrap_or(0.0) as f32));
-            Ok(())
-        });
-        m.add_method("SetLook", |_, this, (slider, value): (Value, Value)| {
-            this.figure(|a| a.figure.looks.insert(number(&slider) as u32, number(&value) as u32));
-            Ok(())
-        });
-        m.add_method("GetBones", |lua, this, ()| {
-            let Some(bones) = this.figure(|a| a.figure.bones.clone()) else { return Ok(None) };
-            let list = lua.create_table()?;
-            for (slider, value) in bones {
-                let t = lua.create_table()?;
-                t.set("sliderId", slider)?;
-                t.set("value", value)?;
-                list.push(t)?;
-            }
-            Ok(Some(list))
-        });
-        m.add_method("GetLooks", |lua, this, ()| {
-            let Some(looks) = this.figure(|a| a.figure.looks.clone()) else { return Ok(None) };
-            let list = lua.create_table()?;
-            for (i, (slider, value)) in looks.into_iter().enumerate() {
-                let t = lua.create_table()?;
-                t.set("nDisplayIndex", i)?;
-                t.set("sliderId", slider)?;
-                t.set("count", 1)?;
-                t.set("valueIdx", 1)?;
-                t.set("values", [value])?;
-                list.push(t)?;
-            }
-            Ok(Some(list))
-        });
-        for name in ["GetLookIndexes", "GetSliderCodes", "SetBySliderCodes", "GetPresetSliderCodes"] {
-            m.add_method(name, move |_, _, _: mlua::Variadic<Value>| {
-                log::debug!(target: "lua", "ScreenModelActor:{name} is not built");
-                Ok(Value::Nil)
+            let tables = this.stage.customizations();
+            this.with(|a| {
+                a.figure.custom.set_faction(&tables, number(&faction) as u32);
+                if a.body == Body::Figure {
+                    a.figure.show_customization(&tables);
+                }
             });
+            Ok(())
+        });
+        m.add_method("GetFaction", |_, this, ()| Ok(this.with(|a| a.figure.custom.faction())));
+        m.add_method("GetRace", |_, this, ()| Ok(this.with(|a| a.figure.custom.race())));
+        m.add_method("GetGender", |_, this, ()| Ok(this.with(|a| a.figure.custom.sex())));
+
+        // The customization. FUN_14004a960: not clamped; nothing for another slider, and no answer.
+        m.add_method("SetBone", |_, this, (slider, value): (Value, Value)| {
+            let slider = given(&slider).map_or(-1, |n| n as i64);
+            this.figure(|a| {
+                if usize::try_from(slider).is_ok_and(|s| a.figure.custom.set_bone(s, given(&value).unwrap_or(0.0) as f32)) {
+                    a.figure.character_bones = None;
+                }
+            });
+            Ok(())
+        });
+        // FUN_14004aad0: whether the figure changed by it.
+        m.add_method("SetLook", |_, this, (slider, value): (Value, Value)| {
+            let tables = this.stage.customizations();
+            Ok(this.figure(|a| {
+                let changed = a.figure.custom.set_look(&tables, number(&slider) as u32, number(&value) as u32);
+                if changed {
+                    a.figure.show_customization(&tables);
+                }
+                changed
+            }))
+        });
+        // FUN_14004aa60.
+        m.add_method("GetBones", |lua, this, ()| {
+            let (host, tables) = (this.stage.host(), this.stage.customizations());
+            let Some(bones) = this.figure(|a| a.figure.custom.bones(&tables)) else { return Ok(None) };
+            let list = lua.create_table()?;
+            for bone in bones {
+                let t = lua.create_table()?;
+                t.set("sliderId", bone.slider_id)?;
+                t.set("name", host.text(bone.name))?;
+                t.set("value", bone.value)?;
+                list.push(t)?;
+            }
+            Ok(Some(list))
+        });
+        // FUN_14004ac30.
+        m.add_method("GetLooks", |lua, this, ()| {
+            let (host, tables) = (this.stage.host(), this.stage.customizations());
+            let Some(looks) = this.figure(|a| a.figure.custom.looks(&tables)).flatten() else { return Ok(None) };
+            let list = lua.create_table()?;
+            for look in looks {
+                let t = lua.create_table()?;
+                t.set("sliderId", look.slider_id)?;
+                t.set("name", host.text(look.name))?;
+                t.set("nDisplayIndex", look.display_index)?;
+                t.set("count", look.values.len())?;
+                t.set("values", look.values)?;
+                t.set("valueIdx", look.value_index)?;
+                list.push(t)?;
+            }
+            Ok(Some(list))
+        });
+        // FUN_14004aca0.
+        m.add_method("GetLookIndexes", |_, this, ()| {
+            let tables = this.stage.customizations();
+            Ok(this.figure(|a| a.figure.custom.look_indexes(&tables)).flatten())
+        });
+        // FUN_14004b360.
+        m.add_method("GetSliderCodes", |_, this, ()| Ok(this.figure(|a| a.figure.custom.slider_codes())));
+        // FUN_14004bb50.
+        m.add_method("GetPresetSliderCodes", |lua, this, ()| {
+            let tables = this.stage.customizations();
+            let codes = this.figure(|a| a.figure.custom.preset_slider_codes(&tables));
+            codes.map(|c| lua.create_sequence_from(c)).transpose()
+        });
+        // FUN_14004b450(strCode, eClass). Whether the figure takes the code or not is told in the table.
+        m.add_method("SetBySliderCodes", |lua, this, (code, class): (Option<mlua::LuaString>, Value)| {
+            let (tables, available) = (this.stage.customizations(), this.stage.host().availability());
+            let code = code.map(|c| c.to_string_lossy()).unwrap_or_default();
+            let class = given(&class).map(|c| c as i64 as u32);
+            let report = this.figure(|a| {
+                let report = a.figure.custom.set_by_slider_codes(&tables, &code, class, &available);
+                if report.is_ok_and(|r| r.applied()) {
+                    a.figure.show_customization(&tables);
+                }
+                report
+            });
+            report.map(|r| code_report(lua, r)).transpose().map(Option::flatten)
+        });
+    }
+}
+
+/// What `SetBySliderCodes` answers: nothing for what is not a code.
+fn code_report(lua: &Lua, report: Result<CodeReport, CodeError>) -> mlua::Result<Option<Table>> {
+    let t = lua.create_table()?;
+    match report {
+        Err(CodeError::Invalid) => return Ok(None),
+        Err(CodeError::UnsupportedVersion) => t.set("bUnsupportedVersion", true)?,
+        Ok(r) => {
+            t.set("nRace", r.race)?;
+            t.set("nGender", r.sex)?;
+            t.set("nFaction", r.faction)?;
+            let flags = [
+                ("bRaceUnavailable", r.race_unavailable),
+                ("bRaceDoesntMatch", r.race_differs),
+                ("bGenderDoesntMatch", r.sex_differs),
+                ("bFactionDoesntMatch", r.faction_differs),
+            ];
+            for (name, _) in flags.into_iter().filter(|f| f.1) {
+                t.set(name, true)?;
+            }
+            if r.required_entitlement != 0 {
+                t.set("nRequiredEntitlementId", r.required_entitlement)?;
+            }
         }
     }
+    Ok(Some(t))
 }
 
 // --- Apollo.ActorFixedWindow ---
@@ -960,6 +1090,8 @@ mod tests {
     struct Models {
         points: RefCell<BTreeMap<(ActorId, u32), Matrix>>,
         loading: Cell<bool>,
+        tables: Rc<Customizations>,
+        available: Rc<Availability>,
     }
 
     impl StageHost for Models {
@@ -989,6 +1121,15 @@ mod tests {
         }
         fn project(&self, at: [f32; 3]) -> ScreenPoint {
             ScreenPoint { x: at[0] * 10.0, y: at[1] * 10.0, depth: 0.5, on_screen: true }
+        }
+        fn customizations(&self) -> Rc<Customizations> {
+            Rc::clone(&self.tables)
+        }
+        fn availability(&self) -> Rc<Availability> {
+            Rc::clone(&self.available)
+        }
+        fn text(&self, id: u32) -> String {
+            format!("text {id}")
         }
     }
 
@@ -1115,7 +1256,8 @@ mod tests {
         lua.load("f = scene:AddActorByRaceGenderClass(5, 1, 0, 1)").exec().unwrap();
         let id = stage.actors()[&5].id;
         let body = Dress { display: 9, color_set: 1, dye: 2 };
-        stage.apply_character(id, [(24, body), (5, body), (6, Dress::default())], vec![0.5]);
+        let worn = Figure::character(1, 0, [(24, body), (5, body), (6, Dress::default())], vec![0.5]);
+        stage.apply_character(id, &worn);
         assert_eq!(dress(), [(5, 9), (24, 9)]);
         lua.load("assert(f:IsWeaponEquipped() == false) f:SetItemsByCreationId(530)").exec().unwrap();
         // The gear goes, the body's own stays, and a slot without a display is empty.
@@ -1125,7 +1267,7 @@ mod tests {
         // A model file wears nothing.
         lua.load("a:SetItemsByCreationId(530) assert(a:IsWeaponEquipped() == nil and a:GetBones() == nil)").exec().unwrap();
         assert!(stage.actors()[&1].figure.dress.is_empty());
-        lua.load("f:SetWeaponSheath(true) f:SetBone(3, 0.5) assert(f:GetBones()[1].value == 0.5)").exec().unwrap();
+        lua.load("f:SetWeaponSheath(true)").exec().unwrap();
         assert!(stage.actors()[&5].weapon_drawn);
     }
 

@@ -994,7 +994,7 @@ impl Entities {
                 let (display_id, outfit_id) = tables.draw_creature(creature_id, costume.pick)?;
                 Entity { creature_id, display_id, outfit_id, ..Entity::default() }
             }
-            CostumeSource::Figure { race, sex } => Entity { race, sex, ..Entity::default() },
+            CostumeSource::Figure { .. } => return crate::preview::figure(costume),
         };
         for (&slot, item) in &costume.items {
             let CostumeItem { display, color_set, dye } = item.unwrap_or_default();
@@ -1892,7 +1892,7 @@ mod tests {
         let visuals = vec![wear(24, 5205, 0, 0), wear(1, 3073, 40, 9), wear(20, 9000, 0, 0)];
         e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitItemVisuals(UnitItemVisuals { unit_id: 7, visuals }))));
         let look = |items: &[(u16, Option<CostumeItem>)]| {
-            let costume = CostumeLook { source: CostumeSource::Unit(7), pick: 0, items: items.iter().copied().collect() };
+            let costume = CostumeLook { source: CostumeSource::Unit(7), pick: 0, items: items.iter().copied().collect(), ..Default::default() };
             match e.look(&costume) {
                 Some(Look::Figure(a)) => {
                     assert_eq!((a.race, a.sex), (16, 0));

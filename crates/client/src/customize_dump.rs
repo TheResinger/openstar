@@ -116,7 +116,6 @@ pub fn dress_fake(fs: &FileSystem, ch: &mut Character, look: &str) -> anyhow::Re
     });
     let figure = made?;
     ch.faction = figure.faction();
-    ch.customization = figure.chosen();
     ch.bones = customized::creation_bones(fs, &tables, &figure);
     ch.appearance = figure.visuals(&tables).into_iter().filter(|v| v.display != 0).map(|v| ItemVisual {
         slot: v.slot as u16, display_id: v.display, colour_set_id: 0, dye_data: 0,
@@ -130,7 +129,7 @@ pub fn check_roster(fs: &FileSystem, ch: &Character) {
     let Some(tables) = customized::customizations(fs) else { return };
     let (race, sex) = (u32::from(ch.race), u32::from(ch.sex));
     let figure = Figure::with_looks(&tables, race, sex, ch.faction, ch.customization.iter().copied());
-    println!("  customization (label, value): {:?}", ch.customization);
+    println!("  customization (label, value): {:?}, gear mask {:#x}", ch.customization, ch.gear_mask);
     let kept = figure.chosen().iter().filter(|&pair| ch.customization.contains(pair)).count();
     println!("  its labels: {} of {} chosen as sent, {} sent", kept, figure.chosen().len(), ch.customization.len());
     println!("  bones: {} ({} moved)", ch.bones.len(), ch.bones.iter().filter(|b| **b != 0.0).count());

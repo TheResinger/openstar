@@ -54,8 +54,8 @@ pub fn appearance(tables: &Customizations, figure: &Figure, gear: &[Visual]) -> 
     let mut visuals = visuals(tables, figure);
     visuals.retain(|v| !gear.iter().any(|g| g.slot == v.slot));
     visuals.extend_from_slice(gear);
-    let sliders = figure.sliders().iter().filter(|s| s.1 != 0.0).map(|&(id, value)| (id, value.to_bits())).collect();
-    Appearance { race: figure.race() as u8, sex: figure.sex() as u8, visuals, bones: FaceBones::Sliders(sliders) }
+    let bones = FaceBones::sliders(figure.sliders());
+    Appearance { race: figure.race() as u8, sex: figure.sex() as u8, visuals, bones }
 }
 
 /// The visuals of a figure's looks, the slots they leave empty left out.
@@ -87,6 +87,11 @@ fn limits(model: &Model) -> impl Fn(u32) -> Option<customization::BoneLimits> + 
 }
 
 impl FaceBones {
+    /// The sliders of a figure, those that change something.
+    pub fn sliders(sliders: &[(u32, f32)]) -> FaceBones {
+        FaceBones::Sliders(sliders.iter().filter(|s| s.1 != 0.0).map(|&(id, value)| (id, value.to_bits())).collect())
+    }
+
     /// A character's `bones` as the wire has them.
     pub fn wire(bones: &[f32]) -> FaceBones {
         FaceBones::Wire(bones.iter().map(|b| b.to_bits()).collect())

@@ -5,21 +5,24 @@
 //! An actor from a file is parsed when a script adds it, as the scripts look for its camera and points at once; its
 //! textures are decoded on a thread. A figure is assembled by the [`crate::loader`], from its [`appearance`].
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, Vec4Swizzles};
+use openstar_lua::openstar_rules::customization::{Availability, Customizations};
 use openstar_lua::openstar_rules::spell_visual::SequenceRemap;
-use openstar_lua::stage::{ActorId, Figure, Matrix, Play, StageHost};
-use openstar_lua::{ItemData, ScreenPoint};
+use openstar_lua::stage::{ActorId, Dress, Figure, Matrix, Play, StageHost};
+use openstar_lua::{ActorLook, ItemData, ScreenPoint, Units};
+use openstar_net::Character;
+use openstar_vfs::ltex::LanguageFile;
 use openstar_vfs::m3::{Animation, Model};
 use openstar_vfs::FileSystem;
 
 use crate::backdrop::{self, Rig};
-use crate::costume::{self, Appearance, Visual};
+use crate::costume::{self, customized, Appearance, FaceBones, Visual};
 use crate::particles::FxModel;
 use crate::units::{columns, table};
 use crate::world::DecodedTextures;
@@ -31,16 +34,16 @@ const ITEM_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 const BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
 
 /// **Where an actor is handed to the figure builder** ([`costume::assemble_appearance`]): its race and sex with what
-/// it wears.
-///
-/// **PROVISIONAL**: [`Figure::looks`], [`Figure::bones`], [`Figure::character_bones`] and the faction are left out
-/// until the customization has its rules: a figure without a skin of its own shows the race's first choices, whatever
-/// its sliders say.
+/// it wears, its looks' displays among that, and its face's bones: a roster character's, else the sliders'.
 pub fn appearance(figure: &Figure) -> Appearance {
     let visuals = figure.dress.iter().map(|(&slot, d)| Visual {
         slot: slot as u16, display: d.display, color_set: d.color_set, dye: d.dye,
     });
-    Appearance::dressed(figure.race as u8, figure.gender as u8, visuals)
+    let bones = match &figure.character_bones {
+        Some(bones) => FaceBones::wire(bones),
+        None => FaceBones::sliders(figure.custom.sliders()),
+    };
+    Appearance { bones, ..Appearance::dressed(figure.custom.race() as u8, figure.custom.sex() as u8, visuals) }
 }
 
 /// The sequences a model carries, and how one that is asked for is found among them.
@@ -157,6 +160,12 @@ pub struct StageModels {
     gear: RefCell<Option<Rc<GearTables>>>,
     /// The session's item records; read here when there is no session.
     items: RefCell<Option<Rc<ItemData>>>,
+    /// The customization's tables and texts, read when the first figure is made.
+    customizations: OnceCell<Rc<Customizations>>,
+    texts: OnceCell<Option<LanguageFile>>,
+    /// The account whose entitlements open races and classes, and what they open, worked out when a code is first read.
+    account: RefCell<Option<Rc<Units>>>,
+    availability: RefCell<Option<Rc<Availability>>>,
     pub(crate) posed: RefCell<HashMap<ActorId, PosedActor>>,
     /// The camera and the screen's size the stage was last seen with.
     seen: Cell<(Mat4, (f32, f32))>,
@@ -179,6 +188,10 @@ impl StageModels {
             sequences: Rc::new(sequences),
             gear: RefCell::default(),
             items: RefCell::default(),
+            customizations: OnceCell::new(),
+            texts: OnceCell::new(),
+            account: RefCell::default(),
+            availability: RefCell::default(),
             posed: RefCell::default(),
             seen: Cell::new((Mat4::IDENTITY, (1.0, 1.0))),
             decoding: RefCell::default(),
@@ -193,6 +206,52 @@ impl StageModels {
     /// The session's items, once there is one.
     pub fn set_items(&self, items: Rc<ItemData>) {
         *self.items.borrow_mut() = Some(items);
+    }
+
+    /// A character screen begins for this account. The client works the races and classes out as it makes each actor
+    /// (`FUN_14002e8d0`); an entitlement that comes while the screen is up is taken with the next one here.
+    pub fn set_account(&self, units: Rc<Units>) {
+        self.account.replace(Some(units));
+        self.availability.replace(None);
+    }
+
+    /// The figure of a character of the list as `ApplyCharacterToActor` (`FUN_140027380`) and
+    /// `ApplyCharacterToCostumeWindow` (`FUN_1400275b0`) show it: its visuals, and in the slots 1 to 6 and 20 nothing
+    /// where the entry's mask lacks the slot's bit, else the item of its costume there if there is one (the entry's
+    /// first seven pairs, `Item2.tbl` id and dye, `+0x2d0` and `+0x2ec`).
+    ///
+    /// The test server puts the customization's labels and values in those pairs (`spec/protocol/_STRUCTS.md`,
+    /// "CharacterEntry"), so the client takes the first label, 1, for item 1, a chest piece.
+    pub fn character(&self, ch: &Character) -> Figure {
+        let worn = Appearance::of(ch).visuals.into_iter();
+        let mut dress: BTreeMap<u32, Dress> = worn
+            .map(|v| (u32::from(v.slot), Dress { display: v.display, color_set: v.color_set, dye: v.dye }))
+            .collect();
+        let items = self.items();
+        for (i, slot) in [1, 2, 3, 4, 5, 6, u32::from(costume::WEAPON_PRIMARY)].into_iter().enumerate() {
+            if ch.gear_mask >> i & 1 == 0 {
+                dress.remove(&slot);
+            } else if let Some((item, dye)) =
+                ch.customization.get(i).and_then(|&(id, dye)| Some((items.items.get(&id)?, dye))).filter(|(i, _)| i.item_display != 0)
+            {
+                dress.insert(slot, Dress { display: item.item_display, color_set: item.color_set, dye });
+            }
+        }
+        Figure::character(ch.race.into(), ch.sex.into(), dress, ch.bones.clone())
+    }
+
+    /// The item records: the session's, else read here once.
+    fn items(&self) -> Rc<ItemData> {
+        Rc::clone(self.items.borrow_mut().get_or_insert_with(|| {
+            log::info!("stage: no session; reading the item data");
+            Rc::new(crate::units::items(Some(&self.fs)))
+        }))
+    }
+
+    /// What `CreateCharacter` sends of `figure`: the value of every label, and the changes to the bones of its face.
+    pub fn creation_look(&self, figure: &Figure) -> ActorLook {
+        let bones = customized::creation_bones(&self.fs, &self.customizations(), &figure.custom);
+        ActorLook { labels: figure.custom.chosen(), bones }
     }
 
     /// The model file at `path` (as the scripts write it).
@@ -299,10 +358,7 @@ impl StageHost for StageModels {
     fn creation_gear(&self, id: u32) -> Option<Vec<(u32, u32)>> {
         let gear = self.gear();
         let row = gear.creations.get(&id)?;
-        let items = Rc::clone(self.items.borrow_mut().get_or_insert_with(|| {
-            log::info!("stage: no session; reading the item data");
-            Rc::new(crate::units::items(Some(&self.fs)))
-        }));
+        let items = self.items();
         let worn = row.iter().filter_map(|i| items.items.get(i)).filter(|i| i.kind_flags & 0x400 != 0 && i.slot_flags != 0);
         Some(worn.map(|i| (i.item_slot, i.item_display)).collect())
     }
@@ -340,6 +396,30 @@ impl StageHost for StageModels {
         let (view_proj, size) = self.seen();
         project(view_proj, size, Vec3::from_array(at))
     }
+
+    fn customizations(&self) -> Rc<Customizations> {
+        Rc::clone(self.customizations.get_or_init(|| {
+            let start = std::time::Instant::now();
+            let tables = Rc::new(customized::customizations(&self.fs).unwrap_or_default());
+            log::debug!("stage: customization read in {:.1?}", start.elapsed());
+            tables
+        }))
+    }
+
+    fn availability(&self) -> Rc<Availability> {
+        Rc::clone(self.availability.borrow_mut().get_or_insert_with(|| {
+            let account = self.account.borrow();
+            let entitlement = |id| account.as_ref().map_or(0, |a| a.account_entitlement(id));
+            Rc::new(customized::availability(&self.fs, &self.customizations(), entitlement).unwrap_or_default())
+        }))
+    }
+
+    fn text(&self, id: u32) -> String {
+        let texts = self.texts.get_or_init(|| {
+            crate::units::language(&self.fs).map_err(|e| log::warn!("stage: texts: {e}")).ok()
+        });
+        texts.as_ref().and_then(|t| t.get(id)).unwrap_or_default()
+    }
 }
 
 /// Where a place is on a screen of `size` (`FUN_14004bdc0`): what is behind the camera is divided by its distance
@@ -354,7 +434,6 @@ fn project(view_proj: Mat4, size: (f32, f32), at: Vec3) -> ScreenPoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openstar_lua::stage::Dress;
 
     fn sequence(sequence_id: u16, start_ms: u32, end_ms: u32, weight: u16) -> Animation {
         Animation { sequence_id, start_ms, end_ms, weight, ..Default::default() }
@@ -389,12 +468,17 @@ mod tests {
 
     #[test]
     fn an_actor_is_handed_over_with_what_it_wears() {
-        let mut figure = Figure { race: 4, gender: 1, ..Default::default() };
+        let custom = openstar_lua::openstar_rules::customization::Figure::new(&Customizations::default(), 4, 1, 0);
+        let mut figure = Figure { custom, ..Default::default() };
         figure.dress.insert(1, Dress { display: 7, color_set: 1, dye: 2 });
         figure.dress.insert(24, Dress { display: 9, ..Default::default() });
         let a = appearance(&figure);
         // The body's own come first, the skin before the rest.
         assert_eq!((a.race, a.sex, a.visuals.iter().map(|v| v.slot).collect::<Vec<_>>()), (4, 1, vec![24, 1]));
         assert_eq!(a.visuals[1], Visual { slot: 1, display: 7, color_set: 1, dye: 2 });
+        // A roster character's bones are its own, not what the sliders make.
+        assert_eq!(a.bones, FaceBones::default());
+        figure.character_bones = Some(vec![0.5]);
+        assert_eq!(appearance(&figure).bones, FaceBones::wire(&[0.5]));
     }
 }
