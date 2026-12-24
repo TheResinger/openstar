@@ -466,6 +466,8 @@ pub struct WorldSession {
     /// MouseTurn or MouseLook is down: the mouse moves the camera, not the cursor.
     dragging: bool,
     cursor: Option<(f64, f64)>,
+    /// The cursor's trail for the camera drag, which a put-back does not break (`CursorTrack`).
+    cursor_track: crate::world_input::CursorTrack,
     /// Where the cursor was when that began, and stays.
     cursor_hold: Option<(f64, f64)>,
     /// ToggleAutoRun's flag (`DAT_140c89aa0`): moves forward as MoveForward does.
@@ -816,6 +818,7 @@ impl WorldSession {
                 .collect(),
             dragging: false,
             cursor: None,
+            cursor_track: Default::default(),
             cursor_hold: None,
             autorun: false,
             jump: false,
@@ -1166,8 +1169,9 @@ impl WorldSession {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let now = (position.x, position.y);
-                if let (true, Some(last)) = (self.dragging, self.cursor) {
-                    self.camera.drag((now.0 - last.0) as f32, (now.1 - last.1) as f32);
+                let (dx, dy) = self.cursor_track.moved(now);
+                if self.dragging && (dx, dy) != (0.0, 0.0) {
+                    self.camera.drag(dx, dy);
                 }
                 self.cursor = Some(now);
                 true
@@ -1185,13 +1189,17 @@ impl WorldSession {
     /// screen's edge (the client captures the mouse meanwhile, `FUN_1404d7830`). Follow it with
     /// [`WorldSession::cursor_put_back`].
     pub fn cursor_strayed(&self) -> Option<(f64, f64)> {
+        // One put-back at a time: until it is heard of, the cursor is still reported where it strayed to.
+        if self.cursor_track.waiting() {
+            return None;
+        }
         let (hold, now) = (self.cursor_hold?, self.cursor?);
         ((now.0 - hold.0).hypot(now.1 - hold.1) > CURSOR_LEASH).then_some(hold)
     }
 
-    /// The cursor is back at `at`: the way there was not the player's.
+    /// The window was asked to put the cursor back at `at`: the way there is not the player's, once it is heard of.
     pub fn cursor_put_back(&mut self, at: (f64, f64)) {
-        self.cursor = Some(at);
+        self.cursor_track.put_back(at);
     }
 
     /// One frame: stream tiles around the player, upload what arrived, walk,
