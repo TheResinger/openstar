@@ -735,7 +735,8 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     props).
   - Models whose per-model flag (`vtbl+0xc0`) has bit 1 instead get sequence
     150 at `time of day / 86400 × length` (`FUN_1407d6080`). No PreGame sky
-    model sets it, and that mode is not implemented.
+    model sets it, but the worlds' suns do (kind bit `0x2` in the `.sky`), and the
+    world's skies pose them so (`scene/skies.rs` `animate`).
 - **Sky model placement** (`FUN_1407d6080`, verified). Each record is 0x20
   bytes:
   - model at +0;
