@@ -4587,18 +4587,19 @@ fn local_pose_of(bones: &[Bone], time: Option<f32>, wanted: impl Fn(usize) -> bo
     .collect()
 }
 
-/// Blend two local poses: `t` = 0 is `a`, 1 is `b`. Rotations slerp (the
-/// short way), scales and translations lerp, bone by bone, before the
-/// hierarchy is composed.
+/// Blend two local poses bone by bone, before the hierarchy is composed ([`blend_transform`]).
 fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTransform> {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| LocalTransform {
-            scale: a.scale.lerp(b.scale, t),
-            rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
-            translation: a.translation.lerp(b.translation, t),
-        })
-        .collect()
+    a.iter().zip(b).map(|(a, b)| blend_transform(a, b, t)).collect()
+}
+
+/// Blend two local transforms: `t` = 0 is `a`, 1 is `b`. The rotations slerp (the short way), the scales and the
+/// translations lerp.
+fn blend_transform(a: &LocalTransform, b: &LocalTransform, t: f32) -> LocalTransform {
+    LocalTransform {
+        scale: a.scale.lerp(b.scale, t),
+        rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
+        translation: a.translation.lerp(b.translation, t),
+    }
 }
 
 /// Compose local transforms down the hierarchy into model-space bone

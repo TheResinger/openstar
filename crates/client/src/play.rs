@@ -463,6 +463,8 @@ pub struct WorldSession {
     pub far_fog_distance: f32,
     /// Scan codes `OPENSTAR_WORLD_HOLD` presses once the bindings are at hand.
     hold: Vec<u32>,
+    /// How long after `OPENSTAR_WORLD_CAST`'s first cast it does (`OPENSTAR_WORLD_HOLD=<keys>@<ms>`).
+    hold_delay: Option<Duration>,
     /// MouseTurn or MouseLook is down: the mouse moves the camera, not the cursor.
     dragging: bool,
     cursor: Option<(f64, f64)>,
@@ -799,7 +801,15 @@ impl WorldSession {
             // keys once the world is in, to capture the figure moving or casting: pressed through
             // the bindings like any key (W forward, A / D turn, Q / E strafe,
             // F interact, space jump, 1..8 the action bar's first slots).
+            // `<keys>@<ms>` presses them that long after `OPENSTAR_WORLD_CAST`'s first cast.
+            hold_delay: std::env::var("OPENSTAR_WORLD_HOLD")
+                .ok()
+                .and_then(|v| v.split_once('@')?.1.parse().ok())
+                .map(Duration::from_millis),
             hold: std::env::var("OPENSTAR_WORLD_HOLD")
+                .unwrap_or_default()
+                .split('@')
+                .next()
                 .unwrap_or_default()
                 .chars()
                 .filter_map(|c| match c.to_ascii_lowercase() {
@@ -1161,7 +1171,14 @@ impl WorldSession {
 
     /// `OPENSTAR_WORLD_HOLD`'s scan codes, once: the caller presses them through the bindings as real keys.
     pub fn take_held_keys(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.hold)
+        let due = self.hold_delay.is_none_or(|d| self.casts.demo_began().is_some_and(|at| at.elapsed() >= d));
+        if due { std::mem::take(&mut self.hold) } else { Vec::new() }
+    }
+
+    /// Whether a capture is still to wait for the cast that `OPENSTAR_WORLD_HOLD`'s delay runs from, so that its
+    /// frames count from there.
+    pub fn awaits_first_cast(&self) -> bool {
+        self.hold_delay.is_some() && self.casts.demo_began().is_none()
     }
 
     /// The cursor, for the camera drag. Returns whether the event was used.
