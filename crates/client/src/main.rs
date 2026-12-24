@@ -46,6 +46,7 @@ mod screen_fx;
 mod server_picker; // TEMP(server-picker)
 mod shadow;
 mod sound;
+mod stage;
 mod spell_fx;
 mod spell_missile;
 mod ui_render;
@@ -70,6 +71,7 @@ mod telegraph;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
+use openstar_lua::stage::Body;
 use openstar_lua::floater::FloaterStage;
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
 use openstar_vfs::{area, tbl::Tbl, FileSystem};
@@ -215,8 +217,8 @@ struct App {
     /// Assembles character costumes off the render thread (and caches them).
     /// `None` without mounted data.
     costumes: Option<loader::CostumeLoader>,
-    /// The character id currently shown on the 3D stage, to avoid rebuilding the
-    /// model every frame. `None` = nothing shown (login backdrop).
+    /// The character id whose figure is the player's in the world, to avoid rebuilding the
+    /// model every frame. `None` = none yet.
     displayed_character: Option<u64>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
@@ -258,12 +260,11 @@ struct App {
 impl App {
     fn new(cfg: ServerConfig, fs: FileSystem) -> Self {
         let mut login = LoginState::new();
-        // Dev hook: `OPENSTAR_FAKE_LOOK` customizes the fake characters (docs/agents/debugging.md).
-        if let (Ok(look), Ok(_)) = (std::env::var("OPENSTAR_FAKE_LOOK"), std::env::var("OPENSTAR_FAKE_CHARACTERS")) {
-            for ch in &mut login.characters {
-                if let Err(e) = customize_dump::dress_fake(&fs, ch, &look) {
-                    log::warn!("OPENSTAR_FAKE_LOOK on race {} sex {}: {e}", ch.race, ch.sex);
-                }
+        // The fake characters look as new ones do, or as `OPENSTAR_FAKE_LOOK` says (docs/agents/debugging.md).
+        let look = std::env::var("OPENSTAR_FAKE_LOOK").unwrap_or_default();
+        for ch in &mut login.characters {
+            if let Err(e) = customize_dump::dress_fake(&fs, ch, &look) {
+                log::warn!("OPENSTAR_FAKE_LOOK on race {} sex {}: {e}", ch.race, ch.sex);
             }
         }
         let vfs = Some(Arc::new(fs));
@@ -433,74 +434,39 @@ impl App {
         if self.world.take().is_some() {
             if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
                 scene.leave_world();
+                scene.clear_character();
             }
+            self.displayed_character = None;
         }
     }
 
-    /// Keep the 3D stage in step with the selected character. Called each frame
-    /// and never blocks on asset loading: costumes are assembled by the
-    /// background [`loader::CostumeLoader`] (the selected one first, then the rest
-    /// of the roster as a prefetch), and only the GPU upload happens here, once
-    /// the selected costume is ready. Until then the previous figure stays up.
-    fn sync_character(&mut self) {
-        if let Some(gfx) = self.gfx.as_mut() {
-            gfx.set_backdrop(match self.lua.screen() {
-                Screen::Character => backdrop::Backdrop::CharacterSelect,
-                _ => backdrop::Backdrop::Login,
-            });
+    /// Bring the 3D stage behind the PreGame screens in step with what their scripts asked for. Called each frame
+    /// after them and never blocks on asset loading: costumes are assembled by the background
+    /// [`loader::CostumeLoader`] (what the stage's actors wear first, then the rest of the roster as a prefetch), and
+    /// only the GPU upload happens here. Until then the previous figure stays up.
+    fn show_stage(
+        gfx: &mut GfxContext, costumes: &mut loader::CostumeLoader, lua: &LuaHost, characters: &[Character],
+        game: Option<&ingame_ui::GameState>, size: (f32, f32),
+    ) {
+        let Some((stage, models)) = lua.stage() else { return };
+        if let Some(game) = game {
+            models.set_items(Rc::clone(&game.items));
         }
-        let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
-            return;
+        costumes.poll();
+        let roster: Vec<costume::Appearance> = match lua.screen() {
+            Screen::Character => characters.iter().map(costume::Appearance::of).collect(),
+            _ => Vec::new(),
         };
-        loader.poll();
-
-        let in_select = self.login.status == Status::CharacterList;
-        // Free costumes of characters that left the roster (all of them once we
-        // leave character select), then queue the roster for prefetch.
-        loader.retain_roster(if in_select { &self.login.characters } else { &[] });
-        let want = in_select.then_some(self.login.selected).flatten();
-        let selected = want.and_then(|id| self.login.characters.iter().find(|c| c.id == id));
-        if let Some(ch) = selected {
-            loader.request(ch, true);
+        let worn: Vec<costume::Appearance> =
+            stage.actors().values().filter(|a| a.body == Body::Figure).map(|a| stage::appearance(&a.figure)).collect();
+        costumes.retain(|a| roster.contains(a) || worn.contains(a));
+        let Some(scene) = gfx.scene_mut() else { return };
+        let complete = scene.show_stage(stage, models, costumes, size, lua.stage_cursor());
+        for look in &roster {
+            costumes.request(look, false);
         }
-        if in_select {
-            for ch in &self.login.characters {
-                loader.request(ch, false);
-            }
-        }
-
-        // Headless captures wait for the selected figure to reach the stage.
-        gfx.hold_capture(want != self.displayed_character);
-        if want == self.displayed_character {
-            return;
-        }
-        let Some(ch) = selected else {
-            self.displayed_character = None;
-            gfx.clear_character();
-            return;
-        };
-        match loader.get(ch) {
-            loader::Lookup::Loading => {} // keep showing the old figure for now
-            loader::Lookup::Ready(costume) => {
-                self.displayed_character = want;
-                gfx.hold_capture(false);
-                let t = std::time::Instant::now();
-                let sequence = backdrop::camera_sequence(ch.race as u32, ch.sex as u32, ch.faction);
-                let result = gfx.set_character(costume, self.vfs.as_deref(), sequence);
-                log::debug!("character {} uploaded in {:?}", ch.id, t.elapsed());
-                if let Err(e) = result {
-                    self.login.push_log(format!("character model unavailable: {e}"));
-                    gfx.clear_character();
-                }
-            }
-            loader::Lookup::Failed => {
-                self.displayed_character = want;
-                gfx.hold_capture(false);
-                self.login
-                    .push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
-                gfx.clear_character();
-            }
-        }
+        // Headless captures wait for every actor to reach the stage.
+        gfx.hold_capture(!complete);
     }
 
     /// Keep the world's player figure in step with the character we entered
@@ -515,18 +481,17 @@ impl App {
         else {
             return false;
         };
-        let ch = &ch;
         // Only this character's costume stays cached while in the world.
-        loader.retain_roster(std::slice::from_ref(ch));
-        loader.request(ch, true);
+        let look = costume::Appearance::of(&ch);
+        loader.retain(|a| *a == look);
+        loader.request(&look, true);
         if self.displayed_character == Some(ch.id) {
             return false;
         }
-        match loader.get(ch) {
+        match loader.get(&look) {
             loader::Lookup::Loading => return true,
             loader::Lookup::Ready(costume) => {
-                let sequence = backdrop::camera_sequence(ch.race as u32, ch.sex as u32, ch.faction);
-                if let Err(e) = gfx.set_character(costume, self.vfs.as_deref(), sequence) {
+                if let Err(e) = gfx.set_character(costume, self.vfs.as_deref()) {
                     self.login.push_log(format!("player model unavailable: {e}"));
                 }
             }
@@ -589,9 +554,6 @@ impl App {
             if let Some(gfx) = self.gfx.as_mut() {
                 gfx.hold_capture(loading || waiting);
             }
-        } else {
-            // Keep the 3D stage's character in step with the selection.
-            self.sync_character();
         }
 
         let (Some(window), Some(gfx), Some(egui_state)) =
@@ -698,6 +660,11 @@ impl App {
                     }
                 }
             }
+        }
+        if let (None, Some(costumes)) = (&self.world, &mut self.costumes) {
+            let _t = frame_profile::span("stage");
+            let size = (size.width as f32, size.height as f32);
+            Self::show_stage(gfx, costumes, &self.lua, &self.login.characters, self.game.as_ref(), size);
         }
         if let (Some(previews), Some(session), Some(scene)) = (&mut self.previews, &self.world, gfx.scene_mut()) {
             let _t = frame_profile::span("costume windows");
@@ -1233,11 +1200,9 @@ fn main() -> anyhow::Result<()> {
         print_spawn(&fs, world as u32, [x, y, z]);
         return Ok(());
     }
-    // Dev tool: `--dump-backdrop [<race> <sex> <faction>]` prints where the
-    // PreGame scenes put their cameras, actors and props (no window).
-    if let Some(i) = args.iter().position(|a| a == "--dump-backdrop") {
-        let arg = |k: usize, default: u32| args.get(i + k).and_then(|s| s.parse().ok()).unwrap_or(default);
-        return dump_backdrop(&data_cfg, arg(1, 1), arg(2, 0), arg(3, 167));
+    // Dev tool: `--dump-backdrop` prints the skies and props of the PreGame map's places (no window).
+    if args.iter().any(|a| a == "--dump-backdrop") {
+        return dump_backdrop(&data_cfg);
     }
     // Dev tool: `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters at the origin and prints
     // their live counts and boxes (`particles.rs`), offline.
@@ -1268,54 +1233,12 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Print the PreGame scene layouts (dev tool; see `--dump-backdrop`).
-fn dump_backdrop(data_cfg: &DataConfig, race: u32, sex: u32, faction: u32) -> anyhow::Result<()> {
-    use backdrop::{Backdrop, CharacterStage, Rig};
+/// Print what the PreGame map has at the scripts' places (dev tool; see `--dump-backdrop`).
+fn dump_backdrop(data_cfg: &DataConfig) -> anyhow::Result<()> {
+    use backdrop::Backdrop;
     let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
     for b in Backdrop::ALL {
         println!("{b:?}: sky {} = {:?}", b.sky_id(), backdrop::sky_path(&fs, b.sky_id()));
-    }
-    let fmt = |c: &backdrop::CameraPose| {
-        format!(
-            "eye {:.2?} fwd {:.3?} up {:.3?} fov {:.1}°",
-            c.eye.to_array(),
-            c.forward.to_array(),
-            c.up.to_array(),
-            c.fov_y.to_degrees()
-        )
-    };
-    if let Some(rig) = Rig::load(&fs, backdrop::LOGIN_CAMERA_RIG) {
-        for secs in [0.0, 12.5, 25.0, 37.5, 48.0, 50.0, 62.5, 75.0, 87.5, 100.0] {
-            if let Some(c) = backdrop::login_camera(&rig, secs) {
-                let dist = (c.eye - backdrop::LOGIN_PLANET_POSITION).length();
-                // Where the planet's centre lands, as tangents of the angle off
-                // the view axis (right, up): divide by tan(fov/2) for NDC y.
-                let v = c.view().transform_point3(backdrop::LOGIN_PLANET_POSITION);
-                let (tx, ty) = (v.x / -v.z, v.y / -v.z);
-                let half = (c.fov_y * 0.5).tan();
-                println!(
-                    "login t={secs:>5}s: {} (planet {dist:.1} away, ndc y {:+.3}, x·aspect {:+.3})",
-                    fmt(&c),
-                    ty / half,
-                    tx / half
-                );
-            }
-        }
-    }
-    if let Some(stage) = CharacterStage::load(&fs) {
-        let seq = backdrop::camera_sequence(race, sex, faction);
-        for (seq, zoom) in [(150, 0.0), (seq, 0.0), (seq, 1.0)] {
-            let l = stage.layout(seq, zoom, 0.0);
-            let at = |m: glam::Mat4| m.transform_point3(glam::Vec3::ZERO).to_array();
-            println!("stage seq {seq} zoom {zoom}: camera {}", l.camera.as_ref().map_or("none".into(), fmt));
-            println!(
-                "  pedestal {:.2?} character {:.2?} facing {:.2?} alarms {:.2?}",
-                at(l.pedestal),
-                at(l.character),
-                l.character.transform_vector3(glam::Vec3::Z).to_array(),
-                l.alarm_lights.iter().map(|m| at(*m)).collect::<Vec<_>>()
-            );
-        }
     }
     for p in backdrop::load_props(&fs) {
         let pos = glam::Vec3::from_array(p.position);
@@ -1358,7 +1281,7 @@ fn dump_atlas(data_cfg: &DataConfig, race: u8, sex: u8, out_dir: &str) -> anyhow
         race,
         ..sample_characters().into_iter().next().unwrap()
     };
-    let costume = costume::assemble(&fs, &ch)
+    let costume = costume::assemble_appearance(&fs, &costume::Appearance::of(&ch))
         .ok_or_else(|| anyhow::anyhow!("could not assemble costume for race {race} sex {sex}"))?;
     let skin = costume
         .skin
@@ -1578,7 +1501,7 @@ fn print_spawn(fs: &FileSystem, world_id: u32, position: [f32; 3]) {
 /// Assemble `ch`'s costume from `fs` and print the body + pieces + per-submesh
 /// region texture resolution (shared by `--dump-costume` and `--dump-account`).
 fn print_costume(fs: &FileSystem, ch: &Character) {
-    match costume::assemble(fs, ch) {
+    match costume::assemble_appearance(fs, &costume::Appearance::of(ch)) {
         Some(c) => {
             match &c.skin {
                 Some(s) => println!(

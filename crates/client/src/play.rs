@@ -266,7 +266,7 @@ impl Motion {
 
 /// `ModelSequence.tbl` `FallBackID` by ID: the sequence a model plays when it
 /// lacks one (0 = none).
-fn sequence_fallbacks(fs: &FileSystem) -> HashMap<u16, u16> {
+pub(crate) fn sequence_fallbacks(fs: &FileSystem) -> HashMap<u16, u16> {
     let Some(tbl) = fs.read("ClientData://DB/ModelSequence.tbl").ok().and_then(|b| Tbl::parse(&b).ok()) else {
         log::warn!("world: ModelSequence.tbl unavailable");
         return HashMap::new();

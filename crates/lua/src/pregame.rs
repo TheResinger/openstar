@@ -7,8 +7,7 @@
 //! `GetTextTypeMinLength` (`user_text`), `GetRandomName` and every enum. `SetMusic`, `InvokeOptions`,
 //! `OnEULA`, `OnEULAClose`, `OnCredits`, `HideCredits` are recorded as
 //! [`PreGameRequest`]s for the client to act on. `uScene` (the PreGame 3D
-//! scene) is a stub object whose methods do nothing yet: the client stages
-//! the login and character scenes natively.
+//! scene) is the manager of [`crate::stage`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,7 +16,7 @@ use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 use crate::apollo::set_enum;
 use crate::host::host;
-use crate::stub::stub_object;
+use crate::stage::Stage;
 use crate::ApiModule;
 
 use openstar_rules::character_creation::{random_name, NameFragment};
@@ -89,6 +88,8 @@ pub struct PreGameLib {
     pub names: Rc<Vec<NameFragment>>,
     /// Calls the client acts on, in order.
     pub requests: Rc<RefCell<Vec<PreGameRequest>>>,
+    /// `uScene`'s stage.
+    pub stage: Rc<Stage>,
 }
 
 /// The client's language (`*DAT_140c7aac0 + 8`): 1 English, the only one Openstar reads texts of.
@@ -197,7 +198,7 @@ impl ApiModule for PreGameLib {
         t.set("OnEULAClose", push(|_| PreGameRequest::OnEULAClose)?)?;
         t.set("OnCredits", push(|_| PreGameRequest::OnCredits)?)?;
         t.set("HideCredits", push(|_| PreGameRequest::HideCredits)?)?;
-        t.set("uScene", stub_object(lua, "PreGameLib.uScene")?)?;
+        t.set("uScene", crate::stage::manager(lua, &self.stage)?)?;
         for (name, values) in ENUMS {
             set_enum(lua, &t, name, values)?;
         }

@@ -21,7 +21,7 @@ use ash::vk;
 use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
-use crate::backdrop::{self, Backdrop, CameraPose, CharacterStage, Rig};
+use crate::backdrop::{self, Backdrop, CameraPose, Rig};
 use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
@@ -49,11 +49,13 @@ mod screen_pass;
 mod shadow_pass;
 mod sheath;
 mod skies;
+mod stage;
 mod telegraphs;
 mod upload;
 mod water_pass;
 mod world_view;
 pub use actions::{ActionCommand, ActionPlay, EventDelay};
+pub(crate) use actions::pick_variant;
 pub use particle_pass::{ParticleDraw, NO_TINT};
 pub use preview::PreviewView;
 pub use ribbon_pass::{FxDraw, RibbonDraw};
@@ -1274,39 +1276,17 @@ pub struct Scene {
     shadow_pass: shadow_pass::ShadowPass,
     /// The world's ground clutter ([`Scene::add_clutter`]).
     clutter_pass: clutter_pass::ClutterPass,
-    /// Each screen's model-lighting SH from its sky at the scene's time of day,
-    /// indexed like [`Backdrop::ALL`].
-    sky_light: [ModelLighting; 2],
-
-    /// Which PreGame screen is shown.
-    backdrop: Backdrop,
-    /// Each screen's sky meshes, indexed like [`Backdrop::ALL`].
-    skies: [Vec<Mesh>; 2],
-    /// The animator of each sky mesh (parallel to `skies`), for skinned sky
-    /// models.
-    sky_animators: [Vec<Option<PropAnimator>>; 2],
-    /// One uploaded mesh per distinct prop or actor model.
+    /// The PreGame stage: its actors and the skies over it ([`stage`]).
+    stage: stage::StageView,
+    /// One uploaded mesh per distinct prop model of the PreGame map.
     prop_meshes: Vec<PropMesh>,
     /// The map's props near either screen, placed in world space.
     props: Vec<PlacedProp>,
-    /// `Camera_Login.m3`, the login camera rig.
-    login_rig: Option<Rig>,
-    /// The character-select rigs (`MainScene`, turntable, pedestal).
-    stage: Option<CharacterStage>,
-    /// The pedestal and alarm-light actors' meshes (indices into `prop_meshes`).
-    pedestal_mesh: Option<usize>,
-    alarm_mesh: Option<usize>,
-    /// `MainScene` camera sequence for the shown character (150 with none).
-    camera_sequence: u16,
-    /// Camera slider: 0 = full body, 1 = face (`g_cameraSlider`).
-    camera_zoom: f32,
-    /// Turntable slider, 0..1 = one revolution (`g_nCharCurrentRot`).
-    turn: f32,
     start: Instant,
     /// The scene time of the last update, and the model events the shown character's sequences came to since.
     updated_ms: f32,
     character_events: Vec<u32>,
-    /// The selected character shown on the char-select stage, if any.
+    /// The player's own figure in the world, if any.
     character: Option<Character>,
     /// The world the player is in; while set, it is drawn instead of the
     /// PreGame backdrops.
@@ -1331,6 +1311,9 @@ pub struct Scene {
     character_skin: Vec<Mat4>,
 }
 
+/// How many items' matrices the scene's set 3 has room for outside the world.
+const STAGE_ITEMS: usize = 2048;
+
 /// A prop or actor model uploaded once and drawn at every placement.
 struct PropMesh {
     mesh: Mesh,
@@ -1345,8 +1328,6 @@ struct PropMesh {
 struct PlacedProp {
     mesh: usize,
     world: Mat4,
-    /// The screens whose far plane can reach it.
-    backdrops: Vec<Backdrop>,
 }
 
 /// The skinning matrices a prop's model is drawn with as its sequence starts ([`PropAnimator`]); `None` for a model
@@ -1731,186 +1712,16 @@ impl Scene {
             [white.view; MATERIAL_VIEWS],
         )?;
 
-        let shared = SharedSets {
-            set_layout,
-            skin_set_layout,
-            material_set_layout,
-            sampler,
-            white_set,
-            white_view: white.view,
-            identity_skin_set,
-            legacy_material_set,
-        };
-        // Map props, actors and sky models shade their material layers.
-        let upload = |model: &Model, rotation: Mat4, tint: Vec4, billboard: bool, pose: Option<&[Mat4]>, layered: LayeredMaterials| {
-            build_mesh(
-                device, allocator, queue, command_pool, descriptor_pool, &shared, model,
-                Some(fs as &dyn TextureSource), billboard, rotation, tint, pose, None, layered, None,
-            )
-        };
-
-        // --- skies -----------------------------------------------------------
-        let mut skies: [Vec<Mesh>; 2] = [Vec::new(), Vec::new()];
-        let mut sky_animators: [Vec<Option<PropAnimator>>; 2] = [Vec::new(), Vec::new()];
-        let dark = ModelLighting {
-            sh: [[0.0; 3]; SH_COEFFICIENTS],
-            dome_sh: [[0.0; 3]; SH_COEFFICIENTS],
-            light_dir: [0.0, 1.0, 0.0],
-            light_colour: [0.0; 3],
-            sun_colour: [0.0; 3],
-            post: PostProcess::NEUTRAL,
-        };
-        let mut sky_light = [dark; 2];
-        for (i, b) in Backdrop::ALL.into_iter().enumerate() {
-            match backdrop::sky_path(fs, b.sky_id()) {
-                Some(path) => match load_sky_meshes(
-                    &|p| Ok(std::borrow::Cow::Owned(fs.read(p)?)),
-                    &path,
-                    backdrop::SCENE_TIME_OF_DAY,
-                    &|m, r, t, b, pose| upload(m, r, t, b, pose, LayeredMaterials::All),
-                ) {
-                    Ok((meshes, light, _)) => {
-                        // The dome goes first: everything else draws over it.
-                        match build_dome_mesh(device, allocator, &shared) {
-                            Ok(dome) => {
-                                skies[i].push(dome);
-                                sky_animators[i].push(None);
-                            }
-                            Err(e) => log::warn!("{b:?} sky dome: {e}"),
-                        }
-                        for (mesh, animator, _) in meshes {
-                            skies[i].push(mesh);
-                            sky_animators[i].push(animator);
-                        }
-                        sky_light[i] = light;
-                        log::info!(
-                            "{b:?} sky {path}: model SH DC {:?}, light {:?} toward {:?}",
-                            light.sh[0],
-                            light.light_colour,
-                            light.light_dir
-                        );
-                    }
-                    Err(e) => log::warn!("{b:?} sky {path} unavailable: {e}"),
-                },
-                None => log::warn!("{b:?}: WorldSky {} not found", b.sky_id()),
-            }
-        }
-
-        // --- map props and actors ---------------------------------------------
-        let mut prop_meshes: Vec<PropMesh> = Vec::new();
-        let mut by_path: HashMap<String, Option<usize>> = HashMap::new();
-        let mut load_prop = |path: &str, prop_meshes: &mut Vec<PropMesh>| -> Option<usize> {
-            if let Some(&known) = by_path.get(path) {
-                return known;
-            }
-            let index = load_model(fs, &backdrop::qualify(path))
-                .filter(|m| !m.indices.is_empty())
-                .and_then(|model| {
-                    let animator = if is_skinned(&model) { PropAnimator::new(&model) } else { None };
-                    let pose = animator.as_ref().map(|a| a.pose(0.0));
-                    let min = Vec3::from_array(model.aabb_min);
-                    let max = Vec3::from_array(model.aabb_max);
-                    match upload(&model, Mat4::IDENTITY, Vec4::ONE, false, pose.as_deref(), LayeredMaterials::All) {
-                        Ok(mesh) => {
-                            prop_meshes.push(PropMesh {
-                                mesh,
-                                animator,
-                                center: (min + max) * 0.5,
-                                radius: (max - min).length() * 0.5,
-                            });
-                            Some(prop_meshes.len() - 1)
-                        }
-                        Err(e) => {
-                            log::warn!("scene prop {path}: {e}");
-                            None
-                        }
-                    }
-                });
-            by_path.insert(path.to_string(), index);
-            index
-        };
-
-        // The client draws what its far plane reaches; a prop is kept for a
-        // screen when its bounds come within the far plane of that screen's rig.
-        // OPENSTAR_HIDE_PROPS=<substr>,... drops props whose path contains any
-        // of the substrings (case-insensitive), to isolate one in a capture.
-        let hidden: Vec<String> = std::env::var("OPENSTAR_HIDE_PROPS")
-            .map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect())
-            .unwrap_or_default();
-        // OPENSTAR_SHOW_ALL_PROPS=1 also draws the props held back until the
-        // renderer can shade their materials (see `backdrop::is_unshaded_prop`).
-        let show_all = std::env::var_os("OPENSTAR_SHOW_ALL_PROPS").is_some();
-        let mut props = Vec::new();
-        for prop in backdrop::load_props(fs) {
-            if prop.path.is_empty() || prop.model_type != openstar_vfs::area::ModelType::M3 {
-                continue;
-            }
-            let lower = prop.path.to_ascii_lowercase();
-            if hidden.iter().any(|h| lower.contains(h.as_str())) {
-                continue;
-            }
-            if !show_all && backdrop::is_unshaded_prop(&prop.path) {
-                log::info!("scene: holding back {} (its materials aren't shaded yet)", prop.path);
-                continue;
-            }
-            let world = backdrop::prop_transform(&prop);
-            let pos = Vec3::from_array(prop.position);
-            let near: Vec<Backdrop> = Backdrop::ALL
-                .into_iter()
-                .filter(|b| (pos - b.anchor()).length() < backdrop::CAMERA_FAR * 2.0)
-                .collect();
-            if near.is_empty() {
-                continue;
-            }
-            let Some(mesh) = load_prop(&prop.path, &mut prop_meshes) else {
-                continue;
-            };
-            let pm = &prop_meshes[mesh];
-            let center = world.transform_point3(pm.center);
-            let radius = pm.radius * prop.scale;
-            let backdrops: Vec<Backdrop> = near
-                .into_iter()
-                .filter(|b| (center - b.anchor()).length() - radius < backdrop::CAMERA_FAR)
-                .collect();
-            if !backdrops.is_empty() {
-                log::info!("scene: prop {} for {backdrops:?}", prop.path);
-                props.push(PlacedProp { mesh, world, backdrops });
-            }
-        }
-
-        let login_rig = Rig::load(fs, backdrop::LOGIN_CAMERA_RIG);
-        let stage = CharacterStage::load(fs);
-        let pedestal_mesh = load_prop(backdrop::PEDESTAL, &mut prop_meshes);
-        let alarm_mesh = load_prop(backdrop::ALARM_LIGHT, &mut prop_meshes);
-        log::info!(
-            "scene: {} props ({} models), skies {}/{} meshes, login rig {}, stage rig {}",
-            props.len(),
-            prop_meshes.len(),
-            skies[0].len(),
-            skies[1].len(),
-            login_rig.is_some(),
-            stage.is_some(),
-        );
-
-        // OPENSTAR_CHAR_ZOOM=<0..1> sets the char-select camera slider (1 = the
-        // face close-up the client zooms to), for render-accuracy captures.
-        // Room for every placed prop plus the stage actors and a character's
-        // costume pieces.
+        // Room for the PreGame map's props and the character creation's line-up, each with its costume pieces.
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
         let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
         let lighting = SceneLighting::new(
-            device, allocator, descriptor_pool, lighting_set_layout, props.len() + 256, tables.as_ref(),
+            device, allocator, descriptor_pool, lighting_set_layout, STAGE_ITEMS, tables.as_ref(),
             &env_map, &shadow_pass, texture_samplers,
         )?;
 
-        let camera_zoom = std::env::var("OPENSTAR_CHAR_ZOOM")
-            .ok()
-            .and_then(|s| s.parse::<f32>().ok())
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
-
-        Ok(Scene {
+        let mut scene = Scene {
             device: device.clone(),
             allocator: allocator.clone(),
             queue,
@@ -1938,27 +1749,11 @@ impl Scene {
             env_map,
             shadow_pass,
             clutter_pass,
-            sky_light,
-            backdrop: Backdrop::Login,
+            stage: stage::StageView::default(),
             slot: 0,
-            skies,
-            sky_animators,
-            prop_meshes,
-            props,
-            login_rig,
-            stage,
-            pedestal_mesh,
-            alarm_mesh,
-            camera_sequence: 150,
-            camera_zoom,
-            turn: 0.0,
-            // `OPENSTAR_SCENE_TIME=<seconds>` starts the scene clock (camera
-            // loop, animated props) that far in, for reproducible captures.
-            start: std::env::var("OPENSTAR_SCENE_TIME")
-                .ok()
-                .and_then(|s| s.parse::<f32>().ok())
-                .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
-                .unwrap_or_else(Instant::now),
+            prop_meshes: Vec::new(),
+            props: Vec::new(),
+            start: Instant::now(),
             updated_ms: 0.0,
             character_events: Vec::new(),
             character: None,
@@ -1973,10 +1768,18 @@ impl Scene {
             screen_pass: None,
             previews: preview::PreviewPass::new(color_format, depth_format),
             character_skin: Vec::new(),
-        })
+        };
+        scene.load_stage_map(fs);
+        // `OPENSTAR_SCENE_TIME=<seconds>` starts the scene clock (camera
+        // loop, animated props) that far in, for reproducible captures.
+        scene.start = std::env::var("OPENSTAR_SCENE_TIME")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .and_then(|secs| Instant::now().checked_sub(std::time::Duration::from_secs_f32(secs.max(0.0))))
+            .unwrap_or_else(Instant::now);
+        Ok(scene)
     }
 
-    /// Show which PreGame screen's scene.
     /// The current backdrop's sky post-processing (bloom and colour grade).
     pub fn post_process(&self) -> PostProcess {
         if let Some(w) = &self.world {
@@ -1985,8 +1788,7 @@ impl Scene {
             let saturation = post.saturation * self.screen_pass.as_ref().map_or(1.0, |p| p.saturation);
             return PostProcess { saturation, ..post };
         }
-        let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
-        self.sky_light[screen].post
+        self.stage_sky().map_or(PostProcess::NEUTRAL, |s| s.light.post)
     }
 
     /// The colour correction of the world's skies; `None` for a scene whose skies have none, as the PreGame ones'.
@@ -2037,31 +1839,20 @@ impl Scene {
         }
     }
 
-    pub fn set_backdrop(&mut self, backdrop: Backdrop) {
-        if self.backdrop != backdrop {
-            log::info!("scene: {backdrop:?} backdrop");
-            self.backdrop = backdrop;
-        }
-    }
-
-    /// Show `costume` as the selected character on the stage (replacing any
+    /// Show `costume` as the player's own figure in the world (replacing any
     /// current one): the skinned body looping its idle, plus each costume piece
-    /// (head/eyes/hair/…) riding the body skeleton. `camera_sequence` is the
-    /// `MainScene` camera sequence for its race and sex
-    /// ([`backdrop::camera_sequence`]). Pass the same `fs` the scene was built
+    /// (head/eyes/hair/…) riding the body skeleton. Pass the same `fs` the scene was built
     /// from so textures resolve.
     pub fn set_character(
         &mut self,
         costume: &Costume,
         fs: Option<&FileSystem>,
-        camera_sequence: u16,
     ) -> Result<()> {
         // In the world, the unit in other gear: its weapon stays drawn.
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let was = self.character.as_ref().filter(|_| self.world.is_some()).and_then(|c| c.animator.as_ref());
         let actions = was.map(|a| a.actions.refigured(now_ms));
         self.clear_character();
-        self.camera_sequence = camera_sequence;
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
@@ -2248,14 +2039,10 @@ impl Scene {
         )
     }
 
-    /// Remove the character from the stage. The caller must ensure the GPU is
+    /// Remove the player's figure. The caller must ensure the GPU is
     /// no longer drawing it (see `GfxContext::clear_character`, which waits on
     /// the in-flight frame).
     pub fn clear_character(&mut self) {
-        // CharacterSelect.lua resets g_nCharCurrentRot for each new figure, and
-        // the camera returns to the default sequence until one is shown.
-        self.turn = 0.0;
-        self.camera_sequence = 150;
         if let Some(mut c) = self.character.take() {
             destroy_character(&self.device, &self.allocator, &mut c);
         }
@@ -2303,14 +2090,6 @@ impl Scene {
         Some(animator.sequence(id).is_some())
     }
 
-    /// Turn the stage's turntable by `delta` revolutions (`Character.lua`
-    /// drags it by `dx / 480` per pixel). A no-op when no character is shown.
-    pub fn rotate_character(&mut self, delta: f32) {
-        if self.character.is_some() {
-            self.turn = (self.turn + delta).rem_euclid(1.0);
-        }
-    }
-
     /// Advance the animated props and the character, uploading their poses.
     /// Call once per frame before [`Scene::frame`] with the frame's slot
     /// (`0..FRAMES_IN_FLIGHT`): it writes that slot's copy of the host-mapped
@@ -2328,38 +2107,10 @@ impl Scene {
             self.updated_ms = elapsed_ms;
             return;
         }
-        // Billboard bones face this frame's camera. A prop mesh's skin buffer
-        // is shared by its placements, so it faces from the first placement
-        // on the shown screen.
-        let camera = self.camera(elapsed_ms / 1000.0).0;
-        let (eye, view) = (camera.eye, camera.view());
-        let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
-        for (i, pm) in self.prop_meshes.iter_mut().enumerate() {
-            pm.mesh.animate_textures(elapsed_ms, slot);
-            let stride = pm.mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (&pm.animator, &mut pm.mesh.skin_buffer) {
-                let world = self
-                    .props
-                    .iter()
-                    .find(|p| p.mesh == i && p.backdrops.contains(&self.backdrop))
-                    .map_or(Mat4::IDENTITY, |p| p.world);
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, world, eye, up));
-            }
-        }
-        // Skies are drawn around the camera: the eye is their origin.
-        for (meshes, animators) in self.skies.iter_mut().zip(&self.sky_animators) {
-            for (mesh, anim) in meshes.iter_mut().zip(animators) {
-                mesh.animate_textures(elapsed_ms, slot);
-                let stride = mesh.skin_stride;
-                if let (Some(anim), Some(buf)) = (anim, &mut mesh.skin_buffer) {
-                    write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, mesh.rotation, Vec3::ZERO, up));
-                }
-            }
-        }
-        self.update_character(elapsed_ms);
+        self.update_stage(elapsed_ms, slot);
     }
 
-    /// Pose the shown character (on the stage or in the world) for this frame.
+    /// Pose the player's figure for this frame.
     fn update_character(&mut self, elapsed_ms: f32) {
         if let Some(c) = &mut self.character {
             if let Some(anim) = &mut c.animator {
@@ -2399,30 +2150,6 @@ impl Scene {
                 write_character_pose(c, &body_skin, self.slot);
                 self.character_skin = body_skin;
             }
-        }
-    }
-
-    /// This frame's camera, and on character select the stage layout.
-    fn camera(&self, elapsed: f32) -> (CameraPose, Option<backdrop::StageLayout>) {
-        let fallback = |anchor: Vec3| CameraPose {
-            eye: anchor + Vec3::new(0.0, 0.0, 16.0),
-            forward: Vec3::NEG_Z,
-            up: Vec3::Y,
-            fov_y: backdrop::CAMERA_FOV_DEG.to_radians(),
-        };
-        match self.backdrop {
-            Backdrop::Login => {
-                let camera = self.login_rig.as_ref().and_then(|r| backdrop::login_camera(r, elapsed));
-                (camera.unwrap_or_else(|| fallback(Backdrop::Login.anchor())), None)
-            }
-            Backdrop::CharacterSelect => match &self.stage {
-                Some(stage) => {
-                    let layout = stage.layout(self.camera_sequence, self.camera_zoom, self.turn);
-                    let camera = layout.camera.unwrap_or_else(|| fallback(Vec3::ZERO));
-                    (camera, Some(layout))
-                }
-                None => (fallback(Vec3::ZERO), None),
-            },
         }
     }
 
@@ -2571,78 +2298,7 @@ impl Scene {
             let marked = self.outline.as_ref().map_or((&[][..], None), |(o, player)| (o.models.as_slice(), *player));
             return w.frame(self.character.as_ref(), marked, aspect, self.slot);
         }
-        let elapsed = self.start.elapsed().as_secs_f32();
-        let (camera, stage) = self.camera(elapsed);
-
-        // Everything drawn depth-tested this frame: (mesh, model-to-world, cull).
-        // Props and actors are drawn unculled (many are open or two-sided shells);
-        // character meshes cull back faces so closed surfaces (ears especially)
-        // don't show their far side, except the head piece, whose eye submesh is
-        // wound opposite the skin.
-        let mut items: Vec<(&Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)> = Vec::new();
-        let screen = Backdrop::ALL.iter().position(|&b| b == self.backdrop).unwrap_or(0);
-        for prop in &self.props {
-            if !prop.backdrops.contains(&self.backdrop) {
-                continue;
-            }
-            let pm = &self.prop_meshes[prop.mesh];
-            let scale = prop.world.x_axis.truncate().length();
-            let center = prop.world.transform_point3(pm.center);
-            if (center - camera.eye).length() - pm.radius * scale > backdrop::CAMERA_FAR {
-                continue;
-            }
-            items.push((&pm.mesh, prop.world, vk::CullModeFlags::NONE, None));
-        }
-        if let Some(layout) = &stage {
-            if let Some(i) = self.pedestal_mesh {
-                items.push((&self.prop_meshes[i].mesh, layout.pedestal, vk::CullModeFlags::NONE, None));
-            }
-            if let Some(i) = self.alarm_mesh {
-                for m in &layout.alarm_lights {
-                    items.push((&self.prop_meshes[i].mesh, *m, vk::CullModeFlags::NONE, None));
-                }
-            }
-            if let Some(c) = &self.character {
-                items.push((&c.mesh, layout.character, vk::CullModeFlags::BACK, None));
-                let sheathed = c.sheathed();
-                for att in c.attachments.iter().filter(|a| a.shown(sheathed)) {
-                    let cull = if att.slot == FACE_SLOT {
-                        vk::CullModeFlags::NONE
-                    } else {
-                        vk::CullModeFlags::BACK
-                    };
-                    items.push((&att.mesh, layout.character, cull, None));
-                }
-            }
-        }
-
-        // Set 3: this screen's sky SH and every item's model-to-world matrix.
-        let lighting_set = {
-            let mut lighting = self.lighting.lock().unwrap();
-            // Sky meshes follow the items: their world is their sky rotation.
-            let worlds: Vec<Mat4> = items
-                .iter()
-                .map(|&(_, world, _, _)| world)
-                .chain(self.skies[screen].iter().map(|m| m.rotation))
-                .collect();
-            let offset = lighting.write(&self.sky_light[screen], None, &worlds, &[], &[], self.slot);
-            (lighting.set, offset)
-        };
-        Frame {
-            camera,
-            items,
-            ground: 0..0,
-            marked: Vec::new(),
-            submeshes: Vec::new(),
-            skies: self.skies[screen].iter().collect(),
-            clouds: Vec::new(),
-            sky_fog: None,
-            shadow: None,
-            lighting_set,
-            near: backdrop::CAMERA_NEAR,
-            far: backdrop::CAMERA_FAR,
-            fog: fog::FogBlock::default(),
-        }
+        self.stage_frame()
     }
 
     /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
@@ -3170,9 +2826,7 @@ impl Drop for Scene {
             if let Some(c) = &mut self.character {
                 destroy_character(&self.device, &self.allocator, c);
             }
-            for mesh in self.skies.iter_mut().flatten() {
-                mesh.destroy(&self.device, &self.allocator);
-            }
+            self.destroy_stage();
             for pm in &mut self.prop_meshes {
                 pm.mesh.destroy(&self.device, &self.allocator);
             }

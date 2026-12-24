@@ -255,7 +255,7 @@ impl Scene {
         let built = match model {
             PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None).map(|c| (c, &costume.body)),
             PreviewModel::Creature { model, textures, pieces } => {
-                self.build_creature(model, textures, pieces, fs, pool).map(|c| (c, &**model))
+                self.build_creature(model, textures, pieces, LayeredMaterials::All, fs, pool).map(|c| (c, &**model))
             }
         };
         let (mut character, body) = built.inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })?;
@@ -293,11 +293,12 @@ impl Scene {
 
     /// A creature's model with the items it holds, as the world draws one ([`Scene::world_add_model`],
     /// [`Scene::world_add_held`]).
-    fn build_creature(
+    pub(super) fn build_creature(
         &self,
         model: &Model,
         textures: &crate::world::DecodedTextures,
         pieces: &[crate::costume::Piece],
+        layered: LayeredMaterials,
         fs: &FileSystem,
         pool: vk::DescriptorPool,
     ) -> Result<Character> {
@@ -311,7 +312,7 @@ impl Scene {
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &self.shared_sets(), model,
             Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, pose.as_deref(), None,
-            LayeredMaterials::All, None,
+            layered, None,
         )?;
         let skin = pose.unwrap_or_else(|| rest_skin(&model.bones));
         let mut attachments = Vec::new();

@@ -1,32 +1,29 @@
-//! Background costume loading for the character-select stage.
+//! Background costume loading for the PreGame stage and the player's own figure.
 //!
 //! Assembling a costume is pure CPU work over the VFS: LZMA-decompressing the
 //! body `.m3` (~20 MB), decoding the skin `.tex` crops, and compositing the atlas.
-//! That costs ~0.75 s per character in release (far more in debug), which used to
-//! freeze the window on every selection. A worker thread now does it, and results
-//! are cached per character, so only the cheap GPU upload (~20 ms) stays on the
-//! render thread, and switching back to a loaded character is instant.
+//! That costs ~0.75 s per figure in release (far more in debug), so worker threads do it, and only the GPU upload
+//! (~20 ms) stays on the render thread.
 //!
-//! The whole roster is prefetched in the background (selected character first),
-//! so by the time the user clicks another character it is usually ready.
-//!
-//! A cache entry is keyed by character id but only valid while the stored
-//! [`Character`] equals the roster's: a refreshed roster with changed appearance
-//! is reloaded automatically.
+//! A costume is kept by what it is of ([`Appearance`]) for as long as [`CostumeLoader::retain`] is told it is wanted:
+//! the whole roster on character select, so that switching back to a character is instant, and whatever the stage's
+//! actors are to wear until the scene has it.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
-use openstar_net::Character;
 use openstar_vfs::FileSystem;
 
-use crate::costume::{self, Costume};
+use crate::costume::{self, Appearance, Costume};
 
-/// The job queue shared with the worker.
+/// How many costumes are assembled at once: the character creation's line-up has fifteen.
+const WORKERS: usize = 4;
+
+/// The job queue shared with the workers.
 #[derive(Default)]
 struct Queue {
-    jobs: VecDeque<Character>,
+    jobs: VecDeque<Appearance>,
     shutdown: bool,
 }
 
@@ -35,10 +32,9 @@ struct Shared {
     wake: Condvar,
 }
 
-/// A finished job: the character it was built for (to detect staleness) and
-/// the costume, or `None` if its body couldn't be resolved.
+/// A finished job: the costume, or `None` if its body couldn't be resolved.
 struct Done {
-    ch: Character,
+    of: Appearance,
     costume: Option<Costume>,
 }
 
@@ -47,12 +43,7 @@ enum State {
     Ready(Option<Box<Costume>>),
 }
 
-struct Entry {
-    ch: Character,
-    state: State,
-}
-
-/// What [`CostumeLoader::get`] knows about a character.
+/// What [`CostumeLoader::get`] knows about a costume.
 pub enum Lookup<'a> {
     /// Assembled and ready to upload.
     Ready(&'a Costume),
@@ -65,104 +56,78 @@ pub enum Lookup<'a> {
 pub struct CostumeLoader {
     shared: Arc<Shared>,
     results: Receiver<Done>,
-    entries: HashMap<u64, Entry>,
+    entries: HashMap<Appearance, State>,
 }
 
 impl CostumeLoader {
-    /// Start the worker thread over `fs`.
+    /// Start the worker threads over `fs`.
     pub fn new(fs: Arc<FileSystem>) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue::default()),
             wake: Condvar::new(),
         });
         let (tx, results) = mpsc::channel();
-        let worker_shared = shared.clone();
-        std::thread::Builder::new()
-            .name("costume-loader".into())
-            .spawn(move || worker(fs, worker_shared, tx))
-            .expect("spawn costume loader thread");
+        for _ in 0..WORKERS {
+            let (fs, shared, tx) = (Arc::clone(&fs), Arc::clone(&shared), tx.clone());
+            std::thread::Builder::new()
+                .name("costume-loader".into())
+                .spawn(move || worker(&fs, &shared, &tx))
+                .expect("spawn costume loader thread");
+        }
         CostumeLoader { shared, results, entries: HashMap::new() }
     }
 
     /// Collect finished jobs. Call once per frame before [`get`](Self::get).
     pub fn poll(&mut self) {
         while let Ok(done) = self.results.try_recv() {
-            // Drop results for characters that left the roster or changed since
-            // they were queued.
-            if let Some(entry) = self.entries.get_mut(&done.ch.id) {
-                if entry.ch == done.ch {
-                    entry.state = State::Ready(done.costume.map(Box::new));
-                }
+            // Drop the ones no longer wanted.
+            if let Some(state) = self.entries.get_mut(&done.of) {
+                *state = State::Ready(done.costume.map(Box::new));
             }
         }
     }
 
-    /// Ask for `ch`'s costume. A no-op if it is already cached or queued, except
+    /// Ask for a costume. A no-op if it is already there or queued, except
     /// that `urgent` moves a still-queued job to the front of the line.
-    pub fn request(&mut self, ch: &Character, urgent: bool) {
-        if let Some(entry) = self.entries.get(&ch.id) {
-            if entry.ch == *ch {
-                if urgent && matches!(entry.state, State::Pending) {
-                    self.promote(ch.id);
+    pub fn request(&mut self, of: &Appearance, urgent: bool) {
+        match self.entries.get(of) {
+            Some(State::Ready(_)) => return,
+            Some(State::Pending) if !urgent => return,
+            Some(State::Pending) => {
+                let mut q = self.shared.queue.lock().unwrap();
+                if let Some(job) = q.jobs.iter().position(|j| j == of).and_then(|at| q.jobs.remove(at)) {
+                    q.jobs.push_front(job);
                 }
                 return;
             }
-            // Same id, different data: drop the stale job (if still queued) so
-            // the worker doesn't build an outdated costume.
-            self.unqueue(ch.id);
+            None => {}
         }
-        self.entries.insert(ch.id, Entry { ch: ch.clone(), state: State::Pending });
+        self.entries.insert(of.clone(), State::Pending);
         let mut q = self.shared.queue.lock().unwrap();
         if urgent {
-            q.jobs.push_front(ch.clone());
+            q.jobs.push_front(of.clone());
         } else {
-            q.jobs.push_back(ch.clone());
+            q.jobs.push_back(of.clone());
         }
         self.shared.wake.notify_one();
     }
 
-    /// The state of `ch`'s costume.
-    pub fn get(&self, ch: &Character) -> Lookup<'_> {
-        match self.entries.get(&ch.id) {
-            Some(Entry { ch: cached, state: State::Ready(c) }) if cached == ch => match c {
-                Some(costume) => Lookup::Ready(costume),
-                None => Lookup::Failed,
-            },
+    /// The state of a costume.
+    pub fn get(&self, of: &Appearance) -> Lookup<'_> {
+        match self.entries.get(of) {
+            Some(State::Ready(Some(costume))) => Lookup::Ready(costume),
+            Some(State::Ready(None)) => Lookup::Failed,
             _ => Lookup::Loading,
         }
     }
 
-    /// Forget characters that are no longer in `roster` (freeing their cached
-    /// costumes) and cancel their queued jobs. An empty roster clears everything.
-    pub fn retain_roster(&mut self, roster: &[Character]) {
-        if self.entries.len() == roster.len()
-            && roster.iter().all(|c| self.entries.contains_key(&c.id))
-        {
-            return; // fast path: nothing to drop
+    /// Forget the costumes that are not `wanted` any more, and cancel their queued jobs.
+    pub fn retain(&mut self, wanted: impl Fn(&Appearance) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(|of, _| wanted(of));
+        if self.entries.len() != before {
+            self.shared.queue.lock().unwrap().jobs.retain(|of| wanted(of));
         }
-        let gone: Vec<u64> = self
-            .entries
-            .keys()
-            .copied()
-            .filter(|id| !roster.iter().any(|c| c.id == *id))
-            .collect();
-        for id in gone {
-            self.entries.remove(&id);
-            self.unqueue(id);
-        }
-    }
-
-    fn promote(&self, id: u64) {
-        let mut q = self.shared.queue.lock().unwrap();
-        if let Some(pos) = q.jobs.iter().position(|c| c.id == id) {
-            if let Some(job) = q.jobs.remove(pos) {
-                q.jobs.push_front(job);
-            }
-        }
-    }
-
-    fn unqueue(&self, id: u64) {
-        self.shared.queue.lock().unwrap().jobs.retain(|c| c.id != id);
     }
 }
 
@@ -177,24 +142,24 @@ impl Drop for CostumeLoader {
     }
 }
 
-fn worker(fs: Arc<FileSystem>, shared: Arc<Shared>, tx: Sender<Done>) {
+fn worker(fs: &FileSystem, shared: &Shared, tx: &Sender<Done>) {
     loop {
-        let ch = {
+        let of = {
             let mut q = shared.queue.lock().unwrap();
             loop {
                 if q.shutdown {
                     return;
                 }
-                if let Some(ch) = q.jobs.pop_front() {
-                    break ch;
+                if let Some(of) = q.jobs.pop_front() {
+                    break of;
                 }
                 q = shared.wake.wait(q).unwrap();
             }
         };
         let t = std::time::Instant::now();
-        let costume = costume::assemble(&fs, &ch);
-        log::debug!("costume for character {} assembled in {:?}", ch.id, t.elapsed());
-        if tx.send(Done { ch, costume }).is_err() {
+        let costume = costume::assemble_appearance(fs, &of);
+        log::debug!("costume for race {} sex {} assembled in {:?}", of.race, of.sex, t.elapsed());
+        if tx.send(Done { of, costume }).is_err() {
             return; // loader dropped
         }
     }

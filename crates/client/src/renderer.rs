@@ -336,20 +336,11 @@ impl GfxContext {
         self.ui.as_ref().map_or(0, UiRenderer::pending)
     }
 
-    /// Show which PreGame screen's backdrop. No-op until a scene exists.
-    pub fn set_backdrop(&mut self, backdrop: crate::backdrop::Backdrop) {
-        if let Some(scene) = self.scene.as_mut() {
-            scene.set_backdrop(backdrop);
-        }
-    }
-
-    /// Show `costume` as the selected character on the stage (char-select), with
-    /// the stage camera sequence for its race and sex. No-op until a scene exists.
+    /// Show `costume` as the player's own figure in the world. No-op until a scene exists.
     pub fn set_character(
         &mut self,
         costume: &crate::costume::Costume,
         fs: Option<&FileSystem>,
-        camera_sequence: u16,
     ) -> Result<()> {
         if self.scene.is_some() {
             // Replacing the character frees the old one's buffers; the last
@@ -357,7 +348,7 @@ impl GfxContext {
             self.wait_frame_idle();
         }
         if let Some(scene) = self.scene.as_mut() {
-            scene.set_character(costume, fs, camera_sequence)?;
+            scene.set_character(costume, fs)?;
         }
         Ok(())
     }
@@ -411,27 +402,6 @@ impl GfxContext {
         crate::scene::wait_uploads(&self.device, self.queue);
         unsafe {
             let _ = self.device.wait_for_fences(&self.in_flight, true, u64::MAX);
-        }
-    }
-
-    /// Turn the stage's turntable by `delta` revolutions (click-and-drag). No-op
-    /// until a scene/character exists.
-    // Unused until Character.lua's mouse-catcher drag reaches the stage through
-    // real uScene actor bindings (the egui screen that called it is gone).
-    #[allow(dead_code)]
-    pub fn rotate_character(&mut self, delta: f32) {
-        if let Some(scene) = self.scene.as_mut() {
-            scene.rotate_character(delta);
-        }
-    }
-
-    /// Clear the character from the stage (back to the login backdrop).
-    pub fn clear_character(&mut self) {
-        if self.scene.is_some() {
-            self.wait_frame_idle();
-        }
-        if let Some(scene) = self.scene.as_mut() {
-            scene.clear_character();
         }
     }
 

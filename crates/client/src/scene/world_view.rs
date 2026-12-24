@@ -198,34 +198,39 @@ impl PickShape {
                 return None;
             }
         }
-        let mut best: Option<f32> = None;
-        for tri in self.indices.chunks_exact(3) {
-            let p = |i: u32| self.positions.get(i as usize).copied();
-            let (Some(a), Some(b), Some(c)) = (p(tri[0]), p(tri[1]), p(tri[2])) else { continue };
-            // Möller–Trumbore, both faces.
-            let (e1, e2) = (b - a, c - a);
-            let h = d.cross(e2);
-            let det = e1.dot(h);
-            if det.abs() < 1e-12 {
-                continue;
-            }
-            let s = o - a;
-            let u = s.dot(h) / det;
-            if !(0.0..=1.0).contains(&u) {
-                continue;
-            }
-            let q = s.cross(e1);
-            let v = d.dot(q) / det;
-            if v < 0.0 || u + v > 1.0 {
-                continue;
-            }
-            let t = e2.dot(q) / det;
-            if (0.0..=1.0).contains(&t) && best.is_none_or(|bt| t < bt) {
-                best = Some(t);
-            }
-        }
-        best
+        triangle_hit(&self.positions, &self.indices, o, d)
     }
+}
+
+/// The nearest `t` at which `o + d·t` (t in 0..=1) crosses one of the triangles of `positions` that `indices` name.
+pub(super) fn triangle_hit(positions: &[Vec3], indices: &[u32], o: Vec3, d: Vec3) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for tri in indices.chunks_exact(3) {
+        let p = |i: u32| positions.get(i as usize).copied();
+        let (Some(a), Some(b), Some(c)) = (p(tri[0]), p(tri[1]), p(tri[2])) else { continue };
+        // Möller–Trumbore, both faces.
+        let (e1, e2) = (b - a, c - a);
+        let h = d.cross(e2);
+        let det = e1.dot(h);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let s = o - a;
+        let u = s.dot(h) / det;
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = s.cross(e1);
+        let v = d.dot(q) / det;
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let t = e2.dot(q) / det;
+        if (0.0..=1.0).contains(&t) && best.is_none_or(|bt| t < bt) {
+            best = Some(t);
+        }
+    }
+    best
 }
 
 /// A unit to draw: its model or figure key (in `models` or `characters`),
@@ -530,6 +535,7 @@ impl Scene {
     /// `camera`. Replaces any world already shown. The GPU must be idle (see
     /// `GfxContext::world`).
     pub fn enter_world(&mut self, def: WorldDef, camera: CameraPose, fs: &FileSystem) -> Result<()> {
+        self.clear_stage();
         self.leave_world();
         let pool = create_descriptor_pool(&self.device, WORLD_POOL_SETS)?;
         let tables = LightingTables::load(fs);

@@ -6,8 +6,8 @@
 //! The server character summary's `appearance` list already carries the resolved
 //! `itemDisplayId` per body slot, so to DISPLAY a character we only need
 //! `ItemDisplay.tbl` (not the full customization lookup chain, which is for the
-//! create screen: [`customized`]). When that list is empty (e.g. the offline dev
-//! roster), the character gets the looks a new one of its race and sex begins with.
+//! create screen: [`customized`]). When that list has no skin, the character gets
+//! the looks a new one of its race and sex begins with.
 //!
 //! ## How WildStar actually textures skin (the component system)
 //!
@@ -89,6 +89,28 @@ pub enum FaceBones {
 impl Default for FaceBones {
     fn default() -> Self {
         FaceBones::Sliders(Vec::new())
+    }
+}
+
+impl Appearance {
+    /// Of `visuals`, one to a slot: the body's own first, as [`slot::ALL`] has them, then the gear by slot.
+    pub fn dressed(race: u8, sex: u8, visuals: impl IntoIterator<Item = Visual>) -> Appearance {
+        let mut visuals: Vec<Visual> = visuals.into_iter().collect();
+        let place = |v: &Visual| (slot::ALL.iter().position(|&s| s == v.slot).unwrap_or(slot::ALL.len()), v.slot);
+        visuals.sort_by_key(place);
+        Appearance { race, sex, visuals, bones: FaceBones::default() }
+    }
+
+    /// A roster character's: the body visuals it came with and its gear (`CharacterSummary.gear`), which replaces a
+    /// body visual in the same slot as the wire visuals do for world units (`FUN_1404674c0`), and its face's bones.
+    pub fn of(ch: &Character) -> Appearance {
+        let body = ch.appearance.iter().filter(|v| slot::ALL.contains(&v.slot) && !ch.gear.iter().any(|g| g.slot == v.slot));
+        let body = body.map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data });
+        let gear = ch.gear.iter().map(|g| Visual {
+            slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data,
+        });
+        let visuals = body.chain(gear).filter(|v| v.display != 0);
+        Appearance { bones: FaceBones::wire(&ch.bones), ..Appearance::dressed(ch.race, ch.sex, visuals) }
     }
 }
 
@@ -197,29 +219,16 @@ pub struct Costume {
     pub body_pose: Option<(u16, f32)>,
 }
 
-/// Assemble `ch`'s visible costume from the mounted game data, or `None` if the
-/// base body can't be resolved. Missing pieces are logged and skipped — the body
-/// still shows. The body visuals come first, then the character list's gear
-/// (`CharacterSummary.gear`), which replaces a body visual in the same slot as
-/// the wire visuals do for world units (`FUN_1404674c0`).
-pub fn assemble(fs: &FileSystem, ch: &Character) -> Option<Costume> {
-    let mut visuals = body_visuals(fs, ch);
-    for g in &ch.gear {
-        visuals.retain(|v| v.slot != g.slot);
-        visuals.push(Visual { slot: g.slot, display: g.display_id, color_set: g.colour_set_id, dye: g.dye_data });
-    }
-    assemble_visuals(fs, ch.race, ch.sex, visuals, &FaceBones::wire(&ch.bones))
-}
-
-/// Assemble the costume of a world unit or of a customized figure ([`customized::appearance`]): its race's body with
-/// every visual of `appearance` (body visuals and gear) layered on it.
+/// Assemble a figure's visible costume from the mounted game data: its race's body with every visual of
+/// `appearance` (body visuals and gear) layered on it, or `None` if the base body can't be resolved. Missing pieces
+/// are logged and skipped: the body still shows.
 pub fn assemble_appearance(fs: &FileSystem, appearance: &Appearance) -> Option<Costume> {
     let mut visuals = appearance.visuals.clone();
     // A unit that carries no body visuals of its own shows the race's defaults
     // (**PROVISIONAL**: what the client shows for an unset body slot is not traced).
     if !visuals.iter().any(|v| v.slot == slot::BODY_SKIN) {
         let have: Vec<u16> = visuals.iter().map(|v| v.slot).collect();
-        let default = default_visuals(fs, appearance.race, appearance.sex, None);
+        let default = default_visuals(fs, appearance.race, appearance.sex);
         visuals.extend(default.into_iter().filter(|v| !have.contains(&v.slot)));
     }
     assemble_visuals(fs, appearance.race, appearance.sex, visuals, &appearance.bones)
@@ -1141,31 +1150,15 @@ fn race_sex_token(qualified: &str) -> Option<String> {
 
 // --- visuals / defaults ------------------------------------------------------
 
-/// The (slot, displayId) pairs to assemble: the character's own appearance body
-/// visuals if present, otherwise those a new character of its race and sex begins with.
-fn body_visuals(fs: &FileSystem, ch: &Character) -> Vec<Visual> {
-    let from_appearance: Vec<Visual> = ch
-        .appearance
-        .iter()
-        .filter(|v| slot::ALL.contains(&v.slot))
-        .map(|v| Visual { slot: v.slot, display: v.display_id, color_set: 0, dye: v.dye_data })
-        .collect();
-    if !from_appearance.is_empty() {
-        return from_appearance;
-    }
-    log::info!("character has no appearance visuals; using CharacterCustomization defaults");
-    default_visuals(fs, ch.race, ch.sex, Some(ch.faction))
-}
-
-/// The looks a new character of a race and sex begins with ([`Figure::new`]), for the offline dev roster and as a
-/// fallback for a figure the server gave no body. A `faction` the race is not in, or none, is the race's own.
+/// The looks a new character of a race and sex begins with ([`Figure::new`]), in the race's own faction: a fallback
+/// for a figure the server gave no body.
 ///
 /// [`Figure::new`]: openstar_lua::openstar_rules::customization::Figure::new
-fn default_visuals(fs: &FileSystem, race: u8, sex: u8, faction: Option<u32>) -> Vec<Visual> {
+fn default_visuals(fs: &FileSystem, race: u8, sex: u8) -> Vec<Visual> {
     let Some(tables) = customized::customizations(fs) else { return Vec::new() };
     let race = u32::from(race);
-    let faction = faction.filter(|&f| tables.race_slider(race, f).is_some()).unwrap_or_else(|| tables.faction_of(race));
-    let figure = openstar_lua::openstar_rules::customization::Figure::new(&tables, race, u32::from(sex), faction);
+    let figure =
+        openstar_lua::openstar_rules::customization::Figure::new(&tables, race, u32::from(sex), tables.faction_of(race));
     customized::visuals(&tables, &figure)
 }
 

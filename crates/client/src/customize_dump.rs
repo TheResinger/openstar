@@ -101,7 +101,7 @@ fn figure(
     Ok(figure)
 }
 
-/// Give the fake character `ch` the look of `OPENSTAR_FAKE_LOOK` ([`figure`]), as the server's character list would
+/// Give the fake character `ch` the look of `OPENSTAR_FAKE_LOOK` ([`figure`]; nothing for a new character's), as the server's character list would
 /// carry a character created with it. Its faction becomes one its race has.
 pub fn dress_fake(fs: &FileSystem, ch: &mut Character, look: &str) -> anyhow::Result<()> {
     let tables = customized::customizations(fs).ok_or_else(|| anyhow::anyhow!("no customization tables"))?;
@@ -149,7 +149,7 @@ pub fn check_roster(fs: &FileSystem, ch: &Character) {
         println!("  only from its values: slot {}, display {}", v.0, v.1);
     }
     look.bones = FaceBones::wire(&ch.bones);
-    let (Some(server), Some(own)) = (costume::assemble(fs, ch), costume::assemble_appearance(fs, &look)) else {
+    let (Some(server), Some(own)) = (costume::assemble_appearance(fs, &costume::Appearance::of(ch)), costume::assemble_appearance(fs, &look)) else {
         println!("  no figure");
         return;
     };
