@@ -1839,9 +1839,10 @@ impl WorldSession {
         let was_grounded = self.body.grounded;
         // Held in place it asks for no move, a knockdown break neither (`0x1403a5649`).
         let target = if cc.no_move { Vec3::ZERO } else { dir * speed };
-        // A dash starts at its full speed (`0x1403a4b2a`) and is steered along the ground from there.
-        if dash.is_some_and(|f| f.starts) {
-            self.velocity = target;
+        // A dash starts at its full speed (`0x1403a4b2a`), and an evade dash keeps to its move while it runs
+        // (`Frame::takes`): the move laid along the ground, as the ground rule would steer it.
+        if dash.is_some_and(|f| f.takes) {
+            self.velocity = if self.body.grounded { laid_along(target, self.body.ground) } else { target };
         }
         let sliding = self.body.sliding;
         if sliding {
@@ -2103,6 +2104,15 @@ fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
 /// friction times the push into the ground only, `tan 50° g cos`. So uphill the figure gains speed more slowly the
 /// steeper the ground (nothing at 50°), downhill faster, and what it covers across the map shrinks with the
 /// slope. `v` and the result are the horizontal part of the velocity along the ground.
+/// The horizontal part of the move `target` laid along ground with the normal `n` at its full speed, which is what
+/// [`slope_velocity`] steers toward.
+fn laid_along(target: Vec3, n: Vec3) -> Vec3 {
+    let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };
+    let h = Vec3::new(target.x, 0.0, target.z);
+    let along = Vec3::new(h.x, -(n.x * h.x + n.z * h.z) / n.y, h.z).normalize_or_zero() * target.length();
+    Vec3::new(along.x, 0.0, along.z)
+}
+
 fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
     const STEP: f32 = 0.004;
     let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };

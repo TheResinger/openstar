@@ -274,11 +274,20 @@ In `FUN_1403a25c0` (`0x1403a2883..0x1403a29aa`), while `now_ms < dash_end_ms`, w
 3. **Integrated distance (the client's combat dash asks for `7.20 m`):**
    - **In combat** ($V_{\text{eff}} = 18.0\,\text{m/s}$): $\int_0^{0.50} 18.0\bigl(1 - (2t)^4\bigr)\,dt = 18.0 \times 0.50 \times \frac{4}{5} = \mathbf{7.20\,\text{m}}$ (discrete forward-Euler stepping at `60 Hz` / `100 Hz` yields `7.35 m` / `7.29 m` because frame `0` evaluates $u = 0$) `[code]`.
    - **Out of combat with Sprint active** ($V_{\text{eff}} = 20.16\,\text{m/s}$): $7.20 \times 1.12 = \mathbf{8.064\,\text{m}}$ (`8.23 m` at `60 Hz`) `[code][table]`.
-   - These are the distances of the *move*. The unit covers more, as its velocity starts at the full speed and the ground
-     brings it down more slowly than the taper falls (§3.4.3): by the ground rule of [key-bindings.md](key-bindings.md)
-     §6.7, on the level, an evade dash has gone 8.2 to 8.5 m when it ends, still at about 10 m/s, and stands after
-     `9.7 m` with no key held; a knockdown break that is free from its first frame `6.3 m` and `6.75 m`. **PROVISIONAL**:
-     computed from that rule, not measured on the real client.
+   - These are the distances of the *move*. **Measured on the real client** (2026-12-23, the `0x0637` commands it
+     sent, world 426): an evade dash from standing at 18 m/s is 1.81, 3.59, 5.24, 6.57 and 7.11 m from its
+     start at 101, 203, 304, 404 and 471 ms, its speed over each frame the move's of the frame before (18.4, 17.3, 16.0,
+     11.2 and 6.7 m/s at 17, 203, 304, 404 and 471 ms). The state leaves `0x1102` at 488 ms and the unit, with no key
+     held, stands after 7.56 m (7.46 m at 606 ms). On level ground and on a 7° rise alike (7.2 and 7.11 m at 471 ms).
+     So the unit's velocity is the move's while the dash runs, and the ground rule of [key-bindings.md](key-bindings.md)
+     §6.7 takes over only when it ends. **PROVISIONAL**: `0x1403a4b2a` is read as setting the velocity on the first
+     frame alone, which would leave the unit at about 10 m/s after 8.2 to 8.5 m; what keeps it to the move was not
+     found in the code.
+   - A knockdown break measured the same way starts from rest, its first frame still under the knockdown (state
+     `0x8100`, `0x8102` from 17 ms): 0.21, 1.25, 2.63, 3.84, 4.40 and 4.51 m at 68, 205, 340, 476, 611 and 745 ms, at
+     rest after 4.54 m. That fits the ground rule from rest (38 m/s² of grip, then closing on the move) with the unit
+     moved by its velocity plus 0.05 s of its acceleration, as `FUN_1407bb5f0` does (`+0x60 + a * 0.05`) `[code]`;
+     Openstar moves by the velocity alone and is up to 0.65 m behind on the way, 0.1 m past at rest.
 4. **Why `Spell4` tooltips say `10m` while Sprint UI says `8m`:**
    - `Spell4[25293..25296].localizedTextIdActionBarTooltip` (`en-US` `125811..125814`) is a **static literal string** (`"Quickly moves you 10m..."`) containing no formula token. It reflects the unused legacy columns `GameFormula[267].datafloat00 = 20.0` $\times$ `GameFormula[268].dataint00 = 500 ms` ($20.0 \times 0.50 = 10.0\,\text{m}$) before Carbine tuned `datafloat01` to `18.0 m/s` and added the $1 - u^4$ taper `[code][table]`.
    - Newer Sprint/Dash HUD tooltips (`en-US` `490500`, `490506`) instead contain the static literal `"moving you 8m"`, matching the `8.064 m` out-of-combat sprint-dash distance `[table]`.
