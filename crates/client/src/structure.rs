@@ -16,7 +16,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use openstar_vfs::area::{self, ModelType};
 use openstar_vfs::dgn::{name_hash, Dgn, Dressing};
-use openstar_vfs::i3::{Range, Sector, Structure};
+use openstar_vfs::i3::{Range, Sector, Structure, TriangleTree};
 use openstar_vfs::m3::{Material, Model, Submesh, Vertex};
 use openstar_vfs::FileSystem;
 
@@ -163,13 +163,59 @@ pub fn read_structure(fs: &FileSystem, path: &str) -> Option<Structure> {
     read(fs, path, Structure::parse)
 }
 
-/// Read `sector` as a model; `None` when it is missing or shows nothing.
-pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> Option<Model> {
-    let geometry = read(fs, &sector.path, Sector::parse)?;
-    let look = sector.structure.looks.get(sector.look)?;
-    let shown = geometry.looks.get(sector.look)?;
-    let model = sector_model(&geometry, shown, &look.materials);
-    (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
+/// What of a sector a mover collides with: its triangles with [`TriangleFlags::SOLID`], the walls that are never drawn
+/// among them, found through the sector's own tree.
+#[derive(Debug, Clone)]
+pub struct Solid {
+    positions: Vec<[f32; 3]>,
+    /// Three to a triangle, for every triangle of the sector, as the tree counts them.
+    indices: Vec<u32>,
+    solid: Vec<bool>,
+    tree: TriangleTree,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Solid {
+    /// `None` for a sector nothing collides with.
+    pub fn of(sector: &Sector) -> Option<Solid> {
+        let solid: Vec<bool> = sector.triangles.iter().map(|t| t.collides()).collect();
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for (t, _) in solid.iter().enumerate().filter(|(_, s)| **s) {
+            for corner in sector.triangle(t) {
+                min = min.min(Vec3::from_array(corner));
+                max = max.max(Vec3::from_array(corner));
+            }
+        }
+        (min.cmple(max).all()).then(|| Solid {
+            positions: sector.vertices.iter().map(|v| v.position).collect(),
+            indices: sector.indices.clone(),
+            solid,
+            tree: sector.tree.clone(),
+            min,
+            max,
+        })
+    }
+
+    /// Call `f` with the corners of every solid triangle in the tree's leaves the box reaches, in the sector's frame.
+    /// One in several leaves comes as often.
+    pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut([Vec3; 3])) {
+        self.tree.for_each_triangle_near(min.to_array(), max.to_array(), |t| {
+            if self.solid[t] {
+                f([0, 1, 2].map(|k| Vec3::from_array(self.positions[self.indices[t * 3 + k] as usize])));
+            }
+        });
+    }
+}
+
+/// Read `sector`: as a model, `None` when it shows nothing, and what of it is solid. Both `None` when it is missing.
+pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Option<Solid>) {
+    let Some(geometry) = read(fs, &sector.path, Sector::parse) else { return (None, None) };
+    let model = sector.structure.looks.get(sector.look).zip(geometry.looks.get(sector.look)).and_then(|(look, shown)| {
+        let model = sector_model(&geometry, shown, &look.materials);
+        (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
+    });
+    (model, Solid::of(&geometry))
 }
 
 fn read<T, E: std::fmt::Display>(fs: &FileSystem, path: &str, parse: impl Fn(&[u8]) -> Result<T, E>) -> Option<T> {

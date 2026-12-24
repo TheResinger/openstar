@@ -33,6 +33,7 @@ use openstar_vfs::area::{self, Area, Prop};
 use openstar_vfs::m3::{CollisionMesh, Model};
 
 use crate::backdrop;
+use crate::structure::{Building, BuildingRef, Solid};
 use crate::world::{self, TileId};
 
 /// A world-space triangle.
@@ -48,11 +49,40 @@ pub trait TriangleSource {
 /// Side of the grid the placed props are bucketed on.
 const GRID: f32 = 32.0;
 
-/// A model's collision mesh (its first record) and bounds.
+/// What a placed thing collides by, with its bounds: a model's collision mesh (its first record) or a structure's
+/// sector.
 struct PropMesh {
-    mesh: CollisionMesh,
+    mesh: Shape,
     min: Vec3,
     max: Vec3,
+}
+
+enum Shape {
+    Model(CollisionMesh),
+    Sector(Arc<Solid>),
+}
+
+/// A placement's flag (`+0x44` of a map's record, a dressing prop's flags): nothing collides with it. The prop
+/// answers the mover's query by its vtable `+0x120` (`FUN_14037a1c0`), which is this bit cleared (`FUN_140379200`).
+const PASSABLE: u32 = 0x40;
+
+/// A building as a tile places it.
+struct PlacedBuilding {
+    /// [`BuildingRef::key`].
+    key: String,
+    world: Mat4,
+    tiles: HashSet<TileId>,
+    /// Its parts are in [`CollisionWorld::props`].
+    built: bool,
+}
+
+/// The id of a map's prop among the placed things, and of part `part` of a building it places.
+fn prop_id(record: u32) -> u64 {
+    (record as u64) << 24
+}
+
+fn part_id(record: u32, part: usize) -> u64 {
+    prop_id(record) | (part as u64 + 1).min(0xFF_FFFF)
 }
 
 /// One placed prop.
@@ -72,21 +102,72 @@ struct PlacedProp {
 pub struct CollisionWorld {
     /// By prop path as the `.area` stores it; `None` = no mesh.
     meshes: HashMap<String, Option<Arc<PropMesh>>>,
-    props: HashMap<u32, PlacedProp>,
-    grid: HashMap<(i32, i32), Vec<u32>>,
+    props: HashMap<u64, PlacedProp>,
+    grid: HashMap<(i32, i32), Vec<u64>>,
+    /// The buildings the loaded tiles place, by their record's id, and what each kind is made of once it is read.
+    buildings: HashMap<u32, PlacedBuilding>,
+    parts: HashMap<String, Arc<Building>>,
 }
 
 impl CollisionWorld {
     /// Take a tile's prop placements.
     pub fn add_tile(&mut self, tile: TileId, area: &Area) {
-        for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
-            let placed = self.props.entry(prop.unique_id).or_insert_with(|| placement(prop));
+        for prop in area.props.iter().filter(|p| world::is_drawn_prop(p) && p.flags & PASSABLE == 0) {
+            let placed = self.props.entry(prop_id(prop.unique_id)).or_insert_with(|| placement(prop));
             placed.tiles.insert(tile);
             if placed.buckets.is_empty() {
                 if let Some(Some(mesh)) = self.meshes.get(&placed.path) {
-                    index(&mut self.grid, prop.unique_id, placed, mesh);
+                    index(&mut self.grid, prop_id(prop.unique_id), placed, mesh);
                 }
             }
+        }
+        for prop in area.props.iter().filter(|p| p.flags & PASSABLE == 0) {
+            let Some(building) = BuildingRef::of(prop) else { continue };
+            let placed = self.buildings.entry(prop.unique_id).or_insert_with(|| PlacedBuilding {
+                key: building.key(),
+                world: backdrop::prop_transform(prop),
+                tiles: HashSet::new(),
+                built: false,
+            });
+            placed.tiles.insert(tile);
+            // Its parts are listed by the same tiles.
+            let first = part_id(prop.unique_id, 0);
+            for (_, part) in self.props.iter_mut().filter(|(id, _)| (first..first + 0xFF_FFFF).contains(*id)) {
+                part.tiles.insert(tile);
+            }
+            self.build(prop.unique_id);
+        }
+    }
+
+    /// Take what a kind of building is made of ([`BuildingRef::key`]).
+    pub fn add_building(&mut self, key: &str, building: Arc<Building>) {
+        self.parts.insert(key.to_string(), building);
+        let waiting: Vec<u32> = self.buildings.iter().filter(|(_, b)| !b.built && b.key == key).map(|(id, _)| *id).collect();
+        for record in waiting {
+            self.build(record);
+        }
+    }
+
+    /// Place the parts of the building record `record` places, once what it is made of is known: its sectors, and its
+    /// props that collide, each in the building's frame.
+    fn build(&mut self, record: u32) {
+        let Some(placed) = self.buildings.get_mut(&record).filter(|b| !b.built) else { return };
+        let Some(building) = self.parts.get(&placed.key) else { return };
+        placed.built = true;
+        for (i, part) in building.parts.iter().enumerate().filter(|(_, p)| p.sector || p.flags & PASSABLE == 0) {
+            let world = placed.world * part.place;
+            let id = part_id(record, i);
+            let mut prop = PlacedProp {
+                path: part.model.to_string(),
+                world,
+                inverse: world.inverse(),
+                tiles: placed.tiles.clone(),
+                buckets: Vec::new(),
+            };
+            if let Some(Some(mesh)) = self.meshes.get(&prop.path) {
+                index(&mut self.grid, id, &mut prop, mesh);
+            }
+            self.props.insert(id, prop);
         }
     }
 
@@ -106,6 +187,10 @@ impl CollisionWorld {
             false
         });
         grid.retain(|_, ids| !ids.is_empty());
+        self.buildings.retain(|_, b| {
+            b.tiles.remove(&tile);
+            !b.tiles.is_empty()
+        });
     }
 
     /// Take a streamed model's collision mesh (`None`: missing model).
@@ -122,8 +207,18 @@ impl CollisionWorld {
                     max = max.max(Vec3::from_array(*v));
                 }
             }
-            Some(Arc::new(PropMesh { mesh, min, max }))
+            Some(Arc::new(PropMesh { mesh: Shape::Model(mesh), min, max }))
         });
+        self.add_mesh(path, mesh);
+    }
+
+    /// Take what of a structure's sector is solid, under the key its model is delivered by (`None`: nothing).
+    pub fn add_sector(&mut self, key: &str, solid: Option<Arc<Solid>>) {
+        let mesh = solid.map(|s| Arc::new(PropMesh { min: s.min, max: s.max, mesh: Shape::Sector(s) }));
+        self.add_mesh(key, mesh);
+    }
+
+    fn add_mesh(&mut self, path: &str, mesh: Option<Arc<PropMesh>>) {
         if let Some(mesh) = &mesh {
             for (id, placed) in self.props.iter_mut().filter(|(_, p)| p.path == path && p.buckets.is_empty()) {
                 index(&mut self.grid, *id, placed, mesh);
@@ -152,13 +247,19 @@ impl CollisionWorld {
                 if lmax.cmplt(mesh.min).any() || lmin.cmpgt(mesh.max).any() {
                     continue;
                 }
-                // Every tree: props draw all their geosets.
-                mesh.mesh.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
-                    let tri = mesh.mesh.triangle(t).map(|v| placed.world.transform_point3(Vec3::from_array(v)));
+                let mut take = |tri: [Vec3; 3]| {
+                    let tri = tri.map(|v| placed.world.transform_point3(v));
                     if overlaps(&tri, min, max) {
                         out.push(tri);
                     }
-                });
+                };
+                match &mesh.mesh {
+                    // Every tree: props draw all their geosets.
+                    Shape::Model(m) => m.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
+                        take(m.triangle(t).map(Vec3::from_array))
+                    }),
+                    Shape::Sector(s) => s.for_each_triangle_near(lmin, lmax, take),
+                }
             }
         }
     }
@@ -170,7 +271,7 @@ fn placement(prop: &Prop) -> PlacedProp {
 }
 
 /// Put a placed prop in the grid buckets its world bounds cover.
-fn index(grid: &mut HashMap<(i32, i32), Vec<u32>>, id: u32, placed: &mut PlacedProp, mesh: &PropMesh) {
+fn index(grid: &mut HashMap<(i32, i32), Vec<u64>>, id: u64, placed: &mut PlacedProp, mesh: &PropMesh) {
     let (min, max) = transform_box(&placed.world, mesh.min, mesh.max);
     placed.buckets = buckets(min, max).collect();
     for b in &placed.buckets {

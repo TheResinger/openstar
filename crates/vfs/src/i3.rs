@@ -384,16 +384,19 @@ pub struct TriangleFlags(pub u16);
 impl TriangleFlags {
     /// Drawn in the colour pass, as its range is.
     pub const DRAWN: u16 = 0x01;
-    /// Two kinds of collision, which nearly always go together. **PROVISIONAL**: which query asks for which is not
-    /// traced.
-    pub const COLLISION: u16 = 0x06;
+    /// What moves collides with it: the mover's query (`0x4041`) asks a placed structure for its collision (4,
+    /// `FUN_140379200`), which a sector's box query turns into this bit (`FUN_1402d4550`).
+    pub const SOLID: u16 = 0x02;
+    /// What the queries for drawn triangles of props that are seen take (their 2, `FUN_1402d4550`). Nearly always
+    /// with [`SOLID`](Self::SOLID). **PROVISIONAL**: what those queries are for.
+    pub const SEEN_SOLID: u16 = 0x04;
     /// **PROVISIONAL**, from the data: the shell around an inside sector, which says what is in it.
     pub const SHELL: u16 = 0x08;
     /// Drawn into the shadow map.
     pub const SHADOW: u16 = 0x10;
 
     pub fn collides(self) -> bool {
-        self.0 & Self::COLLISION != 0
+        self.0 & Self::SOLID != 0
     }
 
     /// The material it is made of, into a look's materials: what a hit on it reports (`FUN_1402d4020`). Also set on

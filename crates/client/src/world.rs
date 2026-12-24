@@ -552,8 +552,10 @@ pub struct LoadedModel {
     pub path: String,
     /// It is a sector of a structure.
     pub sector: bool,
-    /// `None` when the model is missing or fails to parse (logged).
+    /// `None` when the model is missing or fails to parse (logged), and for a sector that shows nothing.
     pub model: Option<Model>,
+    /// What of a sector is solid.
+    pub solid: Option<Arc<structure::Solid>>,
     pub textures: DecodedTextures,
 }
 
@@ -1015,6 +1017,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
+                let mut solid = None;
                 let model = match &source {
                     ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
                         show_prop_parts(&mut m, *all);
@@ -1024,7 +1027,11 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
                         m
                     }),
-                    ModelSource::Sector(sector) => structure::read_sector(&fs, sector),
+                    ModelSource::Sector(sector) => {
+                        let (model, walls) = structure::read_sector(&fs, sector);
+                        solid = walls.map(Arc::new);
+                        model
+                    }
                 };
                 let read = start.elapsed();
                 let textures = match &model {
@@ -1037,7 +1044,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     start.elapsed() - read
                 );
                 let sector = matches!(source, ModelSource::Sector(_));
-                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, textures }))
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, textures }))
             }
         };
         if tx.send(loaded).is_err() {

@@ -304,7 +304,11 @@ What is ours, not the client's (**PROVISIONAL**):
   Checked offline (2026-12-24): the Housing Extravaganza (world 22) and
   `STR_Building_SanctuaryCommonB_Construction_000.i3` (world 51, 4084.6, -1056.3, -4025.6) stand on the shadows the map
   has baked for them.
-  Not done: collision with structures and with their props, portals (every sector and prop in view is drawn), the
+  The player collides with a structure's triangles that have bit `0x02` (`spec/rules/structure-i3.md` §3.2), the
+  walls that are never drawn among them, and with a building's props as with a map's; a prop or building whose
+  placement has flag `0x40` is passed through (`FUN_140379200`). Checked offline (2026-12-24): a walk into the Housing
+  Extravaganza's wall stops at it. A prop's collision trees are all taken, whichever keyed parts it shows.
+  Not done: portals (every sector and prop in view is drawn), the
   structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
   materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
   is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
@@ -700,7 +704,8 @@ props' "has collision" answer.
   visits the sides of each split that the query box reaches. Props use their
   first record, with every tree enabled. Geoset visibility is not
   tracked yet.
-- `CollisionWorld` holds the drawn props of the loaded tiles, bucketed on a
+- `CollisionWorld` holds the drawn props of the loaded tiles, and the sectors and props of the buildings they
+  place, bucketed on a
   32-unit grid once their model has arrived. Terrain triangles come from the
   loaded cells' quad fans, with holes skipped. Units are not collided with.
 - `Mover` follows the traced shape, the 64-slide limit, the step height and

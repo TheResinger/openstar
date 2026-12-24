@@ -1612,13 +1612,16 @@ impl WorldSession {
                     }
                 }
                 Loaded::Building(building) => {
+                    self.collision.add_building(&building.key, building.building.clone());
                     if let Some(scene) = gfx.scene_mut() {
                         scene.world_add_building(building);
                     }
                 }
                 Loaded::Model(m) => {
                     // A creature display's model is drawn on its unit, not placed as a prop.
-                    if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
+                    if m.sector {
+                        self.collision.add_sector(&m.path, m.solid.clone());
+                    } else if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
                         let _s = crate::frame_profile::span("stream: collision model");
                         self.collision.add_model(&m.path, m.model.as_ref());
                     }
