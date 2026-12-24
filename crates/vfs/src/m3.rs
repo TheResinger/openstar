@@ -468,6 +468,9 @@ pub struct Submesh {
     /// Render flags (record `+0x38`): `0x02` hidden in the main pass, `0x04`
     /// hidden by the renderer, `0x08` hidden in the shadow pass.
     pub flags: u8,
+    /// Record `+0x39`: which of the world's triangle queries take its triangles, as drawn. A query asks a model
+    /// for 1, 2 or both (`FUN_1402fd330`); 2 is what the camera is kept out of ([`Submesh::blocks_view`]).
+    pub queries: u8,
     /// Per-layer texture animation (record `+0x30`, four `u16`s): an index
     /// into [`Model::texture_animations`], or `0xFFFF` for none
     /// (`FUN_1403283c0` reads it for each of the material's layers).
@@ -496,6 +499,13 @@ impl Submesh {
     /// UV sets differ carry values other than 3.
     pub fn layer_uses_uv1(&self, layer: usize) -> bool {
         self.layer_uv_sets.get(layer) == Some(&2)
+    }
+
+    /// Whether the camera is kept out of its triangles: the camera's query (`0x4011`, `FUN_1405d0300`) asks a prop
+    /// for 2 (`FUN_140379200`), and a model answers with the drawn triangles of the submeshes that have that bit
+    /// (`FUN_1402fd330`).
+    pub fn blocks_view(&self) -> bool {
+        self.queries & 0x02 != 0
     }
 
     /// Not drawn in the main (colour) pass (flag `0x02`).
@@ -1866,6 +1876,7 @@ fn read_geometry(
             field_18: u16_at(bytes, r + 0x18)?,
             geoset_id: u16_at(bytes, r + 0x1E)?,
             flags: bytes.get(r + 0x38).copied().unwrap_or(0),
+            queries: bytes.get(r + 0x39).copied().unwrap_or(0),
             uv_animations: [
                 u16_at(bytes, r + 0x30)?,
                 u16_at(bytes, r + 0x32)?,
@@ -1901,6 +1912,7 @@ fn read_geometry(
             field_18: 0xFFFF,
             geoset_id: 0xFFFF,
             flags: 0,
+            queries: 0,
             uv_animations: [0xFFFF; 4],
             layer_uv_sets: [0; 4],
             skin: None,
@@ -2413,7 +2425,7 @@ mod tests {
         assert!(model.skins[0].value.is_empty());
         let submesh = |skin| Submesh {
             start_index: 0, index_count: 3, start_vertex: 0, vertex_count: 3, material: None, group_id: -1, anatomy_id: 0,
-            field_18: 0xFFFF, geoset_id: 0xFFFF, flags: 0, uv_animations: [0xFFFF; 4], layer_uv_sets: [3; 4], skin,
+            field_18: 0xFFFF, geoset_id: 0xFFFF, flags: 0, queries: 0, uv_animations: [0xFFFF; 4], layer_uv_sets: [3; 4], skin,
         };
         // One names a skin and takes its whole group; one that names none takes group 0's, less those with no mask.
         assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [2, 3]);

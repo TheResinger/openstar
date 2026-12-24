@@ -52,7 +52,10 @@ const GRID: f32 = 32.0;
 /// What a placed thing collides by, with its bounds: a model's collision mesh (its first record) or a structure's
 /// sector.
 struct PropMesh {
-    mesh: Shape,
+    /// What a mover collides with.
+    mesh: Option<Shape>,
+    /// What the camera is kept out of: a model's drawn triangles ([`Drawn`]); a sector has both in one.
+    drawn: Option<Drawn>,
     min: Vec3,
     max: Vec3,
 }
@@ -60,6 +63,107 @@ struct PropMesh {
 enum Shape {
     Model(CollisionMesh),
     Sector(Arc<Solid>),
+}
+
+/// A placement's flag: the camera's query does not get its drawn triangles. The prop answers that query by its vtable
+/// `+0x110` (`FUN_14037a110`), which is this bit cleared (`FUN_140379200`): small plants and the like have it.
+const UNSEEN: u32 = 0x20;
+
+/// The drawn triangles of a model's submeshes that the camera is kept out of ([`Submesh::blocks_view`]), in a grid
+/// over their bounds.
+///
+/// **PROVISIONAL**: as the model is bound, not as it is posed; the client takes them as drawn (`FUN_1402fd530`).
+struct Drawn {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    min: Vec3,
+    max: Vec3,
+    /// Cells along each axis, then for each cell where its triangles start in `members` (one more at the end).
+    cells: [usize; 3],
+    starts: Vec<u32>,
+    members: Vec<u32>,
+}
+
+impl Drawn {
+    fn of(model: &Model) -> Option<Drawn> {
+        let mut remap = vec![u32::MAX; model.vertices.len()];
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for s in model.submeshes.iter().filter(|s| s.blocks_view()) {
+            let range = s.start_index as usize..(s.start_index + s.index_count) as usize;
+            for tri in model.indices.get(range).unwrap_or_default().chunks_exact(3) {
+                let mut corners = [0u32; 3];
+                for (corner, &i) in corners.iter_mut().zip(tri) {
+                    let v = (i + s.start_vertex) as usize;
+                    let Some(slot) = remap.get_mut(v) else { return None };
+                    if *slot == u32::MAX {
+                        *slot = positions.len() as u32;
+                        positions.push(model.vertices[v].position);
+                    }
+                    *corner = *slot;
+                }
+                triangles.push(corners);
+            }
+        }
+        (!triangles.is_empty()).then(|| Drawn::new(positions, triangles))
+    }
+
+    fn new(positions: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> Drawn {
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for p in &positions {
+            min = min.min(Vec3::from_array(*p));
+            max = max.max(Vec3::from_array(*p));
+        }
+        // About eight triangles to a cell, the cells near cubes.
+        let size = (max - min).max(Vec3::splat(1e-3));
+        let side = (size.x * size.y * size.z / (triangles.len() as f32 / 8.0).max(1.0)).cbrt().max(1e-3);
+        let cells = (size / side).to_array().map(|n| (n.ceil() as usize).clamp(1, 32));
+        let mut drawn = Drawn { positions, triangles, min, max, cells, starts: Vec::new(), members: Vec::new() };
+        let mut lists: Vec<Vec<u32>> = vec![Vec::new(); cells[0] * cells[1] * cells[2]];
+        for t in 0..drawn.triangles.len() {
+            let tri = drawn.triangle(t);
+            let (lo, hi) = (tri[0].min(tri[1]).min(tri[2]), tri[0].max(tri[1]).max(tri[2]));
+            drawn.for_each_cell(lo, hi, |c| lists[c].push(t as u32));
+        }
+        drawn.starts.push(0);
+        for list in &lists {
+            drawn.members.extend(list);
+            drawn.starts.push(drawn.members.len() as u32);
+        }
+        drawn
+    }
+
+    fn triangle(&self, t: usize) -> [Vec3; 3] {
+        self.triangles[t].map(|i| Vec3::from_array(self.positions[i as usize]))
+    }
+
+    /// Call `f` with each cell the box reaches.
+    fn for_each_cell(&self, min: Vec3, max: Vec3, mut f: impl FnMut(usize)) {
+        let size = (self.max - self.min).max(Vec3::splat(1e-3));
+        let cell = |v: Vec3| {
+            let at = ((v - self.min) / size).to_array();
+            [0, 1, 2].map(|k| ((at[k] * self.cells[k] as f32).floor().max(0.0) as usize).min(self.cells[k] - 1))
+        };
+        let (lo, hi) = (cell(min), cell(max));
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    f((x * self.cells[1] + y) * self.cells[2] + z);
+                }
+            }
+        }
+    }
+
+    /// Call `f` with the corners of the triangles in the cells the box reaches. One in several cells comes as often.
+    fn for_each_triangle_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut([Vec3; 3])) {
+        if max.cmplt(self.min).any() || min.cmpgt(self.max).any() {
+            return;
+        }
+        self.for_each_cell(min, max, |c| {
+            for &t in &self.members[self.starts[c] as usize..self.starts[c + 1] as usize] {
+                f(self.triangle(t as usize));
+            }
+        });
+    }
 }
 
 /// A placement's flag (`+0x44` of a map's record, a dressing prop's flags): nothing collides with it. The prop
@@ -71,6 +175,8 @@ struct PlacedBuilding {
     /// [`BuildingRef::key`].
     key: String,
     world: Mat4,
+    /// The record's flags, which its sectors go by.
+    flags: u32,
     tiles: HashSet<TileId>,
     /// Its parts are in [`CollisionWorld::props`].
     built: bool,
@@ -90,6 +196,9 @@ struct PlacedProp {
     path: String,
     world: Mat4,
     inverse: Mat4,
+    /// Whether a mover collides with it, and whether the camera is kept out of it.
+    solid: bool,
+    seen: bool,
     /// The loaded tiles that list it (a prop spanning tiles is in each).
     tiles: HashSet<TileId>,
     /// Grid buckets it is in, once its mesh is known.
@@ -112,7 +221,7 @@ pub struct CollisionWorld {
 impl CollisionWorld {
     /// Take a tile's prop placements.
     pub fn add_tile(&mut self, tile: TileId, area: &Area) {
-        for prop in area.props.iter().filter(|p| world::is_drawn_prop(p) && p.flags & PASSABLE == 0) {
+        for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = self.props.entry(prop_id(prop.unique_id)).or_insert_with(|| placement(prop));
             placed.tiles.insert(tile);
             if placed.buckets.is_empty() {
@@ -121,11 +230,12 @@ impl CollisionWorld {
                 }
             }
         }
-        for prop in area.props.iter().filter(|p| p.flags & PASSABLE == 0) {
+        for prop in area.props.iter() {
             let Some(building) = BuildingRef::of(prop) else { continue };
             let placed = self.buildings.entry(prop.unique_id).or_insert_with(|| PlacedBuilding {
                 key: building.key(),
                 world: backdrop::prop_transform(prop),
+                flags: prop.flags,
                 tiles: HashSet::new(),
                 built: false,
             });
@@ -154,13 +264,17 @@ impl CollisionWorld {
         let Some(placed) = self.buildings.get_mut(&record).filter(|b| !b.built) else { return };
         let Some(building) = self.parts.get(&placed.key) else { return };
         placed.built = true;
-        for (i, part) in building.parts.iter().enumerate().filter(|(_, p)| p.sector || p.flags & PASSABLE == 0) {
+        for (i, part) in building.parts.iter().enumerate() {
             let world = placed.world * part.place;
             let id = part_id(record, i);
+            // A sector goes by the building's record, a prop by its own flags.
+            let flags = if part.sector { placed.flags } else { part.flags };
             let mut prop = PlacedProp {
                 path: part.model.to_string(),
                 world,
                 inverse: world.inverse(),
+                solid: flags & PASSABLE == 0,
+                seen: flags & UNSEEN == 0,
                 tiles: placed.tiles.clone(),
                 buckets: Vec::new(),
             };
@@ -193,9 +307,9 @@ impl CollisionWorld {
         });
     }
 
-    /// Take a streamed model's collision mesh (`None`: missing model).
+    /// Take a streamed model's collision mesh and the triangles the camera is kept out of (`None`: missing model).
     pub fn add_model(&mut self, path: &str, model: Option<&Model>) {
-        let mesh = model.and_then(|m| {
+        let solid = model.and_then(|m| {
             let mesh = m.collision.first().filter(|c| !c.is_empty())?.clone();
             let (mut min, mut max) = (Vec3::from_array(m.collision_min), Vec3::from_array(m.collision_max));
             if min.cmpge(max).any() {
@@ -207,14 +321,19 @@ impl CollisionWorld {
                     max = max.max(Vec3::from_array(*v));
                 }
             }
-            Some(Arc::new(PropMesh { mesh: Shape::Model(mesh), min, max }))
+            Some((Shape::Model(mesh), min, max))
+        });
+        let drawn = model.and_then(Drawn::of);
+        let bounds = [solid.as_ref().map(|s| (s.1, s.2)), drawn.as_ref().map(|d| (d.min, d.max))];
+        let mesh = bounds.into_iter().flatten().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(min, max)| {
+            Arc::new(PropMesh { mesh: solid.map(|s| s.0), drawn, min, max })
         });
         self.add_mesh(path, mesh);
     }
 
     /// Take what of a structure's sector is solid, under the key its model is delivered by (`None`: nothing).
     pub fn add_sector(&mut self, key: &str, solid: Option<Arc<Solid>>) {
-        let mesh = solid.map(|s| Arc::new(PropMesh { min: s.min, max: s.max, mesh: Shape::Sector(s) }));
+        let mesh = solid.map(|s| Arc::new(PropMesh { min: s.min, max: s.max, mesh: Some(Shape::Sector(s)), drawn: None }));
         self.add_mesh(key, mesh);
     }
 
@@ -232,15 +351,16 @@ impl CollisionWorld {
         self.props.values().filter(|p| !p.buckets.is_empty()).count()
     }
 
-    /// Append the props' triangles that may touch `[min, max]`.
-    fn prop_triangles(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+    /// Append the props' triangles that may touch `[min, max]`: those a mover collides with, or with `view` those the
+    /// camera is kept out of.
+    fn prop_triangles(&self, min: Vec3, max: Vec3, view: bool, out: &mut Vec<Triangle>) {
         let mut seen = HashSet::new();
         for bucket in buckets(min, max) {
             for id in self.grid.get(&bucket).into_iter().flatten() {
                 if !seen.insert(*id) {
                     continue;
                 }
-                let Some(placed) = self.props.get(id) else { continue };
+                let Some(placed) = self.props.get(id).filter(|p| if view { p.seen } else { p.solid }) else { continue };
                 let Some(Some(mesh)) = self.meshes.get(&placed.path) else { continue };
                 // The query box in model space.
                 let (lmin, lmax) = transform_box(&placed.inverse, min, max);
@@ -253,12 +373,16 @@ impl CollisionWorld {
                         out.push(tri);
                     }
                 };
-                match &mesh.mesh {
+                match (&mesh.mesh, &mesh.drawn) {
+                    (Some(Shape::Sector(s)), _) => s.for_each_triangle_near(lmin, lmax, view, take),
+                    (_, Some(drawn)) if view => drawn.for_each_triangle_near(lmin, lmax, take),
                     // Every tree: props draw all their geosets.
-                    Shape::Model(m) => m.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
-                        take(m.triangle(t).map(Vec3::from_array))
-                    }),
-                    Shape::Sector(s) => s.for_each_triangle_near(lmin, lmax, take),
+                    (Some(Shape::Model(m)), _) if !view => {
+                        m.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
+                            take(m.triangle(t).map(Vec3::from_array))
+                        })
+                    }
+                    _ => {}
                 }
             }
         }
@@ -267,7 +391,15 @@ impl CollisionWorld {
 
 fn placement(prop: &Prop) -> PlacedProp {
     let world = backdrop::prop_transform(prop);
-    PlacedProp { path: prop.path.clone(), world, inverse: world.inverse(), tiles: HashSet::new(), buckets: Vec::new() }
+    PlacedProp {
+        path: prop.path.clone(),
+        world,
+        inverse: world.inverse(),
+        solid: prop.flags & PASSABLE == 0,
+        seen: prop.flags & UNSEEN == 0,
+        tiles: HashSet::new(),
+        buckets: Vec::new(),
+    }
 }
 
 /// Put a placed prop in the grid buckets its world bounds cover.
@@ -320,7 +452,23 @@ pub struct WorldTriangles<'a> {
 impl TriangleSource for WorldTriangles<'_> {
     fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
         terrain_triangles(self.areas, min, max, out);
-        self.props.prop_triangles(min, max, out);
+        self.props.prop_triangles(min, max, false, out);
+    }
+}
+
+/// The loaded world as the camera is kept out of it. Its query (`0x4011`, `FUN_1405d0300`) takes the terrain and, in
+/// place of what a mover collides with, the props' drawn triangles: those of a model's submeshes marked for it, and a
+/// structure's with their own bit, of the props whose placement lets them be asked (`FUN_140379200`). Units are not
+/// taken here.
+pub struct ViewTriangles<'a> {
+    pub areas: &'a HashMap<TileId, Arc<Area>>,
+    pub props: &'a CollisionWorld,
+}
+
+impl TriangleSource for ViewTriangles<'_> {
+    fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+        terrain_triangles(self.areas, min, max, out);
+        self.props.prop_triangles(min, max, true, out);
     }
 }
 
@@ -1027,6 +1175,40 @@ mod tests {
     }
 
     /// A square of floor at height `y` (two triangles) spanning ±`r`.
+    #[test]
+    fn the_drawn_triangles_near_a_box_are_found() {
+        // A wall of 10 by 10 quads in the plane z = 0, and one triangle far off.
+        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
+        for y in 0..=10 {
+            for x in 0..=10 {
+                positions.push([x as f32, y as f32, 0.0]);
+            }
+        }
+        for y in 0..10u32 {
+            for x in 0..10u32 {
+                let at = y * 11 + x;
+                triangles.extend([[at, at + 1, at + 12], [at, at + 12, at + 11]]);
+            }
+        }
+        positions.extend([[100.0, 0.0, 0.0], [101.0, 0.0, 0.0], [100.0, 1.0, 0.0]]);
+        triangles.push([121, 122, 123]);
+        let drawn = Drawn::new(positions, triangles);
+        let found = |min: Vec3, max: Vec3| {
+            let mut found = Vec::new();
+            drawn.for_each_triangle_near(min, max, |t| found.push(t));
+            found
+        };
+        // Every triangle the box touches is among those found, and far fewer than all of them are.
+        let near = found(Vec3::new(4.2, 4.2, -1.0), Vec3::new(4.8, 4.8, 1.0));
+        let touches = |t: &[Vec3; 3]| overlaps(t, Vec3::new(4.2, 4.2, -1.0), Vec3::new(4.8, 4.8, 1.0));
+        // (One in several cells comes as often, and a neighbour's bounds may touch too.)
+        assert!(near.iter().filter(|t| touches(t)).count() >= 2);
+        assert!(near.len() < 60, "{} found", near.len());
+        assert!(!found(Vec3::new(100.0, 0.0, -1.0), Vec3::new(100.5, 0.5, 1.0)).is_empty());
+        assert!(found(Vec3::new(40.0, 40.0, -1.0), Vec3::new(41.0, 41.0, 1.0)).is_empty());
+        assert!(found(Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 1.0, 6.0)).is_empty());
+    }
+
     fn floor(y: f32, r: f32) -> Vec<Triangle> {
         let (a, b, c, d) = (Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
         vec![[a, b, c], [a, c, d]]

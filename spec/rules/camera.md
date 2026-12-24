@@ -100,6 +100,11 @@ With `D` asked for, `d` shown and `c` what obstacles left, each frame:
 ## 7. Keeping out of the world (`FUN_1405d0300`)
 
 - The camera is a box as large as the distance to the near plane's corners. `[code]`
+- **What it is kept out of.** Its sweeps query the world with flags `0x4011`: the terrain, units, and the props'
+  *drawn* triangles, not what a mover collides with (`0x4041`). A placed prop answers with 2 unless its placement has
+  flag `0x20` (`FUN_140379200`, vtable `+0x110`): small plants have it and do not stop the camera. A model then gives
+  the drawn triangles of its submeshes whose byte `+0x39` has bit 2 (`FUN_1402fd330`), and a structure those of its
+  triangles with bit `0x04` (`FUN_1402d4550`). So a prop with no collision mesh still stops the camera. `[code]`
 - **Normally** it is swept from last frame's eye to the new one. With nothing in the way the distance is left alone,
   so the camera may pass behind a tree. `[code]`
 - **Measured.** When that sweep hits, it is swept from the focus out to `camera.distanceMax` instead. A hit nearer

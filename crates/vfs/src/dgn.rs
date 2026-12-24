@@ -144,9 +144,7 @@ pub struct DressedProp {
 }
 
 impl DressedProp {
-    /// Flag 0x20 (`FUN_140376790`): it answers no at the prop's vtable `+0x110`, which keeps its drawn triangles out of
-    /// one of the client's triangle queries. It is still drawn: the real client draws the map's props that have it.
-    /// **PROVISIONAL**: what the query is for.
+    /// Flag 0x20 (`FUN_140376790`): the camera is not kept out of it (`spec/rules/camera.md` §7). It is still drawn.
     pub fn is_unqueried(&self) -> bool {
         self.flags & 0x20 != 0
     }

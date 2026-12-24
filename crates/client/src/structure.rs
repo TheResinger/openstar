@@ -163,14 +163,16 @@ pub fn read_structure(fs: &FileSystem, path: &str) -> Option<Structure> {
     read(fs, path, Structure::parse)
 }
 
-/// What of a sector a mover collides with: its triangles with [`TriangleFlags::SOLID`], the walls that are never drawn
-/// among them, found through the sector's own tree.
+/// What of a sector a mover collides with, its triangles with [`TriangleFlags::SOLID`], the walls that are never drawn
+/// among them, and what the camera is kept out of ([`TriangleFlags::blocks_view`]), found through the sector's own
+/// tree.
 #[derive(Debug, Clone)]
 pub struct Solid {
     positions: Vec<[f32; 3]>,
     /// Three to a triangle, for every triangle of the sector, as the tree counts them.
     indices: Vec<u32>,
-    solid: Vec<bool>,
+    /// Bit 0: a mover collides with it; bit 1: the camera does.
+    kinds: Vec<u8>,
     tree: TriangleTree,
     pub min: Vec3,
     pub max: Vec3,
@@ -179,9 +181,9 @@ pub struct Solid {
 impl Solid {
     /// `None` for a sector nothing collides with.
     pub fn of(sector: &Sector) -> Option<Solid> {
-        let solid: Vec<bool> = sector.triangles.iter().map(|t| t.collides()).collect();
+        let kinds: Vec<u8> = sector.triangles.iter().map(|t| u8::from(t.collides()) | u8::from(t.blocks_view()) << 1).collect();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        for (t, _) in solid.iter().enumerate().filter(|(_, s)| **s) {
+        for (t, _) in kinds.iter().enumerate().filter(|(_, k)| **k != 0) {
             for corner in sector.triangle(t) {
                 min = min.min(Vec3::from_array(corner));
                 max = max.max(Vec3::from_array(corner));
@@ -190,18 +192,19 @@ impl Solid {
         (min.cmple(max).all()).then(|| Solid {
             positions: sector.vertices.iter().map(|v| v.position).collect(),
             indices: sector.indices.clone(),
-            solid,
+            kinds,
             tree: sector.tree.clone(),
             min,
             max,
         })
     }
 
-    /// Call `f` with the corners of every solid triangle in the tree's leaves the box reaches, in the sector's frame.
-    /// One in several leaves comes as often.
-    pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut([Vec3; 3])) {
+    /// Call `f` with the corners of every triangle in the tree's leaves the box reaches that a mover collides with, or
+    /// with `view` the camera, in the sector's frame. One in several leaves comes as often.
+    pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, view: bool, mut f: impl FnMut([Vec3; 3])) {
+        let kind = if view { 2 } else { 1 };
         self.tree.for_each_triangle_near(min.to_array(), max.to_array(), |t| {
-            if self.solid[t] {
+            if self.kinds[t] & kind != 0 {
                 f([0, 1, 2].map(|k| Vec3::from_array(self.positions[self.indices[t * 3 + k] as usize])));
             }
         });
@@ -289,6 +292,7 @@ fn sector_model(sector: &Sector, shown: &[usize], materials: &[Material]) -> Mod
             anatomy_id: 0,
             geoset_id: 0xFFFF,
             flags,
+            queries: 0,
             uv_animations: [0xFFFF; 4],
             field_18: 0,
             layer_uv_sets: layers.map(|second| if second { 2 } else { 1 }),

@@ -387,8 +387,8 @@ impl TriangleFlags {
     /// What moves collides with it: the mover's query (`0x4041`) asks a placed structure for its collision (4,
     /// `FUN_140379200`), which a sector's box query turns into this bit (`FUN_1402d4550`).
     pub const SOLID: u16 = 0x02;
-    /// What the queries for drawn triangles of props that are seen take (their 2, `FUN_1402d4550`). Nearly always
-    /// with [`SOLID`](Self::SOLID). **PROVISIONAL**: what those queries are for.
+    /// What the queries for the drawn triangles of props take (their 2, `FUN_1402d4550`): the camera's, which is
+    /// kept out of these. Nearly always with [`SOLID`](Self::SOLID).
     pub const SEEN_SOLID: u16 = 0x04;
     /// **PROVISIONAL**, from the data: the shell around an inside sector, which says what is in it.
     pub const SHELL: u16 = 0x08;
@@ -397,6 +397,11 @@ impl TriangleFlags {
 
     pub fn collides(self) -> bool {
         self.0 & Self::SOLID != 0
+    }
+
+    /// Whether the camera is kept out of it: its query (`0x4011`, `FUN_1405d0300`) asks a placed structure for 2.
+    pub fn blocks_view(self) -> bool {
+        self.0 & Self::SEEN_SOLID != 0
     }
 
     /// The material it is made of, into a look's materials: what a hit on it reports (`FUN_1402d4020`). Also set on

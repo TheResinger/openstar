@@ -112,7 +112,7 @@ Offsets in it count from the end of the props' table.
 
 | Bit | Props `[data]` | Meaning |
 |---|---|---|
-| `0x20` | 7,886 | answers no at the prop's vtable `+0x110` (`FUN_14037a110`), which keeps its drawn triangles out of one of the triangle queries (`FUN_140379200`, query bit `0x10`). It does not hide the prop: the real client draws the map's plants that have it (checked in Illium, 2026-12-24). **PROVISIONAL**: what the query is for |
+| `0x20` | 7,886 | the camera is not kept out of it: the prop answers no at its vtable `+0x110` (`FUN_14037a110`), which keeps its drawn triangles out of the camera's query (`FUN_140379200`, query bit `0x10`; `spec/rules/camera.md` §7). It does not hide the prop: the real client draws the map's plants that have it (checked in Illium, 2026-12-24) |
 | `0x40` | 16,866 | starts without collision |
 | `0x80` | 328 | casts no shadow (`area.rs`, `FUN_1403640d0`) |
 | `0x100`, `0x200`, `0x400` | 480, 602, 24,283 | copied to the prop's own flags at the same bits; what reads them there was not traced |

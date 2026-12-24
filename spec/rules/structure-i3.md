@@ -255,7 +255,7 @@ The low byte says what the triangle is for. A ray asks for some of the bits; its
 |---|---|
 | `0x01` | drawn in the colour pass, as its range is `[data: all]` |
 | `0x02` | what moves collides with it. The mover's query (`0x4041`) has bit `0x40`, for which a placed prop gives its collision, 4 (`FUN_140379200`); a prop that is a structure passes that on (`FUN_140378ff0`, the structure's vtable `+0x1A8`) to each sector's box query (`FUN_1402d0b00`, `FUN_1402d4550`), which asks the tree for this bit |
-| `0x04` | what a query for the drawn triangles of seen props takes (query bits `0x10` and `0x20`, the prop's 2). Nearly always with `0x02`. **PROVISIONAL**: what those queries are for |
+| `0x04` | what the camera is kept out of: its query (`0x4011`, `spec/rules/camera.md` §7) has bit `0x10`, for which a placed prop gives 2, and a sector's box query turns that into this bit (`FUN_1402d4550`). Nearly always with `0x02` |
 | `0x08` | **PROVISIONAL**, from the data: the shell around an inside sector. 723 of the 900 have undrawn triangles with it that bound the sector to within 5 % |
 | `0x10` | drawn into the shadow map, as its range is `[data: all]` |
 
@@ -317,4 +317,3 @@ Its zone (`FUN_1402d1210`) is the sector's `+0x18`, else the index's `+0x1C`; a 
   to `+0x170`.
 - The lights' kinds and falloff, and how much of the structure they light.
 - How the renderer goes from sector to sector (the caller of `FUN_1402d7360`), and which sectors it starts in.
-- What asks for triangle bit `0x04`.

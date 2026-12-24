@@ -308,6 +308,9 @@ What is ours, not the client's (**PROVISIONAL**):
   walls that are never drawn among them, and with a building's props as with a map's; a prop or building whose
   placement has flag `0x40` is passed through (`FUN_140379200`). Checked offline (2026-12-24): a walk into the Housing
   Extravaganza's wall stops at it. A prop's collision trees are all taken, whichever keyed parts it shows.
+  The camera is kept out of other triangles than a mover (`spec/rules/camera.md` §7): the drawn ones of the props'
+  submeshes marked for it and a structure's with bit `0x04` (`collision::ViewTriangles`), of props without flag
+  `0x20`. **PROVISIONAL**: a model's are taken as it is bound, not as it is posed, and units are not taken.
   Not done: portals (every sector and prop in view is drawn), the
   structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
   materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)

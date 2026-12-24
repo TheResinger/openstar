@@ -40,7 +40,7 @@ use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, WorldTriangles, GRAVITY};
+use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles, GRAVITY};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
@@ -938,7 +938,7 @@ impl WorldSession {
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,
-            world: &WorldTriangles { areas: &self.areas, props: &self.collision },
+            world: &ViewTriangles { areas: &self.areas, props: &self.collision },
             ground: &ground,
             radius: camera_radius(self.settings.camera.fov_y_deg),
         };
