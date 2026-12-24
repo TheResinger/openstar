@@ -19,17 +19,59 @@ pub struct WorldInput {
     /// The context the world hands the input manager each frame (`world + 0x75d0`, `FUN_1404d7600`).
     pub context: u32,
     /// The cursor at the last move, for the mouse look's movement.
-    cursor: Option<(f64, f64)>,
+    cursor: CursorTrack,
+}
+
+/// The cursor's last place, and the place it was put back to while that has not been heard of yet.
+///
+/// Putting the cursor back is asked of the window, and its move comes as a message like any other, behind the moves
+/// the mouse made before it. Taking the put-back place as the last one at once counted those earlier moves from the
+/// wrong place: the view jumped by the whole way back and returned with the put-back's own message, a snap of the
+/// camera whenever the mouse was moving fast. So the trail goes on from where it was until the put-back arrives.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CursorTrack {
+    pub last: Option<(f64, f64)>,
+    /// Where the cursor was put, and how many moves have come since.
+    put: Option<((f64, f64), u32)>,
+}
+
+impl CursorTrack {
+    /// How many moves a put-back is waited for; a window that never reports it is not waited on for ever.
+    const WAIT: u32 = 256;
+
+    /// The cursor is at `now`: how far the mouse moved it.
+    pub fn moved(&mut self, now: (f64, f64)) -> (f32, f32) {
+        if let Some((at, n)) = self.put {
+            if (now.0 - at.0).abs() <= 1.5 && (now.1 - at.1).abs() <= 1.5 {
+                (self.put, self.last) = (None, Some(now));
+                return (0.0, 0.0);
+            }
+            self.put = (n < Self::WAIT).then_some((at, n + 1));
+        }
+        let step = self.last.map_or((0.0, 0.0), |last| ((now.0 - last.0) as f32, (now.1 - last.1) as f32));
+        self.last = Some(now);
+        step
+    }
+
+    /// The window was asked to put the cursor at `at`.
+    pub fn put_back(&mut self, at: (f64, f64)) {
+        self.put = Some((at, 0));
+    }
+
+    /// Whether a put-back is still on its way.
+    pub fn waiting(&self) -> bool {
+        self.put.is_some()
+    }
 }
 
 impl WorldInput {
     pub fn new() -> WorldInput {
-        WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0, context: 0, cursor: None }
+        WorldInput { held: 0, epoch: Instant::now(), wheel: 0.0, context: 0, cursor: CursorTrack::default() }
     }
 
     /// The cursor was put at `at`, which is no movement of the mouse.
     pub fn cursor_put_back(&mut self, at: (f64, f64)) {
-        self.cursor = Some(at);
+        self.cursor.put_back(at);
     }
 
     /// Milliseconds since the input started, the clock press times are read from.
@@ -44,10 +86,10 @@ impl WorldInput {
         let context = self.context;
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some((x, y)) = self.cursor {
-                    b.mouse_moved((position.x - x) as f32, (position.y - y) as f32);
+                let (dx, dy) = self.cursor.moved((position.x, position.y));
+                if (dx, dy) != (0.0, 0.0) {
+                    b.mouse_moved(dx, dy);
                 }
-                self.cursor = Some((position.x, position.y));
                 Vec::new()
             }
             WindowEvent::ModifiersChanged(m) => {
@@ -109,5 +151,37 @@ impl WorldInput {
             }
             _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moves_queued_before_a_put_back_are_counted_from_the_trail() {
+        let mut c = CursorTrack::default();
+        assert_eq!(c.moved((500.0, 300.0)), (0.0, 0.0));
+        assert_eq!(c.moved((550.0, 300.0)), (50.0, 0.0));
+        // Put back to (500, 300); two moves made before it are still on their way.
+        c.put_back((500.0, 300.0));
+        assert!(c.waiting());
+        assert_eq!(c.moved((560.0, 300.0)), (10.0, 0.0));
+        assert_eq!(c.moved((575.0, 302.0)), (15.0, 2.0));
+        // The put-back itself is no movement, and the trail goes on from there.
+        assert_eq!(c.moved((500.0, 300.0)), (0.0, 0.0));
+        assert!(!c.waiting());
+        assert_eq!(c.moved((504.0, 299.0)), (4.0, -1.0));
+    }
+
+    #[test]
+    fn a_put_back_never_heard_of_is_given_up() {
+        let mut c = CursorTrack::default();
+        c.moved((100.0, 100.0));
+        c.put_back((50.0, 50.0));
+        for i in 0..=CursorTrack::WAIT {
+            c.moved((100.0 + i as f64, 100.0));
+        }
+        assert!(!c.waiting());
     }
 }
