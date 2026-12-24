@@ -287,6 +287,33 @@ nothing wanted: both are drawn, and a player of the second kind stands ready (§
   165). The left model's sheathed point becomes 0 when its group is the right model's, so a weapon of two models
   carried on the back shows one of them sheathed. Point 0 is taken as "not shown" `[unproven]`.
 
+**Where a model sits at its point** `[code]`. Both hands of a paired weapon get the same model (`FUN_1401e6bf0` loads
+`objectModel` into both instances when `objectModelL` is set) and are attached alike (`FUN_1401e7a30`,
+`FUN_1401e7c40`: the figure's vtable `+0x380`); neither step mirrors anything. A model attached at a point takes the
+figure's bone matrix `+0x338[bone]` of that point as its parent matrix (`FUN_140305b60`), and `FUN_140300fd0` writes
+that as the **skinning matrix**, inverse bind (bone `+0x110`) × pose × instance. The point queries read the same
+matrix (`FUN_1402fb0f0`, its translation; `FUN_1402fb310`). So a point is not its bone's pose: its inverse bind turns,
+scales or places what hangs there, and the point moves with its own bone's animation (the hand points have hundreds of
+distinct keys `[data]`).
+
+The inverse binds of the weapon points on the playable bodies `[data]`, uniform scales with no translation:
+
+| Body | Inverse bind of the weapon points (3, 2, 204, 203, 35, 34, 165, 164, 4, 36, 37) |
+|---|---|
+| Human male | **−1 on 3 and 204**, the right hand's; 1 on the others |
+| Human female | 1; 0.4 on 4, 0.64 on 164 and 165, 0.75 on 36 and 37 |
+| Aurin male; Aurin female | 1; 1 but 0.4 on 4 |
+| Draken | 0.925 |
+| Mechari, Mordesh | 0.85 |
+| Granok | 0.825 |
+| Chua | 1.25 |
+
+The Human male's right arm is built mirrored (negative bone scales), so the bones of its right hand points come out
+mirrored, and −I at 3 and 204 is what turns them back: without it a right claw points back up the arm and a sword or
+a pistol in the right hand the wrong way round. Creature and item models use the same rule; many of
+a creature's points (its `NAME` point among them) have their bone at the model's origin and are placed by the inverse
+bind's translation alone `[data]`.
+
 **The hands** (`FUN_140471ef0(unit, sheathed, left)`): the figure (`unit + 0x16e8`) is given a sequence through
 vtable `+0x248`, on channel 2 with bone set 5 for the left hand and 3 with bone set 6 for the right, dropped when the
 model lacks it (vtable `+0x198`). The sets hold the fingers alone, at 32 `[table]`: over running legs, under an upper
@@ -838,6 +865,10 @@ priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
   resonators likewise; claws shown only in combat; a Psyblade on the back at rest, in combat and in a cast (32893).
   Two creatures with a weapon in their outfit (10109, 61435) at rest and in combat. Not compared with the real client,
   and not seen live: whether the test server sends stat 15 is not known.
+- The weapon points' matrices (§4.2), offline: each weapon class drawn and sheathed on a Human male and female, a Chua
+  and a Draken, and each class on the creation's class page with a Human male. The real client's screenshot of a Mordesh
+  Medic on character select shows its resonators on the back at the size their point's 0.85 gives them; the drawn
+  weapons were not compared with the real client.
 - The rest is not checked against a capture of the real client.
 
 - Type 5: offline (`OPENSTAR_WORLD_CAST=26755`, VE 10439 `Shock_BallBurst_BLU.m3` on the target's point 8): the

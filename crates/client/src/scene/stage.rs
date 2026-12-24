@@ -66,8 +66,6 @@ struct ActorModel {
     clip: Option<Clip>,
     serial: u64,
     world: Mat4,
-    /// The bones of a figure's points (`ModelAttachment` id).
-    point_bones: Vec<(u16, usize)>,
     /// Its points in model space, and the matrices it is drawn with.
     points: Vec<(u16, Mat4)>,
     skin: Option<Vec<Mat4>>,
@@ -116,7 +114,6 @@ impl ActorModel {
             clip: None,
             serial: 0,
             world: Mat4::IDENTITY,
-            point_bones: Vec::new(),
             points: Vec::new(),
             skin: None,
             seen: false,
@@ -158,19 +155,10 @@ impl ActorModel {
         if self.rig.is_some() {
             billboard_bones(&mut skin, &c.body_bones, self.world, eye, up);
         } else {
-            // A point is its bone's skinning matrix, as on a rig ([`Rig::pose`]): the sequences move some of them
-            // (`SpellMisc01`, which the line-up's names hang from). One whose bone has no inverse bind of its own goes
-            // by the bone it hangs from.
-            let point = |&(id, bone): &(u16, usize)| {
-                let own = c.body_bones.get(bone).filter(|b| Mat4::from_cols_array(&b.inverse_bind).determinant() != 0.0);
-                let at = match own {
-                    Some(_) => *skin.get(bone)?,
-                    None => anim.points.get(&id).and_then(|&(bone, at)| Some(*skin.get(bone)? * at))?,
-                };
-                Some((id, at))
-            };
+            // The sequences move some points (`SpellMisc01`, which the line-up's names hang from).
+            let point = |(&id, &(bone, at)): (&u16, &(usize, Mat4))| Some((id, *skin.get(bone)? * at));
             self.points.clear();
-            self.points.extend(self.point_bones.iter().filter_map(point));
+            self.points.extend(anim.points.iter().filter_map(point));
         }
         self.skin = Some(skin);
     }
@@ -686,7 +674,6 @@ impl Scene {
                 });
                 m.shapes = std::iter::once(SkinnedShape::new(&costume.body)).chain(pieces).collect();
                 m.sequences = Some(models.sequences(&costume.body));
-                m.point_bones = costume.body.attachments.iter().map(|a| (a.id, a.bone)).collect();
                 m.weapon = models.weapon(&a.figure);
                 let old = m.drawn.replace(c);
                 self.stage.retired.extend(old.map(|c| (FRAMES_IN_FLIGHT as u8 + 1, c)));

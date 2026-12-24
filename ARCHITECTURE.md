@@ -1112,6 +1112,9 @@ camera is in, at the script's time of day, read when it is first needed.
   earlier version used the bind itself, which on the only two such points it met, the alarm lights', differs in the
   sign of x alone. The character creation's line-up tells: at the binds its figures stand in the air before the camera,
   at the inverse binds in two groups either side.
+  - The same holds for every model's points, and for what is attached at them (`FUN_140305b60` builds an attached model
+    on that matrix): a body's weapon points carry a turn or a size in their inverse bind, and a creature's name point is
+    often placed by it alone (`spec/rules/spell-animation.md` §4.2, `scene::attachment_anchor`).
   - A missing scale, rotation or translation track takes the parent's scale (unless bone flag 0x10), the parent's
     rotation (unless 0x20) and zero translation; the bind matrix isn't read. Skinned props, sky models and rigs are
     posed that way (`backdrop::prop_pose`, without the inheritance; **PROVISIONAL**).
