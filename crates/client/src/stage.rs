@@ -12,11 +12,11 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, Vec4Swizzles};
-use openstar_lua::openstar_rules::customization::{Availability, Customizations};
+use openstar_lua::openstar_rules::customization::{self, Availability, Customizations};
 use openstar_lua::openstar_rules::spell_visual::SequenceRemap;
 use openstar_lua::stage::{ActorId, Dress, Figure, Matrix, Play, StageHost};
 use openstar_lua::{ActorLook, ItemData, ScreenPoint, Units};
-use openstar_net::Character;
+use openstar_net::{Character, ItemVisual};
 use openstar_vfs::ltex::LanguageFile;
 use openstar_vfs::m3::{Animation, Model};
 use openstar_vfs::FileSystem;
@@ -238,6 +238,18 @@ impl StageModels {
             }
         }
         Figure::character(ch.race.into(), ch.sex.into(), dress, ch.bones.clone())
+    }
+
+    /// `ch`, just created from `CharacterCreation` row `row`, as the server will list it: with the displays of its looks
+    /// and the row's gear.
+    pub fn created(&self, mut ch: Character, row: u32) -> Character {
+        let tables = self.customizations();
+        let (race, sex) = (u32::from(ch.race), u32::from(ch.sex));
+        let figure = customization::Figure::with_looks(&tables, race, sex, ch.faction, ch.customization.iter().copied());
+        let visual = |slot: u32, display_id| ItemVisual { slot: slot as u16, display_id, colour_set_id: 0, dye_data: 0 };
+        ch.appearance = figure.visuals(&tables).into_iter().map(|v| visual(v.slot, v.display)).collect();
+        ch.gear = self.creation_gear(row).unwrap_or_default().into_iter().map(|(slot, display)| visual(slot, display)).collect();
+        ch
     }
 
     /// The item records: the session's, else read here once.

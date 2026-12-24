@@ -1037,7 +1037,10 @@ impl App {
                 }
                 // A character just created is not on the list yet.
                 if self.login.characters.iter().all(|c| c.id != id) {
-                    self.login.characters.extend(self.characters.as_ref().and_then(|s| s.character(id)));
+                    let created = self.characters.as_ref().and_then(|s| s.created()).filter(|(c, _)| c.id == id);
+                    let models = self.lua.stage().map(|(_, models)| models);
+                    let dressed = |(c, row)| if let Some(m) = models { m.created(c, row) } else { c };
+                    self.login.characters.extend(created.map(dressed));
                 }
             }
             PreGameAction::CreateCharacter(m) => self.send(&m),

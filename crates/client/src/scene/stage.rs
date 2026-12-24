@@ -75,6 +75,9 @@ struct ActorModel {
     seen: bool,
 }
 
+/// A prop's material states, their clock and what its submeshes draw with.
+type PropStates = (MeshStates, (f32, f32), Vec<Option<EffectSubmesh>>);
+
 /// The stage as the scene shows it.
 #[derive(Default)]
 pub(super) struct StageView {
@@ -83,7 +86,7 @@ pub(super) struct StageView {
     pub(super) skies: Vec<StageSky>,
     /// Of the props that have render states, by mesh: those, when their sequence starts and how long it is, ms, and
     /// what the states make of the submeshes this frame.
-    prop_states: HashMap<usize, (MeshStates, (f32, f32), Vec<Option<EffectSubmesh>>)>,
+    prop_states: HashMap<usize, PropStates>,
     retired_skies: Vec<(u8, StageSky)>,
     sky: Option<usize>,
     /// Skies that could not be read.

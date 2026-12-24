@@ -268,7 +268,8 @@ the class page the ready stance of its class with the weapon drawn.
 
 ## 7. Not read, and not built
 
-- What the class passed to `AddActorByRaceGenderClass` changes.
+- What the class passed to `AddActorByRaceGenderClass` changes. It is not the figure's class: that stays 0x17, none
+  (character-customization.md, §1.2 and §3.3), and the scripts give `SetBySliderCodes` the class themselves.
 - How closely the mouse's ray fits a model. Ours meets the triangles drawn of the figure, but for its weapon.
   **PROVISIONAL**
 - Whether a model's effects that name geosets play when none of those is shown (`Rowsdower.m3`'s six name 61, which none
@@ -277,5 +278,6 @@ the class page the ready stance of its class with the weapon drawn.
 - Ours places followers in the order they hang, without the client's frame of delay, and keeps the scripts' clip planes
   with an attached camera.
 - Sequences in slots 1 to 3 end and are told, but are not shown. No stock script plays one.
-- A costume worn over the gear is not told apart in `ApplyCharacterToActor`.
+- How bright the strobe of the login's second planet peaks beside the client's: its material states are drawn, the two were
+  not compared. **PROVISIONAL**
 - Maps other than 1559.

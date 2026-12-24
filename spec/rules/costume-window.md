@@ -225,11 +225,13 @@ The paint of most hoverboards: their displays name region crops (`skinColorMap`,
 `Hoverboard_*` regions) for the model's texture slots 11 and 12, which Openstar does not put together, so such a board is
 white `[table]`.
 
-`SetOverlay`, `SetToolEquipped`, `SetVisualFromItem`, `SetItemsByCreationId`,
-`SetCostumeToActor`, `SetCostumeToGuildStandard` and `SetGuildStandardPart`, `SetQuality`, `SetFrame`, `SetSpeed`, and
+`SetOverlay`, `SetToolEquipped`, `SetVisualFromItem`, `SetCostumeToGuildStandard` and `SetGuildStandardPart`, `SetQuality`, `SetFrame`, `SetSpeed`, and
 the bones, looks, slider codes, races and prices of the character customisation (what the first three do is in
 [character-customization.md](character-customization.md)). Calling one logs once and does
 nothing. Particle effects of the models are not drawn either.
+
+`SetCostumeToActor` (`0x1404f9500`) and `SetItemsByCreationId` (`0x1404f9ee0`) are built: the second adds the row's items
+without taking off what is worn, unlike the actor's (`FUN_14004adb0`) `[code]`.
 
 ## 7. Not read
 

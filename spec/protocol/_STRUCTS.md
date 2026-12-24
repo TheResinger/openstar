@@ -88,10 +88,10 @@ Derived 2026-11-13, pilot derivation. Each table is the ordered list of primitiv
 | 15 | 3 | bits | `unknown_60` | player path ID (`+0x60`, copied to `entry+0x50`, Lua `tChar.idPath` in `FUN_1400235d0`) `[code]` |
 | 16 | 1 | bool | `unknown_64` | character disabled flag (`+0x64`, copied to `entry+0x2C4`, Lua `tChar.bDisabled` in `FUN_1400235d0`) `[code]` |
 | 17 | 1 | bool | `unknown_68` | character rename required flag (`+0x68`, copied to `entry+0x2C8`, Lua `tChar.bRequiresRename` in `FUN_1400235d0`; cleared on [0x014B](0x014B-CharacterRenameResult.md) result `0x12`) `[code]` |
-| 18 | 32 | u32 | `unknown_6c` | 32-bit value (`+0x6C`, copied to `entry+0x2CC` in `FUN_1400201f0`; not pushed to `tChar`) `[code][unproven]` |
-| 19 | 4 | bits | `custom_count` | number of customization pairs (`+0x70`, max 15; first 7 copied to `entry+0x2D0` / `entry+0x2EC` in `FUN_1400201f0`) `[code]` |
-| 20 | custom_count x 32 | u32[custom_count] | `custom_labels` | raw `u32` customization slider/slot IDs (`+0x78`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
-| 21 | custom_count x 32 | u32[custom_count] | `custom_values` | raw `u32` customization values (`+0x80`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
+| 18 | 32 | u32 | `unknown_6c` | which gear shows (`+0x6C`, copied to `entry+0x2CC` in `FUN_1400201f0`): a bit per slot, and `FUN_140027380` leaves out slots 1 to 6 and 20 whose bit is clear `[code]`. The test server sends 0xffffffff `[capture]` |
+| 19 | 4 | bits | `custom_count` | number of pairs (`+0x70`, max 15). The character list reads the first 7 (`entry+0x2D0` / `entry+0x2EC`, `FUN_1400201f0`) as the worn costume's `Item2` ids and dyes, put on over slots 1 to 6 and 20 (`FUN_140027380`, `FUN_1400275b0`) `[code]`; the test server sends the customization's labels and values there instead `[capture]` |
+| 20 | custom_count x 32 | u32[custom_count] | `custom_labels` | raw `u32` ids, see `custom_count` (`+0x78`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
+| 21 | custom_count x 32 | u32[custom_count] | `custom_values` | raw `u32` values, see `custom_count` (`+0x80`, `FUN_140337160`, `custom_count * 4` bytes) `[code]` |
 | 22 | 32 | u32 | `bone_count` | bone customization count (`+0x88`) `[code]` |
 | 23 | bone_count x 32 | u32[bone_count] | `bones` | raw 32-bit bone array (`+0x90`, copied to `entry+0x308` via `FUN_140020590`): `f32` changes to the face's bones, applied by costume `+0x138` in `FUN_140027380` ([character-customization.md](../rules/character-customization.md) §4.4) `[code]` |
 | 24 | 32 | f32 | `unknown_98` | last-logged-out elapsed days (`+0x98`, `*(float *)(param_2 + 0x98)` passed to `FUN_1401e82f0` -> `entry+0x328`, read via `FUN_1401e83a0` as Lua `tChar.fLastLoggedOutDays`) `[code]` |

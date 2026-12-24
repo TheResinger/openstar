@@ -1427,7 +1427,7 @@ fn alpha_test(fs: Arc<FileSystem>, res: Rc<RefCell<UiResources>>) -> AlphaTest {
             let mut known = known.borrow_mut();
             let alphas = known.entry(path.to_owned()).or_insert_with(|| {
                 let texture = openstar_vfs::tex::decode(&read_ui_file(&fs, path)?).ok()?;
-                Some((texture.width, texture.rgba.chunks_exact(4).map(|p| p[3]).collect()))
+                Some((texture.width, texture.rgba.iter().skip(3).step_by(4).copied().collect()))
             });
             let Some((width, alphas)) = alphas else { return 1.0 };
             let i = (y as usize) * (*width as usize) + x as usize;

@@ -209,13 +209,15 @@ struct State {
     roster: Vec<Character>,
     /// The character just created, until the list that has it.
     created: Option<Character>,
+    /// Its `CharacterCreation` row.
+    created_row: u32,
     /// `+0x168`: a 0x0117 arrived.
     received: bool,
     pending: Pending,
     /// `+0x1f8`: the index being deleted.
     deleting: Option<usize>,
     /// `+0xe0`, `+0xc8` and the path: what is being created.
-    creating: Option<(u32, String, u8)>,
+    creating: Option<(u32, String, u8, ActorLook)>,
     rules: ListRules,
     /// `+0x23c`, `+0x218` and 0x0117's `+0x58`.
     faction_restriction: u32,
@@ -309,10 +311,10 @@ impl CharScreen {
         self.st.borrow().roster.get(index.checked_sub(1)?).cloned()
     }
 
-    /// A character by id: of the roster, or the one just created.
-    pub fn character(&self, id: u64) -> Option<Character> {
+    /// The character just created and its `CharacterCreation` row, until the list that has it.
+    pub fn created(&self) -> Option<(Character, u32)> {
         let st = self.st.borrow();
-        st.roster.iter().chain(&st.created).find(|c| c.id == id).cloned()
+        Some((st.created.clone()?, st.created_row))
     }
 
     /// What the server said of the list: the highest number of characters, and the `CharacterCreation` ids it
@@ -375,11 +377,13 @@ impl CharScreen {
                 // have one (`rules::has_opening_cinematic`). **PROVISIONAL**: that cinematic (`FUN_14001c590`,
                 // `BinkMovie.tbl` 4 or 5, `FUN_14001ca90`) is not built, so the world follows directly.
                 let creating = st.creating.take();
-                if let Some((row, name, path)) = creating.and_then(|(id, name, path)| Some((self.data.row(id)?, name, path))) {
+                let row = |(id, name, path, look)| Some((self.data.row(id)?, name, path, look));
+                if let Some((row, name, path, look)) = creating.and_then(row) {
                     if rules::has_opening_cinematic(row.start) {
                         log::info!("the opening cinematic is not built; entering the world");
                     }
-                    st.created = Some(created_character(m.character_id, row, name, path));
+                    st.created = Some(created_character(m.character_id, row, name, path, look));
+                    st.created_row = row.id;
                     st.pending = Pending::Select;
                     self.ask(PreGameAction::EnterWorld(m.character_id));
                 }
@@ -489,15 +493,16 @@ impl CharScreen {
         let path = path as u8 & 7;
         let mut st = self.st.borrow_mut();
         st.pending = Pending::Create;
-        st.creating = Some((creation, name.to_owned(), path));
-        Ok(Some(CharacterCreate {
+        let request = CharacterCreate {
             creation_id: creation,
             name: WString::from(name),
             path,
             custom_labels: look.labels.iter().map(|l| l.0).collect(),
             custom_values: look.labels.iter().map(|l| l.1).collect(),
             bones: look.bones.iter().map(|b| b.to_bits()).collect(),
-        }))
+        };
+        st.creating = Some((creation, name.to_owned(), path, look));
+        Ok(Some(request))
     }
 
     /// The screen is entered (`FUN_140020bc0`): no request is under way. The headless client's `--roster` also calls it
@@ -679,7 +684,7 @@ impl CharScreen {
 }
 
 /// The roster entry of a character just created, as far as the client knows it before the next list.
-fn created_character(id: u64, row: &CreationRow, name: String, path: u8) -> Character {
+fn created_character(id: u64, row: &CreationRow, name: String, path: u8, look: ActorLook) -> Character {
     Character {
         id,
         name,
@@ -700,8 +705,8 @@ fn created_character(id: u64, row: &CreationRow, name: String, path: u8) -> Char
         is_locked: false,
         requires_rename: false,
         gear_mask: 0x7f,
-        customization: Vec::new(),
-        bones: Vec::new(),
+        customization: look.labels,
+        bones: look.bones,
         last_logged_out_days: 0.0,
     }
 }
@@ -1143,8 +1148,9 @@ mod tests {
         let ok = CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 };
         assert_eq!(s.apply(&AnyMessage::CharacterCreateResult(ok.clone())), []);
         assert_eq!(s.take_actions(), [PreGameAction::EnterWorld(77)]);
-        let c = s.character(77).unwrap();
+        let (c, row) = s.created().unwrap();
         assert_eq!((c.name.as_str(), c.race, c.class, c.path), ("Ztest Alpha", 1, 1, 2));
+        assert_eq!((c.id, row), (77, HUMAN));
         assert_eq!(names(&s), ["Old One"]);
         // An answer nobody waits for is dropped.
         s.apply(&AnyMessage::CharacterCreateResult(ok));

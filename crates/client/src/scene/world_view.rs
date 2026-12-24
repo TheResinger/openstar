@@ -205,7 +205,7 @@ impl PickShape {
 /// The nearest `t` at which `o + d·t` (t in 0..=1) crosses one of the triangles of `positions` that `indices` name.
 pub(super) fn triangle_hit(positions: &[Vec3], indices: &[u32], o: Vec3, d: Vec3) -> Option<f32> {
     let mut best: Option<f32> = None;
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let p = |i: u32| positions.get(i as usize).copied();
         let (Some(a), Some(b), Some(c)) = (p(tri[0]), p(tri[1]), p(tri[2])) else { continue };
         // Möller–Trumbore, both faces.
