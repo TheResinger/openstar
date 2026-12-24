@@ -65,7 +65,8 @@ impl Units {
                 true
             }
             other => {
-                self.apply_account_inventory(other, false)
+                self.apply_pregame_wallet(other)
+                    || self.apply_account_inventory(other, false)
                     || self.apply_entitlement(other, false)
                     || self.apply_generic_unlock(other, false)
             }

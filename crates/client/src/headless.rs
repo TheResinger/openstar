@@ -63,6 +63,8 @@ pub struct Options {
     pub password: String,
     /// Character index or name (case-insensitive). Default: the first.
     pub character: Option<String>,
+    /// Character list commands to run before entering the world ([`crate::roster`], from `--roster`).
+    pub roster: Vec<String>,
     /// Commands to run in order (from `--cmd` and `--script`).
     pub commands: Vec<String>,
     /// Keep reading stdin after the scripted commands finish.
@@ -76,7 +78,7 @@ pub struct Options {
 
 impl Options {
     /// Parse the arguments after `--headless`:
-    /// `[<email> <password>] [--host <host>] [--char <index|name>] [--cmd "<c>; <c>"]
+    /// `[<email> <password>] [--host <host>] [--roster "<c>; <c>"] [--char <index|name>] [--cmd "<c>; <c>"]
     /// [--script <file>] [--verify [<metres>]] [--no-ui] [--interactive]`.
     /// The credentials default to `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`.
     pub fn parse(args: &[String]) -> anyhow::Result<Self> {
@@ -85,6 +87,7 @@ impl Options {
             email: std::env::var("OPENSTAR_EMAIL").unwrap_or_default(),
             password: std::env::var("OPENSTAR_PASSWORD").unwrap_or_default(),
             character: None,
+            roster: Vec::new(),
             commands: Vec::new(),
             interactive: false,
             ui: true,
@@ -98,6 +101,7 @@ impl Options {
             };
             match a.as_str() {
                 "--char" => o.character = Some(value("--char")?),
+                "--roster" => o.roster.extend(split_commands(&value("--roster")?)),
                 "--host" => o.host = Some(value("--host")?),
                 "--cmd" => {
                     o.commands.extend(split_commands(&value("--cmd")?));
@@ -135,12 +139,14 @@ impl Options {
         }
         if o.email.is_empty() || o.password.is_empty() {
             anyhow::bail!(
-                "usage: openstar --headless [<email> <password>] [--host <host>] [--char <index|name>] \
+                "usage: openstar --headless [<email> <password>] [--host <host>] [--roster \"<c>; <c>\"] [--char <index|name>] \
                  [--cmd \"<c>; <c>\"] [--script <file>] [--verify [<metres>]] [--no-ui] \
-                 [--interactive]\n(or set OPENSTAR_EMAIL / OPENSTAR_PASSWORD)"
+                 [--interactive]\n(or set OPENSTAR_EMAIL / OPENSTAR_PASSWORD)\n{}",
+                crate::roster::HELP
             );
         }
-        if !scripted {
+        // Roster commands alone end with the last of them.
+        if !scripted && (o.roster.is_empty() || o.character.is_some()) {
             o.interactive = true;
         }
         Ok(o)
@@ -219,7 +225,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     if let Some(host) = &opts.host {
         cfg.host = host.clone();
     }
-    let crate::Login { handle, characters, messages: pregame, server_time, realm } =
+    let crate::Login { handle, mut characters, messages: pregame, server_time, realm } =
         crate::login_keeping_messages(&cfg, &opts.email, &opts.password)?;
     println!("{} character(s):", characters.len());
     for (i, ch) in characters.iter().enumerate() {
@@ -227,6 +233,25 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
             "  [{i}] {} (id {}, level {}): world {} at {:?}",
             ch.name, ch.id, ch.level, ch.world_id, ch.position
         );
+    }
+    let units = Rc::new(crate::units::load(fs.as_deref()));
+    units.set_wall_clock(std::sync::Arc::new(crate::wall_clock::SystemClock));
+    for m in &pregame {
+        units.apply_pregame(m);
+    }
+    if !opts.roster.is_empty() {
+        let data = Rc::new(crate::charscreen::CreationData::load(fs.as_deref()));
+        let screen = crate::charscreen::CharScreen::new(data, Rc::clone(&units));
+        screen.set_roster(characters);
+        for m in &pregame {
+            screen.apply(m);
+        }
+        crate::roster::run(&handle, &screen, &opts.roster)?;
+        if opts.commands.is_empty() && !opts.interactive {
+            handle.disconnect();
+            return Ok(());
+        }
+        characters = screen.roster();
     }
     let ch = match &opts.character {
         None => characters.first(),
@@ -239,11 +264,6 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     println!("entering the world as {}", ch.name);
     handle.select_character(ch.id);
 
-    let units = Rc::new(crate::units::load(fs.as_deref()));
-    units.set_wall_clock(std::sync::Arc::new(crate::wall_clock::SystemClock));
-    for m in &pregame {
-        units.apply_pregame(m);
-    }
     let info = Rc::new(GameInfo::default());
     *info.character_name.borrow_mut() = ch.name.clone();
     info.character_id.set(ch.id);
@@ -546,6 +566,10 @@ impl Session {
             }
             NetEvent::Message(m) => {
                 match &*m {
+                    // 0x0162: the world was refused.
+                    AnyMessage::CharacterSelectFail(f) => {
+                        anyhow::bail!("character select refused by the server (0x0162 result {})", f.result)
+                    }
                     AnyMessage::RegisterWorldUnit(r) => {
                         if let Some(p) = last_position(&r.entries_98) {
                             self.positions.insert(r.unit_id, p);

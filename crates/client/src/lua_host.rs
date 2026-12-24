@@ -46,10 +46,12 @@ use openstar_lua::{
     SoundLib, SoundRequest,
     Units, WorldView,
 };
-use openstar_net::Character;
+use openstar_protocol::wire::{CharacterCreate, CharacterDelete, CharacterRename};
 use openstar_vfs::FileSystem;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{Key as WKey, NamedKey, PhysicalKey};
+
+use crate::charscreen::{CharScreen, CreationData, Event};
 
 /// Addon name the startup debug script is attributed to.
 const DEBUG_SCRIPT_ADDON: &str = "DebugScript";
@@ -83,6 +85,10 @@ pub enum PreGameAction {
     SelectCharacter(u64),
     /// Enter the world as this character.
     EnterWorld(u64),
+    /// The character list's other requests, to send; the screen holds them as under way until the answer.
+    CreateCharacter(CharacterCreate),
+    DeleteCharacter(CharacterDelete),
+    RenameCharacter(CharacterRename),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +195,10 @@ pub struct LuaHost {
     actions: Rc<RefCell<Vec<PreGameAction>>>,
     requests: Rc<RefCell<Vec<PreGameRequest>>>,
     screen: Screen,
+    /// The character screen's state, while it is shown.
+    characters: Option<Rc<CharScreen>>,
+    /// What the character screen reads of the game data, loaded once.
+    creation: Option<Rc<CreationData>>,
     /// `LoginWindow:CapsLockIndicator`, which the client shows while Caps
     /// Lock is on.
     caps_indicator: Option<WindowId>,
@@ -255,6 +265,8 @@ impl LuaHost {
             actions: Rc::default(),
             requests: Rc::default(),
             screen: Screen::None,
+            characters: None,
+            creation: None,
             keys: KeyMods::default(),
             caps_indicator: None,
             overlay_open: std::env::var("OPENSTAR_LUA_OVERLAY").is_ok(),
@@ -299,6 +311,7 @@ impl LuaHost {
         self.runtime = None;
         *self.tree.borrow_mut() = WindowTree::new(strata);
         self.screen = screen;
+        self.characters = None;
         self.caps_indicator = None;
         self.sound = None;
         self.floater_queue = None;
@@ -382,6 +395,7 @@ impl LuaHost {
         runtime.register(PreGameLib {
             version: self.version.clone(),
             realm_messages: Vec::new(),
+            names: self.creation.as_ref().map(|c| c.names()).unwrap_or_default(),
             requests: Rc::clone(&self.requests),
         })
         .map_err(mlua::Error::external)
@@ -411,14 +425,21 @@ impl LuaHost {
         }
     }
 
-    /// The character-select screen for `characters`.
-    pub fn enter_character_select(
-        &mut self,
-        characters: &[Character],
-        mut log_line: impl FnMut(String),
-    ) {
-        let roster = characters.to_vec();
-        let actions = Rc::clone(&self.actions);
+    /// The character screen's game data, read on the first call.
+    pub fn creation_data(&mut self) -> Rc<CreationData> {
+        let fs = self.fs.as_deref();
+        Rc::clone(self.creation.get_or_insert_with(|| {
+            let start = Instant::now();
+            let data = Rc::new(CreationData::load(fs));
+            log::debug!(target: "tables", "character screen data read in {:.1?}", start.elapsed());
+            data
+        }))
+    }
+
+    /// The character screen over `characters`, whose list the addons are told of (`CharacterList`).
+    pub fn enter_character_select(&mut self, characters: &Rc<CharScreen>, mut log_line: impl FnMut(String)) {
+        characters.enter();
+        let state = Rc::clone(characters);
         let addons = pregame_addons(CHARACTER_ADDONS);
         let sound = SoundLib::default();
         let library = sound.clone();
@@ -430,13 +451,24 @@ impl LuaHost {
                 host.register_pregame(rt)?;
                 // The rows `Sound`'s constants are named after.
                 rt.attach_lib_rows(Rc::new(crate::units::lib_rows(host.fs.as_deref())));
-                crate::charscreen::install(rt, roster, library, actions)
+                rt.attach_currencies(Rc::new(crate::units::currencies(host.fs.as_deref())));
+                crate::charscreen::install(rt, state, library)
             },
             &mut log_line,
         );
         self.sound = Some(sound);
-        if let Some(rt) = &self.runtime {
-            crate::charscreen::fire_character_list(rt, characters);
+        self.characters = Some(Rc::clone(characters));
+        self.fire_character_events(&[Event::CharacterList]);
+    }
+
+    /// Tell the character screen's addons what its messages changed ([`CharScreen::apply`]); nothing on another
+    /// screen.
+    pub fn fire_character_events(&self, events: &[Event]) {
+        let (Some(rt), Some(characters)) = (&self.runtime, &self.characters) else { return };
+        for event in events {
+            if let Err(e) = characters.fire(rt.lua(), event) {
+                log::warn!(target: "lua", "{event:?}: {e}");
+            }
         }
     }
 
@@ -568,7 +600,11 @@ impl LuaHost {
     }
 
     pub fn take_actions(&self) -> Vec<PreGameAction> {
-        std::mem::take(&mut *self.actions.borrow_mut())
+        let mut actions = std::mem::take(&mut *self.actions.borrow_mut());
+        if let Some(characters) = &self.characters {
+            actions.extend(characters.take_actions());
+        }
+        actions
     }
 
     pub fn take_requests(&self) -> Vec<PreGameRequest> {
@@ -1218,5 +1254,105 @@ mod tests {
         fire_resized(&rt, 1920.0, 1080.0);
         let log = format!("{:?}", rt.eval("t", "return table.concat(Log, ' ')").unwrap());
         assert!(log.contains("app 1920x1080"), "{log}");
+    }
+
+    /// The stock character screen's own handlers create, rename and delete, against the answers a server gives. Needs
+    /// game data: `OPENSTAR_DATA_PATH=<Patch> cargo test -p openstar-client -- --ignored stock_character_screen`.
+    #[test]
+    #[ignore]
+    fn stock_character_screen_runs_its_actions() {
+        use openstar_protocol::wire::{
+            AnyMessage, CharacterCreateResult, CharacterDeleteResult, CharacterEntry, CharacterList,
+            CharacterRenameResult,
+        };
+        let fs = FileSystem::mount(std::env::var("OPENSTAR_DATA_PATH").expect("OPENSTAR_DATA_PATH")).unwrap();
+        let fs = Arc::new(fs);
+        let mut host = LuaHost::new(Some(Arc::clone(&fs)), |line| println!("{line}"));
+        let account = Rc::new(crate::units::account_only(Some(&fs)));
+        let screen = Rc::new(CharScreen::new(host.creation_data(), account));
+        let entry = |id: u64, name: &str, rename| CharacterEntry {
+            character_id: id,
+            name: name.into(),
+            unknown_14: 4,
+            unknown_18: 3,
+            unknown_1c: 167,
+            unknown_20: 5,
+            unknown_68: rename,
+            ..Default::default()
+        };
+        let characters = vec![entry(10, "Ztest One", false), entry(11, "Ztest Two", true)];
+        screen.apply(&AnyMessage::CharacterList(CharacterList { characters, ..Default::default() }));
+        host.enter_character_select(&screen, |line| println!("{line}"));
+        host.frame(1920.0, 1080.0, None, None);
+        host.take_actions();
+        let answer = |host: &LuaHost, m: AnyMessage| host.fire_character_events(&screen.apply(&m));
+        let run = |host: &LuaHost, code: &str| {
+            let rt = host.runtime.as_ref().unwrap();
+            rt.lua().load(code).eval::<Value>().unwrap_or_else(|e| panic!("{code}: {e}"))
+        };
+        let errors = |host: &LuaHost| -> Vec<String> {
+            host.runtime.as_ref().unwrap().addons().into_iter().flat_map(|a| a.errors).collect()
+        };
+        assert_eq!(errors(&host), Vec::<String>::new());
+
+        // The character that must be renamed: Enter opens the rename form, its confirm button sends.
+        run(&host, "Character = Apollo.GetAddon('Character') Select = Apollo.GetAddon('CharacterSelection')
+            Select:OnCharacterSelectCheck(Select.arItems[2]:FindChild('CharacterOptionFrameBtn'),
+                Select.arItems[2]:FindChild('CharacterOptionFrameBtn'))
+            Select:OnSelectCharacter(2)
+            assert(Select.wndRename:IsShown())
+            Select.wndRename:FindChild('RenameCharacterFirstNameEntry'):SetText('Ztest')
+            Select.wndRename:FindChild('RenameCharacterLastNameEntry'):SetText('Three')
+            Select:OnRenameNameChanged()
+            Select:OnRenameConfirm()");
+        let sent = CharacterRename { character_id: 11, new_name: "Ztest Three".into() };
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::RenameCharacter(sent)));
+        let renamed = CharacterRenameResult { result: 18, character_id: 11, new_name: "Ztest Three".into() };
+        answer(&host, AnyMessage::CharacterRenameResult(renamed));
+        run(&host, "assert(g_arCharacters[2].strName == 'Ztest Three' and not g_arCharacters[2].bRequiresRename)");
+
+        // Deleting the first one, by the delete form.
+        run(&host, "local btn = Select.arItems[1]:FindChild('CharacterOptionFrameBtn')
+            Select:OnCharacterSelectCheck(btn, btn)
+            Select:OnDeleteBtn()
+            Select.wndDelete:FindChild('Delete_CharacterNameEntry'):SetText('ztest one')
+            Select:OnDeleteNameChanged()
+            assert(Select.wndDelete:FindChild('Delete_ConfirmDeleteBtn'):IsEnabled())
+            Select:OnDeleteConfirm()");
+        let sent = CharacterDelete { character_id: 10 };
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::DeleteCharacter(sent)));
+        answer(&host, AnyMessage::CharacterDeleteResult(CharacterDeleteResult { result: 0, value: 0 }));
+        run(&host, "assert(#g_arCharacters == 1 and g_arCharacters[1].strName == 'Ztest Three')");
+
+        // Creating: the create screen's choices, then its Enter button; refused once, then accepted.
+        run(&host, "Select:OnCreateBtn()
+            Character.eTutorialLevel = PreGameLib.CodeEnumCharacterCreationStart.PreTutorial
+            Character.eFaction, Character.eRace, Character.eGender = 167, 4, 1
+            Character.eClass, Character.ePath = 3, 2
+            Character:SetCharacterCreateIndex(Character:GetCharacterCreateId(167, 4, 3, 1))
+            Character.wndFirstNameEntry:SetText('Ztest') Character.wndLastNameEntry:SetText('Four')
+            Character:OnNameChanged(Character.wndLastNameEntry, Character.wndLastNameEntry, 'Four')
+            g_eState = LuaEnumState.Create
+            local btn = g_controls:FindChild('EnterBtn')
+            Character:OnEnterBtn(btn, btn)");
+        let created = host.take_actions().into_iter().find_map(|a| match a {
+            PreGameAction::CreateCharacter(m) => Some(m),
+            _ => None,
+        });
+        let created = created.expect("a create request");
+        assert_eq!((created.creation_id, created.path), (510, 2));
+        assert_eq!(created.name.to_string_lossy(), "Ztest Four");
+        assert_eq!(created.custom_labels, [1, 2, 3, 4, 7, 10, 16, 25]);
+        let full = CharacterCreateResult { character_id: 0, unknown_8: 0, result: 9 };
+        answer(&host, AnyMessage::CharacterCreateResult(full));
+        run(&host, "assert(Character.wndCreateFailed:IsShown())
+            assert(Character.wndCreateFailed:FindChild('CreateError_Body'):GetText() ==
+                Apollo.GetString('Pregame_AccountFull'))
+            CharacterScreenLib.CreateCharacter(Character.strName, 510, g_arActors.primary, 2)");
+        host.take_actions();
+        let ok = CharacterCreateResult { character_id: 12, unknown_8: 0, result: 3 };
+        answer(&host, AnyMessage::CharacterCreateResult(ok));
+        assert_eq!(host.take_actions().pop(), Some(PreGameAction::EnterWorld(12)));
+        assert_eq!(errors(&host), Vec::<String>::new());
     }
 }

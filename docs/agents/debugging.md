@@ -59,7 +59,7 @@ The renderer can be checked without anyone looking at the screen:
   runs one in the Options screen's environment each time it opens, e.g. to pick
   a page for a capture (`crates/client/src/options_ui.rs`). F8 toggles the dev log
   (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
-- `openstar --headless [<email> <password>] [--host <h>] [--char <i|name>]
+- `openstar --headless [<email> <password>] [--host <h>] [--roster "a; b"] [--char <i|name>]
   [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
   enters the world with no window, loads the in-game addons and takes movement
   commands (`help`); `--verify` walks and checks the server followed via the
@@ -67,6 +67,10 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
+  `--roster` runs character list commands before the world (`crates/client/src/roster.rs`): `list`, `create <race>
+  <class> <male|female> <exile|dominion> <path> [novice|expert|50] <First Last>` with default looks, `rename <First Last>
+  = <First Last>` and `delete <First Last>` (at once, without asking). Each prints the server's answer and the list;
+  alone they end the run, with `--char` or `--cmd` it goes on into the world.
   `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons

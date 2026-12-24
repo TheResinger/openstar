@@ -153,7 +153,10 @@ pub enum NetEvent {
     /// correction of our own).
     EntityCommand(UnitCommands),
     /// Every other S2C message the codec decodes (combat, units, inventory,
-    /// …), for the client to take as it learns to.
+    /// …), for the client to take as it learns to. Also, whole, the ones the character screen reads more of than the
+    /// events above carry: 0x0591 LoginFlag, 0x03DB RealmRedirect, 0x0117 CharacterList (right before
+    /// [`NetEvent::Characters`]) and 0x0162 CharacterSelectFail. The results of creating, deleting and renaming a
+    /// character (0x00DC, 0x00E6, 0x014B) come this way too; the requests go out through [`NetHandle::send`].
     Message(Box<AnyMessage>),
 }
 
@@ -512,6 +515,7 @@ fn run_login(
                 AnyMessage::LoginFlag(f) => {
                     accepted = true;
                     emit(tx, NetEvent::Log(format!("<- LoginFlag (0x0591): flags {:#x}", f.flags)));
+                    emit(tx, NetEvent::Message(Box::new(AnyMessage::LoginFlag(f))));
                 }
                 AnyMessage::LoginFailure(f) => {
                     emit(
@@ -540,6 +544,7 @@ fn run_login(
                             token: r.realm_token,
                         },
                     );
+                    emit(tx, NetEvent::Message(Box::new(AnyMessage::RealmRedirect(r.clone()))));
                     redirect = Some(r);
                 }
                 m => {
@@ -678,7 +683,9 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
             // Kept at `character_select + 0x1e0` and made current on select (`FUN_140023400`); the selection that
             // follows is the only one this client makes, so it is current from here.
             emit(tx, NetEvent::RealmId(list.realm_id));
-            emit_characters(tx, list.characters.iter().map(Character::from).collect());
+            let characters = list.characters.iter().map(Character::from).collect();
+            emit(tx, NetEvent::Message(Box::new(AnyMessage::CharacterList(list))));
+            emit_characters(tx, characters);
         }
         AnyMessage::WorldEntryPrepare(m) => {
             let cw = ChangeWorld::from(&m);
@@ -723,13 +730,10 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
         }
         AnyMessage::UnitCommands(c) => emit(tx, NetEvent::EntityCommand(c)),
         AnyMessage::CharacterSelectFail(f) => {
-            emit(
-                tx,
-                NetEvent::Status(Status::Failed(format!(
-                    "character select refused by server (0x0162 result {})",
-                    f.result
-                ))),
-            );
+            // The client stays on the character screen (`FUN_140020ea0`).
+            emit(tx, NetEvent::Log(format!("<- CharacterSelectFail (0x0162): result {}", f.result)));
+            emit(tx, NetEvent::Status(Status::CharacterList));
+            emit(tx, NetEvent::Message(Box::new(AnyMessage::CharacterSelectFail(f))));
         }
         other => {
             log::trace!("<- {} (0x{:04X})", other.name(), other.opcode());

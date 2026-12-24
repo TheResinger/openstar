@@ -42,6 +42,7 @@ pub mod buff;
 pub mod cast;
 pub mod cc_state;
 pub mod cc_visual;
+pub mod character_creation;
 pub mod client_event;
 pub mod combat;
 pub mod creature;

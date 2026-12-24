@@ -126,8 +126,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   server sends it, and some natives are partial. The minimap shows no interiors
   and does not mark quest targets, the store lists no offers, chat bubbles are not drawn, and some events the
   addons wait for are never fired.
-- **Character create, delete and rename**, and realm selection.
-- **Most gameplay requests.** 181 of the 386 client→server messages are
+- **Realm selection**, and the opening cinematic after creating a character.
+- **Most gameplay requests.** 187 of the 386 client→server messages are
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
 - **Sound.** Voices, reverb and underwater ambience.

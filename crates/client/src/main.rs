@@ -39,6 +39,7 @@ mod post;
 mod preview;
 mod renderer;
 mod ribbons;
+mod roster;
 mod scene;
 mod screen_fx;
 mod server_picker; // TEMP(server-picker)
@@ -228,6 +229,8 @@ struct App {
     /// The session's units and `GameLib` state the in-game UI reads, from the
     /// login on (or an offline world's start).
     game: Option<ingame_ui::GameState>,
+    /// The character screen's state, from the login on (or a sample roster's start).
+    characters: Option<Rc<charscreen::CharScreen>>,
     /// The next session's game tables, loading on their own thread from startup (and again once a session ends).
     tables_load: ingame_ui::GameTablesLoad,
     /// The window's keys and buttons as the input manager sees them.
@@ -259,11 +262,15 @@ impl App {
         let tables_load = ingame_ui::GameTablesLoad::new(vfs.clone());
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
         let mut lua = LuaHost::new(vfs.clone(), |line| login.push_log(line));
+        let mut characters = None;
         if login.characters.is_empty() {
             lua.enter_login(|line| login.push_log(line));
         } else {
-            let roster = login.characters.clone();
-            lua.enter_character_select(&roster, |line| login.push_log(line));
+            let account = Rc::new(units::account_only(vfs.as_deref()));
+            let screen = Rc::new(charscreen::CharScreen::new(lua.creation_data(), account));
+            screen.set_roster(login.characters.clone());
+            lua.enter_character_select(&screen, |line| login.push_log(line));
+            characters = Some(screen);
         }
         let sound = vfs.as_ref().and_then(|fs| sound::Sound::start(fs, lua.cvars()));
         let previews = vfs.clone().and_then(|fs| match preview::Previews::new(fs) {
@@ -291,6 +298,7 @@ impl App {
             sound,
             world: None,
             game: None,
+            characters,
             tables_load,
             world_input: world_input::WorldInput::new(),
             cursor_hidden: false,
@@ -772,6 +780,8 @@ impl App {
                 self.net = None;
                 let game = ingame_ui::GameState::new(self.vfs.as_ref(), self.tables_load.take());
                 *game.info.account_name.borrow_mut() = account.clone();
+                let data = self.lua.creation_data();
+                self.characters = Some(Rc::new(charscreen::CharScreen::new(data, Rc::clone(&game.units))));
                 self.game = Some(game);
                 self.login
                     .push_log(format!("connecting to {}:{}", self.cfg.host, self.cfg.port));
@@ -783,6 +793,7 @@ impl App {
             PreGameAction::ExitToLogin => {
                 self.net = None; // Drop disconnects + joins the thread.
                 self.game = None;
+                self.characters = None;
                 self.tables_load.prepare();
                 self.login.status = Status::Idle;
                 self.login.characters.clear();
@@ -801,8 +812,35 @@ impl App {
                     h.select_character(id);
                     self.entering = Some(id);
                 }
+                // A character just created is not on the list yet.
+                if self.login.characters.iter().all(|c| c.id != id) {
+                    self.login.characters.extend(self.characters.as_ref().and_then(|s| s.character(id)));
+                }
             }
+            PreGameAction::CreateCharacter(m) => self.send(&m),
+            PreGameAction::DeleteCharacter(m) => self.send(&m),
+            PreGameAction::RenameCharacter(m) => self.send(&m),
         }
+    }
+
+    /// Send one of the character screen's requests.
+    fn send<M: openstar_protocol::wire::Message>(&self, m: &M) {
+        match &self.net {
+            Some(net) => net.send(m),
+            None => log::warn!("not connected: {} not sent", M::NAME),
+        }
+    }
+
+    /// Take a message's part of the character screen: its state, then the roster the 3D stage shows, then the events
+    /// its addons get. In the world the client's screen is gone, and the messages it shares with the world are not
+    /// for it.
+    fn on_character_message(&mut self, m: &openstar_protocol::wire::AnyMessage) {
+        let Some(screen) = self.characters.as_ref().filter(|_| self.world.is_none()) else { return };
+        let events = screen.apply(m);
+        if events.iter().any(|e| matches!(e, charscreen::Event::Delete(..) | charscreen::Event::Rename(..))) {
+            self.login.characters = screen.roster();
+        }
+        self.lua.fire_character_events(&events);
     }
 
     /// Apply a network event to the client state and the UI.
@@ -849,14 +887,25 @@ impl App {
             NetEvent::Log(l) => self.login.push_log(l),
             // Taken by the game state above.
             NetEvent::ServerTime(_) | NetEvent::RealmId(_) | NetEvent::Realm { .. } => {}
+            // The list's message came right before ([`App::on_character_message`]): the state has it already, unless the
+            // message did not decode whole. On the character screen the addons were told, too.
             NetEvent::Characters(chars) => {
-                self.login.selected = chars.first().map(|c| c.id);
-                self.entering = None;
+                let Some(screen) = self.characters.clone() else { return };
+                let known = screen.roster() == chars;
+                if !known {
+                    screen.set_roster(chars.clone());
+                }
+                let selected = self.login.selected.filter(|id| chars.iter().any(|c| c.id == *id));
+                self.login.selected = selected.or(chars.first().map(|c| c.id));
                 self.login.characters = chars;
                 let roster = self.login.characters.clone();
-                let login = &mut self.login;
-                self.lua
-                    .enter_character_select(&roster, |line| login.push_log(line));
+                if self.lua.screen() != Screen::Character {
+                    self.entering = None;
+                    let login = &mut self.login;
+                    self.lua.enter_character_select(&screen, |line| login.push_log(line));
+                } else if !known {
+                    self.lua.fire_character_events(&[charscreen::Event::CharacterList]);
+                }
                 if let Some(sel) = self.auto_enter.take() {
                     let ch = match sel.parse::<usize>() {
                         Ok(i) => roster.get(i),
@@ -905,8 +954,8 @@ impl App {
             | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_) => {}
-            // Taken by the game state above.
-            NetEvent::Message(_) => {}
+            // The rest of them are taken by the game state above.
+            NetEvent::Message(m) => self.on_character_message(&m),
         }
     }
 }

@@ -8,13 +8,13 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 183 implemented, 6 partial, 197 to do (of 386 client → server opcodes; 339 have a spec file).
+**Coverage:** 187 implemented, 6 partial, 193 to do (of 386 client → server opcodes; 339 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
 ---
 
-## Transport, login and session  (7/27 done)
+## Transport, login and session  (11/27 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -28,9 +28,9 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0144` | CommitCharacterCustomization | `C2S` | `derived` | [`0x0144-CommitCharacterCustomization.md`](../spec/protocol/0x0144-CommitCharacterCustomization.md) |
 | [ ] | `0x0241` | PregameKeepAlive | `C2S` | `derived` | [`0x0241-PregameKeepAlive.md`](../spec/protocol/0x0241-PregameKeepAlive.md) |
 | [x] | `0x0244` | EncryptedEnvelope | `C2S` | `verified` | [`0x0244-EncryptedEnvelope.md`](../spec/protocol/0x0244-EncryptedEnvelope.md) |
-| [ ] | `0x025B` | CharacterCreate | `C2S` | `derived` | [`0x025B-CharacterCreate.md`](../spec/protocol/0x025B-CharacterCreate.md) |
-| [ ] | `0x025C` | PlainEnvelope | `C2S` | `derived` | [`0x025C-PlainEnvelope.md`](../spec/protocol/0x025C-PlainEnvelope.md) |
-| [ ] | `0x0352` | CharacterDelete | `C2S` | `verified` | [`0x0352-CharacterDelete.md`](../spec/protocol/0x0352-CharacterDelete.md) |
+| [x] | `0x025B` | CharacterCreate | `C2S` | `derived` | [`0x025B-CharacterCreate.md`](../spec/protocol/0x025B-CharacterCreate.md) |
+| [x] | `0x025C` | PlainEnvelope | `C2S` | `derived` | [`0x025C-PlainEnvelope.md`](../spec/protocol/0x025C-PlainEnvelope.md) |
+| [x] | `0x0352` | CharacterDelete | `C2S` | `verified` | [`0x0352-CharacterDelete.md`](../spec/protocol/0x0352-CharacterDelete.md) |
 | [ ] | `0x038C` | WorldEnvelope | `C2S` | `derived` | [`0x038C-WorldEnvelope.md`](../spec/protocol/0x038C-WorldEnvelope.md) |
 | [ ] | `0x03EE` | GetRealmTransferDestinationsRequest | `C2S` | `derived` | [`0x03EE-GetRealmTransferDestinationsRequest.md`](../spec/protocol/0x03EE-GetRealmTransferDestinationsRequest.md) |
 | [x] | `0x058F` | SessionAuth | `C2S` | `derived` | [`0x058F-SessionAuth.md`](../spec/protocol/0x058F-SessionAuth.md) |
@@ -38,7 +38,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x0597` | CharacterNameLookupRequest | `C2S` | `derived` | [`0x0597-CharacterNameLookupRequest.md`](../spec/protocol/0x0597-CharacterNameLookupRequest.md) |
 | [ ] | `0x06E7` | PTRCharacterCopy | `C2S` | `verified` | [`0x06E7-PTRCharacterCopy.md`](../spec/protocol/0x06E7-PTRCharacterCopy.md) |
 | [ ] | `0x06E8` | InitiatePTRCharacterCopyInWorld | `C2S` | `derived` | [`0x06E8-InitiatePTRCharacterCopyInWorld.md`](../spec/protocol/0x06E8-InitiatePTRCharacterCopyInWorld.md) |
-| [ ] | `0x0786` | CharacterRename | `C2S` | `verified` | [`0x0786-CharacterRename.md`](../spec/protocol/0x0786-CharacterRename.md) |
+| [x] | `0x0786` | CharacterRename | `C2S` | `verified` | [`0x0786-CharacterRename.md`](../spec/protocol/0x0786-CharacterRename.md) |
 | [ ] | `0x07A4` | RealmListRefreshRequest | `C2S` | `derived` | [`0x07A4-RealmListRefreshRequest.md`](../spec/protocol/0x07A4-RealmListRefreshRequest.md) |
 | [x] | `0x07DD` | CharacterSelect | `C2S` | `verified` | [`0x07DD-CharacterSelect.md`](../spec/protocol/0x07DD-CharacterSelect.md) |
 | [ ] | `0x07DF` | SelectRealm | `C2S` | `verified` | [`0x07DF-SelectRealm.md`](../spec/protocol/0x07DF-SelectRealm.md) |

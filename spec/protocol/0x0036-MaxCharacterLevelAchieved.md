@@ -11,7 +11,7 @@ date: 2026-11-19
 
 # 0x0036 MaxCharacterLevelAchieved (S2C)
 
-Highest level any character on the account reached (`PreGameLib.GetMaxCharacterLevelAchieved` `FUN_140024bb0`; gates free level-50 character creation in the character-select UI) `[code][lua]`.
+Highest level any character on the account reached (`CharacterScreenLib.GetMaxCharacterLevelAchieved`, `FUN_1400266c0`). A `CharacterCreation.tbl` row whose start level is above it is offered but not allowed (`FUN_140021d40`, rebuilt by this message; [character-creation.md](../rules/character-creation.md) §2): the Nexus starts (`xp` 1710, level 3) need a character of level 3 `[code][table]`.
 
 **Where in the flow:** character select `[code]`.
 
@@ -19,7 +19,7 @@ Highest level any character on the account reached (`PreGameLib.GetMaxCharacterL
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 32 | u32 | `level` | highest character level achieved on the account (`+0x00`; stored at `character_select + 0x16C` and passed to Apollo event `MaxCharacterLevelAchieved(level)`) `[code]` |
+| 0 | 32 | u32 | `level` | highest character level achieved on the account (`+0x00`, 0 until it arrives; stored at `character_select + 0x16C` and passed to Apollo event `MaxCharacterLevelAchieved(level)`) `[code]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `wstring` = 1 bit long-flag, 7 or 15 bits
 length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are in `_STRUCTS.md`. Offsets in the

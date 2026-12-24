@@ -664,6 +664,12 @@ pub fn call_method(
     f.call(all)
 }
 
+/// Fire `event` to the running addons from a native outside this crate, as [`crate::LuaRuntime::fire_event`] does.
+pub fn fire_event(lua: &Lua, event: &str, args: impl mlua::IntoLuaMulti) -> mlua::Result<Vec<MultiValue>> {
+    let args = args.into_lua_multi(lua)?;
+    Ok(host(lua).fire(lua, event, &args))
+}
+
 /// The [`Host`] of a Lua state.
 pub fn host(lua: &Lua) -> Rc<Host> {
     Rc::clone(
