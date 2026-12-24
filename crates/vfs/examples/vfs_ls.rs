@@ -6,6 +6,7 @@
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "terrain:Map/Eastern[@x,z]"
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "water:Map/Eastern"
 //!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "text:0x9160f,108"
+//!   cargo run -p openstar-vfs --example vfs_ls -- <dir> "dgn:ClientData://Art/Structure/.../Foo.dgn"
 //!
 //! With no qualified path it prints each mounted archive, its file count, and a
 //! sample of paths. With one it reads the file and either writes it to `out` or
@@ -83,6 +84,8 @@ fn main() -> ExitCode {
         Some(t) if t.starts_with("terrain:") => terrain(&fs, &t["terrain:".len()..]),
         // `water:<map asset>` lists every cell's water: its type, layers, size and box.
         Some(t) if t.starts_with("water:") => water(&fs, &t["water:".len()..]),
+        // `dgn:Archive://path.dgn` prints a building: its structure, its dressings and each one's first props.
+        Some(t) if t.starts_with("dgn:") => dgn(&fs, &t["dgn:".len()..]),
         // `grep:<substr>` lists every path containing `substr` (case-insensitive).
         Some(t) if t.starts_with("grep:") => {
             let needle = t["grep:".len()..].to_ascii_lowercase();
@@ -740,6 +743,55 @@ fn water(fs: &FileSystem, asset: &str) -> ExitCode {
 fn tile_path(asset: &str, x: u8, z: u8) -> String {
     let (dir, stem) = openstar_vfs::area::map_dir_and_stem(asset);
     format!("ClientData://{dir}/{}", openstar_vfs::area::tile_file_name(&stem, x, z))
+}
+
+/// The `dgn:` mode.
+fn dgn(fs: &FileSystem, qualified: &str) -> ExitCode {
+    use openstar_vfs::dgn::{qualified_path, Dgn, Dressing};
+
+    /// Props printed of each dressing.
+    const SHOWN: usize = 5;
+
+    let building = match fs.read(qualified).map_err(|e| e.to_string()).and_then(|b| {
+        Dgn::parse(&b).map_err(|e| e.to_string())
+    }) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("{qualified}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("{} {{{}}}\n  structure {}", building.name, building.guid, building.structure);
+    let mut result = ExitCode::SUCCESS;
+    for r in &building.dressings {
+        println!("  dressing {} {:?} {}", r.id, r.name, r.path);
+        let dressing = match fs.read(&qualified_path(&r.path)).map_err(|e| e.to_string()).and_then(|b| {
+            Dressing::parse(&b).map_err(|e| e.to_string())
+        }) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("    {e}");
+                result = ExitCode::FAILURE;
+                continue;
+            }
+        };
+        let hidden = dressing.props.iter().filter(|p| p.is_hidden()).count();
+        println!("    {} props, {hidden} hidden", dressing.props.len());
+        for s in &dressing.sector_skies {
+            println!("    sector {:08x} sky {}", s.sector, s.sky);
+        }
+        for p in dressing.props.iter().take(SHOWN) {
+            let ([x, y, z], [qx, qy, qz, qw]) = (p.position, p.rotation);
+            println!(
+                "    {:6} f={:x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) sectors {:?} {}",
+                p.id, p.flags, p.scale, p.sectors, p.path
+            );
+        }
+        if dressing.props.len() > SHOWN {
+            println!("    … {} more", dressing.props.len() - SHOWN);
+        }
+    }
+    result
 }
 
 /// The `terrain:` mode.
