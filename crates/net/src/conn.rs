@@ -116,7 +116,7 @@ impl<S: Read + Write> Conn<S> {
     fn fill(&mut self) -> anyhow::Result<bool> {
         let mut chunk = [0u8; 16 * 1024];
         match self.stream.read(&mut chunk) {
-            Ok(0) => anyhow::bail!("connection closed"),
+            Ok(0) => Err(std::io::Error::new(ErrorKind::UnexpectedEof, "connection closed").into()),
             Ok(n) => {
                 self.buf.extend_from_slice(&chunk[..n]);
                 Ok(true)

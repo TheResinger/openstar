@@ -1471,6 +1471,11 @@ fn roundtrip_075f_realm_first_achievement_announce() {
 }
 
 #[test]
+fn roundtrip_0763_realm_messages() {
+    roundtrip::<RealmMessages>();
+}
+
+#[test]
 fn roundtrip_0799_pvp_leaderboard_request() {
     roundtrip::<PvpLeaderboardRequest>();
 }

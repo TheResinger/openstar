@@ -31,7 +31,7 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 - `Camp()` (`FUN_14050c3d0` -> `FUN_1404da940` -> `vtable + 0x18` `FUN_14054f110`) and `ExitGame()` (`vtable + 0x20` `FUN_14054f150`) both send `start = 1`; they differ only in local exit-manager state (`manager + 0x0C`: `1` = camp to character select, `2` = quit game) `[code]`.
 - Neither start method sends `0x00BF` while a logout is already pending (`manager + 0x0C != 0`); `CancelExit()` (`vtable + 0x28` `FUN_14054f190`) sends `start = 0` and clears local state `[code]`.
-- Without an active world connection, `Camp()` returns directly to character select `[code]`.
+- Without an active world connection, `Camp()` goes straight to a new login screen (`FUN_1400367f0`, `FUN_140036bf0`) `[code]`.
 
 ## Evidence
 

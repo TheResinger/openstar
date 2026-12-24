@@ -827,7 +827,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0700	1792	ActivePublicEventState	S2C	derived	0	8			FUN_14007c340	FUN_140496b10			protocol/0x0700-ActivePublicEventState.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x0701	1793		C2S	unreversed	0	8	FUN_1400a69c0	FUN_1400a69d0							Decompile write=FUN_1400a69d0, size=FUN_1400a69c0
 0x0715	1813	QueueFinished	S2C	verified	0	1			FUN_14007d8e0				protocol/0x0715-QueueFinished.md		
-0x0717	1815	QueueStatus	S2C	derived	3	12			FUN_14007ea30				protocol/0x0717-QueueStatus.md		Resolve 3 unproven/unknown field(s)
+0x0717	1815	QueueStatus	S2C	derived	0	12			FUN_14007ea30				protocol/0x0717-QueueStatus.md		Verify against a real-client capture
 0x0718	1816		S2C	unreversed	0	32			FUN_14008bf80						Decompile read=FUN_14008bf80
 0x0719	1817	RaidInfoRequest	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_14063d040		protocol/0x0719-RaidInfoRequest.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x071A	1818	RaidInfoResponse	S2C	derived	0	16			FUN_14008c010	FUN_1406042b0			protocol/0x071A-RaidInfoResponse.md	protocol/_LEVEL-1-20-MISSING.md,protocol/_STRUCTS.md	Verify against a real-client capture
@@ -857,7 +857,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0760	1888		BOTH	unreversed	0	88	FUN_1400abc90	FUN_1400abd30	FUN_1400ac130						Decompile read=FUN_1400ac130, write=FUN_1400abd30, size=FUN_1400abc90
 0x0761	1889	RealmList	S2C	derived	1	40	FUN_1400ac660	FUN_1400ac770	FUN_1400ac9d0				protocol/0x0761-RealmList.md		Resolve 1 unproven/unknown field(s)
 0x0762	1890		BOTH	unreversed	0	16	FUN_1400ac3a0	FUN_1400ac410	FUN_1400ac590						Decompile read=FUN_1400ac590, write=FUN_1400ac410, size=FUN_1400ac3a0
-0x0763	1891		S2C	unreversed	0	16			FUN_1400a2050					protocol/_MACHINERY.md	Decompile read=FUN_1400a2050
+0x0763	1891	RealmMessages	S2C	derived	0	16			FUN_1400a2050				protocol/0x0763-RealmMessages.md	protocol/_MACHINERY.md	Verify against a real-client capture
 0x0765	1893	RealmTransferResult	S2C	verified	0	4			FUN_1400804e0				protocol/0x0765-RealmTransferResult.md		
 0x0767	1895		S2C	unreversed	0	16			FUN_140092d40	FUN_1405828f0					Decompile read=FUN_140092d40; inspect handler FUN_1405828f0
 0x0768	1896		S2C	unreversed	0	32			FUN_140092cd0	FUN_1405827f0					Decompile read=FUN_140092cd0; inspect handler FUN_1405827f0

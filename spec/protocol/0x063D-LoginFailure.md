@@ -22,7 +22,7 @@ Refuses a login attempt and fires `LoginError` with either a rate-limit wait mes
 |---|---|---|---|---|
 | 0 | 32 | u32 | `code` | `0x15` (`21`) = too many login attempts (`+0x00`, formats `LocalizedText.tbl` `0x95D19` with `retry_seconds`); any other value passes `detail` to `FUN_1400383a0` `[code][table]` |
 | 1 | 32 | u32 | `detail` | secondary error code (`+0x04`), passed to `FUN_1400383a0` -> `LoginError` when `code != 0x15` `[code]` |
-| 2 | 32 | f32 | `retry_seconds` | wait duration (`+0x08`, `FUN_14006c1c0`), scaled by `DAT_140b7a064` and formatted as `L"%-1.1f"` into `0x95D19` when `code == 0x15` `[code][table]` |
+| 2 | 32 | f32 | `retry_seconds` | wait duration, in days (`+0x08`, `FUN_14006c1c0`), scaled by `DAT_140b7a064` (24) to the hours the text speaks of and formatted as `L"%-1.1f"` into `0x95D19` when `code == 0x15` `[code][table]` |
 
 Types: `bits` = unsigned value of that many bits, LSB first in the stream; `f32` = 32 bits read with `FUN_14006c1c0` and used as an IEEE float; nested `struct`s are in `_STRUCTS.md`.
 

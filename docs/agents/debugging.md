@@ -23,6 +23,10 @@ The renderer can be checked without anyone looking at the screen:
   by path and `OPENSTAR_HIDE_SKY=<substr>,...` drops sky models;
   `OPENSTAR_SHOW_ALL_PROPS=1` also draws the ones held back until their
   materials can be shaded (`backdrop::is_unshaded_prop`).
+- `OPENSTAR_FAKE_REALMS=1` starts on the realm-select screen with a made-up list. `OPENSTAR_FAKE_LOGIN=<state>` puts the
+  login screen in a state a server brings about: `otp` (the one-time password's keypad), `ip` (the mailed code) or
+  `error:<LocalizedText id>` (the error screen with that text). The license and the credits come up from an
+  `OPENSTAR_LUA_SCRIPT` that calls `OnEULA()` or `OnCredits()` in a timer of 2 s or so.
 - `OPENSTAR_WINDOW_SIZE=<w>x<h>` sets the window size in physical pixels (to
   match a reference screenshot's aspect); `OPENSTAR_SCENE_TIME=<seconds>`
   starts the scene clock (animated props) and the stage's looping sequences (the login's camera) that far in, so
@@ -144,7 +148,7 @@ The renderer can be checked without anyone looking at the screen:
   and how many parts it was read as (`structure.rs`).
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
   with `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD` and enters the world with that
-  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`).
+  character, to capture the live in-game UI (`OPENSTAR_CAPTURE`). A name no character has (`-`) stops at character select.
 - `OPENSTAR_MOUSE=<x>,<y>` holds the UI's mouse there (physical pixels), whatever the real one does, to
   capture a tooltip, a hovered window or an actor of the PreGame stage under the mouse.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box

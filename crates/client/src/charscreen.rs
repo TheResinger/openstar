@@ -10,8 +10,7 @@
 //! (`GetCharacterCreation`, `...ById`, `...IdsByValues`, `IsCharacterCreationStartAllowed`, `GetRaceName`,
 //! `GetClassName`, `GetPlayerPaths`), the name checks and what the server said of the account and the realm.
 //! `ApplyCharacterToActor` dresses an actor of the 3D stage ([`openstar_lua::stage`]) as a roster character.
-//! Not built: `ExitToRealmSelect`, `GetRealmTransferDestinations`, `RealmTransfer` and `InitiatePTRCharacterCopy`
-//! only log; `ApplyCharacterToCostumeWindow` does nothing.
+//! Not built: `GetRealmTransferDestinations`, `RealmTransfer` and `InitiatePTRCharacterCopy` only log; `ApplyCharacterToCostumeWindow` does nothing.
 //!
 //! `AccountItemLib` and `Money` are the in-game ones over the session's account state, as in the client.
 //! `StorefrontLib` and `AlienFxLib` are stand-ins that report no store and no AlienFX lighting, so the addons take
@@ -33,7 +32,7 @@ use openstar_lua::{
     fire_event, stub_object, AccountItemLib, ActorLook, ActorLooks, ApiModule, LuaRuntime, Money, MoneyLib, SoundLib,
     Units,
 };
-use openstar_net::Character;
+use openstar_net::{Character, RealmInfo};
 use openstar_protocol::wire::{AnyMessage, CharacterCreate, CharacterDelete, CharacterRename, CreateOption64, WString};
 use openstar_tables::creation::{default_looks, CreationRow, CreationTable};
 use openstar_tables::format::Tbl;
@@ -50,7 +49,7 @@ const UNKNOWN_RACE_TEXT: u32 = 0x3cd02;
 const UNKNOWN_CLASS_TEXT: u32 = 0x3cd01;
 /// `RewardProperty.tbl` 29, `CharacterSlots` (`GetBaseCharacterSlots`, `FUN_140024fc0`).
 const CHARACTER_SLOTS: u32 = 29;
-/// 0x03DB's realm flag shown as `bFactionRestricted`, and 0x033D's as `bFreeRealmTransfer` (`FUN_140027900`).
+/// The realm flag (0x03DB, 0x07A1) shown as `bFactionRestricted`, and 0x033D's as `bFreeRealmTransfer` (`FUN_140027900`).
 const REALM_FACTION_RESTRICTED: u32 = 0x10;
 const FREE_REALM_TRANSFER: u32 = 1;
 
@@ -202,15 +201,6 @@ pub enum Event {
     Plain(&'static str),
 }
 
-/// The realm, as 0x03DB describes it.
-#[derive(Debug, Clone, Default)]
-struct Realm {
-    name: String,
-    flags: u32,
-    pvp_type: u8,
-    note_text: u32,
-}
-
 #[derive(Default)]
 struct State {
     /// `+0x108`: the characters in the server's order; the addons' `nIndex` is 1-based into it.
@@ -239,13 +229,15 @@ struct State {
     game_time_until: Option<Instant>,
     /// `client + 0x166c` (0x0591 bit 0).
     disconnected_for_lag: bool,
-    realm: Realm,
+    /// The realm joined: `client + 0x1678` and `+0x1684` on.
+    realm: (String, RealmInfo),
 }
 
 /// What the character screen knows and may ask; shared by the client and the screen's libraries.
 pub struct CharScreen {
     data: Rc<CreationData>,
-    units: Rc<Units>,
+    /// The session's, whose account state (entitlements, currencies) the caller keeps.
+    units: RefCell<Rc<Units>>,
     actions: RefCell<Vec<PreGameAction>>,
     st: RefCell<State>,
     /// A default look was sent for an actor that could not be read (logged once).
@@ -268,11 +260,33 @@ impl Account for Holdings<'_> {
 impl CharScreen {
     /// A screen over the session's `units`, whose account state (entitlements, currencies) the caller keeps.
     pub fn new(data: Rc<CreationData>, units: Rc<Units>) -> CharScreen {
-        CharScreen { data, units, actions: RefCell::default(), st: RefCell::default(), warned: Cell::new(false) }
+        CharScreen { data, units: RefCell::new(units), actions: RefCell::default(), st: RefCell::default(), warned: Cell::new(false) }
     }
 
     pub fn data(&self) -> &CreationData {
         &self.data
+    }
+
+    pub fn units(&self) -> Rc<Units> {
+        Rc::clone(&self.units.borrow())
+    }
+
+    /// The session has a new store: the world it was made for keeps the account from here on.
+    pub fn set_units(&self, units: Rc<Units>) {
+        self.units.replace(units);
+    }
+
+    /// The realm we are sent to (0x03DB, 0x07A1), for `GetRealmInfo`.
+    pub fn set_realm(&self, name: String, info: RealmInfo) {
+        self.st.borrow_mut().realm = (name, info);
+    }
+
+    /// A new screen on the connection (`FUN_140020730`): what the character server says is still to come. The realm
+    /// and the login's flag are the client's, not the screen's.
+    pub fn restart(&self) {
+        let st = &mut *self.st.borrow_mut();
+        let (realm, disconnected_for_lag) = (std::mem::take(&mut st.realm), st.disconnected_for_lag);
+        *st = State { realm, disconnected_for_lag, ..State::default() };
     }
 
     /// What the natives asked for since the last call.
@@ -309,21 +323,13 @@ impl CharScreen {
         st.created = None;
     }
 
-    /// Takes a message of the login or the character screen (`FUN_140020ea0`; 0x0591 and 0x03DB of the login screen),
+    /// Takes a message of the login or the character screen (`FUN_140020ea0`; 0x0591 of the login screen),
     /// and returns the events it raises. 0x0117's characters come through [`CharScreen::set_roster`] too.
     pub fn apply(&self, msg: &AnyMessage) -> Vec<Event> {
         let mut st = self.st.borrow_mut();
         let st = &mut *st;
         match msg {
             AnyMessage::LoginFlag(m) => st.disconnected_for_lag = m.flags & 1 != 0,
-            AnyMessage::RealmRedirect(m) => {
-                st.realm = Realm {
-                    name: m.realm_name.to_string_lossy(),
-                    flags: m.unknown_28,
-                    pvp_type: m.unknown_2c,
-                    note_text: m.unknown_30,
-                };
-            }
             // FUN_140021540.
             AnyMessage::CharacterList(m) => {
                 let sorted = |ids: &[u32]| {
@@ -451,7 +457,7 @@ impl CharScreen {
     }
 
     fn free_level_50s(&self) -> u32 {
-        free_level_50s(&self.st.borrow().rules, &Holdings(&self.units), self.data.free_level_50s)
+        free_level_50s(&self.st.borrow().rules, &Holdings(&self.units.borrow()), self.data.free_level_50s)
     }
 
     /// `CreateCharacter` (`FUN_140023e90`): the request, now under way, or the failure to report. `name_valid`: `name`
@@ -471,7 +477,7 @@ impl CharScreen {
             return Ok(None);
         }
         let row = self.data.row(creation);
-        check(name_valid, row, path, &Holdings(&self.units), self.free_level_50s())?;
+        check(name_valid, row, path, &Holdings(&self.units.borrow()), self.free_level_50s())?;
         let look = look(row.expect("checked"));
         let path = path as u8 & 7;
         let mut st = self.st.borrow_mut();
@@ -539,7 +545,7 @@ impl CharScreen {
 
     fn allowed(&self, rules: &ListRules, row: &CreationRow) -> bool {
         let levels = self.data.creations.as_ref().map_or(&[][..], CreationTable::levels);
-        is_allowed(row, rules, &Holdings(&self.units), levels, self.data.max_level)
+        is_allowed(row, rules, &Holdings(&self.units.borrow()), levels, self.data.max_level)
     }
 
     /// The Lua table of an offered row (`FUN_140025070`).
@@ -560,7 +566,7 @@ impl CharScreen {
             t.set("nFreeCreationsRemaining", free)?;
         }
         let needed = row.entitlement_required;
-        t.set("bHasEntitlement", needed == 0 || self.units.account_entitlement(needed) != 0)?;
+        t.set("bHasEntitlement", needed == 0 || self.units.borrow().account_entitlement(needed) != 0)?;
         t.set("nRequiredEntitlementId", needed)?;
         // `tLinkInfo = { nOfferGroupId, nVariantIndex }`, the store offer that sells the entitlement
         // (`FUN_14044fe00`), is left out: the store's catalogue is not loaded here.
@@ -589,7 +595,7 @@ impl CharScreen {
         t.set("idFaction", c.faction)?;
         t.set("bDisabled", c.is_locked)?;
         t.set("bRequiresRename", c.requires_rename)?;
-        if let Some(zone) = self.units.map_zone_name_at(c.world_id, c.world_zone_id, c.position) {
+        if let Some(zone) = self.units.borrow().map_zone_name_at(c.world_id, c.world_zone_id, c.position) {
             t.set("strZone", zone)?;
         }
         // Left out when 0 (`FUN_1400201f0`).
@@ -751,6 +757,13 @@ impl ApiModule for CharacterScreenLib {
             s.ask(PreGameAction::ExitToLogin);
             Ok(())
         })?;
+        // FUN_140023d50. The client keeps state 5 from here on; a new screen begins anew.
+        self.add(lua, &t, "ExitToRealmSelect", |_, s, ()| {
+            if s.st.borrow().pending == Pending::None {
+                s.ask(PreGameAction::ExitToRealmSelect);
+            }
+            Ok(())
+        })?;
         // FUN_140023e90(strName, nCharacterCreateId = -1, actor, ePath = 0).
         type CreateArgs = (Option<LuaString>, Option<f64>, Value, Option<f64>);
         self.add(lua, &t, "CreateCharacter", |lua, s, (name, creation, actor, path): CreateArgs| {
@@ -860,7 +873,7 @@ impl ApiModule for CharacterScreenLib {
         self.add(lua, &t, "GetNumCharacterReservations", |_, s, ()| Ok(s.st.borrow().reservations))?;
         // FUN_140024fc0: the lowest tier's static `CharacterSlots`, entitlements left out, 0 unless an integer.
         self.add(lua, &t, "GetBaseCharacterSlots", |_, s, ()| {
-            Ok(match s.units.static_reward_property(0, CHARACTER_SLOTS, 0, false) {
+            Ok(match s.units.borrow().static_reward_property(0, CHARACTER_SLOTS, 0, false) {
                 Some((1, slots)) => slots,
                 _ => 0,
             })
@@ -869,12 +882,13 @@ impl ApiModule for CharacterScreenLib {
         self.add(lua, &t, "GetRealmInfo", |lua, s, ()| {
             let st = s.st.borrow();
             let r = lua.create_table()?;
-            r.set("strName", st.realm.name.as_str())?;
-            r.set("nRealmPVPType", st.realm.pvp_type)?;
+            let (name, realm) = &st.realm;
+            r.set("strName", name.as_str())?;
+            r.set("nRealmPVPType", realm.pvp_type)?;
             r.set("bFreeRealmTransfer", st.transfer_flags & FREE_REALM_TRANSFER != 0)?;
-            r.set("bFactionRestricted", st.realm.flags & REALM_FACTION_RESTRICTED != 0)?;
-            if st.realm.note_text != 0 {
-                r.set("strRealmNote", s.data.text(st.realm.note_text))?;
+            r.set("bFactionRestricted", realm.flags & REALM_FACTION_RESTRICTED != 0)?;
+            if realm.note_text != 0 {
+                r.set("strRealmNote", s.data.text(realm.note_text))?;
             }
             Ok(r)
         })?;
@@ -983,7 +997,7 @@ pub fn install(rt: &mut LuaRuntime, screen: Rc<CharScreen>, stage: Rc<Stage>, so
     let lua = rt.lua().clone();
     lua.load(format!("{ENUM_HELPER}\n_G.__openstar_enum = enum\n_G.__openstar_stub = stub"))
         .exec()?;
-    rt.attach_units(Rc::clone(&screen.units));
+    rt.attach_units(screen.units());
     for (name, registered) in [
         ("CharacterScreenLib", rt.register(CharacterScreenLib { screen: Rc::clone(&screen), stage })),
         ("AccountItemLib", rt.register(AccountItemLib::default())),
@@ -1028,7 +1042,7 @@ mod tests {
     use super::*;
     use openstar_protocol::wire::{
         CharacterCreateResult, CharacterDeleteResult, CharacterDisabled, CharacterEntry, CharacterList,
-        CharacterRenameResult, CharacterSelectFail, AccountStatus, RealmRedirect,
+        CharacterRenameResult, CharacterSelectFail, AccountStatus,
     };
 
     const HUMAN: u32 = 500;
@@ -1237,8 +1251,7 @@ mod tests {
 
         let disabled = CharacterDisabled { character_id: 10, disabled: true };
         assert_eq!(s.apply(&AnyMessage::CharacterDisabled(disabled)), [Event::Disabled(1, true)]);
-        let redirect = RealmRedirect { realm_name: "Realm".into(), unknown_28: 0x10, unknown_2c: 1, ..Default::default() };
-        s.apply(&AnyMessage::RealmRedirect(redirect));
+        s.set_realm("Realm".into(), RealmInfo { flags: 0x10, pvp_type: 1, note_text: 0 });
         let realm: (String, u32, bool, bool) = eval(
             &rt,
             "local r = CharacterScreenLib.GetRealmInfo() \

@@ -139,25 +139,6 @@ impl LoginState {
     }
 }
 
-/// The text the login screen's `NetworkStatus` message shows for a
-/// connection state, or `None` to hide it. **PROVISIONAL**: the client's own
-/// strings for these states are not identified yet.
-fn network_status_text(status: &Status) -> Option<String> {
-    Some(match status {
-        Status::Connecting => "Connecting…".into(),
-        Status::Handshaking => "Connecting…".into(),
-        Status::Authenticating => "Authenticating…".into(),
-        Status::ConnectingWorld => "Connecting to the world server…".into(),
-        Status::EnteringWorld => "Entering the world…".into(),
-        Status::Failed(e) => format!("Login failed: {e}"),
-        Status::Idle
-        | Status::Connected
-        | Status::Authenticated
-        | Status::CharacterList
-        | Status::InWorld => return None,
-    })
-}
-
 /// A sample roster for iterating the character-select screen offline (dev only).
 /// `OPENSTAR_FAKE_GEAR=<slot>:<ItemDisplay id>,...` dresses each of them in that gear (`20:8133`: a two-handed sword).
 fn sample_characters() -> Vec<Character> {
@@ -200,6 +181,31 @@ fn sample_characters() -> Vec<Character> {
         make(4, "Veyra", 1, 16, 5, 8, true, false),
     ]
 }
+
+/// What the session said before the world, kept to give the next world's game state after a return to the character
+/// screen: the client keeps these outside the world.
+#[derive(Default)]
+struct SessionData {
+    realm: Option<NetEvent>,
+    realm_id: Option<u16>,
+    /// The server's clock and ours when it told us.
+    server_time: Option<(u64, u64)>,
+    /// The account's messages (0x0966 to 0x0991, `FUN_140014f10`).
+    account: Vec<openstar_protocol::wire::AnyMessage>,
+    identity: openstar_lua::SaveIdentity,
+}
+
+/// Where a key on the error screen goes (`FUN_140033c40`, `FUN_140033d60`).
+enum AfterError {
+    /// The login screen, with the account the error was for.
+    Login(Option<String>),
+    /// The character screen, on the connection that is still there.
+    Characters,
+}
+
+/// The PreGame screens that wait for the player tell the server they are there this often (0x0241, `FUN_140047e50`:
+/// `GameFormula` row 0x20D, which the shipped table lacks, else 60 s), as long as there was input since.
+const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct App {
     cfg: ServerConfig,
@@ -250,6 +256,15 @@ struct App {
     entering: Option<u64>,
     /// The egui dev log (F8).
     log_open: bool,
+    session: SessionData,
+    after_error: AfterError,
+    /// Whether the STS server can be reached: the servers asked about, the answers to come and the last one.
+    sts_watch: Option<(String, std::sync::mpsc::Receiver<bool>, bool)>,
+    /// Close at the end of the frame.
+    quit: bool,
+    /// The last input, and the last 0x0241.
+    input_at: std::time::Instant,
+    kept_alive_at: std::time::Instant,
     /// TEMP(server-picker): the login screen's server panel.
     server_picker: server_picker::ServerPicker,
     // TEMP(fps-title): FPS in the title bar; delete later.
@@ -273,8 +288,11 @@ impl App {
         let costumes = vfs.clone().map(loader::CostumeLoader::new);
         let mut lua = LuaHost::new(vfs.clone(), |line| login.push_log(line));
         let mut characters = None;
-        if login.characters.is_empty() {
-            lua.enter_login(|line| login.push_log(line));
+        if let Some(list) = fake_realms() {
+            lua.enter_realm_select(|line| login.push_log(line));
+            lua.set_realm_list(&list);
+        } else if login.characters.is_empty() {
+            lua.enter_login(None, &server_line(&cfg), |line| login.push_log(line));
         } else {
             let account = Rc::new(units::account_only(vfs.as_deref()));
             let screen = Rc::new(charscreen::CharScreen::new(lua.creation_data(), account));
@@ -316,6 +334,12 @@ impl App {
             auto_enter: None,
             entering: None,
             log_open: std::env::var("OPENSTAR_LOG_OVERLAY").is_ok(),
+            session: SessionData::default(),
+            after_error: AfterError::Login(None),
+            sts_watch: None,
+            quit: false,
+            input_at: std::time::Instant::now(),
+            kept_alive_at: std::time::Instant::now(),
             server_picker,
             fps_window: (std::time::Instant::now(), 0), // TEMP(fps-title)
         };
@@ -327,6 +351,19 @@ impl App {
                 }
                 _ => log::warn!("OPENSTAR_AUTO_LOGIN needs OPENSTAR_EMAIL and OPENSTAR_PASSWORD"),
             }
+        }
+        // `OPENSTAR_FAKE_LOGIN=<state>` puts the login screen in a state only a server brings about, to capture it.
+        match std::env::var("OPENSTAR_FAKE_LOGIN").as_deref() {
+            Ok("otp") => app.lua.one_time_password(),
+            Ok("ip") => app.lua.ip_verification(),
+            Ok(state) => match state.strip_prefix("error:").and_then(|id| id.parse().ok()) {
+                Some(id) => {
+                    let text = app.lua.format_text(id, &openstar_net::FailureArg::First("1".into()));
+                    app.show_error(&text, AfterError::Login(None));
+                }
+                None => log::warn!("OPENSTAR_FAKE_LOGIN={state}: expected otp, ip or error:<text id>"),
+            },
+            Err(_) => {}
         }
         // `OPENSTAR_WORLD=<world> <x> <y> <z> [<yaw>]` (spaces or commas)
         // enters that world with no server, to look at it or capture it.
@@ -437,6 +474,168 @@ impl App {
                 scene.clear_character();
             }
             self.displayed_character = None;
+        }
+    }
+
+    /// Show `text` on the error screen.
+    fn show_error(&mut self, text: &str, after: AfterError) {
+        self.after_error = after;
+        self.lua.enter_error(text);
+    }
+
+    /// The login screen. `account`: back from its error screen, the account it was for.
+    fn show_login(&mut self, account: Option<&str>) {
+        self.net = None; // Drop disconnects.
+        self.game = None;
+        self.characters = None;
+        self.session = SessionData::default();
+        self.tables_load.prepare();
+        self.login.status = Status::Idle;
+        self.login.characters.clear();
+        self.login.selected = None;
+        self.entering = None;
+        let line = self.server_line();
+        let login = &mut self.login;
+        self.lua.enter_login(account, &line, |line| login.push_log(line));
+    }
+
+    /// Ask for the characters again on the realm's connection, for the character screen that comes with them
+    /// (`FUN_140020bc0`). `from_realm_list`: naming the realm that is joined already (`FUN_140047730`).
+    fn return_to_characters(&mut self, from_realm_list: bool) {
+        let Some(net) = &self.net else {
+            self.show_login(None);
+            return;
+        };
+        net.send(&openstar_protocol::wire::CharacterListRequest {});
+        if from_realm_list {
+            net.send(&openstar_protocol::wire::SelectRealm { realm_id: self.session.realm_id.unwrap_or(0).into() });
+        }
+        self.login.status = Status::ConnectingWorld;
+        self.forget_characters();
+    }
+
+    /// The characters are asked for again: the ones there were are no more.
+    fn forget_characters(&mut self) {
+        self.login.characters.clear();
+        self.login.selected = None;
+        if let Some(screen) = &self.characters {
+            screen.restart();
+        }
+    }
+
+    /// The character screen before its list has come.
+    fn wait_for_characters(&mut self) {
+        let Some(screen) = self.characters.clone() else { return };
+        let login = &mut self.login;
+        self.lua.enter_character_wait(&screen, |line| login.push_log(line));
+    }
+
+    /// The login screen's `AuthString`: that the STS server cannot be reached, while it cannot, and the servers.
+    fn server_line(&mut self) -> String {
+        let line = server_line(&self.cfg);
+        if self.sts_watch.as_ref().is_none_or(|(of, ..)| *of != line) {
+            self.sts_watch = Some((line.clone(), openstar_net::watch_sts(self.cfg.clone()), false));
+        }
+        let up = self.sts_watch.as_mut().is_some_and(|(_, answers, up)| {
+            if let Some(answer) = answers.try_iter().last() {
+                *up = answer;
+            }
+            *up
+        });
+        if up {
+            return line;
+        }
+        // `LocalizedText` 0x60FFC: "Cannot connect to NCSoft login services".
+        format!("{} -- {line}", self.lua.text(0x60ffc))
+    }
+
+    /// 0x0241 on the screens that send it.
+    fn keep_alive(&mut self) {
+        let Some(net) = self.net.as_ref().filter(|_| matches!(self.lua.screen(), Screen::RealmSelect | Screen::Character))
+        else {
+            return;
+        };
+        if self.kept_alive_at.elapsed() > KEEP_ALIVE && self.input_at.elapsed() < KEEP_ALIVE {
+            net.send(&openstar_protocol::wire::PregameKeepAlive {});
+            self.kept_alive_at = std::time::Instant::now();
+        }
+    }
+
+    /// The game state of the world about to be entered, if the last one's went with it.
+    fn ensure_game(&mut self) {
+        if self.game.is_some() {
+            return;
+        }
+        let mut game = ingame_ui::GameState::new(self.vfs.as_ref(), self.tables_load.take());
+        if let Some(realm) = &self.session.realm {
+            game.on_net_event(realm);
+        }
+        if let Some(id) = self.session.realm_id {
+            game.on_net_event(&NetEvent::RealmId(id));
+        }
+        for m in &self.session.account {
+            game.on_net_event(&NetEvent::Message(Box::new(m.clone())));
+        }
+        if let Some((server, client)) = self.session.server_time {
+            game.info.set_server_filetime(server, client);
+        }
+        game.on_net_event(&NetEvent::Characters(self.login.characters.clone()));
+        self.game = Some(game);
+    }
+
+    /// Keep what the next world's game state needs of this session.
+    fn keep_session_data(&mut self, ev: &NetEvent) {
+        match ev {
+            NetEvent::Realm { account, name, token, .. } => {
+                self.session.identity.account = Some((account.clone(), *token));
+                self.session.identity.realm = None;
+                self.lua.joined_realm(&self.session.identity, name);
+                self.session.identity.realm = Some(name.clone());
+                self.session.realm = Some(ev.clone());
+            }
+            NetEvent::RealmId(id) => self.session.realm_id = Some(*id),
+            NetEvent::ServerTime(t) => self.session.server_time = Some(wall_clock::server_time_sample(*t)),
+            NetEvent::Message(m) if (0x0966..=0x0991).contains(&m.opcode()) => self.session.account.push((**m).clone()),
+            _ => {}
+        }
+    }
+
+    /// A message the PreGame screens act on, the character screen's own apart ([`App::on_character_message`]).
+    fn on_pregame_message(&mut self, m: &openstar_protocol::wire::AnyMessage) {
+        use openstar_protocol::wire::AnyMessage;
+        let screen = self.lua.screen();
+        match m {
+            AnyMessage::RealmMessages(m) => {
+                self.lua.set_realm_messages(openstar_lua::realm_select::messages_text(&m.messages));
+            }
+            AnyMessage::RealmList(list) => self.lua.set_realm_list(list),
+            AnyMessage::RealmBroadcast(b) if screen == Screen::RealmSelect => {
+                self.lua.fire("RealmBroadcast", (b.text.to_string_lossy(), b.tier));
+            }
+            // The character screen's: the realm is full, and the characters come once it is our turn.
+            // **PROVISIONAL**: the client shows that screen as soon as the realm's hello is in (`FUN_140038120`); ours
+            // comes with the characters, or with this.
+            AnyMessage::QueueStatus(_) if screen == Screen::Login => self.wait_for_characters(),
+            AnyMessage::LeaveWorld(m) if self.world.is_some() => {
+                if self.game.as_ref().is_some_and(|g| g.units.quits(true)) {
+                    self.quit = true;
+                    return;
+                }
+                let failure = openstar_net::Failure::left_world(m.to_character_select, m.reason.into());
+                self.leave_world();
+                match failure {
+                    None => {
+                        self.login.status = Status::ConnectingWorld;
+                        self.forget_characters();
+                        self.wait_for_characters();
+                    }
+                    Some(f) => {
+                        let text = self.lua.format_text(f.text_id, &f.arg);
+                        self.show_error(&text, AfterError::Characters);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -592,13 +791,20 @@ impl App {
                 self.lua.fire_unit_events();
                 self.lua.fire_floaters_ended();
             }
-            let session = self.game.as_ref().map(|g| g.info.save_identity()).unwrap_or_default();
+            let session = match &self.game {
+                Some(g) if self.lua.screen() == Screen::InGame => g.info.save_identity(),
+                _ => self.session.identity.clone(),
+            };
             let changed = self.lua.follow_settings(&session);
             if let Some(sound) = self.sound.as_mut() {
                 if changed.iter().any(|c| sound::Sound::affected_by(c)) {
                     sound.read_settings(self.lua.cvars());
                 }
-                sound.set_place(sound::Place::of(self.world.as_ref(), self.game.as_ref()));
+                sound.set_place(sound::Place::of(
+                    self.world.as_ref(),
+                    self.game.as_ref(),
+                    self.lua.music().filter(|_| self.lua.screen() != Screen::Error),
+                ));
                 if let Some(audio) = self.world.as_mut().and_then(|w| w.take_unit_audio()) {
                     sound.play_units(audio);
                 }
@@ -653,6 +859,9 @@ impl App {
                 // The action bar's debounce timers (`openstar_lua::action_bar`).
                 let bar = openstar_lua::action_bar::ActionBarSettings::read(self.lua.cvars());
                 game.units.action_bar_tick(bar, self.world_input.now_ms());
+                if game.units.quits(false) {
+                    event_loop.exit();
+                }
                 for r in game.units.drain_requests() {
                     match &self.net {
                         Some(net) => ingame_ui::send_request(net, r),
@@ -739,13 +948,18 @@ impl App {
         }
 
         if let Some((account, password)) = self.auto_login.take() {
-            self.handle_action(PreGameAction::Login { account, password }, event_loop);
+            self.lua.sign_in(account, password);
         }
         for action in self.lua.take_actions() {
             self.handle_action(action, event_loop);
         }
-        for request in self.lua.take_requests() {
-            log::debug!(target: "client", "PreGame request {request:?} (not handled yet)");
+        if self.lua.screen() == Screen::Login {
+            let line = self.server_line();
+            self.lua.set_servers(&line);
+        }
+        self.keep_alive();
+        if self.quit {
+            event_loop.exit();
         }
     }
 
@@ -754,29 +968,60 @@ impl App {
             PreGameAction::Login { account, password } => {
                 // A new attempt replaces any previous connection.
                 self.net = None;
+                self.session = SessionData::default();
                 let game = ingame_ui::GameState::new(self.vfs.as_ref(), self.tables_load.take());
-                *game.info.account_name.borrow_mut() = account.clone();
                 let data = self.lua.creation_data();
                 self.characters = Some(Rc::new(charscreen::CharScreen::new(data, Rc::clone(&game.units))));
                 self.game = Some(game);
-                self.login
-                    .push_log(format!("connecting to {}:{}", self.cfg.host, self.cfg.port));
                 let handle = openstar_net::connect(self.cfg.clone());
                 handle.submit_credentials(account, password);
                 self.net = Some(handle);
             }
-            PreGameAction::Exit => event_loop.exit(),
-            PreGameAction::ExitToLogin => {
-                self.net = None; // Drop disconnects + joins the thread.
+            PreGameAction::SubmitCode { code, remember } => {
+                if let Some(net) = &self.net {
+                    net.submit_code(code, remember);
+                }
+            }
+            PreGameAction::CancelLogin => {
+                self.net = None;
                 self.game = None;
                 self.characters = None;
                 self.tables_load.prepare();
                 self.login.status = Status::Idle;
-                self.login.characters.clear();
-                self.login.selected = None;
-                let login = &mut self.login;
-                self.lua.enter_login(|line| login.push_log(line));
             }
+            PreGameAction::LeaveError => match std::mem::replace(&mut self.after_error, AfterError::Login(None)) {
+                AfterError::Login(account) => self.show_login(account.as_deref()),
+                AfterError::Characters => {
+                    self.return_to_characters(false);
+                    if self.net.is_some() {
+                        self.wait_for_characters();
+                    }
+                }
+            },
+            PreGameAction::Exit => event_loop.exit(),
+            PreGameAction::ExitToLogin => self.show_login(None),
+            PreGameAction::ExitToRealmSelect => {
+                let Some(net) = &self.net else { return };
+                net.send(&openstar_protocol::wire::RealmListRefreshRequest {});
+                self.login.status = Status::ConnectingWorld;
+                let login = &mut self.login;
+                self.lua.enter_realm_select(|line| login.push_log(line));
+                // `LocalizedText` 0x7E218: "Retrieving realm list".
+                self.lua.network_status(Some(self.lua.text(0x7e218)));
+            }
+            PreGameAction::RealmSelect(request) => match request {
+                openstar_lua::RealmSelectRequest::ExitToLogin => self.show_login(None),
+                openstar_lua::RealmSelectRequest::ExitToCharacter => self.return_to_characters(true),
+                openstar_lua::RealmSelectRequest::Select { id, .. } if self.session.realm_id.map(u32::from) == Some(id) => {
+                    self.return_to_characters(true)
+                }
+                openstar_lua::RealmSelectRequest::Select { id, name } => {
+                    let Some(net) = &self.net else { return };
+                    net.send(&openstar_protocol::wire::SelectRealm { realm_id: id });
+                    self.forget_characters();
+                    self.on_progress(&openstar_net::Progress::ConnectingToRealm(name));
+                }
+            },
             // In the world the selected character is the player: a selection the screen made before it closed is late.
             PreGameAction::SelectCharacter(id) => {
                 if self.world.is_none() {
@@ -784,6 +1029,7 @@ impl App {
                 }
             }
             PreGameAction::EnterWorld(id) => {
+                self.ensure_game();
                 if let Some(h) = &self.net {
                     h.select_character(id);
                     self.entering = Some(id);
@@ -813,20 +1059,56 @@ impl App {
     fn on_character_message(&mut self, m: &openstar_protocol::wire::AnyMessage) {
         let Some(screen) = self.characters.as_ref().filter(|_| self.world.is_none()) else { return };
         let events = screen.apply(m);
+        if events.iter().any(|e| matches!(e, charscreen::Event::SelectFail(_))) {
+            self.entering = None;
+        }
         if events.iter().any(|e| matches!(e, charscreen::Event::Delete(..) | charscreen::Event::Rename(..))) {
             self.login.characters = screen.roster();
         }
         self.lua.fire_character_events(&events);
     }
 
+    /// The session's step, on the screens that show it.
+    fn on_progress(&mut self, progress: &openstar_net::Progress) {
+        if matches!(self.lua.screen(), Screen::Login | Screen::RealmSelect) {
+            let (id, arg) = progress.text();
+            self.lua.network_status(Some(self.lua.format_text(id, &arg)));
+        }
+    }
+
+    /// The session ended by itself: the login screen says so to its addon first, then the error screen shows it
+    /// (`FUN_1400384b0`, `FUN_1400481b0`).
+    fn on_failure(&mut self, failure: &openstar_net::Failure) {
+        let text = self.lua.format_text(failure.text_id, &failure.arg);
+        self.net = None;
+        if self.lua.screen() == Screen::Login {
+            let (shown, account) = self.lua.login_failed(&text);
+            self.game = None;
+            if !shown {
+                self.show_error(&text, AfterError::Login(Some(account)));
+            }
+            return;
+        }
+        self.leave_world();
+        self.show_error(&text, AfterError::Login(None));
+    }
+
     /// Apply a network event to the client state and the UI.
     fn on_net_event(&mut self, ev: NetEvent) {
         // With the frame profile on, a message that takes over a millisecond is named with where the time went.
         let probe = frame_profile::enabled().then(std::time::Instant::now);
+        self.keep_session_data(&ev);
         if let Some(session) = &mut self.world {
             session.on_net_event(&ev);
         }
         let in_world = probe.map(|p| p.elapsed());
+        // The character screen's account is the last world's until the next one's game state takes its place.
+        if let (Some(screen), NetEvent::Message(m), None) = (&self.characters, &ev, &self.world) {
+            let units = screen.units();
+            if !self.game.as_ref().is_some_and(|g| Rc::ptr_eq(&g.units, &units)) {
+                units.apply_pregame(m);
+            }
+        }
         if let Some(game) = &mut self.game {
             game.on_net_event(&ev);
             // The animations follow the casts the units now have.
@@ -842,27 +1124,32 @@ impl App {
         }
         match ev {
             NetEvent::Status(s) => {
-                if self.lua.screen() == Screen::Login {
-                    if let Status::Failed(e) = &s {
-                        self.lua.fire("LoginError", e.clone());
-                    }
-                    self.lua.fire("NetworkStatus", network_status_text(&s));
-                }
                 self.login.push_log(format!("status: {s:?}"));
                 // A login tried again takes a new store: have one ready.
                 if matches!(s, Status::Failed(_)) {
                     self.tables_load.prepare();
                 }
-                if matches!(s, Status::Failed(_)) && self.world.is_some() {
-                    self.leave_world();
-                    let login = &mut self.login;
-                    self.lua.enter_login(|line| login.push_log(line));
+                // The character screen stays as it is when a character is refused (0x0162).
+                if matches!(s, Status::Failed(_)) {
+                    self.entering = None;
+                    if self.lua.screen() == Screen::Character {
+                        return;
+                    }
                 }
                 self.login.status = s;
             }
             NetEvent::Log(l) => self.login.push_log(l),
+            NetEvent::Progress(p) => self.on_progress(&p),
+            NetEvent::Failed(f) => self.on_failure(&f),
+            NetEvent::OneTimePassword => self.lua.one_time_password(),
+            NetEvent::IpVerification => self.lua.ip_verification(),
             // Taken by the game state above.
-            NetEvent::ServerTime(_) | NetEvent::RealmId(_) | NetEvent::Realm { .. } => {}
+            NetEvent::ServerTime(_) | NetEvent::RealmId(_) => {}
+            NetEvent::Realm { name, info, .. } => {
+                if let Some(screen) = &self.characters {
+                    screen.set_realm(name, info);
+                }
+            }
             // The list's message came right before ([`App::on_character_message`]): the state has it already, unless the
             // message did not decode whole. On the character screen the addons were told, too.
             NetEvent::Characters(chars) => {
@@ -887,6 +1174,9 @@ impl App {
                         Ok(i) => roster.get(i),
                         Err(_) => roster.iter().find(|c| c.name.eq_ignore_ascii_case(&sel)),
                     };
+                    if ch.is_some() {
+                        self.ensure_game();
+                    }
                     match (ch, &self.net) {
                         (Some(ch), Some(net)) => {
                             net.select_character(ch.id);
@@ -921,6 +1211,9 @@ impl App {
                 // no player: SprintMeter's icon (shown in its form, hidden by a timer its set-up starts from the
                 // player) then stayed on screen, which the real client does not show. When the client's document
                 // job runs against 0x019B was not measured.
+                if let (Some(screen), Some(game)) = (&self.characters, &self.game) {
+                    screen.set_units(Rc::clone(&game.units));
+                }
                 if self.lua.screen() != Screen::InGame {
                     self.start_ingame_ui();
                 }
@@ -930,8 +1223,11 @@ impl App {
             | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_) => {}
-            // The rest of them are taken by the game state above.
-            NetEvent::Message(m) => self.on_character_message(&m),
+            // The rest is taken by the game state above.
+            NetEvent::Message(m) => {
+                self.on_pregame_message(&m);
+                self.on_character_message(&m);
+            }
         }
     }
 }
@@ -1021,6 +1317,10 @@ impl ApplicationHandler for App {
                 self.on_net_event(ev);
             }
         }
+        // What the client counts as the player being there (`FUN_140047fc0`).
+        if matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::CursorMoved { .. }) {
+            self.input_at = std::time::Instant::now();
+        }
         let input_span = (!matches!(event, WindowEvent::RedrawRequested)).then(|| frame_profile::span("input events"));
 
         // The world or the WildStar UI takes input first; egui only hosts
@@ -1107,6 +1407,38 @@ impl ApplicationHandler for App {
             window.request_redraw();
         }
     }
+}
+
+/// The two servers of the login screen's `AuthString` (`"%s -- %s"`, `FUN_140036cf0`): the platform's and the login
+/// server.
+fn server_line(cfg: &ServerConfig) -> String {
+    format!("{0}:{1} -- {0}:{2}", cfg.host, cfg.sts_port, cfg.port)
+}
+
+/// `OPENSTAR_FAKE_REALMS=1`: a realm list to look at the realm-select screen with, without a server.
+fn fake_realms() -> Option<openstar_protocol::wire::RealmList> {
+    use openstar_protocol::wire::{RealmEntry, RealmList, RealmMessageGroup, RealmNote};
+    std::env::var_os("OPENSTAR_FAKE_REALMS")?;
+    let realm = |realm_id, name: &str, pvp, status, population, characters, last: &str| RealmEntry {
+        realm_id,
+        name: name.into(),
+        unknown_18: pvp,
+        unknown_1c: status,
+        unknown_20: population,
+        note: RealmNote { unknown_4: characters, text: last.into(), ..Default::default() },
+        ..Default::default()
+    };
+    Some(RealmList {
+        realms: vec![
+            realm(1, "Entity", 0, 4, 1, 3, "Kyrelle"),
+            realm(2, "Warhound", 1, 4, 3, 1, "Draznul"),
+            realm(3, "Jabbit", 0, 3, 0, 0, ""),
+            realm(4, "Luminai", 0, 2, 2, 0, ""),
+            realm(5, "Caretaker", 0, 1, 0, 0, ""),
+        ],
+        messages: vec![RealmMessageGroup { unknown_0: 0, messages: vec!["Welcome to Nexus".into()] }],
+        ..Default::default()
+    })
 }
 
 /// Mount the configured game-data folder. Fails, naming the folder and
@@ -1379,6 +1711,9 @@ fn login_keeping_messages(cfg: &ServerConfig, email: &str, password: &str) -> an
             Ok(NetEvent::Realm { name, token, .. }) => realm = Some((name, token)),
             Ok(NetEvent::Log(m)) => println!("  [net] {m}"),
             Ok(NetEvent::Status(Status::Failed(e))) => anyhow::bail!("login failed: {e}"),
+            Ok(NetEvent::OneTimePassword | NetEvent::IpVerification) => {
+                anyhow::bail!("the account asks for a verification code, which only the login screen can take")
+            }
             Ok(NetEvent::Status(s)) => println!("  [net] status {s:?}"),
             Ok(_) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,

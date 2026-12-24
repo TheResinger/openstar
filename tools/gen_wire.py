@@ -60,7 +60,8 @@ and whose spec names that handler (route: states `RealmSelect`,
 `CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973), and likewise the generic unlock
 messages `0x0981..=0x0985`, which `FUN_140014f10` hands to the unlock manager's handler `FUN_140452670` in the
 same states and whose spec names that handler, and the store messages `0x0987..=0x0991`, which it hands to the store
-manager's dispatcher `FUN_14044b630` in the same states and whose spec names that dispatcher; C2S messages when the index lists an in-world sender
+manager's dispatcher `FUN_14044b630` in the same states and whose spec names that dispatcher, and 0x0763, which
+`FUN_140014f10` handles itself; C2S messages when the index lists an in-world sender
 and the spec names the message's `0x038C` selector (route: state `World`, carrier
 `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
@@ -456,7 +457,7 @@ class Msg:
         # `None` for S2C; the `0x038C` selector for C2S.
         self.selector = selector
         # An account message (`0x0966..=0x0980`, handled by `FUN_140003fb0` in every state), or a generic unlock
-        # message (`0x0981..=0x0985`, handled by `FUN_140452670` in every state).
+        # message (`0x0981..=0x0985`, handled by `FUN_140452670` in every state), or 0x0763 (`FUN_140014f10`).
         self.account = account
         # An S2C message the client also sends (its spec names a `sender`): the route's `client_writes`.
         self.client_sends = False
@@ -581,7 +582,9 @@ def load_ext(imported, structs, index):
                 handler_doc = fm.get("client_functions.handler", "")
                 account = (0x0966 <= op <= 0x0980 and "FUN_140003fb0" in handler_doc) or (
                     0x0981 <= op <= 0x0985 and "FUN_140452670" in handler_doc
-                ) or (0x0987 <= op <= 0x0991 and "FUN_14044b630" in fm.get("client_functions.dispatcher", ""))
+                ) or (0x0987 <= op <= 0x0991 and "FUN_14044b630" in fm.get("client_functions.dispatcher", "")) or (
+                    op == 0x0763 and "FUN_140014f10" in handler_doc
+                )
                 if not account and (not row or not row.get("world_handlers")):
                     raise Skip("no in-world handler in INDEX-opcodes.tsv")
                 read_fn = fm.get("client_functions.read", row.get("read_fn", ""))
@@ -1160,6 +1163,8 @@ def emit_router(text, msgs):
         else:
             route = ("C2s", f"Some({m.selector})", "0x038C", "false", "true")
         states = "ConnState::RealmSelect, ConnState::CharacterSelect, ConnState::World" if m.account else "ConnState::World"
+        if m.opcode == 0x0763:
+            states = "ConnState::Login, " + states
         routes[m.opcode] = (
             f'    Route {{ opcode: 0x{m.opcode:04X}, name: "{m.name}", direction: Direction::{route[0]}, scope: Scope::Session, '
             f"selector: {route[1]}, states: &[{states}], carriers: &[{route[2]}], next_state: None, "

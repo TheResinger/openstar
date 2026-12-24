@@ -504,6 +504,8 @@ impl Session {
             NetEvent::Status(s) => log::debug!("status {s:?}"),
             NetEvent::Log(l) => log::debug!("[net] {l}"),
             NetEvent::Characters(_) | NetEvent::Realm { .. } => {}
+            // The login's own; its failures come as a status too.
+            NetEvent::Progress(_) | NetEvent::Failed(_) | NetEvent::OneTimePassword | NetEvent::IpVerification => {}
             NetEvent::ServerTime(t) => {
                 let (server, client) = crate::wall_clock::server_time_sample(t);
                 self.info.set_server_filetime(server, client);

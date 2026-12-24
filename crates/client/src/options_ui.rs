@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use openstar_lua::game_exit;
 use openstar_lua::options::{self, DisplayMode, OptionsLink, OptionsRequest};
 use openstar_lua::store_ui::StoreRequest;
 use openstar_lua::{ConsoleVariables, LuaRuntime};
@@ -153,7 +154,13 @@ impl OptionsUi {
                         units.request_store(StoreRequest::Open);
                     }
                 }
-                // The exit manager (camp, exit) and the Fortunes screen are not built.
+                OptionsRequest::Camp | OptionsRequest::ExitGame => {
+                    if let Some(units) = ingame.and_then(LuaRuntime::units) {
+                        let quit = r == OptionsRequest::ExitGame;
+                        units.request_exit(if quit { game_exit::QUIT } else { game_exit::CAMP });
+                    }
+                }
+                // The Fortunes screen is not built.
                 other => log::info!(target: "lua", "Options screen: {other:?} is not built"),
             }
         }

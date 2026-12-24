@@ -36,6 +36,9 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
     if let Some(f) = crate::interaction::cancel_global(lua, name)? {
         return Ok(Some(f));
     }
+    if let Some(f) = crate::game_exit::global(lua, name)? {
+        return Ok(Some(f));
+    }
     if let Some(f) = crate::vendor::global(lua, name)? {
         return Ok(Some(f));
     }
