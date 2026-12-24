@@ -478,7 +478,9 @@ struct ListedProp {
     /// The sphere around it.
     centre: Vec3,
     radius: f32,
-    /// What of it is culled: a structure's faces have a back, which shows nothing (`spec/rules/structure-i3.md` §1).
+    /// What of it is culled: the back of its faces, which shows nothing unless the material is two-sided (flag `0x4`,
+    /// `m3::Material::is_two_sided`). The city's large models are open shells with a smaller hull inside for the
+    /// camera (`spec/rules/camera.md` §7), so the camera gets behind their walls, and must see through them from there.
     cull: vk::CullModeFlags,
 }
 
@@ -496,7 +498,7 @@ fn list_props(w: &WorldView) -> Vec<ListedProp> {
     let props = w.props.values().filter_map(|p| {
         let i = mesh(&p.path)?;
         let light = Vec3::ONE.extend(p.sunlight).wxyz();
-        Some(ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::NONE))
+        Some(ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK))
     });
     let parts = w.placed_buildings.values().flat_map(|b| {
         let building = w.buildings.get(&b.key);
@@ -506,8 +508,7 @@ fn list_props(w: &WorldView) -> Vec<ListedProp> {
             // A prop goes by its own flags, not the building's, and by how much sun reaches the building
             // (`FUN_140376790`).
             let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
-            let cull = if part.sector { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
-            Some(ListedProp::new(i, &w.meshes[i], b.world * part.place, light, casts, cull))
+            Some(ListedProp::new(i, &w.meshes[i], b.world * part.place, light, casts, vk::CullModeFlags::BACK))
         })
     });
     props.chain(parts).collect()
