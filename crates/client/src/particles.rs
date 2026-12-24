@@ -2113,6 +2113,8 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
         );
         let intensity: Vec<(u32, f32)> = fx.intensity.iter().map(|&(k, v)| (k, f16_to_f32(v))).collect();
         println!("    intensity {intensity:?}");
+        println!("    fogged {} lighting {:?} soft distance {}", fx.fogged, fx.lighting, fx.soft_distance);
+        println!("    size {:?} opacity {:?} size curve {:?}", e.size, e.opacity, e.size_curve);
         let texture = model.textures.get(e.texture as usize).map_or("none", |t| t.path.as_str());
         let colours: Vec<Vec<String>> = e
             .colour

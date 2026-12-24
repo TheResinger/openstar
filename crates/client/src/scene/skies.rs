@@ -184,13 +184,21 @@ impl Skies {
         }
     }
 
-    /// Animate what is drawn, `up` being the camera's, into frame `slot`'s copies.
-    pub fn animate(&mut self, elapsed_ms: f32, up: Vec3, slot: usize) {
-        for m in self.shown.iter_mut().flat_map(|s| s.meshes.iter_mut()) {
-            m.mesh.animate_textures(elapsed_ms, slot);
-            let stride = m.mesh.skin_stride;
-            if let (Some(anim), Some(buf)) = (&m.animator, &mut m.mesh.skin_buffer) {
-                write_skin_buffer(buf, slot, stride, &anim.pose_facing(elapsed_ms, m.mesh.rotation, Vec3::ZERO, up));
+    /// Animate what is drawn at `time` of day (seconds), `up` being the camera's, into frame `slot`'s copies.
+    ///
+    /// A model whose kind has bit 1 does not loop: its sequence is read at `time / 86400` of its length
+    /// (`FUN_1407d6080`), so a sun whose bones carry it over the sky stands where the hour puts it. Looped on the
+    /// clock it rose and set every three seconds.
+    pub fn animate(&mut self, elapsed_ms: f32, time: u32, up: Vec3, slot: usize) {
+        for s in &mut self.shown {
+            for m in &mut s.meshes {
+                m.mesh.animate_textures(elapsed_ms, slot);
+                let stride = m.mesh.skin_stride;
+                if let (Some(anim), Some(buf)) = (&m.animator, &mut m.mesh.skin_buffer) {
+                    let by_the_day = s.sky.models.get(m.model).is_some_and(|model| model.kind & 0x2 != 0);
+                    let at = if by_the_day { time as f32 / 86400.0 * anim.length_ms } else { elapsed_ms };
+                    write_skin_buffer(buf, slot, stride, &anim.pose_facing(at, m.mesh.rotation, Vec3::ZERO, up));
+                }
             }
         }
         for c in self.clouds.values_mut() {

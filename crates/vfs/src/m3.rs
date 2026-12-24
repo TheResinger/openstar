@@ -432,8 +432,10 @@ pub struct Vertex {
     /// Layer blend weights (slot 7; `ModelPS` input `v5`), x, y, z, w as the
     /// shader sees them: the file stores them in z, y, x, w byte order (see
     /// [`read_bgra4`]). x/y/z weight
-    /// the base layers' height blend, w scales the top layer. `[255; 4]` when
-    /// absent (**PROVISIONAL**, as for `colour`).
+    /// the base layers' height blend, w scales the top layer. `[255, 0, 0, 0]` when
+    /// absent: the `ModelVS` permutations for a vertex without the slot write
+    /// `o5 = (1, 0, 0, 0)` (e.g. shader 0 of `ModelVS.vs_4_0.sho`), so the first
+    /// layer has all the weight and a material's further layers none.
     pub blend_weights: [u8; 4],
     /// How far the wind moves it, of 255 (slot 10, one byte; 0 when absent, `FUN_140327110`): the ground clutter's
     /// grass has it (`spec/rules/clutter.md` §2).
@@ -1800,7 +1802,7 @@ fn read_geometry(
             bone_indices: [0; 4],
             bone_weights: [1.0, 0.0, 0.0, 0.0],
             colour: read_bgra4(v, colour).unwrap_or([128, 128, 128, 255]),
-            blend_weights: read_bgra4(v, blend_weights).unwrap_or([255; 4]),
+            blend_weights: read_bgra4(v, blend_weights).unwrap_or([255, 0, 0, 0]),
             sway: fields[SLOT_SWAY].offset.and_then(|o| v.get(o)).copied().unwrap_or(0),
         });
     }

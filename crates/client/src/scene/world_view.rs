@@ -1820,7 +1820,7 @@ impl WorldView {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         drop(span);
-        self.skies.animate(elapsed_ms, up, slot);
+        self.skies.animate(elapsed_ms, self.sky_time, up, slot);
     }
 
     /// The light of the skies at the time of day, their fog, their dome's bands, the clouds' light, their models' places and
