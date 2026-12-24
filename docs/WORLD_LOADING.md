@@ -295,7 +295,7 @@ What is ours, not the client's (**PROVISIONAL**):
   authored speed whatever the walking speed, and the controls that pick
   them are ours.
 - `chunkBounds` are logged, not applied: every tile in range is loaded.
-- The `.i3` and `.dgn` placements, under 1 % of the records, are the buildings (`Art\Structure\...`, e.g. Illium's
+- The `.i3` and `.dgn` placements are the buildings, few among the records but the largest things in a town (`Art\Structure\...`, e.g. Illium's
   Protostar Housing Extravaganza and its Government building). `structure.rs` reads one on the loading threads as the
   models it is made of: each sector of the structure in the look the record names, the structure's own props, and
   those of the one dressing shown (`spec/rules/structure-i3.md`, `structure-dgn.md`). A sector becomes a model, its
