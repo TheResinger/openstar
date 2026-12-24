@@ -25,6 +25,7 @@ use crate::backdrop::{self, Backdrop, CameraPose, Rig};
 use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
+use crate::lights::{LightBlock, MAX_LIGHTS};
 use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
@@ -533,9 +534,10 @@ fn build_dome_mesh(
 /// colour map on the legacy path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LayeredMaterials {
-    /// None (characters: they paint from the skin atlas).
+    /// None (the world's figures and the costume windows': they paint from the skin atlas).
     None,
-    /// Every material (map props, actors and sky models).
+    /// Every material (map props, the PreGame stage's actors, whose figures read their atlases in place of the slots'
+    /// textures, and sky models).
     All,
     /// Every material, and the model's skins ([`openstar_vfs::m3::Skin`]) with them. **PROVISIONAL**: only the spell
     /// effect models draw theirs so far; about a thousand props, structures and creatures have some too.
@@ -583,6 +585,8 @@ struct SceneLighting {
     fog: fog::FogBlock,
     /// The clouds, likewise.
     clouds: skies::CloudBlock,
+    /// The lights that models carry, at most [`MAX_LIGHTS`]: the PreGame stage's.
+    lights: Vec<LightBlock>,
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -636,8 +640,15 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, then the clouds'.
-const LIGHTING_HEADER_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
+/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, the clouds', then the models'
+/// lights.
+const LIGHTING_HEADER_VEC4: usize = LIGHTS_VEC4 + 1 + MAX_LIGHTS * LIGHT_VEC4;
+
+/// The vec4 there that counts the models' lights (x), which follow it ([`LightBlock`]).
+const LIGHTS_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
+
+/// vec4s of one of those.
+const LIGHT_VEC4: usize = std::mem::size_of::<LightBlock>() / 16;
 
 /// First vec4 of the clouds there.
 const CLOUDS_VEC4: usize = SHADOW_VEC4 + 5;
@@ -730,7 +741,8 @@ impl SceneLighting {
         shadows.write_set(device, set);
         write_texture_samplers(device, set, texture_samplers);
         let fog = fog::FogBlock::default();
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog, clouds: skies::CloudBlock::NONE })
+        let (clouds, lights) = (skies::CloudBlock::NONE, Vec::new());
+        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog, clouds, lights })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
@@ -776,6 +788,10 @@ impl SceneLighting {
             std::slice::from_raw_parts((&raw const self.clouds).cast(), 4 * skies::CLOUD_VEC4)
         };
         data[4 * CLOUDS_VEC4..][..clouds.len()].copy_from_slice(clouds);
+        let count = self.lights.len().min(MAX_LIGHTS);
+        data[4 * LIGHTS_VEC4] = count as f32;
+        let lights: &[f32] = unsafe { std::slice::from_raw_parts(self.lights.as_ptr().cast(), 4 * LIGHT_VEC4 * count) };
+        data[4 * (LIGHTS_VEC4 + 1)..][..lights.len()].copy_from_slice(lights);
         let mut added = added.iter().copied().peekable();
         let mut props = props.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
@@ -972,8 +988,9 @@ fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c:
     for att in &mut c.attachments {
         att.mesh.destroy(device, allocator);
     }
-    destroy_image(device, allocator, c.skin_atlas.take());
-    destroy_image(device, allocator, c.armor_atlas.take());
+    for image in c.atlases.drain(..) {
+        destroy_image(device, allocator, Some(image));
+    }
     unsafe { device.destroy_descriptor_pool(c.descriptor_pool, None) };
 }
 
@@ -1163,10 +1180,37 @@ fn track_segment<T>(track: &[(u32, T)], t_ms: f32) -> (usize, f32) {
 #[derive(Clone, Copy)]
 struct CharacterAtlas {
     /// The skin atlas: substitution slots 1 and 2.
-    skin: Option<vk::DescriptorSet>,
+    skin: Option<AtlasMaps>,
     /// The armour atlas: substitution slots 5 and 6.
-    armor: Option<vk::DescriptorSet>,
+    armor: Option<AtlasMaps>,
 }
+
+/// One of a character's atlases on the GPU.
+#[derive(Clone, Copy)]
+struct AtlasMaps {
+    /// Its colour map alone, for the legacy path.
+    set: vk::DescriptorSet,
+    colour: vk::ImageView,
+    /// Its normal map, when the figure is shaded through its materials' layers.
+    normal: Option<vk::ImageView>,
+}
+
+impl CharacterAtlas {
+    /// What a material's texture in substitution slot `slot` is read from.
+    fn view(&self, slot: u16) -> Option<vk::ImageView> {
+        match slot {
+            SKIN_COLOUR_SLOT => self.skin.map(|a| a.colour),
+            SKIN_NORMAL_SLOT => self.skin.and_then(|a| a.normal),
+            ARMOR_COLOUR_SLOT => self.armor.map(|a| a.colour),
+            ARMOR_NORMAL_SLOT => self.armor.and_then(|a| a.normal),
+            _ => None,
+        }
+    }
+}
+
+/// The M3 texture substitution slots of the skin atlas's colour and normal maps.
+const SKIN_COLOUR_SLOT: u16 = 1;
+const SKIN_NORMAL_SLOT: u16 = 2;
 
 /// The M3 texture substitution slots of the armour atlas's colour and normal maps.
 const ARMOR_COLOUR_SLOT: u16 = 5;
@@ -1184,11 +1228,9 @@ struct Character {
     body_bones: Arc<Vec<Bone>>,
     /// Costume pieces riding the body skeleton (face, eyes, hair, …).
     attachments: Vec<Attachment>,
-    /// The composited skin atlas texture, bound by the body and every piece. Owned
+    /// The composited atlases ([`CharacterAtlas`]), bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
-    skin_atlas: Option<GpuImage>,
-    /// The composited armour atlas the gear pieces sample, freed with the skin atlas.
-    armor_atlas: Option<GpuImage>,
+    atlases: Vec<GpuImage>,
     /// This character's own descriptor pool (atlas + skin + any embedded-texture
     /// sets). Destroying it frees every set at once when the character leaves the
     /// stage, so switching characters never exhausts the scene's shared pool.
@@ -1856,7 +1898,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, 64)?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::None) {
             Ok(mut c) => {
                 if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
                     anim.actions = actions;
@@ -1881,6 +1923,7 @@ impl Scene {
         fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
         animator: Option<FigureAnimator>,
+        layered: LayeredMaterials,
     ) -> Result<Character> {
         let model = &costume.body;
 
@@ -1899,21 +1942,28 @@ impl Scene {
         // each model's own UVs address the whole atlas (see `costume`). Its colour
         // map goes to the models' substitution slot 1. When the atlas can't be
         // built, pieces fall back to their embedded textures (bare skin).
-        let upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<(Option<vk::DescriptorSet>, Option<GpuImage>)> {
-            let Some(atlas) = atlas else { return Ok((None, None)) };
-            let img = GpuImage::upload_rgba(
-                &self.device, &self.allocator, self.queue, self.command_pool,
-                atlas.width, atlas.height, &atlas.color, name,
-            )?;
-            let set = allocate_texture_set(&self.device, pool, self.set_layout, self.sampler, img.view)?;
-            Ok((Some(set), Some(img)))
+        // The normal maps go up with them for a figure that is shaded through its materials' layers, slot 2.
+        let mut atlases = Vec::new();
+        let mut upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<Option<AtlasMaps>> {
+            let Some(atlas) = atlas else { return Ok(None) };
+            let mut upload = |rgba: &[u8]| -> Result<vk::ImageView> {
+                let img = GpuImage::upload_rgba(
+                    &self.device, &self.allocator, self.queue, self.command_pool, atlas.width, atlas.height, rgba, name,
+                )?;
+                let view = img.view;
+                atlases.push(img);
+                Ok(view)
+            };
+            let colour = upload(&atlas.color)?;
+            let normal = (layered != LayeredMaterials::None).then(|| upload(&atlas.normal)).transpose()?;
+            let set = allocate_texture_set(&self.device, pool, self.set_layout, self.sampler, colour)?;
+            Ok(Some(AtlasMaps { set, colour, normal }))
         };
-        let (skin_set, skin_atlas) = upload_atlas(costume.skin.as_ref(), "skin.atlas.color")?;
-        let (armor_set, armor_atlas) = upload_atlas(costume.armor.as_ref(), "armor.atlas.color")?;
-        let atlas_set = (skin_set.is_some() || armor_set.is_some())
-            .then_some(CharacterAtlas { skin: skin_set, armor: armor_set });
+        let skin = upload_atlas(costume.skin.as_ref(), "skin.atlas")?;
+        let armor = upload_atlas(costume.armor.as_ref(), "armor.atlas")?;
+        let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor });
 
-        let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, fs, pool)?;
+        let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, layered, fs, pool)?;
 
         // Tail, ear, hair and cloth chains play their keyframes like every other
         // bone: the idle and run sequences animate them (checked against the
@@ -1943,7 +1993,7 @@ impl Scene {
                 let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
                 // Its own textures: an object model is not painted from the atlases.
                 let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
-                let pmesh = self.build_character_mesh(pm, Some(&init), None, fs, pool)?;
+                let pmesh = self.build_character_mesh(pm, Some(&init), None, layered, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
@@ -1970,7 +2020,7 @@ impl Scene {
                 continue;
             }
             let init = attachment_skin(&driver, &body_skin0);
-            let pmesh = self.build_character_mesh(pm, Some(&init), atlas_set, fs, pool)?;
+            let pmesh = self.build_character_mesh(pm, Some(&init), atlas_set, layered, fs, pool)?;
             log::info!(
                 "scene: costume piece slot {} ({} verts, {} bones, {} driven)",
                 piece.slot,
@@ -1992,8 +2042,7 @@ impl Scene {
             animator,
             body_bones,
             attachments,
-            skin_atlas,
-            armor_atlas,
+            atlases,
             descriptor_pool: pool,
         })
     }
@@ -2007,6 +2056,7 @@ impl Scene {
         model: &Model,
         pose: Option<&[Mat4]>,
         atlas_set: Option<CharacterAtlas>,
+        layered: LayeredMaterials,
         fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
     ) -> Result<Mesh> {
@@ -2034,7 +2084,7 @@ impl Scene {
             Vec4::ONE,
             pose,
             atlas_set,
-            LayeredMaterials::None,
+            layered,
             None,
         )
     }
@@ -3063,7 +3113,7 @@ fn build_mesh(
             continue;
         }
 
-        if let Some(m) = material.filter(|m| layered != LayeredMaterials::None && atlas_set.is_none() && !m.layers.is_empty()) {
+        if let Some(m) = material.filter(|m| layered != LayeredMaterials::None && !m.layers.is_empty()) {
             // Soft-particle materials (flag 0x2000) fade against the scene
             // depth (`ModelPS` t11), which this renderer doesn't copy yet, so
             // they draw unfaded. The one in the PreGame scenes is the login
@@ -3082,9 +3132,12 @@ fn build_mesh(
                 blank_normal, blank_normal, blank_normal, blank_normal, shared.white_view, shared.white_view];
             for (i, layer) in m.layers.iter().take(4).enumerate() {
                 for (k, tex) in [layer.texture_a, layer.texture_b].into_iter().enumerate() {
-                    let path = tex.and_then(|t| model.textures.get(t)).map(|t| t.path.as_str());
-                    if let Some(p) = path.filter(|p| !p.is_empty()) {
-                        views[i + 4 * k] = load_view(p, &mut textures);
+                    let texture = tex.and_then(|t| model.textures.get(t));
+                    let substitute = atlas_set.zip(texture.and_then(|t| t.slot)).and_then(|(a, slot)| a.view(slot));
+                    if let Some(view) = substitute {
+                        views[i + 4 * k] = view;
+                    } else if let Some(t) = texture.filter(|t| !t.path.is_empty()) {
+                        views[i + 4 * k] = load_view(&t.path, &mut textures);
                     }
                 }
             }
@@ -3115,7 +3168,14 @@ fn build_mesh(
                 let offset = uniforms.len();
                 let constants = MaterialUniform::from_material(m).with_uv_sets(sm).with_addresses(m, &model.textures);
                 let structure = layered == LayeredMaterials::Structure;
-                let constants = if structure { constants.with_plain_uv_scale() } else { constants };
+                let mut constants = if structure { constants.with_plain_uv_scale() } else { constants };
+                // Blend 7, the glass of the Mordesh, goes through the translucent G-buffer as blend 2 does, by a
+                // `ModelPS` of its own that is not cut by its opacity (`FUN_140310f70`; output mode 6).
+                // **PROVISIONAL**: other models' is still drawn as blend 2 and lit as the forward pass is.
+                if atlas_set.is_some() && m.blend == 7 && m.flags & 0x2 == 0 {
+                    constants.combine[2] = f32::from(m.light_ids[0]);
+                    (constants.info[1], constants.info[2]) = (6.0, 0.0);
+                }
                 uniforms.extend_from_slice(bytemuck_cast(&[constants]));
                 uniforms.resize(offset + MATERIAL_UNIFORM_STRIDE, 0);
                 // All four, whatever the material's layers: a skin's mask takes the fourth's coordinates. An effect's
@@ -3171,6 +3231,7 @@ fn build_mesh(
                 Some(ARMOR_COLOUR_SLOT | ARMOR_NORMAL_SLOT) => a.armor.or(a.skin),
                 _ => a.skin.or(a.armor),
             }
+            .map(|a| a.set)
         });
         let set = if let Some(s) = atlas {
             s
@@ -5655,6 +5716,7 @@ mod tests {
         };
         assert_eq!(size("Fog"), std::mem::size_of::<fog::FogBlock>());
         assert_eq!(size("Clouds"), skies::CLOUD_VEC4 * 16);
+        assert_eq!(size("ModelLight"), std::mem::size_of::<LightBlock>());
         assert_eq!(size("Item"), ITEM_FLOATS * 4);
         assert_eq!(size("Lighting"), LIGHTING_HEADER_VEC4 * 16 + size("Item"));
     }

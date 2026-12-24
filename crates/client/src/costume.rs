@@ -195,11 +195,9 @@ pub struct SkinAtlas {
     pub width: u32,
     pub height: u32,
     pub color: Vec<u8>,
-    /// The composited normal atlas (substitution slot 2). Built here so the whole
-    /// component system is in place, but not yet uploaded: the scene shader is a
-    /// single-texture Lambert that lights from vertex normals and samples no normal
-    /// map. Wire this into a second binding when the shader gains normal mapping.
-    #[allow(dead_code)]
+    /// The composited normal and mask atlas (substitution slot 2), which the figures
+    /// that are shaded through their materials' layers read: the PreGame stage's. The
+    /// legacy path of the others lights from vertex normals.
     pub normal: Vec<u8>,
 }
 
@@ -554,6 +552,10 @@ impl Rect {
     }
 }
 
+/// A normal map's texel that bends nothing (x in alpha, y in green), as in `Art\Dev\BLANK_Normal.tex`: what the normal
+/// atlases have where nothing is laid. **PROVISIONAL**: what the client clears them with was not read.
+const FLAT_NORMAL: [u8; 4] = [0, 128, 255, 128];
+
 /// Build the character's colour + normal skin atlas by compositing each body
 /// visual's region crops over the body's own default skin atlas. `None` if the
 /// region layout can't be resolved (callers fall back to embedded textures).
@@ -582,7 +584,7 @@ fn build_skin_atlas(
     // default for the race); fall back to a flat fill if they don't decode.
     let (base_color, base_normal) = body_embedded_maps(body);
     let mut color = base_layer(fs, base_color.as_deref(), width, height, [180, 150, 130, 255]);
-    let mut normal = base_layer(fs, base_normal.as_deref(), width, height, [128, 128, 255, 255]);
+    let mut normal = base_layer(fs, base_normal.as_deref(), width, height, FLAT_NORMAL);
 
     // Composite each body visual's region crops on top — but ONLY into the regions
     // that visual's ItemDisplay actually owns, per its `componentRegionFlags`
@@ -773,7 +775,7 @@ fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) ->
         return None;
     }
     let fill = |px: [u8; 4]| px.iter().copied().cycle().take((width * height * 4) as usize).collect::<Vec<u8>>();
-    let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill([128, 128, 255, 255]));
+    let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill(FLAT_NORMAL));
     let sex_letter = if sex == 1 { "F" } else { "M" };
     let dyes = SkinDyes::load(fs);
     for (visual, row) in &ordered {

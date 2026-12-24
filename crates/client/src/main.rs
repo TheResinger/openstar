@@ -28,6 +28,7 @@ mod highlight;
 mod ingame_ui;
 mod loader;
 mod loot;
+mod lights;
 mod lua_host;
 mod natives_todo;
 mod options_ui;

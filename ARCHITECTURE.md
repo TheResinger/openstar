@@ -382,10 +382,12 @@ Known gaps:
     opacity in o2.w.
   - The composite is traced under *Deferred translucency* below.
 - **Lighting.** Layered materials are lit by the sky's model lighting (see
-  *Sky lighting* below). The legacy path, which draws the characters, still
-  uses a stand-in `0.45 + 0.55 · N·L`: the client lights characters with the
-  CC_LIT light rigs, whose M3 lights are not decoded. The layers' normal maps
-  bend the lighting normal in every combine family.
+  *Sky lighting* below). The PreGame stage's figures are drawn through them
+  too, their slots' textures read from the composited atlases (slots 1 and 2
+  the skin's colour and normal, 5 and 6 the armour's), and lit by the CC_LIT
+  rigs (`spec/rules/model-lights.md`). The legacy path, which draws the
+  world's figures and the costume windows', still uses a stand-in
+  `0.45 + 0.55 · N·L`. The layers' normal maps bend the lighting normal in every combine family.
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
   `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
@@ -465,10 +467,10 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
   (× 3 for the specular colour).
 - Char-select sky 383 has empty lighting blocks and no colour or sun keys, so
   the room gets no diffuse light and shows only its emissive layers.
-- CC_LIT M3 lights (header slot 0x318, 400-byte records of 16 tracks;
-  `CC_LIT_CharacterSelected` has 2, `CC_LIT_CharacterSolo` 4) are not decoded.
-  The deferred `ModelPS` permutations write a G-buffer, so the real client
-  probably applies those lights in a light pass (`LightPS.sho`, not traced).
+- The figures in it are lit by the scripts' CC_LIT rigs, whose M3 lights
+  (header slot 0x318) the client adds to what is deferred in a pass of their
+  own (`LightPS.sho`): `spec/rules/model-lights.md`, `lights.rs`,
+  `scene.wgsl` `model_lights`.
 
 ### Deferred sun-and-sky light
 
@@ -1087,8 +1089,8 @@ client ran a soft-body simulation over them. Removed after checking:
   layered material path is described under **Layered M3 materials** below.
   UV animation (the scrolling tech textures) and the per-layer UV mode are not
   handled.
-- The map's `LIT_*` light props (point and spot lights) and the scripts' `CC_LIT_*` actors are not handled: the
-  figures have a stand-in light.
+- The map's `LIT_*` light props (point and spot lights) light nothing yet; the scripts' `CC_LIT_*` actors do
+  (`spec/rules/model-lights.md`).
 
 **Implementation (`backdrop.rs`, `stage.rs`, `scene/stage.rs`).** The scripts build the scene themselves:
 `openstar-lua`'s `stage` keeps what `uScene` and its actors were asked for, and `Scene::show_stage` takes up their
@@ -1134,11 +1136,11 @@ What is still missing:
 
 - The room `CharacterCreation_BG_001.m3` now draws, lit by the sky's model
   lighting (none, for sky 383), so only its emissive teal shell and scanlines
-  show. The CC_LIT rig lights, which would add local light, are not drawn.
+  show. The CC_LIT rig lights do not reach it: its materials are drawn in the
+  forward pass.
 - Soft-particle submeshes (material flag 0x2000, e.g. `PRP_Planet_All_000`
   material 11) are skipped until the depth fade exists (see **Layered M3
   materials**).
 - Which sequence a prop or an actor plays when no script animates it is
   unconfirmed. Skinned props loop sequence 150, else their first looping
-  sequence (**PROVISIONAL**). The CC_LIT light rigs and the no-character
-  Rowsdower are not added.
+  sequence (**PROVISIONAL**).
