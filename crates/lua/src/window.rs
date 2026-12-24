@@ -1904,6 +1904,7 @@ impl UserData for Wnd {
         crate::bag_window::add_bag_methods(m);
         crate::item_slot_window::add_item_slot_methods(m);
         crate::costume_window::add_costume_methods(m);
+        crate::movie_window::add_movie_methods(m);
         // The CostumeWindow and the MatrixWindow both have these; each does nothing on a window of another class.
         m.add_method("SetZoom", |lua, this, args: Variadic<Value>| {
             crate::costume_window::set_zoom(lua, this.0, Some(&args))?;
@@ -4312,7 +4313,7 @@ mod tests {
             "t.lua",
             br#"
             local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
-            assert(w:SetOverlay('') == nil)                -- CostumeWindow
+            assert(w:SetFrame('') == nil)                  -- CostumeWindow
             assert(not pcall(function() w:NoSuchMethod() end))
             local Window = require "Window"
             assert(Window.is(w) and not Window.is({}) and not Window.is(w:FindChild('Ok')))

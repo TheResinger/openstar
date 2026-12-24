@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use openstar_audio::{AudioSystem, Codebooks, Handle, VfsAudioFiles};
+use openstar_audio::{AudioSystem, Codebooks, Handle, StreamOpener, VfsAudioFiles};
 use openstar_audio::Place as Heard;
 use openstar_lua::{CVar, ConsoleVariables, SoundRequest};
+use openstar_lua::openstar_rules::movies::{SOUND_CONTEXT_ENDED, SOUND_CONTEXT_STARTED};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 
@@ -216,6 +217,8 @@ pub struct Sound {
     switches: Option<Table>,
     /// The hash of the units' health parameter.
     health: Option<u32>,
+    /// The state group and states a full-screen movie sets while it is up and when it is gone.
+    movie_states: [Option<(u32, u32)>; 2],
     /// Each volume setting with its game parameter's hash.
     volumes: Vec<(&'static str, u32)>,
     kits: Kits,
@@ -253,6 +256,7 @@ impl Sound {
         let mut volumes = Vec::new();
         let mut health = None;
         let [mut first_loading, mut ghost] = [Kit::default(); 2];
+        let mut movie_states = [None; 2];
         let mut zone_contexts = HashMap::new();
         if let Some(contexts) = Table::load(fs, "SoundContext") {
             if let Some(parameters) = Table::load(fs, "SoundParameter") {
@@ -263,6 +267,13 @@ impl Sound {
                     .collect();
             }
             health = Table::load(fs, "SoundParameter").and_then(|p| p.get(contexts.get(HEALTH_CONTEXT, "eventId")?, "hash"));
+            // Rows of type 3: a `SoundStates` ID.
+            if let Some(states) = Table::load(fs, "SoundStates") {
+                movie_states = [SOUND_CONTEXT_STARTED, SOUND_CONTEXT_ENDED].map(|context| {
+                    let state = contexts.get(context, "eventId")?;
+                    Some((states.get(state, "soundGroupHash")?, states.get(state, "nameHash")?))
+                });
+            }
             let kit = |context| kits.kit(contexts.get(context, "eventId").unwrap_or(0));
             [first_loading, ghost] = [FIRST_LOADING_CONTEXT, GHOST_CONTEXT].map(kit);
             let rows = contexts.rows(["type"], [], |[kind], []| kind);
@@ -276,6 +287,7 @@ impl Sound {
             events,
             switches: Table::load(fs, "SoundSwitch"),
             health,
+            movie_states,
             volumes,
             kits,
             contexts: zone_contexts,
@@ -310,6 +322,18 @@ impl Sound {
         self.muted = flag(cvars, MUTE, false);
         self.in_background = flag(cvars, PLAY_IN_BACKGROUND, true);
         self.update_silence();
+    }
+
+    /// A full-screen movie came up or is gone (`FUN_140051cc0`): what the music does then is its banks' business.
+    pub fn set_movie(&self, playing: bool) {
+        if let Some((group, state)) = self.movie_states[usize::from(!playing)] {
+            self.system.set_state(group, state);
+        }
+    }
+
+    /// What plays the movies' sound.
+    pub fn streams(&self) -> StreamOpener {
+        self.system.streams()
     }
 
     /// The window got or lost the focus.

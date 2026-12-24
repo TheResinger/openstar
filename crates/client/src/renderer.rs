@@ -15,6 +15,7 @@
 use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
+use crate::movies::MovieView;
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -515,7 +516,7 @@ impl GfxContext {
     }
 
     /// Render one frame: the 3D scene, the window system's draw list (if
-    /// any) and the egui output over it. Returns `Ok(())` even when the
+    /// any, with the pictures of the `movies` it draws) and the egui output over it. Returns `Ok(())` even when the
     /// swapchain was recreated (the frame is simply skipped).
     pub fn render(
         &mut self,
@@ -524,6 +525,7 @@ impl GfxContext {
         primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
         ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
+        movies: &[MovieView],
     ) -> Result<()> {
         let slot = self.slot;
         let fence = self.in_flight[slot];
@@ -556,7 +558,7 @@ impl GfxContext {
             let costumes = ui_frame.as_ref().map_or(&[][..], |(list, _)| &list.previews);
             let previews = self.scene.as_mut().map(|s| s.prepare_previews(slot, costumes)).unwrap_or_default();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
-                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews)?;
+                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews, movies)?;
             }
 
             // Upload egui textures (does its own internal submit). A replaced
@@ -750,6 +752,10 @@ impl GfxContext {
                 scene.draw_screen_effects(cb, view, extent);
                 scene.draw_previews(cb);
                 gpu_mark("gpu costume windows");
+            }
+
+            if let Some(ui) = self.ui.as_mut().filter(|_| draw_ui) {
+                ui.copy(cb);
             }
 
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --

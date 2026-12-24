@@ -41,7 +41,7 @@ use openstar_lua::mlua;
 use openstar_lua::openstar_ui::alpha::{sprite_alpha, AlphaTest};
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::{
-    DrawList, Key, MouseButton, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
+    DrawList, Key, MouseButton, MovieData, PreviewId, UiFiles, UiResources, WindowId, WindowTree,
 };
 use openstar_lua::combat_floater::Floaters;
 use openstar_lua::stage::{actor_arg, Stage, StageHost};
@@ -113,6 +113,8 @@ pub enum PreGameAction {
     SelectCharacter(u64),
     /// Enter the world as this character.
     EnterWorld(u64),
+    /// Play the story intro (a `BinkMovie.tbl` ID), then enter the world as the character just created.
+    PlayIntro { movie: u32, character: u64 },
     /// The character list's other requests, to send; the screen holds them as under way until the answer.
     CreateCharacter(CharacterCreate),
     DeleteCharacter(CharacterDelete),
@@ -1201,11 +1203,43 @@ impl LuaHost {
         }
     }
 
-    /// A costume window's model came up: `ModelLoaded` fires in whichever UI the window is of.
-    pub fn model_loaded(&self, id: PreviewId, generation: u32) {
+    /// Every UI's window tree.
+    fn trees(&self) -> impl Iterator<Item = &Rc<RefCell<WindowTree>>> {
         let store = self.store.as_ref().map(|s| &s.tree);
         let options = self.options.as_ref().map(|o| &o.tree);
-        for tree in [Some(&self.tree), store, options].into_iter().flatten() {
+        [Some(&self.tree), store, options].into_iter().flatten()
+    }
+
+    /// The movie windows of every UI, shown or not.
+    pub fn movies(&self) -> Vec<(PreviewId, MovieData)> {
+        let mut movies = Vec::new();
+        for tree in self.trees() {
+            let tree = tree.borrow();
+            movies.extend(tree.movies().map(|(window, m)| (PreviewId { tree: tree.id(), window }, m.clone())));
+        }
+        movies
+    }
+
+    /// The movie window `id` started as `generation` is over, or could not be played.
+    pub fn movie_ended(&self, id: PreviewId, generation: u32, played: bool) {
+        for tree in self.trees().filter(|t| t.borrow().id() == id.tree) {
+            let mut tree = tree.borrow_mut();
+            if played {
+                tree.movie_finished(id.window, generation);
+            } else {
+                tree.movie_failed(id.window, generation);
+            }
+        }
+    }
+
+    /// The UI's shared fonts and sprites, for what the client draws itself.
+    pub fn resources(&self) -> &Rc<RefCell<UiResources>> {
+        &self.res
+    }
+
+    /// A costume window's model came up: `ModelLoaded` fires in whichever UI the window is of.
+    pub fn model_loaded(&self, id: PreviewId, generation: u32) {
+        for tree in self.trees() {
             if tree.borrow().id() == id.tree {
                 tree.borrow_mut().model_loaded(id.window, generation);
             }

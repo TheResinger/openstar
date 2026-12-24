@@ -335,6 +335,8 @@ pub struct Window {
     pub matrix: Option<Box<crate::matrix::MatrixData>>,
     /// A `CostumeWindow`'s model ([`crate::costume`]).
     pub costume: Option<crate::costume::CostumeData>,
+    /// What a `Movie` window (`Apollo.BinkWindow`) plays ([`crate::movie`]).
+    pub movie: Option<crate::movie::MovieData>,
     pub pixies: Vec<Pixie>,
     pub(crate) next_pixie: u32,
 
@@ -455,6 +457,7 @@ impl Window {
             mini_map: None,
             matrix: None,
             costume: None,
+            movie: None,
             slider: None,
             spinner: None,
             pixies: Vec::new(),
@@ -994,6 +997,13 @@ impl WindowTree {
 
     pub fn len(&self) -> usize {
         self.slots.iter().filter(|s| s.window.is_some()).count()
+    }
+
+    /// Every live window.
+    pub(crate) fn windows(&self) -> impl Iterator<Item = (WindowId, &Window)> {
+        self.slots.iter().enumerate().filter_map(|(index, slot)| {
+            Some((WindowId { index: index as u32, generation: slot.generation }, slot.window.as_ref()?))
+        })
     }
 
     /// Runs `f` on every live window without queueing it for layout, for state that does not move a window (an
@@ -1774,7 +1784,7 @@ pub fn anchor_rect(base: Rect, points: [f32; 4], offsets: [f32; 4]) -> Rect {
 pub fn lua_class(xml_class: &str) -> &str {
     match xml_class {
         "Grid" => "GridWindow",
-        "Movie" => "MovieWindow",
+        "Movie" => "BinkWindow",
         "" => "Window",
         other => other,
     }
@@ -1943,6 +1953,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
         "ZoneMapWindow" => w.zone_map = Some(crate::zone_map::ZoneMapData::new()),
         "MiniMapWindow" => w.mini_map = Some(Box::new(crate::mini_map::MiniMapData::from_attrs(|k| a(k)))),
         "MatrixWindow" => w.matrix = Some(Box::default()),
+        "BinkWindow" => w.movie = Some(crate::movie::MovieData::from_attrs(|k| a(k))),
         "CostumeWindow" => w.costume = Some(crate::costume::CostumeData::from_attrs(|k| a(k))),
         "TabWindow" => w.tabs = Some(crate::tab::TabData::from_attrs(|k| a(k))),
         "MLWindow" => {

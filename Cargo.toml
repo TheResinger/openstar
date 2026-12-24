@@ -44,6 +44,11 @@ flate2 = "1"
 # fast decode path. About 1.6x lzma-rs on the archives' tables, models and textures, byte for byte the same output.
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
 
+# --- movies ---
+# The Bink 2 decoder of the `.bk2` movies (Apache-2.0, pure Rust, no dependencies; NOTICE.md). Only `openstar-vfs`
+# uses it, in its `bink` module.
+bink2 = { git = "https://github.com/codingkoala/bink2-decoder", rev = "2e709c23023d0af75eead5e93cdeb4e5c19f4128" }
+
 # --- auth crypto (STS / SRP6) ---
 sha2 = "0.10"
 num-bigint = "0.4"

@@ -154,6 +154,9 @@ impl WindowTree {
         if let Some(c) = &w.costume {
             self.draw_costume(id, w, c, res, opacity, &own_clip, out);
         }
+        if let Some(m) = &w.movie {
+            crate::movie::draw_movie(self.id(), id, w, m, opacity, &own_clip, out);
+        }
         // 4. Pixies.
         for p in &w.pixies {
             out.raise(1);

@@ -27,6 +27,7 @@ use openstar_lua::mlua::{self, Function, IntoLuaMulti, Lua, LuaString, MultiValu
 use openstar_lua::openstar_rules::character_creation::{
     self as rules, check, free_level_50s, is_allowed, is_offered, matching, result, Account, ListRules, NameFragment,
 };
+use openstar_lua::openstar_rules::movies::story_intro;
 use openstar_lua::costume_window::dress_window;
 use openstar_lua::stage::{self, Stage};
 use openstar_lua::user_text::{is_valid_text, CHARACTER_NAME, CHARACTER_NAME_PART};
@@ -373,19 +374,20 @@ impl CharScreen {
                 if code != result::CREATE_OK {
                     return vec![Event::CreateFailed(code)];
                 }
-                // The client enters the world with it at once, after the opening cinematic for the starts that
-                // have one (`rules::has_opening_cinematic`). **PROVISIONAL**: that cinematic (`FUN_14001c590`,
-                // `BinkMovie.tbl` 4 or 5, `FUN_14001ca90`) is not built, so the world follows directly.
+                // The client enters the world with it at once, after the story intro of its faction for the starts that
+                // have one (`FUN_14001c590`, `spec/rules/movies.md` §5).
                 let creating = st.creating.take();
                 let row = |(id, name, path, look)| Some((self.data.row(id)?, name, path, look));
                 if let Some((row, name, path, look)) = creating.and_then(row) {
-                    if rules::has_opening_cinematic(row.start) {
-                        log::info!("the opening cinematic is not built; entering the world");
-                    }
+                    let intro = rules::has_opening_cinematic(row.start).then(|| story_intro(row.faction)).flatten();
                     st.created = Some(created_character(m.character_id, row, name, path, look));
                     st.created_row = row.id;
                     st.pending = Pending::Select;
-                    self.ask(PreGameAction::EnterWorld(m.character_id));
+                    let character = m.character_id;
+                    self.ask(match intro {
+                        Some(movie) => PreGameAction::PlayIntro { movie, character },
+                        None => PreGameAction::EnterWorld(character),
+                    });
                 }
             }
             AnyMessage::CharacterDeleteResult(m) => {

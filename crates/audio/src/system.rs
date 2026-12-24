@@ -15,12 +15,13 @@ use crate::files::AudioFiles;
 use crate::hash_name;
 use crate::output::{Output, Resampler};
 use crate::place::Place;
+use crate::stream::Stream;
 
 /// The banks with the objects: the buses and settings, the events with their actions, and what those play.
 pub const OBJECT_BANKS: [&str; 5] = ["Init", "Events", "Structure_SFX", "Structure_Music", "Structure_Voice"];
 
 /// How far ahead of the device is mixed, in milliseconds: enough for a late wake-up, little enough not to be heard.
-const AHEAD_MS: usize = 60;
+pub const AHEAD_MS: usize = 60;
 /// Frames mixed at a time, so that media asked for on the way arrives soon after.
 const CHUNK: usize = 256;
 const POLL: Duration = Duration::from_millis(5);
@@ -41,6 +42,7 @@ enum Command {
     Switch(u64, u32, u32),
     Forget(u64, u32),
     Silence(bool),
+    Stream(Stream),
     Quit,
 }
 
@@ -118,9 +120,28 @@ impl AudioSystem {
         self.send(Command::Forget(object, fade_ms));
     }
 
+    /// What plays samples that are not the banks'.
+    pub fn streams(&self) -> StreamOpener {
+        StreamOpener(self.commands.clone())
+    }
+
     /// Play on without being heard, or be heard again.
     pub fn set_silent(&self, silent: bool) {
         self.send(Command::Silence(silent));
+    }
+}
+
+/// Opens streams, from any thread and for as long as it is kept.
+#[derive(Clone)]
+pub struct StreamOpener(Sender<Command>);
+
+impl StreamOpener {
+    /// A stream for samples of `channels` channels (1 or 2) at `rate` a second, held until it is told to go on. The
+    /// mixer plays it until it is dropped.
+    pub fn open(&self, rate: u32, channels: u16) -> Stream {
+        let stream = Stream::new(rate, channels);
+        let _ = self.0.send(Command::Stream(stream.clone()));
+        stream
     }
 }
 
@@ -215,6 +236,7 @@ struct Mixer {
     engine: Option<Box<Engine>>,
     /// What came before the objects were loaded.
     early: Vec<Command>,
+    streams: Vec<Stream>,
     silent: bool,
     /// The whole mix's gain, sliding to 0 or 1 by `silent`.
     gain: f32,
@@ -226,6 +248,7 @@ impl Mixer {
         match (command, &mut self.engine) {
             (Command::Quit, _) => return false,
             (Command::Silence(silent), _) => self.silent = silent,
+            (Command::Stream(stream), _) => self.streams.push(stream),
             (Command::Loaded(engine), _) => {
                 self.engine = Some(engine);
                 for command in std::mem::take(&mut self.early) {
@@ -253,11 +276,17 @@ impl Mixer {
     }
 
     fn render(&mut self, out: &mut [f32], requests: &Sender<MediaRef>) {
-        let Some(engine) = &mut self.engine else { return out.fill(0.0) };
-        for media in engine.take_requests() {
-            let _ = requests.send(media);
+        match &mut self.engine {
+            Some(engine) => {
+                for media in engine.take_requests() {
+                    let _ = requests.send(media);
+                }
+                engine.render(out);
+            }
+            None => out.fill(0.0),
         }
-        engine.render(out);
+        self.streams.retain(|s| !s.is_over());
+        self.streams.iter().for_each(|s| s.mix(out));
         // A hundredth of a second from one to the other.
         let step = if self.silent { -100.0 } else { 100.0 } / RATE as f32;
         for frame in out.chunks_exact_mut(2) {
@@ -268,7 +297,7 @@ impl Mixer {
 }
 
 fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
-    let mut mixer = Mixer { engine: None, early: Vec::new(), silent: false, gain: 1.0 };
+    let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
     let mut output: Option<(Output, Option<Resampler>)> = None;
     let mut tried: Option<Instant> = None;
     // Without a device the sound goes on unheard, by the clock.
@@ -369,10 +398,27 @@ mod tests {
 
     #[test]
     fn commands_wait_for_the_objects() {
-        let mut mixer = Mixer { engine: None, early: Vec::new(), silent: false, gain: 1.0 };
+        let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
         assert!(mixer.handle(Command::Parameter(1, 0.5)) && mixer.handle(Command::Silence(true)));
         assert!(mixer.handle(Command::Loaded(Box::new(Engine::new(1)))));
         assert!(mixer.silent && mixer.early.is_empty());
         assert!(!mixer.handle(Command::Quit));
+    }
+
+    #[test]
+    fn streams_play_without_the_objects_and_as_loud_as_the_mix() {
+        let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
+        let (commands, received) = channel();
+        let (requests, _requested) = channel();
+        let stream = StreamOpener(commands).open(RATE, 2);
+        mixer.handle(received.try_recv().unwrap());
+        stream.push(&[16_384; 4]);
+        stream.set_paused(false);
+        let mut out = [1.0; 4];
+        mixer.render(&mut out, &requests);
+        assert_eq!(out, [0.5; 4]);
+        drop(stream);
+        mixer.render(&mut out, &requests);
+        assert!(out == [0.0; 4] && mixer.streams.is_empty());
     }
 }

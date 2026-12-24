@@ -12,6 +12,7 @@
 mod backdrop;
 mod cast_anim;
 mod charscreen;
+mod cinematic;
 mod clouds;
 mod clutter;
 mod collision;
@@ -30,6 +31,7 @@ mod loader;
 mod loot;
 mod lights;
 mod lua_host;
+mod movies;
 mod natives_todo;
 mod options_ui;
 mod outline;
@@ -50,6 +52,7 @@ mod sound;
 mod stage;
 mod spell_fx;
 mod spell_missile;
+mod ui_movie;
 mod ui_render;
 mod ui_zone_map;
 mod unit_sound;
@@ -72,6 +75,7 @@ mod telegraph;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
+use openstar_lua::openstar_rules::movies as movie_rules;
 use openstar_lua::stage::Body;
 use openstar_lua::floater::FloaterStage;
 use openstar_net::{ChangeWorld, Character, NetEvent, NetHandle, ServerConfig, Status};
@@ -205,6 +209,17 @@ enum AfterError {
     Characters,
 }
 
+/// What follows a movie on the whole screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterMovie {
+    /// The next of the start's movies ([`movie_rules::START_UP`]), then the login screen.
+    StartUp(usize),
+    /// Entering the world as the character just created.
+    EnterWorld(u64),
+    /// What was there before it (`OPENSTAR_MOVIE`).
+    Nothing,
+}
+
 /// The PreGame screens that wait for the player tell the server they are there this often (0x0241, `FUN_140047e50`:
 /// `GameFormula` row 0x20D, which the shipped table lacks, else 60 s), as long as there was input since.
 const KEEP_ALIVE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -232,6 +247,12 @@ struct App {
     lua: LuaHost,
     /// The models of the in-game UI's costume windows.
     previews: Option<preview::Previews>,
+    /// The movies of every UI's windows.
+    movies: movies::Movies,
+    /// The movie on the whole screen, over everything else and with all the input.
+    cinematic: Option<(cinematic::Cinematic, AfterMovie)>,
+    /// `GameFormula` 1125's `datafloat0`, which every movie's volume is multiplied by.
+    movie_loudness: Option<f32>,
     /// The sound system, unless it is turned off.
     sound: Option<sound::Sound>,
     /// The world we are in, once the server sent `ServerChangeWorld`. While
@@ -293,6 +314,8 @@ impl App {
         if let Some(list) = fake_realms() {
             lua.enter_realm_select(|line| login.push_log(line));
             lua.set_realm_list(&list);
+        } else if plays_start_up(&lua) {
+            // The login screen comes after them.
         } else if login.characters.is_empty() {
             lua.enter_login(None, &server_line(&cfg), |line| login.push_log(line));
         } else {
@@ -311,6 +334,7 @@ impl App {
             }
         });
         let server_picker = server_picker::ServerPicker::new(&cfg); // TEMP(server-picker)
+        let movie_loudness = vfs.as_deref().and_then(movie_loudness);
         let mut app = App {
             cfg,
             window: None,
@@ -325,6 +349,9 @@ impl App {
             displayed_character: None,
             lua,
             previews,
+            movies: movies::Movies::default(),
+            cinematic: None,
+            movie_loudness,
             sound,
             world: None,
             game: None,
@@ -416,7 +443,62 @@ impl App {
                 _ => log::warn!("OPENSTAR_WORLD={spec}: expected <world> <x> <y> <z> [<yaw>]"),
             }
         }
+        // `OPENSTAR_MOVIE=<BinkMovie.tbl id or path>` plays that movie over whatever there is.
+        if let Ok(movie) = std::env::var("OPENSTAR_MOVIE") {
+            if !app.play_movie(&movie, AfterMovie::Nothing) {
+                log::warn!("OPENSTAR_MOVIE={movie}: not in BinkMovie.tbl");
+            }
+        } else if app.lua.screen() == Screen::None {
+            app.start_up(0);
+        }
         app
+    }
+
+    /// The start's movies from the `n`th on, then the login screen, for good (`FUN_140052d10`).
+    fn start_up(&mut self, n: usize) {
+        let mut movies = movie_rules::START_UP.iter().enumerate().skip(n);
+        if movies.any(|(n, id)| self.play_movie(&id.to_string(), AfterMovie::StartUp(n + 1))) {
+            return;
+        }
+        self.lua.cvars().borrow_mut().set(movie_rules::INTRO_PLAYED, openstar_lua::CVar::Bool(true));
+        self.show_login(None);
+    }
+
+    /// Play a movie of `BinkMovie.tbl` by its ID, or one by its path, on the whole screen; whether there is one.
+    fn play_movie(&mut self, movie: &str, after: AfterMovie) -> bool {
+        let Some((fs, row)) = self.vfs.as_ref().and_then(|fs| Some((fs, cinematic::row(fs, movie)?))) else { return false };
+        let subtitles = matches!(self.lua.cvars().borrow().value(movie_rules::SUBTITLES), Some(openstar_lua::CVar::Bool(true)));
+        let streams = self.sound.as_ref().map(sound::Sound::streams);
+        let volume = self.movie_volume("sound.volumeMovie");
+        let movie = cinematic::Cinematic::start(fs, &row, subtitles, streams, volume);
+        if let Some(sound) = &self.sound {
+            sound.set_movie(true);
+        }
+        self.cinematic = Some((movie, after));
+        true
+    }
+
+    /// How loud a movie is that follows the volume setting `own`.
+    fn movie_volume(&self, own: &str) -> f32 {
+        let cvars = self.lua.cvars().borrow();
+        let setting = |name: &str| match cvars.value(name) {
+            Some(openstar_lua::CVar::Number(v)) => *v as f32,
+            _ => 1.0,
+        };
+        movie_rules::volume(setting("sound.volumeMaster"), setting(own), self.movie_loudness)
+    }
+
+    /// The movie on the whole screen is over: go on with what comes after it.
+    fn movie_over(&mut self, event_loop: &ActiveEventLoop) {
+        let Some((_, after)) = self.cinematic.take() else { return };
+        match after {
+            AfterMovie::StartUp(next) => self.start_up(next),
+            AfterMovie::EnterWorld(character) => self.handle_action(PreGameAction::EnterWorld(character), event_loop),
+            AfterMovie::Nothing => {}
+        }
+        if let (None, Some(sound)) = (&self.cinematic, &self.sound) {
+            sound.set_movie(false);
+        }
     }
 
     /// Start loading world `world_id` with the player at `position`, leaving
@@ -757,13 +839,17 @@ impl App {
             }
         }
 
+        let ui_movie_volume = self.movie_volume("sound.volumeUI");
         let (Some(window), Some(gfx), Some(egui_state)) =
             (self.window.as_ref(), self.gfx.as_mut(), self.egui_state.as_mut())
         else {
             return;
         };
 
-        let hide_cursor = self.world.as_ref().is_some_and(|s| s.mouse_captured());
+        let hide_cursor = match &self.cinematic {
+            Some((movie, _)) => !movie.shows_cursor(),
+            None => self.world.as_ref().is_some_and(|s| s.mouse_captured()),
+        };
         if hide_cursor != self.cursor_hidden {
             window.set_cursor_visible(!hide_cursor);
             self.cursor_hidden = hide_cursor;
@@ -802,11 +888,14 @@ impl App {
                 if changed.iter().any(|c| sound::Sound::affected_by(c)) {
                     sound.read_settings(self.lua.cvars());
                 }
-                sound.set_place(sound::Place::of(
-                    self.world.as_ref(),
-                    self.game.as_ref(),
-                    self.lua.music().filter(|_| self.lua.screen() != Screen::Error),
-                ));
+                // Nothing plays before the first screen.
+                if self.lua.screen() != Screen::None || self.world.is_some() {
+                    sound.set_place(sound::Place::of(
+                        self.world.as_ref(),
+                        self.game.as_ref(),
+                        self.lua.music().filter(|_| self.lua.screen() != Screen::Error),
+                    ));
+                }
                 if let Some(audio) = self.world.as_mut().and_then(|w| w.take_unit_audio()) {
                     sound.play_units(audio);
                 }
@@ -884,8 +973,34 @@ impl App {
                 self.lua.model_loaded(id, generation);
             }
         }
+        // The movies: the one on the whole screen, over windows that are not drawn then, and the windows' own.
+        let mut movie_over = false;
+        let mut movie_views = Vec::new();
+        let mut movie_list = None;
+        {
+            let _t = frame_profile::span("movies");
+            let windows = self.lua.movies();
+            let drawn = match self.cinematic {
+                None => self.lua.with_draw_data(|list, _| list.movies.clone()),
+                Some(_) => Vec::new(),
+            };
+            if let Some(fs) = &self.vfs {
+                let streams = self.sound.as_ref().map(sound::Sound::streams);
+                for (id, generation, status) in self.movies.sync(fs, &windows, &drawn, streams.as_ref(), ui_movie_volume) {
+                    self.lua.movie_ended(id, generation, status == movies::Status::Finished);
+                }
+            }
+            if let Some((movie, _)) = &mut self.cinematic {
+                movie_over = movie.tick(|id| self.lua.text(id));
+                movie_views.extend(movie.view());
+                movie_list = Some(movie.draw((size.width as f32, size.height as f32), &mut self.lua.resources().borrow_mut()));
+            } else {
+                movie_views.extend(self.movies.views(&windows));
+            }
+        }
         let previews = self.previews.as_ref().map_or(0, preview::Previews::pending);
-        gfx.hold_capture_ui(!scene_only && gfx.ui_pending() + previews > 0);
+        let movies = self.movies.pending() || self.cinematic.as_ref().is_some_and(|(m, _)| m.pending());
+        gfx.hold_capture_ui(!scene_only && (gfx.ui_pending() + previews > 0 || movies));
 
         // egui: debug overlays only.
         let egui_span = frame_profile::span("egui");
@@ -894,7 +1009,7 @@ impl App {
         let lua = &mut self.lua;
         let log_open = &mut self.log_open;
         // TEMP(server-picker): on the login screen only, out of the world.
-        let on_login = self.world.is_none() && lua.screen() == Screen::Login;
+        let on_login = self.world.is_none() && lua.screen() == Screen::Login && self.cinematic.is_none();
         let (server_picker, cfg) = (&mut self.server_picker, &mut self.cfg);
         let full_output = self.egui_ctx.run(raw_input, |ctx| {
             if ctx.input(|i| i.key_pressed(egui::Key::F8)) {
@@ -928,12 +1043,12 @@ impl App {
             && !self.game.as_ref().is_some_and(|g| g.units.interface_hidden());
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
-            let ui = match &loading {
-                Some(loading) => Some((loading, atlas)),
+            let ui = match movie_list.as_ref().or(loading.as_ref()) {
+                Some(over) => Some((over, atlas)),
                 None if scene_only || (in_world && !ingame_ui) => None,
                 None => Some((list, atlas)),
             };
-            gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui)
+            gfx.render(window, ppp, &primitives, &full_output.textures_delta, ui, &movie_views)
         });
         drop(render_span);
         if let Err(e) = result {
@@ -949,6 +1064,9 @@ impl App {
             return;
         }
 
+        if movie_over {
+            self.movie_over(event_loop);
+        }
         if let Some((account, password)) = self.auto_login.take() {
             self.lua.sign_in(account, password);
         }
@@ -1042,6 +1160,11 @@ impl App {
                     let models = self.lua.stage().map(|(_, models)| models);
                     let dressed = |(c, row)| if let Some(m) = models { m.created(c, row) } else { c };
                     self.login.characters.extend(created.map(dressed));
+                }
+            }
+            PreGameAction::PlayIntro { movie, character } => {
+                if !self.play_movie(&movie.to_string(), AfterMovie::EnterWorld(character)) {
+                    self.handle_action(PreGameAction::EnterWorld(character), event_loop);
                 }
             }
             PreGameAction::CreateCharacter(m) => self.send(&m),
@@ -1334,6 +1457,16 @@ impl ApplicationHandler for App {
         // the server panel's first field, which then takes every key typed after it.
         let mut pregame_took_key = false;
         match &mut self.world {
+            // A movie on the whole screen has everything but what the keys' state is kept from.
+            _ if self.cinematic.is_some() => {
+                if let Some((movie, _)) = &mut self.cinematic {
+                    movie.window_event(&event);
+                }
+                if matches!(event, WindowEvent::ModifiersChanged(_)) {
+                    self.lua.window_event(&event);
+                }
+                pregame_took_key = matches!(event, WindowEvent::KeyboardInput { .. });
+            }
             Some(session) if !session.is_loading() => {
                 // The in-game UI first; the world gets what no window took, and
                 // always the cursor and button releases so a camera drag ends
@@ -1418,6 +1551,28 @@ impl ApplicationHandler for App {
 /// server.
 fn server_line(cfg: &ServerConfig) -> String {
     format!("{0}:{1} -- {0}:{2}", cfg.host, cfg.sts_port, cfg.port)
+}
+
+/// Whether this start plays the logos and the trailer (`FUN_1400531c0`): the first one, until they have run out or been
+/// skipped. **PROVISIONAL**: the start of the client's Chinese version (`DAT_140c635f0 + 0x1708` = 1), with pictures and
+/// the trailer, is not built. `OPENSTAR_START_MOVIES=1` or `0` decides for itself; without it a start that a switch
+/// drives, or takes somewhere, has none.
+fn plays_start_up(lua: &LuaHost) -> bool {
+    if let Ok(v) = std::env::var("OPENSTAR_START_MOVIES") {
+        return v.trim() == "1";
+    }
+    let driven = [
+        "OPENSTAR_CAPTURE", "OPENSTAR_WORLD", "OPENSTAR_AUTO_LOGIN", "OPENSTAR_FAKE_CHARACTERS", "OPENSTAR_FAKE_LOGIN",
+        "OPENSTAR_LUA_SCRIPT", "OPENSTAR_DRIVEN", "OPENSTAR_MOVIE",
+    ];
+    let played = matches!(lua.cvars().borrow().value(movie_rules::INTRO_PLAYED), Some(openstar_lua::CVar::Bool(true)));
+    !played && driven.iter().all(|v| std::env::var_os(v).is_none())
+}
+
+/// `GameFormula` 1125's `datafloat0` (`FUN_14001c8c0`).
+fn movie_loudness(fs: &FileSystem) -> Option<f32> {
+    let table = openstar_vfs::tbl::Tbl::parse(&fs.read("ClientData://DB/GameFormula.tbl").ok()?).ok()?;
+    Some(table.get_single(table.record_for_id(movie_rules::LOUDNESS_FORMULA)?, table.field_index("datafloat0")?))
 }
 
 /// `OPENSTAR_FAKE_REALMS=1`: a realm list to look at the realm-select screen with, without a server.
@@ -1536,6 +1691,10 @@ fn main() -> anyhow::Result<()> {
         let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
         print_spawn(&fs, world as u32, [x, y, z]);
         return Ok(());
+    }
+    // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
+    if let Some(i) = args.iter().position(|a| a == "--dump-movie") {
+        return movies::dump(&FileSystem::mount(data_cfg.resolve_data_dir())?, args.get(i + 1).map(String::as_str));
     }
     // Dev tool: `--dump-backdrop` prints the skies and props of the PreGame map's places (no window).
     if args.iter().any(|a| a == "--dump-backdrop") {
