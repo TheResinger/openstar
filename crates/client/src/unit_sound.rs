@@ -133,6 +133,31 @@ struct Live {
 }
 
 impl Live {
+    /// Post the events whose time has come by `now` and that it has not posted yet.
+    fn play_due(&mut self, tables: &Tables, now: f32, commands: &mut Vec<UnitSoundCommand>) {
+        if self.held {
+            return;
+        }
+        for (bit, cue) in self.sounds.cues.iter().enumerate() {
+            if self.played & (1 << bit) != 0 || now < self.starts_at + cue.offset_ms as f32 {
+                continue;
+            }
+            self.played |= 1 << bit;
+            let event = match cue.source {
+                SoundSource::Event(id) => id,
+                SoundSource::Impact { origin, target } => {
+                    let or = |own: u32, unit: u32| if own != 0 { own } else { unit };
+                    tables.impacts.event(or(origin, self.impact.0), or(target, self.impact.1))
+                }
+            };
+            if event != 0 && (self.local || !cue.local_only) {
+                commands.push(UnitSoundCommand::Post { unit: self.unit, event, culled: true });
+            }
+        }
+    }
+}
+
+impl Live {
     fn all_played(&self) -> bool {
         self.sounds.cues.len() <= self.played.count_ones() as usize
     }
@@ -292,6 +317,13 @@ impl UnitSounds {
             played: 0,
             held,
         });
+        // What is due is posted here and now, before anything a later message ends (`0x1407198e0`, from the effect's
+        // making): the stop of an effect that ends next takes this one's sound too.
+        let now = self.now_ms();
+        let UnitSounds { tables: Some(tables), live, commands, .. } = self else { return };
+        if let Some(live) = live.last_mut() {
+            live.play_due(tables, now, commands);
+        }
     }
 
     /// The effect `i` ends (`FUN_1407191f0`): with a stop event, what it has not played yet never does and the stop
@@ -375,24 +407,7 @@ impl UnitSounds {
     fn advance(&mut self, now: f32) {
         let UnitSounds { tables: Some(tables), live, commands, .. } = self else { return };
         for live in live.iter_mut() {
-            if !live.held {
-                for (bit, cue) in live.sounds.cues.iter().enumerate() {
-                    if live.played & (1 << bit) != 0 || now < live.starts_at + cue.offset_ms as f32 {
-                        continue;
-                    }
-                    live.played |= 1 << bit;
-                    let event = match cue.source {
-                        SoundSource::Event(id) => id,
-                        SoundSource::Impact { origin, target } => {
-                            let or = |own: u32, unit: u32| if own != 0 { own } else { unit };
-                            tables.impacts.event(or(origin, live.impact.0), or(target, live.impact.1))
-                        }
-                    };
-                    if event != 0 && (live.local || !cue.local_only) {
-                        commands.push(UnitSoundCommand::Post { unit: live.unit, event, culled: true });
-                    }
-                }
-            }
+            live.play_due(tables, now, commands);
         }
         let mut i = 0;
         while i < self.live.len() {
@@ -467,6 +482,23 @@ mod tests {
         s.cast_sound(&CastSound::Stop { cast: 9 }, 0.0, None);
         assert_eq!(posts(&mut s, 600.0), [13]);
         assert!(s.live.is_empty());
+    }
+
+    #[test]
+    fn a_new_casts_sound_starts_before_the_last_ones_stop() {
+        // The level-up's music: the second cast lands, then the first is taken away, in one frame.
+        let mut s = known(&[1]);
+        let music = sounds(&[(10, 0)], 13, false);
+        let play = |cast| {
+            let play = SoundPlay { unit: 1, sounds: music.clone(), delay_ms: 0, event: 0, duration_ms: None };
+            CastSound::Play(Box::new(FittedSound { cast, caster: 1, play, event: None, seed: 0 }))
+        };
+        s.cast_sound(&play(4), 0.0, Some(1));
+        assert_eq!(posts(&mut s, 0.0), [10]);
+        s.cast_sound(&play(5), 0.0, Some(1));
+        s.cast_sound(&CastSound::Stop { cast: 4 }, 0.0, Some(1));
+        let end = s.now_ms();
+        assert_eq!(posts(&mut s, end), [10, 13]);
     }
 
     #[test]

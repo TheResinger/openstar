@@ -212,7 +212,7 @@ most reached, the voice of the lowest priority goes (`FUN_140843fb0`; property 5
 byte is set, else of the topmost): the new one when its priority is lower, or as low with "drop the newest"; else the old one.
 It ends, or runs on unheard. `[data]` The announcer's lines (`Play_GameEvent_Announcer_*`) are below 923815847: one
 everywhere, the newest dropped. The level-up is cast twice, 2 s apart, and its line takes 2 to 4 s, so **it is spoken once**.
-Its music (`Play_Level_Up_Rock`) has no limit: the end of the first cast stops it and the second starts it anew (§8.3).
+Its music (`Play_Level_Up_Rock`) has no limit, but its stop ends every one on the unit (§8.3).
 **PROVISIONAL**: the limits of buses and those of what a container plays are left out; of equals the oldest goes; one
 that fades out is not counted.
 
@@ -608,11 +608,17 @@ target when its own is not 0 `[code]`.
 emitter (or, for an effect at a model, there). An effect of any `visualType` can have them: type 7 is sound only (6,505
 with events), and 1,467 of type 5, 1,083 of type 0 and 540 of type 6 have them `[table]`.
 
+An event with no delay and no offset is posted as the effect is made, while the message that starts it is handled
+(`FUN_140719510` -> `0x1407198e0` -> `0x140719090`); only the others wait for a timer. So of a new effect and an old one that end
+and start in one moment the messages' order decides. `[code]` The level-up's second 0x07F4 comes just before the 0x0811 that
+ends the first cast: the music starts a second time and the first one's stop then ends both, **2 s in; it does not start over**.
+
 The effect ends after its `duration` from its start (a timer started by `FUN_14071a070`, even for 0), or when its cast
 ends one that lasts until then (flag 4 or duration -1). At its end (`FUN_140719fc0`, `FUN_1407191f0`) `[code]`:
 
 - with `soundEventIdStop`, what it has not played yet never does (its timers are cancelled) and the stop event is posted;
   while one of its events is still loading (`0x8000000a`) it waits 100 ms at a time, up to 20 times, first;
+  one its cast ends posts it at once, as it is destroyed (`0x140719d60`);
 - without one, its sounds and timers go on: what is left still plays.
 
 Flag 8 makes the first event and the stop a start/stop pair. Flag **0x2000 shares** the sound among the effects on a
