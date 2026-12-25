@@ -72,6 +72,9 @@ pub struct Model {
     /// Collision geometry (header slot `0x490`, see [`CollisionMesh`]). Every
     /// model has at least one record; grass and effects have empty ones.
     pub collision: Vec<CollisionMesh>,
+    /// The sequences that have a collision mesh of their own while they play: a sequence id and an index into
+    /// [`collision`](Self::collision). The others have the first.
+    pub collision_sequences: Vec<(u16, u16)>,
     /// The collision meshes' bounds (header `0x4B0` / `0x4C0`, model space).
     pub collision_min: [f32; 3],
     pub collision_max: [f32; 3],
@@ -1009,6 +1012,10 @@ impl Model {
             log::warn!("m3: collision unreadable: {e}");
             Vec::new()
         });
+        let collision_sequences = collision::read_sequences(bytes).unwrap_or_else(|e| {
+            log::warn!("m3: collision sequences unreadable: {e}");
+            Vec::new()
+        });
         let mut collision_min = [0.0f32; 3];
         let mut collision_max = [0.0f32; 3];
         for c in 0..3 {
@@ -1058,6 +1065,7 @@ impl Model {
             collision,
             collision_min,
             collision_max,
+            collision_sequences,
             // Not needed to draw the mesh: a bad table is dropped.
             effects: particle::read_effects(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: particle effects unreadable: {e}");

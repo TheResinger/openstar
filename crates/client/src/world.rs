@@ -1159,10 +1159,47 @@ fn read_creature(fs: &FileSystem, path: &str) -> Option<Model> {
     parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.cameras.is_empty())
 }
 
-pub fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {
+/// `AP_State0_Idle`, the sequence a placed prop plays when its placement names none (`FUN_1403773f0`).
+const PLACED_SEQUENCE: u32 = 1118;
+
+/// The key the model at `path` is read and kept under for a placement that has it play `sequence`: the path, and the
+/// sequence behind it when it is not the usual one. [`parse_model`] takes it.
+pub fn prop_key(path: &str, sequence: Option<u32>) -> String {
+    match sequence.filter(|s| *s != PLACED_SEQUENCE) {
+        Some(s) if !path.is_empty() => format!("{path}|{s}"),
+        _ => path.to_string(),
+    }
+}
+
+/// Have a prop's model stand in `sequence`, where it has it: that is the one it plays, and what collides is the mesh
+/// that goes with it. **PROVISIONAL**: the client goes on to another sequence where the model has not this one.
+fn stand_in(model: &mut Model, sequence: u16) {
+    if !model.animations.iter().any(|a| a.sequence_id == sequence && a.end_ms > a.start_ms) {
+        return;
+    }
+    model.animations.retain(|a| a.sequence_id == sequence);
+    // What a prop plays is its stand (`PropAnimator`).
+    model.animations.iter_mut().for_each(|a| a.sequence_id = 150);
+    let record = model.collision_sequences.iter().find(|(s, _)| *s == sequence).map_or(0, |(_, r)| *r as usize);
+    if record < model.collision.len() {
+        model.collision.swap(0, record);
+    }
+}
+
+/// Read a model by its path, or by a [`prop_key`].
+pub fn parse_model(fs: &FileSystem, key: &str) -> Option<Model> {
+    let (path, sequence) = match key.rsplit_once('|') {
+        Some((path, s)) => (path, s.parse().ok()),
+        None => (key, None),
+    };
     let qualified = backdrop::qualify(path);
     match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| Model::parse(&b).map_err(anyhow::Error::from)) {
-        Ok(m) => Some(m),
+        Ok(mut m) => {
+            if let Some(s) = sequence {
+                stand_in(&mut m, s);
+            }
+            Some(m)
+        }
         Err(e) => {
             log::warn!("world: prop model {qualified}: {e}");
             None
@@ -1180,6 +1217,30 @@ mod tests {
         let parts = [Some(0x1_004b), Some(0x1_003d), Some(0x3e), Some(0x1_00a6), None];
         assert_eq!(parts.map(|e| prop_part_shown(e, false)), [false, true, false, false, true]);
         assert_eq!(parts.map(|e| prop_part_shown(e, true)), [true, true, false, true, true]);
+    }
+
+    #[test]
+    fn a_prop_stands_in_the_sequence_its_placement_names() {
+        assert_eq!(prop_key("a.m3", None), "a.m3");
+        assert_eq!(prop_key("a.m3", Some(1118)), "a.m3");
+        assert_eq!(prop_key("a.m3", Some(1120)), "a.m3|1120");
+        // A gate: shut in 150 and 1118, open in 1120 with a collision mesh of its own.
+        let animation = |sequence_id, start_ms, end_ms| openstar_vfs::m3::Animation { sequence_id, start_ms, end_ms, ..Default::default() };
+        let mesh = |x: f32| openstar_vfs::m3::CollisionMesh { vertices: vec![[x, 0.0, 0.0]], ..Default::default() };
+        let gate = || Model {
+            animations: vec![animation(150, 0, 33), animation(1118, 33, 67), animation(1120, 1667, 1700)],
+            collision: vec![mesh(0.0), mesh(1.0)],
+            collision_sequences: vec![(1109, 1), (1120, 1)],
+            ..Default::default()
+        };
+        let mut open = gate();
+        stand_in(&mut open, 1120);
+        assert_eq!(open.animations.iter().map(|a| (a.sequence_id, a.start_ms)).collect::<Vec<_>>(), [(150, 1667)]);
+        assert_eq!(open.collision[0].vertices[0][0], 1.0);
+        // One it has not leaves it as it is.
+        let mut other = gate();
+        stand_in(&mut other, 210);
+        assert_eq!((other.animations.len(), other.collision[0].vertices[0][0]), (3, 0.0));
     }
 
     #[test]

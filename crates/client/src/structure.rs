@@ -26,6 +26,9 @@ use crate::backdrop;
 const BUILDING_KEY_PREFIX: &str = "building:";
 /// The detail that names the look of a sector, or of all of them with key 0 (`structure-dgn.md` §4.2).
 const DETAIL_LOOK: u32 = 2;
+/// The detail that names the `ModelSequence.tbl` row a prop's model plays (`FUN_1403773f0`): a gate placed open has
+/// 1120, `AP_State1_Idle`.
+const DETAIL_SEQUENCE: u32 = 5;
 /// A submesh's flags (`m3::Submesh::flags`): not in the colour pass, not in the shadow map.
 const NOT_COLOURED: u8 = 0x02;
 const NOT_SHADOWING: u8 = 0x08;
@@ -145,8 +148,9 @@ pub fn load(
     }
     for prop in dressing.iter().flat_map(|d| &d.props) {
         let [r, g, b, _] = prop.colour;
+        let sequence = prop.details.iter().find(|d| d.kind == DETAIL_SEQUENCE && d.key == 0).map(|d| d.value);
         parts.push(Part {
-            model: prop.path.as_str().into(),
+            model: crate::world::prop_key(&prop.path, sequence).into(),
             place: transform(Vec3::splat(prop.scale), prop.rotation, prop.position),
             tint: Vec3::new(r, g, b),
             casts: prop.casts_shadow(),

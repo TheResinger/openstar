@@ -714,6 +714,13 @@ props' "has collision" answer.
   visits the sides of each split that the query box reaches. Props use their
   first record, with every tree enabled. Geoset visibility is not
   tracked yet.
+- Header slot 0x4A0 lists the sequences that have a record of their own
+  (`u16` id, `u16` record; `0x140300d1c`): a gate's mesh is another when it
+  stands open. A prop of a `.dgn` whose details name a sequence (kind 5,
+  `spec/rules/structure-dgn.md` §4.2) stands in it, mesh and all
+  (`world::prop_key`); the tutorial's docking bay has its gate open that way.
+  A map prop's own details are not read yet, and a unit bound to a prop
+  (`spec/rules/doors-and-barriers.md`) does not move it.
 - `CollisionWorld` holds the drawn props of the loaded tiles, and the sectors and props of the buildings they
   place, bucketed on a
   32-unit grid once their model has arrived. Terrain triangles come from the
