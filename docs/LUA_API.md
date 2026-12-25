@@ -65,7 +65,11 @@ FUN_1400578c0, `luaL_unref` FUN_1400579e0, `lua_pushlstring` FUN_140058710,
 `lua_createtable` FUN_140058900, `lua_call` FUN_140061d30, `lua_error`
 FUN_14005ab30, `index2adr` FUN_1400580e0, `luaH_new` FUN_14005c1b0,
 `luaV_settable` FUN_14005ea50, `luaC_step` FUN_14005e2c0,
-`luaF_newCclosure` FUN_140060ab0. In `lua_State`, +0x10 is `top` and +0x78 is
+`luaF_newCclosure` FUN_140060ab0, `luaL_loadbuffer` FUN_140057f80,
+`lua_pcall` FUN_140058dc0, `lua_tolstring` FUN_140058540, `luaL_checklstring`
+FUN_140056bb0. An addon's handler is called through FUN_1400f2730(CLuaState*,
+args, results, errfunc, addon or null, name), which notes the start time that
+the watchdog measures from. In `lua_State`, +0x10 is `top` and +0x78 is
 the globals table.
 
 Mechanisms (all confirmed in decompilation):

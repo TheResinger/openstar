@@ -103,6 +103,11 @@ client_functions:
   - FUN_1407199a0
   - FUN_1403dc950
   - FUN_1403dc300
+  - FUN_140827b80
+  - FUN_1403451d0
+  - FUN_1408776d0
+  - FUN_140877de0
+  - FUN_140878910
 tables:
   - SoundEvent.tbl
   - SoundContext.tbl
@@ -428,6 +433,10 @@ switch changes.
 
 ## 7. What the client plays
 
+Every post ends in Wwise's `PostEvent` (`FUN_140827b80`: event hash, game object, flags, callback), and `FUN_1403451d0` is the
+callback that tells an emitter its event is over. Wwise plays through its DirectSound sink here (`FUN_1408776d0` writes 1024
+frames of 16-bit samples at 48 kHz, `FUN_140877de0` silence); it tries XAudio 2.7 too (`FUN_140878910`) `[code][capture]`.
+
 `SoundContext.tbl` maps a fixed number the code uses to a row: `type` 1 a `SoundEvent`, 2 a `SoundParameter`, 4 a
 `SoundSwitch`, 6 a `SoundZoneKit` (`FUN_1400518a0`), 3 a `SoundStates` row to set (`FUN_140051cc0`, §7.5), each in `eventId`.
 
@@ -612,6 +621,11 @@ An event with no delay and no offset is posted as the effect is made, while the 
 (`FUN_140719510` -> `0x1407198e0` -> `0x140719090`); only the others wait for a timer. So of a new effect and an old one that end
 and start in one moment the messages' order decides. `[code]` The level-up's second 0x07F4 comes just before the 0x0811 that
 ends the first cast: the music starts a second time and the first one's stop then ends both, **2 s in; it does not start over**.
+`[capture]` Two level-ups by the test server's command, 2026-12-25, in ms from the 0x0938, to level 4 (to 3 the same,
+but the first posts wait up to 440 ms for their banks): 44485 posted at 0 and 2046, 44487 at 2046, both musics over at 2063
+of their 4.2 s; in the recording the music's own samples stop there and do not come back. The announcer's event is posted at
+0 and 2046 and heard once, to its end; the second is over 450 ms after its post. `[inferred]` This is so only where the second
+cast comes while the first lasts (5 s): in a session where the client's 0x07A5 left 5.6 s after the 0x0938 there was no 0x0811.
 
 The effect ends after its `duration` from its start (a timer started by `FUN_14071a070`, even for 0), or when its cast
 ends one that lasts until then (flag 4 or duration -1). At its end (`FUN_140719fc0`, `FUN_1407191f0`) `[code]`:
