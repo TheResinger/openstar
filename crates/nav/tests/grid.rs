@@ -1,12 +1,22 @@
 //! The nav grid on synthetic geometry: floors, the step rule, walls, two floors, line of sight, search, no allocation.
 
-use openstar_nav::bake::bake_synthetic;
+use openstar_nav::bake::{bake, bake_synthetic, Inputs, Place, Solid, Terrain};
 use openstar_nav::grid::*;
 use openstar_nav::path::{Found, Query, Search, route, walk_line};
 
 /// A vertical wall (two triangles) from (x0, z0) to (x1, z1), from y0 to y1.
 fn wall(x0: f32, z0: f32, x1: f32, z1: f32, y0: f32, y1: f32) -> [[f32; 9]; 2] {
     [[x0, y0, z0, x1, y0, z1, x1, y1, z1], [x0, y0, z0, x1, y1, z1, x0, y1, z0]]
+}
+
+/// A square of 32 m of terrain from the world's origin with the height `f(x, z)`, and nothing on it.
+fn hilly(max_slope: f32, f: impl Fn(f32, f32) -> f32) -> Nav {
+    let tile = |tx: i32, tz: i32| {
+        let at = |t: i32, k: usize| t as f32 * TILE + k as f32 * 2.0;
+        Terrain::from_heights(ORIGIN + tx, ORIGIN + tz, |i, j| f(at(tx, i), at(tz, j)))
+    };
+    let terrain = vec![tile(0, 0), tile(1, 0), tile(0, 1), tile(1, 1)];
+    Nav::from_bytes(bake(&Inputs { terrain, solids: vec![], max_slope, max_step: STEP }, [ORIGIN, ORIGIN, ORIGIN + 1, ORIGIN + 1]).0).unwrap()
 }
 
 /// A horizontal quad at height y over [x0, x1] x [z0, z1], facing up (the client's winding).
@@ -18,20 +28,15 @@ fn slab(x0: f32, z0: f32, x1: f32, z1: f32, y: f32) -> [[f32; 9]; 2] {
 fn flat_terrain_is_one_walkable_floor_per_cell() {
     let (b, rep) = bake_synthetic(3, 10.0, &[]);
     let nav = Nav::from_bytes(b).unwrap();
-    assert_eq!((nav.w, nav.h, rep.tiles, rep.layered), (3, 3, 9, 0));
-    assert_eq!(rep.regions, 9, "one region per tile");
+    assert_eq!((nav.w, nav.h, rep.tiles, rep.layered), (6, 6, 36, 0));
+    assert_eq!(rep.regions, 36, "one region per tile");
     assert_eq!(nav.ground(17.3, 40.0), Some(10.0));
     let f = nav.column(17.3, 40.0);
     assert_eq!(f.len(), 1);
     assert!(f[0].walkable() && f[0].ceil.is_infinite());
     assert!(nav.los([5.0, 11.5, 5.0], [80.0, 11.5, 80.0]));
     // over sloped ground too: the ground under each sample of a cell differs (2026-11-14: every sight on a slope failed)
-    let raw: Vec<u16> = (0..19 * 19).map(|k| ((((k % 19) as f32 * 0.4 + 10.0 + 2048.0) * 8.0).round() as u16) & 0x7FFF).collect();
-    let mut a = [0u16; 19 * 19];
-    a.copy_from_slice(&raw);
-    let inputs = openstar_nav::bake::Inputs { terrain: vec![openstar_nav::area::Terrain { gx: 1024, gz: 1024, raw: Box::new(a) }], structures: vec![], cells_read: 0 };
-    let (b2, _) = openstar_nav::bake::bake_with_tris(&inputs, [1024, 1024, 1024, 1024], &[]);
-    let slope = Nav::from_bytes(b2).unwrap();
+    let slope = hilly(MAX_SLOPE_DEG, |x, _| x * 0.2 + 10.0);
     let g = |x: f32, z: f32| slope.ground(x, z).unwrap();
     assert!(slope.los([4.0, g(4.0, 5.0) + 1.5, 5.0], [9.0, g(9.0, 7.0) + 1.5, 7.0]), "sight along a slope");
     assert!(!nav.los([5.0, 9.0, 5.0], [80.0, 9.0, 80.0]), "under the ground");
@@ -184,7 +189,7 @@ fn a_prop_floor_no_walk_reaches_is_pruned() {
     props.extend(ramp(20.0, 30.0));
     let (blob, rep) = openstar_nav::bake::bake_synthetic_props(3, 10.0, &[], &props);
     let nav = Nav::from_bytes(blob).unwrap();
-    assert!(rep.pruned >= 100 && rep.pruned < 200, "the first platform's 100 cells: {rep:?}");
+    assert!(rep.pruned >= 400 && rep.pruned < 500, "the first platform's 100 m²: {rep:?}");
     let alone = nav.column(25.5, 25.5);
     assert_eq!(alone.len(), 1, "{alone:?}");
     assert!((alone[0].top - 10.0).abs() < 0.01 && alone[0].walkable(), "only the ground: {alone:?}");
@@ -204,7 +209,7 @@ fn a_terrain_edge_cell_keeps_its_walk_when_pruned_floors_go() {
     // flat terrain with one prop platform nothing walks on (pruned, so the first links' marks are dropped before the
     // second ones run): the world's border cells are EDGE (a step would leave the world) and stay walkable
     let (blob, rep) = openstar_nav::bake::bake_synthetic_props(3, 10.0, &[], &closed_box(20.0, 20.0, 30.0, 30.0, 19.5, 20.0));
-    assert!(rep.pruned >= 100, "{rep:?}");
+    assert!(rep.pruned >= 400, "{rep:?}");
     let pruned = Nav::from_bytes(blob).unwrap();
     let (blob, _) = bake_synthetic(3, 10.0, &[]);
     let plain = Nav::from_bytes(blob).unwrap();
@@ -235,4 +240,83 @@ fn a_straight_walk_crosses_exactly_the_cells_of_its_line() {
     assert!(nav.column(41.5, 40.5)[0].walkable() && nav.column(40.5, 40.5)[0].walkable(), "the cells the line crosses are open");
     assert!(walk_line(&nav, line.0, line.1, &(), 0.0), "the line misses the pillar's cell");
     assert!(!walk_line(&nav, [37.0, 10.0, 35.5], [45.0, 10.0, 43.1], &(), 0.0), "a line through the pillar's cell");
+}
+
+#[test]
+fn a_ledge_is_climbed_to_a_third_of_the_height_and_a_slope_to_50_degrees() {
+    // a platform of `h` over [40, 60] x [0, 96], its front face standing at x = 40: the mover steps up 0.6 m, no more
+    let reaches = |tris: &[[f32; 9]], goal: [f32; 3]| {
+        let nav = Nav::from_bytes(bake_synthetic(3, 10.0, tris).0).unwrap();
+        let mut s = Search::new(50_000);
+        s.cells(&nav, &Query::new([20.5, 10.0, 45.5], goal), &()) == Found::Full
+    };
+    for (h, climbs) in [(0.5, true), (0.8, false), (1.1, false)] {
+        for x in [40.0, 40.3] {
+            let tris = closed_box(x, 0.0, 60.0, 96.0, 8.0, 10.0 + h);
+            assert_eq!(reaches(&tris, [50.5, 10.0 + h, 45.5]), climbs, "a ledge of {h} m at {x}");
+        }
+    }
+    // a ramp up to a platform 6 m high, as steep as said
+    for (degrees, climbs) in [(30.0f32, true), (47.0, true), (55.0, false)] {
+        let x1 = 40.0 + 6.0 / degrees.to_radians().tan();
+        let mut tris = vec![[40.0, 10.0, 0.0, x1, 16.0, 96.0, x1, 16.0, 0.0], [40.0, 10.0, 0.0, 40.0, 10.0, 96.0, x1, 16.0, 96.0]];
+        tris.extend(slab(x1, 0.0, 70.0, 96.0, 16.0));
+        assert_eq!(reaches(&tris, [60.5, 16.0, 45.5]), climbs, "a ramp of {degrees} degrees");
+    }
+    // stairs of 0.4 m, two to a metre: steps the mover takes one by one
+    let mut stairs = Vec::new();
+    for k in 0..5 {
+        stairs.extend(closed_box(40.0 + k as f32 * 0.5, 0.0, 60.0, 96.0, 9.0, 10.4 + k as f32 * 0.4));
+    }
+    assert!(reaches(&stairs, [50.5, 12.0, 45.5]), "stairs");
+}
+
+#[test]
+fn terrain_is_walked_by_its_triangles_and_open_in_its_holes() {
+    // a slope of 45 degrees along x is walked; along both axes at once it is one of 54.7, and is not
+    assert!(hilly(MAX_SLOPE_DEG, |x, _| x).column(15.5, 15.5)[0].walkable());
+    assert!(!hilly(EASY_SLOPE_DEG, |x, _| x * 1.1).column(15.5, 15.5)[0].walkable(), "47.7 degrees");
+    assert!(hilly(MAX_SLOPE_DEG, |x, _| x * 1.1).column(15.5, 15.5)[0].walkable());
+    assert!(!hilly(MAX_SLOPE_DEG, |x, z| x + z).column(15.5, 15.5)[0].walkable());
+    // one quad a hole: the cells over it have no ground, those round it keep theirs
+    let mut t = Terrain::from_heights(ORIGIN, ORIGIN, |_, _| 10.0);
+    t.centres[5 * 8 + 5] = f32::NAN;
+    let nav = Nav::from_bytes(bake(&Inputs { terrain: vec![t], solids: vec![], max_slope: MAX_SLOPE_DEG, max_step: STEP }, [ORIGIN; 4]).0).unwrap();
+    assert!(nav.column(10.5, 10.5).is_empty() && nav.column(11.5, 11.5).is_empty() && nav.ground(11.0, 11.0).is_none());
+    for (x, z) in [(9.5, 10.5), (12.5, 10.5), (10.5, 9.5), (11.5, 12.5)] {
+        assert!(nav.column(x, z)[0].walkable() && nav.ground(x, z) == Some(10.0), "({x}, {z})");
+    }
+}
+
+#[test]
+fn a_model_stands_everywhere_it_is_placed() {
+    // a wall 4 m long along x, turned a quarter and moved: it stands along z
+    let tris = wall(-2.0, 0.0, 2.0, 0.0, -1.0, 5.0).to_vec();
+    let turned = Place([0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 50.5, 10.0, 50.5]);
+    let there = Place([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 20.5, 10.0, 20.5]);
+    let terrain = (0..36).map(|k| Terrain::from_heights(ORIGIN + k % 6, ORIGIN + k / 6, |_, _| 10.0)).collect();
+    let solids = vec![Solid { tris, prop: true, places: vec![turned, there] }];
+    let (b, rep) = bake(&Inputs { terrain, solids, max_slope: MAX_SLOPE_DEG, max_step: STEP }, [ORIGIN, ORIGIN, ORIGIN + 5, ORIGIN + 5]);
+    assert_eq!((rep.props, rep.structures), (2, 0));
+    let nav = Nav::from_bytes(b).unwrap();
+    let open = |x: f32, z: f32| nav.column(x, z)[0].walkable();
+    assert!(!open(50.5, 49.5) && !open(50.5, 51.5) && open(49.5, 50.5) && open(51.5, 50.5));
+    assert!(!open(19.5, 20.5) && !open(21.5, 20.5) && open(20.5, 19.5) && open(20.5, 21.5));
+}
+
+#[test]
+fn a_long_thin_wall_through_a_slope_blocks_its_cells() {
+    let tris = [
+        [-111.4f32, -903.8, -527.1, -64.3, -855.8, -536.0, -111.4, -855.8, -527.1],
+        [-111.4, -903.8, -527.1, -64.3, -903.8, -536.0, -64.3, -855.8, -536.0],
+        [-111.4, -903.8, -527.0, -64.2, -855.8, -535.9, -111.4, -855.8, -527.0],
+        [-111.4, -903.8, -527.0, -64.2, -903.8, -535.9, -64.2, -855.8, -535.9],
+    ];
+    let terrain = (0..64).map(|k| Terrain::from_heights(2040 + k % 8, 2012 + k / 8, |_, _| -872.5)).collect();
+    let (b, _) = bake(&Inputs { terrain, solids: vec![Solid { tris: tris.to_vec(), prop: true, places: vec![Place::HERE] }], max_slope: MAX_SLOPE_DEG, max_step: STEP }, [2040, 2012, 2047, 2019]);
+    let nav = Nav::from_bytes(b).unwrap();
+    for x in [-100.4, -90.4, -80.4, -72.4, -66.4] {
+        let z = -527.05 - 8.9 * (x + 111.4) / 47.1;
+        assert!(!nav.column(x, z).iter().any(|f| f.walkable() && f.top < -860.0), "at {x} {z}: {:?}", nav.column(x, z));
+    }
 }

@@ -1919,6 +1919,7 @@ dependencies = [
  "naga",
  "openstar-audio",
  "openstar-lua",
+ "openstar-nav",
  "openstar-net",
  "openstar-protocol",
  "openstar-tables",

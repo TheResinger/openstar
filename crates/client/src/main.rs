@@ -33,6 +33,9 @@ mod loot;
 mod lights;
 mod lua_host;
 mod movies;
+mod nav_ground;
+mod nav_walk;
+mod nav_worker;
 mod natives_todo;
 mod options_ui;
 mod outline;
@@ -1751,6 +1754,11 @@ fn main() -> anyhow::Result<()> {
         let fs = FileSystem::mount(data_cfg.resolve_data_dir())?;
         print_spawn(&fs, world as u32, [x, y, z]);
         return Ok(());
+    }
+    // Dev tool: `--nav-walk <world id> <x> <y> <z> ...` plans walks over the walkable grid and tries them with the
+    // client's mover, offline (`nav_walk.rs`).
+    if let Some(i) = args.iter().position(|a| a == "--nav-walk") {
+        return nav_walk::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
     }
     // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--dump-movie") {

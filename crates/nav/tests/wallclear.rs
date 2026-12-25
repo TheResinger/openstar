@@ -70,9 +70,10 @@ fn corridor() -> Nav {
 fn clearance_counts_rings_of_cells_from_a_wall() {
     let nav = corridor();
     let c = |x: f32, z: f32| nav.node_clearance(nav.node_at([x, 10.0, z], 0.5, 0.5).unwrap());
-    // across the east arm at x 30.5: cells z 21..25 (the walls stand in 20 and 26)
+    // across the east arm at x 30.5: the walls stand in the cells from z 20 and from 26, the cells of 0.5 m next to
+    // them are 0.25 m off
     let across: Vec<f32> = (21..=25).map(|z| c(30.5, z as f32 + 0.5)).collect();
-    assert_eq!(across, vec![0.5, 1.5, 2.5, 1.5, 0.5], "{across:?}");
+    assert_eq!(across, vec![1.25, 2.25, 2.25, 1.25, 0.25], "{across:?}");
     // open ground far from everything: the cap
     assert_eq!(c(85.5, 50.5), openstar_nav::clear::CAP);
     let (tiles, bytes) = nav.clearance_stats();
@@ -144,12 +145,12 @@ fn a_doorway_narrower_than_two_radii_still_passes() {
 #[test]
 fn a_straight_line_along_a_wall_is_refused_and_one_clear_of_it_is_not() {
     let nav = corridor();
-    // along the east arm: by the south wall (cells z 21) / down the middle (z 23)
-    let by = ([14.5, 10.0, 21.5], [50.5, 10.0, 21.5]);
+    // along the east arm: by the south wall (in the cells from z 20) / down the middle (z 23)
+    let by = ([14.5, 10.0, 20.75], [50.5, 10.0, 20.75]);
     let mid = ([14.5, 10.0, 23.5], [50.5, 10.0, 23.5]);
     assert!(walk_line(&nav, by.0, by.1, &(), 0.0) && walk_line(&nav, mid.0, mid.1, &(), 0.0));
     assert!(!openstar_nav::path::walk_line_clear(&nav, by.0, by.1, &(), 0.0, WALLS.keep, 0.0));
     assert!(openstar_nav::path::walk_line_clear(&nav, mid.0, mid.1, &(), 0.0, WALLS.keep, 0.0));
     // a walk that starts by the wall and leaves it at once: the cells near its ends are free
-    assert!(openstar_nav::path::walk_line_clear(&nav, [14.5, 10.0, 21.5], [16.5, 10.0, 23.5], &(), 0.0, WALLS.keep, 2.0));
+    assert!(openstar_nav::path::walk_line_clear(&nav, [14.5, 10.0, 20.75], [16.5, 10.0, 23.5], &(), 0.0, WALLS.keep, 2.0));
 }

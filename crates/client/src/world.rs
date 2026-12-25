@@ -51,7 +51,7 @@ pub const UNLOAD_MARGIN: f32 = 256.0;
 
 /// Background threads reading tiles and models: half the machine's threads, at least 3 and at most 8. Decoding the
 /// props' textures is most of a world's load, and spreads across them.
-fn workers() -> usize {
+pub fn workers() -> usize {
     thread::available_parallelism().map_or(3, |n| n.get() / 2).clamp(3, 8)
 }
 
@@ -1159,7 +1159,7 @@ fn read_creature(fs: &FileSystem, path: &str) -> Option<Model> {
     parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.cameras.is_empty())
 }
 
-fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {
+pub fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {
     let qualified = backdrop::qualify(path);
     match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| Model::parse(&b).map_err(anyhow::Error::from)) {
         Ok(m) => Some(m),

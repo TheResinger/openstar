@@ -259,9 +259,6 @@ The low byte says what the triangle is for. A ray asks for some of the bits; its
 | `0x08` | **PROVISIONAL**, from the data: the shell around an inside sector. 723 of the 900 have undrawn triangles with it that bound the sector to within 5 % |
 | `0x10` | drawn into the shadow map, as its range is `[data: all]` |
 
-`openstar-nav` takes `flags & 7` for collision, which includes more than a million triangles that are only drawn (`0x01`
-without `0x02` or `0x04`).
-
 ### 3.3 Ranges
 
 | Offset | Type | Meaning |

@@ -363,6 +363,42 @@ impl CollisionWorld {
         self.props.values().filter(|p| !p.buckets.is_empty()).count()
     }
 
+    /// The models the placed things that collide wait for, by the key [`CollisionWorld::add_model`] or
+    /// [`CollisionWorld::add_sector`] takes them under.
+    pub fn missing_meshes(&self) -> HashSet<&str> {
+        self.props.values().filter(|p| p.solid && !self.meshes.contains_key(&p.path)).map(|p| p.path.as_str()).collect()
+    }
+
+    /// Everything a mover collides with but the terrain, for a walkable grid: what [`WorldTriangles`] finds near a box,
+    /// whole.
+    pub fn solids(&self) -> Vec<openstar_nav::bake::Solid> {
+        // In an order of its own, so that the same world makes the same grid.
+        let mut placed: std::collections::BTreeMap<&str, Vec<(u64, &Mat4)>> = Default::default();
+        for (id, p) in self.props.iter().filter(|(_, p)| p.solid) {
+            placed.entry(&p.path).or_default().push((*id, &p.world));
+        }
+        let mut solids = Vec::new();
+        for (path, mut places) in placed {
+            let Some(shape) = self.meshes.get(path).and_then(|m| m.as_ref()?.mesh.as_ref()) else { continue };
+            places.sort_by_key(|p| p.0);
+            let tris: Vec<[Vec3; 3]> = match shape {
+                Shape::Model(m) => (0..m.indices.len()).step_by(3).map(|i| m.triangle(i).map(Vec3::from_array)).collect(),
+                Shape::Sector(s) => s.solid_triangles().collect(),
+            };
+            let flat = |[a, b, c]: &[Vec3; 3]| [a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z];
+            let place = |m: &Mat4| {
+                let [x, y, z, at] = [m.x_axis, m.y_axis, m.z_axis, m.w_axis].map(|c| c.truncate().to_array());
+                openstar_nav::bake::Place([x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], at[0], at[1], at[2]])
+            };
+            solids.push(openstar_nav::bake::Solid {
+                tris: tris.iter().map(flat).collect(),
+                prop: matches!(shape, Shape::Model(_)),
+                places: places.iter().map(|(_, m)| place(m)).collect(),
+            });
+        }
+        solids
+    }
+
     /// Append the props' triangles that may touch `[min, max]`: those a mover collides with, or with `view` those the
     /// camera is kept out of.
     fn prop_triangles(&self, min: Vec3, max: Vec3, view: bool, out: &mut Vec<Triangle>) {
@@ -1500,6 +1536,52 @@ mod tests {
         let (t, q) = sweep_sphere_triangle(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -4.0), &tri).unwrap();
         assert!((t - 0.25).abs() < 1e-4, "{t}");
         assert!((q - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_walkable_grid_is_made_for_this_mover() {
+        // `openstar-nav` depends on nothing, so its agent's numbers are written down there again.
+        use openstar_nav::grid;
+        let mover = Mover::new(crate::play::PLAYER_HALF_WIDTH, crate::play::PLAYER_HEIGHT);
+        assert_eq!(grid::AGENT_H, crate::play::PLAYER_HEIGHT);
+        assert!((grid::STEP - mover.step).abs() < 1e-6);
+        assert!((grid::MAX_SLOPE_DEG.to_radians().cos() - WALKABLE_COS).abs() < 1e-3);
+        assert!(openstar_nav::path::AGENT_R >= mover.radius.x);
+    }
+
+    #[test]
+    fn the_solids_of_a_grid_are_what_the_mover_meets() {
+        let prop = |id: u32, path: &str, flags: u32, at: [f32; 3]| Prop {
+            unique_id: id,
+            parent: 0,
+            model_type: area::ModelType::M3,
+            path: path.into(),
+            scale: 2.0,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: at,
+            flags,
+            sunlight: 1.0,
+            dressing: None,
+            details: Vec::new(),
+        };
+        let area = Area {
+            props: vec![prop(1, "a.m3", 0, [10.0, 0.0, 0.0]), prop(2, "a.m3", PASSABLE, [20.0, 0.0, 0.0]), prop(3, "b.m3", PASSABLE, [0.0; 3])],
+            cells: Vec::new(),
+        };
+        let mut world = CollisionWorld::default();
+        world.add_tile((64, 64), &area);
+        assert_eq!(world.missing_meshes(), HashSet::from(["a.m3"]), "what is passed through is not waited for");
+        let mesh = CollisionMesh {
+            trees: Vec::new(),
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]],
+            indices: vec![0, 1, 2, 1, 3, 2],
+            nodes: Vec::new(),
+        };
+        world.add_model("a.m3", Some(&Model { collision: vec![mesh], ..Default::default() }));
+        let solids = world.solids();
+        assert_eq!((solids.len(), solids[0].places.len(), solids[0].tris.len()), (1, 1, 2));
+        assert_eq!(solids[0].tris[1], [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(solids[0].places[0].apply([1.0, 0.0, 0.0]), [12.0, 0.0, 0.0]);
     }
 
     #[test]

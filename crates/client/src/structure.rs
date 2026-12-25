@@ -199,6 +199,12 @@ impl Solid {
         })
     }
 
+    /// Every triangle a mover collides with, in the sector's frame.
+    pub fn solid_triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        let corner = |t: usize, k: usize| Vec3::from_array(self.positions[self.indices[t * 3 + k] as usize]);
+        (0..self.kinds.len()).filter(|&t| self.kinds[t] & 1 != 0).map(move |t| [corner(t, 0), corner(t, 1), corner(t, 2)])
+    }
+
     /// Call `f` with the corners of every triangle in the tree's leaves the box reaches that a mover collides with, or
     /// with `view` the camera, in the sector's frame. One in several leaves comes as often.
     pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, view: bool, mut f: impl FnMut([Vec3; 3])) {

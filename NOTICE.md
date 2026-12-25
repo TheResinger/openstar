@@ -11,7 +11,7 @@ rebased onto that work and has extended it since:
 |---|---|---|
 | `crates/wire` (`openstar-wire`) | `crates/proto` | renamed; `generated/ext_*.rs` and the regenerated message lists come from `tools/gen_wire.py` |
 | `crates/tables` (`openstar-tables`) | `crates/tables` | |
-| `crates/nav` (`openstar-nav`) | `crates/nav` | |
+| `crates/nav` (`openstar-nav`) | `crates/nav` | the file readers and the layers built on them removed for `openstar-vfs`'s; cells of 0.5 m, slopes and ledges as the client's mover takes them |
 | `spec/` (protocol and rule specs, opcode indexes) | `spec/` | corrected and extended where Openstar's own reverse engineering found more |
 | `crates/rules` (`openstar-rules`) | written for Openstar from the SDK's `spec/rules` | |
 
