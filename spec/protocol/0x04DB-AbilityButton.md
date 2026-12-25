@@ -21,7 +21,7 @@ Action-bar and `GCBar` shortcut button press (`pressed = 1`) and release (`press
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
 | 0 | 16 | u16 | `slot` | ability-list index (`*(u16 *)(entry->vfunc_20() + 4)`), same number space as `0x009A`'s `slot` into `world + 0xa90` (`count` at `world + 0xa98`, filled by location-`4` item records in `0x025E` / `0x0111`) |
-| 1 | 32 | u32 | `target_unit_id` | target unit chosen by `FUN_14055bdc0` (`*(u32 *)(target + 8)`), or `0` when none |
+| 1 | 32 | u32 | `target_unit_id` | target unit chosen by `FUN_14055bdc0` (`*(u32 *)(target + 8)`), or `0` when none: by the spell's target type (`+0x7c`, table at `0x14055c0c4`) the caster's own unit for 0, 2, 6 and 7, the caster's target (`+0x108`) for 1, 3, 5 and 8, none for 4 and for cast method 3 (`+0x18`). The unmodified client named its own unit in all 149 of an Esper's session, with and without a target (recorded 2026-12-24) |
 | 2 | 1 | bool | `pressed` | `1` on button-down (`FUN_1403bd3d0`), `0` on button-up (`FUN_1403bd8b0`) |
 
 Total payload: 49 bits (7 bytes padded). Unlike `0x009A`, `0x04DB` carries **no `client_cast_id`**.

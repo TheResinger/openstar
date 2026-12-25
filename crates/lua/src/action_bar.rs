@@ -499,7 +499,7 @@ impl Units {
         }
         self.push_request(ClientRequest::AbilityButton(AbilityButton {
             ability_index: index,
-            target_unit_id: self.current_target(),
+            target_unit_id: self.cast_target(spell4_id),
             pressed: true,
         }));
         self.action_bar.borrow_mut().held.push(base_id);
@@ -507,13 +507,13 @@ impl Units {
 
     /// `FUN_1403bd8b0`: the ability with `base_id` released.
     fn release_ability(&self, base_id: u32, now: u64) {
-        let Some((index, _)) = self.ability_by_base(base_id) else { return };
+        let Some((index, spell4_id)) = self.ability_by_base(base_id) else { return };
         if !self.debounce(base_id, true, now) {
             return;
         }
         self.push_request(ClientRequest::AbilityButton(AbilityButton {
             ability_index: index,
-            target_unit_id: self.current_target(),
+            target_unit_id: self.cast_target(spell4_id),
             pressed: false,
         }));
         self.action_bar.borrow_mut().held.retain(|&id| id != base_id);
@@ -524,7 +524,7 @@ impl Units {
     /// (`FUN_1403988d0`); a queued one, and a 0x04DB press, when the server starts it ([`Units::own_cast_started`]).
     fn cast_ability(&self, index: u16, spell4_id: u32, settings: ActionBarSettings) {
         let Some(queued) = self.may_cast(spell4_id, settings) else { return };
-        if let Some(m) = self.request_cast(index, self.current_target()) {
+        if let Some(m) = self.request_cast(index, self.cast_target(spell4_id)) {
             self.push_request(ClientRequest::CastAbilitySlot(m));
             if !queued {
                 self.start_global_cooldown(self.spell(spell4_id).starts_global_cooldown_when_sent());
@@ -603,6 +603,26 @@ impl Units {
     }
 
     /// The controlled unit's target, 0 for none.
+    /// The unit a cast of `spell4_id` from the bar names (`FUN_14055bdc0`): by the spell's target type
+    /// (`0x14055bed3`) the target for 1, 3, 5 and 8, none for a ground reticle's 4, else the caster itself, whatever
+    /// it has targeted. The real client named the player's own unit with every button of an Esper's (149 of them,
+    /// recorded 2026-12-24); with another's a server refuses what is cast round the caster.
+    ///
+    /// **PROVISIONAL**, not done: for the first group with no target the client takes the enemy nearest ahead within
+    /// `GameFormula` 325's 5 m; and spells with bits 26 and 28 of the record's `+0x10c`, which is no table column
+    /// known, name the target only when they may be cast on it, else the caster.
+    fn cast_target(&self, spell4_id: u32) -> u32 {
+        /// `Spell4Base.castMethod` of the casts that name no unit.
+        const NAMES_NONE: u32 = 3;
+        let spell = self.spell(spell4_id);
+        match spell.target_type {
+            _ if spell.cast_method == NAMES_NONE => 0,
+            1 | 3 | 5 | 8 => self.current_target(),
+            0 | 2 | 6 | 7 => self.controlled_unit().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn current_target(&self) -> u32 {
         self.controlled_unit().and_then(|c| self.get(c).map(|u| u.target)).unwrap_or(0)
     }
