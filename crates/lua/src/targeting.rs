@@ -228,7 +228,9 @@ impl Units {
     /// with it (nil for none) when it differs from last frame's (`world + 0x64c8`).
     pub fn set_mouse_over(&self, unit: u32) {
         let unit = if self.get(unit).is_some() { unit } else { 0 };
-        if self.mouse_over.replace(unit) != unit {
+        self.mouse_over.set(unit);
+        // Against what was told, so that a unit that went with its world is told off too and its tooltip goes.
+        if self.mouse_over_told.replace(unit) != unit {
             let arg = self.unit_arg(unit);
             self.fire("MouseOverUnitChanged", vec![arg]);
         }

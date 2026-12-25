@@ -445,6 +445,8 @@ pub struct Units {
     pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The unit under the mouse, `world + 0x64c4` (0: none; `targeting`).
     pub(crate) mouse_over: std::cell::Cell<u32>,
+    /// The one `MouseOverUnitChanged` last told of (`world + 0x64c8`).
+    pub(crate) mouse_over_told: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The local player's spell threshold entries (`world + 0x1588`, `spell_threshold`).
@@ -1141,6 +1143,7 @@ impl Units {
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
             mouse_over: std::cell::Cell::new(0),
+            mouse_over_told: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
