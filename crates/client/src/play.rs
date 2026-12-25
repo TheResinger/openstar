@@ -84,7 +84,7 @@ mod dash;
 const WALK_SPEED: f32 = 3.0;
 pub const RUN_SPEED: f32 = 8.0;
 const RUN_BACK_SPEED: f32 = 4.0;
-/// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m). **PROVISIONAL**: the player's own value is not read.
+/// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m): the jump with no player unit.
 const JUMP_HEIGHT: f32 = 2.5;
 /// `player.moveSpeed`'s walk and its default, run.
 const MOVE_SPEED_WALK: u32 = 0;
@@ -144,6 +144,7 @@ pub const AIR_DRAG: f32 = 0.25;
 const GROUND_RATE: f32 = 10.0;
 /// `UnitProperty2` 100, `MoveSpeedMultiplier` (`spec/rules/locomotion.md` §4.1).
 const PROP_MOVE_SPEED: u32 = 100;
+const PROP_JUMP_HEIGHT: u32 = 129;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -535,6 +536,9 @@ pub struct WorldSession {
     /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
     /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
     speed_scale: f32,
+    /// The player's `JumpHeight` (`UnitProperty2` 129, unit `+0x9cc`; m), which the server raises for a time where a
+    /// jump is to carry higher.
+    jump_height: f32,
     move_speed_sent: MoveSpeedSent,
     /// Whether the server was last told the player sprints (world `+0x6820`).
     sprinting: bool,
@@ -884,6 +888,7 @@ impl WorldSession {
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
             speed_scale: 1.0,
+            jump_height: JUMP_HEIGHT,
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
@@ -1269,10 +1274,12 @@ impl WorldSession {
         self.last_tick = now;
         self.frame_dt = dt;
         let was = self.motion;
-        self.speed_scale = {
+        (self.speed_scale, self.jump_height) = {
             use openstar_lua::openstar_rules::CombatUnit;
-            let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.prop(PROP_MOVE_SPEED)));
-            player.unwrap_or(1.0).max(0.0)
+            let props = |u: &dyn CombatUnit| (u.prop(PROP_MOVE_SPEED), u.prop(PROP_JUMP_HEIGHT));
+            let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| props(&*u)));
+            let (speed, jump) = player.unwrap_or((1.0, JUMP_HEIGHT));
+            (speed.max(0.0), jump)
         };
         // 0x063B ClientOptionValue: `player.moveSpeed` after each 0x00F1 and whenever it changes in the world
         // (`FUN_1404dafb0`). The server's out-of-combat sprint hangs on it: told 2, the test server casts a spell
@@ -1919,7 +1926,7 @@ impl WorldSession {
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
-        let (launch, airtime) = jump_launch(JUMP_HEIGHT, GRAVITY);
+        let (launch, airtime) = jump_launch(self.jump_height, GRAVITY);
         let mut jumped = false;
         if std::mem::take(&mut self.jump) {
             let since = self.jumped_at.elapsed().as_secs_f32();
@@ -2186,7 +2193,7 @@ fn move_speed(backward: bool, walking: bool) -> f32 {
 /// the last jump (world `+0x70a0`, set when the jump is spent) before the next is half the air time (`* 500` ms). **PROVISIONAL**: the gravity multiplier
 /// (`prop[130]`) and the mount's are taken as 1, and the low-gravity clamp (`prop[110]`) is not applied.
 fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
-    let h = height / (gravity / 32.0).sqrt();
+    let h = height.max(1e-3) / (gravity / 32.0).sqrt();
     let airtime = (8.0 * h / gravity).sqrt();
     (4.0 * h / airtime, airtime)
 }
@@ -2510,6 +2517,10 @@ mod tests {
         assert!((t - (20.0f32 / 32.0).sqrt()).abs() < 1e-4);
         // The peak, v² / 2g, is the height at the default gravity.
         assert!((v * v / 64.0 - 2.5).abs() < 1e-4);
+        // The tutorial's Primal Power (spell 86889) sets `JumpHeight` to 10 m.
+        let (v, _) = jump_launch(10.0, 32.0);
+        assert!((v * v / 64.0 - 10.0).abs() < 1e-3);
+        assert!(jump_launch(0.0, 32.0).0.is_finite());
         // Half the gravity: the height is scaled by sqrt(2).
         let (v, _) = jump_launch(2.5, 16.0);
         assert!((v * v / 32.0 - 2.5 * 2f32.sqrt()).abs() < 1e-3);

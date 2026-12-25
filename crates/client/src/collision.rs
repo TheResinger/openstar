@@ -15,7 +15,7 @@
 //!   fitted in the unit's box: vertical radius half its height, horizontal
 //!   radius the mean of its half widths (`FUN_1407b6330`). It turns the
 //!   triangles around it into contact planes in the ellipsoid's unit space
-//!   (`FUN_1407b74e0`), refuses motion into them (`FUN_1407b80b0`), moves to
+//!   (`FUN_1407b74e0`; one it is behind is left out, `FUN_1407b6f20`), refuses motion into them (`FUN_1407b80b0`), moves to
 //!   the first hit (`FUN_1407b93e0`) and slides, at most 64 times a move
 //!   (`FUN_1407ba850`). Steps: rise by a third of the height (⅔ of the
 //!   vertical radius), move, come back down (`FUN_1407ba0d0`).
@@ -567,7 +567,9 @@ fn terrain_triangles(areas: &HashMap<TileId, Arc<Area>>, min: Vec3, max: Vec3, o
             }
             let Some(tris) = cell.quad_triangles(lx, lz) else { continue };
             for tri in tris {
-                let tri = tri.map(|v| origin + Vec3::from_array(v));
+                // Facing up: the fan goes round the other way.
+                let [a, b, c] = tri.map(|v| origin + Vec3::from_array(v));
+                let tri = [a, c, b];
                 if overlaps(&tri, min, max) {
                     out.push(tri);
                 }
@@ -877,7 +879,7 @@ pub fn sweep_sphere(world: &impl TriangleSource, radius: f32, from: Vec3, to: Ve
         let (a, b) = (from + step * i as f32, from + step * (i + 1) as f32);
         tris.clear();
         world.triangles_in_box(a.min(b) - Vec3::splat(radius), a.max(b) + Vec3::splat(radius), &mut tris);
-        let space = Space::new(Vec3::splat(radius), &tris);
+        let space = Space { both_sides: true, ..Space::new(Vec3::splat(radius), &tris) };
         space.sweep(space.to(a), space.to_dir(step)).map(|(t, _)| (i as f32 + t) / pieces)
     })
 }
@@ -888,12 +890,21 @@ struct Space {
     scale: Vec3,
     radius: Vec3,
     tris: Vec<Triangle>,
+    /// Whether a triangle is met from both sides, as the camera's sweep has it here, or only from the side it faces.
+    both_sides: bool,
 }
 
 impl Space {
     fn new(radius: Vec3, tris: &[Triangle]) -> Space {
         let scale = radius.recip();
-        Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect() }
+        Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect(), both_sides: false }
+    }
+
+    /// Whether `tri` meets a sphere at `p`. The mover leaves a triangle out while the shape's centre is behind its
+    /// plane, for its contacts and its sweep alike (`FUN_1407b6f20`: `(centre - a) . ((b - a) x (c - a)) < 0`). The
+    /// maps rely on it: their `Collision_Plane` props let through what comes from behind.
+    fn meets(&self, p: Vec3, [a, b, c]: &Triangle) -> bool {
+        self.both_sides || (*b - *a).cross(*c - *a).dot(p - *a) >= 0.0
     }
     fn to(&self, p: Vec3) -> Vec3 {
         p * self.scale
@@ -916,7 +927,7 @@ impl Space {
             for tri in &self.tris {
                 let q = closest_on_triangle(p, tri);
                 let d = (p - q).length();
-                if d < 1.0 - SKIN && d > 1e-6 {
+                if d < 1.0 - SKIN && d > 1e-6 && self.meets(p, tri) {
                     p += (p - q) / d * (1.0 - d);
                     moved = true;
                 }
@@ -936,7 +947,7 @@ impl Space {
     fn support(&self, p: Vec3, v: Vec3) -> Option<Vec3> {
         let dir = v.normalize_or_zero();
         let mut best: Option<Vec3> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d >= 1.0 + 3.0 * SKIN || d < 1e-6 || dir.dot((p - q) / d) > -1e-3 {
@@ -965,7 +976,7 @@ impl Space {
         }
         let dir = v / len;
         let mut blocking: Option<Vec3> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
@@ -1014,7 +1025,7 @@ impl Space {
         // (`slide_plane`), but what is told of the hit is the face, so that the caller can tell steep ground from
         // a wall when the move begins already against it.
         let mut faces: Vec<Vec3> = Vec::new();
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
@@ -1059,7 +1070,7 @@ impl Space {
     /// of `v` and the point touched.
     fn sweep(&self, p: Vec3, v: Vec3) -> Option<(f32, Vec3)> {
         let mut best: Option<(f32, Vec3)> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             if let Some(hit) = sweep_sphere_triangle(p, v, tri) {
                 if best.is_none_or(|b| hit.0 < b.0) {
                     best = Some(hit);
@@ -1313,10 +1324,10 @@ mod tests {
 
     fn floor(y: f32, r: f32) -> Vec<Triangle> {
         let (a, b, c, d) = (Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
-        vec![[a, b, c], [a, c, d]]
+        vec![[a, c, b], [a, d, c]]
     }
 
-    /// A wall across x = `x`, from the floor up to `top`.
+    /// A wall across x = `x`, from the floor up to `top`, facing -x.
     fn wall(x: f32, top: f32) -> Vec<Triangle> {
         let (a, b, c, d) = (Vec3::new(x, -1.0, -50.0), Vec3::new(x, -1.0, 50.0), Vec3::new(x, top, 50.0), Vec3::new(x, top, -50.0));
         vec![[a, b, c], [a, c, d]]
@@ -1392,14 +1403,33 @@ mod tests {
     }
 
     #[test]
+    fn a_wall_lets_through_what_comes_from_behind_it() {
+        let mut tris = floor(0.0, 50.0);
+        tris.extend(wall(2.0, 10.0));
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::new(4.0, 0.0, 0.0));
+        for _ in 0..60 {
+            mover.advance(&mut body, Vec3::new(-0.1, 0.0, 0.0), 1.0 / 60.0, &world);
+        }
+        // (The push out of what it is in moves it on a little as it comes through.)
+        assert!(body.position.x < -1.9 && body.grounded, "{:?}", body.position);
+        // And back it is a wall.
+        for _ in 0..60 {
+            mover.advance(&mut body, Vec3::new(0.1, 0.0, 0.0), 1.0 / 60.0, &world);
+        }
+        assert!((body.position.x - 1.6).abs() < 0.02, "{:?}", body.position);
+    }
+
+    #[test]
     fn steps_onto_a_low_ledge_but_not_a_high_one() {
         let mover = Mover::new(0.4, 1.8); // step 0.6
         let ledge = |h: f32| {
             let mut tris: Vec<Triangle> = floor(0.0, 50.0).into_iter().filter(|_| true).collect();
             // A block from x = 1 on, `h` high.
             let top = [Vec3::new(1.0, h, -50.0), Vec3::new(50.0, h, -50.0), Vec3::new(50.0, h, 50.0), Vec3::new(1.0, h, 50.0)];
-            tris.push([top[0], top[1], top[2]]);
-            tris.push([top[0], top[2], top[3]]);
+            tris.push([top[0], top[2], top[1]]);
+            tris.push([top[0], top[3], top[2]]);
             tris.extend(wall(1.0, h));
             Tris(tris)
         };
@@ -1448,7 +1478,7 @@ mod tests {
         let (a, b) = (Vec3::new(1.0, 0.0, -50.0), Vec3::new(1.0 + run, rise, -50.0));
         let (c, d) = (Vec3::new(1.0 + run, rise, 50.0), Vec3::new(1.0, 0.0, 50.0));
         let (e, f) = (Vec3::new(60.0, rise, -50.0), Vec3::new(60.0, rise, 50.0));
-        tris.extend([[a, b, c], [a, c, d], [b, e, f], [b, f, c]]);
+        tris.extend([[a, c, b], [a, d, c], [b, f, e], [b, c, f]]);
         Tris(tris)
     }
 
@@ -1486,7 +1516,7 @@ mod tests {
         for w in xs.windows(2) {
             let (a, b) = (Vec3::new(w[0].0, w[0].1, -50.0), Vec3::new(w[1].0, w[1].1, -50.0));
             let (c, d) = (Vec3::new(w[1].0, w[1].1, 50.0), Vec3::new(w[0].0, w[0].1, 50.0));
-            tris.extend([[a, b, c], [a, c, d]]);
+            tris.extend([[a, c, b], [a, d, c]]);
         }
         let world = Tris(tris);
         let mover = Mover::new(0.4, 1.8);
@@ -1501,7 +1531,7 @@ mod tests {
         let k = degrees.to_radians().tan();
         let (a, b) = (Vec3::new(-200.0, 200.0 * k, -50.0), Vec3::new(200.0, -200.0 * k, -50.0));
         let (c, d) = (Vec3::new(200.0, -200.0 * k, 50.0), Vec3::new(-200.0, 200.0 * k, 50.0));
-        Tris(vec![[a, b, c], [a, c, d]])
+        Tris(vec![[a, c, b], [a, d, c]])
     }
 
     /// Drop `body` onto `world` and slide until it stops sliding or `frames` have passed; the speeds along the way.
@@ -1544,7 +1574,7 @@ mod tests {
             let (a, b) = (Vec3::new(-20.0, 20.0 * steep, -50.0), Vec3::new(0.0, 0.0, -50.0));
             let (c, d) = (Vec3::new(0.0, 0.0, 50.0), Vec3::new(-20.0, 20.0 * steep, 50.0));
             let (e, f) = (Vec3::new(200.0, -200.0 * k, -50.0), Vec3::new(200.0, -200.0 * k, 50.0));
-            Tris(vec![[a, b, c], [a, c, d], [b, e, f], [b, f, c]])
+            Tris(vec![[a, c, b], [a, d, c], [b, f, e], [b, c, f]])
         };
         let mover = Mover::new(0.4, 1.8);
         // 47 degrees holds a walker set down on it (under 50)...
@@ -1567,7 +1597,7 @@ mod tests {
         let k = 40f32.to_radians().tan();
         let (a, b) = (Vec3::new(-50.0, -50.0 * k, -50.0), Vec3::new(50.0, 50.0 * k, -50.0));
         let (c, d) = (Vec3::new(50.0, 50.0 * k, 50.0), Vec3::new(-50.0, -50.0 * k, 50.0));
-        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let world = Tris(vec![[a, c, b], [a, d, c]]);
         let mover = Mover::new(0.4, 1.8);
         for fps in [30.0f32, 144.0] {
             let mut body = Body { position: Vec3::new(0.0, 0.3, 0.0), ..Default::default() };
@@ -1589,7 +1619,7 @@ mod tests {
         // 20° down along +x.
         let k = 20f32.to_radians().tan();
         let (a, b, c, d) = (Vec3::new(-50.0, 50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, 50.0), Vec3::new(-50.0, 50.0 * k, 50.0));
-        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let world = Tris(vec![[a, c, b], [a, d, c]]);
         let mover = Mover::new(0.4, 1.8);
         let mut body = standing(Vec3::ZERO);
         mover.advance(&mut body, Vec3::ZERO, 1.0 / 30.0, &world);

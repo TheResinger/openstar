@@ -685,6 +685,13 @@ meshes and units that collide.
   space (`FUN_1407b74e0`); a move into a contact plane is refused
   (`FUN_1407b80b0`), otherwise the fraction of the move before the first
   hit is found (`FUN_1407b93e0`, +0x480) and the rest slides.
+- A triangle counts only from the side it faces: while the shape's centre is
+  behind its plane, `FUN_1407b6f20` leaves it out of the contacts and of the
+  sweep (`(centre - a) . ((b - a) x (c - a)) < 0`), and the sweep also skips one
+  the move goes along or away from. The maps rely on it: the invisible
+  `Collision_Plane` props are walls one way only. The one across the tutorial's
+  finish line let the real client's hoverboard through at x 46.6, where it
+  reaches from 43.9 on (recorded 2026-12-24).
 - Steps (`FUN_1407ba0d0`): rise by **⅔ of the vertical radius** (a third of
   the height), move across, drop back down, and keep it if the progress
   ratio passes a caller's threshold; +0x110 / +0x114 bound the result
