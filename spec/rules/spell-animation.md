@@ -733,6 +733,9 @@ the constants `cb3`, which `FUN_140328ba4` fills from the record and its evaluat
 - `+0x0C` is what it covers: 3 the submeshes whose `+0x1C` names a skin of its group (that one of `+0x0C` 3 too), any other
   value every submesh. Those of 0 go on the list of the model at the root of what the model hangs on (`+0x4c8`), those of 1 on
   its parent's, so the skin of an effect held on a unit covers the unit's own model;
+- a model drawn takes the skins of its own list and of the models above it, up to one whose `+0x28` has bit 0
+  (`0x140311306`), which is set when it is made. `FUN_14071c0b0` makes a visual effect's model with that bit, so the glow it
+  gives the unit is not on its own submeshes, nor is that of another effect on the same unit;
 - of several dissolves the first counts, and every glow is drawn.
 
 `[data]` The level-up's text (`FS_LevelUp_Text.m3`) has a glow at 0 on its second word but for a third of a second.
@@ -754,7 +757,8 @@ edge. The hand turns white from the wrist down as it lifts and is gone about 780
 of the client.
 
 **PROVISIONAL:**
-- a skin that covers the model an effect hangs on (`+0x0C` 0 or 1) covers only the effect's own submeshes here;
+- a skin that covers the model an effect hangs on (`+0x0C` 0 or 1) is not drawn here while the effect hangs on a unit: the
+  unit's own submeshes do not get it yet (Stealth's `Stalker_Stealth_Activate_01_GRY.m3` and its shimmer on the body);
 - what a track with no keys leaves, set in `FUN_140300fd0`: value and row 0, the mask's red channel at scale 1 and
   offset 0, a neutral colour at full strength;
 - the ramp is held at its ends (sampler `s13` was not traced).
