@@ -73,7 +73,7 @@ impl TooltipDoc {
     fn plain(text: &str, font: &str, color: &str) -> Self {
         let set = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         let run = Run { text: text.to_owned(), font: set(font), color: set(color), link: None };
-        Self { paragraphs: vec![Paragraph { align: Align::Left, runs: vec![run] }], width: DEFAULT_WIDTH }
+        Self { paragraphs: vec![Paragraph { runs: vec![run], ..Paragraph::default() }], width: DEFAULT_WIDTH }
     }
 }
 

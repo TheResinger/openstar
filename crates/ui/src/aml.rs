@@ -14,6 +14,8 @@
 //! `DrawTierInfo` passes) draws nothing: the client walks a DOM an XML parser built (`FUN_14013f3c0`), and the real
 //! client shows nothing there. **PROVISIONAL**: that the whole text is dropped, not only the open element; the
 //! parser itself is not read. Closing tags in the wrong order are still taken.
+//! Text that is nothing but blanks between two tags is no text (the parser's `FUN_1401a5420` passes over blanks before it looks
+//! what comes): `<T>0% </T> <T>Jump</T>` has the one space inside the first element.
 //! **PROVISIONAL**: inline images (`<T Image="..."/>`) are dropped.
 
 /// The colour of an element with a `Link` (the string at `0x140c2c940`).
@@ -41,6 +43,9 @@ pub struct Run {
 pub struct Paragraph {
     pub align: Align,
     pub runs: Vec<Run>,
+    /// The `</P>` that ends the line, and the font in force there: the line is at least as high as that font's
+    /// (`FUN_140140390`). `None` for a line a `<BR/>` or the text's end ends, `Some(None)` in the document's font.
+    pub end: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,19 +63,17 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
     let mut i = 0;
     let bytes = src.as_bytes();
     let mut text = String::new();
-    // The lines a `</P>` began.
-    let mut ended: Vec<usize> = Vec::new();
 
     let flush = |text: &mut String, out: &mut Vec<Paragraph>, style: &Style| {
-        if !text.is_empty() {
+        if !text.chars().all(|c| matches!(c, ' ' | '\t'..='\r')) {
             out.last_mut().unwrap().runs.push(Run {
                 text: decode_entities(text),
                 font: style.font.clone(),
                 color: style.color.clone(),
                 link: style.link.clone(),
             });
-            text.clear();
         }
+        text.clear();
     };
 
     while i < bytes.len() {
@@ -89,13 +92,11 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                 let name = body.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
                 if closing {
                     if let Some(pos) = stack.iter().rposition(|(n, _)| *n == name) {
+                        let font = stack[pos].1.font.clone();
                         stack.truncate(pos.max(1));
                         if name == "P" {
-                            ended.push(out.len());
-                            out.push(Paragraph {
-                                align: stack.last().unwrap().1.align,
-                                runs: Vec::new(),
-                            });
+                            out.last_mut().unwrap().end = Some(font);
+                            out.push(Paragraph { align: stack.last().unwrap().1.align, ..Paragraph::default() });
                         }
                     }
                     continue;
@@ -103,10 +104,7 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
                 match name.as_str() {
                     "BR" => {
                         let align = out.last().unwrap().align;
-                        out.push(Paragraph {
-                            align,
-                            runs: Vec::new(),
-                        });
+                        out.push(Paragraph { align, ..Paragraph::default() });
                     }
                     _ => {
                         let mut s = style.clone();
@@ -155,12 +153,9 @@ pub fn parse(src: &str) -> Vec<Paragraph> {
     flush(&mut text, &mut out, &style);
     // Drop the empty line begun by the last `</P>`; the ones that further `</P>`s ended are blank lines
     // (`FUN_140140390`). **PROVISIONAL**: a trailing `<BR/>` counts for nothing.
-    let mut blank = 0;
-    while out.len() > 1 && out.last().is_some_and(|p| p.runs.is_empty()) {
-        blank += usize::from(ended.contains(&(out.len() - 1)));
+    while out.len() > 1 && out.last().is_some_and(|p| p.runs.is_empty() && p.end.is_none()) {
         out.pop();
     }
-    out.extend(std::iter::repeat_n(Paragraph::default(), blank.saturating_sub(1)));
     out
 }
 
@@ -246,6 +241,22 @@ mod tests {
         // The inner one goes on in the line, and the outer one's end leaves a blank line.
         assert_eq!(lines("<P>Faction:<P>Dominion</P></P>"), ["Faction:Dominion", ""]);
         assert_eq!(lines("a<P>b</P>c"), ["ab", "c"]);
+    }
+
+    #[test]
+    fn blanks_between_tags_are_no_text() {
+        let runs = |src: &str| -> Vec<Vec<String>> {
+            parse(src).iter().map(|p| p.runs.iter().map(|r| r.text.clone()).collect()).collect()
+        };
+        // The quest tracker's percent of an objective (`QuestTracker_BuildText`, "$1n $2n").
+        assert_eq!(runs("<T Font=\"S\">0% </T> <T Font=\"S\">Jump</T>"), [["0% ", "Jump"]]);
+        assert_eq!(runs(" <P>a</P>\n\t<P>b</P>\n"), [["a"], ["b"]]);
+        assert_eq!(runs("<T>a</T> b <T> </T>"), [["a", " b "]]);
+        // A line of blanks is an empty one, in its own font.
+        let p = parse("<P>a</P><P Font=\"Big\"> </P>");
+        assert_eq!((p.len(), p[1].runs.len(), &p[1].end), (2, 0, &Some(Some("Big".to_owned()))));
+        // The blanks an entity or a no-break space writes are text.
+        assert_eq!(runs("<T>&nbsp;</T><T>&#32;</T>"), [["\u{a0}", " "]]);
     }
 
     #[test]

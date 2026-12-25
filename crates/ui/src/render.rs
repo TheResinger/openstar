@@ -1126,10 +1126,13 @@ pub fn layout_aml(
                 .map(|(r, s)| (r.text.as_str(), s))
                 .collect();
             let mut layout = res.fonts.layout_spaced(&runs, Some((width - AML_LINE_SPACING).max(1.0)), AML_LINE_SPACING);
-            if runs.is_empty() {
-                // An empty paragraph (`<BR/>`) still takes a line.
-                let def = res.fonts.table.resolve(default_font);
-                layout.height = res.fonts.line_metrics(&def).2 + AML_LINE_SPACING;
+            // An empty line (`<BR/>`) is as high as one of the document's font, and what a `</P>` ends is at least as high as
+            // one of the font there.
+            let end = p.end.as_ref().map(|f| f.as_deref().unwrap_or(default_font));
+            if let Some(font) = end.or(runs.is_empty().then_some(default_font)) {
+                let def = res.fonts.table.resolve(font);
+                let least = res.fonts.line_metrics(&def).2 + AML_LINE_SPACING;
+                layout.height += (least - layout.last_line_height).max(0.0);
             }
             (layout, p.align)
         })
@@ -1161,6 +1164,27 @@ mod tests {
         table.load_xml(r#"<Fonts><Font Name="C" Face="Courier" Size="12"/></Fonts>"#).unwrap();
         res.fonts = crate::font::Fonts::new(table, fon);
         res
+    }
+
+    #[test]
+    fn a_line_is_at_least_as_high_as_the_font_at_its_paragraph_s_end() {
+        let mut res = with_font();
+        let extra = r#"<Fonts><Font Name="C" Face="Courier" Size="12"/><Font Name="Big" Face="None" Size="30"/></Fonts>"#;
+        res.fonts.table.load_xml(extra).unwrap();
+        let big = res.fonts.table.resolve("Big");
+        let big = res.fonts.line_metrics(&big).2 + AML_LINE_SPACING;
+        let mut heights = |src: &str| -> Vec<f32> {
+            let doc = crate::aml::parse(src);
+            layout_aml(&mut res, &doc, "C", Color::WHITE, 500.0).iter().map(|(l, _)| l.height).collect()
+        };
+        let small = heights("<T>A</T>")[0];
+        assert!(big > small);
+        assert_eq!(heights("<P>A</P><P Font=\"Big\"> </P>"), [small, big]);
+        assert_eq!(heights("<P Font=\"Big\"><T Font=\"C\">A</T></P>"), [big]);
+        assert_eq!(heights("<P>A<BR/>A</P>"), [small, small]);
+        // Blanks between two elements bring no font of their own into the line.
+        let doc = crate::aml::parse("<T Font=\"C\">A</T> <T Font=\"C\">A</T>");
+        assert_eq!(layout_aml(&mut res, &doc, "Big", Color::WHITE, 500.0)[0].0.height, small);
     }
 
     #[test]
