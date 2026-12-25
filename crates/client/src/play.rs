@@ -1179,6 +1179,18 @@ impl WorldSession {
         }
     }
 
+    /// `OPENSTAR_DRIVE` (`drive.rs`): turn toward `to`, with the camera at a pitch if one is given, and run or stop.
+    pub fn drive(&mut self, to: Option<(Vec3, Option<f32>)>, run: bool) {
+        self.autorun = run;
+        if let Some((to, pitch)) = to.filter(|(to, _)| to.x != 0.0 || to.z != 0.0) {
+            self.yaw = (-to.x).atan2(-to.z);
+            match pitch {
+                Some(pitch) => self.camera.look_along(self.yaw, pitch),
+                None => self.camera.face(self.yaw),
+            }
+        }
+    }
+
     /// `OPENSTAR_WORLD_HOLD`'s scan codes, once: the caller presses them through the bindings as real keys.
     pub fn take_held_keys(&mut self) -> Vec<u32> {
         let due = self.hold_delay.is_none_or(|d| self.casts.demo_began().is_some_and(|at| at.elapsed() >= d));

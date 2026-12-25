@@ -1443,10 +1443,16 @@ impl Session {
 
     /// `units near`: the nearest units with health.
     fn print_near(&self, n: usize) {
-        for (id, d) in self.nearest().into_iter().take(n) {
+        let mut near: Vec<(u32, f32)> =
+            self.positions.iter().filter(|&(&id, _)| Some(id) != self.unit).map(|(&id, &p)| (id, dist(p, self.position))).collect();
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for (id, d) in near.into_iter().take(n) {
             let Some(u) = self.units.get(id) else { continue };
             println!(
-                "  {id:#x}: {d:.1} m, kind {} level {} health {}/{}{}",
+                "  {id:#x}: {} (creature {}) at {}, {d:.1} m, kind {} level {} health {}/{}{}",
+                u.name,
+                u.creature_id,
+                self.positions.get(&id).map_or("?".into(), |&p| fmt_pos(p)),
                 u.kind,
                 u.level,
                 u.health,

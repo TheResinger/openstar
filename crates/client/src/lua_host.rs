@@ -497,6 +497,15 @@ impl LuaHost {
         self.runtime = Some(runtime);
     }
 
+    /// What a Lua chunk gives in the screen's state, printed, for `OPENSTAR_DRIVE`.
+    pub fn debug_eval(&self, code: &str) -> String {
+        let Some(runtime) = &self.runtime else { return "no screen".into() };
+        match runtime.eval("drive", code) {
+            Ok(values) => values.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(", "),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
     /// `PreGameLib`, which every PreGame screen has.
     fn register_pregame(&self, runtime: &mut LuaRuntime) -> mlua::Result<()> {
         runtime.register(PreGameLib {

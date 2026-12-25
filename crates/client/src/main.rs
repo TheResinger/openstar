@@ -19,6 +19,7 @@ mod collision;
 mod config;
 mod costume;
 mod customize_dump;
+mod drive;
 mod dye;
 mod entities;
 mod env_map;
@@ -253,6 +254,8 @@ struct App {
     movies: movies::Movies,
     /// The movie on the whole screen, over everything else and with all the input.
     cinematic: Option<(cinematic::Cinematic, AfterMovie)>,
+    /// `OPENSTAR_DRIVE`.
+    drive: Option<drive::Drive>,
     /// The world is asked for after a story intro: the character screen, which it hid for good, is not drawn again
     /// (`FUN_140021fb0` sets its state to 4, `+0x28`).
     after_intro: bool,
@@ -356,6 +359,7 @@ impl App {
             previews,
             movies: movies::Movies::default(),
             cinematic: None,
+            drive: drive::Drive::from_env(),
             after_intro: false,
             movie_loudness,
             sound,
@@ -821,6 +825,9 @@ impl App {
                     CinematicRequest::WhiteOut(on) => session.white_out(on),
                 }
             }
+            if let Some(drive) = &mut self.drive {
+                drive.tick(session, &self.lua);
+            }
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
                 // The streamed tile's zone, so crossing into a tile reads nothing on this thread.
@@ -1221,7 +1228,7 @@ impl App {
     }
 
     /// Send one of the character screen's requests.
-    fn send<M: openstar_protocol::wire::Message>(&self, m: &M) {
+    fn send<M: openstar_protocol::wire::Message + std::fmt::Debug>(&self, m: &M) {
         match &self.net {
             Some(net) => net.send(m),
             None => log::warn!("not connected: {} not sent", M::NAME),
