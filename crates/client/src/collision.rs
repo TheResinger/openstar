@@ -723,6 +723,7 @@ impl Mover {
             match hit {
                 Some(n) => {
                     at = landed;
+                    let n = space.footing(at, n, false);
                     body.grounded = holds(n.y, false);
                     body.ground = if body.grounded { n } else { Vec3::ZERO };
                     // Walked onto ground too steep to hold it: it slides from here.
@@ -739,6 +740,7 @@ impl Mover {
             at = landed;
             body.fall_speed = fall;
             let contact = hit.map(|n| space.support(landed, space.to_dir(Vec3::NEG_Y)).unwrap_or(n));
+            let contact = contact.map(|n| if n.y > 0.0 { space.footing(landed, n, body.sliding) } else { n });
             if contact.is_none() {
                 // In the air nothing is sliding (`+0xb4` is cleared off the ground).
                 (body.sliding, body.slope) = (false, Vec3::ZERO);
@@ -827,6 +829,7 @@ impl Mover {
         match hit {
             Some(m) if m.y > 0.0 => {
                 at = landed;
+                let m = space.footing(at, m, true);
                 *velocity -= m * velocity.dot(m);
                 if holds(m.y, true) {
                     (body.grounded, body.sliding, body.slope) = (true, false, Vec3::ZERO);
@@ -968,6 +971,31 @@ impl Space {
         best
     }
 
+    /// The normal of the ground that all the faces a sphere at `p` touches make together, for one that none of them
+    /// holds by itself: gravity less what is left of it along them, turned round. For one face that is its normal; for
+    /// two that lean together it is as steep as the crease between them. The controller measures its pull and its push
+    /// so (`FUN_1407ba940` with `FUN_1407b89b0`, which takes a vector along every contact), and so it stands in a
+    /// notch whose sides are both too steep to stand on. `None` for less than two faces.
+    fn cradle(&self, p: Vec3) -> Option<Vec3> {
+        let touched = |tri: &&Triangle| self.meets(p, tri);
+        let contacts: Vec<Vec3> = self.tris.iter().filter(touched).filter_map(|tri| {
+            let q = closest_on_triangle(p, tri);
+            let d = (p - q).length();
+            (d < 1.0 + 3.0 * SKIN && d > 1e-6).then(|| self.normal_from((p - q) / d))
+        }).collect();
+        let several = contacts.iter().skip(1).any(|n| n.dot(contacts[0]) < 0.999);
+        several.then(|| (clip(Vec3::NEG_Y, &contacts) + Vec3::Y).normalize_or_zero())
+    }
+
+    /// The normal of what holds a sphere at `p` that rests on a face with the normal `n`: that, or what it makes with
+    /// the other faces it touches when they hold it and that does not.
+    fn footing(&self, p: Vec3, n: Vec3, sliding: bool) -> Vec3 {
+        if holds(n.y, sliding) {
+            return n;
+        }
+        self.cradle(p).filter(|c| holds(c.y, sliding)).unwrap_or(n)
+    }
+
     /// Move from `p` by `v` in a straight line up to the first hit (none at
     /// all when `v` goes into a contact it starts against, as
     /// `FUN_1407b80b0` refuses). Returns where it stops and, if something
@@ -1087,7 +1115,9 @@ impl Space {
 /// Remove from `v` what moves into the contact planes (each `n` points away
 /// from what was touched). Two planes leave their crease; three or more stop it.
 fn clip(v: Vec3, planes: &[Vec3]) -> Vec3 {
-    let violates = |v: Vec3| planes.iter().any(|n| v.dot(*n) < -1e-6);
+    // Along two walls that face each other the least error in a normal counts as into one, and would stop it.
+    let slack = 1e-6f32.max(v.length() * 1e-4);
+    let violates = |v: Vec3| planes.iter().any(|n| v.dot(*n) < -slack);
     if !violates(v) {
         return v;
     }
@@ -1571,6 +1601,46 @@ mod tests {
         assert!(speeds[59] > 9.5 && speeds[59] < 11.8, "{} m/s after a second", speeds[59]);
         // It follows the face down.
         assert!((body.position.y + body.position.x * 60f32.to_radians().tan()).abs() < 0.5, "{body:?}");
+    }
+
+    /// A notch along z between two faces of `degrees` that meet in a crease falling at `crease` degrees toward +z.
+    fn notch(degrees: f32, crease: f32) -> Tris {
+        let (k, c) = (degrees.to_radians().tan(), crease.to_radians().tan());
+        let at = |x: f32, z: f32| Vec3::new(x, x.abs() * k - z * c, z);
+        let side = |x: f32| {
+            let (a, b, c, d) = (at(0.0, -50.0), at(0.0, 50.0), at(x, 50.0), at(x, -50.0));
+            if x > 0.0 { [[a, b, c], [a, c, d]] } else { [[a, c, b], [a, d, c]] }
+        };
+        Tris([side(20.0), side(-20.0)].concat())
+    }
+
+    #[test]
+    fn a_notch_between_steep_faces_holds() {
+        // Neither side holds it, but there is nowhere to slide to: it stands, and walks along the crease.
+        let mover = Mover::new(0.4, 1.8);
+        let drop = |world: &Tris| {
+            let mut body = Body { position: Vec3::new(0.3, 3.0, 0.0), ..Default::default() };
+            let mut v = Vec3::ZERO;
+            for _ in 0..180 {
+                if body.sliding {
+                    mover.slide(&mut body, &mut v, Vec3::ZERO, 1.0 / 60.0, world);
+                } else {
+                    v = Vec3::ZERO;
+                    mover.advance(&mut body, Vec3::ZERO, 1.0 / 60.0, world);
+                }
+            }
+            body
+        };
+        let level = notch(60.0, 0.0);
+        let mut body = drop(&level);
+        assert!(body.grounded && !body.sliding, "{body:?}");
+        let from = body.position;
+        for _ in 0..60 {
+            mover.advance(&mut body, Vec3::Z * 0.1, 1.0 / 60.0, &level);
+        }
+        assert!(body.grounded && body.position.z - from.z > 4.0, "{body:?}");
+        // Down a crease steeper than either rule allows it goes on sliding.
+        assert!(!drop(&notch(60.0, 58.0)).grounded);
     }
 
     #[test]

@@ -2036,11 +2036,14 @@ impl WorldSession {
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
         let (launch, airtime) = jump_launch(drive.jump_height, drive.gravity);
         let mut jumped = false;
+        // What it jumps from need not hold it: a slide or a fall off a ledge refuses it (state 0x20) only once that has gone
+        // on for half a second.
+        let footing = !self.jumping && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER);
         if std::mem::take(&mut self.jump) && drive.jumps {
             let since = self.jumped_at.elapsed().as_secs_f32();
-            if self.body.grounded {
+            if footing {
                 if since >= airtime * 0.5 {
-                    self.body.grounded = false;
+                    (self.body.grounded, self.body.sliding, self.body.slope) = (false, false, Vec3::ZERO);
                     self.body.fall_speed = launch;
                     self.jumping = true;
                     self.double_jumped = false;
@@ -2141,7 +2144,9 @@ impl WorldSession {
                 }
             }
         }
-        if self.body.grounded && !was_grounded {
+        // Ground under it ends a jump, also ground it slides on (controller `+0xc0`), once it does not rise any more.
+        let landed = self.body.grounded && !was_grounded || self.slide.is_some_and(|v| v.y <= 0.0);
+        if landed {
             self.jumping = false;
             self.double_jumped = false;
         }
