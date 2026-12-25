@@ -411,6 +411,11 @@ impl CastAnimations {
             }
             AnyMessage::SpellFinishWithReason(f) => self.finish(f.casting_id, f.reason.into()),
             AnyMessage::SpellFailed(f) => self.finish(f.casting_id, SPELL_REMOVED),
+            // `FUN_1405a5aa0` erases a cast that loses its last target (`FUN_140561ad0`), and its destructor ends its
+            // effects and missiles (`FUN_14053c8e0`): 0x07FE may come many seconds later.
+            AnyMessage::SpellTargetsRemoved(r) if units.cast(r.casting_id).is_none() => {
+                self.finish(r.casting_id, SPELL_REMOVED);
+            }
             // `FUN_14045ec90` ends the casts of a unit that dies.
             AnyMessage::UnitHealth(h) => self.unit_changed(h.unit_id, units),
             AnyMessage::UnitDeathState(d) => self.unit_changed(d.unit_id, units),
@@ -1049,6 +1054,32 @@ mod tests {
         fn fallbacks(&self) -> &HashMap<u16, u16> {
             &self.fallbacks
         }
+    }
+
+    /// An aura on two units, which the server takes off one after the other, long before its 0x07FE.
+    #[test]
+    fn a_cast_that_loses_its_last_target_ends_its_effects() {
+        use openstar_lua::{openstar_rules::Formulas, UnitState};
+        use openstar_protocol::wire::{SpellGo, SpellStart, SpellTargetInfo, SpellTargetsRemoved};
+        let units = Units::new(Formulas::default());
+        units.insert(1, UnitState::default());
+        units.insert(2, UnitState::default());
+        let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::new() };
+        let mut casts = CastAnimations::without_tables();
+        casts.tables = Some(Tables::default());
+        units.apply(&AnyMessage::SpellStart(SpellStart { casting_id: 5, caster_unit_id: 1, ..Default::default() }));
+        let cast = VisualCast { caster: 1, target: 1, ..VisualCast::default() };
+        casts.start(5, cast, SpellCast::default(), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
+        let targets = [1, 2].map(|unit_id| SpellTargetInfo { unit_id, ..Default::default() }).to_vec();
+        units.apply(&AnyMessage::SpellGo(SpellGo { casting_id: 5, targets, ..Default::default() }));
+        let mut take_off = |unit| {
+            let m = AnyMessage::SpellTargetsRemoved(SpellTargetsRemoved { casting_id: 5, unit_ids: vec![unit] });
+            units.apply(&m);
+            casts.on_message(&m, &units, &stage);
+            casts.take_effects()
+        };
+        assert_eq!(take_off(2), []);
+        assert_eq!(take_off(1), [EffectCommand::Stop { cast: 5 }]);
     }
 
     #[test]

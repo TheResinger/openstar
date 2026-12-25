@@ -265,9 +265,9 @@ particle.
 | `+0xC8` / `+0xE0` | `u16` | | not read by the CPU emitter |
 | `+0xF8` / `+0x110` | `u32` | `+0x240` / `+0x250` | **lifetime**, ms, min / max (capped at `0x7FFF`) |
 | `+0x128` | 3×`f16` | `+0x270` | **emit direction** (sample `(0, 1, 0)`), in the bone's frame |
-| `+0x140` | 3×`f16` | `+0x290` | **extra velocity**, added in world space after the bone's rotation |
+| `+0x140` | 3×`f16` | `+0x290` | **extra velocity**, added in the particles' space (§7.0) after the bone's rotation |
 | `+0x158` / `+0x170` | `f16` | `+0x2B0` / `+0x2C0` | **speed scale**, min / max: the whole spawn velocity is multiplied by one draw |
-| `+0x188` | 3×`f16` | `+0x2D0` | **acceleration** (gravity), in the bone's frame; rotated to world each frame (object `+0x3B0`) |
+| `+0x188` | 3×`f16` | `+0x2D0` | **acceleration** (gravity), along the world's axes; brought into the particles' space each frame (object `+0x3B0`, §7.0) |
 | `+0x1A0` / `+0x1B8` | `f16` | `+0x2F0` / `+0x300` | **cone angle**, radians, min / max, around the emit direction (and the extra velocity) |
 | `+0x1D0` | `f16` | `+0x310` | **speed** along the emit direction (or toward the target point) |
 | `+0x1E8` / `+0x200` | `f16` | `+0x320` / `+0x330` | cone angle, min / max, around the outward (radial) direction |
@@ -430,6 +430,40 @@ client would pass on spawns nothing.
 
 ## 7. Simulation (the CPU emitter)
 
+### 7.0 The bone's matrix and the space the particles live in `[code]`
+
+"The bone's matrix" is everywhere the bone's **skinning matrix** in the scene, instance `+0x338[bone]` = inverse bind ×
+pose × instance (`FUN_140300fd0`; `spell-animation.md`, "Where a model sits at its point"), not its pose alone. The
+inverse bind so gives an effect a size, a turn and a place its tracks do not have: a scale track without keys is 1, and
+the size a bone was made with stands only in its inverse bind. `Energy_CosmicAnomaly_Buff_GRN.m3` has quads of 25 to
+40 on a bone without tracks whose inverse bind is 0.1035: 2.6 to 4 before the size curve, not 25 to 40.
+
+`rec+0x08` picks the space. The update (`0x14030521a..0x1403053d2`, slot 6) and the draw (`0x14032c7d2..0x14032c9ac`,
+slot 7) get:
+
+| Mode | The particles live in | Update: the bone, world → space | Draw |
+|---|---|---|---|
+| 0 | the bone's space, and go with it | identity, the inverse of the bone's matrix | through the bone's matrix |
+| 1 | the model's space, and go with it | bone × the instance's inverse (`+0x530`), that inverse | through the instance's (`+0x50`) |
+| 2 | the world | bone, identity | as they are |
+
+The update's fourth argument turns the acceleration (`+0x3B0`): it is world → space, so the acceleration is along the
+world's axes in every mode, whatever the bone's turn and size. The force fields and the ribbons' chain bones go by the
+skinning matrices too (`0x140315186`, `0x14031f380`).
+
+The draw's second argument is the bone's matrix in **all** modes (`rbp` at `0x14032c7df`), and the length of its first
+row (`0x140316240`; `FUN_140323d50` alike) is the `scale` of §9.2 and §11.6.
+
+A bone the host holds in place (instance vtable `+0x1e8`, a beam's ends) has its skinning matrix itself written
+(`0x140301cd7`, `0x140301d47`), so its inverse bind does not count.
+
+`[data]` Of the 20099 effects of the 4305 models under `Art/FX`: 4985 of mode 0, 766 of mode 1, 14348 of mode 2; 8091
+are on a bone whose inverse bind has a size (in 1326 models), 5076 on one it moves, and 5059 on one it only turns. No
+effect's bone lacks an inverse bind.
+
+**PROVISIONAL**: an environment emitter (kind 2) of mode 2 (one file) is taken as mode 0; its box is put back by the
+emitter's motion brought into the bone's axes, where the client takes off the instance's `+0xB0` as it is.
+
 ### 7.1 Spawning (`FUN_140314d80`, the object's update, vtable slot 6)
 
 `dt` is the frame time in ms, clamped to 100.
@@ -581,7 +615,7 @@ With `t` = the age in seconds and `a = (total − remaining) / total`:
    1520 `[code]`).
 3. **Quad**: the particle's position goes to view space. The corner is offset by
    `(pivot − corner UV) × scale × size × size curve` along the rotated axes. `scale` is the length of the
-   model matrix's first row. The axes depend on the orientation (`+0x01`): the view plane, the world's XZ plane, or
+   first row of the bone's matrix (§7.0). The axes depend on the orientation (`+0x01`): the view plane, the world's XZ plane, or
    the emitter's frame. With velocity alignment (`+0xEC8 & 0x80`) neither the orientation nor the rotation counts: keys
    `60` to `89` share two variants. The quad lies along the velocity `v` as it runs in view space, depth and all:
    - along: `v̂`, for a corner V above the pivot, `size × size curve × stretch curve × +0x960` long in full, and with
@@ -981,7 +1015,7 @@ The tail end is `lerp(oldest living, tail, t)`, `t = saturate((1 − age of the 
 oldest))` (1 when both have the same life left): the trail's end shrinks smoothly toward the last dead section rather
 than losing one a frame. `FUN_140321360` and `FUN_140322ce0` build it, `FUN_1403220c0` and `FUN_140323590` the rest.
 
-`scale` is the length of the model matrix's first row, and `eye` the camera.
+`scale` is the length of the first row of the bone's matrix (§7.0), and `eye` the camera.
 
 **Cross-section 0**: three vertices each. `side = normalize(normalize(centre − eye) × direction)`, 0 if either
 vector is 0 or they are parallel; `half = width × 0.5 × scale × f`; `o` = the wave (kind 2):

@@ -406,6 +406,8 @@ impl GroundTelegraphs {
             AnyMessage::SpellFinish(f) => self.finish(f.casting_id, now),
             AnyMessage::SpellFinishWithReason(f) => self.finish(f.casting_id, now),
             AnyMessage::SpellFailed(f) => self.finish(f.casting_id, now),
+            // Its last target gone, the cast is erased (`FUN_1405a5aa0`, `FUN_14053c8e0`).
+            AnyMessage::SpellTargetsRemoved(r) if units.cast(r.casting_id).is_none() => self.finish(r.casting_id, now),
             // `FUN_14045ec90` ends the casts of a unit that dies.
             AnyMessage::UnitHealth(h) if units.get(h.unit_id).is_some_and(|u| u.dead) => self.finish_of(h.unit_id, now),
             AnyMessage::UnitDeathState(d) if units.get(d.unit_id).is_some_and(|u| u.dead) => {

@@ -366,7 +366,6 @@ struct Run {
     life: Life,
     /// The playing sequences' times and weights.
     layers: Vec<Layer>,
-    scale: f32,
     tint: [f32; 4],
     /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
     world: Mat4,
@@ -381,7 +380,7 @@ impl Run {
         let sims = fx.sims(seed);
         let layers = life.layers();
         let (world, skin, root) = (Mat4::IDENTITY, Vec::new(), StateValue::DEFAULT);
-        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world, skin, root }
+        Run { layers, fx, sims, life, tint: tint(play.tint), world, skin, root }
     }
 
     fn end(&mut self) -> bool {
@@ -395,7 +394,6 @@ impl Run {
             return false;
         }
         self.layers = self.life.layers();
-        self.scale = world.row(0).truncate().length();
         let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
         self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail, view);
         self.world = world;
@@ -568,7 +566,7 @@ impl SpellEffects {
             }
         });
         let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
-        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
+        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.tint)).collect();
         let meshes = runs()
             .filter(|(_, r)| r.fx.has_body() && !r.skin.is_empty())
             .map(|(e, r)| EffectMeshDraw {

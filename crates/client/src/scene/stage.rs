@@ -554,7 +554,7 @@ impl Scene {
             let layers = [(clip.track_time(now_ms), 1.0)];
             let on = on.as_ref().map(|u| MeshPose { mesh: &u.mesh, skin: &u.skin, world: u.world });
             fx.advance(sims, dt_ms, &layers, m.world, on, None, Some(seen_from));
-            effects.extend(fx.draws(sims, &layers, m.world.row(0).truncate().length(), NO_TINT));
+            effects.extend(fx.draws(sims, &layers, NO_TINT));
         }
         self.set_particles(effects);
         let mut posed = models.posed.borrow_mut();

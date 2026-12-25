@@ -1657,7 +1657,8 @@ pub(crate) fn facing_world_transforms(
 
 /// [`facing_world_transforms`] with the bones whose id is in `held` standing where that says, in the world, whatever
 /// their tracks and parents (the instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from
-/// `0x140301c5c`).
+/// `0x140301c5c`). What is held is the bone's skinning matrix (`+0x338` is written with it, `0x140301cd7` and
+/// `0x140301d47`), so its inverse bind does not move it.
 pub(crate) fn held_world_transforms(
     bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
 ) -> Vec<Mat4> {
@@ -1667,14 +1668,15 @@ pub(crate) fn held_world_transforms(
     }
     let from_world = world.inverse();
     compose_turned(bones, &locals, |bone, pose| {
+        let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
+        let bind = (inverse_bind.determinant() != 0.0).then(|| inverse_bind.inverse());
         if let Some((_, at)) = held.iter().find(|(id, _)| *id == bone.id) {
-            return Some(from_world * *at);
+            return Some(from_world * *at * bind.unwrap_or(Mat4::IDENTITY));
         }
         if bone.flags & FACING_FLAGS == 0 {
             return None;
         }
-        let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
-        let bind = if inverse_bind.determinant() != 0.0 { inverse_bind.inverse() } else { return None };
+        let bind = bind?;
         let s = turned(bone.flags, world * pose * inverse_bind, view)?;
         Some(from_world * s * bind)
     })

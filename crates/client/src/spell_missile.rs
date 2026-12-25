@@ -232,8 +232,7 @@ impl Part {
 
     fn draw(&self, id: u64, particles: &mut Vec<FxDraw>, meshes: &mut Vec<EffectMeshDraw>) {
         let layers = self.layers();
-        let scale = self.world.row(0).truncate().length();
-        particles.extend(self.fx.draws(&self.sims, &layers, scale, self.tint));
+        particles.extend(self.fx.draws(&self.sims, &layers, self.tint));
         if self.stopped || !self.fx.has_body() || self.skin.is_empty() {
             return;
         }

@@ -114,8 +114,7 @@ impl Run {
     fn draw(&self, particles: &mut Vec<FxDraw>, meshes: &mut Vec<EffectMeshDraw>) {
         let Some((fx, sims, life)) = &self.playing else { return };
         let layers = life.layers();
-        let scale = self.world.x_axis.truncate().length();
-        particles.extend(fx.draws(sims, &layers, scale, NO_TINT));
+        particles.extend(fx.draws(sims, &layers, NO_TINT));
         if fx.has_mesh() && !self.skin.is_empty() {
             meshes.push(EffectMeshDraw {
                 id: self.id,

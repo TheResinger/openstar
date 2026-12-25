@@ -75,7 +75,9 @@ impl Play {
     fn step_in(&mut self, dt_ms: u32, bone: Mat4, world: Mat4, bones: &[Mat4]) {
         self.time += dt_ms;
         let frame = Frame {
+            space: Space::WORLD,
             bone,
+            scale: SCALE,
             dt_ms,
             time_ms: self.time,
             layers: &[],
@@ -93,7 +95,7 @@ impl Play {
     }
 
     fn strip(&self) -> Option<Strip> {
-        self.sim.strip(&self.effect, main_time(self.time), SCALE)
+        self.sim.strip(&self.effect, main_time(self.time))
     }
 }
 
@@ -327,6 +329,26 @@ fn sections_accelerate_and_keep_their_texture() {
     // Moved by the velocity of the frame before.
     near(play.sim.sections()[0].centre, Vec3::NEG_Y * 0.1);
     assert!((play.sim.sections()[0].u + 0.1).abs() < 1e-4);
+    // Along the world's axes, though the bone lies on its side and is small.
+    let track: Track<[f32; 3]> = vec![(0, [0.0, -10.0, 0.0])];
+    let mut play = Play::new(effect(Ribbon { acceleration: track, life: 1000, ..trail() }));
+    let bone = Mat4::from_rotation_x(1.5) * Mat4::from_scale(Vec3::splat(0.1));
+    for (dt, x) in [(0, 0.0), (100, 1.0), (100, 2.0)] {
+        play.step_in(dt, Mat4::from_translation(Vec3::X * x) * bone, Mat4::IDENTITY, &[]);
+    }
+    near(play.sim.sections()[0].centre, Vec3::NEG_Y * 0.1);
+}
+
+#[test]
+fn a_ribbon_in_its_models_space_goes_with_it() {
+    let mut play = Play::new(effect(trail()));
+    play.step(0, Vec3::ZERO);
+    play.step(20, Vec3::X);
+    play.sim.space = Space { to_world: Mat4::from_translation(Vec3::Y * 5.0), from_world: Mat4::from_translation(Vec3::Y * -5.0) };
+    play.sim.scale = 0.5;
+    let strip = play.strip().unwrap();
+    near(strip.sections.last().unwrap().centre, Vec3::new(1.0, 5.0, 0.0));
+    assert_eq!(strip.scale, 0.5);
 }
 
 #[test]
@@ -475,7 +497,9 @@ fn a_weapon_trail_is_laid_over_the_hosts_points() {
         let points = std::array::from_fn(|i| Some(Vec3::new(x, i as f32, 0.0)));
         let blade = crate::particles::Trail { points, center: Some(Vec3::X * x) };
         let frame = Frame {
+            space: Space::WORLD,
             bone: Mat4::IDENTITY,
+            scale: SCALE,
             dt_ms: 20,
             time_ms: play.time,
             layers: &[],

@@ -4,9 +4,10 @@
 //! `scene/particle_pass.rs` draws them. A model's ribbons are played beside its emitters ([`FxSim`], `ribbons.rs`).
 //!
 //! An [`EmitterSim`] belongs to one effect record of one model instance. Each frame the host passes the effect's bone
-//! in world space, the frame time and the model's animation time ([`Frame`]); the emitter samples its tracks at that
-//! time, moves and retires its particles, then spawns new ones. [`EmitterSim::particles`] is laid out as the client's
-//! particle array (`0x1C` bytes each), which is also the vertex shader's instance stream.
+//! (its skinning matrix, §7), the frame time and the model's animation time ([`Frame`]); the emitter samples its
+//! tracks at that time, moves and retires its particles, then spawns new ones. The particles live in the space the
+//! record's mode names ([`Space`]): the world, the model or the bone itself. [`EmitterSim::particles`] is laid out as
+//! the client's particle array (`0x1C` bytes each), which is also the vertex shader's instance stream.
 //!
 //! The mesh shapes (8..11) spawn on a [`SpawnMesh`] as posed this frame ([`MeshPose`]): the effect model's own or the
 //! unit it is attached to. The attachment path (12) spawns along the weapon-trail points of the model the effect is
@@ -108,7 +109,7 @@ impl TrailPath {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Particle {
-    /// World position; relative to the emitter in an environment emitter's own list ([`EmitterSim::placed`]).
+    /// Position in the emitter's space ([`Space`]); in the world once [`EmitterSim::placed`].
     pub position: [f32; 3],
     /// Velocity as three half floats and a zero fourth (`FUN_1401c9800` packs it each frame).
     pub velocity: [u16; 4],
@@ -135,11 +136,51 @@ impl Particle {
     }
 }
 
-/// What the host gives the emitter each frame.
+/// The space an effect's particles or sections live in (`rec+0x08`, `FUN_140300fd0` at `0x14030521a` for the update and
+/// `0x14032c7d2` for the draw): with mode 0 the effect's bone, which carries them wherever it goes, with 1 the model,
+/// with 2 the world.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Space {
+    pub to_world: Mat4,
+    /// The inverse; 0 while the bone has no size, when nothing of the world has a place in it.
+    pub from_world: Mat4,
+}
+
+impl Space {
+    pub const WORLD: Space = Space { to_world: Mat4::IDENTITY, from_world: Mat4::IDENTITY };
+
+    /// That of `effect`, whose bone is at `bone` and whose model is at `model` in the world. An environment emitter's
+    /// is its bone in every file but one (`[data]`), which is taken alike.
+    pub fn of(effect: &Effect, bone: Mat4, model: Mat4) -> Space {
+        let environment = effect.emitter.as_ref().is_some_and(|e| e.kind == KIND_ENVIRONMENT);
+        match effect.mode {
+            0 => Space::at(bone),
+            _ if environment => Space::at(bone),
+            1 => Space::at(model),
+            _ => Space::WORLD,
+        }
+    }
+
+    fn at(to_world: Mat4) -> Space {
+        let inverse = to_world.inverse();
+        Space { to_world, from_world: if inverse.is_finite() { inverse } else { Mat4::ZERO } }
+    }
+
+    fn trail(&self, trail: &Trail) -> Trail {
+        let put = |p: Option<Vec3>| Some(self.from_world.transform_point3(p?));
+        Trail { points: trail.points.map(put), center: put(trail.center) }
+    }
+}
+
+/// What the host gives the emitter each frame. The places are in the effect's [`Space`].
 #[derive(Debug, Clone, Copy)]
 pub struct Frame<'a> {
-    /// The effect's bone in world space.
+    pub space: Space,
+    /// The effect's bone, its skinning matrix (instance `+0x338`); the identity in its own space.
     pub bone: Mat4,
+    /// The length of the first row of that matrix in the world, which sizes the quads and the ribbons
+    /// (`0x140316240`, `FUN_140323d50`; both get the bone's matrix, `0x14032c864`, not the model's).
+    pub scale: f32,
     /// The frame time, ms (clamped to 100).
     pub dt_ms: u32,
     /// The main sequence's model time, ms: the integer tracks' (§4).
@@ -411,12 +452,15 @@ pub struct EmitterSim {
     limited: Option<(usize, Limited)>,
     /// Shape 12's path, and how many points it was built from (§6.2).
     trail: Option<TrailPath>,
-    /// The emitter's place in the world, that an environment emitter's particles are relative to; `None` before the
-    /// first update.
+    /// The emitter's place in the world, whose motion an environment emitter's particles do not follow; `None` before
+    /// the first update.
     place: Option<Vec3>,
-    /// The particles' acceleration in the world as last updated (object `+0x3B0`).
+    /// The space the particles live in and the size of the bone, as last updated.
+    space: Space,
+    scale: f32,
+    /// The particles' acceleration as last updated (object `+0x3B0`).
     acceleration: Vec3,
-    /// The target point in the world as last updated (object `+0x3C0`).
+    /// The target point as last updated (object `+0x3C0`).
     target: Vec3,
     /// An environment emitter's drift.
     drift: Drift,
@@ -483,6 +527,8 @@ impl EmitterSim {
             limited: None,
             trail: None,
             place: None,
+            space: Space::WORLD,
+            scale: 1.0,
             acceleration: Vec3::ZERO,
             target: Vec3::ZERO,
             drift: Drift::default(),
@@ -499,11 +545,17 @@ impl EmitterSim {
         &self.particles
     }
 
-    /// The particles in the world, to draw: an environment emitter's with its place added.
-    pub fn placed(&self, effect: &Effect) -> Vec<Particle> {
-        let place = self.place.filter(|_| effect.emitter.as_ref().is_some_and(|e| e.kind == KIND_ENVIRONMENT));
-        let place = place.unwrap_or(Vec3::ZERO);
-        let put = |q: &Particle| Particle { position: (Vec3::from(q.position) + place).into(), ..*q };
+    /// The particles in the world, to draw.
+    pub fn placed(&self) -> Vec<Particle> {
+        if self.space == Space::WORLD {
+            return self.particles.clone();
+        }
+        let to_world = self.space.to_world;
+        let put = |q: &Particle| Particle {
+            position: to_world.transform_point3(q.position.into()).into(),
+            velocity: pack_velocity(to_world.transform_vector3(q.velocity())),
+            ..*q
+        };
         self.particles.iter().map(put).collect()
     }
 
@@ -560,7 +612,8 @@ impl EmitterSim {
             velocity_kind: e.velocity_kind(),
             length_by_speed: e.flags & Emitter::FLAG_LENGTH_BY_SPEED != 0,
             length: if e.quad_length.is_empty() { 1.0 } else { at.blend(|t| sample_half(&e.quad_length, t), lerp) },
-            acceleration: self.acceleration.into(),
+            acceleration: self.space.to_world.transform_vector3(self.acceleration).into(),
+            space_size: self.space.to_world.x_axis.truncate().length(),
             frame_size: e.sheet_frame_size,
             frame_ms: e.sheet_frame_ms.max(1),
             columns: 1 << e.sheet_columns_log2.min(16),
@@ -572,7 +625,7 @@ impl EmitterSim {
             soft_distance: effect.soft_distance,
             near_fade: if e.kind == KIND_ENVIRONMENT { NEAR_FADE_ENVIRONMENT } else { NEAR_FADE },
             blend: effect.blend,
-            lighting: Lighting::of(effect, e, self.target),
+            lighting: Lighting::of(effect, e, self.space.to_world.transform_point3(self.target)),
             fogged: effect.fogged,
         })
     }
@@ -583,34 +636,33 @@ impl EmitterSim {
         let dt = frame.dt_ms.min(MAX_DT_MS);
         let at = At::of(frame);
         let p = Params::sample(emitter, at);
-        let place = frame.bone.w_axis.truncate();
+        (self.space, self.scale) = (frame.space, frame.scale);
+        let place = frame.space.to_world.transform_point3(frame.bone.w_axis.truncate());
         let moved = self.place.map_or(Vec3::ZERO, |was| place - was);
         self.place = Some(place);
-        // Environment particles live relative to the emitter: nothing of its place or motion enters below but here,
-        // where they are put back by its motion so that they stay where they were in the world. Their effect record's
-        // mode 0 is the bone's own frame (`0x14030521a`).
+        // Environment particles live in the bone's space, but are put back by its motion so that they stay where they
+        // were in the world.
         let environment = emitter.kind == KIND_ENVIRONMENT;
-        let mut frame = *frame;
         if environment {
-            frame.bone.w_axis = glam::Vec4::W;
+            let moved = frame.space.from_world.transform_vector3(moved);
             for q in &mut self.particles {
                 q.position = (Vec3::from(q.position) - moved).into();
             }
         }
-        let frame = &frame;
         let origin = frame.bone.w_axis.truncate();
         let rotation = Mat3::from_mat4(frame.bone);
         let mut ctx = StepContext {
             dt_ms: dt,
             drift: Vec3::ZERO,
-            acceleration: rotation * p.acceleration,
+            // Along the world's axes, whatever the bone's turn and size (`FUN_140314d80`'s fourth argument).
+            acceleration: frame.space.from_world.transform_vector3(p.acceleration),
             target: if emitter.flags & FLAG_TARGET_TRACK != 0 { frame.bone.transform_point3(p.target) } else { origin },
             speed_curve: curve_points(&emitter.speed_curve, at, Values::Half, 1.0),
             emitter_motion: self.prev_origin.map_or(Vec3::ZERO, |prev| origin - prev),
         };
 
         self.acceleration = ctx.acceleration;
-        self.target = if environment { place + ctx.target } else { ctx.target };
+        self.target = ctx.target;
 
         if environment {
             self.drift.clock_ms += u64::from(frame.dt_ms);
@@ -653,13 +705,13 @@ impl EmitterSim {
         self.was_on = on;
 
         let radius = curve_points(&emitter.size_curve, at, Values::Half, 0.0).iter().fold(0.0f32, |m, &(_, v)| m.max(v))
-            * p.size[1];
-        self.bounds = self.particles.iter().map(|q| Vec3::from(q.position)).fold(None, |b, x| match b {
+            * p.size[1] * frame.scale;
+        let to_world = frame.space.to_world;
+        self.bounds = self.particles.iter().map(|q| to_world.transform_point3(q.position.into())).fold(None, |b, x| match b {
             None => Some((x, x)),
             Some((lo, hi)) => Some((lo.min(x), hi.max(x))),
         });
-        let from = if environment { place } else { Vec3::ZERO };
-        self.bounds = self.bounds.map(|(lo, hi)| (from + lo - Vec3::splat(radius), from + hi + Vec3::splat(radius)));
+        self.bounds = self.bounds.map(|(lo, hi)| (lo - Vec3::splat(radius), hi + Vec3::splat(radius)));
         self.prev_origin = Some(origin);
     }
 
@@ -763,7 +815,7 @@ impl EmitterSim {
         }
     }
 
-    /// Where shape `+0x08` puts particle `i` of `count` in the world, and the outward direction in the bone's frame
+    /// Where shape `+0x08` puts particle `i` of `count` in the emitter's space, and the outward direction in the bone's frame
     /// (`FUN_14032da00`, §6).
     #[allow(clippy::too_many_arguments)]
     fn shape_position(
@@ -785,8 +837,8 @@ impl EmitterSim {
         Some((frame.bone.transform_point3(local), local.normalize_or_zero()))
     }
 
-    /// Shapes 8..11: a point of the own (8, 9) or parent (10, 11) model's mesh, posed, in the world, and its normal in
-    /// the bone's frame. With shape flag 2 a point outside the box the shape's six values bound in the bone's frame
+    /// Shapes 8..11: a point of the own (8, 9) or parent (10, 11) model's mesh, posed, in the emitter's space, and its
+    /// normal in the bone's frame. With shape flag 2 a point outside the box the shape's six values bound in the bone's frame
     /// (`[p0, p1) × [p2, p3) × [p4, p5)`) spawns nothing.
     fn mesh_position(&mut self, e: &Emitter, p: &Params, frame: &Frame) -> Option<(Vec3, Vec3)> {
         let pose = if e.shape >= 10 { frame.parent.or(frame.own) } else { frame.own }?;
@@ -986,6 +1038,8 @@ pub struct Look {
     pub length: f32,
     /// The particles' acceleration in the world (object `+0x3B0`).
     pub acceleration: [f32; 3],
+    /// How long a unit of the particles' own space is in the world: their speeds count in that space.
+    pub space_size: f32,
     /// The texture sheet: a frame's size in UV, ms per frame, columns, frame count.
     pub frame_size: [f32; 2],
     pub frame_ms: u32,
@@ -1235,10 +1289,10 @@ impl FxModel {
     }
 
     /// Attachment point `id` (`ModelAttachment`) in the model's space, of `bones` from [`FxModel::bones`]: its bone's
-    /// posed matrix. `None` for a model without that point.
+    /// skinning matrix, as on a unit (`FUN_1402fb310`). `None` for a model without that point.
     pub fn point(&self, bones: &[Mat4], id: u16) -> Option<Mat4> {
         let a = self.model.attachments.iter().find(|a| a.id == id)?;
-        bones.get(a.bone).copied()
+        Some(*bones.get(a.bone)? * *self.inverse_bind.get(a.bone)?)
     }
 
     /// Whether the model carries attachment point `id`.
@@ -1334,22 +1388,22 @@ impl FxModel {
     ) -> Vec<Mat4> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let time_ms = time as u32;
-        let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_body() {
-            true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
-            false => Vec::new(),
-        };
-        let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
+        // The emitters, the ribbons and the force fields all go by the skinning matrices (instance `+0x338`): a bone's
+        // inverse bind gives its effect a size, a turn and a place that its tracks do not.
+        let skin: Vec<Mat4> = bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect();
         let at = At { main: time_ms, layers };
-        let field = |f: &openstar_vfs::m3::ForceField| {
-            FieldPush::new(f, world * bones.get(usize::from(f.bone)).copied().unwrap_or(Mat4::IDENTITY), at)
-        };
-        let fields: Vec<Option<FieldPush>> = self.model.force_fields.iter().map(field).collect();
-        let rig = Rig { world, bones, fields: &fields };
         for (i, sim) in sims.iter_mut() {
             let effect = &self.model.effects[*i];
-            let bone = bones.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
+            let bone = world * skin.get(effect.bone as usize).copied().unwrap_or(Mat4::IDENTITY);
+            let space = Space::of(effect, bone, world);
+            let world = space.from_world * world;
+            let own = self.mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world });
+            let parent = parent.map(|p| MeshPose { world: space.from_world * p.world, ..p });
+            let trail = trail.map(|t| space.trail(t));
             let frame = Frame {
-                bone: world * bone,
+                space,
+                bone: space.from_world * bone,
+                scale: bone.x_axis.truncate().length(),
                 dt_ms: dt_ms.max(0.0).round() as u32,
                 time_ms,
                 layers,
@@ -1357,21 +1411,26 @@ impl FxModel {
                 model_speed: 0.0,
                 own,
                 parent,
-                trail,
+                trail: trail.as_ref(),
             };
             match sim {
                 FxSim::Emitter(sim) => sim.update(effect, &frame),
-                FxSim::Ribbon(sim) => sim.update(effect, &frame, &rig),
+                FxSim::Ribbon(sim) => {
+                    let field = |f: &openstar_vfs::m3::ForceField| {
+                        FieldPush::new(f, world * skin.get(usize::from(f.bone)).copied().unwrap_or(Mat4::IDENTITY), at)
+                    };
+                    let fields: Vec<Option<FieldPush>> = self.model.force_fields.iter().map(field).collect();
+                    sim.update(effect, &frame, &Rig { world, bones: &skin, fields: &fields });
+                }
             }
         }
-        skin
+        if self.mesh.is_some() || self.has_body() { skin } else { Vec::new() }
     }
 
     /// The emitters and ribbons of `sims` to draw, in the model's order, with the instance's playing sequences at
-    /// `layers` (their model times and weights, oldest first, the main one last: [`intensity`]); `scale` is the length
-    /// of the model matrix's first row (§9.2 step 3), `tint` the instance's ([`crate::scene::ParticleDraw::tint`]),
-    /// which each effect's intensity multiplies.
-    pub fn draws(&self, sims: &FxSims, layers: &[Layer], scale: f32, tint: [f32; 4]) -> Vec<FxDraw> {
+    /// `layers` (their model times and weights, oldest first, the main one last: [`intensity`]); `tint` is the
+    /// instance's ([`crate::scene::ParticleDraw::tint`]), which each effect's intensity multiplies.
+    pub fn draws(&self, sims: &FxSims, layers: &[Layer], tint: [f32; 4]) -> Vec<FxDraw> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let main = time as u32;
         let at = At { main, layers };
@@ -1388,11 +1447,11 @@ impl FxModel {
                         let lit_by_map = look.lighting.is_some_and(|l| l.normal_map);
                         let normal_map = lit_by_map.then(|| texture(usize::from(e.textures[2]))).flatten();
                         let texture = texture(usize::from(e.texture));
-                        let particles = sim.placed(effect);
+                        let (particles, scale) = (sim.placed(), sim.scale);
                         Some(FxDraw::Particles(ParticleDraw { look, scale, tint, particles, texture, normal_map }.into()))
                     }
                     FxSim::Ribbon(sim) => Some(FxDraw::Ribbon(Box::new(RibbonDraw {
-                        strip: sim.strip(effect, at, scale)?,
+                        strip: sim.strip(effect, at)?,
                         blend: effect.blend,
                         tint,
                         soft_distance: if effect.depth_state != 0 { effect.soft_distance } else { 0.0 },
@@ -1421,7 +1480,6 @@ pub struct FxInstance {
     /// How far into the loop, ms.
     clock_ms: f32,
     time_ms: u32,
-    scale: f32,
     /// Where it stands and its bones' skinning matrices, for its own mesh.
     world: Mat4,
     skin: Vec<Mat4>,
@@ -1439,7 +1497,7 @@ impl FxInstance {
         log::info!("particles: {path}: {} of {} effects simulated", sims.len(), fx.model.effects.len());
         let (world, skin) = (Mat4::IDENTITY, Vec::new());
         let (path, fx) = (path.into(), fx.into());
-        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, scale: 1.0, world, skin })
+        Ok(FxInstance { path, fx, sims, window, clock_ms: 0.0, time_ms: window.0, world, skin })
     }
 
     /// Advance by `dt` seconds with the model placed at `world`.
@@ -1450,7 +1508,6 @@ impl FxInstance {
         self.clock_ms = (self.clock_ms + dt_ms) % period;
         // Past the sequence's end the time holds there, where the switches are off.
         self.time_ms = start + (self.clock_ms as u32).min(end - start);
-        self.scale = world.row(0).truncate().length();
         let layers = self.layers();
         self.skin = self.fx.advance(&mut self.sims, dt_ms, &layers, world, None, None, Some(view));
         self.world = world;
@@ -1476,7 +1533,7 @@ impl FxInstance {
 
     /// This frame's emitters and ribbons to draw.
     pub fn draws(&self) -> Vec<FxDraw> {
-        self.fx.draws(&self.sims, &self.layers(), self.scale, crate::scene::NO_TINT)
+        self.fx.draws(&self.sims, &self.layers(), crate::scene::NO_TINT)
     }
 }
 
@@ -1879,9 +1936,9 @@ struct StepContext {
     dt_ms: u32,
     /// The environment particles' shared drift velocity (object `+0x550`), 0 for the others.
     drift: Vec3,
-    /// The acceleration in world space (object `+0x3B0`).
+    /// The acceleration (object `+0x3B0`).
     acceleration: Vec3,
-    /// The target point in world space (object `+0x3C0`).
+    /// The target point (object `+0x3C0`).
     target: Vec3,
     /// The speed curve's points this frame.
     speed_curve: Vec<(f32, f32)>,
@@ -2259,7 +2316,9 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
         let skin: Vec<Mat4> = bones.iter().zip(&inverse_bind).map(|(b, i)| *b * *i).collect();
         let own = mesh.as_ref().map(|mesh| MeshPose { mesh, skin: &skin, world: Mat4::IDENTITY });
         let frame = Frame {
+            space: Space::WORLD,
             bone: Mat4::IDENTITY,
+            scale: 1.0,
             dt_ms: dt,
             time_ms,
             layers: &[],
@@ -2271,12 +2330,14 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
         };
         for (i, sim) in &mut sims {
             let fx = &model.effects[*i];
+            // Only the bone's size and place: what lives in the bone's or the model's space is taken to live in the
+            // world, where the model stands still.
+            let bone = skin.get(usize::from(fx.bone)).copied().unwrap_or(Mat4::IDENTITY);
+            let frame = Frame { bone, scale: bone.x_axis.truncate().length(), ..frame };
             match sim {
                 FxSim::Emitter(sim) => sim.update(fx, &frame),
                 FxSim::Ribbon(sim) => {
-                    let bone = bones.get(usize::from(fx.bone)).copied().unwrap_or(Mat4::IDENTITY);
-                    let rig = Rig { world: Mat4::IDENTITY, bones: &bones, fields: &[] };
-                    sim.update(fx, &Frame { bone, ..frame }, &rig);
+                    sim.update(fx, &frame, &Rig { world: Mat4::IDENTITY, bones: &skin, fields: &[] })
                 }
             }
         }
@@ -2289,7 +2350,7 @@ pub fn dump(fs: &openstar_vfs::FileSystem, path: &str, seconds: f32) -> anyhow::
                         None => format!("#{i} 0"),
                     },
                     FxSim::Ribbon(s) => {
-                        let strip = s.strip(&model.effects[*i], At { main: time_ms, layers: &[] }, 1.0);
+                        let strip = s.strip(&model.effects[*i], At { main: time_ms, layers: &[] });
                         format!("#{i} {}", strip.map_or("no ribbon".into(), |s| s.describe()))
                     }
                 })
@@ -2549,7 +2610,9 @@ mod tests {
 
     fn frame(time_ms: u32, dt_ms: u32) -> Frame<'static> {
         Frame {
+            space: Space::WORLD,
             bone: Mat4::IDENTITY,
+            scale: 1.0,
             dt_ms,
             time_ms,
             layers: &[],
@@ -2904,6 +2967,104 @@ mod tests {
         assert_eq!(curve_at(&[], 0.7, 1.0), 1.0);
     }
 
+    /// A model of one bone, whose inverse bind is `inverse_bind`, with `effect` on it.
+    fn model_with(effect: Effect, inverse_bind: Mat4) -> FxModel {
+        let bone = openstar_vfs::m3::Bone {
+            id: 7, name_hash: 0, parent: None, flags: 0, render_state: 0, scale: Vec::new(), scale_divisor: Vec::new(),
+            translation: Vec::new(), rotation: Vec::new(), bind: inverse_bind.inverse().to_cols_array(),
+            inverse_bind: inverse_bind.to_cols_array(), bind_position: [0.0; 3],
+        };
+        FxModel::bare(openstar_vfs::m3::Model { bones: vec![bone].into(), effects: vec![effect], ..Default::default() })
+    }
+
+    /// The draw of `fx`'s one emitter, the model at `world`, after `frames` frames of 10 ms.
+    fn drawn(fx: &FxModel, sims: &mut FxSims, from: u32, frames: u32, world: Mat4) -> ParticleDraw {
+        for f in from + 1..=from + frames {
+            fx.advance(sims, 10.0, &[((f * 10) as f32, 1.0)], world, None, None, None);
+        }
+        let mut draws = fx.draws(sims, &[(((from + frames) * 10) as f32, 1.0)], [0.0; 4]);
+        match draws.remove(0) {
+            FxDraw::Particles(d) => *d,
+            FxDraw::Ribbon(_) => panic!("a ribbon"),
+        }
+    }
+
+    #[test]
+    fn a_bones_inverse_bind_sizes_and_places_its_particles() {
+        // As Energy_CosmicAnomaly_Buff_GRN.m3's emitters: a bone without tracks and a tenth in its inverse bind.
+        for mode in 0..3 {
+            let mut fx = effect(fountain(1, 10, 1000));
+            fx.mode = mode;
+            let fx = model_with(fx, Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.1)));
+            let mut sims = fx.sims(1);
+            let world = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(2.0));
+            let d = drawn(&fx, &mut sims, 0, 11, world);
+            // The quads' size and the speed of 1 are the bone's: 0.1 × 2.
+            assert!((d.scale - 0.2).abs() < 1e-5, "mode {mode}: {}", d.scale);
+            let oldest = d.particles.iter().map(|q| Vec3::from(q.position)).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+            assert!((oldest - Vec3::new(5.0, 2.02, 0.0)).length() < 3e-3, "mode {mode}: {oldest}");
+            assert!((d.particles[0].velocity() - Vec3::new(0.0, 0.2, 0.0)).length() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn particles_go_with_the_space_they_live_in() {
+        for (mode, follows) in [(0, true), (1, true), (2, false)] {
+            let mut fx = effect(fountain(1, 10, 1000));
+            fx.mode = mode;
+            let fx = model_with(fx, Mat4::from_scale(Vec3::splat(0.5)));
+            let mut sims = fx.sims(1);
+            drawn(&fx, &mut sims, 0, 3, Mat4::IDENTITY);
+            let d = drawn(&fx, &mut sims, 3, 1, Mat4::from_translation(Vec3::new(8.0, 0.0, 0.0)));
+            assert_eq!(d.particles.iter().all(|q| q.position[0] > 7.9), follows, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn the_acceleration_is_along_the_worlds_axes_in_every_space() {
+        for mode in 0..3 {
+            let mut e = fountain(1, 5000, 5000);
+            (e.speed, e.acceleration) = (vec![(0, 0.0)], vec![(0, [0.0, 10.0, 0.0])]);
+            let mut fx = effect(e);
+            (fx.mode, fx.enabled) = (mode, vec![(0, 0), (10, 1)]);
+            // Turned on its side and shrunk.
+            let bind = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat4::from_scale(Vec3::splat(0.25));
+            let fx = model_with(fx, bind);
+            let mut sims = fx.sims(1);
+            let d = drawn(&fx, &mut sims, 0, 11, Mat4::IDENTITY);
+            assert!((d.particles[0].velocity() - Vec3::Y).length() < 0.02, "{mode}: {}", d.particles[0].velocity());
+            assert!((Vec3::from(d.look.acceleration) - Vec3::new(0.0, 10.0, 0.0)).length() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_bone_without_size_draws_nothing_wrong() {
+        let mut fx = effect(fountain(1, 10, 1000));
+        fx.mode = 0;
+        let space = Space::of(&fx, Mat4::from_scale(Vec3::ZERO), Mat4::IDENTITY);
+        assert_eq!(space.from_world, Mat4::ZERO);
+        let fx = model_with(fx, Mat4::IDENTITY);
+        let d = drawn(&fx, &mut fx.sims(1), 0, 3, Mat4::from_scale(Vec3::ZERO));
+        assert!(d.scale == 0.0 && d.particles.iter().all(|q| Vec3::from(q.position).is_finite()));
+    }
+
+    #[test]
+    fn a_models_point_has_its_inverse_bind_and_a_held_bone_does_not() {
+        let mut fx = model_with(effect(fountain(1, 10, 1000)), Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0)));
+        fx.model.attachments = vec![openstar_vfs::m3::Attachment { id: 44, bone: 0 }];
+        let bones = fx.bones(&[(0.0, 1.0)]);
+        assert_eq!(fx.point(&bones, 44).unwrap().w_axis.truncate(), Vec3::new(0.0, 0.0, 2.0));
+        assert!(fx.point(&bones, 45).is_none());
+        // A beam's end is where it is held (`0x140301cd7` writes the skinning matrix itself).
+        let mut sims = fx.sims(1);
+        let at = Mat4::from_translation(Vec3::new(3.0, 4.0, 5.0));
+        for _ in 0..2 {
+            fx.advance_held(&mut sims, 10.0, &[(10.0, 1.0)], Mat4::IDENTITY, &[(7, at)], None);
+        }
+        let FxDraw::Particles(d) = fx.draws(&sims, &[(10.0, 1.0)], [0.0; 4]).remove(0) else { panic!() };
+        assert!((Vec3::from(d.particles[0].position) - Vec3::new(3.0, 4.0, 5.0)).length() < 0.05);
+    }
+
     /// An environment emitter: `burst` particles every 10 ms, living 30 s, still but for the drift, which holds
     /// `respawn[0..2]` ms and turns `respawn[2..4]` ms.
     fn environment(burst: u16, respawn: [u32; 4]) -> Effect {
@@ -2917,7 +3078,7 @@ mod tests {
     }
 
     fn at_place(place: Vec3, time_ms: u32, dt_ms: u32) -> Frame<'static> {
-        Frame { bone: Mat4::from_translation(place), ..frame(time_ms, dt_ms) }
+        Frame { space: Space::at(Mat4::from_translation(place)), ..frame(time_ms, dt_ms) }
     }
 
     #[test]
@@ -2928,7 +3089,7 @@ mod tests {
         sim.update(&fx, &at_place(place, 10, 10));
         assert_eq!(sim.particles().len(), 200);
         let from = |q: &Particle| Vec3::from(q.position) - place;
-        let placed = sim.placed(&fx);
+        let placed = sim.placed();
         assert!(placed.iter().all(|q| from(q).abs().max_element() <= ENVIRONMENT_REACH + 1e-2));
         // On all three axes, on both sides.
         for axis in 0..3 {
@@ -2947,10 +3108,10 @@ mod tests {
         // No more of them, and no drift.
         fx.enabled = vec![(0, 0)];
         fx.emitter.as_mut().unwrap().speed = vec![(0, 0.0)];
-        let before = sim.placed(&fx);
+        let before = sim.placed();
         let place = Vec3::new(3.0, 0.0, 0.0);
         sim.update(&fx, &at_place(place, 20, 10));
-        let after = sim.placed(&fx);
+        let after = sim.placed();
         assert_eq!(before.len(), after.len());
         let mut wrapped = 0;
         for (b, a) in before.iter().zip(&after) {
@@ -2976,9 +3137,9 @@ mod tests {
         sim.update(&fx, &frame(20, 10));
         assert!((sim.drift.now() - Vec3::NEG_Y).length() < 1e-3);
         fx.enabled = vec![(0, 0)];
-        let before: Vec<Vec3> = sim.placed(&fx).iter().map(|q| Vec3::from(q.position)).collect();
+        let before: Vec<Vec3> = sim.placed().iter().map(|q| Vec3::from(q.position)).collect();
         sim.update(&fx, &frame(30, 10));
-        for (b, q) in before.iter().zip(sim.placed(&fx)) {
+        for (b, q) in before.iter().zip(sim.placed()) {
             let d = Vec3::from(q.position) - *b;
             assert!((d - Vec3::new(0.0, -0.01, 0.0)).length() < 1e-4 || d.y > 19.0, "{d}");
         }
