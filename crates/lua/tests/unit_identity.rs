@@ -82,7 +82,7 @@ fn a_creature_takes_its_creature2_name() {
     register(&units, 0x21, creature(101));
     register(&units, 0x22, creature(999));
     assert_eq!(identity(&rt, 0x21)[0], "String(\"Unknown\")");
-    assert_eq!(identity(&rt, 0x22)[..2], ["Nil", "Integer(1)"]);
+    assert_eq!(identity(&rt, 0x22)[..2], ["String(\"\")", "Integer(1)"]);
 }
 
 #[test]

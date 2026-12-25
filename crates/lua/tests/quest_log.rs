@@ -563,8 +563,8 @@ fn row_and_inactive_getters() {
         eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
         ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
-    let err = rt.eval("t", "return Q[103]:Share()").unwrap_err().to_string();
-    assert!(err.contains("Quest:Share is not implemented"), "{err}");
+    let err = rt.eval("t", "return Q[103]:GetGroup()").unwrap_err().to_string();
+    assert!(err.contains("Quest:GetGroup is not implemented"), "{err}");
 }
 
 /// `Quest:GetRewardData` as `"choices | fixed"`, each entry `idReward:eType:...`.

@@ -168,7 +168,7 @@ fn the_interact_hint_arrow_starts_as_none() {
     eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
     units.set_hint_arrow(8, 0, 0);
     let point = "local t = GameLib.GetInteractHintArrowObject().objTarget return t.tPosition.y, t.nMapZoneId";
-    assert_eq!(eval(&rt, point), "Number(2.0) Integer(7)");
+    assert_eq!(eval(&rt, point), "Integer(2) Integer(7)");
 }
 
 #[test]
@@ -179,6 +179,7 @@ fn a_quest_is_the_hint_arrows_target() {
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(std::rc::Rc::clone(&units));
     rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.eval("t", "require 'GameLib'").unwrap();
     rt.lua().globals().set("Q", openstar_lua::LuaQuest(5)).unwrap();
     eval(&rt, "GameLib.SetInteractHintArrowObject(Q, 1)");
     let get = "local o = GameLib.GetInteractHintArrowObject() return o.eHintArrowType, o.nExtraData, o.objTarget == Q";

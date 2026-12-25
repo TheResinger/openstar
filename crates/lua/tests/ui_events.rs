@@ -454,10 +454,10 @@ fn quest_state(quest_id: u16, state: u32) -> AnyMessage {
     AnyMessage::QuestState(QuestState { quest_id, state, dynamic_objective_id: 0 })
 }
 
-/// Only the quest's own events.
+/// Only the quest's own events, not the communicator's about its calls.
 fn quest_fired(units: &Units, m: AnyMessage) -> Vec<(&'static str, Vec<EventArg>)> {
     let mut events = fired(units, m);
-    events.retain(|(name, _)| *name != "EpisodeStateChanged");
+    events.retain(|(name, _)| !matches!(*name, "EpisodeStateChanged" | "Communicator_UpdateCallback"));
     events
 }
 
