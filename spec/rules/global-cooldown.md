@@ -110,7 +110,17 @@ that spell and the type 2 entries of its `spellCoolDownId00..02` are **removed**
 ## Not built
 
 - The starts of §3.1's second line and of §3.4: Openstar leaves them to the server's `0x07FF`.
+- The spell's own cooldown and its groups', which the client starts itself at the first `0x07F4` of a cast with `unknown_4` 0
+  (`FUN_14046b1e0`) unless the list has an entry made for the spell already. The test server's `0x0804` comes before that
+  `0x07F4`, so nothing shows of it there.
 - The modifiers (§2), the Medic's swap (§1) and the button-down path (`FUN_1403bdb90`).
+
+## Stealth's cooldown `[data]`
+
+The Stalker's Stealth (`Spell4` 46073) has 25 s and the groups 182 and 248. What it runs sets group 182 by effects of type 73
+with op 3: Stealth on (38784) to 1 s, but only out of combat (prerequisite 390); Stealth off (38783) to 1 s; leaving combat
+(63366, a proc of the stances) to 0.25 s. The test server sends these as `0x0804` of type 1 for 46073: 25 s and at once 1 s out
+of combat, 25 s alone in combat, 250 ms when combat ends.
 
 ## Open
 
