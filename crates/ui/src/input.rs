@@ -73,8 +73,12 @@ impl WindowTree {
         for id in self.roots_topmost_first() {
             // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
             // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
+            //
+            // A button takes it whatever the flag says: its press (`FUN_140130ce0`) asks only for the mouse to be inside,
+            // where a plain window's (`FUN_1400d2120`) passes it on. The alert icons of the stock HUDAlerts are such.
             let takes = |id, w: &crate::tree::Window| {
-                (!w.lets_mouse_through() || w.matrix.is_some() || self.bag_takes_mouse(w, x, y)).then_some(id)
+                let whatever = w.button.is_some() || w.matrix.is_some() || self.bag_takes_mouse(w, x, y);
+                (whatever || !w.lets_mouse_through()).then_some(id)
             };
             // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
             // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
@@ -1247,6 +1251,30 @@ mod tests {
         tree.mouse_move(300.0, 300.0);
         tree.mouse_button(MouseButton::Left, false);
         assert!(!names(&mut tree).iter().any(|(e, _)| e == "ButtonSignal"));
+    }
+
+    #[test]
+    fn a_button_that_ignores_the_mouse_takes_a_press_all_the_same() {
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="Alert" IgnoreMouse="1" RAnchorOffset="100" BAnchorOffset="100">
+                <Control Class="Button" Name="Icon" ButtonType="PushButton" IgnoreMouse="1" RAnchorOffset="50" BAnchorOffset="50">
+                    <Event Name="ButtonSignal" Function="OnIcon"/>
+                </Control>
+                <Control Class="Window" Name="Art" IgnoreMouse="1" RAnchorOffset="50" BAnchorOffset="50"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let form = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let icon = tree.find_child(form, "Icon").unwrap();
+        assert_eq!(tree.hit_test(20.0, 20.0), Some(icon));
+        // Beside it the form lets the mouse through.
+        assert_eq!(tree.hit_test(80.0, 80.0), None);
+        click(&mut tree, 20.0, 20.0);
+        assert!(names(&mut tree).contains(&("ButtonSignal".into(), "Icon".into())));
     }
 
     #[test]
