@@ -2917,7 +2917,9 @@ fn item_draw(
         Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && fades(s) })
     });
     let submeshes = draws.collect();
-    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
+    // A skin at 0 is not there (`FUN_140300fd0` leaves it out): the submesh is whole, and does not glow.
+    let block = |s: &crate::particles::SkinValue| if s.value == 0.0 { 0 } else { push(&[skin_block(s)]) };
+    ItemDraw { item, submeshes, skins: skins.iter().map(block).collect() }
 }
 
 /// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the

@@ -2036,9 +2036,11 @@ impl WorldSession {
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
         let (launch, airtime) = jump_launch(drive.jump_height, drive.gravity);
         let mut jumped = false;
-        // What it jumps from need not hold it: a slide or a fall off a ledge refuses it (state 0x20) only once that has gone
-        // on for half a second.
-        let footing = !self.jumping && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER);
+        // What it jumps from need not hold it: a slide refuses it only once that has gone on for half a second (state
+        // 0x20), or while it carries the figure up. **PROVISIONAL**: the client lets a unit jump as soon after a ledge too,
+        // while the ground is near.
+        let slides = self.body.sliding && !self.jumping && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER);
+        let footing = self.body.grounded || slides && self.slide.is_none_or(|v| v.y <= 0.0);
         if std::mem::take(&mut self.jump) && drive.jumps {
             let since = self.jumped_at.elapsed().as_secs_f32();
             if footing {

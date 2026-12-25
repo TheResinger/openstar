@@ -148,7 +148,7 @@ pub struct Light {
 /// `ModelPS` draws from a mask (`t12`) and a colour ramp (`t13`) with the constants `cb3` that `FUN_140328ba4` fills
 /// from the record and its evaluated tracks (`spec/rules/spell-animation.md` §5.2).
 ///
-/// Not read: `+0x02` (0 to 2), `+0x08` (0 to 5), `+0x0C` (0 to 3) and `+0x10` (always 1), whose meaning is open, and
+/// Not read: `+0x02` (0 to 2), `+0x08` (0 to 5) and `+0x10` (always 1), whose meaning is open, and
 /// `+0x0E`, the model light that colours a kind 3 pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skin {
@@ -158,6 +158,8 @@ pub struct Skin {
     /// `+0x06`: 1 dissolves the submesh ([`Skin::DISSOLVE`]), 2 draws a glow over it ([`Skin::GLOW`]), 3 is a glow
     /// in the colour of a model light, 0 nothing.
     pub kind: u16,
+    /// `+0x0C`: [`Skin::OF_GROUP`] covers the submeshes that name a skin of its group, any other all of the model's.
+    pub scope: u16,
     /// `+0x12`: bit 0 needs the mask at 1/255 or more, bit 1 gates the pass by the mask's alpha.
     pub flags: u16,
     /// `+0x14`: the skins with the same group go together ([`Model::submesh_skins`]).
@@ -179,6 +181,8 @@ pub struct Skin {
 impl Skin {
     pub const DISSOLVE: u16 = 1;
     pub const GLOW: u16 = 2;
+    /// [`Skin::scope`] of one that covers only the submeshes naming its group.
+    pub const OF_GROUP: u16 = 3;
 }
 
 /// One `0xB8`-byte record of header slot `0x0F0`: an animated render state, evaluated each frame over its parent's
@@ -245,8 +249,9 @@ impl Model {
     /// group 0 pair (`SwordDisolve_BLU_01.m3`) have no other use for it. `FUN_140310f70`, which queues the draws, is
     /// not read.
     pub fn submesh_skins<'a>(&'a self, submesh: &Submesh) -> impl Iterator<Item = usize> + 'a {
-        let group = submesh.skin.map_or(Some(0), |i| self.skins.get(i).map(|s| s.group));
-        (0..self.skins.len()).filter(move |&i| Some(self.skins[i].group) == group && self.skins[i].mask.is_some())
+        let named = submesh.skin.and_then(|i| self.skins.get(i)).filter(|s| s.scope == Skin::OF_GROUP).map(|s| s.group);
+        let covers = move |s: &Skin| s.mask.is_some() && (s.scope != Skin::OF_GROUP || Some(s.group) == named);
+        (0..self.skins.len()).filter(move |&i| covers(&self.skins[i]))
     }
 
     /// The gating key of a geoset id: `None` = ungated (always drawn: the id is out
@@ -1785,6 +1790,7 @@ fn read_skins(bytes: &[u8]) -> Result<Vec<Skin>> {
                 mask: texture(u16_at(bytes, r + 0x04)?),
                 kind: u16_at(bytes, r + 0x06)?,
                 ramp: texture(u16_at(bytes, r + 0x0A)?),
+                scope: u16_at(bytes, r + 0x0C)?,
                 flags: u16_at(bytes, r + 0x12)?,
                 group: u16_at(bytes, r + 0x14)?,
                 blend: u16_at(bytes, r + 0x16)?,
@@ -2562,6 +2568,7 @@ mod tests {
             write_u16(&mut buf, r + 0x04, mask);
             write_u16(&mut buf, r + 0x06, kind);
             write_u16(&mut buf, r + 0x0A, 5);
+            write_u16(&mut buf, r + 0x0C, if group == 1 { Skin::OF_GROUP } else { 0 });
             write_u16(&mut buf, r + 0x12, 2);
             write_u16(&mut buf, r + 0x14, group);
             write_u16(&mut buf, r + 0x16, 3);
@@ -2580,7 +2587,7 @@ mod tests {
 
         let model = Model::parse(&buf).unwrap();
         assert_eq!(model.skins[3], Skin {
-            mask: Some(6), ramp: Some(5), kind: Skin::GLOW, flags: 2, group: 1, blend: 3,
+            mask: Some(6), ramp: Some(5), kind: Skin::GLOW, scope: Skin::OF_GROUP, flags: 2, group: 1, blend: 3,
             value: vec![(0, 0.0), (1000, 1.0)], row: vec![(0, 1)], colour: vec![(0, [255, 128, 0, 255])],
             channels: vec![(0, [0, 0, 1, 0])], scale: vec![(0, [-1, 1, 0, 0])],
         });
@@ -2589,10 +2596,11 @@ mod tests {
             start_index: 0, index_count: 3, start_vertex: 0, vertex_count: 3, material: None, group_id: -1, anatomy_id: 0,
             field_18: 0xFFFF, geoset_id: 0xFFFF, flags: 0, queries: 0, uv_animations: [0xFFFF; 4], layer_uv_sets: [3; 4], skin,
         };
-        // One names a skin and takes its whole group; one that names none takes group 0's, less those with no mask.
-        assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [2, 3]);
+        // One names a skin and takes its whole group with those that cover everything; one that names none takes only
+        // these, less those with no mask.
+        assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert_eq!(model.submesh_skins(&submesh(None)).collect::<Vec<_>>(), [0, 1]);
-        assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 0);
+        assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 2);
     }
 
     #[test]

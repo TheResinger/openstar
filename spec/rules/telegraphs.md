@@ -281,6 +281,10 @@ How the overlay is laid over the scene is not traced `[unproven]`. The stencil i
 | `3` enemy NPC | anything else | 3, upper | 1, upper |
 | `4` harmless | any other player | 0, upper | 0, upper |
 
+`Spell4Base.telegraphFlagsEnum` (`tel + 0x8c`) goes before that. With 1 the class is the row's alone: ally when beneficial, enemy
+NPC when not, whoever casts it (`0x14054cf7a`). The mines of the Novice tutorial are such: friendly creatures whose
+explosion warns in red. 942 base spells have 1 and 27 have 2 (§6.5). `[code][table]`
+
 RGB of `spell.telegraphColorSet`; harmless is always 168, 128, 128:
 
 | Set | Enemy harm | Enemy help | Ally harm | Ally help | Own |
@@ -295,7 +299,7 @@ RGB of `spell.telegraphColorSet`; harmless is always 168, 128, 128:
 
 ### 6.5 Which telegraphs show (`FUN_14054abc0`)
 
-The class's own variable first: `spell.enemyTelegraphDisplay` (classes 0 and 3), `allyTelegraphDisplay`, `selfTelegraphDisplay`, `enemyHarmlessTelegraphDisplay`. Own ones then always show. The others also need `spell.<allyPlayer|allyNPC|enemyPlayer|enemyNPC>TelegraphDisplay` and its `Beneficial` or `Detrimental` variable. `partyMemberAllyTelegraphDisplay` keeps allied players' to the group's. `enemyPlayerDetrimentalCanDmgOnlyTelegraphDisplay` needs both PvP flagged. `waveTelegraphDisplay` off draws them without the wave.
+The class's own variable first: `spell.enemyTelegraphDisplay` (classes 0 and 3), `allyTelegraphDisplay`, `selfTelegraphDisplay`, `enemyHarmlessTelegraphDisplay`. Own ones then always show, and so do those cast by the player, its pet or its vehicle of another class, and classes 0, 3 and 4 of a spell with `telegraphFlagsEnum` 2. The others also need `spell.<allyPlayer|allyNPC|enemyPlayer|enemyNPC>TelegraphDisplay` and its `Beneficial` or `Detrimental` variable. `partyMemberAllyTelegraphDisplay` keeps allied players' to the group's. `enemyPlayerDetrimentalCanDmgOnlyTelegraphDisplay` needs both PvP flagged. `waveTelegraphDisplay` off draws them without the wave.
 
 ### 6.6 Not followed `[unproven]`
 
