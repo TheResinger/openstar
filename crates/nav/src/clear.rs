@@ -4,14 +4,14 @@
 //! each room, half inside the walls).
 //!
 //! A **wall** is any step a walkable floor cannot take: the bake's EDGE class marks those floors (a wall, a ledge, a
-//! ceiling too low, the grid's end). A floor's clearance is 0.5 m on an EDGE floor (its cell centre to the blocked
-//! cell's side) plus the length of the shortest walk of grid steps (1 m, diagonals 1.41 m) from it to an EDGE floor,
+//! ceiling too low, the grid's end). A floor's clearance is half a cell on an EDGE floor (its cell centre to the blocked
+//! cell's side) plus the length of the shortest walk of grid steps from it to an EDGE floor,
 //! counted up to [`CAP`]. It is a multi-source Dijkstra over the step graph (the floors a step reaches, so each floor of
 //! a layered column has its own), so a wall one floor up or down does not count, and an open floor more than [`CAP`]
 //! from any wall is [`CAP`].
 //!
 //! **Computed on first use, cached with the grid** (the packs are not rebaked): a tile's field is made the first time a
-//! search asks for a floor of it (its 32 x 32 cells, the walks reaching [`CAP`] cells into its neighbours) and kept for
+//! search asks for a floor of it (its 32 x 32 cells, the walks reaching [`CAP`] metres into its neighbours) and kept for
 //! the grid's life, one byte a floor (1/16 m), shared by every clone of the [`Nav`]; a tile with no EDGE floor within
 //! [`CAP`] keeps nothing. Only searches that ask for it (bot routes, [`crate::path::Walls`]) touch it: creatures'
 //! searches are as before.
@@ -38,7 +38,7 @@ pub struct Clearance {
 }
 
 impl Nav {
-    /// The clearance of floor `layer` of (`t`, `cell`) in metres (module docs): 0.5 next to a wall, up to [`CAP`].
+    /// The clearance of floor `layer` of (`t`, `cell`) in metres (module docs): half a cell next to a wall, up to [`CAP`].
     /// The first call for a tile computes its field (a few hundred microseconds); later ones are a lookup.
     #[inline]
     pub fn clearance(&self, t: &TileRef, cell: usize, layer: u8) -> f32 {
@@ -73,9 +73,9 @@ impl Nav {
 
 /// One tile's field: a byte per floor slot ([`Nav::floor_slot`]), `None` when no EDGE floor is within [`CAP`].
 fn tile_field(nav: &Nav, t: &TileRef) -> Option<Box<[u8]>> {
-    let m = CAP.ceil() as i32;
+    let m = (CAP / CELL).ceil() as i32;
     let n = CELLS as i32;
-    // the window in the grid's cells: the tile and CAP cells round it
+    // the window in the grid's cells: the tile and CAP metres round it
     let (x0, z0) = (t.tx * n - m, t.tz * n - m);
     let (x1, z1) = (x0 + n + 2 * m, z0 + n + 2 * m);
     let inside = |nt: &TileRef, nc: usize| {
@@ -96,8 +96,8 @@ fn tile_field(nav: &Nav, t: &TileRef) -> Option<Box<[u8]>> {
             for f in nav.floors(nt, cell) {
                 if f.walkable() && f.cls & EDGE != 0 {
                     let key = Node { tile: nt.index, cell: cell as u16, layer: f.layer }.key();
-                    dist.insert(key, 0.5);
-                    heap.push(Reverse((0.5f32.to_bits(), key)));
+                    dist.insert(key, 0.5 * CELL);
+                    heap.push(Reverse(((0.5 * CELL).to_bits(), key)));
                 }
             }
         }
@@ -117,7 +117,7 @@ fn tile_field(nav: &Nav, t: &TileRef) -> Option<Box<[u8]>> {
         moves.clear();
         nav.for_each_move(&nt, node.cell as usize, &f, |mt, mc, g, diag| {
             if inside(mt, mc) {
-                moves.push((Node { tile: mt.index, cell: mc as u16, layer: g.layer }.key(), d + if diag { std::f32::consts::SQRT_2 } else { 1.0 }));
+                moves.push((Node { tile: mt.index, cell: mc as u16, layer: g.layer }.key(), d + if diag { std::f32::consts::SQRT_2 * CELL } else { CELL }));
             }
         });
         for &(k, nd) in &moves {

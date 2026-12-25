@@ -13,6 +13,7 @@ openstar-protocol.workspace = true
 openstar-net.workspace = true
 openstar-vfs.workspace = true
 openstar-lua.workspace = true
+openstar-nav.workspace = true
 openstar-tables.workspace = true
 openstar-audio.workspace = true
 anyhow.workspace = true

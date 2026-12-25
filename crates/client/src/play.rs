@@ -82,7 +82,7 @@ mod dash;
 /// `prop[100]` (Move Speed Multiplier), as that function ends. **PROVISIONAL**: swimming, hovering and flying are not
 /// modelled.
 const WALK_SPEED: f32 = 3.0;
-const RUN_SPEED: f32 = 8.0;
+pub const RUN_SPEED: f32 = 8.0;
 const RUN_BACK_SPEED: f32 = 4.0;
 /// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m). **PROVISIONAL**: the player's own value is not read.
 const JUMP_HEIGHT: f32 = 2.5;
@@ -114,8 +114,8 @@ const ACTION_MOUSE_LOOK: u32 = 47;
 /// The player's collision box: half its width and its height.
 /// **PROVISIONAL**: the box the client gives the mover for the player
 /// (`FUN_1407b6330` reads it at +0x20 / +0x30) is not traced.
-const PLAYER_HALF_WIDTH: f32 = 0.4;
-const PLAYER_HEIGHT: f32 = 1.8;
+pub const PLAYER_HALF_WIDTH: f32 = 0.4;
+pub const PLAYER_HEIGHT: f32 = 1.8;
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
 /// Time per frame spent uploading prop models once the world is shown; the
 /// loading screen allows more.
@@ -139,7 +139,7 @@ const SEQ_JUMP_LAND_RUN: u16 = 266; // Default_JumpLand_Run
 const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling back to 166
 /// The movement controller's drag, the control value it is given on land (`FUN_1403a25c0` from the object at
 /// `0x140c44860`, a static 0.25 clamped to 0..2): the velocity eases toward the (still) air at this rate.
-const AIR_DRAG: f32 = 0.25;
+pub const AIR_DRAG: f32 = 0.25;
 /// The rate the controller brings the velocity to the move on the ground (`(m - v) * 10`, `DAT_140c54a08`).
 const GROUND_RATE: f32 = 10.0;
 /// `UnitProperty2` 100, `MoveSpeedMultiplier` (`spec/rules/locomotion.md` §4.1).
@@ -2225,7 +2225,7 @@ fn laid_along(target: Vec3, n: Vec3) -> Vec3 {
     Vec3::new(along.x, 0.0, along.z)
 }
 
-fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
+pub fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
     const STEP: f32 = 0.004;
     let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };
     // The vector along the ground over a horizontal one, and the part of any vector along the ground.
@@ -2250,7 +2250,7 @@ fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
 /// `v` nears it (`2 m clamp(1 - v/m, 0, 1)`), so a jump keeps its run-up and a move from a standing jump ramps up
 /// over about half a second. **PROVISIONAL**: the controller's drag toward the falling direction
 /// (`+0x11c`, the control value over unit `+0xb64`) is not modelled.
-fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+pub fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
     let axis = |v: f32, m: f32| {
         let steer = if m.abs() > 1e-5 { 2.0 * m * (1.0 - v / m).clamp(0.0, 1.0) } else { 0.0 };
         v + (steer - AIR_DRAG * v) * dt

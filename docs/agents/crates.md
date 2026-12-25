@@ -33,7 +33,9 @@ Self-describing `.tbl` reader and byte-exact writer, character creation/appearan
 
 ## `openstar-nav` (`crates/nav`)
 
-World geometry parsers (`.area` terrain, props, water, zones; `.m3` geometry; `.i3`/`.dgn`) and a layered walkable navigation grid with A* (`bake`, `grid`, `path`, `clear`). `std` only. MIT, see `crates/nav/LICENSE`.
+A layered walkable navigation grid with A* (`bake`, `grid`, `path`, `clear`), of cells of 0.5 m. It reads no file of the game's: the caller hands in the terrain and the placed triangles a mover collides with (`bake::Inputs`), and `openstar-vfs` is what reads them. Its agent is the client's mover (`collision.rs`; a test there compares the numbers): 1.8 m high, ledges of 0.6 m, slopes of 50 degrees, or with `EASY_STEP` and `EASY_SLOPE_DEG` what that mover takes without trouble. `std` only. MIT, see `crates/nav/LICENSE`.
+
+Only the headless client uses it, as the game finds no path for the player. `nav_ground.rs` reads the ground round some places into the same `CollisionWorld` the window client collides with and bakes it, `nav_worker.rs` does that and the searches on a thread of its own, `headless.rs` follows the ways, and `nav_walk.rs` (`--nav-walk`) tries them with the mover.
 
 ## `openstar-rules` (`crates/rules`)
 

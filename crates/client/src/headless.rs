@@ -15,8 +15,10 @@
 //!   the layouts in `spec/protocol/` (`crates/protocol/src/world.rs`; world
 //!   entry in `spec/protocol/_WORLD-ENTRY.md`, movement in
 //!   `0x0637-ClientUnitCommands.md`).
-//! - The player is a point: no collision, gravity or terrain following. Its
-//!   height stays where the server put it, which the test server accepts.
+//! - The player is a point: no collision and no gravity. `goto`, `approach` and the walk to a unit to interact with
+//!   follow a way over a walkable grid made of what the window client's mover collides with ([`crate::nav_worker`]), at
+//!   the height of its floors, and go in a straight line when there is none. This is a help for scripts: the client
+//!   finds no path for the player. `move` and `forward` are always straight, at the height they are given.
 //! - The in-game addons and libraries are the window client's
 //!   ([`crate::ingame_ui`]).
 
@@ -42,6 +44,7 @@ use openstar_vfs::FileSystem;
 
 use crate::config::DataConfig;
 use crate::lua_host::{load_ui_resources, VfsFiles};
+use crate::nav_worker::{Planner, Told, Way};
 use crate::play::cutscene;
 
 /// Walking speed, kept low so the test server accepts every step.
@@ -55,6 +58,9 @@ const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
 
 /// How long to wait for a `!where` reply.
 const WHERE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A way to a unit is planned anew once the unit is this far from where it was planned to (m).
+const UNIT_MOVED: f32 = 3.0;
 
 /// The verify check passes when the server's position is within this many
 /// metres of where we walked to.
@@ -165,7 +171,8 @@ commands:
   pos                   our own idea of where we are
   move <dx> <dz> [<dy>] walk by an offset in world axes (metres)
   forward <m>           walk along our facing (negative: backwards)
-  goto <x> <y> <z>      walk to a point
+  goto <x> <y> <z>      walk to a point, round what is in the way
+  path on|off           whether `goto`, `approach` and the walk before an `interact` go round things or straight (default on)
   turn <degrees>        turn on the spot (positive: to the left)
   face <degrees>        face an absolute yaw
   stop                  stop walking
@@ -182,7 +189,7 @@ commands:
   combat [me|all|off]   which combat events to print (default: ours)
   abilities             our ability list: index, Spell4Base id, tier, Spell4 id
   target [<id>|nearest|none]  the unit our casts aim at (no argument: show it)
-  approach [<m>]        walk to within <m> metres (default 3) of our target
+  approach [<m>]        walk to within <m> metres (default 3) of our target, round what is in the way
   cast <index> [<id>]   cast the ability at that list index (0x009A CastAbilitySlot)
   press <index> [<id>]  press and release its action-bar button (0x04DB AbilityButton)
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
@@ -283,6 +290,7 @@ pub fn run(cfg: &ServerConfig, data_cfg: &DataConfig, opts: Options) -> anyhow::
     }
     let mut session = Session::new(handle, Rc::clone(&units), Rc::clone(&info));
     session.zones = fs.clone().map(crate::world::ZoneProbe::new);
+    session.planner = fs.clone().map(Planner::new);
 
     // The console variables and their settings files: `Machine.ini` and `User.ini` first, then the Options
     // screen's environment, which the client builds once at startup (FUN_140042520) and whose documents are ready
@@ -381,6 +389,16 @@ struct Session {
     /// The facing last sent to the server.
     sent_yaw: Option<f32>,
     target: Option<[f32; 3]>,
+    /// How the walk to `target`, or to the unit to interact with, goes there.
+    route: Route,
+    /// Plans the ways; `None` without game data.
+    planner: Option<Planner>,
+    /// Whether ways are planned at all (`path`).
+    paths: bool,
+    /// The unit the way was planned to for an interaction, 0 for none.
+    walk_unit: u32,
+    /// The walk to it waited for its way.
+    walk_waited: bool,
     /// The dash under way, when its last frame was and where it started.
     dash: Option<(Dash, Instant, [f32; 3])>,
     speed: f32,
@@ -398,6 +416,27 @@ struct Session {
     zones: Option<crate::world::ZoneProbe>,
     /// The scripted cinematics: nothing is shown of them, but the server is told what a client that shows them tells it.
     director: cinematic::Director,
+}
+
+/// How a walk goes to its goal.
+#[derive(Default)]
+enum Route {
+    #[default]
+    Straight,
+    /// The way there was asked for under that id: the walk waits for it.
+    Asked { id: u32, goal: [f32; 3], within: f32 },
+    /// Along the corners left of a way planned to `goal`, to stop `within` metres short of it.
+    Along { way: Way, next: usize, goal: [f32; 3], within: f32 },
+}
+
+impl Route {
+    /// Where it was planned to go, `None` for a straight one.
+    fn goal(&self) -> Option<[f32; 3]> {
+        match self {
+            Route::Straight => None,
+            Route::Asked { goal, .. } | Route::Along { goal, .. } => Some(*goal),
+        }
+    }
 }
 
 /// Which combat events the session prints.
@@ -444,6 +483,11 @@ impl Session {
             yaw: 0.0,
             sent_yaw: None,
             target: None,
+            route: Route::Straight,
+            planner: None,
+            paths: true,
+            walk_unit: 0,
+            walk_waited: false,
             dash: None,
             speed: DEFAULT_SPEED,
             interval: DEFAULT_INTERVAL,
@@ -530,7 +574,7 @@ impl Session {
                 self.position = cw.position;
                 self.yaw = cw.yaw;
                 self.sent_yaw = Some(cw.yaw);
-                self.target = None;
+                self.drop_way();
                 // A new world registers its units afresh.
                 self.units.change_world(cw.world_id);
                 self.positions.clear();
@@ -567,7 +611,7 @@ impl Session {
                     if let Some(p) = last_position(&c.commands) {
                         println!("server moved us to {}", fmt_pos(p));
                         self.position = p;
-                        self.target = None;
+                        self.drop_way();
                     }
                 } else if let Some(p) = last_position(&c.commands) {
                     self.positions.insert(c.unit_id, p);
@@ -683,6 +727,7 @@ impl Session {
                     None => {}
                 }
             }
+            self.hear_planner();
             self.tell_move_speed();
             self.direct_cinematic();
             self.print_combat();
@@ -874,21 +919,26 @@ impl Session {
                 if want(2, "move <dx> <dz> [<dy>]").is_some() {
                     let dy = nums.get(2).copied().unwrap_or(0.0);
                     let [x, y, z] = self.position;
-                    self.target = Some([x + nums[0], y + dy, z + nums[1]]);
+                    self.walk_straight([x + nums[0], y + dy, z + nums[1]]);
                 }
             }
             "forward" => {
                 if want(1, "forward <m>").is_some() {
                     let [dx, dz] = forward(self.yaw);
                     let [x, y, z] = self.position;
-                    self.target = Some([x + dx * nums[0], y, z + dz * nums[0]]);
+                    self.walk_straight([x + dx * nums[0], y, z + dz * nums[0]]);
                 }
             }
             "goto" => {
                 if want(3, "goto <x> <y> <z>").is_some() {
-                    self.target = Some([nums[0], nums[1], nums[2]]);
+                    self.walk_round([nums[0], nums[1], nums[2]], 0.0);
                 }
             }
+            "path" => match rest {
+                "on" => self.paths = true,
+                "off" => self.paths = false,
+                _ => println!("usage: path on|off"),
+            },
             "turn" => {
                 if want(1, "turn <degrees>").is_some() {
                     self.turn_to(self.yaw + nums[0].to_radians());
@@ -972,11 +1022,8 @@ impl Session {
                 let reach = nums.first().copied().unwrap_or(3.0);
                 match self.positions.get(&self.cast_target).copied() {
                     Some(p) => {
-                        let d = dist(p, self.position);
-                        if d > reach {
-                            let k = (d - reach) / d;
-                            let [x, y, z] = self.position;
-                            self.target = Some([x + (p[0] - x) * k, y + (p[1] - y) * k, z + (p[2] - z) * k]);
+                        if dist(p, self.position) > reach {
+                            self.walk_round(p, reach);
                         }
                     }
                     None => println!("no target, or its position is unknown; see `target`"),
@@ -1613,7 +1660,7 @@ impl Session {
         let [dx, dz] = forward(self.yaw);
         let expect = [start[0] + dx * metres, start[1], start[2] + dz * metres];
         println!("verify: walking {metres} m from {} to {}", fmt_pos(start), fmt_pos(expect));
-        self.target = Some(expect);
+        self.walk_straight(expect);
         self.verify = Some((expect, metres));
         None
     }
@@ -1712,6 +1759,115 @@ impl Session {
         self.send_movement(false);
     }
 
+    /// We are put elsewhere: the walk is over, and one to a unit goes by a new way from here.
+    fn drop_way(&mut self) {
+        self.target = None;
+        self.route = Route::Straight;
+        self.walk_unit = 0;
+    }
+
+    /// Walk to `target` in a straight line, up or down as it goes.
+    fn walk_straight(&mut self, target: [f32; 3]) {
+        self.route = Route::Straight;
+        self.target = Some(target);
+    }
+
+    /// Walk to within `within` metres of `goal` over the walkable grid.
+    fn walk_round(&mut self, goal: [f32; 3], within: f32) {
+        self.plan(goal, within);
+        self.target = Some(goal);
+        if matches!(self.route, Route::Straight) {
+            self.target = Some(self.short_of(goal, within));
+        }
+    }
+
+    /// The place `within` metres short of `goal`, straight from here.
+    fn short_of(&self, goal: [f32; 3], within: f32) -> [f32; 3] {
+        let k = 1.0 - within / dist(goal, self.position).max(within).max(1e-3);
+        let mut place = self.position;
+        for (p, g) in place.iter_mut().zip(goal) {
+            *p += (g - *p) * k;
+        }
+        place
+    }
+
+    /// Ask for the way to `goal`, for a walk that stops `within` metres short of it.
+    fn plan(&mut self, goal: [f32; 3], within: f32) {
+        self.route = match &mut self.planner {
+            Some(planner) if self.paths => {
+                Route::Asked { id: planner.ask(self.world_id, self.position.into(), goal.into()), goal, within }
+            }
+            _ => Route::Straight,
+        };
+    }
+
+    /// Keep the planner's grid with us, and take what it tells.
+    fn hear_planner(&mut self) {
+        let Some(planner) = self.planner.as_mut().filter(|_| self.paths) else { return };
+        planner.follow(self.world_id, self.position.into());
+        let mut told: Vec<Told> = Vec::new();
+        loop {
+            match planner.told.try_recv() {
+                Ok(t) => told.push(t),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    // Its thread died: whoever waits for it goes straight, as do all after.
+                    self.planner = None;
+                    if let Route::Asked { id, .. } = self.route {
+                        told.push(Told::Way(id, Err("the path planner stopped".into())));
+                    }
+                    break;
+                }
+            }
+        }
+        for told in told {
+            let (id, way) = match told {
+                Told::Line(line) => {
+                    println!("{line}");
+                    continue;
+                }
+                Told::Way(id, way) => (id, way),
+            };
+            // An answer to a walk that is over, or was planned again since, is dropped.
+            let Route::Asked { id: asked, goal, within } = self.route else { continue };
+            if id != asked {
+                continue;
+            }
+            match way {
+                Ok(way) => {
+                    let from = glam::Vec3::from(self.position);
+                    let far = way.corners.iter().fold((0.0, from), |(sum, last), c| (sum + last.distance(*c), *c)).0;
+                    println!("a way of {far:.1} m, {} corner(s), for {:.1} m straight", way.corners.len(), dist(self.position, goal));
+                    self.route = Route::Along { way, next: 0, goal, within };
+                }
+                Err(why) => {
+                    println!("{why}: walking straight to {}", fmt_pos(goal));
+                    self.route = Route::Straight;
+                    if self.target.is_some() {
+                        self.target = Some(self.short_of(goal, within));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Go `reach` metres on along the way under way, on its floors, and face as it goes. Whether that is its end.
+    fn step_along(&mut self, reach: f32) -> bool {
+        let Route::Along { way, next, goal, within } = &mut self.route else { return true };
+        let (from, goal) = (glam::Vec3::from(self.position), glam::Vec3::from(*goal));
+        let mut at = from;
+        let over = way.step(&mut at, next, goal, *within, reach);
+        // The way ends on a floor by the goal: a walk to a place ends on the place itself.
+        if over && *within == 0.0 && (goal.x - at.x).hypot(goal.z - at.z) <= 1.0 && (goal.y - at.y).abs() <= 2.5 {
+            at = goal;
+        }
+        if (at.x - from.x).hypot(at.z - from.z) > 1e-3 {
+            self.yaw = yaw_towards(at.x - from.x, at.z - from.z);
+        }
+        self.position = at.into();
+        over
+    }
+
     /// One movement tick: walk toward the target and tell the server.
     fn step(&mut self, dt: f32) {
         self.step_to_unit(dt);
@@ -1729,13 +1885,29 @@ impl Session {
             }
             return;
         }
+        let reach = self.speed * dt.min(0.5);
+        match self.route {
+            // Its way is being planned.
+            Route::Asked { .. } => return,
+            Route::Along { .. } => {
+                if self.step_along(reach) {
+                    self.target = None;
+                    self.route = Route::Straight;
+                    println!("the way ends at {}, {:.1} m from {}", fmt_pos(self.position), dist(self.position, target), fmt_pos(target));
+                }
+            }
+            Route::Straight => self.step_straight(target, reach),
+        }
+        self.send_movement(true);
+    }
+
+    fn step_straight(&mut self, target: [f32; 3], reach: f32) {
         let d = [
             target[0] - self.position[0],
             target[1] - self.position[1],
             target[2] - self.position[2],
         ];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let reach = self.speed * dt.min(0.5);
         if d[0].abs() > 1e-3 || d[2].abs() > 1e-3 {
             self.yaw = yaw_towards(d[0], d[2]);
         }
@@ -1748,30 +1920,70 @@ impl Session {
                 *p += dd * k;
             }
         }
-        self.send_movement(true);
     }
 
-    /// The walk to a unit an `interact` found out of reach, straight toward it, up or down as the way goes. A walk of
+    /// The walk to a unit an `interact` found out of reach, along a way over the walkable grid, or with none straight
+    /// toward it, up or down as the way goes. When it is over is the client's rule ([`Units::walk_step`]). A walk of
     /// our own (`self.target`) ends it, as a move key does.
     fn step_to_unit(&mut self, dt: f32) {
         let Some(unit) = self.units.walking_to() else { return };
         let cc = self.cc_hold();
         let held = cc.no_move && cc.no_turn;
-        let input = openstar_lua::auto_walk::WalkInput { steered: self.target.is_some(), held, airborne: false };
+        let to = self.positions.get(&unit).copied();
+        if self.target.is_none() {
+            // The way to it, and another when it has moved off. (A straight walk on for want of a way keeps to that.)
+            let planned = if self.walk_unit == unit { self.route.goal() } else { None };
+            if let Some(to) = to.filter(|to| {
+                self.walk_unit != unit || planned.is_some_and(|p| dist(p, *to) > UNIT_MOVED) && !matches!(self.route, Route::Asked { .. })
+            }) {
+                self.walk_unit = unit;
+                self.plan(to, 0.0);
+            }
+        }
+        // The rule waits while the way is planned, as it does in the air: standing still would end the walk. Then we go a
+        // step before it looks again, or it would take the wait for being stuck.
+        let waiting = matches!(self.route, Route::Asked { .. });
+        let free = self.control && !cc.no_move;
+        let step = self.speed * dt.min(0.5);
+        if self.walk_waited && !waiting && free && self.target.is_none() {
+            if let Some(to) = to {
+                self.step_toward_unit(to, step);
+                self.units.set_player_position(self.position);
+            }
+        }
+        self.walk_waited = waiting;
+        let input = openstar_lua::auto_walk::WalkInput { steered: self.target.is_some(), held, airborne: waiting };
         let toward = self.units.walk_step(input);
         if self.units.walking_to().is_none() {
             println!("the walk to unit {unit:#x} ended at {}", fmt_pos(self.position));
+            self.walk_unit = 0;
+            if self.target.is_none() {
+                self.route = Route::Straight;
+            }
             self.print_interaction();
         }
-        let free = self.control && !cc.no_move;
-        let (Some(yaw), Some(&to), true) = (toward, self.positions.get(&unit), free) else { return };
-        let step = self.speed * dt.min(0.5);
-        let flat = ((to[0] - self.position[0]).powi(2) + (to[2] - self.position[2]).powi(2)).sqrt();
-        let [x, z] = forward(yaw).map(|v| v * step.min(flat));
-        let rise = if flat > 0.0 { (to[1] - self.position[1]) * (step / flat).min(1.0) } else { 0.0 };
-        self.yaw = yaw;
-        self.position = [self.position[0] + x, self.position[1] + rise, self.position[2] + z];
-        self.send_movement(true);
+        if let (Some(_), Some(to), true) = (toward, to, free) {
+            self.step_toward_unit(to, step);
+            self.send_movement(true);
+        }
+    }
+
+    /// Go `step` metres to the unit at `to`: along the way planned, or straight.
+    fn step_toward_unit(&mut self, to: [f32; 3], step: f32) {
+        if matches!(self.route, Route::Along { .. }) {
+            if self.step_along(step) {
+                self.route = Route::Straight;
+            }
+            return;
+        }
+        let (dx, dz) = (to[0] - self.position[0], to[2] - self.position[2]);
+        let flat = dx.hypot(dz);
+        if flat > 0.0 {
+            let part = (step / flat).min(1.0);
+            self.yaw = yaw_towards(dx, dz);
+            let [x, y, z] = self.position;
+            self.position = [x + dx * part, y + (to[1] - y) * part, z + dz * part];
+        }
     }
 
     /// Send our position (when `with_position`) and our facing when it changed.

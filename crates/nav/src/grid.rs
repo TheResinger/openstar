@@ -1,24 +1,24 @@
 //! The baked nav grid and its in-place reader.
 //!
-//! A world is cut in **tiles**, the client's 32 m sub-cells (global index = floor(world / 32) + 1024, as the zone map),
-//! each of 32 x 32 **cells** of 1 m. A cell's column holds one or more **floors**: the top of a solid span with the
+//! A world is cut in **tiles** of 16 m, a quarter of the client's 32 m sub-cells (global index = floor(world / 16) + 2048),
+//! each of 32 x 32 **cells** of 0.5 m. A cell's column holds one or more **floors**: the top of a solid span with the
 //! open space above it up to the next solid (`ceil`; the sky for the top one). Floors are what bots and creatures stand
 //! on (when walkable) and what line of sight passes through (the open space). A **terrain tile** has the terrain only:
-//! its 17 x 17 height samples (2 m) and a class per cell. A **layered tile** has structure geometry too: the cells it
+//! its 9 x 9 height samples (2 m) and a class per cell. A **layered tile** has structure geometry too: the cells it
 //! touches (its "complex" columns) carry their own floor lists (terrain included); the others are terrain cells.
 //!
 //! ```text
 //! blob   0  "NAVG", version u32, x0 i32, z0 i32 (global tile of (0, 0)), w u32, h u32, tiles u32, regions u32,
-//!        32  edges u32, flags u32, index offset u64, data offset u64, region offset u64, edge offset u64, 72..96 reserved
+//!        32  edges u32, step f32 (the highest ledge a step takes), index offset u64, data offset u64, region offset u64, edge offset u64, 72..96 reserved
 //! index  w x h u32: 0 = no tile, else (tile offset from the data start) / 8 + 1
 //! tile   0 kind u8 (0 terrain, 1 layered), hmode u8 (0 no terrain, 1 u8 eighths from hbase, 3 u8 quarters, 2 u16),
 //!        2 regions u16, 4 first region u32, 8 hbase u16, 10 uniform class u8 (0xFF = class map follows), 11 region map
 //!        bits u8 (0 none, 2, 4, 8; the top code = no region), 12 complex columns u16, 14 entries u16, 16 heights
-//!        17 x 17 (u8: 255 = hole; u16: bit 15 = hole), then [class map 256 B: 2 bits a cell] [region map: bits a cell]
+//!        9 x 9, then [class map 256 B: 2 bits a cell; 3 = no terrain there] [region map: bits a cell]
 //!        [complex (8-aligned): column bitmap 16 x u64 (bit c % 64 of word c / 64: cell c has floors of its own),
-//!        rank 16 x u16 (complex columns before each word), first entry u16 x (n + 1), entries x 4 B: top u16 (bit 15:
+//!        rank 16 x u16 (complex columns before each word), first entry u16 x (n + 1), entries x 5 B: top u16 (bit 15:
 //!        EDGE), ceil u8 (quarters above the top, 255 = sky), region u8 (0xFF not walkable, 0xFE walkable in no
-//!        region, else its region: WALK)]   (2-aligned parts; tiles 8-aligned)
+//!        region, else its region: WALK), low u8 (eighths the walkable surface goes down below its top)]   (2-aligned parts; tiles 8-aligned)
 //! region 16 B: y f32 (its representative's floor), tile u32 (index), first edge u32, edges u16, cell u16 (the
 //!        representative cell: x and z are its centre)
 //! edge   4 B: region u32 (the cost is the distance between the representatives, at least 1 m: [`edge_cost`])
@@ -26,15 +26,20 @@
 //! Heights are `q = (y + 2048) x 8` (0.125 m), as the client's samples (15 bits: a floor's top leaves bit 15 for EDGE);
 //! a ceiling of `0xFFFF` is the sky.
 //!
-//! Version 2 stores what version 1 did in 18 % fewer bytes (4-byte floors, a bitmap column directory,
-//! regions without their x and z, edges without their cost) and finds a cell's column in O(1).
+//! Version 3 keeps how far each floor's surface goes down in its cell, which tells a slope from a ledge ([`step_ok`]),
+//! and marks the cells without terrain in the class map.
 
 pub const MAGIC: &[u8; 4] = b"NAVG";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub const HEADER_LEN: usize = 96;
-pub const TILE: f32 = 32.0;
+pub const TILE: f32 = 16.0;
 pub const CELLS: usize = 32;
-pub const SAMPLES: usize = 17;
+/// A cell's side (m). The mover is 0.8 m across: at 1 m a doorway of 2 m can be missed, and a wall's cells taken up
+/// much of the ground beside it.
+pub const CELL: f32 = TILE / CELLS as f32;
+/// The global index of the tile whose corner is the world's origin.
+pub const ORIGIN: i32 = 2048;
+pub const SAMPLES: usize = 9;
 pub const TILE_HDR: usize = 16;
 pub const REGION_LEN: usize = 16;
 pub const EDGE_LEN: usize = 4;
@@ -57,13 +62,31 @@ pub const MAX_LAYERS: usize = 31;
 pub const WALK: u8 = 1;
 /// A walkable floor next to one that is not (paths keep off it when they can).
 pub const EDGE: u8 = 2;
+/// The class of a cell with no terrain (a hole, or none in the map).
+pub const NO_GROUND: u8 = 3;
 
-/// The agent (BEST GUESS: no client number is derived; a player character is about 2 m tall).
-pub const AGENT_H: f32 = 2.0;
-/// The steepest walkable surface (BEST GUESS), and the height one 1 m step may climb (tan 50 degrees).
+/// The agent's height: the box the client's mover is given for the player (`Mover::new` in the client's
+/// `collision.rs`, whose numbers these are; a test there compares them).
+pub const AGENT_H: f32 = 1.8;
+/// The highest ledge the agent steps onto: a third of its height (`FUN_1407ba0d0`).
+pub const STEP: f32 = AGENT_H / 3.0;
+/// The highest ledge it steps onto at most angles: it slides along one it meets at an angle instead where that takes it
+/// as far (tried with the client's mover at its run: 0.7 m head on, 0.42 at 30 degrees off, 0.13 at 60).
+pub const EASY_STEP: f32 = 0.42;
+/// The steepest walkable surface (the controller's static friction, `tan 50` degrees, `FUN_1403a25c0`), and the most
+/// one step may climb: a cell of it, 0.6 m (0.84 to the cell across the corner), or a ledge, and the eighths.
 pub const MAX_SLOPE_DEG: f32 = 50.0;
-pub const CLIMB: f32 = 1.2;
-pub const CLIMB_DIAG: f32 = 1.7;
+/// The steepest one it walks up without trouble: above it the controller's grip leaves a run up next to no speed, and
+/// what it slides on it does not stop on (the kinetic friction, `tan 45` degrees).
+pub const EASY_SLOPE_DEG: f32 = 45.0;
+pub const CLIMB: f32 = 0.75;
+pub const CLIMB_DIAG: f32 = 1.0;
+
+/// How far the middle of the `k`th cell of a tile's row or column lies from the tile's corner.
+#[inline]
+pub fn mid(k: usize) -> f32 {
+    (k as f32 + 0.5) * CELL
+}
 
 #[inline]
 pub fn q_of(y: f32) -> u16 {
@@ -107,31 +130,38 @@ fn rd64(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3], b[o + 4], b[o + 5], b[o + 6], b[o + 7]])
 }
 
-/// Whether a step from a floor (top `ta`, open to `ca`) to a neighbour's (`tb`, `cb`) is walkable: within the climb and
-/// with the agent's height free over both (the rule of the bake's regions and of every search).
+/// The height of the ledge between the surfaces of two floors next to each other, zero or less with none: a slope goes on
+/// in the next cell where it ended in this one, a ledge leaves a gap.
 #[inline]
-pub fn step_ok(ta: f32, ca: f32, tb: f32, cb: f32, diag: bool) -> bool {
-    let climb = if diag { CLIMB_DIAG } else { CLIMB };
-    (tb - ta).abs() <= climb && ca.min(cb) - ta.max(tb) >= AGENT_H
+pub fn ledge(f: &Floor, g: &Floor) -> f32 {
+    f.low.max(g.low) - f.high.min(g.high)
 }
 
-/// The terrain height at local (`lx`, `lz`) metres in a tile from its samples (`q(i, j)`; `None` for a hole), bilinear.
+/// Whether a step from floor `f` to a neighbour's `g` is walkable: no more climb than the steepest slope has, no ledge
+/// between the two surfaces higher than `step` ([`STEP`] at most), and the agent's height free over both (the rule of the bake's regions
+/// and of every search).
 #[inline]
-pub fn bilinear(q: impl Fn(usize, usize) -> Option<u16>, lx: f32, lz: f32) -> Option<f32> {
-    let fx = (lx * 0.5).clamp(0.0, 16.0);
-    let fz = (lz * 0.5).clamp(0.0, 16.0);
-    let i = (fx as usize).min(15);
-    let j = (fz as usize).min(15);
-    let (u, v) = (fx - i as f32, fz - j as f32);
-    Some(blend([q(i, j)?, q(i + 1, j)?, q(i, j + 1)?, q(i + 1, j + 1)?], u, v))
+pub fn step_ok(f: &Floor, g: &Floor, diag: bool, step: f32) -> bool {
+    let climb = if diag { CLIMB_DIAG } else { CLIMB };
+    // (Heights are in eighths.)
+    (g.top - f.top).abs() <= climb && ledge(f, g) <= step + 0.07 && f.ceil.min(g.ceil) - f.top.max(g.top) >= AGENT_H
 }
 
 /// The bilinear blend of four samples (i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1) at (u, v) in the square.
 #[inline]
-fn blend(q: [u16; 4], u: f32, v: f32) -> f32 {
+pub fn blend(q: [u16; 4], u: f32, v: f32) -> f32 {
     let h = |q: u16| q as f32 / 8.0 - 2048.0;
     let (a, b, c, d) = (h(q[0]), h(q[1]), h(q[2]), h(q[3]));
     (a + (b - a) * u) + ((c + (d - c) * u) - (a + (b - a) * u)) * v
+}
+
+/// How much the blend of four samples rises over half a cell along x and half along z from (u, v) of their 2 m square:
+/// what a cell round that point reaches above and below it.
+#[inline]
+pub fn half_cell_rise(q: [u16; 4], u: f32, v: f32) -> f32 {
+    let [a, b, c, d] = q.map(|q| q as f32 / 8.0);
+    let (dx, dz) = ((b - a) * (1.0 - v) + (d - c) * v, (c - a) * (1.0 - u) + (d - b) * u);
+    (dx.abs() + dz.abs()) * (CELL / 4.0)
 }
 
 /// One floor of a column.
@@ -139,6 +169,10 @@ fn blend(q: [u16; 4], u: f32, v: f32) -> f32 {
 pub struct Floor {
     pub top: f32,
     pub ceil: f32,
+    /// How far down and up its surface goes in the cell (a terrain cell's `top` is its centre's height, a structure
+    /// floor's the highest point).
+    pub low: f32,
+    pub high: f32,
     pub cls: u8,
     pub region: u8,
     pub layer: u8,
@@ -182,7 +216,7 @@ pub struct Region {
 }
 
 /// Bytes per floor entry.
-pub const ENTRY_LEN: usize = 4;
+pub const ENTRY_LEN: usize = 5;
 
 /// A region edge's cost: the distance between the two representatives, at least 1 m (the bake's rule, computed again
 /// by the reader instead of stored).
@@ -215,6 +249,8 @@ pub struct Nav {
     pub tiles: u32,
     pub regions: u32,
     pub edges: u32,
+    /// The highest ledge a step takes.
+    pub step: f32,
     index: usize,
     data: usize,
     region: usize,
@@ -223,9 +259,6 @@ pub struct Nav {
     clear: std::sync::Arc<crate::clear::Clearance>,
     /// The boundary cells of the grid's parts, filled a tile at a time ([`Boundary`]), shared by the grid's clones.
     boundary: std::sync::Arc<Boundary>,
-    /// The world's obstacle layer (the collision triangles of its dungeon kits' dressing: [`crate::obstacle`]), not
-    /// part of the grid's bytes: a pack's optional section, attached by [`Nav::with_obstacles`].
-    obstacles: Option<std::sync::Arc<crate::obstacle::Obstacles>>,
 }
 
 impl std::fmt::Debug for Nav {
@@ -280,13 +313,13 @@ impl Nav {
             tiles: rd32(&b, base + 24),
             regions: rd32(&b, base + 28),
             edges: rd32(&b, base + 32),
+            step: rdf(&b, base + 36),
             index: base + rd64(&b, base + 40) as usize,
             data: base + rd64(&b, base + 48) as usize,
             region: base + rd64(&b, base + 56) as usize,
             edge: base + rd64(&b, base + 64) as usize,
             clear: Default::default(),
             boundary: Default::default(),
-            obstacles: None,
             b,
             base,
             len,
@@ -308,31 +341,16 @@ impl Nav {
         self.len
     }
 
-    /// The same grid carrying the world's obstacle layer ([`crate::obstacle`]): nothing of the grid's own changes.
-    pub fn with_obstacles(self, obstacles: impl Into<std::sync::Arc<crate::obstacle::Obstacles>>) -> Nav {
-        Nav { obstacles: Some(obstacles.into()), ..self }
-    }
-
-    /// The same grid without its attached obstacle layer (for tests comparing grid-only vs layered sweeps).
-    pub fn without_obstacles(self) -> Nav {
-        Nav { obstacles: None, ..self }
-    }
-
-    /// The world's obstacle layer, where a unit's own moves are swept against the kits' dressing.
-    pub fn obstacles(&self) -> Option<&std::sync::Arc<crate::obstacle::Obstacles>> {
-        self.obstacles.as_ref()
-    }
-
     /// The tile holding world (x, z): its grid coordinates.
     #[inline]
     pub fn tile_xz(&self, x: f32, z: f32) -> (i32, i32) {
-        ((x / TILE).floor() as i32 + 1024 - self.x0, (z / TILE).floor() as i32 + 1024 - self.z0)
+        ((x / TILE).floor() as i32 + ORIGIN - self.x0, (z / TILE).floor() as i32 + ORIGIN - self.z0)
     }
 
     /// World x, z of a tile's corner.
     #[inline]
     pub fn tile_corner(&self, tx: i32, tz: i32) -> (f32, f32) {
-        ((tx + self.x0 - 1024) as f32 * TILE, (tz + self.z0 - 1024) as f32 * TILE)
+        ((tx + self.x0 - ORIGIN) as f32 * TILE, (tz + self.z0 - ORIGIN) as f32 * TILE)
     }
 
     #[inline]
@@ -393,43 +411,25 @@ impl Nav {
         self.tile((index % self.w) as i32, (index / self.w) as i32)
     }
 
-    /// A terrain sample (i, j) of a tile, `None` for a hole or a tile with no terrain.
-    #[inline]
-    pub fn sample(&self, t: &TileRef, i: usize, j: usize) -> Option<u16> {
-        let k = j * SAMPLES + i;
-        match t.hmode {
-            0 => None,
-            1 => {
-                let d = self.b[t.off + TILE_HDR + k];
-                (d != 255).then(|| t.hbase + d as u16)
-            }
-            3 => {
-                let d = self.b[t.off + TILE_HDR + k];
-                (d != 255).then(|| t.hbase + 2 * d as u16)
-            }
-            _ => {
-                let v = rd16(&self.b, t.off + TILE_HDR + 2 * k);
-                (v & 0x8000 == 0).then_some(v)
-            }
-        }
-    }
-
     /// The terrain height at world (x, z) (bilinear over the client's 2 m samples; `None`: a hole or no terrain).
     pub fn ground(&self, x: f32, z: f32) -> Option<f32> {
-        let (tx, tz) = self.tile_xz(x, z);
-        let t = self.tile(tx, tz)?;
-        let (cx, cz) = self.tile_corner(tx, tz);
-        self.tile_height(&t, x - cx, z - cz)
+        let (t, cell) = self.cell_at(x, z)?;
+        if self.terrain_class(&t, cell) == NO_GROUND {
+            return None;
+        }
+        let (cx, cz) = self.tile_corner(t.tx, t.tz);
+        self.tile_height(&t, x - cx, z - cz).map(|h| h.0)
     }
 
-    /// [`bilinear`] over a tile's own samples (the four read with one look at the tile's height mode; the same
-    /// arithmetic).
+    /// The bilinear height over a tile's own samples (read with one look at the tile's height mode), and how much it
+    /// rises or falls over half a cell each way.
     #[inline]
-    fn tile_height(&self, t: &TileRef, lx: f32, lz: f32) -> Option<f32> {
-        let fx = (lx * 0.5).clamp(0.0, 16.0);
-        let fz = (lz * 0.5).clamp(0.0, 16.0);
-        let i = (fx as usize).min(15);
-        let j = (fz as usize).min(15);
+    fn tile_height(&self, t: &TileRef, lx: f32, lz: f32) -> Option<(f32, f32)> {
+        const LAST: usize = SAMPLES - 2;
+        let fx = (lx * 0.5).clamp(0.0, LAST as f32 + 1.0);
+        let fz = (lz * 0.5).clamp(0.0, LAST as f32 + 1.0);
+        let i = (fx as usize).min(LAST);
+        let j = (fz as usize).min(LAST);
         let (u, v) = (fx - i as f32, fz - j as f32);
         let k = j * SAMPLES + i;
         let at = t.off + TILE_HDR;
@@ -437,31 +437,26 @@ impl Nav {
             0 => return None,
             1 | 3 => {
                 let h = &self.b[at..at + SAMPLES * SAMPLES];
-                let d = [h[k], h[k + 1], h[k + SAMPLES], h[k + SAMPLES + 1]];
-                if d.contains(&255) {
-                    return None;
-                }
                 let m = if t.hmode == 1 { 1 } else { 2 };
-                d.map(|d| t.hbase + m * d as u16)
+                [h[k], h[k + 1], h[k + SAMPLES], h[k + SAMPLES + 1]].map(|d| t.hbase + m * d as u16)
             }
             _ => {
                 let h = &self.b[at..at + SAMPLES * SAMPLES * 2];
                 let r = |k: usize| u16::from_le_bytes([h[2 * k], h[2 * k + 1]]);
-                let d = [r(k), r(k + 1), r(k + SAMPLES), r(k + SAMPLES + 1)];
-                if d.iter().any(|v| v & 0x8000 != 0) {
-                    return None;
-                }
-                d
+                [r(k), r(k + 1), r(k + SAMPLES), r(k + SAMPLES + 1)]
             }
         };
-        Some(blend(q, u, v))
+        Some((blend(q, u, v), half_cell_rise(q, u, v)))
     }
 
-    /// The terrain height at a cell's centre.
+    /// The terrain at a cell's centre, as [`Nav::tile_height`] gives it; `None` where the cell has none.
     #[inline]
-    fn cell_ground(&self, t: &TileRef, cell: usize) -> Option<f32> {
+    fn cell_ground(&self, t: &TileRef, cell: usize) -> Option<(f32, f32)> {
+        if self.terrain_class(t, cell) == NO_GROUND {
+            return None;
+        }
         let (x, z) = (cell % CELLS, cell / CELLS);
-        self.tile_height(t, x as f32 + 0.5, z as f32 + 0.5)
+        self.tile_height(t, mid(x), mid(z))
     }
 
     #[inline]
@@ -537,13 +532,13 @@ impl Nav {
             return Floors { nav: self, kind: FloorsKind::Entries { at: t.ent_off + s * ENTRY_LEN, n: e - s, i: 0 } };
         }
         match self.cell_ground(t, cell) {
-            Some(top) => {
+            Some((top, rise)) => {
                 let cls = match self.terrain_class(t, cell) {
                     1 => WALK,
                     2 => WALK | EDGE,
                     _ => 0,
                 };
-                Floors { nav: self, kind: FloorsKind::One(Some(Floor { top, ceil: f32::INFINITY, cls, region: self.terrain_region(t, cell), layer: 0 })) }
+                Floors { nav: self, kind: FloorsKind::One(Some(Floor { top, ceil: f32::INFINITY, low: top - rise, high: top + rise, cls, region: self.terrain_region(t, cell), layer: 0 })) }
             }
             None => Floors { nav: self, kind: FloorsKind::One(None) },
         }
@@ -562,7 +557,7 @@ impl Nav {
         let f = self.floor(n)?;
         let (tx, tz) = ((n.tile % self.w) as i32, (n.tile / self.w) as i32);
         let (cx, cz) = self.tile_corner(tx, tz);
-        Some([cx + (n.cell as usize % CELLS) as f32 + 0.5, f.top, cz + (n.cell as usize / CELLS) as f32 + 0.5])
+        Some([cx + mid(n.cell as usize % CELLS), f.top, cz + mid(n.cell as usize / CELLS)])
     }
 
     /// The cell at world (x, z): (tile, cell).
@@ -571,7 +566,7 @@ impl Nav {
         let (tx, tz) = self.tile_xz(x, z);
         let t = self.tile(tx, tz)?;
         let (cx, cz) = self.tile_corner(tx, tz);
-        let (lx, lz) = (((x - cx) as usize).min(CELLS - 1), ((z - cz) as usize).min(CELLS - 1));
+        let (lx, lz) = ((((x - cx) / CELL) as usize).min(CELLS - 1), (((z - cz) / CELL) as usize).min(CELLS - 1));
         Some((t, lz * CELLS + lx))
     }
 
@@ -592,7 +587,7 @@ impl Nav {
     pub fn step_to(&self, f: &Floor, t: &TileRef, cell: usize, diag: bool) -> Option<Floor> {
         let mut best: Option<Floor> = None;
         for g in self.floors(t, cell) {
-            if g.walkable() && step_ok(f.top, f.ceil, g.top, g.ceil, diag) && best.is_none_or(|b| (g.top - f.top).abs() < (b.top - f.top).abs()) {
+            if g.walkable() && step_ok(f, &g, diag, self.step) && best.is_none_or(|b| (g.top - f.top).abs() < (b.top - f.top).abs()) {
                 best = Some(g);
             }
         }
@@ -618,15 +613,15 @@ impl Nav {
         if let Some(n) = self.node_at(p, up, down) {
             return Some(n);
         }
-        let r = radius.ceil() as i32;
+        let r = (radius / CELL).ceil() as i32;
         let mut best: Option<(f32, Node)> = None;
         for dz in -r..=r {
             for dx in -r..=r {
-                let d2 = (dx * dx + dz * dz) as f32;
+                let d2 = (dx * dx + dz * dz) as f32 * (CELL * CELL);
                 if d2 > radius * radius || best.is_some_and(|b| d2 >= b.0) {
                     continue;
                 }
-                if let Some(n) = self.node_at([p[0] + dx as f32, p[1], p[2] + dz as f32], up, down) {
+                if let Some(n) = self.node_at([p[0] + dx as f32 * CELL, p[1], p[2] + dz as f32 * CELL], up, down) {
                     best = Some((d2, n));
                 }
             }
@@ -679,8 +674,9 @@ impl Nav {
             return self.floors(&t, cell).find(|f| p[1] >= f.top - 0.1 && p[1] < f.ceil).map(|f| (f.top, f.ceil));
         }
         let (cx, cz) = self.tile_corner(t.tx, t.tz);
-        match self.tile_height(&t, p[0] - cx, p[2] - cz) {
-            Some(h) => (p[1] >= h - 0.1).then_some((h, f32::INFINITY)),
+        let ground = if self.terrain_class(&t, cell) == NO_GROUND { None } else { self.tile_height(&t, p[0] - cx, p[2] - cz) };
+        match ground {
+            Some((h, _)) => (p[1] >= h - 0.1).then_some((h, f32::INFINITY)),
             None => Some((f32::NEG_INFINITY, f32::INFINITY)),
         }
     }
@@ -727,7 +723,7 @@ impl Nav {
         let b = &self.b;
         let (tile, cell) = (rd32(b, o + 4), rd16(b, o + 14));
         let (cx, cz) = self.tile_corner((tile % self.w.max(1)) as i32, (tile / self.w.max(1)) as i32);
-        let pos = [cx + (cell as usize % CELLS) as f32 + 0.5, rdf(b, o), cz + (cell as usize / CELLS) as f32 + 0.5];
+        let pos = [cx + mid(cell as usize % CELLS), rdf(b, o), cz + mid(cell as usize / CELLS)];
         Region { pos, tile, first_edge: rd32(b, o + 8), edges: rd16(b, o + 12), cell }
     }
 
@@ -868,7 +864,7 @@ impl Nav {
                             }
                         }
                         if let (Some(f), Some(g)) = (fl.first(), self.cell_ground(&t, cell))
-                            && (f.top - g).abs() <= 0.13
+                            && (f.top - g.0).abs() <= 0.13
                         {
                             r.terrain_floors += 1;
                         }
@@ -909,7 +905,7 @@ impl Iterator for Floors<'_> {
                 let raw = rd16(b, o);
                 let top = y_of(raw & !TOP_EDGE);
                 let (cls, region) = entry_class(raw, b[o + 3]);
-                let f = Floor { top, ceil: ceil_of(top, b[o + 2]), cls, region, layer: *i as u8 };
+                let f = Floor { top, ceil: ceil_of(top, b[o + 2]), low: top - b[o + 4] as f32 / 8.0, high: top, cls, region, layer: *i as u8 };
                 *i += 1;
                 Some(f)
             }
@@ -986,7 +982,7 @@ fn tile_cells(nav: &Nav, t: &TileRef) -> Box<[BoundaryCell]> {
     for c in 0..CELLS * CELLS {
         for f in nav.floors(t, c) {
             if f.walkable() && f.region != NO_REGION && f.cls & EDGE != 0 {
-                cells.push(BoundaryCell { pos: [cx + (c % CELLS) as f32 + 0.5, f.top, cz + (c / CELLS) as f32 + 0.5], region: t.first_region + f.region as u32 });
+                cells.push(BoundaryCell { pos: [cx + mid(c % CELLS), f.top, cz + mid(c / CELLS)], region: t.first_region + f.region as u32 });
             }
         }
     }
@@ -995,7 +991,7 @@ fn tile_cells(nav: &Nav, t: &TileRef) -> Box<[BoundaryCell]> {
 
 impl Nav {
     /// The connected parts of the walkable grid (tools, not the tick): each region's component, and each component's
-    /// walkable cells (m^2). Components are numbered by their first region.
+    /// walkable cells. Components are numbered by their first region.
     pub fn components(&self) -> (Vec<u32>, Vec<u64>) {
         let n = self.regions as usize;
         let comp = self.region_components();

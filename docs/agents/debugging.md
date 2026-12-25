@@ -88,6 +88,12 @@ The renderer can be checked without anyone looking at the screen:
   runs one in the Options screen's environment each time it opens, e.g. to pick
   a page for a capture (`crates/client/src/options_ui.rs`). F8 toggles the dev log
   (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
+- `openstar --nav-walk <world id> <x> <y> <z> [to <x> <y> <z>]... [random <pairs> <radius>] [look <x> <y> <z>]...
+  [save <file.nav>]` tries the headless client's walkable grid offline (`crates/client/src/nav_walk.rs`): it plans the ways
+  asked for, or ways between random floors round the place, walks them with the client's mover as the window client moves the
+  figure, and the straight lines too, and tells where the mover gets stuck and what it stands on there. `look` draws the
+  grid round a place and lists the triangles the mover meets. `save` writes the grid for the examples of `crates/nav`
+  (`navstats`, `navbench`).
 - `openstar --headless [<email> <password>] [--host <h>] [--roster "a; b"] [--char <i|name>]
   [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
   enters the world with no window, loads the in-game addons and takes movement
@@ -95,6 +101,10 @@ The renderer can be checked without anyone looking at the screen:
   server's `!where` command (exit code 1 on failure). Credentials can come from
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
+  `goto`, `approach` and the walk before an `interact` follow a way over a walkable grid of what the mover collides with
+  (`path off`: straight). The grid is made on a thread of its own as the player moves (1 to 4 s in a debug build), a walk
+  asked for before it is there waits for it, and with no way the walk is straight and says so. The walker is a point set on the
+  grid's floors: it is not stopped by anything, and does not jump. `move` and `forward` are always straight.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
   `--roster` runs character list commands before the world (`crates/client/src/roster.rs`): `list`, `create <race>
   <class> <male|female> <exile|dominion> <path> [novice|expert|50] <First Last>` with default looks, `rename <First Last>

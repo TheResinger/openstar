@@ -1,6 +1,6 @@
 [package]
 name = "openstar-nav"
-description = "Clean-room parsers for WildStar .area terrain/props/water/zones, .m3/.i3/.dgn geometry, and layered walkable navigation grids."
+description = "A layered walkable navigation grid with A*, baked from geometry the caller hands in."
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
