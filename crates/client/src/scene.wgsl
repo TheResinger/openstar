@@ -597,6 +597,20 @@ fn layer_texture(t: texture_2d<f32>, uv: vec2<f32>, address: f32) -> vec4<f32> {
     return c * inside(uv.x, size.x, u) * inside(uv.y, size.y, v);
 }
 
+// Layer i's glow colour: the material's, or for a submesh of a unit whose glow
+// changes over its sequences, the one at the unit's own time, in the block that
+// many after its render state (`scene.rs` `effect_state_block`).
+fn glow_colour(i: i32) -> vec3<f32> {
+    if (pc.glow.w > 0.5) {
+        let state = u32(pc.glow.w + 0.5) - 1u;
+        let after = u32(lighting.items[state].world[2].w + 0.5);
+        if (after > 0u) {
+            return lighting.items[state + after].world[i].xyz;
+        }
+    }
+    return mat.glow_colour[i].rgb;
+}
+
 // Layer i's channels: each is its selector dotted with (colour.a, mask.b,
 // mask.r, 1) when the layer reads its textures (combine.y bit i), else with
 // (0, 0, 0, 1), its constant term alone. The client compiles the texture terms
@@ -613,7 +627,7 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     l.shader = dot(mat.channels[16 + i], src);
     let glow = dot(mat.channels[12 + i], src);
     l.diffuse = colour.rgb * (1.0 - glow);
-    l.emissive = colour.rgb * glow * mat.glow_colour[i].rgb;
+    l.emissive = colour.rgb * glow * glow_colour(i);
     return l;
 }
 

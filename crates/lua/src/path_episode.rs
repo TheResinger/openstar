@@ -352,7 +352,7 @@ impl Units {
     /// `FUN_14056b410` (the mission's vtable `+0xd0`): `None` without a record. A holdout (type 0, vtable `+0xd8` at
     /// `0x14056c100`) is 3 while the path manager's active set holds its `objectId`, else 2. Errors for type 0x12,
     /// whose state needs the mission's `PEMP` component (vtable `+0xe0`, `FUN_14056c170`), not kept.
-    fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
+    pub(crate) fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(None);
         };

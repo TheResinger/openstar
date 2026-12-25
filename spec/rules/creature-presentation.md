@@ -569,6 +569,14 @@ Whenever the client plays any generic animation (`seqId < 7864`), **`FUN_1401db4
    - **Soldier Holdout / Public Event Objective state**: maps active stage to `1118` (`AP_State0_Idle`), `1120` (`AP_State1_Idle`), or `1122` (`AP_State2_Idle`) `[code][table]`.
    - **5-Slot Prerequisite Animation Priority (`Creature2 + 0x274..0x298`, cached at `def + 0xd0`)**: tests `prerequisiteIdPriority00..04` (`0` = always true) in order `0..4`; the first passing slot returns `modelSequenceIdAnimationPriority00..04` `[code][table]`.
    - *(**Important Distinction — `Creature2.questAnimStateId` `+0x144`, `prerequisiteIdAnimState` `+0x148`, `questAnimObjectiveIndex` `+0x14c` (`CCreatureDef + 0x9c..0xa4`)**: despite their column names, `FUN_14046c700` and `FUN_14046e720` **never** read `def + 0x9c..0xa4`! Instead, `FUN_14046c4d0` evaluates them into `unit + 0x1900` (`1` failed -> `FUN_14046c6a0 == 1` suppresses interaction & highlight; `2` passed -> enables `Activation 0x27` `"Interact"` and `unit + 0x35c0 = 1` orange rim outline in `FUN_140479560`/`FUN_1404792b0`). Units using `prerequisiteIdAnimState` without `animationPriority00..04` — such as STL Launch Pad `Creature2 31587` — rely on server wire posture `0x0262.entries_88` `stat_id = 12` and `0x093C` for `1118` vs `1120`; see [launch-pads-and-model-poses.md](launch-pads-and-model-poses.md) `[code][table]`.)*
+   - **Order (`FUN_14046c700`) `[code]`**: none for a unit without a `Creature2` row and for doors (kinds 4 and 30). Then a soldier's mission
+     (`def + 0x148`); a datacube or journal (`def + 0x7c`, `+0x80`): `1118` once the player has it (`FUN_1404a8180`), else `1120`; a bind point
+     (`def + 0x6c`): `1120` while it is the player's, else `1118`; else the five slots, asked of the local player about the unit. A slot without a
+     prerequisite counts only when its sequence is not 0.
+   - **What a sequence shows `[data]`**: a model's render states and its materials' glow colours are on the timeline of its sequences. The Eldan
+     circuit `PRP_Floor_Circuit_LongWalkway_000.m3` glows red in `150` and green in `1118`. The Openstar client draws a creature model's
+     submeshes with both at the unit's own time.
+   - Openstar: `Units::held_sequence` (`activation.rs`), without the soldier's missions.
 3. **Wire Posture State (`unit + 0x1b8`, previous `unit + 0x1bc`, set by [0x093C UnitPostureStateUpdate](../protocol/0x093C-UnitPostureStateUpdate.md) `FUN_14045bf30`) `[code][table]`**:
 
 | `state_enum` | Name | Transition Sequences (`prev -> cur`) | Loop / Idle `ModelSequence` | Special Client Behaviour (`FUN_14045bf30`, `FUN_14046e720`) |

@@ -2643,13 +2643,18 @@ fn fades(s: &crate::particles::EffectSubmesh) -> bool {
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
 /// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
-/// matrix; and whether its [`uv_blocks`] follow it.
+/// matrix; whether its [`uv_blocks`] follow it, and how far after it the matrix of its layers' glow colours is, 0 for
+/// none.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, match s.glow {
+            Some(_) if s.uv.is_some() => 3.0,
+            Some(_) => 1.0,
+            None => 0.0,
+        }),
         Vec4::ZERO,
     )
 }
@@ -2680,11 +2685,10 @@ fn item_draw(
     };
     let draws = states.iter().map(|s| {
         let s = s.as_ref()?;
-        let block = effect_state_block(s);
-        let state = match s.uv.as_ref().map(uv_blocks) {
-            Some([a, b]) => push(&[block, a, b]),
-            None => push(&[block]),
-        };
+        let mut blocks = vec![effect_state_block(s)];
+        blocks.extend(s.uv.as_ref().map(uv_blocks).into_iter().flatten());
+        blocks.extend(s.glow.as_ref().map(Mat4::from_cols_array_2d));
+        let state = push(&blocks);
         Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && fades(s) })
     });
     let submeshes = draws.collect();
@@ -5662,6 +5666,7 @@ mod tests {
     #[test]
     fn a_submesh_fades_below_full_opacity() {
         let at = |opacity| crate::particles::EffectSubmesh {
+            glow: None,
             tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0, uv: None,
         };
         assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
@@ -5673,6 +5678,10 @@ mod tests {
         let rows: [[f32; 4]; 8] = std::array::from_fn(|i| [i as f32; 4]);
         let moving = crate::particles::EffectSubmesh { uv: Some(rows), ..at(1.0) };
         assert_eq!(effect_state_block(&moving).z_axis, Vec4::new(2.0, 0.0, 1.0, 0.0));
+        // Its glow colours come after those.
+        let glowing = crate::particles::EffectSubmesh { glow: Some([[1.0; 4]; 4]), ..moving };
+        assert_eq!(effect_state_block(&glowing).z_axis.w, 3.0);
+        assert_eq!(effect_state_block(&crate::particles::EffectSubmesh { uv: None, ..glowing }).z_axis.w, 1.0);
         let blocks = uv_blocks(&rows);
         assert!((0..8).all(|row| blocks[row / 4].col(row % 4) == Vec4::splat(row as f32)));
     }

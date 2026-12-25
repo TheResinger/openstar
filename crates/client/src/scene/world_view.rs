@@ -132,6 +132,9 @@ pub(super) struct WorldView {
     characters: HashMap<Arc<str>, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
+    /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
+    /// time of its own sequences.
+    creature_states: HashMap<Arc<str>, crate::particles::MeshStates>,
     /// The cameras inside the creature models that have any, by the same key.
     cameras: HashMap<Arc<str>, Vec<openstar_vfs::m3::Camera>>,
     /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
@@ -608,6 +611,7 @@ impl Scene {
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
+            creature_states: HashMap::new(),
             cameras: HashMap::new(),
             held: HashMap::new(),
             poses: HashMap::new(),
@@ -1229,6 +1233,9 @@ impl Scene {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
                         w.creatures.insert(loaded.path.as_str().into(), anim);
+                        if let Some(states) = crate::particles::MeshStates::of_unit(model) {
+                            w.creature_states.insert(loaded.path.as_str().into(), states);
+                        }
                         if !model.cameras.is_empty() {
                             w.cameras.insert(loaded.path.as_str().into(), model.cameras.clone());
                         }
@@ -1610,6 +1617,8 @@ impl WorldView {
             items.push((&self.meshes[p.mesh].mesh, p.world, p.cull, None));
         }
         let ground = ground_start..items.len();
+        // The units' models drawn with render states, by item.
+        let mut unit_states: Vec<(usize, Vec<Option<crate::particles::EffectSubmesh>>)> = Vec::new();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
         // models' winding has not been checked.
         for u in self.units.iter().filter(|u| u.shown) {
@@ -1624,6 +1633,10 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
+            if let Some((states, pose)) = self.creature_states.get(&u.key).zip(pose) {
+                let states = states.at_layers(&shares(&pose.state.layers, self.updated_ms));
+                unit_states.extend((!states.is_empty()).then_some((first, states)));
+            }
             let cull = if u.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
             items.push((&pm.mesh, u.world, cull, skin));
             // The items it holds, culled with it, from its own pose only.
@@ -1689,6 +1702,8 @@ impl WorldView {
             let capacity = lighting.capacity;
             let submeshes = effect_items
                 .into_iter()
+                .map(|(item, states, skins)| (item, states.as_slice(), skins.as_slice()))
+                .chain(unit_states.iter().map(|(item, states)| (*item, states.as_slice(), [].as_slice())))
                 .map(|(item, states, skins)| item_draw(item, states, skins, &mut worlds, capacity))
                 .collect();
             lighting.fog = fog;
@@ -2000,6 +2015,11 @@ impl WorldView {
     pub(super) fn post_process(&self) -> PostProcess {
         self.light.post
     }
+}
+
+/// The model time each of a unit's sequences is at, at scene time `now_ms`, and its weight, oldest first.
+fn shares(layers: &[Layer], now_ms: f32) -> Vec<crate::particles::Layer> {
+    layers.iter().map(|l| (l.clip.track_time(now_ms), l.weight(now_ms))).collect()
 }
 
 /// What posing a unit reads besides its own state.

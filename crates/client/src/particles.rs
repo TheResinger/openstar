@@ -1499,6 +1499,16 @@ pub struct EffectSubmesh {
     /// Its layers' animated texture coordinates at the play's own time, two rows a layer
     /// ([`crate::scene::texture_rows`]); `None` for a submesh whose texture stands still.
     pub uv: Option<[[f32; 4]; 8]>,
+    /// Its layers' glow colours at the unit's own time (R, G, B, 0), in place of the material's; `None` for a submesh
+    /// whose material's stand still, and for an effect's, whose tracks are not followed yet.
+    pub glow: Option<[[f32; 4]; 4]>,
+}
+
+impl EffectSubmesh {
+    /// Whether it is drawn as it would be without a render state.
+    pub fn is_plain(&self) -> bool {
+        self.tint == [1.0; 4] && self.add == [0.0; 3] && self.rim[3] == 0.0 && self.uv.is_none() && self.glow.is_none()
+    }
 }
 
 /// A model's skin as evaluated for a frame: what `FUN_140328ba4` fills the pixel shader's `cb3` from
@@ -1590,7 +1600,7 @@ impl StateValue {
         let add = if (3..=6).contains(&blend) { [0.0; 3] } else { self.add.truncate().to_array() };
         let strength = self.rim.w;
         let rim = (self.rim.truncate() / (strength + 1e-5)).extend(strength).to_array();
-        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5, uv: None })
+        Some(EffectSubmesh { tint, add, rim, rim_power: self.rim_power + 1e-5, uv: None, glow: None })
     }
 }
 
@@ -1672,6 +1682,23 @@ fn submesh_draws(
 pub struct MeshStates {
     records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     submeshes: Vec<(u16, u32)>,
+    /// By submesh, its material's layers' glow colour tracks ([`MeshStates::of_unit`]); empty when none is animated.
+    glows: Vec<Option<GlowTracks>>,
+}
+
+/// The glow colour tracks of a material's layers (layer `+0x108`), linear.
+type GlowTracks = [Vec<(u32, [f32; 3])>; 4];
+
+fn lerp3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
+    std::array::from_fn(|i| lerp(a[i], b[i], k))
+}
+
+/// The glow colour tracks of a material whose glow changes over its model's timeline.
+fn glow_tracks(material: &openstar_vfs::m3::Material) -> Option<GlowTracks> {
+    let moves = |t: &[(u32, [f32; 3])]| t.iter().any(|k| k.1 != t[0].1);
+    material.layers.iter().any(|l| moves(&l.glow_colour_track)).then(|| {
+        std::array::from_fn(|i| material.layers.get(i).map_or_else(Vec::new, |l| l.glow_colour_track.clone()))
+    })
 }
 
 impl MeshStates {
@@ -1683,7 +1710,40 @@ impl MeshStates {
                 && r.visible.is_empty() && r.colour_98.is_empty()
         };
         let changes = !model.render_states.iter().all(plain);
-        changes.then(|| MeshStates { records: model.render_states.clone().into(), submeshes })
+        changes.then(|| MeshStates { records: model.render_states.clone().into(), submeshes, glows: Vec::new() })
+    }
+
+    /// The same for a unit's model, which plays its own sequences: with the glow colours of its materials, which are on
+    /// the model's timeline too (an Eldan circuit's stand is red, its AP_State0 green).
+    pub fn of_unit(model: &openstar_vfs::m3::Model) -> Option<MeshStates> {
+        let tracks = |s: &openstar_vfs::m3::Submesh| glow_tracks(model.materials.get(s.material?)?);
+        let glows: Vec<Option<GlowTracks>> = model.submeshes.iter().map(tracks).collect();
+        match MeshStates::of(model) {
+            states if glows.iter().all(Option::is_none) => states,
+            Some(states) => Some(MeshStates { glows, ..states }),
+            None => {
+                let submeshes = model.submeshes.iter().map(|s| state_and_blend(model, s)).collect();
+                Some(MeshStates { records: model.render_states.clone().into(), submeshes, glows })
+            }
+        }
+    }
+
+    /// What each submesh is drawn with, with the model's sequences at `layers` (oldest first, the main one last);
+    /// nothing when each is drawn as it is without a state. **PROVISIONAL**: the glow colours are blended over the
+    /// sequences as the other half-float tracks are.
+    pub fn at_layers(&self, layers: &[Layer]) -> Vec<Option<EffectSubmesh>> {
+        let Some(&(time, _)) = layers.last() else { return Vec::new() };
+        let at = At { main: time.max(0.0) as u32, layers };
+        let mut out = submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, StateValue::DEFAULT);
+        for (draw, tracks) in out.iter_mut().zip(&self.glows) {
+            let (Some(draw), Some(tracks)) = (draw, tracks) else { continue };
+            draw.glow = Some(tracks.each_ref().map(|t| {
+                // An empty track leaves the layer's glow white (`MaterialUniform::from_material`).
+                let colour = at.blend(|ms| sample(t, ms, [1.0; 3], lerp3), lerp3);
+                [colour[0], colour[1], colour[2], 0.0]
+            }));
+        }
+        if out.iter().all(|s| s.as_ref().is_some_and(EffectSubmesh::is_plain)) { Vec::new() } else { out }
     }
 
     /// What each submesh is drawn with at `time_ms` of the model's timeline.
@@ -2292,6 +2352,27 @@ mod tests {
         assert!(s.gated && s.threshold > 0.0);
     }
 
+    /// `PRP_Floor_Circuit_LongWalkway_000.m3`: its stand (150, from 13333) is red and AP_State0 (1118, from 20000) green.
+    #[test]
+    fn a_units_glow_is_at_its_own_sequence() {
+        const RED: [f32; 3] = [1.5, 0.0, 0.0];
+        const GREEN: [f32; 3] = [0.05, 1.5, 0.47];
+        let track = vec![(0, GREEN), (10000, GREEN), (13333, RED), (16333, RED), (20000, GREEN), (30000, GREEN)];
+        let glows = vec![Some([track, Vec::new(), Vec::new(), Vec::new()]), None];
+        let states = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0); 2], glows };
+        let glow = |layers: &[Layer]| states.at_layers(layers)[0].unwrap().glow.unwrap()[0];
+        assert_eq!(glow(&[(14000.0, 1.0)]), [1.5, 0.0, 0.0, 0.0]);
+        assert_eq!(glow(&[(25000.0, 1.0)]), [0.05, 1.5, 0.47, 0.0]);
+        // Half way over from one to the other.
+        assert_eq!(glow(&[(14000.0, 1.0), (25000.0, 0.5)])[1], 0.75);
+        // The other submesh has no glow of its own, and a layer without a track stays white.
+        let drawn = states.at_layers(&[(14000.0, 1.0)]);
+        assert_eq!((drawn[1].unwrap().glow, drawn[0].unwrap().glow.unwrap()[1]), (None, [1.0, 1.0, 1.0, 0.0]));
+        // One that changes nothing is left as it is.
+        let still = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0)], glows: Vec::new() };
+        assert!(still.at_layers(&[(14000.0, 1.0)]).is_empty());
+    }
+
     #[test]
     fn render_states_build_on_their_parents() {
         // 0 is the instance's own child; 1 fades over 0 and takes a colour; 2 is hidden from 100 ms.
@@ -2318,7 +2399,7 @@ mod tests {
         // The login planet's hologram: nothing, then a flare.
         let mut flare = state(0);
         flare.scalar_38 = vec![(1000, 0), (1100, 255), (2000, 0)];
-        let states = MeshStates { records: vec![state(u16::MAX), flare].into(), submeshes: vec![(0, 0), (1, 4)] };
+        let states = MeshStates { records: vec![state(u16::MAX), flare].into(), submeshes: vec![(0, 0), (1, 4)], glows: Vec::new() };
         assert!(states.at(500.0)[0].is_some() && states.at(500.0)[1].is_none());
         assert_eq!(states.at(1100.0)[1].unwrap().tint, [1.0; 4]);
         assert_eq!(states.at(1550.0)[1].unwrap().tint[3], 0.5);
