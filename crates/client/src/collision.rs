@@ -1253,6 +1253,7 @@ pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
         position: [0.0; 3],
         flags,
         sunlight: 1.0,
+        colour: [1.0; 4],
         dressing: None,
         details: Vec::new(),
     }
@@ -1656,6 +1657,7 @@ mod tests {
             position: at,
             flags,
             sunlight: 1.0,
+            colour: [1.0; 4],
             dressing: None,
             details: Vec::new(),
         };

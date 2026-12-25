@@ -313,9 +313,13 @@ What is ours, not the client's (**PROVISIONAL**):
   `0x20`. **PROVISIONAL**: a model's are skinned as its sequence starts, not as it plays, and units are not taken.
   The rooms are lit by their own skies and lights (`spec/rules/structure-i3.md` §4 and §6).
   Not done: portals (every sector and prop in view is drawn), the details that colour a structure's
-  materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
-  is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
-  our depth format's units.
+  materials (kinds 3 and 4), and material flag 0x1. A prop's own colour (`+0x50` of a map's record) is drawn,
+  with its groups' or its building's. A prop's model is drawn with its render states too, at the time
+  of the sequence it loops: the tutorial's force field (`PRP_Door_Generic_Forcefield_000.m3`) hides most of itself by them and
+  is a solid white wall without. The records of `.m3` props have details as well, which are not read: in the tutorial's map
+  1,201 colour a material (kind 3, plants for the most part), 1 adds a colour (4) and 31 name a sequence (5). Nor is the opacity
+  of a prop's record taken for its model, only for its lights. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias
+  of -8 on what lies on another surface is in our depth format's units.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
   puts them into the world's as it reads a tile (`area::place_members`), up the whole chain where a group is in a

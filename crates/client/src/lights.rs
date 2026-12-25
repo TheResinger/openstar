@@ -250,9 +250,11 @@ struct LightState {
 pub struct PosedLights(Vec<(Mat4, LightState)>);
 
 impl PosedLights {
-    /// They as they shine with the model at `world`.
-    pub fn at(&self, world: Mat4) -> impl Iterator<Item = LightBlock> + '_ {
-        self.0.iter().map(move |(bone, light)| light.block(world * *bone))
+    /// They as they shine with the model at `world`, multiplied by `tint`: the instance's colour, and its opacity, which
+    /// takes from their intensity (`FUN_1402fc240`; the render states build on both).
+    pub fn at(&self, world: Mat4, tint: Vec4) -> impl Iterator<Item = LightBlock> + '_ {
+        let tinted = self.0.iter().map(move |(bone, light)| (bone, light.tinted(tint)));
+        tinted.filter(|(_, light)| light.intensity >= DIM).map(move |(bone, light)| light.block(world * *bone))
     }
 }
 
@@ -260,7 +262,7 @@ impl PosedLights {
 /// `tint` (`FUN_1402d28b0`, which fills what `FUN_1402fc240` does for a model's). `None` for kind 5, a portal's shape
 /// (none is in the files), and for one too dim to be drawn. **PROVISIONAL**: a cone's tip and a beam's slants, 0 in every
 /// file.
-pub fn structure_light(light: &i3::Light, world: Mat4, tint: Vec3) -> Option<LightBlock> {
+pub fn structure_light(light: &i3::Light, world: Mat4, tint: Vec4) -> Option<LightBlock> {
     let kind = match light.kind {
         0 => LightKind::Point,
         1 => LightKind::Cone,
@@ -278,14 +280,15 @@ pub fn structure_light(light: &i3::Light, world: Mat4, tint: Vec3) -> Option<Lig
         intensity: light.intensity,
         tip: 0.0,
         slant: [0.0; 2],
-        ambient: Vec3::from_array(light.ambient) * tint,
-        colour: Vec3::from_array(light.colour) * tint,
+        ambient: Vec3::from_array(light.ambient),
+        colour: Vec3::from_array(light.colour),
         edge: light.shape,
         near: [n0, n1],
         far: [f0, f1],
         // Its textures are none in every file.
         masks: [0.0; 2],
-    };
+    }
+    .tinted(tint);
     (state.intensity >= DIM).then(|| state.block(world * at))
 }
 
@@ -341,7 +344,7 @@ impl ModelLights {
     /// Those that shine at `time_ms` of the model's timeline, with the model at `world` and its bones' skinning
     /// matrices `skin` (`FUN_1402fc240`: the light sits on its bone as an attachment point does).
     pub fn at(&self, time_ms: f32, world: Mat4, skin: &[Mat4]) -> Vec<LightBlock> {
-        self.pose(time_ms, skin).at(world).collect()
+        self.pose(time_ms, skin).at(world, Vec4::ONE).collect()
     }
 }
 
@@ -372,6 +375,12 @@ fn light_state(light: &Light, time_ms: f32, state: &StateValue) -> Option<LightS
 }
 
 impl LightState {
+    /// It on an instance of colour and opacity `tint`.
+    fn tinted(&self, tint: Vec4) -> LightState {
+        let (ambient, colour) = (self.ambient * tint.truncate(), self.colour * tint.truncate());
+        LightState { ambient, colour, intensity: self.intensity * tint.w, ..*self }
+    }
+
     /// As `LightPS` takes it, its bone standing at `at` in the world. It shines in every room.
     fn block(&self, at: Mat4) -> LightBlock {
         // The three axes are divided by the length of z, and the distances with them.
@@ -574,6 +583,17 @@ mod tests {
     }
 
     #[test]
+    fn a_props_colour_is_its_lights_too() {
+        // The beam over the tutorial's hoverboard platform: 2 of a dim warm colour, not of white.
+        let model = Model { lights: vec![beam()], ..Default::default() };
+        let posed = ModelLights::of(&model, |_| None).unwrap().pose(1200.0, &[Mat4::IDENTITY]);
+        let l = posed.at(Mat4::IDENTITY, Vec4::new(0.34, 0.25, 0.16, 0.5)).next().unwrap();
+        assert!((l.colour.truncate() - Vec3::new(0.34, 0.05, 0.0)).length() < 1e-5);
+        assert_eq!(l.position.w, 1.0);
+        assert_eq!(posed.at(Mat4::IDENTITY, Vec4::new(1.0, 1.0, 1.0, 0.0)).count(), 0);
+    }
+
+    #[test]
     fn a_light_keeps_its_rooms() {
         let mut l = light_block(&beam(), 1200.0, Mat4::IDENTITY, &StateValue::DEFAULT).unwrap();
         assert_eq!((l.y.w, l.z.w), (65535.0, 65535.0));
@@ -596,11 +616,11 @@ mod tests {
             shape: [0.0; 4],
             falloff: [0.0001, 0.01, 2.0, 8.0],
         };
-        let l = structure_light(&light, Mat4::from_translation(Vec3::X), Vec3::splat(0.5)).unwrap();
-        assert_eq!((l.position, l.x.w), (Vec4::new(2.0, 2.0, 3.0, 2.0), 0.0));
+        let l = structure_light(&light, Mat4::from_translation(Vec3::X), Vec3::splat(0.5).extend(0.5)).unwrap();
+        assert_eq!((l.position, l.x.w), (Vec4::new(2.0, 2.0, 3.0, 1.0), 0.0));
         assert_eq!(l.colour.truncate(), Vec3::new(0.5, 0.25, 0.125));
         // Its scale, 0.1 in every file, does not shorten it.
         assert!((ramp([l.reach.z, l.reach.w], 5.0) - 0.5).abs() < 1e-5);
-        assert_eq!(structure_light(&i3::Light { kind: 5, ..light }, Mat4::IDENTITY, Vec3::ONE), None);
+        assert_eq!(structure_light(&i3::Light { kind: 5, ..light }, Mat4::IDENTITY, Vec4::ONE), None);
     }
 }

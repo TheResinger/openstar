@@ -78,7 +78,11 @@ nothing but a light hold all the light reaches: `LIT_Boss_NPE_Combat.m3`, a beam
 A model whose scene has rooms registers its lights with that scene instead (`+0x1E8`, vtable `+0xE8`), which draws them room by
 room with the portals they come through (`FUN_140366730`, `FUN_140390390`; `structure-i3.md` §4).
 
-`FUN_1402fc240` makes the renderer's 0xB0-byte light of it:
+`FUN_1402fc240` makes the renderer's 0xB0-byte light of it. **The instance's colour and opacity are in it**: the render states
+build on them, so a white light in a prop that the map colours shines in that colour, and nearly all the maps' `LIT_*` props are
+coloured, most of them far under 1 `[data]`. A map's prop has them from its record, `+0x50`: `FUN_1402e3a90` the colour (each byte × 2 / 255) and
+`FUN_1402e3ae0` the opacity (its top byte / 255), multiplied by those of its groups or its building all the way up
+(`FUN_140378cc0`, `FUN_140378b40`).
 
 | Offset | |
 |---|---|
@@ -200,12 +204,13 @@ None of the `CC_LIT_*` lights has a mask.
 
 ## 8. Compared with the client
 
-The tutorial (world 3460), whose skies have no sun: the Warfare Woods, lit by the maps' `LIT_*` props and by the server's units
-"Combat Lighting" (`Creature2` 74949 to 74951, `LIT_Boss_NPE_Combat.m3`, scaled by `modelScale`), look much as in the pictures of a
-session with the client, with a somewhat lighter ground.
+The tutorial (world 3460), whose skies have no sun, by eye against pictures of a session with the client, taken from other
+places and angles. Rider's Reef has the client's dusk: a purple sky, a dim warm light on the sand and the rocks, a dark platform at the
+Hoverboard Projector. The Warfare Woods, lit by the maps' `LIT_*` props and by the server's units "Combat Lighting"
+(`Creature2` 74949 to 74951, `LIT_Boss_NPE_Combat.m3`, scaled by `modelScale`), the ice cave and the docking bay are alike in light
+and colour too. The reef takes the props' colours (§2): the three beams over the platform are of (0.58, 0.36, 0.26), (0.70, 0.40, 0.29)
+and (0.34, 0.25, 0.16), and in white they turn its dusk into day.
 
-**Open.** At the Hoverboard Projector in Rider's Reef (55.9, −848.6, −501.2), lit by three masked beams of an intensity of 2
-(`Mask_LIT_Spot_IceShards_001`, `Mask_LIT_DIR_SimpleNarrow_001`), the client's picture is clearly darker than ours, which comes near it
-with those beams at half their strength or less. The shader and the constants read give no such factor, and turning the mask
-round does not explain it (the mask is as bright there every way). What the client does otherwise with a masked light was
-not found.
+**Open.** Two glows differ, for a reason not found; neither prop's record has details. The lamps of the reef's dome pillars are
+red in the client's picture and cyan in ours, and the floor round the ice cave's Cryo Projector glows green all over in ours, where the
+client's is dark with thin lines.

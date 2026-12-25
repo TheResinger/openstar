@@ -1161,7 +1161,7 @@ impl FxModel {
     /// states that build on `root` ([`FxModel::submesh_states`]). **PROVISIONAL**: a play's tint does not reach them.
     pub fn lights(&self, layers: &[Layer], root: StateValue, world: Mat4, skin: &[Mat4]) -> Vec<LightBlock> {
         let (Some(lights), Some(&(time, _))) = (&self.lights, layers.last()) else { return Vec::new() };
-        lights.pose_in(At { main: time.max(0.0) as u32, layers }, root, skin).at(world).collect()
+        lights.pose_in(At { main: time.max(0.0) as u32, layers }, root, skin).at(world, glam::Vec4::ONE).collect()
     }
 
     /// Decode the textures of the model's own mesh, when it has one. Heavy: off the render thread.

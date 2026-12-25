@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 
 use crate::lights::{structure_light, Extent, LightBlock, EVERY_ROOM};
 use crate::structure::{Building, Solid, DEFAULT_SKY};
@@ -75,11 +75,12 @@ impl Numbers {
 }
 
 impl Rooms {
-    /// The rooms of a building's sectors, by their index in it: `None` for one that is the outside or not there yet.
+    /// The rooms of a building at `world`, of colour and opacity `tint`, by their sectors' index in it: `None` for one that is the outside or not there yet.
     pub fn add(
         &mut self,
         building: &Building,
         world: Mat4,
+        tint: Vec4,
         files: &HashMap<String, SectorFile>,
     ) -> Vec<Option<usize>> {
         let first = self.rooms.len();
@@ -115,9 +116,8 @@ impl Rooms {
                 }
             }
         }
-        // **PROVISIONAL**: the building's own colour, which multiplies the lights', is taken as white.
         self.lights.extend(building.lights.iter().filter_map(|light| {
-            Some((structure_light(light, world, Vec3::ONE)?, places.get(light.sector).copied().flatten()))
+            Some((structure_light(light, world, tint)?, places.get(light.sector).copied().flatten()))
         }));
         places
     }
@@ -202,7 +202,6 @@ impl Rooms {
 mod tests {
     use super::*;
     use crate::structure::{Gap, Room as Sector};
-    use glam::Vec4;
     use openstar_vfs::i3::{self, TriangleFlags, TriangleTree};
 
     /// A cube's shell, 10 m a side with its floor at 0 and its middle at `x`, whose own file names `sky`.
@@ -287,9 +286,9 @@ mod tests {
         let (building, files) = house();
         let mut rooms = Rooms::default();
         // Only what is read has rooms, and the outside never.
-        assert_eq!(rooms.add(&building, Mat4::IDENTITY, &HashMap::new()), [None, None, None]);
+        assert_eq!(rooms.add(&building, Mat4::IDENTITY, Vec4::ONE, &HashMap::new()), [None, None, None]);
         let world = Mat4::from_translation(Vec3::new(100.0, 0.0, 0.0)) * Mat4::from_rotation_y(std::f32::consts::PI);
-        assert_eq!(rooms.add(&building, world, &files), [None, Some(0), Some(1)]);
+        assert_eq!(rooms.add(&building, world, Vec4::ONE, &files), [None, Some(0), Some(1)]);
         assert_eq!(rooms.at(Vec3::new(101.0, 2.0, 1.0)), Some(0));
         assert_eq!(rooms.at(Vec3::new(90.0, 2.0, 1.0)), Some(1));
         assert_eq!(rooms.at(Vec3::new(112.0, 2.0, 1.0)), None);
@@ -301,7 +300,7 @@ mod tests {
     fn a_light_goes_where_openings_let_it() {
         let (building, files) = house();
         let mut rooms = Rooms::default();
-        rooms.add(&building, Mat4::IDENTITY, &files);
+        rooms.add(&building, Mat4::IDENTITY, Vec4::ONE, &files);
         let numbers = rooms.number(Vec3::new(-1.0, 2.0, 0.0), 100.0);
         assert_eq!((numbers.of(None), numbers.of(Some(0)), numbers.of(Some(1))), ((0, 0), (1, 1), (2, 2)));
         assert_eq!(numbers.skies, [7, 9]);
@@ -323,7 +322,7 @@ mod tests {
         let (building, files) = house();
         let mut rooms = Rooms::default();
         for i in 0..40 {
-            rooms.add(&building, Mat4::from_translation(Vec3::X * 100.0 * i as f32), &files);
+            rooms.add(&building, Mat4::from_translation(Vec3::X * 100.0 * i as f32), Vec4::ONE, &files);
         }
         let numbers = rooms.number(Vec3::ZERO, 1e6);
         assert_eq!((numbers.of(Some(0)).1, numbers.of(Some(29)).1, numbers.of(Some(79)).1), (1, 30, 31));

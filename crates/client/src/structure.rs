@@ -456,6 +456,7 @@ mod tests {
             position: [10.0, 0.0, 0.0],
             flags,
             sunlight: 1.0,
+            colour: [1.0; 4],
             dressing: Some(3),
             details,
         }
