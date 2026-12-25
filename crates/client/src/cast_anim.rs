@@ -236,6 +236,8 @@ struct Demo {
     /// Its cast stays open until the next one starts, as a channel's or an aura's does.
     holds: bool,
     at: Instant,
+    /// When its first cast started.
+    began: Option<Instant>,
     step: Option<DemoStep>,
 }
 
@@ -362,7 +364,7 @@ impl CastAnimations {
             missiles: Vec::new(),
             relaunches: Vec::new(),
             hit: HashMap::new(),
-            demo: Demo { going: false, misses: false, target: None, holds: false, at: Instant::now(), step: None },
+            demo: Demo { going: false, misses: false, target: None, holds: false, at: Instant::now(), began: None, step: None },
             cc: Vec::new(),
             next_cc_key: FIRST_CC_KEY,
             held_cc: None,
@@ -697,6 +699,11 @@ impl CastAnimations {
         std::mem::take(&mut self.sounds)
     }
 
+    /// When the demo's first cast started.
+    pub fn demo_began(&self) -> Option<Instant> {
+        self.demo.began
+    }
+
     /// What the demo cast just did, once.
     pub fn take_demo_step(&mut self) -> Option<DemoStep> {
         self.demo.step.take()
@@ -726,6 +733,7 @@ impl CastAnimations {
             let place = Recorded { at: at.0, yaw: at.1, platform: 0 };
             self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)], TelegraphPlaces::new()), stage);
             self.demo.step = Some(DemoStep::Start(spell4_id, spell));
+            self.demo.began.get_or_insert_with(Instant::now);
             // A channel that is held goes off as it starts.
             if self.demo.holds { spell.cast_time_ms } else { spell.duration_ms() }
         };

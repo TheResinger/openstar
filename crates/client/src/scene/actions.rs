@@ -400,41 +400,109 @@ struct Part<'a> {
     pose: Vec<LocalTransform>,
 }
 
-/// Each bone's transform from the sequences playing (`FUN_1402f02e0`): the ones holding the bone most strongly take
-/// their share of it, and the next ones what those leave. With each, how much of the bone the sequences that keep the
-/// look poses off hold ([`KEEPS_LOOK_OFF`]).
+/// How many sequences may move one bone (`FUN_1402f02e0` keeps four).
+const MAX_ON_BONE: usize = 4;
+/// Less than this of a bone is nothing (`0x140b79cc4`, `0x140c41f64`).
+const NO_SHARE: f32 = 1e-5;
+
+/// A sequence on one bone.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct OnBone {
+    /// Its index among the parts.
+    part: usize,
+    /// Its class's priority on the bone, then the play's own.
+    rank: (i32, u32),
+    /// Its share of its channel, and in the end of the bone.
+    share: f32,
+    /// What it takes of what the stronger ones leave it.
+    takes: f32,
+}
+
+/// The sequences on one bone, the strongest first.
+#[derive(Debug, Clone, Copy, Default)]
+struct BoneList {
+    on: [OnBone; MAX_ON_BONE],
+    len: usize,
+}
+
+impl BoneList {
+    /// Put `s` after those of a higher rank, or of its rank with as much of a share. A fifth drops off.
+    fn insert(&mut self, s: OnBone) {
+        let under = |o: &OnBone| s.rank > o.rank || (s.rank == o.rank && s.share > o.share);
+        let at = self.on[..self.len].iter().position(under).unwrap_or(self.len);
+        if at < MAX_ON_BONE {
+            self.len = (self.len + 1).min(MAX_ON_BONE);
+            self.on.copy_within(at..self.len - 1, at + 1);
+            self.on[at] = s;
+        }
+    }
+
+    /// Work out what each takes of what the ones before it leave, dropping those that are left nothing.
+    fn take_turns(&mut self) {
+        let mut left = 1.0;
+        for i in 0..self.len {
+            self.on[i].takes = self.on[i].share / left;
+            left -= self.on[i].share;
+            if left < NO_SHARE {
+                self.len = i + 1;
+                break;
+            }
+        }
+    }
+}
+
+/// The sequences that move one bone, strongest first, each with its share of the bone and what it takes of the pose
+/// the weaker ones make (`FUN_1402f02e0`). `parts` are each one's channel, rank and share of the channel, channel by
+/// channel.
 ///
-/// **PROVISIONAL**: equals cover as much as the fullest of their channels does.
+/// On its channel each sequence takes its share of what the stronger ones there leave, so the last of a channel that
+/// is full takes all that is left: a run fading in over a stand, which holds every bone less strongly, leaves nothing
+/// to what is under both. Then the ones of a rank, whatever their channels, cover as much as the one of them that takes
+/// the most, in proportion to their shares.
+fn on_bone(parts: impl Iterator<Item = (usize, (i32, u32), f32)>) -> BoneList {
+    let mut parts = parts.enumerate().peekable();
+    let mut all = BoneList::default();
+    while let Some(&(_, (channel, ..))) = parts.peek() {
+        let mut own = BoneList::default();
+        while let Some((part, (_, rank, share))) = parts.next_if(|p| p.1 .0 == channel) {
+            own.insert(OnBone { part, rank, share, takes: 0.0 });
+        }
+        own.take_turns();
+        own.on[..own.len].iter().for_each(|&s| all.insert(s));
+    }
+    let mut left = 1.0;
+    let len = all.len;
+    for run in all.on[..len].chunk_by_mut(|a, b| a.rank == b.rank) {
+        let cover = run.iter().map(|s| s.takes).fold(0.0, f32::max);
+        let sum: f32 = run.iter().map(|s| s.share).sum();
+        if sum >= NO_SHARE {
+            run.iter_mut().for_each(|s| s.share *= cover * left / sum);
+            left *= 1.0 - cover;
+        }
+    }
+    all.take_turns();
+    // The weakest makes up what is missing.
+    if let Some(last) = all.on[..all.len].last_mut() {
+        last.takes = 1.0;
+    }
+    all
+}
+
+/// Each bone's transform from the sequences playing: from the weakest up, each stronger one blended in by what it
+/// takes (`FUN_140307280`). With each, how much of the bone the sequences that keep the look poses off hold
+/// ([`KEEPS_LOOK_OFF`]).
 fn mix(parts: &[Part], bones: usize) -> (Vec<LocalTransform>, Vec<f32>) {
-    let mut order: Vec<usize> = (0..parts.len()).collect();
     (0..bones)
         .map(|bone| {
             let rank = |p: &Part| (p.priorities.and_then(|v| v.get(bone)).copied().unwrap_or(0), p.play);
-            order.sort_by(|&a, &b| {
-                rank(&parts[b]).cmp(&rank(&parts[a])).then(parts[b].share.total_cmp(&parts[a].share))
+            let list = on_bone(parts.iter().map(|p| (p.channel, rank(p), p.share)));
+            let on = &list.on[..list.len];
+            let held_off: f32 = on.iter().filter(|s| parts[s.part].flags & KEEPS_LOOK_OFF != 0).map(|s| s.share).sum();
+            let pose = |s: &OnBone| parts[s.part].pose[bone];
+            let mixed = on.iter().rev().map(|s| (pose(s), s.takes)).reduce(|(under, _), (over, takes)| {
+                (blend_transform(&under, &over, takes), takes)
             });
-            let (mut left, mut total, mut held_off) = (1.0f32, 0.0f32, 0.0f32);
-            let mut out: Option<LocalTransform> = None;
-            for run in order.chunk_by(|&a, &b| rank(&parts[a]) == rank(&parts[b])) {
-                let sum: f32 = run.iter().map(|&i| parts[i].share).sum();
-                if sum <= 0.0 || left <= 1e-4 {
-                    continue;
-                }
-                let of_channel = |c: usize| run.iter().filter(|&&i| parts[i].channel == c).map(|&i| parts[i].share).sum();
-                let cover = (0..=CHANNELS).map(of_channel).fold(0.0f32, f32::max).min(1.0);
-                for &i in run {
-                    let w = parts[i].share / sum * cover * left;
-                    if w <= 0.0 {
-                        continue;
-                    }
-                    let next = parts[i].pose[bone];
-                    total += w;
-                    held_off += if parts[i].flags & KEEPS_LOOK_OFF != 0 { w } else { 0.0 };
-                    out = Some(out.map_or(next, |o| blend_pose(&[o], &[next], w / total)[0]));
-                }
-                left *= 1.0 - cover;
-            }
-            (out.unwrap_or(parts[0].pose[bone]), held_off)
+            (mixed.map_or(parts[0].pose[bone], |m| m.0), held_off)
         })
         .unzip()
 }
@@ -755,6 +823,52 @@ mod tests {
         // The sequence over, the figure stands.
         at(&mut a, 800.0);
         assert_eq!((at(&mut a, 960.0), a.actions.showing()), ([0.0; 3], false));
+    }
+
+    #[test]
+    fn a_channels_sequences_take_what_the_stronger_ones_leave() {
+        let shares = |parts: &[(usize, (i32, u32), f32)]| {
+            let list = on_bone(parts.iter().copied());
+            list.on[..list.len].iter().map(|s| (s.part, (s.share * 1000.0).round() / 1000.0)).collect::<Vec<_>>()
+        };
+        let (stand, run) = ((10, 0), (30, 0));
+        // A run 40% in over a stand: nothing is left to a hand's pose, which does not hold this bone.
+        assert_eq!(shares(&[(0, stand, 0.6), (0, run, 0.4), (3, (0, 1), 1.0)]), [(1, 0.4), (0, 0.6)]);
+        // A sheathing sequence (15) between them takes all the run leaves, and half of it when it is half in.
+        assert_eq!(shares(&[(0, stand, 0.6), (0, run, 0.4), (5, (15, 1), 1.0)]), [(1, 0.4), (2, 0.6)]);
+        assert_eq!(shares(&[(0, stand, 0.6), (0, run, 0.4), (5, (15, 1), 0.5)]), [(1, 0.4), (2, 0.3), (0, 0.3)]);
+        // Equals of two channels cover as much as the one that takes the most.
+        assert_eq!(shares(&[(0, stand, 1.0), (1, (40, 1), 0.5), (2, (40, 1), 0.3)]), [(1, 0.313), (2, 0.188), (0, 0.5)]);
+        // Two of a rank on one channel, faded in, hold it whole.
+        assert_eq!(shares(&[(0, stand, 1.0), (1, (40, 1), 0.3), (1, (40, 1), 0.7)]), [(2, 0.7), (1, 0.3)]);
+        // The four strongest count, and what they leave goes to the last.
+        let five = [(0, (1, 0), 1.0), (1, (5, 0), 0.5), (2, (4, 0), 0.5), (3, (3, 0), 0.5), (4, (2, 0), 0.5)];
+        let list = on_bone(five.into_iter());
+        assert_eq!((list.len, list.on[3].part, list.on[3].takes), (4, 4, 1.0));
+    }
+
+    #[test]
+    fn a_run_fades_in_over_a_stand_with_a_weapon_in_the_hand() {
+        let mut a = figure();
+        a.sequences.push(Animation { sequence_id: 164, weight: 100, start_ms: 3201, end_ms: 3600, ..Default::default() });
+        // The third bone is a finger; the hand's pose leaves the others untransformed.
+        let table = BonePriorities::from_rows([(1, 0, 10), (2, 0, 30), (6, 5, 32)]);
+        // The bones stand at 10 and run at 20 here, so that nothing of the hand's pose can pass for a stand.
+        let mut bones = (*a.bones).clone();
+        for key in bones.iter_mut().flat_map(|b| b.translation.iter_mut()).filter(|k| k.0 <= 2000) {
+            key.1[0] += 10.0;
+        }
+        a.bones = bones.into();
+        a.tell_weapon(&WeaponUse { class: 2, sheathed: Some(false), told: 1, ..Default::default() }, 0.0, &table);
+        assert_eq!(at(&mut a, 10.0), [10.0, 10.0, 50.0]);
+        a.play(&[152], 100.0, &HashMap::new(), None, Some(100.0));
+        for t in 1..10 {
+            let x = 10.0 + t as f32;
+            assert_eq!(at(&mut a, 100.0 + 10.0 * t as f32), [x, x, 50.0]);
+        }
+        assert_eq!(at(&mut a, 210.0), [20.0, 20.0, 50.0]);
+        a.play(&[150], 300.0, &HashMap::new(), None, Some(100.0));
+        assert_eq!(at(&mut a, 350.0), [15.0, 15.0, 50.0]);
     }
 
     #[test]

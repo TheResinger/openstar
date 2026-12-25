@@ -8,7 +8,8 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_CAPTURE=<file.ppm>` (+ `OPENSTAR_CAPTURE_FRAME=<n>`) renders that
   frame to a PPM and exits. Frames are counted only while nothing holds the
   capture (the character, UI textures or the world still loading), so `<n>`
-  is that many frames after the wait. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
+  is that many frames after the wait. `OPENSTAR_CAPTURE_COUNT=<n>` captures that many frames in a row from there, as
+  `<file>-000.ppm` and on; the log has the time of each. `OPENSTAR_SCENE_ONLY=1` hides the UI. `OPENSTAR_NO_POST=1` skips the bloom and colour
   grade (`post.rs`), to compare the scene as drawn.
 - `OPENSTAR_FAKE_CHARACTERS=1` seeds a sample roster without a server;
   `OPENSTAR_FAKE_CHARACTERS=<race>:<sex>` seeds one character.
@@ -114,7 +115,9 @@ The renderer can be checked without anyone looking at the screen:
   with `hold` it stays open until the next one, as a channel does (a beam that is bound to its cast shows only then). Its
   type-0 missiles, which a server times, fly at the spell's `missileSpeed`. `OPENSTAR_WORLD_HOLD=<keys>` (some of `wasdqef`, space and
   `1`..`8`) presses those keys through the bindings once the world is in, to capture the figure moving or, with the
-  digits, casting from the action bar (with a server).
+  digits, casting from the action bar (with a server). `OPENSTAR_WORLD_HOLD=<keys>@<ms>` presses them that long after
+  `OPENSTAR_WORLD_CAST`'s first cast, and captured frames count from that cast: `w@60` runs while the weapon is drawn,
+  `w@2200` with it in the hand after the cast. `@0` holds no key.
   `OPENSTAR_WORLD_DASH=<forward|back|left|right> [roll]` dashes that way every 3 s in an offline world, or rolls as out of
   a knockdown, to capture it.
   `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever

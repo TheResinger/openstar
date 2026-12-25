@@ -855,7 +855,7 @@ impl App {
                 self.world_input.context = game.units.input_context(session.player_motion(), false);
             }
             // Headless captures wait for the loading screen to go.
-            let loading = session.is_loading();
+            let loading = session.is_loading() || session.awaits_first_cast();
             let waiting = self.sync_world_character();
             if let Some(gfx) = self.gfx.as_mut() {
                 gfx.hold_capture(loading || waiting);
