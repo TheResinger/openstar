@@ -8,7 +8,7 @@
 //! Events are posted on game objects. Each can have a place ([`Place`]), which sets the volume, the filter and the side
 //! of the sounds that are heard from where they are, and switches and parameters of its own.
 //!
-//! Not done yet, each left out of the mix: effects, reverb, bus ducking, voice limits and priorities, crossfades between a container's entries, the segments and the beats
+//! Not done yet, each left out of the mix: effects, reverb, bus ducking, the voice limits of buses, crossfades between a container's entries, the segments and the beats
 //! music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::bank::{Bank, StateTimes};
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, Properties, RanSeq, Source};
+use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, Properties, RanSeq, Source, VoiceLimit};
 use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
 use crate::music::{Cursor, Music, Playlist};
 use crate::place::{Panning, Place};
@@ -34,7 +34,7 @@ const BLOCK: usize = 512;
 /// Deepest tree of containers, and longest chain of parents and buses, followed.
 const MAX_DEPTH: usize = 64;
 
-/// Most play actions playing at once. Only a guard: the client's own limits are per object.
+/// Most play actions playing at once. Only a guard: the client's own limits are the banks' ([`Engine::make_room`]).
 const MAX_PLAYING: usize = 256;
 
 /// Entries in a row with nothing to hear before a container's list is given up.
@@ -247,6 +247,37 @@ impl World {
             Some((id, node))
         })
         .take(MAX_DEPTH)
+    }
+
+    /// The limit what plays `id` on `object` is under (`FUN_14085ac00`): that of the nearest object with one of its own,
+    /// else of the topmost. **PROVISIONAL**: the buses' limits, and those of what a container plays, are left out.
+    fn limit(&self, id: u32, object: u64) -> Option<Limit> {
+        let mut found = None;
+        let mut at = id;
+        for _ in 0..MAX_DEPTH {
+            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
+            found = Some((at, node.limit));
+            if node.limit.own || node.parent == 0 {
+                break;
+            }
+            at = node.parent;
+        }
+        let (node, rule) = found.filter(|(_, rule)| rule.most != 0)?;
+        Some(Limit { node, object: (!rule.everywhere).then_some(object), rule })
+    }
+
+    /// The priority of `id`, 0 to 100: that of the nearest object with its own, else of the topmost, 50 where none is given.
+    /// **PROVISIONAL**: what the distance takes off it is left out.
+    fn priority(&self, id: u32) -> f32 {
+        let mut at = id;
+        for _ in 0..MAX_DEPTH {
+            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
+            if node.own_priority || node.parent == 0 {
+                return node.properties.float(property::PRIORITY).unwrap_or(50.0);
+            }
+            at = node.parent;
+        }
+        50.0
     }
 
     fn parameter(&self, id: u32) -> f32 {
@@ -493,6 +524,10 @@ impl Faded {
     fn new(play: Play, fade: usize) -> Faded {
         let (gain, slope) = if fade == 0 { (1.0, 0.0) } else { (0.0, 1.0 / fade as f32) };
         Faded { gain, slope, play }
+    }
+
+    fn stopping(&self) -> bool {
+        self.slope < 0.0
     }
 
     /// Fade out over some frames. One that is already stopping sooner goes on doing so.
@@ -743,7 +778,17 @@ struct Instance {
     target: u32,
     delay: usize,
     paused: bool,
+    /// Past a limit that keeps such a one running unheard.
+    silent: bool,
     play: Faded,
+}
+
+/// The limit that counts for what plays: its node, and the game object it is counted on.
+#[derive(Clone, Copy, PartialEq)]
+struct Limit {
+    node: u32,
+    object: Option<u64>,
+    rule: VoiceLimit,
 }
 
 /// An event's action waiting for its delay.
@@ -916,13 +961,59 @@ impl Engine {
             log::debug!("too much playing to start {}", action.target);
             return;
         }
+        let Some(silent) = self.make_room(action.target, object) else {
+            log::debug!("{} is one too many", action.target);
+            return;
+        };
         self.world.current = object;
         let Some(play) = self.world.start(action.target, 0) else {
             log::debug!("{} plays nothing", action.target);
             return;
         };
         let (handle, play) = (handle.clone(), Faded::new(play, fade_frames(action)));
-        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, play });
+        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, silent, play });
+    }
+
+    /// What starting `target` on `object` does to those its limit counts it with (`FUN_140853430`, `FUN_140853180`): `None`
+    /// when it may not start, else whether it runs silently. The one of the lowest priority goes (`FUN_140843fb0`); among
+    /// equals the limit says whether that is the new one or the oldest.
+    fn make_room(&mut self, target: u32, object: u64) -> Option<bool> {
+        let Some(limit) = self.world.limit(target, object) else { return Some(false) };
+        // **PROVISIONAL**: one that is fading out is not counted any more.
+        let counted: Vec<usize> = (0..self.instances.len())
+            .filter(|&n| {
+                let i = &self.instances[n];
+                !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == Some(limit)
+            })
+            .collect();
+        if counted.len() < usize::from(limit.rule.most) {
+            return Some(false);
+        }
+        let priority = |n: &usize| self.world.priority(self.instances[*n].target);
+        let lowest = counted.iter().copied().min_by(|a, b| priority(a).total_cmp(&priority(b)))?;
+        let (new, old) = (self.world.priority(target), priority(&lowest));
+        if new < old || new == old && limit.rule.drops_newest {
+            return limit.rule.keeps_silent.then_some(true);
+        }
+        if limit.rule.keeps_silent {
+            self.instances[lowest].silent = true;
+        } else {
+            self.instances[lowest].play.stop(BLOCK);
+        }
+        Some(false)
+    }
+
+    /// Let those that went silent be heard again where there is room (`FUN_140851f80` counts them back in).
+    fn wake_silent(&mut self) {
+        for n in 0..self.instances.len() {
+            if !self.instances[n].silent {
+                continue;
+            }
+            let limit = self.world.limit(self.instances[n].target, self.instances[n].object);
+            let same = |i: &&Instance| !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == limit;
+            let room = limit.is_none_or(|l| self.instances.iter().filter(same).count() < usize::from(l.rule.most));
+            self.instances[n].silent = !room;
+        }
     }
 
     /// Whether an action on `target` is meant for the instance: what it plays, or anything above that.
@@ -997,6 +1088,7 @@ impl Engine {
             self.run(&action, object);
         }
 
+        self.wake_silent();
         let count = out.len() / 2;
         let world = &mut self.world;
         self.instances.retain_mut(|i| {
@@ -1009,7 +1101,7 @@ impl Engine {
             }
             let from = std::mem::take(&mut i.delay);
             world.current = i.object;
-            i.play.run(world, &mut Block { out: &mut *out, fade: (1.0, 1.0) }, from).is_none()
+            i.play.run(world, &mut Block { out: &mut *out, fade: if i.silent { (0.0, 0.0) } else { (1.0, 1.0) } }, from).is_none()
         });
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
@@ -1224,6 +1316,50 @@ mod tests {
         assert!(e.is_playing(11));
         e.post(5, 11);
         assert!(!e.is_playing(11));
+    }
+
+    #[test]
+    fn a_limit_refuses_the_newest_or_ends_the_oldest() {
+        use crate::hirc::VoiceLimit;
+        let with = |rule: VoiceLimit| {
+            let mut objects = event(1, 0x403, 2, &[]);
+            objects.extend(event(5, 0x403, 6, &[]));
+            // Its own number does not count below a parent's.
+            objects.push(sound(2, Node { limit: VoiceLimit { most: 9, ..rule }, ..node(3, &[(property::LOOP, 0)]) }));
+            objects.push(sound(6, node(3, &[(property::LOOP, 0)])));
+            objects.push((3, Object::Mixer(Node { limit: rule, ..Node::default() })));
+            engine(objects)
+        };
+        let one = VoiceLimit { most: 1, everywhere: true, drops_newest: true, ..Default::default() };
+        let playing = |e: &Engine| e.instances.iter().map(|i| (i.target, i.object, i.silent)).collect::<Vec<_>>();
+        // The level-up's announcer: a second line while the first is spoken, on whatever object, is not.
+        let mut e = with(one);
+        for (event, object) in [(1, 7), (1, 7), (5, 8)] {
+            e.post(event, object);
+        }
+        assert_eq!(playing(&e), [(2, 7, false)]);
+        // Counted by game object.
+        let mut e = with(VoiceLimit { everywhere: false, ..one });
+        for object in [7, 8, 8] {
+            e.post(1, object);
+        }
+        assert_eq!(playing(&e), [(2, 7, false), (2, 8, false)]);
+        // The oldest goes, and is out within a block.
+        let mut e = with(VoiceLimit { drops_newest: false, ..one });
+        e.post(1, 7);
+        left(&mut e, 1);
+        e.post(5, 7);
+        left(&mut e, 2 * BLOCK);
+        assert_eq!(playing(&e), [(6, 7, false)]);
+        // Kept running unheard until there is room.
+        let mut e = with(VoiceLimit { keeps_silent: true, ..one });
+        e.post(1, 7);
+        e.post(5, 8);
+        left(&mut e, 1);
+        assert_eq!(playing(&e), [(2, 7, false), (6, 8, true)]);
+        e.forget(7, 0);
+        left(&mut e, 2 * BLOCK);
+        assert_eq!(playing(&e), [(6, 8, false)]);
     }
 
     #[test]

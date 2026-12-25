@@ -61,6 +61,9 @@ fn line(objects: &HashMap<u32, Object>, object: &Object) -> String {
     let Some(node) = object.node() else { return kind };
     let floats: Vec<_> = node.properties.0.iter().map(|(id, v)| if *id == 7 { (*id, *v as f32) } else { (*id, f32::from_bits(*v)) }).collect();
     let mut s = format!("{kind} | parent {} bus {} {floats:?}", node.parent, node.bus);
+    if node.limit.most != 0 {
+        s += &format!(" {:?}", node.limit);
+    }
     for group in &node.states {
         s += &format!(" | states of {}:", group.group);
         for (state, object) in &group.states {

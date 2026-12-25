@@ -73,6 +73,8 @@ pub mod property {
     pub const LOW_PASS: u8 = 3;
     /// Decibels, on buses.
     pub const BUS_VOLUME: u8 = 4;
+    /// Which to keep of those past a limit, 0 to 100.
+    pub const PRIORITY: u8 = 5;
     /// Times to play, 0 for ever (an integer).
     pub const LOOP: u8 = 7;
     /// An action's delay in milliseconds (an integer).
@@ -288,6 +290,35 @@ pub struct Node {
     pub replace_effects: bool,
     /// The auxiliary sends (`FUN_140850010`).
     pub aux: AuxSends,
+    pub limit: VoiceLimit,
+    /// Whether its priority counts and not its parent's.
+    pub own_priority: bool,
+}
+
+/// How many may play below a node at once (`FUN_14084f950`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct VoiceLimit {
+    /// `+0x58`: the most, 0 for any number.
+    pub most: u16,
+    /// `+0x5a` bit 4: counted over all game objects together, not for each.
+    pub everywhere: bool,
+    /// Past it the newest goes (`FUN_140854640`), not the oldest.
+    pub drops_newest: bool,
+    /// One past it goes silent and is not ended (`FUN_140854910`).
+    pub keeps_silent: bool,
+    /// The node's own limit counts besides its parent's (`FUN_140854630`).
+    pub own: bool,
+}
+
+impl VoiceLimit {
+    fn parse(r: &mut Reader) -> Option<VoiceLimit> {
+        r.u8()?; // how a silent one comes back
+        let (drops_newest, keeps_silent, most, everywhere) = (r.flag()?, r.flag()?, r.u16()?, r.flag()?);
+        r.u8()?; // what one too quiet to be heard does
+        let own = r.flag()?;
+        r.bytes(5)?;
+        Some(VoiceLimit { most, everywhere, drops_newest, keeps_silent, own })
+    }
 }
 
 /// Where a node sends to auxiliary buses (`FUN_140850010`): three flags, then `u8` has buses and, if set, four `u32`
@@ -305,7 +336,8 @@ impl Node {
         let replace_effects = r.flag()?;
         let effects = effects(r)?;
         let (bus, parent) = (r.u32()?, r.u32()?);
-        r.bytes(2)?;
+        let own_priority = r.flag()?;
+        r.u8()?; // whether the distance lowers it
         let properties = Properties::parse(r)?;
         let ranges = Ranges::parse(r)?;
         let mut positioning = None;
@@ -336,10 +368,10 @@ impl Node {
                 *bus = r.u32()?;
             }
         }
-        r.bytes(13)?; // voice limits (FUN_14084f950)
+        let limit = VoiceLimit::parse(r)?;
         let states = state_groups(r)?;
         let curves = parameter_curves(r)?;
-        Some(Node { bus, parent, properties, ranges, positioning, curves, states, effects, replace_effects, aux })
+        Some(Node { bus, parent, properties, ranges, positioning, curves, states, effects, replace_effects, aux, limit, own_priority })
     }
 }
 

@@ -199,10 +199,22 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
    list of paths (8 + 8 bytes).
 5. Auxiliary sends (`FUN_140850010`): `u8` override the game's sends, `u8` use the game's sends, `u8` override the
    user sends, `u8` has user sends, then if set four `u32` auxiliary buses (`FUN_14084ff60`, 0 for none). Voice limits
-   (`FUN_14084f950`): 13 bytes.
+   (`FUN_14084f950`), 13 bytes: `u8` how a silent voice comes back, `u8` drop the newest, `u8` keep the dropped one running
+   unheard, `u16` the most at once (0: any number), `u8` counted over all game objects, `u8` what a voice below the
+   threshold does, `u8` its own limit counts besides its parent's, `u8`, four `u8` flags not followed.
 6. States (`FUN_140853c70`): list of `u32` group, `u8`, `u16` count, 8 bytes each.
 7. Parameter curves (`FUN_140854560`): `u16` count of: `u32` parameter, `u32` property, `u32` curve ID, `u8` scaling,
    `u16` points, each `f32` x, `f32` y, `u32` interpolation.
+
+**Voice limits** `[code]`. A sound that starts goes up its parents (`FUN_14085ac00`): the limit of the nearest object with
+one of its own (the eighth byte), else of the topmost, is the one asked, on its game object or everywhere. With the
+most reached, the voice of the lowest priority goes (`FUN_140843fb0`; property 5, of the nearest object whose first priority
+byte is set, else of the topmost): the new one when its priority is lower, or as low with "drop the newest"; else the old one.
+It ends, or runs on unheard. `[data]` The announcer's lines (`Play_GameEvent_Announcer_*`) are below 923815847: one
+everywhere, the newest dropped. The level-up is cast twice, 2 s apart, and its line takes 2 to 4 s, so **it is spoken once**.
+Its music (`Play_Level_Up_Rock`) has no limit: the end of the first cast stops it and the second starts it anew (§8.3).
+**PROVISIONAL**: the limits of buses and those of what a container plays are left out; of equals the oldest goes; one
+that fades out is not counted.
 
 | Property | Meaning | Property | Meaning |
 |---|---|---|---|
@@ -411,7 +423,7 @@ Counted over all 140 banks (`crates/audio/examples/survey_fx.rs`):
   each, 0x6e on one more node; 0x74 on 19 sounds; 0x7e on one node; the two reverbs, 0x73 and 0x76, on one node each
   (objects 10203051 and 636713675 of bank 3252780248). None of their processing is traced.
 
-Not done: effects, ducking, voice limits and priorities, cones, the volume actions, and (but for music, §3.3) switching what plays when a
+Not done: effects, ducking, the voice limits of buses, cones, the volume actions, and (but for music, §3.3) switching what plays when a
 switch changes.
 
 ## 7. What the client plays
