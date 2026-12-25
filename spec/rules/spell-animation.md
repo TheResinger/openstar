@@ -144,7 +144,10 @@ non-zero one of the primary effect, `cast + 0x58`). A row or effect whose `prere
 `VisualEffect.prerequisiteId` is asked of the unit it plays on, `Spell4Visual.prerequisiteId` of the unit it works from (the
 caster, for a row on a target), or of the first for a spell on oneself (`0x1405436c2`, `0x140543785`). `[code]` The level-up is
 such a cast: the server casts `Spell4` 77398 (and 410, the full restore) on the player as the level changes and again for our
-0x07A5, and all its effects ask for the local player (type 63) or a rider (type 84) `[data][capture]`.
+0x07A5, and all its effects ask for the local player (type 63) or a rider (type 84) `[data][capture]`. Nothing in the way of
+a visual (`FUN_140543630`, `FUN_140578460`) looks for one of the first cast, so the bursts, the sequence and the sounds play
+for both; only the text shows once ([full-screen-effects.md](full-screen-effects.md) §2). `[capture]` 2.2 s after the second
+cast for level 3, 7.9 s after the first, the falling sparks of a burst are on screen.
 
 **A creature's own.** A cast with `use_target_cast_info` (0x07FF, and every cast of 0x0097, `FUN_14039c430`) takes from the
 creature it is made at, when that lists the spell in `spell4IdActivate00..03`: its duration (`activateSpellCastTime`), its

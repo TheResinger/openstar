@@ -352,6 +352,9 @@ pub struct Units {
     pub(crate) knockdown_lockout: Cell<Option<(u32, u32)>>,
     /// The full screen effects the spells start ([`crate::combat_state`]).
     pub(crate) spell_screen_effects: openstar_rules::screen_effect::SpellScreenEffects,
+    /// Those asked for as of the last message, and what changed that is not taken yet ([`Units::screen_changes`]).
+    pub(crate) screen_wanted: RefCell<Vec<openstar_rules::screen_effect::Wanted>>,
+    pub(crate) screen_changes: RefCell<Vec<openstar_rules::screen_effect::ScreenChange>>,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Class.tbl` by `ID`: the `localizedTextIdResourceAlert00..07` texts.
@@ -1118,6 +1121,8 @@ impl Units {
             knockdown_lockouts: Default::default(),
             knockdown_lockout: Cell::new(None),
             spell_screen_effects: Default::default(),
+            screen_wanted: Default::default(),
+            screen_changes: Default::default(),
             cast_results: HashMap::new(),
             resource_alerts: HashMap::new(),
             vital_names: BTreeMap::new(),

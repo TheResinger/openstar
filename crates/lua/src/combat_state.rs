@@ -2,7 +2,7 @@
 //! cooldowns. Each handler cites the client function or spec it mirrors (`spec/protocol/_COMBAT.md`).
 
 use openstar_rules::creature::effective_level;
-use openstar_rules::screen_effect::{Wanted, CC_BLIND};
+use openstar_rules::screen_effect::{ScreenChange, Wanted, CC_BLIND};
 use openstar_rules::CcHold;
 use openstar_wire::AnyMessage;
 
@@ -222,6 +222,32 @@ impl Units {
             wanted.push(Wanted { id, duration_ms: effect.map_or(0, |e| e.end_ms), source: (0, 0) });
         }
         wanted
+    }
+
+    /// Keep what changed of [`Units::wanted_screen_effects`]: after each message, so that the changes stay in the order the
+    /// client makes them.
+    pub(crate) fn note_screen_effects(&self) {
+        let wanted = self.wanted_screen_effects();
+        let mut before = self.screen_wanted.borrow_mut();
+        if wanted.is_empty() && before.is_empty() {
+            return;
+        }
+        let in_list = |list: &[Wanted], a: &Wanted| list.iter().any(|b| (a.id, a.source) == (b.id, b.source));
+        let mut changes = self.screen_changes.borrow_mut();
+        changes.extend(wanted.iter().filter(|w| !in_list(&before, w)).map(|&w| ScreenChange::Start(w)));
+        changes.extend(before.iter().filter(|w| !in_list(&wanted, w)).map(|&w| ScreenChange::Stop(w)));
+        *before = wanted;
+    }
+
+    /// The full screen effects the spells started and stopped since the last call, in order. With `anew`, all that they
+    /// ask for now, as started.
+    pub fn screen_changes(&self, anew: bool) -> Vec<ScreenChange> {
+        if anew {
+            self.screen_wanted.borrow_mut().clear();
+            self.screen_changes.borrow_mut().clear();
+        }
+        self.note_screen_effects();
+        std::mem::take(&mut *self.screen_changes.borrow_mut())
     }
 
     /// Whether `unit` is in crowd-control state `state` (`Unit:IsInCCState`, `0x140653e20`).

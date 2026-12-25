@@ -5,7 +5,7 @@ use std::rc::Rc;
 use openstar_lua::openstar_rules::{CcFlags, CcHold, Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
     AnyMessage, RegisterUnitCreature, RegisterUnitKindBody, RegisterWorldUnit, SpellCooldown, SpellCooldownsCleared,
-    SpellEffectInfo, SpellGo, SpellStart, SpellTargetInfo, TargetThreatList, UnitCCStateRemove, UnitCCStateSet,
+    SpellEffectInfo, SpellGo, SpellStart, SpellTargetInfo, SpellTargetsRemoved, TargetThreatList, UnitCCStateRemove, UnitCCStateSet,
     UnitCombatState, UnitGroupChanged, UnitHealthCeiling, UnitHealthFloor, UnitTaggedByMe, UnitTaggerUpdate,
     UnitTargetThreat, UnitThreatEntry,
 };
@@ -106,7 +106,7 @@ fn cc_set(unit_id: u32, cc_state: u8, effect_instance_id: u32) -> AnyMessage {
 
 #[test]
 fn the_spells_on_the_player_ask_for_full_screen_effects() {
-    use openstar_lua::openstar_rules::screen_effect::{SpellScreenEffects, Wanted, CC_BLIND};
+    use openstar_lua::openstar_rules::screen_effect::{ScreenChange, SpellScreenEffects, Wanted, CC_BLIND};
     let with = |effects: &[(u32, u32)], blinds: &[(u32, u32)]| {
         let rows = SpellScreenEffects::from_rows(effects.iter().copied(), blinds.iter().copied());
         let units = Units::new(Formulas::from_rows([])).with_spell_screen_effects(rows);
@@ -123,6 +123,17 @@ fn the_spells_on_the_player_ask_for_full_screen_effects() {
     assert_eq!(units.wanted_screen_effects(), [Wanted { id: 6, duration_ms: 3000, source: (10, PLAYER) }]);
     units.set_clock(3000);
     assert!(units.wanted_screen_effects().is_empty());
+
+    // The level-up: the second cast lands before the first is taken away, so its start finds the first one's there.
+    let units = with(&[(5, 10)], &[]);
+    let wanted = |cast| Wanted { id: 10, duration_ms: 5000, source: (cast, PLAYER) };
+    go_with_effect(20, PLAYER, 80, 5000).iter().for_each(|m| { units.apply(m); });
+    assert_eq!(units.screen_changes(false), [ScreenChange::Start(wanted(20))]);
+    units.set_clock(2000);
+    go_with_effect(21, PLAYER, 81, 5000).iter().for_each(|m| { units.apply(m); });
+    units.apply(&AnyMessage::SpellTargetsRemoved(SpellTargetsRemoved { casting_id: 20, unit_ids: vec![PLAYER] }));
+    assert_eq!(units.screen_changes(false), [ScreenChange::Start(wanted(21)), ScreenChange::Stop(wanted(20))]);
+    assert_eq!(units.screen_changes(true), [ScreenChange::Start(wanted(21))]);
 
     // Blind while the state holds: the effect's own, or `GameFormula` 615's (2 without the row).
     for (blinds, id) in [(&[(5, 7)][..], 7), (&[], 2)] {

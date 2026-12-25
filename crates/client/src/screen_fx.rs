@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use glam::Mat4;
-use openstar_lua::openstar_rules::screen_effect::{ScreenEffect, ScreenEffectRow, ScreenEffects, Vitals, Wanted};
+use openstar_lua::openstar_rules::screen_effect::{ScreenChange, ScreenEffect, ScreenEffectRow, ScreenEffects, Vitals};
 use openstar_lua::openstar_rules::{CombatUnit, Formulas};
 use openstar_lua::Units;
 use openstar_tables::format::Tbl;
@@ -50,8 +50,8 @@ pub struct ScreenFx {
     textures: HashMap<Arc<str>, Picture>,
     /// By [`ScreenEffect::key`].
     playing: HashMap<u32, Playing>,
-    /// What the spells asked for last frame.
-    wanted: Vec<Wanted>,
+    /// Whether the list has begun anew, without what the spells started.
+    anew: bool,
     clock_ms: f64,
     /// `OPENSTAR_WORLD_SCREEN`.
     held_effect: Option<u32>,
@@ -83,7 +83,7 @@ impl ScreenFx {
             formulas,
             textures: HashMap::new(),
             playing: HashMap::new(),
-            wanted: Vec::new(),
+            anew: true,
             clock_ms: 0.0,
             held_effect: env_number("OPENSTAR_WORLD_SCREEN"),
         };
@@ -95,7 +95,7 @@ impl ScreenFx {
     pub fn clear(&mut self) {
         self.effects = ScreenEffects::new(self.rows.clone(), &self.formulas);
         self.playing.clear();
-        self.wanted.clear();
+        self.anew = true;
         if let Some(id) = self.held_effect {
             self.effects.start(id, 0, (0, 0));
         }
@@ -116,7 +116,10 @@ impl ScreenFx {
         self.clock_ms += f64::from(dt) * 1000.0;
         let now_ms = self.clock_ms as u64 as u32;
         let player = units.and_then(|u| u.get(u.player()?).map(|p| vitals(&p)));
-        self.follow_spells(units.map(Units::wanted_screen_effects).unwrap_or_default());
+        if let Some(units) = units {
+            let changes = units.screen_changes(std::mem::take(&mut self.anew));
+            changes.into_iter().for_each(|c| self.follow_spell(c));
+        }
         self.load();
         self.effects.advance(now_ms, player, &self.formulas);
         let effects = self.effects.list();
@@ -144,18 +147,16 @@ impl ScreenFx {
         ScreenEffectsDraw { draws, saturation: self.effects.saturation() }
     }
 
-    /// Start what the spells ask for that they did not last frame, and stop what they do not any more.
-    fn follow_spells(&mut self, wanted: Vec<Wanted>) {
-        let same = |a: &Wanted, b: &Wanted| (a.id, a.source) == (b.id, b.source);
-        for old in self.wanted.iter().filter(|o| !wanted.iter().any(|w| same(o, w))) {
-            let playing = self.effects.list().iter().find(|e| e.row.id == old.id).and_then(|e| self.playing.get(&e.key));
-            self.effects.stop(old.id, old.source, playing.is_some_and(|p| p.life.has_death()));
+    /// Start or stop what a spell does.
+    fn follow_spell(&mut self, change: ScreenChange) {
+        log::debug!("full screen effect: {change:?}");
+        match change {
+            ScreenChange::Start(new) => self.effects.start(new.id, new.duration_ms, new.source),
+            ScreenChange::Stop(old) => {
+                let playing = self.effects.list().iter().find(|e| e.row.id == old.id).and_then(|e| self.playing.get(&e.key));
+                self.effects.stop(old.id, old.source, playing.is_some_and(|p| p.life.has_death()));
+            }
         }
-        for new in wanted.iter().filter(|w| !self.wanted.iter().any(|o| same(o, w))) {
-            log::debug!("full screen effect {} starts for {} ms", new.id, new.duration_ms);
-            self.effects.start(new.id, new.duration_ms, new.source);
-        }
-        self.wanted = wanted;
     }
 
     /// Load the effects' pictures, and tell those that are there.

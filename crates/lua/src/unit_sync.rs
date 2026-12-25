@@ -25,6 +25,9 @@ impl Units {
         let first = self.events.borrow().len();
         let level = self.communicator_player_level();
         let handled = self.apply_message(msg);
+        if handled && !matches!(msg, AnyMessage::UnitCommands(_)) {
+            self.note_screen_effects();
+        }
         // The units' activation rows (`crate::activation`) follow anything but the units' movement.
         if !matches!(msg, AnyMessage::UnitCommands(_)) {
             self.activations_changed();
