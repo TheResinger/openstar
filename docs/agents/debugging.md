@@ -172,6 +172,13 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_DRIVEN=1` is for a script that drives the window by messages it posts to it (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
   `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
   one is elsewhere.
+- `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
+  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos`, `near [<n>]` (the units
+  nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
+  stuck), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
+  script can play a session through.
+- `RUST_LOG=info,messages=trace` prints every world message whole, both ways.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the

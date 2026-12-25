@@ -5,6 +5,8 @@
 use crate::lua_host::LuaHost;
 use crate::play::WorldSession;
 use glam::Vec3;
+use openstar_net::NetHandle;
+use openstar_protocol::wire;
 use std::time::{Duration, Instant};
 
 /// How often the file is read.
@@ -17,6 +19,8 @@ pub struct Drive {
     read: usize,
     at: Instant,
     walk: Option<Walk>,
+    /// The cast ids `activate` gives, clear of the client's own.
+    casts: u32,
 }
 
 struct Walk {
@@ -29,11 +33,11 @@ struct Walk {
 impl Drive {
     pub fn from_env() -> Option<Drive> {
         let path = std::env::var("OPENSTAR_DRIVE").ok()?;
-        Some(Drive { path, read: 0, at: Instant::now(), walk: None })
+        Some(Drive { path, read: 0, at: Instant::now(), walk: None, casts: 0x10000 })
     }
 
     /// Run the lines added since, and keep a walk going.
-    pub fn tick(&mut self, session: &mut WorldSession, lua: &LuaHost) {
+    pub fn tick(&mut self, session: &mut WorldSession, lua: &LuaHost, net: Option<&NetHandle>) {
         self.keep_walking(session);
         if self.at.elapsed() < EVERY || session.is_loading() {
             return;
@@ -45,7 +49,7 @@ impl Drive {
         let new = text.get(self.read..whole).unwrap_or("").to_owned();
         self.read = whole;
         for line in new.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            self.run(line, session, lua);
+            self.run(line, session, lua, net);
         }
     }
 
@@ -67,7 +71,7 @@ impl Drive {
         }
     }
 
-    fn run(&mut self, line: &str, session: &mut WorldSession, lua: &LuaHost) {
+    fn run(&mut self, line: &str, session: &mut WorldSession, lua: &LuaHost, net: Option<&NetHandle>) {
         let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
         let nums: Vec<f32> = rest.split_whitespace().filter_map(|n| n.parse().ok()).collect();
         let here = Vec3::from_array(session.position());
@@ -97,7 +101,56 @@ impl Drive {
                     log::info!(target: "drive", "{id:#x} ({id}) creature {creature} {name} {far:.1} m at {at:.1}");
                 }
             }
+            // `activate <unit id>`: ask the server to, whether or not the unit offers it here.
+            ("activate", _) => {
+                let unit = rest.trim().trim_start_matches("0x");
+                let id = u32::from_str_radix(unit, if rest.contains("0x") { 16 } else { 10 }).unwrap_or(0);
+                self.casts += 1;
+                if let Some(net) = net {
+                    net.send(&wire::ActivateTarget { client_cast_id: self.casts, target_unit_id: id });
+                }
+            }
+            // `csi <casting id> <Spell4Base id>`: tell the server that a client-side interaction began and went well.
+            ("csi", [cast, base]) => {
+                for interaction_result in [3, 1] {
+                    if let Some(net) = net {
+                        let (casting_id, spell4_base_id_plus_one) = (*cast as u32, *base as u32 + 1);
+                        net.send(&SpellInteractionResult { casting_id, interaction_result, spell4_base_id_plus_one });
+                    }
+                }
+            }
             _ => log::warn!(target: "drive", "unknown command `{line}`"),
         }
     }
+}
+
+/// 0x0805 SpellInteractionResult (`spec/protocol/0x0805-SpellInteractionResult.md`), which `gen_wire.py` skips.
+#[derive(Debug)]
+struct SpellInteractionResult {
+    casting_id: u32,
+    interaction_result: u8,
+    spell4_base_id_plus_one: u32,
+}
+
+impl wire::Wire for SpellInteractionResult {
+    const MIN_BITS: usize = 67;
+
+    fn encode(&self, w: &mut wire::BitWriter) -> Result<(), wire::EncodeError> {
+        w.put(self.casting_id.into(), 32);
+        w.put(self.interaction_result.into(), 3);
+        w.put(self.spell4_base_id_plus_one.into(), 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut wire::BitReader<'_>) -> Result<Self, wire::DecodeError> {
+        let casting_id = r.read_bits(32)? as u32;
+        let interaction_result = r.read_bits(3)? as u8;
+        Ok(Self { casting_id, interaction_result, spell4_base_id_plus_one: r.read_bits(32)? as u32 })
+    }
+}
+
+impl wire::Message for SpellInteractionResult {
+    const OPCODE: u16 = 0x0805;
+    const NAME: &'static str = "SpellInteractionResult";
+    const DIRECTION: wire::Direction = wire::Direction::C2s;
 }

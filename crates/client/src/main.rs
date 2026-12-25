@@ -826,7 +826,7 @@ impl App {
                 }
             }
             if let Some(drive) = &mut self.drive {
-                drive.tick(session, &self.lua);
+                drive.tick(session, &self.lua, self.net.as_ref());
             }
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
