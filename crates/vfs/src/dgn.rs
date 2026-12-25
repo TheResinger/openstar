@@ -348,7 +348,7 @@ mod tests {
         let half = std::f32::consts::FRAC_1_SQRT_2;
         // A quarter turn about y takes +x to -z and +z to +x.
         let building = Prop {
-            unique_id: 1,
+            unique_id: 1, guid: 0,
             parent: 0,
             model_type: ModelType::Dgn,
             path: String::new(),

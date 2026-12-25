@@ -772,6 +772,9 @@ enum ModelSource {
     /// A creature display's model (keyed by [`crate::entities::model_key`]): its path, and the display's mesh keys,
     /// which gate its submeshes, and the textures put in its substitution slots.
     Display(String, Vec<u16>, Vec<(u16, String)>),
+    /// A map prop's model for the units that stand for one (keyed by [`crate::entities::prop_model_key`]): its path, and
+    /// the flag as for [`ModelSource::Prop`]. It keeps all its sequences.
+    Bound(String, bool),
     /// A sector of a structure.
     Sector(SectorRef),
 }
@@ -926,6 +929,17 @@ impl Streamer {
         self.shared.wake.notify_all();
     }
 
+    /// Read the model of a map's prop under `key` (once per world) for the units that stand for one. `path` is as the
+    /// map's own copy is kept under ([`prop_key`]), `flags` the placement's.
+    pub fn request_bound_model(&mut self, key: &str, path: &str, flags: u32) {
+        if self.shared.seen_models.lock().unwrap().contains(key) {
+            return;
+        }
+        let path = path.split_once('|').map_or(path, |(path, _)| path);
+        let source = ModelSource::Bound(path.to_string(), flags & ALL_DEFAULT_PARTS != 0);
+        self.shared.queue_models(std::iter::once(ModelJob { key: key.to_string(), source }));
+    }
+
     /// Note texture keys ([`texture_key`]) the scene now holds uploaded, which no model will need decoded again in
     /// this world. Call before the model that carried them is dropped.
     pub fn mark_uploaded(&self, keys: impl IntoIterator<Item = String>) {
@@ -1043,6 +1057,10 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let (mut solid, mut sky) = (None, 0);
                 let model = match &source {
                     ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
+                        show_prop_parts(&mut m, *all);
+                        m
+                    }),
+                    ModelSource::Bound(path, all) => read_model(&fs, path).map(|mut m| {
                         show_prop_parts(&mut m, *all);
                         m
                     }),

@@ -203,6 +203,21 @@ fn part_id(record: u32, part: usize) -> u64 {
     prop_id(record) | (part as u64 + 1).min(0xFF_FFFF)
 }
 
+/// A guid by which a unit names the prop it stands for, taken apart (`FUN_1403763a0`, `FUN_140376790`): the map's record
+/// and, of a building it places, the id of one of the dressing's props, else 0.
+pub(crate) fn guid_parts(guid: u64) -> (u32, u32) {
+    (guid as u32, (guid >> 32) as u32 & 0xFF_FFFF)
+}
+
+/// A prop of the map as a unit finds it ([`CollisionWorld::find`]).
+pub struct MapProp<'a> {
+    /// The path its model is kept under.
+    pub path: &'a str,
+    pub world: Mat4,
+    /// Its placement's flags.
+    pub flags: u32,
+}
+
 /// One placed prop.
 struct PlacedProp {
     path: String,
@@ -211,6 +226,7 @@ struct PlacedProp {
     /// Whether a mover collides with it, and whether the camera is kept out of it.
     solid: bool,
     seen: bool,
+    flags: u32,
     /// The loaded tiles that list it (a prop spanning tiles is in each).
     tiles: HashSet<TileId>,
     /// Grid buckets it is in, once its mesh is known.
@@ -230,12 +246,17 @@ pub struct CollisionWorld {
     parts: HashMap<String, Arc<Building>>,
     /// The tiles found settled ([`CollisionWorld::tile_settled`]).
     settled: HashSet<TileId>,
+    /// The records seen that a unit can name, by [`Prop::guid`].
+    records: HashMap<u32, u32>,
+    /// The props that are doors to units, and whether a mover collides with each ([`CollisionWorld::set_doors`]).
+    doors: HashMap<u64, bool>,
 }
 
 impl CollisionWorld {
     /// Take a tile's prop placements.
     pub fn add_tile(&mut self, tile: TileId, area: &Area) {
         self.settled.remove(&tile);
+        self.records.extend(area.props.iter().filter(|p| p.guid != 0).map(|p| (p.guid, p.unique_id)));
         for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = self.props.entry(prop_id(prop.unique_id)).or_insert_with(|| placement(prop));
             placed.tiles.insert(tile);
@@ -264,6 +285,35 @@ impl CollisionWorld {
         }
     }
 
+    /// The id among the placed things of the prop a unit names by `guid`, while a loaded tile places it.
+    fn placed_id(&self, guid: u64) -> Option<u64> {
+        let (record, child) = guid_parts(guid);
+        let record = *self.records.get(&record)?;
+        if child == 0 {
+            return Some(prop_id(record));
+        }
+        let building = self.parts.get(&self.buildings.get(&record)?.key)?;
+        Some(part_id(record, building.parts.iter().position(|p| p.id == child)?))
+    }
+
+    /// The prop a unit names by `guid`, while a loaded tile places it.
+    pub fn find(&self, guid: u64) -> Option<MapProp<'_>> {
+        let prop = self.props.get(&self.placed_id(guid)?)?;
+        Some(MapProp { path: &prop.path, world: prop.world, flags: prop.flags })
+    }
+
+    /// Say which props are doors to units and whether each is shut: that, not its placement, then says whether a mover
+    /// collides with it (`FUN_14037a1d0`). **PROVISIONAL**: one no unit stands for any more goes by its placement again,
+    /// where the client makes it solid whatever that says (`FUN_1403790a0`).
+    pub fn set_doors(&mut self, doors: impl Iterator<Item = (u64, bool)>) {
+        self.doors = doors.filter_map(|(guid, shut)| Some((self.placed_id(guid)?, shut))).collect();
+    }
+
+    /// Whether a mover collides with the placed thing `id`.
+    fn is_solid(&self, id: u64, placed: &PlacedProp) -> bool {
+        self.doors.get(&id).copied().unwrap_or(placed.solid)
+    }
+
     /// Take what a kind of building is made of ([`BuildingRef::key`]).
     pub fn add_building(&mut self, key: &str, building: Arc<Building>) {
         self.parts.insert(key.to_string(), building);
@@ -290,6 +340,7 @@ impl CollisionWorld {
                 inverse: world.inverse(),
                 solid: flags & PASSABLE == 0,
                 seen: flags & UNSEEN == 0,
+                flags,
                 tiles: placed.tiles.clone(),
                 buckets: Vec::new(),
             };
@@ -392,7 +443,7 @@ impl CollisionWorld {
     pub fn solids(&self) -> Vec<openstar_nav::bake::Solid> {
         // In an order of its own, so that the same world makes the same grid.
         let mut placed: std::collections::BTreeMap<&str, Vec<(u64, &Mat4)>> = Default::default();
-        for (id, p) in self.props.iter().filter(|(_, p)| p.solid) {
+        for (id, p) in self.props.iter().filter(|(id, p)| self.is_solid(**id, p)) {
             placed.entry(&p.path).or_default().push((*id, &p.world));
         }
         let mut solids = Vec::new();
@@ -426,7 +477,7 @@ impl CollisionWorld {
                 if !seen.insert(*id) {
                     continue;
                 }
-                let Some(placed) = self.props.get(id).filter(|p| if view { p.seen } else { p.solid }) else { continue };
+                let Some(placed) = self.props.get(id).filter(|p| if view { p.seen } else { self.is_solid(*id, p) }) else { continue };
                 let Some(Some(mesh)) = self.meshes.get(&placed.path) else { continue };
                 // The query box in model space.
                 let (lmin, lmax) = transform_box(&placed.inverse, min, max);
@@ -463,6 +514,7 @@ fn placement(prop: &Prop) -> PlacedProp {
         inverse: world.inverse(),
         solid: prop.flags & PASSABLE == 0,
         seen: prop.flags & UNSEEN == 0,
+        flags: prop.flags,
         tiles: HashSet::new(),
         buckets: Vec::new(),
     }
@@ -1248,6 +1300,7 @@ fn closest_on_triangle(p: Vec3, [a, b, c]: &Triangle) -> Vec3 {
 pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
     Prop {
         unique_id,
+        guid: 0,
         parent: 0,
         model_type: openstar_vfs::area::ModelType::M3,
         path: path.into(),
@@ -1329,6 +1382,37 @@ mod tests {
         assert!(!found(Vec3::new(100.0, 0.0, -1.0), Vec3::new(100.5, 0.5, 1.0)).is_empty());
         assert!(found(Vec3::new(40.0, 40.0, -1.0), Vec3::new(41.0, 41.0, 1.0)).is_empty());
         assert!(found(Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 1.0, 6.0)).is_empty());
+    }
+
+    #[test]
+    fn a_unit_finds_its_prop_while_the_tile_is_there() {
+        let mut dungeon = test_prop(4, "hall.dgn", 0);
+        (dungeon.guid, dungeon.model_type, dungeon.position) = (900, openstar_vfs::area::ModelType::Dgn, [10.0, 0.0, 0.0]);
+        let key = BuildingRef::of(&dungeon).unwrap().key();
+        let mut crate_ = test_prop(1, "crate.m3", PASSABLE);
+        crate_.guid = 800;
+        let area = Area { props: vec![crate_, dungeon], ..Default::default() };
+        let part = |id, model: &str| crate::structure::Part {
+            model: model.into(), place: Mat4::from_translation(Vec3::X), tint: Vec3::ONE, casts: true, sector: false,
+            flags: 0, room: None, id,
+        };
+        let parts = vec![part(5, "bench.m3"), part(6, "gate.m3")];
+        let mut world = CollisionWorld::default();
+        assert!(world.find(800).is_none());
+        world.add_tile((1, 1), &area);
+        world.add_building(&key, Arc::new(Building { parts, ..Default::default() }));
+        assert_eq!(world.find(800).unwrap().path, "crate.m3", "by its guid, not by its record's id");
+        assert!(world.find(1).is_none());
+        let gate = world.find(6 << 32 | 900).unwrap();
+        assert_eq!((gate.path, gate.world.w_axis.truncate()), ("gate.m3", Vec3::new(11.0, 0.0, 0.0)));
+        let solid = |w: &CollisionWorld| w.props.iter().filter(|(id, p)| w.is_solid(**id, p)).count();
+        assert_eq!(solid(&world), 2);
+        world.set_doors([(6 << 32 | 900, false), (800, true)].into_iter());
+        assert_eq!(solid(&world), 2, "the gate opens, the crate shuts");
+        world.set_doors(std::iter::once((6 << 32 | 900, false)));
+        assert_eq!(solid(&world), 1);
+        world.remove_tile((1, 1));
+        assert!(world.find(800).is_none() && world.find(6 << 32 | 900).is_none());
     }
 
     #[test]
@@ -1669,6 +1753,7 @@ mod tests {
     fn the_solids_of_a_grid_are_what_the_mover_meets() {
         let prop = |id: u32, path: &str, flags: u32, at: [f32; 3]| Prop {
             unique_id: id,
+            guid: 0,
             parent: 0,
             model_type: area::ModelType::M3,
             path: path.into(),
