@@ -113,8 +113,8 @@ spawn as the simulation reads.
 
 ## 6. What is not built
 
-Openstar (`vfs::sky::blend`, `world_sky.rs`, `scene/skies.rs`) blends groups 0 and 2, the latter being the sky a client event
-sets (`phasing.md` §6.3), without a fade between two of those. Where a cell names no sky the last ones stay; the client takes
+Openstar (`vfs::sky::blend`, `world_sky.rs`, `scene/skies.rs`) blends all three groups: 1 is the sky of the building's room the
+camera is in (`structure-i3.md` §4) and 2 the one a client event sets (`phasing.md` §6.3), without a fade between two of a group. Where a cell names no sky the last ones stay; the client takes
 the world's default, whose source was not read. The skies' models are drawn sky by sky, the heaviest first, where the client
 sorts them all together. The place is the player's position. The particles feel no wind (`spec/rules/particles.md` §10).
 

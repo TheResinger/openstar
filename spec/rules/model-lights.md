@@ -11,12 +11,15 @@ client_functions:
   - FUN_1402605a0
   - FUN_1402f2170
   - FUN_1402f39e0
+  - FUN_1402f66f0
   - FUN_1402fc240
   - FUN_140300fd0
   - FUN_140306cb0
   - FUN_1403068b0
   - FUN_14030cac0
   - FUN_140310f70
+  - FUN_14032c4d0
+  - FUN_140366730
 client_tables: []
 ---
 
@@ -27,8 +30,10 @@ A model can hold lights on its bones. The `CC_LIT_*` rigs of character select an
 from the pseudocode and disassembly of build 16042 (`[code]`), the shader `LightPS.ps_4_0.sho` (`[shader]`) and the
 models (`[data]`).
 
-Implemented in `crates/vfs/src/m3.rs` (`Light`), `crates/client/src/lights.rs` (a light at a moment) and
-`scene.wgsl` (`model_lights`). Only the PreGame stage's actors light anything (`scene/stage.rs`).
+Implemented in `crates/vfs/src/m3.rs` (`Light`), `crates/client/src/lights.rs` (a light at a moment),
+`light_grid.rs` (which reach which part of the picture), `rooms.rs` (which rooms of a building) and
+`scene.wgsl` (`model_lights`). The PreGame stage's actors light it (`scene/stage.rs`); in the world the placed props, the
+buildings and what furnishes them, the units and the spell effects do (`scene/world_view.rs` `gather_lights`).
 
 ## 1. The record
 
@@ -60,7 +65,18 @@ An edge is a half angle in radians for a cone and a half width in m for a beam. 
 
 `FUN_140300fd0` evaluates the tracks on the bone's time into the instance's state (0x1B0 bytes a light at `+0x5B8`),
 when the render state of the light's bone is visible. Playing sequences are blended as they are for the bones
-(`FUN_140306cb0`, `FUN_1403068b0`). `FUN_140310f70` lists the visible lights for the frame.
+(`FUN_140306cb0`, `FUN_1403068b0`).
+
+**Which are listed.** `FUN_140310f70` goes through the models in view and adds each light whose bone's render state is
+visible to the frame's fourth queue (`+0x18`, counted at `+0x58`), if the model's own switches are on: `+0x5a0` and `+0x5a4`, both
+1 from the constructor (`0x1402f268f`), and `+0x144` (`FUN_1402f66f0`). It does not matter what the model is: a map's prop, a
+building's, a unit and a spell effect's all come through here. There is no limit to the number, no order of
+importance and no distance of the lights' own `[code]`. A model is in view by its bounds, and those of a model that is
+nothing but a light hold all the light reaches: `LIT_Boss_NPE_Combat.m3`, a beam of 90 m, has −90 to 90 `[data]`.
+`FUN_14032c4d0` then takes them off the queue and draws each (§3) with no portals, no stencil bits and no predicate.
+
+A model whose scene has rooms registers its lights with that scene instead (`+0x1E8`, vtable `+0xE8`), which draws them room by
+room with the portals they come through (`FUN_140366730`, `FUN_140390390`; `structure-i3.md` §4).
 
 `FUN_1402fc240` makes the renderer's 0xB0-byte light of it:
 
@@ -141,7 +157,12 @@ times the reach and the intensity. There is no rim and no environment. Lighting 
 them a figure's) has a case of its own.
 
 **Masks.** Their colour multiplies the whole. A cube is looked up by the way to the pixel turned into the light's
-space (by cb0[8] for a beam), a flat one where the pixel is projected across the outer edge, both at mip 0.
+space (by cb0[8] for a beam), with z turned round. A flat one is looked up at `(x, −y) · 0.5 + 0.5`, x and y being where the
+pixel is across the light over the outer edge there: the half width of a beam, or `tan(edge) · depth` of a cone. Both
+at mip 0. `sat(distance · cb0[17].x + cb0[17].y)` goes over from the near mask into the far one.
+
+`[data]` 57 textures are named as masks, up to 1024 texels a side; 21 are cubes and two were not shipped. Nearly every
+light with masks has the same one twice. A cube's `.tex` keeps its six faces together level by level, the smallest level first.
 
 ## 5. Glass
 
@@ -165,12 +186,26 @@ None of the `CC_LIT_*` lights has a mask.
 
 ## 7. Not read, and not built
 
-- Masks: a masked light shines here as if it had none. **PROVISIONAL**
+- Masks are kept at 256 texels a side at most, and a cone's tip is left out of where a flat one lies. **PROVISIONAL**
+- We draw no G-buffer: the scene is shaded as it is drawn, each pixel with the lights of its cell of the view (16 × 9 tiles by 24
+  slices of depth), 512 in a frame and 255 in a cell at most, the nearest first. The sum is the client's, whose
+  target keeps no more than 1 of it (`light_target`).
+- An effect's lights shine without masks, and what a figure or a creature holds in its hand has none. **PROVISIONAL**
+- A unit that is nothing but lights plays its stand whatever its state. **PROVISIONAL**
 - The blend from one sequence into the next: a rig goes over at once here. **PROVISIONAL**
 - Blend 7 is drawn as in §5 for the PreGame figures alone, and takes the scene behind by its colour's luminance, not
   channel by channel. **PROVISIONAL**
-- The lights of what the world places, and of its units. They need the same evaluation for each placed model near
-  the camera, and a choice of which lights reach which draw: a zone has far more than the 32 the shader goes through.
-- A structure's own lights (`structure-i3.md` §2.5), whose records are of another form.
-- The figures of the world and of the costume windows keep the stand-in light: they are drawn without their materials'
-  layers (`scene.rs` `LayeredMaterials::None`).
+- The figures of the costume windows keep the stand-in light: they are drawn without their materials' layers (`scene.rs`
+  `LayeredMaterials::None`).
+
+## 8. Compared with the client
+
+The tutorial (world 3460), whose skies have no sun: the Warfare Woods, lit by the maps' `LIT_*` props and by the server's units
+"Combat Lighting" (`Creature2` 74949 to 74951, `LIT_Boss_NPE_Combat.m3`, scaled by `modelScale`), look much as in the pictures of a
+session with the client, with a somewhat lighter ground.
+
+**Open.** At the Hoverboard Projector in Rider's Reef (55.9, −848.6, −501.2), lit by three masked beams of an intensity of 2
+(`Mask_LIT_Spot_IceShards_001`, `Mask_LIT_DIR_SimpleNarrow_001`), the client's picture is clearly darker than ours, which comes near it
+with those beams at half their strength or less. The shader and the constants read give no such factor, and turning the mask
+round does not explain it (the mask is as bright there every way). What the client does otherwise with a masked light was
+not found.

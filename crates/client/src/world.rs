@@ -442,6 +442,10 @@ pub struct GroundLayer {
     pub id: u32,
     /// World units one repeat of the texture covers (`MetersPerTextureTile`).
     pub meters_per_tile: f32,
+    /// How much of the second of the land's two lighting materials it takes, 0 to 1: the blue of its normal map, which
+    /// `LandPS` adds up by the layers' weights into the G-buffer's mix of the two (o1.z). **PROVISIONAL**: its mean; it is
+    /// the same all over in the maps looked at.
+    pub second_material: f32,
     /// `(width, height, mips)`, mip 0 first; `None` when the texture is
     /// missing (the layer draws white).
     pub colour: Option<(u32, u32, Vec<Vec<u8>>)>,
@@ -451,6 +455,7 @@ pub struct GroundLayer {
 struct LayerRow {
     meters_per_tile: f32,
     colour_map: String,
+    normal_map: String,
 }
 
 fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
@@ -458,17 +463,22 @@ fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
         log::warn!("world: WorldLayer.tbl unavailable; the ground draws untextured");
         return HashMap::new();
     };
-    let (Some(id), Some(meters), Some(colour)) = (
+    let (Some(id), Some(meters), Some(colour), Some(normal)) = (
         tbl.field_index("ID"),
         tbl.field_index("MetersPerTextureTile"),
         tbl.field_index("ColorMapPath"),
+        tbl.field_index("NormalMapPath"),
     ) else {
         log::warn!("world: WorldLayer.tbl lacks its expected fields");
         return HashMap::new();
     };
     (0..tbl.record_count())
         .map(|r| {
-            let row = LayerRow { meters_per_tile: tbl.get_single(r, meters), colour_map: tbl.get_string(r, colour) };
+            let row = LayerRow {
+                meters_per_tile: tbl.get_single(r, meters),
+                colour_map: tbl.get_string(r, colour),
+                normal_map: tbl.get_string(r, normal),
+            };
             (tbl.get_uint(r, id), row)
         })
         .collect()
@@ -504,7 +514,15 @@ fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer
     let colour = row
         .filter(|r| !r.colour_map.is_empty())
         .and_then(|r| decode_mips(fs, &r.colour_map, &format!("ground layer {id}")));
-    GroundLayer { id, meters_per_tile, colour }
+    let normal = row.filter(|r| !r.normal_map.is_empty()).and_then(|r| {
+        let bytes = fs.read(&backdrop::qualify(&r.normal_map)).ok()?;
+        openstar_vfs::tex::decode(&bytes).map_err(|e| log::warn!("world: ground normal map {}: {e}", r.normal_map)).ok()
+    });
+    let blue = |t: Texture| {
+        let sum: u64 = t.rgba.iter().skip(2).step_by(4).map(|&b| u64::from(b)).sum();
+        sum as f32 / (255.0 * (t.rgba.len() / 4).max(1) as f32)
+    };
+    GroundLayer { id, meters_per_tile, colour, second_material: normal.map_or(1.0, blue) }
 }
 
 /// The texture at `path` as the data names it, for `what`: its width, height and mips. `None` when it is missing or
@@ -556,7 +574,11 @@ pub struct LoadedModel {
     pub model: Option<Model>,
     /// What of a sector is solid.
     pub solid: Option<Arc<structure::Solid>>,
+    /// The sky a sector's own file names, 0 for none.
+    pub sky: u32,
     pub textures: DecodedTextures,
+    /// The masks of its lights.
+    pub masks: Vec<(String, crate::lights::Mask)>,
 }
 
 /// A building read by the [`Streamer`]: what its placements are made of. The models it names follow.
@@ -1018,7 +1040,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
-                let mut solid = None;
+                let (mut solid, mut sky) = (None, 0);
                 let model = match &source {
                     ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
                         show_prop_parts(&mut m, *all);
@@ -1032,8 +1054,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         m
                     }),
                     ModelSource::Sector(sector) => {
-                        let (model, walls) = structure::read_sector(&fs, sector);
-                        solid = walls.map(Arc::new);
+                        let (model, walls, own) = structure::read_sector(&fs, sector);
+                        (solid, sky) = (walls.map(Arc::new), own);
                         model
                     }
                 };
@@ -1048,7 +1070,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     start.elapsed() - read
                 );
                 let sector = matches!(source, ModelSource::Sector(_));
-                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, textures }))
+                let masks = model.as_ref().map_or_else(Vec::new, |m| crate::lights::read_masks(&fs, m));
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, sky, textures, masks }))
             }
         };
         if tx.send(loaded).is_err() {
@@ -1151,12 +1174,12 @@ fn load_water(fs: &FileSystem, shared: &Shared, area: &Area) -> TileWater {
 
 /// A model with something to draw.
 fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
-    parse_model(fs, path).filter(|m| !m.indices.is_empty())
+    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.lights.is_empty())
 }
 
 /// A creature's, which can be a camera alone: a cinematic's actors are such.
 fn read_creature(fs: &FileSystem, path: &str) -> Option<Model> {
-    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.cameras.is_empty())
+    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.lights.is_empty() || !m.cameras.is_empty())
 }
 
 pub fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {

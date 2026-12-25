@@ -590,6 +590,11 @@ enum TreeNode {
 }
 
 impl TriangleTree {
+    /// The first `count` triangles, all in one leaf.
+    pub fn flat(count: u32) -> TriangleTree {
+        TriangleTree { nodes: vec![TreeNode::Leaf(0)], leaves: vec![(0, count)], triangles: (0..count).collect() }
+    }
+
     fn read(bytes: &[u8], triangle_count: usize) -> Result<TriangleTree> {
         let (n, at) = array(bytes, 0x88, SECTOR_HEADER, 8)?;
         let (leaf_count, leaves_at) = array(bytes, 0x98, SECTOR_HEADER, 8)?;

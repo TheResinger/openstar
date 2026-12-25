@@ -311,8 +311,8 @@ What is ours, not the client's (**PROVISIONAL**):
   The camera is kept out of other triangles than a mover (`spec/rules/camera.md` §7): the drawn ones of the props'
   submeshes marked for it and a structure's with bit `0x04` (`collision::ViewTriangles`), of props without flag
   `0x20`. **PROVISIONAL**: a model's are skinned as its sequence starts, not as it plays, and units are not taken.
-  Not done: portals (every sector and prop in view is drawn), the
-  structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
+  The rooms are lit by their own skies and lights (`spec/rules/structure-i3.md` §4 and §6).
+  Not done: portals (every sector and prop in view is drawn), the details that colour a structure's
   materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
   is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
   our depth format's units.
@@ -594,6 +594,12 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 - The colour map tints the blend by 2 × RGB, 0x80 neutral, and its alpha is the
   sunlight the baked shadows leave: `LandPS` scales the sample by cb0[4] =
   (2, 1, 0, 0) (`FUN_1403613f0`; `spec/rules/sun-shadows.md` §5).
+- **The land's light.** `LandPS` writes the G-buffer, so the land is lit as a model is (`ARCHITECTURE.md`, "Deferred
+  sun-and-sky light") and by the models' lights. Its two lighting ids are cb0[2].xy, the map's (`FUN_1403613f0`): those of
+  `<TerrainPresetId ID0= ID1=>` in the `.map` file (`0x1402dbf30`), else 2 and 3 (`0x140af0748`). Of the files looked at only
+  `HalloftheHundred.map` has it, 62 and 63, which we do not read. The layers' normal maps' blue mixes the two (o1.z); it is the same all over
+  a map, 1 in most, so one number is kept for each layer. **PROVISIONAL**: no normal maps otherwise, and no gloss
+  (the colour maps' alpha times a factor of the layer's).
 - Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
   read).
 

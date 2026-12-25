@@ -22,7 +22,7 @@ use openstar_lua::stage::{Actor, ActorId, Body, Play, Stage, View as StageCamera
 
 use super::*;
 use crate::costume::Appearance;
-use crate::lights::{ModelLights, MAX_LIGHTS};
+use crate::lights::{read_masks, ModelLights, MAX_LIGHTS};
 use crate::loader::{CostumeLoader, Lookup};
 use crate::outline::OutlineDraw;
 use crate::particles::{EffectSubmesh, FxModel, FxSims, MeshPose, MeshStates};
@@ -611,7 +611,10 @@ impl Scene {
         if m.rig.is_none() {
             m.rig = models.file(path);
             m.sequences = m.rig.as_ref().map(|r| models.sequences(&r.model));
-            m.lights = m.rig.as_ref().and_then(|r| ModelLights::of(&r.model));
+            if let Some(rig) = &m.rig {
+                self.light_masks.add(&read_masks(models.fs(), &rig.model));
+                m.lights = ModelLights::of(&rig.model, |path| self.light_masks.places.get(path).copied());
+            }
         }
         let Some(file) = models.drawn_file(path) else { return };
         m.complete = true;
@@ -670,8 +673,7 @@ impl Scene {
         };
         *uploaded = true;
         let start = Instant::now();
-        let sets: u32 = costume.pieces.iter().map(|p| &p.model).chain([&costume.body]).map(world_view::sets_needed).sum();
-        let built = create_descriptor_pool(&self.device, sets + 2).and_then(|pool| {
+        let built = create_descriptor_pool(&self.device, world_view::figure_sets(costume)).and_then(|pool| {
             self.build_character(costume, Some(&**models.fs() as &dyn TextureSource), pool, None, LayeredMaterials::All)
                 .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
         });
@@ -753,8 +755,9 @@ impl Scene {
 
     /// The stage as [`Scene::show_stage`] left it, with set 3 written for it. Before the first one there is nothing to
     /// see.
-    pub(super) fn stage_frame(&self) -> Frame<'_> {
+    pub(super) fn stage_frame(&self, aspect: f32) -> Frame<'_> {
         let v = &self.stage;
+        let far = if v.far > 0.0 { v.far } else { backdrop::CAMERA_FAR };
         let camera = v.camera.unwrap_or(CameraPose {
             eye: Vec3::ZERO, forward: Vec3::NEG_Z, up: Vec3::Y, fov_y: backdrop::CAMERA_FOV_DEG.to_radians(),
         });
@@ -806,7 +809,8 @@ impl Scene {
                 stated.into_iter().map(|(item, states)| item_draw(item, states, &[], &mut worlds, capacity)).collect();
             lighting.lights.clear();
             lighting.lights.extend(v.actors.values().flat_map(|m| &m.lit).take(MAX_LIGHTS));
-            let offset = lighting.write(sky.map_or(&DARK, |s| &s.light), None, &worlds, &[], &[], self.slot);
+            lighting.grid = LightGrid::new(&lighting.lights, &camera, aspect, far);
+            let offset = lighting.write(sky.map_or(&DARK, |s| &s.light), None, &worlds, &ItemLooks::default(), self.slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
@@ -821,7 +825,7 @@ impl Scene {
             shadow: None,
             lighting_set,
             near: if v.near > 0.0 { v.near } else { backdrop::CAMERA_NEAR },
-            far: if v.far > 0.0 { v.far } else { backdrop::CAMERA_FAR },
+            far,
             fog: fog::FogBlock::default(),
         }
     }
@@ -835,7 +839,9 @@ impl Scene {
         }
         (self.stage.camera, self.stage.hovered, self.outline) = (None, None, None);
         self.particle_draws.clear();
-        self.lighting.lock().unwrap().lights.clear();
+        let mut lighting = self.lighting.lock().unwrap();
+        lighting.lights.clear();
+        lighting.grid = LightGrid::default();
     }
 
     /// Free the stage's models and skies. The GPU must be idle.

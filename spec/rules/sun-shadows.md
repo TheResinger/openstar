@@ -105,7 +105,7 @@ those variants have t9 and the comparison sampler s9. `FUN_14025e8c0` binds them
 
 | Constant | Value |
 |----------|-------|
-| cb1[8].w | frame `+0x2b4`, a lerp of the whole term toward 1. No writer found: 0 |
+| cb1[8].w | frame `+0x2b4`, a lerp of the whole term toward 1: 0 in the open air, 1 for the rooms of buildings (`FUN_140372af0`, `0x140372ce0`; `structure-i3.md` §4), whose sun nothing shades |
 | cb1[10].w | frame `+0x2e8`, the clouds' strength: 0.6 (`DAT_140c56280`) |
 | cb1[11..13] | view position to the map's texture coordinates and depth, with half a texel added |
 | cb1[14] | (−1/N, 0, 1/N, 2/N) |

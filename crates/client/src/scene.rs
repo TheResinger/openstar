@@ -25,7 +25,9 @@ use crate::backdrop::{self, Backdrop, CameraPose, Rig};
 use crate::costume::{Costume, HoldPoints};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
-use crate::lights::{LightBlock, MAX_LIGHTS};
+use crate::light_grid::{self, LightGrid};
+use crate::lights::{LightBlock, Mask, MaskPlace, MAX_LIGHTS};
+use crate::rooms;
 use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
@@ -534,10 +536,10 @@ fn build_dome_mesh(
 /// colour map on the legacy path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LayeredMaterials {
-    /// None (the world's figures and the costume windows': they paint from the skin atlas).
+    /// None (the costume windows' figures: they paint from the skin atlas).
     None,
-    /// Every material (map props, the PreGame stage's actors, whose figures read their atlases in place of the slots'
-    /// textures, and sky models).
+    /// Every material (map props, units and the PreGame stage's actors, whose figures read their atlases in place of the
+    /// slots' textures, and sky models).
     All,
     /// Every material, and the model's skins ([`openstar_vfs::m3::Skin`]) with them. **PROVISIONAL**: only the spell
     /// effect models draw theirs so far; about a thousand props, structures and creatures have some too.
@@ -585,8 +587,75 @@ struct SceneLighting {
     fog: fog::FogBlock,
     /// The clouds, likewise.
     clouds: skies::CloudBlock,
-    /// The lights that models carry, at most [`MAX_LIGHTS`]: the PreGame stage's.
+    /// The lights that models carry, at most [`MAX_LIGHTS`], and which reach where: none but in the world and on the
+    /// PreGame stage.
     lights: Vec<LightBlock>,
+    grid: LightGrid,
+    /// The skies of the rooms drawn, in their places ([`rooms::Numbers::skies`]).
+    room_skies: Vec<ModelLighting>,
+}
+
+/// The binding of [`LightMasks`]'s buffer in set 3.
+const LIGHT_MASKS_BINDING: u32 = 10;
+
+/// The pictures the lights shine through ([`crate::lights::Mask`]), in one buffer that every set 3 has (`scene.wgsl`
+/// `light_masks`). Each is written once, to a part that nothing drawn before reads, and stays.
+struct LightMasks {
+    buffer: GpuBuffer,
+    /// How much of it is taken, in steps of [`MaskPlace::STEP`] texels.
+    used: usize,
+    places: HashMap<String, MaskPlace>,
+}
+
+impl LightMasks {
+    /// Room for 64 pictures of the largest size; the files have 34 flat ones and 21 cubes, few of them in any one place.
+    const STEPS: usize = 64 * 16;
+
+    fn new(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) -> Result<LightMasks> {
+        let size = LightMasks::STEPS * MaskPlace::STEP * 4;
+        let buffer = host_buffer(device, allocator, size, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.light_masks")?;
+        Ok(LightMasks { buffer, used: 0, places: HashMap::new() })
+    }
+
+    fn write_set(&self, device: &ash::Device, set: vk::DescriptorSet) {
+        let info = [vk::DescriptorBufferInfo::default().buffer(self.buffer.buffer).offset(0).range(vk::WHOLE_SIZE)];
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(LIGHT_MASKS_BINDING)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&info);
+        unsafe { device.update_descriptor_sets(&[write], &[]) };
+    }
+
+    /// Put in what of `masks` is not there. Without room for one its lights shine as if they had none.
+    fn add(&mut self, masks: &[(String, Mask)]) {
+        for (path, mask) in masks {
+            if self.places.contains_key(path) {
+                continue;
+            }
+            let steps = mask.texels.len().div_ceil(4 * MaskPlace::STEP);
+            let slice = self.buffer.allocation.as_mut().and_then(|a| a.mapped_slice_mut());
+            let (Some(slice), true) = (slice, self.used + steps <= LightMasks::STEPS) else {
+                log::warn!("scene: no room for the light mask {path}");
+                continue;
+            };
+            slice[self.used * MaskPlace::STEP * 4..][..mask.texels.len()].copy_from_slice(&mask.texels);
+            let place = MaskPlace { start: self.used as u32, side: mask.side, cube: mask.is_cube() };
+            self.places.insert(path.clone(), place);
+            self.used += steps;
+        }
+    }
+}
+
+/// What [`SceneLighting::write`] is told of the items that are not like the rest, each by its index, ascending.
+#[derive(Default)]
+struct ItemLooks<'a> {
+    /// A colour added to them ([`crate::highlight`]).
+    added: &'a [(usize, Vec4)],
+    /// The props: how much of the sun the map's baked shadows leave them (x) and their tint (yzw).
+    props: &'a [(usize, Vec4)],
+    /// Those in a building's room: its sky's place and its number ([`rooms::Numbers::of`]).
+    rooms: &'a [(usize, (u8, u8))],
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -640,12 +709,25 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, the clouds', then the models'
-/// lights.
-const LIGHTING_HEADER_VEC4: usize = LIGHTS_VEC4 + 1 + MAX_LIGHTS * LIGHT_VEC4;
+/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, the clouds', the rooms' skies,
+/// then the models' lights with the lists of which reach where.
+const LIGHTING_HEADER_VEC4: usize = GRID_LISTS_VEC4 + light_grid::ENTRIES / 8;
 
-/// The vec4 there that counts the models' lights (x), which follow it ([`LightBlock`]).
-const LIGHTS_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
+/// First vec4 of the lists' entries there, after a word for each cell.
+const GRID_LISTS_VEC4: usize = GRID_CELLS_VEC4 + light_grid::CELLS / 4;
+
+const GRID_CELLS_VEC4: usize = LIGHTS_VEC4 + MAX_LIGHTS * LIGHT_VEC4;
+
+/// First vec4 of the models' lights there ([`LightBlock`]).
+const LIGHTS_VEC4: usize = ROOM_SKIES_VEC4 + (rooms::SKIES - 1) * ROOM_SKY_VEC4;
+
+/// First vec4 of the rooms' skies there, and how many each has: its SH, the way to its sun, its two colours and its
+/// dome's SH.
+const ROOM_SKIES_VEC4: usize = GRID_VEC4 + light_grid::VIEW_VEC4;
+const ROOM_SKY_VEC4: usize = 2 * SH_COEFFICIENTS + 3;
+
+/// First vec4 of [`LightGrid::view`] there.
+const GRID_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
 
 /// vec4s of one of those.
 const LIGHT_VEC4: usize = std::mem::size_of::<LightBlock>() / 16;
@@ -659,9 +741,9 @@ const FOG_START_VEC4: usize = 22;
 /// First vec4 of the shadow map's constants there ([`crate::shadow::ShadowFit::constants`]), zeros without one.
 const SHADOW_VEC4: usize = FOG_START_VEC4 + fog::FOG_VEC4;
 
-/// Floats of one item there (`scene.wgsl` `Item`): its matrix, the colour added to it, and how much of the
-/// sun it has.
-const ITEM_FLOATS: usize = 24;
+/// Floats of one item there (`scene.wgsl` `Item`): its matrix, the colour added to it, how much of the
+/// sun it has, and its room.
+const ITEM_FLOATS: usize = 28;
 
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
@@ -680,6 +762,7 @@ impl SceneLighting {
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
         shadows: &shadow_pass::ShadowPass,
+        masks: &LightMasks,
         texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
@@ -739,28 +822,38 @@ impl SceneLighting {
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         shadows.write_set(device, set);
+        masks.write_set(device, set);
         write_texture_samplers(device, set, texture_samplers);
         let fog = fog::FogBlock::default();
-        let (clouds, lights) = (skies::CloudBlock::NONE, Vec::new());
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog, clouds, lights })
+        Ok(SceneLighting {
+            buffer,
+            tables,
+            table_sizes,
+            set,
+            capacity,
+            stride,
+            solid: false,
+            fog,
+            clouds: skies::CloudBlock::NONE,
+            lights: Vec::new(),
+            grid: LightGrid::default(),
+            room_skies: Vec::new(),
+        })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
-    /// (host-mapped; that frame's fence must have been waited on). `added`
-    /// gives the items (by index, ascending) that have a colour added to them
-    /// ([`crate::highlight`]), `shadow` where the shadow map lies, if there is one, and `props` the items (ascending
-    /// too) that are props: how much of the sun the map's baked shadows leave them (x) and their tint (yzw). Returns the dynamic offset to bind
-    /// set 3 at.
+    /// (host-mapped; that frame's fence must have been waited on). `shadow` is where the shadow map lies, if there is
+    /// one. Returns the dynamic offset to bind set 3 at.
     fn write(
         &mut self,
         light: &ModelLighting,
         shadow: Option<&crate::shadow::ShadowFit>,
         worlds: &[Mat4],
-        added: &[(usize, Vec4)],
-        props: &[(usize, Vec4)],
+        looks: &ItemLooks,
         slot: usize,
     ) -> u32 {
-        let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
+        // All before the lights, which are put in by themselves: most frames have few of them.
+        let mut data = vec![0.0f32; LIGHTS_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
         }
@@ -788,26 +881,42 @@ impl SceneLighting {
             std::slice::from_raw_parts((&raw const self.clouds).cast(), 4 * skies::CLOUD_VEC4)
         };
         data[4 * CLOUDS_VEC4..][..clouds.len()].copy_from_slice(clouds);
-        let count = self.lights.len().min(MAX_LIGHTS);
-        data[4 * LIGHTS_VEC4] = count as f32;
-        let lights: &[f32] = unsafe { std::slice::from_raw_parts(self.lights.as_ptr().cast(), 4 * LIGHT_VEC4 * count) };
-        data[4 * (LIGHTS_VEC4 + 1)..][..lights.len()].copy_from_slice(lights);
-        let mut added = added.iter().copied().peekable();
-        let mut props = props.iter().copied().peekable();
+        data[4 * GRID_VEC4..][..4 * light_grid::VIEW_VEC4].copy_from_slice(self.grid.view.as_flattened());
+        let blocks = data[4 * ROOM_SKIES_VEC4..].as_chunks_mut::<{ 4 * ROOM_SKY_VEC4 }>().0;
+        for (block, sky) in blocks.iter_mut().zip(&self.room_skies) {
+            let lit = [sky.light_dir, sky.light_colour, sky.sun_colour];
+            for (to, from) in block.as_chunks_mut::<4>().0.iter_mut().zip(sky.sh.iter().chain(&lit).chain(&sky.dome_sh)) {
+                to[..3].copy_from_slice(from);
+            }
+        }
+        let mut items: Vec<f32> = Vec::with_capacity(worlds.len().min(self.capacity) * ITEM_FLOATS);
+        let mut added = looks.added.iter().copied().peekable();
+        let mut props = looks.props.iter().copied().peekable();
+        let mut rooms = looks.rooms.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
-            data.extend_from_slice(&m.to_cols_array());
+            items.extend_from_slice(&m.to_cols_array());
             let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
-            data.extend_from_slice(&colour.to_array());
+            items.extend_from_slice(&colour.to_array());
             let light = props.next_if(|&(item, _)| item == i).map_or(Vec4::ONE, |(_, light)| light);
-            data.extend_from_slice(&light.to_array());
+            items.extend_from_slice(&light.to_array());
+            let (sky, number) = rooms.next_if(|&(item, _)| item == i).map_or((0, 0), |(_, room)| room);
+            items.extend_from_slice(&[f32::from(sky), f32::from(number), 0.0, 0.0]);
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
         let Some(dst) = alloc.mapped_slice_mut() else { return offset };
         let Some(dst) = dst.get_mut(offset as usize..(offset + self.stride) as usize) else { return offset };
-        let bytes = bytemuck_cast(&data);
-        let n = bytes.len().min(dst.len());
-        dst[..n].copy_from_slice(&bytes[..n]);
+        let mut put = |vec4: usize, bytes: &[u8]| {
+            if let Some(dst) = dst.get_mut(16 * vec4..) {
+                let n = bytes.len().min(dst.len());
+                dst[..n].copy_from_slice(&bytes[..n]);
+            }
+        };
+        put(0, bytemuck_cast(&data));
+        put(LIGHTS_VEC4, bytemuck_cast(&self.lights[..self.lights.len().min(MAX_LIGHTS)]));
+        put(GRID_CELLS_VEC4, bytemuck_cast(&self.grid.cells));
+        put(GRID_LISTS_VEC4, bytemuck_cast(&self.grid.entries));
+        put(LIGHTING_HEADER_VEC4, bytemuck_cast(&items));
         offset
     }
 }
@@ -1316,6 +1425,8 @@ pub struct Scene {
     env_map: EnvMap,
     /// The shadow map and what draws it ([`Scene::draw_shadows`]).
     shadow_pass: shadow_pass::ShadowPass,
+    /// What the lights of the stage and the worlds shine through, kept for all of them.
+    light_masks: LightMasks,
     /// The world's ground clutter ([`Scene::add_clutter`]).
     clutter_pass: clutter_pass::ClutterPass,
     /// The PreGame stage: its actors and the skies over it ([`stage`]).
@@ -1419,9 +1530,13 @@ impl PropAnimator {
         Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
     }
 
+    /// The time of the model's timeline it is at.
+    fn track_time(&self, elapsed_ms: f32) -> f32 {
+        self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0))
+    }
+
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
-        backdrop::prop_pose(&self.bones, t)
+        backdrop::prop_pose(&self.bones, self.track_time(elapsed_ms))
             .iter()
             .zip(&self.inverse_bind)
             .map(|(w, ib)| *w * *ib)
@@ -1650,6 +1765,7 @@ impl Scene {
             (7, vk::DescriptorType::SAMPLER),
             (shadow_pass::SHADOW_MAP_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
             (shadow_pass::SHADOW_SAMPLER_BINDING, vk::DescriptorType::SAMPLER),
+            (LIGHT_MASKS_BINDING, vk::DescriptorType::STORAGE_BUFFER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1767,9 +1883,10 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
         let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
+        let light_masks = LightMasks::new(device, allocator)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, STAGE_ITEMS, tables.as_ref(),
-            &env_map, &shadow_pass, texture_samplers,
+            &env_map, &shadow_pass, &light_masks, texture_samplers,
         )?;
 
         let mut scene = Scene {
@@ -1799,6 +1916,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             env_map,
             shadow_pass,
+            light_masks,
             clutter_pass,
             stage: stage::StageView::default(),
             slot: 0,
@@ -1906,8 +2024,8 @@ impl Scene {
         self.clear_character();
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
-        let pool = create_descriptor_pool(&self.device, 64)?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::None) {
+        let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All) {
             Ok(mut c) => {
                 if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
                     anim.actions = actions;
@@ -2350,12 +2468,12 @@ impl Scene {
     /// [`Scene::draw_env`] and [`Scene::draw`]. Writes the frame slot's copy
     /// of the lighting buffer (the renderer waited on that slot's fence).
     pub fn frame(&self, extent: vk::Extent2D) -> Frame<'_> {
+        let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
         if let Some(w) = &self.world {
-            let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
             let marked = self.outline.as_ref().map_or((&[][..], None), |(o, player)| (o.models.as_slice(), *player));
             return w.frame(self.character.as_ref(), marked, aspect, self.slot);
         }
-        self.stage_frame()
+        self.stage_frame(aspect)
     }
 
     /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
@@ -2899,7 +3017,8 @@ impl Drop for Scene {
             }
             // Shared identity skin, legacy material and lighting buffers.
             let lighting = self.lighting.get_mut().unwrap();
-            for buf in [&mut self.identity_skin, &mut self.legacy_material, &mut lighting.buffer, &mut lighting.tables] {
+            let masks = &mut self.light_masks.buffer;
+            for buf in [&mut self.identity_skin, &mut self.legacy_material, &mut lighting.buffer, &mut lighting.tables, masks] {
                 self.device.destroy_buffer(buf.buffer, None);
                 if let Some(a) = buf.allocation.take() {
                     let _ = self.allocator.lock().unwrap().free(a);
@@ -5063,7 +5182,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count * (2 + TEXTURE_SAMPLERS as u32)),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
-            .descriptor_count(count),
+            .descriptor_count(count + 1),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
             .descriptor_count(count),
@@ -5736,6 +5855,7 @@ mod tests {
         assert_eq!(size("Fog"), std::mem::size_of::<fog::FogBlock>());
         assert_eq!(size("Clouds"), skies::CLOUD_VEC4 * 16);
         assert_eq!(size("ModelLight"), std::mem::size_of::<LightBlock>());
+        assert_eq!(size("RoomSky"), ROOM_SKY_VEC4 * 16);
         assert_eq!(size("Item"), ITEM_FLOATS * 4);
         assert_eq!(size("Lighting"), LIGHTING_HEADER_VEC4 * 16 + size("Item"));
     }

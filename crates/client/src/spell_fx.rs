@@ -560,7 +560,7 @@ impl SpellEffects {
         let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
         let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
         let meshes = runs()
-            .filter(|(_, r)| r.fx.has_mesh() && !r.skin.is_empty())
+            .filter(|(_, r)| r.fx.has_body() && !r.skin.is_empty())
             .map(|(e, r)| EffectMeshDraw {
                 id: e.id,
                 path: e.play.path.clone(),
@@ -569,6 +569,7 @@ impl SpellEffects {
                 skin: r.skin.clone(),
                 states: r.fx.submesh_states(&r.layers, r.tint, r.root),
                 skins: r.fx.skin_values(&r.layers),
+                lights: r.fx.lights(&r.layers, r.root, r.world, &r.skin),
             })
             .collect();
         (particles, meshes)

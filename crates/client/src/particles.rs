@@ -24,6 +24,7 @@ use std::f32::consts::TAU;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use openstar_vfs::m3::{Curve, Effect, Emitter, Ribbon, Track};
 
+use crate::lights::{LightBlock, ModelLights};
 use crate::ribbons::{FieldPush, RibbonSim, Rig};
 use crate::scene::{FxDraw, ParticleDraw, RibbonDraw, View};
 
@@ -1055,6 +1056,8 @@ pub struct FxModel {
     inverse_bind: Vec<Mat4>,
     /// The textures of the model's own mesh, decoded, when it has one to draw ([`FxModel::decode_mesh_textures`]).
     mesh_textures: Option<crate::world::DecodedTextures>,
+    /// The lights it carries. **PROVISIONAL**: their masks are left out.
+    lights: Option<ModelLights>,
 }
 
 /// One effect of a play: a particle emitter or a ribbon.
@@ -1128,14 +1131,15 @@ impl FxModel {
         let on_mesh = model.effects.iter().any(|fx| fx.emitter.as_ref().is_some_and(|e| (8..=11).contains(&e.shape)));
         let mesh = if on_mesh { SpawnMesh::new(&model) } else { None };
         let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
-        Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None })
+        let lights = ModelLights::of(&model, |_| None);
+        Ok(FxModel { model, textures, mesh, inverse_bind, mesh_textures: None, lights })
     }
 
     /// `model` with no textures (tests).
     #[cfg(test)]
     pub fn bare(model: openstar_vfs::m3::Model) -> FxModel {
         let inverse_bind = model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect();
-        FxModel { model, textures: Vec::new(), mesh: None, inverse_bind, mesh_textures: None }
+        FxModel { model, textures: Vec::new(), mesh: None, inverse_bind, mesh_textures: None, lights: None }
     }
 
     /// The model.
@@ -1146,6 +1150,18 @@ impl FxModel {
     /// Whether the model has triangles of its own to draw, besides its particles.
     pub fn has_mesh(&self) -> bool {
         self.model.submeshes.iter().any(|s| s.index_count >= 3)
+    }
+
+    /// Whether it shows anything but particles: a mesh or lights ([`crate::scene::EffectMeshDraw`]).
+    pub fn has_body(&self) -> bool {
+        self.has_mesh() || self.lights.is_some()
+    }
+
+    /// Its lights as they shine with the model at `world`, its bones posed as `skin` and its sequences at `layers`, on the
+    /// states that build on `root` ([`FxModel::submesh_states`]). **PROVISIONAL**: a play's tint does not reach them.
+    pub fn lights(&self, layers: &[Layer], root: StateValue, world: Mat4, skin: &[Mat4]) -> Vec<LightBlock> {
+        let (Some(lights), Some(&(time, _))) = (&self.lights, layers.last()) else { return Vec::new() };
+        lights.pose_in(At { main: time.max(0.0) as u32, layers }, root, skin).at(world).collect()
     }
 
     /// Decode the textures of the model's own mesh, when it has one. Heavy: off the render thread.
@@ -1318,7 +1334,7 @@ impl FxModel {
     ) -> Vec<Mat4> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let time_ms = time as u32;
-        let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_mesh() {
+        let skin: Vec<Mat4> = match self.mesh.is_some() || self.has_body() {
             true => bones.iter().zip(&self.inverse_bind).map(|(b, i)| *b * *i).collect(),
             false => Vec::new(),
         };
@@ -1442,7 +1458,7 @@ impl FxInstance {
 
     /// This frame's mesh of the model to draw, `None` for a model without one.
     pub fn mesh_draw(&self) -> Option<crate::scene::EffectMeshDraw> {
-        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw {
+        (self.fx.has_body() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw {
             id: u64::MAX,
             path: self.path.clone(),
             fx: self.fx.clone(),
@@ -1450,6 +1466,7 @@ impl FxInstance {
             skin: self.skin.clone(),
             states: self.fx.submesh_states(&self.layers(), crate::scene::NO_TINT, StateValue::DEFAULT),
             skins: self.fx.skin_values(&self.layers()),
+            lights: self.fx.lights(&self.layers(), StateValue::DEFAULT, self.world, &self.skin),
         })
     }
 
