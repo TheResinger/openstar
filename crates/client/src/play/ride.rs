@@ -214,6 +214,18 @@ mod tests {
     }
 
     #[test]
+    fn a_board_comes_up_out_of_shallow_water() {
+        let (areas, props) = (HashMap::new(), CollisionWorld::default());
+        let world = OverWater { world: WorldTriangles { areas: &areas, props: &props }, level: Some(1.0) };
+        let mover = Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT);
+        let mut body = Body { position: Vec3::new(3.0, 1.0 - 0.8 * mover.radius.y, 7.0), ..Default::default() };
+        for _ in 0..30 {
+            mover.advance(&mut body, Vec3::X * 0.4, 1.0 / 60.0, &world);
+        }
+        assert!(body.grounded && (body.position.y - 1.0).abs() < 0.03, "{body:?}");
+    }
+
+    #[test]
     fn a_board_lands_on_the_water_and_a_walker_sinks() {
         let (areas, props) = (HashMap::new(), CollisionWorld::default());
         let fall = |level| {

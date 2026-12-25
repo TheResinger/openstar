@@ -387,8 +387,8 @@ pub struct SpellVisualTables<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct SpellVisuals {
     groups: HashMap<u32, VisualGroup>,
-    /// `Spell4` id → (group, `modelSequencePriorityCaster`, `modelSequencePriorityTarget`), for the spells whose
-    /// group plays a sequence, a model or a sound.
+    /// `Spell4` id → (group, `modelSequencePriorityCaster`, `modelSequencePriorityTarget`). The group is not
+    /// there when it plays no sequence, model or sound.
     spells: HashMap<u32, (u32, u32, u32)>,
     /// The `VisualEffect` rows by id, for those played by themselves ([`SpellVisuals::effect_on`]).
     effects: HashMap<u32, Effect>,
@@ -606,7 +606,6 @@ impl SpellVisuals {
         let (id, base, group) =
             (column(s, "ID")?, column(s, "spell4BaseIdBaseSpell")?, column(s, "spell4VisualGroupId")?);
         let spells = (0..s.row_count)
-            .filter(|&r| groups.contains_key(&s.u32(r, group)))
             .map(|r| {
                 let (caster, target) = priorities.get(&s.u32(r, base)).copied().unwrap_or_default();
                 (s.u32(r, id), (s.u32(r, group), caster, target))
@@ -617,11 +616,11 @@ impl SpellVisuals {
 
     /// How many spells play a sequence, a model or a sound.
     pub fn len(&self) -> usize {
-        self.spells.len()
+        self.spells.values().filter(|s| self.groups.contains_key(&s.0)).count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.spells.is_empty()
+        self.len() == 0
     }
 
     fn group(&self, cast: &VisualCast) -> Option<&VisualGroup> {

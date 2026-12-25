@@ -356,6 +356,30 @@ fn spells_are_cast_on_the_unit() {
 }
 
 #[test]
+fn a_creature_has_its_say_in_the_cast_at_it() {
+    let u = store(creature(|c| {
+        c.spells[0] = (555, 0);
+        (c.cast_time_ms, c.cast_text, c.cast_visuals) = (2000, 7, 40);
+    }));
+    u.act_on(NPC);
+    let requests = u.drain_requests();
+    let ClientRequest::ActivateTarget(m) = &requests[1] else { panic!("{requests:?}") };
+    let started = SpellStartOwn { client_cast_id: m.client_cast_id, casting_id: 9, target_unit_id: NPC, ..Default::default() };
+    u.apply(&AnyMessage::SpellStartOwn(started));
+    {
+        let cast = u.cast(9).unwrap();
+        assert_eq!((cast.duration_ms, cast.visual_group, cast.bar_text), (2000, 40, Some(7)));
+    }
+    // The spell takes no time of its own; the creature's gives it a bar.
+    assert_eq!(u.get(PLAYER).unwrap().casting_id, 9);
+    // Of a spell the creature does not list only the text is its.
+    let other = SpellStart { casting_id: 10, spell4_id: 556, target_unit_id: NPC, use_target_cast_info: true, ..Default::default() };
+    u.apply(&AnyMessage::SpellStart(other));
+    let cast = u.cast(10).unwrap();
+    assert_eq!((cast.duration_ms, cast.visual_group, cast.bar_text), (0, 0, Some(7)));
+}
+
+#[test]
 fn a_row_without_a_spell_activates_the_unit() {
     // A datacube's row is a spell row; this creature has no spell.
     let u = store(creature(|c| c.datacube = 4));

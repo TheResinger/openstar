@@ -2094,9 +2094,10 @@ impl WorldSession {
         if ours && tile_is_in(&self.areas, &mut self.collision, self.body.position) {
             let before = self.body;
             self.mover.gravity = drive.gravity;
-            // Water holds a board up that comes from above it, here or where this step leads.
+            // Water holds a board up whose middle is above it, here or where this step leads: as with any face, only what
+            // is behind it goes through (`FUN_1407b6f20`). What has its feet in it is lifted out.
             let ahead = before.position + self.velocity * dt;
-            let reach = self.mover.step + self.body.fall_speed.abs() * dt;
+            let reach = self.mover.radius.y;
             let water = [before.position, ahead].into_iter().filter(|_| drive.skims_water).filter_map(|p| self.water_at(p));
             let level = water.reduce(f32::max).filter(|&y| before.position.y >= y - reach);
             let world = WorldTriangles { areas: &self.areas, props: &self.collision };

@@ -158,6 +158,7 @@ The renderer can be checked without anyone looking at the screen:
   root's and a hold's; `crates/client/src/screen_fx.rs`).
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
+  `OPENSTAR_WORLD_STEALTH=1` holds the player in stealth, see-through (`crates/client/src/stealth.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0
   stun, 1 sleep, 8 knockdown), or those that spell effect shows instead (`crates/client/src/cast_anim.rs`).
   `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn

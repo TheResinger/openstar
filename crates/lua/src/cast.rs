@@ -407,7 +407,7 @@ impl Units {
         cast.duration_ms = Some(creature.cast_time_ms).filter(|&ms| listed && ms != 0).unwrap_or(spell.cast_time_ms);
         cast.visual_group = if listed { creature.cast_visuals } else { 0 };
         let has_text = self.activation_tables.prompts.get(&creature.cast_text).is_some_and(|text| !text.is_empty());
-        cast.bar_text = Some(creature.cast_text).filter(|_| has_text);
+        cast.bar_text = has_text.then_some(creature.cast_text);
     }
 
     /// What the bar of `cast` says (`cast + 0x198`).
