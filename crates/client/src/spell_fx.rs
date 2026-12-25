@@ -42,7 +42,7 @@ use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, View};
 pub(crate) const SEQ_STAND: u16 = 150;
 /// The birth and death an effect model plays around its sequence when it carries both (`FUN_14071c4e0`).
 const SEQ_BIRTH: u16 = 1334;
-const SEQ_DEATH: u16 = 165;
+pub(crate) const SEQ_DEATH: u16 = 165;
 /// How long an effect waits for its unit to be drawn, ms (**PROVISIONAL**).
 const MAX_WAIT_MS: f32 = 10_000.0;
 /// How many sequences an instance blends at once: its play function drops the weakest past four (`FUN_1402f80c0`).
@@ -232,6 +232,16 @@ impl Life {
     /// One that plays the model's stand until it is ended, between its birth and its death if it has both.
     pub(crate) fn held(m: &dyn Windows) -> Life {
         Life::of(SEQ_STAND, true, None, m)
+    }
+
+    /// One that plays the model's stand until it is dropped.
+    pub(crate) fn looped(m: &dyn Windows) -> Life {
+        Life::of(SEQ_STAND, false, None, m)
+    }
+
+    /// One that plays `sequence` once and is over.
+    pub(crate) fn once(sequence: u16, m: &dyn Windows) -> Life {
+        Life::of(sequence, false, Some(0), m)
     }
 
     fn of(sequence: u16, birth: bool, duration_ms: Option<u32>, m: &dyn Windows) -> Life {
@@ -560,7 +570,7 @@ impl SpellEffects {
         let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
         let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
         let meshes = runs()
-            .filter(|(_, r)| r.fx.has_mesh() && !r.skin.is_empty())
+            .filter(|(_, r)| r.fx.has_body() && !r.skin.is_empty())
             .map(|(e, r)| EffectMeshDraw {
                 id: e.id,
                 path: e.play.path.clone(),
@@ -569,6 +579,7 @@ impl SpellEffects {
                 skin: r.skin.clone(),
                 states: r.fx.submesh_states(&r.layers, r.tint, r.root),
                 skins: r.fx.skin_values(&r.layers),
+                lights: r.fx.lights(&r.layers, r.root, r.world, &r.skin),
             })
             .collect();
         (particles, meshes)

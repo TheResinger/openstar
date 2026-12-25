@@ -131,8 +131,14 @@ fn fs_clutter(in: ClutterOut) -> @location(0) vec4<f32> {
         // The ids the map's file gives the clutter, 2 and 3 in all of them.
         rgb = deferred_light(
             n, view, stored * (1.0 - share), stored * share, clamp(mask.r * (1.0 - in.glow.a), 0.0, 1.0), mask.b,
-            vec2<f32>(2.0, 3.0), shadow,
+            vec2<f32>(2.0, 3.0), shadow, 0u,
         );
+        // In the G-buffer when the client draws the models' lights.
+        rgb += model_lights(
+            in.world, n, view, stored * (1.0 - share), clamp(mask.r * (1.0 - in.glow.a), 0.0, 1.0), mask.b,
+            vec2<f32>(2.0, 3.0), 0u,
+        );
+        rgb = light_target(rgb);
     } else {
         let sun = lighting.sh[10].rgb * max(dot(n, lighting.sh[9].xyz), 0.0) * shadow;
         rgb = stored * (1.0 - share) * (irradiance_sh(0u, n) + sun) + stored * share;

@@ -31,6 +31,7 @@ mod ingame_ui;
 mod loader;
 mod loot;
 mod lights;
+mod light_grid;
 mod lua_host;
 mod movies;
 mod nav_ground;
@@ -47,6 +48,7 @@ mod post;
 mod preview;
 mod renderer;
 mod ribbons;
+mod rooms;
 mod roster;
 mod scene;
 mod screen_fx;
@@ -61,6 +63,7 @@ mod ui_render;
 mod ui_zone_map;
 mod unit_sound;
 mod unit_track;
+mod unit_marks;
 mod units;
 mod user_data;
 mod video;
@@ -246,9 +249,8 @@ struct App {
     /// Assembles character costumes off the render thread (and caches them).
     /// `None` without mounted data.
     costumes: Option<loader::CostumeLoader>,
-    /// The character id whose figure is the player's in the world, to avoid rebuilding the
-    /// model every frame. `None` = none yet.
-    displayed_character: Option<u64>,
+    /// The look of the player's figure in the world, to avoid rebuilding the model every frame. `None` = none yet.
+    displayed_character: Option<costume::Appearance>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
     /// The models of the in-game UI's costume windows.
@@ -768,9 +770,9 @@ impl App {
         gfx.hold_capture(!complete);
     }
 
-    /// Keep the world's player figure in step with the character we entered
-    /// with (the one selected on character select): its costume comes from
-    /// the same background loader. Returns whether it is still loading.
+    /// Keep the world's player figure in step with how the server dresses it (gear, a hoverboard under its feet), and
+    /// until it has said so with the character selected on character select: its costume comes from
+    /// the same background loader. Returns whether the first is still loading; later the last one stays up meanwhile.
     fn sync_world_character(&mut self) -> bool {
         let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
             return false;
@@ -780,15 +782,17 @@ impl App {
         else {
             return false;
         };
-        // Only this character's costume stays cached while in the world.
-        let look = costume::Appearance::of(&ch);
-        loader.retain(|a| *a == look);
-        loader.request(&look, true);
-        if self.displayed_character == Some(ch.id) {
+        let worn = self.world.as_ref().filter(|w| !w.is_offline()).and_then(|w| w.entities().player_appearance());
+        let look = worn.cloned().unwrap_or_else(|| costume::Appearance::of(&ch));
+        if self.displayed_character.as_ref() == Some(&look) {
             return false;
         }
+        // Only this costume and the one shown stay cached while in the world.
+        let shown = self.displayed_character.as_ref();
+        loader.retain(|a| *a == look || Some(a) == shown);
+        loader.request(&look, true);
         match loader.get(&look) {
-            loader::Lookup::Loading => return true,
+            loader::Lookup::Loading => return shown.is_none(),
             loader::Lookup::Ready(costume) => {
                 if let Err(e) = gfx.set_character(costume, self.vfs.as_deref()) {
                     self.login.push_log(format!("player model unavailable: {e}"));
@@ -798,7 +802,7 @@ impl App {
                 self.login.push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
             }
         }
-        self.displayed_character = Some(ch.id);
+        self.displayed_character = Some(look);
         false
     }
 
@@ -2192,6 +2196,11 @@ fn world_action(
         openstar_lua::action_bar::INNATE_ACTION => {
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
             game.units.innate_key(ev.down, bar, now_ms);
+        }
+        play::ACTION_DISMOUNT => game.units.dismount_key(ev.held_down()),
+        openstar_lua::action_bar::MOUNT_ACTION => {
+            let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+            game.units.mount_key(ev.held_down(), bar, now_ms);
         }
         openstar_lua::communicator::ACTION_COMMUNICATOR => game.units.call_contact(None),
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),

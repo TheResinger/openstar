@@ -39,6 +39,7 @@
 //! - [`spline`]: `spec/rules/cinematics.md` §5: the paths of `Spline2.tbl` that cameras and units move along.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
+//! - [`vehicle`]: `spec/rules/vehicles.md`: the seats, poses, speeds and movement rules of what units ride.
 //! - [`loot`]: `spec/rules/creature-presentation.md` §5.3: the loot on the ground, what it looks like and how it falls.
 //!
 //! No I/O: tables come in as parsed [`openstar_tables::format::Tbl`]s.
@@ -73,6 +74,7 @@ pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;
 pub mod unit_sound;
+pub mod vehicle;
 
 pub use buff::{EffectTiming, EffectTimings};
 pub use cast::{SpellCast, SpellCasts};
@@ -86,6 +88,7 @@ pub use loot::LootTables;
 pub use spell_visual::{BonePriorities, SequenceRemap, SpellVisuals};
 pub use telegraph::Telegraphs;
 pub use unit::{CombatUnit, UnitProperties};
+pub use vehicle::{UnitVehicle, Vehicles};
 
 /// A table the rules read is missing a column they need.
 #[derive(Debug, thiserror::Error)]

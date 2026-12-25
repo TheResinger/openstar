@@ -6,8 +6,7 @@
 //! passes; of those the one of the highest priority acts. Every trigger looks at them all again, so an event whose
 //! prerequisite has come to fail takes back what it did.
 //!
-//! **PROVISIONAL**: the actions on props (1, 2, 3, 7), music (4) and the zone's name (6) are left out, and an interior
-//! has no sky of its own here, so actions 0 and 5 act alike.
+//! **PROVISIONAL**: the actions on props (1, 2, 3, 7), music (4) and the zone's name (6) are left out.
 
 use std::collections::HashMap;
 
@@ -17,6 +16,13 @@ use crate::{column, Error};
 
 /// `ClientEvent.eventTypeEnum` of the player's death and their return, `eventData` being 1 and 0.
 pub const EVENT_DEATH: u32 = 2;
+
+/// Of the zone the player comes into, `eventData` being its `WorldZone` id, and of that zone and each one it is in.
+pub const EVENT_ZONE: u32 = 0;
+pub const EVENT_ZONE_WITHIN: u32 = 5;
+
+/// Of a change in a quest, `eventData` being its id.
+pub const EVENT_QUEST: u32 = 1;
 
 /// `ClientEventAction.actionTypeEnum` of a sky over the exterior, and over interiors too.
 const ACTION_SKY: u32 = 0;
@@ -97,6 +103,25 @@ impl ClientEvents {
         *self = ClientEvents { rows: std::mem::take(&mut self.rows), world, ..Default::default() };
     }
 
+    /// The `eventData` of this world's events of type `kind`, each once.
+    pub fn data_of(&self, kind: u32) -> Vec<u32> {
+        let here = self.rows.iter().filter(|r| r.kind == kind && (r.world == 0 || r.world == self.world));
+        let mut data: Vec<u32> = here.map(|r| r.data).collect();
+        data.sort_unstable();
+        data.dedup();
+        data
+    }
+
+    /// The prerequisites a quest's change can turn: those of quest `quest`'s events, and with 0 those of the events that have
+    /// joined, whatever brought them.
+    pub fn prerequisites_of(&self, quest: u32) -> Vec<u32> {
+        if quest == 0 {
+            return self.buckets.iter().flat_map(|b| &b.0).map(|r| r.prerequisite).collect();
+        }
+        let of_it = |r: &&SkyEvent| (r.kind, r.data) == (EVENT_QUEST, quest) && (r.world == 0 || r.world == self.world);
+        self.rows.iter().filter(of_it).map(|r| r.prerequisite).collect()
+    }
+
     /// Something of type `kind` happened at `now_ms` (`FUN_1405f9e30`); `passes` checks a prerequisite for the player.
     pub fn trigger(&mut self, kind: u32, data: u32, now_ms: u32, passes: impl Fn(u32) -> bool) {
         let of_it: Vec<SkyEvent> = self
@@ -132,7 +157,18 @@ impl ClientEvents {
 
     /// The `WorldSky` id over the zone's own.
     pub fn sky(&self) -> Option<u32> {
-        self.skies.iter().max_by_key(|s| s.order).map(|s| s.sky)
+        self.first().map(|s| s.sky)
+    }
+
+    /// The same with the player in a building's room, which has a sky of its own: only one that is for interiors too
+    /// shows there (`0x140356614`).
+    pub fn sky_inside(&self) -> Option<u32> {
+        self.first().filter(|s| s.action_kind == ACTION_SKY_EVERYWHERE).map(|s| s.sky)
+    }
+
+    /// Of those set the one of the highest order, of equals the last set.
+    fn first(&self) -> Option<&SkyEvent> {
+        self.skies.iter().max_by_key(|s| s.order)
     }
 
     /// `FUN_1405fa070`: among those of its action type, once and if its prerequisite passes.
@@ -201,7 +237,7 @@ mod tests {
         e.advance(2499, |p| p == DEAD);
         assert_eq!(e.sky(), None);
         e.advance(2500, |p| p == DEAD);
-        assert_eq!(e.sky(), Some(97));
+        assert_eq!((e.sky(), e.sky_inside()), (Some(97), Some(97)));
         e.advance(2600, |p| p == DEAD);
         assert_eq!(e.sky(), Some(97));
         e.trigger(EVENT_DEATH, 0, 9000, |_| false);
@@ -216,6 +252,29 @@ mod tests {
         e.trigger(EVENT_DEATH, 0, 1000, |_| false);
         e.advance(2000, |_| false);
         assert_eq!(e.sky(), None);
+    }
+
+    #[test]
+    fn a_zone_darkens_until_its_quest_is_done() {
+        // The Exiles' combat area of the tutorial.
+        const COMBAT: u32 = 43175;
+        let columns = ["ID", "worldId", "eventTypeEnum", "eventData", "prerequisiteId", "priority", "delayMS", "clientEventActionId"];
+        let events = tbl("ClientEvent", &columns, &[&[1328, 3460, 5, 5967, COMBAT, 100, 5000, 1177], &[9, 0, 1, 10518, 7, 1, 0, 1177]]);
+        let actions = tbl("ClientEventAction", &["ID", "actionTypeEnum", "actionData00", "actionData01"], &[&[1177, 0, 1020, 0]]);
+        let mut e = ClientEvents::from_tbls(&events, &actions).unwrap();
+        e.enter(3460);
+        assert_eq!((e.data_of(EVENT_ZONE_WITHIN), e.data_of(EVENT_QUEST)), (vec![5967], vec![10518]));
+        assert_eq!((e.prerequisites_of(10518), e.prerequisites_of(0)), (vec![7], vec![]));
+        e.trigger(EVENT_ZONE_WITHIN, 5967, 0, |p| p == COMBAT);
+        e.advance(4999, |p| p == COMBAT);
+        assert_eq!(e.sky(), None);
+        e.advance(5000, |p| p == COMBAT);
+        // It is for the open air alone.
+        assert_eq!((e.sky(), e.sky_inside(), e.prerequisites_of(0)), (Some(1020), None, vec![COMBAT]));
+        e.trigger(EVENT_QUEST, 0, 6000, |_| false);
+        assert_eq!(e.sky(), None);
+        e.enter(426);
+        assert!(e.data_of(EVENT_ZONE_WITHIN).is_empty());
     }
 
     #[test]

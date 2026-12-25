@@ -281,11 +281,14 @@ pub mod rows {
     pub const QUEST_TARGET: u32 = 96;
     pub const PUBLIC_EVENT_KILL: u32 = 97;
     pub const PUBLIC_EVENT_TARGET: u32 = 98;
+    pub const DISCOVERY: u32 = 99;
+    pub const SCIENTIST_SCANNABLE: u32 = 89;
+    pub const SCIENTIST_RAW_SCANNABLE: u32 = 90;
     pub const INSTANCE_LOCKBOX: u32 = 100;
 }
 
 /// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on for any player
-/// (`FUN_140479560`). It reads neither 0x80 nor 0x2000000, and 0x400 turns no row on (every vendor repairs: `spec/protocol/0x014C-VendorRepair.md`).
+/// (`FUN_140479560`). It reads neither 0x80 (see [`Units::callout`]) nor 0x2000000, and 0x400 turns no row on (every vendor repairs: `spec/protocol/0x014C-VendorRepair.md`).
 pub const FLAG_ROWS: [(u32, u32); 24] = [
     (0x1, 66),
     (0x2, 5),
@@ -320,6 +323,10 @@ const FLAG_DISCOVERY: u32 = 0x8000_0000;
 const FLAG_EXPLORER: u32 = 0x20;
 const FLAG_SETTLER_COLLECT: u32 = 0x40;
 const FLAG_SETTLER_MINFRASTRUCTURE: u32 = 0x1_0000;
+/// `Creature2.activationFlags` 0x400, `Repair`: no callout; and 0x80, which gives any row the path's
+/// (`FUN_1404792b0`).
+const FLAG_REPAIR: u32 = 0x400;
+const FLAG_PATH_CALLOUT: u32 = 0x80;
 /// `Creature2.activationFlags` 0x800: neither its spells nor its prerequisite turn a row on (50, 39).
 const FLAG_NO_SPELL_ROW: u32 = 0x800;
 /// `Creature2.uiFlags` 0x100000 and 0x200000: 100 `InstanceLockbox`.
@@ -427,6 +434,12 @@ pub struct CreatureActivation {
     /// `Creature2Affiliation.miniMapMarkerId` of `creature2AffiliationId` (`def + 0x108`), 0 for none
     /// ([`crate::minimap_markers`]).
     pub affiliation_marker: u32,
+    /// `creature2AffiliationId` (`def + 0x100`'s icon, [`ActivationTables::affiliation_icons`]).
+    pub affiliation: u32,
+    /// `spell4VisualGroupIdAttached` (`def + 0x168`): the visuals it carries, 0 for none.
+    pub attached_visuals: u32,
+    /// `donutDrawDistance` (`def + 0x16c`): how far off its callout shows, `None` (-1) for the rows' own range.
+    pub callout_range: Option<f32>,
     /// `archiveArticleIdInteractUnlock`.
     pub archive_article: u32,
     /// `item2IdMTXKey00..01`.
@@ -461,6 +474,64 @@ pub struct ActivationTables {
     pub bind_point_factions: HashMap<u32, u32>,
     /// `MiniMapMarker.luaName` by id ([`crate::minimap_markers`]).
     pub minimap_markers: HashMap<u32, String>,
+    /// `Creature2Affiliation.overheadIconAssetPath` by id, without the empty ones.
+    pub affiliation_icons: HashMap<u32, String>,
+}
+
+/// The folder of the rows' icon models.
+const OVERHEAD_FOLDER: &str = "UI\\Interface\\Overheads\\";
+
+/// The `GameFormula` row whose `datafloat0` is how far off a callout shows without a range of the creature's own
+/// (`0x140454153` puts it into every row's `+0x34`), and what it is without the row.
+const CALLOUT_RANGE_FORMULA: u32 = 429;
+const CALLOUT_RANGE: f32 = 100.0;
+
+/// The mark on a line that a unit something can be done with has on the screen, by the client's callout types
+/// (`0x140c391a0`). The types before these are the friendly and the hostile target's reticle, which are not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Callout {
+    /// The gear.
+    Interact = 2,
+    Soldier,
+    Settler,
+    Scientist,
+    Explorer,
+    SettlerMinfrastructure,
+    RawScan,
+    InstancePortal,
+    /// A player to bring back, with [`Callout::Interact`]'s model.
+    Resurrect,
+    Lore,
+    Discovery,
+}
+
+impl Callout {
+    /// Its model (`0x140c391a0`).
+    pub fn model(self) -> &'static str {
+        match self {
+            Callout::Interact | Callout::Resurrect => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Interact_000.m3"
+            }
+            Callout::Soldier => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Soldier_000.m3",
+            Callout::Settler => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Settler_000.m3",
+            Callout::Scientist => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Scientist_000.m3",
+            Callout::Explorer => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Explorer_000.m3",
+            Callout::SettlerMinfrastructure => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Settler_001.m3"
+            }
+            Callout::RawScan => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Scientist_001.m3",
+            Callout::InstancePortal => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_PortalSwirl_000.m3"
+            }
+            Callout::Lore => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Lore_000.m3",
+            Callout::Discovery => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Discovery_000.m3",
+        }
+    }
+
+    /// Its bit in `ToggleQuestUnitCallouts`'s flags ([`crate::callouts`]).
+    pub(crate) fn hidden_bit(self) -> u16 {
+        1 << (self as u16 - Callout::Interact as u16)
+    }
 }
 
 /// The rows' own prompt texts (`+0x30` of each, read from the binary): 166604 "Talk to $n" for every row of a quest's
@@ -542,6 +613,82 @@ impl Units {
     /// The row that stands for `unit` (`unit + 0x1908`), row [`NONE`] when it offers nothing.
     pub fn primary_activation(&self, unit: u32) -> &'static ActivationRow {
         &ACTIVATION_TABLE[primary(self.activation_mask(unit)) as usize]
+    }
+
+    /// The `Spell4VisualGroup` `unit`'s creature carries, 0 for none.
+    pub fn attached_visuals(&self, unit: u32) -> u32 {
+        self.creature_activation(unit).attached_visuals
+    }
+
+    /// `FUN_140478fd0`: the model over `unit`'s head (at attachment 1, `NAME`), as a data path: when the row that stands for
+    /// it has flag `+0x0b`, its creature's affiliation's own icon, else the row's. **PROVISIONAL**: the path icons of a quest
+    /// or row with flag `+0x0c` on (`0x140b03968`, `0x140b03988`) are not chosen, as nothing sets it here.
+    pub fn overhead_icon(&self, unit: u32) -> Option<String> {
+        self.paths().filter(|p| p.active <= PATH_EXPLORER)?;
+        let row = self.primary_activation(unit);
+        if row.id == NONE || !row.flag(0x0b) {
+            return None;
+        }
+        let affiliation = self.creature_activation(unit).affiliation;
+        let own = self.activation_tables.affiliation_icons.get(&affiliation).cloned();
+        own.or_else(|| (!row.icon.is_empty()).then(|| format!("{OVERHEAD_FOLDER}{}", row.icon)))
+    }
+
+    /// `FUN_1404792b0`: the callout `unit` has and how far off it shows, `None` for none or one that is hidden
+    /// ([`crate::callouts`]). A row with flag `+0x07` has [`Callout::Interact`]; an instance portal, a lore object and a
+    /// discovery have their own, and so has a row of the player's path (flag `+0x0c`) and what a scientist can scan.
+    ///
+    /// A dead unit has none but for a scan and a dead player to bring back (`FUN_140609d70`). **PROVISIONAL**: whether the
+    /// player can bring back anyone (`world + 0x1b6c`, `+0x1b84`) is not asked, only that they do not fight; and who tagged a
+    /// dead creature is not.
+    pub fn callout(&self, unit: u32) -> Option<(Callout, f32)> {
+        let path = self.paths().map(|p| p.active).filter(|&p| p <= PATH_EXPLORER)?;
+        let player = self.player()?;
+        let row = self.primary_activation(unit);
+        let c = self.creature_activation(unit);
+        if row.id == NONE || unit == player {
+            return None;
+        }
+        let on = |r: u32| self.activation_on(unit, r);
+        let mut callout = None;
+        if !self.held_back(unit) {
+            if c.flags & FLAG_REPAIR == 0 {
+                callout = row.flag(0x07).then_some(Callout::Interact);
+                if row.flag(0x0c) || c.flags & FLAG_PATH_CALLOUT != 0 {
+                    callout = Some(match path {
+                        PATH_SOLDIER => Callout::Soldier,
+                        PATH_SETTLER if c.flags & FLAG_SETTLER_MINFRASTRUCTURE != 0 => Callout::SettlerMinfrastructure,
+                        PATH_SETTLER => Callout::Settler,
+                        PATH_SCIENTIST => Callout::Scientist,
+                        _ => Callout::Explorer,
+                    });
+                } else if on(rows::INSTANCE_PORTAL) {
+                    callout = Some(Callout::InstancePortal);
+                } else if on(rows::DATACUBE) {
+                    callout = Some(Callout::Lore);
+                } else if on(rows::DISCOVERY) {
+                    callout = Some(Callout::Discovery);
+                }
+            }
+            if path == PATH_SCIENTIST && c.flags & FLAG_REPAIR == 0 {
+                if on(rows::SCIENTIST_SCANNABLE) {
+                    callout = Some(Callout::Scientist);
+                } else if on(rows::SCIENTIST_RAW_SCANNABLE) {
+                    callout = Some(Callout::RawScan);
+                }
+            }
+        }
+        let fights = self.get(player).is_some_and(|p| p.in_combat);
+        if on(rows::RESURRECT) && !fights {
+            callout = Some(Callout::Resurrect);
+        }
+        let callout = callout.filter(|c| self.callouts_hidden.get() & c.hidden_bit() == 0)?;
+        let scan = matches!(row.id, rows::SCIENTIST_SCANNABLE | rows::SCIENTIST_RAW_SCANNABLE);
+        if self.get(unit).is_none_or(|u| u.dead) && !scan && callout != Callout::Resurrect {
+            return None;
+        }
+        let range = c.callout_range.unwrap_or_else(|| self.formulas().float(CALLOUT_RANGE_FORMULA, 0, CALLOUT_RANGE));
+        (range > 1e-5).then_some((callout, range))
     }
 
     /// The `Creature2` columns of `unit`'s creature.

@@ -114,6 +114,7 @@ mod stored;
 pub mod live_event;
 pub mod content_finder;
 pub mod tutorial;
+pub mod hint_arrow;
 mod gamelib;
 pub mod generic_error;
 pub mod generic_unlock;

@@ -478,13 +478,15 @@ flags into a move `[code]`:
   relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target
   velocity (water current, else 0) at `+0xe0`, gravity at `+0xf0`, and the control value at `+0x118`. That is
   the object at `0x140c44860` on land (static 0.25, clamped to 0..2), `0x140c44920` in a vehicle, blending toward
-  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64`.
+  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64` (`prop[180]`, SlowFallMultiplier).
 - **In the air** (`FUN_1407ba940`, controller `+0xa8` set when no ground is found) the acceleration is
   `(target − v) * k + gravity`, with `k` the control value, blended toward `+0x11c` as the velocity points along
   gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
   `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
   `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
-  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well.
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On the
+  ground it does too, and so adds to the grip below: 97 changes of speed in a recorded session, on foot and on a
+  hoverboard, fit `38.1 + 1.98 v` m/s² `[measured]`.
 - **On the ground** (`FUN_1407ba940`, decompiled lines `403..545`) the move (`+0x70`) is laid along the ground
   (`FUN_1407b89b0`, or the slide `FUN_1407b8e80` gives it against a slope) and the acceleration is
   `D = (that − v) * DAT_140c54a08` (10). The ground's grip limits it. With `A` the acceleration the function

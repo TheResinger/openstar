@@ -244,5 +244,6 @@ fn mesh_draw(p: &Playing, e: &ScreenEffect, opacity: f32) -> EffectMeshDraw {
         skin,
         states: p.fx.submesh_states(&layers, NO_TINT, root),
         skins: p.fx.skin_values(&layers),
+        lights: Vec::new(),
     }
 }

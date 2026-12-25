@@ -380,6 +380,11 @@ impl GfxContext {
     }
 
     /// The scene, for changes that only add to what it draws (or none).
+    /// The picture's width over its height.
+    pub fn aspect(&self) -> f32 {
+        self.extent.width as f32 / self.extent.height.max(1) as f32
+    }
+
     pub fn scene_mut(&mut self) -> Option<&mut Scene> {
         self.scene.as_mut()
     }
@@ -681,6 +686,8 @@ impl GfxContext {
                     depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 },
                 };
                 let draw = |part, load, depth_store| {
+                    // What lies on the screen has no depth to be tested against.
+                    let depth_load = if part == Part::Overlay { vk::AttachmentLoadOp::CLEAR } else { load };
                     let color_attachment = [vk::RenderingAttachmentInfo::default()
                         .image_view(post.scene_view())
                         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
@@ -690,7 +697,7 @@ impl GfxContext {
                     let depth_attachment = vk::RenderingAttachmentInfo::default()
                         .image_view(self.depth_view)
                         .image_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
-                        .load_op(load)
+                        .load_op(depth_load)
                         .store_op(depth_store)
                         .clear_value(depth_clear);
                     let rendering_info = vk::RenderingInfo::default()
@@ -746,6 +753,12 @@ impl GfxContext {
                 if outline {
                     scene.draw_outline(cb, target, &frame, post.scene_view(), (self.depth_image, self.depth_view));
                     gpu_mark("gpu outline");
+                }
+                if frame.has_overlay() {
+                    // The passes before may have left the depth to be read; it starts anew.
+                    depth_restart(&self.device, cb, self.depth_image);
+                    draw(Part::Overlay, Load::LOAD, Store::DONT_CARE);
+                    gpu_mark("gpu overlay");
                 }
 
                 // Bloom, the colour grade and the smoothing write the frame.
@@ -1061,6 +1074,18 @@ fn create_semaphores(device: &ash::Device, count: usize) -> Result<Vec<vk::Semap
 }
 
 fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) {
+    let tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+    depth_discard(device, cb, image, tests);
+}
+
+/// The same within a frame, after passes that read the depth in their shaders.
+fn depth_restart(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) {
+    let tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+    depth_discard(device, cb, image, tests | vk::PipelineStageFlags::FRAGMENT_SHADER);
+}
+
+/// Makes `image` a depth attachment, what is in it lost, once the stages `after` are done with it.
+fn depth_discard(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image, after: vk::PipelineStageFlags) {
     let barrier = vk::ImageMemoryBarrier::default()
         .old_layout(vk::ImageLayout::UNDEFINED)
         .new_layout(vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL)
@@ -1083,7 +1108,7 @@ fn depth_barrier(device: &ash::Device, cb: vk::CommandBuffer, image: vk::Image) 
     unsafe {
         device.cmd_pipeline_barrier(
             cb,
-            vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+            after,
             vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
             vk::DependencyFlags::empty(),
             &[],

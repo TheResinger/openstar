@@ -148,8 +148,8 @@ fn directions_accelerations_and_delays() {
     );
     assert!(t.places().is_empty() && t.layer.len() == 1);
     t.tick(1.5);
-    // A second after the delay: half of 2 m/s2, up.
-    assert_eq!(t.places(), [(400.0, 500.0)]);
+    // A second after the delay: half of 2 m/s2, up. 90 degrees is left.
+    assert_eq!(t.places(), [(200.0, 500.0)]);
 }
 
 #[test]

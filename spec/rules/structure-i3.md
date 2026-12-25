@@ -3,6 +3,14 @@ title: Structures (.i3): the index and sector files of buildings, caves and dung
 status: derived
 date: 2026-12-24
 client_functions:
+  - FUN_140356560
+  - FUN_140366730
+  - FUN_140372af0
+  - FUN_140391230
+  - FUN_140391300
+  - FUN_1403914b0
+  - FUN_1403915c0
+  - FUN_1403916d0
   - FUN_1402c9270
   - FUN_1402c9db0
   - FUN_1402c91b0
@@ -17,6 +25,7 @@ client_functions:
   - FUN_1402cf8d0
   - FUN_1402cfa10
   - FUN_1402d07f0
+  - FUN_1402d0e00
   - FUN_1402d1210
   - FUN_1402d1280
   - FUN_1402d2550
@@ -26,6 +35,7 @@ client_functions:
   - FUN_1402d35b0
   - FUN_1402d3720
   - FUN_1402d4020
+  - FUN_1402d4800
   - FUN_1402d4f90
   - FUN_1402d51c0
   - FUN_1402d5f00
@@ -173,7 +183,8 @@ come after these in the same numbering (`FUN_1402cd410`).
 
 ### 2.5 Lights
 
-162 in 13 structures. `FUN_1402d2550` copies a record and `FUN_1402d28b0` hands it to the renderer.
+162 in 13 structures. `FUN_1402d2550` copies a record and `FUN_1402d28b0` makes the renderer's light of it (vtable `+0x10`), as
+`FUN_1402fc240` does of a model's: the same descriptor, so the same light in all (`model-lights.md` §2 to §4) `[code]`.
 
 | Offset | Type | Meaning |
 |---|---|---|
@@ -181,18 +192,15 @@ come after these in the same numbering (`FUN_1402cd410`).
 | `+0x10` | placement | the scale (0.1 everywhere) is not used |
 | `+0x40` | u32 | sector |
 | `+0x44` | u32 | portal, `0xFFFFFFFF` for none (everywhere); kind 5 takes that portal's shape |
-| `+0x48` | u16 | kind, 0 to 5: 0 (134 lights), 2 (22), 4 (5), 3 (1) |
+| `+0x48` | u16 | kind, 0 to 5: 0 (134 lights), 2 (22), 4 (5), 3 (1). The table at `0x140b62bc8` makes the renderer's type of it: 0 to 4 are a model's, 5 is a portal's shape |
 | `+0x4A` | u16 | copied, no reader found |
 | `+0x4C`, `+0x4E` | u16 | textures, into `+0x90`; `0xFFFF` everywhere |
-| `+0x54`, `+0x58`, `+0x5C` | u32 | for kinds 1 and 2 the first, for kinds 3 and 4 the others; 0 everywhere |
-| `+0x60` | 3 floats | a colour, times the structure's. **PROVISIONAL**: ambient, most are black |
+| `+0x54`, `+0x58`, `+0x5C` | f32 | for kinds 1 and 2 the first, the cone's tip; for kinds 3 and 4 the others, the beam's slants; 0 everywhere |
+| `+0x60` | 3 floats | the ambient colour, times the structure's; most are black |
 | `+0x6C` | 3 floats | the light's colour, times the structure's |
 | `+0x78` | f32 | intensity, times the structure's |
-| `+0x7C` | 4 floats | shape: all four for kinds 2, 4 and 5, the first two for 1 and 3, none for 0. In kind 2 they are angles in radians |
-| `+0x8C` | 4 floats | 0.0001; 0.01 to 4; 0.0001 to 25.6; 6.4 and up. **PROVISIONAL**: how it falls off, the last two where that starts and ends |
-
-**PROVISIONAL**, from which fields are used and their values: 0 is a point light, 2 a spot light. The renderer's side is
-not read.
+| `+0x7C` | 4 floats | the edge: all four for kinds 2, 4 and 5, the first two for 1 and 3, none for 0. In kind 2 they are angles in radians |
+| `+0x8C` | 4 floats | near begin and near whole (0.0001; 0.01 to 4), far begin and far end (0.0001 to 25.6; 6.4 and up) |
 
 ### 2.6 Attachment points and hooks
 
@@ -256,7 +264,7 @@ The low byte says what the triangle is for. A ray asks for some of the bits; its
 | `0x01` | drawn in the colour pass, as its range is `[data: all]` |
 | `0x02` | what moves collides with it. The mover's query (`0x4041`) has bit `0x40`, for which a placed prop gives its collision, 4 (`FUN_140379200`); a prop that is a structure passes that on (`FUN_140378ff0`, the structure's vtable `+0x1A8`) to each sector's box query (`FUN_1402d0b00`, `FUN_1402d4550`), which asks the tree for this bit |
 | `0x04` | what the camera is kept out of: its query (`0x4011`, `spec/rules/camera.md` §7) has bit `0x10`, for which a placed prop gives 2, and a sector's box query turns that into this bit (`FUN_1402d4550`). Nearly always with `0x02` |
-| `0x08` | **PROVISIONAL**, from the data: the shell around an inside sector. 723 of the 900 have undrawn triangles with it that bound the sector to within 5 % |
+| `0x08` | the shell around an inside sector, which says what is in it (§4). 723 of the 900 have undrawn triangles with it that bound the sector to within 5 % `[data]` |
 | `0x10` | drawn into the shadow map, as its range is `[data: all]` |
 
 ### 3.3 Ranges
@@ -305,6 +313,28 @@ A sector's instance has a sky (`FUN_1402d1280`): the sector's `+0x08`, else the 
 (`Sky\Interoir_Test01.sky`). A `.dgn` dressing can name another by the hash of the sector's name (`FUN_1402cb820`). Of the 60 ids in the
 files 58 are `WorldSky.tbl` rows, and they fit: `Interior_AlgorocMine_002`, `Interior_YetiIceCave_002`.
 
+**What it lights** `[code]`. A sector that is no outside (§2.1, bit 0) is a room with a light of its own:
+
+- `FUN_140372af0` works out the sky's lighting block (at `+0x40` of the scene's object for that sky, `FUN_140391230`) and an environment
+  cube of its own (`+0x350`), once a frame for each room in view. It also sets the block's `+0x2b4` to **1** (`0x140372ce0`): the
+  light pass's cb1[8].w, which takes the whole shadow term to 1 (`sun-shadows.md` §4). So nothing shades a room's sun, neither
+  the shadow map nor what is baked. A room whose sky is not loaded has the open air's block (the scene's `+0xdb0`).
+- `FUN_140366730`, the light passes 8 and 0xC, goes from sector to sector, each being a part of the stencil. For each it draws the lights in
+  it or let in by its portals (`FUN_140390390`, where flag `0x400` is on), then at each portal the two rooms' skies blended
+  (`FUN_1403914b0`, renderer vtable `+0x88`), then the room's sun and sky (`+0x80`). The open air is lit the same way with
+  its own list of lights (`+0x1528`) and block. Water (0x11) has the open air's sun and sky alone, and no lights.
+- The fog (passes 9 and 0xD): the room the camera is in fogs the whole picture with its sky's, what is seen through a portal has the
+  fog of what lies there (`FUN_1403916d0`), and with the camera outside it is the open air's.
+
+**What it does to the open air's** `[code]`. The scene keeps the room the camera is in at `+0x1538` (`0x140359c7f`). While there is one its sky
+is the second group of the blend (`+0xA40`, `weather.md` §4), whose share `+0x3b4` goes up as an event's does and back
+down once the camera is outside (`FUN_140356560`). So the dome, the clouds and the grade go over to the room's too. An event's sky (the
+third group) goes away meanwhile, but for one that is for interiors (`0x140356614`, `phasing.md` §6.2).
+
+**Which room a point is in** `[code]` (`FUN_1402d0e00`, `FUN_1402d4800`). It is in one that is no outside, whose bounds hold it, and the first
+triangle with bit `0x08` that a ray from it meets shows it its front. **PROVISIONAL**: the ray goes straight down (minus the vector at
+`0x140c77870`, taken as the up vector).
+
 Its zone (`FUN_1402d1210`) is the sector's `+0x18`, else the index's `+0x1C`; a hit on its triangles reports it. All 36 ids are
 `WorldZone.tbl` rows.
 
@@ -312,5 +342,12 @@ Its zone (`FUN_1402d1210`) is the sector's `+0x18`, else the index's `+0x1C`; a 
 
 - The fields marked unknown above: the index's `+0x50`, `+0x100` and `+0x110`, a look's `+0x04` and `+0x28`, a sector's `+0x140`
   to `+0x170`.
-- The lights' kinds and falloff, and how much of the structure they light.
 - How the renderer goes from sector to sector (the caller of `FUN_1402d7360`), and which sectors it starts in.
+
+## 6. In Openstar
+
+`crates/client/src/structure.rs` reads a building's rooms, `rooms.rs` finds what is in which and which lights get in, and
+`scene.wgsl` lights each thing by its room's sky. Departures, all **PROVISIONAL**: a room is told by the thing drawn, not by the
+pixel, so a prop in two rooms is lit as in the first; a light goes through an opening without being cut to its shape; the skies are
+not blended at the openings; a room reflects its sky's dome alone; the camera's room's fog is on everything; no more than 15 skies light rooms
+and 31 rooms are told apart, the nearest.

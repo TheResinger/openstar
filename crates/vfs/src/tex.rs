@@ -220,6 +220,34 @@ pub fn decode(bytes: &[u8]) -> Result<Texture> {
     })
 }
 
+/// Decode each face of a texture at full resolution: the six of a cube (+x, -x, +y, -y, +z, -z), or the one of any other
+/// ([`decode`]). A cube keeps its faces together level by level, the smallest first: read so, the faces of the shipped
+/// light masks are whole pictures.
+pub fn decode_faces(bytes: &[u8]) -> Result<Vec<Texture>> {
+    let err = |detail: &str| VfsError::Decompress { what: "tex".into(), detail: detail.into() };
+    if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 0x14) == 1 {
+        return Ok(vec![decode(bytes)?]);
+    }
+    let [version, width, height, depth, faces] = [0x04, 0x08, 0x0C, 0x10, 0x14].map(|at| u32_at(bytes, at));
+    if version != VERSION || faces != 6 || depth != 1 || u32_at(bytes, 0x20) != 0 {
+        return Err(err("not a cube of six raw faces"));
+    }
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Err(err("implausible dimensions"));
+    }
+    let format = u32_at(bytes, 0x1C);
+    let desc = format_desc(format).ok_or_else(|| err("unsupported raw format index"))?;
+    let size = level_size(&desc, width, height);
+    let start = bytes.len().checked_sub(6 * size).filter(|&s| s >= DATA_START);
+    let start = start.ok_or_else(|| err("the faces run past the end of the file"))?;
+    let face = |data: &[u8]| {
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        decode_level(data, width as usize, height as usize, format, &mut rgba);
+        Texture { width, height, rgba }
+    };
+    Ok(bytes[start..].chunks_exact(size).map(face).collect())
+}
+
 /// A full-resolution image of four 16-bit floats per texel (format 18), kept
 /// as raw IEEE half bit patterns, row-major, top-left origin.
 #[derive(Debug, Clone)]

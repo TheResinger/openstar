@@ -5,6 +5,10 @@
 //! ([`openstar_vfs::sky::blend`]) and draws their models; their clouds drift in a field of their own
 //! ([`crate::clouds`]). The skies are read on threads of their own.
 //!
+//! While the camera is in a room of a building the room's sky comes over the place's own the same way, in the group
+//! between the two (`FUN_140356560`, the scene's `+0xA40` and `+0x3B4`; `spec/rules/structure-i3.md` §4). The skies of the
+//! rooms nearby are read too, as each lights its room ([`Scene::world_room_skies`]).
+//!
 //! A cinematic can put a sky over all of that, too ([`crate::play::cutscene`]). **PROVISIONAL**: it comes in and goes as an
 //! event's does.
 //!
@@ -16,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use openstar_lua::openstar_rules::client_event::{ClientEvents, EVENT_DEATH};
+use openstar_lua::openstar_rules::client_event::{ClientEvents, EVENT_DEATH, EVENT_QUEST, EVENT_ZONE, EVENT_ZONE_WITHIN};
 use openstar_lua::Units;
 use openstar_tables::format::Tbl;
 use openstar_vfs::sky::blend::Weights;
@@ -41,6 +45,10 @@ pub struct WorldSkies {
     events: ClientEvents,
     /// Whether the player was dead last frame.
     dead: bool,
+    /// The zone they were in then.
+    zone: u32,
+    /// What the quests' events' prerequisites came to, by quest; under 0 those of the events that have joined.
+    quests: HashMap<u32, Vec<bool>>,
     clock_ms: f64,
     /// The sky being read and decoded with its clouds' models, by `WorldSky` id.
     job: Option<(u32, JoinHandle<(PreparedSky, CloudModels)>)>,
@@ -50,6 +58,8 @@ pub struct WorldSkies {
     skies: HashMap<u32, (Arc<Sky>, f64)>,
     /// The place's, by id and weight, as last told.
     place: Vec<(u32, f32)>,
+    /// The camera's room's.
+    room: Over,
     over: Over,
     /// The sky a cinematic puts over the world, before any event's.
     pub cinematic: Option<u32>,
@@ -58,7 +68,7 @@ pub struct WorldSkies {
     clouds: CloudField,
 }
 
-/// The sky over the place's own (group 2 of the sky manager's weights).
+/// A sky over the place's own (groups 1 and 2 of the sky manager's weights).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Over {
     /// 0 for none.
@@ -100,11 +110,14 @@ impl WorldSkies {
             fs,
             events,
             dead: false,
+            zone: 0,
+            quests: HashMap::new(),
             clock_ms: 0.0,
             job: None,
             missing: HashSet::new(),
             skies: HashMap::new(),
             place: Vec::new(),
+            room: Over::default(),
             over: Over::default(),
             cinematic: None,
             clouds: CloudField::new(cloud_tables.clone(), u64::from(world)),
@@ -119,16 +132,17 @@ impl WorldSkies {
     }
 
     /// The skies in effect with their weights in the client's groups (`spec/rules/weather.md` §4): the place's in the
-    /// first, the one over them in the last; and how far each overriding group is in.
+    /// first, the room's in the next, the one over them in the last; and how far each overriding group is in.
     pub fn in_effect(&self) -> (Vec<(u32, Weights)>, [f32; 2]) {
         let mut skies: Vec<(u32, Weights)> = self.place.iter().map(|&(id, w)| (id, [w, 0.0, 0.0])).collect();
-        if self.over.share > 0.0 {
-            match skies.iter_mut().find(|s| s.0 == self.over.id) {
-                Some((_, weights)) => weights[2] = 1.0,
-                None => skies.push((self.over.id, [0.0, 0.0, 1.0])),
-            }
+        for (group, over) in [(1, self.room), (2, self.over)].into_iter().filter(|o| o.1.share > 0.0) {
+            let at = skies.iter().position(|s| s.0 == over.id).unwrap_or_else(|| {
+                skies.push((over.id, [0.0; 3]));
+                skies.len() - 1
+            });
+            skies[at].1[group] = 1.0;
         }
-        (skies, [0.0, self.over.share])
+        (skies, [self.room.share, self.over.share])
     }
 
     /// The skies in effect that are there, each with its weight among them all: the place's give way to the one over them
@@ -137,11 +151,14 @@ impl WorldSkies {
     pub fn weighed(&self) -> Vec<(u32, Arc<Sky>, f32)> {
         let known = || self.place.iter().filter_map(|&(id, w)| Some((id, &self.skies.get(&id)?.0, w)));
         let total = known().map(|k| k.2).sum::<f32>().max(1e-5);
+        let [room, over] = [self.room.share * (1.0 - self.over.share), self.over.share];
         let mut skies: Vec<(u32, Arc<Sky>, f32)> =
-            known().map(|(id, sky, w)| (id, sky.clone(), w / total * (1.0 - self.over.share))).collect();
-        match skies.iter_mut().find(|s| s.0 == self.over.id) {
-            Some(s) => s.2 += self.over.share,
-            None => skies.extend(self.skies.get(&self.over.id).map(|s| (self.over.id, s.0.clone(), self.over.share))),
+            known().map(|(id, sky, w)| (id, sky.clone(), w / total * (1.0 - room - over))).collect();
+        for (id, share) in [(self.room.id, room), (self.over.id, over)] {
+            match skies.iter_mut().find(|s| s.0 == id) {
+                Some(s) => s.2 += share,
+                None => skies.extend(self.skies.get(&id).map(|s| (id, s.0.clone(), share))),
+            }
         }
         skies.retain(|s| s.2 > 0.0);
         skies
@@ -154,9 +171,11 @@ impl WorldSkies {
             self.place = place;
         }
         self.collect(scene);
-        let wanted = self.cinematic.or(self.events.sky());
         // Read what is in effect, the heaviest first, and what will be.
-        let due = wanted.into_iter().chain(self.place.iter().map(|s| s.0));
+        let (room, rooms) = (scene.world_eye_sky(), scene.world_room_skies());
+        let of_event = if room.is_some() { self.events.sky_inside() } else { self.events.sky() };
+        let wanted = self.cinematic.or(of_event);
+        let due = wanted.into_iter().chain(room).chain(self.place.iter().map(|s| s.0)).chain(rooms.iter().copied());
         let missing = due.filter(|id| *id != 0 && !self.skies.contains_key(id) && !self.missing.contains(id));
         let missing: Vec<u32> = missing.collect();
         if let Some(&id) = missing.first() {
@@ -167,11 +186,13 @@ impl WorldSkies {
             self.place.iter().filter(|s| self.skies.contains_key(&s.0)).map(|&(id, w)| (w, rate(id))).collect();
         let total: f32 = known.iter().map(|k| k.0).sum();
         let under = (total > 1e-5).then(|| known.iter().map(|(w, r)| w * r).sum::<f32>() / total);
+        self.room.advance(dt, room.filter(|id| self.skies.contains_key(id)), under, rate);
         self.over.advance(dt, wanted.filter(|id| self.skies.contains_key(id)), under, rate);
 
         let (skies, over) = self.in_effect();
         scene.world_weigh_skies(&skies, over);
-        self.drop_unused(scene, &skies);
+        let used: Vec<u32> = skies.iter().map(|s| s.0).chain(rooms).collect();
+        self.drop_unused(scene, &used);
         // The field fills once every sky of the place is there.
         if self.clouds.filled() || (missing.is_empty() && self.job.is_none()) {
             self.tick_clouds(dt, scene);
@@ -188,10 +209,10 @@ impl WorldSkies {
     }
 
     /// Let go of the skies that have not been in effect for a while.
-    fn drop_unused(&mut self, scene: &mut Scene, in_effect: &[(u32, Weights)]) {
+    fn drop_unused(&mut self, scene: &mut Scene, used: &[u32]) {
         let now = self.clock_ms;
         self.skies.retain(|id, (_, last)| {
-            if in_effect.iter().any(|s| s.0 == *id) {
+            if used.contains(id) {
                 *last = now;
             }
             let keep = now - *last < KEEP_MS;
@@ -211,6 +232,25 @@ impl WorldSkies {
         let dead = units.get(player).is_some_and(|u| u.dead);
         if std::mem::replace(&mut self.dead, dead) != dead {
             self.events.trigger(EVENT_DEATH, dead.into(), now_ms, passes);
+        }
+        // A zone tells of itself and of all it is in (`FUN_1405fa730`).
+        let zone = units.zone_state().current;
+        if std::mem::replace(&mut self.zone, zone) != zone {
+            self.events.trigger(EVENT_ZONE, zone, now_ms, passes);
+            for outer in self.events.data_of(EVENT_ZONE_WITHIN) {
+                if units.is_zone_in_zone(zone, outer) {
+                    self.events.trigger(EVENT_ZONE_WITHIN, outer, now_ms, passes);
+                }
+            }
+        }
+        // The client fires these as 0x035C, 0x035F and 0x0361 come in (`FUN_1405fbdc0`, `FUN_1405fb830`). They can bring
+        // something only where a prerequisite turned, which is what is looked for here.
+        for quest in self.events.data_of(EVENT_QUEST).into_iter().chain([0]) {
+            let now: Vec<bool> = self.events.prerequisites_of(quest).into_iter().map(passes).collect();
+            if self.quests.get(&quest).is_none_or(|last| *last != now) {
+                self.quests.insert(quest, now);
+                self.events.trigger(EVENT_QUEST, quest, now_ms, passes);
+            }
         }
         self.events.advance(now_ms, passes);
     }

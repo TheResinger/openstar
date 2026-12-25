@@ -214,6 +214,7 @@ impl Poster for Events<'_> {
 pub struct Sound {
     system: AudioSystem,
     ui_contexts: Option<Table>,
+    sound_contexts: Option<Table>,
     events: Option<Table>,
     /// `SoundSwitch.tbl`: a switch's group and value.
     switches: Option<Table>,
@@ -296,6 +297,7 @@ impl Sound {
         let mut sound = Sound {
             system,
             ui_contexts: Table::load(fs, "SoundUIContext"),
+            sound_contexts: Table::load(fs, "SoundContext"),
             events,
             switches: Table::load(fs, "SoundSwitch"),
             health,
@@ -477,6 +479,17 @@ impl Sound {
                     self.events.as_ref()?.get(event, "hash")
                 });
                 log::debug!(target: "sound", "UI sound {id}: event {event:?}");
+                if let Some(event) = event {
+                    self.system.post(event, UI);
+                }
+            }
+            SoundRequest::Context(id) => {
+                // FUN_140051af0: only a row that names an event (type 1) sounds.
+                let event = self.sound_contexts.as_ref().and_then(|t| {
+                    (t.get(id, "type")? == 1).then(|| t.get(id, "eventId"))?.filter(|&e| e != 0)
+                });
+                let event = event.and_then(|e| self.events.as_ref()?.get(e, "hash"));
+                log::debug!(target: "sound", "sound context {id}: event {event:?}");
                 if let Some(event) = event {
                     self.system.post(event, UI);
                 }

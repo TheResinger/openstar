@@ -5,9 +5,11 @@
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
-use openstar_lua::openstar_wire::{AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit};
+use openstar_lua::openstar_wire::{
+    AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, TutorialPopup,
+};
 use openstar_lua::tutorial::{Tutorial, TutorialAnchor, TutorialLayout, TutorialPage};
-use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
+use openstar_lua::{GameInfo, GameLib, LuaRuntime, UnitState, Units};
 
 fn runtime(layouts: Vec<TutorialLayout>) -> LuaRuntime {
     let mut rt = LuaRuntime::new().unwrap();
@@ -111,12 +113,12 @@ fn page(page: u32, title: &str) -> TutorialPage {
 
 fn tutorial_units() -> Rc<Units> {
     let tutorials = [
-        (5, Tutorial { flags: 4, category: 2, pages: vec![page(0, "Moving"), page(1, "Jumping")] }),
+        (5, Tutorial { flags: 4, category: 2, pages: vec![page(0, "Moving"), page(1, "Jumping")], ..Default::default() }),
         // Hidden from the lists by flags & 8.
-        (6, Tutorial { flags: 8, category: 2, pages: vec![page(0, "Hidden")] }),
+        (6, Tutorial { flags: 8, category: 2, pages: vec![page(0, "Hidden")], ..Default::default() }),
         // No pages: left out, and GetTutorial gives nil.
-        (7, Tutorial { flags: 0, category: 2, pages: Vec::new() }),
-        (9, Tutorial { flags: 0, category: 4, pages: vec![page(0, "Combat"), page(1, "Blocking")] }),
+        (7, Tutorial { flags: 0, category: 2, ..Default::default() }),
+        (9, Tutorial { flags: 0, category: 4, pages: vec![page(0, "Combat"), page(1, "Blocking")], ..Default::default() }),
     ];
     let layouts = vec![TutorialLayout { id: 3, form: "TutorialPrompt_Small".into(), flags: 0 }];
     let units = Units::new(Formulas::from_rows([])).with_tutorial_layouts(layouts);
@@ -169,7 +171,7 @@ fn tutorial_pages() {
             &rt,
             "require 'GameLib' local t = GameLib.GetTutorial(5) \
              return t.nTutorialId, t.eTutorialCategory, t.bIsViewed, #t, t[2].strTitle, t[1].nLayoutId, \
-             t[1].strLayoutForm, #t[1].tSprites, t[1].tSprites[1], #t[1].tBody, t[1].tBody[1], t[1].tBody[2]"
+             t[1].strLayoutForm, #t[1].tSprites, t[1].tSprites[1], #t[1].tBody, t[1].tBody[1], t[1].tBody[2], t[1].tBody[3]"
         ),
         [
             "Integer(5)",
@@ -179,10 +181,11 @@ fn tutorial_pages() {
             "String(\"Jumping\")",
             "Integer(3)",
             "String(\"TutorialPrompt_Small\")",
-            "Integer(1)",
+            "Integer(3)",
             "String(\"Sprite1\")",
-            "Integer(2)",
+            "Integer(3)",
             "String(\"Moving body\")",
+            "String(\"\")",
             "String(\"last\")"
         ]
     );
@@ -283,4 +286,88 @@ fn tutorial_anchor_info() {
         ["Integer(4)", "Integer(-15)", "Integer(30)", "Boolean(true)", "Boolean(false)"]
     );
     assert!(rt.eval("t", "return GameLib.GetTutorialAnchorInfo(3)").unwrap().is_empty());
+}
+
+/// Units whose player is character 77 of level 3, with a tutorial for each thing that decides whether one shows.
+fn shown_units() -> Rc<Units> {
+    let popup = |f: &dyn Fn(&mut Tutorial)| {
+        let mut t = Tutorial { category: 1, popup: Some("Look here".into()), anchor: 13, ..Default::default() };
+        f(&mut t);
+        t
+    };
+    let tutorials = [
+        (1, popup(&|_| {})),
+        (2, popup(&|t| (t.flags, t.popup, t.anchor) = (1, None, 18))),
+        (3, popup(&|t| (t.flags, t.category) = (2, 4))),
+        (4, popup(&|t| t.category = 4)),
+        (5, popup(&|t| t.min_level = 4)),
+    ];
+    let units = Units::new(Formulas::from_rows([])).with_tutorials(tutorials.into_iter().collect());
+    units.insert(1, UnitState { kind: 20, level: 3, character: Some((1, 77)), ..Default::default() });
+    units.set_player(Some(1));
+    units.drain_ui_events();
+    Rc::new(units)
+}
+
+fn popup(units: &Units, id: u32) -> Option<String> {
+    assert!(units.apply(&AnyMessage::TutorialPopup(TutorialPopup { tutorial_page_id: id })));
+    let events = units.drain_ui_events();
+    assert!(events.len() < 2);
+    events.first().map(|e| format!("{}{:?}", e.name, e.args))
+}
+
+#[test]
+fn a_popup_shows_once() {
+    let units = shown_units();
+    assert_eq!(popup(&units, 1).unwrap(), r#"ShowTutorial[Int(1), Bool(false), Str("Look here"), Int(13), Bool(false)]"#);
+    assert_eq!(popup(&units, 1), None, "it is pending");
+    assert_eq!(units.pending_tutorials(), Some([1].into_iter().collect()));
+    // One that shows at once is the addon's to mark.
+    let instant = "ShowTutorial[Int(2), Bool(true), Nil, Int(18), Bool(false)]";
+    assert_eq!(popup(&units, 2).as_deref(), Some(instant));
+    assert_eq!(popup(&units, 2).as_deref(), Some(instant));
+    assert_eq!(units.pending_tutorials(), Some([1].into_iter().collect()));
+    assert_eq!((popup(&units, 5), popup(&units, 99)), (None, None), "the level, and no such tutorial");
+}
+
+#[test]
+fn a_viewed_or_hidden_tutorial_does_not_show() {
+    let units = shown_units();
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    eval(&rt, "require 'GameLib' GameLib.MarkTutorialViewed(1, true) GameLib.ToggleTutorialVisibilityFlags(4)");
+    assert_eq!(popup(&units, 1), None);
+    assert_eq!(popup(&units, 4), None);
+    assert!(popup(&units, 3).is_some(), "one that is forced asks no category");
+    eval(&rt, "GameLib.ResetTutorials()");
+    assert!(popup(&units, 1).is_some() && popup(&units, 4).is_some());
+}
+
+#[test]
+fn event_show_tutorial_hands_its_context_on() {
+    let units = shown_units();
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    openstar_lua::ingame::install_ingame_globals(rt.lua()).unwrap();
+    let watch = "Got = {} Obj = { On = function(_, ...) Got[#Got + 1] = select('#', ...) .. ':' .. table.concat({...}, ',', 6) end } \
+        Apollo.RegisterEventHandler('ShowTutorial', 'On', Obj)";
+    eval(&rt, watch);
+    let got = eval(&rt, "Event_ShowTutorial(1) Event_ShowTutorial(4, true, 'wnd', 5, 6) Event_ShowTutorial(99) return #Got, Got[1], Got[2]");
+    assert_eq!(got, ["Integer(2)", "String(\"5:\")", "String(\"9:wnd,5,6,1\")"]);
+}
+
+#[test]
+fn the_sets_go_through_the_file() {
+    let units = shown_units();
+    assert!(!units.take_tutorials_changed());
+    popup(&units, 1);
+    assert!(units.take_tutorials_changed() && !units.take_tutorials_changed());
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ViewedTutorials>\n    <Tutorial ID=\"2\"/>\n</ViewedTutorials>\n\n\
+        <PendingTutorials>\n    <Character ID=\"77\">\n        <Tutorial ID=\"1\"/>\n        <Tutorial ID=\"3\"/>\n    </Character>\n\
+        \u{20}   <Character ID=\"281474976711203\">\n        <Tutorial ID=\"63\"/>\n    </Character>\n</PendingTutorials>\n";
+    units.load_tutorials_xml(xml);
+    assert_eq!(units.pending_tutorials(), Some([1, 3].into_iter().collect()));
+    assert_eq!(popup(&units, 2), None);
+    assert_eq!(units.tutorials_xml(), xml);
 }

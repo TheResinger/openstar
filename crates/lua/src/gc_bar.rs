@@ -53,6 +53,8 @@ pub const INTERACT_ICON: &str = "sprAlert_InteractMarkBase";
 
 /// The innate bar's built-in (`DAT_140c89d90`).
 pub const INNATE: usize = 2;
+/// The mount built-in (`DAT_140c89e50`).
+pub const MOUNT: usize = 26;
 /// The potion built-in, an item shortcut (`FUN_14077fce0`).
 pub const POTION: usize = 27;
 

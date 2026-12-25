@@ -771,7 +771,9 @@ impl LuaRuntime {
     /// event of a unit outside the player's group fires only while a `BuffContainerWindow` shows that unit.
     pub fn fire_unit_events(&self) -> usize {
         let Some(units) = self.units() else { return 0 };
-        self.fire_queued(units.drain_ui_events())
+        let fired = self.fire_queued(units.drain_ui_events());
+        units.dialog_after_events();
+        fired
     }
 
     /// [`Self::fire_unit_events`] for the store's environment, with the events the client fires on its UI manager

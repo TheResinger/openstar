@@ -456,6 +456,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::CorpseLootInteract(m) => net.send(&m),
         ClientRequest::Loot(m) => net.send(&m),
         ClientRequest::BoardVehicle(m) => net.send(&m),
+        ClientRequest::Disembark(m) => net.send(&m),
         ClientRequest::VendorBuy(m) => net.send(&m),
         ClientRequest::VendorBuyback(m) => net.send(&m),
         ClientRequest::VendorSell(m) => net.send(&m),

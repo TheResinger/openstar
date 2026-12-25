@@ -243,7 +243,7 @@ fn collected_name(lua: &Lua, u: &Units, kind: u32, data: u32) -> Option<String> 
 /// objectives as `objective0`.. and this one as `objective` too. Without that text, one by its type with the name of its
 /// `data` as an argument that counts `count`: a short text that is missing does not fall back to the full one. The slot
 /// past the objectives is the turn-in ([`completion_text`]).
-fn objective_text(lua: &Lua, quest: u32, index: u32, short: bool) -> String {
+pub(crate) fn objective_text(lua: &Lua, quest: u32, index: u32, short: bool) -> String {
     let Some(u) = units(lua) else { return String::new() };
     let Some((id, o)) = u.quest_objective(quest, index) else {
         if index != u.quest_objective_slots(quest) {

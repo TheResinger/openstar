@@ -11,7 +11,7 @@
 
 **Coverage:**
 
-- 874 of 1006 library natives built; 730 of the 730 the stock addons name.
+- 876 of 1006 library natives built; 730 of the 730 the stock addons name.
 - 86 of 106 in-game globals built; 62 of the 66 the stock addons name.
 - 678 of 1208 object methods built; 559 of the 893 the stock addons name.
 
@@ -970,7 +970,7 @@ None.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (216/241 built)
+### GameLib  (218/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -990,7 +990,7 @@ None.
 | [x] | `GetTargetUnit` | `FUN_1406f6730` | 10 | Costumes, GroupFrame, HUDAlerts, Nameplates, TargetFrame, Trading |
 | [x] | `SetTargetUnit` | `FUN_1406f7410` | 8 | ContextMenuPlayer, GroupFrame, Nameplates, RaidFrameBase, TargetFrame, Who |
 | [x] | `GetPlayerMountUnit` | `FUN_1406f7140` | 1 | FloatText |
-| [ ] | `Disembark` | `FUN_1406f73c0` |  |  |
+| [x] | `Disembark` | `FUN_1406f73c0` |  |  |
 | [x] | `GetPlayerTaxiUnit` | `FUN_1406f7190` | 1 | FloatText |
 | [x] | `GetPlayerVehicleUnit` | `FUN_1406f71e0` |  |  |
 | [x] | `GetPlayerGenericVehicleUnit` | `FUN_1406f7230` |  |  |
@@ -1146,7 +1146,7 @@ None.
 | [x] | `GetTargetMarkerIcon` | `FUN_140701880` |  |  |
 | [x] | `ClearAllTargetMarkers` | `FUN_140701950` |  |  |
 | [x] | `GetAvailableTargetMarkers` | `FUN_140701a20` | 1 | ContextMenuPlayer |
-| [ ] | `CanDisembarkVehicle` | `FUN_140702890` |  |  |
+| [x] | `CanDisembarkVehicle` | `FUN_140702890` |  |  |
 | [ ] | `GetUnitScreenPosition` | `FUN_140702900` |  |  |
 | [x] | `GetGameCommand` | `FUN_140702c60` | 2 | NonCombatSpellbook |
 | [x] | `GetLevelUpUnlockTypes` | `FUN_140702f30` |  |  |

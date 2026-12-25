@@ -736,7 +736,8 @@ impl Session {
             match ui {
                 Some(ui) => {
                     ui.runtime.fire_unit_events();
-                    for r in ui.sound.drain() {
+                    crate::user_data::save_tutorials(&self.units);
+                    for r in ui.sound.drain().into_iter().chain(self.units.drain_context_sounds()) {
                         log::debug!("sound {r:?}");
                     }
                     for f in ui.floaters.drain_text() {
@@ -2173,6 +2174,7 @@ fn load_ingame_ui(
     let files: Rc<dyn UiFiles> = Rc::new(VfsFiles(Arc::clone(fs)));
     runtime.attach_ui(Rc::clone(&tree), Rc::clone(&res), files);
     let items = Rc::new(crate::units::items(Some(fs)));
+    crate::user_data::load_tutorials(&units);
     let libs = crate::ingame_ui::register_ingame_libs(&mut runtime, fs, Rc::clone(&units), Rc::clone(&info), Rc::clone(&items));
     let count = crate::ingame_ui::add_ingame_addons(&runtime, fs, &info);
     println!("loading {count} in-game addon(s)");

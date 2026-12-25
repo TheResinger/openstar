@@ -143,11 +143,12 @@ const OFFER_CHECK_MASK: u32 = 0xffff_fdff;
 const FACTION_DOMINION: u32 = 166;
 const FACTION_EXILE: u32 = 167;
 
-/// Sounds the manager plays (`FUN_140437a10` / `FUN_140051af0`); logged only.
-const SOUND_CALL: u32 = 0x3e;
+/// The `SoundContext` row of a call's ringing (`0x14043b26b`).
 const SOUND_RING: u32 = 0x38;
-const SOUND_END: u32 = 0x92;
-const SOUND_IGNORE: u32 = 0xb1;
+/// The tutorials (`crate::tutorial`) of a call that comes in, one whose ringing ended and one that was ignored.
+const TUTORIAL_CALL: u32 = 0x3e;
+const TUTORIAL_MISSED: u32 = 0x92;
+const TUTORIAL_IGNORED: u32 = 0xb1;
 
 /// A `CommunicatorMessages.tbl` row (`spec/rules/quests.md` §8.1, byte offsets in the row).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -600,7 +601,7 @@ impl Units {
         let text = record.text.clone();
         let suppress = record.suppress_ring;
         let Some(seq) = self.add_quest_call(record) else { return false };
-        log::debug!(target: "lua", "communicator: sound {SOUND_CALL:#x}");
+        self.show_tutorial(TUTORIAL_CALL);
         self.fire(
             "Communicator_ShowQuestMsg",
             vec![
@@ -892,14 +893,14 @@ impl Units {
                 true
             } else {
                 if (old as i32) % 5 < (c.ring as i32) % 5 && !c.suppress_ring {
-                    log::debug!(target: "lua", "communicator: sound {SOUND_RING:#x}");
+                    self.play_context_sound(SOUND_RING);
                 }
                 false
             }
         };
         if ended {
-            log::debug!(target: "lua", "communicator: sound {SOUND_END:#x}");
             self.fire("Communicator_EndIncoming", Vec::new());
+            self.show_tutorial(TUTORIAL_MISSED);
         }
     }
 
@@ -910,12 +911,10 @@ impl Units {
 
     /// `IgnoreCallback` (`FUN_1407579d0`).
     pub fn ignore_callback(&self) {
-        let mut c = self.communicator.borrow_mut();
-        if !c.pending.is_empty() {
-            log::debug!(target: "lua", "communicator: sound {SOUND_IGNORE:#x}");
+        if !self.communicator.borrow().pending.is_empty() {
+            self.show_tutorial(TUTORIAL_IGNORED);
         }
-        c.ring = 0.0;
-        drop(c);
+        self.communicator.borrow_mut().ring = 0.0;
         self.fire("Communicator_EndIncoming", Vec::new());
     }
 

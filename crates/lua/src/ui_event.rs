@@ -87,6 +87,9 @@ pub enum EventArg {
     CommodityOrder(Box<openstar_wire::CommodityOrderRecord>),
     /// A `Game.Money`.
     Money(crate::money::Money),
+    /// `"<objective> (<progress>)"`: the short text of the quest's objective in slot `index` with how far it is
+    /// (`FUN_1405512f0`); nil for an objective without a text, and then the event is not fired ([`fire`]).
+    ObjectiveProgress { quest: u32, index: u32, progress: String },
 }
 
 impl EventArg {
@@ -152,6 +155,12 @@ impl EventArg {
                 Value::Table(t)
             }
             EventArg::Money(m) => Value::UserData(lua.create_userdata(m)?),
+            EventArg::ObjectiveProgress { quest, index, progress } => {
+                match crate::quest::objective_text(lua, quest, index, true) {
+                    text if text.is_empty() => Value::Nil,
+                    text => format!("{text} ({progress})").into_lua(lua)?,
+                }
+            }
             EventArg::List(items) => {
                 let t = lua.create_table()?;
                 for (i, v) in items.into_iter().enumerate() {
@@ -197,8 +206,10 @@ pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
     let name = event.name;
     let held = event.departed.take().map(|d| units.swap_departed(*d));
     let csi = event.csi.take().map(|v| units.swap_csi_view(Some(v)));
+    let progress = event.args.iter().position(|a| matches!(a, EventArg::ObjectiveProgress { .. }));
     let args = event.lua_args(lua);
     match &args {
+        Ok(args) if progress.is_some_and(|i| args.get(i).is_none_or(Value::is_nil)) => {}
         Ok(args) => {
             crate::host::host(lua).fire(lua, name, args);
         }

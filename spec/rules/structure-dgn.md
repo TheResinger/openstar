@@ -239,4 +239,4 @@ of them within two metres of y −903; the ground there is at −905.25. No pict
 
 - `crates/client/src/structure.rs` draws a building from both files, multiplying matrices as the client does.
   `DressedProp::placed` multiplies quaternions: the same, but for the rotations not of unit length.
-- Details of kinds 0, 1 and 3 to 7 are not used yet, nor are the dressings' skies.
+- Details of kinds 0 and 3 to 7 are not used yet. Those of kind 1 and the dressings' skies light the rooms (`structure-i3.md` §4).

@@ -327,7 +327,7 @@ Exhaustive xref analysis of `FUN_140466d20` (called only from `0x0262` `entries_
 
 | `Visual16` `slot` | `PetCustomizationLib` / `Item2Type` | `item_display_id` to Send in `0x0262` `entries_b8` & Live `0x0933` (`[code][table]`) |
 |---|---|---|
-| **`65` (`0x41`)** | `HoverboardAttachmentPoint` (`Item2Type 367`) | **`Spell4Effects[effectType == 36].dataBits04`** (`ItemDisplay.tbl` ID) on every `vehicleTypeEnum == 4` hoverboard! *(Almost all hoverboard spells share `Creature2 58978` — an invisible rig — so omitting `Visual16` slot `65` spawns an invisible board!)* |
+| **`65` (`0x41`)** | `HoverboardAttachmentPoint` (`Item2Type 367`) | **`Spell4Effects[effectType == 36].dataBits04`** (`ItemDisplay.tbl` ID) on every `vehicleTypeEnum == 4` hoverboard! *(Almost all hoverboard spells share `Creature2 58978` — an invisible rig — so omitting `Visual16` slot `65` spawns an invisible board!)* The slot is the **rider's**, not the mount's: a recorded summon carries 8581 in slot 65 of the rider's [0x0905](../protocol/0x0905-UnitModelUpdate.md) and none in the mount's 0x0262, and `FUN_1401e6820` hangs the model on the rider's own attachment 89 (`BOARD`) `[code][capture]`. |
 | **`66` (`0x42`)** | `MountSlot.Front` / `HoverboardSlot.Front` (`Item2Type 372 / 368 / 376`) | `PetFlair[slot_0].itemDisplayId00` (`FUN_1406b69b0`, `0` = clear) |
 | **`67` (`0x43`)** | `MountSlot.Back` / `HoverboardSlot.Back` (`Item2Type 373 / 369`) | `PetFlair[slot_1].itemDisplayId00` (`0` = clear) |
 | **`68` (`0x44`)** | `MountSlot.Left` / `HoverboardSlot.Sides` (`Item2Type 374 / 370`) | `PetFlair[slot_2].itemDisplayId00` (`0` = clear) |

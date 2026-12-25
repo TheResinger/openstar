@@ -1558,7 +1558,7 @@ fn a_hint_arrow_points_where_the_quest_or_its_objective_leads() {
     let (rt, units) = led(&[o(0, 502), o(0, 503), o(2, 501)], &[]);
     let arrow = |units: &Units| units.quest_log().hint_arrow.map(|a| (a.objective, a.location));
     rt.eval("t", "Q:ShowHintArrow()").unwrap();
-    assert_eq!(arrow(&units), Some((None, 502)));
+    assert_eq!(arrow(&units), Some((Some(0), 502)), "the first objective with a way");
     rt.eval("t", "Q:ShowHintArrow(1)").unwrap();
     let asked = QuestArrow { quest: 200, objective: Some(1), location: 503, model: NavArrow::Explorer };
     assert_eq!(units.quest_log().hint_arrow, Some(asked));
@@ -1620,5 +1620,72 @@ fn interact_with_nothing_near_shows_the_kept_objects_arrow() {
     assert_eq!(arrow(&units), Some((Some(1), 503)));
     units.set_hint_arrow(1, 200, -1);
     units.interact(false);
-    assert_eq!(arrow(&units), Some((None, 502)));
+    assert_eq!(arrow(&units), Some((Some(0), 502)));
+}
+
+#[test]
+fn a_hint_arrow_follows_its_quest() {
+    use openstar_lua::openstar_wire::QuestObjectiveProgress;
+    use openstar_lua::world_state::NavArrow;
+    let o = |location| QuestObjectiveRow { kind: 3, count: 1, locations: [location, 0, 0, 0], ..Default::default() };
+    let (rt, units) = led(&[o(502), o(503)], &[]);
+    let views = |units: &Units| units.hint_arrow_views().iter().map(|v| (v.key, v.model)).collect::<Vec<_>>();
+    let distances = |units: &Units| {
+        let events = units.drain_ui_events().into_iter().filter(|e| e.name == "HintArrowDistanceUpdate");
+        events.map(|e| format!("{:?}", e.args[0])).collect::<Vec<_>>()
+    };
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    units.drain_ui_events();
+    assert_eq!(views(&units), [(1, NavArrow::Explorer)]);
+    assert_eq!(distances(&units).len(), 1, "each frame tells how far it is");
+    // Asked for again it is another arrow, and the old one's end is told.
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    assert_eq!(views(&units), [(2, NavArrow::Explorer)]);
+    assert_eq!(distances(&units)[0], "Float(-1.0)");
+    // At the place the destination's takes over, and stays although the player leaves.
+    units.set_player_position([200.0, 0.0, 0.0]);
+    assert_eq!(views(&units), [(3, NavArrow::Destination)]);
+    units.set_player_position([0.0; 3]);
+    assert_eq!(views(&units), [(3, NavArrow::Destination)]);
+    units.hint_arrow_ended(3);
+    assert_eq!(views(&units), []);
+    // An objective that is done takes its arrow with it.
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    assert_eq!(views(&units).len(), 1);
+    let done = QuestObjectiveProgress { quest_id: 200, objective_index: 0, count: 1 };
+    units.apply(&openstar_lua::openstar_wire::AnyMessage::QuestObjectiveProgress(done));
+    assert_eq!(views(&units), []);
+}
+
+#[test]
+fn progress_is_announced_with_the_objectives_text() {
+    use openstar_lua::openstar_wire::{AnyMessage, QuestObjectiveProgress};
+    let o = |kind, count, flags| QuestObjectiveRow { kind, count, flags, ..Default::default() };
+    let mut quest = quest_200(QuestRow::default(), &[o(3, 5, 0x400), o(3, 4, 0), o(3, 1, 0x8), o(99, 2, 0x400)]);
+    let ids = quest.quests[&200].objectives;
+    for (id, text) in ids.iter().zip(["Kill beasts", "Burn it down", "Quiet"]) {
+        quest.objective_short_texts.insert(*id, text.into());
+    }
+    let dialog = openstar_lua::dialog::DialogData {
+        text: Some(std::sync::Arc::new(|id| (id == 0x1d8).then(|| "Completed".to_string()))),
+        ..Default::default()
+    };
+    let units = Units::new(openstar_lua::openstar_rules::Formulas::from_rows([])).with_quest_data(quest).with_dialog_data(dialog);
+    units.insert(1, openstar_lua::UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let units = Rc::new(units);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    rt.fire_unit_events();
+    rt.eval("t", "Got = {} Obj = { On = function(_, u, s, q) Got[#Got + 1] = s .. '/' .. q:GetId() end } \
+        Apollo.RegisterEventHandler('QuestFloater', 'On', Obj)").unwrap();
+    let progress = |i, n| units.apply(&AnyMessage::QuestObjectiveProgress(QuestObjectiveProgress { quest_id: 200, objective_index: i, count: n }));
+    for (i, n) in [(0, 1), (0, 5), (1, 1), (2, 1), (3, 1)] {
+        progress(i, n);
+    }
+    rt.fire_unit_events();
+    // A count, "Completed", a percentage; nothing for a silent objective or one without a text.
+    let got = rt.eval("t", "return table.concat(Got, ' | ')").unwrap();
+    assert_eq!(format!("{got:?}"), r#"MultiValue([String("Kill beasts (1/5)/200 | Kill beasts (Completed)/200 | Burn it down (25%)/200")])"#);
 }

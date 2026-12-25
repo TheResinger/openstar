@@ -357,6 +357,7 @@ mod tests {
             position: [100.0, 10.0, -50.0],
             flags: 0,
             sunlight: 1.0,
+            colour: [1.0; 4],
             dressing: None,
             details: Vec::new(),
         };
