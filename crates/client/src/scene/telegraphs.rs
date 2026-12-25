@@ -16,6 +16,7 @@
 use super::*;
 use crate::post::SCENE_FORMAT;
 use openstar_lua::openstar_rules::telegraph::{in_half, ColourSet, Look, Volume};
+use openstar_lua::openstar_rules::cinematic;
 
 const TELEGRAPH_WGSL: &str = include_str!("../telegraph.wgsl");
 const MASK_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
@@ -384,7 +385,7 @@ impl Scene {
 
     /// Whether this frame has telegraphs to draw between [`Part::Ground`] and [`Part::Rest`].
     pub fn has_telegraphs(&self) -> bool {
-        self.world.is_some() && self.telegraphs.is_some() && self.telegraph_pass.is_some()
+        self.world.as_ref().is_some_and(|w| w.passes_off & cinematic::pass::TELEGRAPHS == 0) && self.telegraphs.is_some() && self.telegraph_pass.is_some()
     }
 
     /// Draw the telegraphs over `target` (a colour attachment, left so), outside any rendering pass. `depth_image` is

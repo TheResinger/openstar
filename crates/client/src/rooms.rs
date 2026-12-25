@@ -29,6 +29,8 @@ pub struct SectorFile {
     pub walls: Option<Arc<Solid>>,
     /// The sky its own file names, 0 for none.
     pub sky: u32,
+    /// The zone its own file names, 0 for none.
+    pub zone: u32,
 }
 
 /// An inside sector where it stands in the world.
@@ -37,6 +39,8 @@ struct Room {
     walls: Arc<Solid>,
     /// Its `WorldSky.tbl` id.
     pub sky: u32,
+    /// Its `WorldZone.tbl` id, 0 for none.
+    zone: u32,
     centre: Vec3,
     radius: f32,
     /// The openings out of it: the sphere around each and the room behind, `None` for the open air.
@@ -101,9 +105,10 @@ impl Rooms {
             let file = &files[&*room.model];
             let walls = file.walls.clone().expect("placed with them");
             let sky = [room.sky, file.sky, DEFAULT_SKY].into_iter().find(|&s| s != 0).unwrap_or(DEFAULT_SKY);
+            let zone = if room.zone != 0 { room.zone } else { file.zone };
             let centre = world.transform_point3((walls.min + walls.max) * 0.5);
             let radius = (walls.max - walls.min).length() * 0.5 * scale;
-            self.rooms.push(Room { inverse: world.inverse(), walls, sky, centre, radius, gaps: Vec::new() });
+            self.rooms.push(Room { inverse: world.inverse(), walls, sky, zone, centre, radius, gaps: Vec::new() });
         }
         for gap in &building.gaps {
             let [a, b] = gap.rooms.map(|r| places.get(r).copied().flatten());
@@ -142,6 +147,11 @@ impl Rooms {
     /// The sky of room `room`.
     pub fn sky(&self, room: usize) -> Option<u32> {
         self.rooms.get(room).map(|r| r.sky)
+    }
+
+    /// The zone of room `room`, `None` where nothing names one.
+    pub fn zone(&self, room: usize) -> Option<u32> {
+        self.rooms.get(room).map(|r| r.zone).filter(|&zone| zone != 0)
     }
 
     /// The skies of the rooms within `reach` of `eye`, the nearest first, no more than there are places for.
@@ -247,12 +257,12 @@ mod tests {
                 sway: 0,
             })
             .collect();
-        SectorFile { walls: Solid::of(&sector).map(Arc::new), sky }
+        SectorFile { walls: Solid::of(&sector).map(Arc::new), sky, zone: sky + 300 }
     }
 
     /// The outside, then two rooms side by side with an opening between them, and a door out of the first.
     fn house() -> (Building, HashMap<String, SectorFile>) {
-        let sector = |model: &str, exterior, sky| Sector { model: model.into(), exterior, sky };
+        let sector = |model: &str, exterior, sky| Sector { model: model.into(), exterior, sky, zone: sky };
         let building = Building {
             rooms: vec![sector("out", true, 0), sector("a", false, 0), sector("b", false, 9)],
             gaps: vec![
@@ -294,6 +304,8 @@ mod tests {
         assert_eq!(rooms.at(Vec3::new(112.0, 2.0, 1.0)), None);
         // The dressing's sky goes before the sector's own.
         assert_eq!((rooms.sky(0), rooms.sky(1)), (Some(7), Some(9)));
+        // The zone is the placement's, too, else the file's.
+        assert_eq!((rooms.zone(0), rooms.zone(1)), (Some(307), Some(9)));
     }
 
     #[test]

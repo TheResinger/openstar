@@ -14,7 +14,8 @@
 //! - [`BonePriorities`]: which of several sequences playing at once moves each bone (`ModelBonePriority.tbl`,
 //!   `FUN_1402eb270`).
 //!
-//! **PROVISIONAL**: a row or effect with a `prerequisiteId` is left out (the client tests it, `FUN_140543630`);
+//! A row or effect with a `prerequisiteId` is only for a unit that has it (`FUN_140543630`): its sounds say so
+//! ([`SoundPlay::gates`]). **PROVISIONAL**: its sequence or model is left out;
 //! the finish stages (3 and 6) and 0x0818's added targets play nothing. Of the rows that play at the cast's position
 //! (`targetTypeFlags` 8) only the world models do, and of those at its telegraphs (0x10) nothing.
 
@@ -175,6 +176,8 @@ struct RowSounds {
     start_delay_ms: u32,
     duration_ms: Option<u32>,
     sounds: Arc<EffectSounds>,
+    /// [`SoundPlay::gates`].
+    gates: [u32; 2],
 }
 
 /// A `Spell4Visual` row with such an effect, or with sounds.
@@ -312,6 +315,8 @@ pub struct SoundPlay {
     pub delay_ms: u32,
     pub event: u32,
     pub duration_ms: Option<u32>,
+    /// The `Prerequisite`s the unit has to pass to be heard with them, the row's and the effect's, 0 for none.
+    pub gates: [u32; 2],
 }
 
 /// What a cast plays on one unit.
@@ -428,9 +433,9 @@ fn read_all_effects(e: &Tbl) -> Result<HashMap<u32, SoundEffect>, Error> {
 }
 
 impl SoundEffect {
-    fn row_sounds(&self) -> Option<RowSounds> {
+    fn row_sounds(&self, gates: [u32; 2]) -> Option<RowSounds> {
         let sounds = self.sounds.clone()?;
-        Some(RowSounds { start_delay_ms: self.start_delay_ms, duration_ms: self.duration_ms, sounds })
+        Some(RowSounds { start_delay_ms: self.start_delay_ms, duration_ms: self.duration_ms, sounds, gates })
     }
 }
 
@@ -512,16 +517,23 @@ impl SpellVisuals {
         let numbered = |name: &str| [0, 1, 2, 3, 4, 5].map(|i| v.column_index(&format!("{name}{i:02}")));
         let types = numbered("soundEventType");
         let (origins, hit) = (numbered("soundImpactDescriptionIdOrigin"), numbered("soundImpactDescriptionIdTarget"));
+        // The sounds of an effect, and what they ask of the unit.
+        let sounds_of = |id: u32| {
+            let gate = gated.prerequisites.get(&id).copied().unwrap_or(0);
+            Some((sound_effects.get(&id).or_else(|| gated.sound_effects.get(&id))?, gate))
+        };
         let rows: HashMap<u32, VisualRow> = (0..v.row_count)
-            .filter(|&r| v.u32(r, prerequisite) == 0)
             .filter_map(|r| {
                 let uint = |c: Option<usize>| c.map_or(0, |c| v.u32(r, c));
                 // `FUN_14054eb60`: the sounds are another effect's when the row names one, played with the times of
                 // the row's own effect where it has one.
-                let sound_effect = sound_effects.get(&uint(effect_sound));
-                let mut sounds = sound_effects.get(&v.u32(r, effect)).or(sound_effect).cloned().unwrap_or_default();
-                if let Some(other) = sound_effect {
+                let sound_effect = sounds_of(uint(effect_sound));
+                let own_sounds = sounds_of(v.u32(r, effect)).or(sound_effect);
+                let mut sounds = own_sounds.map(|s| s.0.clone()).unwrap_or_default();
+                let mut gates = [v.u32(r, prerequisite), own_sounds.map_or(0, |s| s.1)];
+                if let Some((other, gate)) = sound_effect {
                     sounds.sounds = other.sounds.clone();
+                    gates[1] = gate;
                 }
                 let kinds = types.map(uint);
                 let (origins, hit) = (origins.map(uint), hit.map(uint));
@@ -540,8 +552,8 @@ impl SpellVisuals {
                     }
                     sounds.sounds = Some(Arc::new(own));
                 }
-                let sounds = sounds.row_sounds();
-                let effect = effects.get(&v.u32(r, effect)).cloned();
+                let sounds = sounds.row_sounds(gates);
+                let effect = effects.get(&v.u32(r, effect)).filter(|_| gates[0] == 0).cloned();
                 if effect.is_none() && sounds.is_none() {
                     return None;
                 }
@@ -570,7 +582,7 @@ impl SpellVisuals {
             .map(|r| {
                 let group = VisualGroup {
                     primary: effects.get(&g.u32(r, primary)).cloned(),
-                    primary_sounds: sound_effects.get(&g.u32(r, primary)).and_then(SoundEffect::row_sounds),
+                    primary_sounds: sounds_of(g.u32(r, primary)).and_then(|(s, gate)| s.row_sounds([0, gate])),
                     rows: visuals.iter().filter_map(|&c| rows.get(&g.u32(r, c)).cloned()).collect(),
                 };
                 (g.u32(r, id), group)
@@ -639,6 +651,7 @@ impl SpellVisuals {
                 delay_ms: s.start_delay_ms + row.map_or(0, |r| r.pre_delay_ms),
                 event: row.map_or(0, |r| r.event),
                 duration_ms: s.duration_ms,
+                gates: s.gates,
             }));
         }
     }
@@ -669,7 +682,8 @@ impl SpellVisuals {
             Some(effect @ Effect::Model(_)) => plays.push(self.play(&cast, effect, (unit, 0), 0, None)),
             _ => {}
         }
-        let sounds = sound_effects.get(&id).and_then(SoundEffect::row_sounds);
+        // What it asks of the unit was asked above.
+        let sounds = sound_effects.get(&id).and_then(|s| s.row_sounds([0; 2]));
         self.add(&mut plays, &cast, (None, sounds.as_ref()), (unit, 0), 0, None);
         plays
     }
@@ -1240,10 +1254,10 @@ pub(crate) mod tests {
         assert_eq!(v.len(), 1);
         let all = v.start(&AT_ENEMY, &CAST);
         let plays = sequences(&all);
-        // The stage 1 row's effect has a prerequisite and is left out.
+        // The stage 1 row's effect has a prerequisite: it is left out, and its sound says what it asks.
         assert_eq!(plays.len(), 1);
         let heard = sounds(&all);
-        assert_eq!(heard.len(), 1);
+        assert_eq!(heard.iter().map(|s| s.gates).collect::<Vec<_>>(), [[0, 0], [0, 9]]);
         assert_eq!((heard[0].sounds.stop, heard[0].duration_ms), (501, None));
         let p = plays[0];
         assert_eq!((p.unit, p.sequences, p.duration_ms, p.own_channel), (7, [100, 101, 102], None, true));

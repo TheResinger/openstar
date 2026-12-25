@@ -11,6 +11,7 @@ use super::*;
 use crate::post::SCENE_FORMAT;
 use crate::water::{Draw, LayerState, TileWater, Vertex, WaterFog, WaterTables, MAX_FOGS, MAX_LAYERS};
 use crate::world::TileId;
+use openstar_lua::openstar_rules::cinematic;
 
 /// The sheets' textures: a colour and a normal map for each of the four layers and the shore.
 const LAYER_TEXTURES: usize = 10;
@@ -447,7 +448,8 @@ impl Scene {
 
     /// Whether this frame has water to draw.
     pub fn has_water(&self, frame: &Frame, extent: vk::Extent2D) -> bool {
-        let Some(pass) = self.water_pass.as_ref().filter(|_| self.world.is_some()) else { return false };
+        let on = self.world.as_ref().is_some_and(|w| w.passes_off & cinematic::pass::WATER == 0);
+        let Some(pass) = self.water_pass.as_ref().filter(|_| on) else { return false };
         let frustum = Frustum::new(frame.view_projection(extent));
         let mut shown = pass.shown(&frustum, frame.camera.eye, frame.far);
         shown.next().is_some()

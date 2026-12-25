@@ -26,6 +26,27 @@ pub const SOUND_CAMERA: [u32; 2] = [0x87, 0x88];
 pub const SOUND_CINEMATIC: [u32; 2] = [0x85, 0x86];
 
 /// Whether `id` is of a unit a cinematic made.
+/// What the render passes of 0x0227 draw, by bit (`FUN_1405cee40` gives each the bit of the scene's own mask, `scene +
+/// 0x80`, that `0x14035fff4` goes by).
+pub mod pass {
+    /// `0x4`: the land (`FUN_1403613f0`, `FUN_140361a10`).
+    pub const LAND: u32 = 1;
+    /// `0x8`: the land past the view distance (`FUN_140362750`).
+    pub const FAR_LAND: u32 = 1 << 1;
+    /// `0x10`: the water (`FUN_1403638c0`) and its shore.
+    pub const WATER: u32 = 1 << 2;
+    /// `0x20`: the placed props (`0x1403645de`).
+    pub const PROPS: u32 = 1 << 3;
+    /// `0x100`: the telegraphs (`FUN_140366270`).
+    pub const TELEGRAPHS: u32 = 1 << 6;
+    /// `0x1000`: the structures (`FUN_1402c89c0`).
+    pub const STRUCTURES: u32 = 1 << 9;
+    /// `0x4000`: the clutter (`FUN_1403621e0`), which needs the land's as well.
+    pub const CLUTTER: u32 = 1 << 11;
+    /// `0x10000`: the fog by distance (`fog.md` §1).
+    pub const FOG: u32 = 1 << 13;
+}
+
 pub fn is_actor(id: u32) -> bool {
     id & 0xc000_0000 == ACTOR_BITS
 }

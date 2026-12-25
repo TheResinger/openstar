@@ -208,7 +208,9 @@ picture. `flags`:
   Cond` of size `30 * scale` rounded, `scale` being the picture's. **PROVISIONAL**: that the size is in pixels, and that the
   font's style (0x10) is the shadow of the UI's fonts.
 - **Sound state**: `SoundContext` 158 as it comes up (`FUN_14001c730`) and 159 as it goes (`FUN_14001c660`), of type 3: the
-  `SoundStates` rows 305 and 304, both of group 1227356799. What the music does in them is in the banks.
+  `SoundStates` rows 305 and 304, both of group 1227356799. The first takes the bus everything plays into down
+  96 dB over half a second, the second lets it back ([audio.md](audio.md) §3.5): the music goes on unheard. A movie's own sound
+  does not go through it (§6).
 
 **At the start** (`FUN_1400531c0`): with the console variable `app.introVideoPlayedStory` set, the login screen. Without it,
 movie 2, then 1, then 3 (`FUN_140052d10`), each when the one before is over, then the login screen; and the variable is set

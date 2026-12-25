@@ -576,6 +576,8 @@ pub struct LoadedModel {
     pub solid: Option<Arc<structure::Solid>>,
     /// The sky a sector's own file names, 0 for none.
     pub sky: u32,
+    /// The zone, likewise.
+    pub zone: u32,
     pub textures: DecodedTextures,
     /// The masks of its lights.
     pub masks: Vec<(String, crate::lights::Mask)>,
@@ -1054,7 +1056,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
-                let (mut solid, mut sky) = (None, 0);
+                let (mut solid, mut sky, mut zone) = (None, 0, 0);
                 let model = match &source {
                     ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
                         show_prop_parts(&mut m, *all);
@@ -1073,7 +1075,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     }),
                     ModelSource::Sector(sector) => {
                         let (model, walls, own) = structure::read_sector(&fs, sector);
-                        (solid, sky) = (walls.map(Arc::new), own);
+                        (solid, [sky, zone]) = (walls.map(Arc::new), own);
                         model
                     }
                 };
@@ -1089,7 +1091,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 );
                 let sector = matches!(source, ModelSource::Sector(_));
                 let masks = model.as_ref().map_or_else(Vec::new, |m| crate::lights::read_masks(&fs, m));
-                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, sky, textures, masks }))
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, sky, zone, textures, masks }))
             }
         };
         if tx.send(loaded).is_err() {

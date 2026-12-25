@@ -45,7 +45,7 @@
 //! `modelTextureId00..05`), which only the costume windows' models ([`crate::preview`]) and the actors have, and skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
-//! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
+//! bone sliders; the other movement
 //! commands (velocities, moves, position keys, paths, splines), which leave a unit where its last position put it;
 //! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
 //! and fly ground offsets; and the AOI fade.
@@ -91,6 +91,14 @@ const DISPLAY_GROUPS: &str = "ClientData://DB/Creature2DisplayGroupEntry.tbl";
 const OUTFIT_GROUPS: &str = "ClientData://DB/Creature2OutfitGroupEntry.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
+
+/// Whether a unit of a kind stands upright whatever its rotation says (unit `+0x133c`, `0x1405b523d`): the creatures, their
+/// riders' mounts and vehicles, the players and the pets. The others, props and platforms, are turned about all three axes.
+///
+/// **PROVISIONAL**: the client goes by the movement mode, too: one of these that flies or swims leans.
+fn is_upright(kind: u32) -> bool {
+    matches!(kind, 0 | 3 | 5 | 6 | 7 | 20 | 23 | 24 | 25 | 27)
+}
 
 /// `unit_kind`s never drawn: `HiddenSpell` (21, an invisible caster), `Trigger` (22, a volume) and `Camera` (28).
 const UNDRAWN_KINDS: [u32; 3] = [21, 22, 28];
@@ -563,6 +571,9 @@ struct Entity {
     /// The position and facing shown this frame.
     position: Option<Vec3>,
     yaw: f32,
+    /// `SetRotation`'s `y` and `z`: how far it leans about its own side and its own front, for a kind that is not kept
+    /// upright ([`is_upright`]).
+    lean: (f32, f32),
     /// The server's clock mapped to ours, the position track and the facing it turns to.
     clock: ClockFit,
     track: PositionTrack,
@@ -1536,7 +1547,11 @@ impl Entities {
                 let held = dressed.held.as_ref().map(|(key, _)| key.clone());
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
-                    Quat::from_rotation_y(e.yaw + e.body.offset + std::f32::consts::PI),
+                    // About its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
+                    Quat::from_rotation_y(e.yaw + e.body.offset)
+                        * Quat::from_rotation_x(e.lean.0)
+                        * Quat::from_rotation_z(e.lean.1)
+                        * Quat::from_rotation_y(std::f32::consts::PI),
                     position,
                 );
                 Some(UnitPlacement {
@@ -1731,6 +1746,10 @@ impl Entity {
                     self.pending.push_back((time, Change::Move(to)));
                 }
                 EntityCommandBody::SetRotation(r) => {
+                    // PROVISIONAL: the lean is there at once, blended or not.
+                    if !is_upright(self.kind) {
+                        self.lean = (r.y, r.z);
+                    }
                     // PROVISIONAL: an unblended rotation turns the unit at once, as a new position track does.
                     if !r.blend || self.position.is_none() {
                         self.yaw = r.x;

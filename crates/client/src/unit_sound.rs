@@ -1,6 +1,6 @@
 //! The sounds of the units in the world (`spec/rules/audio.md` §8): what their spells' effects play
 //! ([`crate::cast_anim::CastSound`]), the steps and other moments of their models' sequences on the ground they stand
-//! on, and their battle cries (0x0876, 0x0879); the missiles' own sounds are [`crate::spell_missile`]'s. Each unit is a game object of the sound system, with the switches of
+//! on, the sounds the models name themselves ([`openstar_vfs::m3::ModelSounds`]), and their battle cries (0x0876, 0x0879); the missiles' own sounds are [`crate::spell_missile`]'s. Each unit is a game object of the sound system, with the switches of
 //! its sex, race and creature and its health as a parameter. [`openstar_rules::unit_sound`] has the tables; here they
 //! are timed, and [`crate::sound::Sound::play_units`] posts what comes due.
 //!
@@ -37,6 +37,9 @@ pub enum UnitSoundCommand {
     Health { unit: u32, value: f32 },
     /// `culled`: not started from beyond the event's `radius` (post flag 0x100000).
     Post { unit: u32, event: u32, culled: bool },
+    /// A sound of the unit's model that goes on until [`UnitSoundCommand::EndLoop`], and the event that stops it.
+    Loop { unit: u32, start: u32, stop: u32 },
+    EndLoop { unit: u32, start: u32, stop: u32 },
     Gone { unit: u32 },
     /// On a missile's own emitter (`CSpellMissile` `+0x658`), which [`crate::spell_missile`] flies; its posts are not
     /// culled (`FUN_14061b900`).
@@ -141,6 +144,9 @@ pub struct UnitSounds {
     pending: Option<Receiver<Option<Tables>>>,
     heard: HashMap<u32, Heard>,
     live: Vec<Live>,
+    /// The sounds the units' models have going on, by unit and the events that start and stop them, and whether they
+    /// were told of again since the last tick.
+    loops: HashMap<(u32, u32, u32), bool>,
     commands: Vec<UnitSoundCommand>,
     started: Instant,
     looked_at: f32,
@@ -161,6 +167,7 @@ impl UnitSounds {
             pending: Some(rx),
             heard: HashMap::new(),
             live: Vec::new(),
+            loops: HashMap::new(),
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: f32::NEG_INFINITY,
@@ -176,6 +183,7 @@ impl UnitSounds {
         let gone = self.heard.drain().map(|(unit, _)| UnitSoundCommand::Gone { unit });
         self.commands.extend(gone);
         self.live.clear();
+        self.loops.clear();
     }
 
     /// Play or end a cast's sounds, `event_ms` after their own delay. `player` is the local player's unit.
@@ -220,6 +228,32 @@ impl UnitSounds {
         for (sounds, delay_ms, duration_ms) in sounds {
             self.start(unit, None, &sounds, (0, 0), false, now + delay_ms as f32, duration_ms);
         }
+    }
+
+    /// A unit's model came to a sound of its sequence (`0x140305416`: posted with the flag 0x100000).
+    pub fn model_sound(&mut self, unit: u32, event: u32) {
+        if self.heard.contains_key(&unit) {
+            self.commands.push(UnitSoundCommand::Post { unit, event, culled: true });
+        }
+    }
+
+    /// A unit's model has a sound going on, told each frame it does.
+    pub fn model_loop(&mut self, unit: u32, start: u32, stop: u32) {
+        if self.heard.contains_key(&unit) && self.loops.insert((unit, start, stop), true).is_none() {
+            self.commands.push(UnitSoundCommand::Loop { unit, start, stop });
+        }
+    }
+
+    /// End the models' sounds that were not told of since the last call.
+    fn end_loops(&mut self) {
+        let UnitSounds { loops, commands, .. } = self;
+        loops.retain(|&(unit, start, stop), told| {
+            let on = std::mem::take(told);
+            if !on {
+                commands.push(UnitSoundCommand::EndLoop { unit, start, stop });
+            }
+            on
+        });
     }
 
     /// A creature's battle cry at the player (0x0876, `FUN_1403dc950`), or its notice of them (0x0879).
@@ -299,6 +333,7 @@ impl UnitSounds {
             }
         }
         let now = self.now_ms();
+        self.end_loops();
         let Some(tables) = &self.tables else { return };
         let look_again = now - self.looked_at >= LOOK_AGAIN_MS;
         if look_again {
@@ -308,6 +343,7 @@ impl UnitSounds {
         for unit in gone {
             self.heard.remove(&unit);
             self.live.retain(|l| l.unit != unit);
+            self.loops.retain(|l, _| l.0 != unit);
             self.commands.push(UnitSoundCommand::Gone { unit });
         }
         for here in units {
@@ -388,6 +424,7 @@ impl UnitSounds {
             pending: None,
             heard: HashMap::new(),
             live: Vec::new(),
+            loops: HashMap::new(),
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: 0.0,
@@ -461,9 +498,26 @@ mod tests {
     }
 
     #[test]
+    fn a_models_loop_goes_on_while_it_is_told() {
+        let mut s = known(&[1]);
+        let told = |s: &mut UnitSounds, on: bool| {
+            if on {
+                s.model_loop(1, 20, 21);
+            }
+            s.model_loop(9, 20, 21); // not known
+            s.end_loops();
+            s.take()
+        };
+        assert_eq!(told(&mut s, true), [UnitSoundCommand::Loop { unit: 1, start: 20, stop: 21 }]);
+        assert_eq!(told(&mut s, true), []);
+        assert_eq!(told(&mut s, false), [UnitSoundCommand::EndLoop { unit: 1, start: 20, stop: 21 }]);
+        assert_eq!(told(&mut s, false), []);
+    }
+
+    #[test]
     fn a_cast_plays_on_its_unit_after_its_event() {
         let mut s = known(&[1, 2]);
-        let play = SoundPlay { unit: 2, sounds: sounds(&[(30, 0)], 0, false), delay_ms: 100, event: 2, duration_ms: Some(0) };
+        let play = SoundPlay { unit: 2, sounds: sounds(&[(30, 0)], 0, false), delay_ms: 100, event: 2, duration_ms: Some(0), gates: [0; 2] };
         let fitted = FittedSound { cast: 4, caster: 1, play, event: None, seed: 0 };
         s.cast_sound(&CastSound::Play(Box::new(fitted)), 50.0, Some(1));
         let at = s.live[0].starts_at - s.now_ms();

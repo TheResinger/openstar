@@ -14,10 +14,10 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::bank::Bank;
+use crate::bank::{Bank, StateTimes};
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, RanSeq, Source};
+use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, Properties, RanSeq, Source};
 use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
 use crate::music::{Cursor, Music, Playlist};
 use crate::place::{Panning, Place};
@@ -134,13 +134,38 @@ pub(crate) struct Mix {
     pub panning: Panning,
 }
 
+/// The state of a group no state was set in: the hash of `None`, which the banks name it by.
+const NO_STATE: u32 = 748_895_195;
+
+/// The state a group is in, and how far it has come from what it was in before.
+#[derive(Debug, Clone, Default)]
+struct StateChange {
+    state: u32,
+    /// How much of what each state sets applied when the state was set.
+    before: Vec<(u32, f32)>,
+    since: u64,
+    /// Frames the change takes.
+    time: u64,
+}
+
+impl StateChange {
+    /// How much of what a state sets applies at a time.
+    fn share(&self, state: u32, now: u64) -> f32 {
+        let done = if self.time == 0 { 1.0 } else { ((now - self.since) as f32 / self.time as f32).min(1.0) };
+        let before = self.before.iter().find(|b| b.0 == state).map_or(0.0, |b| b.1);
+        let after = if state == self.state { 1.0 } else { 0.0 };
+        before + (after - before) * done
+    }
+}
+
 /// All that what is playing reads: the objects, the game's parameters and states, and the media.
 pub(crate) struct World {
     objects: HashMap<u32, Object>,
     /// The gain curves blend containers give their children: the parameter and the curve, by child.
     blends: HashMap<u32, Vec<(u32, Curve)>>,
     parameters: HashMap<u32, f32>,
-    states: HashMap<u32, u32>,
+    states: HashMap<u32, StateChange>,
+    state_times: HashMap<u32, StateTimes>,
     game_objects: HashMap<u64, GameObject>,
     /// The game object of what is being started or mixed.
     current: u64,
@@ -162,6 +187,7 @@ impl World {
             blends: HashMap::new(),
             parameters: HashMap::new(),
             states: HashMap::new(),
+            state_times: HashMap::new(),
             game_objects: HashMap::new(),
             current: 0,
             muted: HashSet::new(),
@@ -228,6 +254,42 @@ impl World {
         own.or_else(|| self.parameters.get(&id)).copied().unwrap_or(0.0)
     }
 
+    /// Set a state group to a state.
+    ///
+    /// **PROVISIONAL**: a change is made at once also on music, where the bank can have it wait for a beat or a cue, and
+    /// goes evenly in decibels.
+    fn set_state(&mut self, group: u32, state: u32) {
+        let now = self.now;
+        let old = self.states.get(&group);
+        if old.is_some_and(|old| old.state == state) {
+            return;
+        }
+        let from = old.map_or(NO_STATE, |old| old.state);
+        // The groups' times write 0 for no state.
+        let key = |state| if state == NO_STATE { 0 } else { state };
+        let time = self.state_times.get(&group).map_or(0, |times| times.time(key(from), key(state)));
+        let mut before: Vec<(u32, f32)> = Vec::new();
+        if let Some(old) = old {
+            let states = old.before.iter().map(|b| b.0).filter(|b| *b != old.state).chain([old.state]);
+            before = states.map(|s| (s, old.share(s, now))).filter(|(_, share)| *share > 0.0).collect();
+        }
+        self.states.insert(group, StateChange { state, before, since: now, time: frames(time.into()) as u64 });
+    }
+
+    /// The states that change a node now, by what they set and how much of it applies.
+    fn state_shares<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = (&'a Properties, f32)> {
+        node.states.iter().flat_map(move |group| {
+            let change = self.states.get(&group.group);
+            group.states.iter().filter_map(move |(state, object)| {
+                let share = change?.share(*state, self.now);
+                match self.objects.get(object) {
+                    Some(Object::State(set)) if share > 0.0 => Some((set, share)),
+                    _ => None,
+                }
+            })
+        })
+    }
+
     /// How an object sounds, with all that is above it and from where the game object it plays on is.
     pub fn mix(&self, id: u32) -> Mix {
         let (mut decibels, mut gain, mut cents, mut low_pass) = (0.0, 1.0, 0.0, 0.0);
@@ -250,6 +312,13 @@ impl World {
                     Ok(property::LOW_PASS) => low_pass += y,
                     _ => {}
                 }
+            }
+            // What the groups' states set is added, sliding from one state's to the next's over the group's time.
+            for (state, share) in self.state_shares(node) {
+                let value = |id| state.float(id).unwrap_or(0.0) * share;
+                decibels += value(property::VOLUME) + value(property::BUS_VOLUME);
+                cents += value(property::PITCH);
+                low_pass += value(property::LOW_PASS);
             }
             for (parameter, curve) in self.blends.get(&id).into_iter().flatten() {
                 gain *= curve.at(self.parameter(*parameter));
@@ -286,7 +355,7 @@ impl World {
 
     fn group_value(&self, state: bool, group: u32) -> Option<u32> {
         if state {
-            return self.states.get(&group).copied();
+            return Some(self.states.get(&group).map_or(NO_STATE, |change| change.state));
         }
         self.game_objects.get(&self.current)?.switches.get(&group).copied()
     }
@@ -330,7 +399,8 @@ impl World {
                 return self.start(list.playlist[pick?].0, depth + 1);
             }
             Object::Switch(_, switch) => {
-                let value = self.group_value(switch.state, switch.group).unwrap_or(switch.default);
+                let listed = |value: &u32| *value != NO_STATE || switch.values.iter().any(|v| v.0 == NO_STATE);
+                let value = self.group_value(switch.state, switch.group).filter(listed).unwrap_or(switch.default);
                 switch.values.iter().find(|v| v.0 == value)?.1.clone()
             }
             Object::Blend(_, children, _) => children.clone(),
@@ -349,7 +419,8 @@ impl World {
             | Object::Mixer(_)
             | Object::Bus(_)
             | Object::Track(..)
-            | Object::Attenuation(_) => return None,
+            | Object::Attenuation(_)
+            | Object::State(_) => return None,
         };
         let children: Vec<Play> = children.into_iter().filter_map(|c| self.start(c, depth + 1)).collect();
         (!children.is_empty()).then_some(Play::Together(children))
@@ -727,6 +798,7 @@ impl Engine {
             for (id, value) in settings.parameters {
                 self.world.parameters.entry(id).or_insert(value);
             }
+            self.world.state_times.extend(settings.state_times);
         }
         for (id, object) in bank.objects {
             if let Object::Blend(_, _, layers) = &object {
@@ -786,7 +858,7 @@ impl Engine {
 
     /// Set a state group to a state, by their IDs.
     pub fn set_state(&mut self, group: u32, state: u32) {
-        self.world.states.insert(group, state);
+        self.world.set_state(group, state);
     }
 
     /// Set a game parameter by its ID.
@@ -899,7 +971,11 @@ impl Engine {
             0x07 => {
                 world.muted.remove(&action.target);
             }
-            0x12 => world.states.extend(action.value),
+            0x12 => {
+                if let Some((group, state)) = action.value {
+                    world.set_state(group, state);
+                }
+            }
             0x19 => world.game_objects.entry(object).or_default().switches.extend(action.value),
             kind => log::debug!("action {kind:#x} on {} is not done yet", action.target),
         }
@@ -963,7 +1039,7 @@ fn int_range(action: &Action) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::decoder::tests::flat;
-    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Properties, Ranges, Segment, Switch, Track, Transition};
+    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Ranges, Segment, StateGroup, Switch, Track, Transition};
 
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const VALUE: i16 = 16384;
@@ -1320,6 +1396,32 @@ mod tests {
         e.post_as(&again, 1, 0);
         e.stop(&again, 500);
         assert!(again.is_over());
+    }
+
+    #[test]
+    fn a_state_takes_its_time_to_change_a_bus() {
+        let states = vec![StateGroup { group: 70, states: vec![(71, 60)] }];
+        let mut objects = event(1, 0x403, 2, &[]);
+        objects.push(sound(2, Node { bus: 9, ..node(0, &[(property::LOOP, 0)]) }));
+        objects.push((9, Object::Bus(Node { states, ..Node::default() })));
+        objects.push((60, Object::State(Properties(vec![(property::BUS_VOLUME, (-12.0412f32).to_bits())]))));
+        let mut e = Engine::new(7);
+        let times = StateTimes { default: 0, between: vec![(72, 71, 64)] };
+        let settings = crate::bank::GlobalSettings { state_times: HashMap::from([(70, times)]), ..Default::default() };
+        e.load(Bank { objects, settings: Some(settings), ..Bank::default() });
+        e.post(1, 0);
+        assert!((left(&mut e, 512)[500] - 0.5).abs() < 0.01);
+        // At once, to within the block a volume slides over.
+        e.set_state(70, 71);
+        left(&mut e, 512);
+        assert!((left(&mut e, 512)[500] - 0.125).abs() < 0.01);
+        e.set_state(70, 72);
+        left(&mut e, 512);
+        assert!((left(&mut e, 512)[500] - 0.5).abs() < 0.01);
+        // Over 64 ms, 3072 frames: half the decibels halfway.
+        e.set_state(70, 71);
+        let out = left(&mut e, 4096);
+        assert!((out[2048] - 0.25).abs() < 0.03 && (out[4000] - 0.125).abs() < 0.01, "{} {}", out[2048], out[4000]);
     }
 
     /// Music switch 2 on state group 70: by default segment 3, which leaves its track (300 frames past its exit cue at

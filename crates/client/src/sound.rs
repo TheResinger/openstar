@@ -50,6 +50,15 @@ const OUT_OF_COMBAT: u32 = 1_133_636_385;
 const DIFFICULTY_GROUP: u32 = 1_687_897_867;
 const NO_DIFFICULTY: u32 = 1_820_468_361;
 
+/// The `SoundContext` rows, of type 3, for the player's faction (`0x140613f11`): what a housing zone's music goes by.
+const DOMINION_CONTEXT: u32 = 0x8b;
+const EXILE_CONTEXT: u32 = 0x8c;
+const DOMINION: u32 = 166;
+const EXILE: u32 = 167;
+/// The same for a silenced client and one that is heard (`FUN_140051e90`): the bus above all others goes down 96 dB.
+const SILENT_CONTEXT: u32 = 0xa9;
+const HEARD_CONTEXT: u32 = 0xaa;
+
 /// The state for a fight's difficulty ([`openstar_lua::Units::combat_difficulty`]).
 fn difficulty_state(difficulty: u32) -> u32 {
     match difficulty {
@@ -75,6 +84,8 @@ const MISSILES: u64 = 2 << 32;
 /// what that does to its sounds is not traced. 500 ms is what the client's visual effects fade over when the world
 /// goes (`FUN_1407199a0`).
 const GONE_FADE_MS: u32 = 500;
+/// How much farther than its radius a unit's going sound is let go, so that it does not come and go at the edge.
+const LOOP_LEEWAY: f32 = 1.1;
 /// The `SoundContext` row of the units' health parameter (`FUN_140472f70`), of type 2.
 const HEALTH_CONTEXT: u32 = 0x75;
 
@@ -173,6 +184,7 @@ impl Place {
             dead: units.death_state().is_dead,
             in_combat: units.player().and_then(|unit| units.get(unit)).is_some_and(|unit| unit.in_combat),
             difficulty: units.combat_difficulty(),
+            faction: units.player().and_then(|unit| units.get(unit)).map_or(0, |unit| unit.initial_faction),
             time_of_day: units.time_of_day(),
         })
     }
@@ -187,6 +199,8 @@ pub struct InWorld {
     pub in_combat: bool,
     /// [`openstar_lua::Units::combat_difficulty`].
     pub difficulty: Option<u32>,
+    /// The player's faction of `Faction2.tbl` (`world + 0x1bf0`), 0 while they have no unit.
+    pub faction: u32,
     /// Seconds since midnight, `None` when the server has not said.
     pub time_of_day: Option<f32>,
 }
@@ -220,8 +234,8 @@ pub struct Sound {
     switches: Option<Table>,
     /// The hash of the units' health parameter.
     health: Option<u32>,
-    /// The state group and states a full-screen movie sets while it is up and when it is gone.
-    movie_states: [Option<(u32, u32)>; 2],
+    /// The state group and the state of each `SoundContext` row that names one (type 3).
+    states: HashMap<u32, (u32, u32)>,
     /// Each volume setting with its game parameter's hash.
     volumes: Vec<(&'static str, u32)>,
     /// The events a cinematic and its camera post as they come and go, whether they are there, its music's kit and what
@@ -230,6 +244,9 @@ pub struct Sound {
     cinematic: [bool; 2],
     cinematic_kit: Option<u32>,
     voice: Handle,
+    /// The sounds the units' models have going on, by unit and their start and stop events, each with its handle while it
+    /// is near enough to play.
+    loops: HashMap<(u32, u32, u32), Option<Handle>>,
     kits: Kits,
     /// The kits of the `SoundContext` rows that name one (type 6), which `PreGameLib.SetMusic` picks from.
     contexts: HashMap<u32, Kit>,
@@ -242,6 +259,7 @@ pub struct Sound {
     /// Whether the world was seen since the PreGame screens.
     was_in_world: bool,
     in_combat: Option<bool>,
+    faction: u32,
     /// The greatest difficulty of the fight so far, 0 for none (`world + 0x7a10`, 10 for none).
     difficulty: u32,
     started: Instant,
@@ -265,7 +283,7 @@ impl Sound {
         let mut volumes = Vec::new();
         let mut health = None;
         let [mut first_loading, mut ghost] = [Kit::default(); 2];
-        let mut movie_states = [None; 2];
+        let mut context_states = HashMap::new();
         let mut cinematic_events = [[0; 2]; 2];
         let mut zone_contexts = HashMap::new();
         if let Some(contexts) = Table::load(fs, "SoundContext") {
@@ -279,10 +297,10 @@ impl Sound {
             health = Table::load(fs, "SoundParameter").and_then(|p| p.get(contexts.get(HEALTH_CONTEXT, "eventId")?, "hash"));
             // Rows of type 3: a `SoundStates` ID.
             if let Some(states) = Table::load(fs, "SoundStates") {
-                movie_states = [SOUND_CONTEXT_STARTED, SOUND_CONTEXT_ENDED].map(|context| {
-                    let state = contexts.get(context, "eventId")?;
-                    Some((states.get(state, "soundGroupHash")?, states.get(state, "nameHash")?))
-                });
+                let rows = contexts.rows(["type", "eventId"], [], |row, []| row);
+                let state = |id| Some((states.get(id, "soundGroupHash")?, states.get(id, "nameHash")?));
+                let rows = rows.iter().filter(|(_, row)| row[0] == 3);
+                context_states = rows.filter_map(|(context, row)| Some((*context, state(row[1])?))).collect();
             }
             // Rows of type 1: a `SoundEvent` ID.
             let event = |context| contexts.get(context, "eventId").unwrap_or(0);
@@ -301,12 +319,13 @@ impl Sound {
             events,
             switches: Table::load(fs, "SoundSwitch"),
             health,
-            movie_states,
+            states: context_states,
             volumes,
             cinematic_events,
             cinematic: [false; 2],
             cinematic_kit: None,
             voice: Handle::default(),
+            loops: HashMap::new(),
             kits,
             contexts: zone_contexts,
             first_loading,
@@ -315,6 +334,7 @@ impl Sound {
             kit: Default::default(),
             was_in_world: false,
             in_combat: None,
+            faction: 0,
             difficulty: 0,
             started: Instant::now(),
             muted: false,
@@ -344,7 +364,13 @@ impl Sound {
 
     /// A full-screen movie came up or is gone (`FUN_140051cc0`): what the music does then is its banks' business.
     pub fn set_movie(&self, playing: bool) {
-        if let Some((group, state)) = self.movie_states[usize::from(!playing)] {
+        self.set_context_state(if playing { SOUND_CONTEXT_STARTED } else { SOUND_CONTEXT_ENDED });
+    }
+
+    /// Set the state a `SoundContext` row names (`FUN_140051cc0`).
+    fn set_context_state(&self, context: u32) {
+        if let Some(&(group, state)) = self.states.get(&context) {
+            log::debug!(target: "sound", "sound context {context:#x}: state {state} of group {group}");
             self.system.set_state(group, state);
         }
     }
@@ -360,9 +386,11 @@ impl Sound {
         self.update_silence();
     }
 
-    /// **PROVISIONAL**: how the client silences itself is not traced; here everything plays on unheard.
+    /// `FUN_140051e90`: everything plays on unheard while muted, or in the background without the setting for it.
     fn update_silence(&self) {
-        self.system.set_silent(self.muted || !(self.focused || self.in_background));
+        let silent = self.muted || !(self.focused || self.in_background);
+        self.set_context_state(if silent { SILENT_CONTEXT } else { HEARD_CONTEXT });
+        self.system.set_silent(silent);
     }
 
     /// Play the music and ambience of where the player is. Called every frame.
@@ -391,6 +419,14 @@ impl Sound {
                 if self.in_combat.replace(here.in_combat) != Some(here.in_combat) {
                     log::debug!(target: "sound", "in combat: {}", here.in_combat);
                     self.system.set_state(COMBAT_GROUP, if here.in_combat { IN_COMBAT } else { OUT_OF_COMBAT });
+                }
+                if std::mem::replace(&mut self.faction, here.faction) != here.faction {
+                    match here.faction {
+                        DOMINION => self.set_context_state(DOMINION_CONTEXT),
+                        EXILE => self.set_context_state(EXILE_CONTEXT),
+                        // The last one stays.
+                        _ => {}
+                    }
                 }
                 let difficulty = here.difficulty.map_or(0, |now| now.max(self.difficulty));
                 if difficulty != self.difficulty {
@@ -449,23 +485,66 @@ impl Sound {
                 }
                 UnitSoundCommand::Post { unit, event, culled } => {
                     // `FUN_140340210`: one with a radius is not started from beyond it.
-                    let radius = self.events.as_ref().and_then(|t| {
-                        Some(t.0.get_single(t.0.record_for_id(event)?, t.0.field_index("radius")?))
-                    });
                     let distance = places.get(&unit).map_or(0.0, |p| p.distance);
-                    if culled && radius.is_some_and(|r| r > 0.0 && distance > r) {
+                    if culled && distance > self.radius(event) {
                         continue;
                     }
                     let mut events = Events { system: &self.system, table: self.events.as_ref() };
                     events.post(event, UNITS | unit as u64);
                 }
-                UnitSoundCommand::Gone { unit } => self.system.forget(UNITS | unit as u64, GONE_FADE_MS),
+                UnitSoundCommand::Loop { unit, start, stop } => {
+                    self.loops.insert((unit, start, stop), None);
+                }
+                UnitSoundCommand::EndLoop { unit, start, stop } => {
+                    if let Some(Some(handle)) = self.loops.remove(&(unit, start, stop)) {
+                        self.end_loop(unit, stop, &handle);
+                    }
+                }
+                UnitSoundCommand::Gone { unit } => {
+                    self.loops.retain(|l, _| l.0 != unit);
+                    self.system.forget(UNITS | unit as u64, GONE_FADE_MS);
+                }
                 UnitSoundCommand::MissilePost { missile, event } => {
                     let mut events = Events { system: &self.system, table: self.events.as_ref() };
                     events.post(event, MISSILES | missile as u64);
                 }
                 UnitSoundCommand::MissileGone { missile } => self.system.forget(MISSILES | missile as u64, GONE_FADE_MS),
             }
+        }
+        // **PROVISIONAL**: what the client does with one that is out of its radius when it starts, or goes out of it, is not
+        // traced. Here it plays while it is within.
+        let mut loops = std::mem::take(&mut self.loops);
+        for (&(unit, start, stop), playing) in &mut loops {
+            let distance = places.get(&unit).map_or(0.0, |p| p.distance);
+            match playing {
+                Some(handle) if distance > self.radius(start) * LOOP_LEEWAY => {
+                    self.end_loop(unit, stop, handle);
+                    *playing = None;
+                }
+                None if distance <= self.radius(start) => {
+                    let mut events = Events { system: &self.system, table: self.events.as_ref() };
+                    *playing = Some(events.post(start, UNITS | unit as u64));
+                }
+                _ => {}
+            }
+        }
+        self.loops = loops;
+    }
+
+    /// How far off an event is started from, in metres (`SoundEvent.radius`, 0 for any distance).
+    fn radius(&self, event: u32) -> f32 {
+        let radius = self.events.as_ref().and_then(|t| {
+            Some(t.0.get_single(t.0.record_for_id(event)?, t.0.field_index("radius")?))
+        });
+        radius.filter(|r| *r > 0.0).unwrap_or(f32::INFINITY)
+    }
+
+    /// End a sound of a unit's model, by its stop event or, with none, a fade.
+    fn end_loop(&self, unit: u32, stop: u32, handle: &Handle) {
+        let mut events = Events { system: &self.system, table: self.events.as_ref() };
+        match stop {
+            0 => events.stop(handle, GONE_FADE_MS),
+            stop => drop(events.post(stop, UNITS | unit as u64)),
         }
     }
 

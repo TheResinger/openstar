@@ -19,6 +19,7 @@ use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
 use crate::lights::{ModelLights, PosedLights};
 use crate::rooms::{Numbers, Rooms, SectorFile};
+use openstar_lua::openstar_rules::cinematic::pass;
 use crate::shadow::{ShadowFit, ShadowSettings};
 use super::skies::{CloudBlock, Skies};
 use crate::structure::{self, Building, BuildingRef};
@@ -134,6 +135,8 @@ pub(super) struct WorldView {
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
     player_hidden: bool,
+    /// The passes a cinematic has turned off ([`pass`]).
+    pub(super) passes_off: u32,
     /// The unit it hangs from and the `ModelAttachment` it hangs at ([`Scene::hang_world_player`]).
     player_hangs: Option<(u32, u16)>,
     /// The colour added to the player's figure ([`crate::highlight`]).
@@ -168,7 +171,7 @@ pub(super) struct WorldView {
     /// [`FIRST_POSES`]: a model no frame draws is not animated.
     model_seen: std::cell::RefCell<Vec<bool>>,
     model_posed: Vec<u8>,
-    events: Vec<(u32, u32)>,
+    events: Vec<(u32, ModelCue)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
     /// The spell effect models' own meshes, by model path: their index in `meshes` (`None`: failed).
@@ -540,6 +543,8 @@ struct ListedProp {
     cull: vk::CullModeFlags,
     /// The room it is in ([`Places::rooms`]).
     room: Option<usize>,
+    /// It is a structure's sector, not a prop.
+    sector: bool,
 }
 
 /// A model that carries lights.
@@ -588,7 +593,12 @@ impl ListedProp {
         // The largest of its scales: a structure's own props have one for each axis.
         let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
         let centre = world.transform_point3(of.center);
-        ListedProp { mesh, world, light, casts, cull, centre, radius: of.radius * scale, room: None }
+        ListedProp { mesh, world, light, casts, cull, centre, radius: of.radius * scale, room: None, sector: false }
+    }
+
+    /// The [`pass`] that draws it.
+    fn pass(&self) -> u32 {
+        if self.sector { pass::STRUCTURES } else { pass::PROPS }
     }
 }
 
@@ -640,7 +650,7 @@ fn list_places(w: &WorldView) -> Places {
             };
             if let Some(i) = mesh(&part.model) {
                 let listed = ListedProp::new(i, &w.meshes[i], world, light, casts, vk::CullModeFlags::BACK);
-                places.props.push(ListedProp { room, ..listed });
+                places.props.push(ListedProp { room, sector: part.sector, ..listed });
             }
             if let Some(&lamp) = w.lamp_of.get(&part.model) {
                 places.lamps.push((lamp, world, tint, room));
@@ -730,6 +740,7 @@ impl Scene {
             camera,
             player: None,
             player_hidden: false,
+            passes_off: 0,
             player_hangs: None,
             player_added: Vec3::ZERO,
             units: Vec::new(),
@@ -898,6 +909,13 @@ impl Scene {
     pub fn hide_world_player(&mut self, hidden: bool) {
         if let Some(w) = &mut self.world {
             w.player_hidden = hidden;
+        }
+    }
+
+    /// Leave out what the passes ([`pass`]) of these bits draw.
+    pub fn set_world_passes_off(&mut self, off: u32) {
+        if let Some(w) = &mut self.world {
+            w.passes_off = off;
         }
     }
 
@@ -1186,9 +1204,9 @@ impl Scene {
         self.world.as_ref().map_or(0.0, |w| w.event_time(self.character.as_ref(), player, delay, seed))
     }
 
-    /// The model events the sequences of the world's units and of `player`, the shown character, came to since the
-    /// last call: (unit, `ModelEvent` id).
-    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, u32)> {
+    /// The model events and sounds the sequences of the world's units and of `player`, the shown character, came to since
+    /// the last call, with the units.
+    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, ModelCue)> {
         let mut events = self.world.as_mut().map(|w| std::mem::take(&mut w.events)).unwrap_or_default();
         let own = std::mem::take(&mut self.character_events);
         events.extend(player.into_iter().flat_map(|unit| own.iter().map(move |&event| (unit, event))));
@@ -1352,7 +1370,7 @@ impl Scene {
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
         if let Some(w) = &mut self.world {
             if loaded.sector {
-                w.sectors.insert(loaded.path.clone(), SectorFile { walls: loaded.solid.clone(), sky: loaded.sky });
+                w.sectors.insert(loaded.path.clone(), SectorFile { walls: loaded.solid.clone(), sky: loaded.sky, zone: loaded.zone });
                 w.placements = None;
             }
             self.light_masks.add(&loaded.masks);
@@ -1627,6 +1645,13 @@ impl Scene {
         w.places.rooms.sky(w.places.rooms.at(w.camera.eye)?)
     }
 
+    /// The zone of the building's room `at` is in, by `WorldZone.tbl` id; `None` in the open air and where the room has
+    /// none.
+    pub fn world_room_zone(&self, at: Vec3) -> Option<u32> {
+        let rooms = &self.world.as_ref()?.places.rooms;
+        rooms.zone(rooms.at(at)?)
+    }
+
     /// The skies that light the rooms near the camera, the nearest first.
     pub fn world_room_skies(&self) -> Vec<u32> {
         self.world.as_ref().map_or_else(Vec::new, |w| w.places.rooms.skies(w.camera.eye, w.view_distance))
@@ -1752,7 +1777,8 @@ impl WorldView {
         let (far_plane, far) = (self.far(), self.models_end());
         let fog = super::fog::FogBlock::new(&self.fog, camera.eye, self.focus, self.view_distance, self.far_distance);
         let fog = fog.with_sky(&self.gradient);
-        let fog = if self.no_fog || self.eye_under_water { fog.clear() } else { fog };
+        let off = |passes: u32| self.passes_off & passes != 0;
+        let fog = if self.no_fog || self.eye_under_water || off(pass::FOG) { fog.clear() } else { fog };
         self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far_plane));
@@ -1784,7 +1810,7 @@ impl WorldView {
         let mut seen = self.model_seen.borrow_mut();
         seen.resize(self.meshes.len(), false);
         let ground_start = items.len();
-        for (id, mesh) in &self.terrain {
+        for (id, mesh) in self.terrain.iter().filter(|_| !off(pass::LAND)) {
             if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
                 if !frustum.intersects_sphere(center, radius) {
                     continue;
@@ -1792,7 +1818,7 @@ impl WorldView {
             }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
         }
-        for (&id, land) in &self.far_land {
+        for (&id, land) in self.far_land.iter().filter(|_| !off(pass::FAR_LAND)) {
             if land.shows(id, self.focus, self.view_distance, &frustum) {
                 items.push((&land.mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
             }
@@ -1820,7 +1846,7 @@ impl WorldView {
         let mut stated: Vec<(usize, Cow<[Option<crate::particles::EffectSubmesh>]>)> = Vec::new();
         // How much of the sun the props drawn have and their tint, by item.
         let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
-        for p in &places.props {
+        for p in places.props.iter().filter(|p| !off(p.pass())) {
             if (p.centre - camera.eye).length() - p.radius > far || !frustum.intersects_sphere(p.centre, p.radius) {
                 continue;
             }
@@ -1970,7 +1996,8 @@ impl WorldView {
                 found.push(((centre - eye).length() - radius, light));
             }
         };
-        for &(lamp, world, tint, room) in &places.lamps {
+        // What is not drawn lights nothing.
+        for &(lamp, world, tint, room) in places.lamps.iter().filter(|_| self.passes_off & pass::PROPS == 0) {
             let lamp = &self.lamps[lamp];
             let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
             if in_view(world.w_axis.truncate(), lamp.reach * scale) {
@@ -2064,13 +2091,14 @@ impl WorldView {
             let sheathed = c.sheathed();
             casters.extend(c.attachments.iter().filter(|a| a.shown(sheathed)).map(|a| (&a.mesh, at, piece_cull(a), None)));
         }
-        for (id, mesh) in &self.terrain {
+        for (id, mesh) in self.terrain.iter().filter(|_| self.passes_off & pass::LAND == 0) {
             if self.terrain_bounds.get(id).is_none_or(|&(centre, radius)| fit.casts(centre, radius)) {
                 casters.push((mesh, Mat4::IDENTITY, none, None));
             }
         }
         // As in `frame`, the props are listed from the first update on.
-        for p in self.places.props.iter().filter(|p| p.casts && self.placements.is_some()) {
+        let drawn = |p: &&ListedProp| p.casts && self.placements.is_some() && self.passes_off & p.pass() == 0;
+        for p in self.places.props.iter().filter(drawn) {
             let mesh = &self.meshes[p.mesh].mesh;
             if !mesh.shadow_draws.is_empty() && fit.casts(p.centre, p.radius) {
                 seen[p.mesh] = true;
@@ -2383,7 +2411,7 @@ struct PoseJob<'a> {
 /// A piece of [`WorldView::update`]'s posing.
 enum PoseWork<'a> {
     /// The units of one animator, and the (unit, model event)s they came to.
-    Units(PoseGroup<'a>, Vec<(u32, u32)>),
+    Units(PoseGroup<'a>, Vec<(u32, ModelCue)>),
     /// A model as its placements share it, and the one its billboard bones face from.
     Model(&'a mut PropMesh, Mat4),
 }
@@ -2401,7 +2429,7 @@ impl PoseGroup<'_> {
     /// Each unit's own pose: its play state swapped into the animator for the play, advance and pose. A one-shot
     /// plays first (its transition row, if any, before it), or again over the loop for a replay. `events` gets
     /// the (unit, model event)s its sequences came to.
-    fn run(&mut self, ctx: &PoseContext, events: &mut Vec<(u32, u32)>) {
+    fn run(&mut self, ctx: &PoseContext, events: &mut Vec<(u32, ModelCue)>) {
         let (elapsed_ms, slot) = (ctx.elapsed_ms, ctx.slot);
         let anim = &mut *self.anim;
         for PoseJob { unit, pose, posed } in &mut self.jobs {
