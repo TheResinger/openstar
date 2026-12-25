@@ -25,6 +25,8 @@ pub struct Drive {
 
 struct Walk {
     to: Vec3,
+    /// The corners after `to`, the last first.
+    then: Vec<Vec3>,
     within: f32,
     nearest: f32,
     nearest_at: Instant,
@@ -61,7 +63,9 @@ impl Drive {
             (walk.nearest, walk.nearest_at) = (far, Instant::now());
         }
         let there = far <= walk.within;
-        if there || walk.nearest_at.elapsed() > STUCK {
+        if let Some(next) = walk.then.pop_if(|_| there) {
+            (walk.to, walk.nearest, walk.nearest_at) = (next, f32::MAX, Instant::now());
+        } else if there || walk.nearest_at.elapsed() > STUCK {
             let how = if there { "there" } else { "stuck" };
             log::info!(target: "drive", "walk: {how} at {:?}, {far:.1} m off", session.position());
             session.drive(None, false);
@@ -82,7 +86,13 @@ impl Drive {
             ("walk", [x, z, rest @ ..]) => {
                 let to = Vec3::new(*x, here.y, *z);
                 let within = rest.first().copied().unwrap_or(1.0);
-                self.walk = Some(Walk { to, within, nearest: f32::MAX, nearest_at: Instant::now() });
+                self.walk = Some(Walk { to, then: Vec::new(), within, nearest: f32::MAX, nearest_at: Instant::now() });
+            }
+            // `way <within m> <x> <z> <x> <z> ...`: the same from corner to corner without a stop, as for a ride.
+            ("way", [within, corners @ ..]) if corners.len() >= 2 => {
+                let mut then: Vec<Vec3> = corners.chunks_exact(2).rev().map(|c| Vec3::new(c[0], here.y, c[1])).collect();
+                let to = then.pop().expect("two numbers or more");
+                self.walk = Some(Walk { to, then, within: *within, nearest: f32::MAX, nearest_at: Instant::now() });
             }
             // `face <x> <z> [<pitch>]`: turn the figure and the camera toward a place.
             ("face", [x, z, rest @ ..]) => {

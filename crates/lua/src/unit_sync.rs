@@ -339,6 +339,7 @@ impl Units {
         let known = |f: u32| self.factions.as_ref().is_some_and(|t| t.has(f));
         u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
         u.owner = owner(&m.kind_body_08);
+        u.unit_vehicle = crate::vehicle::unit_vehicle(&m.kind_body_08);
         // `unit_flags_80 & 4` with `variant_e8`'s prerequisite: a vendor (`crate::activation`).
         let prerequisite = match &m.variant_e8 {
             RegisterUnitVariantE8::Tag1(t) => t.vendor_prerequisite,
@@ -376,6 +377,7 @@ impl Units {
             // 0x140457ec1.
             self.update(m.unit_id, |u| u.cluster_group = t.value_1);
         }
+        self.seat_registered(m);
         if !known {
             self.unit_created(m.unit_id);
         }

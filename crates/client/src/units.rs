@@ -153,6 +153,7 @@ const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
 const ITEM_SET_BONUS: &str = "ClientData://DB/ItemSetBonus.tbl";
 const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
+const SEAT_POSTURES: &str = "ClientData://DB/ModelSequenceBySeatPosture.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
 const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
@@ -590,6 +591,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_class_names(class_names)
             .with_race_names(race_names)
             .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
+            .with_vehicles(fs.map(vehicles).unwrap_or_default())
             .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
     });
     let units = stage(units, move |u| {
@@ -1296,6 +1298,17 @@ fn action_slot_prerequisites(fs: &FileSystem) -> Vec<(u32, u32)> {
         return Vec::new();
     }
     (0..t.row_count).map(|r| (t.u32(r, slot), t.u32(r, prereq))).collect()
+}
+
+/// `UnitVehicle.tbl` and `ModelSequenceBySeatPosture.tbl`.
+fn vehicles(fs: &FileSystem) -> openstar_lua::openstar_rules::Vehicles {
+    let (Some(rows), Some(postures)) = (table(fs, UNIT_VEHICLE), table(fs, SEAT_POSTURES)) else {
+        return Default::default();
+    };
+    openstar_lua::openstar_rules::Vehicles::read(&rows, &postures).unwrap_or_else(|e| {
+        log::warn!("vehicles: {e}");
+        Default::default()
+    })
 }
 
 /// `CollectiblesLib.GetMountList`'s data (`collectibles.rs`): the base ids of the `Spell4.tbl` rows tagged 5 in

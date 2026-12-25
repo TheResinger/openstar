@@ -122,6 +122,8 @@ const ARMOR_LEGS: u16 = 2;
 const ARMOR_HEAD: u16 = 3;
 /// `ItemSlot.tbl` 20 `WeaponPrimary`.
 pub const WEAPON_PRIMARY: u16 = 20;
+/// The `ItemSlot`s of a mount's parts, `Mount` to `MountRight`: a hoverboard and what is put on it.
+const MOUNT_SLOTS: std::ops::RangeInclusive<u16> = 65..=69;
 
 /// Body customization slots (`ItemSlot.tbl` EnumName `Body*`).
 mod slot {
@@ -211,6 +213,8 @@ pub struct Costume {
     /// The armour atlas the gear pieces sample (substitution slot 5), `None`
     /// without gear.
     pub armor: Option<SkinAtlas>,
+    /// The atlas of the hoverboard under it, which the board's models sample (substitution slot 11), `None` without one.
+    pub board: Option<SkinAtlas>,
     pub pieces: Vec<Piece>,
     /// The body type: a `ModelPose.tbl` id the body holds over all it plays, and its weight (`ItemDisplay.modelPoseId`
     /// and `modelPoseBlend` of the display in slot 70, on the model's pose channel 0, `FUN_1401e4220`).
@@ -241,7 +245,7 @@ fn assemble_visuals(
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
         log::warn!("ItemDisplay.tbl unavailable; showing bare body");
-        return Some(Costume { body, skin: None, armor: None, pieces: Vec::new(), body_pose: None });
+        return Some(Costume { body, skin: None, armor: None, board: None, pieces: Vec::new(), body_pose: None });
     };
 
     // The race's underwear shows where no chest or legs gear covers the body.
@@ -257,6 +261,7 @@ fn assemble_visuals(
     }));
     let skin = build_skin_atlas(fs, race, sex, &body, itd, &visuals);
     let armor = build_armor_atlas(fs, sex, itd, &visuals);
+    let board = build_board_atlas(fs, itd, &visuals);
     // Gear models carry no wearer in their name; the body's `_{Race}_{M|F}` is added.
     let wearer = race_sex_token(&body_path);
 
@@ -312,13 +317,14 @@ fn assemble_visuals(
         apply_geoset_gating(&mut p.model, &active, &format!("slot {}", p.slot));
         drop_placeholder_submeshes(&mut p.model, &format!("slot {}", p.slot));
     }
-    // The weapon's object models gate their own geosets, so they join after.
-    if let Some(v) = visuals.iter().find(|v| v.slot == WEAPON_PRIMARY) {
+    // The weapon's object models gate their own geosets, so they join after; so do those of the hoverboard a rider has under
+    // its feet, which the server dresses it in (0x0905) and not the mount.
+    for v in visuals.iter().filter(|v| v.slot == WEAPON_PRIMARY || MOUNT_SLOTS.contains(&v.slot)) {
         pieces.extend(object_pieces(fs, itd, v.slot, v.display));
     }
 
     let body_pose = visuals.iter().find(|v| v.slot == slot::BODY_TYPE).and_then(|v| body_pose(itd, v.display));
-    Some(Costume { body, skin, armor, pieces, body_pose })
+    Some(Costume { body, skin, armor, board, pieces, body_pose })
 }
 
 /// The pose of a body type's display, `None` for one with no weight (`FUN_1401e4220`).
@@ -759,16 +765,36 @@ fn layer_dye(dyes: &SkinDyes, visual: &Visual, row: &ItemDisplayRow) -> u32 {
 /// not traced. The `_{M|F}` token added to stems that lack it is read from the
 /// file names on disk.
 fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) -> Option<SkinAtlas> {
+    let sex_letter = if sex == 1 { "F" } else { "M" };
+    build_gear_atlas(fs, itd, visuals.iter().copied(), ARMOR_MAP, Some(sex_letter), |row| {
+        [row.armor_color_map.as_deref(), row.armor_normal_map.as_deref(), row.armor_mask_map.as_deref(), row.armor_dye_map.as_deref()]
+    })
+}
+
+/// The hoverboard's atlas, from the `skinColorMap` / `skinNormalMap` crops of the visuals in the mount's slots: its base in
+/// slot 65 and the parts put on it. `None` without a board.
+fn build_board_atlas(fs: &FileSystem, itd: &Tbl, visuals: &[Visual]) -> Option<SkinAtlas> {
+    let parts = visuals.iter().copied().filter(|v| MOUNT_SLOTS.contains(&v.slot));
+    build_gear_atlas(fs, itd, parts, BOARD_MAP, None, |row| {
+        [row.skin_color_map.as_deref(), row.skin_normal_map.as_deref(), row.skin_mask_map.as_deref(), row.skin_dye_map.as_deref()]
+    })
+}
+
+/// An atlas of the regions of component map `map`, from the crops of `visuals` in priority order. `maps`: a display's
+/// colour, normal, mask and dye map stems for it.
+fn build_gear_atlas(
+    fs: &FileSystem, itd: &Tbl, visuals: impl Iterator<Item = Visual>, map: u32, sex_letter: Option<&str>,
+    maps: impl Fn(&ItemDisplayRow) -> [Option<&str>; 4],
+) -> Option<SkinAtlas> {
     let mut ordered: Vec<(Visual, ItemDisplayRow)> = visuals
-        .iter()
-        .filter_map(|&v| ItemDisplayRow::lookup(itd, v.display).map(|row| (v, row)))
-        .filter(|(_, row)| row.armor_color_map.is_some())
+        .filter_map(|v| ItemDisplayRow::lookup(itd, v.display).map(|row| (v, row)))
+        .filter(|(_, row)| maps(row)[0].is_some())
         .collect();
     if ordered.is_empty() {
         return None;
     }
     ordered.sort_by_key(|(v, row)| (row.priority, v.slot));
-    let rects = region_rects(fs, ARMOR_MAP, None)?;
+    let rects = region_rects(fs, map, None)?;
     let width = rects.values().map(|(_, r)| r.lim_x).max().unwrap_or(0);
     let height = rects.values().map(|(_, r)| r.lim_y).max().unwrap_or(0);
     if width == 0 || height == 0 {
@@ -776,10 +802,10 @@ fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) ->
     }
     let fill = |px: [u8; 4]| px.iter().copied().cycle().take((width * height * 4) as usize).collect::<Vec<u8>>();
     let (mut color, mut normal) = (fill([128, 128, 128, 255]), fill(FLAT_NORMAL));
-    let sex_letter = if sex == 1 { "F" } else { "M" };
     let dyes = SkinDyes::load(fs);
     for (visual, row) in &ordered {
-        let dye = match (&dyes, row.armor_dye_map.is_some()) {
+        let [color_map, normal_map, mask_map, dye_map] = maps(row);
+        let dye = match (&dyes, dye_map.is_some()) {
             (Some(dyes), true) => layer_dye(dyes, visual, row),
             _ => 0,
         };
@@ -788,19 +814,19 @@ fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) ->
                 continue;
             }
             let ctx = CropCtx {
-                fs, aw: width, ah: height, rect: &rect, region, slot_id: visual.slot, sex_letter: Some(sex_letter),
+                fs, aw: width, ah: height, rect: &rect, region, slot_id: visual.slot, sex_letter,
             };
-            let mode = match row.armor_mask_map.as_deref() {
+            let mode = match mask_map {
                 None => Coverage::Replace,
                 Some(stem) => match ctx.load(stem, "mask") {
                     Some(mask) => Coverage::Masked(mask),
                     None => continue,
                 },
             };
-            let Some(mut crop) = row.armor_color_map.as_deref().and_then(|stem| ctx.load(stem, "color")) else {
+            let Some(mut crop) = color_map.and_then(|stem| ctx.load(stem, "color")) else {
                 continue;
             };
-            if let (Some(dyes), Some(stem)) = (&dyes, row.armor_dye_map.as_deref()) {
+            if let (Some(dyes), Some(stem)) = (&dyes, dye_map) {
                 if dye != 0 {
                     if let Some(d) = ctx.load(stem, "dye").filter(|d| d.same_rect(&crop)) {
                         dyes.apply_armor(&mut crop.rgba, &d.rgba, crop.w, crop.h, d.l8, dye);
@@ -808,12 +834,13 @@ fn build_armor_atlas(fs: &FileSystem, sex: u8, itd: &Tbl, visuals: &[Visual]) ->
                 }
             }
             composite(&mut color, width, &crop, &mode);
-            if let Some(n) = row.armor_normal_map.as_deref().and_then(|stem| ctx.load(stem, "normal")) {
+            if let Some(n) = normal_map.and_then(|stem| ctx.load(stem, "normal")) {
                 composite(&mut normal, width, &n, &mode);
             }
         }
     }
-    log::info!("armour atlas: {width}x{height}, {} layers", ordered.len());
+    let kind = if map == BOARD_MAP { "hoverboard" } else { "armour" };
+    log::info!("{kind} atlas: {width}x{height}, {} layers", ordered.len());
     Some(SkinAtlas { width, height, color, normal })
 }
 
@@ -1014,12 +1041,14 @@ fn component_layout_id(fs: &FileSystem, race_id: u8, sex: u8) -> Option<u32> {
 const SKIN_MAP: u32 = 0;
 /// `ComponentRegion.componentMap` of the armour regions.
 const ARMOR_MAP: u32 = 1;
+/// `ComponentRegion.componentMap` of a hoverboard's regions.
+const BOARD_MAP: u32 = 3;
 
 /// The regions of one component map in a component layout: `ComponentRegion`
 /// EnumName → `(regionId, Rect)` from `ComponentRegionRect`. The id is kept so a
 /// visual's `componentRegionFlags` can gate which regions it owns. Only regions
-/// whose `componentMap` is `map` are included (skin 0, armour 1; guild and
-/// hoverboard regions share the tables but are textured elsewhere). With no
+/// whose `componentMap` is `map` are included (skin 0, armour 1, hoverboard 3; the
+/// guild's share the tables but are textured elsewhere). With no
 /// `layout`, the first layout that holds regions of `map` is used.
 fn region_rects(fs: &FileSystem, map: u32, layout: Option<u32>) -> Option<HashMap<String, (u32, Rect)>> {
     let region = read_tbl(fs, "ClientData://DB/ComponentRegion.tbl")?;

@@ -123,6 +123,8 @@ pub(super) struct WorldView {
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
     player_hidden: bool,
+    /// The unit it hangs from and the `ModelAttachment` it hangs at ([`Scene::hang_world_player`]).
+    player_hangs: Option<(u32, u16)>,
     /// The colour added to the player's figure ([`crate::highlight`]).
     player_added: Vec3,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
@@ -607,6 +609,7 @@ impl Scene {
             camera,
             player: None,
             player_hidden: false,
+            player_hangs: None,
             player_added: Vec3::ZERO,
             units: Vec::new(),
             characters: HashMap::new(),
@@ -722,6 +725,19 @@ impl Scene {
         }
     }
 
+    /// Hang the shown character from an attachment point (`ModelAttachment`) of a unit, or from nothing. Where that unit is
+    /// not drawn or lacks the point, it stands as [`Scene::set_world_player`] says.
+    pub fn hang_world_player(&mut self, from: Option<(u32, u16)>) {
+        if let Some(w) = &mut self.world {
+            w.player_hangs = from;
+        }
+    }
+
+    /// Whether `unit`'s model has attachment point `id`.
+    pub fn unit_has_point(&self, unit: u32, id: u16) -> bool {
+        self.unit_attachment(unit, None, id, (0, 0)).is_some()
+    }
+
     /// What decides whether the shown character's weapon is drawn, as it is this frame.
     pub fn set_world_player_weapon(&mut self, weapon: &WeaponUse) {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
@@ -834,8 +850,8 @@ impl Scene {
                 }
             }
             if let Some(pose) = w.poses.get_mut(&u.unit) {
-                // One that hangs on another is placed once that is posed.
-                if u.attached.is_none() {
+                // One that hangs on another is placed once that is posed; an actor stays where it was until then.
+                if u.attached.is_none() || !u.acts {
                     pose.world = u.world;
                 }
                 pose.acts = u.acts;
@@ -1969,13 +1985,18 @@ impl WorldView {
     /// Place the units that hang on another at its attachment point as it was just posed (`FUN_140459330`): the point's own
     /// turn is theirs. One whose unit is not there or lacks the point stays where it was.
     fn place_attached(&mut self) {
+        let point = |w: &Self, parent: u32, id: u16| {
+            let pose = w.poses.get(&parent)?;
+            let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+            let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+            Some(pose.world * anim.point(&pose.skin, id, (0, 0), [true; 2])?)
+        };
+        if let Some(at) = self.player_hangs.and_then(|(parent, id)| point(self, parent, id)) {
+            self.player = Some(at);
+        }
         for i in 0..self.units.len() {
             let Some((parent, id)) = self.units[i].attached else { continue };
-            let place = self.poses.get(&parent).and_then(|pose| {
-                let figure = self.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
-                let anim = figure.or_else(|| self.creatures.get(&pose.key))?;
-                Some(pose.world * anim.point(&pose.skin, id, (0, 0), [true; 2])?)
-            });
+            let place = point(self, parent, id);
             let unit = self.units[i].unit;
             if let (Some(place), Some(pose)) = (place, self.poses.get_mut(&unit)) {
                 pose.world = place;

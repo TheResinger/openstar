@@ -595,7 +595,7 @@ const MAX_SLIDES: usize = 64;
 /// does not start the next slide touching it. **PROVISIONAL**.
 const SKIN: f32 = 0.005;
 /// Gravity (m/s²): the controller's default, `DAT_140c44ad0` (`spec/rules/forced-movement.md`), which the jump
-/// also uses (`play::jump_launch`). The fastest fall is **PROVISIONAL**: not traced.
+/// also uses (`play::jump_launch`), at gravity multipliers of 1. The fastest fall is **PROVISIONAL**: not traced.
 pub const GRAVITY: f32 = 32.0;
 const TERMINAL_SPEED: f32 = 60.0;
 /// The steepest ground the shape stands on (cosine of 50°): the controller's static friction is `tan 50°`
@@ -637,6 +637,8 @@ pub struct Mover {
     pub radius: Vec3,
     /// How high a ledge the shape steps onto.
     pub step: f32,
+    /// The gravity it falls under ([`GRAVITY`] times what the properties of the unit say).
+    pub gravity: f32,
 }
 
 /// A walker's state between moves.
@@ -663,7 +665,7 @@ impl Mover {
     /// `FUN_1407ba0d0`.
     pub fn new(half_width: f32, height: f32) -> Mover {
         let ry = height * 0.5;
-        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0 }
+        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0, gravity: GRAVITY }
     }
 
     /// Move `body` by `wanted` (horizontal, this frame) and let it fall for
@@ -680,7 +682,7 @@ impl Mover {
         } else {
             across
         };
-        let fall = (body.fall_speed - GRAVITY * dt).max(-TERMINAL_SPEED);
+        let fall = (body.fall_speed - self.gravity * dt).max(-TERMINAL_SPEED);
         let drop = (-fall * dt).max(self.step);
         // One gather for the whole move, as the client caches its triangles.
         let reach = self.radius + Vec3::new(wanted.length(), self.step + drop, wanted.length()) + Vec3::splat(0.5);
@@ -791,7 +793,7 @@ impl Mover {
     pub fn slide(&self, body: &mut Body, velocity: &mut Vec3, target: Vec3, dt: f32, world: &impl TriangleSource) {
         let n = body.slope.normalize_or_zero();
         let along = |v: Vec3| v - n * v.dot(n);
-        let pull = Vec3::NEG_Y * GRAVITY - *velocity * SLIDE_DRAG;
+        let pull = Vec3::NEG_Y * self.gravity - *velocity * SLIDE_DRAG;
         // The move is laid along the face at its full speed, as it is on ground that holds (`FUN_1407b8e80`): taken
         // level, a run up the face would ask to be slowed by its whole climb.
         let level = Vec3::new(target.x, 0.0, target.z);

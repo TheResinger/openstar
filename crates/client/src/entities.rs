@@ -561,8 +561,22 @@ struct Entity {
     /// What a cinematic makes of its actor, and the path it goes along.
     actor: Option<Actor>,
     path: Option<Path>,
+    /// Where the player steers it to, whatever its track says.
+    steered: Option<Steered>,
+    /// The unit it rides, whose place is its own.
+    rides: Option<u32>,
     /// What it is drawn with ([`DisplayTables::dressed`]), empty until asked for and after [`Entity::undress`].
     dressed: OnceCell<Dressed>,
+}
+
+/// A vehicle the player steers, this frame ([`Entities::steer`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Steered {
+    pub position: Vec3,
+    pub yaw: f32,
+    /// `SetState` and `SetMove` as the server is told them.
+    pub state: u32,
+    pub moving_to: Vec3,
 }
 
 /// A path an actor goes along (`FUN_1405cf290`).
@@ -795,6 +809,35 @@ impl Entities {
         }
     }
 
+    /// Take `unit` where the player steers it, or leave it where it is, for the server to move again.
+    pub fn steer(&mut self, unit: u32, to: Option<Steered>) {
+        let now = self.now_ms();
+        let Some(e) = self.units.get_mut(&unit) else { return };
+        if let (None, Some(last)) = (to, e.steered) {
+            e.track.set(now, last.position, false);
+        }
+        e.steered = to;
+    }
+
+    /// Say which unit each unit rides, for the next [`Entities::tick`].
+    pub fn set_riders(&mut self, rides: impl Fn(u32) -> Option<u32>) {
+        for (&unit, e) in self.units.iter_mut() {
+            e.rides = rides(unit);
+        }
+    }
+
+    /// The motion of `unit`, the one-shot this frame's change of it raised, and whether it came to a stand.
+    pub fn legs(&self, unit: u32) -> Option<(Motion, Option<(u16, bool)>, bool)> {
+        self.units.get(&unit).map(|e| (e.motion, e.one_shot, e.stopped))
+    }
+
+    /// `walkLand` and `runLand` of `unit`'s display (`FUN_1405b4780`), a player's without one.
+    pub fn land_speeds(&self, unit: u32) -> (f32, f32) {
+        let display = self.units.get(&unit).map_or(0, |e| e.display_id);
+        let speeds = self.tables.as_ref().and_then(|t| t.land_speeds.get(&display)).copied();
+        speeds.unwrap_or(locomotion::PLAYER_LAND_SPEEDS)
+    }
+
     /// Say where the player stands, for the units told to face it (`SetRotationUnit`).
     pub fn set_player_position(&mut self, at: Vec3) {
         self.player_at = Some(at);
@@ -834,6 +877,16 @@ impl Entities {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
                         p.x, p.y, p.z, (p - b).length());
                 }
+            }
+        }
+        // A rider's own place is in its vehicle's space (`SetPlatform`): it is where that is, and hangs from it.
+        let seats: Vec<(u32, Vec3, f32)> = self.units.iter().filter_map(|(&unit, e)| {
+            let vehicle = self.units.get(&e.rides?)?;
+            Some((unit, vehicle.position?, vehicle.yaw))
+        }).collect();
+        for (unit, at, yaw) in seats {
+            if let Some(e) = self.units.get_mut(&unit) {
+                (e.position, e.yaw, e.yaw_target) = (Some(at), yaw, yaw);
             }
         }
     }
@@ -1160,6 +1213,13 @@ impl Entities {
         let e = if Some(unit) == self.player { &mut self.player_look } else { self.units.get_mut(&unit)? };
         e.undress();
         Some(e)
+    }
+
+    /// What the player looks like now, in what the server last dressed it in; `None` before it is registered or the tables
+    /// are read, and in another creature's shape.
+    pub fn player_appearance(&self) -> Option<&Appearance> {
+        let known = self.player_look.race != 0 && !self.player_look.visuals.is_empty();
+        self.tables.as_ref().filter(|_| known)?.dressed(&self.player_look).appearance.as_ref()
     }
 
     /// The model a costume window with `costume` shows ([`crate::preview`]): its unit's or creature's, with the
@@ -1654,6 +1714,12 @@ impl Entity {
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
         self.take_due(now);
+        if let Some(to) = self.steered {
+            (self.position, self.yaw, self.yaw_target) = (Some(to.position), to.yaw, to.yaw);
+            (self.state, self.moving_to) = (Some(to.state), to.moving_to);
+            (self.move_default, self.yaw_default, self.face_unit) = (false, false, None);
+            return;
+        }
         if let Some(path) = &self.path {
             let progress = now.wrapping_sub(path.began) as f32 * 0.001 * path.rate;
             let sample = path.spline.at(progress, path.mode);

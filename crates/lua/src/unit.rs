@@ -135,6 +135,8 @@ pub struct UnitState {
     pub riding: (u32, u32, u32),
     /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
     pub seats: Vec<(u32, u32, u32)>,
+    /// A vehicle's `UnitVehicle.tbl` row (`unit + 0xb8`), 0 for any other unit.
+    pub unit_vehicle: u32,
     /// A vendor (`unit_flags_80 & 4` of 0x0262): the `Prerequisite.tbl` row it asks for, 0 for none.
     pub vendor: Option<u32>,
     /// Which of a checklist's units it is (`unit + 0x35f8`, 0x0262 and 0x093B), -1 for none.
@@ -629,6 +631,9 @@ pub struct Units {
     /// The world's built-in shortcuts (`GCBar`, `DAT_140c89d80`), which outlive the player's records (`gc_bar`).
     pub(crate) gc_bar: RefCell<crate::gc_bar::GcBar>,
     pub(crate) mounts: crate::collectibles::MountData,
+    /// `UnitVehicle.tbl` and the riders' postures, and the wish to get off one ([`crate::vehicle`]).
+    pub(crate) vehicles: openstar_rules::Vehicles,
+    pub(crate) disembark: RefCell<crate::vehicle::Disembark>,
     /// `player.moveSpeed` as the console variables last had it ([`Units::sync_console_variables`]).
     pub(crate) move_speed_setting: Cell<u32>,
     pub(crate) action_slot_prerequisites: Vec<u32>,
@@ -1030,6 +1035,8 @@ pub enum ClientRequest {
     ConvertResource(openstar_wire::ConvertResource),
     /// 0x01B0, boarding a vehicle (`FUN_14039e260`).
     BoardVehicle(openstar_wire::VehicleBoardRequest),
+    /// 0x01AF, getting off one (`FUN_14039e400`, [`crate::vehicle`]).
+    Disembark(openstar_wire::DismountRequest),
     /// 0x00BE, 0x00BB, 0x0166, 0x0167 and 0x014C, the vendor window's requests ([`crate::vendor`]).
     VendorBuy(openstar_wire::VendorBuy),
     VendorBuyback(openstar_wire::VendorBuyback),
@@ -1234,6 +1241,8 @@ impl Units {
             innate_index: Cell::new(crate::innate::UNSELECTED),
             gc_bar: RefCell::default(),
             mounts: Default::default(),
+            vehicles: Default::default(),
+            disembark: RefCell::default(),
             move_speed_setting: Cell::new(2),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
