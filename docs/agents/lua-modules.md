@@ -65,6 +65,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `account_inventory`: The account's pending and bound items, `AccountItemLib.GetPendingAccountItemGroups` and `GetAccountItems`.
 - `account_item`: The premium system, tier and account currencies in `AccountItemLib`.
 - `achievement`: The achievements from 0x00AE / 0x00AF, their points, the category tree and parents, the recent completions, `Game.Achievement`, the tradeskill achievement trees from `TradeskillAchievementLayout.tbl` and `GetCategoryForMatchingGame`.
+- `cast_check`: What an action bar button shows of its spell: the failures of the caster's states, crowd control, vitals and target, the prompt of a proc, the charges (0x0914), and the flashes.
 - `action_bar`: The action bar keys and the ActionBarButtons' mouse clicks: a slot's or built-in's shortcut pressed and released, the cast check before it with the ability queue, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.

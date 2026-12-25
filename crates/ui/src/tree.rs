@@ -192,6 +192,52 @@ pub struct ShortcutCooldown {
     pub text: String,
 }
 
+/// What an ActionBarButton shows of its shortcut's state (`FUN_1406c7e60`, `FUN_1406c7400`;
+/// `spec/rules/action-bar-button.md` §6 to §8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortcutState {
+    /// It cannot be used now: its key is written in red.
+    pub refused: bool,
+    /// The icon and what lies over it are multiplied by 0.4 (display `+0xd0` with its switch `+0xf4`).
+    pub darkened: bool,
+    /// How much of their colour they keep (display `+0xe0`).
+    pub saturation: f32,
+    /// Its spell is being cast (display `+0x90`, `+0x94`).
+    pub casting: bool,
+    /// Its key is held down.
+    pub pressed: bool,
+    /// The prompt over the icon (display `+0xe8`): a sprite, its tint and its speed.
+    pub prompt: Option<(String, Color, f32)>,
+    /// The charges left, as they are written (display `+0x60`); empty for a shortcut without any.
+    pub count: String,
+    /// The part of the next charge's recharge that is left (display `+0x8c`).
+    pub recharge: f32,
+    /// When the global cooldown was over, on the tree's clock (`+0x7d0`).
+    pub ready_at: Option<f64>,
+    /// When the spell's own cooldowns were (`+0x860`).
+    pub off_cooldown_at: Option<f64>,
+    /// When a cast of it was cut short (`+0x800`).
+    pub interrupted_at: Option<f64>,
+}
+
+impl Default for ShortcutState {
+    fn default() -> ShortcutState {
+        ShortcutState {
+            refused: false,
+            darkened: false,
+            saturation: 1.0,
+            casting: false,
+            pressed: false,
+            prompt: None,
+            count: String::new(),
+            recharge: 0.0,
+            ready_at: None,
+            off_cooldown_at: None,
+            interrupted_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Window {
     /// Lua class (`Window`, `Button`, `EditBox`, `MLWindow`, `GridWindow`, ...).
@@ -292,8 +338,8 @@ pub struct Window {
     /// The key an ActionBarButton's shortcut is bound to, as its paint writes it under the icon (`+0x5e8`,
     /// `FUN_1406c5f80`). Empty without a shortcut, an input action or a key.
     pub shortcut_hotkey: String,
-    /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
-    pub shortcut_unusable: bool,
+    /// The state of an ActionBarButton's shortcut.
+    pub shortcut_state: ShortcutState,
     /// The cooldown of an ActionBarButton's shortcut, drawn over its icon (`FUN_1406c5a40`).
     pub shortcut_cooldown: ShortcutCooldown,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
@@ -433,7 +479,7 @@ impl Window {
             content_id: 0,
             shortcut_icon: String::new(),
             shortcut_hotkey: String::new(),
-            shortcut_unusable: false,
+            shortcut_state: ShortcutState::default(),
             shortcut_cooldown: ShortcutCooldown::default(),
             ability_id: 0,
             edit: None,

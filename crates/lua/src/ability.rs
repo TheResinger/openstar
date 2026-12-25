@@ -129,6 +129,11 @@ impl Abilities {
 impl Units {
     /// Takes the ability messages; false for any other.
     pub(crate) fn apply_ability(&self, msg: &AnyMessage) -> bool {
+        if let AnyMessage::AbilityCharges(m) = msg {
+            // It looks its ability up in the list.
+            self.set_charges(m.spell4_base_id, m.charges);
+            return true;
+        }
         let mut a = self.abilities.borrow_mut();
         match msg {
             AnyMessage::CharacterInitialize(m) => {

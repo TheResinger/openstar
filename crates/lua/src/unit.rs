@@ -306,6 +306,10 @@ pub struct Units {
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
     pub(crate) cooldowns: RefCell<Vec<Cooldown>>,
+    /// The charges of the player's abilities ([`crate::cast_check`]).
+    pub(crate) charges: RefCell<crate::cast_check::ChargeMap>,
+    /// What the action bar's buttons flash for.
+    pub(crate) shortcuts: RefCell<crate::cast_check::ShortcutMemory>,
     /// The threat list of the local player's target (`world + 0x66e8`, 0x0909).
     pub(crate) threat: RefCell<Vec<(u32, i32)>>,
     /// `Creature2` rows with flag 0x40000000 (open tagging): `IsTagged` is false for their units.
@@ -1095,6 +1099,8 @@ impl Units {
             cinematic_requests: RefCell::default(),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
+            charges: Default::default(),
+            shortcuts: Default::default(),
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
             creatures: None,

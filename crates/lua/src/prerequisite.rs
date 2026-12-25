@@ -379,6 +379,26 @@ impl Units {
             }),
             // The unit is in combat (`+0x2ac`, `0x1404a3045`), `value` unread; no unit fails.
             28 => Some(self.get(unit).is_some_and(|u| equality(e.comparison, u.in_combat))),
+            // 0x1404a2523 (`+0x2d8`): the unit is under crowd control state `value`; no unit fails.
+            56 => Some(
+                self.get(unit).is_some()
+                    && equality(e.comparison, u8::try_from(e.value).is_ok_and(|state| self.in_cc_state(unit, state))),
+            ),
+            // 0x1404a24ad (`+0x21c`): the unit's class resource `objectId`, 0 from 11 on; no unit fails.
+            64 => Some(self.get(unit).is_some_and(|u| {
+                let have = u.resources.get(e.object as usize).copied().unwrap_or(0.0);
+                compare_f32(e.comparison, have, e.value as f32)
+            })),
+            // FUN_1404a4e30 and 0x1404a23cb: vital `objectId`, in percent of its maximum as floats or as it is in whole
+            // numbers; no unit fails. A vital not known here leaves it open.
+            71 | 73 => {
+                let Some(u) = self.get(unit) else { return Some(false) };
+                let (now, max) = self.vital(&u, e.object)?;
+                Some(match e.kind {
+                    71 => compare_f32(e.comparison, now * 100.0 / max, e.value as f32),
+                    _ => compare(e.comparison, now as u32, e.value),
+                })
+            }
             // FUN_14049c7b0 (`+0x78`): the unit is the local player.
             63 => Some(equality(e.comparison, self.player() == Some(unit))),
             // FUN_14049fd50 (`+0x478`): the path manager's active path (`DAT_140c65970 + 0x08`), whatever the unit;
@@ -432,6 +452,11 @@ impl Units {
         let of = |c: &&crate::cast::Cast| c.spell4_id == spell && caster.is_none_or(|by| c.caster == by);
         let nodes = casts.values().filter(of).flat_map(|c| &c.targets).filter(|t| t.unit == unit);
         Some(nodes.map(|t| t.stacks.into()).collect())
+    }
+
+    /// Whether a cast of `spell` is on `unit` (`FUN_140469990`).
+    pub(crate) fn has_spell(&self, unit: u32, spell: u32) -> bool {
+        self.spell_nodes(Some(unit), None, spell).is_some_and(|nodes| !nodes.is_empty())
     }
 
     /// `FUN_1404a4ec0`: whether spell `value` is on `unit`; no unit fails.

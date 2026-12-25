@@ -48,6 +48,7 @@
 pub mod ability_queue;
 pub mod buff;
 pub mod cast;
+pub mod cast_rules;
 pub mod cc_state;
 pub mod cc_visual;
 pub mod character_creation;

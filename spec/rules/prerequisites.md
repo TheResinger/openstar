@@ -96,6 +96,10 @@ Nothing remembers a result. What depends on one is asked again when something ch
 | 50 | 404 | inline | `FUN_1404699f0` | as type 15, of the casts of the other unit (`cast + 0x154`); without that unit only != passes |
 | 51 | 97 | `+0x138` | `FUN_14049d280` | how many of item `objectId` the local player wears and carries (`FUN_1403ac840`, mask 0x303) compares to `value` |
 | 52 | 549 | `+0x478` | `FUN_14049fd50` | == / !=: the active path (`DAT_140c65970 + 0x08`) is `value`; the unit is not read, and without a path manager no path matches |
+| 56 | 81 | inline (`0x1404a2523`) | - | == / !=: the unit is under crowd control state `value` (`+0x2d8`); no unit fails |
+| 64 | 66 | inline (`0x1404a24ad`) | - | the unit's class resource `objectId` (`+0x21c`, 0 from 11 on) compares to `value`, as floats; no unit fails |
+| 71 | 141 | inline (`0x1404a23ad`) | `FUN_1404a4e30` | vital `objectId` (`FUN_140466520`) in percent of its maximum (`FUN_1404667c0`) compares to `value`, as floats; no unit fails |
+| 73 | 195 | inline (`0x1404a23cb`) | - | vital `objectId`, cut to a whole number, compares to `value`; no unit fails |
 | 59 | 824 | inline | `FUN_1404a4f60` | the stacks (`node + 0x50`) of spell `objectId` on the unit, added up, compare to `value` |
 | 60 | 119 | inline | `FUN_14046a110` | the same of the other unit's casts; without that unit only != passes |
 | 63 | 4 | `+0x78` | `FUN_14049c7b0` | == / !=: the unit is the local player |
@@ -175,16 +179,12 @@ so read them again before building one.
 | 54 | 248 | `FUN_14049fdc0` | the path manager offers mission `value` (`FUN_1404a1950`) |
 | 19 | 243 | `FUN_14049f0f0` | the tier of the tradeskill of `TradeskillTier` row `objectId` (`+0x54` of the profession, 0 when not active) against the row's tier |
 | 44 | 201 | `FUN_14049ee40` | `FUN_1403b4a20` over the units, by target group `value` |
-| 73 | 195 | `0x1404a23cb` | the unit's vital `objectId` (`FUN_140466520`) |
 | 31 | 175 | `FUN_14049ed50` | a unit of creature `objectId` within `value` metres |
-| 71 | 141 | `0x1404a23ad` | vital `objectId` in percent of its maximum (`FUN_1404667c0`) |
 | 129 | 136 | `0x1404a2b5a` | a spell on the unit is in spell group `objectId` |
 | 16 | 134 | `FUN_14049e490` | the distance to `WorldLocation2` row `objectId` |
 | 37 | 117 | `0x1404a3842` | a random number up to `value` |
 | 148 | 89 | `FUN_1404a0150` | a settler infrastructure's state (`FUN_1403d2d60`) |
-| 56 | 81 | `0x1404a2523` | the unit is under crowd control state `value` (`+0x2d8`) |
 | 108 | 72 | `FUN_14049d940` | where the unit is about the other one, by a row of `FUN_140225580` |
-| 64 | 66 | `0x1404a24ad` | the unit's resource `objectId` (`+0x21c`) |
 | 218 | 59 | `FUN_1404a1580` | the datacube `value` is found (`FUN_1404a7f50`) |
 | 270 | 56 | `FUN_1404a16c0` | the account's loyalty points (`+0x110`) |
 | 233 | 55 | `FUN_14049d820` | the ability of spell `value` is on the action bar at the right tier |

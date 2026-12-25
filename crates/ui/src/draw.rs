@@ -152,6 +152,10 @@ pub struct DrawList {
     alpha_mask: Option<Arc<AlphaMask>>,
     /// The quads with an alpha mask, as `turned` ([`alpha_mask`](Self::alpha_mask)).
     masked: Vec<(usize, Arc<AlphaMask>)>,
+    /// How much of its colour what follows keeps ([`set_saturation`](Self::set_saturation)); `None` for all.
+    saturation: Option<f32>,
+    /// The quads that keep only a part of it, as `turned` ([`saturation`](Self::saturation)).
+    greyed: Vec<(usize, f32)>,
 }
 
 impl DrawList {
@@ -165,6 +169,8 @@ impl DrawList {
         self.turned.clear();
         self.alpha_mask = None;
         self.masked.clear();
+        self.saturation = None;
+        self.greyed.clear();
     }
 
     /// Transform what follows by `t` within the transform in force. Returns that one, for
@@ -189,6 +195,17 @@ impl DrawList {
     /// Multiply what follows by the alpha of a texture, or by nothing again.
     pub fn set_alpha_mask(&mut self, mask: Option<Arc<AlphaMask>>) {
         self.alpha_mask = mask;
+    }
+
+    /// Keep only this part of the colour of the pictures that follow, 0 for greys alone and 1 for all of it (renderer
+    /// `+0xa0`; the sprite shader `SpritePS` mixes the texel with its luminance before the tint).
+    pub fn set_saturation(&mut self, saturation: f32) {
+        self.saturation = Some(saturation).filter(|&s| s != 1.0);
+    }
+
+    /// The part of its colour quad `i` keeps.
+    pub fn saturation(&self, i: usize) -> f32 {
+        self.greyed.binary_search_by_key(&i, |g| g.0).map_or(1.0, |at| self.greyed[at].1)
     }
 
     /// The alpha mask of quad `i`, if it has one.
@@ -241,6 +258,7 @@ impl DrawList {
         let mut added: Vec<_> = keys.into_iter().zip(added).enumerate().collect();
         added.sort_by_key(|(_, (k, _))| *k);
         let last = self.turned.last().map(|t| t.0).max(self.masked.last().map(|m| m.0));
+        let last = last.max(self.greyed.last().map(|g| g.0));
         if last.is_some_and(|i| i >= first) {
             let mut to = vec![0; added.len()];
             for (new, (old, _)) in added.iter().enumerate() {
@@ -250,6 +268,8 @@ impl DrawList {
             self.turned.sort_by_key(|t| t.0);
             self.masked.iter_mut().filter(|m| m.0 >= first).for_each(|m| m.0 = to[m.0 - first]);
             self.masked.sort_by_key(|m| m.0);
+            self.greyed.iter_mut().filter(|g| g.0 >= first).for_each(|g| g.0 = to[g.0 - first]);
+            self.greyed.sort_by_key(|g| g.0);
         }
         self.quads.extend(added.into_iter().map(|(_, (_, q))| q));
     }
@@ -290,6 +310,9 @@ impl DrawList {
     fn push(&mut self, q: Quad) {
         if let Some(m) = &self.alpha_mask {
             self.masked.push((self.quads.len(), m.clone()));
+        }
+        if let Some(s) = self.saturation {
+            self.greyed.push((self.quads.len(), s));
         }
         self.quads.push(q);
         self.keys.push((self.current, self.pass));
@@ -377,6 +400,22 @@ fn clip_corners(mut poly: Vec<Corner>, clip: &Rect, mask: &[(f32, f32)]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saturation_follows_its_quad_through_the_sort() {
+        let (mut l, r) = (DrawList::default(), Rect::new(0.0, 0.0, 10.0, 10.0));
+        l.raise(5);
+        l.set_saturation(0.4);
+        l.push_clipped(quad(r), &r);
+        l.set_saturation(1.0);
+        l.raise(-5);
+        l.push_clipped(quad(r), &r);
+        assert_eq!((l.saturation(0), l.saturation(1)), (0.4, 1.0));
+        l.sort();
+        assert_eq!((l.saturation(0), l.saturation(1)), (1.0, 0.4));
+        l.clear();
+        assert_eq!(l.saturation(1), 1.0);
+    }
 
     fn quad(dst: Rect) -> Quad {
         Quad {

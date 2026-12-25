@@ -482,6 +482,9 @@ impl Units {
         drop(casts);
         self.clear_bar(caster, casting_id);
         self.end_csi(casting_id);
+        if self.player() == Some(caster) {
+            self.note_cast_end(spell4_id, reason);
+        }
         self.push(CombatEvent::CastStopped { casting_id, spell4_id, caster, reason });
         self.detach_nodes(casting_id, gone);
     }

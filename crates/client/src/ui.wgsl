@@ -26,6 +26,8 @@ struct VsIn {
     // The part of the texture that repeats, corner and size in UV; size 0 for none.
     // Kind 3: the part of the mask that covers the window.
     @location(3) tile: vec4<f32>,
+    // How much of the texel's colour is kept.
+    @location(4) saturation: f32,
 };
 
 struct VsOut {
@@ -33,6 +35,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) tile: vec4<f32>,
+    @location(3) @interpolate(flat) saturation: f32,
 };
 
 @vertex
@@ -45,6 +48,7 @@ fn vs_main(v: VsIn) -> VsOut {
     o.uv = v.uv;
     o.color = v.color;
     o.tile = v.tile;
+    o.saturation = v.saturation;
     return o;
 }
 
@@ -66,7 +70,9 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     }
     // The textures have one mip level.
     let t = textureSampleLevel(tex, samp, uv, 0.0);
-    var c = i.color * t;
+    // The client's SpritePS: the texel against its luminance, then the tint.
+    let grey = vec3<f32>(dot(t.rgb, vec3<f32>(0.2125, 0.7154, 0.0721)));
+    var c = i.color * vec4<f32>(mix(grey, t.rgb, i.saturation), t.a);
     if (pc.kind == 1u) {
         c = vec4<f32>(i.color.rgb, i.color.a * t.r);
     }
