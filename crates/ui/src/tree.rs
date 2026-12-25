@@ -136,16 +136,6 @@ pub struct Pixie {
     pub flags: TextFlags,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ProgressData {
-    pub max: f64,
-    pub value: f64,
-    pub full_sprite: String,
-    pub empty_sprite: String,
-    pub bar_color: Option<Color>,
-    pub vertical: bool,
-}
-
 /// One of a `CashWindow`'s two amounts (`wnd + 0x438 + i * 0xe8`, `FUN_1405071c0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CashSlot {
@@ -200,6 +190,52 @@ pub struct ShortcutCooldown {
     pub global: bool,
     /// The time left (display `+0x88`), as it is written over the icon.
     pub text: String,
+}
+
+/// What an ActionBarButton shows of its shortcut's state (`FUN_1406c7e60`, `FUN_1406c7400`;
+/// `spec/rules/action-bar-button.md` §6 to §8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShortcutState {
+    /// It cannot be used now: its key is written in red.
+    pub refused: bool,
+    /// The icon and what lies over it are multiplied by 0.4 (display `+0xd0` with its switch `+0xf4`).
+    pub darkened: bool,
+    /// How much of their colour they keep (display `+0xe0`).
+    pub saturation: f32,
+    /// Its spell is being cast (display `+0x90`, `+0x94`).
+    pub casting: bool,
+    /// Its key is held down.
+    pub pressed: bool,
+    /// The prompt over the icon (display `+0xe8`): a sprite, its tint and its speed.
+    pub prompt: Option<(String, Color, f32)>,
+    /// The charges left, as they are written (display `+0x60`); empty for a shortcut without any.
+    pub count: String,
+    /// The part of the next charge's recharge that is left (display `+0x8c`).
+    pub recharge: f32,
+    /// When the global cooldown was over, on the tree's clock (`+0x7d0`).
+    pub ready_at: Option<f64>,
+    /// When the spell's own cooldowns were (`+0x860`).
+    pub off_cooldown_at: Option<f64>,
+    /// When a cast of it was cut short (`+0x800`).
+    pub interrupted_at: Option<f64>,
+}
+
+impl Default for ShortcutState {
+    fn default() -> ShortcutState {
+        ShortcutState {
+            refused: false,
+            darkened: false,
+            saturation: 1.0,
+            casting: false,
+            pressed: false,
+            prompt: None,
+            count: String::new(),
+            recharge: 0.0,
+            ready_at: None,
+            off_cooldown_at: None,
+            interrupted_at: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -302,8 +338,8 @@ pub struct Window {
     /// The key an ActionBarButton's shortcut is bound to, as its paint writes it under the icon (`+0x5e8`,
     /// `FUN_1406c5f80`). Empty without a shortcut, an input action or a key.
     pub shortcut_hotkey: String,
-    /// The ActionBarButton's shortcut cannot be used now: its key is written in red.
-    pub shortcut_unusable: bool,
+    /// The state of an ActionBarButton's shortcut.
+    pub shortcut_state: ShortcutState,
     /// The cooldown of an ActionBarButton's shortcut, drawn over its icon (`FUN_1406c5a40`).
     pub shortcut_cooldown: ShortcutCooldown,
     /// An AbilityItemWindow's ability (`+0x40c`), by base spell id; 0 for none. Its icon is `shortcut_icon`.
@@ -317,7 +353,10 @@ pub struct Window {
     /// (`spec/rules/ui-controls.md` §5).
     pub ml_document: bool,
     pub ml_source: String,
-    pub progress: Option<ProgressData>,
+    /// A `ProgressBar`'s state ([`crate::progress`]).
+    pub progress: Option<Box<crate::progress::ProgressData>>,
+    /// The buff an icon of a `BuffContainerWindow` shows ([`crate::buff`]).
+    pub buff: Option<Box<crate::buff::BuffIcon>>,
     /// CashWindow state.
     pub cash: Option<CashData>,
     pub grid: Option<GridData>,
@@ -440,7 +479,7 @@ impl Window {
             content_id: 0,
             shortcut_icon: String::new(),
             shortcut_hotkey: String::new(),
-            shortcut_unusable: false,
+            shortcut_state: ShortcutState::default(),
             shortcut_cooldown: ShortcutCooldown::default(),
             ability_id: 0,
             edit: None,
@@ -449,6 +488,7 @@ impl Window {
             ml_document: false,
             ml_source: String::new(),
             progress: None,
+            buff: None,
             cash: None,
             grid: None,
             bag: None,
@@ -483,9 +523,11 @@ impl Window {
     /// Whether the mouse goes to what is under the window (flag bit 14).
     ///
     /// **PROVISIONAL**: the client hands a press to such a window too and goes on to what is under it unless a handler
-    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself.
+    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself,
+    /// but for those of [`crate::input::HOVER_EVENTS`], which it gets without.
     pub fn lets_mouse_through(&self) -> bool {
-        self.ignore_mouse || self.passes_mouse && self.events.is_empty()
+        let only_hover = || self.events.iter().all(|(e, _)| crate::input::HOVER_EVENTS.contains(&e.as_str()));
+        self.ignore_mouse || self.passes_mouse && only_hover()
     }
 
     /// Whether the window has the flag `name` (one of [`crate::template::WINDOW_FLAGS`]).
@@ -629,6 +671,8 @@ pub struct WindowTree {
     pub(crate) screen: Rect,
     pub(crate) events: Vec<UiEvent>,
     pub(crate) hover: Option<WindowId>,
+    /// The windows the mouse is inside of that let it through and were told so ([`WindowTree::update_hover`]).
+    pub(crate) hover_through: Vec<WindowId>,
     pub(crate) pressed: Option<(WindowId, u8)>,
     pub(crate) focus: Option<WindowId>,
     pub(crate) mouse: (f32, f32),
@@ -717,6 +761,7 @@ impl WindowTree {
             screen: Rect::new(0.0, 0.0, 1280.0, 720.0),
             events: Vec::new(),
             hover: None,
+            hover_through: Vec::new(),
             pressed: None,
             focus: None,
             mouse: (0.0, 0.0),
@@ -782,6 +827,9 @@ impl WindowTree {
             }
             if let Some(c) = w.costume.as_mut().filter(|_| w.shown) {
                 c.advance(dt);
+            }
+            if let Some(p) = w.progress.as_mut() {
+                p.advance(dt as f32);
             }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
@@ -866,7 +914,7 @@ impl WindowTree {
 
     /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and in its parent's client
     /// rect unless it is `NoClip`.
-    fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
+    pub(crate) fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
         loop {
             let Some(w) = self.get(id) else { return false };
             if !w.rect.contains(x, y) {
@@ -1961,14 +2009,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             w.ml = Some(crate::aml::parse(&w.text));
         }
         "ProgressBar" => {
-            w.progress = Some(ProgressData {
-                max: a("Max").and_then(|v| v.trim().parse().ok()).unwrap_or(100.0),
-                value: 0.0,
-                full_sprite: a("ProgressFull").unwrap_or("").to_owned(),
-                empty_sprite: a("ProgressEmpty").unwrap_or("").to_owned(),
-                bar_color: color("BarColor"),
-                vertical: flag("VerticallyAligned"),
-            });
+            w.progress = Some(Box::new(crate::progress::ProgressData::from_attrs(|k| a(k), color("BarColor"))));
         }
         "CashWindow" => {
             w.cash = Some(CashData {

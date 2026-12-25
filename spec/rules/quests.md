@@ -28,6 +28,14 @@ client_functions:
   - FUN_14048a1f0
   - FUN_14048a2b0
   - FUN_1404dd4c0
+  - FUN_140485e90
+  - FUN_140486340
+  - FUN_140486dc0
+  - FUN_140486f10
+  - FUN_140487270
+  - FUN_140553890
+  - FUN_140553da0
+  - FUN_140553fd0
   - FUN_14054f290
   - FUN_14054f3a0
   - FUN_14054f710
@@ -554,8 +562,8 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
      - When `queQuest:GetState() == QuestState_Achieved (2)`: shows the `bIsReward = true` turn-in row (with a clickable communicator icon if `IsCommunicatorReceived()` and available) and hides completed required objectives `[lua]`.
      - When `queQuest:GetState() == QuestState_Accepted (1)`: shows incomplete visible objectives (plus `(Optional)` tag when `not bIsRequired`). If `Quest:DisplayObjectiveProgressBar(nIndex)` (`FUN_1406691b0` -> `FUN_140553750 == 0`, i.e. `nNeeded > 1` and `(obj.flags & 0x400) == 0`) is true, draws a `0..100%` fill bar; otherwise prefixes discrete `(nCompleted/nNeeded)` when `nNeeded > 1` `[code][lua]`.
 3. **On-Screen Floaters & Audio (`FUN_1405512f0`, `FUN_140551170`, `FUN_1405fb670`, `FUN_1405fb830`)** `[code]`:
-   - Controlled by the `show_floater` boolean on S2C `0x035C` and `0x0361` (and suppressed for `Hidden` `0x008` objectives).
-   - Partial progress formats `"%s (%d%%)"` (bar mode) or `"%s (%d/%d)"` (discrete mode); plays sound `0x19` for collect types `{4, 32, 34}`. Objective completion formats `"%s (Completed)"` and plays sound `0x1b` (`type == 5`), `0x7a` (timed quest), or `0x1a` (default). Quest state transitions play `0x42` (`Achieved` + communicator `0x08`), `0x41` (`Botched`), or `0x40` (`Abandoned`) `[code]`.
+   - `0x0361` always announces the objective, but for a `Hidden` (`0x008`) one; `0x035C` announces only a quest that fails (text `0x100b`) or is abandoned (`0x1008`). The text is the objective's short one.
+   - Partial progress formats `"%s (%d%%)"` (bar mode) or `"%s (%d/%d)"` (discrete mode); plays sound `0x19` for collect types `{4, 32, 34}`. Objective completion formats `"%s (Completed)"` and plays sound `0x1b` (`type == 5`), `0x7a` (timed quest), or `0x1a` (default). The sounds are `SoundContext.tbl` rows. A quest's state plays none: `0x3f` to `0x42` and `0x176` there are tutorials ([tutorials.md](tutorials.md) §3) `[code]`.
 
 ### 4.3 Map Regions (`GetMapRegions`) & Hint Arrows (`ShowHintArrow`) `[code][table][lua]`
 
@@ -564,10 +572,14 @@ Multi-stage quests combine bits `0x001` and `0x002` across `IsObjectiveVisible` 
   - An objective of a quest with an active entry (`FUN_140552f50`) that is not complete (`FUN_1405510d0`) and is completable (`FUN_140553790`): its `worldLocationsIdIndicator00..03` (`+0x18`). Hidden (`0x008`) objectives count too.
   - Each location that passes `FUN_1403f8270` (current world and phase, [phasing.md](phasing.md) `§2.2`) and whose hex set (`FUN_140449b10`, [map-zones.md](map-zones.md) `§2.1`) is not empty gives `{ tRegions = { Vector2, .. }, tIndicator = Vector3, nWorldZoneId, nWorldId }`, the last two from the row's `+0x2c` and `+0x28`. The name `nWorldId` is taken from `ZoneMap.lua`, which reads it `[lua]`.
 - **Quest directions** `[code][table]`: `QuestObjective.questDirectionId` (`+0x34`), `Quest2.questDirectionIdAltReceiver00..02` (`+0x104`) and `questDirectionIdCompletion` (`+0x190`) -> `QuestDirection.tbl` (1,255 rows) -> `QuestDirectionEntry.tbl` (2,520 rows), resolved as §11 says. §4.4 is what the distance makes of them.
-- **`Quest:ShowHintArrow(iObjective)` (`FUN_140553890`)** `[code][lua]`:
-  - Suppressed in zones with `(WorldZone.flags & 0x10) != 0`.
+- **`Quest:ShowHintArrow(iObjective)` (`FUN_140668e00` -> `FUN_140553890`)** `[code][lua]`; without an objective, or with a negative one, it is for wherever the quest leads (§4.4). 0x035C to Accepted, and 0x0361 for a quest still Accepted or now Achieved, call it so too when a console variable is on. The three (`0x140c4df40`, `0x140c4df80`, `0x140c4dfc0`) have no name and are off, so nothing turns them on:
+  - Suppressed in worlds with `(World.flags & 0x10) != 0` (the row of `world + 0x48`, `FUN_14024acc0`).
   - If `state != Achieved (2)` and the target objective has **`type == 38` (`Work Order`)**, fires Lua event **`WorkOrderLocate(obj.data)`** instead of spawning a 3D arrow `[code]`.
-  - Otherwise spawns `Destination_Arrow_01_BLU.m3` pointing to the nearest active `QuestDirection` / `0x012C` / `0x0171`-filtered `WorldLocation2` target `[code]`.
+    Without an objective asked for it is the quest's dynamic one (`quest + 0x98`) that is tested.
+  - Otherwise the quest's arrow (`quest + 0x00`) is replaced, for a quest with an active entry and a controlled unit. An objective must be open and not complete (`FUN_140550c00`); it leads where 0x012C put it, else where its quest direction resolves (§4.4) `[code]`.
+  - The arrow is `Destination_Arrow_01_BLU.m3` on the controlled unit when the player is at the `WorldLocation2` (`FUN_140485fa0`: within `maxVerticalDistance`, when it is not 0, and within `radius` over the ground), else `Explorer_Arrow_01_BLU.m3` toward it `[code]`.
+  - **The explorer's arrow** plays its model's sequence 150 once (4.3 s), which is how long it shows. Every frame (`FUN_140486340`) it is put 1.2 m above the controlled unit's feet and a metre toward the place, its +Z that way, and with `ui.showHintArrowDistance` on (the default) `HintArrowDistanceUpdate` fires with the distance less the place's radius; as the arrow ends, with -1. **The destination's** is put where the unit stands and plays 150 there once (6.2 s) `[code][data]`.
+  - Before that (`FUN_140487270`, vtable `+0x10`) its owner's callback decides: for an objective `FUN_140553da0`, for an Achieved quest's turn-in `FUN_140553fd0`. An objective that is done or no longer open, or a quest that is not Achieved any more, ends the arrow; a place that is another now gets a new explorer's arrow; at the place (`FUN_140485e90`) the destination's takes over, which has no callback. Without an objective asked for the callback has the first that has a way. One ended early (vtable `+0x08`) plays 165 `[code]`.
 
 ### 4.4 Where a Quest Leads (`Quest:GetDistance`, `FUN_14066a040`) `[code]`
 
@@ -631,7 +643,7 @@ A `questDirectionId` that is 0 or has no row stands for the manager's empty obje
 - **No Client-Side Auto-Failure `[code][lua]`**: When `GetQuestTimeRemaining()` or `GetObjectiveTimeRemaining()` reaches `0`, both C++ (`FUN_140553630` / `FUN_1405536c0`) and Lua (`QuestTracker.lua` 1-second `QuestTrackerTimer`) simply clamp the displayed clock at `0:00`. The client **never** transitions a quest to `Botched (4)` on its own `[code][lua]`.
 - **Server-Authoritative Failure**: The server must run the authoritative timer (and any death/leash/failure condition) and send **S2C [0x035C-QuestState.md](../protocol/0x035C-QuestState.md)** with `state = 4` (`Botched`) `[code]`.
 - **Client Handling of `state = 4 (Botched)` & Retry**:
-  1. `FUN_1405fbdc0` plays sound `0x41`, removes the quest from active tree `mgr + 0x08`, inserts `state = 4` into inactive tree `mgr + 0x28`, displays the `"Quest Failed: %s"` floater (`FUN_140551170`) if `show_floater != 0`, and fires `QuestStateChanged(quest, 4)` `[code]`.
+  1. `FUN_1405fbdc0` raises tutorial `0x41`, removes the quest from active tree `mgr + 0x08`, inserts `state = 4` into inactive tree `mgr + 0x28`, displays the `"Quest Failed: %s"` floater (`FUN_140551170`), and fires `QuestStateChanged(quest, 4)` `[code]`.
   2. `QuestLib.GetTrackedEpisodes` (`FUN_14074a270`) and `Episode:GetTrackedQuests` (`FUN_14072e210`) explicitly retain `state == 4` quests in the Quest Tracker, where `QuestTracker.lua` renders the quest in red (`"Click to retry"`). Clicking retry (or clicking **Restart** in `QuestLog.lua` / re-accepting in dialog, item, or contract) enters the quest-accept path (`FUN_140556b20`, `FUN_14039c8a0`, `FUN_1406a3760`), which checks `FUN_1405fbc40 == 4` (`Botched`) and emits **C2S [0x0365-QuestRetry.md](../protocol/0x0365-QuestRetry.md) `{ quest_id }`** instead of `0x035B QuestAccept` `[code][lua]`.
   3. Server responds to `0x0365` (if retry is allowed without walking back to the giver, e.g. communicator/timed quests, or re-offers via communicator/giver) with `0x035C { state = 1 Accepted }` (resetting all objective counts and restarting `entry + 0x4c` / `entry + 0x50` timers on the client) `[code][unproven: server per-quest remote-retry eligibility]`.
 
@@ -726,7 +738,9 @@ When the call fires (`FUN_14043c1a0`) `[code][lua]`:
 1. If the delivered quest was `Unknown (0)`, the client sets its local state to **`5 (Mentioned)`** (`FUN_1405fbdc0`) **and immediately sends C2S [0x0360-QuestMentioned.md](../protocol/0x0360-QuestMentioned.md) `{ quest_id, mentioned = 1 }`** (`FUN_1405fca00`) so the server records the callback state `[code]`.
 2. Plays incoming call sound `0x3e`, fires `Communicator_ShowQuestMsg(idMsg, creatureId, quest, strText)` and `Communicator_UpdateCallback`, and, unless the communicator dialog is open, starts a **15 s** incoming-call ring timer (`FUN_14043bf30` stores `15.0f` (`0x41700000`) in `DAT_140c7cd6c`; `FUN_14043b1b0`, called from the world tick `FUN_1403e85d0` with the frame time, counts it down, plays ringing sound `0x38` each time it crosses a multiple of 5 unless `DAT_140c7cd70` is set, and on expiry fires `Communicator_EndIncoming` + sound `0x92`) `[code]`. The frame time is taken to be in seconds `[unproven]`.
 3. Clicking the Datachron button (`CommunicatorLib.CallContact(quest)` `FUN_140757950` / `CallbackLastContact` `FUN_140757980` -> `FUN_14043c700`) opens a **local communicator dialog** (`FUN_140554580`, playing visual effect **`GameFormula.tbl` ID `562` / `0x232` = `14936`**) **without** sending C2S `0x0356 Interact`. Accepting sends `0x035B QuestAccept`; completing sends `0x035D QuestComplete` with **`by_communicator = 1`** `[code][table]`.
-4. Missed or ignored offer calls remain accessible in `Quest:GetCallbackList(bShowOutleveled)` (`FUN_140664880`, backed by `mgr + 0x48`, hiding quests with `conLevel < effectiveLevel - 10` unless `bShowOutleveled` is true) `[code]`.
+   What it opens on (`FUN_14043c700`, nothing for a dead player) `[code]`: without a quest, the oldest pending call while one rings (`DAT_140c7cd6c > 0`); else the first Achieved quest, by id, with `Quest2.flags` `0x8` or `0x10000`; else the oldest pending call even though it no longer rings. With a quest: an Achieved one goes to its first receiver the player's faction object is not hostile to (vtable `+0x30`), and with `0x10000` it also needs a row that delivers it (`DAT_140c7cd38`) and to pass `FUN_14043d650` (`FUN_14043d1f0` with its last argument 0, which does not look at the row's own conditions); any other must be in the inactive tree and goes to its first such giver, if `FUN_14043d650` lets it.
+   A pending call goes when 0x035C changes its quest's state (`FUN_14043c490`; not for Mentioned to Mentioned): it is taken off the list, with state 0, 4 or 6 the spam of the rows under the quest is forgotten too, so that it may play again, and `Communicator_UpdateCallback(bPending, false)` (`"bb"`) fires with whether any call is left. Then come the check of the callbacks (`FUN_1405fccb0`, [0x0360](../protocol/0x0360-QuestMentioned.md)), the rows under the quest, the open dialog and last `QuestStateChanged`.
+4. Missed or ignored offer calls remain accessible in `Quest:GetCallbackList(bShowOutleveled)` (`FUN_140664880`, backed by `mgr + 0x48`, which `FUN_1405fbdc0` fills with the quests that go to states 4 to 7 and have `Quest2.flags & 0x04` and empties for states 0 to 3, hiding quests with `conLevel < effectiveLevel - 10` unless `bShowOutleveled` is true) `[code]`.
 
 ---
 

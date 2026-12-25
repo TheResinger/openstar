@@ -129,6 +129,11 @@ impl Abilities {
 impl Units {
     /// Takes the ability messages; false for any other.
     pub(crate) fn apply_ability(&self, msg: &AnyMessage) -> bool {
+        if let AnyMessage::AbilityCharges(m) = msg {
+            // It looks its ability up in the list.
+            self.set_charges(m.spell4_base_id, m.charges);
+            return true;
+        }
         let mut a = self.abilities.borrow_mut();
         match msg {
             AnyMessage::CharacterInitialize(m) => {
@@ -656,6 +661,11 @@ impl Units {
             return true;
         }
         spec == a.spec && !exclude_pending && a.pending_amps.iter().any(|&x| u32::from(x) == id)
+    }
+
+    /// Whether AMP `id` is one the player has unlocked (`world + 0x6df4`, `FUN_14049d7b0`).
+    pub(crate) fn amp_unlocked(&self, id: u32) -> bool {
+        self.abilities.borrow().unlocked_amps.iter().any(|&x| u32::from(x) == id)
     }
 
     /// `FUN_1403cde70`: the `powerCost` of the current spec's committed AMPs in `category` (0: all of them).

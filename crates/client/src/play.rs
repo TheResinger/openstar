@@ -41,7 +41,7 @@ use openstar_protocol::commands::{last_position, movement_batch, Movement};
 use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles, GRAVITY};
+use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
@@ -49,11 +49,13 @@ use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::stealth::Stealths;
 use crate::loot::GroundLoot;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use openstar_lua::auto_walk::{WalkInput, WalkSettings};
+use openstar_lua::csi::CsiEffect;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
@@ -62,29 +64,24 @@ use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
-use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
+use crate::scene::{ModelCue, Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
 use openstar_lua::openstar_rules::dash::{STATE_ROLL, STATE_ROLL_BACK, STATE_ROLL_RECOVERY};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
+use openstar_lua::openstar_rules::vehicle::Drive;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
 use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 
 pub mod cutscene;
 mod dash;
+mod ride;
 
-/// The player's speeds (m/s) on land, `FUN_1405b45e0` for the gear `FUN_1403a25c0` picks
-/// (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so the run is `DAT_140b21328[0]` and
-/// the walk `Race.tbl` `walkLand`, both races alike. Forward and sideways it walks (gear 3) or runs (gear 4); going
-/// backwards it walks (gear 1) or runs at `max(run / 2, walk)` (gear 0). `walk` scales them by
-/// `prop[100]` (Move Speed Multiplier), as that function ends. **PROVISIONAL**: swimming, hovering and flying are not
+/// The player's run (m/s) on land (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so it is
+/// `DAT_140b21328[0]`. What the player moves goes by [`Drive`]. **PROVISIONAL**: swimming, hovering and flying are not
 /// modelled.
-const WALK_SPEED: f32 = 3.0;
-const RUN_SPEED: f32 = 8.0;
-const RUN_BACK_SPEED: f32 = 4.0;
-/// `UnitProperty2.tbl` 129 `JumpHeight`'s `defaultValue` (m). **PROVISIONAL**: the player's own value is not read.
-const JUMP_HEIGHT: f32 = 2.5;
+pub const RUN_SPEED: f32 = 8.0;
 /// `player.moveSpeed`'s walk and its default, run.
 const MOVE_SPEED_WALK: u32 = 0;
 const MOVE_SPEED_RUN: u32 = 2;
@@ -103,6 +100,8 @@ const ACTION_TURN_LEFT: u32 = 28;
 const ACTION_TURN_RIGHT: u32 = 29;
 const ACTION_MOUSE_TURN: u32 = 32;
 const ACTION_JUMP: u32 = 36;
+/// Its game command is the host's to run ([`openstar_lua::Units::dismount_key`]).
+pub const ACTION_DISMOUNT: u32 = 37;
 /// Its game command is run by the host ([`toggle_walk`]), as the console variables are the host's.
 pub const ACTION_TOGGLE_WALK: u32 = 39;
 const ACTION_TOGGLE_AUTORUN: u32 = 40;
@@ -113,8 +112,8 @@ const ACTION_MOUSE_LOOK: u32 = 47;
 /// The player's collision box: half its width and its height.
 /// **PROVISIONAL**: the box the client gives the mover for the player
 /// (`FUN_1407b6330` reads it at +0x20 / +0x30) is not traced.
-const PLAYER_HALF_WIDTH: f32 = 0.4;
-const PLAYER_HEIGHT: f32 = 1.8;
+pub const PLAYER_HALF_WIDTH: f32 = 0.4;
+pub const PLAYER_HEIGHT: f32 = 1.8;
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(125);
 /// Time per frame spent uploading prop models once the world is shown; the
 /// loading screen allows more.
@@ -138,11 +137,18 @@ const SEQ_JUMP_LAND_RUN: u16 = 266; // Default_JumpLand_Run
 const SEQ_DOUBLE_JUMP_START: u16 = 5472; // Default_DoubleJump_Start, falling back to 166
 /// The movement controller's drag, the control value it is given on land (`FUN_1403a25c0` from the object at
 /// `0x140c44860`, a static 0.25 clamped to 0..2): the velocity eases toward the (still) air at this rate.
-const AIR_DRAG: f32 = 0.25;
+pub const AIR_DRAG: f32 = 0.25;
 /// The rate the controller brings the velocity to the move on the ground (`(m - v) * 10`, `DAT_140c54a08`).
 const GROUND_RATE: f32 = 10.0;
-/// `UnitProperty2` 100, `MoveSpeedMultiplier` (`spec/rules/locomotion.md` §4.1).
-const PROP_MOVE_SPEED: u32 = 100;
+/// How long the unit has been off the ground when it counts as falling (state bit 0x10, `FUN_1407ba940`), and how long it
+/// has then been when bit 0x20 joins.
+const FALLS_AFTER: f32 = 0.1;
+const FALLS_LONG_AFTER: f32 = 0.5;
+/// What the controller adds to gravity, times the speed across, on the ground and for the first half second off it but
+/// for a jump (`FUN_1407ba940`): it holds a fast unit to the ground. The ride of the real client bears it out: 60 m/s²
+/// of grip at 12 m/s and 100 at 28, and 42 m/s² down off a ledge at 15 m/s.
+const PUSH: f32 = 1.33;
+const PUSH_TIME: f32 = 0.5;
 const SEQ_STRAFE_LEFT: u16 = 7544; // Default_StrafeLeft
 const SEQ_STRAFE_RIGHT: u16 = 7545; // Default_StrafeRight
 /// Played once when the figure starts running from standing, before the
@@ -433,6 +439,8 @@ pub struct WorldSession {
     tiles: VecDeque<world::LoadedTile>,
     /// The skies, and what is read of them.
     skies: crate::world_sky::WorldSkies,
+    /// The zone of the building's room the player is in, `None` for the ground's.
+    room_zone: Option<u32>,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
     /// The props' collision meshes placed around the player.
@@ -501,8 +509,19 @@ pub struct WorldSession {
     /// A move key or autorun is down, whether or not crowd control lets it move the figure.
     move_keys: bool,
 
+    /// How long the unit has been falling or jumping (controller `+0xb8`), `None` while it stands firm (`+0xb4`).
+    falling: Option<f32>,
+    /// The state flags of the last move (unit `+0x1070`).
+    state: u32,
+
     unit: Option<u32>,
-    control: bool,
+    /// The unit the server lets the player move (world `+0x6490`), `None` while it lets them move none (`+0x7040`).
+    control: Option<u32>,
+    /// How that unit goes, and which vehicle it is when it is one (`play/ride.rs`).
+    drive_by: Drive,
+    steering: Option<u32>,
+    /// What the player rides, and what the figure plays to get on or off it.
+    ride: Option<ride::Ride>,
     interval: Duration,
     started: Instant,
     last_send: Instant,
@@ -531,9 +550,6 @@ pub struct WorldSession {
     turn_once: Option<f32>,
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
     fixed_time: Option<u32>,
-    /// The player's `MoveSpeedMultiplier` (`UnitProperty2` 100, unit `+0x8e4`), which `FUN_1405b45e0` scales every
-    /// gear's speed by: the server's snares and hastes (0x093A) arrive in it. 1 with no unit (offline).
-    speed_scale: f32,
     move_speed_sent: MoveSpeedSent,
     /// Whether the server was last told the player sprints (world `+0x6820`).
     sprinting: bool,
@@ -543,8 +559,12 @@ pub struct WorldSession {
     casts: CastAnimations,
     /// The colours added to the units' models: the flash of a unit that is hit.
     highlights: Highlights,
+    stealths: Stealths,
     /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
+    marks: crate::unit_marks::UnitMarks,
+    /// The units whose carried visuals were started ([`CastAnimations::start_attached`]).
+    carriers: std::collections::HashSet<u32>,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
     /// The scripted cinematics, and whether the world around is there for one to start.
@@ -582,6 +602,8 @@ pub struct WorldSession {
     creature: Option<(u32, f32)>,
     /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
     loot: GroundLoot,
+    /// The visual effects of the client-side interaction, by its slot ([`CsiEffect`]): their keys in `casts`.
+    csi_effects: HashMap<u8, u32>,
     offline_loot: Vec<openstar_protocol::wire::LootItem>,
     /// `OPENSTAR_WORLD_HEALTH`: the part of the player's health to leave them, percent, until it is done.
     offline_health: Option<u32>,
@@ -637,10 +659,27 @@ impl cast_anim::Stage for WorldStage<'_> {
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
     }
+    fn passes(&self, unit: u32, id: u32) -> bool {
+        self.units.is_some_and(|u| u.check_prerequisite(unit, id) == Some(true))
+    }
     fn rolling(&self, unit: u32) -> bool {
         let state = if Some(unit) == self.player { self.state } else { self.entities.state(unit) };
         state & (STATE_ROLL | STATE_ROLL_BACK | STATE_ROLL_RECOVERY) != 0
     }
+}
+
+/// Whether the figure can move at `at`: the tile there is in, with what is solid on it.
+///
+/// After its physics step the client's movement update (`FUN_1403a25c0`, `0x1403a595a`) asks the scene about the point
+/// the step led to (`CScene` vtable `+0x1b8`, `FUN_14036d040`, mask `0xa0041`) and leaves the figure where it was when
+/// that fails. It fails for a point outside the world's tiles (`scene + 0x88c..+0x898`) and for a tile that is not in
+/// the scene (`scene + 0x8e0`); whether the tile has terrain is not asked, so a hall made of props alone is walked like
+/// any ground. A tile or an object that is still being read is waited for on the spot (`FUN_14037cb70`,
+/// `FUN_14036bea0`), where ours arrive later: the figure is held until they do. **PROVISIONAL**: a tile with neither
+/// cells nor props is taken for one the map has no file for.
+fn tile_is_in(areas: &HashMap<TileId, Arc<Area>>, collision: &mut CollisionWorld, at: Vec3) -> bool {
+    let Some(tile) = area::tile_at(at.x, at.z) else { return false };
+    areas.get(&tile).is_some_and(|a| !a.cells.is_empty() || !a.props.is_empty()) && collision.tile_settled(tile)
 }
 
 /// Terrain height under world `(x, z)` from the loaded tiles.
@@ -705,6 +744,15 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
 }
 
+impl crate::unit_marks::MarkStage for FxStage<'_> {
+    fn point(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id, (0, 0))
+    }
+    fn place(&self, unit: u32) -> Option<Vec3> {
+        self.scene.unit_place(unit)
+    }
+}
+
 /// The world as the text floaters see it, through this frame's camera.
 pub struct FloaterView<'a> {
     scene: &'a crate::scene::Scene,
@@ -744,6 +792,7 @@ struct WorldStage<'a> {
     state: u32,
     fallbacks: &'a HashMap<u16, u16>,
     areas: &'a HashMap<TileId, Arc<Area>>,
+    units: Option<&'a Units>,
 }
 
 impl WorldSession {
@@ -779,6 +828,7 @@ impl WorldSession {
             far_fog_distance: world::FAR_RADIUS,
             map_stem: def.map_stem().into(),
             skies: crate::world_sky::WorldSkies::new(fs.clone(), def.id),
+            room_zone: None,
             def,
             tiles: VecDeque::new(),
             streamer,
@@ -849,7 +899,12 @@ impl WorldSession {
             dash: dash::PlayerDash::new(offline),
             move_keys: false,
             unit: None,
-            control: false,
+            control: None,
+            drive_by: Drive::ON_FOOT,
+            steering: None,
+            ride: None,
+            falling: None,
+            state: 0x101,
             interval: DEFAULT_INTERVAL,
             started: now,
             last_send: now,
@@ -866,15 +921,17 @@ impl WorldSession {
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
-            speed_scale: 1.0,
             move_speed_sent: MoveSpeedSent::NotYet,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             highlights: Highlights::new(),
+            stealths: Stealths::new(),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
+            marks: crate::unit_marks::UnitMarks::new(fs_for_tables.clone()),
+            carriers: Default::default(),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
             world_ready: false,
@@ -896,6 +953,7 @@ impl WorldSession {
             fighting: offline && std::env::var_os("OPENSTAR_WORLD_COMBAT").is_some(),
             creature: world_creature().filter(|_| offline),
             loot: GroundLoot::default(),
+            csi_effects: HashMap::new(),
             offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
             offline_health: if offline { crate::screen_fx::env_number("OPENSTAR_WORLD_HEALTH") } else { None },
             entities: Entities::new(fs_for_tables),
@@ -931,9 +989,13 @@ impl WorldSession {
         self.yaw
     }
 
-    /// The `WorldZone.tbl` id under the player, from the streamed tile it stands on (`Area::zone_at`, as
+    /// The `WorldZone.tbl` id where the player is: that of the building's room they are in, which goes before the ground's
+    /// (`FUN_1402d1210`), else from the streamed tile it stands on (`Area::zone_at`, as
     /// [`world::ZoneProbe`] reads it); `None` until that tile has loaded.
     pub fn player_zone(&self) -> Option<u32> {
+        if self.room_zone.is_some() {
+            return self.room_zone;
+        }
         let (x, z) = (self.position.x, self.position.z);
         let id = area::tile_at(x, z)?;
         let tile = self.areas.get(&id)?;
@@ -1012,7 +1074,7 @@ impl WorldSession {
             _ => Some(units.marked_unit(over_window)).filter(|&u| u != 0).map(|unit| Marked {
                 unit,
                 disposition: units.marked_disposition(unit),
-                models: units.marked_models(unit),
+                models: units.marked_models(unit).into_iter().chain(self.entities.part_of(unit)).collect(),
             }),
         };
         scene.set_outline(self.outline.tick(self.frame_dt, marked), player);
@@ -1074,7 +1136,8 @@ impl WorldSession {
     /// **PROVISIONAL**: running is our run motion (the client's `unit + 0x1320` 4), and there is no sitting, lying
     /// down, swimming or sprinting here yet.
     pub fn player_motion(&self) -> PlayerMotion {
-        PlayerMotion { jumping: self.jumping, running: self.motion == Motion::Run, ..Default::default() }
+        let running = self.motion == Motion::Run || self.steering.is_some() && self.move_input;
+        PlayerMotion { jumping: self.jumping, running, ..Default::default() }
     }
 
     /// Whether a mouse button holds the camera (the input manager's mouse look, `mgr + 0x6a874`).
@@ -1098,6 +1161,7 @@ impl WorldSession {
             state: self.dash.state,
             fallbacks: &self.fallbacks,
             areas: &self.areas,
+            units: Some(units),
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
@@ -1121,8 +1185,12 @@ impl WorldSession {
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
                 self.highlights.clear();
+                self.stealths.clear();
                 self.loot.clear();
+                self.csi_effects.clear();
                 self.spell_fx.clear();
+                self.marks.clear();
+                self.carriers.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
                 self.weather.clear();
@@ -1138,15 +1206,29 @@ impl WorldSession {
                 self.move_speed_sent = MoveSpeedSent::Due;
             }
             NetEvent::MovementControl(m) => {
-                self.control = m.unit_id != 0 && Some(m.unit_id) == self.unit;
-                if !self.control {
+                self.control = (m.unit_id != 0).then_some(m.unit_id);
+                if self.control != self.unit {
                     self.dash.stop();
                 }
-                log::info!("world: movement control {}", if self.control { "ours" } else { "not ours" });
+                match self.control {
+                    Some(c) if self.control != self.unit => log::info!("world: movement control of unit {c:#x}"),
+                    c => log::info!("world: movement control {}", if c.is_some() { "ours" } else { "not ours" }),
+                }
             }
-            NetEvent::EntityCommand(c) if Some(c.unit_id) == self.unit => {
-                // The server moving our own unit: a correction or a forced move.
-                if let Some(p) = last_position(&c.commands) {
+            // `FUN_1403ea660`'s other half (0x0639): the client sends no more moves until it is given control again.
+            NetEvent::Message(m) if matches!(**m, AnyMessage::ControlRevoked(_)) => {
+                self.control = None;
+                self.dash.stop();
+                log::info!("world: movement control revoked");
+            }
+            NetEvent::EntityCommand(c) if Some(c.unit_id) == self.unit || Some(c.unit_id) == self.steering => {
+                // The server moving our own unit, or the one we steer: a correction or a forced move. A place on a
+                // platform is in that unit's space, and ours is where the unit we ride is (`play/ride.rs`).
+                let aboard = c.commands.iter().rev().find_map(|c| match &c.body {
+                    openstar_protocol::wire::EntityCommandBody::SetPlatform(p) => Some(p.value),
+                    _ => None,
+                });
+                if let Some(p) = last_position(&c.commands).filter(|_| aboard.unwrap_or(0) == 0) {
                     log::info!("world: the server moved us to {p:?}");
                     self.position = Vec3::from_array(p);
                     self.body = Body { position: self.position, grounded: true, ..Default::default() };
@@ -1176,6 +1258,18 @@ impl WorldSession {
             ACTION_CAMERA_IN if ev.down => self.camera.zoom_in(),
             ACTION_CAMERA_OUT if ev.down => self.camera.zoom_out(self.settings.camera.distance_max),
             _ => {}
+        }
+    }
+
+    /// `OPENSTAR_DRIVE` (`drive.rs`): turn toward `to`, with the camera at a pitch if one is given, and run or stop.
+    pub fn drive(&mut self, to: Option<(Vec3, Option<f32>)>, run: bool) {
+        self.autorun = run;
+        if let Some((to, pitch)) = to.filter(|(to, _)| to.x != 0.0 || to.z != 0.0) {
+            self.yaw = (-to.x).atan2(-to.z);
+            match pitch {
+                Some(pitch) => self.camera.look_along(self.yaw, pitch),
+                None => self.camera.face(self.yaw),
+            }
         }
     }
 
@@ -1238,14 +1332,10 @@ impl WorldSession {
         self.last_tick = now;
         self.frame_dt = dt;
         let was = self.motion;
-        self.speed_scale = {
-            use openstar_lua::openstar_rules::CombatUnit;
-            let player = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.prop(PROP_MOVE_SPEED)));
-            player.unwrap_or(1.0).max(0.0)
-        };
+        self.mount_up(units);
         // 0x063B ClientOptionValue: `player.moveSpeed` after each 0x00F1 and whenever it changes in the world
         // (`FUN_1404dafb0`). The server's out-of-combat sprint hangs on it: told 2, the test server casts a spell
-        // on the player that raises `prop[100]` to 1.5 (seen live 2026-12-22), which `walk` scales the speed by.
+        // on the player that raises `prop[100]` to 1.5 (seen live 2026-12-22), which scales the speed ([`Drive`]).
         if let Some(net) = net {
             let due = match self.move_speed_sent {
                 MoveSpeedSent::NotYet => false,
@@ -1266,7 +1356,7 @@ impl WorldSession {
         if let Some(net) = net {
             let key = input.as_ref().is_some_and(|i| i.is_action_down(openstar_lua::input_dispatch::ACTION_SPRINT_MODIFIER));
             let in_combat = units.zip(self.unit).and_then(|(units, id)| units.get(id).map(|u| u.in_combat));
-            let wanted = self.control && self.move_keys && key;
+            let wanted = self.has_control() && self.move_keys && key;
             match sprint_step(self.sprinting, wanted, in_combat.unwrap_or(false), self.settings.move_speed) {
                 Some(on) => {
                     net.send(&openstar_protocol::wire::Sprint { sprinting: on });
@@ -1278,7 +1368,7 @@ impl WorldSession {
         // What crowd control keeps the player from (`spec/rules/spell-effects.md` §5.4).
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         // Nor does the figure move by itself while a cinematic has the keys (`FUN_1403a25c0`).
-        let locked = self.is_locked();
+        let locked = self.is_locked() || !self.has_control();
         let cc = if locked { CcHold { no_move: true, no_turn: true } } else { cc };
         if locked {
             (self.dragging, self.cursor_hold, self.autorun) = (false, None, false);
@@ -1291,6 +1381,7 @@ impl WorldSession {
             (false, Some(input)) => self.walk(dt, input, cc, units),
             _ => Motion::Stand,
         };
+        self.go_along(units);
         drop(walk_span);
         let stream_span = crate::frame_profile::span("tick: stream");
         self.stream(gfx, units);
@@ -1303,6 +1394,7 @@ impl WorldSession {
         }
         self.send_movement(net);
         let _scene_span = crate::frame_profile::span("tick: scene");
+        let aspect = gfx.aspect();
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             // The camera looks at the player, and only where that is on the ground's plane counts.
@@ -1313,14 +1405,23 @@ impl WorldSession {
             let time = self.fixed_time.or_else(|| units.and_then(|u| u.time_of_day()).map(|t| t as u32));
             let time = time.unwrap_or(crate::backdrop::SCENE_TIME_OF_DAY);
             scene.world_set_time_of_day(time);
-            scene.set_world_player(self.position, self.yaw + self.body_turn.offset);
-            scene.set_world_player_turn(&self.turn_pose);
             let player = self.unit.or(self.offline.then_some(OFFLINE_PLAYER));
+            // What the player rides holds it, turned as that is.
+            let ride = units.zip(player).and_then(|(units, player)| ride::Ride::of(units, player, &self.entities, scene));
+            let turned = if ride.is_some() { 0.0 } else { self.body_turn.offset };
+            let yaw = ride.as_ref().and_then(|r| self.entities.place(r.vehicle)).map_or(self.yaw, |p| p.1);
+            scene.set_world_player(self.position, yaw + turned);
+            scene.hang_world_player(ride.as_ref().and_then(|r| Some((r.vehicle, r.point?))));
+            scene.set_world_player_turn(&if ride.is_some() { TurnPose::default() } else { self.turn_pose });
             let director = &self.cutscene.director;
             let looked_through = self.cutscene.view.is_none() && self.camera.first_person();
+            scene.set_world_passes_off(director.passes_off());
             scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
             scene.set_world_player_added(self.highlights.player(player));
+            let others = self.entities.positions().map(|(unit, at, _)| (unit, at)).filter(|&(unit, _)| Some(unit) != player);
+            self.stealths.tick(dt, units, player, others.chain(player.map(|p| (p, self.position))));
+            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)));
             if self.sheath_sequences.is_empty() && self.casts.has_tables() {
                 self.sheath_sequences = sheath_sequences(|id, class| self.casts.by_weapon(id, class), &self.fallbacks);
             }
@@ -1339,7 +1440,6 @@ impl WorldSession {
                     });
                     let world = WorldTriangles { areas: &self.areas, props: &self.collision };
                     self.loot.sync(units, &mut self.entities, &world, player.map(|p| (p, self.position)));
-                    self.entities.rest_loot(|key| Some(scene.world_unit_shape(key)?.min.y));
                 }
                 self.entities.set_stance(|unit| {
                     let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
@@ -1347,10 +1447,28 @@ impl WorldSession {
                 });
                 self.entities.set_held_in_place(|unit| units.is_some_and(|u| u.cc_hold(unit).no_move));
                 self.entities.set_player_position(self.position);
+                self.entities.set_riders(|unit| {
+                    units.and_then(|u| u.get(unit).map(|u| u.riding.0)).filter(|&vehicle| vehicle != 0)
+                });
+                self.bind_props();
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
-                let draws = self.entities.placements().into_iter().map(|p| {
+                let draws = self.entities.placements().into_iter().map(|mut p| {
+                    let ride = units.and_then(|units| ride::Ride::of(units, p.unit, &self.entities, scene));
+                    if let Some((ride, units)) = ride.as_ref().zip(units) {
+                        if let Some((motion, one_shot, stopped)) = self.entities.legs(ride.vehicle) {
+                            let legs = ride.legs(units.vehicles(), motion, one_shot, stopped);
+                            (p.sequences, p.one_shot, p.stopped) = (legs.loops, legs.one_shot, false);
+                            p.turn = TurnPose::default();
+                        }
+                    }
+                    let hangs = ride.and_then(|r| Some((r.vehicle, r.point?)));
                     let class = self.entities.weapon_class(p.unit);
+                    // What the player has done can hold it in a pose of its own while it stands (a switch, a shrine).
+                    let held = units.map_or(0, |u| u.held_sequence(p.unit)) as u16;
+                    // It comes before its posture (`FUN_14046e720`).
+                    let stands = p.sequences.last() == Some(&SEQ_STAND);
+                    let sequences = if held != 0 && stands { vec![held, SEQ_STAND] } else { p.sequences };
                     let legs = Legs {
                         ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
                         weapon: class,
@@ -1361,8 +1479,8 @@ impl WorldSession {
                         unit: p.unit,
                         key: p.key,
                         world: p.world,
-                        sequences: p.sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
-                        legs_class: p.sequences.first().map_or(1, |&id| locomotion_class(id)),
+                        sequences: sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
+                        legs_class: sequences.first().map_or(1, |&id| locomotion_class(id)),
                         one_shot: p.one_shot.map(|(id, _)| legs.one_shot(id)).unwrap_or_default(),
                         replay: p.one_shot.is_some_and(|(_, replay)| replay),
                         blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),
@@ -1370,16 +1488,19 @@ impl WorldSession {
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
-                        added: self.highlights.other(p.unit),
+                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)),
+                        opacity: self.stealths.opacity(p.unit),
                         outline: p.outline,
                         shown: p.actor.is_none_or(|a| a.shown)
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
                         acts: p.actor.is_some(),
-                        attached: p.actor.and_then(|a| a.attached),
+                        attached: p.actor.and_then(|a| a.attached).or(hangs).or(p.hangs),
+                        prop: p.prop,
                     }
                 });
                 let draws = draws.collect();
                 scene.set_world_units(draws, &self.transitions);
+                scene.carry_attached();
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
@@ -1397,7 +1518,13 @@ impl WorldSession {
             self.stance = player.map_or(Stance { ready: legs.ready, ..Stance::default() }, |p| {
                 stance(units, p, legs.ready, scene.unit_stance(p, player))
             });
-            let chain = legs.chain(self.motion.sequence());
+            // Riding, what the vehicle does decides (`play/ride.rs`).
+            let riding = ride.as_ref().zip(units).and_then(|(ride, units)| {
+                let (motion, one_shot, stopped) = self.entities.legs(ride.vehicle)?;
+                Some(ride.legs(units.vehicles(), motion, one_shot, stopped))
+            });
+            let base = riding.as_ref().map_or(vec![self.motion.sequence()], |r| r.loops.clone());
+            let chain: Vec<u16> = base.iter().flat_map(|&id| legs.chain(id)).collect();
             // Starting to run from standing plays Default_Run_Start first; the
             // stop back to standing blends over GameFormula's time. A jump
             // starts with Default_JumpStart and lands with Default_JumpLand,
@@ -1422,23 +1549,34 @@ impl WorldSession {
                 }
                 plain => plain,
             };
+            let own = |id: u16| sequence_chain(&self.fallbacks, id).into_iter()
+                .find(|&id| scene.character_has_sequence(id) == Some(true));
+            let lead_in = match (&self.ride, &ride, &riding) {
+                (None, Some(on), _) if on.on().is_some() => on.on().and_then(own),
+                (Some(off), None, _) => own(off.off()),
+                (_, _, Some(r)) => r.one_shot.and_then(|(id, _)| own(id)),
+                _ => lead_in,
+            };
+            let changed = self.ride.is_some() != ride.is_some();
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed)
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed && !changed)
                 .then_some(self.stand_blend_ms)
                 .flatten();
             let death = self.entities.player_death();
             if death.is_none() {
-                let class = locomotion_class(self.motion.sequence());
+                let class = locomotion_class(base[0]);
                 scene.play_character_sequence(&chain, &self.transitions, lead_in, blend, class);
                 self.was_dead = Some(false);
             }
             // A double jump plays Default_DoubleJump_Start (or its fallback, the jump start) over the loop.
             // **PROVISIONAL**: the data names the sequence; where the client starts it is not traced.
-            if std::mem::take(&mut self.replay_jump_start) && self.motion == Motion::Jump {
-                let start = sequence_chain(&self.fallbacks, SEQ_DOUBLE_JUMP_START);
+            let again = riding.as_ref().and_then(|r| r.one_shot).filter(|o| o.1).map(|o| o.0);
+            if std::mem::take(&mut self.replay_jump_start) && (self.motion == Motion::Jump || again.is_some()) {
+                let start = sequence_chain(&self.fallbacks, again.unwrap_or(SEQ_DOUBLE_JUMP_START));
                 scene.replay_character_lead_in(&start, &chain);
             }
+            self.ride = ride;
             let stage = WorldStage {
                 entities: &self.entities,
                 player,
@@ -1446,9 +1584,37 @@ impl WorldSession {
                 state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
+                units,
             };
             if let Some(units) = units {
                 self.loot.start_effects(units, &mut self.casts, &stage);
+                let there: HashMap<u32, u32> = self
+                    .entities
+                    .positions()
+                    .map(|(unit, ..)| (unit, units.attached_visuals(unit)))
+                    .filter(|&(unit, group)| group != 0 && scene.unit_there(unit))
+                    .collect();
+                self.carriers.retain(|unit| there.contains_key(unit));
+                for (&unit, &group) in &there {
+                    if !self.carriers.contains(&unit) && self.casts.start_attached(unit, group, &stage) {
+                        self.carriers.insert(unit);
+                    }
+                }
+                for e in units.drain_csi_effects() {
+                    match e {
+                        CsiEffect::Start { slot, unit, visual_effect } => {
+                            let key = self.casts.start_effect_on(unit, visual_effect, &stage);
+                            if let Some(old) = self.csi_effects.insert(slot, key) {
+                                self.casts.end_effect(old);
+                            }
+                        }
+                        CsiEffect::Stop { slot } => {
+                            if let Some(key) = self.csi_effects.remove(&slot) {
+                                self.casts.end_effect(key);
+                            }
+                        }
+                    }
+                }
             }
             if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
                 self.casts.hold_demo_cc(&stage);
@@ -1479,12 +1645,23 @@ impl WorldSession {
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
             for (unit, event) in scene.take_model_events(player) {
-                if let (crate::loot::EVENT_BURST, Some(units)) = (event, units) {
+                if let (ModelCue::Event(crate::loot::EVENT_BURST), Some(units)) = (event, units) {
                     units.burst_loot(unit);
                 }
                 if self.cutscene.director.quiets_units() {
                     continue;
                 }
+                let event = match event {
+                    ModelCue::Event(event) => event,
+                    ModelCue::Sound(event) => {
+                        self.sounds.model_sound(unit, event);
+                        continue;
+                    }
+                    ModelCue::Loop { start, stop } => {
+                        self.sounds.model_loop(unit, start, stop);
+                        continue;
+                    }
+                };
                 let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
                 let ground = at.and_then(|at| self.material_at(at));
                 self.sounds.model_event(unit, event, ground);
@@ -1500,6 +1677,14 @@ impl WorldSession {
                 let view = crate::scene::View { eye, up };
                 let fx_stage = FxStage { stage: &stage, scene, view };
                 let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
+                if let Some(units) = units {
+                    let others: Vec<(u32, Vec3)> = self.entities.positions().map(|(unit, at, _)| (unit, at)).collect();
+                    let quiet = self.cutscene.director.quiets_units();
+                    let (player, seen) = ((self.position, self.yaw), (self.camera(), aspect));
+                    let (sparks, marks) = self.marks.tick(dt, units, &others, &fx_stage, player, seen, quiet);
+                    particles.extend(sparks);
+                    meshes.extend(marks);
+                }
                 let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
                 particles.extend(flying);
                 meshes.extend(flying_meshes);
@@ -1751,7 +1936,28 @@ impl WorldSession {
         if let Some(scene) = gfx.scene_mut() {
             self.skies.cinematic = self.cutscene.sky();
             self.skies.tick(self.frame_dt, scene, skies.unwrap_or_default(), units);
+            // Up from the soles, which can be a hair under the floor.
+            self.room_zone = scene.world_room_zone(self.position + Vec3::Y * 0.5);
         }
+    }
+
+    /// Give the units that stand for props of the map those props, with a model to play their sequences on, and open and
+    /// shut the doors among them.
+    fn bind_props(&mut self) {
+        let collision = &self.collision;
+        let mut wanted: HashMap<Arc<str>, (&str, u32)> = HashMap::new();
+        let wanted_of = std::cell::RefCell::new(&mut wanted);
+        self.entities.bind_props(|guid| {
+            let prop = collision.find(guid)?;
+            let path = prop.path.split_once('|').map_or(prop.path, |(path, _)| path);
+            let key: Arc<str> = entities::prop_model_key(path, prop.flags & world::ALL_DEFAULT_PARTS != 0).into();
+            wanted_of.borrow_mut().entry(key.clone()).or_insert((path, prop.flags));
+            Some(entities::BoundProp { key, world: prop.world })
+        });
+        for (key, (path, flags)) in wanted {
+            self.streamer.request_bound_model(&key, path, flags);
+        }
+        self.collision.set_doors(self.entities.doors());
     }
 
     /// Give the player `OPENSTAR_WORLD_HEALTH`'s part of their health once the world is in, 0 being dead (which needs
@@ -1813,6 +2019,7 @@ impl WorldSession {
     fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold, units: Option<&openstar_lua::Units>) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
+        let (ours, drive) = (self.has_control(), self.drive_by);
         if dead {
             (self.autorun, self.jump) = (false, false);
             self.dash.stop();
@@ -1866,32 +2073,40 @@ impl WorldSession {
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
-        let speed = dash.map_or(move_speed(backward, walking) * self.speed_scale, |f| f.speed);
+        let speed = dash.map_or(drive.land_speed(backward, walking), |f| f.speed);
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
-        let (launch, airtime) = jump_launch(JUMP_HEIGHT, GRAVITY);
+        let (launch, airtime) = jump_launch(drive.jump_height, drive.gravity);
         let mut jumped = false;
-        if std::mem::take(&mut self.jump) {
+        // What it jumps from need not hold it: a slide refuses it only once that has gone on for half a second (state
+        // 0x20), or while it carries the figure up. Just off the ground the jump waits for it: the controller adds the
+        // impulse to a velocity only where it points away from something it touches (`FUN_1407ba940`, `+0x80`), and the
+        // flag stays until that is spent, or the fall has gone on for as long.
+        let slides = self.body.sliding && !self.jumping && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER);
+        let footing = self.body.grounded || slides && self.slide.is_none_or(|v| v.y <= 0.0);
+        if std::mem::take(&mut self.jump) && drive.jumps {
             let since = self.jumped_at.elapsed().as_secs_f32();
-            if self.body.grounded {
+            if footing {
                 if since >= airtime * 0.5 {
-                    self.body.grounded = false;
-                    self.body.fall_speed = launch;
+                    // On top of the way the ground takes it: higher off a ramp, lower down a slope.
+                    let rise = if self.body.grounded { self.rise() } else { 0.0 };
+                    (self.body.grounded, self.body.sliding, self.body.slope) = (false, false, Vec3::ZERO);
+                    self.body.fall_speed = rise + launch;
                     self.jumping = true;
                     self.double_jumped = false;
                     self.jumped_at = Instant::now();
                     jumped = true;
                 }
-            } else if self.jumping && !self.double_jumped && since < airtime * 1.35 {
+            } else if self.jumping && drive.double_jumps && !self.double_jumped && since < airtime * 1.35 {
                 self.body.fall_speed = double_jump_speed(self.body.fall_speed, launch);
                 self.double_jumped = true;
                 self.replay_jump_start = true;
                 self.jumped_at = Instant::now();
+            } else if !self.jumping && !self.body.sliding && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER) {
+                self.jump = true;
             }
         }
-        // Hold still while the ground under us is not loaded, or we would
-        // fall through it.
         // On the ground the velocity reaches the move within about a tenth of a second (`ground_velocity`). In the
         // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
         // rise as well.
@@ -1904,13 +2119,20 @@ impl WorldSession {
             self.velocity = if self.body.grounded { laid_along(target, self.body.ground) } else { target };
         }
         let sliding = self.body.sliding;
+        self.mover.pull = drive.gravity + PUSH * self.velocity.length();
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
         } else if was_grounded {
-            self.velocity = slope_velocity(self.velocity, target, self.body.ground, dt);
+            self.velocity = slope_velocity(self.velocity, target, self.body.ground, dt, &drive);
         } else {
-            self.velocity = air_velocity(self.velocity, target, dt);
-            self.body.fall_speed -= AIR_DRAG * self.body.fall_speed * dt;
+            let all = self.velocity + Vec3::Y * self.body.fall_speed;
+            let drag = air_drag(all, drive.slow_fall);
+            // Off a ledge it is pushed down for a while, as on the ground; not after a jump.
+            let push = if self.jumping || self.air_time >= PUSH_TIME { 0.0 } else { PUSH * self.velocity.length() };
+            self.velocity = air_velocity(self.velocity, target, drag, dt);
+            let push = push + drag * self.body.fall_speed;
+            self.body.fall_speed -= push * dt;
+            self.mover.pull = drive.gravity + push;
         }
         // Held in place it stops dead, a jump ends and only the fall goes on (`FUN_1403a25c0`, `0x1403a5650` on).
         if cc.no_move {
@@ -1918,9 +2140,19 @@ impl WorldSession {
             self.slide = self.slide.map(|v| Vec3::Y * v.y);
             (self.jumping, self.double_jumped) = (false, false);
         }
-        if self.height_at(self.body.position.x, self.body.position.z).is_some() {
-            let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
-            let before = self.body.position;
+        // Held while what is under the figure is not there yet (`tile_is_in`), or it would fall through it, and while the
+        // server lets it move nothing.
+        if ours && tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+            let before = self.body;
+            self.mover.gravity = drive.gravity;
+            // Water holds a board up whose middle is above it, here or where this step leads: as with any face, only what
+            // is behind it goes through (`FUN_1407b6f20`). What has its feet in it is lifted out.
+            let ahead = before.position + self.velocity * dt;
+            let reach = self.mover.radius.y;
+            let water = [before.position, ahead].into_iter().filter(|_| drive.skims_water).filter_map(|p| self.water_at(p));
+            let level = water.reduce(f32::max).filter(|&y| before.position.y >= y - reach);
+            let world = WorldTriangles { areas: &self.areas, props: &self.collision };
+            let triangles = ride::OverWater { world, level };
             if sliding {
                 // It starts with the velocity the figure had along the ground it came off, less what points into
                 // the face; from a fall, with the fall's.
@@ -1934,8 +2166,21 @@ impl WorldSession {
                 self.slide = self.body.sliding.then_some(slide);
             } else {
                 self.slide = None;
+                let rise = if was_grounded && self.body.grounded { self.rise() } else { self.body.fall_speed };
                 self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+                // Ground it comes down on, or that turns up, takes what of the velocity points into it and leaves
+                // the rest (`FUN_1407b89b0`): a slope that falls away under a landing speeds it up.
+                if self.body.grounded {
+                    let (n, had) = (self.body.ground, self.velocity + Vec3::Y * rise);
+                    let left = had - n * had.dot(n).min(0.0);
+                    self.velocity = Vec3::new(left.x, 0.0, left.z);
+                }
             }
+            // The client asks at the place the step led to, and drops the step without an answer.
+            if !tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+                self.body = before;
+            }
+            let before = before.position;
             log::trace!(target: "move", "walk at {:.2?} v {:.2?} ground {:.2?} grounded {} sliding {}", self.body.position, self.velocity, self.body.ground, self.body.grounded, self.body.sliding);
             if sliding != self.body.sliding || sliding {
                 log::debug!(
@@ -1961,11 +2206,16 @@ impl WorldSession {
                 }
             }
         }
-        if self.body.grounded && !was_grounded {
+        // Ground under it ends a jump, also ground it slides on (controller `+0xc0`), once it does not rise any more.
+        let landed = self.body.grounded && !was_grounded || self.slide.is_some_and(|v| v.y <= 0.0);
+        if landed {
             self.jumping = false;
             self.double_jumped = false;
         }
         self.air_time = if self.body.grounded { 0.0 } else { self.air_time + dt };
+        // Unsure of its footing (controller `+0xb4`): at once after a jump, soon off the ground, and sliding.
+        let unsure = self.body.sliding || !self.body.grounded && (self.jumping || self.air_time >= FALLS_AFTER);
+        self.falling = unsure.then(|| self.falling.map_or(0.0, |t| t + dt));
         // In the air after a jump; a fall off a ledge keeps the ground motion.
         // **PROVISIONAL**: the client plays the jump loop whenever its unit is
         // airborne (state 0x40); our mover's brief drops would flicker it.
@@ -1991,7 +2241,25 @@ impl WorldSession {
         let twists = moving && strafes && self.stance.strafe_poses;
         let diagonal = if twists { locomotion::diagonal_twist(side as f32, ahead as f32) } else { 0.0 };
         self.turn_pose = TurnPose::of(&self.body_turn, diagonal, if moving { 0x2 } else { 0 }, true);
-        motion
+        self.state = self.movement_flags();
+        // On a vehicle the figure itself only rides.
+        if self.steering.is_some() { Motion::Stand } else { motion }
+    }
+
+    /// How fast it rises while it is on the ground.
+    fn rise(&self) -> f32 {
+        along_ground(self.velocity, self.body.ground) + self.body.lift
+    }
+
+    /// The state flags of what the player moves as it is now ([`movement_state`]).
+    fn movement_flags(&self) -> u32 {
+        let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
+        let air = (!self.body.grounded).then_some(self.air_time);
+        let state = movement_state(self.move_input, velocity, self.move_target, air, self.falling,
+            self.jumping, self.double_jumped);
+        // `local_218`: below the water's surface.
+        let under = self.water_at(self.position).is_some_and(|y| self.position.y < y);
+        state | self.dash.state | if under { 0x200 } else { 0 }
     }
 
     /// Send our position and facing at the server's interval when they
@@ -1999,18 +2267,19 @@ impl WorldSession {
     fn send_movement(&mut self, net: Option<&NetHandle>) {
         let Some(net) = net else { return };
         // A frame of an evade dash goes out at once.
-        if !self.control || (!self.dash.told && self.last_send.elapsed() < self.interval) {
+        if self.offline || !self.has_control() || (!self.dash.told && self.last_send.elapsed() < self.interval) {
             return;
         }
-        let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
+        // On the ground the real client's velocity follows the slope (its 0x0637 of a ride: 13 to 17 down at 25 along).
+        let up = if self.body.grounded { self.rise() } else { self.body.fall_speed };
+        let velocity = Vec3::new(self.velocity.x, up, self.velocity.z);
         let movement = Movement {
             time: 0,
             position: self.position.to_array(),
             velocity: velocity.to_array(),
             moving_to: self.move_target.to_array(),
             yaw: self.yaw,
-            state: movement_state(self.move_input, velocity, self.move_target, self.body.grounded, self.air_time,
-                self.jumping, self.double_jumped) | self.dash.state,
+            state: self.state,
             mode: 0,
             blend: !self.snap_next,
         };
@@ -2069,12 +2338,18 @@ fn camera_radius(fov_y_deg: f32) -> f32 {
     crate::scene::WORLD_NEAR * Vec3::new(half * 16.0 / 9.0, half, 1.0).length()
 }
 
+/// How fast `velocity` over ground of normal `ground` (zero: not known, level) goes up.
+fn along_ground(velocity: Vec3, ground: Vec3) -> f32 {
+    if ground.y > 0.1 { -(ground.x * velocity.x + ground.z * velocity.z) / ground.y } else { 0.0 }
+}
+
 /// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
 /// with a move held; on the ground 0x100, in the air 0x4 (0x8 more once it has been half a second); 0x40 after a
-/// jump and 0x800 after a double jump. **PROVISIONAL**: swimming, hovering, sliding and underwater (0x10, 0x20,
-/// 0x80, 0x200, 0x400) are not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
+/// jump and 0x800 after a double jump; 0x10 while it falls or slides, for `falling` seconds, and 0x20 more once that is
+/// half a second. `air`: how long it has been off the ground, if it is. **PROVISIONAL**: swimming and hovering (0x80,
+/// 0x400) are not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
 fn movement_state(
-    input: bool, velocity: Vec3, target: Vec3, grounded: bool, air_time: f32, jumping: bool, double_jumped: bool,
+    input: bool, velocity: Vec3, target: Vec3, air: Option<f32>, falling: Option<f32>, jumping: bool, double_jumped: bool,
 ) -> u32 {
     // `DAT_140c44798`.
     const STILL: f32 = 1e-10;
@@ -2085,7 +2360,16 @@ fn movement_state(
     if target.length_squared() > STILL && input {
         state |= 0x2;
     }
-    state |= if grounded { 0x100 } else if air_time >= 0.5 { 0xc } else { 0x4 };
+    state |= match air {
+        None => 0x100,
+        Some(t) if t >= 0.5 => 0xc,
+        Some(_) => 0x4,
+    };
+    state |= match falling {
+        None => 0,
+        Some(t) if t >= FALLS_LONG_AFTER => 0x30,
+        Some(_) => 0x10,
+    };
     if jumping {
         state |= 0x40;
     }
@@ -2116,30 +2400,19 @@ fn ground_motion(ahead: i32, side: i32, walking: bool, strafes: bool) -> (f32, M
     (turn, motion)
 }
 
-/// The player's speed on land for the gear `FUN_1403a25c0` picks: walking (`player.moveSpeed` 0) or running, going
-/// backwards or not.
-fn move_speed(backward: bool, walking: bool) -> f32 {
-    match (backward, walking) {
-        (_, true) => WALK_SPEED,
-        (true, false) => RUN_BACK_SPEED,
-        (false, false) => RUN_SPEED,
-    }
-}
-
 /// A jump's upward speed and time in the air, for a jump `height` under `gravity` (`FUN_1403a25c0`,
 /// `0x1403a4600..0x1403a4690`). The client normalises its gravity to 32 (`* 0.03125`) and divides the height by the
 /// square root of that, so at the default gravity of 32 (`DAT_140c44ad0`, `spec/rules/forced-movement.md`) the jump
 /// peaks at `height`: the air time is `sqrt(8 h / g)` and the launch `4 h / time`, `sqrt(2 g h)`. The wait from
-/// the last jump (world `+0x70a0`, set when the jump is spent) before the next is half the air time (`* 500` ms). **PROVISIONAL**: the gravity multiplier
-/// (`prop[130]`) and the mount's are taken as 1, and the low-gravity clamp (`prop[110]`) is not applied.
+/// the last jump (world `+0x70a0`, set when the jump is spent) before the next is half the air time (`* 500` ms).
 fn jump_launch(height: f32, gravity: f32) -> (f32, f32) {
-    let h = height / (gravity / 32.0).sqrt();
+    let h = height.max(1e-3) / (gravity / 32.0).sqrt();
     let airtime = (8.0 * h / gravity).sqrt();
     (4.0 * h / airtime, airtime)
 }
 
 /// The ground's static friction (controller `+0x110`): the tangent of `FUN_1403a25c0`'s 50 degrees
-/// (`0x140c44760`), times `min(1, prop[110])` and one over the normalised gravity, both taken as 1. The sliding
+/// (`0x140c44760`), times `min(1, prop[110])` and one over the normalised gravity ([`Drive::grip`]). The sliding
 /// one (`+0x114`, the lesser of it and tan 45 degrees) takes over on a slope too steep to hold: the mover's part
 /// (`collision::Mover`).
 const GROUND_FRICTION: f32 = 1.191_753_6;
@@ -2147,15 +2420,15 @@ const GROUND_FRICTION: f32 = 1.191_753_6;
 /// One step of the horizontal velocity `v` on the ground toward the move `target` (`FUN_1407ba940`, grounded,
 /// `spec/rules/key-bindings.md` §6.7). The controller asks for `(target - v) * 10` (`DAT_140c54a08`), but the
 /// ground only gives so much grip: what that asks beyond the drag's own pull (`-0.25 v`) is cut to the friction
-/// times the acceleration into the ground, `tan 50° * 32` = 38 m/s² on the level. So a small change closes 63% of
-/// its gap in a tenth of a second, while a start, a stop or a swap of strafes is a steady 38 m/s² for most of
-/// its way: 12 m/s takes a third of a second to reach or to lose, and swapping sides at that speed slides for
-/// over half a second. **PROVISIONAL**: level ground (on a slope the move is laid along the ground and gravity
+/// times the acceleration into the ground, `tan 50° * 32` = 38 m/s² on the level, and what [`PUSH`] adds. So a small
+/// change closes 63% of its gap in a tenth of a second, while a start, a stop or a swap of strafes takes 38 m/s² and
+/// more: 12 m/s takes a quarter of a second to reach or to lose, and swapping sides at that speed slides for
+/// about half a second. **PROVISIONAL**: level ground (on a slope the move is laid along the ground and gravity
 /// pulls along it too, left to the mover), and stepped in 4 ms pieces where the client's own sub-steps
 /// (`FUN_1407ba850`, up to 64 a frame) were not read.
 #[cfg(test)]
 fn ground_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
-    slope_velocity(v, target, Vec3::Y, dt)
+    slope_velocity(v, target, Vec3::Y, dt, &Drive::ON_FOOT)
 }
 
 /// [`ground_velocity`] on ground with the normal `n`. The controller works along the ground: the move is laid
@@ -2172,18 +2445,18 @@ fn laid_along(target: Vec3, n: Vec3) -> Vec3 {
     Vec3::new(along.x, 0.0, along.z)
 }
 
-fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
+pub fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32, drive: &Drive) -> Vec3 {
     const STEP: f32 = 0.004;
     let n = if n.y > 1e-3 { n.normalize() } else { Vec3::Y };
     // The vector along the ground over a horizontal one, and the part of any vector along the ground.
     let lift = |h: Vec3| Vec3::new(h.x, -(n.x * h.x + n.z * h.z) / n.y, h.z);
     let along = |a: Vec3| a - n * a.dot(n);
     let wanted = lift(Vec3::new(target.x, 0.0, target.z)).normalize_or_zero() * target.length();
-    let gravity = Vec3::NEG_Y * GRAVITY;
-    let grip = GROUND_FRICTION * (gravity - along(gravity)).length();
     let (mut u, mut left) = (lift(Vec3::new(v.x, 0.0, v.z)), dt.max(0.0));
     while left > 0.0 {
         let h = left.min(STEP);
+        let gravity = Vec3::NEG_Y * (drive.gravity + PUSH * u.x.hypot(u.z));
+        let grip = GROUND_FRICTION * drive.grip * (gravity - along(gravity)).length();
         let pull = along(gravity) - AIR_DRAG * u;
         let asked = (wanted - u) * GROUND_RATE;
         u += (pull + (asked - pull).clamp_length_max(grip)) * h;
@@ -2195,14 +2468,20 @@ fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32) -> Vec3 {
 /// One step of the horizontal velocity `v` in the air toward the move `target` (`FUN_1407ba940`, airborne):
 /// along each world axis the drag pulls it toward rest and the move adds twice its own speed per second, less as
 /// `v` nears it (`2 m clamp(1 - v/m, 0, 1)`), so a jump keeps its run-up and a move from a standing jump ramps up
-/// over about half a second. **PROVISIONAL**: the controller's drag toward the falling direction
-/// (`+0x11c`, the control value over unit `+0xb64`) is not modelled.
-fn air_velocity(v: Vec3, target: Vec3, dt: f32) -> Vec3 {
+/// over about half a second.
+pub fn air_velocity(v: Vec3, target: Vec3, drag: f32, dt: f32) -> Vec3 {
     let axis = |v: f32, m: f32| {
         let steer = if m.abs() > 1e-5 { 2.0 * m * (1.0 - v / m).clamp(0.0, 1.0) } else { 0.0 };
-        v + (steer - AIR_DRAG * v) * dt
+        v + (steer - drag * v) * dt
     };
     Vec3::new(axis(v.x, target.x), v.y, axis(v.z, target.z))
+}
+
+/// The drag in the air on a unit going at `v`: [`AIR_DRAG`], and the more straight down it falls the nearer to that over
+/// its slow fall multiplier (controller `+0x118` and `+0x11c`, `FUN_1407ba940`).
+fn air_drag(v: Vec3, slow_fall: f32) -> f32 {
+    let down = -v.normalize_or_zero().y;
+    AIR_DRAG + (AIR_DRAG / slow_fall - AIR_DRAG) * down.clamp(0.0, 1.0)
 }
 
 /// The upward speed after a double jump from `vy` (`FUN_1403a25c0`): a quarter of the speed still rising plus the
@@ -2310,6 +2589,27 @@ fn screen_point(view_proj: glam::Mat4, size: (f32, f32), at: [f32; 3]) -> Screen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_figure_moves_where_its_tile_is_in_with_or_without_terrain() {
+        let at = Vec3::new(-4329.78, -446.27, -4104.64);
+        let tile = area::tile_at(at.x, at.z).unwrap();
+        let hall = Area { props: vec![crate::collision::test_prop(1, "hall.m3", 0)], ..Default::default() };
+        let (mut areas, mut collision) = (HashMap::new(), CollisionWorld::default());
+        // The tile is still loading.
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        // A tile with props alone: once its hall is read.
+        collision.add_tile(tile, &hall);
+        areas.insert(tile, Arc::new(hall));
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        collision.add_model("hall.m3", None);
+        assert!(tile_is_in(&areas, &mut collision, at));
+        assert!(terrain_height(&areas, at.x, at.z).is_none());
+        // A tile the map has no file for, and a place outside the world.
+        areas.insert(tile, Arc::default());
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        assert!(!tile_is_in(&areas, &mut collision, Vec3::splat(1.0e6)));
+    }
 
     #[test]
     fn a_weapon_without_its_own_sheathing_takes_anothers() {
@@ -2423,10 +2723,11 @@ mod tests {
     #[test]
     fn speeds_follow_the_gear() {
         // Players' (W, R) = (3, 8): walk 3 every way, run 8, run backwards max(8 / 2, 3).
-        assert_eq!(move_speed(false, false), 8.0);
-        assert_eq!(move_speed(true, false), 4.0);
-        assert_eq!(move_speed(false, true), 3.0);
-        assert_eq!(move_speed(true, true), 3.0);
+        let speed = |backward, walking| Drive::ON_FOOT.land_speed(backward, walking);
+        assert_eq!(speed(false, false), 8.0);
+        assert_eq!(speed(true, false), 4.0);
+        assert_eq!(speed(false, true), 3.0);
+        assert_eq!(speed(true, true), 3.0);
     }
 
     #[test]
@@ -2436,6 +2737,10 @@ mod tests {
         assert!((t - (20.0f32 / 32.0).sqrt()).abs() < 1e-4);
         // The peak, v² / 2g, is the height at the default gravity.
         assert!((v * v / 64.0 - 2.5).abs() < 1e-4);
+        // The tutorial's Primal Power (spell 86889) sets `JumpHeight` to 10 m.
+        let (v, _) = jump_launch(10.0, 32.0);
+        assert!((v * v / 64.0 - 10.0).abs() < 1e-3);
+        assert!(jump_launch(0.0, 32.0).0.is_finite());
         // Half the gravity: the height is scaled by sqrt(2).
         let (v, _) = jump_launch(2.5, 16.0);
         assert!((v * v / 32.0 - 2.5 * 2f32.sqrt()).abs() < 1e-3);
@@ -2454,15 +2759,15 @@ mod tests {
         let target = Vec3::new(8.0, 0.0, 0.0);
         let mut v = Vec3::ZERO;
         for _ in 0..30 {
-            v = air_velocity(v, target, 1.0 / 60.0);
+            v = air_velocity(v, target, AIR_DRAG, 1.0 / 60.0);
         }
         // Half a second in: on its way, short of the move's speed.
         assert!(v.x > 4.0 && v.x < 8.0, "{v}");
         // No move: the run-up is kept, only the drag slows it.
-        let kept = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::ZERO, 0.1);
+        let kept = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::ZERO, AIR_DRAG, 0.1);
         assert!((kept.x - 7.8).abs() < 1e-4);
         // Steering against the motion brakes it at twice the move's speed.
-        let back = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::new(-8.0, 0.0, 0.0), 0.1);
+        let back = air_velocity(Vec3::new(8.0, 0.0, 0.0), Vec3::new(-8.0, 0.0, 0.0), AIR_DRAG, 0.1);
         assert!((back.x - (8.0 - 1.6 - 0.2)).abs() < 1e-4);
     }
 
@@ -2473,19 +2778,20 @@ mod tests {
         for _ in 0..6 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
-        // A tenth of a second in the grip still limits it: 38 m/s² gives 3.8 m/s, not the 63% of a free ease.
-        assert!((v.z + 3.8).abs() < 0.15, "{v}");
+        // A tenth of a second in the grip still limits it: 38 m/s² and a little more as it gains speed gives 4.1 m/s,
+        // not the 63% of a free ease.
+        assert!((v.z + 4.1).abs() < 0.15, "{v}");
         // Three tenths in it is nearly there, easing in over the last of the gap.
         for _ in 0..12 {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
         assert!(v.z < -8.0 * 0.90 && v.z > -8.0, "{v}");
-        // A stop loses speed at the same steady rate.
+        // A stop loses speed faster, the faster it was.
         let mut v = target;
         for _ in 0..6 {
             v = ground_velocity(v, Vec3::ZERO, 1.0 / 60.0);
         }
-        assert!((v.z + 8.0 - 3.8).abs() < 0.25, "{v}");
+        assert!((v.z + 8.0 - 4.8).abs() < 0.25, "{v}");
         // A small correction is not limited: 63% of the gap in a tenth of a second.
         let mut v = Vec3::new(0.0, 0.0, -7.0);
         for _ in 0..6 {
@@ -2495,13 +2801,53 @@ mod tests {
     }
 
     #[test]
+    fn the_sent_velocity_follows_the_slope() {
+        let run = Vec3::new(0.0, 0.0, 10.0);
+        assert!((along_ground(run, Vec3::new(0.0, 1.0, 1.0).normalize()) + 10.0).abs() < 1e-4);
+        assert_eq!(along_ground(run, Vec3::ZERO), 0.0);
+    }
+
+    /// The hoverboard of the opening, from the real client's 0x0637: speeds in `SetVelocity` and the seconds between.
+    #[test]
+    fn a_board_takes_off_and_falls_as_the_real_clients_does() {
+        let board = Drive { run: 12.8, speed: 1.5, gravity: 25.6, grip: 1.25, ..Drive::ON_FOOT };
+        // Second ride: from rest toward 20.48 m/s the grip grows from 40 m/s² with the speed.
+        let grip = |speed: f32| {
+            let (v, dt) = (Vec3::Z * speed, 1e-3);
+            (slope_velocity(v, Vec3::Z * (speed + 30.0), Vec3::Y, dt, &board) - v).length() / dt + AIR_DRAG * speed
+        };
+        for (speed, seen) in [(1.0, 39.8), (7.6, 54.4), (12.3, 62.5), (19.5, 80.0), (28.3, 100.0)] {
+            assert!((grip(speed) / seen - 1.0).abs() < 0.08, "{speed}: {} not {seen}", grip(speed));
+        }
+        // A step down off the edge at 15 m/s: 5.3 m/s up in the frame it leaves the ground, 0.4 down 135 ms on, 6 down
+        // after another 136.
+        let (mut v, mut fall, mut seen) = (Vec3::new(2.84, 0.0, 14.43), 5.3, Vec::new());
+        for i in 18..=404 {
+            fall -= (board.gravity + PUSH * v.length() + air_drag(v + Vec3::Y * fall, 1.0) * fall) * 1e-3;
+            v = air_velocity(v, Vec3::new(10.3, 0.0, 16.2), AIR_DRAG, 1e-3);
+            if [135, 271, 404].contains(&i) {
+                seen.push(fall);
+            }
+        }
+        for (ours, real) in seen.into_iter().zip([-0.4, -6.0, -11.46]) {
+            assert!((ours - real).abs() < 0.8, "{ours} not {real}");
+        }
+    }
+
+    #[test]
+    fn a_slow_fall_drags_only_downward() {
+        assert!((air_drag(Vec3::NEG_Y * 5.0, 0.05) - 5.0).abs() < 1e-4);
+        assert_eq!([Vec3::Y, Vec3::X, Vec3::ZERO].map(|v| air_drag(v, 0.05)), [AIR_DRAG; 3]);
+    }
+
+    #[test]
     fn a_slope_gives_less_grip_uphill_and_none_at_fifty_degrees() {
         let up = |degrees: f32, seconds: f32| {
             // Ground rising along +x at `degrees`: its normal leans back toward -x.
             let (s, c) = degrees.to_radians().sin_cos();
             let (n, mut v) = (Vec3::new(-s, c, 0.0), Vec3::ZERO);
             for _ in 0..(seconds * 60.0) as u32 {
-                v = slope_velocity(v, Vec3::new(12.0, 0.0, 0.0), n, 1.0 / 60.0);
+                v = slope_velocity(v, Vec3::new(12.0, 0.0, 0.0), n, 1.0 / 60.0, &Drive::ON_FOOT);
             }
             v.x
         };
@@ -2517,7 +2863,7 @@ mod tests {
 
     #[test]
     fn swapping_strafes_at_a_sprint_slides() {
-        // Strafing left at 12 m/s, then right: the figure is still going left a quarter of a second later, and
+        // Strafing left at 12 m/s, then right: the figure is still going left a fifth of a second later, and
         // the result does not depend on the frame rate.
         let (left, right) = (Vec3::new(-12.0, 0.0, 0.0), Vec3::new(12.0, 0.0, 0.0));
         let run = |fps: f32, seconds: f32| {
@@ -2527,7 +2873,7 @@ mod tests {
             }
             v.x
         };
-        assert!(run(60.0, 0.25) < -2.0, "{}", run(60.0, 0.25));
+        assert!(run(60.0, 0.2) < -1.5, "{}", run(60.0, 0.2));
         assert!(run(60.0, 0.6) > 9.0 && run(60.0, 0.6) < 12.0, "{}", run(60.0, 0.6));
         assert!(run(60.0, 1.0) > 11.8);
         assert!((run(60.0, 0.5) - run(144.0, 0.5)).abs() < 0.2);
@@ -2536,12 +2882,17 @@ mod tests {
     #[test]
     fn the_state_flags_follow_the_movement() {
         let run = Vec3::new(7.0, 0.0, 0.0);
-        assert_eq!(movement_state(false, Vec3::ZERO, Vec3::ZERO, true, 0.0, false, false), 0x101);
-        assert_eq!(movement_state(true, run, run, true, 0.0, false, false), 0x102);
+        assert_eq!(movement_state(false, Vec3::ZERO, Vec3::ZERO, None, None, false, false), 0x101);
+        assert_eq!(movement_state(true, run, run, None, None, false, false), 0x102);
         // Still sliding to a stop with no key held: neither standing nor moving.
-        assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, true, 0.0, false, false), 0x100);
-        assert_eq!(movement_state(true, run, run, false, 0.2, true, false), 0x46);
-        assert_eq!(movement_state(false, Vec3::Y, Vec3::ZERO, false, 0.6, true, true), 0x84c);
+        assert_eq!(movement_state(false, run * 0.1, Vec3::ZERO, None, None, false, false), 0x100);
+        // The real client's: 0x56 as it jumps, 0x7e half a second on, 0x87e after a double jump; off a ledge 0x6, 0x16
+        // a tenth of a second later, 0x1e and 0x3e.
+        let state = |air, falling, jumping, twice| movement_state(true, run, run, Some(air), falling, jumping, twice);
+        assert_eq!([state(0.0, Some(0.0), true, false), state(0.5, Some(0.5), true, false)], [0x56, 0x7e]);
+        assert_eq!(state(0.5, Some(0.5), true, true), 0x87e);
+        let ledge = [(0.05, None), (0.1, Some(0.0)), (0.5, Some(0.4)), (0.6, Some(0.5))];
+        assert_eq!(ledge.map(|(air, falling)| state(air, falling, false, false)), [0x6, 0x16, 0x1e, 0x3e]);
     }
 
     #[test]

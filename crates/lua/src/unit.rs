@@ -135,6 +135,8 @@ pub struct UnitState {
     pub riding: (u32, u32, u32),
     /// A vehicle's seats (`unit + 0x190`): (seat type, seat index, rider) (`vehicle`).
     pub seats: Vec<(u32, u32, u32)>,
+    /// A vehicle's `UnitVehicle.tbl` row (`unit + 0xb8`), 0 for any other unit.
+    pub unit_vehicle: u32,
     /// A vendor (`unit_flags_80 & 4` of 0x0262): the `Prerequisite.tbl` row it asks for, 0 for none.
     pub vendor: Option<u32>,
     /// Which of a checklist's units it is (`unit + 0x35f8`, 0x0262 and 0x093B), -1 for none.
@@ -150,7 +152,7 @@ pub struct UnitState {
     pub minimap_marker: u32,
     /// Forced invisible (`unit + 0x214`, 0x08AC). Only [`crate::minimap_markers`] reads it.
     pub forced_hidden: bool,
-    /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
+    /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]), or `unit_flags_80 & 0x10` of 0x0262.
     pub stealthed: bool,
 }
 
@@ -304,6 +306,10 @@ pub struct Units {
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
     pub(crate) cooldowns: RefCell<Vec<Cooldown>>,
+    /// The charges of the player's abilities ([`crate::cast_check`]).
+    pub(crate) charges: RefCell<crate::cast_check::ChargeMap>,
+    /// What the action bar's buttons flash for.
+    pub(crate) shortcuts: RefCell<crate::cast_check::ShortcutMemory>,
     /// The threat list of the local player's target (`world + 0x66e8`, 0x0909).
     pub(crate) threat: RefCell<Vec<(u32, i32)>>,
     /// `Creature2` rows with flag 0x40000000 (open tagging): `IsTagged` is false for their units.
@@ -350,6 +356,9 @@ pub struct Units {
     pub(crate) knockdown_lockout: Cell<Option<(u32, u32)>>,
     /// The full screen effects the spells start ([`crate::combat_state`]).
     pub(crate) spell_screen_effects: openstar_rules::screen_effect::SpellScreenEffects,
+    /// Those asked for as of the last message, and what changed that is not taken yet ([`Units::screen_changes`]).
+    pub(crate) screen_wanted: RefCell<Vec<openstar_rules::screen_effect::Wanted>>,
+    pub(crate) screen_changes: RefCell<Vec<openstar_rules::screen_effect::ScreenChange>>,
     /// `Spell4CastResult.tbl` rows by id, for `SpellCastFailed` and `strCastResult`.
     pub(crate) cast_results: HashMap<u32, CastResultRow>,
     /// `Class.tbl` by `ID`: the `localizedTextIdResourceAlert00..07` texts.
@@ -425,8 +434,21 @@ pub struct Units {
     pub(crate) duel: Cell<crate::duel::DuelState>,
     /// The local player's pets (`world + 0x6fa0`) and the pet bars' shortcuts (`pet`).
     pub(crate) pets: RefCell<crate::pet::PetState>,
-    /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
-    pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
+    /// The pending tutorials by character id (`tutorial`), a character without a popup so far left out.
+    pub(crate) pending_tutorials: RefCell<std::collections::BTreeMap<u64, std::collections::BTreeSet<u32>>>,
+    /// `tutorial.visibilityFlags` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) tutorial_visibility: Cell<u32>,
+    /// Whether the tutorials' sets changed since the host last saved them.
+    pub(crate) tutorials_changed: Cell<bool>,
+    pub(crate) tutorials_loaded: Cell<bool>,
+    /// The callout types the player hid (`callouts`), a bit each from type 2 on.
+    pub(crate) callouts_hidden: Cell<u16>,
+    /// `ui.showHintArrowDistance` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) hint_arrow_distance: Cell<bool>,
+    /// The hint arrows' numbers (`hint_arrow`).
+    pub(crate) hint_arrows: RefCell<crate::hint_arrow::HintArrows>,
+    /// The `SoundContext` rows the client's own code asked to hear (`sound`).
+    pub(crate) context_sounds: RefCell<Vec<u32>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
     pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
@@ -445,6 +467,8 @@ pub struct Units {
     pub(crate) alternate_target: std::cell::Cell<u32>,
     /// The unit under the mouse, `world + 0x64c4` (0: none; `targeting`).
     pub(crate) mouse_over: std::cell::Cell<u32>,
+    /// The one `MouseOverUnitChanged` last told of (`world + 0x64c8`).
+    pub(crate) mouse_over_told: std::cell::Cell<u32>,
     /// The hazard manager (`hazard`).
     pub(crate) hazards: crate::hazard::HazardCell,
     /// The local player's spell threshold entries (`world + 0x1588`, `spell_threshold`).
@@ -629,6 +653,9 @@ pub struct Units {
     /// The world's built-in shortcuts (`GCBar`, `DAT_140c89d80`), which outlive the player's records (`gc_bar`).
     pub(crate) gc_bar: RefCell<crate::gc_bar::GcBar>,
     pub(crate) mounts: crate::collectibles::MountData,
+    /// `UnitVehicle.tbl` and the riders' postures, and the wish to get off one ([`crate::vehicle`]).
+    pub(crate) vehicles: openstar_rules::Vehicles,
+    pub(crate) disembark: RefCell<crate::vehicle::Disembark>,
     /// `player.moveSpeed` as the console variables last had it ([`Units::sync_console_variables`]).
     pub(crate) move_speed_setting: Cell<u32>,
     pub(crate) action_slot_prerequisites: Vec<u32>,
@@ -665,6 +692,9 @@ pub struct Units {
     pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
     /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
     pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
+    /// `ClientSideInteraction.tbl` and the world's interaction (`world + 0x7188`, `crate::csi`).
+    pub(crate) csi_tables: crate::csi::CsiTables,
+    pub(crate) csi: RefCell<crate::csi::CsiState>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -869,6 +899,8 @@ pub enum ClientRequest {
     ItemUse(openstar_wire::ItemUseRequest),
     /// 0x012A, a bag's crafting material put in the supply satchel (`FUN_1406d34c0`, `bag_window`).
     ItemToSupplySatchel(openstar_wire::ItemToSupplySatchel),
+    /// 0x0802, a right click on a buff's icon (`FUN_14039cda0`, `buff_window`).
+    CancelBuff(openstar_wire::CancelBuff),
     /// 0x00B6, a right click on a bank's item (`FUN_1406d34c0`, `bag_window`).
     BankQuickMove(openstar_wire::BankQuickMoveRequest),
     /// 0x015E, an item salvaged by its use or the `SalvageItem` confirm button (`FUN_1403c1460`, `bag_window`).
@@ -984,8 +1016,15 @@ pub enum ClientRequest {
     MatchCastVoteSurrender(openstar_wire::MatchCastVoteSurrender),
     /// 0x05B2, from `MatchingGameLib.ConfirmRole` / `DeclineRoleCheck` (`FUN_1405c36e0` / `FUN_1407697a0`).
     MatchingRoleCheckResponse(openstar_wire::MatchingRoleCheckResponse),
-    /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`).
+    /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`), and for a
+    /// remembered one that is not offered now (`FUN_1405fccb0`).
     QuestMentioned(openstar_wire::QuestMentioned),
+    /// 0x035E, from `Quest:ToggleIgnored` (`FUN_1405fcad0`).
+    QuestIgnore(openstar_wire::QuestIgnore),
+    /// 0x045F, from `Quest:Share` (`FUN_140668520`).
+    QuestShare(openstar_wire::QuestShare),
+    /// 0x045E, from `Quest:AcceptShare` / `RejectShare` (`FUN_1406683d0` / `FUN_140668420`).
+    QuestShareResponse(openstar_wire::QuestShareResponse),
     /// 0x0356, when an NPC dialog opens with a topic (`FUN_1405546b0`).
     DialogOpened(openstar_wire::DialogOpened),
     /// 0x035B, from `DialogResponse:Select` on a QuestAccept response (`FUN_140556b20`).
@@ -1020,6 +1059,8 @@ pub enum ClientRequest {
     ConvertResource(openstar_wire::ConvertResource),
     /// 0x01B0, boarding a vehicle (`FUN_14039e260`).
     BoardVehicle(openstar_wire::VehicleBoardRequest),
+    /// 0x01AF, getting off one (`FUN_14039e400`, [`crate::vehicle`]).
+    Disembark(openstar_wire::DismountRequest),
     /// 0x00BE, 0x00BB, 0x0166, 0x0167 and 0x014C, the vendor window's requests ([`crate::vendor`]).
     VendorBuy(openstar_wire::VendorBuy),
     VendorBuyback(openstar_wire::VendorBuyback),
@@ -1028,6 +1069,8 @@ pub enum ClientRequest {
     VendorRepair(openstar_wire::VendorRepair),
     /// 0x01AD: take the loot around ([`Units::vacuum_loot`]).
     LootVacuum(openstar_wire::LootVacuumRequest),
+    /// 0x0805: how a client-side interaction goes ([`crate::csi`]).
+    SpellInteraction(openstar_wire::SpellInteractionResult),
 }
 
 impl Units {
@@ -1059,6 +1102,8 @@ impl Units {
             cinematic_requests: RefCell::default(),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
+            charges: Default::default(),
+            shortcuts: Default::default(),
             threat: RefCell::new(Vec::new()),
             open_tag: HashSet::new(),
             creatures: None,
@@ -1082,6 +1127,8 @@ impl Units {
             knockdown_lockouts: Default::default(),
             knockdown_lockout: Cell::new(None),
             spell_screen_effects: Default::default(),
+            screen_wanted: Default::default(),
+            screen_changes: Default::default(),
             cast_results: HashMap::new(),
             resource_alerts: HashMap::new(),
             vital_names: BTreeMap::new(),
@@ -1129,6 +1176,7 @@ impl Units {
             surveys: RefCell::default(),
             alternate_target: std::cell::Cell::new(0),
             mouse_over: std::cell::Cell::new(0),
+            mouse_over_told: std::cell::Cell::new(0),
             hazards: RefCell::default(),
             thresholds: RefCell::default(),
             leaderboards: RefCell::default(),
@@ -1148,7 +1196,14 @@ impl Units {
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),
             rand_state: Cell::new(crate::content_finder::RAND_SEED),
-            pending_tutorials: RefCell::new(None),
+            pending_tutorials: RefCell::default(),
+            tutorial_visibility: Cell::new(u32::MAX),
+            tutorials_changed: Cell::new(false),
+            tutorials_loaded: Cell::new(false),
+            callouts_hidden: Cell::new(0),
+            hint_arrow_distance: Cell::new(true),
+            hint_arrows: RefCell::default(),
+            context_sounds: RefCell::default(),
             viewed_tutorials: RefCell::default(),
             world: RefCell::default(),
             prime_levels: RefCell::default(),
@@ -1222,6 +1277,8 @@ impl Units {
             innate_index: Cell::new(crate::innate::UNSELECTED),
             gc_bar: RefCell::default(),
             mounts: Default::default(),
+            vehicles: Default::default(),
+            disembark: RefCell::default(),
             move_speed_setting: Cell::new(2),
             xp: RefCell::default(),
             action_slot_prerequisites: Vec::new(),
@@ -1242,6 +1299,8 @@ impl Units {
             hit_radii: RefCell::default(),
             taxi_routes: Vec::new(),
             overhead_anchor: Cell::default(),
+            csi_tables: Default::default(),
+            csi: RefCell::default(),
         }
     }
 
@@ -1382,6 +1441,7 @@ impl Units {
         self.expire_level_change();
         self.fire_throttled();
         self.communicator_tick();
+        self.csi_tick();
         self.update_interaction();
         self.update_loot_units();
         self.update_vacuum();
@@ -1415,7 +1475,13 @@ impl Units {
 
     /// Records a cast the local player asked for (the client's pending cast), so the server's 0x07FD can start it.
     pub fn begin_own_cast(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
-        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id });
+        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id, use_target_cast_info: false });
+    }
+
+    /// The same for the activation of `target_unit_id`, whose creature has its say in the cast (`FUN_14039c430`).
+    pub(crate) fn begin_activation(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
+        let cast = PendingCast { spell4_id, target_unit_id, use_target_cast_info: true };
+        self.pending.borrow_mut().insert(client_cast_id, cast);
     }
 
     pub fn formulas(&self) -> &Formulas {
@@ -1463,6 +1529,7 @@ impl Units {
     /// Forgets every unit and cast (a world change). Each unit is announced as destroyed ([`crate::unit_presence`]).
     pub fn clear(&self) {
         self.all_units_destroyed();
+        self.drop_csi();
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
         self.buffs.borrow_mut().clear();
@@ -1806,12 +1873,10 @@ fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("GetCastBarType", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |u, c| c.map_or(0, |c| u.spell(c.spell4_id).cast_bar_type)))
     });
-    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit. PROVISIONAL:
-    // the name is taken to be the spell's `Spell4.spellName` text.
+    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit.
     m.add_method("GetCastName", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |u, c| {
-            c.and_then(|c| u.spells.get(c.spell4_id).map(|s| u.spell_text(s.name_text_id).to_string()))
-                .unwrap_or_default()
+            c.map(|c| u.cast_name(c)).unwrap_or_default()
         }))
     });
     // `cast + 0x50`.

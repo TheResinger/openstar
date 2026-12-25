@@ -140,8 +140,22 @@ world (§6).
 - **End** (0x07F9, 0x07FA, 0x07FE): the effects kept going stop. The stage 3 and 6 rows are not implemented.
 
 The delay is `startDelay + preDelayTimeMs`, plus the time of `modelEventIdDelay` in the caster's sequence (the last
-non-zero one of the primary effect, `cast + 0x58`). A row or effect whose `prerequisiteId` fails does not play
-(**not implemented**: such rows never play here).
+non-zero one of the primary effect, `cast + 0x58`). A row or effect whose `prerequisiteId` fails does not play:
+`VisualEffect.prerequisiteId` is asked of the unit it plays on, `Spell4Visual.prerequisiteId` of the unit it works from (the
+caster, for a row on a target), or of the first for a spell on oneself (`0x1405436c2`, `0x140543785`). `[code]` The level-up is
+such a cast: the server casts `Spell4` 77398 (and 410, the full restore) on the player as the level changes and again for our
+0x07A5, and all its effects ask for the local player (type 63) or a rider (type 84) `[data][capture]`. Nothing in the way of
+a visual (`FUN_140543630`, `FUN_140578460`) looks for one of the first cast, so the bursts and the sequence play
+for both; the text shows once ([full-screen-effects.md](full-screen-effects.md) §2), the announcer speaks once and the music
+does not start over ([audio.md](audio.md) §3.1, §8.3). `[capture]` 2.2 s after the second
+cast for level 3, 7.9 s after the first, the falling sparks of a burst are on screen.
+
+**A creature's own.** A cast with `use_target_cast_info` (0x07FF, and every cast of 0x0097, `FUN_14039c430`) takes from the
+creature it is made at, when that lists the spell in `spell4IdActivate00..03`: its duration (`activateSpellCastTime`), its
+visual group (`spell4VisualGroupIdActivateSpell`) in place of the spell's, each where not 0, and from any such creature the
+cast bar's text (`localizedTextIdActivateSpellText`). It has a cast bar whenever it takes time (`FUN_14053d1f0` from
+`0x14053d2d4`, `FUN_14054e340`, `FUN_14053dd00`). `[code]` The kneeling, the sounds and the bar of a circuit switch (spell 1817,
+which has neither visuals nor a cast time) are the creature's. `[data]`
 
 ## 3. Playing one effect
 
@@ -714,7 +728,21 @@ the constants `cb3`, which `FUN_140328ba4` fills from the record and its evaluat
 | `+0x70` | four signed bytes: the selector the mask is dotted with |
 | `+0x88` | signed bytes: scale and offset of that |
 
-`+0x02` (0 to 2), `+0x08` (0 to 5), `+0x0C` (0 to 3) and `+0x10` (always 1) are not understood.
+`+0x02` (0 to 2), `+0x08` (0 to 5) and `+0x10` (always 1) are not understood.
+
+**Which count** `[code]` (`FUN_140300fd0`, decompiled at `0x14030440b`; `FUN_140310f70`, at `0x140311cf5`):
+
+- a skin whose value (`+0x28`) is 0 at the time is left out altogether: the submesh is whole and does not glow, whatever its
+  ramp has at its start;
+- `+0x0C` is what it covers: 3 the submeshes whose `+0x1C` names a skin of its group (that one of `+0x0C` 3 too), any other
+  value every submesh. Those of 0 go on the list of the model at the root of what the model hangs on (`+0x4c8`), those of 1 on
+  its parent's, so the skin of an effect held on a unit covers the unit's own model;
+- a model drawn takes the skins of its own list and of the models above it, up to one whose `+0x28` has bit 0
+  (`0x140311306`), which is set when it is made. `FUN_14071c0b0` makes a visual effect's model with that bit, so the glow it
+  gives the unit is not on its own submeshes, nor is that of another effect on the same unit;
+- of several dissolves the first counts, and every glow is drawn.
+
+`[data]` The level-up's text (`FS_LevelUp_Text.m3`) has a glow at 0 on its second word but for a third of a second.
 
 **The pass** (`ModelPS.ps_4_0.sho`, forward shaders 10025 and 10028, keys `0x9DB0` and `0x9DD0`; deferred 1469)
 `[code]`:
@@ -733,10 +761,8 @@ edge. The hand turns white from the wrist down as it lifts and is gone about 780
 of the client.
 
 **PROVISIONAL:**
-- which skins a submesh takes, from the data: those of the group of the skin its `+0x1C` names, or of group 0 when it
-  names none. No submesh names a skin of group 0, and models that are one unnamed mesh with one pair in group 0
-  (`SwordDisolve_BLU_01.m3`) have no other use for it. `FUN_140310f70`, which queues the draws, was not read for it,
-  nor for which of several dissolves counts (Openstar takes the first);
+- a skin that covers the model an effect hangs on (`+0x0C` 0 or 1) is not drawn here while the effect hangs on a unit: the
+  unit's own submeshes do not get it yet (Stealth's `Stalker_Stealth_Activate_01_GRY.m3` and its shimmer on the body);
 - what a track with no keys leaves, set in `FUN_140300fd0`: value and row 0, the mask's red channel at scale 1 and
   offset 0, a neutral colour at full strength;
 - the ramp is held at its ends (sampler `s13` was not traced).

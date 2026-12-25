@@ -50,6 +50,8 @@ pub struct Model {
     pub poses: std::sync::Arc<Poses>,
     /// The events on the animations' shared timeline (header slots `0x280` / `0x290`, see [`ModelEvent`]), by time.
     pub events: Vec<ModelEvent>,
+    /// What the animations sound like (header slots `0x2B8` / `0x2C8`, see [`ModelSounds`]).
+    pub sounds: std::sync::Arc<ModelSounds>,
     /// Cameras the model carries (header slot `0x328`): the PreGame camera rigs
     /// (`Camera_Login.m3` id 6, `CharacterCreation_MainScene.m3` id 7) and the
     /// portrait cameras every player body and creature ships. Look up by id with
@@ -72,6 +74,9 @@ pub struct Model {
     /// Collision geometry (header slot `0x490`, see [`CollisionMesh`]). Every
     /// model has at least one record; grass and effects have empty ones.
     pub collision: Vec<CollisionMesh>,
+    /// The sequences that have a collision mesh of their own while they play: a sequence id and an index into
+    /// [`collision`](Self::collision). The others have the first.
+    pub collision_sequences: Vec<(u16, u16)>,
     /// The collision meshes' bounds (header `0x4B0` / `0x4C0`, model space).
     pub collision_min: [f32; 3],
     pub collision_max: [f32; 3],
@@ -145,7 +150,7 @@ pub struct Light {
 /// `ModelPS` draws from a mask (`t12`) and a colour ramp (`t13`) with the constants `cb3` that `FUN_140328ba4` fills
 /// from the record and its evaluated tracks (`spec/rules/spell-animation.md` §5.2).
 ///
-/// Not read: `+0x02` (0 to 2), `+0x08` (0 to 5), `+0x0C` (0 to 3) and `+0x10` (always 1), whose meaning is open, and
+/// Not read: `+0x02` (0 to 2), `+0x08` (0 to 5) and `+0x10` (always 1), whose meaning is open, and
 /// `+0x0E`, the model light that colours a kind 3 pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Skin {
@@ -155,6 +160,8 @@ pub struct Skin {
     /// `+0x06`: 1 dissolves the submesh ([`Skin::DISSOLVE`]), 2 draws a glow over it ([`Skin::GLOW`]), 3 is a glow
     /// in the colour of a model light, 0 nothing.
     pub kind: u16,
+    /// `+0x0C`: [`Skin::OF_GROUP`] covers the submeshes that name a skin of its group, any other all of the model's.
+    pub scope: u16,
     /// `+0x12`: bit 0 needs the mask at 1/255 or more, bit 1 gates the pass by the mask's alpha.
     pub flags: u16,
     /// `+0x14`: the skins with the same group go together ([`Model::submesh_skins`]).
@@ -176,6 +183,8 @@ pub struct Skin {
 impl Skin {
     pub const DISSOLVE: u16 = 1;
     pub const GLOW: u16 = 2;
+    /// [`Skin::scope`] of one that covers only the submeshes naming its group.
+    pub const OF_GROUP: u16 = 3;
 }
 
 /// One `0xB8`-byte record of header slot `0x0F0`: an animated render state, evaluated each frame over its parent's
@@ -242,8 +251,9 @@ impl Model {
     /// group 0 pair (`SwordDisolve_BLU_01.m3`) have no other use for it. `FUN_140310f70`, which queues the draws, is
     /// not read.
     pub fn submesh_skins<'a>(&'a self, submesh: &Submesh) -> impl Iterator<Item = usize> + 'a {
-        let group = submesh.skin.map_or(Some(0), |i| self.skins.get(i).map(|s| s.group));
-        (0..self.skins.len()).filter(move |&i| Some(self.skins[i].group) == group && self.skins[i].mask.is_some())
+        let named = submesh.skin.and_then(|i| self.skins.get(i)).filter(|s| s.scope == Skin::OF_GROUP).map(|s| s.group);
+        let covers = move |s: &Skin| s.mask.is_some() && (s.scope != Skin::OF_GROUP || Some(s.group) == named);
+        (0..self.skins.len()).filter(move |&i| covers(&self.skins[i]))
     }
 
     /// The gating key of a geoset id: `None` = ungated (always drawn: the id is out
@@ -389,6 +399,37 @@ pub struct ModelEvent {
     pub time_ms: u32,
     /// `ModelEvent.tbl` id (2 `Hit`).
     pub event: u32,
+}
+
+/// The sounds a model's animations play, by `SoundEvent.tbl` id, on the same timeline.
+///
+/// The slot at `0x2C8` lists the events used (8 bytes, the id at `+4`; `FUN_1402f4233` reads it), the one at `0x2B8` the
+/// emitters (40 bytes): `u16` the bone it follows, at `+0x08` the game parameters it moves (not read) and at `+0x18` its
+/// loops, 32 bytes each: `u16` the start event's and `u16` the stop event's index, then from `+0x08` a `u8` track, on
+/// while it is not 0. A single sound is a record of kind 1 of [`ModelEvent`]'s slot: `u16@4` its emitter, `u16@6` its event.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelSounds {
+    /// The single sounds, by time. [`ModelEvent::event`] is a `SoundEvent` id here.
+    pub cues: Vec<ModelEvent>,
+    pub loops: Vec<SoundLoop>,
+}
+
+/// A sound that goes on while the timeline is in a stretch that has it (`FUN_140304404`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundLoop {
+    /// `SoundEvent` ids; the stop is 0 for none.
+    pub start: u32,
+    pub stop: u32,
+    /// From when on it plays, or does not, by time.
+    pub keys: Vec<(u32, bool)>,
+}
+
+impl SoundLoop {
+    /// Whether it plays at a time of the timeline: as the last key up to then says, before the first as that one does.
+    pub fn is_on(&self, time_ms: f32) -> bool {
+        let next = self.keys.partition_point(|key| key.0 as f32 <= time_ms);
+        self.keys.get(next.saturating_sub(1)).is_some_and(|key| key.1)
+    }
 }
 
 /// A camera carried by a model: it sits on a bone and looks down that bone's
@@ -835,6 +876,15 @@ const POSE_RECORD_SIZE: usize = 48;
 const SLOT_EVENTS: usize = 0x280;
 const SLOT_EVENT_TIMES: usize = 0x290;
 const EVENT_RECORD_SIZE: usize = 8;
+/// Sound emitters and the sound events they use (see [`ModelSounds`]).
+const SLOT_SOUND_EMITTERS: usize = 0x2B8;
+const SLOT_SOUND_EVENTS: usize = 0x2C8;
+const SOUND_EMITTER_RECORD_SIZE: usize = 0x28;
+const SOUND_LOOP_RECORD_SIZE: usize = 0x20;
+const SOUND_EVENT_RECORD_SIZE: usize = 8;
+/// A [`ModelEvent`] record's kinds.
+const EVENT_KIND_MODEL: u16 = 0;
+const EVENT_KIND_SOUND: u16 = 1;
 const SLOT_TEXTURES: usize = 0x1C0;
 const SLOT_MATERIALS: usize = 0x1F0;
 const SLOT_BONES: usize = 0x180;
@@ -855,10 +905,9 @@ const SLOT_TEXTURE_ANIMATIONS: usize = 0x1E0;
 const TEXTURE_ANIMATION_RECORD_SIZE: usize = 152;
 /// Geoset look-up table (`u32` per geoset id; see [`Model::geoset_lut`]).
 const SLOT_GEOSET_LUT: usize = 0x200;
-/// Attachment points (4-byte records; see [`Attachment`]). The id → record
-/// lookup at `0x270` is not read: ids are unique, so [`Model::attachment`]
-/// searches the records.
+/// Attachment points (4-byte records; see [`Attachment`]), and the id → record lookup.
 const SLOT_ATTACHMENTS: usize = 0x260;
+const SLOT_ATTACHMENT_BY_ID: usize = 0x270;
 const ATTACHMENT_RECORD_SIZE: usize = 4;
 /// Limits of the customizable bones (see [`BoneLimits`]).
 const SLOT_BONE_LIMITS: usize = 0x598;
@@ -1009,6 +1058,10 @@ impl Model {
             log::warn!("m3: collision unreadable: {e}");
             Vec::new()
         });
+        let collision_sequences = collision::read_sequences(bytes).unwrap_or_else(|e| {
+            log::warn!("m3: collision sequences unreadable: {e}");
+            Vec::new()
+        });
         let mut collision_min = [0.0f32; 3];
         let mut collision_max = [0.0f32; 3];
         for c in 0..3 {
@@ -1047,10 +1100,14 @@ impl Model {
                 Vec::new()
             }),
             geoset_lut: read_u32_slot(bytes, SLOT_GEOSET_LUT),
-            events: read_events(bytes).unwrap_or_else(|e| {
+            events: read_events(bytes, EVENT_KIND_MODEL).unwrap_or_else(|e| {
                 log::warn!("m3: animation events: {e}");
                 Vec::new()
             }),
+            sounds: std::sync::Arc::new(read_sounds(bytes).unwrap_or_else(|e| {
+                log::warn!("m3: sounds: {e}");
+                ModelSounds::default()
+            })),
             texture_animations: read_texture_animations(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: texture animation table unreadable: {e}");
                 Vec::new()
@@ -1058,6 +1115,7 @@ impl Model {
             collision,
             collision_min,
             collision_max,
+            collision_sequences,
             // Not needed to draw the mesh: a bad table is dropped.
             effects: particle::read_effects(bytes).unwrap_or_else(|e| {
                 log::warn!("m3: particle effects unreadable: {e}");
@@ -1339,8 +1397,8 @@ fn read_poses(bytes: &[u8]) -> Result<Poses> {
     Ok(poses)
 }
 
-/// Read the animation events of kind 0 with their times (slots `0x280` / `0x290`).
-fn read_events(bytes: &[u8]) -> Result<Vec<ModelEvent>> {
+/// Read the animation events of a kind with their times (slots `0x280` / `0x290`).
+fn read_events(bytes: &[u8], kind: u16) -> Result<Vec<ModelEvent>> {
     if u32_at(bytes, SLOT_EVENTS)? == 0 || u32_at(bytes, SLOT_EVENT_TIMES)? == 0 {
         return Ok(Vec::new());
     }
@@ -1353,13 +1411,55 @@ fn read_events(bytes: &[u8]) -> Result<Vec<ModelEvent>> {
     let mut events = Vec::with_capacity(times);
     for i in 0..times {
         let index = u16_at(bytes, indices + i * 2)? as usize;
-        if index >= count || u16_at(bytes, records + index * EVENT_RECORD_SIZE)? != 0 {
+        if index >= count || u16_at(bytes, records + index * EVENT_RECORD_SIZE)? != kind {
             continue;
         }
         let event = u32_at(bytes, records + index * EVENT_RECORD_SIZE + 4)?;
         events.push(ModelEvent { time_ms: u32_at(bytes, keys + i * 4)?, event });
     }
     Ok(events)
+}
+
+/// Read the animations' sounds (slots `0x2B8` / `0x2C8`, and the event records of kind 1).
+fn read_sounds(bytes: &[u8]) -> Result<ModelSounds> {
+    let mut sounds = ModelSounds::default();
+    if u32_at(bytes, SLOT_SOUND_EMITTERS)? == 0 || u32_at(bytes, SLOT_SOUND_EVENTS)? == 0 {
+        return Ok(sounds);
+    }
+    let (count, list) = resolve_array(bytes, SLOT_SOUND_EVENTS, HEADER_SIZE, SOUND_EVENT_RECORD_SIZE)?;
+    let id = |index: usize| -> Result<u32> {
+        if index < count { u32_at(bytes, list + index * SOUND_EVENT_RECORD_SIZE + 4) } else { Ok(0) }
+    };
+    for cue in read_events(bytes, EVENT_KIND_SOUND)? {
+        let event = id((cue.event >> 16) as usize)?;
+        if event != 0 {
+            sounds.cues.push(ModelEvent { event, ..cue });
+        }
+    }
+    let (emitters, at) = resolve_array(bytes, SLOT_SOUND_EMITTERS, HEADER_SIZE, SOUND_EMITTER_RECORD_SIZE)?;
+    let nested = at + align_up_16(emitters * SOUND_EMITTER_RECORD_SIZE);
+    for emitter in 0..emitters {
+        let descriptor = at + emitter * SOUND_EMITTER_RECORD_SIZE + 0x18;
+        if u32_at(bytes, descriptor)? == 0 {
+            continue;
+        }
+        let (loops, records) = resolve_array(bytes, descriptor, nested, SOUND_LOOP_RECORD_SIZE)?;
+        let tracks = records + align_up_16(loops * SOUND_LOOP_RECORD_SIZE);
+        for record in (0..loops).map(|i| records + i * SOUND_LOOP_RECORD_SIZE) {
+            let (start, stop) = (id(u16_at(bytes, record)?.into())?, id(u16_at(bytes, record + 2)?.into())?);
+            let (keys, times) = resolve_array(bytes, record + 8, tracks, 4)?;
+            let values = usize::try_from(i64_at(bytes, record + 24)?).ok().and_then(|o| o.checked_add(tracks));
+            let values = values.and_then(|v| bytes.get(v..v.checked_add(keys)?));
+            let values = values.ok_or_else(|| M3Error::Malformed("a sound's track runs past the end".into()))?;
+            let keys = (values.iter().enumerate())
+                .map(|(i, on)| Ok((u32_at(bytes, times + i * 4)?, *on != 0)))
+                .collect::<Result<Vec<_>>>()?;
+            if start != 0 && !keys.is_empty() {
+                sounds.loops.push(SoundLoop { start, stop, keys });
+            }
+        }
+    }
+    Ok(sounds)
 }
 
 /// Read the camera table (slot `0x328`). A camera whose bone is out of range is
@@ -1394,13 +1494,18 @@ fn read_cameras(bytes: &[u8], bone_count: usize) -> Result<Vec<Camera>> {
 }
 
 /// Read the attachment points (slot `0x260`). Points on an out-of-range bone
-/// are skipped with a warning.
+/// are skipped with a warning. Where several have an id, the look-up table after them (slot `0x270`: `u16` a record by id,
+/// `0xffff` for none) names the one meant: the others are left out.
 fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> {
     if u32_at(bytes, SLOT_ATTACHMENTS)? == 0 {
         return Ok(Vec::new());
     }
     let (count, data) =
         resolve_array(bytes, SLOT_ATTACHMENTS, HEADER_SIZE, ATTACHMENT_RECORD_SIZE)?;
+    let (named, table) = match u32_at(bytes, SLOT_ATTACHMENT_BY_ID)? {
+        0 => (0, 0),
+        _ => resolve_array(bytes, SLOT_ATTACHMENT_BY_ID, HEADER_SIZE, 2)?,
+    };
     let mut attachments = Vec::with_capacity(count);
     for i in 0..count {
         let r = data + i * ATTACHMENT_RECORD_SIZE;
@@ -1410,7 +1515,11 @@ fn read_attachments(bytes: &[u8], bone_count: usize) -> Result<Vec<Attachment>> 
             log::warn!("m3: attachment {id} sits on bone {bone} of {bone_count}; skipped");
             continue;
         }
-        attachments.push(Attachment { id, bone });
+        let named = if usize::from(id) < named { u16_at(bytes, table + usize::from(id) * 2)? } else { u16::MAX };
+        let known = attachments.iter().any(|a: &Attachment| a.id == id);
+        if usize::from(named) == i || named == u16::MAX && !known {
+            attachments.push(Attachment { id, bone });
+        }
     }
     Ok(attachments)
 }
@@ -1777,6 +1886,7 @@ fn read_skins(bytes: &[u8]) -> Result<Vec<Skin>> {
                 mask: texture(u16_at(bytes, r + 0x04)?),
                 kind: u16_at(bytes, r + 0x06)?,
                 ramp: texture(u16_at(bytes, r + 0x0A)?),
+                scope: u16_at(bytes, r + 0x0C)?,
                 flags: u16_at(bytes, r + 0x12)?,
                 group: u16_at(bytes, r + 0x14)?,
                 blend: u16_at(bytes, r + 0x16)?,
@@ -2554,6 +2664,7 @@ mod tests {
             write_u16(&mut buf, r + 0x04, mask);
             write_u16(&mut buf, r + 0x06, kind);
             write_u16(&mut buf, r + 0x0A, 5);
+            write_u16(&mut buf, r + 0x0C, if group == 1 { Skin::OF_GROUP } else { 0 });
             write_u16(&mut buf, r + 0x12, 2);
             write_u16(&mut buf, r + 0x14, group);
             write_u16(&mut buf, r + 0x16, 3);
@@ -2572,7 +2683,7 @@ mod tests {
 
         let model = Model::parse(&buf).unwrap();
         assert_eq!(model.skins[3], Skin {
-            mask: Some(6), ramp: Some(5), kind: Skin::GLOW, flags: 2, group: 1, blend: 3,
+            mask: Some(6), ramp: Some(5), kind: Skin::GLOW, scope: Skin::OF_GROUP, flags: 2, group: 1, blend: 3,
             value: vec![(0, 0.0), (1000, 1.0)], row: vec![(0, 1)], colour: vec![(0, [255, 128, 0, 255])],
             channels: vec![(0, [0, 0, 1, 0])], scale: vec![(0, [-1, 1, 0, 0])],
         });
@@ -2581,10 +2692,11 @@ mod tests {
             start_index: 0, index_count: 3, start_vertex: 0, vertex_count: 3, material: None, group_id: -1, anatomy_id: 0,
             field_18: 0xFFFF, geoset_id: 0xFFFF, flags: 0, queries: 0, uv_animations: [0xFFFF; 4], layer_uv_sets: [3; 4], skin,
         };
-        // One names a skin and takes its whole group; one that names none takes group 0's, less those with no mask.
-        assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [2, 3]);
+        // One names a skin and takes its whole group with those that cover everything; one that names none takes only
+        // these, less those with no mask.
+        assert_eq!(model.submesh_skins(&submesh(Some(3))).collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert_eq!(model.submesh_skins(&submesh(None)).collect::<Vec<_>>(), [0, 1]);
-        assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 0);
+        assert_eq!(model.submesh_skins(&submesh(Some(9))).count(), 2);
     }
 
     #[test]
@@ -2661,6 +2773,69 @@ mod tests {
         assert_eq!(model.attachment(17), Some(&Attachment { id: 17, bone: 1 }));
         assert_eq!(model.attachment(76).map(|a| a.bone), Some(2));
         assert!(model.attachment(99).is_none());
+    }
+
+    #[test]
+    fn the_table_by_id_names_an_attachment_that_is_there_twice() {
+        // As Cine_NPE_Intro_Dorian__player.m3 has 24, on two bones.
+        let (mut buf, at) = model_with_bones(3, 64);
+        write_u32(&mut buf, SLOT_ATTACHMENTS, 3);
+        write_i64(&mut buf, SLOT_ATTACHMENTS + 8, (at - HEADER_SIZE) as i64);
+        for (i, (id, bone)) in [(1u16, 1u16), (0, 0), (1, 2)].into_iter().enumerate() {
+            write_u16(&mut buf, at + i * 4, id);
+            write_u16(&mut buf, at + i * 4 + 2, bone);
+        }
+        // Without the table the first stands.
+        assert_eq!(Model::parse(&buf).unwrap().attachment(1).map(|a| a.bone), Some(1));
+        write_u32(&mut buf, SLOT_ATTACHMENT_BY_ID, 2);
+        write_i64(&mut buf, SLOT_ATTACHMENT_BY_ID + 8, (at + 16 - HEADER_SIZE) as i64);
+        write_u16(&mut buf, at + 16, 1);
+        write_u16(&mut buf, at + 18, 2);
+        let model = Model::parse(&buf).unwrap();
+        assert_eq!((model.attachments.len(), model.attachment(1).map(|a| a.bone)), (2, Some(2)));
+    }
+
+    #[test]
+    fn parses_the_sounds_of_the_animations() {
+        // As Invisible_Board.m3: a landing at 33300, and the flight's loop from 43300 to 46633.
+        let (mut buf, at) = model_with_bones(1, 256);
+        let slot = |buf: &mut Vec<u8>, slot: usize, count: u32, to: usize| {
+            write_u32(buf, slot, count);
+            write_i64(buf, slot + 8, (to - HEADER_SIZE) as i64);
+        };
+        slot(&mut buf, SLOT_EVENTS, 2, at);
+        slot(&mut buf, SLOT_EVENT_TIMES, 2, at + 16);
+        write_i64(&mut buf, SLOT_EVENT_TIMES + 16, (at + 24 - HEADER_SIZE) as i64);
+        write_u16(&mut buf, at, EVENT_KIND_SOUND);
+        write_u16(&mut buf, at + 6, 2); // its event
+        write_u32(&mut buf, at + 12, 28); // a model event
+        for (i, (time, record)) in [(33_300, 0), (33_400, 1)].into_iter().enumerate() {
+            write_u32(&mut buf, at + 16 + i * 4, time);
+            write_u16(&mut buf, at + 24 + i * 2, record);
+        }
+        slot(&mut buf, SLOT_SOUND_EVENTS, 3, at + 32);
+        for (i, id) in [57_755, 57_759, 57_753].into_iter().enumerate() {
+            write_u32(&mut buf, at + 32 + i * 8 + 4, id);
+        }
+        let emitter = at + 64;
+        slot(&mut buf, SLOT_SOUND_EMITTERS, 1, emitter);
+        write_u32(&mut buf, emitter + 0x18, 1);
+        let record = emitter + align_up_16(SOUND_EMITTER_RECORD_SIZE);
+        write_u16(&mut buf, record + 2, 1); // starts with the first, stops with the second
+        write_u32(&mut buf, record + 8, 3);
+        write_i64(&mut buf, record + 24, 16);
+        let track = record + SOUND_LOOP_RECORD_SIZE;
+        for (i, time) in [3267, 43_300, 46_633].into_iter().enumerate() {
+            write_u32(&mut buf, track + i * 4, time);
+        }
+        buf[track + 17] = 1;
+
+        let model = Model::parse(&buf).expect("model parses");
+        assert_eq!(model.events, [ModelEvent { time_ms: 33_400, event: 28 }]);
+        assert_eq!(model.sounds.cues, [ModelEvent { time_ms: 33_300, event: 57_753 }]);
+        let [flight] = &model.sounds.loops[..] else { panic!("{:?}", model.sounds.loops) };
+        assert_eq!((flight.start, flight.stop), (57_755, 57_759));
+        assert_eq!([0.0, 43_299.0, 43_300.0, 46_000.0, 46_633.0].map(|t| flight.is_on(t)), [false, false, true, true, false]);
     }
 
     #[test]

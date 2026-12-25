@@ -281,11 +281,14 @@ pub mod rows {
     pub const QUEST_TARGET: u32 = 96;
     pub const PUBLIC_EVENT_KILL: u32 = 97;
     pub const PUBLIC_EVENT_TARGET: u32 = 98;
+    pub const DISCOVERY: u32 = 99;
+    pub const SCIENTIST_SCANNABLE: u32 = 89;
+    pub const SCIENTIST_RAW_SCANNABLE: u32 = 90;
     pub const INSTANCE_LOCKBOX: u32 = 100;
 }
 
 /// `Creature2.activationFlags` (`+0x158`, `unit + 0x2c`) bits and the row each turns on for any player
-/// (`FUN_140479560`). It reads neither 0x80 nor 0x2000000, and 0x400 turns no row on (every vendor repairs: `spec/protocol/0x014C-VendorRepair.md`).
+/// (`FUN_140479560`). It reads neither 0x80 (see [`Units::callout`]) nor 0x2000000, and 0x400 turns no row on (every vendor repairs: `spec/protocol/0x014C-VendorRepair.md`).
 pub const FLAG_ROWS: [(u32, u32); 24] = [
     (0x1, 66),
     (0x2, 5),
@@ -320,6 +323,10 @@ const FLAG_DISCOVERY: u32 = 0x8000_0000;
 const FLAG_EXPLORER: u32 = 0x20;
 const FLAG_SETTLER_COLLECT: u32 = 0x40;
 const FLAG_SETTLER_MINFRASTRUCTURE: u32 = 0x1_0000;
+/// `Creature2.activationFlags` 0x400, `Repair`: no callout; and 0x80, which gives any row the path's
+/// (`FUN_1404792b0`).
+const FLAG_REPAIR: u32 = 0x400;
+const FLAG_PATH_CALLOUT: u32 = 0x80;
 /// `Creature2.activationFlags` 0x800: neither its spells nor its prerequisite turn a row on (50, 39).
 const FLAG_NO_SPELL_ROW: u32 = 0x800;
 /// `Creature2.uiFlags` 0x100000 and 0x200000: 100 `InstanceLockbox`.
@@ -342,6 +349,9 @@ const KIND_COLLECTIBLE: u32 = 8;
 const KIND_MAILBOX: u32 = 12;
 pub(crate) const KIND_PINATA_LOOT: u32 = 18;
 const KIND_PLAYER: u32 = 20;
+/// `AP_State0_Idle` and `AP_State1_Idle` (`ModelSequence.tbl`).
+const AP_STATE0: u32 = 1118;
+const AP_STATE1: u32 = 1120;
 const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
 const KIND_LOCKBOX: u32 = 36;
 
@@ -390,7 +400,13 @@ pub struct CreatureActivation {
     pub spells: [(u32, u32); 4],
     /// `activateSpellMinRange` and `activateSpellMaxRange`, which go before the spell's own unless the latter is 0.
     pub spell_range: (f32, f32),
-    /// `localizedTextIdActivateSpellText`: the prompt's text, 0 for the row's own.
+    /// `activateSpellCastTime`, `localizedTextIdActivateSpellText` and `spell4VisualGroupIdActivateSpell`: how long a cast
+    /// of those spells at it takes, what its bar says and what it shows (`FUN_14053d1f0`), each 0 for the spell's own.
+    pub cast_time_ms: u32,
+    pub cast_text: u32,
+    pub cast_visuals: u32,
+    /// The prompt's text, 0 for the row's own: the `localizedTextId` of the `GenericStringGroups` row that
+    /// `genericStringGroupsIdInteractContext` (`def + 0x134`) names (`0x140397405`).
     pub prompt: u32,
     /// `tradeSkillIdTrainer`.
     pub tradeskill_trainer: u32,
@@ -400,6 +416,8 @@ pub struct CreatureActivation {
     pub quest_anim: (u32, u32),
     /// `prerequisiteIdAnimState`.
     pub anim_prerequisite: u32,
+    /// `modelSequenceIdAnimationPriority00..04` with `prerequisiteIdPriority00..04` (`def + 0xd0`).
+    pub sequences: [(u32, u32); 5],
     /// `bindPointId`.
     pub bind_point: u32,
     /// `resourceConversionGroupId`.
@@ -421,6 +439,12 @@ pub struct CreatureActivation {
     /// `Creature2Affiliation.miniMapMarkerId` of `creature2AffiliationId` (`def + 0x108`), 0 for none
     /// ([`crate::minimap_markers`]).
     pub affiliation_marker: u32,
+    /// `creature2AffiliationId` (`def + 0x100`'s icon, [`ActivationTables::affiliation_icons`]).
+    pub affiliation: u32,
+    /// `spell4VisualGroupIdAttached` (`def + 0x168`): the visuals it carries, 0 for none.
+    pub attached_visuals: u32,
+    /// `donutDrawDistance` (`def + 0x16c`): how far off its callout shows, `None` (-1) for the rows' own range.
+    pub callout_range: Option<f32>,
     /// `archiveArticleIdInteractUnlock`.
     pub archive_article: u32,
     /// `item2IdMTXKey00..01`.
@@ -447,7 +471,7 @@ pub struct Harvest {
 pub struct ActivationTables {
     /// The `Creature2.tbl` rows that offer anything, by id.
     pub creatures: HashMap<u32, CreatureActivation>,
-    /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]), by id.
+    /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]) and of the creatures' cast bars, by id.
     pub prompts: HashMap<u32, String>,
     /// `Creature2.unitRaceId` (`unit + 0xd0`) by creature, without the 0s ([`crate::quest_target`]).
     pub unit_races: HashMap<u32, u32>,
@@ -455,13 +479,80 @@ pub struct ActivationTables {
     pub bind_point_factions: HashMap<u32, u32>,
     /// `MiniMapMarker.luaName` by id ([`crate::minimap_markers`]).
     pub minimap_markers: HashMap<u32, String>,
+    /// `Creature2Affiliation.overheadIconAssetPath` by id, without the empty ones.
+    pub affiliation_icons: HashMap<u32, String>,
 }
 
-/// The rows' own prompt texts (`+0x30`) known: "Talk to $n" (PROVISIONAL, by its wording), "Examine", "Loot",
-/// "Activate" twice and "Mail". **PROVISIONAL**: the other rows' texts were not read; they give an empty prompt,
-/// for which HUDInteract shows its own "Interact".
-pub const PROMPT_TEXTS: [(u32, u32); 6] =
-    [(rows::TALK_TO, 166_604), (rows::DATACUBE, 166_606), (rows::LOOT, 166_842), (66, 164_997), (67, 164_997), (rows::MAIL, 264_776)];
+/// The folder of the rows' icon models.
+const OVERHEAD_FOLDER: &str = "UI\\Interface\\Overheads\\";
+
+/// The `GameFormula` row whose `datafloat0` is how far off a callout shows without a range of the creature's own
+/// (`0x140454153` puts it into every row's `+0x34`), and what it is without the row.
+const CALLOUT_RANGE_FORMULA: u32 = 429;
+const CALLOUT_RANGE: f32 = 100.0;
+
+/// The mark on a line that a unit something can be done with has on the screen, by the client's callout types
+/// (`0x140c391a0`). The types before these are the friendly and the hostile target's reticle, which are not built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Callout {
+    /// The gear.
+    Interact = 2,
+    Soldier,
+    Settler,
+    Scientist,
+    Explorer,
+    SettlerMinfrastructure,
+    RawScan,
+    InstancePortal,
+    /// A player to bring back, with [`Callout::Interact`]'s model.
+    Resurrect,
+    Lore,
+    Discovery,
+}
+
+impl Callout {
+    /// Its model (`0x140c391a0`).
+    pub fn model(self) -> &'static str {
+        match self {
+            Callout::Interact | Callout::Resurrect => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Interact_000.m3"
+            }
+            Callout::Soldier => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Soldier_000.m3",
+            Callout::Settler => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Settler_000.m3",
+            Callout::Scientist => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Scientist_000.m3",
+            Callout::Explorer => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Explorer_000.m3",
+            Callout::SettlerMinfrastructure => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Settler_001.m3"
+            }
+            Callout::RawScan => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Scientist_001.m3",
+            Callout::InstancePortal => {
+                "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_PortalSwirl_000.m3"
+            }
+            Callout::Lore => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Lore_000.m3",
+            Callout::Discovery => "UI\\Interface\\Targeting\\Reticle_Overlay\\Reticle_Overlay_Discovery_000.m3",
+        }
+    }
+
+    /// Its bit in `ToggleQuestUnitCallouts`'s flags ([`crate::callouts`]).
+    pub(crate) fn hidden_bit(self) -> u16 {
+        1 << (self as u16 - Callout::Interact as u16)
+    }
+}
+
+/// The rows' own prompt texts (`+0x30` of each, read from the binary): 166604 "Talk to $n" for every row of a quest's
+/// giver or receiver, 164997 "Activate", 166841 "Buy / Sell" and so on. A row without one gives an empty prompt, for
+/// which HUDInteract shows its own "Interact".
+#[rustfmt::skip]
+pub static PROMPT_TEXTS: [u32; 102] = [
+    0, 164997, 166834, 166834, 164997, 166841, 166834, 166841, 166604, 166604, 0, 166604, 166604, 166604,
+    166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 164997, 166604, 164997, 166836,
+    164997, 164997, 166837, 164997, 166838, 166838, 166606, 166606, 166839, 166604, 166606, 166604, 166841, 166841,
+    166840, 282564, 235150, 282565, 282565, 282565, 282565, 166841, 164997, 166604, 166604, 166604, 166604, 166604,
+    166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166842, 164997, 164997, 164997, 264776, 164997,
+    166604, 166604, 166604, 166604, 164997, 374579, 407854, 386458, 164997, 164997, 164997, 470547, 166604, 628856,
+    166604, 164997, 164997, 164997, 164997, 166843, 166843, 0, 0, 0, 0, 0, 0, 0,
+    0, 164997, 0, 0,
+];
 
 /// The units' rows as last built.
 #[derive(Debug, Default)]
@@ -529,6 +620,82 @@ impl Units {
         &ACTIVATION_TABLE[primary(self.activation_mask(unit)) as usize]
     }
 
+    /// The `Spell4VisualGroup` `unit`'s creature carries, 0 for none.
+    pub fn attached_visuals(&self, unit: u32) -> u32 {
+        self.creature_activation(unit).attached_visuals
+    }
+
+    /// `FUN_140478fd0`: the model over `unit`'s head (at attachment 1, `NAME`), as a data path: when the row that stands for
+    /// it has flag `+0x0b`, its creature's affiliation's own icon, else the row's. **PROVISIONAL**: the path icons of a quest
+    /// or row with flag `+0x0c` on (`0x140b03968`, `0x140b03988`) are not chosen, as nothing sets it here.
+    pub fn overhead_icon(&self, unit: u32) -> Option<String> {
+        self.paths().filter(|p| p.active <= PATH_EXPLORER)?;
+        let row = self.primary_activation(unit);
+        if row.id == NONE || !row.flag(0x0b) {
+            return None;
+        }
+        let affiliation = self.creature_activation(unit).affiliation;
+        let own = self.activation_tables.affiliation_icons.get(&affiliation).cloned();
+        own.or_else(|| (!row.icon.is_empty()).then(|| format!("{OVERHEAD_FOLDER}{}", row.icon)))
+    }
+
+    /// `FUN_1404792b0`: the callout `unit` has and how far off it shows, `None` for none or one that is hidden
+    /// ([`crate::callouts`]). A row with flag `+0x07` has [`Callout::Interact`]; an instance portal, a lore object and a
+    /// discovery have their own, and so has a row of the player's path (flag `+0x0c`) and what a scientist can scan.
+    ///
+    /// A dead unit has none but for a scan and a dead player to bring back (`FUN_140609d70`). **PROVISIONAL**: whether the
+    /// player can bring back anyone (`world + 0x1b6c`, `+0x1b84`) is not asked, only that they do not fight; and who tagged a
+    /// dead creature is not.
+    pub fn callout(&self, unit: u32) -> Option<(Callout, f32)> {
+        let path = self.paths().map(|p| p.active).filter(|&p| p <= PATH_EXPLORER)?;
+        let player = self.player()?;
+        let row = self.primary_activation(unit);
+        let c = self.creature_activation(unit);
+        if row.id == NONE || unit == player {
+            return None;
+        }
+        let on = |r: u32| self.activation_on(unit, r);
+        let mut callout = None;
+        if !self.held_back(unit) {
+            if c.flags & FLAG_REPAIR == 0 {
+                callout = row.flag(0x07).then_some(Callout::Interact);
+                if row.flag(0x0c) || c.flags & FLAG_PATH_CALLOUT != 0 {
+                    callout = Some(match path {
+                        PATH_SOLDIER => Callout::Soldier,
+                        PATH_SETTLER if c.flags & FLAG_SETTLER_MINFRASTRUCTURE != 0 => Callout::SettlerMinfrastructure,
+                        PATH_SETTLER => Callout::Settler,
+                        PATH_SCIENTIST => Callout::Scientist,
+                        _ => Callout::Explorer,
+                    });
+                } else if on(rows::INSTANCE_PORTAL) {
+                    callout = Some(Callout::InstancePortal);
+                } else if on(rows::DATACUBE) {
+                    callout = Some(Callout::Lore);
+                } else if on(rows::DISCOVERY) {
+                    callout = Some(Callout::Discovery);
+                }
+            }
+            if path == PATH_SCIENTIST && c.flags & FLAG_REPAIR == 0 {
+                if on(rows::SCIENTIST_SCANNABLE) {
+                    callout = Some(Callout::Scientist);
+                } else if on(rows::SCIENTIST_RAW_SCANNABLE) {
+                    callout = Some(Callout::RawScan);
+                }
+            }
+        }
+        let fights = self.get(player).is_some_and(|p| p.in_combat);
+        if on(rows::RESURRECT) && !fights {
+            callout = Some(Callout::Resurrect);
+        }
+        let callout = callout.filter(|c| self.callouts_hidden.get() & c.hidden_bit() == 0)?;
+        let scan = matches!(row.id, rows::SCIENTIST_SCANNABLE | rows::SCIENTIST_RAW_SCANNABLE);
+        if self.get(unit).is_none_or(|u| u.dead) && !scan && callout != Callout::Resurrect {
+            return None;
+        }
+        let range = c.callout_range.unwrap_or_else(|| self.formulas().float(CALLOUT_RANGE_FORMULA, 0, CALLOUT_RANGE));
+        (range > 1e-5).then_some((callout, range))
+    }
+
     /// The `Creature2` columns of `unit`'s creature.
     pub(crate) fn creature_activation(&self, unit: u32) -> CreatureActivation {
         let creature = self.get(unit).map_or(0, |u| u.creature_id);
@@ -545,14 +712,14 @@ impl Units {
 
     /// `unit + 0x1900` (`FUN_14046c4d0`): 2 when the creature's animation condition passed, 1 when it failed, 0 for
     /// none. Its quest is asked first, then its prerequisite.
-    fn anim_state(&self, c: &CreatureActivation) -> u32 {
+    fn anim_state(&self, unit: u32, c: &CreatureActivation) -> u32 {
         let quest = c.quest_anim.0 != 0;
         if quest && !self.quest_anim_holds(c) {
             return 1;
         }
         if c.anim_prerequisite != 0 {
             let player = self.player().unwrap_or(0);
-            return match self.check_prerequisite(player, c.anim_prerequisite) {
+            return match self.check_prerequisite_about(player, unit, c.anim_prerequisite) {
                 Some(true) => 2,
                 Some(false) => 1,
                 None => 0,
@@ -578,7 +745,7 @@ impl Units {
 
     /// [`Self::gate_holds`] for the rows `unit` has now.
     pub(crate) fn held_back(&self, unit: u32) -> bool {
-        let state = self.anim_state(&self.creature_activation(unit));
+        let state = self.anim_state(unit, &self.creature_activation(unit));
         let mask = self.activation_mask(unit);
         self.gate_holds(unit, state, mask)
     }
@@ -594,13 +761,51 @@ impl Units {
         if c.bind_point != 0 || c.soldier_mission != 0 {
             return 0;
         }
-        self.passing_spell(&c)
+        self.passing_spell(unit, &c)
     }
 
-    fn passing_spell(&self, c: &CreatureActivation) -> u32 {
+    fn passing_spell(&self, unit: u32, c: &CreatureActivation) -> u32 {
         let player = self.player().unwrap_or(0);
-        let passes = |preq: u32| preq == 0 || self.check_prerequisite(player, preq) != Some(false);
+        let passes = |preq: u32| preq == 0 || self.check_prerequisite_about(player, unit, preq) != Some(false);
         c.spells.iter().find(|&&(spell, preq)| spell != 0 && passes(preq)).map_or(0, |s| s.0)
+    }
+
+    /// `FUN_14046c700` (`unit + 0x35d0`): the `ModelSequence.tbl` row the unit's model holds in place of its stand, for
+    /// this player; 0 for none. A door (kinds 4 and 30) has none. A bind point is in AP_State1 while it is the
+    /// player's and a datacube until the player has it, else in AP_State0. Any other creature holds the first of
+    /// `modelSequenceIdAnimationPriority00..04` whose `prerequisiteIdPriority` is 0 or passes; one of its sequences may
+    /// be 0 only with a prerequisite.
+    ///
+    /// **PROVISIONAL**: a soldier's mission (AP_State0 to 2 by its holdout, `FUN_140570810`) holds none here.
+    pub fn held_sequence(&self, unit: u32) -> u32 {
+        let (kind, checklist) = match self.get(unit) {
+            Some(u) if u.creature_id != 0 => (u.kind, u.checklist_index),
+            _ => return 0,
+        };
+        let c = self.creature_activation(unit);
+        if kind == KIND_DOOR || kind == KIND_DESTRUCTIBLE_DOOR || c.soldier_mission != 0 {
+            return 0;
+        }
+        if c.datacube != 0 || c.datacube_volume != 0 {
+            return if self.datacube_found(&c, checklist.max(0) as u32) { AP_STATE0 } else { AP_STATE1 };
+        }
+        if c.bind_point != 0 {
+            return if c.bind_point == self.bind_point() { AP_STATE1 } else { AP_STATE0 };
+        }
+        let player = self.player().unwrap_or(0);
+        for &(sequence, preq) in &c.sequences {
+            match preq {
+                0 if sequence == 0 => {}
+                0 => return sequence,
+                // A condition not built leaves the pose unknown, not the next slot's.
+                preq => match self.check_prerequisite_about(player, unit, preq) {
+                    Some(true) => return sequence,
+                    Some(false) => {}
+                    None => return 0,
+                },
+            }
+        }
+        0
     }
 
     /// `FUN_14046c300`: the rows on for `unit`: `FUN_140479560`'s, less those that do not go with its state
@@ -654,7 +859,7 @@ impl Units {
         if ui_flags & UI_FLAG_INSTANCE_LOCKBOX != 0 {
             rows.insert(rows::INSTANCE_LOCKBOX);
         }
-        let anim_state = self.anim_state(&c);
+        let anim_state = self.anim_state(unit, &c);
         let anothers = self.is_tagged(unit) && !self.is_tagged_by_me(unit);
         if anothers || ui_flags & UI_FLAG_UNTARGETABLE != 0 || anim_state == 1 {
             return rows;
@@ -693,7 +898,7 @@ impl Units {
         }
         let asked = c.anim_prerequisite != 0
             && c.flags & FLAG_NO_SPELL_ROW == 0
-            && self.check_prerequisite(player, c.anim_prerequisite) == Some(true);
+            && self.check_prerequisite_about(player, unit, c.anim_prerequisite) == Some(true);
         if asked || c.quest_anim.0 != 0 || self.quest_delivers_to(wants, unit) {
             rows.insert(rows::INTERACT);
         }
@@ -916,7 +1121,7 @@ impl Units {
     pub(crate) fn activation_prompt(&self, unit: u32) -> String {
         let own = self.creature_activation(unit).prompt;
         let row = self.primary_activation(unit).id;
-        let id = if own != 0 { own } else { PROMPT_TEXTS.iter().find(|(r, _)| *r == row).map_or(0, |t| t.1) };
+        let id = if own != 0 { own } else { PROMPT_TEXTS.get(row as usize).copied().unwrap_or(0) };
         let Some(text) = self.activation_tables.prompts.get(&id) else { return String::new() };
         let name = self.get(unit).map(|u| u.name.clone()).unwrap_or_default();
         self.format_text(text, &[("n", name)])

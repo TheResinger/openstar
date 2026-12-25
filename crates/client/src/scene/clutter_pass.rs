@@ -12,6 +12,7 @@ use std::cell::Cell;
 use super::*;
 use crate::clutter::{fade_constants, CellId, ClutterInstance, ClutterModel, ClutterSettings, ClutterTexture, ClutterVertex, PlacedCell};
 use crate::wind::{WindFrame, WindSource};
+use openstar_lua::openstar_rules::cinematic;
 
 const CLUTTER_WGSL: &str = include_str!("../clutter.wgsl");
 const WIND_WGSL: &str = include_str!("../wind.wgsl");
@@ -485,7 +486,8 @@ impl Scene {
     /// translucent). Leaves the scene's own sets to be bound again.
     pub(super) fn draw_clutter(&self, cb: vk::CommandBuffer, frame: &Frame, view_proj: Mat4) {
         let (device, pass) = (&self.device, &self.clutter_pass);
-        if self.world.is_none() || pass.cells.is_empty() {
+        let off = cinematic::pass::CLUTTER | cinematic::pass::LAND;
+        if self.world.as_ref().is_none_or(|w| w.passes_off & off != 0) || pass.cells.is_empty() {
             return;
         }
         let (eye, distance) = (frame.camera.eye, pass.settings.distance);

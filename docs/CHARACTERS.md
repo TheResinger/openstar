@@ -259,12 +259,18 @@ hold (Chua 1.25, Draken 0.925, Mordesh and Mechari 0.85, Granok 0.825, and
 some of the back points of the female Human and Aurin). Ignoring it drew the
 Human male's right claw, sword and gun back to front.
 
+**A hoverboard is the rider's**, not the mount's: the mount the player steers is an invisible model
+(`Invisible_Board`), and the server puts the board's `ItemDisplay` in slots 65 to 69 of the rider's visuals (0x0905).
+`FUN_1401e6820` hangs it on the rider's attachment 89 (`BOARD`), and the rider stands on the mount's 66
+(`MOUNT_PLAYER`). Its textures are region pieces of their own atlas (`costume::build_board_atlas`). So the player's
+figure is rebuilt whenever its visuals change (`sync_world_character`).
+
 ## Still open / deferred
 
-- **The normal atlases are read on the PreGame stage only.** Its figures are drawn through their materials' layers
-  (`scene.rs` `CharacterAtlas`), with their normal maps, gloss, glow and lighting ids, and lit by the light rigs
-  (`spec/rules/model-lights.md`). The world's figures and the costume windows' still take the legacy path: the colour
-  atlas alone, lit from vertex normals by a stand-in light.
+- **The costume windows' figures take the legacy path**: the colour atlas alone, lit from vertex normals by a stand-in
+  light. The PreGame stage's and the world's are drawn through their materials' layers (`scene.rs` `CharacterAtlas`),
+  with their normal maps, gloss, glow and lighting ids, and lit by the sky and the models' lights around them
+  (`spec/rules/model-lights.md`).
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
 

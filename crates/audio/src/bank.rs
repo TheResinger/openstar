@@ -14,6 +14,22 @@ const VERSION: u32 = 88;
 pub struct GlobalSettings {
     /// The game parameters' values until the game sets them.
     pub parameters: HashMap<u32, f32>,
+    /// How long each state group takes from one state to another.
+    pub state_times: HashMap<u32, StateTimes>,
+}
+
+/// How long a state group takes to change, in milliseconds.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct StateTimes {
+    pub default: u32,
+    /// From one state, to another, and the time that takes.
+    pub between: Vec<(u32, u32, u32)>,
+}
+
+impl StateTimes {
+    pub fn time(&self, from: u32, to: u32) -> u32 {
+        self.between.iter().find(|t| (t.0, t.1) == (from, to)).map_or(self.default, |t| t.2)
+    }
 }
 
 #[derive(Default)]
@@ -89,16 +105,21 @@ impl Bank {
 fn global_settings(r: &mut Reader) -> Option<GlobalSettings> {
     r.f32()?; // volume threshold
     r.u16()?; // most voices
-    // State groups with the transition times between their states, then switch groups that follow a game parameter.
-    for _ in 0..2 {
-        for _ in 0..r.u32()? {
-            r.bytes(8)?;
-            let points = r.u32()? as usize;
-            r.bytes(points.checked_mul(12)?)?;
-        }
+    // State groups with the transition times between their states.
+    let mut state_times = HashMap::new();
+    for _ in 0..r.u32()? {
+        let (group, default) = (r.u32()?, r.u32()?);
+        let between = (0..r.u32()?).map(|_| Some((r.u32()?, r.u32()?, r.u32()?))).collect::<Option<_>>()?;
+        state_times.insert(group, StateTimes { default, between });
+    }
+    // Switch groups that follow a game parameter.
+    for _ in 0..r.u32()? {
+        r.bytes(8)?;
+        let points = r.u32()? as usize;
+        r.bytes(points.checked_mul(12)?)?;
     }
     let parameters = (0..r.u32()?).map(|_| Some((r.u32()?, r.f32()?))).collect::<Option<_>>()?;
-    (r.remaining() == 0).then_some(GlobalSettings { parameters })
+    (r.remaining() == 0).then_some(GlobalSettings { parameters, state_times })
 }
 
 #[cfg(test)]

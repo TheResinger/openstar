@@ -150,8 +150,8 @@ struct Material {
 // write alpha 1, for a target drawn over something else), the sky dome's SH in
 // sh[12..21] and the lighting tables' sizes in sh[21] (constant w, h, data
 // w, h); the fog (`fog.wgsl`); the shadow map's constants; the clouds; the
-// models' lights; then each
-// drawn item, indexed by the draw's params.w.
+// skies of the buildings' rooms; the models' lights and which of them reach
+// where; then each drawn item, indexed by the draw's params.w.
 struct Item {
     // Model-to-world.
     world: mat4x4<f32>,
@@ -164,6 +164,12 @@ struct Item {
     // what is not a map's prop. yzw: the tint of a building's prop, 1 for the
     // rest (`structure.rs`).
     light: vec4<f32>,
+    // What room of a building it is in (`rooms.rs` `Numbers`). x: the sky that
+    // lights it, 0 the open air's, else one more than its place in
+    // `room_skies`. y: the room's number, which the lights that shine there
+    // have a bit for, 0 the open air. z: how opaque it is, for the entries
+    // that draw the see-through (`fs_faded_solid` and on).
+    room: vec4<f32>,
 };
 // How the clouds are lit and what they shade (`scene/skies.rs` `CloudBlock`,
 // `spec/rules/clouds.md`).
@@ -185,17 +191,33 @@ struct ModelLight {
     // Which way; w: what a depth along -z is multiplied by for the way the light went.
     direction: vec4<f32>,
     // Its bone's axes. x.w: its kind, 0 a point, 1 a round cone, 2 one with an angle along x and one along y, 3 a round
-    // beam, 4 a rectangular one.
+    // beam, 4 a rectangular one. y.w and z.w: the low and the high 16 bits of the rooms it shines in.
     x: vec4<f32>,
     y: vec4<f32>,
     z: vec4<f32>,
+    // w: where its mask near by lies and what it is, 0 for none (`lights.rs` `MaskPlace`); colour.w: its mask far off.
     ambient: vec4<f32>,
     colour: vec4<f32>,
     // Ramps as (scale, bias): its edge, the second pair along y; and over the distance, up nearby and down far off.
     edge: vec4<f32>,
     reach: vec4<f32>,
 };
-const MODEL_LIGHTS: u32 = 32u;
+// How a sky lights what is in a room of a building it is the sky of: the client has such a block for each (`rooms.rs`).
+struct RoomSky {
+    // As `Lighting.sh` has them: the model SH, the way to the sun, the directional colour and the specular one, the dome.
+    sh: array<vec4<f32>, 9>,
+    toward: vec4<f32>,
+    sun: vec4<f32>,
+    specular: vec4<f32>,
+    dome: array<vec4<f32>, 9>,
+};
+const ROOM_SKIES: u32 = 15u;
+const MODEL_LIGHTS: u32 = 512u;
+// The cells the view is cut into (`light_grid.rs`): across, down, into the depth; and half as many words as their lists
+// have entries.
+const GRID_TILES: vec3<f32> = vec3<f32>(16.0, 9.0, 24.0);
+const GRID_CELLS: u32 = 3456u;
+const GRID_WORDS: u32 = 16384u;
 struct Lighting {
     sh: array<vec4<f32>, 22>,
     fog: Fog,
@@ -205,9 +227,14 @@ struct Lighting {
     // whether there is a map (w).
     shadow: array<vec4<f32>, 5>,
     clouds: Clouds,
-    // x: how many of `lights` there are.
-    light_count: vec4<f32>,
+    // The rows from the world to a place on the screen and its depth; then the first slice's depth, the slices to an
+    // octave of depth, and how many lights there are.
+    grid: array<vec4<f32>, 4>,
+    room_skies: array<RoomSky, ROOM_SKIES>,
     lights: array<ModelLight, MODEL_LIGHTS>,
+    // For each cell where its list starts (from bit 8) and how long it is; and the lists, two lights to a word.
+    grid_cells: array<u32, GRID_CELLS>,
+    grid_lists: array<u32, GRID_WORDS>,
     items: array<Item>,
 };
 @group(3) @binding(0) var<storage, read> lighting: Lighting;
@@ -229,6 +256,9 @@ struct Lighting {
 // The sun's shadow map (`LightSunSkyPS` t9) and its comparison sampler.
 @group(3) @binding(8) var shadow_map: texture_depth_2d;
 @group(3) @binding(9) var shadow_sampler: sampler_comparison;
+
+// The pictures the lights shine through (`scene.rs` `LightMasks`), RGBA of 8 bits a texel.
+@group(3) @binding(10) var<storage, read> light_masks: array<u32>;
 
 // How much of the sun reaches world position `p`, 1 all of it
 // (`LightSunSkyPS`, the variants with t9; `spec/rules/sun-shadows.md`): the
@@ -328,6 +358,14 @@ fn irradiance_sh(at: u32, n: vec3<f32>) -> vec3<f32> {
     return irradiance(s, n);
 }
 
+// The light without a direction of the sky an item is lit by (`Item.room`'s x) on a surface that faces `n`.
+fn sky_light(sky: u32, n: vec3<f32>) -> vec3<f32> {
+    if (sky > 0u) {
+        return irradiance(lighting.room_skies[sky - 1u].sh, n);
+    }
+    return irradiance_sh(0u, n);
+}
+
 fn irradiance(s: array<vec4<f32>, 9>, n: vec3<f32>) -> vec3<f32> {
     let x = n.x;
     let y = n.y;
@@ -410,15 +448,28 @@ fn light_rim(id: f32, facing: f32, albedo: vec3<f32>, sun: vec3<f32>) -> vec3<f3
 // environment cube is our own render of the sky (`env_map.rs`); lighting mode 1 (refraction-like, ids 61, 64,
 // 65, 67) is lit as mode 0; the gloss scale cb2[1].w (instance +0x28) is
 // taken as 1.
+//
+// `sky` is the sky it is lit by, `Item.room`'s x. In a room of a building the
+// client draws this pass with that sector's own (`FUN_140366730`), for which
+// cb1[8].w is 1 and so nothing takes from the sun: neither the shadow map nor
+// what was baked (`FUN_140372af0`, `0x140372ce0`). `shadow` is then 1, which
+// the caller sees to. **PROVISIONAL**: the clouds take nothing either, and
+// what a room's surfaces reflect is its sky's dome as SH alone, without the
+// blur, the bands and the models of the cube the client renders for it.
 fn deferred_light(
     n_world: vec3<f32>, v_world: vec3<f32>, albedo: vec3<f32>, emissive: vec3<f32>,
-    gloss: f32, s: f32, ids: vec2<f32>, shadow: f32,
+    gloss: f32, s: f32, ids: vec2<f32>, shadow: f32, sky: u32,
 ) -> vec3<f32> {
     let n = n_world;
     let v = v_world;
-    let l = lighting.sh[9].xyz;
-    let sun = lighting.sh[10].rgb;
-    let sun_spec = lighting.sh[11].rgb;
+    var l = lighting.sh[9].xyz;
+    var sun = lighting.sh[10].rgb;
+    var sun_spec = lighting.sh[11].rgb;
+    if (sky > 0u) {
+        l = lighting.room_skies[sky - 1u].toward.xyz;
+        sun = lighting.room_skies[sky - 1u].sun.rgb;
+        sun_spec = lighting.room_skies[sky - 1u].specular.rgb;
+    }
     let half_lambert = dot(n, l) * 0.5 + 0.5;
     let n_h = clamp(dot(n, normalize(l - v)), 0.0, 1.0);
     let n_h4 = n_h * n_h * n_h * n_h;
@@ -426,7 +477,7 @@ fn deferred_light(
 
     let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s);
     let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
-    var c = albedo * (irradiance_sh(0u, n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
+    var c = albedo * (sky_light(sky, n) * ambient.rgb + diffuse.rgb * sun * shadow) + emissive;
 
     let lit = 0.2 + 0.8 * shadow;
     let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
@@ -443,7 +494,13 @@ fn deferred_light(
     // The client reflects in view space and rotates the ray to world by
     // cb0[10..12]; reflecting in world space is the same ray.
     let env_ramp = mix(light_ramp(ids.x, 3u, facing), light_ramp(ids.y, 3u, facing), s);
-    var env = textureSampleLevel(env_map, env_sampler, reflect(v_world, n_world), ambient.w).rgb;
+    let away = reflect(v_world, n_world);
+    var env: vec3<f32>;
+    if (sky > 0u) {
+        env = clamp(irradiance(lighting.room_skies[sky - 1u].dome, away), vec3<f32>(0.0), vec3<f32>(1.5));
+    } else {
+        env = textureSampleLevel(env_map, env_sampler, away, ambient.w).rgb;
+    }
     env = mix(env, vec3<f32>(dot(env, vec3<f32>(0.2125, 0.7154, 0.0721))), env_ramp.w);
     c += env * metal * env_ramp.rgb * gloss;
     return c;
@@ -484,24 +541,99 @@ fn light_reach(l: ModelLight, d: vec3<f32>) -> f32 {
     return edge * ramp(l.reach.xy, distance) * ramp(l.reach.zw, distance);
 }
 
+// Side `face` of the mask `code` names at `uv`, filtered between its texels and held at its edge.
+fn mask_at(code: u32, face: u32, uv: vec2<f32>) -> vec3<f32> {
+    let side = 4u << ((code >> 1u) & 7u);
+    let at = clamp(uv * f32(side) - 0.5, vec2<f32>(0.0), vec2<f32>(f32(side) - 1.0));
+    let low = vec2<u32>(at);
+    let high = min(low + 1u, vec2<u32>(side - 1u));
+    let first = (code >> 4u) * 4096u + face * side * side;
+    let f = fract(at);
+    let top = mix(unpack4x8unorm(light_masks[first + low.y * side + low.x]).rgb,
+        unpack4x8unorm(light_masks[first + low.y * side + high.x]).rgb, f.x);
+    let bottom = mix(unpack4x8unorm(light_masks[first + high.y * side + low.x]).rgb,
+        unpack4x8unorm(light_masks[first + high.y * side + high.x]).rgb, f.x);
+    return mix(top, bottom, f.y);
+}
+
+// What light `l`'s masks leave of it at `d`, a point as seen from where it shines from (`LightPS`, the variants with t6 and
+// t7): the near one's colour going over into the far one's from where the light begins to where it ends. A cube is looked up
+// by the way to the point in the light's own axes, z turned round, a flat one where the point is across the outer edge.
+// **PROVISIONAL**: a cone's tip is left out of where a flat one lies.
+fn light_mask(l: ModelLight, d: vec3<f32>, way: vec3<f32>) -> vec3<f32> {
+    let near = u32(l.ambient.w + 0.5) - 1u;
+    let far = u32(l.colour.w + 0.5) - 1u;
+    var uv: vec2<f32>;
+    var face = 0u;
+    if ((near & 1u) == 1u) {
+        let c = vec3<f32>(dot(way, l.x.xyz), dot(way, l.y.xyz), -dot(way, l.z.xyz));
+        let a = abs(c);
+        if (a.x >= a.y && a.x >= a.z) {
+            face = select(1u, 0u, c.x > 0.0);
+            uv = vec2<f32>(select(c.z, -c.z, c.x > 0.0), -c.y) / a.x;
+        } else if (a.y >= a.z) {
+            face = select(3u, 2u, c.y > 0.0);
+            uv = vec2<f32>(c.x, select(-c.z, c.z, c.y > 0.0)) / a.y;
+        } else {
+            face = select(5u, 4u, c.z > 0.0);
+            uv = vec2<f32>(select(-c.x, c.x, c.z > 0.0), -c.y) / max(a.z, 1e-6);
+        }
+    } else {
+        // How far across it goes: a beam's half widths, or a cone's at a depth of 1.
+        let ends = -l.edge.yw / select(l.edge.xz, vec2<f32>(1.0), l.edge.xz == vec2<f32>(0.0));
+        var wide = vec2<f32>(ends.x, select(ends.x, ends.y, l.x.w > 3.5));
+        if (l.x.w < 2.5) {
+            let c = clamp(vec2<f32>(ends.x, select(ends.x, ends.y, l.x.w > 1.5)), vec2<f32>(1e-3), vec2<f32>(1.0));
+            wide = sqrt(1.0 - c * c) / c * max(-dot(d, l.z.xyz), 1e-4);
+        }
+        uv = vec2<f32>(dot(d, l.x.xyz), -dot(d, l.y.xyz)) / max(wide, vec2<f32>(1e-4));
+    }
+    uv = uv * 0.5 + 0.5;
+    let first = mask_at(near, face, uv);
+    if (near == far) {
+        return first;
+    }
+    let depth = select(length(d), -dot(d, l.z.xyz), l.x.w > 2.5);
+    let begin = select(0.0, -l.reach.y / max(l.reach.x, 1e-6), l.reach.x > 0.0);
+    let end = -l.reach.w / min(l.reach.z, -1e-6);
+    return mix(first, mask_at(far, face, uv), clamp((depth - begin) / max(end - begin, 0.001), 0.0, 1.0));
+}
+
+// The cell of the view world position `p` is in.
+fn light_cell(p: vec3<f32>) -> u32 {
+    let at = vec4<f32>(p, 1.0);
+    let depth = max(dot(at, lighting.grid[2]), 1e-3);
+    let place = vec2<f32>(dot(at, lighting.grid[0]), dot(at, lighting.grid[1])) / depth;
+    let tile = clamp(floor((place * 0.5 + 0.5) * GRID_TILES.xy), vec2<f32>(0.0), GRID_TILES.xy - 1.0);
+    let first = lighting.grid[3].x;
+    let slice = select(floor(1.0 + log2(depth / first) * lighting.grid[3].y), 0.0, depth < first);
+    return u32((min(slice, GRID_TILES.z - 1.0) * GRID_TILES.y + tile.y) * GRID_TILES.x + tile.x);
+}
+
 // What the models' lights add at world position `p` to what `deferred_light` gives there, whose arguments the rest
 // are (`LightPS.ps_4_0.sho`, its lighting-mode-0 case, a pass per light drawn ONE/ONE):
 //
 //   (albedo · (ambient · const.rgb + ramp0(n·l · 0.5 + 0.5) · colour)
 //    + ramp1((n·h)⁴) · colour · lerp(1, albedo, ramp1.w) · gloss · ramp0.w) · reach · intensity
 //
-// There is no rim, no environment and no shadow.
+// There is no rim, no environment and no shadow. The lights gone through are those of the cell `p` is in
+// (`light_grid.rs`), and of them those that shine in room `room` (`Item.room`'s y).
 fn model_lights(
-    p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, gloss: f32, s: f32, ids: vec2<f32>,
+    p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, gloss: f32, s: f32, ids: vec2<f32>, room: u32,
 ) -> vec3<f32> {
-    let count = min(u32(lighting.light_count.x + 0.5), MODEL_LIGHTS);
     var sum = vec3<f32>(0.0);
-    if (count == 0u) {
+    if (lighting.grid[3].z < 0.5) {
         return sum;
     }
+    let list = lighting.grid_cells[light_cell(p)];
+    let end = (list >> 8u) + (list & 255u);
     let ambient = mix(light_constant(ids.x, 0u), light_constant(ids.y, 0u), s).rgb;
-    for (var i = 0u; i < count; i++) {
+    for (var at = list >> 8u; at < end; at++) {
+        let i = (lighting.grid_lists[at >> 1u] >> ((at & 1u) * 16u)) & 0xFFFFu;
         let l = lighting.lights[i];
+        if (((u32(select(l.y.w, l.z.w, room > 15u)) >> (room & 15u)) & 1u) == 0u) {
+            continue;
+        }
         let d = p - l.position.xyz;
         let reach = light_reach(l, d) * l.position.w;
         if (reach <= 0.0) {
@@ -517,10 +649,20 @@ fn model_lights(
         let diffuse = mix(light_ramp(ids.x, 0u, half_lambert), light_ramp(ids.y, 0u, half_lambert), s);
         let spec = mix(light_ramp(ids.x, 1u, n_h4), light_ramp(ids.y, 1u, n_h4), s);
         let metal = vec3<f32>(1.0) + spec.w * (albedo - vec3<f32>(1.0));
-        sum += reach * (albedo * (l.ambient.rgb * ambient + diffuse.rgb * l.colour.rgb)
+        var part = reach * (albedo * (l.ambient.rgb * ambient + diffuse.rgb * l.colour.rgb)
             + spec.rgb * l.colour.rgb * metal * (gloss * diffuse.w));
+        if (l.colour.w > 0.5) {
+            part *= light_mask(l, d, way);
+        }
+        sum += part;
     }
     return sum;
+}
+
+// What the client's target keeps of the light passes' sum: it has 8 bits a channel, 1 at most, and the passes are added into it
+// (`spec/rules/post-process.md` §2). Where many lights meet ours, which has no such end, would run away with the bloom.
+fn light_target(rgb: vec3<f32>) -> vec3<f32> {
+    return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // One layer after sampling: colour split by its glow, plus its channels.
@@ -597,6 +739,20 @@ fn layer_texture(t: texture_2d<f32>, uv: vec2<f32>, address: f32) -> vec4<f32> {
     return c * inside(uv.x, size.x, u) * inside(uv.y, size.y, v);
 }
 
+// Layer i's glow colour: the material's, or for a submesh of a unit whose glow
+// changes over its sequences, the one at the unit's own time, in the block that
+// many after its render state (`scene.rs` `effect_state_block`).
+fn glow_colour(i: i32) -> vec3<f32> {
+    if (pc.glow.w > 0.5) {
+        let state = u32(pc.glow.w + 0.5) - 1u;
+        let after = u32(lighting.items[state].world[2].w + 0.5);
+        if (after > 0u) {
+            return lighting.items[state + after].world[i].xyz;
+        }
+    }
+    return mat.glow_colour[i].rgb;
+}
+
 // Layer i's channels: each is its selector dotted with (colour.a, mask.b,
 // mask.r, 1) when the layer reads its textures (combine.y bit i), else with
 // (0, 0, 0, 1), its constant term alone. The client compiles the texture terms
@@ -613,7 +769,7 @@ fn shade_layer(i: i32, colour: vec4<f32>, mask: vec4<f32>) -> Layer {
     l.shader = dot(mat.channels[16 + i], src);
     let glow = dot(mat.channels[12 + i], src);
     l.diffuse = colour.rgb * (1.0 - glow);
-    l.emissive = colour.rgb * glow * mat.glow_colour[i].rgb;
+    l.emissive = colour.rgb * glow * glow_colour(i);
     return l;
 }
 
@@ -865,6 +1021,7 @@ fn layered(in: VsOut) -> vec4<f32> {
     // the same view space (Frida: the login cloud draw's cb0[0..6] is our
     // world SH rotated to the camera), so it is evaluated in world space, as
     // `deferred_light` is.
+    let room = vec2<u32>(lighting.items[item].room.xy + 0.5);
     var rgb: vec3<f32>;
     if (pc.light_dir.w > 0.5) {
         rgb = diffuse * in.colour.rgb + emissive;
@@ -881,22 +1038,28 @@ fn layered(in: VsOut) -> vec4<f32> {
         let at = (world * vec4<f32>(in.model_pos, 1.0)).xyz;
         let albedo = stored * (1.0 - share);
         gloss = clamp(gloss, 0.0, 1.0);
+        var shadow = 1.0;
+        if (room.x == 0u) {
+            shadow = sun_shadow(at, lighting.items[item].light.x);
+        }
         rgb = deferred_light(
-            world_normal, view, albedo, stored * share, gloss, shader, mat.combine.zw,
-            sun_shadow(at, lighting.items[item].light.x),
+            world_normal, view, albedo, stored * share, gloss, shader, mat.combine.zw, shadow, room.x,
         );
-        rgb += model_lights(at, world_normal, view, albedo, gloss, shader, mat.combine.zw);
+        rgb += model_lights(at, world_normal, view, albedo, gloss, shader, mat.combine.zw, room.y);
+        rgb = light_target(rgb);
     } else {
-        rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
+        rgb = diffuse * sky_light(room.x, world_normal) * in.colour.rgb + emissive;
     }
     rgb *= tint_rgb;
     // A drop's outline: the shell its model carries under lighting id 56,
-    // which `FUN_1403da9c0` names with the colour. **PROVISIONAL**: that the
-    // colour stands in place of the shell's light was not read.
+    // which `FUN_1403da9c0` names with the colour, half of it neutral as in the
+    // other tints of a model (the plain grey is 0.394, and nearly white in the
+    // real client). **PROVISIONAL**: that the colour stands in place of the
+    // shell's light was not read.
     let outline = lighting.items[item].added.w;
     if (outline > 0.5 && mat.combine.z < 0.0 && mat.combine.w == 56.0) {
         let bits = u32(outline - 0.5);
-        rgb = vec3<f32>(vec3<u32>(bits >> 16u, bits >> 8u, bits) & vec3<u32>(255u)) / 255.0;
+        rgb = vec3<f32>(vec3<u32>(bits >> 16u, bits >> 8u, bits) & vec3<u32>(255u)) * (2.0 / 255.0);
     }
     // The unit's added colour, before the post-processing. **PROVISIONAL**: how
     // the client's shader combines it was not read (`unit-highlight.md` §4).
@@ -955,6 +1118,29 @@ const GLOW_BOOST: f32 = 1.2;
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return shade(in);
+}
+
+// A see-through model (`scene.rs` `Pass::Faded`): what `fs_main` gives, by the
+// opacity of its item. What is opaque of it covers its pixel, whatever its
+// alpha says; what blends is premultiplied; what glows is weighed by its alpha.
+fn item_opacity() -> f32 {
+    return lighting.items[u32(pc.params.w + 0.5)].room.z;
+}
+
+@fragment
+fn fs_faded_solid(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(in).rgb, 1.0) * item_opacity();
+}
+
+@fragment
+fn fs_faded_alpha(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in) * item_opacity();
+}
+
+@fragment
+fn fs_faded_additive(in: VsOut) -> @location(0) vec4<f32> {
+    let c = shade(in);
+    return vec4<f32>(c.rgb, c.a * item_opacity());
 }
 
 // The outline's mask (`scene/outline.rs`): 1 wherever `fs_main` leaves a pixel.
@@ -1036,8 +1222,10 @@ fn shade(in: VsOut) -> vec4<f32> {
     // neighbours list their layers in (`world.rs` `blend_channel_mapping`). The
     // colour map tints by 2 × RGB, and its alpha is the shadow baked into the
     // ground (`LandPS` t10, scaled by cb0[4] = (2, 1, 0, 0) into o2.z;
-    // `FUN_1403613f0`). **PROVISIONAL**: no normal maps; lit by the sky's SH and sun, the diffuse half of
-    // `deferred_light` without the material tables.
+    // `FUN_1403613f0`). It goes into the G-buffer (`LandPS`), so it is lit as a model is, with the two lighting ids the
+    // map's file gives the land (`TerrainPresetId`, `0x1402dbf30`), or without one 2 and 3 (`0x140af0748`), as all maps
+    // but Hall of the Hundred do; mat.height_scale has how much of the second each layer takes. **PROVISIONAL**: no
+    // normal maps otherwise, and no gloss, which the colour maps' alpha makes.
     if (pc.light_dir.w > 2.5) {
         let n_terrain = normalize(in.normal);
         let weights = textureSampleLevel(mask0, samp, in.uv, 0.0).rgb;
@@ -1048,12 +1236,22 @@ fn shade(in: VsOut) -> vec4<f32> {
             + textureSample(colour2, samp, ground * mat.uv_scale.z).rgb * weights.b
             + textureSample(colour3, samp, ground * mat.uv_scale.w).rgb * w3;
         let map = textureSampleLevel(mask1, samp, in.uv, 0.0);
-        let albedo = layers * map.rgb * 2.0 * in.colour.rgb;
-        let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
-        // The shadow takes from the sun, and the fog goes over what is lit (`LightSunSkyPS`, then `FogPS`).
+        let albedo = clamp(layers * map.rgb * 2.0 * in.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        // The shadow takes from the sun, and the fog goes over what is lit (`LightSunSkyPS`, `LightPS`, then `FogPS`).
         let shadow = sun_shadow(in.model_pos, map.a);
         let fog = fog_solid(in.model_pos);
-        return vec4<f32>(mix(albedo * (irradiance_sh(0u, n_terrain) + sun * shadow), fog.rgb, fog.a), 1.0);
+        var lit: vec3<f32>;
+        if (lighting.sh[11].w > 0.5) {
+            let ids = vec2<f32>(2.0, 3.0);
+            let second = dot(vec4<f32>(weights, w3), mat.height_scale);
+            let view = normalize(in.model_pos - lighting.fog.eye.xyz);
+            lit = deferred_light(n_terrain, view, albedo, vec3<f32>(0.0), 0.0, second, ids, shadow, 0u)
+                + model_lights(in.model_pos, n_terrain, view, albedo, 0.0, second, ids, 0u);
+        } else {
+            let sun = lighting.sh[10].rgb * max(dot(n_terrain, lighting.sh[9].xyz), 0.0);
+            lit = albedo * (irradiance_sh(0u, n_terrain) + sun * shadow);
+        }
+        return vec4<f32>(mix(light_target(lit), fog.rgb, fog.a), 1.0);
     }
     if (pc.light_dir.w > 1.5) {
         return vec4<f32>(sky_dome(in.model_pos), 1.0);

@@ -46,6 +46,8 @@ pub struct Cast {
     pub caster: u32,
     /// `cast + 0x158`.
     pub target: u32,
+    /// `cast + 0xbc`: the times and the reach are the target creature's where it has its own.
+    pub use_target_cast_info: bool,
     /// `cast + 0x160` / `+ 0x170`.
     pub position: [f32; 3],
     pub yaw: f32,
@@ -54,6 +56,10 @@ pub struct Cast {
     pub started_ms: u32,
     /// `cast + 0x50` ([`SpellCast::duration_ms`]).
     pub duration_ms: u32,
+    /// `cast + 0x348`: the target creature's own `Spell4VisualGroup`, 0 for the spell's.
+    pub visual_group: u32,
+    /// `cast + 0x198`: the target creature's text for the bar, `None` for the spell's name.
+    pub bar_text: Option<u32>,
     /// SpellGo count (`cast + 0x190`).
     pub executions: u32,
     /// The last SpellGo's phase (`cast + 0x1b0`).
@@ -106,6 +112,8 @@ pub struct CastEffect {
 pub struct PendingCast {
     pub spell4_id: u32,
     pub target_unit_id: u32,
+    /// The cast params' `+0x54`: 1 for an activation's (`FUN_14039c430`).
+    pub use_target_cast_info: bool,
 }
 
 /// What a fight produced, in arrival order.
@@ -165,6 +173,7 @@ impl Units {
                     parent_spell4_id: m.parent_spell4_id,
                     caster: m.caster_unit_id,
                     target: m.target_unit_id,
+                    use_target_cast_info: m.use_target_cast_info,
                     position: [m.position.x, m.position.y, m.position.z],
                     yaw: m.yaw,
                     ..self.new_cast()
@@ -183,6 +192,7 @@ impl Units {
                         spell4_id: p.spell4_id,
                         caster: player,
                         target: m.target_unit_id,
+                        use_target_cast_info: p.use_target_cast_info,
                         position: [m.position.x, m.position.y, m.position.z],
                         yaw: m.yaw,
                         ..self.new_cast()
@@ -215,6 +225,7 @@ impl Units {
                 let removed = self.casts.borrow_mut().remove(&m.casting_id);
                 if let Some(cast) = removed {
                     self.clear_bar(cast.caster, m.casting_id);
+                    self.end_csi(m.casting_id);
                     self.sprint_state(&cast, false);
                     self.detach_nodes(m.casting_id, cast.targets);
                 }
@@ -252,6 +263,7 @@ impl Units {
                 drop(casts);
                 // It goes through FUN_140561ad0 like a finished one: the server ends a sprint spell this way.
                 if let Some(cast) = ended {
+                    self.end_csi(m.casting_id);
                     self.sprint_state(&cast, false);
                 }
                 self.detach_nodes(m.casting_id, gone);
@@ -337,11 +349,14 @@ impl Units {
             parent_spell4_id: 0,
             caster: 0,
             target: 0,
+            use_target_cast_info: false,
             position: [0.0; 3],
             yaw: 0.0,
             state: CastState::Casting,
             started_ms: self.clock(),
             duration_ms: 0,
+            visual_group: 0,
+            bar_text: None,
             executions: 0,
             phase: 0,
             result: 0,
@@ -363,7 +378,11 @@ impl Units {
     fn start_cast(&self, mut cast: Cast) {
         let spell = self.spell(cast.spell4_id);
         cast.duration_ms = spell.duration_ms();
-        let shows_bar = spell.shows_cast_bar(cast.spell4_id, cast.root_spell4_id);
+        if cast.use_target_cast_info && self.get(cast.target).is_some_and(|u| u.creature_id != 0) {
+            self.take_target_cast_info(&mut cast, &spell);
+        }
+        let own_time = cast.use_target_cast_info && cast.duration_ms != 0;
+        let shows_bar = own_time || spell.shows_cast_bar(cast.spell4_id, cast.root_spell4_id);
         if shows_bar {
             self.update(cast.caster, |u| u.casting_id = cast.casting_id);
         }
@@ -375,7 +394,28 @@ impl Units {
             shows_bar,
         });
         self.sprint_state(&cast, true);
-        self.casts.borrow_mut().insert(cast.casting_id, cast);
+        let casting_id = cast.casting_id;
+        self.casts.borrow_mut().insert(casting_id, cast);
+        self.start_csi(casting_id);
+    }
+
+    /// What a cast at a creature that is activated has of the creature (`FUN_14053d1f0` at `0x14053d2d4`): how long it
+    /// takes (`FUN_14054e340`) and what it shows when the spell is one of the creature's four, and the bar's text.
+    fn take_target_cast_info(&self, cast: &mut Cast, spell: &SpellCast) {
+        let creature = self.creature_activation(cast.target);
+        let listed = creature.spells.iter().any(|&(id, _)| id == cast.spell4_id);
+        cast.duration_ms = Some(creature.cast_time_ms).filter(|&ms| listed && ms != 0).unwrap_or(spell.cast_time_ms);
+        cast.visual_group = if listed { creature.cast_visuals } else { 0 };
+        let has_text = self.activation_tables.prompts.get(&creature.cast_text).is_some_and(|text| !text.is_empty());
+        cast.bar_text = has_text.then_some(creature.cast_text);
+    }
+
+    /// What the bar of `cast` says (`cast + 0x198`).
+    pub(crate) fn cast_name(&self, cast: &Cast) -> String {
+        match cast.bar_text.and_then(|id| self.activation_tables.prompts.get(&id)) {
+            Some(text) => text.clone(),
+            None => self.spell_name(cast.spell4_id),
+        }
     }
 
     /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or its cast is
@@ -441,6 +481,10 @@ impl Units {
         let (spell4_id, caster) = (cast.spell4_id, cast.caster);
         drop(casts);
         self.clear_bar(caster, casting_id);
+        self.end_csi(casting_id);
+        if self.player() == Some(caster) {
+            self.note_cast_end(spell4_id, reason);
+        }
         self.push(CombatEvent::CastStopped { casting_id, spell4_id, caster, reason });
         self.detach_nodes(casting_id, gone);
     }

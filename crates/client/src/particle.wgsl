@@ -35,7 +35,7 @@ struct Emitter {
     look: vec4<f32>,
     // A sheet frame's size in UV, ms per frame, frame count.
     sheet: vec4<f32>,
-    // Columns, animates, loops, the model's scale.
+    // Columns, animates, loops, the scale of the effect's bone.
     sheet2: vec4<f32>,
     // Pulse mode, its low and high, the blend mode.
     pulse: vec4<f32>,
@@ -53,7 +53,7 @@ struct Emitter {
     specular: vec4<f32>,
     // The target point in the world, and how far a normal map's normals turn to those from it.
     centre: vec4<f32>,
-    // x: 1 when the particles are fogged.
+    // x: 1 when the particles are fogged. y: 1 / the size of the space they live in, in the world.
     fogged: vec4<f32>,
 };
 
@@ -220,7 +220,8 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     if look.z > 0.5 {
         // Along the velocity, as it runs in the view, depth and all (ParticleGPUVS variants 60 and 64, keys 60 and
         // 120): half the size across it, the length × the stretch curve × the size along it, neither turned.
-        let speed = sc.w * length(velocity);
+        let own = params.emitters[e].fogged.y;
+        let speed = sc.w * length(velocity) * own;
         let moving = (params.view * vec4<f32>(velocity, 0.0)).xyz;
         var along = vec3<f32>(0.0, 1.0, 0.0);
         if dot(moving, moving) > 1e-12 {
@@ -236,7 +237,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
         if look.z > 1.5 && look.z < 2.5 || look.z > 3.5 {
             // No longer than the way it has come.
             let way = velocity * sc.w * t + params.emitters[e].acceleration.xyz * (0.5 * t * t);
-            reach = min(reach, length(way) * sheet2.w);
+            reach = min(reach, length(way) * own * sheet2.w);
         }
         tangent = across;
         normal = normalize(cross(across, along));

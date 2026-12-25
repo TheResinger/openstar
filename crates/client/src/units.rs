@@ -8,6 +8,7 @@
 //! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
 //! [`TooltipData`].
 
+use openstar_lua::openstar_rules::cast_rules::{CastRuleTable, CastRuleTables};
 use openstar_lua::openstar_rules::dash::KnockdownLockouts;
 use openstar_lua::openstar_rules::screen_effect::SpellScreenEffects;
 use openstar_lua::openstar_rules::CcFlags;
@@ -33,6 +34,9 @@ const SPELL4_AOE: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 const SPELL4_STACK_GROUP: &str = "ClientData://DB/Spell4StackGroup.tbl";
 const SPELL_PHASE: &str = "ClientData://DB/SpellPhase.tbl";
 const SPELL4_CONDITIONS: &str = "ClientData://DB/Spell4Conditions.tbl";
+const SPELL4_CC_CONDITIONS: &str = "ClientData://DB/Spell4CCConditions.tbl";
+const SPELL4_VALID_TARGETS: &str = "ClientData://DB/Spell4ValidTargets.tbl";
+const SPELL4_RUNNER: &str = "ClientData://DB/Spell4Runner.tbl";
 const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
@@ -50,6 +54,7 @@ const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
 const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
+const CLIENT_SIDE_INTERACTION: &str = "ClientData://DB/ClientSideInteraction.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const ICON_SPRITES: &str = "ClientData://UI/Assets/Docs/Sprites/IconSprites.xml";
@@ -111,6 +116,7 @@ const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
 const TRADESKILL_HARVESTING_INFO: &str = "ClientData://DB/TradeskillHarvestingInfo.tbl";
 const INSTANCE_PORTAL: &str = "ClientData://DB/InstancePortal.tbl";
 const MINI_MAP_MARKER: &str = "ClientData://DB/MiniMapMarker.tbl";
+const GENERIC_STRING_GROUPS: &str = "ClientData://DB/GenericStringGroups.tbl";
 const CREATURE2_AFFILIATION: &str = "ClientData://DB/Creature2Affiliation.tbl";
 const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
 const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
@@ -151,6 +157,7 @@ const ITEM_SET: &str = "ClientData://DB/ItemSet.tbl";
 const ITEM_SET_BONUS: &str = "ClientData://DB/ItemSetBonus.tbl";
 const ITEM_PROFICIENCY: &str = "ClientData://DB/ItemProficiency.tbl";
 const UNIT_VEHICLE: &str = "ClientData://DB/UnitVehicle.tbl";
+const SEAT_POSTURES: &str = "ClientData://DB/ModelSequenceBySeatPosture.tbl";
 const ACTION_SLOT_PREREQ: &str = "ClientData://DB/ActionSlotPrereq.tbl";
 const BUG_CATEGORY: &str = "ClientData://DB/BugCategory.tbl";
 const DAILY_LOGIN_REWARD: &str = "ClientData://DB/DailyLoginReward.tbl";
@@ -232,6 +239,20 @@ fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
     (0..t.row_count).filter(|&r| t.u32(r, flags) & OPEN_TAG != 0).map(|r| t.u32(r, id)).collect()
 }
 
+/// What the spells ask of their caster and target, and the prompts of their buttons.
+fn cast_rules(fs: &FileSystem, spell4: Option<&Tbl>, base: Option<&Tbl>) -> Option<CastRuleTable> {
+    let tables = CastRuleTables {
+        spell4: spell4?,
+        base: base?,
+        conditions: &table(fs, SPELL4_CONDITIONS)?,
+        cc_conditions: &table(fs, SPELL4_CC_CONDITIONS)?,
+        mechanics: &table(fs, SPELL4_TARGET_MECHANICS)?,
+        valid_targets: &table(fs, SPELL4_VALID_TARGETS)?,
+        runners: &table(fs, SPELL4_RUNNER)?,
+    };
+    CastRuleTable::from_tbls(&tables).map_err(|e| log::warn!("the spells' cast rules: {e}")).ok()
+}
+
 pub(crate) fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
     let start = std::time::Instant::now();
     let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
@@ -265,6 +286,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         }
         if let Some((spell4, t)) = spell4.as_ref().zip(table(fs, SPELL4_CONDITIONS)) {
             spells.read_caster_conditions(spell4, &t).unwrap_or_else(|e| log::warn!("{SPELL4_CONDITIONS}: {e}"));
+        }
+        if let Some(rules) = cast_rules(fs, spell4.as_ref(), spell4_base.as_ref()) {
+            spells.cast_rules = rules;
         }
         if let Some(t) = table(fs, SPELL_COOL_DOWN) {
             spells.read_cooldown_rows(&t).unwrap_or_else(|e| log::warn!("{SPELL_COOL_DOWN}: {e}"));
@@ -303,6 +327,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut hazards = Vec::new();
     let mut unit_tooltips = openstar_lua::unit_tooltip::UnitTooltipTables::default();
     let mut activations = openstar_lua::activation::ActivationTables::default();
+    let mut interactions = fs.map(|fs| csi_tables(fs, spell4_base.as_ref(), &|_| String::new())).unwrap_or_default();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
     let mut generic_unlocks = openstar_lua::generic_unlock::GenericUnlocks::default();
@@ -409,6 +434,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 activations = activation_tables(fs, creature2.as_ref(), &text);
+                interactions = csi_tables(fs, spell4_base.as_ref(), &text);
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
@@ -586,6 +612,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_class_names(class_names)
             .with_race_names(race_names)
             .with_mounts(fs.map(|fs| mount_data(fs, creature2.as_ref())).unwrap_or_default())
+            .with_vehicles(fs.map(vehicles).unwrap_or_default())
             .with_action_slot_prerequisites(&fs.map(action_slot_prerequisites).unwrap_or_default())
     });
     let units = stage(units, move |u| {
@@ -607,7 +634,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_loot_tables(loot)
     });
     let units = stage(units, move |u| {
-        u.with_activation_tables(activations).with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
+        u.with_activation_tables(activations)
+            .with_csi_tables(interactions)
+            .with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -1292,6 +1321,17 @@ fn action_slot_prerequisites(fs: &FileSystem) -> Vec<(u32, u32)> {
     (0..t.row_count).map(|r| (t.u32(r, slot), t.u32(r, prereq))).collect()
 }
 
+/// `UnitVehicle.tbl` and `ModelSequenceBySeatPosture.tbl`.
+fn vehicles(fs: &FileSystem) -> openstar_lua::openstar_rules::Vehicles {
+    let (Some(rows), Some(postures)) = (table(fs, UNIT_VEHICLE), table(fs, SEAT_POSTURES)) else {
+        return Default::default();
+    };
+    openstar_lua::openstar_rules::Vehicles::read(&rows, &postures).unwrap_or_else(|e| {
+        log::warn!("vehicles: {e}");
+        Default::default()
+    })
+}
+
 /// `CollectiblesLib.GetMountList`'s data (`collectibles.rs`): the base ids of the `Spell4.tbl` rows tagged 5 in
 /// row order (`FUN_14055e180`, spell manager `+0x7f0`), the first `effectType` 36 record of each of their spells
 /// in `Spell4Effects.tbl` row order, and the `UnitVehicle` type and flags of the creatures those effects name.
@@ -1499,6 +1539,53 @@ fn guild_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
                 })
                 .collect();
         }
+    }
+    out
+}
+
+/// `ClientSideInteraction.tbl` with its texts, and which row each `Spell4Base` row names.
+fn csi_tables(fs: &FileSystem, base: Option<&Tbl>, text: &dyn Fn(u32) -> String) -> openstar_lua::csi::CsiTables {
+    use openstar_lua::csi::{CsiKind, CsiRow, CsiTables};
+    let mut out = CsiTables::default();
+    if let Some((t, [id, row])) =
+        base.and_then(|t| Some((t, columns(t, SPELL4_BASE, ["ID", "clientSideInteractionId"])?)))
+    {
+        out.by_base = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, row))).filter(|&(_, row)| row != 0).collect();
+    }
+    let path = CLIENT_SIDE_INTERACTION;
+    let Some(t) = table(fs, path) else { return out };
+    let names = [
+        "ID", "interactionType", "threshold", "duration", "incrementValue", "windowSize", "decay", "flags", "tapTime0",
+        "tapTime1", "localizedTextIdContext",
+    ];
+    let own = ["visualEffectId0", "visualEffectId1", "visualEffectId2", "visualEffectId3"];
+    let (Some(c), Some(own), Some(target), Some(caster)) = (
+        columns(&t, path, names),
+        columns(&t, path, own),
+        numbered_columns::<5>(&t, path, "visualEffectIdTarget"),
+        numbered_columns::<5>(&t, path, "visualEffectIdCaster"),
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        let [id, kind, threshold, duration_ms, increment, window, decay, flags, tap0, tap1, context] = c.map(|c| t.u32(r, c));
+        let Some(kind) = CsiKind::new(kind) else { continue };
+        let row = CsiRow {
+            id,
+            kind,
+            threshold,
+            duration_ms,
+            increment,
+            window,
+            decay,
+            flags,
+            tap_times: [tap0, tap1],
+            effects: own.map(|c| t.u32(r, c)),
+            target_effects: target.map(|c| t.u32(r, c)),
+            caster_effects: caster.map(|c| t.u32(r, c)),
+            context: text(context),
+        };
+        out.rows.insert(id, std::sync::Arc::new(row));
     }
     out
 }
@@ -2367,8 +2454,8 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
 }
 
 /// What the units' activation rows (`openstar_lua::activation`) read of `Creature2.tbl`, `BindPoint.tbl`,
-/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts, and what the
-/// minimap markers read of `MiniMapMarker.tbl`, `InstancePortal.tbl` and `Creature2Affiliation.tbl`.
+/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts
+/// (`GenericStringGroups.tbl`), and what the minimap markers read of `MiniMapMarker.tbl`, `InstancePortal.tbl` and `Creature2Affiliation.tbl`.
 fn activation_tables(
     fs: &FileSystem,
     creature2: Option<&Tbl>,
@@ -2391,6 +2478,13 @@ fn activation_tables(
     let tier_skills = pairs(TRADESKILL_TIER, "tradeSkillId");
     let portal_types = pairs(INSTANCE_PORTAL, "instancePortalTypeEnum");
     let affiliation_markers = pairs(CREATURE2_AFFILIATION, "miniMapMarkerId");
+    let prompts = pairs(GENERIC_STRING_GROUPS, "localizedTextId");
+    if let Some(t) = table(fs, CREATURE2_AFFILIATION) {
+        if let Some([id, icon]) = columns(&t, CREATURE2_AFFILIATION, ["ID", "overheadIconAssetPath"]) {
+            let icons = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, icon)));
+            out.affiliation_icons = icons.filter(|(_, icon)| !icon.is_empty()).collect();
+        }
+    }
     if let Some(t) = table(fs, MINI_MAP_MARKER) {
         if let Some([id, name]) = columns(&t, MINI_MAP_MARKER, ["ID", "luaName"]) {
             out.minimap_markers = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, name))).collect();
@@ -2400,19 +2494,22 @@ fn activation_tables(
 
     let Some(t) = creature2 else { return out };
     let cols = [
-        "ID", "activationFlags", "localizedTextIdActivateSpellText", "tradeSkillIdTrainer",
+        "ID", "activationFlags", "genericStringGroupsIdInteractContext", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
         "instancePortalId", "pathMissionIdSoldier", "unitRaceId", "archiveArticleIdInteractUnlock",
-        "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
+        "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId", "spell4VisualGroupIdAttached",
+        "activateSpellCastTime", "localizedTextIdActivateSpellText", "spell4VisualGroupIdActivateSpell",
     ];
-    let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
-    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys)) = (
+    let ranges = ["activateSpellMinRange", "activateSpellMaxRange", "donutDrawDistance"];
+    let (Some(c), Some([min_range, max_range, callout_range]), Some(spells), Some(prerequisites), Some(keys), Some(sequences), Some(priorities)) = (
         columns(t, CREATURE2, cols),
         columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
         numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
         numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
+        numbered_columns::<5>(t, CREATURE2, "modelSequenceIdAnimationPriority"),
+        numbered_columns::<5>(t, CREATURE2, "prerequisiteIdPriority"),
     ) else {
         return out;
     };
@@ -2420,17 +2517,22 @@ fn activation_tables(
         let [
             id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
             conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
-            unit_race, archive_article, harvest, vehicle, affiliation,
+            unit_race, archive_article, harvest, vehicle, affiliation, attached_visuals,
+            cast_time_ms, cast_text, cast_visuals,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
             spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
-            prompt,
+            cast_time_ms,
+            cast_text,
+            cast_visuals,
+            prompt: prompts.get(&prompt).copied().unwrap_or(0),
             tradeskill_trainer,
             tradeskill_station,
             quest_anim: (quest, objective),
             anim_prerequisite: anim_preq,
+            sequences: std::array::from_fn(|i| (t.u32(r, sequences[i]), t.u32(r, priorities[i]))),
             bind_point,
             conversion_group,
             taxi_node,
@@ -2441,6 +2543,9 @@ fn activation_tables(
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
+            affiliation,
+            attached_visuals,
+            callout_range: Some(t.f32(r, callout_range)).filter(|&range| range > -0.999_99),
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
@@ -2458,7 +2563,7 @@ fn activation_tables(
         }
     }
     let used: std::collections::HashSet<u32> =
-        out.creatures.values().map(|c| c.prompt).chain(PROMPT_TEXTS.iter().map(|t| t.1)).filter(|&id| id != 0).collect();
+        out.creatures.values().flat_map(|c| [c.prompt, c.cast_text]).chain(PROMPT_TEXTS).filter(|&id| id != 0).collect();
     out.prompts = used.into_iter().map(|id| (id, text(id))).collect();
     out
 }
@@ -3131,18 +3236,26 @@ fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<opens
         .collect()
 }
 
-/// `TutorialLayout.tbl` in row order, for `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`).
 /// `Tutorial.tbl` with its `TutorialPage.tbl` rows in `page` order, the tutorial manager's tutorials (`tutorial`).
 fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32, openstar_lua::tutorial::Tutorial> {
     let Some(t) = table(fs, TUTORIAL) else { return BTreeMap::new() };
-    let Some([id, flags, category]) = columns(&t, TUTORIAL, ["ID", "flags", "tutorialCategoryEnum"]) else {
+    let names = [
+        "ID", "flags", "tutorialCategoryEnum", "localizedTextIdContextualPopup", "tutorialAnchorId", "requiredLevel",
+        "prerequisiteId",
+    ];
+    let Some([id, flags, category, popup, anchor, min_level, prerequisite]) = columns(&t, TUTORIAL, names) else {
         return BTreeMap::new();
     };
+    let opt = |id: u32| (id != 0).then(|| text(id));
     let mut out: BTreeMap<u32, openstar_lua::tutorial::Tutorial> = (0..t.row_count)
         .map(|r| {
             let row = openstar_lua::tutorial::Tutorial {
                 flags: t.u32(r, flags),
                 category: t.u32(r, category),
+                popup: opt(t.u32(r, popup)),
+                anchor: t.u32(r, anchor),
+                min_level: t.u32(r, min_level),
+                prerequisite: t.u32(r, prerequisite),
                 pages: Vec::new(),
             };
             (t.u32(r, id), row)
@@ -3156,7 +3269,6 @@ fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32,
     let Some([tutorial, page, layout, title, b0, b1, b2, s0, s1, s2, sound]) = columns(&p, TUTORIAL_PAGE, names) else {
         return out;
     };
-    let opt = |id: u32| (id != 0).then(|| text(id));
     for r in 0..p.row_count {
         let Some(row) = out.get_mut(&p.u32(r, tutorial)) else { continue };
         row.pages.push(openstar_lua::tutorial::TutorialPage {
@@ -3500,13 +3612,17 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
     if let Some(c) = creature2 {
         let cols = ["ID", "localizedTextIdDefaultGreeting", "randomTextLineIdIntro", "localizedTextIdReturnGreeting"];
         let returns: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdReturn");
-        if let (Some([id, greeting, intro, back]), Some(returns)) = (columns(c, CREATURE2, cols), returns) {
+        let goodbyes: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdGoodbye");
+        if let (Some([id, greeting, intro, back]), Some(returns), Some(goodbyes)) =
+            (columns(c, CREATURE2, cols), returns, goodbyes)
+        {
             for r in 0..c.row_count {
                 let row = CreatureDialogText {
                     default_greeting: c.u32(r, greeting),
                     intro_line: c.u32(r, intro),
                     return_greeting: c.u32(r, back),
                     return_lines: returns.map(|col| c.u32(r, col)),
+                    goodbye_lines: goodbyes.map(|col| c.u32(r, col)),
                 };
                 if row != CreatureDialogText::default() {
                     data.creatures.insert(c.u32(r, id), row);
@@ -3927,11 +4043,14 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
     use openstar_lua::path_episode::WorldLocation;
     let path = "ClientData://DB/WorldLocation2.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["ID", "radius", "position0", "position1", "position2", "worldId", "worldZoneId", "phases"];
-        if let Some([id, radius, x, y, z, world, zone, phases]) = columns(&t, path, cols) {
+        let cols = [
+            "ID", "radius", "maxVerticalDistance", "position0", "position1", "position2", "worldId", "worldZoneId", "phases",
+        ];
+        if let Some([id, radius, vertical, x, y, z, world, zone, phases]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
                 let row = WorldLocation {
                     radius: t.f32(r, radius),
+                    max_vertical: t.f32(r, vertical),
                     position: [t.f32(r, x), t.f32(r, y), t.f32(r, z)],
                     world: t.u32(r, world),
                     zone: t.u32(r, zone),

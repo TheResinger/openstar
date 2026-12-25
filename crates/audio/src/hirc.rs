@@ -73,6 +73,8 @@ pub mod property {
     pub const LOW_PASS: u8 = 3;
     /// Decibels, on buses.
     pub const BUS_VOLUME: u8 = 4;
+    /// Which to keep of those past a limit, 0 to 100.
+    pub const PRIORITY: u8 = 5;
     /// Times to play, 0 for ever (an integer).
     pub const LOOP: u8 = 7;
     /// An action's delay in milliseconds (an integer).
@@ -188,14 +190,20 @@ fn parameter_curves(r: &mut Reader) -> Option<Vec<ParameterCurve>> {
         .collect()
 }
 
-/// The states that change a node (`FUN_140853c70`), not used yet.
-fn skip_states(r: &mut Reader) -> Option<()> {
-    for _ in 0..r.u32()? {
-        r.bytes(5)?;
-        let states = usize::from(r.u16()?);
-        r.bytes(states * 8)?;
-    }
-    Some(())
+/// What a state group changes on a node (`FUN_140853c70`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct StateGroup {
+    pub group: u32,
+    /// Each state with its [`Object::State`]. One that is not listed changes nothing.
+    pub states: Vec<(u32, u32)>,
+}
+
+fn state_groups(r: &mut Reader) -> Option<Vec<StateGroup>> {
+    r.list(|r| {
+        let (group, _sync) = (r.u32()?, r.u8()?);
+        let states = (0..r.u16()?).map(|_| Some((r.u32()?, r.u32()?))).collect::<Option<_>>()?;
+        Some(StateGroup { group, states })
+    })
 }
 
 /// An effect in one of a node's or a bus's slots (`FUN_1408500f0`).
@@ -276,11 +284,41 @@ pub struct Node {
     /// `None` for its parent's.
     pub positioning: Option<Positioning>,
     pub curves: Vec<ParameterCurve>,
+    pub states: Vec<StateGroup>,
     /// Its own effects, and whether they replace its parent's.
     pub effects: Vec<EffectSlot>,
     pub replace_effects: bool,
     /// The auxiliary sends (`FUN_140850010`).
     pub aux: AuxSends,
+    pub limit: VoiceLimit,
+    /// Whether its priority counts and not its parent's.
+    pub own_priority: bool,
+}
+
+/// How many may play below a node at once (`FUN_14084f950`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct VoiceLimit {
+    /// `+0x58`: the most, 0 for any number.
+    pub most: u16,
+    /// `+0x5a` bit 4: counted over all game objects together, not for each.
+    pub everywhere: bool,
+    /// Past it the newest goes (`FUN_140854640`), not the oldest.
+    pub drops_newest: bool,
+    /// One past it goes silent and is not ended (`FUN_140854910`).
+    pub keeps_silent: bool,
+    /// The node's own limit counts besides its parent's (`FUN_140854630`).
+    pub own: bool,
+}
+
+impl VoiceLimit {
+    fn parse(r: &mut Reader) -> Option<VoiceLimit> {
+        r.u8()?; // how a silent one comes back
+        let (drops_newest, keeps_silent, most, everywhere) = (r.flag()?, r.flag()?, r.u16()?, r.flag()?);
+        r.u8()?; // what one too quiet to be heard does
+        let own = r.flag()?;
+        r.bytes(5)?;
+        Some(VoiceLimit { most, everywhere, drops_newest, keeps_silent, own })
+    }
 }
 
 /// Where a node sends to auxiliary buses (`FUN_140850010`): three flags, then `u8` has buses and, if set, four `u32`
@@ -298,7 +336,8 @@ impl Node {
         let replace_effects = r.flag()?;
         let effects = effects(r)?;
         let (bus, parent) = (r.u32()?, r.u32()?);
-        r.bytes(2)?;
+        let own_priority = r.flag()?;
+        r.u8()?; // whether the distance lowers it
         let properties = Properties::parse(r)?;
         let ranges = Ranges::parse(r)?;
         let mut positioning = None;
@@ -329,10 +368,10 @@ impl Node {
                 *bus = r.u32()?;
             }
         }
-        r.bytes(13)?; // voice limits (FUN_14084f950)
-        skip_states(r)?;
+        let limit = VoiceLimit::parse(r)?;
+        let states = state_groups(r)?;
         let curves = parameter_curves(r)?;
-        Some(Node { bus, parent, properties, ranges, positioning, curves, effects, replace_effects, aux })
+        Some(Node { bus, parent, properties, ranges, positioning, curves, states, effects, replace_effects, aux, limit, own_priority })
     }
 }
 
@@ -522,6 +561,8 @@ pub enum Object {
     MusicSwitch(Node, MusicSwitch),
     MusicPlaylist(Node, Vec<PlaylistItem>),
     Attenuation(Attenuation),
+    /// What a state sets on the nodes that name it.
+    State(Properties),
 }
 
 impl Object {
@@ -529,6 +570,7 @@ impl Object {
     pub fn parse(kind: u8, body: &[u8]) -> Result<Option<Object>> {
         let r = &mut Reader::new(body);
         let object = match kind {
+            1 => r.u32().and_then(|_| Properties::parse(r)).map(Object::State),
             2 => sound(r),
             3 => action(r),
             4 => r.u32().and_then(|_| r.list(Reader::u32)).map(Object::Event),
@@ -554,7 +596,7 @@ impl Object {
     /// What it has as a node of the tree.
     pub fn node(&self) -> Option<&Node> {
         match self {
-            Object::Action(_) | Object::Event(_) | Object::Attenuation(_) => None,
+            Object::Action(_) | Object::Event(_) | Object::Attenuation(_) | Object::State(_) => None,
             Object::Sound(n, _)
             | Object::RanSeq(n, _)
             | Object::Switch(n, _)
@@ -672,8 +714,8 @@ fn bus(r: &mut Reader) -> Option<Object> {
     r.list(|r| r.bytes(18).map(|_| ()))?;
     let effects = effects(r)?;
     let curves = parameter_curves(r)?;
-    skip_states(r)?;
-    Some(Object::Bus(Node { bus, properties, curves, effects, ..Node::default() }))
+    let states = state_groups(r)?;
+    Some(Object::Bus(Node { bus, properties, curves, states, effects, ..Node::default() }))
 }
 
 fn track(r: &mut Reader) -> Option<Object> {

@@ -1,0 +1,342 @@
+//! What an action bar button knows of its spell beyond the timers (`spec/rules/action-bar-button.md` §6 to §8): the
+//! cast check's failures of the caster's states, crowd control, costs and target ([`Units::shown_failure`]), the prompt
+//! that glows over the icon ([`Units::prompt`]), an ability's charges (0x0914) and what flashes when a cooldown is over
+//! or a cast is cut short ([`ShortcutEvents`]).
+
+use std::collections::HashMap;
+
+use openstar_rules::cast::SpellCast;
+use openstar_rules::cast_rules::{self as rules, CastRules, RefusedLook, RunnerArt};
+use openstar_rules::unit::prop;
+use openstar_rules::CombatUnit;
+
+use crate::combat_state::Cooldown;
+use crate::unit::{UnitState, Units};
+
+/// Unit kinds: a creature, a player, a ghost.
+const KIND_CREATURE: u32 = 0;
+const KIND_PLAYER: u32 = 20;
+const KIND_GHOST: u32 = 23;
+
+/// `GameFormula.tbl` 415: the `Spell4` ids of the sprints on foot, on a hoverboard, in a vehicle and on a mount
+/// (`FUN_1403982a0`).
+const SPRINT_FORMULA: u32 = 415;
+
+/// Bits of `Spell4Conditions.conditionMask` and `conditionValue`, with the results of a caster that is and must not be,
+/// and one that is not and must be, then the same of a target (`FUN_1403afb10`, `FUN_1403b2240`), in the order they are
+/// asked in. **PROVISIONAL**: moving (0x008), swimming (0x100), jumping (0x200) and falling (0x004) are not looked at.
+const IN_COMBAT: (u32, [u16; 4]) = (0x002, [59, 60, 108, 109]);
+const DEAD: (u32, [u16; 4]) = (0x001, [57, 58, 106, 107]);
+const IN_STEALTH: (u32, [u16; 4]) = (0x010, [65, 66, 114, 115]);
+const SPRINTING: (u32, [u16; 4]) = (0x400, [314, 313, 315, 316]);
+
+/// The conditions a button's own check leaves out (the failure list's `+0x1c`, `FUN_1405c8ec0`): steering and riding.
+/// A press gets the player off first, so the bar stays lit on a mount.
+pub(crate) const SHOWN_IGNORES: u32 = 0x060;
+
+/// The `Spell4CastResult` ids of a cast that did not end badly (`0x1405c8ab0`): done, at its last channel, removed, and
+/// at its last phase.
+const ENDED_WELL: [u16; 4] = [0, 7, 8, 185];
+
+/// An ability's charges (`world + 0x6d98`), by `Spell4Base` id.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Charges {
+    /// Those left (`+0x04`).
+    pub left: u32,
+    /// When the next one started to come back (`+0x08`), on the client clock, and how long it takes.
+    pub recharge: Option<(u32, u32)>,
+}
+
+/// What the buttons flash for, since they last asked ([`Units::take_shortcut_events`]).
+#[derive(Debug, Default)]
+pub(crate) struct ShortcutEvents {
+    /// The global cooldown was over.
+    pub ready: bool,
+    /// The spell and group cooldowns that were (kinds 1 and 2).
+    pub ended: Vec<Cooldown>,
+    /// The spells of the player's casts that were cut short.
+    pub interrupted: Vec<u32>,
+}
+
+/// What the buttons remember between two looks.
+#[derive(Debug, Default)]
+pub(crate) struct ShortcutMemory {
+    running: Vec<Cooldown>,
+    interrupted: Vec<u32>,
+}
+
+impl Units {
+    /// The vital and its maximum, as `FUN_1403b1780` reads them for a requirement; `None` for a vital not known here.
+    pub(crate) fn vital(&self, u: &UnitState, vital: u32) -> Option<(f32, f32)> {
+        Some(match vital {
+            1 => (u.health as f32, u.max_health() as f32),
+            3 => (u.shield as f32, u.max_shield() as f32),
+            15 => (u.focus, u.props.get(prop::MAX_FOCUS)),
+            _ => {
+                let i = crate::unit_lib::vital_resource(vital)?;
+                (*u.resources.get(i)?, u.props.get(*prop::RESOURCE_MAX.get(i)?))
+            }
+        })
+    }
+
+    /// Whether `unit` is in one of the states a `Spell4Conditions` row can ask about and this knows.
+    fn is_in(&self, unit: u32, bit: u32) -> bool {
+        let Some(u) = self.get(unit) else { return false };
+        match bit {
+            _ if bit == DEAD.0 => u.dead || u.kind == KIND_GHOST,
+            _ if bit == IN_COMBAT.0 => u.in_combat,
+            _ if bit == IN_STEALTH.0 => u.stealthed,
+            _ => {
+                // Asked of the unit the player controls alone.
+                self.controlled_unit() == Some(unit)
+                    && (0..4).any(|i| {
+                        let sprint = self.formulas().int(SPRINT_FORMULA, i, 0);
+                        sprint != 0 && self.has_spell(unit, sprint)
+                    })
+            }
+        }
+    }
+
+    /// The first of `states` that is not as a `Spell4Conditions` row wants it.
+    fn state_failure(&self, unit: u32, row: (u32, u32), states: &[(u32, [u16; 4])], target: bool) -> Option<u16> {
+        let (mask, value) = row;
+        let of = usize::from(target) * 2;
+        states.iter().filter(|(bit, _)| mask & bit != 0).find_map(|&(bit, results)| {
+            let must = value & bit != 0;
+            (self.is_in(unit, bit) != must).then_some(results[of + usize::from(must)])
+        })
+    }
+
+    /// The caster's states and crowd control (`FUN_1403afb10`): the first state that refuses, else the first crowd
+    /// control that does. `ignored` are the conditions left out.
+    pub(crate) fn caster_failure(&self, caster: u32, spell4_id: u32, spell: &SpellCast, ignored: u32) -> Option<u16> {
+        let (mask, value) = self.spells.caster_conditions(spell);
+        let row = (mask & !ignored, value);
+        self.state_failure(caster, row, &[DEAD, IN_COMBAT], false)
+            .or_else(|| self.riding_failure(spell, ignored))
+            .or_else(|| self.state_failure(caster, row, &[IN_STEALTH, SPRINTING], false))
+            .or_else(|| {
+                let cc = self.spells.cast_rules.get(spell4_id).caster_cc;
+                rules::cc_failure(cc, true, |state| self.in_cc_state(caster, state))
+            })
+    }
+
+    /// `FUN_1403b1780`: the first vital that is not as `casterInnateRequirement0/1` asks. A spell with `propertyFlags` bit
+    /// 2 may meet its caster prerequisite instead.
+    pub(crate) fn requirement_failure(&self, caster: u32, spell: &SpellCast) -> Option<u16> {
+        let u = self.get(caster)?;
+        let failed = spell.innate_requirements.iter().filter(|r| r.0 != 0).find_map(|&(vital, value, eval)| {
+            let (now, max) = self.vital(&u, vital)?;
+            (!rules::requirement_met(eval, now, max, value as f32)).then(|| crate::action_bar::vital_failure(vital))
+        })?;
+        let instead = spell.caster_prerequisite != 0
+            && spell.property_flags & 0x4 != 0
+            && self.check_prerequisite(caster, spell.caster_prerequisite) == Some(true);
+        (!instead).then_some(failed)
+    }
+
+    /// What of the target refuses `spell4_id` on its button (`FUN_1403ae8c0`, `FUN_1403b0880`, `FUN_1403b2240`), the last
+    /// failure the client lists. `target` is the unit the cast names, 0 for none.
+    ///
+    /// **PROVISIONAL**, not looked at: the line of sight and the spell's angle, the target's immunities and target group,
+    /// factions and duels between players, and the place a ground reticle was last at.
+    fn target_failure(&self, caster: u32, target: u32, spell: &SpellCast, rules: &CastRules) -> Option<u16> {
+        // A cast round its caster: its telegraph finds its targets, so none of them can be missing or too far.
+        let round_caster = matches!(spell.target_type, 0 | 2 | 7);
+        let needs = rules.mechanic_flags & rules::MECHANIC_NEEDS_TARGET != 0;
+        if caster == target && !round_caster && rules.mechanic_flags & rules::MECHANIC_ON_CASTER == 0 {
+            return Some(rules::TARGET_IS_CASTER);
+        }
+        if needs && round_caster && self.current_target() == 0 {
+            return Some(rules::CASTER_MUST_HAVE_TARGET);
+        }
+        if matches!(spell.target_type, 4 | 7 | 8) || self.get(target).is_none() {
+            return None;
+        }
+        let states = [DEAD, IN_COMBAT, IN_STEALTH];
+        let state = self.state_failure(target, rules.target_conditions, &states, true);
+        let cc = || rules::cc_failure(rules.target_cc, false, |state| self.in_cc_state(target, state));
+        if let Some(f) = state.or_else(cc) {
+            return Some(f);
+        }
+        let reached = if caster == target {
+            if !needs {
+                return None;
+            }
+            self.current_target()
+        } else {
+            let player = self.get(target).is_some_and(|u| u.kind == KIND_PLAYER);
+            if player && rules.valid_targets & rules::VALID_NOT_PLAYERS != 0 {
+                return Some(rules::TARGET_CANNOT_BE_PLAYER);
+            }
+            if !player && rules.valid_targets & rules::VALID_ONLY_PLAYERS != 0 {
+                return Some(rules::TARGET_CANNOT_BE_NPC);
+            }
+            target
+        };
+        let (distance, height) = (self.edge_distance(reached)?, self.edge_height(reached)?);
+        rules::range_failure(spell.min_range, spell.max_range, rules.vertical_range, distance, height)
+    }
+
+    /// The last failure the check of a button lists for `spell4_id` (`FUN_1405c8ec0`, `FUN_14039a040` without a cast), by
+    /// which it is drawn ([`RefusedLook`]); `None` while it can be used.
+    pub(crate) fn shown_failure(&self, spell4_id: u32, queue_max_ms: u32) -> Option<u16> {
+        let (spell, player) = (self.spells.get(spell4_id)?, self.player()?);
+        if self.out_of_charges(spell) {
+            return Some(rules::NO_CHARGES);
+        }
+        let target = self.cast_target(spell4_id);
+        if matches!(spell.target_type, 1 | 3 | 5 | 8) && target == 0 && self.current_target() == 0 {
+            return Some(rules::NO_TARGET);
+        }
+        let mut last = self.caster_failures(spell4_id, queue_max_ms, SHOWN_IGNORES).failures.last().copied();
+        let checks = self.spells.cast_rules.get(spell4_id);
+        if let Some(f) = self.target_failure(player, target, spell, &checks) {
+            return Some(f);
+        }
+        if let Some(f) = self.caster_prerequisite_failure(player, target, spell) {
+            last = Some(f);
+        } else if checks.target_prerequisite != 0
+            && target != 0
+            && self.check_prerequisite_about(target, player, checks.target_prerequisite) == Some(false)
+        {
+            last = Some(PREREQ_TARGET_CAST);
+        }
+        last
+    }
+
+    /// `FUN_1403ace00`: 151 while `Spell4.prerequisiteIdCasterCast` does not hold. A spell with a vital requirement and
+    /// `propertyFlags` bit 2 has it asked there. One that needs a condition not built counts as met.
+    pub(crate) fn caster_prerequisite_failure(&self, caster: u32, target: u32, spell: &SpellCast) -> Option<u16> {
+        let id = spell.caster_prerequisite;
+        let asked = spell.innate_requirements.iter().any(|r| r.0 != 0) && spell.property_flags & 0x4 != 0;
+        if id == 0 || asked {
+            return None;
+        }
+        let met = match target {
+            0 => self.check_prerequisite(caster, id),
+            target => self.check_prerequisite_about(caster, target, id),
+        };
+        (met == Some(false)).then_some(PREREQ_CASTER_CAST)
+    }
+
+    /// The prompt over the icon of `spell4_id` (`FUN_1405c8600`): the first of its two runners whose prerequisite holds
+    /// for the player or, with `runnerTargetTypeEnum` 1, for the spell's target, which must be a creature. The caller
+    /// asks only for a spell the check lets through. A prerequisite that needs a condition not built shows nothing.
+    pub(crate) fn prompt(&self, spell4_id: u32) -> Option<&RunnerArt> {
+        let player = self.player()?;
+        for runner in self.spells.cast_rules.get(spell4_id).runners.iter().filter(|r| r.id != 0) {
+            let unit = match runner.target_type {
+                0 => player,
+                1 => {
+                    let target = self.cast_target(spell4_id);
+                    if self.get(target).is_none_or(|u| u.kind != KIND_CREATURE) {
+                        return None;
+                    }
+                    target
+                }
+                _ => continue,
+            };
+            if self.check_prerequisite(unit, runner.prerequisite) == Some(true) {
+                return self.spells.cast_rules.runner_art(runner.id);
+            }
+        }
+        None
+    }
+
+    /// 0x0914 (`FUN_1405a6c90`): the charges of the ability with `base_id`, no more than it can have; its recharge starts
+    /// when there are fewer and none runs, anew when one came back, and stops at the most.
+    pub(crate) fn set_charges(&self, base_id: u32, left: u32) {
+        let Some((most, recharge_ms)) = self.charge_record(base_id) else { return };
+        let clock = self.clock();
+        let mut all = self.charges.borrow_mut();
+        let c = all.entry(base_id).or_default();
+        let left = left.min(most);
+        if left > c.left {
+            c.recharge = None;
+        }
+        c.left = left;
+        c.recharge = if left < most { c.recharge.or(Some((clock, recharge_ms))) } else { None };
+    }
+
+    /// The most charges the ability with `base_id` has at its current tier and its recharge in ms, with the player's
+    /// cooldown modifier; `None` for one without any. **PROVISIONAL**: the bonus charges (`world + 0x6db8`, effect 90)
+    /// are not tracked.
+    fn charge_record(&self, base_id: u32) -> Option<(u32, u32)> {
+        let spell4_id = self.ability_by_base(base_id)?.1;
+        let [most, recharge_ms, _] = self.spells.get(spell4_id)?.charges;
+        let modifier = self.get(self.player()?)?.props.get(prop::COOLDOWN_REDUCTION_MODIFIER);
+        (most != 0).then_some((most, (recharge_ms as f32 * modifier) as u32))
+    }
+
+    /// The charges left of `spell`'s ability, the most it has, and the part of the recharge that is left (`FUN_1405a6f40`).
+    pub(crate) fn shown_charges(&self, spell: &SpellCast) -> Option<(u32, u32, f32)> {
+        let (most, _) = self.charge_record(spell.base_id)?;
+        let c = self.charges.borrow().get(&spell.base_id).copied().unwrap_or_default();
+        let recharge = c.recharge.filter(|&(_, whole)| whole != 0).map_or(0.0, |(started, whole)| {
+            whole.saturating_sub(self.clock().wrapping_sub(started)) as f32 / whole as f32
+        });
+        Some((c.left, most, recharge))
+    }
+
+    /// The charges left the server told of the ability with `base_id`, and the part of its recharge that is left.
+    pub(crate) fn charges_told(&self, base_id: u32) -> Option<(u32, f32)> {
+        let left = self.charges.borrow().get(&base_id)?.left;
+        let spell = self.spells.get(self.ability_by_base(base_id)?.1)?;
+        Some((left, self.shown_charges(spell)?.2))
+    }
+
+    /// `FUN_1405a7020` and `FUN_1405a6c30`: an ability that has charges has none left. The check then lists nothing else.
+    pub(crate) fn out_of_charges(&self, spell: &SpellCast) -> bool {
+        self.shown_charges(spell).is_some_and(|(left, _, _)| left == 0)
+    }
+
+    /// A cast of the player's that ended with `reason`: the button flashes for one cut short.
+    pub(crate) fn note_cast_end(&self, spell4_id: u32, reason: u16) {
+        if !ENDED_WELL.contains(&reason) {
+            self.shortcuts.borrow_mut().interrupted.push(spell4_id);
+        }
+    }
+
+    /// What happened to the cooldowns and casts since the last call (`0x1405c8950`, `0x1405c8ab0`).
+    ///
+    /// **PROVISIONAL**: the client hears of a cooldown by an event that does not say here whether it began or ended; the
+    /// check that no *other* one of the spell runs, and the names of the art, say it ended.
+    pub(crate) fn take_shortcut_events(&self) -> ShortcutEvents {
+        let now = self.cooldowns();
+        let mut memory = self.shortcuts.borrow_mut();
+        let runs = |c: &Cooldown| now.iter().any(|n| n.kind == c.kind && n.cooldown_id == c.cooldown_id);
+        let ended: Vec<Cooldown> = memory.running.iter().filter(|c| !runs(c)).copied().collect();
+        let ready = ended.iter().any(|c| c.kind == 0) && !now.iter().any(|c| c.kind == 0);
+        memory.running = now;
+        ShortcutEvents {
+            ready,
+            ended: ended.into_iter().filter(|c| c.kind != 0).collect(),
+            interrupted: std::mem::take(&mut memory.interrupted),
+        }
+    }
+
+    /// Whether `events` end the last cooldown that held `spell4_id` back (`FUN_14046a690`): its own or one of its groups,
+    /// with neither the global one nor another of it still running.
+    pub(crate) fn off_cooldown(&self, spell4_id: u32, events: &ShortcutEvents) -> bool {
+        let Some(spell) = self.spells.get(spell4_id) else { return false };
+        let of = |c: &Cooldown| match c.kind {
+            1 => c.cooldown_id == spell4_id,
+            2 => c.cooldown_id != 0 && spell.cooldown_ids.contains(&c.cooldown_id),
+            _ => false,
+        };
+        events.ended.iter().any(of) && !self.cooldowns().iter().any(|c| c.kind == 0 || c.spell4_id == spell4_id || of(c))
+    }
+
+    /// How the button of a spell refused with `failure` is drawn.
+    pub(crate) fn refused_look(failure: Option<u16>) -> RefusedLook {
+        failure.map_or(RefusedLook { darkened: false, saturation: 1.0 }, RefusedLook::of)
+    }
+}
+
+/// `Spell4CastResult.tbl` 151 and 281, `Prereq_CasterCast` and `Prereq_TargetCast`.
+const PREREQ_CASTER_CAST: u16 = 151;
+const PREREQ_TARGET_CAST: u16 = 281;
+
+/// The abilities' charges by `Spell4Base` id.
+pub(crate) type ChargeMap = HashMap<u32, Charges>;

@@ -52,18 +52,19 @@ Layouts handled:
 A struct is the one `structs.rs` defines under that name; or the `structs.rs`
 struct whose doc names first the section's `read FUN_...` (the same codec
 under an older name); or else generated from `_STRUCTS.md`. S2C messages
-are taken when `spec/INDEX-opcodes.tsv` lists an in-world handler (route: state
+are taken when `spec/INDEX-opcodes.tsv` lists an in-world handler or the spec's
+front matter names a `world dispatcher case` as the handler (route: state
 `World`, carrier `0x03DC`), or when they are account messages: opcodes
 `0x0966..=0x0980`, which `FUN_140014f10` (`0x1400155a0`) hands to the account
 item manager's handler `FUN_140003fb0` in every state once the manager exists,
-and whose spec names that handler (route: states `RealmSelect`,
+and whose spec names that handler or `dispatcher` (route: states `RealmSelect`,
 `CharacterSelect` and `World`, carrier `0x03DC`, as the imported 0x0973), and likewise the generic unlock
 messages `0x0981..=0x0985`, which `FUN_140014f10` hands to the unlock manager's handler `FUN_140452670` in the
 same states and whose spec names that handler, and the store messages `0x0987..=0x0991`, which it hands to the store
 manager's dispatcher `FUN_14044b630` in the same states and whose spec names that dispatcher, and 0x0763, which
 `FUN_140014f10` handles itself; C2S messages when the index lists an in-world sender
-and the spec names the message's `0x038C` selector (route: state `World`, carrier
-`0x038C`, that selector). Everything else is reported as skipped, with the reason.
+or their spec's front matter names a `sender`, and the spec names the message's
+`0x038C` selector (route: state `World`, carrier `0x038C`, that selector). Everything else is reported as skipped, with the reason.
 
 An imported message whose layout the imported codec got short is superseded:
 its opcode is listed in `SUPERSEDED`, and its spec is generated like an
@@ -197,8 +198,8 @@ def field_rows(text):
     if not m:
         raise Skip("no field table")
     out = table_cells([l for l in m.group(1).splitlines() if l.startswith("|")])
-    # A message with no payload is written as one 0-bit `(empty)` row.
-    if len(out) == 1 and out[0][3].strip("`") == "(empty)" and out[0][1].strip("`") == "0":
+    # A message with no payload is written as one `(empty)` row, its bits `0` or `-`.
+    if len(out) == 1 and out[0][3].strip("`") == "(empty)" and out[0][1].strip("`") in ("0", "-"):
         return []
     return out
 
@@ -580,22 +581,27 @@ def load_ext(imported, structs, index):
             account = False
             if direction == "S2C":
                 handler_doc = fm.get("client_functions.handler", "")
-                account = (0x0966 <= op <= 0x0980 and "FUN_140003fb0" in handler_doc) or (
+                dispatcher_doc = fm.get("client_functions.dispatcher", "")
+                account = (0x0966 <= op <= 0x0980 and "FUN_140003fb0" in handler_doc + dispatcher_doc) or (
                     0x0981 <= op <= 0x0985 and "FUN_140452670" in handler_doc
-                ) or (0x0987 <= op <= 0x0991 and "FUN_14044b630" in fm.get("client_functions.dispatcher", "")) or (
+                ) or (0x0987 <= op <= 0x0991 and "FUN_14044b630" in dispatcher_doc) or (
                     op == 0x0763 and "FUN_140014f10" in handler_doc
                 )
-                if not account and (not row or not row.get("world_handlers")):
+                # The index lists no function for a message the world's dispatcher handles in its own body.
+                inline = "world dispatcher case" in handler_doc
+                if not account and not inline and (not row or not row.get("world_handlers")):
                     raise Skip("no in-world handler in INDEX-opcodes.tsv")
-                read_fn = fm.get("client_functions.read", row.get("read_fn", ""))
+                read_fn = fm.get("client_functions.read") or (row or {}).get("read_fn", "")
                 handler = fm.get("client_functions.handler", "")
             elif direction == "C2S":
-                if not row or not row.get("world_senders"):
-                    raise Skip("no in-world sender in INDEX-opcodes.tsv")
-                found = set(re.findall(r"`0x038C`[^\n]{0,40}?selector `?(\d+)`?", text))
+                found = re.findall(r"`0x038C`[^\n]{0,40}?selector `?(0x[0-9A-Fa-f]+|\d+)`?", text)
+                found = {int(s, 0) for s in found}
+                # The index leaves out the senders of the account and store messages: their specs name them.
+                if (not row or not row.get("world_senders")) and not (found and fm.get("client_functions.sender")):
+                    raise Skip("no in-world sender in INDEX-opcodes.tsv, nor a sender and a selector in the spec")
                 if len(found) != 1:
                     raise Skip("no single 0x038C selector in the spec")
-                selector = int(found.pop())
+                selector = found.pop()
                 read_fn = fm.get("client_functions.write", row.get("write_fn", ""))
                 handler = fm.get("client_functions.sender", "")
             else:

@@ -25,25 +25,37 @@ impl Costs for () {}
 pub const EDGE_COST: f32 = 0.6;
 
 /// How many points ahead string pulling looks for a straight walk.
-pub const SMOOTH_REACH: usize = 48;
+pub const SMOOTH_REACH: usize = 64;
 
-/// How a search keeps off walls ([`crate::clear`] measures each floor's clearance: 0.5 m next to a
-/// wall, a metre more each ring of cells out). Off ([`Walls::OFF`]): the EDGE rule alone ([`EDGE_COST`]), as creatures
+/// How a search keeps off walls ([`crate::clear`] measures each floor's clearance: half a cell next to
+/// a wall, a cell more each ring out). Off ([`Walls::OFF`]): the EDGE rule alone ([`EDGE_COST`]), as creatures
 /// search. On ([`WALLS`]): instead of it,
 /// * a move onto a floor less than `band` from a wall costs `1 + cost x (band - clearance) / band` times its length
 ///   (so the cell path keeps to the middle of a corridor and a few metres off a room's walls);
 /// * string pulling keeps a line to cells whose clearance is at least `keep`, or the least clearance of the cell path
 ///   it replaces where that is less (a doorway narrower than two agent radii: the line takes it as the cells do), past
-///   [`SMOOTH_FREE`] of its corners.
+///   [`SMOOTH_FREE`] of its corners;
+/// * a step up a ledge costs up to `1 + ledge` times its length, and lines go up none higher than [`LEDGE`]: met at
+///   an angle the mover slides along a ledge it steps onto head on;
+/// * a step that climbs more than [`GENTLE`] costs up to `1 + steep` times its length at the steepest slope, and lines
+///   climb no steeper than the cell path they replace: the client's mover gains no speed up 50 degrees and little from
+///   45 on (`play.rs`, `slope_velocity`), so a way round is the faster one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Walls {
     pub band: f32,
     pub cost: f32,
     pub keep: f32,
+    pub steep: f32,
+    pub ledge: f32,
 }
 
+/// A climb (rise over run) that costs nothing extra: 39 degrees.
+pub const GENTLE: f32 = 0.8;
+/// The highest ledge a mover steps onto at nearly any angle ([`EASY_STEP`] has the numbers).
+pub const LEDGE: f32 = 0.13;
+
 impl Walls {
-    pub const OFF: Walls = Walls { band: 0.0, cost: 0.0, keep: 0.0 };
+    pub const OFF: Walls = Walls { band: 0.0, cost: 0.0, keep: 0.0, steep: 0.0, ledge: 0.0 };
 
     #[inline]
     pub fn on(&self) -> bool {
@@ -55,19 +67,32 @@ impl Walls {
     pub fn mul(&self, c: f32) -> f32 {
         1.0 + self.cost * ((self.band - c) / self.band).max(0.0)
     }
+
+    /// The move cost multiplier of the ledge up from `f` to `g`.
+    #[inline]
+    pub fn ledge_mul(&self, f: &Floor, g: &Floor) -> f32 {
+        if g.top <= f.top { 1.0 } else { 1.0 + self.ledge * ((ledge(f, g) - LEDGE) / (STEP - LEDGE)).clamp(0.0, 1.0) }
+    }
+
+    /// The move cost multiplier of a step that climbs `climb` (rise over run).
+    #[inline]
+    pub fn climb_mul(&self, climb: f32) -> f32 {
+        let steepest = MAX_SLOPE_DEG.to_radians().tan();
+        1.0 + self.steep * ((climb - GENTLE) / (steepest - GENTLE)).clamp(0.0, 1.0)
+    }
 }
 
 /// String pulling with walls on leaves the clearance rule out this close to a line's two corners (m): a walk that
 /// starts by a wall, or a corner in a doorway, keeps the clearance from its next metres on.
 pub const SMOOTH_FREE: f32 = 1.5;
 
-/// The agent's radius (m; ESTIMATE: a player character's shoulders, under the 1.2 m hit radius of `Race.hitRadius`):
+/// The agent's radius (m), somewhat more than the 0.4 the client's mover is given for the player (`collision.rs`):
 /// a line kept to cells whose centres are this plus half a cell's diagonal from a wall keeps this far from it.
 pub const AGENT_R: f32 = 0.6;
 
-/// Keeping off walls as players do (ESTIMATES): moves within 2 m of a wall cost up to 1.75 times as much (a floor next
-/// to a wall 1.75, the next ring 1.25: the EDGE rule's 1.6 was the first ring only), and lines keep [`AGENT_R`] off.
-pub const WALLS: Walls = Walls { band: 2.0, cost: 1.0, keep: AGENT_R + std::f32::consts::FRAC_1_SQRT_2 };
+/// Keeping off walls as players do (ESTIMATES): moves within 2 m of a wall cost up to 2.75 times as much, and lines keep
+/// [`AGENT_R`] off.
+pub const WALLS: Walls = Walls { band: 2.0, cost: 2.0, keep: AGENT_R + CELL * std::f32::consts::FRAC_1_SQRT_2, steep: 12.0, ledge: 20.0 };
 
 /// How a search ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,13 +137,16 @@ struct Slot {
     stamp: u32,
     parent: u32,
     g: f32,
-    /// The node's floor: its cell centre at the top, and the ceiling over it (the step rule's other half).
+    /// The node's floor: its cell centre at the top, the ceiling over it and how far its surface goes down and up (what
+    /// the step rule reads).
     pos: [f32; 3],
     ceil: f32,
+    low: f32,
+    high: f32,
     closed: bool,
 }
 
-const FREE: Slot = Slot { key: 0, stamp: 0, parent: EMPTY, g: 0.0, pos: [0.0; 3], ceil: 0.0, closed: false };
+const FREE: Slot = Slot { key: 0, stamp: 0, parent: EMPTY, g: 0.0, pos: [0.0; 3], ceil: 0.0, low: 0.0, high: 0.0, closed: false };
 
 /// A reusable search with its buffers.
 pub struct Search {
@@ -201,7 +229,7 @@ impl Search {
         for _ in 0..=self.mask {
             let e = &mut self.t[h];
             if e.stamp != self.epoch {
-                *e = Slot { key, stamp: self.epoch, parent: EMPTY, g: f32::INFINITY, pos: e.pos, ceil: e.ceil, closed: false };
+                *e = Slot { key, stamp: self.epoch, parent: EMPTY, g: f32::INFINITY, closed: false, ..*e };
                 return Some((h, true));
             }
             if e.key == key {
@@ -280,7 +308,7 @@ impl Search {
         let Some((s0, _)) = self.slot(start.key()) else { return Found::NoStart };
         self.t[s0].g = 0.0;
         self.t[s0].pos = sp;
-        self.t[s0].ceil = sf.ceil;
+        (self.t[s0].ceil, self.t[s0].low, self.t[s0].high) = (sf.ceil, sf.low, sf.high);
         self.push(h(sp) * q.weight, s0 as u32);
         let (mut best, mut best_h) = (s0, h(sp));
         let mut found = None;
@@ -310,15 +338,16 @@ impl Search {
                 cur = nav.tile_at_index(n.tile);
             }
             let Some(t) = cur.as_ref() else { continue };
-            // the node's floor as it was found (its top and ceiling are all a step reads)
-            let f = Floor { top: p[1], ceil: self.t[s].ceil, cls: WALK, region: NO_REGION, layer: n.layer };
+            // the node's floor as it was found (all a step reads of it)
+            let Slot { ceil, low, high, .. } = self.t[s];
+            let f = Floor { top: p[1], ceil, low, high, cls: WALK, region: NO_REGION, layer: n.layer };
             let gs = self.t[s].g;
             // collect the moves first (the table is borrowed by the closure otherwise)
-            let mut moves: [(u64, [f32; 3], f32, f32); 8] = [(0, [0.0; 3], 0.0, 0.0); 8];
+            let mut moves: [(u64, [f32; 3], f32, [f32; 3]); 8] = [(0, [0.0; 3], 0.0, [0.0; 3]); 8];
             let mut nm = 0;
             nav.for_each_move(t, n.cell as usize, &f, |nt, nc, g, diag| {
                 let (cx, cz) = nav.tile_corner(nt.tx, nt.tz);
-                let np = [cx + (nc % CELLS) as f32 + 0.5, g.top, cz + (nc / CELLS) as f32 + 0.5];
+                let np = [cx + mid(nc % CELLS), g.top, cz + mid(nc / CELLS)];
                 if let Some(b) = q.bounds
                     && (np[0] < b[0] || np[2] < b[1] || np[0] > b[2] || np[2] > b[3])
                 {
@@ -329,10 +358,10 @@ impl Search {
                         return;
                     }
                 }
-                let flat = if diag { std::f32::consts::SQRT_2 } else { 1.0 };
+                let flat = if diag { std::f32::consts::SQRT_2 * CELL } else { CELL };
                 let len = (flat * flat + (g.top - f.top).powi(2)).sqrt();
                 let mul = if walls.on() {
-                    walls.mul(nav.clearance(nt, nc, g.layer))
+                    walls.mul(nav.clearance(nt, nc, g.layer)) * walls.climb_mul((g.top - f.top) / flat).max(walls.ledge_mul(&f, &g))
                 } else if g.cls & EDGE != 0 {
                     1.0 + EDGE_COST
                 } else {
@@ -340,10 +369,10 @@ impl Search {
                 };
                 let x = costs.extra(np);
                 let cost = len * mul + len * x;
-                moves[nm] = (Node { tile: nt.index, cell: nc as u16, layer: g.layer }.key(), np, cost, g.ceil);
+                moves[nm] = (Node { tile: nt.index, cell: nc as u16, layer: g.layer }.key(), np, cost, [g.ceil, g.low, g.high]);
                 nm += 1;
             });
-            for &(key, np, cost, ceil) in &moves[..nm] {
+            for &(key, np, cost, [ceil, low, high]) in &moves[..nm] {
                 let Some((ns, _)) = self.slot(key) else { continue };
                 if self.t[ns].closed {
                     continue;
@@ -353,7 +382,7 @@ impl Search {
                     self.t[ns].g = ng;
                     self.t[ns].parent = s as u32;
                     self.t[ns].pos = np;
-                    self.t[ns].ceil = ceil;
+                    (self.t[ns].ceil, self.t[ns].low, self.t[ns].high) = (ceil, low, high);
                     self.push(ng + h(np) * q.weight, ns as u32);
                 }
             }
@@ -476,6 +505,8 @@ impl Search {
         // the least clearance of the path from i to each point within reach, capped at what a line keeps (walls on)
         let mut keep = [0f32; SMOOTH_REACH + 1];
         let walls = self.walls.on() && self.walls.keep > 0.0 && self.raw_clear.len() == n;
+        // the steepest climb of the path from i to each point within reach (walls on)
+        let mut climb = [f32::INFINITY; SMOOTH_REACH + 1];
         while i < n - 1 {
             // the farthest j (within SMOOTH_REACH points) reachable in a straight walk that costs no more than the path
             // did: tried from the farthest down, the first that walks is it (the same j as trying every k and keeping
@@ -490,7 +521,11 @@ impl Search {
                 // a corner by a wall (where a walk starts, a doorway) is left in its first and last metres only
                 let mut m = self.walls.keep;
                 let a = self.raw[i];
+                let mut steepest = GENTLE;
                 for k in i + 1..=last {
+                    let (p, q) = (self.raw[k - 1], self.raw[k]);
+                    steepest = steepest.max((q[1] - p[1]) / (q[0] - p[0]).hypot(q[2] - p[2]).max(CELL));
+                    climb[k - i] = steepest;
                     keep[k - i] = m;
                     let p = self.raw[k];
                     if (p[0] - a[0]).powi(2) + (p[2] - a[2]).powi(2) >= SMOOTH_FREE * SMOOTH_FREE {
@@ -502,7 +537,7 @@ impl Search {
             let mut k = last;
             while k >= i + 2 {
                 let lim = if walls { keep[k - i] - 1e-3 } else { 0.0 };
-                if walk_line_clear(nav, self.raw[i], self.raw[k], costs, worst[k - i] + 1e-3, lim, SMOOTH_FREE) {
+                if walk_line_within(nav, self.raw[i], self.raw[k], costs, worst[k - i] + 1e-3, lim, SMOOTH_FREE, climb[k - i] + 1e-3) {
                     j = k;
                     break;
                 }
@@ -534,6 +569,12 @@ pub fn walk_line(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, max_ex
 /// through) has a clearance of at least `keep` ([`Nav::clearance`]; 0: no check), except the cells whose centres are
 /// within `free` metres of `a` or `b` in the plane (a walk that starts or ends by a wall leaves or reaches it).
 pub fn walk_line_clear(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, max_extra: f32, keep: f32, free: f32) -> bool {
+    walk_line_within(nav, a, b, costs, max_extra, keep, free, f32::INFINITY)
+}
+
+/// [`walk_line_clear`] that also climbs nowhere more than `climb` (rise over run), from one cell's middle to the next's.
+#[allow(clippy::too_many_arguments)]
+fn walk_line_within(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, max_extra: f32, keep: f32, free: f32, climb: f32) -> bool {
     let near = |p: [f32; 3]| free > 0.0 && ((p[0] - a[0]).powi(2) + (p[2] - a[2]).powi(2) < free * free || (p[0] - b[0]).powi(2) + (p[2] - b[2]).powi(2) < free * free);
     let Some(start) = nav.node_at(a, 0.6, 0.6) else { return false };
     let Some(mut t) = nav.tile_at_index(start.tile) else { return false };
@@ -541,12 +582,12 @@ pub fn walk_line_clear(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, 
     let Some(mut f) = nav.floors(&t, cell).nth(start.layer as usize) else { return false };
     let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
     let (mut gx, mut gz) = global_cell(nav, &t, cell);
-    let (ex, ez) = (b[0].floor() as i64, b[2].floor() as i64);
+    let (ex, ez) = ((b[0] / CELL).floor() as i64, (b[2] / CELL).floor() as i64);
     let (sx, sz) = (if dx > 0.0 { 1i64 } else { -1 }, if dz > 0.0 { 1i64 } else { -1 });
     // the line's parameter at the next x and z cell borders, and per cell
-    let next = |p: f32, g: i64, s: i64, d: f32| if d == 0.0 { f32::INFINITY } else { (((g + (s > 0) as i64) as f32) - p) / d };
+    let next = |p: f32, g: i64, s: i64, d: f32| if d == 0.0 { f32::INFINITY } else { ((g + (s > 0) as i64) as f32 * CELL - p) / d };
     let (mut tx, mut tz) = (next(a[0], gx, sx, dx), next(a[2], gz, sz, dz));
-    let (ddx, ddz) = (if dx == 0.0 { f32::INFINITY } else { 1.0 / dx.abs() }, if dz == 0.0 { f32::INFINITY } else { 1.0 / dz.abs() });
+    let (ddx, ddz) = (if dx == 0.0 { f32::INFINITY } else { CELL / dx.abs() }, if dz == 0.0 { f32::INFINITY } else { CELL / dz.abs() });
     let limit = (ex - gx).unsigned_abs() + (ez - gz).unsigned_abs() + 2;
     let mut n = 0;
     while (gx, gz) != (ex, ez) {
@@ -568,8 +609,12 @@ pub fn walk_line_clear(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, 
         }
         let Some((nt, nc)) = nav.neighbour(&t, cell, mx as i32, mz as i32) else { return false };
         let Some(g) = nav.step_to(&f, &nt, nc, mx != 0 && mz != 0) else { return false };
+        let flat = if mx != 0 && mz != 0 { std::f32::consts::SQRT_2 * CELL } else { CELL };
+        if g.top - f.top > climb * flat || climb.is_finite() && g.top > f.top && ledge(&f, &g) > LEDGE {
+            return false;
+        }
         let (cx, cz) = nav.tile_corner(nt.tx, nt.tz);
-        let p = [cx + (nc % CELLS) as f32 + 0.5, g.top, cz + (nc / CELLS) as f32 + 0.5];
+        let p = [cx + mid(nc % CELLS), g.top, cz + mid(nc / CELLS)];
         if costs.extra(p) > max_extra {
             return false;
         }
@@ -591,12 +636,12 @@ pub fn walk_line_clear(nav: &Nav, a: [f32; 3], b: [f32; 3], costs: &impl Costs, 
 #[inline]
 fn cell_pos(nav: &Nav, t: &TileRef, cell: usize, y: f32) -> [f32; 3] {
     let (cx, cz) = nav.tile_corner(t.tx, t.tz);
-    [cx + (cell % CELLS) as f32 + 0.5, y, cz + (cell / CELLS) as f32 + 0.5]
+    [cx + mid(cell % CELLS), y, cz + mid(cell / CELLS)]
 }
 
 fn global_cell(nav: &Nav, t: &TileRef, cell: usize) -> (i64, i64) {
     let (cx, cz) = nav.tile_corner(t.tx, t.tz);
-    (cx as i64 + (cell % CELLS) as i64, cz as i64 + (cell / CELLS) as i64)
+    ((cx / CELL) as i64 + (cell % CELLS) as i64, (cz / CELL) as i64 + (cell / CELLS) as i64)
 }
 
 /// Where a route to `goal` ends on the grid: the walkable floor near it (8 m sideways, 6 m up, 12 m down), else the
@@ -692,10 +737,10 @@ pub fn wall_gap(nav: &Nav, p: [f32; 3], max: f32) -> Option<f32> {
     let start = nav.node_at(p, 1.0, 1.0)?;
     let t0 = nav.tile_at_index(start.tile)?;
     let f0 = nav.floor(start)?;
-    let r = max.ceil() as i64 + 1;
+    let r = (max / CELL).ceil() as i64 + 1;
     let sq = |gx: i64, gz: i64| {
-        let ox = ((p[0] - (gx as f32 + 0.5)).abs() - 0.5).max(0.0);
-        let oz = ((p[2] - (gz as f32 + 0.5)).abs() - 0.5).max(0.0);
+        let ox = ((p[0] - (gx as f32 + 0.5) * CELL).abs() - 0.5 * CELL).max(0.0);
+        let oz = ((p[2] - (gz as f32 + 0.5) * CELL).abs() - 0.5 * CELL).max(0.0);
         (ox * ox + oz * oz).sqrt()
     };
     let (sx, sz) = global_cell(nav, &t0, start.cell as usize);

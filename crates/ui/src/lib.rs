@@ -13,7 +13,8 @@
 //!   bundled in [`UiResources`].
 //! - [`tree`]: windows, strata, layout; [`slider`]: the SliderBar class; [`spinner`]: the Spinner;
 //!   [`grid`]: the Grid class; [`scroll`]: scroll bars; [`bag`]: the BagWindow class;
-//!   [`item_slot`]: the ItemSlotWindow class;
+//!   [`item_slot`]: the ItemSlotWindow class; [`progress`]: the ProgressBar class;
+//!   [`buff`]: a BuffContainerWindow's icons;
 //!   [`zone_map`]: the ZoneMapWindow class; [`matrix`]: the MatrixWindow class;
 //!   [`costume`]: the CostumeWindow class; [`movie`]: the Movie class;
 //!   [`input`]: events; [`drag`]: drag and drop;
@@ -22,6 +23,7 @@
 pub mod alpha;
 pub mod aml;
 pub mod bag;
+pub mod buff;
 mod builtin_colors;
 pub mod color;
 pub mod costume;
@@ -38,6 +40,7 @@ pub mod item_slot;
 pub mod matrix;
 pub mod mini_map;
 pub mod movie;
+pub mod progress;
 pub mod render;
 pub mod resources;
 pub mod scroll;
@@ -61,6 +64,8 @@ pub use geom::Rect;
 pub use input::{Key, MouseButton, ShortcutSignal};
 pub use item_slot::ItemSlotData;
 pub use matrix::{MatrixData, MatrixEvent, MatrixLink, MatrixNode, MatrixSector};
+pub use buff::BuffIcon;
+pub use progress::ProgressData;
 pub use movie::{MovieData, MovieId, MoviePicture, MovieStart, MovieState};
 pub use resources::{UiFiles, UiResources};
 pub use tooltip::{NavAnchor, TooltipDoc, TooltipType};

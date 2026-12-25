@@ -41,6 +41,8 @@ client_functions:
   - FUN_14041c7a0
   - FUN_14013f0d0
   - FUN_14013f3c0
+  - FUN_140140390
+  - FUN_1401a5420
   - FUN_140431a00
   - FUN_1404de8d0
   - FUN_1404df2c0
@@ -228,8 +230,16 @@ draws nothing. `ChallengeLog.lua`'s `DrawTierInfo` passes `<P Font="CRB_Interfac
 2026-12-21). **PROVISIONAL**: that the whole text is dropped rather than the open element alone; the parser was not
 read.
 
+**Blanks between two tags are no text.** `FUN_1401a5420` tells what comes next in the markup: it passes over blanks (a space and
+the characters 9 to 13), and only when neither a tag, a comment nor the end follows goes back and takes them as part of the
+text `[code]`. So text keeps the blanks at its ends, but one made of blanks alone does not exist. The quest tracker writes
+`<T Font="CRB_InterfaceSmall">0% </T> <T Font="CRB_InterfaceSmall">Jump through Primal Manifestations</T>` in a window whose
+`Font` is `Subtitle`: the real client has the one small space of the first element, and a line of the small font's height
+`[capture]`. Taken as text, the blank between them makes the line as high as `Subtitle` and the gap as wide.
+
 A line ends at a `</P>` (`0x14013faa0` -> `FUN_140140390`), which moves down by the line's height even when the line is
-empty; the start of a `<P>` breaks none `[code]`. So the character creation's `<P>Faction:<P>Dominion</P></P>` is one line and a
+empty; the start of a `<P>` breaks none `[code]`. It moves by no less than the height of the font in force at that `</P>`
+(the document's `+0x2e8`), whatever the line's own text is in. So the character creation's `<P>Faction:<P>Dominion</P></P>` is one line and a
 blank one.
 
 A click on a link (`FUN_140431a00`) reads its kind: `Location:<WorldLocation2 id>` (`FUN_140426630`), `Schematic:<id>`

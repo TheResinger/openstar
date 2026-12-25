@@ -311,11 +311,15 @@ What is ours, not the client's (**PROVISIONAL**):
   The camera is kept out of other triangles than a mover (`spec/rules/camera.md` §7): the drawn ones of the props'
   submeshes marked for it and a structure's with bit `0x04` (`collision::ViewTriangles`), of props without flag
   `0x20`. **PROVISIONAL**: a model's are skinned as its sequence starts, not as it plays, and units are not taken.
-  Not done: portals (every sector and prop in view is drawn), the
-  structures' lights and their sectors' skies (rooms are lit as the open air is), the details that colour a structure's
-  materials (kinds 3 and 4), and material flag 0x1. A dressing prop's tint is drawn; a map prop's own colour (`+0x50`)
-  is not. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias of -8 on what lies on another surface is in
-  our depth format's units.
+  The rooms are lit by their own skies and lights (`spec/rules/structure-i3.md` §4 and §6).
+  Not done: portals (every sector and prop in view is drawn), the details that colour a structure's
+  materials (kinds 3 and 4), and material flag 0x1. A prop's own colour (`+0x50` of a map's record) is drawn,
+  with its groups' or its building's. A prop's model is drawn with its render states too, at the time
+  of the sequence it loops: the tutorial's force field (`PRP_Door_Generic_Forcefield_000.m3`) hides most of itself by them and
+  is a solid white wall without. The records of `.m3` props have details as well, which are not read: in the tutorial's map
+  1,201 colour a material (kind 3, plants for the most part), 1 adds a colour (4) and 31 name a sequence (5). Nor is the opacity
+  of a prop's record taken for its model, only for its lights. **PROVISIONAL**: blend 7 is drawn as blend 2, and the depth bias
+  of -8 on what lies on another surface is in our depth format's units.
 - A prop record's `+0x04` names the group it belongs to, a record of type 4 with no model, and such a member's
   scale, rotation and position are in the group's frame (about a tenth of `Map\Western`'s props). `openstar-vfs`
   puts them into the world's as it reads a tile (`area::place_members`), up the whole chain where a group is in a
@@ -594,6 +598,12 @@ How the client's ground is drawn (`world.rs`, `scene/world_view.rs`,
 - The colour map tints the blend by 2 × RGB, 0x80 neutral, and its alpha is the
   sunlight the baked shadows leave: `LandPS` scales the sample by cb0[4] =
   (2, 1, 0, 0) (`FUN_1403613f0`; `spec/rules/sun-shadows.md` §5).
+- **The land's light.** `LandPS` writes the G-buffer, so the land is lit as a model is (`ARCHITECTURE.md`, "Deferred
+  sun-and-sky light") and by the models' lights. Its two lighting ids are cb0[2].xy, the map's (`FUN_1403613f0`): those of
+  `<TerrainPresetId ID0= ID1=>` in the `.map` file (`0x1402dbf30`), else 2 and 3 (`0x140af0748`). Of the files looked at only
+  `HalloftheHundred.map` has it, 62 and 63, which we do not read. The layers' normal maps' blue mixes the two (o1.z); it is the same all over
+  a map, 1 in most, so one number is kept for each layer. **PROVISIONAL**: no normal maps otherwise, and no gloss
+  (the colour maps' alpha times a factor of the layer's).
 - Layer colour maps get a CPU box-filtered mip chain (the `.tex` mips are not
   read).
 
@@ -682,9 +692,19 @@ meshes and units that collide.
 - Move (slot +0x28, `FUN_1407ba850(dt)`): up to 64 collide-and-slide
   iterations over the step. The triangles around the path are cached
   (`FUN_1407b64c0`), turned into contact planes in the ellipsoid's unit
-  space (`FUN_1407b74e0`); a move into a contact plane is refused
+  space (`FUN_1407b74e0`), those alone whose front faces the shape's centre
+  (`FUN_1407b6f20`); a move into a contact plane is refused
   (`FUN_1407b80b0`), otherwise the fraction of the move before the first
   hit is found (`FUN_1407b93e0`, +0x480) and the rest slides.
+- A triangle counts only from the side it faces: while the shape's centre is
+  behind its plane, `FUN_1407b6f20` leaves it out of the contacts and of the
+  sweep (`0x1407b7053` to `0x1407b70c0`: `(centre - a) . ((b - a) x (c - a)) < 0`), and the sweep also skips one
+  the move goes along or away from. The maps rely on it: the invisible
+  `Collision_Plane` props are walls one way only. The one across the tutorial's
+  finish line let the real client's hoverboard through at x 46.6, where it
+  reaches from 43.9 on (recorded 2026-12-24): the player gets down into the pit
+  and not back up. The headless walker's grid has no such walls: it takes them
+  as solid from both sides (**PROVISIONAL**), so it goes round them.
 - Steps (`FUN_1407ba0d0`): rise by **⅔ of the vertical radius** (a third of
   the height), move across, drop back down, and keep it if the progress
   ratio passes a caller's threshold; +0x110 / +0x114 bound the result
@@ -707,6 +727,13 @@ props' "has collision" answer.
   visits the sides of each split that the query box reaches. Props use their
   first record, with every tree enabled. Geoset visibility is not
   tracked yet.
+- Header slot 0x4A0 lists the sequences that have a record of their own
+  (`u16` id, `u16` record; `0x140300d1c`): a gate's mesh is another when it
+  stands open. A prop of a `.dgn` whose details name a sequence (kind 5,
+  `spec/rules/structure-dgn.md` §4.2) stands in it, mesh and all
+  (`world::prop_key`); the tutorial's docking bay has its gate open that way.
+  A map prop's own details are not read yet, and a unit bound to a prop
+  (`spec/rules/doors-and-barriers.md`) does not move it.
 - `CollisionWorld` holds the drawn props of the loaded tiles, and the sectors and props of the buildings they
   place, bucketed on a
   32-unit grid once their model has arrived. Terrain triangles come from the
@@ -719,7 +746,8 @@ props' "has collision" answer.
     the walk, so walking into a cliff does not climb it;
   - a step must land on a walkable face, judged by the face's slope and not
     the rounded edge contact. Its threshold is at least 0.2;
-  - while grounded, the mover sticks to the ground within a step;
+  - what counts as touching the ground: within 0.015. The rest of the hold is the client's: nothing sticks a unit to the
+    ground, it flies off what falls away faster than it would fall (`spec/rules/key-bindings.md` §6.7);
   - it rests when it is wedged between steep faces;
   - a 0.005 skin distance, and a push out of triangles it starts inside.
 - `play.rs` holds the player still while the tile under it has not loaded,

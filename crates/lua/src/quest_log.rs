@@ -54,19 +54,23 @@
 //! category state changing counts at once (the client waits for the next category change); the client lists the
 //! categories in its hash set's order and the episodes in the order they became known, here both by ID.
 //!
-//! 0x035C fires `QuestStateChanged`; 0x0361 keeps an objective's counter and completion bit and fires
-//! `QuestObjectiveUpdated`. **PROVISIONAL**: neither plays its sounds or floaters, and the communicator's callback map
-//! (`mgr + 0x48`) is not kept. Periodic quest groups
+//! 0x035C fires `QuestStateChanged`; 0x0361 keeps an objective's counter and completion bit, announces it
+//! ([`Units::announce_progress`]) and fires `QuestObjectiveUpdated`. Both raise the quests' tutorials
+//! ([`crate::tutorial`]) and can show the quest's hint arrow (`FUN_140553890`), each by a console variable without a name
+//! (`0x140c4df40`, `0x140c4df80`, `0x140c4dfc0`) that is off, so neither does here. **PROVISIONAL**: the communicator's
+//! callback map (`mgr + 0x48`) is not kept. Periodic quest groups
 //! (`FUN_14048a0f0`, `FUN_14048a1f0`) are not tracked. The episode lists of the states other than 2 are not kept.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestIgnore, QuestInit, QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState};
 
 use crate::module::ApiModule;
+use crate::tutorial::raised;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
+use crate::world_state::NavArrow;
 
 /// The `Quest2.tbl` columns the log reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -240,6 +244,11 @@ impl QuestObjectiveRow {
         matches!(self.kind, 2 | 8 | 15 | 16 | 46) && self.flags & 0x200 == 0
     }
 
+    /// `FUN_140553750`: whether its progress is shown as a percentage, not as a count.
+    pub(crate) fn as_percentage(&self) -> bool {
+        self.count > 1 && self.flags & OBJECTIVE_AS_COUNT == 0
+    }
+
     /// `FUN_140551840`: the count that completes it, 100 for the types that count a percentage.
     pub(crate) fn needed(&self) -> u32 {
         if self.scaled() && self.count > 1 { 100 } else { self.count }
@@ -357,14 +366,33 @@ const FACTION_EXILE: u32 = 167;
 
 /// `Quest2.flags` 0x80000: a contract.
 const QUEST_CONTRACT: u32 = 0x8_0000;
+/// `Quest2.flags` 0x8: it is turned in over the communicator.
+const QUEST_COMM_RECEIVED: u32 = 0x8;
+/// `Quest2.flags` 0x4: the communicator offers it.
+const QUEST_OFFER: u32 = 0x4;
 /// `Quest2.flags` 0x2: its turn-in is not listed after its objectives.
 const QUEST_NO_TURN_IN_ROW: u32 = 0x2;
 /// `QuestObjective.flags` 0x400: shown as a count, not as a percentage.
 const OBJECTIVE_AS_COUNT: u32 = 0x400;
+/// `QuestObjective.flags` 0x8: its progress is not announced.
+const OBJECTIVE_SILENT: u32 = 0x8;
+/// The floaters of a quest that failed and of one that was abandoned (`FUN_140551170`).
+const FAILED_TEXT: u32 = 0x100b;
+const ABANDONED_TEXT: u32 = 0x1008;
+/// Text 0x1d8: "Completed".
+pub const COMPLETED_TEXT: u32 = 0x1d8;
+/// The `SoundContext` rows of an objective's progress (types 4, 32 and 34 only) and of its completion: one of type 5's,
+/// a quest's with a time limit and any other's (`FUN_1405512f0`).
+const SOUND_PROGRESS: u32 = 0x19;
+const SOUND_COMPLETED: u32 = 0x1a;
+const SOUND_COMPLETED_TYPE_5: u32 = 0x1b;
+const SOUND_COMPLETED_TIMED: u32 = 0x7a;
 /// `QuestObjective.flags` 0x20: optional.
 const OBJECTIVE_OPTIONAL: u32 = 0x20;
 /// `QuestObjective.type` 31: the slot a dynamic objective replaces (`FUN_14054f290`).
 const OBJECTIVE_DYNAMIC: u32 = 31;
+/// `QuestObjective.type` 38: a work order, whose `data` is an item.
+const OBJECTIVE_WORK_ORDER: u32 = 38;
 /// `EpisodeQuest.flags` 0x1: optional for the episode.
 const LINK_OPTIONAL: u32 = 0x1;
 /// The active entry's flag word bit 0x2: tracked (`Quest:IsTracked`).
@@ -447,6 +475,19 @@ pub struct QuestLog {
     active_owner: String,
     /// The context spell shortcuts from 0x0176 (`world + 0x1480`), in the order they were added.
     context_spells: Vec<ContextSpell>,
+    /// The arrow `Quest:ShowHintArrow` last made for a quest (`quest + 0x00`), for the host to draw.
+    pub hint_arrow: Option<QuestArrow>,
+}
+
+/// A hint arrow `Quest:ShowHintArrow` made (`FUN_140553890`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestArrow {
+    pub quest: u32,
+    /// The objective asked for, or without one the first that has a way; `None` for an Achieved quest's turn-in.
+    pub objective: Option<u32>,
+    /// The `WorldLocation2` row it points to.
+    pub location: u32,
+    pub model: crate::world_state::NavArrow,
 }
 
 /// A 0x0176 ContextSpellShortcut entry: a spell button its owner (a path mission, quest, quest objective, public
@@ -807,6 +848,22 @@ impl Units {
         objective_done(&log, quest_state(data, &log, quest), quest, idx, count)
     }
 
+    /// Whether the quest is active (`FUN_140552f50`) and its objective in slot `idx` is not complete (`FUN_1405510d0`)
+    /// and is open (`FUN_140553790`).
+    pub fn quest_objective_open(&self, quest: u32, idx: u32) -> bool {
+        self.quest_active(quest)
+            && self.open_quest_objectives(&self.quest_log.borrow(), quest).iter().any(|&(i, _)| i == idx as usize)
+    }
+
+    /// `FUN_140551730` (`FUN_140611680`): whether the quest is active, its objective in slot `idx` is a checklist
+    /// ([`Units::is_checklist`]) and bit `bit`, below 32, of its counter is set.
+    pub(crate) fn quest_checklist_bit(&self, quest: u32, idx: u32, bit: i32) -> bool {
+        let Some((_, o)) = self.quest_objective(quest, idx).filter(|_| (0..32).contains(&bit)) else { return false };
+        let log = self.quest_log.borrow();
+        let counter = log.active.get(&quest).and_then(|e| e.objective_counts.get(idx as usize)).copied().unwrap_or(0);
+        self.is_checklist(&o) && counter >> bit & 1 != 0
+    }
+
     /// `FUN_1405517a0`: whether the objective's counter is a bit mask: types 10, 13, 14 and 18, and 27 and 28 whose
     /// `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` 1 or 2.
     pub(crate) fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {
@@ -857,7 +914,7 @@ impl Units {
                 let Some(o) = objs.get(idx).copied().flatten() else {
                     return VisibleObjective { index, needed: 0, completed: 0, is_reward, is_required: false };
                 };
-                let percent = o.count > 1 && o.flags & OBJECTIVE_AS_COUNT == 0;
+                let percent = o.as_percentage();
                 let counter = entry.map(|e| e.objective_counts.get(idx).copied().unwrap_or(0));
                 let completed = counter.map_or(0, |c| {
                     if percent { self.objective_percent(&o, c) } else { self.objective_progress(&o, c) }
@@ -957,6 +1014,104 @@ impl Units {
         started.map_or(0, |s| time_left(self.clock(), s, max))
     }
 
+    /// Where the open objective in slot `idx` leads (`FUN_140553bd0`, `0x140553ab4`): where 0x012C last put it, else
+    /// where its quest direction leads, with its counter as the goals passed and its indicators as candidates.
+    fn objective_location(&self, entry: &ActiveQuest, idx: usize, o: &QuestObjectiveRow) -> u32 {
+        let moved = entry.objective_locations.get(idx).copied().unwrap_or(0);
+        if moved != 0 {
+            return moved;
+        }
+        // FUN_140487750 with its last argument set: an id the table lacks is the empty object, 0.
+        let way = if self.quest_directions.directions.contains_key(&o.direction) { o.direction } else { 0 };
+        let counter = entry.objective_counts.get(idx).copied().unwrap_or(0);
+        self.resolve_quest_direction(way, self.current_world(), counter, false, &o.locations, true).location
+    }
+
+    /// The quest's callbacks (`mgr + 0x48`), in id order: its inactive quests (`FUN_1405fbdc0` keeps the two in step for
+    /// states 4 to 7) that the communicator offers.
+    pub fn quest_callbacks(&self) -> Vec<u32> {
+        let offered = |q: &u32| self.quest_data.quests.get(q).is_some_and(|r| r.flags & QUEST_OFFER != 0);
+        self.quest_log.borrow().inactive.keys().copied().filter(offered).collect()
+    }
+
+    /// `Quest:ToggleIgnored` (`FUN_140664ea0` -> `FUN_1405fcad0`): asks the server to ignore the quest, or no longer
+    /// to; its 0x035C changes the state.
+    pub fn toggle_quest_ignored(&self, quest: u32) {
+        if self.quest_known(quest) {
+            let ignore = self.quest_inactive_state(quest) != Some(7);
+            self.push_request(ClientRequest::QuestIgnore(QuestIgnore { quest_id: quest as u16, ignore }));
+        }
+    }
+
+    /// `Quest:CanCompleteObjective` (`FUN_140668c10` -> `FUN_140553790`): whether the objective in slot `idx` is open.
+    pub fn quest_objective_unlocked(&self, quest: u32, idx: u32) -> bool {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return false };
+        let log = self.quest_log.borrow();
+        let objs = objectives(&self.quest_data, &log, quest, row);
+        let state = quest_state(&self.quest_data, &log, quest);
+        let done = |i: usize| objective_done(&log, state, quest, i, objs.len());
+        objective_open(&objs, idx as usize, &done)
+    }
+
+    /// `Quest:ShowHintArrow([nObjective])` (`FUN_140553890`): replaces the quest's arrow with one to where the
+    /// objective leads, or without one the quest ([`Units::quest_location`]). Nothing in a world with `World.flags` 0x10.
+    /// A quest that is not Achieved fires `WorkOrderLocate(nItem)` instead for an objective of type 38, the one asked for
+    /// or its dynamic one. The arrow is the destination's when the player is at the place, else the explorer's
+    /// (`FUN_140485fa0`), and is kept as [`QuestLog::hint_arrow`]; [`crate::hint_arrow`] moves it on with the quest.
+    pub fn show_quest_hint_arrow(&self, quest: u32, objective: Option<u32>) {
+        let world = self.current_world();
+        if self.content_finder.worlds.get(&world).is_some_and(|w| w.flags & 0x10 != 0) {
+            return;
+        }
+        if self.quest_state(quest) != 2 {
+            let slot = objective.or_else(|| {
+                let log = self.quest_log.borrow();
+                log.dynamic.get(&quest)?;
+                let ids = &self.quest_data.quests.get(&quest)?.objectives;
+                let dynamic = |id: &u32| self.quest_data.objectives.get(id).is_some_and(|o| o.kind == OBJECTIVE_DYNAMIC);
+                ids.iter().position(dynamic).map(|i| i as u32)
+            });
+            let asked = slot.and_then(|i| self.quest_objective(quest, i));
+            if let Some((_, o)) = asked.filter(|(_, o)| o.kind == OBJECTIVE_WORK_ORDER) {
+                self.fire("WorkOrderLocate", vec![EventArg::Int(o.data.into())]);
+                return;
+            }
+        }
+        {
+            let mut log = self.quest_log.borrow_mut();
+            log.hint_arrow = log.hint_arrow.filter(|a| a.quest != quest);
+        }
+        if self.controlled_unit().is_none() || !self.quest_active(quest) {
+            return;
+        }
+        let (objective, location) = match objective {
+            None => self.quest_way(quest),
+            Some(idx) => (Some(idx), self.quest_objective_location(quest, idx).unwrap_or(0)),
+        };
+        if location == 0 {
+            return;
+        }
+        let model = if self.player_at_location(location) { NavArrow::Destination } else { NavArrow::Explorer };
+        self.quest_log.borrow_mut().hint_arrow = Some(QuestArrow { quest, objective, location, model });
+        self.arrow_made(crate::hint_arrow::ArrowOf::Quest);
+    }
+
+    /// `FUN_140485e90`: whether the player is within the place's radius, and its height range if it has one.
+    pub(crate) fn player_at_location(&self, location: u32) -> bool {
+        self.path_data.world_locations.get(&location).is_some_and(|l| l.holds(self.player_position.get()))
+    }
+
+    /// Where the quest's objective in slot `idx` leads, 0 for nowhere; `None` for one that is not open or is done
+    /// (`FUN_140550c00`).
+    pub(crate) fn quest_objective_location(&self, quest: u32, idx: u32) -> Option<u32> {
+        if self.quest_objective_done(quest, idx as usize) || !self.quest_objective_unlocked(quest, idx) {
+            return None;
+        }
+        let (_, o) = self.quest_objective(quest, idx)?;
+        let entry = self.quest_log.borrow().active.get(&quest).copied()?;
+        Some(self.objective_location(&entry, idx as usize, &o))
+    }
+
     /// The `WorldLocation2` row the quest leads the player to, 0 for none: where an Achieved quest is turned in
     /// (`FUN_14054f710`), else the first of its objectives that has a way (`FUN_140553bd0`).
     ///
@@ -967,29 +1122,29 @@ impl Units {
     /// for those whose prerequisite the player meets. Without one it is where the completion's direction leads, with the
     /// receivers that had no way as candidates, else the nearest of them.
     pub fn quest_location(&self, quest: u32) -> u32 {
+        self.quest_way(quest).1
+    }
+
+    /// [`Self::quest_location`] with the slot of the objective it is of, `None` for the turn-in.
+    fn quest_way(&self, quest: u32) -> (Option<u32>, u32) {
         if self.player().and_then(|p| self.get(p)).is_none() {
-            return 0;
+            return (None, 0);
         }
         let data = &self.quest_data;
         let log = self.quest_log.borrow();
-        let Some(row) = data.quests.get(&quest) else { return 0 };
+        let Some(row) = data.quests.get(&quest) else { return (None, 0) };
         let world = self.current_world();
         // FUN_140487750 with its last argument set: an id the table lacks is the empty object, 0.
         let way = |id: u32| if self.quest_directions.directions.contains_key(&id) { id } else { 0 };
         if quest_state(data, &log, quest) != 2 {
-            let Some(entry) = log.active.get(&quest) else { return 0 };
+            let Some(entry) = log.active.get(&quest) else { return (None, 0) };
             for (idx, o) in self.open_quest_objectives(&log, quest) {
-                let moved = entry.objective_locations.get(idx).copied().unwrap_or(0);
-                if moved != 0 {
-                    return moved;
-                }
-                let counter = entry.objective_counts.get(idx).copied().unwrap_or(0);
-                let to = self.resolve_quest_direction(way(o.direction), world, counter, false, &o.locations, true);
-                if to.location != 0 {
-                    return to.location;
+                let to = self.objective_location(entry, idx, &o);
+                if to != 0 {
+                    return (Some(idx as u32), to);
                 }
             }
-            return 0;
+            return (None, 0);
         }
         let mut places: Vec<u32> = Some(row.receiver_location).filter(|&l| l != 0).into_iter().collect();
         for (&(place, prerequisite), &direction) in row.alt_receivers.iter().zip(&row.alt_directions) {
@@ -998,12 +1153,12 @@ impl Units {
             }
             let to = self.resolve_quest_direction(way(direction), world, 0, false, &[], false);
             if to.location != 0 {
-                return to.location;
+                return (None, to.location);
             }
             places.push(place);
         }
         let to = self.resolve_quest_direction(way(row.completion_direction), world, 0, false, &places, true);
-        if to.location != 0 { to.location } else { self.nearest_location(world, &places) }
+        (None, if to.location != 0 { to.location } else { self.nearest_location(world, &places) })
     }
 
     /// Whether the player meets a quest's prerequisite, or it has none.
@@ -1108,6 +1263,18 @@ impl Units {
 
     /// `FUN_1405fbdc0`: set a quest's state, then recompute its episodes.
     pub(crate) fn set_quest_state(&self, quest: u32, state: u32, dynamic_objective: u32) {
+        // `0x1405fbf98`, `0x1405fc201`: before the state is set.
+        match state {
+            1 => {
+                self.show_tutorial(raised::QUEST_ACCEPTED);
+                if !self.quest_log.borrow().active.is_empty() {
+                    self.show_tutorial(raised::SECOND_QUEST);
+                }
+            }
+            2 => self.show_achieved_tutorials(quest),
+            4 => self.show_tutorial(raised::QUEST_BOTCHED),
+            _ => {}
+        }
         {
             let mut log = self.quest_log.borrow_mut();
             let clock = self.clock();
@@ -1157,6 +1324,14 @@ impl Units {
             }
         }
         self.recompute_quest_episodes(quest);
+    }
+
+    /// The tutorials of a quest that is Achieved.
+    fn show_achieved_tutorials(&self, quest: u32) {
+        self.show_tutorial(raised::QUEST_ACHIEVED);
+        if self.quest_data.quests.get(&quest).is_some_and(|r| r.flags & QUEST_COMM_RECEIVED != 0) {
+            self.show_tutorial(raised::QUEST_ACHIEVED_COMM);
+        }
     }
 
     /// Starts the timers of the quest's open objectives from slot `from` on whose present start `restart` accepts
@@ -1276,6 +1451,7 @@ impl Units {
                 }
             }
         }
+        self.withdraw_unoffered_callbacks();
         self.fire("QuestInit", Vec::new());
         self.quest_log.borrow_mut().initialized = true;
     }
@@ -1348,14 +1524,27 @@ impl Units {
         }
     }
 
-    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
+    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing. Unless the quest was
+    /// Mentioned and stays so, its pending call goes ([`Units::prune_calls`]), the callbacks are checked, the
+    /// communicator offers the rows under the quest and an open dialog follows. `QuestStateChanged` fires last.
     pub(crate) fn quest_state_message(&self, m: &QuestState) {
         let id = u32::from(m.quest_id);
         if !self.quest_data.quests.contains_key(&id) {
             return;
         }
         self.give_task_episode(id);
+        let old = self.quest_state(id);
         self.set_quest_state(id, m.state, m.dynamic_objective_id);
+        if old != m.state {
+            self.announce_failure(id, m.state);
+        }
+        if (old, m.state) != (5, 5) {
+            // `0x1405fb701`: the quest's spam may play again once it is neither accepted, completed nor mentioned.
+            self.prune_calls(id, matches!(m.state, 0 | 4 | 6));
+            self.withdraw_unoffered_callbacks();
+            self.communicator_quest_changed(id);
+            self.dialog_quest_changed(id, m.state);
+        }
         self.fire_quest_state(id);
     }
 
@@ -1378,8 +1567,7 @@ impl Units {
     /// 0x0361 (`FUN_1405fb830` -> `FUN_1406115a0`): an active quest's objective counter and its completion bit, the
     /// timers of the ones that a completed objective opened, then
     /// `QuestObjectiveUpdated(queQuest, nObjective, bFromPath)` (`FUN_140426240`, `"Qib"`; the last argument and the
-    /// contracts as [`Units::fire_quest_state`]). **PROVISIONAL**: the floater and the sounds are not played, and an
-    /// index past the quest's objectives is ignored.
+    /// contracts as [`Units::fire_quest_state`]). **PROVISIONAL**: an index past the quest's objectives is ignored.
     pub(crate) fn quest_objective_progress(&self, m: &QuestObjectiveProgress) {
         let quest = u32::from(m.quest_id);
         let index = m.objective_index as usize;
@@ -1398,7 +1586,64 @@ impl Units {
                 entry.flags &= !bit;
             }
         }
+        self.announce_progress(quest, m.objective_index);
+        if self.quest_state(quest) == 2 {
+            self.show_achieved_tutorials(quest);
+        }
         self.fire_quest_event("QuestObjectiveUpdated", quest, m.objective_index);
+    }
+
+    /// `FUN_140551170`: the floater of a quest that failed (4) or was abandoned (6), its title in the text.
+    fn announce_failure(&self, quest: u32, state: u32) {
+        let text = match state {
+            4 => FAILED_TEXT,
+            6 => ABANDONED_TEXT,
+            _ => return,
+        };
+        let (Some(row), Some(player)) = (self.quest_data.quests.get(&quest), self.player()) else { return };
+        let title = self.quest_data.texts.get(&quest).map_or("", |t| t.title.as_str());
+        let text = self.dialog_text(text).replacen("%s", title, 1);
+        let name = if row.flags & QUEST_CONTRACT != 0 { "ContractFloater" } else { "QuestFloater" };
+        self.fire(name, vec![self.unit_arg(player), EventArg::Str(text), EventArg::Quest(quest)]);
+    }
+
+    /// `FUN_1405512f0`: tells how far an objective is, unless its flag 0x8 is set: `QuestFloater(unitPlayer, strText,
+    /// queQuest)` (`FUN_140430b90`, `"USQ"`), for a contract `ContractFloater` with the same (`0x1409e9544`). The text is the
+    /// objective's short one with its count, its percentage (as [`Units::quest_visible_objectives`] tells them apart) or
+    /// "Completed" in brackets; without a text nothing is told. **PROVISIONAL**: the sound of one without a text is
+    /// played.
+    fn announce_progress(&self, quest: u32, index: u32) {
+        let (Some((_, o)), Some(row)) = (self.quest_objective(quest, index), self.quest_data.quests.get(&quest)) else {
+            return;
+        };
+        if o.flags & OBJECTIVE_SILENT != 0 {
+            return;
+        }
+        let entry = self.quest_log.borrow().active.get(&quest).copied().unwrap_or_default();
+        let counter = entry.objective_counts.get(index as usize).copied().unwrap_or(0);
+        let (done, needed) = (self.objective_progress(&o, counter), o.needed());
+        let (progress, sound) = if done >= needed {
+            let sound = match o.kind {
+                5 => SOUND_COMPLETED_TYPE_5,
+                _ if row.max_time > 0 => SOUND_COMPLETED_TIMED,
+                _ => SOUND_COMPLETED,
+            };
+            (self.dialog_text(COMPLETED_TEXT), Some(sound))
+        } else {
+            let progress = if o.as_percentage() {
+                format!("{}%", self.objective_percent(&o, counter))
+            } else {
+                format!("{done}/{needed}")
+            };
+            (progress, matches!(o.kind, 4 | 32 | 34).then_some(SOUND_PROGRESS))
+        };
+        if let Some(sound) = sound {
+            self.play_context_sound(sound);
+        }
+        let Some(player) = self.player() else { return };
+        let name = if row.flags & QUEST_CONTRACT != 0 { "ContractFloater" } else { "QuestFloater" };
+        let text = EventArg::ObjectiveProgress { quest, index, progress };
+        self.fire(name, vec![self.unit_arg(player), text, EventArg::Quest(quest)]);
     }
 
     /// 0x012C (`FUN_1403b9620`): where an active quest's objective is now, when that is in this world and phase. Nothing

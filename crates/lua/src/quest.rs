@@ -4,8 +4,8 @@
 //!
 //! The quest log is kept (`quest_log`), with the highlighted ("active") quest the `Quest` natives set
 //! (`GetActiveQuest`, `IsActiveQuest`, `SetActiveQuest`, `ToggleActiveQuest`) and the tracked flag they change
-//! (`SetTracked`, `ToggleTracked`, which send 0x0364); `Abandon` sends 0x035A when `CanAbandon` holds. The
-//! communicator's callback map is not kept, so `GetCallbackList` returns an empty table as the client does with none.
+//! (`SetTracked`, `ToggleTracked`, which send 0x0364); `Abandon` sends 0x035A when `CanAbandon` holds.
+//! `GetCallbackList` gives the calls the player can still take ([`Units::quest_callbacks`]).
 //! **PROVISIONAL**: the class's `__gc`
 //! (`FUN_1406630c0`), which clears the highlight when its quest is collected untracked, done or without a visible
 //! objective, is not modelled.
@@ -15,9 +15,11 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
+use openstar_wire::{QuestShare, QuestShareResponse};
+
 use crate::module::ApiModule;
 use crate::quest_log::{QuestRewardRow, QuestRow};
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
 use crate::weasel::Arg;
 
 /// `Quest2.flags` 0x800000: hidden from the quest log (`Quest:ShouldHideFromQuestLog`).
@@ -120,24 +122,27 @@ impl Units {
         list.get(&quest).and_then(|l| l.first().copied()).unwrap_or(0)
     }
 
+    /// The first of these creatures the player's faction object is not hostile to (its vtable `+0x30`); `None` when the
+    /// player has no faction or its tables are not there.
+    pub(crate) fn first_not_hostile(&self, list: Option<&Vec<u32>>) -> Option<Option<u32>> {
+        let own = self.player().and_then(|p| self.get(p)).map_or(0, |p| p.faction);
+        let factions = self.factions.as_ref().filter(|_| own != 0)?;
+        Some(list.into_iter().flatten().copied().find(|c| {
+            let Some(&faction) = self.creature_factions.get(c) else { return false };
+            let regards = if self.player_faction_object() == Some(own) {
+                factions.disposition_with(own, faction, &|id| self.reputation(id))
+            } else {
+                factions.disposition(own, faction)
+            };
+            regards != openstar_rules::faction::HOSTILE
+        }))
+    }
+
     /// `Quest:GetContactInfo` (`FUN_140663eb0`): the creature the quest's "Call Now" panel shows, and its sprite: the
     /// first receiver the player's faction is not hostile to while the quest can be turned in by communicator, else
     /// the first such giver of a quest the communicator offers. `None` for no contact.
     pub fn quest_contact(&self, quest: u32) -> Option<(u32, &'static str)> {
-        let own = self.player().and_then(|p| self.get(p)).map_or(0, |p| p.faction);
-        // The player's faction object toward the creature's faction (vtable `+0x30`).
-        let factions = self.factions.as_ref().filter(|_| own != 0)?;
-        let first = |list: Option<&Vec<u32>>| {
-            list.into_iter().flatten().copied().find(|c| {
-                let Some(&faction) = self.creature_factions.get(c) else { return false };
-                let regards = if self.player_faction_object() == Some(own) {
-                    factions.disposition_with(own, faction, &|id| self.reputation(id))
-                } else {
-                    factions.disposition(own, faction)
-                };
-                regards != openstar_rules::faction::HOSTILE
-            })
-        };
+        let first = |list: Option<&Vec<u32>>| self.first_not_hostile(list).flatten();
         let data = self.communicator_data();
         if self.can_turn_in(quest, true) {
             if let Some(c) = first(data.receivers.get(&quest)) {
@@ -238,7 +243,7 @@ fn collected_name(lua: &Lua, u: &Units, kind: u32, data: u32) -> Option<String> 
 /// objectives as `objective0`.. and this one as `objective` too. Without that text, one by its type with the name of its
 /// `data` as an argument that counts `count`: a short text that is missing does not fall back to the full one. The slot
 /// past the objectives is the turn-in ([`completion_text`]).
-fn objective_text(lua: &Lua, quest: u32, index: u32, short: bool) -> String {
+pub(crate) fn objective_text(lua: &Lua, quest: u32, index: u32, short: bool) -> String {
     let Some(u) = units(lua) else { return String::new() };
     let Some((id, o)) = u.quest_objective(quest, index) else {
         if index != u.quest_objective_slots(quest) {
@@ -498,6 +503,56 @@ impl UserData for LuaQuest {
         m.add_function("IsImbuementQuest", |lua, this: Value| {
             Ok(quest_of(&this).is_some_and(|q| units(lua).is_some_and(|u| u.is_imbuement_quest(q))))
         });
+        // FUN_1406645d0 / FUN_140664620 / FUN_140669f90: `Quest2.flags` bits 0x8, 0x10000 and 0x200000; false for
+        // anything but a quest.
+        for (name, flag) in [
+            ("IsCommunicatorReceived", 0x8),
+            ("IsCommunicatorReceivedFromRec", 0x1_0000),
+            ("IgnoreProximityFilter", 0x20_0000),
+        ] {
+            m.add_function(name, move |lua, this: Value| {
+                Ok(quest_of(&this).and_then(|q| row(lua, q)).is_some_and(|r| r.flags & flag != 0))
+            });
+        }
+        // FUN_140664ea0: no results.
+        m.add_function("ToggleIgnored", |lua, this: Value| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.toggle_quest_ignored(q);
+            }
+            Ok(())
+        });
+        // FUN_140668c10: false for the turn-in and anything out of range.
+        m.add_function("CanCompleteObjective", |lua, (this, idx): (Value, Option<f64>)| {
+            let (Some(q), Some(u), Some(idx)) = (quest_of(&this), units(lua), idx.filter(|i| *i >= 0.0)) else {
+                return Ok(false);
+            };
+            Ok(u.quest_objective_unlocked(q, idx as u32))
+        });
+        // FUN_140668e00: without an objective, or with a negative one, where the quest leads. No results.
+        m.add_function("ShowHintArrow", |lua, (this, idx): (Value, Option<f64>)| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                crate::ui_event::fire_now(lua, &u, || u.show_quest_hint_arrow(q, idx.filter(|i| *i >= 0.0).map(|i| i as u32)));
+            }
+            Ok(())
+        });
+        // FUN_140668520: 0x045F with the quest, whether or not it can be shared. FUN_1406683d0 / FUN_140668420: 0x045E,
+        // which leaves the quest 0. No results.
+        m.add_function("Share", |lua, this: Value| {
+            if let (Some(q), Some(u)) = (quest_of(&this), units(lua)) {
+                u.push_request(ClientRequest::QuestShare(QuestShare { quest_id: q as u16 }));
+            }
+            Ok(())
+        });
+        for (name, accept) in [("AcceptShare", true), ("RejectShare", false)] {
+            m.add_function(name, move |lua, this: Value| {
+                if let (Some(_), Some(u)) = (quest_of(&this), units(lua)) {
+                    u.push_request(ClientRequest::QuestShareResponse(QuestShareResponse { quest_id: 0, accept }));
+                }
+                Ok(())
+            });
+        }
+        // FUN_140669290: "<Q%x>" with the id; nil for anything but a quest.
+        m.add_function("GetChatLinkString", |_, this: Value| Ok(quest_of(&this).map(|q| format!("<Q{q:x}>"))));
         for &(name, addr) in QUEST_NOT_BUILT {
             m.add_function(name, move |_, _: MultiValue| -> mlua::Result<()> {
                 Err(mlua::Error::runtime(format!("Quest:{name} is not implemented (client FUN_{addr:x})")))
@@ -721,10 +776,7 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetGroup", 0x1406633a0),
     ("GetIntroductionText", 0x140663930),
     ("IsMoreInfoNonSequential", 0x140663c50),
-    ("IsCommunicatorReceived", 0x1406645d0),
-    ("IsCommunicatorReceivedFromRec", 0x140664620),
     ("IsAbleToAdvanceInRaid", 0x140664670),
-    ("ToggleIgnored", 0x140664ea0),
     ("GetTrackBlinkTime", 0x140664f30),
     ("PulseTrackBlinkTime", 0x140664fb0),
     ("IsSelectedInLog", 0x140665170),
@@ -734,22 +786,15 @@ const QUEST_NOT_BUILT: &[(&str, u64)] = &[
     ("GetObjectiveCompleted", 0x140665900),
     ("ObjectiveIsReward", 0x1406659f0),
     ("ObjectiveIsVisible", 0x140668b50),
-    ("CanCompleteObjective", 0x140668c10),
-    ("ShowHintArrow", 0x140668e00),
     ("GetQuestItemCount", 0x140668570),
     ("GetQuestItemData", 0x140668600),
     ("SetSelectedInLog", 0x1406681b0),
     ("IsPathQuest", 0x140668200),
     ("GetPathQuestType", 0x140668270),
     ("GetObjectiveMaxTime", 0x1406680f0),
-    ("AcceptShare", 0x1406683d0),
-    ("RejectShare", 0x140668420),
-    ("Share", 0x140668520),
     ("GetTradeskillSchematicsRequired", 0x140669050),
-    ("GetChatLinkString", 0x140669290),
     ("GetZoneId", 0x140669e30),
     ("IsOnlyAdvanceInPvp", 0x140669ef0),
-    ("IgnoreProximityFilter", 0x140669f90),
 ];
 
 /// `Quest`.
@@ -790,9 +835,24 @@ impl ApiModule for QuestLib {
             })?,
         )?;
         // FUN_140664880: `GetCallbackList(bShowAll)`, a list of the quests in the communicator's callback map
-        // (`*DAT_140c65b80 + 0x48`); without `bShowAll` only those at most 10 levels below the player. The map is
-        // empty here, so the list is too.
-        t.set("GetCallbackList", lua.create_function(|lua, _: MultiValue| lua.create_table())?)?;
+        // ([`Units::quest_callbacks`]); without `bShowAll` only those whose `conLevel` is at most 10 below the player's
+        // level. The addons also call it as a method, whose first argument is then the library: true.
+        t.set(
+            "GetCallbackList",
+            lua.create_function(|lua, all: Value| {
+                let out = lua.create_table()?;
+                let Some(u) = units(lua) else { return Ok(out) };
+                let player = u.player().and_then(|p| u.get(p));
+                let level = player.map(|p| if p.scaled_level != 0 { p.scaled_level } else { p.level });
+                let least = level.filter(|_| !truthy(&all)).map_or(0, |l| i64::from(l) - 10);
+                for q in u.quest_callbacks() {
+                    if u.quest_data.quests.get(&q).is_some_and(|r| i64::from(r.con_level) >= least) {
+                        out.raw_push(LuaQuest(q))?;
+                    }
+                }
+                Ok(out)
+            })?,
+        )?;
         crate::catalog::set_library_constants(lua, &t, "Quest")?;
         Ok(t)
     }

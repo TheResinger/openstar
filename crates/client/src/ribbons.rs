@@ -4,17 +4,17 @@
 //! A [`RibbonSim`] belongs to one effect record of one model instance, as an
 //! [`EmitterSim`](crate::particles::EmitterSim) does, and is advanced beside it: `FUN_14031ee60` ages, moves and adds the sections. Its [`Strip`] is what the draw
 //! turns into triangles for the camera ([`Strip::build`], `FUN_140323d50` and its builders); `scene/ribbon_pass.rs`
-//! draws them. The sections are kept in the world, as the particles are.
+//! draws them. The sections are kept in the effect's space ([`Space`]), as the particles are.
 //!
 //! Not built: cross-section 3 (no shipped model has one), the lighting, the normal and distortion maps (§11.8), the
 //! fog and the water, none of which the particles have either, the wind (0 in every ribbon) and the snap to the ground.
 
 use std::collections::VecDeque;
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use openstar_vfs::m3::{Effect, ForceField, Ribbon};
 
-use crate::particles::{colour_points, curve_at, curve_points, lerp, sample_u8, At, Frame, Rng, TrailPath, Values};
+use crate::particles::{colour_points, curve_at, curve_points, lerp, sample_u8, At, Frame, Rng, Space, TrailPath, Values};
 
 /// The most points a section has: 2 or 4 in every shipped ribbon.
 pub const MAX_POINTS: usize = 4;
@@ -54,6 +54,13 @@ pub struct Section {
 }
 
 impl Section {
+    /// Taken through `to`.
+    fn place(&mut self, to: &Mat4) {
+        self.centre = to.transform_point3(self.centre);
+        self.points = self.points.map(|p| to.transform_point3(p));
+        self.direction = to.transform_vector3(self.direction);
+    }
+
     /// Moved by `by`, its points with it.
     fn shift(&mut self, by: Vec3) {
         self.centre += by;
@@ -134,7 +141,7 @@ enum FieldSource {
 }
 
 impl FieldPush {
-    /// `field` with its bone at `bone` in the world; `None` for a kind that does nothing.
+    /// `field` with its bone at `bone` in the effect's space; `None` for a kind that does nothing.
     pub fn new(field: &ForceField, bone: Mat4, at: At) -> Option<FieldPush> {
         let source = match field.kind {
             0 => FieldSource::Point(bone.w_axis.truncate()),
@@ -171,15 +178,15 @@ impl FieldPush {
 /// What a ribbon needs of its model each frame besides the emitters' [`Frame`].
 #[derive(Debug, Clone, Copy)]
 pub struct Rig<'a> {
-    /// The model in the world.
+    /// The model in the effect's space.
     pub world: Mat4,
-    /// Its bones in its own space.
+    /// Its bones' skinning matrices, in its own space.
     pub bones: &'a [Mat4],
     /// Its force fields, by their bit in the effects' masks.
     pub fields: &'a [Option<FieldPush>],
 }
 
-/// Where a section is laid: its centre and points in the world.
+/// Where a section is laid: its centre and points in the effect's space.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Place {
     centre: Vec3,
@@ -265,6 +272,9 @@ pub struct RibbonSim {
     /// The model's and the bone's origins last frame.
     model_was: Option<Vec3>,
     bone_was: Option<Vec3>,
+    /// The space the sections live in and the size of the bone, as last updated.
+    space: Space,
+    scale: f32,
     /// The on switch this frame, and whether its model was stopped.
     on: bool,
     stopped: bool,
@@ -324,6 +334,8 @@ impl RibbonSim {
             dropped: 0,
             model_was: None,
             bone_was: None,
+            space: Space::WORLD,
+            scale: 1.0,
             on: false,
             stopped: false,
         };
@@ -358,6 +370,7 @@ impl RibbonSim {
     /// Advance one frame (`FUN_14031ee60`). `effect` must be the one this ribbon was made for.
     pub fn update(&mut self, effect: &Effect, frame: &Frame, rig: &Rig) {
         let Some(r) = effect.ribbon.as_ref() else { return };
+        (self.space, self.scale) = (frame.space, frame.scale);
         let at = At::of(frame);
         self.clock_ms = self.clock_ms.wrapping_add(frame.dt_ms);
         let dt_ms = if r.flags & Ribbon::FLAG_CLAMP_TIME != 0 { frame.dt_ms.min(100) } else { frame.dt_ms };
@@ -376,7 +389,8 @@ impl RibbonSim {
         let motion = Motion {
             dt_ms,
             t,
-            acceleration: Mat3::from_mat4(frame.bone) * at.vec3(&r.acceleration),
+            // Along the world's axes, as the emitters' (`FUN_14031ee60`'s fourth argument).
+            acceleration: frame.space.from_world.transform_vector3(at.vec3(&r.acceleration)),
             model: moved,
             bone: self.bone_was.map_or(Vec3::ZERO, |was| bone - was),
             ratio: if reach > 0.0 { moved.length() / reach } else { 0.0 },
@@ -645,8 +659,8 @@ impl RibbonSim {
     }
 
     /// What the draw needs of the ribbon this frame, `None` with nothing to draw. `at` is the instance's playing
-    /// sequences, `scale` the length of its matrix's first row.
-    pub fn strip(&self, effect: &Effect, at: At, scale: f32) -> Option<Strip> {
+    /// sequences.
+    pub fn strip(&self, effect: &Effect, at: At) -> Option<Strip> {
         let r = effect.ribbon.as_ref()?;
         let chain = r.mode != 0;
         if self.sections.len() < 2 || (chain && (!self.on || self.stopped)) {
@@ -676,6 +690,9 @@ impl RibbonSim {
         sections.push(end);
         sections.extend(&self.sections);
         sections.push(self.head);
+        if self.space != Space::WORLD {
+            sections.iter_mut().for_each(|s| s.place(&self.space.to_world));
+        }
         Some(Strip {
             sections,
             cross_section: r.cross_section,
@@ -687,7 +704,7 @@ impl RibbonSim {
             v_repeat: r.v_repeat,
             scroll: self.scroll,
             life: r.life,
-            scale,
+            scale: self.scale,
             dropped: self.dropped,
             wave: (r.wave != 0).then(|| Wave {
                 across: r.wave == 2,

@@ -15,7 +15,7 @@
 //!   fitted in the unit's box: vertical radius half its height, horizontal
 //!   radius the mean of its half widths (`FUN_1407b6330`). It turns the
 //!   triangles around it into contact planes in the ellipsoid's unit space
-//!   (`FUN_1407b74e0`), refuses motion into them (`FUN_1407b80b0`), moves to
+//!   (`FUN_1407b74e0`; one it is behind is left out, `FUN_1407b6f20`), refuses motion into them (`FUN_1407b80b0`), moves to
 //!   the first hit (`FUN_1407b93e0`) and slides, at most 64 times a move
 //!   (`FUN_1407ba850`). Steps: rise by a third of the height (⅔ of the
 //!   vertical radius), move, come back down (`FUN_1407ba0d0`).
@@ -203,6 +203,21 @@ fn part_id(record: u32, part: usize) -> u64 {
     prop_id(record) | (part as u64 + 1).min(0xFF_FFFF)
 }
 
+/// A guid by which a unit names the prop it stands for, taken apart (`FUN_1403763a0`, `FUN_140376790`): the map's record
+/// and, of a building it places, the id of one of the dressing's props, else 0.
+pub(crate) fn guid_parts(guid: u64) -> (u32, u32) {
+    (guid as u32, (guid >> 32) as u32 & 0xFF_FFFF)
+}
+
+/// A prop of the map as a unit finds it ([`CollisionWorld::find`]).
+pub struct MapProp<'a> {
+    /// The path its model is kept under.
+    pub path: &'a str,
+    pub world: Mat4,
+    /// Its placement's flags.
+    pub flags: u32,
+}
+
 /// One placed prop.
 struct PlacedProp {
     path: String,
@@ -211,6 +226,7 @@ struct PlacedProp {
     /// Whether a mover collides with it, and whether the camera is kept out of it.
     solid: bool,
     seen: bool,
+    flags: u32,
     /// The loaded tiles that list it (a prop spanning tiles is in each).
     tiles: HashSet<TileId>,
     /// Grid buckets it is in, once its mesh is known.
@@ -228,11 +244,19 @@ pub struct CollisionWorld {
     /// The buildings the loaded tiles place, by their record's id, and what each kind is made of once it is read.
     buildings: HashMap<u32, PlacedBuilding>,
     parts: HashMap<String, Arc<Building>>,
+    /// The tiles found settled ([`CollisionWorld::tile_settled`]).
+    settled: HashSet<TileId>,
+    /// The records seen that a unit can name, by [`Prop::guid`].
+    records: HashMap<u32, u32>,
+    /// The props that are doors to units, and whether a mover collides with each ([`CollisionWorld::set_doors`]).
+    doors: HashMap<u64, bool>,
 }
 
 impl CollisionWorld {
     /// Take a tile's prop placements.
     pub fn add_tile(&mut self, tile: TileId, area: &Area) {
+        self.settled.remove(&tile);
+        self.records.extend(area.props.iter().filter(|p| p.guid != 0).map(|p| (p.guid, p.unique_id)));
         for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = self.props.entry(prop_id(prop.unique_id)).or_insert_with(|| placement(prop));
             placed.tiles.insert(tile);
@@ -261,6 +285,35 @@ impl CollisionWorld {
         }
     }
 
+    /// The id among the placed things of the prop a unit names by `guid`, while a loaded tile places it.
+    fn placed_id(&self, guid: u64) -> Option<u64> {
+        let (record, child) = guid_parts(guid);
+        let record = *self.records.get(&record)?;
+        if child == 0 {
+            return Some(prop_id(record));
+        }
+        let building = self.parts.get(&self.buildings.get(&record)?.key)?;
+        Some(part_id(record, building.parts.iter().position(|p| p.id == child)?))
+    }
+
+    /// The prop a unit names by `guid`, while a loaded tile places it.
+    pub fn find(&self, guid: u64) -> Option<MapProp<'_>> {
+        let prop = self.props.get(&self.placed_id(guid)?)?;
+        Some(MapProp { path: &prop.path, world: prop.world, flags: prop.flags })
+    }
+
+    /// Say which props are doors to units and whether each is shut: that, not its placement, then says whether a mover
+    /// collides with it (`FUN_14037a1d0`). **PROVISIONAL**: one no unit stands for any more goes by its placement again,
+    /// where the client makes it solid whatever that says (`FUN_1403790a0`).
+    pub fn set_doors(&mut self, doors: impl Iterator<Item = (u64, bool)>) {
+        self.doors = doors.filter_map(|(guid, shut)| Some((self.placed_id(guid)?, shut))).collect();
+    }
+
+    /// Whether a mover collides with the placed thing `id`.
+    fn is_solid(&self, id: u64, placed: &PlacedProp) -> bool {
+        self.doors.get(&id).copied().unwrap_or(placed.solid)
+    }
+
     /// Take what a kind of building is made of ([`BuildingRef::key`]).
     pub fn add_building(&mut self, key: &str, building: Arc<Building>) {
         self.parts.insert(key.to_string(), building);
@@ -287,6 +340,7 @@ impl CollisionWorld {
                 inverse: world.inverse(),
                 solid: flags & PASSABLE == 0,
                 seen: flags & UNSEEN == 0,
+                flags,
                 tiles: placed.tiles.clone(),
                 buckets: Vec::new(),
             };
@@ -299,6 +353,7 @@ impl CollisionWorld {
 
     /// Drop a tile: the props no loaded tile lists any more go.
     pub fn remove_tile(&mut self, tile: TileId) {
+        self.settled.remove(&tile);
         let grid = &mut self.grid;
         self.props.retain(|id, p| {
             p.tiles.remove(&tile);
@@ -358,9 +413,59 @@ impl CollisionWorld {
         self.meshes.insert(path.to_string(), mesh);
     }
 
+    /// Whether everything solid the tile lists has been read, so that a figure on it meets what is there. The client
+    /// reads what a query of its scene reaches on the spot (the ray `FUN_14036bea0` waits for each object it meets).
+    pub fn tile_settled(&mut self, tile: TileId) -> bool {
+        if self.settled.contains(&tile) {
+            return true;
+        }
+        let settled = self.buildings.values().all(|b| b.built || !b.tiles.contains(&tile))
+            && self.props.values().all(|p| !p.solid || !p.tiles.contains(&tile) || self.meshes.contains_key(&p.path));
+        if settled {
+            self.settled.insert(tile);
+        }
+        settled
+    }
+
     /// Props with a collision mesh in the world (a diagnostic).
     pub fn colliding_props(&self) -> usize {
         self.props.values().filter(|p| !p.buckets.is_empty()).count()
+    }
+
+    /// The models the placed things that collide wait for, by the key [`CollisionWorld::add_model`] or
+    /// [`CollisionWorld::add_sector`] takes them under.
+    pub fn missing_meshes(&self) -> HashSet<&str> {
+        self.props.values().filter(|p| p.solid && !self.meshes.contains_key(&p.path)).map(|p| p.path.as_str()).collect()
+    }
+
+    /// Everything a mover collides with but the terrain, for a walkable grid: what [`WorldTriangles`] finds near a box,
+    /// whole.
+    pub fn solids(&self) -> Vec<openstar_nav::bake::Solid> {
+        // In an order of its own, so that the same world makes the same grid.
+        let mut placed: std::collections::BTreeMap<&str, Vec<(u64, &Mat4)>> = Default::default();
+        for (id, p) in self.props.iter().filter(|(id, p)| self.is_solid(**id, p)) {
+            placed.entry(&p.path).or_default().push((*id, &p.world));
+        }
+        let mut solids = Vec::new();
+        for (path, mut places) in placed {
+            let Some(shape) = self.meshes.get(path).and_then(|m| m.as_ref()?.mesh.as_ref()) else { continue };
+            places.sort_by_key(|p| p.0);
+            let tris: Vec<[Vec3; 3]> = match shape {
+                Shape::Model(m) => (0..m.indices.len()).step_by(3).map(|i| m.triangle(i).map(Vec3::from_array)).collect(),
+                Shape::Sector(s) => s.solid_triangles().collect(),
+            };
+            let flat = |[a, b, c]: &[Vec3; 3]| [a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z];
+            let place = |m: &Mat4| {
+                let [x, y, z, at] = [m.x_axis, m.y_axis, m.z_axis, m.w_axis].map(|c| c.truncate().to_array());
+                openstar_nav::bake::Place([x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], at[0], at[1], at[2]])
+            };
+            solids.push(openstar_nav::bake::Solid {
+                tris: tris.iter().map(flat).collect(),
+                prop: matches!(shape, Shape::Model(_)),
+                places: places.iter().map(|(_, m)| place(m)).collect(),
+            });
+        }
+        solids
     }
 
     /// Append the props' triangles that may touch `[min, max]`: those a mover collides with, or with `view` those the
@@ -372,7 +477,7 @@ impl CollisionWorld {
                 if !seen.insert(*id) {
                     continue;
                 }
-                let Some(placed) = self.props.get(id).filter(|p| if view { p.seen } else { p.solid }) else { continue };
+                let Some(placed) = self.props.get(id).filter(|p| if view { p.seen } else { self.is_solid(*id, p) }) else { continue };
                 let Some(Some(mesh)) = self.meshes.get(&placed.path) else { continue };
                 // The query box in model space.
                 let (lmin, lmax) = transform_box(&placed.inverse, min, max);
@@ -409,6 +514,7 @@ fn placement(prop: &Prop) -> PlacedProp {
         inverse: world.inverse(),
         solid: prop.flags & PASSABLE == 0,
         seen: prop.flags & UNSEEN == 0,
+        flags: prop.flags,
         tiles: HashSet::new(),
         buckets: Vec::new(),
     }
@@ -512,8 +618,9 @@ fn terrain_triangles(areas: &HashMap<TileId, Arc<Area>>, min: Vec3, max: Vec3, o
                 continue;
             }
             let Some(tris) = cell.quad_triangles(lx, lz) else { continue };
-            for tri in tris {
-                let tri = tri.map(|v| origin + Vec3::from_array(v));
+            // Wound to face up, as the mover takes only what faces it ([`Space::meets`]).
+            for [centre, a, b] in tris {
+                let tri = [centre, b, a].map(|v| origin + Vec3::from_array(v));
                 if overlaps(&tri, min, max) {
                     out.push(tri);
                 }
@@ -540,8 +647,13 @@ const MAX_SLIDES: usize = 64;
 /// How far (in ellipsoid units) the shape stops short of what it hits, so it
 /// does not start the next slide touching it. **PROVISIONAL**.
 const SKIN: f32 = 0.005;
+/// How far ahead (seconds) the controller looks along its acceleration, for the ground under it and for the way of a
+/// step alike: `v + a * 0.05` (`FUN_1407ba940`, `FUN_1407bb5f0`).
+const LEAD: f32 = 0.05;
+/// How near the ground counts as touched (units): the gaps the skin leaves. Ours.
+const TOUCH: f32 = 0.015;
 /// Gravity (m/s²): the controller's default, `DAT_140c44ad0` (`spec/rules/forced-movement.md`), which the jump
-/// also uses (`play::jump_launch`). The fastest fall is **PROVISIONAL**: not traced.
+/// also uses (`play::jump_launch`), at gravity multipliers of 1. The fastest fall is **PROVISIONAL**: not traced.
 pub const GRAVITY: f32 = 32.0;
 const TERMINAL_SPEED: f32 = 60.0;
 /// The steepest ground the shape stands on (cosine of 50°): the controller's static friction is `tan 50°`
@@ -583,6 +695,10 @@ pub struct Mover {
     pub radius: Vec3,
     /// How high a ledge the shape steps onto.
     pub step: f32,
+    /// The gravity it falls under ([`GRAVITY`] times what the properties of the unit say).
+    pub gravity: f32,
+    /// All that pulls it down, `gravity` and what the caller adds to it (the push of a fast unit, the drag).
+    pub pull: f32,
 }
 
 /// A walker's state between moves.
@@ -600,6 +716,10 @@ pub struct Body {
     pub slope: Vec3,
     /// The normal of the ground it stands on, zero when not known (taken as level).
     pub ground: Vec3,
+    /// While grounded, how much faster it rises than the ground under it does (units/s): what is left of the rise it
+    /// had before a crest. The controller keeps one velocity and only takes from it what points into the ground
+    /// (`FUN_1407b89b0`), so it carries over an edge and up off a ramp.
+    pub lift: f32,
 }
 
 impl Mover {
@@ -609,7 +729,7 @@ impl Mover {
     /// `FUN_1407ba0d0`.
     pub fn new(half_width: f32, height: f32) -> Mover {
         let ry = height * 0.5;
-        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0 }
+        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0, gravity: GRAVITY, pull: GRAVITY }
     }
 
     /// Move `body` by `wanted` (horizontal, this frame) and let it fall for
@@ -620,14 +740,22 @@ impl Mover {
         // On the ground the move goes along it (`FUN_1407b8e80` lays the move along the ground): swept level into
         // rising ground it would slide up it and lose `1 - cos²` of its way across, more of it the more frames
         // a second.
-        let g = body.ground;
-        let wanted = if body.grounded && g.y > 1e-3 {
-            Vec3::new(across.x, -(g.x * across.x + g.z * across.z) / g.y, across.z)
-        } else {
-            across
-        };
-        let fall = (body.fall_speed - GRAVITY * dt).max(-TERMINAL_SPEED);
-        let drop = (-fall * dt).max(self.step);
+        let along = |g: Vec3| if g.y > 1e-3 { -(g.x * across.x + g.z * across.z) / g.y } else { 0.0 };
+        let rise = if dt > 0.0 { along(body.ground) / dt } else { 0.0 };
+        // It is off the ground once its velocity, `LEAD` ahead, does not point into it any more (`FUN_1407b7fe0`).
+        if body.grounded && body.lift >= LEAD * self.pull {
+            (body.grounded, body.ground, body.fall_speed) = (false, Vec3::ZERO, rise + body.lift);
+        }
+        if !body.grounded {
+            body.lift = 0.0;
+        }
+        let wanted = if body.grounded { across + Vec3::Y * along(body.ground) } else { across };
+        let fall = (body.fall_speed - self.gravity * dt).max(-TERMINAL_SPEED);
+        // A step goes by the velocity `LEAD` ahead, not by the one it ends with (`FUN_1407bb5f0`): a falling unit is
+        // that much lower. The real client's 0x0637 show it: 1.17 m/s more than its velocities in the air, for the
+        // 1.2 this gives at its frame rate.
+        let lead = self.pull * (LEAD - dt).max(0.0) * dt;
+        let drop = (lead - fall * dt).max(self.step);
         // One gather for the whole move, as the client caches its triangles.
         let reach = self.radius + Vec3::new(wanted.length(), self.step + drop, wanted.length()) + Vec3::splat(0.5);
         let centre = body.position + Vec3::Y * self.radius.y;
@@ -660,28 +788,40 @@ impl Mover {
             }
         }
 
-        // Down: stick to the ground within a step while grounded, else fall.
+        // Down: the client does not hold a unit to the ground. It has ground while what it touches is in the way of
+        // its fall, so it stays on ground that falls away no faster than it would fall in this step, and flies off
+        // any other with the speed it has.
         if body.grounded {
-            let (landed, hit) = space.sweep_move(at, space.to_dir(Vec3::Y * -self.step));
+            let falls = (LEAD * self.pull - body.lift).max(0.0) * dt;
+            let (landed, hit) = space.sweep_move(at, space.to_dir(Vec3::NEG_Y * (falls + TOUCH)));
+            let speed = rise + body.lift - self.pull * dt;
+            body.fall_speed = 0.0;
             match hit {
                 Some(n) => {
                     at = landed;
+                    let n = space.footing(at, n, false);
                     body.grounded = holds(n.y, false);
                     body.ground = if body.grounded { n } else { Vec3::ZERO };
                     // Walked onto ground too steep to hold it: it slides from here.
                     (body.sliding, body.slope) = (!body.grounded, if body.grounded { Vec3::ZERO } else { n });
+                    let rises = if dt > 0.0 { along(body.ground) / dt } else { 0.0 };
+                    body.lift = if body.grounded { (speed - rises).max(0.0) } else { 0.0 };
                 }
-                // Walked off an edge: start falling from here.
-                None => (body.grounded, body.sliding, body.slope, body.ground) = (false, false, Vec3::ZERO, Vec3::ZERO),
+                // Off an edge, or off a crest faster than it falls: it flies on from here.
+                None => {
+                    at += space.to_dir(Vec3::NEG_Y * falls);
+                    (body.grounded, body.sliding, body.slope, body.ground) = (false, false, Vec3::ZERO, Vec3::ZERO);
+                    (body.fall_speed, body.lift) = (speed, 0.0);
+                }
             }
-            body.fall_speed = 0.0;
         } else {
-            let wanted_fall = fall * dt;
+            let wanted_fall = fall * dt - lead;
             let (landed, hit) = space.slide(at, space.to_dir(Vec3::Y * wanted_fall), false);
             let fell = space.from(landed).y - space.from(at).y;
             at = landed;
             body.fall_speed = fall;
             let contact = hit.map(|n| space.support(landed, space.to_dir(Vec3::NEG_Y)).unwrap_or(n));
+            let contact = contact.map(|n| if n.y > 0.0 { space.footing(landed, n, body.sliding) } else { n });
             if contact.is_none() {
                 // In the air nothing is sliding (`+0xb4` is cleared off the ground).
                 (body.sliding, body.slope) = (false, Vec3::ZERO);
@@ -698,8 +838,9 @@ impl Mover {
                 } else if n.y < -0.5 {
                     // A ceiling.
                     body.fall_speed = body.fall_speed.min(0.0);
-                } else if fell > wanted_fall * 0.1 {
-                    // Wedged between steep faces: hardly sliding down, so
+                } else if wanted_fall < 0.0 && fell > wanted_fall * 0.1 {
+                    // Wedged between steep faces: hardly sliding down (a
+                    // jump up along a wall is not that), so
                     // rest rather than gather speed against them.
                     // **PROVISIONAL**: the client's wedge test
                     // (`FUN_1407bc630`, two contacts or more) is not ported.
@@ -737,7 +878,7 @@ impl Mover {
     pub fn slide(&self, body: &mut Body, velocity: &mut Vec3, target: Vec3, dt: f32, world: &impl TriangleSource) {
         let n = body.slope.normalize_or_zero();
         let along = |v: Vec3| v - n * v.dot(n);
-        let pull = Vec3::NEG_Y * GRAVITY - *velocity * SLIDE_DRAG;
+        let pull = Vec3::NEG_Y * self.gravity - *velocity * SLIDE_DRAG;
         // The move is laid along the face at its full speed, as it is on ground that holds (`FUN_1407b8e80`): taken
         // level, a run up the face would ask to be slowed by its whole climb.
         let level = Vec3::new(target.x, 0.0, target.z);
@@ -769,6 +910,7 @@ impl Mover {
         match hit {
             Some(m) if m.y > 0.0 => {
                 at = landed;
+                let m = space.footing(at, m, true);
                 *velocity -= m * velocity.dot(m);
                 if holds(m.y, true) {
                     (body.grounded, body.sliding, body.slope) = (true, false, Vec3::ZERO);
@@ -822,7 +964,7 @@ pub fn sweep_sphere(world: &impl TriangleSource, radius: f32, from: Vec3, to: Ve
         let (a, b) = (from + step * i as f32, from + step * (i + 1) as f32);
         tris.clear();
         world.triangles_in_box(a.min(b) - Vec3::splat(radius), a.max(b) + Vec3::splat(radius), &mut tris);
-        let space = Space::new(Vec3::splat(radius), &tris);
+        let space = Space { both_sides: true, ..Space::new(Vec3::splat(radius), &tris) };
         space.sweep(space.to(a), space.to_dir(step)).map(|(t, _)| (i as f32 + t) / pieces)
     })
 }
@@ -833,12 +975,23 @@ struct Space {
     scale: Vec3,
     radius: Vec3,
     tris: Vec<Triangle>,
+    /// Whether a triangle is met from both sides, as the camera's sweep has it here, or only from the side it faces.
+    both_sides: bool,
 }
 
 impl Space {
     fn new(radius: Vec3, tris: &[Triangle]) -> Space {
         let scale = radius.recip();
-        Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect() }
+        Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect(), both_sides: false }
+    }
+
+    /// Whether `tri` meets a sphere at `p`. The mover leaves a triangle out while the shape's centre is behind its
+    /// plane, for its contacts and its sweep alike (`FUN_1407b6f20`, `0x1407b7053` to `0x1407b70c0`:
+    /// `(centre - a) . ((b - a) x (c - a)) < 0`), asked anew wherever the shape has got to. The maps rely on it: their
+    /// `Collision_Plane` props let through what comes from behind, so the one at the hoverboard course's finish lets
+    /// the player down into the pit and not back up.
+    fn meets(&self, p: Vec3, [a, b, c]: &Triangle) -> bool {
+        self.both_sides || (*b - *a).cross(*c - *a).dot(p - *a) >= 0.0
     }
     fn to(&self, p: Vec3) -> Vec3 {
         p * self.scale
@@ -861,7 +1014,7 @@ impl Space {
             for tri in &self.tris {
                 let q = closest_on_triangle(p, tri);
                 let d = (p - q).length();
-                if d < 1.0 - SKIN && d > 1e-6 {
+                if d < 1.0 - SKIN && d > 1e-6 && self.meets(p, tri) {
                     p += (p - q) / d * (1.0 - d);
                     moved = true;
                 }
@@ -881,7 +1034,7 @@ impl Space {
     fn support(&self, p: Vec3, v: Vec3) -> Option<Vec3> {
         let dir = v.normalize_or_zero();
         let mut best: Option<Vec3> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d >= 1.0 + 3.0 * SKIN || d < 1e-6 || dir.dot((p - q) / d) > -1e-3 {
@@ -899,6 +1052,31 @@ impl Space {
         best
     }
 
+    /// The normal of the ground that all the faces a sphere at `p` touches make together, for one that none of them
+    /// holds by itself: gravity less what is left of it along them, turned round. For one face that is its normal; for
+    /// two that lean together it is as steep as the crease between them. The controller measures its pull and its push
+    /// so (`FUN_1407ba940` with `FUN_1407b89b0`, which takes a vector along every contact), and so it stands in a
+    /// notch whose sides are both too steep to stand on. `None` for less than two faces.
+    fn cradle(&self, p: Vec3) -> Option<Vec3> {
+        let touched = |tri: &&Triangle| self.meets(p, tri);
+        let contacts: Vec<Vec3> = self.tris.iter().filter(touched).filter_map(|tri| {
+            let q = closest_on_triangle(p, tri);
+            let d = (p - q).length();
+            (d < 1.0 + 3.0 * SKIN && d > 1e-6).then(|| self.normal_from((p - q) / d))
+        }).collect();
+        let several = contacts.iter().skip(1).any(|n| n.dot(contacts[0]) < 0.999);
+        several.then(|| (clip(Vec3::NEG_Y, &contacts) + Vec3::Y).normalize_or_zero())
+    }
+
+    /// The normal of what holds a sphere at `p` that rests on a face with the normal `n`: that, or what it makes with
+    /// the other faces it touches when they hold it and that does not.
+    fn footing(&self, p: Vec3, n: Vec3, sliding: bool) -> Vec3 {
+        if holds(n.y, sliding) {
+            return n;
+        }
+        self.cradle(p).filter(|c| holds(c.y, sliding)).unwrap_or(n)
+    }
+
     /// Move from `p` by `v` in a straight line up to the first hit (none at
     /// all when `v` goes into a contact it starts against, as
     /// `FUN_1407b80b0` refuses). Returns where it stops and, if something
@@ -910,7 +1088,7 @@ impl Space {
         }
         let dir = v / len;
         let mut blocking: Option<Vec3> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
@@ -959,7 +1137,7 @@ impl Space {
         // (`slide_plane`), but what is told of the hit is the face, so that the caller can tell steep ground from
         // a wall when the move begins already against it.
         let mut faces: Vec<Vec3> = Vec::new();
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             let q = closest_on_triangle(p, tri);
             let d = (p - q).length();
             if d < 1.0 + 2.0 * SKIN && d > 1e-6 {
@@ -1004,7 +1182,7 @@ impl Space {
     /// of `v` and the point touched.
     fn sweep(&self, p: Vec3, v: Vec3) -> Option<(f32, Vec3)> {
         let mut best: Option<(f32, Vec3)> = None;
-        for tri in &self.tris {
+        for tri in self.tris.iter().filter(|t| self.meets(p, t)) {
             if let Some(hit) = sweep_sphere_triangle(p, v, tri) {
                 if best.is_none_or(|b| hit.0 < b.0) {
                     best = Some(hit);
@@ -1018,7 +1196,9 @@ impl Space {
 /// Remove from `v` what moves into the contact planes (each `n` points away
 /// from what was touched). Two planes leave their crease; three or more stop it.
 fn clip(v: Vec3, planes: &[Vec3]) -> Vec3 {
-    let violates = |v: Vec3| planes.iter().any(|n| v.dot(*n) < -1e-6);
+    // Along two walls that face each other the least error in a normal counts as into one, and would stop it.
+    let slack = 1e-6f32.max(v.length() * 1e-4);
+    let violates = |v: Vec3| planes.iter().any(|n| v.dot(*n) < -slack);
     if !violates(v) {
         return v;
     }
@@ -1174,16 +1354,58 @@ fn closest_on_triangle(p: Vec3, [a, b, c]: &Triangle) -> Vec3 {
     a + ab * (vb * denom) + ac * (vc * denom)
 }
 
+/// A model a tile places at the origin.
+#[cfg(test)]
+pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
+    Prop {
+        unique_id,
+        guid: 0,
+        parent: 0,
+        model_type: openstar_vfs::area::ModelType::M3,
+        path: path.into(),
+        scale: 1.0,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        position: [0.0; 3],
+        flags,
+        sunlight: 1.0,
+        colour: [1.0; 4],
+        dressing: None,
+        details: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Triangles listed directly.
+    /// Triangles listed directly, each met from the side it faces.
     struct Tris(Vec<Triangle>);
     impl TriangleSource for Tris {
         fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
             out.extend(self.0.iter().filter(|t| overlaps(t, min, max)));
         }
+    }
+
+    #[test]
+    fn a_plane_stops_what_comes_from_its_front_only() {
+        // A floor facing up, and across it a wall at x = 0 that faces +x.
+        let (o, r) = (Vec3::ZERO, 20.0);
+        let mut world = vec![[o + Vec3::new(-r, 0.0, -r), Vec3::new(0.0, 0.0, 2.0 * r), Vec3::new(3.0 * r, 0.0, -r)]];
+        let wall = |y: f32, z: f32| Vec3::new(0.0, y, z);
+        world.extend([[wall(0.0, -r), wall(4.0, -r), wall(4.0, r)], [wall(0.0, -r), wall(4.0, r), wall(0.0, r)]]);
+        let world = Tris(world);
+        let mover = Mover::new(0.4, 1.8);
+        let walk = |from: f32, step: f32| {
+            let mut body = Body { position: Vec3::new(from, 0.05, 0.0), grounded: true, ..Default::default() };
+            for _ in 0..60 {
+                mover.advance(&mut body, Vec3::X * step, 1.0 / 60.0, &world);
+            }
+            assert!(body.grounded, "{body:?}");
+            body.position.x
+        };
+        let (through, back) = (walk(-3.0, 0.1), walk(3.0, -0.1));
+        // Once its middle is through, the wall pushes it out ahead.
+        assert!((2.95..3.45).contains(&through) && (back - 0.4).abs() < 0.05, "{through} {back}");
     }
 
     /// A square of floor at height `y` (two triangles) spanning ±`r`.
@@ -1221,12 +1443,60 @@ mod tests {
         assert!(found(Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 1.0, 6.0)).is_empty());
     }
 
-    fn floor(y: f32, r: f32) -> Vec<Triangle> {
-        let (a, b, c, d) = (Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
-        vec![[a, b, c], [a, c, d]]
+    #[test]
+    fn a_unit_finds_its_prop_while_the_tile_is_there() {
+        let mut dungeon = test_prop(4, "hall.dgn", 0);
+        (dungeon.guid, dungeon.model_type, dungeon.position) = (900, openstar_vfs::area::ModelType::Dgn, [10.0, 0.0, 0.0]);
+        let key = BuildingRef::of(&dungeon).unwrap().key();
+        let mut crate_ = test_prop(1, "crate.m3", PASSABLE);
+        crate_.guid = 800;
+        let area = Area { props: vec![crate_, dungeon], ..Default::default() };
+        let part = |id, model: &str| crate::structure::Part {
+            model: model.into(), place: Mat4::from_translation(Vec3::X), tint: Vec3::ONE, casts: true, sector: false,
+            flags: 0, room: None, id,
+        };
+        let parts = vec![part(5, "bench.m3"), part(6, "gate.m3")];
+        let mut world = CollisionWorld::default();
+        assert!(world.find(800).is_none());
+        world.add_tile((1, 1), &area);
+        world.add_building(&key, Arc::new(Building { parts, ..Default::default() }));
+        assert_eq!(world.find(800).unwrap().path, "crate.m3", "by its guid, not by its record's id");
+        assert!(world.find(1).is_none());
+        let gate = world.find(6 << 32 | 900).unwrap();
+        assert_eq!((gate.path, gate.world.w_axis.truncate()), ("gate.m3", Vec3::new(11.0, 0.0, 0.0)));
+        let solid = |w: &CollisionWorld| w.props.iter().filter(|(id, p)| w.is_solid(**id, p)).count();
+        assert_eq!(solid(&world), 2);
+        world.set_doors([(6 << 32 | 900, false), (800, true)].into_iter());
+        assert_eq!(solid(&world), 2, "the gate opens, the crate shuts");
+        world.set_doors(std::iter::once((6 << 32 | 900, false)));
+        assert_eq!(solid(&world), 1);
+        world.remove_tile((1, 1));
+        assert!(world.find(800).is_none() && world.find(6 << 32 | 900).is_none());
     }
 
-    /// A wall across x = `x`, from the floor up to `top`.
+    #[test]
+    fn a_tile_is_settled_once_its_solid_props_are_read() {
+        let area = Area { props: vec![test_prop(1, "a.m3", 0), test_prop(2, "b.m3", PASSABLE)], ..Default::default() };
+        let mut world = CollisionWorld::default();
+        // Nothing solid is waited for on a tile that lists nothing.
+        assert!(world.tile_settled((9, 9)));
+        world.add_tile((1, 1), &area);
+        assert!(!world.tile_settled((1, 1)));
+        // A model that could not be read is not waited for either; one nothing collides with never is.
+        world.add_model("a.m3", None);
+        assert!(world.tile_settled((1, 1)));
+        // The tile read again lists what is known.
+        world.remove_tile((1, 1));
+        world.add_tile((1, 1), &area);
+        assert!(world.tile_settled((1, 1)));
+    }
+
+    fn floor(y: f32, r: f32) -> Vec<Triangle> {
+        let (a, b, c, d) = (Vec3::new(-r, y, -r), Vec3::new(r, y, -r), Vec3::new(r, y, r), Vec3::new(-r, y, r));
+        vec![[a, c, b], [a, d, c]]
+    }
+
+    /// A wall across x = `x`, from the floor up to `top`, facing -x.
     fn wall(x: f32, top: f32) -> Vec<Triangle> {
         let (a, b, c, d) = (Vec3::new(x, -1.0, -50.0), Vec3::new(x, -1.0, 50.0), Vec3::new(x, top, 50.0), Vec3::new(x, top, -50.0));
         vec![[a, b, c], [a, c, d]]
@@ -1257,6 +1527,59 @@ mod tests {
         assert!(body.position.y.abs() < 0.02, "{}", body.position.y);
     }
 
+    /// A board at 30 m/s, with the pull of one (`play::PUSH` on top of the gravity), over `ground`, given as the points
+    /// (x, y) of its side: each step's place, and whether it was on the ground.
+    fn ride(ground: &[(f32, f32)], from: Vec3, seconds: f32) -> Vec<(Vec3, bool)> {
+        const SPEED: f32 = 30.0;
+        const PUSH: f32 = 1.33 * SPEED;
+        let quad = |p: &[(f32, f32)]| {
+            let at = |i: usize, z: f32| Vec3::new(p[i].0, p[i].1, z);
+            vec![[at(0, -9.0), at(0, 9.0), at(1, 9.0)], [at(0, -9.0), at(1, 9.0), at(1, -9.0)]]
+        };
+        let world = Tris(ground.windows(2).filter(|p| p[1].0 - p[0].0 > 0.01).flat_map(quad).collect());
+        let mover = Mover { gravity: 25.6, pull: 25.6 + PUSH, ..Mover::new(0.4, 1.8) };
+        let (mut body, dt) = (standing(from), 1.0 / 60.0);
+        (0..(seconds / dt) as u32)
+            .map(|_| {
+                if !body.grounded {
+                    body.fall_speed -= PUSH * dt;
+                }
+                mover.advance(&mut body, Vec3::X * SPEED * dt, dt, &world);
+                (body.position, body.grounded)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_board_flies_off_the_lip_of_a_ramp() {
+        // Up 3 on 10, then level ground 3 below the lip.
+        let path = ride(&[(0.0, 0.0), (10.0, 0.0), (20.0, 3.0), (20.0, 0.0), (90.0, 0.0)], Vec3::X, 1.5);
+        assert!(path.iter().filter(|(p, _)| p.x > 1.5 && p.x < 19.5).all(|(_, on)| *on), "{path:?}");
+        let top = path.iter().map(|(p, _)| p.y).fold(0.0, f32::max);
+        let landed = path.iter().find(|(p, on)| p.x > 21.0 && *on).unwrap().0;
+        // It leaves at 9 m/s up against 65 m/s²: 0.4 higher than the lip, and down again 13 m and more on.
+        assert!(top > 3.25 && top < 3.7, "{top}");
+        assert!(landed.x > 32.0 && landed.x < 40.0, "{landed}");
+    }
+
+    #[test]
+    fn a_board_crosses_a_small_gap_and_a_dip() {
+        // A gap a metre wide, two deep; then a lip of 0.3 down, less than a step.
+        let ground = [(0.0, 0.0), (10.0, 0.0), (10.0, -2.0), (11.0, -2.0), (11.0, 0.0), (20.0, 0.0), (20.0, -0.3), (60.0, -0.3)];
+        let path = ride(&ground, Vec3::X, 1.2);
+        assert!(path.iter().all(|(p, _)| p.y > -0.35), "{path:?}");
+        let over = |a: f32, b: f32| path.iter().filter(move |(p, _)| p.x > a && p.x < b);
+        assert!(over(10.0, 11.5).all(|(p, _)| p.y > -0.15), "{path:?}");
+        assert!(over(20.0, 21.5).any(|(p, on)| !on && p.y > -0.25), "{path:?}");
+    }
+
+    #[test]
+    fn a_board_keeps_to_ground_that_falls_away_gently() {
+        // 3 degrees down: 1.6 m/s at this speed, for the 3.3 it looks ahead.
+        let path = ride(&[(0.0, 0.0), (10.0, 0.0), (60.0, -2.6)], Vec3::X, 1.5);
+        assert!(path.iter().skip(2).all(|(_, on)| *on), "{path:?}");
+    }
+
     #[test]
     fn a_wall_stops_it_and_it_slides_along() {
         let mut tris = floor(0.0, 50.0);
@@ -1277,14 +1600,39 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_against_a_wall_leaning_over_goes_on() {
+        let mut tris = floor(0.0, 50.0);
+        // From x = 2.1 at the floor to 1.9 at a height of 2, a little over the figure pressed against it, up to 4.
+        let (a, b, c, d) = (Vec3::new(2.1, 0.0, -50.0), Vec3::new(2.1, 0.0, 50.0), Vec3::new(1.7, 4.0, 50.0), Vec3::new(1.7, 4.0, -50.0));
+        tris.extend([[a, b, c], [a, c, d]]);
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        let ahead = Vec3::new(0.05, 0.0, 0.0);
+        for _ in 0..120 {
+            mover.advance(&mut body, ahead, 1.0 / 120.0, &world);
+        }
+        assert!(body.grounded && body.position.x > 1.4, "{:?}", body.position);
+        (body.grounded, body.fall_speed) = (false, 12.0);
+        let mut top = 0.0f32;
+        for _ in 0..120 {
+            mover.advance(&mut body, ahead, 1.0 / 120.0, &world);
+            top = top.max(body.position.y);
+        }
+        // 12 m/s against 32 m/s² is 2.25 m in the open, less the 0.6 the look ahead takes.
+        assert!(top > 1.55, "{top}");
+        assert!(body.grounded && body.position.y.abs() < 0.02, "{:?}", body.position);
+    }
+
+    #[test]
     fn steps_onto_a_low_ledge_but_not_a_high_one() {
         let mover = Mover::new(0.4, 1.8); // step 0.6
         let ledge = |h: f32| {
             let mut tris: Vec<Triangle> = floor(0.0, 50.0).into_iter().filter(|_| true).collect();
             // A block from x = 1 on, `h` high.
             let top = [Vec3::new(1.0, h, -50.0), Vec3::new(50.0, h, -50.0), Vec3::new(50.0, h, 50.0), Vec3::new(1.0, h, 50.0)];
-            tris.push([top[0], top[1], top[2]]);
-            tris.push([top[0], top[2], top[3]]);
+            tris.push([top[0], top[2], top[1]]);
+            tris.push([top[0], top[3], top[2]]);
             tris.extend(wall(1.0, h));
             Tris(tris)
         };
@@ -1333,7 +1681,7 @@ mod tests {
         let (a, b) = (Vec3::new(1.0, 0.0, -50.0), Vec3::new(1.0 + run, rise, -50.0));
         let (c, d) = (Vec3::new(1.0 + run, rise, 50.0), Vec3::new(1.0, 0.0, 50.0));
         let (e, f) = (Vec3::new(60.0, rise, -50.0), Vec3::new(60.0, rise, 50.0));
-        tris.extend([[a, b, c], [a, c, d], [b, e, f], [b, f, c]]);
+        tris.extend([[a, c, b], [a, d, c], [b, f, e], [b, c, f]]);
         Tris(tris)
     }
 
@@ -1371,7 +1719,7 @@ mod tests {
         for w in xs.windows(2) {
             let (a, b) = (Vec3::new(w[0].0, w[0].1, -50.0), Vec3::new(w[1].0, w[1].1, -50.0));
             let (c, d) = (Vec3::new(w[1].0, w[1].1, 50.0), Vec3::new(w[0].0, w[0].1, 50.0));
-            tris.extend([[a, b, c], [a, c, d]]);
+            tris.extend([[a, c, b], [a, d, c]]);
         }
         let world = Tris(tris);
         let mover = Mover::new(0.4, 1.8);
@@ -1386,7 +1734,7 @@ mod tests {
         let k = degrees.to_radians().tan();
         let (a, b) = (Vec3::new(-200.0, 200.0 * k, -50.0), Vec3::new(200.0, -200.0 * k, -50.0));
         let (c, d) = (Vec3::new(200.0, -200.0 * k, 50.0), Vec3::new(-200.0, 200.0 * k, 50.0));
-        Tris(vec![[a, b, c], [a, c, d]])
+        Tris(vec![[a, c, b], [a, d, c]])
     }
 
     /// Drop `body` onto `world` and slide until it stops sliding or `frames` have passed; the speeds along the way.
@@ -1421,6 +1769,46 @@ mod tests {
         assert!((body.position.y + body.position.x * 60f32.to_radians().tan()).abs() < 0.5, "{body:?}");
     }
 
+    /// A notch along z between two faces of `degrees` that meet in a crease falling at `crease` degrees toward +z.
+    fn notch(degrees: f32, crease: f32) -> Tris {
+        let (k, c) = (degrees.to_radians().tan(), crease.to_radians().tan());
+        let at = |x: f32, z: f32| Vec3::new(x, x.abs() * k - z * c, z);
+        let side = |x: f32| {
+            let (a, b, c, d) = (at(0.0, -50.0), at(0.0, 50.0), at(x, 50.0), at(x, -50.0));
+            if x > 0.0 { [[a, b, c], [a, c, d]] } else { [[a, c, b], [a, d, c]] }
+        };
+        Tris([side(20.0), side(-20.0)].concat())
+    }
+
+    #[test]
+    fn a_notch_between_steep_faces_holds() {
+        // Neither side holds it, but there is nowhere to slide to: it stands, and walks along the crease.
+        let mover = Mover::new(0.4, 1.8);
+        let drop = |world: &Tris| {
+            let mut body = Body { position: Vec3::new(0.3, 3.0, 0.0), ..Default::default() };
+            let mut v = Vec3::ZERO;
+            for _ in 0..180 {
+                if body.sliding {
+                    mover.slide(&mut body, &mut v, Vec3::ZERO, 1.0 / 60.0, world);
+                } else {
+                    v = Vec3::ZERO;
+                    mover.advance(&mut body, Vec3::ZERO, 1.0 / 60.0, world);
+                }
+            }
+            body
+        };
+        let level = notch(60.0, 0.0);
+        let mut body = drop(&level);
+        assert!(body.grounded && !body.sliding, "{body:?}");
+        let from = body.position;
+        for _ in 0..60 {
+            mover.advance(&mut body, Vec3::Z * 0.1, 1.0 / 60.0, &level);
+        }
+        assert!(body.grounded && body.position.z - from.z > 4.0, "{body:?}");
+        // Down a crease steeper than either rule allows it goes on sliding.
+        assert!(!drop(&notch(60.0, 58.0)).grounded);
+    }
+
     #[test]
     fn a_slide_needs_flatter_ground_to_stop_than_a_walk_needs_to_hold() {
         // A 60 degree face down to x = 0, then ground of `degrees` on from there.
@@ -1429,7 +1817,7 @@ mod tests {
             let (a, b) = (Vec3::new(-20.0, 20.0 * steep, -50.0), Vec3::new(0.0, 0.0, -50.0));
             let (c, d) = (Vec3::new(0.0, 0.0, 50.0), Vec3::new(-20.0, 20.0 * steep, 50.0));
             let (e, f) = (Vec3::new(200.0, -200.0 * k, -50.0), Vec3::new(200.0, -200.0 * k, 50.0));
-            Tris(vec![[a, b, c], [a, c, d], [b, e, f], [b, f, c]])
+            Tris(vec![[a, c, b], [a, d, c], [b, f, e], [b, c, f]])
         };
         let mover = Mover::new(0.4, 1.8);
         // 47 degrees holds a walker set down on it (under 50)...
@@ -1452,7 +1840,7 @@ mod tests {
         let k = 40f32.to_radians().tan();
         let (a, b) = (Vec3::new(-50.0, -50.0 * k, -50.0), Vec3::new(50.0, 50.0 * k, -50.0));
         let (c, d) = (Vec3::new(50.0, 50.0 * k, 50.0), Vec3::new(-50.0, -50.0 * k, 50.0));
-        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let world = Tris(vec![[a, c, b], [a, d, c]]);
         let mover = Mover::new(0.4, 1.8);
         for fps in [30.0f32, 144.0] {
             let mut body = Body { position: Vec3::new(0.0, 0.3, 0.0), ..Default::default() };
@@ -1474,7 +1862,7 @@ mod tests {
         // 20° down along +x.
         let k = 20f32.to_radians().tan();
         let (a, b, c, d) = (Vec3::new(-50.0, 50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, -50.0), Vec3::new(50.0, -50.0 * k, 50.0), Vec3::new(-50.0, 50.0 * k, 50.0));
-        let world = Tris(vec![[a, b, c], [a, c, d]]);
+        let world = Tris(vec![[a, c, b], [a, d, c]]);
         let mover = Mover::new(0.4, 1.8);
         let mut body = standing(Vec3::ZERO);
         mover.advance(&mut body, Vec3::ZERO, 1.0 / 30.0, &world);
@@ -1500,6 +1888,54 @@ mod tests {
         let (t, q) = sweep_sphere_triangle(Vec3::new(0.0, 0.0, 3.0), Vec3::new(0.0, 0.0, -4.0), &tri).unwrap();
         assert!((t - 0.25).abs() < 1e-4, "{t}");
         assert!((q - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn a_walkable_grid_is_made_for_this_mover() {
+        // `openstar-nav` depends on nothing, so its agent's numbers are written down there again.
+        use openstar_nav::grid;
+        let mover = Mover::new(crate::play::PLAYER_HALF_WIDTH, crate::play::PLAYER_HEIGHT);
+        assert_eq!(grid::AGENT_H, crate::play::PLAYER_HEIGHT);
+        assert!((grid::STEP - mover.step).abs() < 1e-6);
+        assert!((grid::MAX_SLOPE_DEG.to_radians().cos() - WALKABLE_COS).abs() < 1e-3);
+        assert!(openstar_nav::path::AGENT_R >= mover.radius.x);
+    }
+
+    #[test]
+    fn the_solids_of_a_grid_are_what_the_mover_meets() {
+        let prop = |id: u32, path: &str, flags: u32, at: [f32; 3]| Prop {
+            unique_id: id,
+            guid: 0,
+            parent: 0,
+            model_type: area::ModelType::M3,
+            path: path.into(),
+            scale: 2.0,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            position: at,
+            flags,
+            sunlight: 1.0,
+            colour: [1.0; 4],
+            dressing: None,
+            details: Vec::new(),
+        };
+        let area = Area {
+            props: vec![prop(1, "a.m3", 0, [10.0, 0.0, 0.0]), prop(2, "a.m3", PASSABLE, [20.0, 0.0, 0.0]), prop(3, "b.m3", PASSABLE, [0.0; 3])],
+            cells: Vec::new(),
+        };
+        let mut world = CollisionWorld::default();
+        world.add_tile((64, 64), &area);
+        assert_eq!(world.missing_meshes(), HashSet::from(["a.m3"]), "what is passed through is not waited for");
+        let mesh = CollisionMesh {
+            trees: Vec::new(),
+            vertices: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]],
+            indices: vec![0, 1, 2, 1, 3, 2],
+            nodes: Vec::new(),
+        };
+        world.add_model("a.m3", Some(&Model { collision: vec![mesh], ..Default::default() }));
+        let solids = world.solids();
+        assert_eq!((solids.len(), solids[0].places.len(), solids[0].tris.len()), (1, 1, 2));
+        assert_eq!(solids[0].tris[1], [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(solids[0].places[0].apply([1.0, 0.0, 0.0]), [12.0, 0.0, 0.0]);
     }
 
     #[test]

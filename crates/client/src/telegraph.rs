@@ -20,7 +20,8 @@ use std::time::Instant;
 
 use glam::{Mat4, Vec3};
 use openstar_lua::openstar_rules::telegraph::{
-    flags, target, CastClock, Class, Life, Look, Looks, Stage as CastStage, TelegraphRow, COLOUR_SETS, SHOW_EXECUTING,
+    flags, target, CastClock, Class, Life, Look, Looks, Stage as CastStage, TelegraphRow, BY_ROW, COLOUR_SETS,
+    SHOWN_BY_CLASS, SHOW_EXECUTING,
 };
 use openstar_lua::openstar_rules::{cast::method, Formulas, Telegraphs};
 use openstar_lua::{CVar, ConsoleVariables, Units};
@@ -152,6 +153,8 @@ impl TelegraphSettings {
         match caster.class {
             Class::Own => self.own,
             Class::Harmless => self.harmless,
+            Class::Ally if caster.settled => self.ally,
+            Class::EnemyPlayer | Class::EnemyNpc if caster.settled => self.enemy,
             Class::Ally if caster.player => {
                 self.ally && self.ally_player.shows(beneficial) && (caster.grouped || !self.party_only)
             }
@@ -165,7 +168,7 @@ impl TelegraphSettings {
     }
 }
 
-/// What a telegraph's caster is to the player.
+/// What a telegraph's caster is to the player, or is taken for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Caster {
     class: Class,
@@ -174,12 +177,26 @@ struct Caster {
     grouped: bool,
     /// Both are PvP flagged.
     flagged: bool,
+    /// It shows whenever its class does, whatever the variables say of whose and what kind it is (`FUN_14054abc0`).
+    settled: bool,
 }
 
 impl Caster {
-    /// `FUN_14054cf70`. With no units (an offline world) every cast is the player's.
-    fn of(caster: u32, beneficial: bool, player: Option<u32>, units: Option<&Units>) -> Caster {
-        let own = Caster { class: Class::Own, player: true, grouped: false, flagged: false };
+    /// `FUN_14054cf70`, and what `FUN_14054abc0` asks before the variables. `flags` are the spell's
+    /// (`Spell4Base.telegraphFlagsEnum`). With no units (an offline world) every cast is the player's.
+    fn of(caster: u32, beneficial: bool, flags: u32, player: Option<u32>, units: Option<&Units>) -> Caster {
+        let mut c = Caster::by_unit(caster, beneficial, player, units);
+        if flags & BY_ROW != 0 {
+            // The danger of a mine is an enemy's, whoever's mine it is. The player's own then still shows.
+            c.settled |= c.class == Class::Own;
+            c.class = if beneficial { Class::Ally } else { Class::EnemyNpc };
+        }
+        c.settled |= flags & SHOWN_BY_CLASS != 0 && c.class != Class::Ally;
+        c
+    }
+
+    fn by_unit(caster: u32, beneficial: bool, player: Option<u32>, units: Option<&Units>) -> Caster {
+        let own = Caster { class: Class::Own, player: true, grouped: false, flagged: false, settled: false };
         let (Some(units), Some(player)) = (units, player) else { return own };
         if caster == player {
             return own;
@@ -202,7 +219,7 @@ impl Caster {
             Class::Harmless
         };
         let grouped = group != 0 && units.get(player).is_some_and(|p| p.group_id == group);
-        Caster { class, player: is_player, grouped, flagged }
+        Caster { class, player: is_player, grouped, flagged, settled: false }
     }
 }
 
@@ -245,6 +262,7 @@ struct Live {
     at: Vec3,
     yaw: f32,
     method: u32,
+    flags: u32,
     duration_ms: u32,
     started_ms: u32,
     /// The last SpellGo.
@@ -310,6 +328,8 @@ struct Shown {
     cast: u32,
     caster: u32,
     method: u32,
+    /// `Spell4Base.telegraphFlagsEnum` (`tel + 0x8c`).
+    flags: u32,
     /// The unit it stays with.
     unit: Option<u32>,
     at: Vec3,
@@ -406,6 +426,8 @@ impl GroundTelegraphs {
             AnyMessage::SpellFinish(f) => self.finish(f.casting_id, now),
             AnyMessage::SpellFinishWithReason(f) => self.finish(f.casting_id, now),
             AnyMessage::SpellFailed(f) => self.finish(f.casting_id, now),
+            // Its last target gone, the cast is erased (`FUN_1405a5aa0`, `FUN_14053c8e0`).
+            AnyMessage::SpellTargetsRemoved(r) if units.cast(r.casting_id).is_none() => self.finish(r.casting_id, now),
             // `FUN_14045ec90` ends the casts of a unit that dies.
             AnyMessage::UnitHealth(h) if units.get(h.unit_id).is_some_and(|u| u.dead) => self.finish_of(h.unit_id, now),
             AnyMessage::UnitDeathState(d) if units.get(d.unit_id).is_some_and(|u| u.dead) => {
@@ -426,6 +448,7 @@ impl GroundTelegraphs {
             at: Vec3::from_array(cast.position),
             yaw: cast.yaw,
             method: units.spells().get(cast.spell4_id).map_or(0, |s| s.cast_method),
+            flags: units.spells().get(cast.spell4_id).map_or(0, |s| s.telegraph_flags),
             duration_ms: cast.duration_ms,
             started_ms: now,
             went_ms: now,
@@ -490,6 +513,7 @@ impl GroundTelegraphs {
             at,
             yaw,
             method: spell.cast_method,
+            flags: spell.telegraph_flags,
             duration_ms: spell.duration_ms(),
             started_ms: now,
             went_ms: now,
@@ -538,6 +562,7 @@ impl GroundTelegraphs {
                         cast: id,
                         caster: live.caster,
                         method: live.method,
+                        flags: live.flags,
                         unit,
                         at,
                         yaw,
@@ -563,7 +588,7 @@ impl GroundTelegraphs {
             }
             let clock =
                 casts.get(&s.cast).map(|c| CastClock { started_ms: c.started_ms, duration_ms: c.duration_ms });
-            let caster = Caster::of(s.caster, s.row.beneficial(), stage.player(), units);
+            let caster = Caster::of(s.caster, s.row.beneficial(), s.flags, stage.player(), units);
             let quick = caster.player || caster.class == Class::Own;
             let Some(mut look) = s.life.step(now, &s.row, clock, s.method, quick, &t.looks) else { return false };
             if settings.shows(&caster, s.row.beneficial()) {
@@ -654,17 +679,29 @@ mod tests {
     }
 
     #[test]
+    fn a_spell_can_say_whose_its_telegraphs_are() {
+        let of = |flags, beneficial| Caster::of(7, beneficial, flags, Some(7), None);
+        assert_eq!((of(0, false).class, of(0, false).settled), (Class::Own, false));
+        // By its rows alone; the player's own among them always shows.
+        assert_eq!((of(BY_ROW, false).class, of(BY_ROW, false).settled), (Class::EnemyNpc, true));
+        assert_eq!(of(BY_ROW, true).class, Class::Ally);
+        assert!(of(SHOWN_BY_CLASS, false).settled);
+    }
+
+    #[test]
     fn settings_pick_colours_and_who_shows() {
         let cvars = openstar_lua::new_console_variables();
         let s = TelegraphSettings::read(&cvars);
         assert_eq!((s.style.fill, s.style.outline), ([0.25, 0.85, 0.85, 0.85], [1.0, 1.0, 0.85, 0.85]));
         assert_eq!(s.style.colours, COLOUR_SETS[0]);
-        let caster = |class| Caster { class, player: true, grouped: false, flagged: false };
+        let caster = |class| Caster { class, player: true, grouped: false, flagged: false, settled: false };
         assert!(s.shows(&caster(Class::Own), false));
         // Allied players' only from the group by default, and enemies' helpful ones not at all.
         assert!(!s.shows(&caster(Class::Ally), true));
         assert!(s.shows(&Caster { grouped: true, ..caster(Class::Ally) }, true));
         assert!(!s.shows(&caster(Class::EnemyPlayer), true));
+        // Unless the spell has it show as its class does.
+        assert!(s.shows(&Caster { settled: true, ..caster(Class::EnemyPlayer) }, true));
         {
             let mut c = cvars.borrow_mut();
             c.set("spell.telegraphColorSet", CVar::Number(4.0));

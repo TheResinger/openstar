@@ -12,10 +12,10 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `LuaRuntime`: mlua, Lua 5.1 vendored, matching the client's 5.1.4.
 - `ApiModule`: trait for native libraries registered eagerly or via `package.preload`.
 - `addon`: addon loading through an `AddonSource`: toc.xml, reading and writing `Addons.xml` and the client's rules for which addons load; `LuaRuntime::add_addons` / `load_addons` (replacements, `ModuleLoaded`, `OnLoad` in name order); `LuaRuntime::addons_xml`.
-- `catalog`: every other library's constants and native names, generated from the client (over `generated/lua_libs.rs`, `LuaRuntime::register_catalog`; natives not built raise errors naming them).
+- `catalog`: every other library's constants and native names, generated from the client (over `generated/lua_libs.rs`, `LuaRuntime::register_catalog`; natives not built raise errors naming them), and the game's object classes with their methods (`object_classes`, `method_built`).
 - `host`: event/timer dispatch; `LuaError` and the error limit; `RequestReloadUI`'s flag, `LuaRuntime::take_reload_request`, which the hosts act on by rebuilding the in-game UI.
-- `ingame`: the in-game globals.
-- `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1).
+- `ingame`: the in-game globals; those not built raise an error naming their native, and are listed in `docs/LUA_NATIVES_TODO.md`.
+- `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1), and the models that mark a unit: the overhead icon, the callout and the visuals its creature carries (`creature-presentation.md` §3.5).
 - `auto_walk`: the character's walk to a unit out of reach (`world + 0x70b0`), its console variables, what ends it and the units' hit radii (`spec/rules/interaction.md` §3.4).
 - `interaction`: the unit the Interact key acts on (`InteractiveUnitChanged`, `GameLib.GetInteractiveUnit`), acting on it (0x07EA, 0x0097, 0x0098, 0x00B3, 0x00E3, 0x00E4, 0x014E, 0x014F, 0x01B0, 0x0943, 0x0103), the player's interaction (world `+0x6640` / `+0x6644`) with its open and close events and 0x0237, and the 25 `Event_Cancel*` globals (`spec/rules/interaction.md`, `spec/rules/interaction-windows.md`).
 - `vendor`: the vendor window: 0x090B's stock and categories, the buyback list, `Unit:GetVendorItems` and its siblings, the items' prices, and the buy, buyback, sell, sell-junk and repair requests (0x00BE, 0x00BB, 0x0166, 0x0167, 0x014C).
@@ -50,6 +50,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit`, `unit_stats`: the `Unit` class and the `Units` store, with `Unit:GetBasicStats` in `unit`.
 - `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns with the global one the client starts itself and what a button shows of them (`shown_cooldown`), how hard the fight is for the music (`combat_difficulty`), what crowd control keeps a unit from (`cc_hold`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
+- `buff_window`: The `BuffContainerWindow` class: an icon window for each buff of its unit that it asks for (`openstar_ui::buff`), their tooltips, and 0x0802 on a right click.
 - `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
 - `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
 - `dash`: the player's evade dash and knockdown break: the client's checks, 0x00DE / 0x015C and `DashCastSuccess` / `DashCastFail`.
@@ -64,6 +65,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `account_inventory`: The account's pending and bound items, `AccountItemLib.GetPendingAccountItemGroups` and `GetAccountItems`.
 - `account_item`: The premium system, tier and account currencies in `AccountItemLib`.
 - `achievement`: The achievements from 0x00AE / 0x00AF, their points, the category tree and parents, the recent completions, `Game.Achievement`, the tradeskill achievement trees from `TradeskillAchievementLayout.tbl` and `GetCategoryForMatchingGame`.
+- `cast_check`: What an action bar button shows of its spell: the failures of the caster's states, crowd control, vitals and target, the prompt of a proc, the charges (0x0914), and the flashes.
 - `action_bar`: The action bar keys and the ActionBarButtons' mouse clicks: a slot's or built-in's shortcut pressed and released, the cast check before it with the ability queue, its debounce and the 0x04DB / 0x009A requests, and the input action whose key an ActionBarButton shows.
 - `action_set`: 0x019D's action sets, `ActionSetLib.GetCurrentActionSet` and `IsSlotUnlocked` over `ActionSlotPrereq.tbl`; the shortcut bars' visibility from 0x016C / 0x016B is kept in `ability`.
 - `alienfx`: `AlienFxLib` with no AlienFX runtime.
@@ -94,7 +96,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `movie_window`: The `BinkWindow` methods over `openstar_ui`'s `MovieData`: the movie a window plays, its audio tracks, overlay, mask, looping and holding, and `Play`, `Pause`, `Resume`, `IsPlaying`, `Finish` (`spec/rules/movies.md`).
 - `crafting`: `CraftingLib` over the universal schematics' materials, the tradeskill talents with their pick and reset requests (0x084E / 0x0858), the station checks, the professions, schematics and schematic lists, current craft, power cores, circuit board crafting groups and the additive and catalyst lists.
 - `credd`: `CREDDExchangeLib.RequestExchangeInfo`'s 0x0269, `GetCREDDHistory`'s 0x03E7 and `CancelOrder`'s 0x0267 requests and the `Game.CREDDExchangeOrder` object.
-- `csi`: `CSIsLib.IsCSIRunning`.
+- `csi`: the client-side interactions (`castMethod` 5) and `CSIsLib`: opening, cancelling, 0x0805 and the events; `csi/game.rs` what each kind does (`spec/rules/client-side-interactions.md`).
 - `customer_survey`: The pending customer surveys from 0x033E, `CustomerSurveyLib.GetPending` / `GetPendingCount` and the `Game.CustomerSurvey` object.
 - `cvars`: The client's console variables, their types, defaults and settings layers, and the settings `.ini` files' format (the table is generated by `python tools/gen_cvar_defaults.py`).
 - `daily_login`: 0x096E's daily login counters `DailyLoginUpdate`, `AccountItemLib.GetDailyLoginRewardsAvailable` / `GetDailyLoginRewards`, `GetLoginDays` and `GetPremiumLockboxKeyInfo`.
@@ -138,15 +140,15 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.
 - `preference`: `GameLib.SetSharedChallengePreference`'s 0x012B request.
-- `prerequisite`: `Prerequisite.tbl` and the level, own-level, class, combat, path, base-faction, AMP, Primal Matrix rank, asked-level and nested prerequisite checks.
+- `prerequisite`: `Prerequisite.tbl` and the checker: a rule per condition type, on units, quests, spells, items, challenges, path missions, public events and more (`spec/rules/prerequisites.md` §2 lists those built, those only a server can tell and those not built).
 - `primal_matrix`: The Primal Matrix's node store from `PrimalMatrixNode.tbl` / `PrimalMatrixReward.tbl`, 0x06DF's saved ranks and `MatrixWindow`'s `GetStarterNode`, allocation counts and `GetAllRewards`; the nodes and sectors it fills each matrix window with, and the windows' `Revert`, `GetZoom` / `SetZoom` / `ResetZoom`, `GetPan` / `SetPan`, `GetTotalPendingCosts`, `HasPendingChanges`, `SetNodeButtonTemplate`, `GetMousePointToHexCoord`, `GetNodeAtHexCoord`, `HighlightRewardNodes` and `AttachWindowToNode`.
 - `privilege`: 0x0971's privilege restrictions and `GameLib.IsPrivilegeRestricted`.
 - `public_event`: The joined public events, `PublicEvent.GetActiveEvents`, the public event votes from 0x06F1 / 0x06FE / 0x06FF / 0x06FD with `PublicEvent.GetActiveVote` / `CanVote` / `CastVote`'s 0x06EE, the zone's active events from 0x0700 and `PublicEventsLib.GetActivePublicEventList`.
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
 - `quest_direction`: The quest direction manager: where a quest direction points the map and the hint arrow (`spec/rules/quests.md` §11).
 - `quest_target`: The units that quests and public events are after: the `TargetGroup.tbl` test, and the activation rows that mark them or let the player talk to them (`spec/rules/quests.md` §2.4, `public-events.md` §5.1).
-- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
-- `quest`: The `Quest` library and its constants.
+- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the communicator's callbacks (`Units::quest_callbacks`) with 0x035E, the quest hint arrow, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
+- `quest`: The `Quest` library and its constants, and the `Game.Quest` methods, sharing (0x045F / 0x045E) among them.
 - `recall`: The default recall command and the bind point.
 - `relationship`: `GameLib.SearchRelationshipStatusByCharacterName` over the friends, neighbors and group.
 - `repair`: `GameLib.CanRepairAll` / `GetRepairAllCost` over the items' durability and base value.
@@ -169,13 +171,14 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `tooltip`: The `Tooltip` library's placeholder form natives.
 - `tradeskill`: The static tradeskill database, the professions from 0x0856..0x0861, the current craft from 0x0854 / 0x0853 and the supply satchel from 0x025E / 0x0199.
 - `trading`: `PathMission` and `P2PTrading` over the player-to-player trade from 0x0193 / 0x018E / 0x0195 / 0x0196 / 0x0198: both sides, commit flags, items and money, and the initiate, accept, add, remove, money and commit requests.
-- `tutorial`: `TutorialLayout.tbl`, `GameLib.GetTutorialLayouts`, `GameLib.GetPendingTutorials`, the tutorials of `Tutorial.tbl` / `TutorialPage.tbl` with `GameLib.GetAllTutorials` / `GetTutorial`, the tutorial visibility flags, the tutorial sound and `TutorialAnchor.tbl` with `GameLib.GetTutorialAnchorInfo`.
+- `hint_arrow`: the arrow that leads to a quest's next place or the nav point, moved on each frame, `HintArrowDistanceUpdate` (`spec/rules/quests.md` §4.3).
+- `tutorial`: raising a tutorial (0x0179, `Event_ShowTutorial` and the client's own for quests and calls), `ShowTutorial`, the viewed and pending sets and `Tutorials.xml` (`spec/rules/tutorials.md`); `TutorialLayout.tbl`, `GameLib.GetTutorialLayouts`, `GameLib.GetPendingTutorials`, the tutorials of `Tutorial.tbl` / `TutorialPage.tbl` with `GameLib.GetAllTutorials` / `GetTutorial`, the tutorial visibility flags, the tutorial sound and `TutorialAnchor.tbl` with `GameLib.GetTutorialAnchorInfo`.
 - `unit_identity`: A unit's name, race, class and sex.
 - `unit_lib`: The `Unit` library and its enums.
 - `unit_property`: `Unit:GetUnitProperty` over `UnitProperty2.tbl`.
 - `unit_tooltip`: The `Unit` methods the unit tooltip reads, with the instance portals' and harvestables' rows.
 - `user_text`: the text types' rules behind `GameLib.GetTextTypeMaxLength`, `GameLib.IsTextValid`, their PreGame twins and the character name checks.
-- `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted` and `Unit:IsInVehicle`.
+- `vehicle`: Riders, vehicle seats, `GameLib.GetPlayerTaxiUnit` / `GetPlayerMountUnit` / `GetPlayerVehicleUnit` / `GetPlayerGenericVehicleUnit`, `Unit:IsMounted`, `Unit:IsInVehicle`, `GameLib.Disembark` / `CanDisembarkVehicle` (0x01AF), and the use of a thing held back until the player is off its mount.
 - `wall_clock`: `GameLib.GetLocalTime` / `GetServerTime` over a host `WallClock` and 0x0117's server time offset and the `Time` object.
 - `word_filter`: The profanity list of `WordFilter.tbl` and the search over received chat lines (`spec/rules/word-filter.md`).
 - `world_state`: 0x00F1's world settings, 0x0845's time of day (`Units::time_of_day`, `GameLib.GetWorldTimeOfDay`), 0x025E's realm PvP flag (`GameLib.IsPvpServer`), 0x01B2's prime levels (`GameLib.GetPrimeLevelAchieved` / `GetPrimeLevelsAchieved`), the instance portal dialog from 0x0164 with `SetInstanceSettings`, `ResetSingleInstance` and `OnClosedInstanceSettings` (0x0163 / 0x0153 / 0x00D2) and the reset results from 0x0155 / 0x0154, the current world's `GetWorldMaxPrimeLevel` and `GetWorldHeroismMenaceLevel`, the pending-removal warning, the nav point flag and the city directions of `CityDirection.tbl` with `MarkCityDirection`, and `OpenFortunes` with no Fortunes screen.

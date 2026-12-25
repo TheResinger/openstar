@@ -92,7 +92,7 @@ Veteran sees on first entering Nexus is one. Read from the disassembly of build 
 (`[table]`), and from what the test server sends (`[live]`, 2026-12-25). Openstar: `openstar_rules::cinematic` (the
 director), `openstar_rules::spline`, `crates/client/src/play/cutscene.rs`, `openstar_lua::cinematic`.
 
-Nothing here was compared with the running client.
+Only the Novice opening was compared with the running client (its pictures of 2026-12-24).
 
 The messages' layouts are in `spec/protocol/0x0210-*.md` to `0x0232-*.md`. Two objects hold a cinematic: the **director**
 `D` (`world + 0x7198`) and, while there is one, the **scripted camera** `C` (`world + 0x71a8`; the game's own is
@@ -162,6 +162,25 @@ waits up to 15 s for the actors' models. It takes up a hold under the loading sc
 | 0x20 | 0x0226 | the times to come count from now |
 | 0x21 | 0x0227 | the render passes that are on |
 | 0x22 | - | load a sound, a second before its command |
+
+### 2.1 The render passes `[code]`
+
+0x0227's bits each stand for a bit of the scene's settings (`FUN_1405cee40`; `scene + 0x80`), which the scene's drawing
+(`0x14035fff4` to `0x140360e60`) goes by. Those found:
+
+| wire bit | scene bit | what |
+|---:|---|---|
+| 0 | 0x4 | the land (`FUN_1403613f0`, `FUN_140361a10`) |
+| 1 | 0x8 | the land past the view distance (`FUN_140362750`) |
+| 2 | 0x10 | the water (`FUN_1403638c0`) |
+| 3 | 0x20 | the placed props (`0x1403645de`) |
+| 6 | 0x100 | the telegraphs (`FUN_140366270`) |
+| 9 | 0x1000 | the structures (`FUN_1402c89c0`) |
+| 11 | 0x4000 | the clutter (`FUN_1403621e0`), which needs the land's, too |
+| 13 | 0x10000 | the fog by distance ([fog.md](fog.md) §1) |
+
+The Novice opening turns off 0, 1, 2, 3, 6, 9 and 11 until 32.5 s: its stage stands in the middle of the island. Units are drawn
+all the same, and so is the sky with the fog over it, which hides all of `WorldSky` 1025's planets and belts but its colour.
 
 ## 3. The player meanwhile `[code]`
 
@@ -313,7 +332,7 @@ flies has come down into the other.
 
 ## 10. Not known
 
-- What each render pass of 0x0227 is.
+- The render passes of 0x0227 not named in §2.1.
 - What the sphere of 0x0228's `height_offset` is for, and the prop its last two fields name.
 - `world + 0x674c` and `+0x6750` (§4).
 - How a sky of an effect comes in and goes, and the layer of its music among the others.

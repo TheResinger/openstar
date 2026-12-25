@@ -74,7 +74,11 @@ Who starts them (every caller of `FUN_1403eb430`):
 | spell effect 95 on the player or the unit they control, `FUN_1405da300` (after its delay) | `dataBits00` (`FUN_1405da280`) | the effect's `+0xbc`, the cast, the unit | the effect's end (`FUN_1405da220`) |
 | a cinematic's command 0x0d, `FUN_1405cd200` ([0x021A](../protocol/0x021A-CinematicMessage021A.md)) | the message's | the command's time, 0, 0 | command 0x0e ([0x0223](../protocol/0x0223-CinematicMessage0223.md)) |
 
-No code starts the level-up text (row 10): a server could only show it by a cinematic, and no spell names it `[table]`.
+The level-up text (row 10) is effect 95 of the level-up spells, `Spell4` 77398 and its tiers (77407 for level 3) `[table]`.
+The server casts one as the level rises and again for the client's 0x07A5 two seconds later. The second cast's 0x07F4 comes
+before the 0x0811 that takes the first away, so its start finds the text in the list and does nothing, and the 0x0811 then
+ends it: **it shows once** `[code][capture]`. The order of the messages decides this, so Openstar keeps the starts and stops
+in that order (`Units::screen_changes`).
 
 ## 3. Each frame (`FUN_1403eb750`) `[code]`
 

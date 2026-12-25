@@ -22,10 +22,12 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, Rig};
-use crate::costume::{Costume, HoldPoints};
+use crate::costume::{Costume, HoldPoints, WEAPON_PRIMARY};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
-use crate::lights::{LightBlock, MAX_LIGHTS};
+use crate::light_grid::{self, LightGrid};
+use crate::lights::{LightBlock, Mask, MaskPlace, MAX_LIGHTS};
+use crate::rooms;
 use crate::world;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
@@ -534,10 +536,10 @@ fn build_dome_mesh(
 /// colour map on the legacy path.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LayeredMaterials {
-    /// None (the world's figures and the costume windows': they paint from the skin atlas).
+    /// None (the costume windows' figures: they paint from the skin atlas).
     None,
-    /// Every material (map props, the PreGame stage's actors, whose figures read their atlases in place of the slots'
-    /// textures, and sky models).
+    /// Every material (map props, units and the PreGame stage's actors, whose figures read their atlases in place of the
+    /// slots' textures, and sky models).
     All,
     /// Every material, and the model's skins ([`openstar_vfs::m3::Skin`]) with them. **PROVISIONAL**: only the spell
     /// effect models draw theirs so far; about a thousand props, structures and creatures have some too.
@@ -585,8 +587,77 @@ struct SceneLighting {
     fog: fog::FogBlock,
     /// The clouds, likewise.
     clouds: skies::CloudBlock,
-    /// The lights that models carry, at most [`MAX_LIGHTS`]: the PreGame stage's.
+    /// The lights that models carry, at most [`MAX_LIGHTS`], and which reach where: none but in the world and on the
+    /// PreGame stage.
     lights: Vec<LightBlock>,
+    grid: LightGrid,
+    /// The skies of the rooms drawn, in their places ([`rooms::Numbers::skies`]).
+    room_skies: Vec<ModelLighting>,
+}
+
+/// The binding of [`LightMasks`]'s buffer in set 3.
+const LIGHT_MASKS_BINDING: u32 = 10;
+
+/// The pictures the lights shine through ([`crate::lights::Mask`]), in one buffer that every set 3 has (`scene.wgsl`
+/// `light_masks`). Each is written once, to a part that nothing drawn before reads, and stays.
+struct LightMasks {
+    buffer: GpuBuffer,
+    /// How much of it is taken, in steps of [`MaskPlace::STEP`] texels.
+    used: usize,
+    places: HashMap<String, MaskPlace>,
+}
+
+impl LightMasks {
+    /// Room for 64 pictures of the largest size; the files have 34 flat ones and 21 cubes, few of them in any one place.
+    const STEPS: usize = 64 * 16;
+
+    fn new(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) -> Result<LightMasks> {
+        let size = LightMasks::STEPS * MaskPlace::STEP * 4;
+        let buffer = host_buffer(device, allocator, size, vk::BufferUsageFlags::STORAGE_BUFFER, "scene.light_masks")?;
+        Ok(LightMasks { buffer, used: 0, places: HashMap::new() })
+    }
+
+    fn write_set(&self, device: &ash::Device, set: vk::DescriptorSet) {
+        let info = [vk::DescriptorBufferInfo::default().buffer(self.buffer.buffer).offset(0).range(vk::WHOLE_SIZE)];
+        let write = vk::WriteDescriptorSet::default()
+            .dst_set(set)
+            .dst_binding(LIGHT_MASKS_BINDING)
+            .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+            .buffer_info(&info);
+        unsafe { device.update_descriptor_sets(&[write], &[]) };
+    }
+
+    /// Put in what of `masks` is not there. Without room for one its lights shine as if they had none.
+    fn add(&mut self, masks: &[(String, Mask)]) {
+        for (path, mask) in masks {
+            if self.places.contains_key(path) {
+                continue;
+            }
+            let steps = mask.texels.len().div_ceil(4 * MaskPlace::STEP);
+            let slice = self.buffer.allocation.as_mut().and_then(|a| a.mapped_slice_mut());
+            let (Some(slice), true) = (slice, self.used + steps <= LightMasks::STEPS) else {
+                log::warn!("scene: no room for the light mask {path}");
+                continue;
+            };
+            slice[self.used * MaskPlace::STEP * 4..][..mask.texels.len()].copy_from_slice(&mask.texels);
+            let place = MaskPlace { start: self.used as u32, side: mask.side, cube: mask.is_cube() };
+            self.places.insert(path.clone(), place);
+            self.used += steps;
+        }
+    }
+}
+
+/// What [`SceneLighting::write`] is told of the items that are not like the rest, each by its index, ascending.
+#[derive(Default)]
+struct ItemLooks<'a> {
+    /// A colour added to them ([`crate::highlight`]).
+    added: &'a [(usize, Vec4)],
+    /// The props: how much of the sun the map's baked shadows leave them (x) and their tint (yzw).
+    props: &'a [(usize, Vec4)],
+    /// Those in a building's room: its sky's place and its number ([`rooms::Numbers::of`]).
+    rooms: &'a [(usize, (u8, u8))],
+    /// Those drawn see-through, with their opacity ([`Frame::faded`]).
+    opacity: &'a [(usize, f32)],
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -640,12 +711,25 @@ impl LightingTables {
     }
 }
 
-/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, the clouds', then the models'
-/// lights.
-const LIGHTING_HEADER_VEC4: usize = LIGHTS_VEC4 + 1 + MAX_LIGHTS * LIGHT_VEC4;
+/// vec4s before the items in [`SceneLighting`]: the sky's, the fog's, the shadow map's, the clouds', the rooms' skies,
+/// then the models' lights with the lists of which reach where.
+const LIGHTING_HEADER_VEC4: usize = GRID_LISTS_VEC4 + light_grid::ENTRIES / 8;
 
-/// The vec4 there that counts the models' lights (x), which follow it ([`LightBlock`]).
-const LIGHTS_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
+/// First vec4 of the lists' entries there, after a word for each cell.
+const GRID_LISTS_VEC4: usize = GRID_CELLS_VEC4 + light_grid::CELLS / 4;
+
+const GRID_CELLS_VEC4: usize = LIGHTS_VEC4 + MAX_LIGHTS * LIGHT_VEC4;
+
+/// First vec4 of the models' lights there ([`LightBlock`]).
+const LIGHTS_VEC4: usize = ROOM_SKIES_VEC4 + (rooms::SKIES - 1) * ROOM_SKY_VEC4;
+
+/// First vec4 of the rooms' skies there, and how many each has: its SH, the way to its sun, its two colours and its
+/// dome's SH.
+const ROOM_SKIES_VEC4: usize = GRID_VEC4 + light_grid::VIEW_VEC4;
+const ROOM_SKY_VEC4: usize = 2 * SH_COEFFICIENTS + 3;
+
+/// First vec4 of [`LightGrid::view`] there.
+const GRID_VEC4: usize = CLOUDS_VEC4 + skies::CLOUD_VEC4;
 
 /// vec4s of one of those.
 const LIGHT_VEC4: usize = std::mem::size_of::<LightBlock>() / 16;
@@ -659,9 +743,9 @@ const FOG_START_VEC4: usize = 22;
 /// First vec4 of the shadow map's constants there ([`crate::shadow::ShadowFit::constants`]), zeros without one.
 const SHADOW_VEC4: usize = FOG_START_VEC4 + fog::FOG_VEC4;
 
-/// Floats of one item there (`scene.wgsl` `Item`): its matrix, the colour added to it, and how much of the
-/// sun it has.
-const ITEM_FLOATS: usize = 24;
+/// Floats of one item there (`scene.wgsl` `Item`): its matrix, the colour added to it, how much of the
+/// sun it has, and its room.
+const ITEM_FLOATS: usize = 28;
 
 /// First vec4 of the dome SH in [`SceneLighting`]'s header.
 const DOME_SH_VEC4: usize = 12;
@@ -680,6 +764,7 @@ impl SceneLighting {
         tables: Option<&LightingTables>,
         env_map: &EnvMap,
         shadows: &shadow_pass::ShadowPass,
+        masks: &LightMasks,
         texture_samplers: [vk::Sampler; TEXTURE_SAMPLERS],
     ) -> Result<SceneLighting> {
         // One copy per frame in flight, bound at `slot * stride`.
@@ -739,28 +824,38 @@ impl SceneLighting {
         ];
         unsafe { device.update_descriptor_sets(&writes, &[]) };
         shadows.write_set(device, set);
+        masks.write_set(device, set);
         write_texture_samplers(device, set, texture_samplers);
         let fog = fog::FogBlock::default();
-        let (clouds, lights) = (skies::CloudBlock::NONE, Vec::new());
-        Ok(SceneLighting { buffer, tables, table_sizes, set, capacity, stride, solid: false, fog, clouds, lights })
+        Ok(SceneLighting {
+            buffer,
+            tables,
+            table_sizes,
+            set,
+            capacity,
+            stride,
+            solid: false,
+            fog,
+            clouds: skies::CloudBlock::NONE,
+            lights: Vec::new(),
+            grid: LightGrid::default(),
+            room_skies: Vec::new(),
+        })
     }
 
     /// Write the sky lighting and the item matrices into frame `slot`'s copy
-    /// (host-mapped; that frame's fence must have been waited on). `added`
-    /// gives the items (by index, ascending) that have a colour added to them
-    /// ([`crate::highlight`]), `shadow` where the shadow map lies, if there is one, and `props` the items (ascending
-    /// too) that are props: how much of the sun the map's baked shadows leave them (x) and their tint (yzw). Returns the dynamic offset to bind
-    /// set 3 at.
+    /// (host-mapped; that frame's fence must have been waited on). `shadow` is where the shadow map lies, if there is
+    /// one. Returns the dynamic offset to bind set 3 at.
     fn write(
         &mut self,
         light: &ModelLighting,
         shadow: Option<&crate::shadow::ShadowFit>,
         worlds: &[Mat4],
-        added: &[(usize, Vec4)],
-        props: &[(usize, Vec4)],
+        looks: &ItemLooks,
         slot: usize,
     ) -> u32 {
-        let mut data = vec![0.0f32; LIGHTING_HEADER_VEC4 * 4];
+        // All before the lights, which are put in by themselves: most frames have few of them.
+        let mut data = vec![0.0f32; LIGHTS_VEC4 * 4];
         for (i, c) in light.sh.iter().enumerate() {
             data[4 * i..4 * i + 3].copy_from_slice(c);
         }
@@ -788,26 +883,44 @@ impl SceneLighting {
             std::slice::from_raw_parts((&raw const self.clouds).cast(), 4 * skies::CLOUD_VEC4)
         };
         data[4 * CLOUDS_VEC4..][..clouds.len()].copy_from_slice(clouds);
-        let count = self.lights.len().min(MAX_LIGHTS);
-        data[4 * LIGHTS_VEC4] = count as f32;
-        let lights: &[f32] = unsafe { std::slice::from_raw_parts(self.lights.as_ptr().cast(), 4 * LIGHT_VEC4 * count) };
-        data[4 * (LIGHTS_VEC4 + 1)..][..lights.len()].copy_from_slice(lights);
-        let mut added = added.iter().copied().peekable();
-        let mut props = props.iter().copied().peekable();
+        data[4 * GRID_VEC4..][..4 * light_grid::VIEW_VEC4].copy_from_slice(self.grid.view.as_flattened());
+        let blocks = data[4 * ROOM_SKIES_VEC4..].as_chunks_mut::<{ 4 * ROOM_SKY_VEC4 }>().0;
+        for (block, sky) in blocks.iter_mut().zip(&self.room_skies) {
+            let lit = [sky.light_dir, sky.light_colour, sky.sun_colour];
+            for (to, from) in block.as_chunks_mut::<4>().0.iter_mut().zip(sky.sh.iter().chain(&lit).chain(&sky.dome_sh)) {
+                to[..3].copy_from_slice(from);
+            }
+        }
+        let mut items: Vec<f32> = Vec::with_capacity(worlds.len().min(self.capacity) * ITEM_FLOATS);
+        let mut added = looks.added.iter().copied().peekable();
+        let mut props = looks.props.iter().copied().peekable();
+        let mut rooms = looks.rooms.iter().copied().peekable();
+        let mut opacities = looks.opacity.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
-            data.extend_from_slice(&m.to_cols_array());
+            items.extend_from_slice(&m.to_cols_array());
             let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
-            data.extend_from_slice(&colour.to_array());
+            items.extend_from_slice(&colour.to_array());
             let light = props.next_if(|&(item, _)| item == i).map_or(Vec4::ONE, |(_, light)| light);
-            data.extend_from_slice(&light.to_array());
+            items.extend_from_slice(&light.to_array());
+            let (sky, number) = rooms.next_if(|&(item, _)| item == i).map_or((0, 0), |(_, room)| room);
+            let opacity = opacities.next_if(|&(item, _)| item == i).map_or(1.0, |(_, opacity)| opacity);
+            items.extend_from_slice(&[f32::from(sky), f32::from(number), opacity, 0.0]);
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
         let Some(dst) = alloc.mapped_slice_mut() else { return offset };
         let Some(dst) = dst.get_mut(offset as usize..(offset + self.stride) as usize) else { return offset };
-        let bytes = bytemuck_cast(&data);
-        let n = bytes.len().min(dst.len());
-        dst[..n].copy_from_slice(&bytes[..n]);
+        let mut put = |vec4: usize, bytes: &[u8]| {
+            if let Some(dst) = dst.get_mut(16 * vec4..) {
+                let n = bytes.len().min(dst.len());
+                dst[..n].copy_from_slice(&bytes[..n]);
+            }
+        };
+        put(0, bytemuck_cast(&data));
+        put(LIGHTS_VEC4, bytemuck_cast(&self.lights[..self.lights.len().min(MAX_LIGHTS)]));
+        put(GRID_CELLS_VEC4, bytemuck_cast(&self.grid.cells));
+        put(GRID_LISTS_VEC4, bytemuck_cast(&self.grid.entries));
+        put(LIGHTING_HEADER_VEC4, bytemuck_cast(&items));
         offset
     }
 }
@@ -1061,6 +1174,27 @@ struct Pipelines {
     cloud: vk::Pipeline,
     /// The marked models into the outline's mask, over the scene's depth as it stands.
     mask: vk::Pipeline,
+    /// The see-through models ([`Pass::FadedDepth`], [`Pass::Faded`]): their depth alone, then what is opaque of them,
+    /// blended (also what lies on another surface), what is blended and what glows.
+    faded_depth: vk::Pipeline,
+    faded_solid: vk::Pipeline,
+    faded_decal: vk::Pipeline,
+    faded_alpha: vk::Pipeline,
+    faded_additive: vk::Pipeline,
+}
+
+/// How [`Scene::draw_mesh`] draws a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// With the pipeline of each draw's blend.
+    Own,
+    /// All with this one.
+    With(vk::Pipeline),
+    /// The depth of the opaque draws of a model that is to be see-through, so that only its nearest surface shows, as the
+    /// client's translucent G-buffer has it (`spec/rules/spell-animation.md` §5.1).
+    FadedDepth,
+    /// Its colour, by its item's opacity.
+    Faded,
 }
 
 impl Pipelines {
@@ -1083,6 +1217,20 @@ impl Pipelines {
             (true, Blend::Alpha) => self.sky_alpha,
             (true, Blend::Additive) => self.sky_additive,
             (true, Blend::Modulate) => self.sky_modulate,
+        }
+    }
+
+    /// The one that draws `d` of `blend` in `pass`.
+    fn for_pass(&self, pass: Pass, sky: bool, blend: Blend, d: &DrawCall) -> vk::Pipeline {
+        match (pass, blend) {
+            (Pass::With(pipeline), _) => pipeline,
+            (Pass::FadedDepth, _) => self.faded_depth,
+            (Pass::Faded, Blend::Opaque) if d.decal => self.faded_decal,
+            (Pass::Faded, Blend::Opaque) => self.faded_solid,
+            (Pass::Faded, Blend::Alpha) => self.faded_alpha,
+            (Pass::Faded, Blend::Additive) => self.faded_additive,
+            _ if d.decal => self.for_decal(blend),
+            _ => self.for_blend(sky, blend),
         }
     }
 }
@@ -1183,6 +1331,8 @@ struct CharacterAtlas {
     skin: Option<AtlasMaps>,
     /// The armour atlas: substitution slots 5 and 6.
     armor: Option<AtlasMaps>,
+    /// The hoverboard's: substitution slots 11 and 12, of the board's own models.
+    board: Option<AtlasMaps>,
 }
 
 /// One of a character's atlases on the GPU.
@@ -1203,6 +1353,8 @@ impl CharacterAtlas {
             SKIN_NORMAL_SLOT => self.skin.and_then(|a| a.normal),
             ARMOR_COLOUR_SLOT => self.armor.map(|a| a.colour),
             ARMOR_NORMAL_SLOT => self.armor.and_then(|a| a.normal),
+            BOARD_COLOUR_SLOT => self.board.map(|a| a.colour),
+            BOARD_NORMAL_SLOT => self.board.and_then(|a| a.normal),
             _ => None,
         }
     }
@@ -1215,6 +1367,10 @@ const SKIN_NORMAL_SLOT: u16 = 2;
 /// The M3 texture substitution slots of the armour atlas's colour and normal maps.
 const ARMOR_COLOUR_SLOT: u16 = 5;
 const ARMOR_NORMAL_SLOT: u16 = 6;
+
+/// The M3 texture substitution slots of the hoverboard atlas's colour and normal maps.
+const BOARD_COLOUR_SLOT: u16 = 11;
+const BOARD_NORMAL_SLOT: u16 = 12;
 
 /// A character standing on the character-select stage: its skinned body mesh,
 /// the animator looping its idle, the costume pieces attached to the body
@@ -1316,6 +1472,8 @@ pub struct Scene {
     env_map: EnvMap,
     /// The shadow map and what draws it ([`Scene::draw_shadows`]).
     shadow_pass: shadow_pass::ShadowPass,
+    /// What the lights of the stage and the worlds shine through, kept for all of them.
+    light_masks: LightMasks,
     /// The world's ground clutter ([`Scene::add_clutter`]).
     clutter_pass: clutter_pass::ClutterPass,
     /// The PreGame stage: its actors and the skies over it ([`stage`]).
@@ -1327,7 +1485,7 @@ pub struct Scene {
     start: Instant,
     /// The scene time of the last update, and the model events the shown character's sequences came to since.
     updated_ms: f32,
-    character_events: Vec<u32>,
+    character_events: Vec<ModelCue>,
     /// The player's own figure in the world, if any.
     character: Option<Character>,
     /// The world the player is in; while set, it is drawn instead of the
@@ -1387,17 +1545,24 @@ struct PropAnimator {
 }
 
 impl PropAnimator {
-    /// Sequence 150 (`DefaultStand`) if the model has it, else its first
-    /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
-    /// map prop plays has not been confirmed in the binary.
+    /// Sequence 1118 (`AP_State0_Idle`), which a placed prop plays (its `+0x16c`, set at `0x1403759e1` and played by
+    /// `FUN_140379330`), if the model has it, else 150 (`DefaultStand`), else its first looping sequence.
+    /// **PROVISIONAL**: what a model without 1118 goes on to, and what an unanimated actor plays, was not read.
     fn new(model: &Model) -> Option<PropAnimator> {
         Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
     }
 
-    /// One for a creature, whose stand can be a single frame, as a cinematic's actors' are.
+    /// One for a creature, which stands; its stand can be a single frame, as a cinematic's actors' are.
     fn of_creature(model: &Model) -> Option<PropAnimator> {
-        let stand = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
-        Some(PropAnimator::playing(model, PropAnimator::sequence(model).or_else(stand)?))
+        let still = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
+        let sequence = PropAnimator::span(model, 150).or_else(|| PropAnimator::sequence(model)).or_else(still);
+        Some(PropAnimator::playing(model, sequence?))
+    }
+
+    /// The start and length in ms of sequence `id`, if the model has one with a length.
+    fn span(model: &Model, id: u16) -> Option<(f32, f32)> {
+        let anim = model.animations.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)?;
+        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
     }
 
     fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
@@ -1411,17 +1576,19 @@ impl PropAnimator {
 
     /// The looped sequence's start and length in ms.
     fn sequence(model: &Model) -> Option<(f32, f32)> {
-        let anim = model
-            .animations
-            .iter()
-            .find(|a| a.sequence_id == 150 && a.end_ms > a.start_ms)
-            .or_else(|| model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms))?;
-        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        PropAnimator::span(model, 1118).or_else(|| PropAnimator::span(model, 150)).or_else(|| {
+            let anim = model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms)?;
+            Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        })
+    }
+
+    /// The time of the model's timeline it is at.
+    fn track_time(&self, elapsed_ms: f32) -> f32 {
+        self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0))
     }
 
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        let t = self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0));
-        backdrop::prop_pose(&self.bones, t)
+        backdrop::prop_pose(&self.bones, self.track_time(elapsed_ms))
             .iter()
             .zip(&self.inverse_bind)
             .map(|(w, ib)| *w * *ib)
@@ -1534,7 +1701,8 @@ pub(crate) fn facing_world_transforms(
 
 /// [`facing_world_transforms`] with the bones whose id is in `held` standing where that says, in the world, whatever
 /// their tracks and parents (the instance's vtable `+0x1e8` and `+0x1f0`, bone `+0x10`, `FUN_140300fd0` from
-/// `0x140301c5c`).
+/// `0x140301c5c`). What is held is the bone's skinning matrix (`+0x338` is written with it, `0x140301cd7` and
+/// `0x140301d47`), so its inverse bind does not move it.
 pub(crate) fn held_world_transforms(
     bones: &[Bone], layers: impl IntoIterator<Item = (f32, f32)>, world: Mat4, view: Option<View>, held: &[(u16, Mat4)],
 ) -> Vec<Mat4> {
@@ -1544,14 +1712,15 @@ pub(crate) fn held_world_transforms(
     }
     let from_world = world.inverse();
     compose_turned(bones, &locals, |bone, pose| {
+        let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
+        let bind = (inverse_bind.determinant() != 0.0).then(|| inverse_bind.inverse());
         if let Some((_, at)) = held.iter().find(|(id, _)| *id == bone.id) {
-            return Some(from_world * *at);
+            return Some(from_world * *at * bind.unwrap_or(Mat4::IDENTITY));
         }
         if bone.flags & FACING_FLAGS == 0 {
             return None;
         }
-        let inverse_bind = Mat4::from_cols_array(&bone.inverse_bind);
-        let bind = if inverse_bind.determinant() != 0.0 { inverse_bind.inverse() } else { return None };
+        let bind = bind?;
         let s = turned(bone.flags, world * pose * inverse_bind, view)?;
         Some(from_world * s * bind)
     })
@@ -1650,6 +1819,7 @@ impl Scene {
             (7, vk::DescriptorType::SAMPLER),
             (shadow_pass::SHADOW_MAP_BINDING, vk::DescriptorType::SAMPLED_IMAGE),
             (shadow_pass::SHADOW_SAMPLER_BINDING, vk::DescriptorType::SAMPLER),
+            (LIGHT_MASKS_BINDING, vk::DescriptorType::STORAGE_BUFFER),
         ]
         .map(|(b, ty)| {
             vk::DescriptorSetLayoutBinding::default()
@@ -1697,6 +1867,12 @@ impl Scene {
                 state,
             )
         };
+        let faded = |entry: &std::ffi::CStr, blend: Blend, bias: f32| {
+            build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, entry), color_format, depth_format, true, false, bias,
+                blend_state(blend),
+            )
+        };
         let pipelines = Pipelines {
             scene_opaque: build(true, true, Blend::Opaque)?,
             scene_alpha: build(true, false, Blend::Alpha)?,
@@ -1714,6 +1890,14 @@ impl Scene {
                 device, pipeline_layout, vs_module, (fs_module, c"fs_mask"), outline::MASK_FORMAT, depth_format,
                 true, false, 0.0, blend_state(Blend::Opaque),
             )?,
+            faded_depth: build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format, true, true, 0.0,
+                blend_state(Blend::Opaque).color_write_mask(vk::ColorComponentFlags::empty()),
+            )?,
+            faded_solid: faded(c"fs_faded_solid", Blend::Alpha, 0.0)?,
+            faded_decal: faded(c"fs_faded_solid", Blend::Alpha, DECAL_BIAS)?,
+            faded_alpha: faded(c"fs_faded_alpha", Blend::Alpha, 0.0)?,
+            faded_additive: faded(c"fs_faded_additive", Blend::Additive, 0.0)?,
         };
         let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
         let clutter_pass = clutter_pass::ClutterPass::new(
@@ -1767,9 +1951,10 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let env_map = EnvMap::new(device, allocator, color_format, depth_format)?;
         let texture_samplers = create_texture_samplers(device, sampler_settings, max_anisotropy)?;
+        let light_masks = LightMasks::new(device, allocator)?;
         let lighting = SceneLighting::new(
             device, allocator, descriptor_pool, lighting_set_layout, STAGE_ITEMS, tables.as_ref(),
-            &env_map, &shadow_pass, texture_samplers,
+            &env_map, &shadow_pass, &light_masks, texture_samplers,
         )?;
 
         let mut scene = Scene {
@@ -1799,6 +1984,7 @@ impl Scene {
             lighting: Mutex::new(lighting),
             env_map,
             shadow_pass,
+            light_masks,
             clutter_pass,
             stage: stage::StageView::default(),
             slot: 0,
@@ -1902,15 +2088,20 @@ impl Scene {
         // In the world, the unit in other gear: its weapon stays drawn.
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let was = self.character.as_ref().filter(|_| self.world.is_some()).and_then(|c| c.animator.as_ref());
-        let actions = was.map(|a| a.actions.refigured(now_ms));
+        let was = was.map(|a| (a.state(), a.signature(), a.actions.clone()));
         self.clear_character();
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
-        let pool = create_descriptor_pool(&self.device, 64)?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::None) {
+        let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All) {
             Ok(mut c) => {
-                if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
-                    anim.actions = actions;
+                if let (Some(anim), Some((mut state, body, actions))) = (&mut c.animator, was) {
+                    let same_body = body == anim.signature();
+                    if same_body {
+                        // It goes on with what it is doing: a rider is dressed in the board while it jumps on.
+                        anim.swap_state(&mut state);
+                    }
+                    anim.actions = actions.refigured(same_body, now_ms);
                 }
                 self.character = Some(c);
                 Ok(())
@@ -1970,7 +2161,9 @@ impl Scene {
         };
         let skin = upload_atlas(costume.skin.as_ref(), "skin.atlas")?;
         let armor = upload_atlas(costume.armor.as_ref(), "armor.atlas")?;
-        let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor });
+        let board = upload_atlas(costume.board.as_ref(), "board.atlas")?;
+        let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor, board: None });
+        let board_set = board.map(|board| CharacterAtlas { skin: None, armor: None, board: Some(board) });
 
         let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, layered, fs, pool)?;
 
@@ -2000,9 +2193,9 @@ impl Scene {
                 };
                 let bones = pm.bones.len().max(1);
                 let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
-                // Its own textures: an object model is not painted from the atlases.
+                // Its own textures: an object model is not painted from the figure's atlases. A hoverboard's have one.
                 let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
-                let pmesh = self.build_character_mesh(pm, Some(&init), None, layered, fs, pool)?;
+                let pmesh = self.build_character_mesh(pm, Some(&init), board_set.filter(|_| piece.slot != WEAPON_PRIMARY), layered, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
@@ -2255,8 +2448,16 @@ impl Scene {
             let frustum = Frustum::new(view_proj);
             let mut bound = Bound::default();
             for blend in Blend::DRAW_ORDER {
+                if blend == Blend::Alpha && part.has(false, false) && part != Part::Overlay {
+                    self.draw_faded(cb, &mut bound, frame, &placed);
+                }
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
-                    if !part.has(blend == Blend::Opaque, frame.ground.contains(&item)) {
+                    if frame.faded.binary_search(&item).is_ok() {
+                        continue;
+                    }
+                    if frame.overlay.contains(&item) != (part == Part::Overlay)
+                        || !part.has(blend == Blend::Opaque, frame.ground.contains(&item))
+                    {
                         continue;
                     }
                     if mesh.terrain {
@@ -2269,7 +2470,7 @@ impl Scene {
                     let item = item as u32;
                     self.draw_mesh(
                         cb, &mut bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin,
-                        submeshes, None,
+                        submeshes, Pass::Own,
                     );
                 }
                 if blend == Blend::Opaque && part.has_clutter() {
@@ -2293,6 +2494,21 @@ impl Scene {
             if crate::frame_profile::enabled() && LOGGED.swap(window, std::sync::atomic::Ordering::Relaxed) != window {
                 let (items, Bound { draws, triangles, .. }) = (frame.items.len(), &bound);
                 log::info!(target: "perf", "scene draw ({part:?}): {items} items, {draws} draws, {triangles} triangles");
+            }
+        }
+    }
+
+    /// Draw the see-through items ([`Frame::faded`]), `placed` as [`Scene::draw`] has it.
+    unsafe fn draw_faded(&self, cb: vk::CommandBuffer, bound: &mut Bound, frame: &Frame, placed: &[(Mat4, Vec3, Vec3)]) {
+        let depth = (Blend::Opaque, Pass::FadedDepth);
+        for (blend, pass) in std::iter::once(depth).chain(Blend::DRAW_ORDER.map(|blend| (blend, Pass::Faded))) {
+            for &item in &frame.faded {
+                let ((mesh, _, cull, skin), (mvp, eye, forward)) = (frame.items[item], placed[item]);
+                let submeshes = frame.submeshes.iter().find(|d| d.item == item);
+                self.draw_mesh(
+                    cb, bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item as u32, skin,
+                    submeshes, pass,
+                );
             }
         }
     }
@@ -2350,12 +2566,12 @@ impl Scene {
     /// [`Scene::draw_env`] and [`Scene::draw`]. Writes the frame slot's copy
     /// of the lighting buffer (the renderer waited on that slot's fence).
     pub fn frame(&self, extent: vk::Extent2D) -> Frame<'_> {
+        let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
         if let Some(w) = &self.world {
-            let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
             let marked = self.outline.as_ref().map_or((&[][..], None), |(o, player)| (o.models.as_slice(), *player));
             return w.frame(self.character.as_ref(), marked, aspect, self.slot);
         }
-        self.stage_frame()
+        self.stage_frame(aspect)
     }
 
     /// Draw the shown sky through `proj · view_rot` (a camera at the sky's
@@ -2379,7 +2595,7 @@ impl Scene {
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
                     cb, &mut bound, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item,
-                    None, None, None,
+                    None, None, Pass::Own,
                 );
             }
         }
@@ -2396,7 +2612,7 @@ impl Scene {
             let (light, cull) = (LEGACY_LIGHT, vk::CullModeFlags::NONE);
             let mut bound = Bound::default();
             self.draw_mesh(
-                cb, &mut bound, mesh, proj * view_rot, camera, light, true, cull, Blend::Alpha, 0, None, None, None,
+                cb, &mut bound, mesh, proj * view_rot, camera, light, true, cull, Blend::Alpha, 0, None, None, Pass::Own,
             );
         }
     }
@@ -2485,8 +2701,7 @@ impl Scene {
         skin: Option<SkinBinding>,
         // Per-submesh draws ([`Frame::submeshes`]).
         submeshes: Option<&ItemDraw>,
-        // Drawn with this pipeline in place of the blend group's.
-        pipeline: Option<vk::Pipeline>,
+        pass: Pass,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2533,8 +2748,11 @@ impl Scene {
         };
         bound.mesh(self, cb, mesh, skin);
         for d in draws {
-            let of_blend = || if d.decal { self.pipelines.for_decal(blend) } else { self.pipelines.for_blend(sky, blend) };
-            bound.pipeline(self, cb, pipeline.unwrap_or_else(of_blend));
+            // What lies on another surface shows by its bias, whose depth stays the surface's.
+            if pass == Pass::FadedDepth && d.decal {
+                continue;
+            }
+            bound.pipeline(self, cb, self.pipelines.for_pass(pass, sky, blend, d));
             let mut state = 0;
             if let Some(submeshes) = submeshes {
                 let Some(Some(s)) = submeshes.submeshes.get(d.submesh as usize) else { continue };
@@ -2592,13 +2810,22 @@ pub enum Part {
     Units,
     /// Everything translucent, over the water.
     Blended,
+    /// The models on the screen, over all of it and the particles; no other part has them.
+    Overlay,
+}
+
+impl Frame<'_> {
+    /// Whether anything lies on the screen ([`Part::Overlay`]).
+    pub fn has_overlay(&self) -> bool {
+        !self.overlay.is_empty()
+    }
 }
 
 impl Part {
     /// Whether it has the opaque draws, or the others, of an item that is `ground` (terrain or a prop) or not.
     fn has(self, opaque: bool, ground: bool) -> bool {
         match self {
-            Part::All => true,
+            Part::All | Part::Overlay => true,
             Part::Ground => opaque && ground,
             Part::Rest => !(opaque && ground),
             Part::Solid => opaque,
@@ -2635,6 +2862,9 @@ struct SubmeshDraw {
     fades: bool,
 }
 
+/// The opacity below which a whole model is translucent (`FUN_140310f70`).
+const SEE_THROUGH: f32 = 254.0 / 255.0;
+
 /// Whether a render state's opacity makes an opaque submesh translucent (`FUN_140328ba4`: below 254/255 the draw's
 /// alpha floor goes).
 fn fades(s: &crate::particles::EffectSubmesh) -> bool {
@@ -2643,13 +2873,18 @@ fn fades(s: &crate::particles::EffectSubmesh) -> bool {
 
 /// An effect submesh's render state as the layered shader reads it from set 3 (`scene.wgsl` `effect_state`): the
 /// added colour, the rim's colour and strength, and the rim's exponent and whether it [`fades`], as the columns of one
-/// matrix; and whether its [`uv_blocks`] follow it.
+/// matrix; whether its [`uv_blocks`] follow it, and how far after it the matrix of its layers' glow colours is, 0 for
+/// none.
 fn effect_state_block(s: &crate::particles::EffectSubmesh) -> Mat4 {
     let [r, g, b] = s.add;
     Mat4::from_cols(
         Vec4::new(r, g, b, 0.0),
         Vec4::from_array(s.rim),
-        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, 0.0),
+        Vec4::new(s.rim_power, if fades(s) { 1.0 } else { 0.0 }, if s.uv.is_some() { 1.0 } else { 0.0 }, match s.glow {
+            Some(_) if s.uv.is_some() => 3.0,
+            Some(_) => 1.0,
+            None => 0.0,
+        }),
         Vec4::ZERO,
     )
 }
@@ -2680,15 +2915,16 @@ fn item_draw(
     };
     let draws = states.iter().map(|s| {
         let s = s.as_ref()?;
-        let block = effect_state_block(s);
-        let state = match s.uv.as_ref().map(uv_blocks) {
-            Some([a, b]) => push(&[block, a, b]),
-            None => push(&[block]),
-        };
+        let mut blocks = vec![effect_state_block(s)];
+        blocks.extend(s.uv.as_ref().map(uv_blocks).into_iter().flatten());
+        blocks.extend(s.glow.as_ref().map(Mat4::from_cols_array_2d));
+        let state = push(&blocks);
         Some(SubmeshDraw { tint: s.tint, state, fades: state != 0 && fades(s) })
     });
     let submeshes = draws.collect();
-    ItemDraw { item, submeshes, skins: skins.iter().map(|s| push(&[skin_block(s)])).collect() }
+    // A skin at 0 is not there (`FUN_140300fd0` leaves it out): the submesh is whole, and does not glow.
+    let block = |s: &crate::particles::SkinValue| if s.value == 0.0 { 0 } else { push(&[skin_block(s)]) };
+    ItemDraw { item, submeshes, skins: skins.iter().map(block).collect() }
 }
 
 /// A skin as the layered shader reads it from set 3 (`scene.wgsl` `skin_pass`), as the columns of one matrix: the
@@ -2710,8 +2946,12 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
+    /// The items that lie on the screen ([`EffectMeshDraw::ON_SCREEN`]), drawn last and by themselves.
+    overlay: std::ops::Range<usize>,
     /// The marked unit's items, which the outline goes around.
     marked: Vec<usize>,
+    /// The items drawn see-through, ascending: their opacity is in set 3 ([`ItemLooks::opacity`]).
+    faded: Vec<usize>,
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
     /// `None` leaves a submesh undrawn.
     submeshes: Vec<ItemDraw>,
@@ -2895,7 +3135,8 @@ impl Drop for Scene {
             }
             // Shared identity skin, legacy material and lighting buffers.
             let lighting = self.lighting.get_mut().unwrap();
-            for buf in [&mut self.identity_skin, &mut self.legacy_material, &mut lighting.buffer, &mut lighting.tables] {
+            let masks = &mut self.light_masks.buffer;
+            for buf in [&mut self.identity_skin, &mut self.legacy_material, &mut lighting.buffer, &mut lighting.tables, masks] {
                 self.device.destroy_buffer(buf.buffer, None);
                 if let Some(a) = buf.allocation.take() {
                     let _ = self.allocator.lock().unwrap().free(a);
@@ -2929,6 +3170,11 @@ impl Drop for Scene {
                 self.pipelines.sky_modulate,
                 self.pipelines.cloud,
                 self.pipelines.mask,
+                self.pipelines.faded_depth,
+                self.pipelines.faded_solid,
+                self.pipelines.faded_decal,
+                self.pipelines.faded_alpha,
+                self.pipelines.faded_additive,
             ] {
                 self.device.destroy_pipeline(p, None);
             }
@@ -3238,6 +3484,7 @@ fn build_mesh(
             let slot = material.and_then(|m| m.diffuse_texture()).and_then(|ti| model.textures.get(ti)).and_then(|t| t.slot);
             match slot {
                 Some(ARMOR_COLOUR_SLOT | ARMOR_NORMAL_SLOT) => a.armor.or(a.skin),
+                Some(BOARD_COLOUR_SLOT | BOARD_NORMAL_SLOT) => a.board,
                 _ => a.skin.or(a.armor),
             }
             .map(|a| a.set)
@@ -3573,8 +3820,9 @@ struct Animator {
     body_type: Option<(openstar_vfs::m3::Pose, f32)>,
     /// How long its shuffles last, s, left then right, if it has both.
     shuffles: Option<[f32; 2]>,
-    /// The model's events, on the sequences' timeline.
+    /// The model's events and sounds, on the sequences' timeline.
     events: Vec<openstar_vfs::m3::ModelEvent>,
+    sounds: Arc<openstar_vfs::m3::ModelSounds>,
     /// Each bone's priority by sequence class, for the classes an action has needed.
     priorities: HashMap<u32, Vec<i32>>,
     /// What spells play over the layers ([`actions`]).
@@ -3601,6 +3849,17 @@ struct Animator {
     render_states: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     /// The render state of each attachment point's bone (bone `+0x06`), by `ModelAttachment` id.
     point_states: HashMap<u16, u16>,
+}
+
+/// What a model's sequence came to ([`openstar_vfs::m3::ModelEvent`], [`openstar_vfs::m3::ModelSounds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCue {
+    /// A `ModelEvent` id.
+    Event(u32),
+    /// A `SoundEvent` id to post.
+    Sound(u32),
+    /// The `SoundEvent` ids that start and stop a sound that is to be playing now.
+    Loop { start: u32, stop: u32 },
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -3771,6 +4030,7 @@ impl Animator {
             body_type: None,
             shuffles: shuffle_seconds(anims),
             events: model.events.clone(),
+            sounds: model.sounds.clone(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,
@@ -3948,16 +4208,19 @@ impl Animator {
         }
     }
 
-    /// The model's sequence `id`, if it has one with a length.
+    /// The model's sequence `id`, one with a length before one that is a single frame, which is held: a mine that lies
+    /// still, an open barrier that shows nothing.
     fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
-        self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
+        let known = || self.sequences.iter().filter(|a| a.sequence_id == id);
+        known().find(|a| a.end_ms > a.start_ms).or_else(|| known().next())
     }
 
     /// Start sequence `id` (which the model carries) with its own loop flag,
     /// fading in over `blend_ms` or else its own blend time.
     fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
         if let Some(a) = self.sequence(id) {
-            let mut clip = Clip::new(a, now_ms, a.loops());
+            let rests = openstar_lua::openstar_rules::locomotion::is_resting_state(id);
+            let mut clip = Clip::new(a, now_ms, a.loops() || rests);
             clip.class = self.legs_class;
             let blend = blend_ms.unwrap_or(a.blend_ms as f32);
             self.push(clip, blend, now_ms);
@@ -3996,6 +4259,11 @@ impl Animator {
             left *= 1.0 - w;
         }
         shares
+    }
+
+    /// What tells whether another animator plays the same body: its bones and its sequences' ids and windows.
+    fn signature(&self) -> (usize, Vec<(u16, u32, u32)>) {
+        (self.bones.len(), self.sequences.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms)).collect())
     }
 
     /// A copy of what the animator is playing, for another figure sharing its model to start from.
@@ -4037,27 +4305,40 @@ impl Animator {
         }
     }
 
-    /// [`Animator::advance`], handing over the model events its sequences come to from scene time `from_ms` on.
+    /// [`Animator::advance`], handing over the model events and the sounds its sequences come to from scene time
+    /// `from_ms` on, and the sounds that go on now, each time.
     ///
-    /// **PROVISIONAL**: of the sequences blending on the legs and on each action channel, the newest one's are told.
-    fn advance_hearing(&mut self, from_ms: f32, now_ms: f32, mut hear: impl FnMut(u32)) {
-        if self.events.is_empty() {
+    /// **PROVISIONAL**: of the sequences blending on the legs and on each action channel, the newest one's are told. The
+    /// client goes by the sequence that the bone of the event is in.
+    fn advance_hearing(&mut self, from_ms: f32, now_ms: f32, mut hear: impl FnMut(ModelCue)) {
+        if self.events.is_empty() && self.sounds.cues.is_empty() && self.sounds.loops.is_empty() {
             return self.advance(now_ms);
         }
+        let (events, sounds) = (&self.events, Arc::clone(&self.sounds));
         let mut tell = |events: &[openstar_vfs::m3::ModelEvent], plays: &[(Clip, f32, f32)]| {
             for (clip, since, until) in plays {
-                for e in events.iter().filter(|e| clip.comes_to(e.time_ms as f32, since.max(from_ms), until.min(now_ms))) {
-                    hear(e.event);
-                }
+                let comes = |e: &&openstar_vfs::m3::ModelEvent| {
+                    clip.comes_to(e.time_ms as f32, since.max(from_ms), until.min(now_ms))
+                };
+                events.iter().filter(comes).for_each(|e| hear(ModelCue::Event(e.event)));
+                sounds.cues.iter().filter(comes).for_each(|e| hear(ModelCue::Sound(e.event)));
             }
         };
         let before = self.plays();
-        tell(&self.events, &before);
+        tell(events, &before);
         self.advance(now_ms);
         // A sequence that followed on another began before now.
         let mut followed = self.plays();
         followed.retain(|(clip, ..)| clip.offset_ms < now_ms && !before.iter().any(|(old, ..)| old == clip));
         tell(&self.events, &followed);
+        if !sounds.loops.is_empty() {
+            let playing = self.plays();
+            let newest = playing.iter().filter(|(_, since, until)| (*since..*until).contains(&now_ms));
+            let times: Vec<f32> = newest.map(|(clip, ..)| clip.track_time(now_ms)).collect();
+            for l in sounds.loops.iter().filter(|l| times.iter().any(|t| l.is_on(*t))) {
+                hear(ModelCue::Loop { start: l.start, stop: l.stop });
+            }
+        }
     }
 
     /// Each sequence playing, with the scene time from and up to which it is the newest of its channel.
@@ -5059,7 +5340,7 @@ fn create_descriptor_pool(device: &ash::Device, count: u32) -> Result<vk::Descri
             .descriptor_count(count * (2 + TEXTURE_SAMPLERS as u32)),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER)
-            .descriptor_count(count),
+            .descriptor_count(count + 1),
         vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::STORAGE_BUFFER_DYNAMIC)
             .descriptor_count(count),
@@ -5662,6 +5943,7 @@ mod tests {
     #[test]
     fn a_submesh_fades_below_full_opacity() {
         let at = |opacity| crate::particles::EffectSubmesh {
+            glow: None,
             tint: [1.0, 1.0, 1.0, opacity], add: [0.0; 3], rim: [0.0; 4], rim_power: 2.0, uv: None,
         };
         assert!(!fades(&at(1.0)) && !fades(&at(254.0 / 255.0)));
@@ -5673,6 +5955,10 @@ mod tests {
         let rows: [[f32; 4]; 8] = std::array::from_fn(|i| [i as f32; 4]);
         let moving = crate::particles::EffectSubmesh { uv: Some(rows), ..at(1.0) };
         assert_eq!(effect_state_block(&moving).z_axis, Vec4::new(2.0, 0.0, 1.0, 0.0));
+        // Its glow colours come after those.
+        let glowing = crate::particles::EffectSubmesh { glow: Some([[1.0; 4]; 4]), ..moving };
+        assert_eq!(effect_state_block(&glowing).z_axis.w, 3.0);
+        assert_eq!(effect_state_block(&crate::particles::EffectSubmesh { uv: None, ..glowing }).z_axis.w, 1.0);
         let blocks = uv_blocks(&rows);
         assert!((0..8).all(|row| blocks[row / 4].col(row % 4) == Vec4::splat(row as f32)));
     }
@@ -5727,6 +6013,7 @@ mod tests {
         assert_eq!(size("Fog"), std::mem::size_of::<fog::FogBlock>());
         assert_eq!(size("Clouds"), skies::CLOUD_VEC4 * 16);
         assert_eq!(size("ModelLight"), std::mem::size_of::<LightBlock>());
+        assert_eq!(size("RoomSky"), ROOM_SKY_VEC4 * 16);
         assert_eq!(size("Item"), ITEM_FLOATS * 4);
         assert_eq!(size("Lighting"), LIGHTING_HEADER_VEC4 * 16 + size("Item"));
     }
@@ -5785,6 +6072,7 @@ mod tests {
             pose_layers: Default::default(),
             shuffles: None,
             events: Vec::new(),
+            sounds: Arc::default(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,

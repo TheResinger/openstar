@@ -234,9 +234,17 @@ impl Actions {
         }
     }
 
-    /// For the unit in another figure: its weapon's state alone. What it was playing ends, and with it the hold.
-    pub(super) fn refigured(&self, now_ms: f32) -> Actions {
+    /// For the unit in another figure: its weapon's state, and what it is playing when that is the `same_body` in
+    /// other gear, which the client changes on the model as it plays. On another body what it was playing ends, and with
+    /// it the hold.
+    pub(super) fn refigured(&self, same_body: bool, now_ms: f32) -> Actions {
         let mut weapon = self.weapon.refit();
+        if same_body {
+            let mut channels = self.channels.clone();
+            // The weapon's are shown again once it is fitted.
+            HAND_CHANNELS.into_iter().chain([SHEATH_CHANNEL]).for_each(|c| channels[c] = Channel::default());
+            return Actions { weapon, channels, list: self.list.clone(), ..*self };
+        }
         for (i, channel) in self.channels.iter().enumerate().take(sheath::CHANNELS.len()) {
             if channel.owner.is_some() {
                 weapon.empty(i, now_ms);
@@ -702,6 +710,7 @@ mod tests {
             pose_layers: Default::default(),
             shuffles: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],
+            sounds: Default::default(),
             priorities: HashMap::new(),
             actions: Actions::default(),
             full_matrices: false,
@@ -951,7 +960,10 @@ mod tests {
         a.events = [(400, 29), (1001, 30), (3301, 2)].map(|(time_ms, event)| ModelEvent { time_ms, event }).to_vec();
         let hear = |a: &mut Animator, from, to| {
             let mut heard = Vec::new();
-            a.advance_hearing(from, to, |e| heard.push(e));
+            a.advance_hearing(from, to, |e| match e {
+                ModelCue::Event(e) => heard.push(e),
+                other => panic!("{other:?}"),
+            });
             heard
         };
         assert_eq!(hear(&mut a, 0.0, 400.0), [0u32; 0]);

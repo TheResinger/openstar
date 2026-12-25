@@ -75,6 +75,19 @@ fn the_mouse_over_unit_and_the_context() {
 }
 
 #[test]
+fn a_unit_under_the_mouse_that_goes_with_its_world_is_told_off() {
+    let u = units();
+    u.set_mouse_over(MOB);
+    u.clear();
+    assert_eq!(u.mouse_over(), 0);
+    names(&u);
+    // The next frame finds nothing under the mouse, once.
+    u.set_mouse_over(0);
+    u.set_mouse_over(0);
+    assert_eq!(names(&u), ["MouseOverUnitChanged"]);
+}
+
+#[test]
 fn clicks_target_what_is_under_the_mouse() {
     let u = units();
     u.set_mouse_over(MOB);

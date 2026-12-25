@@ -51,7 +51,7 @@ pub const UNLOAD_MARGIN: f32 = 256.0;
 
 /// Background threads reading tiles and models: half the machine's threads, at least 3 and at most 8. Decoding the
 /// props' textures is most of a world's load, and spreads across them.
-fn workers() -> usize {
+pub fn workers() -> usize {
     thread::available_parallelism().map_or(3, |n| n.get() / 2).clamp(3, 8)
 }
 
@@ -442,6 +442,10 @@ pub struct GroundLayer {
     pub id: u32,
     /// World units one repeat of the texture covers (`MetersPerTextureTile`).
     pub meters_per_tile: f32,
+    /// How much of the second of the land's two lighting materials it takes, 0 to 1: the blue of its normal map, which
+    /// `LandPS` adds up by the layers' weights into the G-buffer's mix of the two (o1.z). **PROVISIONAL**: its mean; it is
+    /// the same all over in the maps looked at.
+    pub second_material: f32,
     /// `(width, height, mips)`, mip 0 first; `None` when the texture is
     /// missing (the layer draws white).
     pub colour: Option<(u32, u32, Vec<Vec<u8>>)>,
@@ -451,6 +455,7 @@ pub struct GroundLayer {
 struct LayerRow {
     meters_per_tile: f32,
     colour_map: String,
+    normal_map: String,
 }
 
 fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
@@ -458,17 +463,22 @@ fn load_layer_rows(fs: &FileSystem) -> HashMap<u32, LayerRow> {
         log::warn!("world: WorldLayer.tbl unavailable; the ground draws untextured");
         return HashMap::new();
     };
-    let (Some(id), Some(meters), Some(colour)) = (
+    let (Some(id), Some(meters), Some(colour), Some(normal)) = (
         tbl.field_index("ID"),
         tbl.field_index("MetersPerTextureTile"),
         tbl.field_index("ColorMapPath"),
+        tbl.field_index("NormalMapPath"),
     ) else {
         log::warn!("world: WorldLayer.tbl lacks its expected fields");
         return HashMap::new();
     };
     (0..tbl.record_count())
         .map(|r| {
-            let row = LayerRow { meters_per_tile: tbl.get_single(r, meters), colour_map: tbl.get_string(r, colour) };
+            let row = LayerRow {
+                meters_per_tile: tbl.get_single(r, meters),
+                colour_map: tbl.get_string(r, colour),
+                normal_map: tbl.get_string(r, normal),
+            };
             (tbl.get_uint(r, id), row)
         })
         .collect()
@@ -504,7 +514,15 @@ fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer
     let colour = row
         .filter(|r| !r.colour_map.is_empty())
         .and_then(|r| decode_mips(fs, &r.colour_map, &format!("ground layer {id}")));
-    GroundLayer { id, meters_per_tile, colour }
+    let normal = row.filter(|r| !r.normal_map.is_empty()).and_then(|r| {
+        let bytes = fs.read(&backdrop::qualify(&r.normal_map)).ok()?;
+        openstar_vfs::tex::decode(&bytes).map_err(|e| log::warn!("world: ground normal map {}: {e}", r.normal_map)).ok()
+    });
+    let blue = |t: Texture| {
+        let sum: u64 = t.rgba.iter().skip(2).step_by(4).map(|&b| u64::from(b)).sum();
+        sum as f32 / (255.0 * (t.rgba.len() / 4).max(1) as f32)
+    };
+    GroundLayer { id, meters_per_tile, colour, second_material: normal.map_or(1.0, blue) }
 }
 
 /// The texture at `path` as the data names it, for `what`: its width, height and mips. `None` when it is missing or
@@ -556,7 +574,13 @@ pub struct LoadedModel {
     pub model: Option<Model>,
     /// What of a sector is solid.
     pub solid: Option<Arc<structure::Solid>>,
+    /// The sky a sector's own file names, 0 for none.
+    pub sky: u32,
+    /// The zone, likewise.
+    pub zone: u32,
     pub textures: DecodedTextures,
+    /// The masks of its lights.
+    pub masks: Vec<(String, crate::lights::Mask)>,
 }
 
 /// A building read by the [`Streamer`]: what its placements are made of. The models it names follow.
@@ -750,6 +774,9 @@ enum ModelSource {
     /// A creature display's model (keyed by [`crate::entities::model_key`]): its path, and the display's mesh keys,
     /// which gate its submeshes, and the textures put in its substitution slots.
     Display(String, Vec<u16>, Vec<(u16, String)>),
+    /// A map prop's model for the units that stand for one (keyed by [`crate::entities::prop_model_key`]): its path, and
+    /// the flag as for [`ModelSource::Prop`]. It keeps all its sequences.
+    Bound(String, bool),
     /// A sector of a structure.
     Sector(SectorRef),
 }
@@ -904,6 +931,17 @@ impl Streamer {
         self.shared.wake.notify_all();
     }
 
+    /// Read the model of a map's prop under `key` (once per world) for the units that stand for one. `path` is as the
+    /// map's own copy is kept under ([`prop_key`]), `flags` the placement's.
+    pub fn request_bound_model(&mut self, key: &str, path: &str, flags: u32) {
+        if self.shared.seen_models.lock().unwrap().contains(key) {
+            return;
+        }
+        let path = path.split_once('|').map_or(path, |(path, _)| path);
+        let source = ModelSource::Bound(path.to_string(), flags & ALL_DEFAULT_PARTS != 0);
+        self.shared.queue_models(std::iter::once(ModelJob { key: key.to_string(), source }));
+    }
+
     /// Note texture keys ([`texture_key`]) the scene now holds uploaded, which no model will need decoded again in
     /// this world. Call before the model that carried them is dropped.
     pub fn mark_uploaded(&self, keys: impl IntoIterator<Item = String>) {
@@ -1018,9 +1056,13 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
-                let mut solid = None;
+                let (mut solid, mut sky, mut zone) = (None, 0, 0);
                 let model = match &source {
                     ModelSource::Prop(all) => read_model(&fs, &key).map(|mut m| {
+                        show_prop_parts(&mut m, *all);
+                        m
+                    }),
+                    ModelSource::Bound(path, all) => read_model(&fs, path).map(|mut m| {
                         show_prop_parts(&mut m, *all);
                         m
                     }),
@@ -1032,8 +1074,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         m
                     }),
                     ModelSource::Sector(sector) => {
-                        let (model, walls) = structure::read_sector(&fs, sector);
-                        solid = walls.map(Arc::new);
+                        let (model, walls, own) = structure::read_sector(&fs, sector);
+                        (solid, [sky, zone]) = (walls.map(Arc::new), own);
                         model
                     }
                 };
@@ -1048,7 +1090,8 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                     start.elapsed() - read
                 );
                 let sector = matches!(source, ModelSource::Sector(_));
-                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, textures }))
+                let masks = model.as_ref().map_or_else(Vec::new, |m| crate::lights::read_masks(&fs, m));
+                Loaded::Model(Box::new(LoadedModel { path: key, sector, model, solid, sky, zone, textures, masks }))
             }
         };
         if tx.send(loaded).is_err() {
@@ -1151,18 +1194,55 @@ fn load_water(fs: &FileSystem, shared: &Shared, area: &Area) -> TileWater {
 
 /// A model with something to draw.
 fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
-    parse_model(fs, path).filter(|m| !m.indices.is_empty())
+    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.lights.is_empty())
 }
 
 /// A creature's, which can be a camera alone: a cinematic's actors are such.
 fn read_creature(fs: &FileSystem, path: &str) -> Option<Model> {
-    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.cameras.is_empty())
+    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.lights.is_empty() || !m.cameras.is_empty())
 }
 
-fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {
+/// `AP_State0_Idle`, the sequence a placed prop plays when its placement names none (`FUN_1403773f0`).
+const PLACED_SEQUENCE: u32 = 1118;
+
+/// The key the model at `path` is read and kept under for a placement that has it play `sequence`: the path, and the
+/// sequence behind it when it is not the usual one. [`parse_model`] takes it.
+pub fn prop_key(path: &str, sequence: Option<u32>) -> String {
+    match sequence.filter(|s| *s != PLACED_SEQUENCE) {
+        Some(s) if !path.is_empty() => format!("{path}|{s}"),
+        _ => path.to_string(),
+    }
+}
+
+/// Have a prop's model stand in `sequence`, where it has it: that is the one it plays, and what collides is the mesh
+/// that goes with it. **PROVISIONAL**: the client goes on to another sequence where the model has not this one.
+fn stand_in(model: &mut Model, sequence: u16) {
+    if !model.animations.iter().any(|a| a.sequence_id == sequence && a.end_ms > a.start_ms) {
+        return;
+    }
+    model.animations.retain(|a| a.sequence_id == sequence);
+    // What a prop plays is its stand (`PropAnimator`).
+    model.animations.iter_mut().for_each(|a| a.sequence_id = 150);
+    let record = model.collision_sequences.iter().find(|(s, _)| *s == sequence).map_or(0, |(_, r)| *r as usize);
+    if record < model.collision.len() {
+        model.collision.swap(0, record);
+    }
+}
+
+/// Read a model by its path, or by a [`prop_key`].
+pub fn parse_model(fs: &FileSystem, key: &str) -> Option<Model> {
+    let (path, sequence) = match key.rsplit_once('|') {
+        Some((path, s)) => (path, s.parse().ok()),
+        None => (key, None),
+    };
     let qualified = backdrop::qualify(path);
     match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| Model::parse(&b).map_err(anyhow::Error::from)) {
-        Ok(m) => Some(m),
+        Ok(mut m) => {
+            if let Some(s) = sequence {
+                stand_in(&mut m, s);
+            }
+            Some(m)
+        }
         Err(e) => {
             log::warn!("world: prop model {qualified}: {e}");
             None
@@ -1180,6 +1260,30 @@ mod tests {
         let parts = [Some(0x1_004b), Some(0x1_003d), Some(0x3e), Some(0x1_00a6), None];
         assert_eq!(parts.map(|e| prop_part_shown(e, false)), [false, true, false, false, true]);
         assert_eq!(parts.map(|e| prop_part_shown(e, true)), [true, true, false, true, true]);
+    }
+
+    #[test]
+    fn a_prop_stands_in_the_sequence_its_placement_names() {
+        assert_eq!(prop_key("a.m3", None), "a.m3");
+        assert_eq!(prop_key("a.m3", Some(1118)), "a.m3");
+        assert_eq!(prop_key("a.m3", Some(1120)), "a.m3|1120");
+        // A gate: shut in 150 and 1118, open in 1120 with a collision mesh of its own.
+        let animation = |sequence_id, start_ms, end_ms| openstar_vfs::m3::Animation { sequence_id, start_ms, end_ms, ..Default::default() };
+        let mesh = |x: f32| openstar_vfs::m3::CollisionMesh { vertices: vec![[x, 0.0, 0.0]], ..Default::default() };
+        let gate = || Model {
+            animations: vec![animation(150, 0, 33), animation(1118, 33, 67), animation(1120, 1667, 1700)],
+            collision: vec![mesh(0.0), mesh(1.0)],
+            collision_sequences: vec![(1109, 1), (1120, 1)],
+            ..Default::default()
+        };
+        let mut open = gate();
+        stand_in(&mut open, 1120);
+        assert_eq!(open.animations.iter().map(|a| (a.sequence_id, a.start_ms)).collect::<Vec<_>>(), [(150, 1667)]);
+        assert_eq!(open.collision[0].vertices[0][0], 1.0);
+        // One it has not leaves it as it is.
+        let mut other = gate();
+        stand_in(&mut other, 210);
+        assert_eq!((other.animations.len(), other.collision[0].vertices[0][0]), (3, 0.0));
     }
 
     #[test]

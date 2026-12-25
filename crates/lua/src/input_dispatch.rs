@@ -55,6 +55,13 @@ pub struct ActionEvent {
 }
 
 impl ActionEvent {
+    /// The state a built-in shortcut is activated with (`FUN_1404d7a10`, cases 0x25 and 0xc5): 1 as its key goes down, 0 as
+    /// it comes up, and 0 at once for a binding that has no release (a click), which the default Mount key has.
+    /// **PROVISIONAL**: the flag at `param_3 + 0x18` the listener tests is taken to be that.
+    pub fn held_down(&self) -> bool {
+        self.down && !matches!(self.event, EventType::Click | EventType::DoubleClick)
+    }
+
     /// Whether the listeners are told of a double press held (type 4 at `info + 0xc`). A `Raw` binding, as the move
     /// keys have, is not told as one: its press is reported as 4 within `input.doubleClickTime` of the last and as 2
     /// otherwise (`FUN_1407ab780`, `FUN_1407ab070`).

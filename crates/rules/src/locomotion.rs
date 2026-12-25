@@ -491,9 +491,79 @@ pub fn one_shot(from: Motion, to: Motion, pitch_3d: bool) -> Option<(u16, bool)>
     }
 }
 
+/// The postures of 0x093C and the spawn's stat 12 (unit `+0x1b8`) a prop's model has states for: `AP_State0` to
+/// `AP_State3`. A door is closed in the first and open in the second.
+pub const POSTURE_STATE0: u32 = 3;
+pub const POSTURE_STATE1: u32 = 4;
+
+/// What a unit that stands plays in `posture` (`FUN_14046e720`), `None` for its plain stand: the postures with none of
+/// their own (0, 12), an emote's (7), which goes by the emote, and a taxi's flight (13).
+pub fn posture_idle(posture: u32) -> Option<u16> {
+    Some(match posture {
+        1 => 0x5bb,
+        2 => 0x271,
+        3 => 0x45e,
+        4 => 0x460,
+        5 => 0x462,
+        6 => 0x1d8,
+        8 => 0x680,
+        9 => 0x4bd,
+        10 => 0x336,
+        11 => 0x1a0e,
+        _ => return None,
+    })
+}
+
+/// Whether `sequence` is one of the four states a prop rests in (`AP_State0_Idle` to `AP_State3_Idle`), which go round for
+/// as long as they last whatever the model says: the only ones with bit 0x4 of `ModelSequence.flag`.
+/// **PROVISIONAL**: what reads the bit was not found. The docking bay's screens say so: their pictures come and go within
+/// a sequence the model does not loop, and the real client shows them for as long as one looks.
+pub fn is_resting_state(sequence: u16) -> bool {
+    matches!(sequence, 0x45e | 0x460 | 0x462 | 0x1a0e)
+}
+
+/// What it plays first as its posture goes from `from` to `to` while it stands, `None` where it goes over at once.
+pub fn posture_change(from: u32, to: u32) -> Option<u16> {
+    Some(match (from, to) {
+        (1, 0) => 0x5bc,
+        (2, 0) => 0x273,
+        (6, 0) => 0x1d9,
+        (10, 0) => 0x335,
+        (0, 1) => 0x5bd,
+        (2, 1) => 0x5bf,
+        (0, 2) => 0x272,
+        (1, 2) => 0x5be,
+        (4, 3) => 0x458,
+        (5, 3) => 0x45b,
+        (11, 3) => 0x1a10,
+        (3, 4) => 0x455,
+        (5, 4) => 0x45c,
+        (11, 4) => 0x1a11,
+        (3, 5) => 0x456,
+        (4, 5) => 0x459,
+        (11, 5) => 0x1a12,
+        (0, 6) => 0x1d7,
+        (0 | 7, 10) => 0x333,
+        (3, 11) => 0x1a0b,
+        (4, 11) => 0x1a0c,
+        (5, 11) => 0x1a0d,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_door_dissolves_and_stays_open() {
+        assert_eq!(posture_idle(POSTURE_STATE0), Some(1118));
+        assert_eq!(posture_change(POSTURE_STATE0, POSTURE_STATE1), Some(1109));
+        assert_eq!(posture_idle(POSTURE_STATE1), Some(1120));
+        assert_eq!(posture_change(POSTURE_STATE1, POSTURE_STATE0), Some(1112));
+        assert_eq!((posture_idle(0), posture_change(3, 3)), (None, None));
+        assert_eq!(posture_change(0, 3), None, "a unit with no state before takes the new one at once");
+    }
 
     #[test]
     fn player_cut_offs_match_the_spec_table() {

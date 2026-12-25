@@ -266,7 +266,7 @@ fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     // The deferred light over what the client leaves in its G-buffer.
     let albedo = clamp(colour.rgb * in.colour.rgb * colour.a * (1.0 - edge), vec3<f32>(0.0), vec3<f32>(1.0));
     let gloss = clamp(mirror * bend.z * (1.0 - edge) * select(clear, 1.0, wp.kind.z != 0u), 0.0, 1.0);
-    c += deferred_light(n, view, albedo, vec3<f32>(0.0), gloss, clamp(second, 0.0, 1.0), WATER_LIGHT, sun_shadow(in.world, 1.0));
+    c += deferred_light(n, view, albedo, vec3<f32>(0.0), gloss, clamp(second, 0.0, 1.0), WATER_LIGHT, sun_shadow(in.world, 1.0), 0u);
 
     // In the water's light pass (state 17) what is mirrored comes from the scene on screen, where the mirrored ray leaves
     // the camera, giving way to the sky's cube toward the top and the bottom. Both materials take the cube as it is (their

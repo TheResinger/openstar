@@ -17,6 +17,9 @@ use openstar_vfs::sky::blend::blend;
 use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
+use crate::lights::{ModelLights, PosedLights};
+use crate::rooms::{Numbers, Rooms, SectorFile};
+use openstar_lua::openstar_rules::cinematic::pass;
 use crate::shadow::{ShadowFit, ShadowSettings};
 use super::skies::{CloudBlock, Skies};
 use crate::structure::{self, Building, BuildingRef};
@@ -108,9 +111,18 @@ pub(super) struct WorldView {
     /// The placement each skinned mesh's billboard bones face from (see
     /// [`WorldView::update`]); `None` after props or models change.
     placements: Option<HashMap<usize, Mat4>>,
-    /// Every prop whose model is loaded, the buildings' parts among them, as its model's index and its transform: made
-    /// with `placements`, so that a frame does not look each prop's model up by its path.
-    prop_list: Vec<ListedProp>,
+    /// What is placed: made with `placements`, so that a frame does not look each prop's model up by its path.
+    places: Places,
+    /// The models that carry lights, and each one's place there by its key in `models`. A model that is nothing but
+    /// lights has no mesh.
+    lamps: Vec<Lamp>,
+    lamp_of: HashMap<Arc<str>, usize>,
+    /// The sectors read, by the key of their models.
+    sectors: HashMap<String, SectorFile>,
+    /// The light of the rooms' skies at a time of day, by sky ([`WorldView::room_light`]).
+    room_lights: RefCell<HashMap<u32, (u32, ModelLighting)>>,
+    /// The lights of the spell effects playing.
+    effect_lights: Vec<LightBlock>,
     pub(super) skies: Skies,
     /// The time of day the skies were last sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
     pub(super) sky_time: u32,
@@ -123,15 +135,29 @@ pub(super) struct WorldView {
     player: Option<Mat4>,
     /// Left out of the picture: the camera is at its eyes.
     player_hidden: bool,
+    /// The passes a cinematic has turned off ([`pass`]).
+    pub(super) passes_off: u32,
+    /// The unit it hangs from and the `ModelAttachment` it hangs at ([`Scene::hang_world_player`]).
+    player_hangs: Option<(u32, u16)>,
     /// The colour added to the player's figure ([`crate::highlight`]).
     player_added: Vec3,
+    /// How see-through it is, 1 for not ([`crate::stealth`]).
+    player_opacity: f32,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
+    /// The guids of the map's props that units stand for and are drawn as, which the map itself then does not draw.
+    bound: HashSet<u64>,
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
     characters: HashMap<Arc<str>, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
+    /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
+    /// time of its own sequences.
+    creature_states: HashMap<Arc<str>, crate::particles::MeshStates>,
+    /// The props' models' render states, by their index in `meshes`, with the start and the length of the sequence they
+    /// play, ms, and what the states make of the submeshes this frame, nothing where that is what the materials say.
+    prop_states: HashMap<usize, PropStates>,
     /// The cameras inside the creature models that have any, by the same key.
     cameras: HashMap<Arc<str>, Vec<openstar_vfs::m3::Camera>>,
     /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
@@ -147,7 +173,7 @@ pub(super) struct WorldView {
     /// [`FIRST_POSES`]: a model no frame draws is not animated.
     model_seen: std::cell::RefCell<Vec<bool>>,
     model_posed: Vec<u8>,
-    events: Vec<(u32, u32)>,
+    events: Vec<(u32, ModelCue)>,
     /// Poses of units gone, freed once no frame in flight can still read them: frames left, pose.
     retired: Vec<(usize, UnitPose)>,
     /// The spell effect models' own meshes, by model path: their index in `meshes` (`None`: failed).
@@ -262,6 +288,8 @@ pub struct UnitDraw {
     pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
+    /// The opacity its model and what it holds are drawn with ([`crate::stealth`]).
+    pub opacity: f32,
     /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
     /// culled; `None` for any other.
     pub outline: Option<[f32; 3]>,
@@ -271,11 +299,13 @@ pub struct UnitDraw {
     pub acts: bool,
     /// The unit it hangs on and the attachment point it hangs from, which places it instead of `world`.
     pub attached: Option<(u32, u16)>,
+    /// The guid of the map's prop it stands for ([`crate::entities::Entities::bind_props`]).
+    pub prop: Option<u64>,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
 pub struct EffectMeshDraw {
-    /// Which play it is, the same each frame it lasts.
+    /// Which play it is, the same each frame it lasts; with [`EffectMeshDraw::ON_SCREEN`] it is drawn over the world.
     pub id: u64,
     /// The model's path, the key its mesh is uploaded under once.
     pub path: Arc<str>,
@@ -289,6 +319,15 @@ pub struct EffectMeshDraw {
     pub states: Vec<Option<crate::particles::EffectSubmesh>>,
     /// Its model's skins ([`crate::particles::FxModel::skin_values`]).
     pub skins: Vec<crate::particles::SkinValue>,
+    /// Its lights, in the world ([`crate::particles::FxModel::lights`]).
+    pub lights: Vec<LightBlock>,
+    /// The colour of the outline its model carries, as [`UnitDraw::outline`].
+    pub outline: Option<[f32; 3]>,
+}
+
+impl EffectMeshDraw {
+    /// The bit of the `id` of a model that lies on the screen, before everything in the world.
+    pub const ON_SCREEN: u64 = 1 << 60;
 }
 
 /// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
@@ -301,6 +340,7 @@ struct EffectPose {
     matrices: Vec<Mat4>,
     states: Vec<Option<crate::particles::EffectSubmesh>>,
     skins: Vec<crate::particles::SkinValue>,
+    outline: Option<[f32; 3]>,
 }
 
 impl EffectPose {
@@ -460,26 +500,36 @@ fn destroy_pose(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, mut pos
 struct GroundTexture {
     image: Option<GpuImage>,
     meters_per_tile: f32,
+    /// [`world::GroundLayer::second_material`].
+    second_material: f32,
 }
 
 /// A prop placed by one or more loaded tiles (a prop spanning tiles is
 /// listed in each, under the same unique id).
 struct WorldProp {
+    /// [`openstar_vfs::area::Prop::guid`].
+    guid: u32,
     path: String,
     world: Mat4,
     /// How much of the sun the map's baked shadows leave it, and whether it casts a shadow of its own.
     sunlight: f32,
     casts: bool,
+    /// [`openstar_vfs::area::Prop::colour`].
+    colour: Vec4,
     tiles: Vec<TileId>,
 }
 
 /// A building placed by one or more loaded tiles ([`crate::structure`]), with a [`WorldProp`]'s fields.
 struct WorldBuilding {
+    /// [`openstar_vfs::area::Prop::guid`].
+    guid: u32,
     /// [`BuildingRef::key`].
     key: String,
     world: Mat4,
     sunlight: f32,
     casts: bool,
+    /// [`openstar_vfs::area::Prop::colour`].
+    colour: Vec4,
     tiles: Vec<TileId>,
 }
 
@@ -498,36 +548,123 @@ struct ListedProp {
     /// `m3::Material::is_two_sided`). The city's large models are open shells with a smaller hull inside for the
     /// camera (`spec/rules/camera.md` §7), so the camera gets behind their walls, and must see through them from there.
     cull: vk::CullModeFlags,
+    /// The room it is in ([`Places::rooms`]).
+    room: Option<usize>,
+    /// It is a structure's sector, not a prop.
+    sector: bool,
+}
+
+/// A model that carries lights.
+struct Lamp {
+    lights: ModelLights,
+    player: PropAnimator,
+    /// Its lights as they shine now on its placements, and how far from the model's origin they reach.
+    posed: PosedLights,
+    reach: f32,
+}
+
+impl Lamp {
+    fn of(model: &Model, mask: impl Fn(&str) -> Option<MaskPlace>) -> Option<Lamp> {
+        let lights = ModelLights::of(model, mask)?;
+        let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
+        let mut lamp = Lamp { lights, player: PropAnimator::playing(model, sequence), posed: Default::default(), reach: 0.0 };
+        lamp.play(0.0);
+        Some(lamp)
+    }
+
+    fn play(&mut self, elapsed_ms: f32) {
+        self.posed = self.lights.pose(self.player.track_time(elapsed_ms), &self.player.pose(elapsed_ms));
+        let spheres = self.posed.at(Mat4::IDENTITY, Vec4::ONE).filter_map(|l| l.bounds());
+        self.reach = spheres.map(|(centre, radius)| centre.length() + radius).fold(0.0, f32::max);
+    }
+}
+
+type PropStates = (crate::particles::MeshStates, (f32, f32), Vec<Option<crate::particles::EffectSubmesh>>);
+
+/// What the loaded tiles place, by what of it is loaded.
+#[derive(Default)]
+struct Places {
+    /// Every prop whose model is, the buildings' parts among them.
+    props: Vec<ListedProp>,
+    /// Those that carry lights: the model ([`WorldView::lamps`]), its transform, its colour and opacity, and the room it is
+    /// in.
+    lamps: Vec<(usize, Mat4, Vec4, Option<usize>)>,
+    /// The props left to the units that stand for them ([`WorldView::bound`]), by guid: how they are lit, as a
+    /// [`ListedProp`]'s `light`, and whether they cast a shadow.
+    bound: HashMap<u64, (Vec4, bool)>,
+    rooms: Rooms,
 }
 
 impl ListedProp {
     fn new(mesh: usize, of: &PropMesh, world: Mat4, light: Vec4, casts: bool, cull: vk::CullModeFlags) -> ListedProp {
         // The largest of its scales: a structure's own props have one for each axis.
         let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
-        ListedProp { mesh, world, light, casts, cull, centre: world.transform_point3(of.center), radius: of.radius * scale }
+        let centre = world.transform_point3(of.center);
+        ListedProp { mesh, world, light, casts, cull, centre, radius: of.radius * scale, room: None, sector: false }
+    }
+
+    /// The [`pass`] that draws it.
+    fn pass(&self) -> u32 {
+        if self.sector { pass::STRUCTURES } else { pass::PROPS }
     }
 }
 
-/// Every placed prop and part of a building whose model is loaded.
-fn list_props(w: &WorldView) -> Vec<ListedProp> {
+/// Every placed prop and part of a building whose model is loaded, every light among them, and every room.
+fn list_places(w: &WorldView) -> Places {
+    let mut places = Places::default();
+    // Each building's rooms first, so that a map's own prop standing in one is found there.
+    let rooms: HashMap<u32, Vec<Option<usize>>> = w
+        .placed_buildings
+        .iter()
+        .filter_map(|(&id, b)| Some((id, places.rooms.add(w.buildings.get(&b.key)?, b.world, b.colour, &w.sectors))))
+        .collect();
     let mesh = |path: &str| w.models.get(path).copied().flatten();
-    let props = w.props.values().filter_map(|p| {
-        let i = mesh(&p.path)?;
-        let light = Vec3::ONE.extend(p.sunlight).wxyz();
-        Some(ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK))
-    });
-    let parts = w.placed_buildings.values().flat_map(|b| {
-        let building = w.buildings.get(&b.key);
-        building.into_iter().flat_map(|building| &building.parts).filter_map(move |part| {
-            let i = mesh(&part.model)?;
-            let light = part.tint.extend(b.sunlight).wxyz();
+    let up = |at: Mat4| at.w_axis.truncate();
+    for p in w.props.values() {
+        if p.guid != 0 && w.bound.contains(&u64::from(p.guid)) {
+            places.bound.insert(p.guid.into(), (p.colour.truncate().extend(p.sunlight).wxyz(), p.casts));
+            continue;
+        }
+        let mut room = None;
+        if let Some(i) = mesh(&p.path) {
+            let light = p.colour.truncate().extend(p.sunlight).wxyz();
+            let mut listed = ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK);
+            room = places.rooms.at(listed.centre);
+            listed.room = room;
+            places.props.push(listed);
+        }
+        if let Some(&lamp) = w.lamp_of.get(p.path.as_str()) {
+            places.lamps.push((lamp, p.world, p.colour, room.or_else(|| places.rooms.at(up(p.world)))));
+        }
+    }
+    for (id, b) in &w.placed_buildings {
+        let Some(building) = w.buildings.get(&b.key) else { continue };
+        for part in &building.parts {
+            // The building's colour is its parts' as well (`FUN_140378cc0`).
+            let (world, tint) = (b.world * part.place, part.tint.extend(1.0) * b.colour);
             // A prop goes by its own flags, not the building's, and by how much sun reaches the building
             // (`FUN_140376790`).
             let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
-            Some(ListedProp::new(i, &w.meshes[i], b.world * part.place, light, casts, vk::CullModeFlags::BACK))
-        })
-    });
-    props.chain(parts).collect()
+            let light = tint.truncate().extend(b.sunlight).wxyz();
+            let guid = u64::from(part.id) << 32 | u64::from(b.guid);
+            if part.id != 0 && b.guid != 0 && w.bound.contains(&guid) {
+                places.bound.insert(guid, (light, casts));
+                continue;
+            }
+            let room = match part.room {
+                Some(sector) => rooms.get(id).and_then(|r| r.get(sector).copied().flatten()),
+                None => places.rooms.at(up(world)),
+            };
+            if let Some(i) = mesh(&part.model) {
+                let listed = ListedProp::new(i, &w.meshes[i], world, light, casts, vk::CullModeFlags::BACK);
+                places.props.push(ListedProp { room, sector: part.sector, ..listed });
+            }
+            if let Some(&lamp) = w.lamp_of.get(&part.model) {
+                places.lamps.push((lamp, world, tint, room));
+            }
+        }
+    }
+    places
 }
 
 /// What the world holds, for the log and the loading screen.
@@ -552,7 +689,8 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map, &self.shadow_pass, self.texture_samplers,
+            tables.as_ref(), &self.env_map, &self.shadow_pass, &self.light_masks,
+            self.texture_samplers,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -586,7 +724,12 @@ impl Scene {
             placed_buildings: HashMap::new(),
             buildings: HashMap::new(),
             placements: None,
-            prop_list: Vec::new(),
+            places: Places::default(),
+            lamps: Vec::new(),
+            lamp_of: HashMap::new(),
+            sectors: HashMap::new(),
+            room_lights: RefCell::new(HashMap::new()),
+            effect_lights: Vec::new(),
             color_lut: None,
             lut_parts: Vec::new(),
             skies: Skies::default(),
@@ -604,10 +747,16 @@ impl Scene {
             camera,
             player: None,
             player_hidden: false,
+            passes_off: 0,
+            player_hangs: None,
             player_added: Vec3::ZERO,
+            player_opacity: 1.0,
             units: Vec::new(),
+            bound: HashSet::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
+            creature_states: HashMap::new(),
+            prop_states: HashMap::new(),
             cameras: HashMap::new(),
             held: HashMap::new(),
             poses: HashMap::new(),
@@ -718,6 +867,27 @@ impl Scene {
         }
     }
 
+    /// Hang the shown character from an attachment point (`ModelAttachment`) of a unit, or from nothing. Where that unit is
+    /// not drawn or lacks the point, it stands as [`Scene::set_world_player`] says.
+    pub fn hang_world_player(&mut self, from: Option<(u32, u16)>) {
+        if let Some(w) = &mut self.world {
+            w.player_hangs = from;
+        }
+    }
+
+    /// Move what hangs on a unit to where that now stands, its points as they were last posed: for what is asked of their
+    /// own points before the next pose.
+    pub fn carry_attached(&mut self) {
+        if let Some(w) = &mut self.world {
+            w.place_attached();
+        }
+    }
+
+    /// Whether `unit`'s model has attachment point `id`.
+    pub fn unit_has_point(&self, unit: u32, id: u16) -> bool {
+        self.unit_attachment(unit, None, id, (0, 0)).is_some()
+    }
+
     /// What decides whether the shown character's weapon is drawn, as it is this frame.
     pub fn set_world_player_weapon(&mut self, weapon: &WeaponUse) {
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
@@ -743,10 +913,24 @@ impl Scene {
         }
     }
 
+    /// The opacity the player's figure is drawn with this frame ([`crate::stealth`]).
+    pub fn set_world_player_opacity(&mut self, opacity: f32) {
+        if let Some(w) = &mut self.world {
+            w.player_opacity = opacity;
+        }
+    }
+
     /// Leave the shown character out of the picture, for a camera at its eyes.
     pub fn hide_world_player(&mut self, hidden: bool) {
         if let Some(w) = &mut self.world {
             w.player_hidden = hidden;
+        }
+    }
+
+    /// Leave out what the passes ([`pass`]) of these bits draw.
+    pub fn set_world_passes_off(&mut self, off: u32) {
+        if let Some(w) = &mut self.world {
+            w.passes_off = off;
         }
     }
 
@@ -782,8 +966,11 @@ impl Scene {
                 if old.key == u.key {
                     carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
                 } else {
-                    // In other gear, its weapon stays drawn or sheathed.
-                    refigured = Some(old.state.actions.refigured(now_ms));
+                    // In other gear, its weapon stays drawn or sheathed and it goes on with what it is doing.
+                    let body = |key: &Arc<str>| w.characters.get(key)?.animator.as_ref().map(Animator::signature);
+                    let same_body = body(&old.key).is_some_and(|b| Some(b) == body(&u.key));
+                    let actions = old.state.actions.refigured(same_body, now_ms);
+                    refigured = Some((actions, same_body.then(|| (old.state.clone(), old.was_dead))));
                 }
                 w.retired.push((FRAMES_IN_FLIGHT + 1, old));
             }
@@ -818,7 +1005,10 @@ impl Scene {
                     Ok(mut pose) => {
                         // A new pose takes its items now: a new unit, a new figure or a new held set.
                         pose.held_since_ms = now_ms;
-                        if let Some(actions) = refigured {
+                        if let Some((actions, going_on)) = refigured {
+                            if let Some((state, was_dead)) = going_on {
+                                (pose.state, pose.was_dead) = (state, was_dead);
+                            }
                             pose.state.actions = actions;
                         }
                         w.poses.insert(u.unit, pose);
@@ -830,8 +1020,8 @@ impl Scene {
                 }
             }
             if let Some(pose) = w.poses.get_mut(&u.unit) {
-                // One that hangs on another is placed once that is posed.
-                if u.attached.is_none() {
+                // One that hangs on another is placed once that is posed; an actor stays where it was until then.
+                if u.attached.is_none() || !u.acts {
                     pose.world = u.world;
                 }
                 pose.acts = u.acts;
@@ -850,6 +1040,14 @@ impl Scene {
         for unit in gone {
             let pose = w.poses.remove(&unit).expect("listed");
             w.retired.push((FRAMES_IN_FLIGHT + 1, pose));
+        }
+        // A prop goes over from the map to its unit once the unit can be drawn, and back when the unit is gone.
+        let ready = |u: &&UnitDraw| matches!(w.models.get(&u.key), Some(Some(_)));
+        let bound: HashSet<u64> = units.iter().filter(|u| u.prop.is_some()).filter(ready).filter_map(|u| u.prop).collect();
+        if bound != w.bound {
+            log::debug!("world: units stand for {} props of the map", bound.len());
+            w.bound = bound;
+            w.placements = None;
         }
         w.units = units;
     }
@@ -976,6 +1174,23 @@ impl Scene {
         id: u16,
         item: (u16, u8),
     ) -> Option<crate::particles::StateValue> {
+        let mut state = self.unit_point_state_of(unit, player, id, item)?;
+        // The unit's own opacity (its model's `+0xc8`) is in every state under it: what a spell holds on it fades with it.
+        let w = self.world.as_ref()?;
+        state.opacity *= match Some(unit) == player {
+            true => w.player_opacity,
+            false => w.units.iter().find(|u| u.unit == unit).map_or(1.0, |u| u.opacity),
+        };
+        Some(state)
+    }
+
+    fn unit_point_state_of(
+        &self,
+        unit: u32,
+        player: Option<u32>,
+        id: u16,
+        item: (u16, u8),
+    ) -> Option<crate::particles::StateValue> {
         let w = self.world.as_ref()?;
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let (anim, layers, since_ms, sheathed) = if Some(unit) == player {
@@ -1027,9 +1242,9 @@ impl Scene {
         self.world.as_ref().map_or(0.0, |w| w.event_time(self.character.as_ref(), player, delay, seed))
     }
 
-    /// The model events the sequences of the world's units and of `player`, the shown character, came to since the
-    /// last call: (unit, `ModelEvent` id).
-    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, u32)> {
+    /// The model events and sounds the sequences of the world's units and of `player`, the shown character, came to since
+    /// the last call, with the units.
+    pub fn take_model_events(&mut self, player: Option<u32>) -> Vec<(u32, ModelCue)> {
         let mut events = self.world.as_mut().map(|w| std::mem::take(&mut w.events)).unwrap_or_default();
         let own = std::mem::take(&mut self.character_events);
         events.extend(player.into_iter().flat_map(|unit| own.iter().map(move |&event| (unit, event))));
@@ -1121,9 +1336,11 @@ impl Scene {
         w.placements = None;
         for prop in tile.area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = w.props.entry(prop.unique_id).or_insert_with(|| WorldProp {
+                guid: prop.guid,
                 path: prop.path.clone(),
                 world: backdrop::prop_transform(prop),
                 sunlight: prop.sunlight,
+                colour: Vec4::from_array(prop.colour),
                 casts: prop.casts_shadow(),
                 tiles: Vec::new(),
             });
@@ -1134,9 +1351,11 @@ impl Scene {
         for (prop, building) in tile.area.props.iter().filter_map(|p| Some((p, BuildingRef::of(p)?))) {
             log::debug!("world: {} at {:?}, flags {:#x}", building.key(), prop.position, prop.flags);
             let placed = w.placed_buildings.entry(prop.unique_id).or_insert_with(|| WorldBuilding {
+                guid: prop.guid,
                 key: building.key(),
                 world: structure::place(prop),
                 sunlight: prop.sunlight,
+                colour: Vec4::from_array(prop.colour),
                 casts: prop.casts_shadow(),
                 tiles: Vec::new(),
             });
@@ -1187,6 +1406,18 @@ impl Scene {
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
+        if let Some(w) = &mut self.world {
+            if loaded.sector {
+                w.sectors.insert(loaded.path.clone(), SectorFile { walls: loaded.solid.clone(), sky: loaded.sky, zone: loaded.zone });
+                w.placements = None;
+            }
+            self.light_masks.add(&loaded.masks);
+            let mask = |path: &str| self.light_masks.places.get(path).copied();
+            if let Some(lamp) = loaded.model.as_ref().and_then(|m| Lamp::of(m, mask)) {
+                w.lamp_of.insert(loaded.path.as_str().into(), w.lamps.len());
+                w.lamps.push(lamp);
+            }
+        }
         let Some(model) = &loaded.model else {
             if let Some(w) = &mut self.world {
                 w.models.insert(loaded.path.as_str().into(), None);
@@ -1221,6 +1452,10 @@ impl Scene {
                 let min = Vec3::from_array(model.aabb_min);
                 let max = Vec3::from_array(model.aabb_max);
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
+                if let (false, Some(states)) = (creature || loaded.sector, crate::particles::MeshStates::of(model)) {
+                    let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
+                    w.prop_states.insert(w.meshes.len() - 1, (states, sequence, Vec::new()));
+                }
                 if !loaded.sector {
                     w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
                 }
@@ -1229,6 +1464,9 @@ impl Scene {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
                         w.creatures.insert(loaded.path.as_str().into(), anim);
+                        if let Some(states) = crate::particles::MeshStates::of_unit(model) {
+                            w.creature_states.insert(loaded.path.as_str().into(), states);
+                        }
                         if !model.cameras.is_empty() {
                             w.cameras.insert(loaded.path.as_str().into(), model.cameras.clone());
                         }
@@ -1259,14 +1497,14 @@ impl Scene {
         if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
             return;
         }
-        let pool = match create_descriptor_pool(&self.device, 64) {
+        let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("world: figure {key}: {e}");
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::None) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1306,6 +1544,7 @@ impl Scene {
                 w.retired_effects.push((left - 1, pose));
             }
         }
+        w.effect_lights = draws.iter().flat_map(|d| &d.lights).copied().collect();
         let mut seen = HashSet::new();
         for d in draws {
             let Some(&Some(mesh)) = w.effect_models.get(&d.path) else { continue };
@@ -1325,7 +1564,7 @@ impl Scene {
                     match made {
                         Ok((pool, skin)) => {
                             let (world, matrices, states, skins) = (d.world, Vec::new(), Vec::new(), Vec::new());
-                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins })
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins, outline: None })
                         }
                         Err(e) => {
                             log::warn!("world: effect {}: {e}", d.path);
@@ -1335,6 +1574,7 @@ impl Scene {
                 }
             };
             pose.world = d.world;
+            pose.outline = d.outline;
             pose.matrices = d.skin;
             pose.states = d.states;
             pose.skins = d.skins;
@@ -1392,7 +1632,7 @@ impl Scene {
             }
             return false;
         };
-        let pool = match create_descriptor_pool(&self.device, 64) {
+        let pool = match create_descriptor_pool(&self.device, pieces.iter().map(|p| sets_needed(&p.model)).sum::<u32>() + 1) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("world: held items {key}: {e}");
@@ -1412,7 +1652,7 @@ impl Scene {
             let Some(anchor) = hold.at([false; 2]) else { continue };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &body_skin0);
-            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::None, Some(fs), pool) {
+            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::All, Some(fs), pool) {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
@@ -1436,6 +1676,24 @@ impl Scene {
             }
         }
         true
+    }
+
+    /// The sky of the building's room the camera is in, by `WorldSky.tbl` id; `None` in the open air.
+    pub fn world_eye_sky(&self) -> Option<u32> {
+        let w = self.world.as_ref()?;
+        w.places.rooms.sky(w.places.rooms.at(w.camera.eye)?)
+    }
+
+    /// The zone of the building's room `at` is in, by `WorldZone.tbl` id; `None` in the open air and where the room has
+    /// none.
+    pub fn world_room_zone(&self, at: Vec3) -> Option<u32> {
+        let rooms = &self.world.as_ref()?.places.rooms;
+        rooms.zone(rooms.at(at)?)
+    }
+
+    /// The skies that light the rooms near the camera, the nearest first.
+    pub fn world_room_skies(&self) -> Vec<u32> {
+        self.world.as_ref().map_or_else(Vec::new, |w| w.places.rooms.skies(w.camera.eye, w.view_distance))
     }
 
     /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
@@ -1492,6 +1750,12 @@ impl Scene {
 /// `model`: a texture set and a material set per submesh, and a skin set.
 pub(super) fn sets_needed(model: &Model) -> u32 {
     model.submeshes.len() as u32 * 2 + 1
+}
+
+/// The same of a figure: its body, its pieces and its two atlases.
+pub(super) fn figure_sets(costume: &Costume) -> u32 {
+    let pieces: u32 = costume.pieces.iter().map(|p| sets_needed(&p.model)).sum();
+    sets_needed(&costume.body) + pieces + 2
 }
 
 impl WorldView {
@@ -1552,7 +1816,8 @@ impl WorldView {
         let (far_plane, far) = (self.far(), self.models_end());
         let fog = super::fog::FogBlock::new(&self.fog, camera.eye, self.focus, self.view_distance, self.far_distance);
         let fog = fog.with_sky(&self.gradient);
-        let fog = if self.no_fog || self.eye_under_water { fog.clear() } else { fog };
+        let off = |passes: u32| self.passes_off & passes != 0;
+        let fog = if self.no_fog || self.eye_under_water || off(pass::FOG) { fog.clear() } else { fog };
         self.aspect.set(aspect);
         // Terrain and props wholly outside the view are not drawn.
         let frustum = Frustum::new(view_projection(&camera, aspect, WORLD_NEAR, far_plane));
@@ -1563,6 +1828,13 @@ impl WorldView {
             let colour = colour.extend(super::packed_outline(outline));
             if colour != Vec4::ZERO {
                 added.extend(items.map(|i| (i, colour)));
+            }
+        };
+        // The items drawn see-through, with their opacity.
+        let mut faded: Vec<(usize, f32)> = Vec::new();
+        let fade = |faded: &mut Vec<(usize, f32)>, items: std::ops::Range<usize>, opacity: f32| {
+            if opacity < SEE_THROUGH {
+                faded.extend(items.map(|i| (i, opacity)));
             }
         };
         let mut outlined = Vec::new();
@@ -1577,6 +1849,7 @@ impl WorldView {
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
             tint(&mut added, 0..items.len(), self.player_added, None);
+            fade(&mut faded, 0..items.len(), self.player_opacity);
             if marked.1.is_some_and(is_marked) {
                 outlined.extend(0..items.len());
             }
@@ -1584,7 +1857,7 @@ impl WorldView {
         let mut seen = self.model_seen.borrow_mut();
         seen.resize(self.meshes.len(), false);
         let ground_start = items.len();
-        for (id, mesh) in &self.terrain {
+        for (id, mesh) in self.terrain.iter().filter(|_| !off(pass::LAND)) {
             if let Some(&(center, radius)) = self.terrain_bounds.get(id) {
                 if !frustum.intersects_sphere(center, radius) {
                     continue;
@@ -1592,21 +1865,43 @@ impl WorldView {
             }
             items.push((mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
         }
-        for (&id, land) in &self.far_land {
+        for (&id, land) in self.far_land.iter().filter(|_| !off(pass::FAR_LAND)) {
             if land.shows(id, self.focus, self.view_distance, &frustum) {
                 items.push((&land.mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
             }
         }
-        // The list `update` made; before the first update after a change, the props themselves.
-        let listed = if self.placements.is_some() { Cow::Borrowed(&self.prop_list) } else { Cow::Owned(list_props(self)) };
+        // The list `update` made; before the first update after a change, a new one.
+        let fresh;
+        let places = if self.placements.is_some() {
+            &self.places
+        } else {
+            fresh = list_places(self);
+            &fresh
+        };
+        let numbers = places.rooms.number(camera.eye, far);
+        // The rooms of the items in one, by item.
+        let mut item_rooms: Vec<(usize, (u8, u8))> = Vec::new();
+        let mut in_room = |items: std::ops::Range<usize>, room: Option<usize>| {
+            if room.is_some() {
+                item_rooms.extend(items.map(|i| (i, numbers.of(room))));
+            }
+        };
+        if let Some(at) = self.player.filter(|_| !items.is_empty()) {
+            in_room(0..items.len(), places.rooms.at(over_feet(at)));
+        }
+        // The props' and the units' models drawn with render states, by item.
+        let mut stated: Vec<(usize, Cow<[Option<crate::particles::EffectSubmesh>]>)> = Vec::new();
         // How much of the sun the props drawn have and their tint, by item.
         let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
-        for p in listed.iter() {
+        for p in places.props.iter().filter(|p| !off(p.pass())) {
             if (p.centre - camera.eye).length() - p.radius > far || !frustum.intersects_sphere(p.centre, p.radius) {
                 continue;
             }
             seen[p.mesh] = true;
             prop_light.push((items.len(), p.light));
+            let states = self.prop_states.get(&p.mesh).filter(|s| !s.2.is_empty());
+            stated.extend(states.map(|s| (items.len(), Cow::Borrowed(s.2.as_slice()))));
+            in_room(items.len()..items.len() + 1, p.room);
             items.push((&self.meshes[p.mesh].mesh, p.world, p.cull, None));
         }
         let ground = ground_start..items.len();
@@ -1624,7 +1919,14 @@ impl WorldView {
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let skin = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
             let first = items.len();
-            let cull = if u.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+            if let Some((states, pose)) = self.creature_states.get(&u.key).zip(pose) {
+                let states = states.at_layers(&shares(&pose.state.layers, self.updated_ms));
+                stated.extend((!states.is_empty()).then_some((first, Cow::Owned(states))));
+            }
+            // One that stands for a prop is lit, tinted and culled as the prop is.
+            let prop = u.prop.and_then(|guid| places.bound.get(&guid));
+            prop_light.extend(prop.map(|&(light, _)| (first, light)));
+            let cull = if u.outline.is_some() || prop.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
             items.push((&pm.mesh, u.world, cull, skin));
             // The items it holds, culled with it, from its own pose only.
             let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
@@ -1638,6 +1940,8 @@ impl WorldView {
                 outlined.extend(first..items.len());
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            fade(&mut faded, first..items.len(), u.opacity);
+            in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
         }
         // The humanoid units' figures, drawn like the player's.
         for u in self.units.iter().filter(|u| u.shown) {
@@ -1660,6 +1964,8 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            fade(&mut faded, first..items.len(), u.opacity);
+            in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }
@@ -1673,10 +1979,19 @@ impl WorldView {
         // culling, as for props; nor outlined with the unit that holds them, although the client marks every model
         // attached to a marked one (`FUN_1402f63f0`): their draws do not name the unit.
         let mut effect_items = Vec::new();
-        for pose in self.effect_poses.values() {
-            effect_items.push((items.len(), &pose.states, &pose.skins));
-            items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+        let on_screen = |id: u64| id & EffectMeshDraw::ON_SCREEN != 0;
+        let mut overlay = items.len()..items.len();
+        for last in [false, true] {
+            overlay.start = items.len();
+            for (_, pose) in self.effect_poses.iter().filter(|(&id, _)| on_screen(id) == last) {
+                effect_items.push((items.len(), &pose.states, &pose.skins));
+                in_room(items.len()..items.len() + 1, places.rooms.at(over_feet(pose.world)));
+                let cull = if pose.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+                tint(&mut added, items.len()..items.len() + 1, Vec3::ZERO, pose.outline);
+                items.push((&self.meshes[pose.mesh].mesh, pose.world, cull, Some(pose.skin.binding())));
+            }
         }
+        overlay.end = items.len();
         let (skies, clouds, sky_fog) = (self.skies.meshes(), self.skies.cloud_draws(), self.skies.fog_mesh());
         let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
@@ -1689,6 +2004,8 @@ impl WorldView {
             let capacity = lighting.capacity;
             let submeshes = effect_items
                 .into_iter()
+                .map(|(item, states, skins)| (item, states.as_slice(), skins.as_slice()))
+                .chain(stated.iter().map(|(item, states)| (*item, &**states, [].as_slice())))
                 .map(|(item, states, skins)| item_draw(item, states, skins, &mut worlds, capacity))
                 .collect();
             lighting.fog = fog;
@@ -1697,12 +2014,108 @@ impl WorldView {
             } else {
                 CloudBlock::new(&self.cloud_light, self.fog.cloud_fog, self.focus)
             };
-            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &prop_light, slot);
+            lighting.lights.clear();
+            self.gather_lights(places, &numbers, &frustum, far, &mut lighting.lights);
+            lighting.grid = LightGrid::new(&lighting.lights, &camera, aspect, far);
+            lighting.room_skies = numbers.skies.iter().map(|&sky| self.room_light(sky)).collect();
+            self.tell_lights(places, &numbers, &lighting);
+            let looks = ItemLooks { added: &added, props: &prop_light, rooms: &item_rooms, opacity: &faded };
+            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &looks, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
+            camera, items, ground, overlay, marked: outlined, faded: faded.into_iter().map(|(i, _)| i).collect(), submeshes, skies, clouds, sky_fog, shadow, lighting_set,
             near: WORLD_NEAR, far: far_plane, fog,
+        }
+    }
+
+    /// The lights that may show in `frustum` no further than `far` from the eye: of the placed props, the structures,
+    /// the units and the spell effects, each with the rooms it shines in, the nearest first. The client draws every light of each model it has
+    /// in view (`FUN_140310f70`).
+    fn gather_lights(&self, places: &Places, numbers: &Numbers, frustum: &Frustum, far: f32, lights: &mut Vec<LightBlock>) {
+        let _s = crate::frame_profile::span("  lights: gather");
+        let eye = self.camera.eye;
+        let mut found: Vec<(f32, LightBlock)> = Vec::new();
+        let in_view = |centre: Vec3, radius: f32| {
+            (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius)
+        };
+        let mut shine = |mut light: LightBlock, room: Option<usize>| {
+            let Some(extent) = light.extent() else { return };
+            let (centre, radius) = extent.bounds();
+            if in_view(centre, radius) {
+                light.set_rooms(places.rooms.lit_by(&extent, room, numbers));
+                found.push(((centre - eye).length() - radius, light));
+            }
+        };
+        // What is not drawn lights nothing.
+        for &(lamp, world, tint, room) in places.lamps.iter().filter(|_| self.passes_off & pass::PROPS == 0) {
+            let lamp = &self.lamps[lamp];
+            let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
+            if in_view(world.w_axis.truncate(), lamp.reach * scale) {
+                lamp.posed.at(world, tint).for_each(|l| shine(l, room));
+            }
+        }
+        for &(light, room) in places.rooms.lights() {
+            shine(light, room);
+        }
+        for u in self.units.iter().filter(|u| u.shown) {
+            let Some(lamp) = self.lamp_of.get(&u.key).map(|&i| &self.lamps[i]) else { continue };
+            let room = places.rooms.at(over_feet(u.world));
+            // One that stands for a prop has its colours.
+            let tint = u.prop.and_then(|guid| places.bound.get(&guid)).map_or(Vec4::ONE, |(l, _)| l.yzw().extend(1.0));
+            // On the unit's own pose, at the time of the sequence it plays. **PROVISIONAL**: one that is nothing but
+            // lights is not posed by itself, and plays what a prop does whatever its unit's state.
+            match self.poses.get(&u.unit).filter(|p| p.key == u.key && !p.skin.is_empty()) {
+                Some(pose) => {
+                    let time = pose.state.layers.last().map_or(0.0, |l| l.clip.track_time(self.updated_ms));
+                    lamp.lights.pose(time, &pose.skin).at(u.world, tint).for_each(|l| shine(l, room));
+                }
+                None => lamp.posed.at(u.world, tint).for_each(|l| shine(l, room)),
+            }
+        }
+        for &light in &self.effect_lights {
+            shine(light, places.rooms.at(light.position.truncate()));
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lights.extend(found.into_iter().map(|l| l.1));
+    }
+
+    /// How sky `id` lights a room of a building at the time of day; as the open air is lit until it is there.
+    fn room_light(&self, id: u32) -> ModelLighting {
+        let Some(sky) = self.skies.shown.iter().find(|s| s.id == id) else { return self.light };
+        let mut lights = self.room_lights.borrow_mut();
+        match lights.get(&id) {
+            Some(&(time, light)) if time == self.sky_time => light,
+            _ => {
+                let light = sky.sky.model_lighting(self.sky_time);
+                lights.insert(id, (self.sky_time, light));
+                light
+            }
+        }
+    }
+
+    /// Every five seconds, log how many lights there are and how full the lists of the view's cells (with the frame
+    /// profile), and what lights the point the camera looks at (`RUST_LOG=lights=debug`).
+    fn tell_lights(&self, places: &Places, numbers: &Numbers, lighting: &SceneLighting) {
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let now = self.updated_ms as u32 / 5000;
+        if LAST.swap(now, std::sync::atomic::Ordering::Relaxed) == now {
+            return;
+        }
+        if crate::frame_profile::enabled() {
+            let (longest, entries) = lighting.grid.load();
+            log::info!(target: "perf", "lights: {} in view of {} placed with {} rooms; a cell has {longest} at most, all {entries}",
+                lighting.lights.len(), places.lamps.len() + places.rooms.lights().len(), places.rooms.len());
+        }
+        if !log::log_enabled!(target: "lights", log::Level::Debug) {
+            return;
+        }
+        let room = places.rooms.at(self.focus + Vec3::Y);
+        log::debug!(target: "lights", "{:.1} is in room {room:?} (number and sky {:?}) of sky {:?}; the eye's is {:?}",
+            self.focus, numbers.of(room), room.and_then(|r| places.rooms.sky(r)), places.rooms.at(self.camera.eye));
+        for l in lighting.lights.iter().filter(|l| l.at(self.focus) > 0.0) {
+            log::debug!(target: "lights", "kind {} at {:.1}, colour {:.2}, reaches it with {:.2}{}",
+                l.x.w, l.position.truncate(), l.colour.truncate(), l.at(self.focus), if l.colour.w > 0.0 { ", masked" } else { "" });
         }
     }
 
@@ -1724,31 +2137,37 @@ impl WorldView {
         let mut casters: Vec<super::shadow_pass::Caster> = Vec::new();
         let (none, back) = (vk::CullModeFlags::NONE, vk::CullModeFlags::BACK);
         let piece_cull = |att: &Attachment| if att.slot == FACE_SLOT { none } else { back };
-        if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
+        // What is see-through casts none (`FUN_140310f70`).
+        let shown = character.filter(|_| self.player_opacity >= SEE_THROUGH);
+        if let (Some(c), Some(at), false) = (shown, self.player, self.player_hidden) {
             casters.push((&c.mesh, at, back, None));
             let sheathed = c.sheathed();
             casters.extend(c.attachments.iter().filter(|a| a.shown(sheathed)).map(|a| (&a.mesh, at, piece_cull(a), None)));
         }
-        for (id, mesh) in &self.terrain {
+        for (id, mesh) in self.terrain.iter().filter(|_| self.passes_off & pass::LAND == 0) {
             if self.terrain_bounds.get(id).is_none_or(|&(centre, radius)| fit.casts(centre, radius)) {
                 casters.push((mesh, Mat4::IDENTITY, none, None));
             }
         }
         // As in `frame`, the props are listed from the first update on.
-        for p in self.prop_list.iter().filter(|p| p.casts && self.placements.is_some()) {
+        let drawn = |p: &&ListedProp| p.casts && self.placements.is_some() && self.passes_off & p.pass() == 0;
+        for p in self.places.props.iter().filter(drawn) {
             let mesh = &self.meshes[p.mesh].mesh;
             if !mesh.shadow_draws.is_empty() && fit.casts(p.centre, p.radius) {
                 seen[p.mesh] = true;
                 casters.push((mesh, p.world, p.cull, None));
             }
         }
-        for u in self.units.iter().filter(|u| u.shown) {
+        for u in self.units.iter().filter(|u| u.shown && u.opacity >= SEE_THROUGH) {
             let (centre, radius) = self.unit_sphere(&u.key, u.world);
             if !u.acts && !fit.casts(centre, radius) {
                 continue;
             }
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            if u.prop.and_then(|guid| self.places.bound.get(&guid)).is_some_and(|&(_, casts)| !casts) {
+                continue;
+            }
             if let Some(&Some(i)) = self.models.get(&u.key) {
                 seen[i] = true;
                 casters.push((&self.meshes[i].mesh, u.world, none, body));
@@ -1799,9 +2218,9 @@ impl WorldView {
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
         if self.placements.is_none() {
-            self.prop_list = list_props(self);
+            self.places = list_places(self);
             let mut placement = HashMap::new();
-            for p in &self.prop_list {
+            for p in &self.places.props {
                 placement.entry(p.mesh).or_insert(p.world);
             }
             self.placements = Some(placement);
@@ -1833,6 +2252,12 @@ impl WorldView {
             }
         }
         drop(span);
+        for lamp in &mut self.lamps {
+            lamp.play(elapsed_ms);
+        }
+        for (states, (start, length), now) in self.prop_states.values_mut() {
+            *now = states.at_layers(&[(*start + elapsed_ms.rem_euclid(length.max(1.0)), 1.0)]);
+        }
         let span = crate::frame_profile::span("    update: figures");
         // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.
         let shared: std::collections::HashSet<&str> = self
@@ -1954,13 +2379,18 @@ impl WorldView {
     /// Place the units that hang on another at its attachment point as it was just posed (`FUN_140459330`): the point's own
     /// turn is theirs. One whose unit is not there or lacks the point stays where it was.
     fn place_attached(&mut self) {
+        let point = |w: &Self, parent: u32, id: u16| {
+            let pose = w.poses.get(&parent)?;
+            let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+            let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
+            Some(pose.world * anim.point(&pose.skin, id, (0, 0), [true; 2])?)
+        };
+        if let Some(at) = self.player_hangs.and_then(|(parent, id)| point(self, parent, id)) {
+            self.player = Some(at);
+        }
         for i in 0..self.units.len() {
             let Some((parent, id)) = self.units[i].attached else { continue };
-            let place = self.poses.get(&parent).and_then(|pose| {
-                let figure = self.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
-                let anim = figure.or_else(|| self.creatures.get(&pose.key))?;
-                Some(pose.world * anim.point(&pose.skin, id, (0, 0), [true; 2])?)
-            });
+            let place = point(self, parent, id);
             let unit = self.units[i].unit;
             if let (Some(place), Some(pose)) = (place, self.poses.get_mut(&unit)) {
                 pose.world = place;
@@ -2002,6 +2432,16 @@ impl WorldView {
     }
 }
 
+/// The place that tells what room something standing at `world` is in: a little over its feet, which are on the floor.
+fn over_feet(world: Mat4) -> Vec3 {
+    world.w_axis.truncate() + Vec3::Y
+}
+
+/// The model time each of a unit's sequences is at, at scene time `now_ms`, and its weight, oldest first.
+fn shares(layers: &[Layer], now_ms: f32) -> Vec<crate::particles::Layer> {
+    layers.iter().map(|l| (l.clip.track_time(now_ms), l.weight(now_ms))).collect()
+}
+
 /// What posing a unit reads besides its own state.
 struct PoseContext<'a> {
     elapsed_ms: f32,
@@ -2024,7 +2464,7 @@ struct PoseJob<'a> {
 /// A piece of [`WorldView::update`]'s posing.
 enum PoseWork<'a> {
     /// The units of one animator, and the (unit, model event)s they came to.
-    Units(PoseGroup<'a>, Vec<(u32, u32)>),
+    Units(PoseGroup<'a>, Vec<(u32, ModelCue)>),
     /// A model as its placements share it, and the one its billboard bones face from.
     Model(&'a mut PropMesh, Mat4),
 }
@@ -2042,7 +2482,7 @@ impl PoseGroup<'_> {
     /// Each unit's own pose: its play state swapped into the animator for the play, advance and pose. A one-shot
     /// plays first (its transition row, if any, before it), or again over the loop for a replay. `events` gets
     /// the (unit, model event)s its sequences came to.
-    fn run(&mut self, ctx: &PoseContext, events: &mut Vec<(u32, u32)>) {
+    fn run(&mut self, ctx: &PoseContext, events: &mut Vec<(u32, ModelCue)>) {
         let (elapsed_ms, slot) = (ctx.elapsed_ms, ctx.slot);
         let anim = &mut *self.anim;
         for PoseJob { unit, pose, posed } in &mut self.jobs {
@@ -2132,7 +2572,8 @@ impl Scene {
                 .ok()
             });
             if let Some(w) = &mut self.world {
-                w.ground.insert(layer.id, GroundTexture { image, meters_per_tile: layer.meters_per_tile });
+                let (meters_per_tile, second_material) = (layer.meters_per_tile, layer.second_material);
+                w.ground.insert(layer.id, GroundTexture { image, meters_per_tile, second_material });
             }
         }
     }
@@ -2172,6 +2613,7 @@ impl Scene {
                 if let Some(img) = &g.image {
                     views[k] = img.view;
                 }
+                material.height_scale[k] = g.second_material;
                 if g.meters_per_tile > 0.0 {
                     material.uv_scale[k] = 1.0 / g.meters_per_tile;
                 }

@@ -48,15 +48,27 @@ fn main() {
     let mut samples = vec![0.0f32; seconds * RATE as usize * 2];
     let start = std::time::Instant::now();
     let mut slowest = 0.0f32;
-    let mut changes: Vec<(usize, u32)> = (rest.iter().skip(2).filter(|s| !s.starts_with("at:")))
+    // A state event by its name, or a state by its group's and its own number.
+    enum Change {
+        Event(u32),
+        State(u32, u32),
+    }
+    let change = |what: &str| match what.split_once('=') {
+        Some((group, state)) => Change::State(group.parse().expect("a group"), state.parse().expect("a state")),
+        None => Change::Event(hash_name(what)),
+    };
+    let mut changes: Vec<(usize, Change)> = (rest.iter().skip(2).filter(|s| !s.starts_with("at:")))
         .map(|s| s.split_once(':').expect("<second>:<state event>"))
-        .map(|(second, name)| (second.parse().expect("a second"), hash_name(name)))
+        .map(|(second, name)| (second.parse().expect("a second"), change(name)))
         .collect();
     for (i, chunk) in samples.chunks_mut(512).enumerate() {
         changes.retain(|(second, event)| {
             let due = i * 256 >= second * RATE as usize;
             if due {
-                assert!(engine.post(*event, 0), "no event {event}");
+                match event {
+                    Change::Event(event) => assert!(engine.post(*event, 0), "no event {event}"),
+                    Change::State(group, state) => engine.set_state(*group, *state),
+                }
             }
             !due
         });

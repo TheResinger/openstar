@@ -8,7 +8,7 @@
 //! otherwise (`scene::LayeredMaterials::Structure`).
 //!
 //! **PROVISIONAL**: every sector is drawn, and every prop, where the client goes from sector to sector through the
-//! portals; the structure's lights and its sectors' own skies are left out, so its rooms are lit as the open air is.
+//! portals. What lights each sector ([`Room`]) is gathered here and used by [`crate::rooms`].
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use glam::{Mat4, Quat, Vec3};
 use openstar_vfs::area::{self, ModelType};
 use openstar_vfs::dgn::{name_hash, Dgn, Dressing};
-use openstar_vfs::i3::{Range, Sector, Structure, TriangleTree};
+use openstar_vfs::i3::{self, Range, Sector, Structure, TriangleFlags, TriangleTree};
 use openstar_vfs::m3::{Material, Model, Submesh, Vertex};
 use openstar_vfs::FileSystem;
 
@@ -26,6 +26,15 @@ use crate::backdrop;
 const BUILDING_KEY_PREFIX: &str = "building:";
 /// The detail that names the look of a sector, or of all of them with key 0 (`structure-dgn.md` §4.2).
 const DETAIL_LOOK: u32 = 2;
+/// The detail that names the `ModelSequence.tbl` row a prop's model plays (`FUN_1403773f0`): a gate placed open has
+/// 1120, `AP_State1_Idle`.
+const DETAIL_SEQUENCE: u32 = 5;
+/// The detail that names the sky of a sector, over the dressing's.
+const DETAIL_SKY: u32 = 1;
+/// The detail that names the zone of a sector, over the sector's own.
+const DETAIL_ZONE: u32 = 0;
+/// The sky of a sector for which nothing names one (`Sky\Interoir_Test01.sky`, `FUN_1402d1280`).
+pub const DEFAULT_SKY: u32 = 35;
 /// A submesh's flags (`m3::Submesh::flags`): not in the colour pass, not in the shadow map.
 const NOT_COLOURED: u8 = 0x02;
 const NOT_SHADOWING: u8 = 0x08;
@@ -45,6 +54,10 @@ pub struct BuildingRef {
     dressing: Option<u32>,
     /// The hashes of the names of a sector (0: all) and of its look.
     looks: Vec<(u32, u32)>,
+    /// The hashes of the names of sectors and their `WorldSky.tbl` ids.
+    skies: Vec<(u32, u32)>,
+    /// The same of a sector (0: all) and its `WorldZone.tbl` id.
+    zones: Vec<(u32, u32)>,
 }
 
 impl BuildingRef {
@@ -53,13 +66,22 @@ impl BuildingRef {
         if prop.path.is_empty() || !matches!(prop.model_type, ModelType::I3 | ModelType::Dgn) {
             return None;
         }
-        let looks = prop.details.iter().filter(|d| d.kind == DETAIL_LOOK).map(|d| (d.key, d.value)).collect();
-        Some(BuildingRef { path: prop.path.clone(), model_type: prop.model_type, dressing: prop.dressing, looks })
+        let details = |kind| prop.details.iter().filter(move |d| d.kind == kind).map(|d| (d.key, d.value)).collect();
+        let (looks, skies, zones) = (details(DETAIL_LOOK), details(DETAIL_SKY), details(DETAIL_ZONE));
+        let (path, model_type, dressing) = (prop.path.clone(), prop.model_type, prop.dressing);
+        Some(BuildingRef { path, model_type, dressing, looks, skies, zones })
     }
 
     /// What every placement that shows the same goes by.
     pub fn key(&self) -> String {
-        format!("{BUILDING_KEY_PREFIX}{}|{:?}|{:x?}", crate::world::texture_key(&self.path), self.dressing, self.looks)
+        let path = crate::world::texture_key(&self.path);
+        format!("{BUILDING_KEY_PREFIX}{path}|{:?}|{:x?}|{:x?}|{:?}", self.dressing, self.looks, self.skies, self.zones)
+    }
+
+    /// The `WorldZone.tbl` id the record gives the sector of a name's hash: its own detail's, else the one for all.
+    fn zone(&self, hash: u32) -> u32 {
+        let named = |key: u32| self.zones.iter().find(|z| z.0 == key && z.1 != 0).map(|z| z.1);
+        named(hash).or_else(|| named(0)).unwrap_or(0)
     }
 
     /// The hash of the name of the look sector `name` is to show: its own detail's, else the one for all sectors.
@@ -85,12 +107,42 @@ pub struct Part {
     /// A prop's flags, for the keyed parts of its model ([`crate::world::show_prop_parts`]). **PROVISIONAL**: a
     /// structure's own props have none here; how the client sets theirs was not read.
     pub flags: u32,
+    /// The sector it is or stands in, into [`Building::rooms`]; `None` for a prop whose place has to tell. **PROVISIONAL**
+    /// for a prop in several, a door between two rooms: it is lit as in the first alone.
+    pub room: Option<usize>,
+    /// The dressing's id of the prop, by which a unit can stand for it; 0 for any other part.
+    pub id: u32,
+}
+
+/// A sector of a building as a place with a light of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Room {
+    /// The key its model is delivered under.
+    pub model: Arc<str>,
+    /// It is the outside, lit as the open air is.
+    pub exterior: bool,
+    /// The `WorldSky.tbl` id the placement or the dressing gives it, 0 for what its own file says.
+    pub sky: u32,
+    /// The `WorldZone.tbl` id the placement gives it, 0 for what its own file says.
+    pub zone: u32,
+}
+
+/// An opening between two rooms, as the sphere around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gap {
+    pub rooms: [usize; 2],
+    pub centre: Vec3,
+    pub radius: f32,
 }
 
 /// The parts of a building, shared by its placements.
 #[derive(Debug, Clone, Default)]
 pub struct Building {
     pub parts: Vec<Part>,
+    pub rooms: Vec<Room>,
+    pub gaps: Vec<Gap>,
+    /// The structure's own lights.
+    pub lights: Vec<i3::Light>,
 }
 
 /// A sector to read, in one of the looks of its structure.
@@ -127,35 +179,66 @@ pub fn load(
         (building.path.clone(), None)
     };
     let (mut parts, mut sectors) = (Vec::new(), Vec::new());
+    let (mut rooms, mut gaps, mut lights) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(structure) = structure(&structure_path) {
+        let given = |hash: u32| {
+            let dressed = || Some(dressing.as_ref()?.sector_skies.iter().find(|s| s.sector == hash)?.sky);
+            building.skies.iter().find(|s| s.0 == hash).map(|s| s.1).filter(|&s| s != 0).or_else(dressed)
+        };
+        gaps.extend(structure.portals.iter().filter_map(gap));
+        lights.clone_from(&structure.lights);
         for (i, sector) in structure.sectors.iter().enumerate() {
-            let Some(path) = structure.sector_path(&structure_path, i) else { continue };
+            let hash = name_hash(&sector.name);
+            let (exterior, sky, zone) = (sector.exterior, given(hash).unwrap_or(0), building.zone(hash));
+            let Some(path) = structure.sector_path(&structure_path, i) else {
+                rooms.push(Room { model: "".into(), exterior, sky, zone });
+                continue;
+            };
             let wanted = building.look(&sector.name);
             let look = structure.looks.iter().position(|l| Some(name_hash(&l.name)) == wanted).unwrap_or(0);
             let key: Arc<str> = format!("{}#{look}", crate::world::texture_key(&path)).into();
-            parts.push(Part { model: key.clone(), place: Mat4::IDENTITY, tint: Vec3::ONE, casts: true, sector: true, flags: 0 });
+            rooms.push(Room { model: key.clone(), exterior, sky, zone });
+            let (place, tint) = (Mat4::IDENTITY, Vec3::ONE);
+            parts.push(Part { model: key.clone(), place, tint, casts: true, sector: true, flags: 0, room: Some(i), id: 0 });
             sectors.push(SectorRef { key, path, structure: structure.clone(), look });
         }
         // The structure's own come before the dressing's, whichever that is (`FUN_1402cd310`).
         for prop in &structure.props {
             let p = &prop.placement;
             let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
-            parts.push(Part { model: prop.path.as_str().into(), place, tint: Vec3::ONE, casts: true, sector: false, flags: 0 });
+            let model = prop.path.as_str().into();
+            parts.push(Part { model, place, tint: Vec3::ONE, casts: true, sector: false, flags: 0, room: None, id: 0 });
         }
     }
     for prop in dressing.iter().flat_map(|d| &d.props) {
         let [r, g, b, _] = prop.colour;
+        let sequence = prop.details.iter().find(|d| d.kind == DETAIL_SEQUENCE && d.key == 0).map(|d| d.value);
         parts.push(Part {
-            model: prop.path.as_str().into(),
+            model: crate::world::prop_key(&prop.path, sequence).into(),
             place: transform(Vec3::splat(prop.scale), prop.rotation, prop.position),
             tint: Vec3::new(r, g, b),
             casts: prop.casts_shadow(),
             sector: false,
             flags: prop.flags,
+            room: prop.sectors.iter().map(|&s| s as usize).find(|&s| s < rooms.len()),
+            id: prop.id & 0xFF_FFFF,
         });
     }
     parts.retain(|p| !p.model.is_empty());
-    (Building { parts }, sectors)
+    (Building { parts, rooms, gaps, lights }, sectors)
+}
+
+/// The opening `portal` is; each way through has one, so half of them are left out.
+fn gap(portal: &i3::Portal) -> Option<Gap> {
+    let p = &portal.placement;
+    let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
+    let points = || portal.points.iter().map(|&c| place.transform_point3(Vec3::from_array(c)));
+    let (low, high) = points().fold((Vec3::MAX, Vec3::MIN), |(low, high), c| (low.min(c), high.max(c)));
+    (portal.from < portal.to && !portal.points.is_empty()).then(|| Gap {
+        rooms: [portal.from, portal.to],
+        centre: (low + high) * 0.5,
+        radius: (high - low).length() * 0.5,
+    })
 }
 
 /// Read a structure's index.
@@ -164,14 +247,14 @@ pub fn read_structure(fs: &FileSystem, path: &str) -> Option<Structure> {
 }
 
 /// What of a sector a mover collides with, its triangles with [`TriangleFlags::SOLID`], the walls that are never drawn
-/// among them, and what the camera is kept out of ([`TriangleFlags::blocks_view`]), found through the sector's own
-/// tree.
+/// among them, what the camera is kept out of ([`TriangleFlags::blocks_view`]), and the shell that says what is inside
+/// ([`Solid::holds`]), found through the sector's own tree.
 #[derive(Debug, Clone)]
 pub struct Solid {
     positions: Vec<[f32; 3]>,
     /// Three to a triangle, for every triangle of the sector, as the tree counts them.
     indices: Vec<u32>,
-    /// Bit 0: a mover collides with it; bit 1: the camera does.
+    /// Bit 0: a mover collides with it; bit 1: the camera does; bit 2: it is of the shell.
     kinds: Vec<u8>,
     tree: TriangleTree,
     pub min: Vec3,
@@ -181,7 +264,10 @@ pub struct Solid {
 impl Solid {
     /// `None` for a sector nothing collides with.
     pub fn of(sector: &Sector) -> Option<Solid> {
-        let kinds: Vec<u8> = sector.triangles.iter().map(|t| u8::from(t.collides()) | u8::from(t.blocks_view()) << 1).collect();
+        let kind = |t: &TriangleFlags| {
+            u8::from(t.collides()) | u8::from(t.blocks_view()) << 1 | u8::from(t.0 & TriangleFlags::SHELL != 0) << 2
+        };
+        let kinds: Vec<u8> = sector.triangles.iter().map(kind).collect();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for (t, _) in kinds.iter().enumerate().filter(|(_, k)| **k != 0) {
             for corner in sector.triangle(t) {
@@ -199,6 +285,40 @@ impl Solid {
         })
     }
 
+    /// Whether `p`, in the sector's frame, is inside it: the first triangle of its shell under `p` shows it its front
+    /// (`FUN_1402d0e00`, `FUN_1402d4800`). The client's bounds are the sector's, here those of its solid triangles.
+    /// **PROVISIONAL**: that the client looks straight down.
+    pub fn holds(&self, p: Vec3) -> bool {
+        if p.cmplt(self.min).any() || p.cmpge(self.max).any() {
+            return false;
+        }
+        let mut under: Option<(f32, bool)> = None;
+        self.tree.for_each_triangle_near([p.x, self.min.y, p.z], p.to_array(), |t| {
+            if self.kinds[t] & 4 == 0 {
+                return;
+            }
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from_array(self.positions[self.indices[t * 3 + k] as usize]) - p);
+            // Where the line down meets it, by the areas its corners leave seen from above.
+            let area = |a: Vec3, b: Vec3| a.z * b.x - a.x * b.z;
+            let (u, v, w) = (area(b, c), area(c, a), area(a, b));
+            let whole = u + v + w;
+            if whole == 0.0 || !(u.min(v).min(w) >= 0.0 || u.max(v).max(w) <= 0.0) {
+                return;
+            }
+            let down = -(a.y * u + b.y * v + c.y * w) / whole;
+            if down >= 0.0 && under.is_none_or(|(nearest, _)| down < nearest) {
+                under = Some((down, whole > 0.0));
+            }
+        });
+        under.is_some_and(|(_, front)| front)
+    }
+
+    /// Every triangle a mover collides with, in the sector's frame.
+    pub fn solid_triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
+        let corner = |t: usize, k: usize| Vec3::from_array(self.positions[self.indices[t * 3 + k] as usize]);
+        (0..self.kinds.len()).filter(|&t| self.kinds[t] & 1 != 0).map(move |t| [corner(t, 0), corner(t, 1), corner(t, 2)])
+    }
+
     /// Call `f` with the corners of every triangle in the tree's leaves the box reaches that a mover collides with, or
     /// with `view` the camera, in the sector's frame. One in several leaves comes as often.
     pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, view: bool, mut f: impl FnMut([Vec3; 3])) {
@@ -211,14 +331,15 @@ impl Solid {
     }
 }
 
-/// Read `sector`: as a model, `None` when it shows nothing, and what of it is solid. Both `None` when it is missing.
-pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Option<Solid>) {
-    let Some(geometry) = read(fs, &sector.path, Sector::parse) else { return (None, None) };
+/// Read `sector`: as a model, `None` when it shows nothing, what of it is solid, and the `WorldSky.tbl` and
+/// `WorldZone.tbl` ids its file has, 0 for none. Nothing of it when it is missing.
+pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Option<Solid>, [u32; 2]) {
+    let Some(geometry) = read(fs, &sector.path, Sector::parse) else { return (None, None, [0; 2]) };
     let model = sector.structure.looks.get(sector.look).zip(geometry.looks.get(sector.look)).and_then(|(look, shown)| {
         let model = sector_model(&geometry, shown, &look.materials);
         (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
     });
-    (model, Solid::of(&geometry))
+    (model, Solid::of(&geometry), [geometry.world_sky, geometry.world_zone])
 }
 
 fn read<T, E: std::fmt::Display>(fs: &FileSystem, path: &str, parse: impl Fn(&[u8]) -> Result<T, E>) -> Option<T> {
@@ -347,6 +468,7 @@ mod tests {
     fn record(model_type: ModelType, flags: u32, details: Vec<Detail>) -> area::Prop {
         area::Prop {
             unique_id: 1,
+            guid: 0,
             parent: 0,
             model_type,
             path: r"Art\Foo.dgn".into(),
@@ -355,6 +477,7 @@ mod tests {
             position: [10.0, 0.0, 0.0],
             flags,
             sunlight: 1.0,
+            colour: [1.0; 4],
             dressing: Some(3),
             details,
         }
@@ -364,7 +487,7 @@ mod tests {
     fn placements_that_show_the_same_share_a_building() {
         let detail = |key, value| Detail { kind: DETAIL_LOOK, key, value };
         let of = |details| BuildingRef::of(&record(ModelType::Dgn, 0, details)).unwrap();
-        assert_eq!(of(vec![detail(0, 5)]).key(), of(vec![detail(0, 5), Detail { kind: 1, key: 0, value: 9 }]).key());
+        assert_eq!(of(vec![detail(0, 5)]).key(), of(vec![detail(0, 5), Detail { kind: 5, key: 0, value: 9 }]).key());
         assert_ne!(of(vec![detail(0, 5)]).key(), of(vec![detail(0, 6)]).key());
         // A sector's own look goes before the one for all.
         let b = of(vec![detail(0, 5), detail(name_hash("Sector_Exterior"), 6)]);
@@ -426,6 +549,38 @@ mod tests {
             prop_sets: Vec::new(),
             tree: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_shell_says_what_is_inside() {
+        // A room 10 m wide and 4 high whose shell faces inward, with a table at 1 m that is solid and none of the shell.
+        let quad = |y: f32, up: bool, half: f32| {
+            let c = [[-half, y, -half], [-half, y, half], [half, y, half], [half, y, -half]];
+            let order = if up { [0, 1, 2, 0, 2, 3] } else { [0, 2, 1, 0, 3, 2] };
+            order.map(|i| c[i])
+        };
+        let corners = [quad(0.0, true, 5.0), quad(4.0, false, 5.0), quad(1.0, true, 1.0)].concat();
+        let mut s = sector(Vec::new());
+        let vertex = Vertex { colour: [128; 4], ..sector(vec![range(0, 0, None)]).vertices[0] };
+        s.vertices = corners.iter().map(|&position| Vertex { position, ..vertex }).collect();
+        s.indices = (0..18).collect();
+        s.triangles = [0x08, 0x08, 0x08, 0x08, 0x02, 0x02].map(TriangleFlags).to_vec();
+        s.tree = TriangleTree::flat(6);
+        let solid = Solid::of(&s).unwrap();
+        assert!(solid.holds(Vec3::new(0.5, 2.0, 0.5)) && solid.holds(Vec3::new(4.0, 0.5, -4.0)));
+        // Under the floor, over the ceiling and beside it.
+        assert!(![Vec3::Y * -1.0, Vec3::Y * 5.0, Vec3::new(6.0, 1.0, 0.0)].into_iter().any(|p| solid.holds(p)));
+        // The table's top alone is no room.
+        s.triangles = vec![TriangleFlags(0x02); 6];
+        assert!(!Solid::of(&s).unwrap().holds(Vec3::new(0.5, 2.0, 0.5)));
+    }
+
+    #[test]
+    fn a_record_can_name_its_sectors_skies() {
+        let sky = |value| vec![Detail { kind: DETAIL_SKY, key: name_hash("Sector_01"), value }];
+        let of = |details| BuildingRef::of(&record(ModelType::I3, 0, details)).unwrap();
+        assert_eq!(of(sky(7)).skies, [(name_hash("Sector_01"), 7)]);
+        assert_ne!(of(sky(7)).key(), of(sky(8)).key());
     }
 
     fn range(i: u32, flags: u32, material: Option<usize>) -> Range {

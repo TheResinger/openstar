@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 192 implemented, 6 partial, 188 to do (of 386 client → server opcodes; 339 have a spec file).
+**Coverage:** 199 implemented, 6 partial, 181 to do (of 386 client → server opcodes; 339 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -46,7 +46,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x081D` | SplineKeepAliveQuery | `C2S` | `derived` | [`0x081D-SplineKeepAliveQuery.md`](../spec/protocol/0x081D-SplineKeepAliveQuery.md) |
 | [ ] | `0x0823` | SteamAuthSessionTicket | `C2S` | `derived` | [`0x0823-SteamAuthSessionTicket.md`](../spec/protocol/0x0823-SteamAuthSessionTicket.md) |
 
-## Movement and control  (8/15 done)
+## Movement and control  (9/15 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -66,7 +66,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
-## Combat, spells and abilities  (27/38 done)
+## Combat, spells and abilities  (28/38 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -106,7 +106,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0799` | PvpLeaderboardRequest | `C2S` | `derived` | [`0x0799-PvpLeaderboardRequest.md`](../spec/protocol/0x0799-PvpLeaderboardRequest.md) |
 | [x] | `0x0801` | CancelCast | `C2S` | `derived` | [`0x0801-CancelCast.md`](../spec/protocol/0x0801-CancelCast.md) |
 | [ ] | `0x0802` | CancelBuff | `C2S` | `derived` | [`0x0802-CancelBuff.md`](../spec/protocol/0x0802-CancelBuff.md) |
-| [ ] | `0x0805` | SpellInteractionResult | `C2S` | `derived` | [`0x0805-SpellInteractionResult.md`](../spec/protocol/0x0805-SpellInteractionResult.md) |
+| [x] | `0x0805` | SpellInteractionResult | `C2S` | `verified` | [`0x0805-SpellInteractionResult.md`](../spec/protocol/0x0805-SpellInteractionResult.md) |
 | [ ] | `0x094F` | SpellCastWithServiceToken | `C2S` | `derived` | [`0x094F-SpellCastWithServiceToken.md`](../spec/protocol/0x094F-SpellCastWithServiceToken.md) |
 
 ## Items, inventory, vendors and loot  (29/52 done)
@@ -166,7 +166,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x090F` | CostumeUnlockItemFromInventory | `C2S` | `derived` | [`0x090F-CostumeUnlockItemFromInventory.md`](../spec/protocol/0x090F-CostumeUnlockItemFromInventory.md) |
 | [~] | `0x0943` | ItemUseRequest | `C2S` | `verified` | [`0x0943-ItemUseRequest.md`](../spec/protocol/0x0943-ItemUseRequest.md) |
 
-## Quests, paths, challenges and events  (15/37 done)
+## Quests, paths, challenges and events  (19/37 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -391,13 +391,13 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x082D` | StorefrontCatalogRequest | `C2S` | `derived` | [`0x082D-StorefrontCatalogRequest.md`](../spec/protocol/0x082D-StorefrontCatalogRequest.md) |
 | [x] | `0x082E` | StorefrontHistoryRequest | `C2S` | `derived` | [`0x082E-StorefrontHistoryRequest.md`](../spec/protocol/0x082E-StorefrontHistoryRequest.md) |
 
-## Mounts, taxis, vehicles and pets  (2/5 done)
+## Mounts, taxis, vehicles and pets  (3/5 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
 | [x] | `0x00FF` | TaxiTravel | `C2S` | `verified` | [`0x00FF-TaxiTravel.md`](../spec/protocol/0x00FF-TaxiTravel.md) |
 | [ ] | `0x0141` | RapidTransportRequest | `C2S` | `derived` | [`0x0141-RapidTransportRequest.md`](../spec/protocol/0x0141-RapidTransportRequest.md) |
-| [ ] | `0x01AF` | VehicleDisembarkRequest | `C2S` | `verified` | [`0x01AF-VehicleDisembarkRequest.md`](../spec/protocol/0x01AF-VehicleDisembarkRequest.md) |
+| [x] | `0x01AF` | VehicleDisembarkRequest | `C2S` | `verified` | [`0x01AF-VehicleDisembarkRequest.md`](../spec/protocol/0x01AF-VehicleDisembarkRequest.md) |
 | [x] | `0x01B0` | VehicleBoardRequest | `C2S` | `verified` | [`0x01B0-VehicleBoardRequest.md`](../spec/protocol/0x01B0-VehicleBoardRequest.md) |
 | [ ] | `0x068E` | PetSetStance | `C2S` | `derived` | [`0x068E-PetSetStance.md`](../spec/protocol/0x068E-PetSetStance.md) |
 

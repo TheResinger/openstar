@@ -36,13 +36,16 @@
 //! - A unit the store has dead ([`Units::death_pose`]) plays its death and lies in its last frame, one first drawn
 //!   dead from the start (`spec/rules/creature-presentation.md` §5.1).
 //!
+//! - A unit that stands for one of the map's props has no model of its own: it plays its sequences on the prop, which the
+//!   map then does not draw ([`Entities::bind_props`], `spec/rules/doors-and-barriers.md` §2.4).
+//!
 //! - A scripted cinematic's actors are units here too ([`Entities::place_actor`]), which only it moves and shows.
 //!
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
 //! `modelTextureId00..05`), which only the costume windows' models ([`crate::preview`]) and the actors have, and skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
-//! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
+//! bone sliders; the other movement
 //! commands (velocities, moves, position keys, paths, splines), which leave a unit where its last position put it;
 //! the facing is eased toward the last `SetRotation` like the position, not played from its own track; the hover
 //! and fly ground offsets; and the AOI fade.
@@ -62,8 +65,8 @@ use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
 use openstar_protocol::commands::{set_position, set_rotation};
 use openstar_protocol::wire::{
-    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntriesB8, RegisterUnitKindBody,
-    RegisterWorldUnit,
+    AnyMessage, EntityCommand, EntityCommandBody, RegisterUnitCreature, RegisterUnitEntries88Body, RegisterUnitEntriesB8,
+    RegisterUnitKindBody, RegisterUnitVariantF0, RegisterWorldUnit,
 };
 use openstar_vfs::FileSystem;
 
@@ -89,8 +92,43 @@ const OUTFIT_GROUPS: &str = "ClientData://DB/Creature2OutfitGroupEntry.tbl";
 const ITEM_DISPLAY: &str = "ClientData://DB/ItemDisplay.tbl";
 const ITEM2_TYPE: &str = "ClientData://DB/Item2Type.tbl";
 
+/// Whether a unit of a kind stands upright whatever its rotation says (unit `+0x133c`, `0x1405b523d`): the creatures, their
+/// riders' mounts and vehicles, the players and the pets. The others, props and platforms, are turned about all three axes.
+///
+/// **PROVISIONAL**: the client goes by the movement mode, too: one of these that flies or swims leans.
+fn is_upright(kind: u32) -> bool {
+    matches!(kind, 0 | 3 | 5 | 6 | 7 | 20 | 23 | 24 | 25 | 27)
+}
+
 /// `unit_kind`s never drawn: `HiddenSpell` (21, an invisible caster), `Trigger` (22, a volume) and `Camera` (28).
 const UNDRAWN_KINDS: [u32; 3] = [21, 22, 28];
+
+/// The `unit_kind`s whose posture opens and closes the prop they stand for: `Door` and `DestructibleDoor`.
+const DOOR_KINDS: [u32; 2] = [4, 30];
+
+/// The bits of the ids the client gives a cinematic's units.
+const ACTOR_IDS: u32 = 0xC000_0000;
+
+/// The guid of the prop a binding names (unit `+0x1708`, `+0x1710`); `None` for no prop. The second part is 0 for every
+/// prop of a map (`spec/rules/doors-and-barriers.md` §2.3). **PROVISIONAL**: one with it set, as a housing plug's, is told
+/// from no other and so left without a model.
+fn bound_guid(guid: u64, aux: u32) -> Option<u64> {
+    match (guid, aux) {
+        (0, _) => None,
+        (guid, 0) => Some(guid),
+        _ => Some(u64::MAX),
+    }
+}
+
+/// The posture a unit is registered in, stat 12 (`FUN_140458140`).
+fn spawn_posture(r: &RegisterWorldUnit) -> u32 {
+    let stat = r.entries_88.iter().rfind(|s| s.stat == openstar_lua::stat::POSTURE);
+    stat.map_or(0, |s| match &s.body {
+        RegisterUnitEntries88Body::Tag0(v) => v.value_0,
+        RegisterUnitEntries88Body::Tag2(v) => v.value_0,
+        RegisterUnitEntries88Body::Tag1(_) => 0,
+    })
+}
 
 /// What the world draws of a `Creature2DisplayInfo` row.
 #[derive(Debug, Clone, PartialEq)]
@@ -174,6 +212,18 @@ pub struct UnitPlacement {
     pub outline: Option<[f32; 3]>,
     /// How a cinematic's actor is shown, `None` for a unit no cinematic does anything with.
     pub actor: Option<Actor>,
+    /// The map's prop it is ([`Entities::bind_props`]): `key` and `world` are the prop's then.
+    pub prop: Option<u64>,
+    /// The unit it hangs in and the `ModelAttachment` it hangs from: the model of a drop's creature, in the drop.
+    pub hangs: Option<(u32, u16)>,
+}
+
+/// A prop of the map a unit stands for: where it is and what it is made of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundProp {
+    /// [`prop_model_key`] of its model.
+    pub key: Arc<str>,
+    pub world: Mat4,
 }
 
 /// A cinematic's actor, as the scene draws it.
@@ -274,6 +324,10 @@ impl DisplayTables {
                 out.objects = objects.map(|r| t.u32(r, id)).collect();
             }
         }
+        let carrier = DisplayModel {
+            path: LOOT_CARRIER.into(), scale: 1.0, mesh_keys: Vec::new(), items: Vec::new(), textures: Vec::new(),
+        };
+        out.displays.insert(LOOT_DISPLAY, carrier);
         log::info!(
             "entities: {} creature displays with a model, {} humanoid displays, {} outfits",
             out.displays.len(),
@@ -349,7 +403,7 @@ impl DisplayTables {
             let model = self.resolve(e.creature_id, e.display_id).filter(|_| e.drawn());
             let drawn_as = match (model, &appearance) {
                 (Some((_, scale)), _) => Some((model_key(e.display_id).into(), scale)),
-                (None, _) if UNDRAWN_KINDS.contains(&e.kind) => None,
+                (None, _) if UNDRAWN_KINDS.contains(&e.kind) || e.prop.is_some() => None,
                 (None, Some((appearance, scale))) => Some((costume_key(appearance).into(), *scale)),
                 (None, None) => None,
             };
@@ -465,8 +519,25 @@ pub struct DisplayJob {
     pub textures: Vec<(u16, String)>,
 }
 
+/// The postures of a drop in the air and on its spot (`FUN_14045f080`, `FUN_14045ef50`).
+const POSTURE_FLYING: u32 = 4;
+const POSTURE_LANDED: u32 = 5;
+
 /// The displays made for the models `CinematicRace.tbl` names are numbered from here, past every row's.
 const RIG_DISPLAYS: u32 = 0x8000_0000;
+
+/// The display made for [`LOOT_CARRIER`].
+const LOOT_DISPLAY: u32 = 0x7FFF_FFFF;
+/// The model every drop has for its own (`FUN_140466ec0`, `0x140466ef2`): it shows nothing, and its sequences tumble,
+/// settle, and then turn and bob what hangs from it, the model of the drop's creature (unit `+0x3698`, `0x14046837c`).
+const LOOT_CARRIER: &str = "Art\\Icon\\Animation\\Default\\Icon_Animation_Default_000.m3";
+/// The `ModelAttachment` the drop's creature hangs from (`0x1404683fa`).
+const LOOT_POINT: u16 = 168;
+
+/// The unit the scene knows the model by that hangs in drop `unit`; no unit the server or the client makes has such an id.
+fn loot_model(unit: u32) -> u32 {
+    !unit
+}
 
 /// What every display model key starts with.
 pub const MODEL_KEY_PREFIX: &str = "display:";
@@ -474,6 +545,12 @@ pub const MODEL_KEY_PREFIX: &str = "display:";
 /// The streamer key a display's model loads under: one per display row, since its mesh keys gate the model.
 pub fn model_key(display_id: u32) -> String {
     format!("{MODEL_KEY_PREFIX}{display_id}")
+}
+
+/// The key a map prop's model loads under for the units that stand for one: it plays their sequences, where the map's
+/// own copy only loops. `all_parts` as for [`crate::world::show_prop_parts`].
+pub fn prop_model_key(path: &str, all_parts: bool) -> String {
+    format!("{MODEL_KEY_PREFIX}{}{path}", if all_parts { "whole prop:" } else { "prop:" })
 }
 
 /// What every held item set's key starts with.
@@ -517,6 +594,9 @@ struct Entity {
     /// The position and facing shown this frame.
     position: Option<Vec3>,
     yaw: f32,
+    /// `SetRotation`'s `y` and `z`: how far it leans about its own side and its own front, for a kind that is not kept
+    /// upright ([`is_upright`]).
+    lean: (f32, f32),
     /// The server's clock mapped to ours, the position track and the facing it turns to.
     clock: ClockFit,
     track: PositionTrack,
@@ -548,6 +628,14 @@ struct Entity {
     one_shot: Option<(u16, bool)>,
     /// Whether it came to a stand this frame.
     stopped: bool,
+    /// Its posture (unit `+0x1b8`), and the one before while the change is not shown yet (`+0x1bc`).
+    posture: u32,
+    posture_was: Option<u32>,
+    /// The map's prop it stands for (unit `+0x1708`), the number of its registration, which says which of several
+    /// units has the prop, and the prop while it is there and the unit's.
+    prop: Option<u64>,
+    registered: u32,
+    bound: Option<BoundProp>,
     /// The last `SetMode` (unit `+0x1088`): 0 land, 1 swim, 2 hover, 3 fly.
     mode: u32,
     /// The sequence it died with, `None` while it stands.
@@ -556,13 +644,25 @@ struct Entity {
     size: Option<f32>,
     outline: Option<[f32; 3]>,
     flight: Option<(Flight, u32)>,
-    /// Whether its landing is raised by what its model reaches under its origin ([`Entities::rest_loot`]).
-    rests: bool,
     /// What a cinematic makes of its actor, and the path it goes along.
     actor: Option<Actor>,
     path: Option<Path>,
+    /// Where the player steers it to, whatever its track says.
+    steered: Option<Steered>,
+    /// The unit it rides, whose place is its own.
+    rides: Option<u32>,
     /// What it is drawn with ([`DisplayTables::dressed`]), empty until asked for and after [`Entity::undress`].
     dressed: OnceCell<Dressed>,
+}
+
+/// A vehicle the player steers, this frame ([`Entities::steer`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Steered {
+    pub position: Vec3,
+    pub yaw: f32,
+    /// `SetState` and `SetMove` as the server is told them.
+    pub state: u32,
+    pub moving_to: Vec3,
 }
 
 /// A path an actor goes along (`FUN_1405cf290`).
@@ -730,6 +830,8 @@ pub struct Entities {
     started: Instant,
     /// The clock at the last [`Entities::tick`].
     ticked: u32,
+    /// How many units were registered ([`Entity::registered`]).
+    registrations: u32,
 }
 
 impl Entities {
@@ -755,6 +857,7 @@ impl Entities {
             asked_models: HashSet::new(),
             started: Instant::now(),
             ticked: 0,
+            registrations: 0,
         }
     }
 
@@ -773,6 +876,7 @@ impl Entities {
             asked_models: HashSet::new(),
             started: Instant::now(),
             ticked: 0,
+            registrations: 0,
         }
     }
 
@@ -793,6 +897,36 @@ impl Entities {
         for (&unit, e) in self.units.iter_mut() {
             e.no_move = held(unit);
         }
+    }
+
+    /// Take `unit` where the player steers it, or leave it where it is, for the server to move again.
+    pub fn steer(&mut self, unit: u32, to: Option<Steered>) {
+        let now = self.now_ms();
+        let Some(e) = self.units.get_mut(&unit) else { return };
+        if let (None, Some(last)) = (to, e.steered) {
+            e.track.set(now, last.position, false);
+        }
+        e.steered = to;
+    }
+
+    /// Say which unit each unit rides, for the next [`Entities::tick`].
+    pub fn set_riders(&mut self, rides: impl Fn(u32) -> Option<u32>) {
+        for (&unit, e) in self.units.iter_mut() {
+            e.rides = rides(unit);
+        }
+    }
+
+    /// The motion of `unit`, the one-shot this frame's change of it raised, and whether it came to a stand.
+    #[allow(clippy::type_complexity)]
+    pub fn legs(&self, unit: u32) -> Option<(Motion, Option<(u16, bool)>, bool)> {
+        self.units.get(&unit).map(|e| (e.motion, e.one_shot, e.stopped))
+    }
+
+    /// `walkLand` and `runLand` of `unit`'s display (`FUN_1405b4780`), a player's without one.
+    pub fn land_speeds(&self, unit: u32) -> (f32, f32) {
+        let display = self.units.get(&unit).map_or(0, |e| e.display_id);
+        let speeds = self.tables.as_ref().and_then(|t| t.land_speeds.get(&display)).copied();
+        speeds.unwrap_or(locomotion::PLAYER_LAND_SPEEDS)
     }
 
     /// Say where the player stands, for the units told to face it (`SetRotationUnit`).
@@ -834,6 +968,16 @@ impl Entities {
                     log::debug!(target: "entities::shown", "unit {unit} now {now} at ({:.2},{:.2},{:.2}) step {:.3}",
                         p.x, p.y, p.z, (p - b).length());
                 }
+            }
+        }
+        // A rider's own place is in its vehicle's space (`SetPlatform`): it is where that is, and hangs from it.
+        let seats: Vec<(u32, Vec3, f32)> = self.units.iter().filter_map(|(&unit, e)| {
+            let vehicle = self.units.get(&e.rides?)?;
+            Some((unit, vehicle.position?, vehicle.yaw))
+        }).collect();
+        for (unit, at, yaw) in seats {
+            if let Some(e) = self.units.get_mut(&unit) {
+                (e.position, e.yaw, e.yaw_target) = (Some(at), yaw, yaw);
             }
         }
     }
@@ -899,7 +1043,8 @@ impl Entities {
             // `FUN_1403d9760` passes over a unit it has. PROVISIONAL: any but a drop on the ground is made anew here.
             AnyMessage::RegisterWorldUnit(r) if self.units.get(&r.unit_id).is_some_and(|e| e.flight.is_some()) => {}
             AnyMessage::RegisterWorldUnit(r) => {
-                let mut e = Entity::registered(r);
+                self.registrations += 1;
+                let mut e = Entity { registered: self.registrations, ..Entity::registered(r) };
                 // `FUN_1404586e0`: the spawn's server time seeds the clock, the spawn's commands are applied, and
                 // `unit_flags_80 & 2` then empties the clock, so the first 0x0638 starts it afresh.
                 let now = self.now_ms();
@@ -929,6 +1074,13 @@ impl Entities {
                             slot, display: v.unknown_4 as u32, color_set: v.unknown_8 as u32, dye: v.unknown_c,
                         });
                     }
+                }
+            }
+            // `FUN_14045bf30`: unit `+0x1b8`, the last at `+0x1bc`.
+            AnyMessage::UnitPostureStateUpdate(p) => {
+                if let Some(e) = self.units.get_mut(&p.unit_id) {
+                    let was = std::mem::replace(&mut e.posture, p.state_enum.into());
+                    e.posture_was = Some(was);
                 }
             }
             // `FUN_1403da5c0`
@@ -993,6 +1145,7 @@ impl Entities {
             size: Some(look.0),
             outline: Some(look.1),
             flight: Some((flight, now)),
+            posture: POSTURE_FLYING,
             ..Default::default()
         };
         self.units.insert(unit, e);
@@ -1004,8 +1157,7 @@ impl Entities {
     /// player's race and sex instead (`rigs`: those by cinematic, race and sex, `FUN_140466ec0`). False before the tables
     /// are read, or the player is known for one that looks like them.
     ///
-    /// **PROVISIONAL**: such a model has only its own textures, not the skin and gear the client's costume gives it. The
-    /// world's prop an actor can take the place of is not looked up.
+    /// **PROVISIONAL**: such a model has only its own textures, not the skin and gear the client's costume gives it.
     pub fn place_actor(&mut self, a: &cinematic::Actor, cinematic: u32, rigs: &HashMap<(u32, u32, u32), String>) -> bool {
         let Some(tables) = &mut self.tables else { return false };
         let look = if a.flags & cinematic::actor::PLAYER != 0 {
@@ -1048,8 +1200,11 @@ impl Entities {
             position: Some(Vec3::from_array(a.at)),
             mode: a.mode,
             actor: Some(Actor::default()),
+            prop: bound_guid(a.prop.0, a.prop.1),
+            registered: self.registrations + 1,
             ..look
         };
+        self.registrations += 1;
         self.units.insert(a.id, e);
         true
     }
@@ -1099,6 +1254,28 @@ impl Entities {
         }
     }
 
+    /// Give the units that stand for one of the map's props that prop, found by its guid with `find`, while its tile is
+    /// loaded (`FUN_140369aa0`, `FUN_1403675c0`, `FUN_140367760`). Of several the last registered has it, one with a
+    /// cinematic's id before any other (`0x140457dad`); the others are not drawn.
+    pub fn bind_props(&mut self, find: impl Fn(u64) -> Option<BoundProp>) {
+        let mut holders: HashMap<u64, (bool, u32, u32)> = HashMap::new();
+        for (&unit, e) in &self.units {
+            let Some(prop) = e.prop else { continue };
+            let rank = (unit & ACTOR_IDS != 0, e.registered, unit);
+            holders.entry(prop).and_modify(|h| *h = rank.max(*h)).or_insert(rank);
+        }
+        for (unit, e) in self.units.iter_mut().filter(|(_, e)| e.prop.is_some() || e.bound.is_some()) {
+            let held = e.prop.filter(|p| holders.get(p).is_some_and(|h| h.2 == *unit));
+            e.bound = held.and_then(&find);
+        }
+    }
+
+    /// The props that doors stand for and whether each lets nobody through: only a closed one does (`FUN_14046cdc0`).
+    pub fn doors(&self) -> impl Iterator<Item = (u64, bool)> + '_ {
+        let doors = self.units.values().filter(|e| DOOR_KINDS.contains(&e.kind) && e.bound.is_some());
+        doors.filter_map(|e| Some((e.prop?, e.posture == locomotion::POSTURE_STATE0)))
+    }
+
     /// Send an actor along a path at `speed` metres a second, or as its nodes say below 0 (`FUN_1405cf290`).
     pub fn send_actor(&mut self, unit: u32, spline: Arc<Spline>, mode: u32, speed: f32, faces: bool) {
         let began = self.now_ms();
@@ -1116,21 +1293,19 @@ impl Entities {
         let Some(e) = self.units.get_mut(&unit).filter(|e| e.drawn()) else { return false };
         (e.size, e.outline) = (Some(look.0), Some(look.1));
         (e.flight, e.position) = (Some((flight, now)), Some(flight.from));
+        (e.posture, e.posture_was) = (POSTURE_FLYING, Some(e.posture));
         true
     }
 
-    /// Has the drops lie on the ground with their models' boxes, as the bodies the client drops do, once `bottom` says how
-    /// low a model reaches under its origin (by model key, at its own size).
-    pub fn rest_loot(&mut self, bottom: impl Fn(&str) -> Option<f32>) {
-        let Some(tables) = &self.tables else { return };
-        for e in self.units.values_mut().filter(|e| e.flight.is_some() && !e.rests) {
-            let Some(low) = bottom(&model_key(e.display_id)) else { continue };
-            let size = tables.size(e.creature_id, e.display_id) * e.size.unwrap_or(1.0);
-            if let Some((flight, _)) = &mut e.flight {
-                flight.to.y -= low * size;
-            }
-            e.rests = true;
-        }
+    /// The path of the model `unit`'s display names.
+    pub fn model_path(&self, unit: u32) -> Option<Arc<str>> {
+        let display = self.units.get(&unit)?.display_id;
+        Some(self.tables.as_ref()?.displays.get(&display)?.path.as_str().into())
+    }
+
+    /// What hangs in `unit` as a part of it, by the unit the scene knows it by.
+    pub fn part_of(&self, unit: u32) -> Option<u32> {
+        self.units.get(&unit).filter(|e| e.carried()).map(|_| loot_model(unit))
     }
 
     /// Draw `unit` no more.
@@ -1160,6 +1335,13 @@ impl Entities {
         let e = if Some(unit) == self.player { &mut self.player_look } else { self.units.get_mut(&unit)? };
         e.undress();
         Some(e)
+    }
+
+    /// What the player looks like now, in what the server last dressed it in; `None` before it is registered or the tables
+    /// are read, and in another creature's shape.
+    pub fn player_appearance(&self) -> Option<&Appearance> {
+        let known = self.player_look.race != 0 && !self.player_look.visuals.is_empty();
+        self.tables.as_ref().filter(|_| known)?.dressed(&self.player_look).appearance.as_ref()
     }
 
     /// The model a costume window with `costume` shows ([`crate::preview`]): its unit's or creature's, with the
@@ -1327,6 +1509,9 @@ impl Entities {
         let models = self.models();
         if self.tables.is_some() {
             self.asked_models.extend(self.units.values().filter(|e| e.drawn()).map(|e| e.display_id));
+            if self.units.values().any(Entity::carried) {
+                self.asked_models.insert(LOOT_DISPLAY);
+            }
         }
         models
     }
@@ -1343,6 +1528,9 @@ impl Entities {
             let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
             *near = near.min(self.distance(e));
         }
+        if !self.asked_models.contains(&LOOT_DISPLAY) && self.units.values().any(Entity::carried) {
+            nearest.insert(LOOT_DISPLAY, 0.0);
+        }
         nearest_first(nearest)
             .into_iter()
             .filter_map(|id| {
@@ -1358,22 +1546,49 @@ impl Entities {
         let Some(tables) = &self.tables else { return Vec::new() };
         self.units
             .iter()
-            .filter(|(_, e)| e.drawn() || e.race != 0)
+            .filter(|(_, e)| e.drawn() || e.race != 0 || e.prop.is_some())
             .filter_map(|(&unit, e)| {
                 let position = e.position?;
+                if e.prop.is_some() {
+                    let bound = e.bound.as_ref()?;
+                    return Some(UnitPlacement {
+                        unit,
+                        key: bound.key.clone(),
+                        world: bound.world,
+                        sequences: e.sequences(),
+                        one_shot: e.one_shot,
+                        stopped: e.stopped,
+                        death: e.death,
+                        held: None,
+                        turn: TurnPose::default(),
+                        outline: e.outline,
+                        // The switches that hide a unit work on a model of its own, which this has not
+                        // (`FUN_140459330` returns while unit `+0x16f0` is empty).
+                        actor: None,
+                        prop: e.prop,
+                        hangs: None,
+                    });
+                }
                 let dressed = tables.dressed(e);
-                let (key, scale) = dressed.drawn_as.clone()?;
+                let (key, mut scale) = dressed.drawn_as.clone()?;
+                if e.carried() {
+                    scale = 1.0;
+                }
                 let held = dressed.held.as_ref().map(|(key, _)| key.clone());
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
-                    Quat::from_rotation_y(e.yaw + e.body.offset + std::f32::consts::PI),
+                    // About its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
+                    Quat::from_rotation_y(e.yaw + e.body.offset)
+                        * Quat::from_rotation_x(e.lean.0)
+                        * Quat::from_rotation_z(e.lean.1)
+                        * Quat::from_rotation_y(std::f32::consts::PI),
                     position,
                 );
                 Some(UnitPlacement {
                     unit,
                     key,
                     world,
-                    sequences: e.motion.sequences(),
+                    sequences: e.sequences(),
                     one_shot: e.one_shot,
                     stopped: e.stopped,
                     death: e.death,
@@ -1381,7 +1596,24 @@ impl Entities {
                     turn: e.turn,
                     outline: e.outline,
                     actor: e.actor,
+                    prop: None,
+                    hangs: None,
                 })
+            })
+            .flat_map(|p| match self.units.get(&p.unit) {
+                Some(e) if e.carried() => {
+                    // What hangs has the size of what it hangs in, and none of its display's or its creature's.
+                    let model = UnitPlacement {
+                        unit: loot_model(p.unit),
+                        key: model_key(e.display_id).into(),
+                        sequences: vec![locomotion::SEQ_STAND],
+                        one_shot: None,
+                        hangs: Some((p.unit, LOOT_POINT)),
+                        ..p.clone()
+                    };
+                    vec![UnitPlacement { key: model_key(LOOT_DISPLAY).into(), outline: None, ..p }, model]
+                }
+                _ => vec![p],
             })
             .collect()
     }
@@ -1487,15 +1719,35 @@ impl Entity {
             race,
             sex,
             bones,
+            posture: spawn_posture(r),
+            prop: match &r.variant_f0 {
+                RegisterUnitVariantF0::Tag1(p) => bound_guid(p.value_0, p.value_1.into()),
+                _ => None,
+            },
             ..Default::default()
         };
         e.set_visuals(&r.entries_b8);
         e
     }
 
-    /// Whether the unit wears a display (creature or humanoid).
+    /// Whether the unit wears a display (creature or humanoid). One that stands for a prop of the map has no model of its
+    /// own, whether the prop is there or not (`0x140457a6e`).
     fn drawn(&self) -> bool {
-        self.display_id != 0 && !UNDRAWN_KINDS.contains(&self.kind)
+        self.display_id != 0 && self.prop.is_none() && !UNDRAWN_KINDS.contains(&self.kind)
+    }
+
+    /// Whether it is a drop, whose creature's model hangs in one that moves it ([`LOOT_CARRIER`]).
+    fn carried(&self) -> bool {
+        self.kind == unit::kind::PINATA_LOOT && self.drawn()
+    }
+
+    /// The loops its legs play, the first its model has: standing, its posture's before the plain one.
+    fn sequences(&self) -> Vec<u16> {
+        let mut sequences = self.motion.sequences();
+        if self.motion == Motion::Idle {
+            sequences.splice(0..0, locomotion::posture_idle(self.posture));
+        }
+        sequences
     }
 
     /// Forget what it is drawn with, as its model or its gear is about to change.
@@ -1545,6 +1797,10 @@ impl Entity {
                     self.pending.push_back((time, Change::Move(to)));
                 }
                 EntityCommandBody::SetRotation(r) => {
+                    // PROVISIONAL: the lean is there at once, blended or not.
+                    if !is_upright(self.kind) {
+                        self.lean = (r.y, r.z);
+                    }
                     // PROVISIONAL: an unblended rotation turns the unit at once, as a new position track does.
                     if !r.blend || self.position.is_none() {
                         self.yaw = r.x;
@@ -1648,12 +1904,22 @@ impl Entity {
             if self.no_move && next == Motion::Idle {
                 (self.one_shot, self.stopped) = (None, false);
             }
+        } else if let (Some(was), Motion::Idle) = (self.posture_was, next) {
+            self.one_shot = locomotion::posture_change(was, self.posture).map(|id| (id, false));
         }
+        // One whose posture changes while it moves comes to a stand in the new one.
+        self.posture_was = None;
     }
 
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
         self.take_due(now);
+        if let Some(to) = self.steered {
+            (self.position, self.yaw, self.yaw_target) = (Some(to.position), to.yaw, to.yaw);
+            (self.state, self.moving_to) = (Some(to.state), to.moving_to);
+            (self.move_default, self.yaw_default, self.face_unit) = (false, false, None);
+            return;
+        }
         if let Some(path) = &self.path {
             let progress = now.wrapping_sub(path.began) as f32 * 0.001 * path.rate;
             let sample = path.spline.at(progress, path.mode);
@@ -1666,7 +1932,12 @@ impl Entity {
             return;
         }
         if let Some((flight, began)) = &self.flight {
-            self.position = Some(flight.at(now.wrapping_sub(*began)));
+            let elapsed = now.wrapping_sub(*began);
+            self.position = Some(flight.at(elapsed));
+            // The timer's end (`FUN_14045ef50`).
+            if elapsed >= flight.duration_ms && self.posture == POSTURE_FLYING {
+                (self.posture, self.posture_was) = (POSTURE_LANDED, Some(POSTURE_FLYING));
+            }
         }
         if self.track.is_set() && self.flight.is_none() {
             let next = self.track.eval(now);
@@ -1785,24 +2056,76 @@ mod tests {
         NetEvent::Message(Box::new(AnyMessage::RegisterWorldUnit(m)))
     }
 
+    /// [`register`]'s message for a unit that stands for prop `guid` of the map, in `posture`.
+    fn bound(unit_id: u32, guid: u64, posture: u32) -> NetEvent {
+        let NetEvent::Message(mut m) = register(unit_id, 100, [1.0, 2.0, 3.0]) else { unreachable!() };
+        let AnyMessage::RegisterWorldUnit(r) = &mut *m else { unreachable!() };
+        r.kind_body_08 = RegisterUnitKindBody::Door(RegisterUnitRecordOnly { creature_record_id: 9 });
+        r.variant_f0 = RegisterUnitVariantF0::Tag1(openstar_protocol::wire::RegisterUnitVariantF0Tag1 { value_0: guid, value_1: 0 });
+        r.entries_88 = vec![openstar_protocol::wire::RegisterUnitEntries88 {
+            stat: openstar_lua::stat::POSTURE,
+            body: RegisterUnitEntries88Body::Tag0(openstar_protocol::wire::RegisterUnitEntries88Tag0 { value_0: posture }),
+        }];
+        NetEvent::Message(m)
+    }
+
     #[test]
-    fn a_drop_flies_to_where_its_model_rests_on_the_ground() {
+    fn a_unit_that_stands_for_a_prop_is_drawn_as_the_prop() {
         let mut e = Entities::with_tables(tables());
+        e.on_net_event(&bound(7, 55, 3));
+        assert!(e.models().is_empty(), "it has no model of its own");
+        e.bind_props(|_| None);
+        assert!(e.placements().is_empty(), "nor is it drawn while the prop's tile is not there");
+        let at = Mat4::from_translation(Vec3::new(9.0, 8.0, 7.0));
+        let find = |guid| (guid == 55).then(|| BoundProp { key: prop_model_key("gate.m3", false).into(), world: at });
+        e.bind_props(find);
+        let p = &e.placements()[0];
+        assert_eq!((p.unit, &*p.key, p.world, p.prop), (7, "display:prop:gate.m3", at, Some(55)));
+        assert_eq!(p.sequences, [1118, 150]);
+        assert_eq!(e.doors().collect::<Vec<_>>(), [(55, true)]);
+        // It opens.
+        let open = openstar_protocol::wire::UnitPostureStateUpdate { unit_id: 7, state_enum: 4, visual_or_emote_id: 0 };
+        e.on_net_event(&NetEvent::Message(Box::new(AnyMessage::UnitPostureStateUpdate(open))));
+        e.tick_at(10);
+        let p = &e.placements()[0];
+        assert_eq!((p.one_shot, &p.sequences[..]), (Some((1109, false)), &[1120, 150][..]));
+        assert_eq!(e.doors().collect::<Vec<_>>(), [(55, false)]);
+        e.tick_at(20);
+        assert_eq!(e.placements()[0].one_shot, None);
+        // The last to come has the prop, one with a cinematic's id before any other.
+        e.on_net_event(&bound(0x4000_0001, 55, 3));
+        e.on_net_event(&bound(8, 55, 3));
+        e.bind_props(find);
+        assert_eq!(e.placements().iter().map(|p| p.unit).collect::<Vec<_>>(), [0x4000_0001]);
+        e.take_away(0x4000_0001);
+        e.bind_props(find);
+        assert_eq!(e.placements().iter().map(|p| p.unit).collect::<Vec<_>>(), [8]);
+    }
+
+    #[test]
+    fn a_drop_flies_to_where_it_turns_over_the_ground() {
+        let mut t = tables();
+        t.displays.insert(LOOT_DISPLAY, DisplayModel { path: LOOT_CARRIER.into(), ..t.displays[&21312].clone() });
+        let mut e = Entities::with_tables(t);
         let flight = Flight { from: Vec3::ZERO, to: Vec3::new(4.0, 1.0, 0.0), duration_ms: 800 };
         assert!(!e.place_loot(7, 99, (1.0, [0.5; 3]), 0.0, flight), "no such creature");
         assert!(e.place_loot(7, 500, (2.0, [0.5; 3]), 0.0, flight));
-        // Creature 1.5, display 2, quality 2: the model reaches 0.1 under its origin at its own size.
-        e.rest_loot(|key| (key == model_key(21312)).then_some(-0.1));
-        e.rest_loot(|_| Some(-0.1));
+        assert_eq!(e.models().iter().map(|m| m.key.clone()).collect::<Vec<_>>(), [model_key(LOOT_DISPLAY), model_key(21312)]);
         // A message of its own for it changes nothing.
         e.on_net_event(&register(7, 21312, [50.0; 3]));
         let began = e.units[&7].flight.unwrap().1;
         e.tick_at(began.wrapping_add(5_000));
         let at = e.place(7).unwrap().0;
-        assert!(at.distance(Vec3::new(4.0, 1.6, 0.0)) < 1e-4, "{at}");
-        let drawn = &e.placements()[0];
-        assert!((drawn.world.y_axis.length() - 6.0).abs() < 1e-4);
-        assert_eq!(drawn.outline, Some([0.5; 3]));
+        assert!(at.distance(Vec3::new(4.0, 1.0, 0.0)) < 1e-4, "{at}");
+        // The model that moves it, of its quality's size alone, settles, then turns it over the ground.
+        let drawn = e.placements();
+        assert_eq!((drawn.len(), &*drawn[0].key), (2, &*model_key(LOOT_DISPLAY)));
+        assert!((drawn[0].world.y_axis.length() - 2.0).abs() < 1e-4);
+        assert_eq!((drawn[0].one_shot, &drawn[0].sequences[..]), (Some((1113, false)), &[1122, 150][..]));
+        assert_eq!((drawn[0].outline, drawn[0].hangs), (None, None));
+        // Its creature's hangs in that.
+        assert_eq!((&*drawn[1].key, drawn[1].hangs), (&*model_key(21312), Some((7, LOOT_POINT))));
+        assert_eq!((drawn[1].outline, &drawn[1].sequences[..]), (Some([0.5; 3]), &[150][..]));
         e.take_away(7);
         assert!(e.place(7).is_none());
     }

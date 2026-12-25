@@ -105,6 +105,9 @@ fn a_drop_is_a_unit_where_its_owner_lay_until_taken() {
     assert_eq!(events[1].0, "UnitDestroyed");
     assert!(units.get(10).is_none());
     assert_eq!(units.distance_to(10), None);
+    // It flies to who took it, once.
+    assert_eq!(units.take_taken_loot(), [(10, ALLY)]);
+    assert_eq!(units.take_taken_loot(), []);
 }
 
 /// Moves the clock on by `ms` and drops the events.

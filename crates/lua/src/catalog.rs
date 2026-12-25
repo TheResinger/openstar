@@ -60,6 +60,71 @@ pub fn libs() -> &'static [LibDef] {
     crate::generated::lua_libs::LIBS
 }
 
+/// The globals GameMgr registers in the in-game environment (`crate::ingame`), by name, with their client addresses.
+pub fn ingame_globals() -> impl Iterator<Item = (&'static str, u64)> {
+    use crate::generated::lua_libs::{INGAME_EVENT_GLOBALS, INGAME_GLOBALS};
+    INGAME_GLOBALS.iter().chain(INGAME_EVENT_GLOBALS).copied()
+}
+
+/// The methods the client registers for each of the game's object classes (`Game.Quest`, ...), with their addresses.
+pub fn object_classes() -> &'static [(&'static str, &'static [(&'static str, u64)])] {
+    crate::generated::lua_libs::OBJECT_CLASSES
+}
+
+/// Whether `class` (of [`object_classes`]) has a method `name` here that is built: `None` when nothing here stands for
+/// the class. A method that is there only to raise "not implemented" at the client's address does not count.
+pub fn method_built(lua: &Lua, class: &str, name: &str, addr: u64) -> mlua::Result<Option<bool>> {
+    use mlua::ObjectLike;
+    macro_rules! proxy {
+        ($($class:literal: $ty:ty,)*) => {
+            match class {
+                $($class => lua.create_proxy::<$ty>()?,)*
+                _ => return Ok(None),
+            }
+        };
+    }
+    let proxy = proxy! {
+        "Game.Achievement": crate::achievement::Achievement,
+        "Game.CREDDExchangeOrder": crate::credd::LuaCreddOrder,
+        "Game.Challenges": crate::challenge::LuaChallenge,
+        "Game.CharacterTitle": crate::character_title::CharacterTitle,
+        "Game.ChatChannel": crate::chat::LuaChatChannel,
+        "Game.CommDialog": crate::dialog::LuaCommDialog,
+        "Game.CommodityOrder": crate::commodity_order::LuaCommodityOrder,
+        "Game.Costume": crate::costume::Costume,
+        "Game.CustomerSurvey": crate::customer_survey::CustomerSurvey,
+        "Game.Decor": crate::decor::LuaDecor,
+        "Game.DialogResponse": crate::dialog::LuaDialogResponse,
+        "Game.Episode": crate::quest_log::LuaEpisode,
+        "Game.GalacticArchiveArticle": crate::galactic_archive::LuaArchiveArticle,
+        "Game.GalacticArchiveEntry": crate::galactic_archive::LuaArchiveEntry,
+        "Game.Guild": crate::guild::LuaGuild,
+        "Game.IncidentReport": crate::incident_report::LuaIncidentReport,
+        "Game.ItemData": crate::item::LuaItem,
+        "Game.LiveEvent": crate::live_event::LuaLiveEvent,
+        "Game.MailSystem": crate::mail::LuaMail,
+        "Game.MatchMakingEntry": crate::content_finder::MatchEntry,
+        "Game.Money": crate::money::Money,
+        "Game.PathEpisode": crate::path_episode::LuaPathEpisode,
+        "Game.PathMission": crate::path_episode::LuaPathMission,
+        "Game.PetCustomization": crate::collectibles::LuaPetCustomization,
+        "Game.PetFlair": crate::collectibles::LuaPetFlair,
+        "Game.PublicEvent": crate::public_event::LuaPublicEvent,
+        "Game.Quest": crate::quest::LuaQuest,
+        "Game.QuestCategory": crate::quest_log::LuaQuestCategory,
+        "Game.QuestHub": crate::quest_log::LuaQuestHub,
+        "Game.RewardTrack": crate::reward_track::LuaRewardTrack,
+        "Game.ScientistScanBotProfile": crate::path::ScientistScanBotProfile,
+        "Game.SettlerImprovement": crate::settler_hub::LuaSettlerImprovement,
+        "Game.SoldierEvent": crate::soldier_event::LuaSoldierEvent,
+        "Game.Spell": crate::buff::LuaSpell,
+        "Game.Unit": crate::unit::LuaUnit,
+    };
+    let Ok(Value::Function(f)) = proxy.get::<Value>(name) else { return Ok(Some(false)) };
+    let stub = format!(":{name} is not implemented (client FUN_{addr:x})");
+    Ok(Some(!f.call::<Value>(()).is_err_and(|e| e.to_string().contains(&stub))))
+}
+
 /// The library named `name`.
 pub fn lib(name: &str) -> Option<&'static LibDef> {
     libs().iter().find(|l| l.name == name)

@@ -17,6 +17,7 @@ use std::rc::Rc;
 use mlua::{Lua, Table};
 
 use crate::module::ApiModule;
+use crate::unit::Units;
 
 /// A sound the UI asked for.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +26,20 @@ pub enum SoundRequest {
     UiContext(i32),
     /// `Sound.PlayFile`: a path as the addon gave it.
     File(String),
+    /// The client's own (`FUN_140051af0`): a `SoundContext` ID ([`Units::play_context_sound`]).
+    Context(u32),
+}
+
+impl Units {
+    /// Asks the host for the sound of `SoundContext` row `id`.
+    pub(crate) fn play_context_sound(&self, id: u32) {
+        self.context_sounds.borrow_mut().push(id);
+    }
+
+    /// The sounds asked for since the last call, in order.
+    pub fn drain_context_sounds(&self) -> Vec<SoundRequest> {
+        std::mem::take(&mut *self.context_sounds.borrow_mut()).into_iter().map(SoundRequest::Context).collect()
+    }
 }
 
 /// `Sound`.

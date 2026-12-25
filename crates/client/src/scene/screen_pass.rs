@@ -130,7 +130,7 @@ impl ScreenPass {
         made?;
         pass.lighting = Some(SceneLighting::new(
             device, &scene.allocator, pass.pool, scene.lighting_set_layout, ITEM_CAPACITY, None, &scene.env_map,
-            &scene.shadow_pass, scene.texture_samplers,
+            &scene.shadow_pass, &scene.light_masks, scene.texture_samplers,
         )?);
         Ok(pass)
     }
@@ -258,7 +258,7 @@ impl Scene {
             }
         }
         if let (Some(lighting), false) = (&mut pass.lighting, worlds.is_empty()) {
-            pass.lighting_offset = lighting.write(&darkness(), None, &worlds, &[], &[], self.slot);
+            pass.lighting_offset = lighting.write(&darkness(), None, &worlds, &ItemLooks::default(), self.slot);
         }
         self.screen_pass = Some(pass);
     }
@@ -345,7 +345,7 @@ impl Scene {
                         for &(blend, pipeline) in &pass.meshes {
                             self.draw_mesh(
                                 cb, &mut Bound::default(), &model.mesh, screen_projection(), Some((eye, Vec3::NEG_Z)),
-                                LEGACY_LIGHT, false, vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Some(pipeline),
+                                LEGACY_LIGHT, false, vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Pass::With(pipeline),
                             );
                         }
                     }

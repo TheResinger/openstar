@@ -48,6 +48,8 @@ struct UiVertex {
     color: [f32; 4],
     /// The part of the texture that repeats: its corner and size in UV, size 0 for none.
     tile: [f32; 4],
+    /// The part of its colour the texel keeps.
+    saturation: f32,
 }
 
 #[repr(C)]
@@ -478,12 +480,14 @@ impl UiRenderer {
             let c = if black { [0.0, 0.0, 0.0, q.color[3]] } else { q.color };
             let tile = mask_rect.or(q.tile.map(|t| [t.left / w, t.top / h, t.width() / w, t.height() / h]));
             let tile = movie_rects.map(|(_, (w, h))| [w, h, 0.0, 0.0]).or(tile).unwrap_or_default();
+            let saturation = list.saturation(i);
             let v = |x, y, u, v| UiVertex {
                 pos: [x, y],
                 // The atlas is opaque at texel (1, 1).
                 uv: if black { [1.0 / w, 1.0 / h] } else { [u, v] },
                 color: c,
                 tile,
+                saturation,
             };
             let first = verts.len() as u32;
             if let Some(corners) = list.corners(i) {
@@ -1041,6 +1045,11 @@ pub(crate) fn build_pipeline(
             .binding(0)
             .format(vk::Format::R32G32B32A32_SFLOAT)
             .offset(32),
+        vk::VertexInputAttributeDescription::default()
+            .location(4)
+            .binding(0)
+            .format(vk::Format::R32_SFLOAT)
+            .offset(48),
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default()
         .vertex_binding_descriptions(&binding)

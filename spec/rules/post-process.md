@@ -144,7 +144,8 @@ anisotropy, so those change nothing.
 ## 6. Openstar's departures
 
 - The scene target is `R16G16B16A16_SFLOAT`, so colours over 1 reach the bloom and the grade. The client's is 8-bit and cuts
-  them off (§2).
+  them off (§2). What the light passes add up to is cut off at 1 here too (`scene.wgsl` `light_target`); what is drawn
+  after them is not.
 - The exponent of a sky without a post track is 1, not `ppp.gamma`.
 - The cubes are added up on the processor, when the skies or their shares change. All the skies in effect
   take part ([weather.md](weather.md) §4), which can be five: the place's four and the one over them.

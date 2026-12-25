@@ -61,6 +61,8 @@ pub enum EventArg {
     ArchiveEntry(u32),
     /// A `Game.PublicEvent` (`PublicEvent.tbl` id).
     PublicEvent(u32),
+    /// A `Game.Challenges` (`Challenge.tbl` id).
+    Challenge(u32),
     /// A `Game.Quest` (`Quest2.tbl` id), queued only for a quest the client has a record for.
     Quest(u32),
     /// A `Game.ChatChannel` handle: (type, unique id).
@@ -85,6 +87,9 @@ pub enum EventArg {
     CommodityOrder(Box<openstar_wire::CommodityOrderRecord>),
     /// A `Game.Money`.
     Money(crate::money::Money),
+    /// `"<objective> (<progress>)"`: the short text of the quest's objective in slot `index` with how far it is
+    /// (`FUN_1405512f0`); nil for an objective without a text, and then the event is not fired ([`fire`]).
+    ObjectiveProgress { quest: u32, index: u32, progress: String },
 }
 
 impl EventArg {
@@ -121,6 +126,7 @@ impl EventArg {
                 Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveArticle(id))?)
             }
             EventArg::PublicEvent(id) => Value::UserData(lua.create_userdata(crate::public_event::LuaPublicEvent(id))?),
+            EventArg::Challenge(id) => Value::UserData(lua.create_userdata(crate::challenge::LuaChallenge(id))?),
             EventArg::Quest(id) => Value::UserData(lua.create_userdata(crate::quest::LuaQuest(id))?),
             EventArg::ArchiveEntry(id) => Value::UserData(lua.create_userdata(crate::galactic_archive::LuaArchiveEntry(id))?),
             EventArg::ChatChannel(kind, unique_id) => {
@@ -149,6 +155,12 @@ impl EventArg {
                 Value::Table(t)
             }
             EventArg::Money(m) => Value::UserData(lua.create_userdata(m)?),
+            EventArg::ObjectiveProgress { quest, index, progress } => {
+                match crate::quest::objective_text(lua, quest, index, true) {
+                    text if text.is_empty() => Value::Nil,
+                    text => format!("{text} ({progress})").into_lua(lua)?,
+                }
+            }
             EventArg::List(items) => {
                 let t = lua.create_table()?;
                 for (i, v) in items.into_iter().enumerate() {
@@ -193,8 +205,11 @@ pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R 
 pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
     let name = event.name;
     let held = event.departed.take().map(|d| units.swap_departed(*d));
+    let csi = event.csi.take().map(|v| units.swap_csi_view(Some(v)));
+    let progress = event.args.iter().position(|a| matches!(a, EventArg::ObjectiveProgress { .. }));
     let args = event.lua_args(lua);
     match &args {
+        Ok(args) if progress.is_some_and(|i| args.get(i).is_none_or(Value::is_nil)) => {}
         Ok(args) => {
             crate::host::host(lua).fire(lua, name, args);
         }
@@ -202,6 +217,9 @@ pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
     }
     if let Some(before) = held {
         units.swap_departed(before);
+    }
+    if let Some(before) = csi {
+        units.swap_csi_view(before);
     }
     args.is_ok()
 }
@@ -216,11 +234,13 @@ pub struct UiEvent {
     pub buff_window_unit: Option<u32>,
     /// For `UnitDestroyed`: the unit as it was, which its handlers still read ([`fire`]).
     pub(crate) departed: Option<Box<Departed>>,
+    /// For `ProgressClickWindowDisplay`: what `CSIsLib` answers its handlers ([`crate::csi`]).
+    pub(crate) csi: Option<Box<crate::csi::CsiView>>,
 }
 
 impl UiEvent {
     pub fn new(name: &'static str, args: Vec<EventArg>) -> UiEvent {
-        UiEvent { name, args, buff_window_unit: None, departed: None }
+        UiEvent { name, args, buff_window_unit: None, departed: None, csi: None }
     }
 
     /// The arguments as Lua values.
@@ -435,7 +455,7 @@ impl Units {
             _ => false,
         };
         let args = vec![EventArg::Unit(unit), EventArg::Table(self.buff_fields(b))];
-        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit), departed: None });
+        self.queue(UiEvent { buff_window_unit: (!grouped).then_some(unit), ..UiEvent::new(name, args) });
     }
 }
 

@@ -68,7 +68,7 @@ pub const FIRST_SLOT_ACTION: u32 = 49;
 const SPRINT_ACTION: u32 = 33;
 pub const INNATE_ACTION: u32 = 123;
 /// `InputAction.tbl` 197, Mount, and 198, UsePotion.
-const MOUNT_ACTION: u32 = 197;
+pub const MOUNT_ACTION: u32 = 197;
 const POTION_ACTION: u32 = 198;
 /// `InputAction.tbl` 48, CastObjectiveAbility, and 35, PathAction.
 const OBJECTIVE_ACTION: u32 = 48;
@@ -90,13 +90,8 @@ const DEBOUNCE_DEFAULT_MS: u32 = 150;
 const TARGET_TYPE_RETICLE: u32 = 4;
 /// The spell tags `FUN_1403d8c10` looks for.
 const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
-/// `Spell4CastResult.tbl` 151, `Prereq_CasterCast`.
-const PREREQ_CASTER_CAST: u16 = 151;
 /// The unit kind of a vehicle whose cast counts as its rider's (`FUN_14039df50`).
 const KIND_VEHICLE: u32 = 3;
-
-/// The unit kind of a ghost, which casts as the dead do (`0x1403afd20`).
-const KIND_GHOST: u32 = 23;
 
 /// A shortcut a key activates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,6 +113,8 @@ pub(crate) struct ActionBarInput {
     debounce: HashMap<u32, (u8, u64)>,
     /// The time last given ([`Units::set_action_bar_time`], ms), which a mouse signal acts at.
     now: u64,
+    /// The input actions of the slots and the innate whose key is down.
+    keys: Vec<u32>,
     /// The settings last given ([`Units::action_bar_tick`]).
     pub(crate) settings: ActionBarSettings,
 }
@@ -214,6 +211,16 @@ pub(crate) struct CastCheck {
     pub queued: bool,
 }
 
+/// The `Spell4CastResult` row for a vital that is not as `casterInnateRequirement` asks (`FUN_1403b1780`).
+pub(crate) fn vital_failure(vital: u32) -> u16 {
+    match vital {
+        1 => 44,
+        3 => 176,
+        // `CasterVitalCost`.
+        _ => cost_failure(vital).unwrap_or(175),
+    }
+}
+
 /// The `Spell4CastResult` row for a cost the caster cannot pay in `vital` (`FUN_1403b3320`), for the vitals whose
 /// amount is known here.
 fn cost_failure(vital: u32) -> Option<u16> {
@@ -265,9 +272,10 @@ impl Units {
     ///   26 mount (`FUN_14077fc70`, which first binds the mount its refresh also binds) reach the ability shortcut's
     ///   activate for the spell they are bound to;
     /// - 9 loot (`FUN_14077ebf0`) vacuums the loot on state 0 (`FUN_140398400`);
-    /// - 17 interact (`FUN_14077f810`) does the Interact key's press on state 0 (`FUN_1404d9450(world, 1)`).
+    /// - 17 interact (`FUN_14077f810`) does the Interact key's press on state 0 (`FUN_1404d9450(world, 1)`);
+    /// - 8 disembark (`0x14077eff0`) gets the player off what they ride on state 0 (`FUN_14039e400`).
     ///
-    /// The others (gadget, sprint, walk, dismount, the potion, the dashes, ...) are not built.
+    /// The others (gadget, sprint, walk, the potion, the dashes, ...) are not built.
     fn activate_builtin(&self, id: i32, state: u8, settings: ActionBarSettings, now: u64) {
         match id {
             2 => self.activate_innate(state, settings, now),
@@ -276,7 +284,10 @@ impl Units {
                 self.vacuum_loot();
             }
             17 if state == 0 => self.interact(true),
-            9 | 17 => {}
+            8 if state == 0 => {
+                self.disembark();
+            }
+            8 | 9 | 17 => {}
             _ => log::debug!(target: "action_bar", "built-in {id}: its activate is not built"),
         }
     }
@@ -285,29 +296,40 @@ impl Units {
     /// queue of `queue_max_ms`. The press asks it before it sends, and the shortcut's refresh (`FUN_1405c8ec0`) for
     /// the button's display.
     ///
-    /// **PROVISIONAL**: built are the timers (`spec/rules/ability-queue.md`), whether the caster is dead
-    /// (`Spell4Conditions`, [`openstar_rules::SpellCasts::dead_caster_failure`]), the costs and the caster's
-    /// prerequisite (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat). One that needs a condition
-    /// not built counts as met. Range, target, crowd control, charges and the caster's other states are not looked at.
+    /// Asked are the charges, what [`Units::caster_failures`] does and the caster's prerequisite
+    /// (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat).
+    ///
+    /// **PROVISIONAL**: the target and its range are left to the server here, since the client picks a target or walks up
+    /// to it before it refuses (`FUN_14055bdc0`, `FUN_140559500`); the button's own check
+    /// ([`Units::shown_failure`]) looks at them.
     pub(crate) fn cast_check(&self, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
         let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
             return CastCheck::default();
         };
-        let timers = self.cast_timers(spell4_id).check(queue_max_ms);
-        let dead = self.get(player).is_some_and(|u| u.dead || u.kind == KIND_GHOST);
-        let dead = self.spells.dead_caster_failure(spell, dead);
-        let mut failures: Vec<u16> = [timers.cast, dead, timers.cooldown].into_iter().flatten().collect();
-        failures.extend(self.unpaid_cost(spell4_id));
-        let prerequisite = spell.caster_prerequisite;
-        if prerequisite != 0 && self.check_prerequisite(player, prerequisite) == Some(false) {
-            failures.push(PREREQ_CASTER_CAST);
+        if self.out_of_charges(spell) {
+            return CastCheck { failures: vec![openstar_rules::cast_rules::NO_CHARGES], queued: false };
         }
+        let mut check = self.caster_failures(spell4_id, queue_max_ms, 0);
+        check.failures.extend(self.caster_prerequisite_failure(player, self.cast_target(spell4_id), spell));
+        check
+    }
+
+    /// The failures of `FUN_1403afb10` in its order: the cast in progress, the caster's states but the conditions
+    /// `ignored`, and their crowd control ([`Units::caster_failure`]), the cooldowns (`spec/rules/ability-queue.md`), the
+    /// vitals the spell asks for and its costs.
+    pub(crate) fn caster_failures(&self, spell4_id: u32, queue_max_ms: u32, ignored: u32) -> CastCheck {
+        let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
+            return CastCheck::default();
+        };
+        let timers = self.cast_timers(spell4_id).check(queue_max_ms);
+        let caster = self.caster_failure(player, spell4_id, spell, ignored);
+        let (requirement, cost) = (self.requirement_failure(player, spell), self.unpaid_cost(spell4_id));
+        let failures = [timers.cast, caster, timers.cooldown, requirement, cost].into_iter().flatten().collect();
         CastCheck { failures, queued: timers.queued }
     }
 
-    /// Whether the player cannot cast `spell4_id` now, which turns the button's key red: any failure of the
-    /// [cast check](Units::cast_check) does (`FUN_1405c8130`, the shortcut's vtable `+0x88`). A spell the queue
-    /// covers has none, so its key stays white.
+    /// Whether the player cannot cast `spell4_id` now, by the [cast check](Units::cast_check). A spell the queue covers
+    /// can be.
     pub(crate) fn cannot_cast(&self, spell4_id: u32, queue_max_ms: u32) -> bool {
         !self.cast_check(spell4_id, queue_max_ms).failures.is_empty()
     }
@@ -379,6 +401,30 @@ impl Units {
         None
     }
 
+    /// The dismount key (input action 37) went down or up: the built-in 8's activate, which acts on the release.
+    pub fn dismount_key(&self, down: bool) {
+        if !down {
+            self.disembark();
+        }
+    }
+
+    /// The mount key (input action 197, `FUN_14077fc70`), went down or up at `now` (ms).
+    pub fn mount_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
+        self.activate_builtin(crate::gc_bar::MOUNT as i32, u8::from(down), settings, now);
+    }
+
+    /// 0x04DB or 0x009A for the ability at `index` once the player is off what they rode (`0x14039eaf0`, kinds 4 and 10).
+    pub(crate) fn ability_again(&self, index: u16, press: bool) {
+        let target_unit_id = self.current_target();
+        if press {
+            let button = AbilityButton { ability_index: index, target_unit_id, pressed: true };
+            self.push_request(ClientRequest::AbilityButton(button));
+        } else if let Some(spell4_id) = self.ability(index).and_then(|a| a.spell4_id) {
+            let settings = self.action_bar.borrow().settings;
+            self.cast_ability(index, spell4_id, settings);
+        }
+    }
+
     /// `FUN_1403a12a0` for a cast refused here: `SpellCastFailed`.
     pub(crate) fn cast_refused(&self, spell4_id: u32, reason: u16) {
         let refused = CombatEvent::CastRefused { client_cast_id: 0, spell4_id, reason };
@@ -386,8 +432,23 @@ impl Units {
         self.events.borrow_mut().push(refused);
     }
 
+    fn key_held(&self, action: u32, down: bool) {
+        let keys = &mut self.action_bar.borrow_mut().keys;
+        keys.retain(|&k| k != action);
+        if down {
+            keys.push(action);
+        }
+    }
+
+    /// Whether the key of an ActionBarButton is held down, for the pressed art (`FUN_1406c7400`, which asks the input
+    /// manager). **PROVISIONAL**: only the action bar's slots and the innate are known.
+    pub(crate) fn button_key_held(&self, content_type: &str, content_id: i32) -> bool {
+        button_action(content_type, content_id).is_some_and(|a| self.action_bar.borrow().keys.contains(&a))
+    }
+
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
     pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
+        self.key_held(FIRST_SLOT_ACTION + u32::from(slot), down);
         self.activate_slot(slot, u8::from(down), settings, now);
         if down {
             // FUN_1404da870, at once or from the timer (taken as at once).
@@ -397,6 +458,7 @@ impl Units {
 
     /// `FUN_1404da2e0`: the innate key (input action 123) went down or up at `now` (ms).
     pub fn innate_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
+        self.key_held(INNATE_ACTION, down);
         self.activate_innate(u8::from(down), settings, now);
         if down {
             // At once or from the timer at `world + 0x14f0` (taken as at once).
@@ -497,9 +559,12 @@ impl Units {
         if self.action_bar.borrow().held.contains(&base_id) {
             return;
         }
+        if self.disembark_for(spell4_id, crate::vehicle::Held::Press(index)) {
+            return;
+        }
         self.push_request(ClientRequest::AbilityButton(AbilityButton {
             ability_index: index,
-            target_unit_id: self.current_target(),
+            target_unit_id: self.cast_target(spell4_id),
             pressed: true,
         }));
         self.action_bar.borrow_mut().held.push(base_id);
@@ -507,13 +572,13 @@ impl Units {
 
     /// `FUN_1403bd8b0`: the ability with `base_id` released.
     fn release_ability(&self, base_id: u32, now: u64) {
-        let Some((index, _)) = self.ability_by_base(base_id) else { return };
+        let Some((index, spell4_id)) = self.ability_by_base(base_id) else { return };
         if !self.debounce(base_id, true, now) {
             return;
         }
         self.push_request(ClientRequest::AbilityButton(AbilityButton {
             ability_index: index,
-            target_unit_id: self.current_target(),
+            target_unit_id: self.cast_target(spell4_id),
             pressed: false,
         }));
         self.action_bar.borrow_mut().held.retain(|&id| id != base_id);
@@ -523,8 +588,11 @@ impl Units {
     /// check lets it out (`FUN_14039a040`). A cast that is not queued starts the global cooldown at once
     /// (`FUN_1403988d0`); a queued one, and a 0x04DB press, when the server starts it ([`Units::own_cast_started`]).
     fn cast_ability(&self, index: u16, spell4_id: u32, settings: ActionBarSettings) {
+        if self.mount_again(index, spell4_id) || self.disembark_for(spell4_id, crate::vehicle::Held::Cast(index)) {
+            return;
+        }
         let Some(queued) = self.may_cast(spell4_id, settings) else { return };
-        if let Some(m) = self.request_cast(index, self.current_target()) {
+        if let Some(m) = self.request_cast(index, self.cast_target(spell4_id)) {
             self.push_request(ClientRequest::CastAbilitySlot(m));
             if !queued {
                 self.start_global_cooldown(self.spell(spell4_id).starts_global_cooldown_when_sent());
@@ -603,6 +671,26 @@ impl Units {
     }
 
     /// The controlled unit's target, 0 for none.
+    /// The unit a cast of `spell4_id` from the bar names (`FUN_14055bdc0`): by the spell's target type
+    /// (`0x14055bed3`) the target for 1, 3, 5 and 8, none for a ground reticle's 4, else the caster itself, whatever
+    /// it has targeted. The real client named the player's own unit with every button of an Esper's (149 of them,
+    /// recorded 2026-12-24); with another's a server refuses what is cast round the caster.
+    ///
+    /// **PROVISIONAL**, not done: for the first group with no target a press (not the button's check) takes the enemy
+    /// nearest ahead within `GameFormula` 325's 5 m; and with the preference at bit 0 of `world + 0x7ba0` a helpful spell
+    /// that may go on its caster (`Spell4TargetMechanics.flags` 1 and 2) does so unless the target is friendly.
+    pub(crate) fn cast_target(&self, spell4_id: u32) -> u32 {
+        /// `Spell4Base.castMethod` of the casts that name no unit.
+        const NAMES_NONE: u32 = 3;
+        let spell = self.spell(spell4_id);
+        match spell.target_type {
+            _ if spell.cast_method == NAMES_NONE => 0,
+            1 | 3 | 5 | 8 => self.current_target(),
+            0 | 2 | 6 | 7 => self.controlled_unit().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn current_target(&self) -> u32 {
         self.controlled_unit().and_then(|c| self.get(c).map(|u| u.target)).unwrap_or(0)
     }

@@ -478,13 +478,28 @@ flags into a move `[code]`:
   relative to it) and `vt + 0x20` its parameters at `+0xe0`. `FUN_1403a25c0` fills the parameters: a target
   velocity (water current, else 0) at `+0xe0`, gravity at `+0xf0`, and the control value at `+0x118`. That is
   the object at `0x140c44860` on land (static 0.25, clamped to 0..2), `0x140c44920` in a vehicle, blending toward
-  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64`.
+  `0x140c448d0` (3.0) in water. `+0x11c` is that value over unit `+0xb64` (`prop[180]`, SlowFallMultiplier).
 - **In the air** (`FUN_1407ba940`, controller `+0xa8` set when no ground is found) the acceleration is
   `(target − v) * k + gravity`, with `k` the control value, blended toward `+0x11c` as the velocity points along
   gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
   `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
   `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
-  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well.
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On the
+  ground it does too, and so adds to the grip below: 97 changes of speed in a recorded session, on foot and on a
+  hoverboard, fit `38.1 + 1.98 v` m/s² `[measured]`.
+- **Leaving the ground** `[code]`: nothing holds a unit down but its fall. Each step first gathers what the shape touches
+  where it stands (`FUN_1407b64c0` with no way to go), and it has ground (`+0xa8` clear) when `v + a * 0.05` points into any
+  of that (`FUN_1407b7fe0`). The velocity `v` (`+0x60`) is one vector, on the ground and off it: `FUN_1407b89b0` takes only
+  what points into the contacts. So over a crest, off a lip or a ramp the unit keeps its rise, and is in the air as soon as
+  the ground falls away faster than `0.05 a`, 5 m/s for a board at 57 m/s and 2 for a runner. `[capture]` In the 40 s of the
+  opening's first ride the board leaves the ground 52 times without a jump, for 16 to 725 ms, going up at as much as
+  27 m/s; on foot it happens for a frame or a few at many small edges.
+- **The way of a step** (`FUN_1407bb5f0`) is `(v + a * 0.05) dt`, and `v` then gains `a dt`: a falling unit is lower than its
+  velocities say. `[capture]` 118 pairs of `SetPosition` and `SetVelocity` in the air have 1.17 m/s more fall than the mean of
+  the two velocities, for the 1.2 of the formula at the capture's frame rate. A jump is 0.05 times its launch speed lower too.
+- **The jump's impulse** (`+0x80`) is added to the velocity only where it points away from something touched, and what the
+  velocity had stays: a jump off a rise goes higher. Until then the flag stays, so a jump asked for just off an edge comes at
+  the next touch, unless state `0x20` comes first `[code]`.
 - **On the ground** (`FUN_1407ba940`, decompiled lines `403..545`) the move (`+0x70`) is laid along the ground
   (`FUN_1407b89b0`, or the slide `FUN_1407b8e80` gives it against a slope) and the acceleration is
   `D = (that − v) * DAT_140c54a08` (10). The ground's grip limits it. With `A` the acceleration the function

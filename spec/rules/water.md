@@ -202,7 +202,15 @@ point, on the triangle it is over; none for a point below the cell's box. `[code
 | `0x1000` | `+0x80` | the current in X and Z: Σ weight × the layer's own (`+0x60` of the layer: its scroll and swing, §3), taken through those |
 
 The controller of the player (`FUN_1403a25c0`) asks with `0xA0041` (ground and surface height) to enter and leave the
-water and with `0x10C1` (height, normal, current) while swimming. Swimming is not built in Openstar.
+water and with `0x10C1` (height, normal, current) while swimming. Swimming is not built in Openstar: a figure in deep water
+walks on the bottom, and leaves it where the bank can be walked or jumped.
+
+What swimming needs, of `FUN_1403a25c0`: mode 1 (unit `+0x1088`, `SetMode`) entered once the surface is above the feet by the
+race's `swimWaterDepth` and left when it is not, or when the water over the ground is shallower than the unit is tall
+(`local_218` against `+0x570`, `+0x574`); state bits 0x80 and 0x200; the move in three dimensions along the camera's pitch at
+`walkWater` / `runWater`; the controller's control value 3.0 with no gravity, and the current as its target velocity; Jump held
+to rise and a jump out at the surface; the swim sequences (`ModelSequenceByMode.tbl` mode 1); and mounts that do not skim
+getting their rider off. `[code]`
 
 ## 8. In Openstar
 

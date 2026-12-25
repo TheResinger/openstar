@@ -17,7 +17,9 @@
 //!   `Character.<account>.<realm>.<name>.<id>.ini`: the console variables of each settings layer
 //!   ([`openstar_lua::cvars`]), loaded and saved as the session's account, realm and character change
 //!   ([`SettingsFiles`]). `Machine.ini` is kept here too, though the client keeps it under another base folder.
-//! - `LevelUpUnlocks.xml`, `Tutorials.xml` and `Tools.ini` are left alone for now.
+//! - `Tutorials.xml`: which tutorials were viewed, and the ones each character still has pending
+//!   ([`openstar_lua::tutorial`]). Read before the in-game addons load ([`load_tutorials`]) and written as it changes.
+//! - `LevelUpUnlocks.xml` and `Tools.ini` are left alone for now.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -123,6 +125,29 @@ pub(crate) fn load_addons_xml() -> openstar_lua::AddonsXml {
 
 /// The addon settings file in the user folder.
 const ADDONS_XML: &str = "Addons.xml";
+
+/// The tutorials' file in the user folder (`"Tutorials.xml"`, `FUN_140438f60`).
+const TUTORIALS_XML: &str = "Tutorials.xml";
+
+/// Hands the units the tutorials the user has seen, once a session.
+pub(crate) fn load_tutorials(units: &openstar_lua::Units) {
+    if units.tutorials_loaded() {
+        return;
+    }
+    let text = user_dir().and_then(|d| std::fs::read_to_string(d.join(TUTORIALS_XML)).ok()).unwrap_or_default();
+    units.load_tutorials_xml(&text);
+}
+
+/// Writes them when they changed. `OPENSTAR_NO_ADDON_SAVE=1` leaves the file as it is.
+pub(crate) fn save_tutorials(units: &openstar_lua::Units) {
+    if !units.take_tutorials_changed() || saving_off() {
+        return;
+    }
+    let Some(path) = user_dir().map(|d| d.join(TUTORIALS_XML)) else { return };
+    if let Err(e) = std::fs::write(&path, units.tutorials_xml()) {
+        log::warn!("writing {}: {e}", path.display());
+    }
+}
 
 /// Writes the in-game addon manager's settings to the user's `Addons.xml` (FUN_140138940), as the client does when
 /// the in-game UI closes (FUN_140539640) and before the Options screen's `ReloadUI` (FUN_1400446d0). The path is

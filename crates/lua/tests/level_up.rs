@@ -18,7 +18,7 @@ fn prerequisite(kind: u32, comparison: u32, value: u32) -> PrerequisiteRow {
 
 /// Prerequisite 19 as `Prerequisite.tbl` has it (type 250, base faction == Exile) and 21 with a type not built.
 pub fn prerequisites() -> Prerequisites {
-    Prerequisites::from([(19, prerequisite(250, 1, EXILE)), (21, prerequisite(999, 1, 0))])
+    Prerequisites::from([(19, prerequisite(250, 1, EXILE)), (21, prerequisite(214, 1, 0))])
 }
 
 fn runtime() -> LuaRuntime {

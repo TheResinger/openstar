@@ -15,7 +15,9 @@
 //! - A frame's velocity and acceleration hold from its time until a frame that sets them again, each picked once
 //!   within its range.
 //! - Offsets, velocities and accelerations are in metres on the plane that faces the camera, and in pixels with
-//!   `bUseScreenPos`. Directions are in degrees, 0 up and 90 to the right. On the screen 0 is down instead: the
+//!   `bUseScreenPos`. Directions are in degrees, 0 up and 90 to the left, which is read:
+//!   `FUN_1403c48e0` turns (0, length) by them, to `length * (-sin, cos)`, and the real client's "+1 XP" (`fOffset` 4 at
+//!   90) is left of the player. On the screen 0 is down instead: the
 //!   addon puts zone names at -280, broadcasts at -180 and errors at -80 from the centre, which read upwards clear the
 //!   action bar and read downwards land on it.
 //! - The floater follows its unit, and stays where the unit last was once it is gone. Its text is centred on the point
@@ -86,7 +88,7 @@ struct Active {
 /// The way `degrees` points, right and up.
 fn direction(degrees: f32) -> [f32; 2] {
     let (sin, cos) = degrees.to_radians().sin_cos();
-    [sin, cos]
+    [-sin, cos]
 }
 
 /// The frames `request` runs through and how long it lasts: its own, with the ones its durations and fades add.

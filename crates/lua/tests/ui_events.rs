@@ -454,10 +454,10 @@ fn quest_state(quest_id: u16, state: u32) -> AnyMessage {
     AnyMessage::QuestState(QuestState { quest_id, state, dynamic_objective_id: 0 })
 }
 
-/// Only the quest's own events.
+/// Only the quest's own events, not the communicator's about its calls.
 fn quest_fired(units: &Units, m: AnyMessage) -> Vec<(&'static str, Vec<EventArg>)> {
     let mut events = fired(units, m);
-    events.retain(|(name, _)| *name != "EpisodeStateChanged");
+    events.retain(|(name, _)| !matches!(*name, "EpisodeStateChanged" | "Communicator_UpdateCallback"));
     events
 }
 
@@ -470,7 +470,10 @@ fn a_quest_says_its_new_state() {
     let units = quest_store();
     assert_eq!(quest_fired(&units, quest_state(100, 1)), changed("QuestStateChanged", 100, 1, false));
     assert_eq!(quest_fired(&units, quest_state(100, 3)), changed("QuestStateChanged", 100, 3, false));
-    assert_eq!(quest_fired(&units, quest_state(101, 4)), changed("QuestStateChanged", 101, 4, true));
+    // A failure has a floater too.
+    let events = quest_fired(&units, quest_state(101, 4));
+    assert_eq!(events[0].0, "QuestFloater");
+    assert_eq!(events[1..], changed("QuestStateChanged", 101, 4, true));
     // A contract has events of its own, and an unknown quest none.
     assert_eq!(quest_fired(&units, quest_state(104, 1)), []);
     assert_eq!(quest_fired(&units, quest_state(999, 1)), []);
@@ -490,11 +493,15 @@ fn objectives_count_and_complete() {
     let updated = |i| changed("QuestObjectiveUpdated", 100, i, false);
     // Each objective is complete at its count, its bits or 1000 thousandths; then the quest is achieved.
     for (index, count, state) in [(0, 3, 1), (1, 0b101, 1), (2, 100, 1), (2, 999, 1), (2, 1000, 2), (0, 2, 1)] {
-        assert_eq!(quest_fired(&units, progress(100, index, count)), updated(index));
+        let mut events = quest_fired(&units, progress(100, index, count));
+        events.retain(|(name, _)| *name != "QuestFloater");
+        assert_eq!(events, updated(index));
         assert_eq!(units.quest_state(100), state, "objective {index} at {count}");
     }
     assert_eq!(quest_fired(&units, progress(100, 3, 1)), []);
-    assert_eq!(quest_fired(&units, progress(104, 0, 1)), []);
+    // A contract's has a floater of its own and no event.
+    let events = quest_fired(&units, progress(104, 0, 1));
+    assert_eq!(events.iter().map(|e| e.0).collect::<Vec<_>>(), ["ContractFloater"]);
 }
 
 #[test]

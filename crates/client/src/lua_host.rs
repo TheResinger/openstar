@@ -497,6 +497,15 @@ impl LuaHost {
         self.runtime = Some(runtime);
     }
 
+    /// What a Lua chunk gives in the screen's state, printed, for `OPENSTAR_DRIVE`.
+    pub fn debug_eval(&self, code: &str) -> String {
+        let Some(runtime) = &self.runtime else { return "no screen".into() };
+        match runtime.eval("drive", code) {
+            Ok(values) => values.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(", "),
+            Err(e) => format!("error: {e}"),
+        }
+    }
+
     /// `PreGameLib`, which every PreGame screen has.
     fn register_pregame(&self, runtime: &mut LuaRuntime) -> mlua::Result<()> {
         runtime.register(PreGameLib {
@@ -797,6 +806,7 @@ impl LuaHost {
         let session = Rc::clone(&info);
         let unit_store = Rc::clone(&units);
         let item_data = Rc::clone(&items);
+        crate::user_data::load_tutorials(&units);
         self.start_screen(
             Screen::InGame,
             crate::ingame_ui::INGAME_STRATA,
@@ -849,6 +859,9 @@ impl LuaHost {
             return;
         }
         rt.fire_unit_events();
+        if let Some(units) = &self.ingame_units {
+            crate::user_data::save_tutorials(units);
+        }
     }
 
     /// Tell the addons of the text floaters that ended since the last call (`MessageFinished`, with what
@@ -864,9 +877,11 @@ impl LuaHost {
         }
     }
 
-    /// What the addons asked `Sound` to play since the last call.
+    /// What the addons asked `Sound` to play since the last call, and the game's own UI sounds.
     pub fn take_sounds(&self) -> Vec<SoundRequest> {
-        self.sound.as_ref().map(SoundLib::drain).unwrap_or_default()
+        let mut out = self.sound.as_ref().map(SoundLib::drain).unwrap_or_default();
+        out.extend(self.ingame_units.iter().flat_map(|u| u.drain_context_sounds()));
+        out
     }
 
     /// Fire an event to the current screen's addons.

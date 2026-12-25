@@ -76,7 +76,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 
 **Without a window**
 - `openstar --headless` logs in, enters the world, loads the in-game addons
-  and walks on command, then checks with the server's `!where` command that
+  and walks on command, round what is in the way, then checks with the server's `!where` command that
   the server followed.
 - It tracks the units the server registers around the player (vitals,
   stats, faction, position) and their combat: cast bars, damage and heals,
@@ -129,7 +129,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   NPCs, opens their windows, buys, sells and repairs at vendors, uses objects
   and asks for loot, but only from close by: the character does not walk to a
   unit out of reach, and none of it is checked against a live server yet. Settler and Soldier
-  builds, mounting and sitting are not built
+  builds and sitting are not built
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
 - **In-game UI.** Much of the state behind the addons only fills in as the
   server sends it, and some natives are partial. The minimap shows no interiors
@@ -212,7 +212,7 @@ Lua profiler.
 | `openstar-net` | Connections to the STS, realm and world servers. |
 | `openstar-vfs` | Game data: archives, textures, models, tables and map tiles. |
 | `openstar-tables` | A self-describing `.tbl` reader and writer, with typed readers generated from the tables' headers. |
-| `openstar-nav` | World geometry parsers and a walkable navigation grid with A*. |
+| `openstar-nav` | A walkable navigation grid with A*, which the headless client finds its way with. |
 | `openstar-rules` | The client's game rules from `spec/rules`: combat formulas, stats, casts, telegraphs, spell animations, missiles and locomotion. |
 | `openstar-ui` | The game's window system: form XML, layout, sprites, fonts and text markup, as a list of quads to draw. |
 | `openstar-lua` | The addon scripting host and the Lua API it exposes, including the `Unit` class and the unit, spell and combat state behind it. |

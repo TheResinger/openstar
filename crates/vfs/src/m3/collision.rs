@@ -21,6 +21,8 @@ use super::{f32_at, i64_at, u16_at, u32_at, M3Error, Result, HEADER_SIZE};
 
 /// Header slot of the collision records.
 pub(super) const SLOT_COLLISION: usize = 0x490;
+/// Header slot of the sequences that have a record of their own.
+const SLOT_SEQUENCES: usize = 0x4A0;
 /// Collision bounds, min then max (`FUN_1402fd530` tests the query box
 /// against them first).
 pub(super) const HEADER_COLLISION_MIN: usize = 0x4B0;
@@ -32,9 +34,9 @@ const VERTEX_SIZE: usize = 12;
 const NODE_SIZE: usize = 20;
 
 /// One collision record: a triangle mesh and the kd-trees over it. A model
-/// can carry more than one; which is used comes from the instance
-/// (`model + 0x138`; **PROVISIONAL**: a state or LOD, the copies seen have
-/// the same counts).
+/// can carry more than one: a gate's first has it shut and its second open.
+/// Which one stands comes from the sequence the model plays (`model + 0x138`,
+/// [`read_sequences`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CollisionMesh {
     pub trees: Vec<CollisionTree>,
@@ -71,6 +73,22 @@ pub struct CollisionNode {
     pub index_count: u32,
     pub left: u32,
     pub right: u32,
+}
+
+/// Read which record stands while a sequence plays: pairs of a sequence id and
+/// a record, sorted by id (header slot `0x4A0`, `u16`s). A sequence that is
+/// not among them has the first record (`0x140300d1c..0x140300dac`).
+pub(super) fn read_sequences(bytes: &[u8]) -> Result<Vec<(u16, u16)>> {
+    let count = u32_at(bytes, SLOT_SEQUENCES)? as usize;
+    let offset = i64_at(bytes, SLOT_SEQUENCES + 8)?;
+    if count == 0 || offset < 0 {
+        return Ok(Vec::new());
+    }
+    let at = HEADER_SIZE + offset as usize;
+    if count.checked_mul(4).and_then(|l| at.checked_add(l)).is_none_or(|end| end > bytes.len()) {
+        return Err(M3Error::Malformed("collision sequences run past the end".into()));
+    }
+    (0..count).map(|i| Ok((u16_at(bytes, at + i * 4)?, u16_at(bytes, at + i * 4 + 2)?))).collect()
 }
 
 /// Read every collision record (empty when the slot is).

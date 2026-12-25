@@ -50,7 +50,7 @@ crate table and move the other side's detail to `docs/agents/`.
 | `openstar-net` | `crates/net` | The STS, realm and world TCP connections; emits `NetEvent`s. |
 | `openstar-vfs` | `crates/vfs` | Game data: archives, `.tex`, `.m3`, `.sky`, `.tbl`, `.area`. |
 | `openstar-tables` | `crates/tables` | `.tbl` reader and byte-exact writer, generated typed readers. `std` only. |
-| `openstar-nav` | `crates/nav` | World geometry parsers and a walkable navigation grid with A*. `std` only. |
+| `openstar-nav` | `crates/nav` | A walkable navigation grid with A*, baked from geometry handed in. Reads no files. `std` only. |
 | `openstar-rules` | `crates/rules` | The client's game rules from `spec/rules`, one module per spec. No I/O. |
 | `openstar-ui` | `crates/ui` | The game's window system: form XML, layout, sprites, fonts, input, as a `DrawList`. No GPU or I/O. |
 | `openstar-lua` | `crates/lua` | The addon scripting host, the native Lua libraries and the game state behind them. No I/O. |
@@ -58,7 +58,7 @@ crate table and move the other side's detail to `docs/agents/`.
 | `openstar-client` | `crates/client` | The `openstar` binary: winit + Vulkan (ash), scenes, world streaming, units and spells, UI drawing, sound, the headless mode. |
 
 Dependency direction: `client → net → protocol`, `client → vfs`, `client → audio → vfs`,
-`client → lua → ui`; `wire`, `tables` and `nav` depend on nothing (std only)
+`client → lua → ui`, `client → nav`; `wire`, `tables` and `nav` depend on nothing (std only)
 and may be used by any crate; `rules` depends only on `tables`. Keep `protocol`, `wire`, `tables`, `nav` and
 `vfs` free of networking/GPU dependencies. New message codecs belong in
 `openstar-wire` (generated from `spec/protocol`), not as hand-written bodies in
@@ -89,7 +89,7 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
   registered, addon lifecycle, event dispatch and the PreGame minimum API. The
   full generated catalogue is `docs/lua_api_catalogue.md`; regenerate it with
   the scripts in `tools/lua_api/` (commands in `docs/LUA_API.md`).
-- `docs/LUA_NATIVES_TODO.md`: the library natives as a roadmap, each ticked when built, with how often the stock
+- `docs/LUA_NATIVES_TODO.md`: the library natives, in-game globals and object methods as a roadmap, each ticked when built, with how often the stock
   addons call it. It is **generated**: regenerate with
   `cargo run -p openstar-client -- --gen-natives-todo docs/LUA_NATIVES_TODO.md` (needs the game data) instead of
   hand-editing it, after building natives. The headless `unbuilt` command lists the same natives in a live session.

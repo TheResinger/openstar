@@ -80,6 +80,8 @@ pub struct PathMissionRow {
 pub struct WorldLocation {
     /// `radius` (`+0x04`).
     pub radius: f32,
+    /// `maxVerticalDistance` (`+0x08`): how far above or below still counts as there, 0 for any height.
+    pub max_vertical: f32,
     /// `position0..2` (`+0x0c..+0x14`).
     pub position: [f32; 3],
     /// `worldId` (`+0x28`).
@@ -95,6 +97,12 @@ impl WorldLocation {
     pub fn distance_from(&self, from: [f32; 3]) -> f32 {
         let d = [self.position[0] - from[0], self.position[1] - from[1], self.position[2] - from[2]];
         (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() - self.radius
+    }
+
+    /// Whether `at` is there (`FUN_140485fa0`): within its height, when it has one, and its radius over the ground.
+    pub fn holds(&self, at: [f32; 3]) -> bool {
+        let [dx, dy, dz] = std::array::from_fn(|i| self.position[i] - at[i]);
+        !(self.max_vertical > 0.0 && dy.abs() > self.max_vertical) && dx * dx + dz * dz <= self.radius * self.radius
     }
 }
 
@@ -352,7 +360,7 @@ impl Units {
     /// `FUN_14056b410` (the mission's vtable `+0xd0`): `None` without a record. A holdout (type 0, vtable `+0xd8` at
     /// `0x14056c100`) is 3 while the path manager's active set holds its `objectId`, else 2. Errors for type 0x12,
     /// whose state needs the mission's `PEMP` component (vtable `+0xe0`, `FUN_14056c170`), not kept.
-    fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
+    pub(crate) fn mission_state(&self, mission: u32) -> mlua::Result<Option<u32>> {
         let (Some(row), Some(r)) = (self.path_data.mission(mission), self.mission_record(mission)) else {
             return Ok(None);
         };

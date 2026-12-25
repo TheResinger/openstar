@@ -95,7 +95,7 @@ fn store() -> Units {
 const RECORD: &str = "require 'DialogSys' require 'CommunicatorLib' Log = {} Obj = {} \
      local function types(q) local out = {} for _, r in ipairs(DialogSys.GetResponses(q) or {}) do \
          out[#out + 1] = r:GetType() end return table.concat(out, ',') end \
-     function Obj:OnShow(eState, que) local q = que and que:GetId() or 0 local cd = DialogSys.GetNPCText(q) \
+     function Obj:OnShow(eState, que) local q = que and que:GetId() or 0 local cd = DialogSys.GetNPCText(q) Cd = cd \
          Log[#Log + 1] = eState .. ':' .. q .. ':' .. (cd and cd:GetText() or 'nil') .. ':' .. types(q) end \
      function Obj:OnClose() Log[#Log + 1] = 'close' end \
      function Obj:OnSaid(s) Log[#Log + 1] = 'said:' .. s end \
@@ -166,8 +166,8 @@ fn comm_call_opens_the_dialog_and_accept_sends_quest_accept() {
     assert_eq!(
         eval(
             &rt,
-            "local r = DialogSys.GetResponses(10) local cd = DialogSys.GetNPCText(10) \
-             return r[1]:GetText(), r[2]:GetText(), r[3]:GetText(), cd:HasVO(), cd:PlayVO(), \
+            "local r = DialogSys.GetResponses(10) \
+             return r[1]:GetText(), r[2]:GetText(), r[3]:GetText(), DialogSys.GetNPCText(10), Cd:HasVO(), \
              DialogSys.GetViewableQuest(10):GetId(), r[1] == r[1], r[1] == r[2]"
         ),
         // The accept response falls back on text 0x50cf, which this test's texts lack.
@@ -175,7 +175,8 @@ fn comm_call_opens_the_dialog_and_accept_sends_quest_accept() {
             r#"String("")"#,
             r#"String("Tell me more")"#,
             r#"String("Not now")"#,
-            "Boolean(true)",
+            // The text is there only while `Dialog_ShowState` fires.
+            "Nil",
             "Boolean(true)",
             "Integer(10)",
             "Boolean(true)",
@@ -314,4 +315,68 @@ fn is_knows_the_dialog_objects() {
         ),
         ["Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(true)"]
     );
+}
+
+/// The NPC dialog of creature 500, which offers [`OFFER`] and [`OTHER`].
+fn talk(rt: &LuaRuntime, units: &Units) {
+    assert!(units.apply(&AnyMessage::DialogStart(DialogStart { unit_id: NPC, unknown_4: false })));
+    rt.fire_unit_events();
+    drop(units.drain_requests());
+    log(rt);
+}
+
+/// The chat lines queued, as (channel, text).
+fn chat_lines(units: &Units) -> Vec<String> {
+    units.drain_ui_events().iter().filter(|e| e.name == "ChatMessage").map(|e| format!("{:?}", e.args)).collect()
+}
+
+#[test]
+fn an_accepted_quest_closes_the_dialog_once_nothing_is_left_to_offer() {
+    let (rt, units) = runtime(store());
+    talk(&rt, &units);
+    eval(&rt, "Pick(6)");
+    let quest = eval(&rt, "return Quest")[0].clone();
+    eval(&rt, "Pick(11)");
+    log(&rt);
+    // The other quest is still offered: back to the topics.
+    let (first, second) = if quest == format!("Integer({OFFER})") { (OFFER, OTHER) } else { (OTHER, OFFER) };
+    set_state(&units, first, 1);
+    rt.fire_unit_events();
+    assert!(log(&rt)[0].starts_with("1:0:"));
+    eval(&rt, "Pick(6)");
+    eval(&rt, "Pick(11)");
+    log(&rt);
+    set_state(&units, second, 1);
+    rt.fire_unit_events();
+    // Both are in progress, which does not keep it open.
+    assert_eq!(log(&rt), ["close"]);
+    assert_eq!(units.dialog_state(), 0);
+}
+
+#[test]
+fn another_quests_state_leaves_the_dialog_alone() {
+    let (rt, units) = runtime(store());
+    talk(&rt, &units);
+    set_state(&units, TURN_IN, 1);
+    rt.fire_unit_events();
+    assert_eq!(log(&rt), Vec::<String>::new());
+    assert_eq!(units.dialog_state(), 1);
+}
+
+#[test]
+fn the_npc_says_its_answer_as_the_dialog_closes_and_is_the_target_no_more() {
+    let mut store = store();
+    store.insert(NPC, UnitState { kind: 1, creature_id: 500, name: "Dorian".into(), ..Default::default() });
+    store = store.with_chat_channels(vec![openstar_lua::chat::ChatChannelRow { id: 20, flags: 0x8, ..Default::default() }]);
+    let (rt, units) = runtime(store);
+    units.target_unit(NPC);
+    talk(&rt, &units);
+    set_state(&units, OTHER, 1);
+    rt.fire_unit_events();
+    eval(&rt, "Pick(6) Pick(11)");
+    drop(units.drain_ui_events());
+    set_state(&units, OFFER, 1);
+    assert_eq!(units.player_target(), 0);
+    let lines = chat_lines(&units);
+    assert!(lines.len() == 1 && lines[0].contains("Thanks!") && lines[0].contains("Dorian"), "{lines:?}");
 }

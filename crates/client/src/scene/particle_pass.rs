@@ -169,7 +169,7 @@ impl GpuEmitter {
             light: light.unwrap_or_default(),
             specular: look.lighting.and_then(|l| l.specular).unwrap_or_default(),
             target: spherical.map_or([0.0; 4], |([x, y, z], turn)| [x, y, z, turn]),
-            fogged: [flag(look.fogged), 0.0, 0.0, 0.0],
+            fogged: [flag(look.fogged), if look.space_size > 0.0 { 1.0 / look.space_size } else { 0.0 }, 0.0, 0.0],
         }
     }
 }

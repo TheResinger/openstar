@@ -1,6 +1,6 @@
 //! The sounds of the units in the world (`spec/rules/audio.md` §8): what their spells' effects play
 //! ([`crate::cast_anim::CastSound`]), the steps and other moments of their models' sequences on the ground they stand
-//! on, and their battle cries (0x0876, 0x0879); the missiles' own sounds are [`crate::spell_missile`]'s. Each unit is a game object of the sound system, with the switches of
+//! on, the sounds the models name themselves ([`openstar_vfs::m3::ModelSounds`]), and their battle cries (0x0876, 0x0879); the missiles' own sounds are [`crate::spell_missile`]'s. Each unit is a game object of the sound system, with the switches of
 //! its sex, race and creature and its health as a parameter. [`openstar_rules::unit_sound`] has the tables; here they
 //! are timed, and [`crate::sound::Sound::play_units`] posts what comes due.
 //!
@@ -37,6 +37,9 @@ pub enum UnitSoundCommand {
     Health { unit: u32, value: f32 },
     /// `culled`: not started from beyond the event's `radius` (post flag 0x100000).
     Post { unit: u32, event: u32, culled: bool },
+    /// A sound of the unit's model that goes on until [`UnitSoundCommand::EndLoop`], and the event that stops it.
+    Loop { unit: u32, start: u32, stop: u32 },
+    EndLoop { unit: u32, start: u32, stop: u32 },
     Gone { unit: u32 },
     /// On a missile's own emitter (`CSpellMissile` `+0x658`), which [`crate::spell_missile`] flies; its posts are not
     /// culled (`FUN_14061b900`).
@@ -130,6 +133,31 @@ struct Live {
 }
 
 impl Live {
+    /// Post the events whose time has come by `now` and that it has not posted yet.
+    fn play_due(&mut self, tables: &Tables, now: f32, commands: &mut Vec<UnitSoundCommand>) {
+        if self.held {
+            return;
+        }
+        for (bit, cue) in self.sounds.cues.iter().enumerate() {
+            if self.played & (1 << bit) != 0 || now < self.starts_at + cue.offset_ms as f32 {
+                continue;
+            }
+            self.played |= 1 << bit;
+            let event = match cue.source {
+                SoundSource::Event(id) => id,
+                SoundSource::Impact { origin, target } => {
+                    let or = |own: u32, unit: u32| if own != 0 { own } else { unit };
+                    tables.impacts.event(or(origin, self.impact.0), or(target, self.impact.1))
+                }
+            };
+            if event != 0 && (self.local || !cue.local_only) {
+                commands.push(UnitSoundCommand::Post { unit: self.unit, event, culled: true });
+            }
+        }
+    }
+}
+
+impl Live {
     fn all_played(&self) -> bool {
         self.sounds.cues.len() <= self.played.count_ones() as usize
     }
@@ -141,6 +169,9 @@ pub struct UnitSounds {
     pending: Option<Receiver<Option<Tables>>>,
     heard: HashMap<u32, Heard>,
     live: Vec<Live>,
+    /// The sounds the units' models have going on, by unit and the events that start and stop them, and whether they
+    /// were told of again since the last tick.
+    loops: HashMap<(u32, u32, u32), bool>,
     commands: Vec<UnitSoundCommand>,
     started: Instant,
     looked_at: f32,
@@ -161,6 +192,7 @@ impl UnitSounds {
             pending: Some(rx),
             heard: HashMap::new(),
             live: Vec::new(),
+            loops: HashMap::new(),
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: f32::NEG_INFINITY,
@@ -176,6 +208,7 @@ impl UnitSounds {
         let gone = self.heard.drain().map(|(unit, _)| UnitSoundCommand::Gone { unit });
         self.commands.extend(gone);
         self.live.clear();
+        self.loops.clear();
     }
 
     /// Play or end a cast's sounds, `event_ms` after their own delay. `player` is the local player's unit.
@@ -222,6 +255,32 @@ impl UnitSounds {
         }
     }
 
+    /// A unit's model came to a sound of its sequence (`0x140305416`: posted with the flag 0x100000).
+    pub fn model_sound(&mut self, unit: u32, event: u32) {
+        if self.heard.contains_key(&unit) {
+            self.commands.push(UnitSoundCommand::Post { unit, event, culled: true });
+        }
+    }
+
+    /// A unit's model has a sound going on, told each frame it does.
+    pub fn model_loop(&mut self, unit: u32, start: u32, stop: u32) {
+        if self.heard.contains_key(&unit) && self.loops.insert((unit, start, stop), true).is_none() {
+            self.commands.push(UnitSoundCommand::Loop { unit, start, stop });
+        }
+    }
+
+    /// End the models' sounds that were not told of since the last call.
+    fn end_loops(&mut self) {
+        let UnitSounds { loops, commands, .. } = self;
+        loops.retain(|&(unit, start, stop), told| {
+            let on = std::mem::take(told);
+            if !on {
+                commands.push(UnitSoundCommand::EndLoop { unit, start, stop });
+            }
+            on
+        });
+    }
+
     /// A creature's battle cry at the player (0x0876, `FUN_1403dc950`), or its notice of them (0x0879).
     pub fn cry(&mut self, unit: u32, aggro: bool) {
         let event = self.heard.get(&unit).map_or(0, |h| if aggro { h.voice.aggro } else { h.voice.aware });
@@ -258,6 +317,13 @@ impl UnitSounds {
             played: 0,
             held,
         });
+        // What is due is posted here and now, before anything a later message ends (`0x1407198e0`, from the effect's
+        // making): the stop of an effect that ends next takes this one's sound too.
+        let now = self.now_ms();
+        let UnitSounds { tables: Some(tables), live, commands, .. } = self else { return };
+        if let Some(live) = live.last_mut() {
+            live.play_due(tables, now, commands);
+        }
     }
 
     /// The effect `i` ends (`FUN_1407191f0`): with a stop event, what it has not played yet never does and the stop
@@ -299,6 +365,7 @@ impl UnitSounds {
             }
         }
         let now = self.now_ms();
+        self.end_loops();
         let Some(tables) = &self.tables else { return };
         let look_again = now - self.looked_at >= LOOK_AGAIN_MS;
         if look_again {
@@ -308,6 +375,7 @@ impl UnitSounds {
         for unit in gone {
             self.heard.remove(&unit);
             self.live.retain(|l| l.unit != unit);
+            self.loops.retain(|l, _| l.0 != unit);
             self.commands.push(UnitSoundCommand::Gone { unit });
         }
         for here in units {
@@ -339,24 +407,7 @@ impl UnitSounds {
     fn advance(&mut self, now: f32) {
         let UnitSounds { tables: Some(tables), live, commands, .. } = self else { return };
         for live in live.iter_mut() {
-            if !live.held {
-                for (bit, cue) in live.sounds.cues.iter().enumerate() {
-                    if live.played & (1 << bit) != 0 || now < live.starts_at + cue.offset_ms as f32 {
-                        continue;
-                    }
-                    live.played |= 1 << bit;
-                    let event = match cue.source {
-                        SoundSource::Event(id) => id,
-                        SoundSource::Impact { origin, target } => {
-                            let or = |own: u32, unit: u32| if own != 0 { own } else { unit };
-                            tables.impacts.event(or(origin, live.impact.0), or(target, live.impact.1))
-                        }
-                    };
-                    if event != 0 && (live.local || !cue.local_only) {
-                        commands.push(UnitSoundCommand::Post { unit: live.unit, event, culled: true });
-                    }
-                }
-            }
+            live.play_due(tables, now, commands);
         }
         let mut i = 0;
         while i < self.live.len() {
@@ -388,6 +439,7 @@ impl UnitSounds {
             pending: None,
             heard: HashMap::new(),
             live: Vec::new(),
+            loops: HashMap::new(),
             commands: Vec::new(),
             started: Instant::now(),
             looked_at: 0.0,
@@ -433,6 +485,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_casts_sound_starts_before_the_last_ones_stop() {
+        // The level-up's music: the second cast lands, then the first is taken away, in one frame.
+        let mut s = known(&[1]);
+        let music = sounds(&[(10, 0)], 13, false);
+        let play = |cast| {
+            let play = SoundPlay { unit: 1, sounds: music.clone(), delay_ms: 0, event: 0, duration_ms: None };
+            CastSound::Play(Box::new(FittedSound { cast, caster: 1, play, event: None, seed: 0 }))
+        };
+        s.cast_sound(&play(4), 0.0, Some(1));
+        assert_eq!(posts(&mut s, 0.0), [10]);
+        s.cast_sound(&play(5), 0.0, Some(1));
+        s.cast_sound(&CastSound::Stop { cast: 4 }, 0.0, Some(1));
+        let end = s.now_ms();
+        assert_eq!(posts(&mut s, end), [10, 13]);
+    }
+
+    #[test]
     fn without_a_stop_an_effect_plays_out() {
         let mut s = known(&[1]);
         s.start(1, None, &sounds(&[(10, 0), (11, 100)], 0, false), (0, 0), false, 0.0, Some(0));
@@ -458,6 +527,23 @@ mod tests {
         assert_eq!(posts(&mut s, 10.0), [0u32; 0]);
         s.cast_sound(&CastSound::Stop { cast: 1 }, 0.0, None);
         assert_eq!(posts(&mut s, 20.0), [21, 20]);
+    }
+
+    #[test]
+    fn a_models_loop_goes_on_while_it_is_told() {
+        let mut s = known(&[1]);
+        let told = |s: &mut UnitSounds, on: bool| {
+            if on {
+                s.model_loop(1, 20, 21);
+            }
+            s.model_loop(9, 20, 21); // not known
+            s.end_loops();
+            s.take()
+        };
+        assert_eq!(told(&mut s, true), [UnitSoundCommand::Loop { unit: 1, start: 20, stop: 21 }]);
+        assert_eq!(told(&mut s, true), []);
+        assert_eq!(told(&mut s, false), [UnitSoundCommand::EndLoop { unit: 1, start: 20, stop: 21 }]);
+        assert_eq!(told(&mut s, false), []);
     }
 
     #[test]

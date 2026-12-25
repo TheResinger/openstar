@@ -243,7 +243,7 @@ fn hotkeys(tree: &RefCell<WindowTree>) -> HashMap<String, (String, bool)> {
     let mut out = HashMap::new();
     tree.borrow_mut().for_each_window_mut(|_, w| {
         if w.class == "ActionBarButton" {
-            out.insert(w.name.clone(), (w.shortcut_hotkey.clone(), w.shortcut_unusable));
+            out.insert(w.name.clone(), (w.shortcut_hotkey.clone(), w.shortcut_state.refused));
         }
     });
     out

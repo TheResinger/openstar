@@ -28,6 +28,9 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; neste
 ## Behaviour
 
 - When the last target node is removed and `Spell4.castMethod` is not `1`, `3`, `8`, or `10`, `FUN_1405a5aa0` also erases the cast itself (`FUN_140561ad0`) `[code]`.
+- The erased cast's destructor (vtable slot 0, `FUN_14053c8a0` -> `FUN_14053c8e0`) ends what it kept going, as 0x07FE does:
+  its effects, sounds and telegraphs (`FUN_14053ff40`) and its missiles (list `cast+0x1c8`, `FUN_140624200`). When an aura
+  replaces another the 0x07FE of the old one comes seconds later (4 to 17 s seen live), so its visuals must go here `[code]`.
 - That erase fires `SprintStateUpdated` for a sprint spell like [0x07FE](0x07FE-SpellFinish.md) does
   ([`key-bindings.md`](../rules/key-bindings.md) §6.7); the test server ends its sprint spell this way.
 

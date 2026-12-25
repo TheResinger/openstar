@@ -155,8 +155,6 @@ fn set_guild(u: &mut UnitState, name: &str, guild_type: u32) {
 /// `GetName`, `GetRaceId`, `GetClassId`, `GetGender`, `GetType`, `GetRank`, `IsRare`, `GetArchetype`,
 /// `GetTargetMarker`.
 pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
-    // FUN_140651bd0: `unit + 0x10`; nil when it is empty or the unit is gone. PROVISIONAL: an empty name converts to
-    // no string, so nil.
     // FUN_140652a40: `unit + 0x178`, nil while unset, "" for a missing unit.
     m.add_method("GetTitle", |lua, this, ()| {
         Ok(units(lua).map_or(Some(String::new()), |u| u.get(this.0).map_or(Some(String::new()), |s| s.title_text.clone())))
@@ -183,10 +181,12 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("GetGuildType", |lua, this, ()| {
         Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.guild_type)).filter(|&t| t != 0))
     });
+    // FUN_140651bd0: `unit + 0x10`, and "" without a name or for a missing unit, never nil (`FUN_14018f0e0` gives a
+    // string for either).
     m.add_method("GetName", |lua, this, ()| {
-        let Some(u) = units(lua) else { return Ok(None) };
+        let Some(u) = units(lua) else { return Ok(String::new()) };
         let name = u.get(this.0).map(|s| s.name.clone()).filter(|n| !n.is_empty());
-        Ok(name.or_else(|| u.loot_name(lua, this.0)))
+        Ok(name.or_else(|| u.loot_name(lua, this.0)).unwrap_or_default())
     });
     // FUN_14064a080: `unit + 0xd8`, nil for a missing unit.
     m.add_method("GetRaceId", |lua, this, ()| Ok(units(lua).and_then(|u| u.get(this.0).map(|s| s.race))));

@@ -45,7 +45,7 @@ fn experience_moves_the_level_progress() {
     assert_eq!(ask(&rt, ALL), "Integer(150) Integer(100) Integer(200) Integer(25) Integer(0)");
     assert_eq!(
         format!("{:?}", units.drain_ui_events().iter().map(|e| e.name).collect::<Vec<_>>()),
-        r#"["UI_XPChanged"]"#
+        r#"["UI_XPChanged", "ChannelUpdate_Progress", "ExperienceGained"]"#
     );
     // At the cap: nothing more to the next level.
     units.apply(&AnyMessage::ExperienceGained(gain(200, 30)));
@@ -75,5 +75,27 @@ fn rest_pool_and_elder_points() {
     assert_eq!(
         ask(&rt, "GetXp(), GetRestXp(), GetRestXpKillCreaturePool(), GetElderPoints(), GetXpPercentToNextLevel()"),
         "Integer(120) Integer(40) Integer(120) Integer(11) Integer(10)"
+    );
+}
+
+#[test]
+fn a_gain_is_announced_in_its_parts() {
+    let texts = |id| (id == 0x9346).then(|| "$1n XP".to_string()).or((id == 0x3ffcb).then(|| "$1n Rested XP".to_string()));
+    let dialog = openstar_lua::dialog::DialogData { text: Some(std::sync::Arc::new(texts)), ..Default::default() };
+    let units = Units::new(Formulas::from_rows([])).with_dialog_data(dialog);
+    units.insert(9, openstar_lua::UnitState::default());
+    units.drain_ui_events();
+    let m = ExperienceGained { total_xp: 100, rested_xp: 30, bonus_xp: 20, reason: 3, unit_id: 9 };
+    units.apply(&AnyMessage::ExperienceGained(m));
+    let got: Vec<String> = units.drain_ui_events().iter().map(|e| format!("{}{:?}", e.name, e.args)).collect();
+    assert_eq!(
+        got,
+        [
+            r#"ChannelUpdate_Progress[Int(2), Table([("nGain", Int(50))])]"#,
+            r#"ExperienceGained[Int(3), Unit(9), Str("50 XP"), Int(0), Int(50)]"#,
+            r#"ChannelUpdate_Progress[Int(6), Table([("nGain", Int(20))])]"#,
+            r#"ChannelUpdate_Progress[Int(3), Table([("nGain", Int(30))])]"#,
+            r#"ExperienceGained[Int(16), Unit(9), Str("30 Rested XP"), Int(0), Int(30)]"#,
+        ]
     );
 }

@@ -199,6 +199,8 @@ pub struct LootManager {
     random: u32,
     /// The drop last asked for by walking over it, and when.
     walked: Option<(u32, u32)>,
+    /// The drops taken since [`Units::take_taken_loot`] last asked, and the units that took them.
+    taken: Vec<(u32, u32)>,
 }
 
 impl LootManager {
@@ -383,7 +385,11 @@ impl Units {
             }
         }
         for id in gone {
-            self.loot.borrow_mut().drops.remove(&id);
+            {
+                let mut loot = self.loot.borrow_mut();
+                loot.drops.remove(&id);
+                loot.taken.extend(self.player().map(|p| (id, p)));
+            }
             self.unit_destroyed(id);
             self.remove(id);
         }
@@ -423,6 +429,11 @@ impl Units {
     pub fn loot_units(&self) -> Vec<(u32, LootDrop)> {
         let loot = self.loot.borrow();
         loot.drops.iter().filter(|(&id, _)| self.is_loot_unit(id)).map(|(&id, &d)| (id, d)).collect()
+    }
+
+    /// The drops taken since the last call, each with the unit it flies to (`FUN_1403dab40`).
+    pub fn take_taken_loot(&self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.loot.borrow_mut().taken)
     }
 
     /// The tables the drops' looks come from.
@@ -758,6 +769,7 @@ impl Units {
                 {
                     let mut loot = self.loot.borrow_mut();
                     loot.drops.remove(&unit);
+                    loot.taken.push((unit, m.source_unit_id));
                     loot.given.remove(&unit);
                     loot.leaving.retain(|l| l.1 != unit);
                     loot.waiting.values_mut().for_each(|ids| ids.retain(|&id| id != unit));

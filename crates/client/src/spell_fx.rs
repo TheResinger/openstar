@@ -42,7 +42,7 @@ use crate::scene::{EffectMeshDraw, EventDelay, FxDraw, View};
 pub(crate) const SEQ_STAND: u16 = 150;
 /// The birth and death an effect model plays around its sequence when it carries both (`FUN_14071c4e0`).
 const SEQ_BIRTH: u16 = 1334;
-const SEQ_DEATH: u16 = 165;
+pub(crate) const SEQ_DEATH: u16 = 165;
 /// How long an effect waits for its unit to be drawn, ms (**PROVISIONAL**).
 const MAX_WAIT_MS: f32 = 10_000.0;
 /// How many sequences an instance blends at once: its play function drops the weakest past four (`FUN_1402f80c0`).
@@ -234,6 +234,16 @@ impl Life {
         Life::of(SEQ_STAND, true, None, m)
     }
 
+    /// One that plays the model's stand until it is dropped.
+    pub(crate) fn looped(m: &dyn Windows) -> Life {
+        Life::of(SEQ_STAND, false, None, m)
+    }
+
+    /// One that plays `sequence` once and is over.
+    pub(crate) fn once(sequence: u16, m: &dyn Windows) -> Life {
+        Life::of(sequence, false, Some(0), m)
+    }
+
     fn of(sequence: u16, birth: bool, duration_ms: Option<u32>, m: &dyn Windows) -> Life {
         let birth = birth && m.window(SEQ_BIRTH).is_some() && m.window(SEQ_DEATH).is_some();
         let birth_ms = if birth { m.window(SEQ_BIRTH).map_or(0, |(a, b)| b - a) } else { 0 };
@@ -356,7 +366,6 @@ struct Run {
     life: Life,
     /// The playing sequences' times and weights.
     layers: Vec<Layer>,
-    scale: f32,
     tint: [f32; 4],
     /// Where the model stands and its bones' skinning matrices, as last advanced (for its own mesh).
     world: Mat4,
@@ -371,7 +380,7 @@ impl Run {
         let sims = fx.sims(seed);
         let layers = life.layers();
         let (world, skin, root) = (Mat4::IDENTITY, Vec::new(), StateValue::DEFAULT);
-        Run { layers, fx, sims, life, scale: 1.0, tint: tint(play.tint), world, skin, root }
+        Run { layers, fx, sims, life, tint: tint(play.tint), world, skin, root }
     }
 
     fn end(&mut self) -> bool {
@@ -385,7 +394,6 @@ impl Run {
             return false;
         }
         self.layers = self.life.layers();
-        self.scale = world.row(0).truncate().length();
         let parent = parent.map(|p| MeshPose { mesh: &p.mesh, skin: &p.skin, world: p.world });
         self.skin = self.fx.advance(&mut self.sims, dt_ms, &self.layers, world, parent, trail, view);
         self.world = world;
@@ -558,17 +566,18 @@ impl SpellEffects {
             }
         });
         let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
-        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.scale, r.tint)).collect();
+        let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.tint)).collect();
         let meshes = runs()
-            .filter(|(_, r)| r.fx.has_mesh() && !r.skin.is_empty())
-            .map(|(e, r)| EffectMeshDraw {
+            .filter(|(_, r)| r.fx.has_body() && !r.skin.is_empty())
+            .map(|(e, r)| EffectMeshDraw { outline: None,
                 id: e.id,
                 path: e.play.path.clone(),
                 fx: r.fx.clone(),
                 world: r.world,
                 skin: r.skin.clone(),
                 states: r.fx.submesh_states(&r.layers, r.tint, r.root),
-                skins: r.fx.skin_values(&r.layers),
+                skins: if e.world.is_none() { r.fx.held_skin_values(&r.layers) } else { r.fx.skin_values(&r.layers) },
+                lights: r.fx.lights(&r.layers, r.root, r.world, &r.skin),
             })
             .collect();
         (particles, meshes)

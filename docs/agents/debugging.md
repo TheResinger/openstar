@@ -64,7 +64,8 @@ The renderer can be checked without anyone looking at the screen:
   that spawn report offline for any position.
   `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters and ribbons at
   the origin through its first sequence and prints the live counts and boxes, and the ribbons' two ends.
-- `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md`; it needs the game data.
+- `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md` (the libraries' natives, the in-game
+  globals and the object classes' methods); it needs the game data.
 - Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
   average and worst time (world tick, Lua, egui, and the renderer's fence
@@ -74,6 +75,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_POSE_THREADS=<n>` poses the units in view and the props' models on that many threads (1 for none); by
   itself the scene uses up to six (`workers.rs`). The profile logs how many units it posed, and on how many threads,
   and what the scene drew: its items, draws and triangles.
+- Lights: `RUST_LOG=info,lights=debug` tells every five seconds what lights reach the point the camera looks at in the world,
+  each with its kind (`spec/rules/model-lights.md` §1), its place and how much of it arrives, and the building's room that
+  point and the camera are in. The frame profile logs how many lights are in view and how full the lists of the view's cells are.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
   heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.
@@ -87,6 +91,12 @@ The renderer can be checked without anyone looking at the screen:
   runs one in the Options screen's environment each time it opens, e.g. to pick
   a page for a capture (`crates/client/src/options_ui.rs`). F8 toggles the dev log
   (`OPENSTAR_LOG_OVERLAY=1` opens it at startup).
+- `openstar --nav-walk <world id> <x> <y> <z> [to <x> <y> <z>]... [random <pairs> <radius>] [look <x> <y> <z>]...
+  [save <file.nav>]` tries the headless client's walkable grid offline (`crates/client/src/nav_walk.rs`): it plans the ways
+  asked for, or ways between random floors round the place, walks them with the client's mover as the window client moves the
+  figure, and the straight lines too, and tells where the mover gets stuck and what it stands on there. `look` draws the
+  grid round a place and lists the triangles the mover meets. `save` writes the grid for the examples of `crates/nav`
+  (`navstats`, `navbench`).
 - `openstar --headless [<email> <password>] [--host <h>] [--roster "a; b"] [--char <i|name>]
   [--cmd "a; b"] [--script <file>] [--verify [<m>]] [--no-ui] [--interactive]`
   enters the world with no window, loads the in-game addons and takes movement
@@ -94,11 +104,16 @@ The renderer can be checked without anyone looking at the screen:
   server's `!where` command (exit code 1 on failure). Credentials can come from
   `OPENSTAR_EMAIL` / `OPENSTAR_PASSWORD`. See `docs/WORLD_LOADING.md`. `interact`, `vendor` and `loot` list and use
   the units nearby, the open vendor's stock and the drops the server told of.
+  `goto`, `approach` and the walk before an `interact` follow a way over a walkable grid of what the mover collides with
+  (`path off`: straight). The grid is made on a thread of its own as the player moves (1 to 4 s in a debug build), a walk
+  asked for before it is there waits for it, and with no way the walk is straight and says so. The walker is a point set on the
+  grid's floors: it is not stopped by anything, and does not jump. `move` and `forward` are always straight.
   `bar <slot>` presses and releases an action bar slot's key, `innate` the class innate's.
   `--roster` runs character list commands before the world (`crates/client/src/roster.rs`): `list`, `create <race>
   <class> <male|female> <exile|dominion> <path> [novice|expert|50] <First Last>` with default looks, `rename <First Last>
   = <First Last>` and `delete <First Last>` (at once, without asking). Each prints the server's answer and the list;
   alone they end the run, with `--char` or `--cmd` it goes on into the world.
+  `csi [start|yes|no|down|up|pick <n>|cancel]` shows or plays the client-side interaction a cast opened (a terminal's confirmation).
   `dash [forward|back|left|right]` dashes, or breaks a knockdown, and waits for its end.
   `click <x> <y> [<x2> <y2>]` presses and releases the left mouse button on the in-game UI (laid out at 1920x1080
   only for this command), through the same window tree as the window client; `click` alone lists the ActionBarButtons
@@ -143,6 +158,7 @@ The renderer can be checked without anyone looking at the screen:
   root's and a hold's; `crates/client/src/screen_fx.rs`).
   `OPENSTAR_WORLD_FLASH=<strength> [other]` holds a hit flash of that strength (0 to 1) on the player, in the
   player's own colour or, with `other`, the other units' (`crates/client/src/highlight.rs`).
+  `OPENSTAR_WORLD_STEALTH=1` holds the player in stealth, see-through (`crates/client/src/stealth.rs`).
   `OPENSTAR_WORLD_CC=<CCStates id> [<Spell4Effects id>]` holds that crowd-control state's visual effects on the player (0
   stun, 1 sleep, 8 knockdown), or those that spell effect shows instead (`crates/client/src/cast_anim.rs`).
   `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn
@@ -172,17 +188,33 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_DRIVEN=1` is for a script that drives the window by messages it posts to it (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`,
   `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
   one is elsewhere.
+- `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
+  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos`, `near [<n>]` (the units
+  nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
+  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
+  script can play a session through.
+- `RUST_LOG=info,messages=trace` prints every world message whole, both ways.
 - `OPENSTAR_DATA_PATH=<Patch dir>` overrides `data_path` (e.g. on a Linux box
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the
   `WildStar64.exe` music is decoded with, if not `Client64/` next to the `Patch` folder or in the working directory.
+  `OPENSTAR_SOUND_FILE=<file.wav>` writes the mix there, by the clock, and leaves the device alone: to measure what plays.
   `RUST_LOG=info,openstar_audio=debug,sound=debug` shows the zones' kits as they change, the events
   posted for them, the fight's combat and difficulty states, the UI sounds asked for and what the engine could not do. `OPENSTAR_WORLD` plays its zone's sound too.
 - `RUST_LOG=info,move=debug` logs the player's slides on steep ground (where each starts and ends, the face's
   normal and the speed); `move=trace` also logs the walk's position, velocity and ground normal every frame.
 - `cargo run --release -p openstar-audio --example render_event -- <Patch dir> <event name or hash> [<seconds>] [<out.wav>] [<second>:<state event> ...]`
   plays an event of `SoundEvent.tbl`, or writes it to a WAV file (outside the repository) and prints its loudness.
-  State events (`4:Set_State_Zone_Mood_02`) are posted on the way, to hear music change over.
+  State events (`4:Set_State_Zone_Mood_02`) are posted on the way, to hear music change over, and states set by number
+  (`4:1227356799=2472882549`, what a full-screen movie sets).
+- `cargo run --release -p openstar-audio --example dump_event -- <Patch dir> <event name, hash or object id>... [states:<group>]`
+  prints what an event does: its actions, the tree each plays with its volumes, and what states change on it. `states:<group>`
+  lists all that a state group changes.
+- `cargo run --release -p openstar-audio --example check_music -- <Patch dir> <seconds> [dominion] <event name>...` mixes
+  events in the states of a player out of combat, and tells where each is silent for more than 5 s or ends.
+- `cargo run --release -p openstar-vfs --example m3_sounds -- <Patch dir> <model|all>` prints the sounds a model's sequences
+  play (`SoundEvent.tbl` ids), or counts the models that have some.
 - `cargo run --release -p openstar-audio --example check_media -- <Patch dir> [<n>]` reads every bank to its last object
   and decodes every media file, or one in `n` (about 80 s for all of them on 8 threads).
 - `OPENSTAR_USER_DIR=<dir>` overrides the user folder the in-game addons'

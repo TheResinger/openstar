@@ -481,7 +481,7 @@ fn map_regions_are_the_hexes_around_the_shown_locations() {
     use openstar_lua::{GameInfo, GameLib};
     // The centre of hex (683, 591): column 683 * 1.5 * 32, half-row (683 % 2 + 2 * 591) * 32 * 0.8660254.
     let (x, z) = (683.0 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
-    let loc = |radius: f32, world: u32| WorldLocation { radius, position: [x, 5.0, z], world, phases: 1, zone: 0 };
+    let loc = |radius: f32, world: u32| WorldLocation { radius, position: [x, 5.0, z], world, phases: 1, zone: 0, max_vertical: 0.0 };
     let mut d = data();
     d.world_locations.insert(501, loc(1.0, 7));
     d.world_locations.insert(502, loc(60.0, 7));

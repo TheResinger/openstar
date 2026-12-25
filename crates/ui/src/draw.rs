@@ -112,8 +112,19 @@ impl Transform {
 /// Source rect for a solid fill from the glyph atlas.
 pub const SOLID_SRC: Rect = Rect::new(0.5, 0.5, 1.5, 1.5);
 
-/// Where a quad is drawn among the others: by layer, then by depth in it, then in the order they were added
-/// (**PROVISIONAL**: how the renderer orders equal depths is not read).
+/// What of a picture is drawn over the rest at the same depth (renderer `+0xe8`, 0 but while a text is drawn:
+/// `FUN_1402ba770` sets 1 for its outline or shadow and 2 for its letters).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pass {
+    #[default]
+    Sprite,
+    Shadow,
+    Text,
+}
+
+/// Where a quad is drawn among the others: by layer, then by depth in it, then by its [`Pass`] (`FUN_140285f80`), then in
+/// the order they were added (**PROVISIONAL**: the client goes on by a state it keeps at `+0x40` and by the texture's
+/// address).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Depth {
     layer: u32,
@@ -128,8 +139,9 @@ pub struct DrawList {
     /// The movies drawn ([`TexRef::Movie`]), each with its window's size in pixels.
     pub movies: Vec<(MovieId, (f32, f32))>,
     /// The depth of each of the quads added since the last [`sort`](Self::sort), the last ones in `quads`.
-    keys: Vec<Depth>,
+    keys: Vec<(Depth, Pass)>,
     current: Depth,
+    pass: Pass,
     /// The last layer given out.
     layers: u32,
     transform: Option<Transform>,
@@ -140,6 +152,10 @@ pub struct DrawList {
     alpha_mask: Option<Arc<AlphaMask>>,
     /// The quads with an alpha mask, as `turned` ([`alpha_mask`](Self::alpha_mask)).
     masked: Vec<(usize, Arc<AlphaMask>)>,
+    /// How much of its colour what follows keeps ([`set_saturation`](Self::set_saturation)); `None` for all.
+    saturation: Option<f32>,
+    /// The quads that keep only a part of it, as `turned` ([`saturation`](Self::saturation)).
+    greyed: Vec<(usize, f32)>,
 }
 
 impl DrawList {
@@ -148,11 +164,13 @@ impl DrawList {
         self.previews.clear();
         self.movies.clear();
         self.keys.clear();
-        (self.current, self.layers) = (Depth::default(), 0);
+        (self.current, self.layers, self.pass) = (Depth::default(), 0, Pass::Sprite);
         (self.transform, self.mask) = (None, None);
         self.turned.clear();
         self.alpha_mask = None;
         self.masked.clear();
+        self.saturation = None;
+        self.greyed.clear();
     }
 
     /// Transform what follows by `t` within the transform in force. Returns that one, for
@@ -179,6 +197,17 @@ impl DrawList {
         self.alpha_mask = mask;
     }
 
+    /// Keep only this part of the colour of the pictures that follow, 0 for greys alone and 1 for all of it (renderer
+    /// `+0xa0`; the sprite shader `SpritePS` mixes the texel with its luminance before the tint).
+    pub fn set_saturation(&mut self, saturation: f32) {
+        self.saturation = Some(saturation).filter(|&s| s != 1.0);
+    }
+
+    /// The part of its colour quad `i` keeps.
+    pub fn saturation(&self, i: usize) -> f32 {
+        self.greyed.binary_search_by_key(&i, |g| g.0).map_or(1.0, |at| self.greyed[at].1)
+    }
+
     /// The alpha mask of quad `i`, if it has one.
     pub fn alpha_mask(&self, i: usize) -> Option<&Arc<AlphaMask>> {
         let at = self.masked.binary_search_by_key(&i, |m| m.0).ok()?;
@@ -199,6 +228,11 @@ impl DrawList {
 
     pub fn set_depth(&mut self, depth: Depth) {
         self.current = depth;
+    }
+
+    /// What follows is part of a text, or of a picture again.
+    pub fn set_pass(&mut self, pass: Pass) {
+        self.pass = pass;
     }
 
     /// Draw what follows `by` higher (renderer `+0x90`).
@@ -224,6 +258,7 @@ impl DrawList {
         let mut added: Vec<_> = keys.into_iter().zip(added).enumerate().collect();
         added.sort_by_key(|(_, (k, _))| *k);
         let last = self.turned.last().map(|t| t.0).max(self.masked.last().map(|m| m.0));
+        let last = last.max(self.greyed.last().map(|g| g.0));
         if last.is_some_and(|i| i >= first) {
             let mut to = vec![0; added.len()];
             for (new, (old, _)) in added.iter().enumerate() {
@@ -233,6 +268,8 @@ impl DrawList {
             self.turned.sort_by_key(|t| t.0);
             self.masked.iter_mut().filter(|m| m.0 >= first).for_each(|m| m.0 = to[m.0 - first]);
             self.masked.sort_by_key(|m| m.0);
+            self.greyed.iter_mut().filter(|g| g.0 >= first).for_each(|g| g.0 = to[g.0 - first]);
+            self.greyed.sort_by_key(|g| g.0);
         }
         self.quads.extend(added.into_iter().map(|(_, (_, q))| q));
     }
@@ -274,8 +311,11 @@ impl DrawList {
         if let Some(m) = &self.alpha_mask {
             self.masked.push((self.quads.len(), m.clone()));
         }
+        if let Some(s) = self.saturation {
+            self.greyed.push((self.quads.len(), s));
+        }
         self.quads.push(q);
-        self.keys.push(self.current);
+        self.keys.push((self.current, self.pass));
     }
 
     fn push_turned(&mut self, mut q: Quad, t: &Transform, clip: &Rect) {
@@ -360,6 +400,22 @@ fn clip_corners(mut poly: Vec<Corner>, clip: &Rect, mask: &[(f32, f32)]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saturation_follows_its_quad_through_the_sort() {
+        let (mut l, r) = (DrawList::default(), Rect::new(0.0, 0.0, 10.0, 10.0));
+        l.raise(5);
+        l.set_saturation(0.4);
+        l.push_clipped(quad(r), &r);
+        l.set_saturation(1.0);
+        l.raise(-5);
+        l.push_clipped(quad(r), &r);
+        assert_eq!((l.saturation(0), l.saturation(1)), (0.4, 1.0));
+        l.sort();
+        assert_eq!((l.saturation(0), l.saturation(1)), (1.0, 0.4));
+        l.clear();
+        assert_eq!(l.saturation(1), 1.0);
+    }
 
     fn quad(dst: Rect) -> Quad {
         Quad {
@@ -503,6 +559,26 @@ mod tests {
         assert_eq!((list.quads[2].dst, list.corners(2)), (dst, None));
         list.push_clipped(q, &Rect::new(0.0, 0.0, 10.0, 10.0));
         assert_eq!(list.quads.len(), 3, "fully clipped quads are dropped");
+    }
+
+    #[test]
+    fn text_lies_over_the_pictures_at_its_depth() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let add = |list: &mut DrawList, pass: Pass, x: f32| {
+            list.set_pass(pass);
+            list.fill(Rect::new(x, 0.0, x + 1.0, 1.0), [1.0; 4], &screen);
+        };
+        add(&mut list, Pass::Shadow, 0.0);
+        add(&mut list, Pass::Text, 1.0);
+        add(&mut list, Pass::Shadow, 2.0);
+        add(&mut list, Pass::Text, 3.0);
+        add(&mut list, Pass::Sprite, 4.0);
+        list.raise(1);
+        add(&mut list, Pass::Sprite, 5.0);
+        list.sort();
+        let order: Vec<_> = list.quads.iter().map(|q| q.dst.left as i32).collect();
+        assert_eq!(order, [4, 0, 2, 1, 3, 5]);
     }
 
     #[test]

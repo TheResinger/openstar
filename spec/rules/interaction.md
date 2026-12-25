@@ -253,9 +253,23 @@ A quest its giver also receives turns on both its rows. A quest with `subMission
 
 ### 1.2 Prompt texts
 
-The rows' text ids (`+0x30`) were not read. By their wording in the text tables, five are 166604 "Talk to $n" (37), 166606
-"Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text is
-`localizedTextIdActivateSpellText`.
+The rows' text ids (`+0x30`), read from the table `[data]`, with their English text `[table]`:
+
+| Text | Rows |
+|---|---|
+| 166604 "Talk to $n" | 8, 9, 11 to 23 (a quest's receiver and givers), 25, 37, 39, 51 to 63, 70 to 73, 82, 84 |
+| 164997 "Activate" | 1, 4, 24, 26, 28, 29, 31, 50, 65 to 67, 69, 74, 78 to 80, 85 to 88, 99 |
+| 166834 "Open $n" | 2, 3, 6 |
+| 166841 "Buy / Sell" | 5, 7, 40, 41, 49 |
+| 166606 "Examine" | 34, 35, 38 |
+| 282565 "Take Taxi" | 45 to 48 |
+| 166838 "Activate Beacon" | 32, 33 |
+| 166843 "Scan" | 89, 90 |
+| one row each | 27 166836 "Embark", 30 166837 "Deposit Resources in Depot", 36 166839 "Activate Portal", 42 166840 "Train", 43 282564 "Train Tradeskill", 44 235150 "Craft", 64 166842 "Loot", 68 264776 "Mail", 75 374579 "Commodities Exchange", 76 407854 "Auction House", 77 386458 "Resurrect Target", 81 470547 "Get Directions", 83 628856 "Harvest" |
+| none | 0, 10, 91 to 98, 100, 101 |
+
+The unmodified client shows "Talk to Scout Frostfield" at a quest's receiver (recorded 2026-12-24). The creature row's own
+text comes from its `genericStringGroupsIdInteractContext` (§2).
 
 ### 1.3 The row that stands for the unit (`FUN_14047a060`) `[code]`
 
@@ -284,17 +298,23 @@ on (`+0x04`) and has a handler (`+0x40`).
    current target if it qualifies. In automatic mouse mode: the unit under the mouse, else the current target,
    else the nearby candidate, with no range test here.
 3. When the choice changes (`world + 0x6724` remembers it), `InteractiveUnitChanged` (`US`) fires with the unit
-   and the prompt text: the creature row's text (`def + 0x134`) or the activation row's (`+0x30`), formatted with
-   the unit as its argument. With no unit it fires with nil and an empty string.
+   and the prompt text, formatted with the unit as its argument: `localizedTextId` of the `GenericStringGroups` row
+   (`FUN_140200ee0`) that `Creature2.genericStringGroupsIdInteractContext` (`def + 0x134`) names, or without that row
+   the activation row's (`+0x30`) `[code][table]`. Checked against the unmodified client: "Summon" (90) at the
+   Hoverboard Projector 73419, "Upload" (24) at the Combat Projector 73735, "Detonate $n" (8) at a Sim-Mine, "Activate"
+   (2) at a Circuit Switch 74745. `localizedTextIdActivateSpellText` ("Uploading Combat") is not the prompt. With no unit it fires with nil and an empty string.
 
 `GameLib.GetInteractiveUnit` returns this unit.
 
 ## 3. Acting on it (`FUN_14039d2c0(world, unitId)`)
 
 Input action 12 Interact (`FUN_1404d9450(world, down)`), for a living player with no placement or cinematic
-pending: if a CSI is running (`world + 0x7188`) it fires `CSIKeyPressed` (`b`) and stops. With an interact target,
+pending: if there is a CSI that takes the key (`world + 0x7188`, vtable `+0x60`; `client-side-interactions.md` §5) it fires `CSIKeyPressed` (`b`) and stops. With an interact target,
 it becomes the target if it is not already, and on the press `FUN_14039d2c0` runs. With none, the prompt at
-`world + 0x7f20` is answered instead (a quest, a path mission, a challenge, a public event and so on by its kind).
+`world + 0x7f20` (`GameLib.SetInteractHintArrowObject`) is answered instead, on the press and on the release: the arrow of
+the object is shown, by its kind (jump table `0x1404d9668`) a path mission's (`FUN_14056f370`), a quest's (`FUN_140553890`
+with the extra data `+0x7f28` as the objective), a public event's or its objective's, a unit's (`FUN_14047ea60`), a
+challenge's (`FUN_14048d680`) or the nav point's (`FUN_1403aa0a0`).
 
 `FUN_14039d2c0`:
 

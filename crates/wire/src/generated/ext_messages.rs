@@ -301,6 +301,35 @@ impl Message for HideInstanceGameModeDialog {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x00EE ElderPointsLimitReached (S2C).
+///
+/// Spec: `spec/protocol/0x00EE-ElderPointsLimitReached.md` (status derived).
+///
+/// Client functions: read `FUN_14007d8e0`; handler `FUN_1403c9180 (world dispatcher case 0x1403eca4f)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ElderPointsLimitReached {
+}
+
+impl Wire for ElderPointsLimitReached {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for ElderPointsLimitReached {
+    const OPCODE: u16 = 0x00EE;
+    const NAME: &'static str = "ElderPointsLimitReached";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0100 CountdownTimer (S2C).
 ///
 /// Spec: `spec/protocol/0x0100-CountdownTimer.md` (status derived).
@@ -3992,6 +4021,88 @@ impl Message for RequestOwnedItemAuctions {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x03F1 GiftPendingItemGroupToAccount (C2S).
+///
+/// Spec: `spec/protocol/0x03F1-GiftPendingItemGroupToAccount.md` (status derived).
+///
+/// Client functions: write `FUN_1400a0550`; sender `FUN_140006e50`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GiftPendingItemGroupToAccount {
+    /// `AccountPendingItemRecord.group_id` (`+0x00`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub group_id: WString,
+    /// target account friend ID (`+0x08`)
+    /// Wire: 64 bits.
+    pub friend_account_id: u64,
+    /// `0` (`+0x10`, zeroed in `FUN_140006e50`)
+    /// Wire: 32 bits.
+    pub reserved_zero: u32,
+    /// `{14-bit realm_id, u64 character_id}` of the active character (`+0x18..+0x27`, `FUN_140085170`; `{0, 0}` in pregame)
+    pub sender: ItemCharacterIdentity,
+}
+
+impl Wire for GiftPendingItemGroupToAccount {
+    const MIN_BITS: usize = 8 + 64 + 32 + <ItemCharacterIdentity as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.group_id, "GiftPendingItemGroupToAccount.group_id")?;
+        w.put(self.friend_account_id, 64);
+        w.put(self.reserved_zero as u64, 32);
+        self.sender.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_wstring("GiftPendingItemGroupToAccount.group_id")?;
+        let f_friend_account_id = r.read_bits(64)?;
+        let f_reserved_zero = r.read_bits(32)? as u32;
+        let f_sender = ItemCharacterIdentity::decode(r)?;
+        Ok(Self { group_id: f_group_id, friend_account_id: f_friend_account_id, reserved_zero: f_reserved_zero, sender: f_sender })
+    }
+}
+
+impl Message for GiftPendingItemGroupToAccount {
+    const OPCODE: u16 = 0x03F1;
+    const NAME: &'static str = "GiftPendingItemGroupToAccount";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x03F2 GiftPendingItemGroupToCharacter (C2S).
+///
+/// Spec: `spec/protocol/0x03F2-GiftPendingItemGroupToCharacter.md` (status derived).
+///
+/// Client functions: write `FUN_140080990`; sender `FUN_140006d60`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GiftPendingItemGroupToCharacter {
+    /// `AccountPendingItemRecord.group_id` (`+0x00`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub group_id: WString,
+    /// `{14-bit realm_id, u64 character_id}` of the target character friend (`+0x08..+0x17`, `FUN_140085170`)
+    pub friend_character: ItemCharacterIdentity,
+}
+
+impl Wire for GiftPendingItemGroupToCharacter {
+    const MIN_BITS: usize = 8 + <ItemCharacterIdentity as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.group_id, "GiftPendingItemGroupToCharacter.group_id")?;
+        self.friend_character.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_wstring("GiftPendingItemGroupToCharacter.group_id")?;
+        let f_friend_character = ItemCharacterIdentity::decode(r)?;
+        Ok(Self { group_id: f_group_id, friend_character: f_friend_character })
+    }
+}
+
+impl Message for GiftPendingItemGroupToCharacter {
+    const OPCODE: u16 = 0x03F2;
+    const NAME: &'static str = "GiftPendingItemGroupToCharacter";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0400 ConfirmPartialUnlockRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x0400-ConfirmPartialUnlockRequest.md` (status derived).
@@ -7525,6 +7636,37 @@ impl Message for EldanForgeRequest {
     const DIRECTION: Direction = Direction::C2s;
 }
 
+/// 0x05B0 MatchingRatedPvpState (S2C).
+///
+/// Spec: `spec/protocol/0x05B0-MatchingRatedPvpState.md` (status derived).
+///
+/// Client functions: read `FUN_1400807f0`; handler `world dispatcher case 0x1403f12bf`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchingRatedPvpState {
+    /// stored at `DAT_140c65b98 + 0x1b0`; `1` lets `MatchType` `10` / `12` be queued solo or by a short group, `0` blocks that
+    pub enabled: bool,
+}
+
+impl Wire for MatchingRatedPvpState {
+    const MIN_BITS: usize = 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_bool(self.enabled);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_enabled = r.read_bool()?;
+        Ok(Self { enabled: f_enabled })
+    }
+}
+
+impl Message for MatchingRatedPvpState {
+    const OPCODE: u16 = 0x05B0;
+    const NAME: &'static str = "MatchingRatedPvpState";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x05B8 MatchingEligibilityUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x05B8-MatchingEligibilityUpdate.md` (status derived).
@@ -8017,6 +8159,48 @@ impl Wire for MatchRoleCheckMemberNotice {
 impl Message for MatchRoleCheckMemberNotice {
     const OPCODE: u16 = 0x0600;
     const NAME: &'static str = "MatchRoleCheckMemberNotice";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x060A MatchQueueDebugDump (S2C).
+///
+/// Spec: `spec/protocol/0x060A-MatchQueueDebugDump.md` (status derived).
+///
+/// Client functions: read `FUN_140099770`; handler `FUN_1405c3f50 (world dispatcher case 0x1403efae9)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchQueueDebugDump {
+    /// `MatchingGameMap.tbl` / queue map ID (`+0x00`, printed in header)
+    /// Wire: 32 bits.
+    pub map_id: u32,
+    /// queued player records (`*(+0x08)`, `FUN_140098500`, `0x60` bytes each)
+    /// Wire: a 32-bit count (`entry_count`), then the elements.
+    pub entries: Vec<MatchQueueDebugEntry>,
+}
+
+impl Wire for MatchQueueDebugDump {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.map_id as u64, 32);
+        w.write_count(self.entries.len(), 32, "MatchQueueDebugDump.entry_count")?;
+        for e in self.entries.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_map_id = r.read_bits(32)? as u32;
+        let n_entry_count = r.read_count(32, <MatchQueueDebugEntry as Wire>::MIN_BITS, "MatchQueueDebugDump.entry_count")?;
+        let mut f_entries = Vec::with_capacity(n_entry_count);
+        for _ in 0..n_entry_count { f_entries.push(MatchQueueDebugEntry::decode(r)?); }
+        Ok(Self { map_id: f_map_id, entries: f_entries })
+    }
+}
+
+impl Message for MatchQueueDebugDump {
+    const OPCODE: u16 = 0x060A;
+    const NAME: &'static str = "MatchQueueDebugDump";
     const DIRECTION: Direction = Direction::S2c;
 }
 
@@ -8832,6 +9016,35 @@ impl Message for PrimalMatrixStateUpdate {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x06E8 InitiatePTRCharacterCopyInWorld (C2S).
+///
+/// Spec: `spec/protocol/0x06E8-InitiatePTRCharacterCopyInWorld.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_140707d80 (GameLib.InitiatePTRCharacterCopy), FUN_14063f540 (/ptrcopy)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InitiatePTRCharacterCopyInWorld {
+}
+
+impl Wire for InitiatePTRCharacterCopyInWorld {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for InitiatePTRCharacterCopyInWorld {
+    const OPCODE: u16 = 0x06E8;
+    const NAME: &'static str = "InitiatePTRCharacterCopyInWorld";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x06F5 PublicEventBombDropped (S2C).
 ///
 /// Spec: `spec/protocol/0x06F5-PublicEventBombDropped.md` (status derived).
@@ -9012,6 +9225,35 @@ impl Message for ActivePublicEventState {
     const OPCODE: u16 = 0x0700;
     const NAME: &'static str = "ActivePublicEventState";
     const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0719 RaidInfoRequest (C2S).
+///
+/// Spec: `spec/protocol/0x0719-RaidInfoRequest.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_14063d040 (/raidinfo)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RaidInfoRequest {
+}
+
+impl Wire for RaidInfoRequest {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RaidInfoRequest {
+    const OPCODE: u16 = 0x0719;
+    const NAME: &'static str = "RaidInfoRequest";
+    const DIRECTION: Direction = Direction::C2s;
 }
 
 /// 0x071A RaidInfoResponse (S2C).
@@ -9268,6 +9510,75 @@ impl Message for RealmMessages {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0770 RedeemCREDD (C2S).
+///
+/// Spec: `spec/protocol/0x0770-RedeemCREDD.md` (status derived).
+///
+/// Client functions: write `FUN_140001ba0`; sender `FUN_140006f80`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RedeemCREDD {
+}
+
+impl Wire for RedeemCREDD {
+    const MIN_BITS: usize = 0;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        let _ = w;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let _ = r;
+        Ok(Self {  })
+    }
+}
+
+impl Message for RedeemCREDD {
+    const OPCODE: u16 = 0x0770;
+    const NAME: &'static str = "RedeemCREDD";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x0788 RenameCommunity (C2S).
+///
+/// Spec: `spec/protocol/0x0788-RenameCommunity.md` (status verified).
+///
+/// Client functions: write `FUN_1400868d0`; sender `FUN_1404b87b0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RenameCommunity {
+    /// Community `(realm_id, guild_id)` (`+0x00..+0x0F`, `FUN_140085170`: 14-bit `realm_id` from `DAT_140c635f0+0x1680` + 64-bit `guild_id` from the loaded type-7 record; see [GuildIdentity](_STRUCTS.md#guildidentity))
+    pub community: GuildIdentity,
+    /// Proposed community name (`+0x10`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub name: WString,
+    /// Nonzero when paying the Service Token cost (`GameFormula.tbl` row `1159` / `0x487` in `FUN_140524340`) instead of Credits (`+0x18`) ``
+    pub use_alternate_cost: bool,
+}
+
+impl Wire for RenameCommunity {
+    const MIN_BITS: usize = <GuildIdentity as Wire>::MIN_BITS + 8 + 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.community.encode(w)?;
+        w.write_wstring(&self.name, "RenameCommunity.name")?;
+        w.write_bool(self.use_alternate_cost);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_community = GuildIdentity::decode(r)?;
+        let f_name = r.read_wstring("RenameCommunity.name")?;
+        let f_use_alternate_cost = r.read_bool()?;
+        Ok(Self { community: f_community, name: f_name, use_alternate_cost: f_use_alternate_cost })
+    }
+}
+
+impl Message for RenameCommunity {
+    const OPCODE: u16 = 0x0788;
+    const NAME: &'static str = "RenameCommunity";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x0799 PvpLeaderboardRequest (C2S).
 ///
 /// Spec: `spec/protocol/0x0799-PvpLeaderboardRequest.md` (status derived).
@@ -9371,6 +9682,38 @@ impl Wire for PlayerLevelUpBroadcastRequest {
 impl Message for PlayerLevelUpBroadcastRequest {
     const OPCODE: u16 = 0x07A5;
     const NAME: &'static str = "PlayerLevelUpBroadcastRequest";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x07C6 ReturnPendingGift (C2S).
+///
+/// Spec: `spec/protocol/0x07C6-ReturnPendingGift.md` (status derived).
+///
+/// Client functions: write `FUN_14007ae80`; sender `FUN_140006c50`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReturnPendingGift {
+    /// `AccountPendingItemRecord.group_id` (`+0x00`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub group_id: WString,
+}
+
+impl Wire for ReturnPendingGift {
+    const MIN_BITS: usize = 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_wstring(&self.group_id, "ReturnPendingGift.group_id")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_group_id = r.read_wstring("ReturnPendingGift.group_id")?;
+        Ok(Self { group_id: f_group_id })
+    }
+}
+
+impl Message for ReturnPendingGift {
+    const OPCODE: u16 = 0x07C6;
+    const NAME: &'static str = "ReturnPendingGift";
     const DIRECTION: Direction = Direction::C2s;
 }
 
@@ -9702,6 +10045,48 @@ impl Message for DestinationArrowUpdate {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0805 SpellInteractionResult (C2S).
+///
+/// Spec: `spec/protocol/0x0805-SpellInteractionResult.md` (status verified).
+///
+/// Client functions: write `FUN_1400943d0`; sender `FUN_1405465a0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpellInteractionResult {
+    /// Server-assigned cast ID (`*(uint32_t *)(cast + 0x5c)`), bound from S2C [0x07FD](0x07FD-SpellStartOwn.md) or [0x07FF](0x07FF-SpellStart.md) `casting_id` (not the client's `client_cast_id` at `cast + 0x60`)
+    /// Wire: 32 bits.
+    pub casting_id: u32,
+    /// Unsigned 3-bit CSI callback state (`+0x04`): `3` started (non-terminal), `1` succeeded (terminal), `0` failed/aborted after start or destructor cleanup (terminal), `2` cancelled/aborted before start (terminal); `4..7` never sent
+    /// Wire: 3 bits.
+    pub interaction_result: u8,
+    /// `(Spell4Base.ID + 1) mod 2^32` (`+0x08`), computed in `FUN_1405465a0` (`0x1405465cf..0x1405465db`) as `*(uint32_t *)(*(cast + 0x138)->+0x70 + 0x04) + 1`, where `descriptor + 0x04` is the raw `Spell4Base.ID` (`Spell4.spell4BaseIdBaseSpell`, i.e. the unincremented `spell4_base_id` key of [0x01A0 AbilityBook](0x01A0-AbilityBook.md))
+    /// Wire: 32 bits.
+    pub spell4_base_id_plus_one: u32,
+}
+
+impl Wire for SpellInteractionResult {
+    const MIN_BITS: usize = 32 + 3 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.casting_id as u64, 32);
+        w.write_uint(self.interaction_result as u64, 3, "SpellInteractionResult.interaction_result")?;
+        w.put(self.spell4_base_id_plus_one as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_casting_id = r.read_bits(32)? as u32;
+        let f_interaction_result = r.read_bits(3)? as u8;
+        let f_spell4_base_id_plus_one = r.read_bits(32)? as u32;
+        Ok(Self { casting_id: f_casting_id, interaction_result: f_interaction_result, spell4_base_id_plus_one: f_spell4_base_id_plus_one })
+    }
+}
+
+impl Message for SpellInteractionResult {
+    const OPCODE: u16 = 0x0805;
+    const NAME: &'static str = "SpellInteractionResult";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
 /// 0x081A SplineCreate (S2C).
 ///
 /// Spec: `spec/protocol/0x081A-SplineCreate.md` (status derived).
@@ -9866,6 +10251,157 @@ impl Wire for SplineKeepAliveQuery {
 impl Message for SplineKeepAliveQuery {
     const OPCODE: u16 = 0x081D;
     const NAME: &'static str = "SplineKeepAliveQuery";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x0823 SteamAuthSessionTicket (C2S).
+///
+/// Spec: `spec/protocol/0x0823-SteamAuthSessionTicket.md` (status derived).
+///
+/// Client functions: write `FUN_1400a1c20`; sender `FUN_140055a40 (via FUN_1400161d0 selector 19)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SteamAuthSessionTicket {
+    /// Steam AppID (`+0x00`, returned by `SteamUtils()->GetAppID()`)
+    /// Wire: 32 bits.
+    pub app_id: u32,
+    /// raw byte array (`+0x08`, `FUN_1403360d0`): uppercase hex encoding (`"%02X"`) of the raw Steam session ticket plus NUL
+    /// Wire: a 32-bit count (`length`), then the elements.
+    pub ticket_hex: Vec<u8>,
+}
+
+impl Wire for SteamAuthSessionTicket {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.app_id as u64, 32);
+        w.write_count(self.ticket_hex.len(), 32, "SteamAuthSessionTicket.length")?;
+        for e in self.ticket_hex.iter() {
+            w.write_uint(*e as u64, 8, "SteamAuthSessionTicket.ticket_hex")?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_app_id = r.read_bits(32)? as u32;
+        let n_length = r.read_count(32, 8, "SteamAuthSessionTicket.length")?;
+        let mut f_ticket_hex = Vec::with_capacity(n_length);
+        for _ in 0..n_length { f_ticket_hex.push(r.read_bits(8)? as u8); }
+        Ok(Self { app_id: f_app_id, ticket_hex: f_ticket_hex })
+    }
+}
+
+impl Message for SteamAuthSessionTicket {
+    const OPCODE: u16 = 0x0823;
+    const NAME: &'static str = "SteamAuthSessionTicket";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x0825 StorefrontCompleteOrderVirtualCurrencyPackage (C2S).
+///
+/// Spec: `spec/protocol/0x0825-StorefrontCompleteOrderVirtualCurrencyPackage.md` (status derived).
+///
+/// Client functions: write `FUN_1400a1a80`; sender `FUN_140450970`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StorefrontCompleteOrderVirtualCurrencyPackage {
+    /// client active timezone bias in minutes (`+0x00`, `FUN_1400a72a0`, computed from `GetTimeZoneInformation`)
+    /// Wire: 32 bits.
+    pub active_tz_offset_minutes: i32,
+    /// client standard-time bias in minutes (`+0x04`, `FUN_1400a72a0`)
+    /// Wire: 32 bits.
+    pub standard_tz_offset_minutes: i32,
+    /// client daylight-time bias in minutes (`+0x08`, `FUN_1400a72a0`)
+    /// Wire: 32 bits.
+    pub daylight_tz_offset_minutes: i32,
+    /// cached `order_token` from `mgr+0x1c8` set by [0x0991](0x0991-StorePurchaseVirtualCurrencyPackageResult.md) (`+0x10`, `FUN_140336040`)
+    /// Wire: a wide string.
+    pub order_token: WString,
+    /// client locale tag (`+0x18`, `FUN_140336040`, from `*(wchar_t**)(DAT_140c7aac0 + 0x18)` e.g. `L"en-US"`)
+    /// Wire: a wide string.
+    pub locale_tag: WString,
+}
+
+impl Wire for StorefrontCompleteOrderVirtualCurrencyPackage {
+    const MIN_BITS: usize = 32 + 32 + 32 + 8 + 8;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_int(self.active_tz_offset_minutes as i64, 32, "StorefrontCompleteOrderVirtualCurrencyPackage.active_tz_offset_minutes")?;
+        w.write_int(self.standard_tz_offset_minutes as i64, 32, "StorefrontCompleteOrderVirtualCurrencyPackage.standard_tz_offset_minutes")?;
+        w.write_int(self.daylight_tz_offset_minutes as i64, 32, "StorefrontCompleteOrderVirtualCurrencyPackage.daylight_tz_offset_minutes")?;
+        w.write_wstring(&self.order_token, "StorefrontCompleteOrderVirtualCurrencyPackage.order_token")?;
+        w.write_wstring(&self.locale_tag, "StorefrontCompleteOrderVirtualCurrencyPackage.locale_tag")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_active_tz_offset_minutes = r.read_int(32)? as i32;
+        let f_standard_tz_offset_minutes = r.read_int(32)? as i32;
+        let f_daylight_tz_offset_minutes = r.read_int(32)? as i32;
+        let f_order_token = r.read_wstring("StorefrontCompleteOrderVirtualCurrencyPackage.order_token")?;
+        let f_locale_tag = r.read_wstring("StorefrontCompleteOrderVirtualCurrencyPackage.locale_tag")?;
+        Ok(Self { active_tz_offset_minutes: f_active_tz_offset_minutes, standard_tz_offset_minutes: f_standard_tz_offset_minutes, daylight_tz_offset_minutes: f_daylight_tz_offset_minutes, order_token: f_order_token, locale_tag: f_locale_tag })
+    }
+}
+
+impl Message for StorefrontCompleteOrderVirtualCurrencyPackage {
+    const OPCODE: u16 = 0x0825;
+    const NAME: &'static str = "StorefrontCompleteOrderVirtualCurrencyPackage";
+    const DIRECTION: Direction = Direction::C2s;
+}
+
+/// 0x082C StorefrontPurchaseVirtualCurrencyPackage (C2S).
+///
+/// Spec: `spec/protocol/0x082C-StorefrontPurchaseVirtualCurrencyPackage.md` (status derived).
+///
+/// Client functions: write `FUN_1400a1840`; sender `FUN_1404508e0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StorefrontPurchaseVirtualCurrencyPackage {
+    /// `StoreVirtualCurrencyPackage.package_id` (`+0x00`)
+    /// Wire: 32 bits.
+    pub package_id: u32,
+    /// `StorefrontLib.CodeEnumRealCurrency` (`+0x04`, from `mgr+0x30`: `0` = `USD`, `1` = `GBP`, `2` = `EUR`)
+    /// Wire: 3 bits.
+    pub real_currency: u8,
+    /// client's expected `StoreVirtualCurrencyPackage.real_price` (`+0x08`, `FUN_14006bd80`)
+    /// Wire: 32 bits.
+    pub real_price: f32,
+    /// client locale tag (`+0x10`, `FUN_140336040`, from `*(wchar_t**)(DAT_140c7aac0 + 0x18)` e.g. `L"en-US"`)
+    /// Wire: a wide string.
+    pub locale_tag: WString,
+    /// active character ID (`+0x18`, `FUN_1400a7160`; `0` in pregame)
+    /// Wire: 64 bits.
+    pub character_id: u64,
+    /// payment method selector (`+0x20`, `FUN_1400a7110`; `1` default in `FUN_1404f1470`)
+    /// Wire: 32 bits.
+    pub payment_type: u32,
+}
+
+impl Wire for StorefrontPurchaseVirtualCurrencyPackage {
+    const MIN_BITS: usize = 32 + 3 + 32 + 8 + 64 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.package_id as u64, 32);
+        w.write_uint(self.real_currency as u64, 3, "StorefrontPurchaseVirtualCurrencyPackage.real_currency")?;
+        w.write_f32(self.real_price);
+        w.write_wstring(&self.locale_tag, "StorefrontPurchaseVirtualCurrencyPackage.locale_tag")?;
+        w.put(self.character_id, 64);
+        w.put(self.payment_type as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_package_id = r.read_bits(32)? as u32;
+        let f_real_currency = r.read_bits(3)? as u8;
+        let f_real_price = r.read_f32()?;
+        let f_locale_tag = r.read_wstring("StorefrontPurchaseVirtualCurrencyPackage.locale_tag")?;
+        let f_character_id = r.read_bits(64)?;
+        let f_payment_type = r.read_bits(32)? as u32;
+        Ok(Self { package_id: f_package_id, real_currency: f_real_currency, real_price: f_real_price, locale_tag: f_locale_tag, character_id: f_character_id, payment_type: f_payment_type })
+    }
+}
+
+impl Message for StorefrontPurchaseVirtualCurrencyPackage {
+    const OPCODE: u16 = 0x082C;
+    const NAME: &'static str = "StorefrontPurchaseVirtualCurrencyPackage";
     const DIRECTION: Direction = Direction::C2s;
 }
 
@@ -10043,6 +10579,38 @@ impl Wire for MapTrackedUnitUpdate {
 impl Message for MapTrackedUnitUpdate {
     const OPCODE: u16 = 0x0849;
     const NAME: &'static str = "MapTrackedUnitUpdate";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0881 UnitTetherAnchor (S2C).
+///
+/// Spec: `spec/protocol/0x0881-UnitTetherAnchor.md` (status derived).
+///
+/// Client functions: read `0x14007ab50`; handler `world dispatcher case 0x1403ed870`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UnitTetherAnchor {
+    /// world `unit_id` of the tether anchor (`+0x00`), stored at `*(u32 *)(*(u64 *)(world + 0x6490) + 0x50c)`; `0` clears the anchor
+    /// Wire: 32 bits.
+    pub anchor_unit_id: u32,
+}
+
+impl Wire for UnitTetherAnchor {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.anchor_unit_id as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_anchor_unit_id = r.read_bits(32)? as u32;
+        Ok(Self { anchor_unit_id: f_anchor_unit_id })
+    }
+}
+
+impl Message for UnitTetherAnchor {
+    const OPCODE: u16 = 0x0881;
+    const NAME: &'static str = "UnitTetherAnchor";
     const DIRECTION: Direction = Direction::S2c;
 }
 
@@ -11069,6 +11637,43 @@ impl Message for AccountEntitlements {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x0969 AccountItemCooldowns (S2C).
+///
+/// Spec: `spec/protocol/0x0969-AccountItemCooldowns.md` (status derived).
+///
+/// Client functions: read `FUN_140080710`; handler `FUN_1400051c0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountItemCooldowns {
+    /// `{u32 cooldown_group_id, u32 remaining_seconds}` (`*(+0x08)`, `FUN_14007a040`; see [_STRUCTS.md](_STRUCTS.md#accountitemcooldown))
+    /// Wire: a 32-bit count (`count`), then the elements.
+    pub cooldowns: Vec<AccountItemCooldown>,
+}
+
+impl Wire for AccountItemCooldowns {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.write_count(self.cooldowns.len(), 32, "AccountItemCooldowns.count")?;
+        for e in self.cooldowns.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let n_count = r.read_count(32, <AccountItemCooldown as Wire>::MIN_BITS, "AccountItemCooldowns.count")?;
+        let mut f_cooldowns = Vec::with_capacity(n_count);
+        for _ in 0..n_count { f_cooldowns.push(AccountItemCooldown::decode(r)?); }
+        Ok(Self { cooldowns: f_cooldowns })
+    }
+}
+
+impl Message for AccountItemCooldowns {
+    const OPCODE: u16 = 0x0969;
+    const NAME: &'static str = "AccountItemCooldowns";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0971 AccountPrivilegeRestrictionUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x0971-AccountPrivilegeRestrictionUpdate.md` (status derived).
@@ -11134,6 +11739,80 @@ impl Wire for AccountSupportTicketResult {
 impl Message for AccountSupportTicketResult {
     const OPCODE: u16 = 0x0972;
     const NAME: &'static str = "AccountSupportTicketResult";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x0974 AccountItemCooldownUpdate (S2C).
+///
+/// Spec: `spec/protocol/0x0974-AccountItemCooldownUpdate.md` (status derived).
+///
+/// Client functions: read `FUN_14007a040`; handler `FUN_1400061e0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountItemCooldownUpdate {
+    /// `AccountItemCooldownGroup.tbl` ID (`+0x00`)
+    /// Wire: 32 bits.
+    pub cooldown_group_id: u32,
+    /// remaining seconds (`+0x04`; `0` removes the cooldown entry)
+    /// Wire: 32 bits.
+    pub remaining_seconds: u32,
+}
+
+impl Wire for AccountItemCooldownUpdate {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.cooldown_group_id as u64, 32);
+        w.put(self.remaining_seconds as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_cooldown_group_id = r.read_bits(32)? as u32;
+        let f_remaining_seconds = r.read_bits(32)? as u32;
+        Ok(Self { cooldown_group_id: f_cooldown_group_id, remaining_seconds: f_remaining_seconds })
+    }
+}
+
+impl Message for AccountItemCooldownUpdate {
+    const OPCODE: u16 = 0x0974;
+    const NAME: &'static str = "AccountItemCooldownUpdate";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
+/// 0x097E AccountPendingItemRemove (S2C).
+///
+/// Spec: `spec/protocol/0x097E-AccountPendingItemRemove.md` (status derived).
+///
+/// Client functions: read `FUN_14007fde0`; handler `FUN_140004650`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountPendingItemRemove {
+    /// ungrouped `AccountPendingItemRecord.guid` (`+0x00`, `FUN_14006c120`)
+    /// Wire: 64 bits.
+    pub guid: u64,
+    /// 1-bit flag (`+0x08`, `FUN_14006c090`); unread by `FUN_140004650`
+    /// Wire: 1 bits.
+    pub unknown_claimed_flag: u8,
+}
+
+impl Wire for AccountPendingItemRemove {
+    const MIN_BITS: usize = 64 + 1;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.guid, 64);
+        w.write_uint(self.unknown_claimed_flag as u64, 1, "AccountPendingItemRemove.unknown_claimed_flag")?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_guid = r.read_bits(64)?;
+        let f_unknown_claimed_flag = r.read_bits(1)? as u8;
+        Ok(Self { guid: f_guid, unknown_claimed_flag: f_unknown_claimed_flag })
+    }
+}
+
+impl Message for AccountPendingItemRemove {
+    const OPCODE: u16 = 0x097E;
+    const NAME: &'static str = "AccountPendingItemRemove";
     const DIRECTION: Direction = Direction::S2c;
 }
 

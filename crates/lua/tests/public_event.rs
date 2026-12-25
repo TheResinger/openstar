@@ -117,7 +117,7 @@ fn map_regions_are_the_hexes_around_the_events_location() {
     use openstar_lua::{GameInfo, GameLib, UnitState};
     // The centre of hex (683, 591), as in the path missions' test.
     let (x, z) = (683.0 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
-    let loc = |world: u32, phases: u32| WorldLocation { radius: 1.0, position: [x, 5.0, z], world, phases, zone: 0 };
+    let loc = |world: u32, phases: u32| WorldLocation { radius: 1.0, position: [x, 5.0, z], world, phases, zone: 0, max_vertical: 0.0 };
     let mut data = PathData::default();
     data.world_locations.insert(501, loc(7, 1));
     data.world_locations.insert(502, loc(8, 1));

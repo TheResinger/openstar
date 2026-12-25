@@ -21,7 +21,7 @@ Zero-bit request to consume 1 bound C.R.E.D.D. (`AccountCurrencyType` `1` balanc
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| *(empty)* | 0 | — | — | Zero payload bits (`FUN_140001b70` / `FUN_140001ba0`) |
+| - | 0 | - | (empty) | Zero payload bits (`FUN_140001b70` / `FUN_140001ba0`) |
 
 ## Behaviour
 

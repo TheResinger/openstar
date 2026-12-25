@@ -69,8 +69,9 @@ pub struct CreatureStats {
     archetypes: HashMap<u32, Multipliers>,
     difficulties: HashMap<u32, Multipliers>,
     tiers: HashMap<u32, Multipliers>,
-    /// `Creature2Difficulty` `rankValue` (`+0x10`) and `groupValue` (`+0x14`) by `ID` (empty without the columns).
-    difficulty_values: HashMap<u32, (u32, u32)>,
+    /// `Creature2Difficulty` `rankValue` (`+0x10`, a signed number: -3 to -1 for the three weakest) and `groupValue`
+    /// (`+0x14`) by `ID` (empty without the columns).
+    difficulty_values: HashMap<u32, (i32, u32)>,
     /// `Creature2ArcheType.icon` by `ID` (empty without the column).
     archetype_icons: HashMap<u32, String>,
     /// `Creature2OverrideProperties` by `(creature2Id, unitPropertyIndex)`; the client keys its hash by
@@ -159,7 +160,7 @@ impl CreatureStats {
         let did = column(d, "ID")?;
         let difficulty_values = match (d.column_index("rankValue"), d.column_index("groupValue")) {
             (Some(rank), Some(group)) => {
-                (0..d.row_count).map(|r| (d.u32(r, did), (d.u32(r, rank), d.u32(r, group)))).collect()
+                (0..d.row_count).map(|r| (d.u32(r, did), (d.u32(r, rank) as i32, d.u32(r, group)))).collect()
             }
             _ => HashMap::new(),
         };
@@ -259,7 +260,7 @@ impl CreatureStats {
 
     /// `FUN_14045b550`: how dangerous a creature at `level` (the effective level) is, for `Unit:IsCertainDeath`:
     /// `(rankValue + level) * tier * m`. `rankValue` is the record's `Creature2Difficulty` row's (vtable `+0x10`,
-    /// 0 without one); `tier` the `unitPropertyMultiplier000` of its `Creature2Tier` row (`+0x18`, 1 without a
+    /// 0 without one), converted as a signed number (`cvtdq2ps`); `tier` the `unitPropertyMultiplier000` of its `Creature2Tier` row (`+0x18`, 1 without a
     /// record), 1.0 without that row; `m` `GameFormula` 1317 `datafloat01` for archetype 30, else 1.0.
     /// `creature_id` 0 is a unit with no record.
     pub fn danger(&self, creature_id: u32, level: u32, formulas: &Formulas) -> f32 {
@@ -466,6 +467,10 @@ mod tests {
         // No record: tier 1's multiplier, no rank value, no group value.
         assert_eq!(s.danger(0, 10, &f), 20.0);
         assert_eq!(s.group_value(0), 0);
+        // The weakest creatures' rank value is below 0: one of the player's level is no danger.
+        s.difficulty_values.insert(3, (-3, 0));
+        assert_eq!(s.danger(52367, 1, &f), (-3.0 + 1.0) * 2.0);
+        assert!(!is_certain_death(1.0, s.danger(52367, 1, &f), 0, &f));
         // Below its level the player's item level is pulled halfway up; two group members add 1 each.
         assert_eq!(player_power(6.0, 10, 2, &f), 8.0 + 2.0);
         // 5 + 10 <= 24 + 5 * 2.

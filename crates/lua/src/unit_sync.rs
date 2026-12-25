@@ -25,6 +25,9 @@ impl Units {
         let first = self.events.borrow().len();
         let level = self.communicator_player_level();
         let handled = self.apply_message(msg);
+        if handled && !matches!(msg, AnyMessage::UnitCommands(_)) {
+            self.note_screen_effects();
+        }
         // The units' activation rows (`crate::activation`) follow anything but the units' movement.
         if !matches!(msg, AnyMessage::UnitCommands(_)) {
             self.activations_changed();
@@ -151,6 +154,7 @@ impl Units {
                     self.generic_error(m.error.into());
                 }
             }
+            AnyMessage::TutorialPopup(m) => self.show_tutorial(m.tutorial_page_id),
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),
@@ -209,10 +213,6 @@ impl Units {
             AnyMessage::QuestInit(m) => self.quest_init(m),
             AnyMessage::QuestState(m) => {
                 self.quest_state_message(m);
-                // FUN_1405fb670 -> FUN_14043b4e0 over the rows of the quest.
-                self.communicator_quest_changed(u32::from(m.quest_id));
-                // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
-                self.dialog_quest_changed();
             }
             AnyMessage::QuestObjectiveLocationUpdate(m) => self.quest_objective_moved(m),
             // `FUN_1403dc280`: `unit + 0x35f8`, not for the local player.
@@ -224,6 +224,7 @@ impl Units {
             // FUN_1405fb830: the counter, then FUN_14043b4e0.
             AnyMessage::QuestObjectiveProgress(m) => {
                 self.quest_objective_progress(m);
+                self.withdraw_unoffered_callbacks();
                 self.communicator_quest_changed(u32::from(m.quest_id));
             }
             AnyMessage::CommunicatorMessage(m) => self.communicator_message(m),
@@ -342,12 +343,15 @@ impl Units {
         let known = |f: u32| self.factions.as_ref().is_some_and(|t| t.has(f));
         u.faction = [m.field_d4.into(), u.initial_faction].into_iter().find(|&f| known(f)).unwrap_or(0);
         u.owner = owner(&m.kind_body_08);
+        u.unit_vehicle = crate::vehicle::unit_vehicle(&m.kind_body_08);
         // `unit_flags_80 & 4` with `variant_e8`'s prerequisite: a vendor (`crate::activation`).
         let prerequisite = match &m.variant_e8 {
             RegisterUnitVariantE8::Tag1(t) => t.vendor_prerequisite,
             _ => 0,
         };
         u.vendor = (m.unit_flags_80 & 0x4 != 0).then_some(prerequisite);
+        // `unit_flags_80 & 0x10`: in stealth from the start (`FUN_14047dcf0` through vtable `+0xb0`).
+        u.stealthed = m.unit_flags_80 & 0x10 != 0;
         u.checklist_index = checklist_index(&m.kind_body_08);
         // `0x14045787b`: `unit + 0x360c`.
         u.minimap_marker = m.field_114.into();
@@ -379,6 +383,7 @@ impl Units {
             // 0x140457ec1.
             self.update(m.unit_id, |u| u.cluster_group = t.value_1);
         }
+        self.seat_registered(m);
         if !known {
             self.unit_created(m.unit_id);
         }

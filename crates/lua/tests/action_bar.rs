@@ -22,6 +22,8 @@ const RETICLE: u32 = 6001;
 const TAGGED_BASE: u32 = 700;
 const TAGGED: u32 = 7001;
 /// A class whose innate is the strike, and one whose innate is the tagged spell.
+const AIMED_BASE: u32 = 41;
+const AIMED: u32 = 4100;
 const STRIKER: u32 = 3;
 const TAGGER: u32 = 4;
 const HOLD: ActionBarSettings = ActionBarSettings { hold_to_continue: true, queue_max_ms: 500 };
@@ -53,9 +55,10 @@ fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
         (SLOW, SpellCast { cast_time_ms: 2000, cast_bar_type: 1, ..Default::default() }),
         (RETICLE, class(RETICLE_BASE, 4, [0; 5])),
         (TAGGED, class(TAGGED_BASE, 0, [10, 0, 0, 0, 0])),
+        (AIMED, class(AIMED_BASE, 1, [0; 5])),
     ]);
     spells.add_cooldown_row(GLOBAL_ROW, GLOBAL_MS);
-    for (base, id) in [(STRIKE_BASE, STRIKE), (RETICLE_BASE, RETICLE), (TAGGED_BASE, TAGGED)] {
+    for (base, id) in [(STRIKE_BASE, STRIKE), (RETICLE_BASE, RETICLE), (TAGGED_BASE, TAGGED), (AIMED_BASE, AIMED)] {
         spells.add_tier(base, 1, id);
     }
     let formulas = Formulas::from_rows(
@@ -71,7 +74,7 @@ fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
         reason: 0,
     };
     units.apply(&AnyMessage::CharacterInitialize(CharacterInitialize {
-        items: vec![record(3, STRIKE_BASE), record(4, RETICLE_BASE), record(5, TAGGED_BASE)],
+        items: vec![record(3, STRIKE_BASE), record(4, RETICLE_BASE), record(5, TAGGED_BASE), record(6, AIMED_BASE)],
         ..Default::default()
     }));
     let entry = |slot, object_id| ActionSetEntry {
@@ -83,7 +86,7 @@ fn store_with(debounce_ms: Option<u32>, row: u32) -> Rc<Units> {
         action_set_index: 0,
         set_flags: 1,
         result: 1,
-        entries: vec![entry(0, STRIKE_BASE), entry(1, RETICLE_BASE), entry(2, TAGGED_BASE)],
+        entries: vec![entry(0, STRIKE_BASE), entry(1, RETICLE_BASE), entry(2, TAGGED_BASE), entry(3, AIMED_BASE)],
     }));
     units
 }
@@ -119,6 +122,30 @@ fn a_key_presses_and_releases_the_slots_ability() {
     units.action_bar_key(5, true, HOLD, 500);
     units.action_bar_key(5, false, HOLD, 600);
     assert!(sent(&units).is_empty());
+}
+
+#[test]
+fn a_cast_names_the_unit_its_target_type_asks_for() {
+    const OTHER: u32 = 99;
+    let units = store(None);
+    units.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit { unit_id: OTHER, ..Default::default() }));
+    units.update(PLAYER, |u| u.target = OTHER);
+    let named = |slot: u8, now| {
+        units.action_bar_key(slot, true, HOLD, now);
+        units.action_bar_key(slot, false, HOLD, now + 500);
+        let of = |r| match r {
+            ClientRequest::AbilityButton(m) => Some(m.target_unit_id),
+            ClientRequest::CastAbilitySlot(m) => Some(m.target_unit_id),
+            _ => None,
+        };
+        units.drain_requests().into_iter().filter_map(of).collect::<Vec<_>>()
+    };
+    // Cast round the caster (0): the caster, press and release, whatever it has targeted.
+    assert_eq!(named(0, 0), [PLAYER, PLAYER]);
+    // On the ground (4): none.
+    assert!(named(1, 2000).iter().all(|&u| u == 0));
+    // At a unit (1): the target.
+    assert_eq!(named(3, 4000), [OTHER, OTHER]);
 }
 
 #[test]

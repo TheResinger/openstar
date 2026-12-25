@@ -274,6 +274,7 @@ pub struct Layout {
     pub line_widths: Vec<f32>,
     pub width: f32,
     pub height: f32,
+    pub last_line_height: f32,
 }
 
 /// Reads a font file by name: a `.ttf` from the game data, or [`COURIER_FILE`] from the system.
@@ -470,6 +471,7 @@ impl Fonts {
             out.line_widths.push(line.width);
             out.width = out.width.max(line.width);
             top += line_height + spacing;
+            out.last_line_height = line_height + spacing;
         }
         out.height = top;
         out

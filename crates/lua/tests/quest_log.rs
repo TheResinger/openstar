@@ -563,8 +563,8 @@ fn row_and_inactive_getters() {
         eval(&rt, "return Q[103]:CanAbandon(), Q[106]:IsMentioned(), Q[106]:IsInactive(), Q[106]:IsIgnored(), Q[103]:IsInactive()"),
         ["Boolean(false)", "Boolean(true)", "Boolean(true)", "Boolean(false)", "Boolean(false)"]
     );
-    let err = rt.eval("t", "return Q[103]:Share()").unwrap_err().to_string();
-    assert!(err.contains("Quest:Share is not implemented"), "{err}");
+    let err = rt.eval("t", "return Q[103]:GetGroup()").unwrap_err().to_string();
+    assert!(err.contains("Quest:GetGroup is not implemented"), "{err}");
 }
 
 /// `Quest:GetRewardData` as `"choices | fixed"`, each entry `idReward:eType:...`.
@@ -1302,7 +1302,7 @@ fn mapped(d: QuestData) -> (LuaRuntime, Rc<Units>) {
         // The centre of hex (683 + 2n, 591): column 48 m apart, half-rows of 27.7 m.
         let (x, z) = ((683 + 2 * (id - 501)) as f32 * 48.0 - 32768.0, 1183.0f32 * 32.0 * 0.866_025_4 - 32768.0);
         let world = if id == 507 { 8 } else { 7 };
-        paths.world_locations.insert(id, WorldLocation { radius: 1.0, position: [x, 5.0, z], world, zone: 22, phases: 1 });
+        paths.world_locations.insert(id, WorldLocation { radius: 1.0, position: [x, 5.0, z], world, zone: 22, phases: 1, ..Default::default() });
     }
     let units = Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(d).with_path_data(paths));
     units.set_player_zone(22);
@@ -1540,4 +1540,152 @@ fn an_objective_has_a_short_text_of_its_own() {
     // Without one it is the type's text, not the full one; nothing for a type without a text or out of range.
     assert_eq!(short(1), "Kill Wolfs ");
     assert_eq!([short(2), short(3), short(-1)], [""; 3]);
+}
+
+/// The quest of [`leading`] in the log as Accepted, with these objectives.
+fn led(objs: &[QuestObjectiveRow], to: &[(u32, u32)]) -> (LuaRuntime, Rc<Units>) {
+    let (rt, units) = leading(quest_200(QuestRow::default(), objs), leads(to));
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    units.drain_ui_events();
+    (rt, units)
+}
+
+#[test]
+fn a_hint_arrow_points_where_the_quest_or_its_objective_leads() {
+    use openstar_lua::quest_log::QuestArrow;
+    use openstar_lua::world_state::NavArrow;
+    let o = |flags, location| QuestObjectiveRow { kind: 3, flags, count: 1, locations: [location, 0, 0, 0], ..Default::default() };
+    let (rt, units) = led(&[o(0, 502), o(0, 503), o(2, 501)], &[]);
+    let arrow = |units: &Units| units.quest_log().hint_arrow.map(|a| (a.objective, a.location));
+    rt.eval("t", "Q:ShowHintArrow()").unwrap();
+    assert_eq!(arrow(&units), Some((Some(0), 502)), "the first objective with a way");
+    rt.eval("t", "Q:ShowHintArrow(1)").unwrap();
+    let asked = QuestArrow { quest: 200, objective: Some(1), location: 503, model: NavArrow::Explorer };
+    assert_eq!(units.quest_log().hint_arrow, Some(asked));
+    // An objective that is not open yet has none, and the old arrow is gone.
+    assert_eq!(eval(&rt, "return Q:CanCompleteObjective(1), Q:CanCompleteObjective(2), Q:CanCompleteObjective(3), \
+        Q:CanCompleteObjective(-1), Q.CanCompleteObjective(5, 0)"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(false)", "Boolean(false)", "Boolean(false)"]);
+    rt.eval("t", "Q:ShowHintArrow(2)").unwrap();
+    assert_eq!(arrow(&units), None);
+    // At the place itself the arrow is the destination's.
+    units.set_player_position([200.0, 0.0, 0.0]);
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    assert_eq!(units.quest_log().hint_arrow.map(|a| a.model), Some(NavArrow::Destination));
+}
+
+#[test]
+fn a_work_order_is_located_instead_of_pointed_at() {
+    let order = QuestObjectiveRow { kind: 38, data: 777, count: 1, locations: [501, 0, 0, 0], ..Default::default() };
+    let (rt, units) = led(&[order], &[]);
+    rt.eval("t", "Obj = {} function Obj:On(n) Got = n end Apollo.RegisterEventHandler('WorkOrderLocate', 'On', Obj)").unwrap();
+    assert_eq!(eval(&rt, "Q:ShowHintArrow(0) return Got"), ["Integer(777)"]);
+    assert_eq!(units.quest_log().hint_arrow, None);
+}
+
+#[test]
+fn a_quests_flags_shares_and_link() {
+    use openstar_lua::openstar_wire::{QuestIgnore, QuestShare, QuestShareResponse};
+    use openstar_lua::ClientRequest;
+    let (rt, units) = leading(quest_200(QuestRow { flags: 0x20_0008, ..Default::default() }, &[]), leads(&[]));
+    assert_eq!(
+        eval(&rt, "return Q:IsCommunicatorReceived(), Q:IsCommunicatorReceivedFromRec(), Q:IgnoreProximityFilter(), \
+            Q.IsCommunicatorReceived(5), Q:GetChatLinkString(), Q.GetChatLinkString(5)"),
+        ["Boolean(true)", "Boolean(false)", "Boolean(true)", "Boolean(false)", "String(\"<Qc8>\")", "Nil"]
+    );
+    rt.eval("t", "Q:Share() Q:AcceptShare() Q:RejectShare() Q.Share(5) Q:ToggleIgnored()").unwrap();
+    init(&units, &[], &[(200, 7)], Vec::new());
+    rt.eval("t", "Q:ToggleIgnored()").unwrap();
+    assert_eq!(
+        units.drain_requests(),
+        [
+            ClientRequest::QuestShare(QuestShare { quest_id: 200 }),
+            ClientRequest::QuestShareResponse(QuestShareResponse { quest_id: 0, accept: true }),
+            ClientRequest::QuestShareResponse(QuestShareResponse { quest_id: 0, accept: false }),
+            ClientRequest::QuestIgnore(QuestIgnore { quest_id: 200, ignore: true }),
+            ClientRequest::QuestIgnore(QuestIgnore { quest_id: 200, ignore: false }),
+        ]
+    );
+}
+
+#[test]
+fn interact_with_nothing_near_shows_the_kept_objects_arrow() {
+    let o = |location| QuestObjectiveRow { kind: 3, count: 1, locations: [location, 0, 0, 0], ..Default::default() };
+    let (_rt, units) = led(&[o(502), o(503)], &[]);
+    let arrow = |units: &Units| units.quest_log().hint_arrow.map(|a| (a.objective, a.location));
+    units.interact(true);
+    assert_eq!(arrow(&units), None);
+    units.set_hint_arrow(1, 200, 1);
+    units.interact(true);
+    assert_eq!(arrow(&units), Some((Some(1), 503)));
+    units.set_hint_arrow(1, 200, -1);
+    units.interact(false);
+    assert_eq!(arrow(&units), Some((Some(0), 502)));
+}
+
+#[test]
+fn a_hint_arrow_follows_its_quest() {
+    use openstar_lua::openstar_wire::QuestObjectiveProgress;
+    use openstar_lua::world_state::NavArrow;
+    let o = |location| QuestObjectiveRow { kind: 3, count: 1, locations: [location, 0, 0, 0], ..Default::default() };
+    let (rt, units) = led(&[o(502), o(503)], &[]);
+    let views = |units: &Units| units.hint_arrow_views().iter().map(|v| (v.key, v.model)).collect::<Vec<_>>();
+    let distances = |units: &Units| {
+        let events = units.drain_ui_events().into_iter().filter(|e| e.name == "HintArrowDistanceUpdate");
+        events.map(|e| format!("{:?}", e.args[0])).collect::<Vec<_>>()
+    };
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    units.drain_ui_events();
+    assert_eq!(views(&units), [(1, NavArrow::Explorer)]);
+    assert_eq!(distances(&units).len(), 1, "each frame tells how far it is");
+    // Asked for again it is another arrow, and the old one's end is told.
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    assert_eq!(views(&units), [(2, NavArrow::Explorer)]);
+    assert_eq!(distances(&units)[0], "Float(-1.0)");
+    // At the place the destination's takes over, and stays although the player leaves.
+    units.set_player_position([200.0, 0.0, 0.0]);
+    assert_eq!(views(&units), [(3, NavArrow::Destination)]);
+    units.set_player_position([0.0; 3]);
+    assert_eq!(views(&units), [(3, NavArrow::Destination)]);
+    units.hint_arrow_ended(3);
+    assert_eq!(views(&units), []);
+    // An objective that is done takes its arrow with it.
+    rt.eval("t", "Q:ShowHintArrow(0)").unwrap();
+    assert_eq!(views(&units).len(), 1);
+    let done = QuestObjectiveProgress { quest_id: 200, objective_index: 0, count: 1 };
+    units.apply(&openstar_lua::openstar_wire::AnyMessage::QuestObjectiveProgress(done));
+    assert_eq!(views(&units), []);
+}
+
+#[test]
+fn progress_is_announced_with_the_objectives_text() {
+    use openstar_lua::openstar_wire::{AnyMessage, QuestObjectiveProgress};
+    let o = |kind, count, flags| QuestObjectiveRow { kind, count, flags, ..Default::default() };
+    let mut quest = quest_200(QuestRow::default(), &[o(3, 5, 0x400), o(3, 4, 0), o(3, 1, 0x8), o(99, 2, 0x400)]);
+    let ids = quest.quests[&200].objectives;
+    for (id, text) in ids.iter().zip(["Kill beasts", "Burn it down", "Quiet"]) {
+        quest.objective_short_texts.insert(*id, text.into());
+    }
+    let dialog = openstar_lua::dialog::DialogData {
+        text: Some(std::sync::Arc::new(|id| (id == 0x1d8).then(|| "Completed".to_string()))),
+        ..Default::default()
+    };
+    let units = Units::new(openstar_lua::openstar_rules::Formulas::from_rows([])).with_quest_data(quest).with_dialog_data(dialog);
+    units.insert(1, openstar_lua::UnitState { kind: 20, ..Default::default() });
+    units.set_player(Some(1));
+    let units = Rc::new(units);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&units));
+    init(&units, &[], &[], vec![counted(1, 0, &[])]);
+    rt.fire_unit_events();
+    rt.eval("t", "Got = {} Obj = { On = function(_, u, s, q) Got[#Got + 1] = s .. '/' .. q:GetId() end } \
+        Apollo.RegisterEventHandler('QuestFloater', 'On', Obj)").unwrap();
+    let progress = |i, n| units.apply(&AnyMessage::QuestObjectiveProgress(QuestObjectiveProgress { quest_id: 200, objective_index: i, count: n }));
+    for (i, n) in [(0, 1), (0, 5), (1, 1), (2, 1), (3, 1)] {
+        progress(i, n);
+    }
+    rt.fire_unit_events();
+    // A count, "Completed", a percentage; nothing for a silent objective or one without a text.
+    let got = rt.eval("t", "return table.concat(Got, ' | ')").unwrap();
+    assert_eq!(format!("{got:?}"), r#"MultiValue([String("Kill beasts (1/5)/200 | Kill beasts (Completed)/200 | Burn it down (25%)/200")])"#);
 }

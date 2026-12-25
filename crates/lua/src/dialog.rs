@@ -42,7 +42,28 @@
 //! `FUN_1405588b0` maps a topic's type to its state; `DialogResponse:Select` (`FUN_140556780`) fires
 //! `Dialog_ResponseText(text)` and then accepts (`FUN_140556b20`: 0x035B QuestAccept, or 0x0365 QuestRetry for a
 //! Botched quest), completes (`FUN_140557000`: 0x035D QuestComplete with `by_communicator`), shows more info
-//! (`FUN_140557340`) or declines (`FUN_140556de0`). Sounds are logged, not played.
+//! (`FUN_140557340`) or declines (`FUN_140556de0`).
+//!
+//! What an answer makes the NPC say (its accept, decline or complete line) is the NPC text until the dialog shows another
+//! state. After each `Dialog_ShowState` the NPC text is cleared (`0x140558b7c`).
+//!
+//! ## After an answer: 0x035C QuestState
+//!
+//! The client does nothing on its own when a quest is accepted or turned in: the server's 0x035C moves an open dialog on
+//! (`FUN_140554970(quest, state)`, [`Units::dialog_quest_changed`]). In each case only when the dialog lists the quest:
+//! - Accepted (1, `FUN_1405549f0`) with the quest among the offers, and Completed (3, `FUN_140554c30`) with it among the
+//!   ones to turn in: the lists are built again, and with an offer or a turn-in left the topics are shown, the NPC text
+//!   as it is; else the dialog closes. So a quest in progress alone does not keep it open.
+//! - Achieved (2, `FUN_140554b30`) with it among those in progress, and any other state (`FUN_140554dd0`) with it in any
+//!   list: built again, and with a topic left the topics are shown with a new greeting; else it closes.
+//!
+//! ## Closing
+//!
+//! Every way to close says goodbye first (`FUN_140557c30`, [`Units::say_farewell`]), once for each opening (`+0x28`): the
+//! NPC text if there is one, such as the line for an accepted quest, else one of the creature's
+//! `randomTextLineIdGoodbye00..09`. An NPC says it on the `NPCSay` channel (20) with a speech bubble (`FUN_1403e0020`), a
+//! communicator's creature sends it as a message without a quest (`FUN_14043ba60`). The player's target is dropped when
+//! it is the NPC. Then `Dialog_Close` fires, and the interaction ends with 0x07EA `{0, 0x65}`.
 //!
 //! The events fire in order with the client's: the natives that change the dialog (`Select`, `End`, and
 //! `CommunicatorLib.CallContact` / `CallbackLastContact` / `Close`) fire what they queued before they return
@@ -52,12 +73,11 @@
 //! - The NPC range check of `FUN_140554470` is not made (only that the NPC and the player are known and alive). The
 //!   NPC is not turned and no talk emote plays.
 //! - The service topics (types 0..5, states 5..10) stand after the quests, for each of their activation rows the NPC
-//!   has on ([`SERVICE_ROWS`]); the client reads the unit's flags. Only "Buy / Sell" (0x50d2) and "Training" (0x50d1)
-//!   are given a text, by their wording. Choosing one opens that interaction ([`crate::interaction`]), which ends the
+//!   has on ([`SERVICE_ROWS`]); the client reads the unit's flags (`FUN_140555040`). Choosing one opens that interaction ([`crate::interaction`]), which ends the
 //!   dialog.
 //! - Ending an open dialog before a communicator one opens (`FUN_1405548f0`) fires nothing here.
 //! - A creature's quests are listed in quest id order (the client walks its `Creature2` columns); the TopicChoice
-//!   list keeps that order (`FUN_140558e90`'s comparator `LAB_140555320` is not read).
+//!   list keeps that order (the client sorts it, `LAB_140555320`: by the response's `+0x68`, not known here).
 //! - `FUN_140552550` is [`Units::quest_accept_check`], built in part (`crate::communicator`); the quest object's
 //!   byte `+0x6d` that lets a completed quest be offered again is not known and reads 0.
 //! - Every choice reward is listed for the turn-in: the item class / race checks of `FUN_140551ac0` need the item
@@ -75,11 +95,9 @@
 //! - The TopicChoice greeting re-pick follows `FUN_140558930`'s fourth argument, taken to mean "pick the greeting".
 //! - The TradeskillTier refusal of `FUN_140557000` (`GenericError` when a type-4 reward needs a profession the
 //!   player lacks) is not made.
-//! - After 0x035C QuestState (whose dialog refresh is not read), an open dialog is rebuilt keeping its NPC text:
-//!   with more than the Goodbye left it re-enters TopicChoice without a new greeting, otherwise it closes. 0x0356 is
-//!   not sent again.
-//! - More info clears the NPC text after `Dialog_ShowState` has fired (the order of the decompile), so a handler
-//!   still reads it.
+//! - The NPC text is cleared once the queued `Dialog_ShowState` has fired, so that its handlers still read it.
+//! - The goodbye line is picked by the clock (`FUN_140612f70` picks one other than the last, by the player's race, sex and
+//!   class). Its speech bubble is not shown: the client draws those itself, and nothing here does yet.
 //! - `IsItemQuestGiver` reads false (the unit flag at `+0x28` is not kept).
 
 use std::collections::HashMap;
@@ -89,6 +107,7 @@ use openstar_wire::{DialogOpened, DialogStart, ItemLocation, QuestAccept, QuestC
 
 use crate::activation::rows;
 use crate::module::ApiModule;
+use crate::tutorial::raised;
 use crate::ui_event::{fire_now, EventArg};
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
 
@@ -153,6 +172,11 @@ const COMM_CHECK_MASK: u32 = !0x200;
 const TEXT_GOODBYE: u32 = 0x50c7;
 const TEXT_TRAINING: u32 = 0x50d1;
 const TEXT_VENDING: u32 = 0x50d2;
+/// The topics of the tradeskill trainer, the crafting station and the guild's and war party's registrar.
+const TEXT_TRADESKILL_TRAINER: u32 = 0x38ca7;
+const TEXT_CRAFTING_STATION: u32 = 0x3968c;
+const TEXT_GUILD_REGISTRAR: u32 = 0x45de8;
+const TEXT_WAR_PARTY_REGISTRAR: u32 = 0x45de9;
 const TEXT_COMPLETE: u32 = 0x50ce;
 const TEXT_ACCEPT: u32 = 0x50cf;
 const TEXT_MORE_INFO: u32 = 0x2ee4b;
@@ -175,11 +199,13 @@ const SERVICE_ROWS: [u32; 6] = [
 /// `GameFormula` row of the visual effect a communicator dialog plays when it opens.
 const OPEN_EFFECT_FORMULA: u32 = 562;
 
-/// Sounds the dialog plays (logged only).
-const SOUND_QUEST_ACCEPT_STATE: u32 = 0x162;
+/// The `SoundContext` rows of accepting, declining and turning in.
 const SOUND_ACCEPT: u32 = 0x17;
 const SOUND_DECLINE: u32 = 0x15;
-const SOUND_COMM_DECLINE: u32 = 0xb1;
+const SOUND_COMPLETE: u32 = 0x12;
+
+/// `ChatChannel` 20, `NPCSay`.
+const NPC_SAY: u32 = 20;
 
 /// The `Quest2.tbl` text columns the dialog reads, as `LocalizedText` ids.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -214,6 +240,8 @@ pub struct CreatureDialogText {
     pub return_greeting: u32,
     /// `randomTextLineIdReturn00..09` (`+0x128`).
     pub return_lines: [u32; 10],
+    /// `randomTextLineIdGoodbye00..09` (`+0x128`'s list at `+0x10`).
+    pub goodbye_lines: [u32; 10],
 }
 
 /// The quests each creature gives and receives, by `Creature2` id.
@@ -282,8 +310,10 @@ pub(crate) struct DialogTracker {
     pub lists: [Vec<DialogResponse>; dialog_state::COUNT],
     /// `DAT_140c8af10`: the last response id.
     pub last_response: u32,
-    /// More info's clear of the NPC text, made once its `Dialog_ShowState` has fired (module docs).
+    /// The clear of the NPC text, made once the `Dialog_ShowState` before it has fired (module docs).
     pub clear_text_pending: bool,
+    /// `+0x28`: the goodbye was said.
+    pub farewell_said: bool,
 }
 
 impl DialogTracker {
@@ -358,13 +388,51 @@ impl Units {
         d.vo_text = 0;
         d.vo = 0;
         d.clear_text_pending = false;
+        d.farewell_said = false;
         d.lists.iter_mut().for_each(Vec::clear);
     }
 
-    /// `FUN_140554ea0(dlg, 1)`: ends the dialog and queues `Dialog_Close`.
+    /// `FUN_1405548f0`: says goodbye, queues `Dialog_Close` and ends the dialog.
     pub fn close_dialog(&self) {
-        self.end_dialog();
+        self.say_farewell();
         self.fire("Dialog_Close", Vec::new());
+        self.end_dialog();
+    }
+
+    /// `FUN_140557c30`: the last words of the open dialog, and its NPC is no longer the player's target (module docs).
+    fn say_farewell(&self) {
+        let (npc, comm, said, text) = {
+            let mut d = self.dialog.borrow_mut();
+            // A text that was shown is gone in the client.
+            let text = if std::mem::take(&mut d.clear_text_pending) { 0 } else { d.npc_text };
+            (d.npc_unit, d.comm_creature, d.farewell_said, text)
+        };
+        if !said && (npc != 0 || comm != 0) {
+            let text = if text != 0 { text } else { self.goodbye_text() };
+            if text != 0 {
+                self.dialog.borrow_mut().farewell_said = true;
+                let line = self.format_dialog_text(text, 0);
+                if comm != 0 {
+                    let record = crate::communicator::CallRecord { creature: comm, text: line, priority: true, ..Default::default() };
+                    self.show_call(record);
+                } else if let Some(u) = self.get(npc) {
+                    self.system_line(NPC_SAY, 0, line.encode_utf16().collect(), u.name.clone());
+                }
+            }
+        }
+        if npc != 0 && self.player_target() == npc {
+            self.target_unit(0);
+        }
+        let mut d = self.dialog.borrow_mut();
+        d.npc_text = 0;
+        d.vo = 0;
+    }
+
+    /// One of the goodbye lines of the dialog's creature, 0 without any.
+    fn goodbye_text(&self) -> u32 {
+        let lines = self.dialog_data.creatures.get(&self.dialog_creature()).map_or([0; 10], |c| c.goodbye_lines);
+        let lines: Vec<u32> = lines.into_iter().map(|l| self.line_text(l)).filter(|&t| t != 0).collect();
+        if lines.is_empty() { 0 } else { lines[self.clock() as usize % lines.len()] }
     }
 
     /// 0x0358 DialogEnd (`0x1403eecd1` → `FUN_14050f770`): ends the dialog and queues `Dialog_Close`. The
@@ -374,7 +442,7 @@ impl Units {
     }
 
     /// A `LocalizedText`'s text, "" for none.
-    fn dialog_text(&self, id: u32) -> String {
+    pub(crate) fn dialog_text(&self, id: u32) -> String {
         if id == 0 {
             return String::new();
         }
@@ -444,6 +512,10 @@ impl Units {
             rt::GOODBYE => TEXT_GOODBYE,
             rt::VIEW_VENDING => TEXT_VENDING,
             rt::VIEW_TRAINING => TEXT_TRAINING,
+            2 => TEXT_TRADESKILL_TRAINER,
+            3 => TEXT_CRAFTING_STATION,
+            4 => TEXT_GUILD_REGISTRAR,
+            5 => TEXT_WAR_PARTY_REGISTRAR,
             rt::QUEST_COMPLETE => or(q.complete_response, TEXT_COMPLETE),
             rt::QUEST_ACCEPT => or(q.accept_response, TEXT_ACCEPT),
             rt::QUEST_INCOMPLETE => {
@@ -556,6 +628,7 @@ impl Units {
             self.add_response((st::QUEST_ACCEPT, rt::QUEST_ACCEPT, true), rt::QUEST_ACCEPT, q, 0, 0);
             self.add_more_info(st::QUEST_ACCEPT, q);
             self.add_response((st::QUEST_ACCEPT, rt::TEXT_DECLINE, true), rt::GOODBYE, q, 0, 0);
+            self.show_tutorial(raised::DIALOG_TOPIC);
         }
         // (c) giver quests in progress.
         for &q in gives.iter().filter(|q| wanted(q)) {
@@ -685,6 +758,8 @@ impl Units {
         }
         let mut d = self.dialog.borrow_mut();
         d.npc_text = text;
+        // The clear that is still to come was the text's before.
+        d.clear_text_pending = false;
         d.vo_text = vo_text;
         d.vo = vo;
     }
@@ -818,20 +893,29 @@ impl Units {
             let mut d = self.dialog.borrow_mut();
             d.state = state;
             d.more_info = 0;
+            // The text of the state before went with it.
+            if std::mem::take(&mut d.clear_text_pending) {
+                d.npc_text = 0;
+                d.vo = 0;
+            }
         }
         use dialog_state as st;
         match state {
             st::INACTIVE => self.close_dialog(),
             st::TOPIC_CHOICE => {
-                if flag {
+                let silent_call = {
+                    let d = self.dialog.borrow();
+                    d.comm_creature != 0 && d.npc_text == 0
+                };
+                if flag || silent_call {
                     self.pick_greeting();
                 }
                 self.fire_show_state(state, quest);
             }
             st::QUEST_ACCEPT => {
                 self.set_quest_npc_text(quest, 0, 0);
-                log::debug!(target: "lua", "dialog: sound {SOUND_QUEST_ACCEPT_STATE:#x}");
                 self.fire_show_state(state, quest);
+                self.show_tutorial(raised::DIALOG_OFFER);
             }
             st::QUEST_COMPLETE => {
                 self.set_quest_npc_text(quest, 0, 0);
@@ -852,16 +936,21 @@ impl Units {
                 }
             }
         }
+        if (st::TOPIC_CHOICE..=st::QUEST_INCOMPLETE).contains(&state) {
+            self.dialog.borrow_mut().clear_text_pending = true;
+        }
     }
 
-    /// Back to TopicChoice when it has more than one topic besides the Goodbye, else close.
+    /// Back to TopicChoice when it has more than one topic besides the Goodbye, else close (`0x140556ea7`,
+    /// `0x140556938`). What the NPC just said stays.
     fn back_or_close(&self) {
         let (topics, filter) = {
             let d = self.dialog.borrow();
             (d.lists[dialog_state::TOPIC_CHOICE as usize].len(), d.quest_filter)
         };
         if topics > 2 {
-            self.enter_dialog_state(dialog_state::TOPIC_CHOICE, filter, true);
+            let greet = self.dialog.borrow().comm_creature != 0 && self.dialog.borrow().npc_text == 0;
+            self.enter_dialog_state(dialog_state::TOPIC_CHOICE, filter, greet);
         } else {
             self.close_dialog();
         }
@@ -915,7 +1004,7 @@ impl Units {
             self.push_request(ClientRequest::QuestAccept(QuestAccept { giver_item, quest_id: quest as u16 }));
         }
         self.set_quest_npc_text(quest, 1, 0);
-        log::debug!(target: "lua", "dialog: sound {SOUND_ACCEPT:#x}");
+        self.play_context_sound(SOUND_ACCEPT);
     }
 
     /// `FUN_140557000(quest, reward)`: turns the quest in (module docs: the TradeskillTier refusal is not made).
@@ -947,15 +1036,15 @@ impl Units {
 
     /// `FUN_140556de0(quest)`: declines the offer.
     fn dialog_decline(&self, quest: u32) {
-        log::debug!(target: "lua", "dialog: sound {SOUND_DECLINE:#x}");
+        self.play_context_sound(SOUND_DECLINE);
         self.set_quest_npc_text(quest, 2, 0);
         if self.dialog.borrow().comm_creature != 0 {
-            log::debug!(target: "lua", "dialog: sound {SOUND_COMM_DECLINE:#x}");
+            self.show_tutorial(raised::COMM_DECLINED);
         }
         self.back_or_close();
     }
 
-    /// More info's clear of the NPC text (`+0x38`, `+0x40`), once its `Dialog_ShowState` has fired.
+    /// The clear of the NPC text (`+0x38`, `+0x40`), once its `Dialog_ShowState` has fired.
     pub(crate) fn dialog_after_events(&self) {
         let mut d = self.dialog.borrow_mut();
         if std::mem::take(&mut d.clear_text_pending) {
@@ -964,17 +1053,36 @@ impl Units {
         }
     }
 
-    /// 0x035C QuestState with a dialog open (module docs, PROVISIONAL): rebuilds it keeping the NPC text.
-    pub(crate) fn dialog_quest_changed(&self) {
-        if self.dialog.borrow().state == dialog_state::INACTIVE {
+    /// 0x035C QuestState with a dialog open (`FUN_140554970`, module docs): `quest` is now in `state`.
+    pub(crate) fn dialog_quest_changed(&self, quest: u32, state: u32) {
+        use dialog_state as st;
+        let lists = |list: u32| {
+            let d = self.dialog.borrow();
+            d.lists[list as usize].iter().any(|r| r.quest == quest && QUEST_TYPES >> r.kind & 1 != 0)
+        };
+        let listed = match state {
+            1 => lists(st::QUEST_ACCEPT),
+            2 => lists(st::QUEST_INCOMPLETE),
+            3 => lists(st::QUEST_COMPLETE),
+            _ => self.dialog.borrow().lists_quest(quest, QUEST_TYPES),
+        };
+        if self.dialog.borrow().state == st::INACTIVE || !listed {
             return;
         }
         self.build_responses();
-        if self.dialog.borrow().lists[dialog_state::TOPIC_CHOICE as usize].len() > 1 {
-            let filter = self.dialog.borrow().quest_filter;
-            self.enter_dialog_state(dialog_state::TOPIC_CHOICE, filter, false);
+        let (topics, more) = {
+            let d = self.dialog.borrow();
+            let some = |list: u32| !d.lists[list as usize].is_empty();
+            (d.lists[st::TOPIC_CHOICE as usize].len(), some(st::QUEST_ACCEPT) || some(st::QUEST_COMPLETE))
+        };
+        let (stays, greet) = if matches!(state, 1 | 3) { (more, false) } else { (topics >= 2, true) };
+        if stays {
+            self.enter_dialog_state(st::TOPIC_CHOICE, 0, greet);
         } else {
             self.close_dialog();
+        }
+        if state == 3 {
+            self.play_context_sound(SOUND_COMPLETE);
         }
     }
 

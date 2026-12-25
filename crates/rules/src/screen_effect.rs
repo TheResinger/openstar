@@ -169,6 +169,15 @@ pub struct Wanted {
     pub source: Source,
 }
 
+/// What the spells do to the list, in the order their messages came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenChange {
+    /// [`ScreenEffects::start`].
+    Start(Wanted),
+    /// [`ScreenEffects::stop`], by who started it.
+    Stop(Wanted),
+}
+
 /// Who started an effect: the cast and the unit it is on for a spell's (`FUN_1405da300`), 0 and 0 for any other.
 pub type Source = (u32, u32);
 

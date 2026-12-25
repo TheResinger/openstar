@@ -291,7 +291,8 @@ impl NetHandle {
         let _ = self.cmds.send(NetCommand::SelectCharacter { id });
     }
     /// Send a message on the realm connection (see [`NetCommand::Send`]).
-    pub fn send<M: Message>(&self, msg: &M) {
+    pub fn send<M: Message + std::fmt::Debug>(&self, msg: &M) {
+        log::trace!(target: "messages", "-> 0x{:04X} {msg:?}", M::OPCODE);
         match InnerFrame::from_message(msg) {
             Ok(f) => {
                 let _ = self.cmds.send(NetCommand::Send(f));
@@ -922,6 +923,8 @@ fn realm_incoming(incoming: Incoming, tx: &Sender<NetEvent>) -> Vec<InnerFrame> 
         }
         other => {
             log::trace!("<- {} (0x{:04X})", other.name(), other.opcode());
+            // Any message, whole: `RUST_LOG=info,messages=trace`.
+            log::trace!(target: "messages", "<- 0x{:04X} {other:?}", other.opcode());
             // The scripted cinematics (`spec/rules/cinematics.md`), whole: `RUST_LOG=info,cinematics=debug`.
             if (0x0210..=0x0232).contains(&other.opcode()) {
                 log::debug!(target: "cinematics", "<- 0x{:04X} {other:?}", other.opcode());

@@ -32,9 +32,10 @@
 //! | 0x30 | f32×3 | world position |
 //! | 0x3C | u16×4 | bounds in 32-unit chunks (**PROVISIONAL**; not read) |
 //! | 0x44 | u32 | flags (`FUN_1402e3b00`): 0x80 casts no shadow ([`Prop::casts_shadow`]); 0x800 shows every keyed part of the model that is on by default (`spec/rules/structure-dgn.md` §2.1); 0x40 nothing collides with it, 0x20 the camera is not kept out of it (`spec/rules/camera.md` §7), 0x80 to 0x400 pick what else asks it |
-//! | 0x50 | u32 | colour, `0xAARRGGBB` (**PROVISIONAL**: `ff7f7f7f` on 95 % of props) |
+//! | 0x50 | u32 | colour and opacity, `0xAARRGGBB`, `7f` neutral ([`Prop::colour`]); `ff7f7f7f` on 95 % of props |
 //! | 0x54 | u16 | how much of the sun the shadows baked into the map leave it, over 65535 (`FUN_1402e3b50`, [`Prop::sunlight`]) |
 //! | 0x56 | u16 | over 65535 (`FUN_1402e3b70`); 65535 on every prop checked; not read |
+//! | 0x5C | u32 | the id the server names the prop by, where a unit stands for it ([`Prop::guid`], `0x1402e3b10`) |
 //! | 0x60 | u32 | of a `.dgn`: the dressing it shows, 0xFFFFFFFF for none named (`FUN_1402e3ba0`, `spec/rules/structure-dgn.md` §4) |
 //!
 //! ## `CHNK`
@@ -188,6 +189,9 @@ pub struct Detail {
 pub struct Prop {
     /// Map-wide unique id. The same prop appears in every tile it overlaps.
     pub unique_id: u32,
+    /// The id a unit that stands for the prop names it by (record `+0x5C`, the prop's `+0x58`), or for a structure the low
+    /// half of the ones of its props (`spec/rules/doors-and-barriers.md` §2.3); 0 for none.
+    pub guid: u32,
     /// The group this one belongs to (record `+0x04`), 0 for none: a record of type 4 with no model. A member's
     /// scale, rotation and position are stored in its group's frame; they are given here in the world's.
     pub parent: u32,
@@ -205,6 +209,10 @@ pub struct Prop {
     /// How much of the sun reaches it past the shadows baked into the map, 0..1: what lights it where the shadow map
     /// does not.
     pub sunlight: f32,
+    /// The colour its model's own are multiplied by, red first, 1 neutral, and how opaque it is
+    /// (`FUN_1402e3a90`, `FUN_1402e3ae0`). Those of its groups are in it (`FUN_140378cc0`, `FUN_140378b40`). A light the
+    /// model carries has it too.
+    pub colour: [f32; 4],
     /// The dressing a `.dgn`'s record names; `None` when it names none, which shows the default
     /// ([`Dgn::dressing`](crate::dgn::Dgn::dressing)), and for other models.
     pub dressing: Option<u32>,
@@ -499,6 +507,7 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
         let dressing = u32_at(block, r + 0x60)?;
         out.push(Prop {
             unique_id: u32_at(block, r)?,
+            guid: u32_at(block, r + 0x5C)?,
             parent: u32_at(block, r + 0x04)?,
             model_type,
             path,
@@ -516,6 +525,10 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
             ],
             flags: u32_at(block, r + 0x44)?,
             sunlight: (u32_at(block, r + 0x54)? & 0xFFFF) as f32 / 65535.0,
+            colour: {
+                let [b, g, r, a] = u32_at(block, r + 0x50)?.to_le_bytes().map(|c| f32::from(c) / 255.0);
+                [2.0 * r, 2.0 * g, 2.0 * b, a]
+            },
             dressing: (model_type == ModelType::Dgn && dressing != u32::MAX).then_some(dressing),
             details,
         });
@@ -536,6 +549,9 @@ fn read_details(block: &[u8], at: usize) -> Result<Vec<Detail>> {
         .collect()
 }
 
+/// A record's scale, rotation, position and colour.
+type Placing = (f32, [f32; 4], [f32; 3], [f32; 4]);
+
 /// Put the members of groups into the world's frame: `position = group.position + group.rotation * (group.scale *
 /// position)`, the rotations multiplied and the scales too, up the whole chain of groups, as the client walks it
 /// (`FUN_1402e3710`). In the maps a group is in the same block as its members, and a group may itself be a member:
@@ -546,7 +562,7 @@ fn read_details(block: &[u8], at: usize) -> Result<Vec<Detail>> {
 fn place_members(props: &mut [Prop]) {
     let index: std::collections::HashMap<u32, usize> = props.iter().enumerate().map(|(i, p)| (p.unique_id, i)).collect();
     // Each record's frame in the world, groups first resolved through their own groups.
-    let mut placed: Vec<Option<(f32, [f32; 4], [f32; 3])>> = vec![None; props.len()];
+    let mut placed: Vec<Option<Placing>> = vec![None; props.len()];
     for i in 0..props.len() {
         // The chain from this record up to one already placed or with no group; a loop or a missing group ends it.
         let mut chain = vec![i];
@@ -564,21 +580,21 @@ fn place_members(props: &mut [Prop]) {
             if placed[at].is_some() {
                 continue;
             }
-            let own = (props[at].scale, props[at].rotation, props[at].position);
+            let own = (props[at].scale, props[at].rotation, props[at].position, props[at].colour);
             let group = index.get(&props[at].parent).filter(|_| props[at].parent != 0).and_then(|&g| placed[g]);
             placed[at] = Some(match group {
-                Some((scale, rotation, position)) => {
+                Some((scale, rotation, position, colour)) => {
                     let turned = rotate(rotation, own.2.map(|c| c * scale));
                     let at_world = [position[0] + turned[0], position[1] + turned[1], position[2] + turned[2]];
-                    (own.0 * scale, multiply(rotation, own.1), at_world)
+                    (own.0 * scale, multiply(rotation, own.1), at_world, std::array::from_fn(|c| own.3[c] * colour[c]))
                 }
                 None => own,
             });
         }
     }
     for (p, world) in props.iter_mut().zip(placed) {
-        if let Some((scale, rotation, position)) = world {
-            (p.scale, p.rotation, p.position) = (scale, rotation, position);
+        if let Some((scale, rotation, position, colour)) = world {
+            (p.scale, p.rotation, p.position, p.colour) = (scale, rotation, position, colour);
         }
     }
 }
@@ -976,6 +992,15 @@ mod tests {
     }
 
     #[test]
+    fn a_prop_has_a_guid_beside_its_records_id() {
+        let rec = Rec { id: 4, model_type: 0, path: "a.m3", scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], position: [0.0; 3] };
+        let mut block = prop_block(&[rec]);
+        block[4 + 0x5C..4 + 0x60].copy_from_slice(&7_150_774u32.to_le_bytes());
+        let prop = Area::parse(&area_file(&[(TAG_PROP, block)])).unwrap().props.remove(0);
+        assert_eq!((prop.unique_id, prop.guid), (4, 7_150_774));
+    }
+
+    #[test]
     fn a_prop_flagged_out_or_wholly_shaded_casts_no_shadow() {
         let read = |flags: u32, sunlight: u16| {
             let rec =
@@ -990,6 +1015,22 @@ mod tests {
         assert!(read(0, 1).casts_shadow());
         assert!(!read(0, 0).casts_shadow());
         assert!(!read(0x80, 65535).casts_shadow());
+    }
+
+    #[test]
+    fn a_props_colour_has_its_groups_in_it() {
+        let rec = |id, model_type, path| Rec { id, model_type, path, scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], position: [0.0; 3] };
+        let mut block = prop_block(&[rec(1, 0, "lamp.m3"), rec(2, 4, "")]);
+        // The lamp, of group 2, in the colour of one over the tutorial's platform; its group half as bright and as opaque.
+        for (record, parent, colour) in [(0, 2u32, 0xFF15_202Bu32), (1, 0, 0x7F40_4040)] {
+            let at = 4 + record * PROP_RECORD_SIZE;
+            block[at + 4..at + 8].copy_from_slice(&parent.to_le_bytes());
+            block[at + 0x50..at + 0x54].copy_from_slice(&u32::to_le_bytes(colour));
+        }
+        let lamp = Area::parse(&area_file(&[(TAG_PROP, block)])).unwrap().props.remove(0);
+        for (have, want) in lamp.colour.iter().zip([0.083, 0.126, 0.169, 0.498]) {
+            assert!((have - want).abs() < 1e-3, "{:?}", lamp.colour);
+        }
     }
 
     #[test]

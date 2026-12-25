@@ -4,6 +4,7 @@
 //! "hidden" flags at `+0xa0..=+0xc8` all 0, so every callout starts visible.
 //! - `ToggleQuestUnitCallouts()` (`FUN_1406f6230` → `FUN_140608d00`) flips all eleven and fires
 //!   `QuestCalloutToggle`. **PROVISIONAL**: the event is fired with no arguments; its argument spec is not traced.
+//!   The flags hide a callout type each, from 2 on (`FUN_140609d70`): [`crate::activation::Callout`].
 //! - `AreQuestUnitCalloutsVisible()` (`0x1406f6260`) is whether `+0xa0` is 0.
 //! - `ToggleSettlerStructureCallouts()` (`0x1406f62c0`) flips `+0xb4` alone; `AreSettlerStructureCalloutsVisible()`
 //!   (`0x1406f62f0`) is whether it is 0. The quest toggle flips `+0xb4` too.
@@ -25,11 +26,17 @@ const SETTLER: u16 = 1 << 5;
 /// Adds the four natives to `GameLib`, over one set of hidden flags.
 pub(crate) fn add_callout_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     let hidden = Rc::new(Cell::new(0u16));
+    let flip = |lua: &Lua, hidden: &Cell<u16>, bits: u16| {
+        hidden.set(hidden.get() ^ bits);
+        if let Some(u) = units(lua) {
+            u.callouts_hidden.set(hidden.get());
+        }
+    };
     let h = Rc::clone(&hidden);
     t.set(
         "ToggleQuestUnitCallouts",
         lua.create_function(move |lua, ()| {
-            h.set(h.get() ^ ALL);
+            flip(lua, &h, ALL);
             if let Some(u) = units(lua) {
                 u.fire("QuestCalloutToggle", Vec::new());
             }
@@ -41,8 +48,8 @@ pub(crate) fn add_callout_natives(lua: &Lua, t: &Table) -> mlua::Result<()> {
     let h = Rc::clone(&hidden);
     t.set(
         "ToggleSettlerStructureCallouts",
-        lua.create_function(move |_, ()| {
-            h.set(h.get() ^ SETTLER);
+        lua.create_function(move |lua, ()| {
+            flip(lua, &h, SETTLER);
             Ok(())
         })?,
     )?;

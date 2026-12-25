@@ -5,17 +5,18 @@ direction: C2S
 client_functions:
   size: FUN_1400943c0
   write: FUN_1400943d0
-  send: FUN_1405465a0
+  sender: FUN_1405465a0
+  send: FUN_1403f4900
   uses: FUN_14053d1f0, FUN_14053dd00, FUN_14055de80, FUN_14055e180, FUN_140568540, FUN_140565020, FUN_1403b92a0, FUN_1403ba550, FUN_1403bad30, FUN_14053df40, FUN_14053e1b0, FUN_14039ce20, FUN_14077bd10, FUN_140779580, FUN_140779660, FUN_1407798c0, FUN_1407799e0, FUN_140779a70, FUN_140779bc0, FUN_140779be0, FUN_140779d40, FUN_140779e40, FUN_140779f80, FUN_14077a000, FUN_14077a120, FUN_14077a260, FUN_14077a5c0, FUN_14077ab20, FUN_14077ad70, FUN_14077adb0, FUN_14077b650, FUN_14077b6f0, FUN_14077b750, FUN_14077b780, FUN_14077b7b0, FUN_14077b7c0, FUN_14077b830, FUN_14077b860, FUN_14077ba30, FUN_14077bb20, FUN_14077bb50, FUN_14077bbe0, FUN_14077bc40, FUN_14077bc90, FUN_140755000, FUN_1407550d0, FUN_140755100, FUN_140755130, FUN_1407551c0, FUN_140755220, FUN_140755330
-status: derived
-date: 2026-11-18
+status: verified
+date: 2026-12-24
 ---
 
 # 0x0805 SpellInteractionResult (C2S)
 
 Reports client-side interaction (CSI) minigame start and terminal outcome states (`3` started, `1` succeeded, `0` failed/aborted after start, `2` cancelled/aborted before start) for an active local-player spell cast whose `Spell4Base.castMethod == 5`.
 
-**Where in the flow:** in world, after S2C [0x07FD SpellStartOwn](0x07FD-SpellStartOwn.md) or [0x07FF SpellStart](0x07FF-SpellStart.md) starts a `castMethod == 5` cast on the local player (`world + 0x78`). Strictly **C2S** (`FUN_14006c290` at `0x140074353..0x140074382` registers `size = FUN_1400943c0`, `write = FUN_1400943d0`, `read = 0`, in-memory size `0x0c`; the world S2C jump-table slot at `0x1403f31d4` resolves to the default unhandled label `0x1403f12d2`; `FUN_1405465a0` sends `0x0805` via `FUN_1403f4900`).
+**Where in the flow:** in world, after S2C [0x07FD SpellStartOwn](0x07FD-SpellStartOwn.md) or [0x07FF SpellStart](0x07FF-SpellStart.md) starts a `castMethod == 5` cast on the local player (`world + 0x78`). Strictly **C2S** (`FUN_14006c290` at `0x140074353..0x140074382` registers `size = FUN_1400943c0`, `write = FUN_1400943d0`, `read = 0`, in-memory size `0x0c`; the world S2C jump-table slot at `0x1403f31d4` resolves to the default unhandled label `0x1403f12d2`; `FUN_1405465a0` sends `0x0805` through `FUN_1403f4900`: `0x0244{0x038C{frame}}` with `0x038C` selector `3`).
 
 ## Fields in wire order
 
@@ -96,9 +97,9 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `u32`
 - **High confidence (derived directly from `WildStar64.exe`, `.tbl` metadata/rows, and stock `CSI.lua`/`CSI.xml`):** C2S-only registration, 67-bit wire layout, `casting_id` binding from `0x07FD`/`0x07FF`, `castMethod == 5` local-caster registration, all 8 `ClientSideInteraction` types, all 4 `interaction_result` codes (`3, 1, 0, 2`) and absence of `4..7`, and `Spell4Base.ID + 1` computation.
 - **Unproven from client binary alone:**
   1. Whether the server validates `spell4_base_id_plus_one == active_cast.spell4_base_id + 1` strictly or keys solely on `casting_id`.
-  2. Exact server-side timer grace tolerances when enforcing `ClientSideInteraction.duration` after receiving `interaction_result == 3` (capture verification pending).
+  2. Exact server-side timer grace tolerances when enforcing `ClientSideInteraction.duration` after receiving `interaction_result == 3`.
 
 ## Evidence
 
 - Registry entry: opcode 2053 (`0x0805`, `0x140074353..0x140074382`).
-- Capture verification is pending.
+- Capture (real client, the exit of the Novice tutorial, 2026-12-24 20:51:47): F on a departures terminal, then `{casting_id = 0x24085, interaction_result = 3, spell4_base_id_plus_one = 0x50ac}`, and on the Yes 1.2 s later the same with `interaction_result = 1`; the server then finished the quest objective and moved the player. The spell is `Spell4` 34681, whose base is `0x50ab` (20651): the base id plus one, as derived. Its `ClientSideInteraction` is row 357 (`YesNo`).

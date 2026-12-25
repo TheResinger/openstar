@@ -326,19 +326,20 @@ In Part 4 (`WorldZone 4965 / 5969` *Protostar's Model Skyplot*, visited by both 
    - `FUN_14047bba0(rider)` returns `7` when unmounted (`rider + 0xc0 == 0`), else looks up `pilotPosture[seat_index]`, `passengerPosture[seat_index]`, or `gunnerPosture[seat_index]` on `vehicle + 0xb8` (returning `0` if `seat_index` exceeds `numberPilots`/`numberPassengers`/`numberGunners`) (`[code]`).
    - `FUN_1401db470` loads all `30` rows of `ModelSequenceBySeatPosture.tbl` (`ID 1..30`, remapping base stand/jump/walk/cast sequences such as `150` Idle, `156` Mounted Idle -> `1572` Narrow/Med/Wide, `1894` Bike, `5400` HoverBoard, `7708` Glider, `7837` Tank; `157`/`1283`/`1472..1475` -> `7586` Narrow/Med/Wide, `7564` Bike, `7557` HoverBoard, `7840` Tank).
    - **Column Swap in `FUN_1401db470` (`lines 293–298`, `[code]`):** `lVar5 + 8` (`modelSequenceIdNarrow`) is stored into posture slot **`1`** (`DAT_140d2ecf4`), while `lVar5 + 0xc` (`modelSequenceIdMedium`) is stored into posture slot **`0`** (`DAT_140d2ecf0`)! Slots `2..6` map in table order (`2 = Wide`, `3 = Bike`, `4 = HoverBoard`, `5 = Glider`, `6 = Tank`) (`[code][table]`).
-2. **3D Attachment Bone Selection (`FUN_14047bc60` + `ModelBone.tbl`, `[code][table]`):**
+2. **3D Attachment Point Selection (`FUN_14047bc60` + `ModelAttachment.tbl`, `[code][table]`):** the rider's model is hung (model `+0x380`, `FUN_140459330`) from an attachment point of the vehicle's, by its `ModelAttachment.tbl` ID. *(Correction: an earlier reading took the ids for `ModelBone.tbl`'s, gave every seat a point, and misread the passengers' table at `0x140b670d8`.)*
 
-| `seat_type` | `seat_index` | `ModelBone.tbl` ID (Hex) | `XSIName` (`[table]`) | Fallback Bone ID (`XSIName`) if Missing on Model (`[code]`) |
-|---|---|---|---|---|
-| Any (when `vehicleTypeEnum == 6` Glider) | Any | **`0`** (`0x00`) | *(root origin)* | `0` |
-| `0` (**Pilot**) | `0` (`0`..`1`) | **`66`** (`0x42`) | `EF_06` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `0` | **`20`** (`0x14`) | `BIND_Index01_Lf` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `1` | **`22`** (`0x16`) | `BIND_Middle01_Lf` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `2` | **`46`** (`0x2e`) | `BIND_Index01_Rt` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `3` | **`1`** (`0x01`) | `BIND_Spine01` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `4` | **`12`** (`0x0c`) | `BIND_Shoulder_Lf` | `66` (`EF_06`) |
-| `1` (**Passenger**) | `5+` | **`66`** (`0x42`) | `EF_06` | `66` (`EF_06`) |
-| `2` (**Gunner**) | `0` | **`66`** (`0x42`) | `EF_06` | `66` (`EF_06`) |
+| Vehicle | `seat_type` | `seat_index` | `ModelAttachment.tbl` ID |
+|---|---|---|---|
+| `vehicleTypeEnum == 6` (Glider) | any | any | none: the vehicle's own place |
+| `kind == 7` | `0` (**Pilot**) | `0` | **`66`** `MOUNT_PLAYER` |
+| `kind == 7` | any other | any | none |
+| `kind == 3`, `9` | `0` (**Pilot**) | `0` | **`19`** `PILOT` if the vehicle's model has it, else `66` |
+| `kind == 3`, `9` | `1` (**Passenger**) | `0`..`5` | `20` `PASSENGER01`, `129`, `130`, `131`, `132`, `133` |
+| `kind == 3`, `9` | `2` (**Gunner**), or an index past these | any | none |
+
+3. **What a rider plays (`FUN_14046cdc0`, `[code]`):**
+   - On a **hoverboard** (`unit + 0x1390`) the rider's state, gear (`+0x1320`) and lean (`+0x1328`) are its platform's (`FUN_1405b5070`, its end), so it picks the sequences the board would, each then replaced by its posture's column (`150 -> 5401`, `152 -> 7553`, `166 -> 7550`, `167 -> 7549`, `1589 -> 7554`, ...). Getting on plays `5414` `Board_Mount` once (state 4), getting off `5415` `Board_Dismount` (state 5), and coming to a stand `5419` `Board_Stand_Stop` (state `0x28`). A run starts at once and cuts the jump on short; standing it plays out. The board under its feet comes and goes with 0x0905 in the middle of these, which changes the model's items and not what it plays.
+   - On **anything else** it sits (state 0, `FUN_14046ee00`) until the vehicle moves (`+0x1070 & 2`) in gear 3 or more, sets off once (state 1, `FUN_14046ef40`) and rides (state 2, `FUN_14046f080`). By `vehicleTypeEnum`: `0` by posture, medium `1579 / 1608 / 1582`, narrow `1578 / 1609 / 1581`, wide `1580 / 1610 / 1583`; `1` and `3` `1894`; `5` `7592`; `6` `7715`; `8` `7837`; `9` `167 / 166 / 167`; the others the medium ones. Off it, `1611` `Default_Mount_Dismount` once (state 3).
 
 ---
 
@@ -450,8 +451,9 @@ When a `VehicleBar` spell uses ground reticle targeting (`Spell4Base.spell4Targe
      - In a vehicle or mount (`IsVehicleUnit(controlled_unit)`): out-of-combat sprint multiplies speed by `GF[1072].datafloat01` = **`1.07x`** (+ `SprintSpeedMultiplier`).
    - *(Note: `GF 1279` / `0x4ff` `datafloat0 = 1.0` scales `kind 24/25` pet follow speed; `GF 267` `f0=20.0, f1=18.0` and `GF 268/283` `500 ms` govern directional evade dash speed/duration on foot — dashing is suppressed while `IsVehicleUnit` (`[code][table]`).)*
 2. **Combined Gravity Product (`FUN_1403a25c0:5143`, `[code]`):**
-   $$\text{effectiveGravity} = g_{\text{world}} \times \text{controlled\_unit}.\text{GravityMultiplier} \times \text{local\_player}.\text{GravityMultiplier}$$
-   where `GravityMultiplier` is `UnitProperty2[180]` (`unit + 0xb64`, default `1.0`). Setting `prop 180` on **either** the vehicle or the player affects vertical acceleration while driving (`[code]`).
+   $$\text{effectiveGravity} = 32 \times \text{controlled\_unit}.\text{prop}[130] \times \text{local\_player}.\text{prop}[130]$$
+   where `GravityMultiplier` is `UnitProperty2[130]` (`unit + 0x9d4`, default `1.0`, `[table]`), the second factor only when the controlled unit is not the player. *(Correction: an earlier reading took `UnitProperty2[180]` (`unit + 0xb64`) for it. That is `SlowFallMultiplier` `[table]`: it divides the drag of a falling unit, controller `+0x11c` = `+0x118 / prop[180]`.)* The jump height is the controlled unit's own `prop[129]`, and the friction on the ground `tan 50°` times `min(1, prop[110])` over the gravity factor. The server gives a player `prop[130] = 0.8`, so a ride falls at `25.6 m/s²` too `[capture]`.
+   - **What holds a fast unit down (`FUN_1407ba940`, `[code][capture]`).** While the unit is on the ground, and for the first half second off it unless it jumped (controller `+0xac < 0.5`, `+0xc0 == 0`), gravity is stronger by `1.33` times the speed across it. That also gives the ground more grip: from 97 pairs of `SetVelocity` in a recorded session, the most the ground gave was `38.1 + 1.98 v` m/s² for a unit at `v` m/s, on foot and on the board alike, which is `tan 50° / 0.8 * (25.6 + 1.33 v)`.
 3. **3D Flight (`vehicleTypeEnum` in `{2, 3, 7}`, `FUN_14039e130`) vs. Stationary Turrets (`flags & 0x100`):**
    - **3D Flyers** (`Wings of a Gribbon` `UV 402`, `Maintenance Drone` `UV 488`, `Chua Modified Hoverbike` `UV 409`, `Airship` `UV 491`): `FUN_1403a25c0` enters air domain `3` (`runAir`), pitches velocity along camera pitch when steering with mouse-look, and climbs/descends vertically with `Jump` / `Sit` (`[code]`).
    - **Stationary Turrets / Cannons** (`Defense Turret` `UV 482`, `Marauder Cannon` `UV 489`, `Exile Precession Bomber` control station): set `MoveSpeedMultiplier` (`prop 100`) = `0.0` (or `DI.runLand = 0.0`) and `UnitVehicle.flags & 0x100` (no-jump); the client still streams yaw/pitch facing updates in `0x0637` as the player aims (`[code]`).
@@ -465,6 +467,7 @@ When a `VehicleBar` spell uses ground reticle targeting (`Spell4Base.spell4Targe
 | **`Mount` toggle keybind (`InputAction 0xC5` / `GCBar 26`)** | Client -> `0x01AF` | `FUN_14077fc70 -> FUN_1405c9b90 -> FUN_14039a040` checks `FUN_14039e0a0`: dismounts **only `kind == 7` personal/provisional mounts** (ignored on `kind == 3` and `kind == 9`!) (`[code]`). |
 | **Subzone mount restriction (`UnitVehicle.flags & 0x400`)** | Client -> `0x01AF` | `FUN_1403a6590 -> FUN_1403c95e0 -> FUN_1403c9500`: auto-sends `0x01AF` on subzone entry when `WorldZone.flags` forbids the vehicle's `vehicleTypeEnum` (`0x10` ground/hoverboard, `0x40` glider, `0x80` starship) (`[code]`). |
 | **Casting a player LAS / innate / gadget spell** | Client -> `0x01AF` | `FUN_14047bfd0` auto-sends `0x01AF` when `local_player + 0xc0 != 0`, **`vehicle->kind != 9`**, and **`vehicleTypeEnum != 7`** (unless player abilities are disabled via `CCState 27`, as in tutorial `Spell 85563`) (`[code]`). |
+| **Using an object (`FUN_14039c430`)** | Client -> `0x01AF` -> `0x0097` | When the cast check refuses its activation spell only for riding (`Spell4CastResult` `67` or `69`, from `Spell4Conditions` bits `0x20` and `0x40`) and the player steers what they ride, the client sends `0x01AF`, keeps the object at `world + 0x6648` (kind 0), and sends the `0x0097` itself once `0x08C7` has them off (`FUN_14039e4d0` -> `0x14039ea90` -> `0x14039eaf0`). Both rides of the recorded tutorial end this way, at the next projector `[code][capture]`. An ability cast (kind 4) or pressed (kind 10) is held back and sent again alike. |
 | **Starting Tradecraft / Salvage / `/stuck`** | Client -> `0x01AF` | `FUN_1403a0b80`, `FUN_1403a0c50`, `FUN_1403a1510`, `FUN_1403a1600` call `FUN_14039e400` (`[code]`). |
 | **Tight indoor ceiling/wall on mount (`kind == 7` only)** | Client -> `0x01AF` | `FUN_14039e4d0` capsule/raycast check immediately on mount link (`vt == 4` hoverboard skips capsule expansion) (`[code]`). |
 | **Entering deep water (`kind == 7` non-hoverboard only)** | Client -> `0x01AF` | `FUN_1403a25c0` auto-sends `0x01AF` when `kind == 7` and `vehicleTypeEnum != 4` begins swimming (`[code]`). |

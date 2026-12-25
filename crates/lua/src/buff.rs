@@ -514,9 +514,8 @@ fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
     m.add_method("ShouldHideCooldownInTooltip", |lua, this, ()| {
         with_spell(lua, this.0, false, |_, s| s.ui_flags & 0x800 != 0)
     });
-    // 0x1405edff0: the charge record, nil without a player or charges. PROVISIONAL: the charges left
-    // (`world + 0x6d98`, 0x0914) and the bonus charges (`world + 0x6db8`, effect 90) are not tracked, so the
-    // spell's own count is the maximum, none are left and no recharge runs (100).
+    // 0x1405edff0: the charge record, nil without a player or charges. PROVISIONAL: the bonus charges
+    // (`world + 0x6db8`, effect 90) are not tracked, so the spell's own count is the maximum.
     m.add_method("GetAbilityCharges", |lua, this, ()| {
         let Some(u) = units(lua) else { return Ok(Value::Nil) };
         let Some(s) = u.spells.get(this.0) else { return Ok(Value::Nil) };
@@ -527,11 +526,13 @@ fn add_tooltip_methods<M: UserDataMethods<LuaSpell>>(m: &mut M) {
         }
         let cdr = player.props.get(crate::openstar_rules::unit::prop::COOLDOWN_REDUCTION_MODIFIER);
         let t = lua.create_table()?;
-        t.set("nChargesRemaining", 0)?;
+        // FUN_1405a6c30 and FUN_1405a6f40, which is 100 for an ability the server told no charges of.
+        let (left, recharge) = u.charges_told(s.base_id).unwrap_or((0, 100.0));
+        t.set("nChargesRemaining", left)?;
         t.set("nChargesMax", count)?;
         t.set("fRechargeTime", secs((recharge_ms as f32 * cdr) as u32))?;
         t.set("nRechargeCount", recharge_count)?;
-        t.set("fRechargePercentRemaining", 100.0)?;
+        t.set("fRechargePercentRemaining", recharge)?;
         Ok(Value::Table(t))
     });
     // 0x1405ee870 / 0x1405eeab0: the LAS tier and per-tier-point texts; nil for an unknown spell.

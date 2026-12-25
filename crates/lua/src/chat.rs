@@ -310,10 +310,15 @@ impl Units {
         self
     }
 
-    /// Copies the console variables the units read (`chat.filter`, `player.moveSpeed`) out of `cvars`.
+    /// Copies the console variables the units read (`chat.filter`, `player.moveSpeed`, `tutorial.visibilityFlags`,
+    /// `ui.showHintArrowDistance`) out of `cvars`.
     pub fn sync_console_variables(&self, cvars: &crate::cvars::ConsoleVars) {
         if let Some(crate::CVar::Number(n)) = cvars.get(crate::cvars::PLAYER_MOVE_SPEED) {
             self.move_speed_setting.set(*n as u32);
+        }
+        self.tutorial_visibility.set(crate::tutorial::visibility_cvar(cvars));
+        if let Some(crate::CVar::Bool(on)) = cvars.get(crate::hint_arrow::SHOW_DISTANCE) {
+            self.hint_arrow_distance.set(*on);
         }
         let on = matches!(cvars.get(crate::cvars::CHAT_FILTER), Some(crate::CVar::Bool(true)));
         self.chat.borrow_mut().filter_cvar = on;

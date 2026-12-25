@@ -8,16 +8,16 @@
 //! Events are posted on game objects. Each can have a place ([`Place`]), which sets the volume, the filter and the side
 //! of the sounds that are heard from where they are, and switches and parameters of its own.
 //!
-//! Not done yet, each left out of the mix: effects, reverb, bus ducking, voice limits and priorities, crossfades between a container's entries, the segments and the beats
+//! Not done yet, each left out of the mix: effects, reverb, bus ducking, the voice limits of buses, crossfades between a container's entries, the segments and the beats
 //! music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use crate::bank::Bank;
+use crate::bank::{Bank, StateTimes};
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, RanSeq, Source};
+use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, Properties, RanSeq, Source, VoiceLimit};
 use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
 use crate::music::{Cursor, Music, Playlist};
 use crate::place::{Panning, Place};
@@ -34,7 +34,7 @@ const BLOCK: usize = 512;
 /// Deepest tree of containers, and longest chain of parents and buses, followed.
 const MAX_DEPTH: usize = 64;
 
-/// Most play actions playing at once. Only a guard: the client's own limits are per object.
+/// Most play actions playing at once. Only a guard: the client's own limits are the banks' ([`Engine::make_room`]).
 const MAX_PLAYING: usize = 256;
 
 /// Entries in a row with nothing to hear before a container's list is given up.
@@ -134,13 +134,38 @@ pub(crate) struct Mix {
     pub panning: Panning,
 }
 
+/// The state of a group no state was set in: the hash of `None`, which the banks name it by.
+const NO_STATE: u32 = 748_895_195;
+
+/// The state a group is in, and how far it has come from what it was in before.
+#[derive(Debug, Clone, Default)]
+struct StateChange {
+    state: u32,
+    /// How much of what each state sets applied when the state was set.
+    before: Vec<(u32, f32)>,
+    since: u64,
+    /// Frames the change takes.
+    time: u64,
+}
+
+impl StateChange {
+    /// How much of what a state sets applies at a time.
+    fn share(&self, state: u32, now: u64) -> f32 {
+        let done = if self.time == 0 { 1.0 } else { ((now - self.since) as f32 / self.time as f32).min(1.0) };
+        let before = self.before.iter().find(|b| b.0 == state).map_or(0.0, |b| b.1);
+        let after = if state == self.state { 1.0 } else { 0.0 };
+        before + (after - before) * done
+    }
+}
+
 /// All that what is playing reads: the objects, the game's parameters and states, and the media.
 pub(crate) struct World {
     objects: HashMap<u32, Object>,
     /// The gain curves blend containers give their children: the parameter and the curve, by child.
     blends: HashMap<u32, Vec<(u32, Curve)>>,
     parameters: HashMap<u32, f32>,
-    states: HashMap<u32, u32>,
+    states: HashMap<u32, StateChange>,
+    state_times: HashMap<u32, StateTimes>,
     game_objects: HashMap<u64, GameObject>,
     /// The game object of what is being started or mixed.
     current: u64,
@@ -162,6 +187,7 @@ impl World {
             blends: HashMap::new(),
             parameters: HashMap::new(),
             states: HashMap::new(),
+            state_times: HashMap::new(),
             game_objects: HashMap::new(),
             current: 0,
             muted: HashSet::new(),
@@ -223,9 +249,76 @@ impl World {
         .take(MAX_DEPTH)
     }
 
+    /// The limit what plays `id` on `object` is under (`FUN_14085ac00`): that of the nearest object with one of its own,
+    /// else of the topmost. **PROVISIONAL**: the buses' limits, and those of what a container plays, are left out.
+    fn limit(&self, id: u32, object: u64) -> Option<Limit> {
+        let mut found = None;
+        let mut at = id;
+        for _ in 0..MAX_DEPTH {
+            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
+            found = Some((at, node.limit));
+            if node.limit.own || node.parent == 0 {
+                break;
+            }
+            at = node.parent;
+        }
+        let (node, rule) = found.filter(|(_, rule)| rule.most != 0)?;
+        Some(Limit { node, object: (!rule.everywhere).then_some(object), rule })
+    }
+
+    /// The priority of `id`, 0 to 100: that of the nearest object with its own, else of the topmost, 50 where none is given.
+    /// **PROVISIONAL**: what the distance takes off it is left out.
+    fn priority(&self, id: u32) -> f32 {
+        let mut at = id;
+        for _ in 0..MAX_DEPTH {
+            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
+            if node.own_priority || node.parent == 0 {
+                return node.properties.float(property::PRIORITY).unwrap_or(50.0);
+            }
+            at = node.parent;
+        }
+        50.0
+    }
+
     fn parameter(&self, id: u32) -> f32 {
         let own = self.game_objects.get(&self.current).and_then(|o| o.parameters.get(&id));
         own.or_else(|| self.parameters.get(&id)).copied().unwrap_or(0.0)
+    }
+
+    /// Set a state group to a state.
+    ///
+    /// **PROVISIONAL**: a change is made at once also on music, where the bank can have it wait for a beat or a cue, and
+    /// goes evenly in decibels.
+    fn set_state(&mut self, group: u32, state: u32) {
+        let now = self.now;
+        let old = self.states.get(&group);
+        if old.is_some_and(|old| old.state == state) {
+            return;
+        }
+        let from = old.map_or(NO_STATE, |old| old.state);
+        // The groups' times write 0 for no state.
+        let key = |state| if state == NO_STATE { 0 } else { state };
+        let time = self.state_times.get(&group).map_or(0, |times| times.time(key(from), key(state)));
+        let mut before: Vec<(u32, f32)> = Vec::new();
+        if let Some(old) = old {
+            let states = old.before.iter().map(|b| b.0).filter(|b| *b != old.state).chain([old.state]);
+            before = states.map(|s| (s, old.share(s, now))).filter(|(_, share)| *share > 0.0).collect();
+        }
+        self.states.insert(group, StateChange { state, before, since: now, time: frames(time.into()) as u64 });
+    }
+
+    /// The states that change a node now, by what they set and how much of it applies.
+    fn state_shares<'a>(&'a self, node: &'a Node) -> impl Iterator<Item = (&'a Properties, f32)> {
+        node.states.iter().flat_map(move |group| {
+            let change = self.states.get(&group.group);
+            group.states.iter().filter_map(move |(state, object)| {
+                let share = change?.share(*state, self.now);
+                match self.objects.get(object) {
+                    Some(Object::State(set)) if share > 0.0 => Some((set, share)),
+                    _ => None,
+                }
+            })
+        })
     }
 
     /// How an object sounds, with all that is above it and from where the game object it plays on is.
@@ -250,6 +343,13 @@ impl World {
                     Ok(property::LOW_PASS) => low_pass += y,
                     _ => {}
                 }
+            }
+            // What the groups' states set is added, sliding from one state's to the next's over the group's time.
+            for (state, share) in self.state_shares(node) {
+                let value = |id| state.float(id).unwrap_or(0.0) * share;
+                decibels += value(property::VOLUME) + value(property::BUS_VOLUME);
+                cents += value(property::PITCH);
+                low_pass += value(property::LOW_PASS);
             }
             for (parameter, curve) in self.blends.get(&id).into_iter().flatten() {
                 gain *= curve.at(self.parameter(*parameter));
@@ -286,7 +386,7 @@ impl World {
 
     fn group_value(&self, state: bool, group: u32) -> Option<u32> {
         if state {
-            return self.states.get(&group).copied();
+            return Some(self.states.get(&group).map_or(NO_STATE, |change| change.state));
         }
         self.game_objects.get(&self.current)?.switches.get(&group).copied()
     }
@@ -330,7 +430,8 @@ impl World {
                 return self.start(list.playlist[pick?].0, depth + 1);
             }
             Object::Switch(_, switch) => {
-                let value = self.group_value(switch.state, switch.group).unwrap_or(switch.default);
+                let listed = |value: &u32| *value != NO_STATE || switch.values.iter().any(|v| v.0 == NO_STATE);
+                let value = self.group_value(switch.state, switch.group).filter(listed).unwrap_or(switch.default);
                 switch.values.iter().find(|v| v.0 == value)?.1.clone()
             }
             Object::Blend(_, children, _) => children.clone(),
@@ -349,7 +450,8 @@ impl World {
             | Object::Mixer(_)
             | Object::Bus(_)
             | Object::Track(..)
-            | Object::Attenuation(_) => return None,
+            | Object::Attenuation(_)
+            | Object::State(_) => return None,
         };
         let children: Vec<Play> = children.into_iter().filter_map(|c| self.start(c, depth + 1)).collect();
         (!children.is_empty()).then_some(Play::Together(children))
@@ -422,6 +524,10 @@ impl Faded {
     fn new(play: Play, fade: usize) -> Faded {
         let (gain, slope) = if fade == 0 { (1.0, 0.0) } else { (0.0, 1.0 / fade as f32) };
         Faded { gain, slope, play }
+    }
+
+    fn stopping(&self) -> bool {
+        self.slope < 0.0
     }
 
     /// Fade out over some frames. One that is already stopping sooner goes on doing so.
@@ -672,7 +778,17 @@ struct Instance {
     target: u32,
     delay: usize,
     paused: bool,
+    /// Past a limit that keeps such a one running unheard.
+    silent: bool,
     play: Faded,
+}
+
+/// The limit that counts for what plays: its node, and the game object it is counted on.
+#[derive(Clone, Copy, PartialEq)]
+struct Limit {
+    node: u32,
+    object: Option<u64>,
+    rule: VoiceLimit,
 }
 
 /// An event's action waiting for its delay.
@@ -727,6 +843,7 @@ impl Engine {
             for (id, value) in settings.parameters {
                 self.world.parameters.entry(id).or_insert(value);
             }
+            self.world.state_times.extend(settings.state_times);
         }
         for (id, object) in bank.objects {
             if let Object::Blend(_, _, layers) = &object {
@@ -786,7 +903,7 @@ impl Engine {
 
     /// Set a state group to a state, by their IDs.
     pub fn set_state(&mut self, group: u32, state: u32) {
-        self.world.states.insert(group, state);
+        self.world.set_state(group, state);
     }
 
     /// Set a game parameter by its ID.
@@ -844,13 +961,59 @@ impl Engine {
             log::debug!("too much playing to start {}", action.target);
             return;
         }
+        let Some(silent) = self.make_room(action.target, object) else {
+            log::debug!("{} is one too many", action.target);
+            return;
+        };
         self.world.current = object;
         let Some(play) = self.world.start(action.target, 0) else {
             log::debug!("{} plays nothing", action.target);
             return;
         };
         let (handle, play) = (handle.clone(), Faded::new(play, fade_frames(action)));
-        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, play });
+        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, silent, play });
+    }
+
+    /// What starting `target` on `object` does to those its limit counts it with (`FUN_140853430`, `FUN_140853180`): `None`
+    /// when it may not start, else whether it runs silently. The one of the lowest priority goes (`FUN_140843fb0`); among
+    /// equals the limit says whether that is the new one or the oldest.
+    fn make_room(&mut self, target: u32, object: u64) -> Option<bool> {
+        let Some(limit) = self.world.limit(target, object) else { return Some(false) };
+        // **PROVISIONAL**: one that is fading out is not counted any more.
+        let counted: Vec<usize> = (0..self.instances.len())
+            .filter(|&n| {
+                let i = &self.instances[n];
+                !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == Some(limit)
+            })
+            .collect();
+        if counted.len() < usize::from(limit.rule.most) {
+            return Some(false);
+        }
+        let priority = |n: &usize| self.world.priority(self.instances[*n].target);
+        let lowest = counted.iter().copied().min_by(|a, b| priority(a).total_cmp(&priority(b)))?;
+        let (new, old) = (self.world.priority(target), priority(&lowest));
+        if new < old || new == old && limit.rule.drops_newest {
+            return limit.rule.keeps_silent.then_some(true);
+        }
+        if limit.rule.keeps_silent {
+            self.instances[lowest].silent = true;
+        } else {
+            self.instances[lowest].play.stop(BLOCK);
+        }
+        Some(false)
+    }
+
+    /// Let those that went silent be heard again where there is room (`FUN_140851f80` counts them back in).
+    fn wake_silent(&mut self) {
+        for n in 0..self.instances.len() {
+            if !self.instances[n].silent {
+                continue;
+            }
+            let limit = self.world.limit(self.instances[n].target, self.instances[n].object);
+            let same = |i: &&Instance| !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == limit;
+            let room = limit.is_none_or(|l| self.instances.iter().filter(same).count() < usize::from(l.rule.most));
+            self.instances[n].silent = !room;
+        }
     }
 
     /// Whether an action on `target` is meant for the instance: what it plays, or anything above that.
@@ -899,7 +1062,11 @@ impl Engine {
             0x07 => {
                 world.muted.remove(&action.target);
             }
-            0x12 => world.states.extend(action.value),
+            0x12 => {
+                if let Some((group, state)) = action.value {
+                    world.set_state(group, state);
+                }
+            }
             0x19 => world.game_objects.entry(object).or_default().switches.extend(action.value),
             kind => log::debug!("action {kind:#x} on {} is not done yet", action.target),
         }
@@ -921,6 +1088,7 @@ impl Engine {
             self.run(&action, object);
         }
 
+        self.wake_silent();
         let count = out.len() / 2;
         let world = &mut self.world;
         self.instances.retain_mut(|i| {
@@ -933,7 +1101,7 @@ impl Engine {
             }
             let from = std::mem::take(&mut i.delay);
             world.current = i.object;
-            i.play.run(world, &mut Block { out: &mut *out, fade: (1.0, 1.0) }, from).is_none()
+            i.play.run(world, &mut Block { out: &mut *out, fade: if i.silent { (0.0, 0.0) } else { (1.0, 1.0) } }, from).is_none()
         });
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
@@ -963,7 +1131,7 @@ fn int_range(action: &Action) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::decoder::tests::flat;
-    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Properties, Ranges, Segment, Switch, Track, Transition};
+    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Ranges, Segment, StateGroup, Switch, Track, Transition};
 
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const VALUE: i16 = 16384;
@@ -1151,6 +1319,50 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_refuses_the_newest_or_ends_the_oldest() {
+        use crate::hirc::VoiceLimit;
+        let with = |rule: VoiceLimit| {
+            let mut objects = event(1, 0x403, 2, &[]);
+            objects.extend(event(5, 0x403, 6, &[]));
+            // Its own number does not count below a parent's.
+            objects.push(sound(2, Node { limit: VoiceLimit { most: 9, ..rule }, ..node(3, &[(property::LOOP, 0)]) }));
+            objects.push(sound(6, node(3, &[(property::LOOP, 0)])));
+            objects.push((3, Object::Mixer(Node { limit: rule, ..Node::default() })));
+            engine(objects)
+        };
+        let one = VoiceLimit { most: 1, everywhere: true, drops_newest: true, ..Default::default() };
+        let playing = |e: &Engine| e.instances.iter().map(|i| (i.target, i.object, i.silent)).collect::<Vec<_>>();
+        // The level-up's announcer: a second line while the first is spoken, on whatever object, is not.
+        let mut e = with(one);
+        for (event, object) in [(1, 7), (1, 7), (5, 8)] {
+            e.post(event, object);
+        }
+        assert_eq!(playing(&e), [(2, 7, false)]);
+        // Counted by game object.
+        let mut e = with(VoiceLimit { everywhere: false, ..one });
+        for object in [7, 8, 8] {
+            e.post(1, object);
+        }
+        assert_eq!(playing(&e), [(2, 7, false), (2, 8, false)]);
+        // The oldest goes, and is out within a block.
+        let mut e = with(VoiceLimit { drops_newest: false, ..one });
+        e.post(1, 7);
+        left(&mut e, 1);
+        e.post(5, 7);
+        left(&mut e, 2 * BLOCK);
+        assert_eq!(playing(&e), [(6, 7, false)]);
+        // Kept running unheard until there is room.
+        let mut e = with(VoiceLimit { keeps_silent: true, ..one });
+        e.post(1, 7);
+        e.post(5, 8);
+        left(&mut e, 1);
+        assert_eq!(playing(&e), [(2, 7, false), (6, 8, true)]);
+        e.forget(7, 0);
+        left(&mut e, 2 * BLOCK);
+        assert_eq!(playing(&e), [(6, 8, false)]);
+    }
+
+    #[test]
     fn exceptions_go_on_playing() {
         let mut objects = event(1, 0x403, 4, &[]);
         objects.extend(event(2, 0x403, 5, &[]));
@@ -1320,6 +1532,32 @@ mod tests {
         e.post_as(&again, 1, 0);
         e.stop(&again, 500);
         assert!(again.is_over());
+    }
+
+    #[test]
+    fn a_state_takes_its_time_to_change_a_bus() {
+        let states = vec![StateGroup { group: 70, states: vec![(71, 60)] }];
+        let mut objects = event(1, 0x403, 2, &[]);
+        objects.push(sound(2, Node { bus: 9, ..node(0, &[(property::LOOP, 0)]) }));
+        objects.push((9, Object::Bus(Node { states, ..Node::default() })));
+        objects.push((60, Object::State(Properties(vec![(property::BUS_VOLUME, (-12.0412f32).to_bits())]))));
+        let mut e = Engine::new(7);
+        let times = StateTimes { default: 0, between: vec![(72, 71, 64)] };
+        let settings = crate::bank::GlobalSettings { state_times: HashMap::from([(70, times)]), ..Default::default() };
+        e.load(Bank { objects, settings: Some(settings), ..Bank::default() });
+        e.post(1, 0);
+        assert!((left(&mut e, 512)[500] - 0.5).abs() < 0.01);
+        // At once, to within the block a volume slides over.
+        e.set_state(70, 71);
+        left(&mut e, 512);
+        assert!((left(&mut e, 512)[500] - 0.125).abs() < 0.01);
+        e.set_state(70, 72);
+        left(&mut e, 512);
+        assert!((left(&mut e, 512)[500] - 0.5).abs() < 0.01);
+        // Over 64 ms, 3072 frames: half the decibels halfway.
+        e.set_state(70, 71);
+        let out = left(&mut e, 4096);
+        assert!((out[2048] - 0.25).abs() < 0.03 && (out[4000] - 0.125).abs() < 0.01, "{} {}", out[2048], out[4000]);
     }
 
     /// Music switch 2 on state group 70: by default segment 3, which leaves its track (300 frames past its exit cue at

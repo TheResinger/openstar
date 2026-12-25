@@ -19,6 +19,7 @@ mod collision;
 mod config;
 mod costume;
 mod customize_dump;
+mod drive;
 mod dye;
 mod entities;
 mod env_map;
@@ -30,8 +31,12 @@ mod ingame_ui;
 mod loader;
 mod loot;
 mod lights;
+mod light_grid;
 mod lua_host;
 mod movies;
+mod nav_ground;
+mod nav_walk;
+mod nav_worker;
 mod natives_todo;
 mod options_ui;
 mod outline;
@@ -43,6 +48,7 @@ mod post;
 mod preview;
 mod renderer;
 mod ribbons;
+mod rooms;
 mod roster;
 mod scene;
 mod screen_fx;
@@ -50,6 +56,7 @@ mod server_picker; // TEMP(server-picker)
 mod shadow;
 mod sound;
 mod stage;
+mod stealth;
 mod spell_fx;
 mod spell_missile;
 mod ui_movie;
@@ -57,6 +64,7 @@ mod ui_render;
 mod ui_zone_map;
 mod unit_sound;
 mod unit_track;
+mod unit_marks;
 mod units;
 mod user_data;
 mod video;
@@ -242,9 +250,8 @@ struct App {
     /// Assembles character costumes off the render thread (and caches them).
     /// `None` without mounted data.
     costumes: Option<loader::CostumeLoader>,
-    /// The character id whose figure is the player's in the world, to avoid rebuilding the
-    /// model every frame. `None` = none yet.
-    displayed_character: Option<u64>,
+    /// The look of the player's figure in the world, to avoid rebuilding the model every frame. `None` = none yet.
+    displayed_character: Option<costume::Appearance>,
     /// The PreGame UI: the screens' Lua addons and their window tree.
     lua: LuaHost,
     /// The models of the in-game UI's costume windows.
@@ -253,6 +260,8 @@ struct App {
     movies: movies::Movies,
     /// The movie on the whole screen, over everything else and with all the input.
     cinematic: Option<(cinematic::Cinematic, AfterMovie)>,
+    /// `OPENSTAR_DRIVE`.
+    drive: Option<drive::Drive>,
     /// The world is asked for after a story intro: the character screen, which it hid for good, is not drawn again
     /// (`FUN_140021fb0` sets its state to 4, `+0x28`).
     after_intro: bool,
@@ -356,6 +365,7 @@ impl App {
             previews,
             movies: movies::Movies::default(),
             cinematic: None,
+            drive: drive::Drive::from_env(),
             after_intro: false,
             movie_loudness,
             sound,
@@ -761,9 +771,9 @@ impl App {
         gfx.hold_capture(!complete);
     }
 
-    /// Keep the world's player figure in step with the character we entered
-    /// with (the one selected on character select): its costume comes from
-    /// the same background loader. Returns whether it is still loading.
+    /// Keep the world's player figure in step with how the server dresses it (gear, a hoverboard under its feet), and
+    /// until it has said so with the character selected on character select: its costume comes from
+    /// the same background loader. Returns whether the first is still loading; later the last one stays up meanwhile.
     fn sync_world_character(&mut self) -> bool {
         let (Some(gfx), Some(loader)) = (self.gfx.as_mut(), self.costumes.as_mut()) else {
             return false;
@@ -773,15 +783,17 @@ impl App {
         else {
             return false;
         };
-        // Only this character's costume stays cached while in the world.
-        let look = costume::Appearance::of(&ch);
-        loader.retain(|a| *a == look);
-        loader.request(&look, true);
-        if self.displayed_character == Some(ch.id) {
+        let worn = self.world.as_ref().filter(|w| !w.is_offline()).and_then(|w| w.entities().player_appearance());
+        let look = worn.cloned().unwrap_or_else(|| costume::Appearance::of(&ch));
+        if self.displayed_character.as_ref() == Some(&look) {
             return false;
         }
+        // Only this costume and the one shown stay cached while in the world.
+        let shown = self.displayed_character.as_ref();
+        loader.retain(|a| *a == look || Some(a) == shown);
+        loader.request(&look, true);
         match loader.get(&look) {
-            loader::Lookup::Loading => return true,
+            loader::Lookup::Loading => return shown.is_none(),
             loader::Lookup::Ready(costume) => {
                 if let Err(e) = gfx.set_character(costume, self.vfs.as_deref()) {
                     self.login.push_log(format!("player model unavailable: {e}"));
@@ -791,7 +803,7 @@ impl App {
                 self.login.push_log(format!("no body model for race {} sex {}", ch.race, ch.sex));
             }
         }
-        self.displayed_character = Some(ch.id);
+        self.displayed_character = Some(look);
         false
     }
 
@@ -820,6 +832,9 @@ impl App {
                     CinematicRequest::Bars(on) => session.set_bars(on),
                     CinematicRequest::WhiteOut(on) => session.white_out(on),
                 }
+            }
+            if let Some(drive) = &mut self.drive {
+                drive.tick(session, &self.lua, self.net.as_ref());
             }
             session.tick(gfx, self.net.as_ref(), self.game.as_ref().map(|g| &*g.units));
             if let Some(game) = &mut self.game {
@@ -1221,7 +1236,7 @@ impl App {
     }
 
     /// Send one of the character screen's requests.
-    fn send<M: openstar_protocol::wire::Message>(&self, m: &M) {
+    fn send<M: openstar_protocol::wire::Message + std::fmt::Debug>(&self, m: &M) {
         match &self.net {
             Some(net) => net.send(m),
             None => log::warn!("not connected: {} not sent", M::NAME),
@@ -1745,6 +1760,11 @@ fn main() -> anyhow::Result<()> {
         print_spawn(&fs, world as u32, [x, y, z]);
         return Ok(());
     }
+    // Dev tool: `--nav-walk <world id> <x> <y> <z> ...` plans walks over the walkable grid and tries them with the
+    // client's mover, offline (`nav_walk.rs`).
+    if let Some(i) = args.iter().position(|a| a == "--nav-walk") {
+        return nav_walk::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
+    }
     // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--dump-movie") {
         return movies::dump(&FileSystem::mount(data_cfg.resolve_data_dir())?, args.get(i + 1).map(String::as_str));
@@ -2178,6 +2198,12 @@ fn world_action(
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
             game.units.innate_key(ev.down, bar, now_ms);
         }
+        play::ACTION_DISMOUNT => game.units.dismount_key(ev.held_down()),
+        openstar_lua::action_bar::MOUNT_ACTION => {
+            let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
+            game.units.mount_key(ev.held_down(), bar, now_ms);
+        }
+        openstar_lua::communicator::ACTION_COMMUNICATOR => game.units.call_contact(None),
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),
         openstar_lua::loot::ACTION_VACUUM_LOOT if ev.down => {
             game.units.vacuum_loot();
