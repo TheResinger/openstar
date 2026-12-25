@@ -2532,7 +2532,7 @@ Inline in `read FUN_140080710`, fixed 64 bits (`0x40`), in-memory size 0x08. One
 | 8 | 32 | u32 | `unknown_30` | unread by `FUN_1405c3f50` (`+0x30`, `[inferred]` role mask) |
 | 9 | 1 | bool | `unknown_34` | unread by `FUN_1405c3f50` (`+0x34`) |
 | 10 | 32 | u32 | `unknown_38` | unread by `FUN_1405c3f50` (`+0x38`) |
-| 11 | 32 | u32/f32 | `unknown_3c` | 32-bit read via `FUN_14006c1c0` (`+0x3c`, `[inferred]` gear score) |
+| 11 | 32 | u32 | `unknown_3c` | 32-bit read via `FUN_14006c1c0` (`+0x3c`; an integer or an `f32`, `[inferred]` gear score) |
 | 12 | 5 x struct | GroupMemberStatPair[5] | `unknown_40` | five `{u16, u8}` pairs (`+0x40..+0x53`, `FUN_1400823c0`) |
 | 13 | 32 | u32 | `prime_count` | number of `prime_levels` entries (`+0x54`) |
 | 14 | prime_count x struct | GroupMemberPrimeLevel[prime_count] | `prime_levels` | per-world Prime unlock tiers (`*(+0x58)`, `FUN_1400ad150`) |

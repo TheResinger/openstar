@@ -4,7 +4,7 @@ name: MatchingRatedPvpState
 direction: S2C
 client_functions:
   read: FUN_1400807f0
-  dispatcher: 0x1403f12bf
+  handler: world dispatcher case 0x1403f12bf
   uses: FUN_1405c4690, FUN_1405c47e0, FUN_1405c2fd0
 status: derived
 date: 2026-11-19

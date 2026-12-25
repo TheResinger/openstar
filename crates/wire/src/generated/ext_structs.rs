@@ -1484,6 +1484,100 @@ impl Wire for PvpKillParticipant {
     }
 }
 
+/// Nested structure MatchQueueDebugEntry.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## MatchQueueDebugEntry`); read FUN_140098500.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MatchQueueDebugEntry {
+    /// queued player `(realm_id, character_id)` (`+0x00..+0x0f`; `realm_id` printed as `Realm:%d`)
+    pub character: ItemCharacterIdentity,
+    /// character name (`+0x10`, printed as `%s`)
+    /// Wire: a wide string.
+    pub name: WString,
+    /// `Faction2.tbl` row ID (`+0x18`; `167` prints `"Exiles"`, else `"Dominion"`)
+    /// Wire: 14 bits.
+    pub faction_id: u16,
+    /// `Race.tbl` row ID (`+0x1c`, `[inferred]` matching `GroupMemberInfo` order)
+    /// Wire: 14 bits.
+    pub race_id: u16,
+    /// `Class.tbl` row ID (`+0x20`, `[inferred]` matching `GroupMemberInfo` order)
+    /// Wire: 14 bits.
+    pub class_id: u16,
+    /// 2-bit gender/name variant (`+0x24`, `[inferred]` matching `GroupMemberInfo` order)
+    /// Wire: 2 bits.
+    pub gender: u8,
+    /// character level (`+0x28`, printed as `lvl:%d`)
+    /// Wire: 32 bits.
+    pub level: u32,
+    /// `PlayerPathLib.PlayerPathType` (`+0x2c`, `[inferred]` `0..3`)
+    /// Wire: 3 bits.
+    pub path_id: u8,
+    /// unread by `FUN_1405c3f50` (`+0x30`, `[inferred]` role mask)
+    /// Wire: 32 bits.
+    pub unknown_30: u32,
+    /// unread by `FUN_1405c3f50` (`+0x34`)
+    pub unknown_34: bool,
+    /// unread by `FUN_1405c3f50` (`+0x38`)
+    /// Wire: 32 bits.
+    pub unknown_38: u32,
+    /// 32-bit read via `FUN_14006c1c0` (`+0x3c`; an integer or an `f32`, `[inferred]` gear score)
+    /// Wire: 32 bits.
+    pub unknown_3c: u32,
+    /// five `{u16, u8}` pairs (`+0x40..+0x53`, `FUN_1400823c0`)
+    /// Wire: 5 `GroupMemberShortStat`.
+    pub unknown_40: [GroupMemberShortStat; 5],
+    /// per-world Prime unlock tiers (`*(+0x58)`, `FUN_1400ad150`)
+    /// Wire: a 32-bit count (`prime_count`), then the elements.
+    pub prime_levels: Vec<GroupPrimeLevel>,
+}
+
+impl Wire for MatchQueueDebugEntry {
+    const MIN_BITS: usize = <ItemCharacterIdentity as Wire>::MIN_BITS + 8 + 14 + 14 + 14 + 2 + 32 + 3 + 32 + 1 + 32 + 32 + 5 * (<GroupMemberShortStat as Wire>::MIN_BITS) + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        self.character.encode(w)?;
+        w.write_wstring(&self.name, "MatchQueueDebugEntry.name")?;
+        w.write_uint(self.faction_id as u64, 14, "MatchQueueDebugEntry.faction_id")?;
+        w.write_uint(self.race_id as u64, 14, "MatchQueueDebugEntry.race_id")?;
+        w.write_uint(self.class_id as u64, 14, "MatchQueueDebugEntry.class_id")?;
+        w.write_uint(self.gender as u64, 2, "MatchQueueDebugEntry.gender")?;
+        w.put(self.level as u64, 32);
+        w.write_uint(self.path_id as u64, 3, "MatchQueueDebugEntry.path_id")?;
+        w.put(self.unknown_30 as u64, 32);
+        w.write_bool(self.unknown_34);
+        w.put(self.unknown_38 as u64, 32);
+        w.put(self.unknown_3c as u64, 32);
+        for e in self.unknown_40.iter() {
+            (*e).encode(w)?;
+        }
+        w.write_count(self.prime_levels.len(), 32, "MatchQueueDebugEntry.prime_count")?;
+        for e in self.prime_levels.iter() {
+            (*e).encode(w)?;
+        }
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_character = ItemCharacterIdentity::decode(r)?;
+        let f_name = r.read_wstring("MatchQueueDebugEntry.name")?;
+        let f_faction_id = r.read_bits(14)? as u16;
+        let f_race_id = r.read_bits(14)? as u16;
+        let f_class_id = r.read_bits(14)? as u16;
+        let f_gender = r.read_bits(2)? as u8;
+        let f_level = r.read_bits(32)? as u32;
+        let f_path_id = r.read_bits(3)? as u8;
+        let f_unknown_30 = r.read_bits(32)? as u32;
+        let f_unknown_34 = r.read_bool()?;
+        let f_unknown_38 = r.read_bits(32)? as u32;
+        let f_unknown_3c = r.read_bits(32)? as u32;
+        let f_unknown_40 = [GroupMemberShortStat::decode(r)?, GroupMemberShortStat::decode(r)?, GroupMemberShortStat::decode(r)?, GroupMemberShortStat::decode(r)?, GroupMemberShortStat::decode(r)?];
+        let n_prime_count = r.read_count(32, <GroupPrimeLevel as Wire>::MIN_BITS, "MatchQueueDebugEntry.prime_count")?;
+        let mut f_prime_levels = Vec::with_capacity(n_prime_count);
+        for _ in 0..n_prime_count { f_prime_levels.push(GroupPrimeLevel::decode(r)?); }
+        Ok(Self { character: f_character, name: f_name, faction_id: f_faction_id, race_id: f_race_id, class_id: f_class_id, gender: f_gender, level: f_level, path_id: f_path_id, unknown_30: f_unknown_30, unknown_34: f_unknown_34, unknown_38: f_unknown_38, unknown_3c: f_unknown_3c, unknown_40: f_unknown_40, prime_levels: f_prime_levels })
+    }
+}
+
 /// Nested structure RaidLockoutEntry.
 ///
 /// Spec: `spec/protocol/_STRUCTS.md` (`## RaidLockoutEntry`); read FUN_14008bf80.
@@ -2585,5 +2679,34 @@ impl Wire for AccountEntitlement {
         let f_entitlement_id = r.read_bits(32)? as u32;
         let f_count = r.read_bits(32)? as u32;
         Ok(Self { entitlement_id: f_entitlement_id, count: f_count })
+    }
+}
+
+/// Nested structure AccountItemCooldown.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## AccountItemCooldown`); read FUN_14007a040.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountItemCooldown {
+    /// `AccountItemCooldownGroup.tbl` ID (`+0x00`, referenced by `AccountItem.accountItemCooldownGroupId`)
+    /// Wire: 32 bits.
+    pub cooldown_group_id: u32,
+    /// remaining cooldown in seconds (`+0x04`; client stores deadline `tick_ms + remaining_seconds * 1000`, or removes entry when `0`)
+    /// Wire: 32 bits.
+    pub remaining_seconds: u32,
+}
+
+impl Wire for AccountItemCooldown {
+    const MIN_BITS: usize = 32 + 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.cooldown_group_id as u64, 32);
+        w.put(self.remaining_seconds as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_cooldown_group_id = r.read_bits(32)? as u32;
+        let f_remaining_seconds = r.read_bits(32)? as u32;
+        Ok(Self { cooldown_group_id: f_cooldown_group_id, remaining_seconds: f_remaining_seconds })
     }
 }
