@@ -99,6 +99,8 @@ pub struct Part {
     /// The sector it is or stands in, into [`Building::rooms`]; `None` for a prop whose place has to tell. **PROVISIONAL**
     /// for a prop in several, a door between two rooms: it is lit as in the first alone.
     pub room: Option<usize>,
+    /// The dressing's id of the prop, by which a unit can stand for it; 0 for any other part.
+    pub id: u32,
 }
 
 /// A sector of a building as a place with a light of its own.
@@ -184,7 +186,7 @@ pub fn load(
             let key: Arc<str> = format!("{}#{look}", crate::world::texture_key(&path)).into();
             rooms.push(Room { model: key.clone(), exterior, sky });
             let (place, tint) = (Mat4::IDENTITY, Vec3::ONE);
-            parts.push(Part { model: key.clone(), place, tint, casts: true, sector: true, flags: 0, room: Some(i) });
+            parts.push(Part { model: key.clone(), place, tint, casts: true, sector: true, flags: 0, room: Some(i), id: 0 });
             sectors.push(SectorRef { key, path, structure: structure.clone(), look });
         }
         // The structure's own come before the dressing's, whichever that is (`FUN_1402cd310`).
@@ -192,7 +194,7 @@ pub fn load(
             let p = &prop.placement;
             let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
             let model = prop.path.as_str().into();
-            parts.push(Part { model, place, tint: Vec3::ONE, casts: true, sector: false, flags: 0, room: None });
+            parts.push(Part { model, place, tint: Vec3::ONE, casts: true, sector: false, flags: 0, room: None, id: 0 });
         }
     }
     for prop in dressing.iter().flat_map(|d| &d.props) {
@@ -206,6 +208,7 @@ pub fn load(
             sector: false,
             flags: prop.flags,
             room: prop.sectors.iter().map(|&s| s as usize).find(|&s| s < rooms.len()),
+            id: prop.id & 0xFF_FFFF,
         });
     }
     parts.retain(|p| !p.model.is_empty());
@@ -452,6 +455,7 @@ mod tests {
     fn record(model_type: ModelType, flags: u32, details: Vec<Detail>) -> area::Prop {
         area::Prop {
             unique_id: 1,
+            guid: 0,
             parent: 0,
             model_type,
             path: r"Art\Foo.dgn".into(),

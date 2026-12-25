@@ -163,6 +163,12 @@ This document specifies how the unmodified WildStar client loads, indexes, rende
   $$\text{world\_prop\_guid} = \bigl((\text{uint64}(\text{dgn\_child\_id}) \mathbin{\&} \text{0x00ffffff}) \ll 32\bigr) \;\mathbin{|}\; \text{uint64}(\text{parent\_area\_prop\_id}), \qquad \text{prop\_aux\_id} = 0$$
   *(Mask `0x00ffffffffffffffULL`: low 32 bits = parent `.dgn`'s `.area` `area_prop_id`; bits `32..55` = 24-bit `dgn_child_id`; bits `56..63` = `0x00`.)*
 
+**Checked `[table]`**: all 122 different bindings the test server sent in the runs logged (the Novice's opening and worlds after it)
+name a prop by record `+0x5c` (not by the id at `+0x00`), and the unit stands exactly where the prop does. The unit's own
+display is often another model than the prop's: the ship at the Aurins' landing (`Creature2` 48242, display 29364) is bound
+to `Cine_EverstarGrove_AurinArrival_collision.m3`, which shows nothing, so no ship stands there; the circuits of the ice cave
+all have the display of one piece and are bound to five different ones.
+
 ### 2.4 `CScene` (`scene + 0x1410`) Pre-Registration, Chunk Re-Streaming, and Unbind State Machine `[code]`
 
 Each entry in `scene + 0x1410` (keyed by 12-byte `{ u64 world_prop_guid, u32 prop_aux_id }`) stores a **two-part value `{ u32 bound_unit_id, CWorldProp* prop }`**. Tracing all three mutators (`FUN_140369aa0`, `FUN_1403675c0`, `FUN_140367760`) proves the client is explicitly designed so `variant_f0`-bound `Door` `CUnit`s can stay registered **map-wide / instance-wide** before, during, and after `.area`/`.dgn` chunk streaming — and **only** revert to Closed when the `CUnit` itself is destroyed `[code]`:
@@ -202,6 +208,33 @@ Both `PRP_Walls_Generic_BossIndicator_Hexagon_001.m3` (all 4 STL `.3.dgn` boss b
 | `0x458` (`1112`) | `AP_State1_To_State0` | `0 .. 2000` (`2.0 s`) | One-shot -> `0x45e` | Live transition `4 -> 3` (`0x093C` `state_enum = 3`) | **CLOSING**: `2.0 s` barrier power-up -> `0x45e`; **collision ON immediately** `[code][table]`. |
 | `0x455` (`1109`) | `AP_State0_To_State1` | `10000 .. 13333` (`3.333 s`) | One-shot -> `0x460` | Live transition `3 -> 4` (`0x093C` `state_enum = 4`) | **OPENING**: `3.333 s` hex dissolve -> `0x460`; **collision OFF immediately** `[code][table]`. |
 | `0x460` (`1120`) | `AP_State1_Idle` | `13333 .. 13333` (`0 ms`) | Loop | Spawn `posture = 4 -> 4` OR after `0x455` | **OPEN**: loops single empty invisible frame (`13333 ms`); **collision OFF** `[code][table]`. |
+
+The whole choice of a standing unit's sequence by posture (`FUN_14046e720`, jump table `0x14046ec88`), for any unit, not
+doors alone. A sequence the player's progress holds the unit in (`+0x35d0`, `Creature2.modelSequenceIdAnimationPriority00..04`)
+comes before all of it `[code]`:
+
+| Posture (`+0x1b8`) | Rests in | Coming from (`+0x1bc`), it first plays |
+|---:|---|---|
+| 0, 12 | its mode's stand (150, 151, 5642) | 1: 1468, 2: 627, 6: 473, 10: 821 (posture 0 only) |
+| 1 | 1467 | 0: 1469, 2: 1471 |
+| 2 | 625 | 0: 626, 1: 1470 |
+| 3 | 1118 | 4: 1112, 5: 1115, 11: 6672 |
+| 4 | 1120 | 3: 1109, 5: 1116, 11: 6673 |
+| 5 | 1122 | 3: 1110, 4: 1113, 11: 6674 |
+| 6 | 472 | 0: 471 |
+| 7 | the emote's (`+0x1cc`) | by `EmoteSequenceTransition` |
+| 8 | 1664 | |
+| 9 | 1213 | |
+| 10 | 822 | 0, 7: 819 |
+| 11 | 6670 | 3: 6667, 4: 6668, 5: 6669 |
+| 13 | the taxi's | |
+
+The four states 1118, 1120, 1122 and 6670 go round for as long as they last, whatever the model's own loop bit says; they
+are the only rows of `ModelSequence.tbl` with `flag` bit 0x4. **PROVISIONAL**: what reads that bit was not found. The
+screens of the Novice's docking bay (`PRP_DestinationScreen_*`, posture 11) show it: their picture opens and closes within
+the 5 s of 6670, which has no loop bit, and stays up in the real client `[capture]`. A sequence can also be one frame
+long and is then held: the sim-mines of the same opening (`Creature2` 73463, 73667, 73668) are held in 1120, 0 ms, and lie
+still, where their 150 drifts `[table][capture]`.
 
 ### 3.2 `FUN_14046cdc0` Per-Frame Collision Gate & Lua `Door` Predicates `[code]`
 

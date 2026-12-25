@@ -1506,17 +1506,24 @@ struct PropAnimator {
 }
 
 impl PropAnimator {
-    /// Sequence 150 (`DefaultStand`) if the model has it, else its first
-    /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
-    /// map prop plays has not been confirmed in the binary.
+    /// Sequence 1118 (`AP_State0_Idle`), which a placed prop plays (its `+0x16c`, set at `0x1403759e1` and played by
+    /// `FUN_140379330`), if the model has it, else 150 (`DefaultStand`), else its first looping sequence.
+    /// **PROVISIONAL**: what a model without 1118 goes on to, and what an unanimated actor plays, was not read.
     fn new(model: &Model) -> Option<PropAnimator> {
         Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
     }
 
-    /// One for a creature, whose stand can be a single frame, as a cinematic's actors' are.
+    /// One for a creature, which stands; its stand can be a single frame, as a cinematic's actors' are.
     fn of_creature(model: &Model) -> Option<PropAnimator> {
-        let stand = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
-        Some(PropAnimator::playing(model, PropAnimator::sequence(model).or_else(stand)?))
+        let still = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
+        let sequence = PropAnimator::span(model, 150).or_else(|| PropAnimator::sequence(model)).or_else(still);
+        Some(PropAnimator::playing(model, sequence?))
+    }
+
+    /// The start and length in ms of sequence `id`, if the model has one with a length.
+    fn span(model: &Model, id: u16) -> Option<(f32, f32)> {
+        let anim = model.animations.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)?;
+        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
     }
 
     fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
@@ -1530,12 +1537,10 @@ impl PropAnimator {
 
     /// The looped sequence's start and length in ms.
     fn sequence(model: &Model) -> Option<(f32, f32)> {
-        let anim = model
-            .animations
-            .iter()
-            .find(|a| a.sequence_id == 150 && a.end_ms > a.start_ms)
-            .or_else(|| model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms))?;
-        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        PropAnimator::span(model, 1118).or_else(|| PropAnimator::span(model, 150)).or_else(|| {
+            let anim = model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms)?;
+            Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        })
     }
 
     /// The time of the model's timeline it is at.
@@ -4097,16 +4102,19 @@ impl Animator {
         }
     }
 
-    /// The model's sequence `id`, if it has one with a length.
+    /// The model's sequence `id`, one with a length before one that is a single frame, which is held: a mine that lies
+    /// still, an open barrier that shows nothing.
     fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
-        self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
+        let known = || self.sequences.iter().filter(|a| a.sequence_id == id);
+        known().find(|a| a.end_ms > a.start_ms).or_else(|| known().next())
     }
 
     /// Start sequence `id` (which the model carries) with its own loop flag,
     /// fading in over `blend_ms` or else its own blend time.
     fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
         if let Some(a) = self.sequence(id) {
-            let mut clip = Clip::new(a, now_ms, a.loops());
+            let rests = openstar_lua::openstar_rules::locomotion::is_resting_state(id);
+            let mut clip = Clip::new(a, now_ms, a.loops() || rests);
             clip.class = self.legs_class;
             let blend = blend_ms.unwrap_or(a.blend_ms as f32);
             self.push(clip, blend, now_ms);

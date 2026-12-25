@@ -1431,6 +1431,7 @@ impl WorldSession {
                 self.entities.set_riders(|unit| {
                     units.and_then(|u| u.get(unit).map(|u| u.riding.0)).filter(|&vehicle| vehicle != 0)
                 });
+                self.bind_props();
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|mut p| {
@@ -1446,7 +1447,9 @@ impl WorldSession {
                     let class = self.entities.weapon_class(p.unit);
                     // What the player has done can hold it in a pose of its own while it stands (a switch, a shrine).
                     let held = units.map_or(0, |u| u.held_sequence(p.unit)) as u16;
-                    let sequences = if held != 0 && p.sequences == [SEQ_STAND] { vec![held, SEQ_STAND] } else { p.sequences };
+                    // It comes before its posture (`FUN_14046e720`).
+                    let stands = p.sequences.last() == Some(&SEQ_STAND);
+                    let sequences = if held != 0 && stands { vec![held, SEQ_STAND] } else { p.sequences };
                     let legs = Legs {
                         ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
                         weapon: class,
@@ -1472,6 +1475,7 @@ impl WorldSession {
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
                         acts: p.actor.is_some(),
                         attached: p.actor.and_then(|a| a.attached).or(hangs),
+                        prop: p.prop,
                     }
                 });
                 let draws = draws.collect();
@@ -1901,6 +1905,25 @@ impl WorldSession {
             self.skies.cinematic = self.cutscene.sky();
             self.skies.tick(self.frame_dt, scene, skies.unwrap_or_default(), units);
         }
+    }
+
+    /// Give the units that stand for props of the map those props, with a model to play their sequences on, and open and
+    /// shut the doors among them.
+    fn bind_props(&mut self) {
+        let collision = &self.collision;
+        let mut wanted: HashMap<Arc<str>, (&str, u32)> = HashMap::new();
+        let wanted_of = std::cell::RefCell::new(&mut wanted);
+        self.entities.bind_props(|guid| {
+            let prop = collision.find(guid)?;
+            let path = prop.path.split_once('|').map_or(prop.path, |(path, _)| path);
+            let key: Arc<str> = entities::prop_model_key(path, prop.flags & world::ALL_DEFAULT_PARTS != 0).into();
+            wanted_of.borrow_mut().entry(key.clone()).or_insert((path, prop.flags));
+            Some(entities::BoundProp { key, world: prop.world })
+        });
+        for (key, (path, flags)) in wanted {
+            self.streamer.request_bound_model(&key, path, flags);
+        }
+        self.collision.set_doors(self.entities.doors());
     }
 
     /// Give the player `OPENSTAR_WORLD_HEALTH`'s part of their health once the world is in, 0 being dead (which needs

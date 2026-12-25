@@ -140,6 +140,8 @@ pub(super) struct WorldView {
     player_added: Vec3,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
+    /// The guids of the map's props that units stand for and are drawn as, which the map itself then does not draw.
+    bound: HashSet<u64>,
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
     characters: HashMap<Arc<str>, Character>,
@@ -290,6 +292,8 @@ pub struct UnitDraw {
     pub acts: bool,
     /// The unit it hangs on and the attachment point it hangs from, which places it instead of `world`.
     pub attached: Option<(u32, u16)>,
+    /// The guid of the map's prop it stands for ([`crate::entities::Entities::bind_props`]).
+    pub prop: Option<u64>,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
@@ -493,6 +497,8 @@ struct GroundTexture {
 /// A prop placed by one or more loaded tiles (a prop spanning tiles is
 /// listed in each, under the same unique id).
 struct WorldProp {
+    /// [`openstar_vfs::area::Prop::guid`].
+    guid: u32,
     path: String,
     world: Mat4,
     /// How much of the sun the map's baked shadows leave it, and whether it casts a shadow of its own.
@@ -505,6 +511,8 @@ struct WorldProp {
 
 /// A building placed by one or more loaded tiles ([`crate::structure`]), with a [`WorldProp`]'s fields.
 struct WorldBuilding {
+    /// [`openstar_vfs::area::Prop::guid`].
+    guid: u32,
     /// [`BuildingRef::key`].
     key: String,
     world: Mat4,
@@ -569,6 +577,9 @@ struct Places {
     /// Those that carry lights: the model ([`WorldView::lamps`]), its transform, its colour and opacity, and the room it is
     /// in.
     lamps: Vec<(usize, Mat4, Vec4, Option<usize>)>,
+    /// The props left to the units that stand for them ([`WorldView::bound`]), by guid: how they are lit, as a
+    /// [`ListedProp`]'s `light`, and whether they cast a shadow.
+    bound: HashMap<u64, (Vec4, bool)>,
     rooms: Rooms,
 }
 
@@ -593,6 +604,10 @@ fn list_places(w: &WorldView) -> Places {
     let mesh = |path: &str| w.models.get(path).copied().flatten();
     let up = |at: Mat4| at.w_axis.truncate();
     for p in w.props.values() {
+        if p.guid != 0 && w.bound.contains(&u64::from(p.guid)) {
+            places.bound.insert(p.guid.into(), (p.colour.truncate().extend(p.sunlight).wxyz(), p.casts));
+            continue;
+        }
         let mut room = None;
         if let Some(i) = mesh(&p.path) {
             let light = p.colour.truncate().extend(p.sunlight).wxyz();
@@ -610,15 +625,20 @@ fn list_places(w: &WorldView) -> Places {
         for part in &building.parts {
             // The building's colour is its parts' as well (`FUN_140378cc0`).
             let (world, tint) = (b.world * part.place, part.tint.extend(1.0) * b.colour);
+            // A prop goes by its own flags, not the building's, and by how much sun reaches the building
+            // (`FUN_140376790`).
+            let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
+            let light = tint.truncate().extend(b.sunlight).wxyz();
+            let guid = u64::from(part.id) << 32 | u64::from(b.guid);
+            if part.id != 0 && b.guid != 0 && w.bound.contains(&guid) {
+                places.bound.insert(guid, (light, casts));
+                continue;
+            }
             let room = match part.room {
                 Some(sector) => rooms.get(id).and_then(|r| r.get(sector).copied().flatten()),
                 None => places.rooms.at(up(world)),
             };
             if let Some(i) = mesh(&part.model) {
-                let light = tint.truncate().extend(b.sunlight).wxyz();
-                // A prop goes by its own flags, not the building's, and by how much sun reaches the building
-                // (`FUN_140376790`).
-                let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
                 let listed = ListedProp::new(i, &w.meshes[i], world, light, casts, vk::CullModeFlags::BACK);
                 places.props.push(ListedProp { room, ..listed });
             }
@@ -713,6 +733,7 @@ impl Scene {
             player_hangs: None,
             player_added: Vec3::ZERO,
             units: Vec::new(),
+            bound: HashSet::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
             creature_states: HashMap::new(),
@@ -980,6 +1001,14 @@ impl Scene {
         for unit in gone {
             let pose = w.poses.remove(&unit).expect("listed");
             w.retired.push((FRAMES_IN_FLIGHT + 1, pose));
+        }
+        // A prop goes over from the map to its unit once the unit can be drawn, and back when the unit is gone.
+        let ready = |u: &&UnitDraw| matches!(w.models.get(&u.key), Some(Some(_)));
+        let bound: HashSet<u64> = units.iter().filter(|u| u.prop.is_some()).filter(ready).filter_map(|u| u.prop).collect();
+        if bound != w.bound {
+            log::debug!("world: units stand for {} props of the map", bound.len());
+            w.bound = bound;
+            w.placements = None;
         }
         w.units = units;
     }
@@ -1251,6 +1280,7 @@ impl Scene {
         w.placements = None;
         for prop in tile.area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = w.props.entry(prop.unique_id).or_insert_with(|| WorldProp {
+                guid: prop.guid,
                 path: prop.path.clone(),
                 world: backdrop::prop_transform(prop),
                 sunlight: prop.sunlight,
@@ -1265,6 +1295,7 @@ impl Scene {
         for (prop, building) in tile.area.props.iter().filter_map(|p| Some((p, BuildingRef::of(p)?))) {
             log::debug!("world: {} at {:?}, flags {:#x}", building.key(), prop.position, prop.flags);
             let placed = w.placed_buildings.entry(prop.unique_id).or_insert_with(|| WorldBuilding {
+                guid: prop.guid,
                 key: building.key(),
                 world: structure::place(prop),
                 sunlight: prop.sunlight,
@@ -1819,7 +1850,10 @@ impl WorldView {
                 let states = states.at_layers(&shares(&pose.state.layers, self.updated_ms));
                 stated.extend((!states.is_empty()).then_some((first, Cow::Owned(states))));
             }
-            let cull = if u.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+            // One that stands for a prop is lit, tinted and culled as the prop is.
+            let prop = u.prop.and_then(|guid| places.bound.get(&guid));
+            prop_light.extend(prop.map(|&(light, _)| (first, light)));
+            let cull = if u.outline.is_some() || prop.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
             items.push((&pm.mesh, u.world, cull, skin));
             // The items it holds, culled with it, from its own pose only.
             let held = pose.and_then(|p| Some((p, self.held.get(p.held.as_ref()?)?)));
@@ -1949,14 +1983,16 @@ impl WorldView {
         for u in self.units.iter().filter(|u| u.shown) {
             let Some(lamp) = self.lamp_of.get(&u.key).map(|&i| &self.lamps[i]) else { continue };
             let room = places.rooms.at(over_feet(u.world));
+            // One that stands for a prop has its colours.
+            let tint = u.prop.and_then(|guid| places.bound.get(&guid)).map_or(Vec4::ONE, |(l, _)| l.yzw().extend(1.0));
             // On the unit's own pose, at the time of the sequence it plays. **PROVISIONAL**: one that is nothing but
             // lights is not posed by itself, and plays what a prop does whatever its unit's state.
             match self.poses.get(&u.unit).filter(|p| p.key == u.key && !p.skin.is_empty()) {
                 Some(pose) => {
                     let time = pose.state.layers.last().map_or(0.0, |l| l.clip.track_time(self.updated_ms));
-                    lamp.lights.pose(time, &pose.skin).at(u.world, Vec4::ONE).for_each(|l| shine(l, room));
+                    lamp.lights.pose(time, &pose.skin).at(u.world, tint).for_each(|l| shine(l, room));
                 }
-                None => lamp.posed.at(u.world, Vec4::ONE).for_each(|l| shine(l, room)),
+                None => lamp.posed.at(u.world, tint).for_each(|l| shine(l, room)),
             }
         }
         for &light in &self.effect_lights {
@@ -2048,6 +2084,9 @@ impl WorldView {
             }
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
             let body = pose.and_then(|p| p.body.as_ref()).map(SkinCopy::binding);
+            if u.prop.and_then(|guid| self.places.bound.get(&guid)).is_some_and(|&(_, casts)| !casts) {
+                continue;
+            }
             if let Some(&Some(i)) = self.models.get(&u.key) {
                 seen[i] = true;
                 casters.push((&self.meshes[i].mesh, u.world, none, body));

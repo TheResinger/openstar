@@ -72,8 +72,8 @@ fn main() -> ExitCode {
                 let [x, y, z] = p.position;
                 let [qx, qy, qz, qw] = p.rotation;
                 println!(
-                    "{:8x} {:?} f={:#x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) c={:.2?} {} {:x?}",
-                    p.unique_id, p.model_type, p.flags, p.scale, p.colour, p.path, p.details
+                    "{:8x} {:?} guid={} f={:#x} s={:.3} q=({qx:.4} {qy:.4} {qz:.4} {qw:.4}) p=({x:.2} {y:.2} {z:.2}) c={:.2?} {} {:x?}",
+                    p.unique_id, p.model_type, p.guid, p.flags, p.scale, p.colour, p.path, p.details
                 );
             }
             println!("{} props", props.len());
