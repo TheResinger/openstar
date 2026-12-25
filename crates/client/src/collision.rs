@@ -752,8 +752,9 @@ impl Mover {
                 } else if n.y < -0.5 {
                     // A ceiling.
                     body.fall_speed = body.fall_speed.min(0.0);
-                } else if fell > wanted_fall * 0.1 {
-                    // Wedged between steep faces: hardly sliding down, so
+                } else if wanted_fall < 0.0 && fell > wanted_fall * 0.1 {
+                    // Wedged between steep faces: hardly sliding down (a
+                    // jump up along a wall is not that), so
                     // rest rather than gather speed against them.
                     // **PROVISIONAL**: the client's wedge test
                     // (`FUN_1407bc630`, two contacts or more) is not ported.
@@ -1363,6 +1364,31 @@ mod tests {
         mover.advance(&mut body, Vec3::new(0.2, 0.0, 0.2), 1.0 / 30.0, &world);
         assert!((body.position.z - z - 0.2).abs() < 0.01, "{}", body.position.z - z);
         assert!(body.position.x < 1.61);
+    }
+
+    #[test]
+    fn a_jump_against_a_wall_leaning_over_goes_on() {
+        let mut tris = floor(0.0, 50.0);
+        // From x = 2.1 at the floor to 1.9 at a height of 2, a little over the figure pressed against it, up to 4.
+        let (a, b, c, d) = (Vec3::new(2.1, 0.0, -50.0), Vec3::new(2.1, 0.0, 50.0), Vec3::new(1.7, 4.0, 50.0), Vec3::new(1.7, 4.0, -50.0));
+        tris.extend([[a, b, c], [a, c, d]]);
+        let world = Tris(tris);
+        let mover = Mover::new(0.4, 1.8);
+        let mut body = standing(Vec3::ZERO);
+        let ahead = Vec3::new(0.05, 0.0, 0.0);
+        for _ in 0..120 {
+            mover.advance(&mut body, ahead, 1.0 / 120.0, &world);
+        }
+        assert!(body.grounded && body.position.x > 1.4, "{:?}", body.position);
+        (body.grounded, body.fall_speed) = (false, 12.0);
+        let mut top = 0.0f32;
+        for _ in 0..120 {
+            mover.advance(&mut body, ahead, 1.0 / 120.0, &world);
+            top = top.max(body.position.y);
+        }
+        // 12 m/s against 32 m/s² is 2.25 m in the open.
+        assert!(top > 1.8, "{top}");
+        assert!(body.grounded && body.position.y.abs() < 0.02, "{:?}", body.position);
     }
 
     #[test]
