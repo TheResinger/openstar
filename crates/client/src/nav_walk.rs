@@ -11,6 +11,7 @@ use openstar_vfs::FileSystem;
 
 use crate::collision::{Body, Mover, TriangleSource};
 use crate::play::{air_velocity, slope_velocity, AIR_DRAG, RUN_SPEED};
+use openstar_lua::openstar_rules::vehicle::Drive;
 use crate::nav_ground::{new_search, window_round, Grid, Grids, Ground, NoWay, MARGIN};
 
 const USAGE: &str = "usage: --nav-walk <world id> <x> <y> <z> [to <x> <y> <z>]... [random <pairs> <radius>] [save <file.nav>] [look <x> <y> <z>]...
@@ -91,9 +92,9 @@ fn walk(world: &impl TriangleSource, from: Vec3, way: &[Vec3]) -> Walked {
         } else {
             slide = None;
             if body.grounded {
-                velocity = slope_velocity(velocity, target, body.ground, FRAME);
+                velocity = slope_velocity(velocity, target, body.ground, FRAME, &Drive::ON_FOOT);
             } else {
-                velocity = air_velocity(velocity, target, FRAME);
+                velocity = air_velocity(velocity, target, AIR_DRAG, FRAME);
                 body.fall_speed -= AIR_DRAG * body.fall_speed * FRAME;
             }
             let before = body.position;

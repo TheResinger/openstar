@@ -259,6 +259,12 @@ hold (Chua 1.25, Draken 0.925, Mordesh and Mechari 0.85, Granok 0.825, and
 some of the back points of the female Human and Aurin). Ignoring it drew the
 Human male's right claw, sword and gun back to front.
 
+**A hoverboard is the rider's**, not the mount's: the mount the player steers is an invisible model
+(`Invisible_Board`), and the server puts the board's `ItemDisplay` in slots 65 to 69 of the rider's visuals (0x0905).
+`FUN_1401e6820` hangs it on the rider's attachment 89 (`BOARD`), and the rider stands on the mount's 66
+(`MOUNT_PLAYER`). Its textures are region pieces of their own atlas (`costume::build_board_atlas`). So the player's
+figure is rebuilt whenever its visuals change (`sync_world_character`).
+
 ## Still open / deferred
 
 - **The normal atlases are read on the PreGame stage only.** Its figures are drawn through their materials' layers

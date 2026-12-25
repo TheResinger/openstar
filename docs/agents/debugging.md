@@ -187,7 +187,7 @@ The renderer can be checked without anyone looking at the screen:
 - `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
   (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos`, `near [<n>]` (the units
   nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
-  stuck), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
   `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
   script can play a session through.
 - `RUST_LOG=info,messages=trace` prints every world message whole, both ways.

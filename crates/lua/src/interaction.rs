@@ -554,10 +554,21 @@ impl Units {
             return true;
         }
         self.target_unit(unit);
+        // Refused for riding, it gets off and comes back to this (`FUN_14039c430`).
+        if self.disembark_for(spell, crate::vehicle::Held::Activate(unit)) {
+            return false;
+        }
         let client_cast_id = self.next_client_cast();
         self.begin_own_cast(client_cast_id, spell, unit);
         self.push_request(ClientRequest::ActivateTarget(ActivateTarget { client_cast_id, target_unit_id: unit }));
         true
+    }
+
+    /// `FUN_14039c430` for the unit an activation was held back for.
+    pub(crate) fn activate_again(&self, unit: u32) {
+        if self.get(unit).is_some() {
+            self.activate_by_spell(unit);
+        }
     }
 
     /// `FUN_14039cff0`: 0x014F for the drop or corpse `unit`; a loot unit's owner is its drop's.

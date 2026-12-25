@@ -22,7 +22,7 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, Rig};
-use crate::costume::{Costume, HoldPoints};
+use crate::costume::{Costume, HoldPoints, WEAPON_PRIMARY};
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::lights::{LightBlock, MAX_LIGHTS};
@@ -1183,6 +1183,8 @@ struct CharacterAtlas {
     skin: Option<AtlasMaps>,
     /// The armour atlas: substitution slots 5 and 6.
     armor: Option<AtlasMaps>,
+    /// The hoverboard's: substitution slots 11 and 12, of the board's own models.
+    board: Option<AtlasMaps>,
 }
 
 /// One of a character's atlases on the GPU.
@@ -1203,6 +1205,8 @@ impl CharacterAtlas {
             SKIN_NORMAL_SLOT => self.skin.and_then(|a| a.normal),
             ARMOR_COLOUR_SLOT => self.armor.map(|a| a.colour),
             ARMOR_NORMAL_SLOT => self.armor.and_then(|a| a.normal),
+            BOARD_COLOUR_SLOT => self.board.map(|a| a.colour),
+            BOARD_NORMAL_SLOT => self.board.and_then(|a| a.normal),
             _ => None,
         }
     }
@@ -1215,6 +1219,10 @@ const SKIN_NORMAL_SLOT: u16 = 2;
 /// The M3 texture substitution slots of the armour atlas's colour and normal maps.
 const ARMOR_COLOUR_SLOT: u16 = 5;
 const ARMOR_NORMAL_SLOT: u16 = 6;
+
+/// The M3 texture substitution slots of the hoverboard atlas's colour and normal maps.
+const BOARD_COLOUR_SLOT: u16 = 11;
+const BOARD_NORMAL_SLOT: u16 = 12;
 
 /// A character standing on the character-select stage: its skinned body mesh,
 /// the animator looping its idle, the costume pieces attached to the body
@@ -1970,7 +1978,9 @@ impl Scene {
         };
         let skin = upload_atlas(costume.skin.as_ref(), "skin.atlas")?;
         let armor = upload_atlas(costume.armor.as_ref(), "armor.atlas")?;
-        let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor });
+        let board = upload_atlas(costume.board.as_ref(), "board.atlas")?;
+        let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor, board: None });
+        let board_set = board.map(|board| CharacterAtlas { skin: None, armor: None, board: Some(board) });
 
         let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, layered, fs, pool)?;
 
@@ -2000,9 +2010,9 @@ impl Scene {
                 };
                 let bones = pm.bones.len().max(1);
                 let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
-                // Its own textures: an object model is not painted from the atlases.
+                // Its own textures: an object model is not painted from the figure's atlases. A hoverboard's have one.
                 let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
-                let pmesh = self.build_character_mesh(pm, Some(&init), None, layered, fs, pool)?;
+                let pmesh = self.build_character_mesh(pm, Some(&init), board_set.filter(|_| piece.slot != WEAPON_PRIMARY), layered, fs, pool)?;
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
@@ -3255,6 +3265,7 @@ fn build_mesh(
             let slot = material.and_then(|m| m.diffuse_texture()).and_then(|ti| model.textures.get(ti)).and_then(|t| t.slot);
             match slot {
                 Some(ARMOR_COLOUR_SLOT | ARMOR_NORMAL_SLOT) => a.armor.or(a.skin),
+                Some(BOARD_COLOUR_SLOT | BOARD_NORMAL_SLOT) => a.board,
                 _ => a.skin.or(a.armor),
             }
             .map(|a| a.set)

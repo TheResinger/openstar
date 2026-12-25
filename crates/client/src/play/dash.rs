@@ -98,7 +98,8 @@ impl WorldSession {
     /// the actions have no up and down state (`InputAction.tbl` `canHaveUpDownState`), so their bindings are taken to
     /// be clicks, which have no release.
     pub fn dash_action(&mut self, ev: &ActionEvent, units: &Units, queue_max_ms: u32) {
-        let ours = self.control || self.offline;
+        // Not on a vehicle (`FUN_1403a25c0`).
+        let ours = self.offline || self.control.is_some() && self.control == self.unit;
         let dead = self.entities.player_death().is_some();
         if !ev.down || self.loading || !ours || dead || self.dash.active() || self.jump {
             return;
