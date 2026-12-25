@@ -546,6 +546,9 @@ pub struct WorldSession {
     highlights: Highlights,
     /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
+    marks: crate::unit_marks::UnitMarks,
+    /// The units whose carried visuals were started ([`CastAnimations::start_attached`]).
+    carriers: std::collections::HashSet<u32>,
     /// The missiles those spells launch.
     missiles: crate::spell_missile::SpellMissiles,
     /// The scripted cinematics, and whether the world around is there for one to start.
@@ -722,6 +725,15 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
 }
 
+impl crate::unit_marks::MarkStage for FxStage<'_> {
+    fn point(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
+        self.scene.unit_attachment(unit, self.stage.player, id, (0, 0))
+    }
+    fn place(&self, unit: u32) -> Option<Vec3> {
+        self.scene.unit_place(unit)
+    }
+}
+
 /// The world as the text floaters see it, through this frame's camera.
 pub struct FloaterView<'a> {
     scene: &'a crate::scene::Scene,
@@ -892,6 +904,8 @@ impl WorldSession {
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
+            marks: crate::unit_marks::UnitMarks::new(fs_for_tables.clone()),
+            carriers: Default::default(),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
             world_ready: false,
@@ -1142,6 +1156,8 @@ impl WorldSession {
                 self.loot.clear();
                 self.csi_effects.clear();
                 self.spell_fx.clear();
+                self.marks.clear();
+                self.carriers.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
                 self.weather.clear();
@@ -1334,6 +1350,7 @@ impl WorldSession {
         }
         self.send_movement(net);
         let _scene_span = crate::frame_profile::span("tick: scene");
+        let aspect = gfx.aspect();
         if let Some(scene) = gfx.scene_mut() {
             scene.set_world_camera(self.camera());
             // The camera looks at the player, and only where that is on the ground's plane counts.
@@ -1483,6 +1500,18 @@ impl WorldSession {
             };
             if let Some(units) = units {
                 self.loot.start_effects(units, &mut self.casts, &stage);
+                let there: HashMap<u32, u32> = self
+                    .entities
+                    .positions()
+                    .map(|(unit, ..)| (unit, units.attached_visuals(unit)))
+                    .filter(|&(unit, group)| group != 0 && scene.unit_there(unit))
+                    .collect();
+                self.carriers.retain(|unit| there.contains_key(unit));
+                for (&unit, &group) in &there {
+                    if !self.carriers.contains(&unit) && self.casts.start_attached(unit, group, &stage) {
+                        self.carriers.insert(unit);
+                    }
+                }
                 for e in units.drain_csi_effects() {
                     match e {
                         CsiEffect::Start { slot, unit, visual_effect } => {
@@ -1549,6 +1578,14 @@ impl WorldSession {
                 let view = crate::scene::View { eye, up };
                 let fx_stage = FxStage { stage: &stage, scene, view };
                 let (mut particles, mut meshes) = self.spell_fx.tick(dt, &fx_stage);
+                if let Some(units) = units {
+                    let others: Vec<(u32, Vec3)> = self.entities.positions().map(|(unit, at, _)| (unit, at)).collect();
+                    let quiet = self.cutscene.director.quiets_units();
+                    let (player, seen) = ((self.position, self.yaw), (self.camera(), aspect));
+                    let (sparks, marks) = self.marks.tick(dt, units, &others, &fx_stage, player, seen, quiet);
+                    particles.extend(sparks);
+                    meshes.extend(marks);
+                }
                 let (flying, flying_meshes) = self.missiles.tick(dt, &fx_stage);
                 particles.extend(flying);
                 meshes.extend(flying_meshes);

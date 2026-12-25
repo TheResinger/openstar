@@ -278,7 +278,7 @@ pub struct UnitDraw {
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
 pub struct EffectMeshDraw {
-    /// Which play it is, the same each frame it lasts.
+    /// Which play it is, the same each frame it lasts; with [`EffectMeshDraw::ON_SCREEN`] it is drawn over the world.
     pub id: u64,
     /// The model's path, the key its mesh is uploaded under once.
     pub path: Arc<str>,
@@ -292,6 +292,11 @@ pub struct EffectMeshDraw {
     pub states: Vec<Option<crate::particles::EffectSubmesh>>,
     /// Its model's skins ([`crate::particles::FxModel::skin_values`]).
     pub skins: Vec<crate::particles::SkinValue>,
+}
+
+impl EffectMeshDraw {
+    /// The bit of the `id` of a model that lies on the screen, before everything in the world.
+    pub const ON_SCREEN: u64 = 1 << 60;
 }
 
 /// One playing effect's pose of its model's mesh: a skin buffer of its own, and where it stands.
@@ -1686,10 +1691,16 @@ impl WorldView {
         // culling, as for props; nor outlined with the unit that holds them, although the client marks every model
         // attached to a marked one (`FUN_1402f63f0`): their draws do not name the unit.
         let mut effect_items = Vec::new();
-        for pose in self.effect_poses.values() {
-            effect_items.push((items.len(), &pose.states, &pose.skins));
-            items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+        let on_screen = |id: u64| id & EffectMeshDraw::ON_SCREEN != 0;
+        let mut overlay = items.len()..items.len();
+        for last in [false, true] {
+            overlay.start = items.len();
+            for (_, pose) in self.effect_poses.iter().filter(|(&id, _)| on_screen(id) == last) {
+                effect_items.push((items.len(), &pose.states, &pose.skins));
+                items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+            }
         }
+        overlay.end = items.len();
         let (skies, clouds, sky_fog) = (self.skies.meshes(), self.skies.cloud_draws(), self.skies.fog_mesh());
         let (lighting_set, submeshes) = {
             let mut lighting = self.lighting.lock().unwrap();
@@ -1716,7 +1727,7 @@ impl WorldView {
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
+            camera, items, ground, overlay, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
             near: WORLD_NEAR, far: far_plane, fog,
         }
     }

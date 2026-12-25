@@ -674,6 +674,21 @@ impl SpellVisuals {
         plays
     }
 
+    /// What the `Spell4VisualGroup` `group` plays on `unit` for as long as it is there: the group a creature carries
+    /// (`Creature2.spell4VisualGroupIdAttached`, `def + 0x168`, which `FUN_140469eb0` puts among the unit's), such as the
+    /// light over a hologram. `controlled` as for [`effect_on`](Self::effect_on).
+    ///
+    /// **PROVISIONAL**: every row plays, whatever its stage and targets: what `FUN_140575dd0` asks of them was not read.
+    pub fn attached(&self, group: u32, unit: u32, controlled: bool) -> Vec<VisualPlay> {
+        let mut plays = Vec::new();
+        let Some(group) = self.groups.get(&group) else { return plays };
+        let cast = VisualCast { caster: unit, target: unit, local: controlled, ..VisualCast::default() };
+        for row in &group.rows {
+            self.add(&mut plays, &cast, (row.effect.as_ref(), row.sounds.as_ref()), (unit, 0), 0, Some(row));
+        }
+        plays
+    }
+
     /// The model `VisualEffect` `id` puts at a place when it is started by itself on no unit (`FUN_1405787d0`), `None` for
     /// one with no model.
     pub fn effect_at(&self, id: u32) -> Option<ModelPlay> {

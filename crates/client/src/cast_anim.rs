@@ -488,6 +488,20 @@ impl CastAnimations {
         key
     }
 
+    /// Start the visuals `unit` carries ([`SpellVisuals::attached`]) until it is gone. `false` while the tables are not read.
+    pub fn start_attached(&mut self, unit: u32, group: u32, stage: &dyn Stage) -> bool {
+        let Some(t) = &self.tables else { return false };
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        let plays = t.visuals.attached(group, unit, Some(unit) == stage.player());
+        log::debug!("unit {unit}: visual group {group} attached, {} plays", plays.len());
+        let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
+        let live =
+            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0 };
+        t.dispatch(key, &live, plays, &self.places, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
+        true
+    }
+
     /// Start the model of `VisualEffect` `id` at a place in the world. Its key, as [`start_effect_on`](Self::start_effect_on)
     /// says. **PROVISIONAL**: its sounds, which have no unit to come from, are left out.
     pub fn start_effect_at(&mut self, at: Vec3, id: u32) -> u32 {

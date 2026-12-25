@@ -4,7 +4,12 @@
 //!
 //! - 0x025E CharacterInitialize sets the totals (`+0x90` XP, `+0x94` rest XP, `+0x9c` / `+0xa0` Elder Points) and
 //!   recomputes the level progress.
-//! - 0x01AC ExperienceGained (`FUN_1403c8760`) adds its total, takes its rested part from the pool and recomputes.
+//! - 0x01AC ExperienceGained (`FUN_1403c8760`) adds its total, takes its rested part from the pool, recomputes and
+//!   announces it. What is left of the total without the rested and the bonus part fires `ChannelUpdate_Progress(2, {
+//!   nGain })` (`FUN_1404283d0`, the chat's line) and `ExperienceGained(eReason, unit, strText, 0, nAmount)` (`"iUSii"`,
+//!   the floater), the text being the reason's ([`reason_text`]) with the amount as `$1n`; the bonus part
+//!   `ChannelUpdate_Progress(6, ..)`; the rested part `ChannelUpdate_Progress(3, ..)` and `ExperienceGained` with reason 16.
+//!   The voice lines of the texts (`LocalizedText.soundEventId`) are not played.
 //! - 0x01A4 ElderPointsGained sets both Elder Point totals and fires `ElderPointsGained(base, rested)`.
 //!
 //! The level progress (`FUN_1403c6d80`) finds the level the XP reaches in `XpPerLevel.tbl` (`FUN_140029820`) and
@@ -14,6 +19,26 @@ use openstar_wire::{AnyMessage, PlayerLevelUpBroadcastRequest};
 
 use crate::ui_event::EventArg;
 use crate::unit::{ClientRequest, Units};
+
+/// `GameLib.ChannelUpdateProgressType` values `FUN_1403c8760` uses.
+const PROGRESS_XP: u32 = 2;
+const PROGRESS_RESTED_XP: u32 = 3;
+const PROGRESS_BONUS_XP: u32 = 6;
+/// The reason of rested XP.
+const REASON_RESTED: u32 = 16;
+
+/// The `LocalizedText` of an XP reason (the switch at `0x1403c881b`).
+pub fn reason_text(reason: u32) -> u32 {
+    match reason {
+        2 => 0x9345,
+        3 => 0x9346,
+        4 => 0x9347,
+        6 => 0xa17a,
+        7 => 0xce94,
+        REASON_RESTED => 0x3ffcb,
+        _ => 0x9348,
+    }
+}
 
 /// How long after a level-up `PlayerLevelChange` fires (`FUN_14045edd0`).
 const LEVEL_UP_DELAY_MS: u32 = 2000;
@@ -155,8 +180,30 @@ impl Units {
         self.xp.borrow().proficiencies
     }
 
-    /// 0x01AC and 0x01A4. **PROVISIONAL**: 0x01AC's `ExperienceGained` events (their texts come from the
-    /// reason's localized line through the formatter) and both messages' floaters are not raised.
+    /// `FUN_1404283d0`: `ChannelUpdate_Progress(eType, { nGain })`.
+    fn progress_gained(&self, kind: u32, gain: u32) {
+        let fields = EventArg::Table(vec![("nGain", EventArg::Int((gain as i32).into()))]);
+        self.fire("ChannelUpdate_Progress", vec![EventArg::Int(kind.into()), fields]);
+    }
+
+    /// `ExperienceGained` for `amount` of XP `reason` gave over `unit`.
+    fn experience_gained(&self, reason: u32, unit: u32, amount: u32) {
+        let amount = amount as i32;
+        let text = self.dialog_text(reason_text(reason));
+        let text = self.format_text(&text, &[("xp", amount.to_string())]);
+        self.fire(
+            "ExperienceGained",
+            vec![
+                EventArg::Int(reason.into()),
+                self.unit_arg(unit),
+                EventArg::Str(text),
+                EventArg::Int(0),
+                EventArg::Int(amount.into()),
+            ],
+        );
+    }
+
+    /// 0x01AC and 0x01A4.
     pub(crate) fn apply_xp(&self, msg: &AnyMessage) -> bool {
         match msg {
             AnyMessage::ExperienceGained(m) => {
@@ -169,6 +216,21 @@ impl Units {
                     x.state.rest_xp = x.state.rest_xp.wrapping_sub(m.rested_xp as i32);
                 }
                 self.recompute_xp();
+                if m.total_xp == 0 {
+                    return true;
+                }
+                let base = m.total_xp.wrapping_sub(m.bonus_xp).wrapping_sub(m.rested_xp);
+                if base != 0 {
+                    self.progress_gained(PROGRESS_XP, base);
+                    self.experience_gained(m.reason, m.unit_id, base);
+                }
+                if m.bonus_xp != 0 {
+                    self.progress_gained(PROGRESS_BONUS_XP, m.bonus_xp);
+                }
+                if m.rested_xp != 0 {
+                    self.progress_gained(PROGRESS_RESTED_XP, m.rested_xp);
+                    self.experience_gained(REASON_RESTED, m.unit_id, m.rested_xp);
+                }
             }
             AnyMessage::ElderPointsGained(m) => {
                 {

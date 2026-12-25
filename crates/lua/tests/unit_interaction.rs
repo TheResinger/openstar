@@ -800,3 +800,72 @@ fn what_ends_the_walk() {
     place(&u, [0.5, 9.0, 0.0]);
     assert_eq!((u.walk_step(WalkInput::default()), u.walking_to()), (None, None));
 }
+
+/// [`store`] with the player's path known and an affiliation with an icon of its own.
+fn on_a_path(c: CreatureActivation) -> Units {
+    let tables = ActivationTables {
+        creatures: HashMap::from([(10, c)]),
+        affiliation_icons: HashMap::from([(4, "Own.m3".to_string())]),
+        ..Default::default()
+    };
+    let u = Units::new(Formulas::from_rows([])).with_activation_tables(tables).with_quest_data(quests());
+    u.insert(PLAYER, UnitState { kind: 20, level: 10, ..Default::default() });
+    u.insert(NPC, UnitState { creature_id: 10, ..Default::default() });
+    u.set_player(Some(PLAYER));
+    place(&u, [0.0, 0.0, -2.0]);
+    u.apply(&AnyMessage::PathInitialization(PathInitialization { active_path: 2, ..Default::default() }));
+    u
+}
+
+#[test]
+fn the_row_that_stands_for_a_unit_gives_the_mark_over_its_head() {
+    let u = on_a_path(creature(|_| {}));
+    assert_eq!(u.overhead_icon(NPC), None);
+    quest(&u, TALK_QUEST, 1);
+    assert_eq!(u.overhead_icon(NPC).as_deref(), Some("UI\\Interface\\Overheads\\UI_CRB_Overhead_A_Chat.M3"));
+    // The affiliation's icon goes before the row's, but only where there is a mark at all.
+    let u = on_a_path(creature(|c| c.affiliation = 4));
+    assert_eq!(u.overhead_icon(NPC), None);
+    quest(&u, TALK_QUEST, 1);
+    assert_eq!(u.overhead_icon(NPC).as_deref(), Some("Own.m3"));
+}
+
+#[test]
+fn something_to_use_has_a_callout() {
+    use openstar_lua::activation::Callout;
+    let used = |f: &dyn Fn(&mut CreatureActivation)| {
+        on_a_path(creature(|c| {
+            c.quest_anim = (900, u32::MAX);
+            f(c);
+        }))
+    };
+    let u = used(&|_| {});
+    assert_eq!(u.callout(NPC), None, "its quest is not active");
+    quest(&u, TALK_QUEST, 1);
+    // To talk goes before to use, and has the overhead mark instead.
+    assert_eq!(u.callout(NPC), None);
+    let u = used(&|c| c.quest_anim.0 = 901);
+    quest(&u, KILL_QUEST, 1);
+    assert_eq!(u.callout(NPC), Some((Callout::Interact, 100.0)), "without the formula row the range is 100 m");
+    let near = used(&|c| (c.quest_anim.0, c.callout_range) = (901, Some(12.0)));
+    quest(&near, KILL_QUEST, 1);
+    assert_eq!(near.callout(NPC), Some((Callout::Interact, 12.0)));
+    let lore = on_a_path(creature(|c| c.datacube = 5));
+    assert_eq!(lore.callout(NPC).map(|c| c.0), Some(Callout::Lore));
+}
+
+#[test]
+fn a_quest_is_listed_for_the_units_it_is_after() {
+    let u = Rc::new(on_a_path(creature(|_| {})));
+    quest(&u, KILL_QUEST, 1);
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(Rc::clone(&u));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    let ask = "require 'GameLib' local t = GameLib.GetUnitById(2):GetRewardInfo() \
+        if #t == 0 then return 'none' end local r = t[1] \
+        return table.concat({ #t, r.strType, r.eType, r.idQuest, tostring(r.bShowCount), r.nCompleted, r.nNeeded }, ' ')";
+    assert_eq!(eval(&rt, ask), "1 Quest 0 901 true 0 1");
+    let killed = QuestObjectiveProgress { quest_id: KILL_QUEST, objective_index: 0, count: 1 };
+    u.apply(&AnyMessage::QuestObjectiveProgress(killed));
+    assert_eq!(eval(&rt, ask), "none");
+}

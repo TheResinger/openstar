@@ -813,6 +813,7 @@ impl Scene {
             camera,
             items,
             ground: 0..0,
+            overlay: 0..0,
             marked,
             submeshes,
             skies,

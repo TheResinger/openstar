@@ -425,8 +425,21 @@ pub struct Units {
     pub(crate) duel: Cell<crate::duel::DuelState>,
     /// The local player's pets (`world + 0x6fa0`) and the pet bars' shortcuts (`pet`).
     pub(crate) pets: RefCell<crate::pet::PetState>,
-    /// The local character's pending tutorials (`tutorial`), `None` before its first popup.
-    pub(crate) pending_tutorials: RefCell<Option<std::collections::BTreeSet<u32>>>,
+    /// The pending tutorials by character id (`tutorial`), a character without a popup so far left out.
+    pub(crate) pending_tutorials: RefCell<std::collections::BTreeMap<u64, std::collections::BTreeSet<u32>>>,
+    /// `tutorial.visibilityFlags` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) tutorial_visibility: Cell<u32>,
+    /// Whether the tutorials' sets changed since the host last saved them.
+    pub(crate) tutorials_changed: Cell<bool>,
+    pub(crate) tutorials_loaded: Cell<bool>,
+    /// The callout types the player hid (`callouts`), a bit each from type 2 on.
+    pub(crate) callouts_hidden: Cell<u16>,
+    /// `ui.showHintArrowDistance` as the console variables last had it ([`Units::sync_console_variables`]).
+    pub(crate) hint_arrow_distance: Cell<bool>,
+    /// The hint arrows' numbers (`hint_arrow`).
+    pub(crate) hint_arrows: RefCell<crate::hint_arrow::HintArrows>,
+    /// The `SoundContext` rows the client's own code asked to hear (`sound`).
+    pub(crate) context_sounds: RefCell<Vec<u32>>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
     pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
@@ -1160,7 +1173,14 @@ impl Units {
             daily_login_rewards: Vec::new(),
             content_finder: Default::default(),
             rand_state: Cell::new(crate::content_finder::RAND_SEED),
-            pending_tutorials: RefCell::new(None),
+            pending_tutorials: RefCell::default(),
+            tutorial_visibility: Cell::new(u32::MAX),
+            tutorials_changed: Cell::new(false),
+            tutorials_loaded: Cell::new(false),
+            callouts_hidden: Cell::new(0),
+            hint_arrow_distance: Cell::new(true),
+            hint_arrows: RefCell::default(),
+            context_sounds: RefCell::default(),
             viewed_tutorials: RefCell::default(),
             world: RefCell::default(),
             prime_levels: RefCell::default(),

@@ -151,6 +151,7 @@ impl Units {
                     self.generic_error(m.error.into());
                 }
             }
+            AnyMessage::TutorialPopup(m) => self.show_tutorial(m.tutorial_page_id),
             AnyMessage::DialogStart(m) => self.dialog_start(m),
             AnyMessage::DialogEnd(_) => self.dialog_ended(),
             AnyMessage::DuelRequest(m) => self.duel_request(m),

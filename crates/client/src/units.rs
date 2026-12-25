@@ -2445,6 +2445,12 @@ fn activation_tables(
     let portal_types = pairs(INSTANCE_PORTAL, "instancePortalTypeEnum");
     let affiliation_markers = pairs(CREATURE2_AFFILIATION, "miniMapMarkerId");
     let prompts = pairs(GENERIC_STRING_GROUPS, "localizedTextId");
+    if let Some(t) = table(fs, CREATURE2_AFFILIATION) {
+        if let Some([id, icon]) = columns(&t, CREATURE2_AFFILIATION, ["ID", "overheadIconAssetPath"]) {
+            let icons = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, icon)));
+            out.affiliation_icons = icons.filter(|(_, icon)| !icon.is_empty()).collect();
+        }
+    }
     if let Some(t) = table(fs, MINI_MAP_MARKER) {
         if let Some([id, name]) = columns(&t, MINI_MAP_MARKER, ["ID", "luaName"]) {
             out.minimap_markers = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, name))).collect();
@@ -2458,10 +2464,10 @@ fn activation_tables(
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
         "instancePortalId", "pathMissionIdSoldier", "unitRaceId", "archiveArticleIdInteractUnlock",
-        "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
+        "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId", "spell4VisualGroupIdAttached",
     ];
-    let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
-    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys), Some(sequences), Some(priorities)) = (
+    let ranges = ["activateSpellMinRange", "activateSpellMaxRange", "donutDrawDistance"];
+    let (Some(c), Some([min_range, max_range, callout_range]), Some(spells), Some(prerequisites), Some(keys), Some(sequences), Some(priorities)) = (
         columns(t, CREATURE2, cols),
         columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
@@ -2476,7 +2482,7 @@ fn activation_tables(
         let [
             id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
             conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
-            unit_race, archive_article, harvest, vehicle, affiliation,
+            unit_race, archive_article, harvest, vehicle, affiliation, attached_visuals,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
@@ -2498,6 +2504,9 @@ fn activation_tables(
             instance_portal,
             instance_portal_type: portal_types.get(&instance_portal).copied(),
             affiliation_marker: affiliation_markers.get(&affiliation).copied().unwrap_or(0),
+            affiliation,
+            attached_visuals,
+            callout_range: Some(t.f32(r, callout_range)).filter(|&range| range > -0.999_99),
             archive_article,
             key_items: keys.map(|col| t.u32(r, col)),
             harvest: harvest_tiers.get(&harvest).filter(|_| harvest != 0).map(|tier| Harvest {
@@ -3188,18 +3197,26 @@ fn chat_channel_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> Vec<opens
         .collect()
 }
 
-/// `TutorialLayout.tbl` in row order, for `GameLib.GetTutorialLayouts` (`FUN_1406fd3b0`).
 /// `Tutorial.tbl` with its `TutorialPage.tbl` rows in `page` order, the tutorial manager's tutorials (`tutorial`).
 fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32, openstar_lua::tutorial::Tutorial> {
     let Some(t) = table(fs, TUTORIAL) else { return BTreeMap::new() };
-    let Some([id, flags, category]) = columns(&t, TUTORIAL, ["ID", "flags", "tutorialCategoryEnum"]) else {
+    let names = [
+        "ID", "flags", "tutorialCategoryEnum", "localizedTextIdContextualPopup", "tutorialAnchorId", "requiredLevel",
+        "prerequisiteId",
+    ];
+    let Some([id, flags, category, popup, anchor, min_level, prerequisite]) = columns(&t, TUTORIAL, names) else {
         return BTreeMap::new();
     };
+    let opt = |id: u32| (id != 0).then(|| text(id));
     let mut out: BTreeMap<u32, openstar_lua::tutorial::Tutorial> = (0..t.row_count)
         .map(|r| {
             let row = openstar_lua::tutorial::Tutorial {
                 flags: t.u32(r, flags),
                 category: t.u32(r, category),
+                popup: opt(t.u32(r, popup)),
+                anchor: t.u32(r, anchor),
+                min_level: t.u32(r, min_level),
+                prerequisite: t.u32(r, prerequisite),
                 pages: Vec::new(),
             };
             (t.u32(r, id), row)
@@ -3213,7 +3230,6 @@ fn tutorial_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> BTreeMap<u32,
     let Some([tutorial, page, layout, title, b0, b1, b2, s0, s1, s2, sound]) = columns(&p, TUTORIAL_PAGE, names) else {
         return out;
     };
-    let opt = |id: u32| (id != 0).then(|| text(id));
     for r in 0..p.row_count {
         let Some(row) = out.get_mut(&p.u32(r, tutorial)) else { continue };
         row.pages.push(openstar_lua::tutorial::TutorialPage {
@@ -3557,13 +3573,17 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
     if let Some(c) = creature2 {
         let cols = ["ID", "localizedTextIdDefaultGreeting", "randomTextLineIdIntro", "localizedTextIdReturnGreeting"];
         let returns: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdReturn");
-        if let (Some([id, greeting, intro, back]), Some(returns)) = (columns(c, CREATURE2, cols), returns) {
+        let goodbyes: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdGoodbye");
+        if let (Some([id, greeting, intro, back]), Some(returns), Some(goodbyes)) =
+            (columns(c, CREATURE2, cols), returns, goodbyes)
+        {
             for r in 0..c.row_count {
                 let row = CreatureDialogText {
                     default_greeting: c.u32(r, greeting),
                     intro_line: c.u32(r, intro),
                     return_greeting: c.u32(r, back),
                     return_lines: returns.map(|col| c.u32(r, col)),
+                    goodbye_lines: goodbyes.map(|col| c.u32(r, col)),
                 };
                 if row != CreatureDialogText::default() {
                     data.creatures.insert(c.u32(r, id), row);

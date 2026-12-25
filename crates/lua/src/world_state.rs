@@ -75,9 +75,9 @@
 //!   nav point set, the arrow effect held at world `+0x7ef8` is replaced: the destination arrow
 //!   ([`DESTINATION_ARROW_MODEL`], on the controlled unit) when the player is within 10 units vertically and 5
 //!   horizontally of the point (`FUN_1404860d0(point, 5.0, 10.0)`, y up), else the explorer arrow
-//!   ([`EXPLORER_ARROW_MODEL`]). Kept as [`WorldState::nav_arrow`] for the host to draw. **PROVISIONAL:** the
-//!   effect's callback (`FUN_1403aa1e0`), which drops the arrow when the nav point is cleared and swaps the explorer
-//!   arrow for the destination arrow once the player arrives, is not modelled; nothing draws the arrow yet.
+//!   ([`EXPLORER_ARROW_MODEL`]). Kept as [`WorldState::nav_arrow`]; the effect's callback
+//!   (`FUN_1403aa1e0`) drops the arrow when the nav point is cleared and swaps the explorer arrow for the destination
+//!   arrow once the player arrives ([`crate::hint_arrow`]).
 //!
 //! - The instance portal dialog: 0x0164 InstanceSettingsDialog (`FUN_1403b9720`) keeps the portal's unit id at world
 //!   `+0x7d84` and fires `ShowInstanceGameModeDialog(tData)` (`FUN_1404259d0`: `bDifficultyNormal` /
@@ -325,11 +325,17 @@ impl Units {
         if self.controlled_unit().is_none() || !self.world.borrow().nav_point_set {
             return;
         }
+        let near = self.at_nav_point();
+        self.world.borrow_mut().nav_arrow = Some(if near { NavArrow::Destination } else { NavArrow::Explorer });
+        self.arrow_made(crate::hint_arrow::ArrowOf::NavPoint);
+    }
+
+    /// Whether the player is at the nav point.
+    pub(crate) fn at_nav_point(&self) -> bool {
         let ([x, y, z], _) = self.world.borrow().nav_point;
         let [px, py, pz] = self.player_position.get();
         // FUN_1404860d0(point, 5.0, 10.0): the vertical gap first, then the horizontal distance.
-        let near = (py - y).abs() <= 10.0 && (x - px) * (x - px) + 0.0 + (z - pz) * (z - pz) <= 5.0 * 5.0;
-        self.world.borrow_mut().nav_arrow = Some(if near { NavArrow::Destination } else { NavArrow::Explorer });
+        (py - y).abs() <= 10.0 && (x - px) * (x - px) + 0.0 + (z - pz) * (z - pz) <= 5.0 * 5.0
     }
 
     /// The world settings, removal timer and nav point as they stand.

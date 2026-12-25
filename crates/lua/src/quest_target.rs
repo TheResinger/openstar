@@ -54,6 +54,8 @@ pub(crate) struct EventMarks {
 
 /// An objective of the player's active quests with what the tests of a unit need of it.
 struct OpenObjective {
+    quest: u32,
+    index: u32,
     row: QuestObjectiveRow,
     counter: u32,
     contract: bool,
@@ -104,6 +106,8 @@ impl Units {
             }
             let flags = self.quest_data.quests.get(&quest).map_or(0, |r| r.flags);
             out.extend(self.open_quest_objectives(&log, quest).into_iter().map(|(idx, row)| OpenObjective {
+                quest,
+                index: idx as u32,
                 row,
                 counter: entry.objective_counts.get(idx).copied().unwrap_or(0),
                 contract: flags & QUEST_CONTRACT != 0,
@@ -150,6 +154,14 @@ impl Units {
             .iter()
             .filter(marking)
             .find_map(|o| self.objective_wants(o, unit, &u))
+    }
+
+    /// The open objectives after the unit, as (quest, objective slot), in the quests' order: the quests `Unit:GetRewardInfo`
+    /// (`FUN_140655100`) lists, contracts and objectives without flag 0x80 too.
+    pub(crate) fn quests_after(&self, unit: u32) -> Vec<(u32, u32)> {
+        let Some(u) = self.get(unit) else { return Vec::new() };
+        let wants = self.quest_wants();
+        wants.0.iter().filter(|o| self.objective_wants(o, unit, &u).is_some()).map(|o| (o.quest, o.index)).collect()
     }
 
     /// `FUN_1405fc800`: whether a quest wants the player to talk to the unit: one of type 3 to its creature, one of type 18

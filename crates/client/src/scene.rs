@@ -2256,7 +2256,9 @@ impl Scene {
             let mut bound = Bound::default();
             for blend in Blend::DRAW_ORDER {
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
-                    if !part.has(blend == Blend::Opaque, frame.ground.contains(&item)) {
+                    if frame.overlay.contains(&item) != (part == Part::Overlay)
+                        || !part.has(blend == Blend::Opaque, frame.ground.contains(&item))
+                    {
                         continue;
                     }
                     if mesh.terrain {
@@ -2592,13 +2594,22 @@ pub enum Part {
     Units,
     /// Everything translucent, over the water.
     Blended,
+    /// The models on the screen, over all of it and the particles; no other part has them.
+    Overlay,
+}
+
+impl Frame<'_> {
+    /// Whether anything lies on the screen ([`Part::Overlay`]).
+    pub fn has_overlay(&self) -> bool {
+        !self.overlay.is_empty()
+    }
 }
 
 impl Part {
     /// Whether it has the opaque draws, or the others, of an item that is `ground` (terrain or a prop) or not.
     fn has(self, opaque: bool, ground: bool) -> bool {
         match self {
-            Part::All => true,
+            Part::All | Part::Overlay => true,
             Part::Ground => opaque && ground,
             Part::Rest => !(opaque && ground),
             Part::Solid => opaque,
@@ -2714,6 +2725,8 @@ pub struct Frame<'a> {
     items: Vec<(&'a Mesh, Mat4, vk::CullModeFlags, Option<SkinBinding>)>,
     /// The items that are terrain and props.
     ground: std::ops::Range<usize>,
+    /// The items that lie on the screen ([`EffectMeshDraw::ON_SCREEN`]), drawn last and by themselves.
+    overlay: std::ops::Range<usize>,
     /// The marked unit's items, which the outline goes around.
     marked: Vec<usize>,
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):

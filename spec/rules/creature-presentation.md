@@ -522,7 +522,7 @@ Every `CUnit` maintains a 102-entry activation array at `unit + 0x1914` (`stride
 | `0x00` (`0`) | `Busy` | `unit + 0x1e4 != 0` or creature in combat (`unit + 0x2ac != 0`) when another slot would be active | Suppresses interaction while busy/in-combat `[code]`. |
 | `0x01..0x03`, `0x05..0x09` | `MTXChest`, `ExplorerDoor`, `Door`, `HousingBroker`, `HousingDoor`, `HousingVendor`, `HousingGuildBroker`, `HousingUpkeep` | `CreationTypeEnum == 36` (`Lockbox`) for `0x01`; `Creature2.activationFlags` `0x2`, `0x4`, `0x8`, `0x2000`, `0x4000` for `0x05..0x09` | see [interaction.md](interaction.md) §1.1 `[table]` |
 | `0x32` (`50`) | `Spell` (`spell4IdActivate00..03`) | `Creature2.spell4IdActivate00..03` (`+0x3c..0x48`) passing `prerequisiteIdActivateSpell00..03` (`+0x4c..0x58`) & range (`activateSpellMaxRange` `+0x64`) | `Interact` prompt + `CCalloutManager` bracket (`bShowCallout = 1`) `[code][table]`. |
-| `0x0B..0x13`, `0x33..0x3F` | `QuestNew`, `QuestNewMain`, `QuestReward`, `QuestReceiving`, `QuestNewTradeskill`, `QuestNewRepeatable`, etc. | `Creature2.questIdGiven00..24` (`+0x7c..0xdc`) & `questIdReceive00..24` (`+0xe0..0x140`) vs local player's `CQuestManager` state | Attaches `Icon_Attachment_QuestBang_*.m3` / `QuestCheck_*.m3` to **`NAME` (`1`)** (`FUN_14047a060`) `[code][table]`. |
+| `0x0B..0x13`, `0x33..0x3F` | `QuestNew`, `QuestNewMain`, `QuestReward`, `QuestReceiving`, `QuestNewTradeskill`, `QuestNewRepeatable`, etc. | `Creature2.questIdGiven00..24` (`+0x7c..0xdc`) & `questIdReceive00..24` (`+0xe0..0x140`) vs local player's `CQuestManager` state | Attaches the row's `UI_CRB_Overhead_*.M3` (`A_Quest` the "!", `T_Turnin` the tick, `AC_Quest` for one in progress) to **`NAME` (`1`)** (`FUN_140478fd0`) `[code]`. |
 | `0x1A` (`26`) | `Collect` | `CreationTypeEnum == 8` (`Collectible`) or `FUN_140480580` quest collect | Callout + highlight `[code]`. |
 | `0x1B` (`27`) | `Vehicle` | `UnitVehicle` (`unit + 0xb8`) has free seat & `unit_kind != 7` | Vehicle boarding prompt `[code]`. |
 | `0x1C..0x21` | `ScientistRawScan`, `ScientistActivate`, `SettlerImprovement`, `SettlerMinfrastructure`, `ExplorerActivate`, `SoldierBuild` | Path mission / `pathScientistExperimentationId` / Settler hub / Soldier holdout | Path overhead icon + `0x07EA` window `[code][table]`. |
@@ -539,7 +539,29 @@ Every `CUnit` maintains a 102-entry activation array at `unit + 0x1914` (`stride
 | `0x41..0x58` | `Mannequin` (`uiFlags & 0x20000`), `Bank` (`activationFlags & 0x01`), `SharedRealmBank` (`& 0x10000000`), `Mail` (`CreationType == 12`), `Dye` (`& 0x1000`), `GuildRegistrar` (`& 0x100`), `WarPartyRegistrar`, `GuildBank`, `WarPartyBank`, `CommodityMarketplace`, `ItemAuctionhouse`, `EngravingStation`, `CityDirections`, `CREDDExchange`, `CommunityRegistrar`, `ContractBoard`, `Barber`, `MasterCraftsman`, `Fortune` | `unit + 0x2c` (`Creature2.activationFlags`) bits: [interaction.md](interaction.md) §1.1 | Service window (`0x07EA SetInteraction` sends `{unit_id, slot}`, `{0, 0x65}` on close) `[code]`. |
 | `0x65` (`101`) | `None` | Sentinel when no activation is active | Clears overhead icon, highlight, and callout `[code]`. |
 
-- **Priority & Presentation (`FUN_140478fd0`, `FUN_1404792b0`, `FUN_14047a060`)**: the lowest-numbered active slot wins as the primary cursor/F-key action (`HUDInteract.lua`), attaches its `.m3` asset to `ModelAttachment` `1` (`NAME`), pulses sinusoidal rim-lighting on hover/proximity when `bIsHighlightable` is set, and registers with `CCalloutManager` (`world + 0x73f8`, `FUN_140608850`) up to **`GF 429` (`40.0m`)** (or `Creature2.donutDrawDistance` `+0x29c` when `> 0`) `[code][table][lua]`.
+- **Priority**: the lowest-numbered active slot stands for the unit (`FUN_14047a060`, [interaction.md](interaction.md) §1.3), and what follows
+  reads that slot's row `[code]`.
+- **Overhead icon (`FUN_140478fd0`)** `[code][table]`: with flag `+0x0b`, the row's model (`+0x18`, under `UI\Interface\Overheads\`), or the
+  creature's affiliation's own (`Creature2Affiliation.overheadIconAssetPath`, `def + 0x100`), or for a row that a path's quest gave flag
+  `+0x0c` the path's (`0x140b03968` for a new one, `0x140b03988` in progress), plays its sequence 150 attached to `ModelAttachment` `1`
+  (`NAME`). An NPC a quest sends the player to has `TalkTo`'s orange speech bubble, `UI_CRB_Overhead_A_Chat.M3`.
+  The orange "V" (`Art\FX\UI\V_OGE\V_OGE.m3`) is not one of these: over the tutorial's Primal Manifestations it is `Creature2Action` 9644 of the
+  invisible creature 75134 "[DNT] Arrow" (§4.4) `[table]`. What puts it over an NPC that was just talked to was not found `[unproven]`.
+- **Callouts (`FUN_1404792b0`, `CCalloutManager` at `world + 0x73f8`)** `[code][data]`: the gear on a line beside what can be used. Of 13 types
+  with a model each (`0x140c391a0`, `UI\Interface\Targeting\Reticle_Overlay\Reticle_Overlay_*_000.m3`): 0 and 1 the friendly and the hostile target's,
+  2 `Interact` (the gear) for a row with flag `+0x07`, 3 to 6 the path's for a row with flag `+0x0c` or `activationFlags` `0x80` (a settler's
+  minfrastructure 7, a scientist's scans 5 and 8), 9 an instance portal, 10 a dead player to bring back, 11 lore, 12 a discovery. None
+  while the unit is held back (`FUN_14046c6a0`) or with `activationFlags` `0x400`.
+  - It shows within `Creature2.donutDrawDistance`, or with -1 there `GameFormula` 429 (40 m, every row's `+0x34`), and not in a cinematic
+    or while its type is hidden (`ToggleQuestUnitCallouts`, from type 2 on).
+  - It is drawn on the screen, not in the world (`FUN_140609d70`): the model's X is the screen's from -1 to 1 and its Y by the same measure,
+    at the projection of the unit's point `0xa9`, else `0x2e`, else the middle of the model's stand. Its size goes from 1 at 30 m from
+    the camera to 0.5 at 100 m (`0x140c45640`, `0x140c456a0`, `0x140c45700`).
+- **What a creature carries (`Creature2.spell4VisualGroupIdAttached`, `def + 0x168`)** `[code][table]`: `FUN_140469eb0` puts it among the unit's lasting
+  visual groups, with those of its auras. The light over the tutorial's projectors is one: the hologram creature `73619` carries group
+  `15629`, whose one visual is `Generic_BaseHolo_BLU_1o5W_3H.m3` at its `BASE`.
+- Openstar: `Units::overhead_icon`, `Units::callout` and `Units::attached_visuals` (`activation.rs`), drawn by `crates/client/src/unit_marks.rs` and
+  `play.rs`.
 
 ---
 
