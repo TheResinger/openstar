@@ -1021,7 +1021,7 @@ impl Units {
     }
 
     /// `Quest:CanCompleteObjective` (`FUN_140668c10` -> `FUN_140553790`): whether the objective in slot `idx` is open.
-    pub fn quest_objective_open(&self, quest: u32, idx: u32) -> bool {
+    pub fn quest_objective_unlocked(&self, quest: u32, idx: u32) -> bool {
         let Some(row) = self.quest_data.quests.get(&quest) else { return false };
         let log = self.quest_log.borrow();
         let objs = objectives(&self.quest_data, &log, quest, row);
@@ -1065,7 +1065,7 @@ impl Units {
         let location = match objective {
             None => self.quest_location(quest),
             Some(idx) => {
-                if self.quest_objective_done(quest, idx as usize) || !self.quest_objective_open(quest, idx) {
+                if self.quest_objective_done(quest, idx as usize) || !self.quest_objective_unlocked(quest, idx) {
                     return;
                 }
                 let Some((_, o)) = self.quest_objective(quest, idx) else { return };

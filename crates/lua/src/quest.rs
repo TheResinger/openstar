@@ -526,7 +526,7 @@ impl UserData for LuaQuest {
             let (Some(q), Some(u), Some(idx)) = (quest_of(&this), units(lua), idx.filter(|i| *i >= 0.0)) else {
                 return Ok(false);
             };
-            Ok(u.quest_objective_open(q, idx as u32))
+            Ok(u.quest_objective_unlocked(q, idx as u32))
         });
         // FUN_140668e00: without an objective, or with a negative one, where the quest leads. No results.
         m.add_function("ShowHintArrow", |lua, (this, idx): (Value, Option<f64>)| {
