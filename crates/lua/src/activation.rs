@@ -400,6 +400,11 @@ pub struct CreatureActivation {
     pub spells: [(u32, u32); 4],
     /// `activateSpellMinRange` and `activateSpellMaxRange`, which go before the spell's own unless the latter is 0.
     pub spell_range: (f32, f32),
+    /// `activateSpellCastTime`, `localizedTextIdActivateSpellText` and `spell4VisualGroupIdActivateSpell`: how long a cast
+    /// of those spells at it takes, what its bar says and what it shows (`FUN_14053d1f0`), each 0 for the spell's own.
+    pub cast_time_ms: u32,
+    pub cast_text: u32,
+    pub cast_visuals: u32,
     /// The prompt's text, 0 for the row's own: the `localizedTextId` of the `GenericStringGroups` row that
     /// `genericStringGroupsIdInteractContext` (`def + 0x134`) names (`0x140397405`).
     pub prompt: u32,
@@ -466,7 +471,7 @@ pub struct Harvest {
 pub struct ActivationTables {
     /// The `Creature2.tbl` rows that offer anything, by id.
     pub creatures: HashMap<u32, CreatureActivation>,
-    /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]), by id.
+    /// The texts of the prompts (the creatures' and [`PROMPT_TEXTS`]) and of the creatures' cast bars, by id.
     pub prompts: HashMap<u32, String>,
     /// `Creature2.unitRaceId` (`unit + 0xd0`) by creature, without the 0s ([`crate::quest_target`]).
     pub unit_races: HashMap<u32, u32>,

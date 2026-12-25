@@ -333,6 +333,9 @@ pub struct VisualCast {
     pub executions: u32,
     /// Whether the caster is the local player.
     pub local: bool,
+    /// `cast + 0x348`: the `Spell4VisualGroup` it shows, where that is not the spell's own (a creature's
+    /// `spell4VisualGroupIdActivateSpell`, `FUN_14053d1f0`); 0 for the spell's.
+    pub visual_group: u32,
 }
 
 /// One target of a SpellGo.
@@ -608,14 +611,18 @@ impl SpellVisuals {
         self.spells.is_empty()
     }
 
-    fn group(&self, spell4_id: u32) -> Option<&VisualGroup> {
-        self.groups.get(&self.spells.get(&spell4_id)?.0)
+    fn group(&self, cast: &VisualCast) -> Option<&VisualGroup> {
+        let group = match cast.visual_group {
+            0 => self.spells.get(&cast.spell4_id)?.0,
+            own => own,
+        };
+        self.groups.get(&group)
     }
 
     /// The caster's sequence whose events time the cast's other visuals: the last of the primary effect's
     /// (`cast + 0x58`).
-    pub fn event_sequence(&self, spell4_id: u32) -> Option<u16> {
-        let Some(Effect::Sequence(primary)) = &self.group(spell4_id)?.primary else { return None };
+    pub fn event_sequence(&self, cast: &VisualCast) -> Option<u16> {
+        let Some(Effect::Sequence(primary)) = &self.group(cast)?.primary else { return None };
         primary.sequences.into_iter().rev().find(|&id| id != 0)
     }
 
@@ -769,7 +776,7 @@ impl SpellVisuals {
     /// What a cast plays when it starts (`FUN_140540c10`): the primary effect on the caster, then the stage 1 rows
     /// on the caster and on the cast's target, which is the caster for a self spell.
     pub fn start(&self, spell: &SpellCast, cast: &VisualCast) -> Vec<VisualPlay> {
-        let Some(group) = self.group(cast.spell4_id) else { return Vec::new() };
+        let Some(group) = self.group(cast) else { return Vec::new() };
         let mut plays = Vec::new();
         self.add(&mut plays, cast, (group.primary.as_ref(), group.primary_sounds.as_ref()), (cast.caster, 0), STAGE_START, None);
         let target = if spell.is_self() { cast.caster } else { cast.target };
@@ -799,7 +806,7 @@ impl SpellVisuals {
     /// The caster's and the cast's target's rows are the critical ones when that target was hit critically
     /// (`0x14053edad`). A channel's last pulse, which ends it, plays nothing.
     pub fn go(&self, spell: &SpellCast, cast: &VisualCast, phase: u8, targets: &[HitTarget]) -> Vec<VisualPlay> {
-        let Some(group) = self.group(cast.spell4_id) else { return Vec::new() };
+        let Some(group) = self.group(cast) else { return Vec::new() };
         let multiphase = spell.cast_method == method::MULTIPHASE;
         let pulses = spell.pulses();
         if !multiphase && pulses > 1 && cast.executions >= pulses {
@@ -1221,7 +1228,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    const CAST: VisualCast = VisualCast { spell4_id: 1, caster: 7, target: 8, executions: 1, local: false };
+    const CAST: VisualCast = VisualCast { spell4_id: 1, caster: 7, target: 8, executions: 1, local: false, visual_group: 0 };
     const AT_ENEMY: SpellCast = SpellCast { target_type: 1, ..DEFAULT };
     const DEFAULT: SpellCast = SpellCast {
         cast_method: 0, cast_bar_type: 0, cast_time_ms: 0, threshold_time_ms: 0, channel_initial_delay_ms: 0,
@@ -1230,7 +1237,7 @@ pub(crate) mod tests {
         property_flags: 0, beneficial: false, icon_text_ids: [0; 3], ability_point_cost: 0, training_cost: 0,
         las_tier_text_id: 0, description_text_id: 0, caster_prerequisite: 0, las_tier_point_text_id: 0,
         tooltip_cast_time_ms: 0, cast_info_text_id: 0, cost_info_text_id: 0, min_range: 0.0, max_range: 0.0,
-        caster_conditions_id: 0, innate_costs: [(0, 0); 2], innate_requirements: [(0, 0, 0); 2], target_type: 0, positional_aoe: 0,
+        caster_conditions_id: 0, innate_costs: [(0, 0); 2], innate_requirements: [(0, 0, 0); 2], target_type: 0, positional_aoe: 0, telegraph_flags: 0,
         charges: [0; 3], spell_type: 0, global_cooldown: 0, global_cooldown_id: 0,
     };
 
@@ -1249,7 +1256,10 @@ pub(crate) mod tests {
         assert_eq!((p.unit, p.sequences, p.duration_ms, p.own_channel), (7, [100, 101, 102], None, true));
         // Caster, stage 1, priority 2: 1 + (1 + 2·3)·2.
         assert_eq!(p.priority, 15);
-        assert_eq!(v.event_sequence(1), Some(102));
+        assert_eq!(v.event_sequence(&CAST), Some(102));
+        // A creature's own group goes before the spell's, for a spell without one too.
+        let by_creature = VisualCast { spell4_id: 2, visual_group: 30, ..CAST };
+        assert_eq!(v.start(&AT_ENEMY, &by_creature), v.start(&AT_ENEMY, &CAST));
         assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }).is_empty());
         // The shield goes on the target and stays until the cast ends, at its own size and both rows' scales, the
         // visual row's offset along its own axes, stood off toward the caster's point 2 and facing it.

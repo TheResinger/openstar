@@ -138,6 +138,8 @@ pub(super) struct WorldView {
     player_hangs: Option<(u32, u16)>,
     /// The colour added to the player's figure ([`crate::highlight`]).
     player_added: Vec3,
+    /// How see-through it is, 1 for not ([`crate::stealth`]).
+    player_opacity: f32,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
     units: Vec<UnitDraw>,
     /// The humanoid units' costumed figures by appearance key: every unit with
@@ -281,6 +283,8 @@ pub struct UnitDraw {
     pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
+    /// The opacity its model and what it holds are drawn with ([`crate::stealth`]).
+    pub opacity: f32,
     /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
     /// culled; `None` for any other.
     pub outline: Option<[f32; 3]>,
@@ -712,6 +716,7 @@ impl Scene {
             player_hidden: false,
             player_hangs: None,
             player_added: Vec3::ZERO,
+            player_opacity: 1.0,
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
@@ -873,6 +878,13 @@ impl Scene {
         }
     }
 
+    /// The opacity the player's figure is drawn with this frame ([`crate::stealth`]).
+    pub fn set_world_player_opacity(&mut self, opacity: f32) {
+        if let Some(w) = &mut self.world {
+            w.player_opacity = opacity;
+        }
+    }
+
     /// Leave the shown character out of the picture, for a camera at its eyes.
     pub fn hide_world_player(&mut self, hidden: bool) {
         if let Some(w) = &mut self.world {
@@ -912,8 +924,11 @@ impl Scene {
                 if old.key == u.key {
                     carried = Some((old.state.clone(), old.was_dead, old.skin.clone()));
                 } else {
-                    // In other gear, its weapon stays drawn or sheathed.
-                    refigured = Some(old.state.actions.refigured(now_ms));
+                    // In other gear, its weapon stays drawn or sheathed and it goes on with what it is doing.
+                    let body = |key: &Arc<str>| w.characters.get(key)?.animator.as_ref().map(Animator::signature);
+                    let same_body = body(&old.key).is_some_and(|b| Some(b) == body(&u.key));
+                    let actions = old.state.actions.refigured(same_body, now_ms);
+                    refigured = Some((actions, same_body.then(|| (old.state.clone(), old.was_dead))));
                 }
                 w.retired.push((FRAMES_IN_FLIGHT + 1, old));
             }
@@ -948,7 +963,10 @@ impl Scene {
                     Ok(mut pose) => {
                         // A new pose takes its items now: a new unit, a new figure or a new held set.
                         pose.held_since_ms = now_ms;
-                        if let Some(actions) = refigured {
+                        if let Some((actions, going_on)) = refigured {
+                            if let Some((state, was_dead)) = going_on {
+                                (pose.state, pose.was_dead) = (state, was_dead);
+                            }
                             pose.state.actions = actions;
                         }
                         w.poses.insert(u.unit, pose);
@@ -1100,6 +1118,23 @@ impl Scene {
     /// ([`Animator::point_state`]); `player` is the shown character. With an `item` slot and side, of the item model
     /// held there ([`HeldState`]). `None` for a unit not drawn or a point it lacks.
     pub fn unit_point_state(
+        &self,
+        unit: u32,
+        player: Option<u32>,
+        id: u16,
+        item: (u16, u8),
+    ) -> Option<crate::particles::StateValue> {
+        let mut state = self.unit_point_state_of(unit, player, id, item)?;
+        // The unit's own opacity (its model's `+0xc8`) is in every state under it: what a spell holds on it fades with it.
+        let w = self.world.as_ref()?;
+        state.opacity *= match Some(unit) == player {
+            true => w.player_opacity,
+            false => w.units.iter().find(|u| u.unit == unit).map_or(1.0, |u| u.opacity),
+        };
+        Some(state)
+    }
+
+    fn unit_point_state_of(
         &self,
         unit: u32,
         player: Option<u32>,
@@ -1734,6 +1769,13 @@ impl WorldView {
                 added.extend(items.map(|i| (i, colour)));
             }
         };
+        // The items drawn see-through, with their opacity.
+        let mut faded: Vec<(usize, f32)> = Vec::new();
+        let fade = |faded: &mut Vec<(usize, f32)>, items: std::ops::Range<usize>, opacity: f32| {
+            if opacity < SEE_THROUGH {
+                faded.extend(items.map(|i| (i, opacity)));
+            }
+        };
         let mut outlined = Vec::new();
         let is_marked = |unit: u32| marked.0.contains(&unit);
         // The player's character, culled as on the stage (`Scene::frame`).
@@ -1746,6 +1788,7 @@ impl WorldView {
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
             tint(&mut added, 0..items.len(), self.player_added, None);
+            fade(&mut faded, 0..items.len(), self.player_opacity);
             if marked.1.is_some_and(is_marked) {
                 outlined.extend(0..items.len());
             }
@@ -1833,6 +1876,7 @@ impl WorldView {
                 outlined.extend(first..items.len());
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            fade(&mut faded, first..items.len(), u.opacity);
             in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
         }
         // The humanoid units' figures, drawn like the player's.
@@ -1856,6 +1900,7 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            fade(&mut faded, first..items.len(), u.opacity);
             in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
@@ -1908,12 +1953,12 @@ impl WorldView {
             lighting.grid = LightGrid::new(&lighting.lights, &camera, aspect, far);
             lighting.room_skies = numbers.skies.iter().map(|&sky| self.room_light(sky)).collect();
             self.tell_lights(places, &numbers, &lighting);
-            let looks = ItemLooks { added: &added, props: &prop_light, rooms: &item_rooms };
+            let looks = ItemLooks { added: &added, props: &prop_light, rooms: &item_rooms, opacity: &faded };
             let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &looks, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
-            camera, items, ground, overlay, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
+            camera, items, ground, overlay, marked: outlined, faded: faded.into_iter().map(|(i, _)| i).collect(), submeshes, skies, clouds, sky_fog, shadow, lighting_set,
             near: WORLD_NEAR, far: far_plane, fog,
         }
     }
@@ -2023,7 +2068,9 @@ impl WorldView {
         let mut casters: Vec<super::shadow_pass::Caster> = Vec::new();
         let (none, back) = (vk::CullModeFlags::NONE, vk::CullModeFlags::BACK);
         let piece_cull = |att: &Attachment| if att.slot == FACE_SLOT { none } else { back };
-        if let (Some(c), Some(at), false) = (character, self.player, self.player_hidden) {
+        // What is see-through casts none (`FUN_140310f70`).
+        let shown = character.filter(|_| self.player_opacity >= SEE_THROUGH);
+        if let (Some(c), Some(at), false) = (shown, self.player, self.player_hidden) {
             casters.push((&c.mesh, at, back, None));
             let sheathed = c.sheathed();
             casters.extend(c.attachments.iter().filter(|a| a.shown(sheathed)).map(|a| (&a.mesh, at, piece_cull(a), None)));
@@ -2041,7 +2088,7 @@ impl WorldView {
                 casters.push((mesh, p.world, p.cull, None));
             }
         }
-        for u in self.units.iter().filter(|u| u.shown) {
+        for u in self.units.iter().filter(|u| u.shown && u.opacity >= SEE_THROUGH) {
             let (centre, radius) = self.unit_sphere(&u.key, u.world);
             if !u.acts && !fit.casts(centre, radius) {
                 continue;

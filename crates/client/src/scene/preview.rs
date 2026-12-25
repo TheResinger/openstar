@@ -473,7 +473,7 @@ impl Scene {
             for (i, (mesh, cull)) in p.items().enumerate() {
                 self.draw_mesh(
                     cb, &mut bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend,
-                    p.item + i as u32, None, None, None,
+                    p.item + i as u32, None, None, Pass::Own,
                 );
             }
         }

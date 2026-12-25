@@ -37,6 +37,7 @@
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
 //!   and targets, by weapon, and which of several sequences playing at once moves each bone.
 //! - [`spline`]: `spec/rules/cinematics.md` §5: the paths of `Spline2.tbl` that cameras and units move along.
+//! - [`stealth`]: `spec/rules/spell-effects.md` §9: how see-through a unit in stealth is.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
 //! - [`vehicle`]: `spec/rules/vehicles.md`: the seats, poses, speeds and movement rules of what units ride.
@@ -70,6 +71,7 @@ pub mod screen_effect;
 pub mod spell;
 pub mod spell_visual;
 pub mod spline;
+pub mod stealth;
 pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;

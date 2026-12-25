@@ -54,6 +54,12 @@ const SHOW_OTHERS: u32 = 2;
 const SHOW_CASTING: u32 = 4;
 pub const SHOW_EXECUTING: u32 = 8;
 
+/// `Spell4Base.telegraphFlagsEnum` (`tel + 0x8c`): the telegraph is an ally's when its row is beneficial and an enemy
+/// creature's when not, whoever casts it (`FUN_14054cf70`), as a mine's is.
+pub const BY_ROW: u32 = 1;
+/// It shows for any caster but an ally as soon as the class's own setting is on (`FUN_14054abc0`).
+pub const SHOWN_BY_CLASS: u32 = 2;
+
 /// The client's `DAT_140c46468`: sizes at or below it count as none.
 const EPSILON: f32 = 1e-5;
 /// The shortest time the opacity takes to ramp (`FUN_14054dbc0`).

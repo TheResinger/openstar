@@ -814,6 +814,7 @@ impl Scene {
             ((lighting.set, offset), submeshes)
         };
         Frame {
+            faded: Vec::new(),
             camera,
             items,
             ground: 0..0,

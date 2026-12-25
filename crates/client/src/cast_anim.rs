@@ -158,6 +158,8 @@ struct Live {
     /// Where it started and its yaw (`cast + 0x160`, `+ 0x170`).
     at: Vec3,
     yaw: f32,
+    /// How long it takes (`cast + 0x50`), which a creature it is made at can say ([`openstar_lua::cast::Cast`]).
+    duration_ms: u32,
 }
 
 /// Where a cast recorded one of its units (`SpellPositionA`, `cast + 0x350`).
@@ -502,7 +504,7 @@ impl CastAnimations {
         log::debug!("unit {unit}: visual group {group} attached, {} plays", plays.len());
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
         let live =
-            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0 };
+            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0, duration_ms: 0 };
         t.dispatch(key, &live, plays, &self.places, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
         true
     }
@@ -534,7 +536,7 @@ impl CastAnimations {
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
         let live =
-            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0 };
+            Live { cast: VisualCast::default(), spell: SpellCast::default(), seed, phase: -1, at: Vec3::ZERO, yaw: 0.0, duration_ms: 0 };
         t.dispatch(key, &live, plays, &self.places, stage, (&mut self.commands, &mut self.effects, &mut self.sounds));
     }
 
@@ -560,11 +562,13 @@ impl CastAnimations {
             target: cast.target,
             executions: 0,
             local: Some(cast.caster) == stage.player(),
+            visual_group: cast.visual_group,
         };
         let Some(spell) = units.spells().get(cast.spell4_id).copied() else { return };
         let at = (Vec3::from_array(cast.position), cast.yaw);
         let places = places.iter().map(|p| (p.unit_id, p.into())).collect();
-        self.start(casting_id, visual, spell, (at, places, telegraph_places(casting_id, telegraphs).collect()), stage);
+        let telegraphs = telegraph_places(casting_id, telegraphs).collect();
+        self.start(casting_id, visual, (spell, cast.duration_ms), (at, places, telegraphs), stage);
     }
 
     /// Start a cast from the place and yaw it was cast at, with the units' places it recorded.
@@ -572,7 +576,7 @@ impl CastAnimations {
         &mut self,
         casting_id: u32,
         cast: VisualCast,
-        spell: SpellCast,
+        (spell, duration_ms): (SpellCast, u32),
         ((at, yaw), places, telegraphs): ((Vec3, f32), Vec<(u32, Recorded)>, TelegraphPlaces),
         stage: &dyn Stage,
     ) {
@@ -580,7 +584,7 @@ impl CastAnimations {
         self.finish(casting_id, SPELL_REMOVED);
         // The client draws the seed at random for each cast; the id, stirred, does as well.
         let seed = (casting_id.wrapping_mul(0x9e37_79b9) >> 16) as u16;
-        let live = Live { cast, spell, seed, phase: -1, at, yaw };
+        let live = Live { cast, spell, seed, phase: -1, at, yaw, duration_ms };
         self.casts.insert(casting_id, live);
         self.places.extend(places.into_iter().map(|(unit, p)| ((casting_id, unit), p)));
         self.telegraphs.extend(telegraphs);
@@ -599,7 +603,7 @@ impl CastAnimations {
         let telegraphs = placed_by(&self.telegraphs, casting_id);
         let now = Instant::now();
         for row in t.missiles.launches(live.cast.spell4_id, when, live.phase) {
-            let row = row.for_cast(live.spell.duration_ms());
+            let row = row.for_cast(live.duration_ms);
             if let Some((every, until)) = row.relaunch() {
                 let [every, until] = [every, until].map(|ms| Duration::from_millis(ms.into()));
                 let row = row.clone();
@@ -747,10 +751,10 @@ impl CastAnimations {
             if stage.place(target).is_none() {
                 return;
             }
-            let cast = VisualCast { spell4_id, caster: player, target, executions: 0, local: true };
+            let cast = VisualCast { spell4_id, caster: player, target, local: true, ..VisualCast::default() };
             let at = stage.place(player).unwrap_or_default();
             let place = Recorded { at: at.0, yaw: at.1, platform: 0 };
-            self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)], TelegraphPlaces::new()), stage);
+            self.start(DEMO_CAST, cast, (spell, spell.duration_ms()), (at, vec![(player, place)], TelegraphPlaces::new()), stage);
             self.demo.step = Some(DemoStep::Start(spell4_id, spell));
             self.demo.began.get_or_insert_with(Instant::now);
             // A channel that is held goes off as it starts.
@@ -836,7 +840,7 @@ impl Tables {
             let target = anchor(unit, [m.unknown_14.x, m.unknown_14.y, m.unknown_14.z]);
             let (from, to) = if row.origin == 0 { (source, target) } else { (target, source) };
             let flight_ms = Some(row.delay_ms.saturating_add(m.unknown_c));
-            let (row, event) = (row.for_cast(live.spell.duration_ms()), self.event_delay(live, row.event, stage));
+            let (row, event) = (row.for_cast(live.duration_ms), self.event_delay(live, row.event, stage));
             log::debug!("cast {casting_id}: sent missile {} from {from:?} to {to:?} in {flight_ms:?} ms", row.id);
             let launch = Launch { cast: casting_id, row, from, to, event, flight_ms, seed: live.seed };
             out.push(MissileCommand::Launch(launch));
@@ -891,7 +895,7 @@ impl Tables {
     /// The caster's animation event `event` (0: none) that a play waits for.
     fn event_delay(&self, live: &Live, event: u32, stage: &dyn Stage) -> Option<EventDelay> {
         let caster = live.cast.caster;
-        self.visuals.event_sequence(live.cast.spell4_id).filter(|_| event != 0).map(|id| EventDelay {
+        self.visuals.event_sequence(&live.cast).filter(|_| event != 0).map(|id| EventDelay {
             unit: caster,
             event,
             sequences: sequence_chain(stage.fallbacks(), self.remap.resolve(id, stage.weapon_class(caster))),
@@ -915,7 +919,7 @@ impl Tables {
             delay_ms: play.delay_ms as f32,
             event,
             duration_ms: play.duration_ms.map(|d| d as f32),
-            fit_ms: play.fit_cast.then_some(live.spell.duration_ms() as f32),
+            fit_ms: play.fit_cast.then_some(live.duration_ms as f32),
             own_channel: play.own_channel,
             force: play.own_channel && Some(play.unit) != stage.player(),
             priority: play.priority,
@@ -1003,7 +1007,7 @@ mod tests {
         let mut casts = CastAnimations::without_tables();
         let missiles = SpellMissiles::from_rows([(7, vec![often, row(2, 0)], 0.0)]);
         casts.tables = Some(Tables { missiles, ..Tables::default() });
-        let cast = VisualCast { spell4_id: 7, caster: 1, target: 2, executions: 0, local: true };
+        let cast = VisualCast { spell4_id: 7, caster: 1, target: 2, local: true, ..VisualCast::default() };
         casts.start(3, cast, SpellCast::default(), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
         // To a unit the client does not know, where the record says; flag 2 alone would not launch it there.
         let sent = SpellMissileInfo {
@@ -1154,7 +1158,7 @@ mod tests {
         let quarter = std::f32::consts::FRAC_PI_2;
         let live = Live {
             cast: VisualCast { caster: 2, target: 1, ..Default::default() }, spell: SpellCast::default(), seed: 7,
-            phase: 0, at: Vec3::new(4.0, 0.0, 9.0), yaw: quarter,
+            phase: 0, at: Vec3::new(4.0, 0.0, 9.0), yaw: quarter, duration_ms: 0,
         };
         let recorded = Recorded { at: Vec3::new(1.0, 2.0, 3.0), yaw: 0.0, platform: 5 };
         let put = |at, aim, places: &Places| {
@@ -1188,7 +1192,7 @@ mod tests {
         let stage = Two { attacker: Vec3::ZERO, fallbacks: HashMap::from([(110, 111), (111, 150)]) };
         let live = Live {
             cast: VisualCast { caster: 2, ..Default::default() }, spell: SpellCast::default(), seed: 7, phase: -1,
-            at: Vec3::ZERO, yaw: 0.0,
+            at: Vec3::ZERO, yaw: 0.0, duration_ms: 0,
         };
         let play = |unit| SequencePlay {
             unit, sequences: [110, 0, 0], delay_ms: 40, event: 0, duration_ms: Some(0), own_channel: true, priority: 3,

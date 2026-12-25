@@ -250,7 +250,7 @@ impl Scene {
                 for blend in Blend::DRAW_ORDER {
                     self.draw_mesh(
                         cb, &mut bound, mesh, view_proj * world, Some((eye, forward)), LEGACY_LIGHT, false, cull,
-                        blend, item as u32, skin, None, Some(self.pipelines.mask),
+                        blend, item as u32, skin, None, Pass::With(self.pipelines.mask),
                     );
                 }
             }

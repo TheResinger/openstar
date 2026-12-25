@@ -656,6 +656,8 @@ struct ItemLooks<'a> {
     props: &'a [(usize, Vec4)],
     /// Those in a building's room: its sky's place and its number ([`rooms::Numbers::of`]).
     rooms: &'a [(usize, (u8, u8))],
+    /// Those drawn see-through, with their opacity ([`Frame::faded`]).
+    opacity: &'a [(usize, f32)],
 }
 
 /// The client's deferred-lighting tables, which `LightSunSkyPS` samples by
@@ -893,6 +895,7 @@ impl SceneLighting {
         let mut added = looks.added.iter().copied().peekable();
         let mut props = looks.props.iter().copied().peekable();
         let mut rooms = looks.rooms.iter().copied().peekable();
+        let mut opacities = looks.opacity.iter().copied().peekable();
         for (i, m) in worlds.iter().take(self.capacity).enumerate() {
             items.extend_from_slice(&m.to_cols_array());
             let colour = added.next_if(|&(item, _)| item == i).map_or(Vec4::ZERO, |(_, c)| c);
@@ -900,7 +903,8 @@ impl SceneLighting {
             let light = props.next_if(|&(item, _)| item == i).map_or(Vec4::ONE, |(_, light)| light);
             items.extend_from_slice(&light.to_array());
             let (sky, number) = rooms.next_if(|&(item, _)| item == i).map_or((0, 0), |(_, room)| room);
-            items.extend_from_slice(&[f32::from(sky), f32::from(number), 0.0, 0.0]);
+            let opacity = opacities.next_if(|&(item, _)| item == i).map_or(1.0, |(_, opacity)| opacity);
+            items.extend_from_slice(&[f32::from(sky), f32::from(number), opacity, 0.0]);
         }
         let offset = slot as u32 * self.stride;
         let Some(alloc) = self.buffer.allocation.as_mut() else { return offset };
@@ -1170,6 +1174,27 @@ struct Pipelines {
     cloud: vk::Pipeline,
     /// The marked models into the outline's mask, over the scene's depth as it stands.
     mask: vk::Pipeline,
+    /// The see-through models ([`Pass::FadedDepth`], [`Pass::Faded`]): their depth alone, then what is opaque of them,
+    /// blended (also what lies on another surface), what is blended and what glows.
+    faded_depth: vk::Pipeline,
+    faded_solid: vk::Pipeline,
+    faded_decal: vk::Pipeline,
+    faded_alpha: vk::Pipeline,
+    faded_additive: vk::Pipeline,
+}
+
+/// How [`Scene::draw_mesh`] draws a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// With the pipeline of each draw's blend.
+    Own,
+    /// All with this one.
+    With(vk::Pipeline),
+    /// The depth of the opaque draws of a model that is to be see-through, so that only its nearest surface shows, as the
+    /// client's translucent G-buffer has it (`spec/rules/spell-animation.md` §5.1).
+    FadedDepth,
+    /// Its colour, by its item's opacity.
+    Faded,
 }
 
 impl Pipelines {
@@ -1192,6 +1217,20 @@ impl Pipelines {
             (true, Blend::Alpha) => self.sky_alpha,
             (true, Blend::Additive) => self.sky_additive,
             (true, Blend::Modulate) => self.sky_modulate,
+        }
+    }
+
+    /// The one that draws `d` of `blend` in `pass`.
+    fn for_pass(&self, pass: Pass, sky: bool, blend: Blend, d: &DrawCall) -> vk::Pipeline {
+        match (pass, blend) {
+            (Pass::With(pipeline), _) => pipeline,
+            (Pass::FadedDepth, _) => self.faded_depth,
+            (Pass::Faded, Blend::Opaque) if d.decal => self.faded_decal,
+            (Pass::Faded, Blend::Opaque) => self.faded_solid,
+            (Pass::Faded, Blend::Alpha) => self.faded_alpha,
+            (Pass::Faded, Blend::Additive) => self.faded_additive,
+            _ if d.decal => self.for_decal(blend),
+            _ => self.for_blend(sky, blend),
         }
     }
 }
@@ -1823,6 +1862,12 @@ impl Scene {
                 state,
             )
         };
+        let faded = |entry: &std::ffi::CStr, blend: Blend, bias: f32| {
+            build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, entry), color_format, depth_format, true, false, bias,
+                blend_state(blend),
+            )
+        };
         let pipelines = Pipelines {
             scene_opaque: build(true, true, Blend::Opaque)?,
             scene_alpha: build(true, false, Blend::Alpha)?,
@@ -1840,6 +1885,14 @@ impl Scene {
                 device, pipeline_layout, vs_module, (fs_module, c"fs_mask"), outline::MASK_FORMAT, depth_format,
                 true, false, 0.0, blend_state(Blend::Opaque),
             )?,
+            faded_depth: build_pipeline(
+                device, pipeline_layout, vs_module, (fs_module, c"fs_main"), color_format, depth_format, true, true, 0.0,
+                blend_state(Blend::Opaque).color_write_mask(vk::ColorComponentFlags::empty()),
+            )?,
+            faded_solid: faded(c"fs_faded_solid", Blend::Alpha, 0.0)?,
+            faded_decal: faded(c"fs_faded_solid", Blend::Alpha, DECAL_BIAS)?,
+            faded_alpha: faded(c"fs_faded_alpha", Blend::Alpha, 0.0)?,
+            faded_additive: faded(c"fs_faded_additive", Blend::Additive, 0.0)?,
         };
         let shadow_pass = shadow_pass::ShadowPass::new(device, allocator, pipeline_layout, vs_module, fs_module)?;
         let clutter_pass = clutter_pass::ClutterPass::new(
@@ -2030,15 +2083,20 @@ impl Scene {
         // In the world, the unit in other gear: its weapon stays drawn.
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
         let was = self.character.as_ref().filter(|_| self.world.is_some()).and_then(|c| c.animator.as_ref());
-        let actions = was.map(|a| a.actions.refigured(now_ms));
+        let was = was.map(|a| (a.state(), a.signature(), a.actions.clone()));
         self.clear_character();
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
         match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All) {
             Ok(mut c) => {
-                if let (Some(anim), Some(actions)) = (&mut c.animator, actions) {
-                    anim.actions = actions;
+                if let (Some(anim), Some((mut state, body, actions))) = (&mut c.animator, was) {
+                    let same_body = body == anim.signature();
+                    if same_body {
+                        // It goes on with what it is doing: a rider is dressed in the board while it jumps on.
+                        anim.swap_state(&mut state);
+                    }
+                    anim.actions = actions.refigured(same_body, now_ms);
                 }
                 self.character = Some(c);
                 Ok(())
@@ -2385,7 +2443,13 @@ impl Scene {
             let frustum = Frustum::new(view_proj);
             let mut bound = Bound::default();
             for blend in Blend::DRAW_ORDER {
+                if blend == Blend::Alpha && part.has(false, false) && part != Part::Overlay {
+                    self.draw_faded(cb, &mut bound, frame, &placed);
+                }
                 for (item, (&(mesh, _, cull, skin), &(mvp, eye, forward))) in frame.items.iter().zip(&placed).enumerate() {
+                    if frame.faded.binary_search(&item).is_ok() {
+                        continue;
+                    }
                     if frame.overlay.contains(&item) != (part == Part::Overlay)
                         || !part.has(blend == Blend::Opaque, frame.ground.contains(&item))
                     {
@@ -2401,7 +2465,7 @@ impl Scene {
                     let item = item as u32;
                     self.draw_mesh(
                         cb, &mut bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item, skin,
-                        submeshes, None,
+                        submeshes, Pass::Own,
                     );
                 }
                 if blend == Blend::Opaque && part.has_clutter() {
@@ -2425,6 +2489,21 @@ impl Scene {
             if crate::frame_profile::enabled() && LOGGED.swap(window, std::sync::atomic::Ordering::Relaxed) != window {
                 let (items, Bound { draws, triangles, .. }) = (frame.items.len(), &bound);
                 log::info!(target: "perf", "scene draw ({part:?}): {items} items, {draws} draws, {triangles} triangles");
+            }
+        }
+    }
+
+    /// Draw the see-through items ([`Frame::faded`]), `placed` as [`Scene::draw`] has it.
+    unsafe fn draw_faded(&self, cb: vk::CommandBuffer, bound: &mut Bound, frame: &Frame, placed: &[(Mat4, Vec3, Vec3)]) {
+        let depth = (Blend::Opaque, Pass::FadedDepth);
+        for (blend, pass) in std::iter::once(depth).chain(Blend::DRAW_ORDER.map(|blend| (blend, Pass::Faded))) {
+            for &item in &frame.faded {
+                let ((mesh, _, cull, skin), (mvp, eye, forward)) = (frame.items[item], placed[item]);
+                let submeshes = frame.submeshes.iter().find(|d| d.item == item);
+                self.draw_mesh(
+                    cb, bound, mesh, mvp, Some((eye, forward)), LEGACY_LIGHT, false, cull, blend, item as u32, skin,
+                    submeshes, pass,
+                );
             }
         }
     }
@@ -2511,7 +2590,7 @@ impl Scene {
             for blend in Blend::DRAW_ORDER {
                 self.draw_mesh(
                     cb, &mut bound, mesh, mvp, Some(sky_camera), LEGACY_LIGHT, true, vk::CullModeFlags::NONE, blend, item,
-                    None, None, None,
+                    None, None, Pass::Own,
                 );
             }
         }
@@ -2528,7 +2607,7 @@ impl Scene {
             let (light, cull) = (LEGACY_LIGHT, vk::CullModeFlags::NONE);
             let mut bound = Bound::default();
             self.draw_mesh(
-                cb, &mut bound, mesh, proj * view_rot, camera, light, true, cull, Blend::Alpha, 0, None, None, None,
+                cb, &mut bound, mesh, proj * view_rot, camera, light, true, cull, Blend::Alpha, 0, None, None, Pass::Own,
             );
         }
     }
@@ -2617,8 +2696,7 @@ impl Scene {
         skin: Option<SkinBinding>,
         // Per-submesh draws ([`Frame::submeshes`]).
         submeshes: Option<&ItemDraw>,
-        // Drawn with this pipeline in place of the blend group's.
-        pipeline: Option<vk::Pipeline>,
+        pass: Pass,
     ) {
         let draws = match blend {
             Blend::Opaque => &mesh.opaque_draws,
@@ -2665,8 +2743,11 @@ impl Scene {
         };
         bound.mesh(self, cb, mesh, skin);
         for d in draws {
-            let of_blend = || if d.decal { self.pipelines.for_decal(blend) } else { self.pipelines.for_blend(sky, blend) };
-            bound.pipeline(self, cb, pipeline.unwrap_or_else(of_blend));
+            // What lies on another surface shows by its bias, whose depth stays the surface's.
+            if pass == Pass::FadedDepth && d.decal {
+                continue;
+            }
+            bound.pipeline(self, cb, self.pipelines.for_pass(pass, sky, blend, d));
             let mut state = 0;
             if let Some(submeshes) = submeshes {
                 let Some(Some(s)) = submeshes.submeshes.get(d.submesh as usize) else { continue };
@@ -2776,6 +2857,9 @@ struct SubmeshDraw {
     fades: bool,
 }
 
+/// The opacity below which a whole model is translucent (`FUN_140310f70`).
+const SEE_THROUGH: f32 = 254.0 / 255.0;
+
 /// Whether a render state's opacity makes an opaque submesh translucent (`FUN_140328ba4`: below 254/255 the draw's
 /// alpha floor goes).
 fn fades(s: &crate::particles::EffectSubmesh) -> bool {
@@ -2859,6 +2943,8 @@ pub struct Frame<'a> {
     overlay: std::ops::Range<usize>,
     /// The marked unit's items, which the outline goes around.
     marked: Vec<usize>,
+    /// The items drawn see-through, ascending: their opacity is in set 3 ([`ItemLooks::opacity`]).
+    faded: Vec<usize>,
     /// Per-submesh draws of some items, by item (the spell effect models' render states, `EffectMeshDraw::states`):
     /// `None` leaves a submesh undrawn.
     submeshes: Vec<ItemDraw>,
@@ -3077,6 +3163,11 @@ impl Drop for Scene {
                 self.pipelines.sky_modulate,
                 self.pipelines.cloud,
                 self.pipelines.mask,
+                self.pipelines.faded_depth,
+                self.pipelines.faded_solid,
+                self.pipelines.faded_decal,
+                self.pipelines.faded_alpha,
+                self.pipelines.faded_additive,
             ] {
                 self.device.destroy_pipeline(p, None);
             }
@@ -4145,6 +4236,11 @@ impl Animator {
             left *= 1.0 - w;
         }
         shares
+    }
+
+    /// What tells whether another animator plays the same body: its bones and its sequences' ids and windows.
+    fn signature(&self) -> (usize, Vec<(u16, u32, u32)>) {
+        (self.bones.len(), self.sequences.iter().map(|a| (a.sequence_id, a.start_ms, a.end_ms)).collect())
     }
 
     /// A copy of what the animator is playing, for another figure sharing its model to start from.

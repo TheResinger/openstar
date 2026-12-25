@@ -345,7 +345,7 @@ impl Scene {
                         for &(blend, pipeline) in &pass.meshes {
                             self.draw_mesh(
                                 cb, &mut Bound::default(), &model.mesh, screen_projection(), Some((eye, Vec3::NEG_Z)),
-                                LEGACY_LIGHT, false, vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Some(pipeline),
+                                LEGACY_LIGHT, false, vk::CullModeFlags::NONE, blend, draw.item as u32, None, Some(draw), Pass::With(pipeline),
                             );
                         }
                     }

@@ -559,7 +559,7 @@ impl Units {
             return false;
         }
         let client_cast_id = self.next_client_cast();
-        self.begin_own_cast(client_cast_id, spell, unit);
+        self.begin_activation(client_cast_id, spell, unit);
         self.push_request(ClientRequest::ActivateTarget(ActivateTarget { client_cast_id, target_unit_id: unit }));
         true
     }

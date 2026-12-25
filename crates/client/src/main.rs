@@ -56,6 +56,7 @@ mod server_picker; // TEMP(server-picker)
 mod shadow;
 mod sound;
 mod stage;
+mod stealth;
 mod spell_fx;
 mod spell_missile;
 mod ui_movie;

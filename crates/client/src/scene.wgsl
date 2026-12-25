@@ -167,7 +167,8 @@ struct Item {
     // What room of a building it is in (`rooms.rs` `Numbers`). x: the sky that
     // lights it, 0 the open air's, else one more than its place in
     // `room_skies`. y: the room's number, which the lights that shine there
-    // have a bit for, 0 the open air.
+    // have a bit for, 0 the open air. z: how opaque it is, for the entries
+    // that draw the see-through (`fs_faded_solid` and on).
     room: vec4<f32>,
 };
 // How the clouds are lit and what they shade (`scene/skies.rs` `CloudBlock`,
@@ -1115,6 +1116,29 @@ const GLOW_BOOST: f32 = 1.2;
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return shade(in);
+}
+
+// A see-through model (`scene.rs` `Pass::Faded`): what `fs_main` gives, by the
+// opacity of its item. What is opaque of it covers its pixel, whatever its
+// alpha says; what blends is premultiplied; what glows is weighed by its alpha.
+fn item_opacity() -> f32 {
+    return lighting.items[u32(pc.params.w + 0.5)].room.z;
+}
+
+@fragment
+fn fs_faded_solid(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(shade(in).rgb, 1.0) * item_opacity();
+}
+
+@fragment
+fn fs_faded_alpha(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in) * item_opacity();
+}
+
+@fragment
+fn fs_faded_additive(in: VsOut) -> @location(0) vec4<f32> {
+    let c = shade(in);
+    return vec4<f32>(c.rgb, c.a * item_opacity());
 }
 
 // The outline's mask (`scene/outline.rs`): 1 wherever `fs_main` leaves a pixel.

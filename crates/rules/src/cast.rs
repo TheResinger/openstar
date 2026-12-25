@@ -112,6 +112,9 @@ pub struct SpellCast {
     pub target_type: u32,
     /// `Spell4Base.creature2IdPositionalAoe` (descriptor `+0x9c`).
     pub positional_aoe: u32,
+    /// `Spell4Base.telegraphFlagsEnum` (spell text record `+0x6c`): how its telegraphs take their caster
+    /// ([`crate::telegraph::BY_ROW`], [`crate::telegraph::SHOWN_BY_CLASS`]).
+    pub telegraph_flags: u32,
     /// `Spell4.abilityChargeCount`, `abilityRechargeTime` (ms) and `abilityRechargeCount`: the charge record
     /// (`spellMgr + 0x5b8`). **PROVISIONAL**: that record's builder was not traced; the mapping follows the
     /// columns' order and `spec/protocol/0x0914-AbilityCharges.md`.
@@ -259,6 +262,7 @@ struct BaseRow {
     spell_type: u32,
     target_type: u32,
     positional_aoe: u32,
+    telegraph_flags: u32,
 }
 
 /// Every spell's [`SpellCast`], by `Spell4` id.
@@ -306,6 +310,7 @@ impl SpellCasts {
         let b_tier_point = column(base, "localizedTextIdLASTierPoint")?;
         let b_type = column(base, "spell4SpellTypesIdSpellType")?;
         let b_aoe = column(base, "creature2IdPositionalAoe")?;
+        let b_telegraph = column(base, "telegraphFlagsEnum")?;
         let mut icons = HashMap::new();
         let bases: HashMap<u32, BaseRow> = (0..base.row_count)
             .map(|r| {
@@ -324,6 +329,7 @@ impl SpellCasts {
                     spell_type: base.u32(r, b_type),
                     target_type: mechanic_rows.get(&base.u32(r, b_mechanic)).map_or(0, |&(_, t)| t),
                     positional_aoe: base.u32(r, b_aoe),
+                    telegraph_flags: base.u32(r, b_telegraph),
                 };
                 (base.u32(r, b_id), row)
             })
@@ -441,6 +447,7 @@ impl SpellCasts {
                         .map(|(v, n, e)| (spell4.u32(r, v), spell4.u32(r, n), spell4.u32(r, e))),
                     target_type: b.target_type,
                     positional_aoe: b.positional_aoe,
+                    telegraph_flags: b.telegraph_flags,
                     charges: charges.map(|c| spell4.u32(r, c)),
                 },
             );

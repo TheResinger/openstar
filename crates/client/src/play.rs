@@ -49,6 +49,7 @@ use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::stealth::Stealths;
 use crate::loot::GroundLoot;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
@@ -556,6 +557,7 @@ pub struct WorldSession {
     casts: CastAnimations,
     /// The colours added to the units' models: the flash of a unit that is hit.
     highlights: Highlights,
+    stealths: Stealths,
     /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
     marks: crate::unit_marks::UnitMarks,
@@ -916,6 +918,7 @@ impl WorldSession {
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             highlights: Highlights::new(),
+            stealths: Stealths::new(),
             sounds: UnitSounds::new(fs_for_tables.clone()),
             audio: None,
             materials: world::layer_materials(&fs_for_tables),
@@ -1170,6 +1173,7 @@ impl WorldSession {
             NetEvent::ChangeWorld(_) => {
                 self.casts.clear();
                 self.highlights.clear();
+                self.stealths.clear();
                 self.loot.clear();
                 self.csi_effects.clear();
                 self.spell_fx.clear();
@@ -1402,6 +1406,9 @@ impl WorldSession {
             scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
             scene.set_world_player_added(self.highlights.player(player));
+            let others = self.entities.positions().map(|(unit, at, _)| (unit, at)).filter(|&(unit, _)| Some(unit) != player);
+            self.stealths.tick(dt, units, player, others.chain(player.map(|p| (p, self.position))));
+            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)));
             if self.sheath_sequences.is_empty() && self.casts.has_tables() {
                 self.sheath_sequences = sheath_sequences(|id, class| self.casts.by_weapon(id, class), &self.fallbacks);
             }
@@ -1467,6 +1474,7 @@ impl WorldSession {
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
                         added: self.highlights.other(p.unit),
+                        opacity: self.stealths.opacity(p.unit),
                         outline: p.outline,
                         shown: p.actor.is_none_or(|a| a.shown)
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),

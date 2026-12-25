@@ -18,8 +18,7 @@
 //! puts it back for as long as the handlers run.
 //!
 //! **PROVISIONAL / not modelled:** `FUN_14045a950`, which decides whether a unit in stealth may be seen, is
-//! [`Units::disposition`], and Hostile is taken for its refusal; 0x0262 has no field known to register a unit in
-//! stealth, so none is; the fades (states 1 and 3) are not told apart from shown and hidden; and the second
+//! [`Units::disposition`], and Hostile is taken for its refusal; the fades (states 1 and 3) are not told apart from shown and hidden; and the second
 //! announcement of a pinata a player walks over (`FUN_14045ef50`) is not made.
 
 use openstar_rules::faction::HOSTILE;

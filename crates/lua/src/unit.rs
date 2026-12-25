@@ -152,7 +152,7 @@ pub struct UnitState {
     pub minimap_marker: u32,
     /// Forced invisible (`unit + 0x214`, 0x08AC). Only [`crate::minimap_markers`] reads it.
     pub forced_hidden: bool,
-    /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]). 0x0262 has no field known to set it.
+    /// In stealth (`unit + 0x54` above 1, 0x08F5, [`crate::unit_presence`]), or `unit_flags_80 & 0x10` of 0x0262.
     pub stealthed: bool,
 }
 
@@ -1462,7 +1462,13 @@ impl Units {
 
     /// Records a cast the local player asked for (the client's pending cast), so the server's 0x07FD can start it.
     pub fn begin_own_cast(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
-        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id });
+        self.pending.borrow_mut().insert(client_cast_id, PendingCast { spell4_id, target_unit_id, use_target_cast_info: false });
+    }
+
+    /// The same for the activation of `target_unit_id`, whose creature has its say in the cast (`FUN_14039c430`).
+    pub(crate) fn begin_activation(&self, client_cast_id: u32, spell4_id: u32, target_unit_id: u32) {
+        let cast = PendingCast { spell4_id, target_unit_id, use_target_cast_info: true };
+        self.pending.borrow_mut().insert(client_cast_id, cast);
     }
 
     pub fn formulas(&self) -> &Formulas {
@@ -1854,12 +1860,10 @@ fn add_cast_bar<M: UserDataMethods<LuaUnit>>(m: &mut M) {
     m.add_method("GetCastBarType", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |u, c| c.map_or(0, |c| u.spell(c.spell4_id).cast_bar_type)))
     });
-    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit. PROVISIONAL:
-    // the name is taken to be the spell's `Spell4.spellName` text.
+    // FUN_140654400: the cast's name (`cast + 0x198`), "" without a cast; nothing for a missing unit.
     m.add_method("GetCastName", |lua, this, ()| {
         Ok(bar_cast(lua, this.0, |u, c| {
-            c.and_then(|c| u.spells.get(c.spell4_id).map(|s| u.spell_text(s.name_text_id).to_string()))
-                .unwrap_or_default()
+            c.map(|c| u.cast_name(c)).unwrap_or_default()
         }))
     });
     // `cast + 0x50`.

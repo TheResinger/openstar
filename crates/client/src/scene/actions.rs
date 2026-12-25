@@ -234,9 +234,17 @@ impl Actions {
         }
     }
 
-    /// For the unit in another figure: its weapon's state alone. What it was playing ends, and with it the hold.
-    pub(super) fn refigured(&self, now_ms: f32) -> Actions {
+    /// For the unit in another figure: its weapon's state, and what it is playing when that is the `same_body` in
+    /// other gear, which the client changes on the model as it plays. On another body what it was playing ends, and with
+    /// it the hold.
+    pub(super) fn refigured(&self, same_body: bool, now_ms: f32) -> Actions {
         let mut weapon = self.weapon.refit();
+        if same_body {
+            let mut channels = self.channels.clone();
+            // The weapon's are shown again once it is fitted.
+            HAND_CHANNELS.into_iter().chain([SHEATH_CHANNEL]).for_each(|c| channels[c] = Channel::default());
+            return Actions { weapon, channels, list: self.list.clone(), ..*self };
+        }
         for (i, channel) in self.channels.iter().enumerate().take(sheath::CHANNELS.len()) {
             if channel.owner.is_some() {
                 weapon.empty(i, now_ms);

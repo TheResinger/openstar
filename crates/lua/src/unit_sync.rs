@@ -347,6 +347,8 @@ impl Units {
             _ => 0,
         };
         u.vendor = (m.unit_flags_80 & 0x4 != 0).then_some(prerequisite);
+        // `unit_flags_80 & 0x10`: in stealth from the start (`FUN_14047dcf0` through vtable `+0xb0`).
+        u.stealthed = m.unit_flags_80 & 0x10 != 0;
         u.checklist_index = checklist_index(&m.kind_body_08);
         // `0x14045787b`: `unit + 0x360c`.
         u.minimap_marker = m.field_114.into();

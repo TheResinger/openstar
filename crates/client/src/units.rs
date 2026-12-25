@@ -2478,6 +2478,7 @@ fn activation_tables(
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
         "instancePortalId", "pathMissionIdSoldier", "unitRaceId", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId", "spell4VisualGroupIdAttached",
+        "activateSpellCastTime", "localizedTextIdActivateSpellText", "spell4VisualGroupIdActivateSpell",
     ];
     let ranges = ["activateSpellMinRange", "activateSpellMaxRange", "donutDrawDistance"];
     let (Some(c), Some([min_range, max_range, callout_range]), Some(spells), Some(prerequisites), Some(keys), Some(sequences), Some(priorities)) = (
@@ -2496,11 +2497,15 @@ fn activation_tables(
             id, flags, prompt, tradeskill_trainer, tradeskill_station, quest, objective, anim_preq, bind_point,
             conversion_group, taxi_node, experimentation, datacube, datacube_volume, instance_portal, soldier_mission,
             unit_race, archive_article, harvest, vehicle, affiliation, attached_visuals,
+            cast_time_ms, cast_text, cast_visuals,
         ] = c.map(|col| t.u32(r, col));
         let row = CreatureActivation {
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
             spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
+            cast_time_ms,
+            cast_text,
+            cast_visuals,
             prompt: prompts.get(&prompt).copied().unwrap_or(0),
             tradeskill_trainer,
             tradeskill_station,
@@ -2537,7 +2542,7 @@ fn activation_tables(
         }
     }
     let used: std::collections::HashSet<u32> =
-        out.creatures.values().map(|c| c.prompt).chain(PROMPT_TEXTS).filter(|&id| id != 0).collect();
+        out.creatures.values().flat_map(|c| [c.prompt, c.cast_text]).chain(PROMPT_TEXTS).filter(|&id| id != 0).collect();
     out.prompts = used.into_iter().map(|id| (id, text(id))).collect();
     out
 }
