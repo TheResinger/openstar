@@ -42,8 +42,8 @@ use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
 use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
-    Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, UiFiles, UiResources, Window, WindowId,
-    WindowTree,
+    Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, ProgressData, UiFiles, UiResources, Window,
+    WindowId, WindowTree,
 };
 
 use crate::addon::normalize;
@@ -74,7 +74,7 @@ pub struct UiHost {
     doc_callbacks: RefCell<Vec<(Table, String, Option<AddonId>)>>,
     warned: RefCell<HashSet<String>>,
     /// The unit each `BuffContainerWindow` shows (`window + 0x400`, `SetUnit` = `FUN_1405bac80`).
-    buff_units: RefCell<HashMap<WindowId, u32>>,
+    pub(crate) buff_units: RefCell<HashMap<WindowId, u32>>,
     /// What each `WorldFixedWindow` follows ([`crate::world_window`]).
     pub(crate) world_windows: RefCell<HashMap<WindowId, crate::world_window::WorldWindow>>,
     /// What each `ActorFixedWindow` hangs from ([`crate::stage`]).
@@ -574,6 +574,9 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
             set_flag(&mut w.flags, name, on);
         }
     }
+    if let Some(p) = &mut w.progress {
+        p.set_flag(name, on);
+    }
     if on {
         w.styles.insert(name.to_owned());
     } else {
@@ -583,7 +586,10 @@ fn apply_style(w: &mut Window, name: &str, on: bool) {
 }
 
 fn style_on(w: &Window, name: &str) -> bool {
-    w.has_flag(name)
+    match &w.progress {
+        Some(p) if openstar_ui::progress::FLAGS.contains(&name) => p.flag(name),
+        _ => w.has_flag(name),
+    }
 }
 
 // --- WindowLocation ---
@@ -1104,6 +1110,11 @@ pub fn dispatch(lua: &Lua) -> mlua::Result<usize> {
             calls += n;
             match ev.name.as_str() {
                 "SliderBarChanging" => slider_changing_done(lua, &ev, out)?,
+                "MouseButtonUp" => {
+                    if let Some(EventArg::Int(button)) = ev.args.first() {
+                        crate::buff_window::mouse_up(lua, ev.target, *button);
+                    }
+                }
                 "ButtonSignal" => {
                     let confirm = ui.tree.borrow().get(ev.target).is_some_and(|w| w.class == "ActionConfirmButton");
                     if confirm {
@@ -1184,8 +1195,9 @@ mod generate {
 /// - an ItemSlotWindow's item, nil without one, at every move in its client area (`FUN_1406d9120`), then the first
 ///   event of this list if it still has no tooltip.
 ///
-/// **PROVISIONAL**: an item shortcut's and a pet command's tooltips, and those of the window classes
-/// that are not modelled (buffs), are not built.
+/// - a buff's icon's spell, also when it has a tooltip (`FUN_1405b9fa0`), and nothing without a buff.
+///
+/// **PROVISIONAL**: an item shortcut's and a pet command's tooltips are not built.
 fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
     enum Kind {
         Plain,
@@ -1195,6 +1207,12 @@ fn generate_tooltip(lua: &Lua, id: WindowId) -> mlua::Result<usize> {
         Grid(Option<(i64, i64)>),
         Cash([openstar_ui::tree::CashSlot; 2]),
         Bag(Option<u64>),
+    }
+    if let Some(spell) = crate::buff_window::spell(lua, id) {
+        let Some(spell) = spell else { return Ok(0) };
+        let spell = lua.create_userdata(crate::buff::LuaSpell(spell))?;
+        let args = vec![Value::Integer(generate::SPELL), Value::UserData(spell)];
+        return Ok(deliver(lua, id, "GenerateTooltip", args)?.0);
     }
     let ui = ui(lua)?;
     let (kind, mut has, (x, y), item_slot) = {
@@ -2085,7 +2103,7 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
         if class.as_deref() == Some(crate::stage::WINDOW_CLASS) {
             return crate::stage::hang_window(lua, this.0, &unit, attachment);
         }
-        if class.as_deref() != Some("BuffContainerWindow") {
+        if class.as_deref() != Some(crate::buff_window::CONTAINER) {
             ui.warn_once(&format!("{}:SetUnit", class.unwrap_or_default()));
             return Ok(());
         }
@@ -2093,12 +2111,7 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             Value::UserData(ud) => ud.borrow::<crate::unit::LuaUnit>().ok().map(|u| u.0),
             _ => None,
         };
-        let mut map = ui.buff_units.borrow_mut();
-        match id {
-            Some(id) => map.insert(this.0, id),
-            None => map.remove(&this.0),
-        };
-        Ok(())
+        crate::buff_window::set_unit(lua, this.0, id)
     });
     // `WorldFixedWindow`'s own (its method table `0x140c5e430`) and `ActorFixedWindow`'s (`0x140c562c0`); the other
     // classes with these names are not modelled.
@@ -3239,45 +3252,61 @@ fn add_grid_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
 }
 
 fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
-    // ProgressBar
-    m.add_method("SetMax", |lua, this, v: f64| {
-        write(lua, this.0, |w| {
-            if let Some(p) = &mut w.progress {
-                p.max = v;
-            }
-        })
-    });
+    // ProgressBar (`openstar_ui::progress`), whose numbers are single floats.
+    let progress = |f: fn(&mut ProgressData, f32)| {
+        move |lua: &Lua, this: &Wnd, v: Option<f64>| {
+            write(lua, this.0, |w| {
+                if let Some(p) = &mut w.progress {
+                    f(p, v.unwrap_or(0.0) as f32);
+                }
+            })
+        }
+    };
+    // FUN_14016b210: what shows stays, also past a lower maximum.
+    m.add_method("SetMax", progress(|p, v| p.max = v));
     m.add_method("GetMax", |lua, this, ()| {
         read(lua, this.0, |w| {
             w.progress
                 .as_ref()
-                .map(|p| p.max)
+                .map(|p| f64::from(p.max))
                 .or(w.slider.as_ref().map(|s| s.max))
                 .or(w.spinner.as_ref().map(|s| s.max))
         })
         .map(Option::flatten)
     });
-    m.add_method("SetProgress", |lua, this, (v, _rate): (f64, Option<f64>)| {
+    m.add_method("SetProgress", |lua, this, (v, rate): (Option<f64>, Option<f64>)| {
         write(lua, this.0, |w| {
             if let Some(p) = &mut w.progress {
-                p.value = v;
+                p.set_progress(v.unwrap_or(0.0) as f32, rate.unwrap_or(0.0) as f32);
+                if let Some(text) = p.text() {
+                    set_text(w, text);
+                }
             }
         })
     });
+    // FUN_14016b4f0: what shows now, not where it is going.
     m.add_method("GetProgress", |lua, this, ()| {
-        read(lua, this.0, |w| w.progress.as_ref().map(|p| p.value)).map(Option::flatten)
+        read(lua, this.0, |w| w.progress.as_ref().map(|p| f64::from(p.shown))).map(Option::flatten)
     });
-    m.add_method("SetFloor", |lua, this, v: Value| set_prop(lua, this.0, "floor", v));
-    m.add_method("GetFloor", |lua, this, ()| get_prop(lua, this.0, "floor"));
-    for (name, full) in [("SetFullSprite", true), ("SetFillSprite", true), ("SetEmptySprite", false)] {
+    m.add_method("SetFloor", progress(|p, v| p.floor = v));
+    m.add_method("GetFloor", |lua, this, ()| {
+        read(lua, this.0, |w| w.progress.as_ref().map(|p| f64::from(p.floor))).map(Option::flatten)
+    });
+    // FUN_14016b070, FUN_14016b140: degrees.
+    m.add_method("SetRadialMin", progress(|p, v| p.radial_min = v.to_radians()));
+    m.add_method("SetRadialMax", progress(|p, v| p.radial_max = v.to_radians()));
+    type Sprite = fn(&mut ProgressData) -> &mut String;
+    let sprites: [(&str, Sprite); 4] = [
+        ("SetFullSprite", |p| &mut p.full_sprite),
+        ("SetFillSprite", |p| &mut p.fill_sprite),
+        ("SetEmptySprite", |p| &mut p.empty_sprite),
+        ("SetGlowSprite", |p| &mut p.glow_sprite),
+    ];
+    for (name, sprite) in sprites {
         m.add_method(name, move |lua, this, s: Option<String>| {
             write(lua, this.0, |w| {
                 if let Some(p) = &mut w.progress {
-                    if full {
-                        p.full_sprite = s.unwrap_or_default();
-                    } else {
-                        p.empty_sprite = s.unwrap_or_default();
-                    }
+                    *sprite(p) = s.unwrap_or_default();
                 }
             })
         });
@@ -3285,23 +3314,70 @@ fn add_progress_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     m.add_method("SetBarColor", |lua, this, c: Value| {
         let c = color_arg(lua, &c);
         write(lua, this.0, |w| {
-            if let Some(p) = &mut w.progress {
+            if let (Some(p), Some(c)) = (&mut w.progress, c) {
                 p.bar_color = c;
             }
         })
     });
-    for name in [
-        "SetRadialMin",
-        "SetRadialMax",
-        "SetGlowSprite",
-        "EnableGlow",
-        "SetTickSprites",
-        "SetTickLocations",
-        "SetClipPoints",
-    ] {
-        stub(m, "ProgressBar", name);
-    }
-    m.add_method("GetClipPoints", |_, _, ()| Ok((0.0, 1.0)));
+    // FUN_14016ba60: anything but nil and false.
+    m.add_method("EnableGlow", |lua, this, on: Value| {
+        let on = !matches!(on, Value::Nil | Value::Boolean(false));
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                p.set_flag("EdgeGlow", on);
+            }
+        })
+    });
+    // FUN_14016bb20: the sprite of a tick the bar has reached, and the one of the others.
+    m.add_method("SetTickSprites", |lua, this, (on, off): (Option<String>, Option<String>)| {
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                (p.tick_on, p.tick_off) = (on.unwrap_or_default(), off.unwrap_or_default());
+            }
+        })
+    });
+    // FUN_14016bcc0: how many, then the values, of which the first lower than the one before ends the list.
+    m.add_method("SetTickLocations", |lua, this, (count, values): (Option<f64>, Variadic<Option<f64>>)| {
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                let count = (count.unwrap_or(0.0).max(0.0) as usize).min(openstar_ui::progress::MAX_TICKS);
+                p.ticks.clear();
+                for i in 0..count {
+                    let v = values.get(i).copied().flatten().unwrap_or(0.0) as f32;
+                    if p.ticks.last().is_some_and(|&last| last > v) {
+                        break;
+                    }
+                    p.ticks.push(v);
+                }
+            }
+        })
+    });
+    // FUN_14016c0c0: a list of the four corners, `{ nX, nY }` each.
+    m.add_method("GetClipPoints", |lua, this, ()| {
+        let corners = read(lua, this.0, |w| w.progress.as_ref().map(|p| p.corners))?.flatten().unwrap_or_default();
+        let list = lua.create_table()?;
+        for (i, (x, y)) in corners.into_iter().enumerate() {
+            let point = lua.create_table()?;
+            point.set("nX", f64::from(x))?;
+            point.set("nY", f64::from(y))?;
+            list.set(i + 1, point)?;
+        }
+        Ok(list)
+    });
+    // FUN_14016c430: four of them, an argument each.
+    m.add_method("SetClipPoints", |lua, this, points: Variadic<Value>| {
+        let mut corners = [(0.0, 0.0); 4];
+        for (c, p) in corners.iter_mut().zip(points.iter()) {
+            if let Value::Table(p) = p {
+                *c = (p.get::<Option<f32>>("nX")?.unwrap_or(0.0), p.get::<Option<f32>>("nY")?.unwrap_or(0.0));
+            }
+        }
+        write(lua, this.0, |w| {
+            if let Some(p) = &mut w.progress {
+                p.corners = corners;
+            }
+        })
+    });
 
     // SliderBar and Spinner
     m.add_method("GetValue", |lua, this, ()| {

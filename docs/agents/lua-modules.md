@@ -50,6 +50,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `unit`, `unit_stats`: the `Unit` class and the `Units` store, with `Unit:GetBasicStats` in `unit`.
 - `unit_sync`, `cast`, `ability`, `combat_state`: keep the store in step with the messages: casts, cast bars, `CombatEvent`s, the ability list and the cast requests built from it, tagging, crowd control, threat, cooldowns with the global one the client starts itself and what a button shows of them (`shown_cooldown`), how hard the fight is for the music (`combat_difficulty`), what crowd control keeps a unit from (`cc_hold`).
 - `buff`: the units' buffs from the casts' target nodes, `Unit:GetBuffs`, the `Game.Spell` class and its tooltip getters.
+- `buff_window`: The `BuffContainerWindow` class: an icon window for each buff of its unit that it asks for (`openstar_ui::buff`), their tooltips, and 0x0802 on a right click.
 - `unit_presence`: `UnitCreated` / `UnitDestroyed` as units register, leave, go into and out of stealth (0x08F5) or are targeted in it, and for the units known when the UI reloads.
 - `world_window`: the `WorldFixedWindow`s that hang from units (nameplates): `SetUnit`, `IsOnScreen`, and their placing each frame through the host's `WorldView`.
 - `dash`: the player's evade dash and knockdown break: the client's checks, 0x00DE / 0x015C and `DashCastSuccess` / `DashCastFail`.

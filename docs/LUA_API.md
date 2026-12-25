@@ -1181,8 +1181,8 @@ lists. They still give the complete name sets to implement:
   does not handle yet:
   - a `Mod2X` toggle next to every colour, probably a 2× colour modulate
     (**PROVISIONAL**);
-  - for ProgressBar: Radial Min/Max, Shear with an angle, polygonal clip
-    points, edge glow and tick marks;
+  - for ProgressBar: Shear with an angle (the class reads no such attribute,
+    `spec/rules/progress-bar.md`);
   - sprite frame start and end colours;
   - per-control StylesEx flags such as `DrawAsCheckbox`,
     `RadioAlwaysSignal`, `IfHoldNoSignal` and `UseBaseButtonArt`.

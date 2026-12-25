@@ -9,8 +9,8 @@
 //!    tinted by `BGColor`, then its scroll bars ([`crate::scroll`]);
 //! 3. a button's `Base` AutoButton skin in its current state, or an
 //!    ActionBarButton's shortcut icon ([`draw_shortcut_icon`]) and its key ([`draw_shortcut_hotkey`]);
-//! 4. pixies, in order, then a progress bar's fill, a slider's parts, a
-//!    grid's header and rows, a bag's cells ([`crate::bag`]) or a CashWindow's
+//! 4. a progress bar with its text ([`crate::progress`]) or a buff's icon ([`crate::buff`]), then pixies, in order,
+//!    then a slider's parts, a grid's header and rows, a bag's cells ([`crate::bag`]) or a CashWindow's
 //!    amounts ([`draw_cash`]);
 //! 5. the text (`Text`/`TextId`, an edit box's text and caret, MLWindow AML);
 //! 6. children.
@@ -32,11 +32,13 @@
 //! `NCOpacity` to the border and the scroll bars.
 
 use crate::aml::Align;
+use crate::buff::draw_buff;
 use crate::color::Color;
-use crate::draw::{DrawList, Quad, TexRef, Transform};
+use crate::draw::{DrawList, Pass, Quad, TexRef, Transform};
 use crate::font::{FontDef, Layout, TextStyle};
 use crate::geom::Rect;
 use crate::grid::{fit_image, sort_arrow, GridData, SORT_ARROWS};
+use crate::progress::draw_progress;
 use crate::resources::UiResources;
 use crate::slider::{sprite_size, SliderPart};
 use crate::sprite::{pieces, ButtonState, STATE_NAMES};
@@ -157,6 +159,12 @@ impl WindowTree {
         if let Some(m) = &w.movie {
             crate::movie::draw_movie(self.id(), id, w, m, opacity, &own_clip, out);
         }
+        if let Some(p) = &w.progress {
+            draw_progress(w, p, self.hover == Some(id), res, opacity, t, &client_clip, out);
+        }
+        if let Some(b) = &w.buff {
+            draw_buff(w, b, self.time, res, opacity, t, &client_clip, out);
+        }
         // 4. Pixies.
         for p in &w.pixies {
             out.raise(1);
@@ -176,26 +184,6 @@ impl WindowTree {
                 draw_text(res, &[(&p.text, &style)], pr, p.flags, opacity, &own_clip, out);
             }
         }
-        // Progress bar fill.
-        if let Some(p) = &w.progress {
-            if !p.empty_sprite.is_empty() {
-                draw_sprite(res, &p.empty_sprite, rect, Color::WHITE, bg_alpha, t, None, &own_clip, out);
-            }
-            let frac = if p.max > 0.0 { (p.value / p.max).clamp(0.0, 1.0) as f32 } else { 0.0 };
-            let fill_clip = if p.vertical {
-                Rect::new(rect.left, rect.bottom - rect.height() * frac, rect.right, rect.bottom)
-            } else {
-                Rect::new(rect.left, rect.top, rect.left + rect.width() * frac, rect.bottom)
-            }
-            .intersect(&own_clip);
-            if !p.full_sprite.is_empty() {
-                let tint = p.bar_color.unwrap_or(Color::WHITE);
-                draw_sprite(res, &p.full_sprite, rect, tint, bg_alpha, t, None, &fill_clip, out);
-            } else if let Some(c) = p.bar_color {
-                out.fill(rect, c.with_alpha(c.a * bg_alpha).to_array(), &fill_clip);
-            }
-        }
-
         if let Some(s) = &w.slider {
             self.draw_slider(id, w, s, res, bg_alpha, t, &client_clip, out);
         }
@@ -257,8 +245,10 @@ impl WindowTree {
             && w.zone_map.is_none()
             && w.mini_map.is_none()
             && w.cash.is_none()
+            && w.progress.is_none()
         {
-            // A tab window's text is its tab's label, and FUN_14052bd40, FUN_1406bd600 and FUN_140506b20 draw none.
+            // A tab window's text is its tab's label, a ProgressBar's paint has drawn its own, and FUN_14052bd40,
+            // FUN_1406bd600 and FUN_140506b20 draw none.
             let style = TextStyle {
                 font: res.fonts.table.resolve(&w.font),
                 color: text_color,
@@ -737,9 +727,11 @@ fn draw_shortcut_hotkey(w: &Window, res: &mut UiResources, opacity: f32, clip: &
     let wide = Rect::new(rect.left, rect.top, rect.left + width, rect.bottom);
     let mut text = DrawList::default();
     draw_text(res, &runs, wide, flags, opacity, &Rect::new(f32::MIN, f32::MIN, f32::MAX, f32::MAX), &mut text);
+    out.set_pass(Pass::Text);
     for q in squeeze(text.quads, rect.left, scale) {
         out.push_clipped(q, clip);
     }
+    out.set_pass(Pass::Sprite);
 }
 
 /// `quads` scaled horizontally by `scale` about `left`.
@@ -1050,7 +1042,8 @@ pub(crate) fn emit_layout(
         let dst = Rect::new(x.round(), y.round(), x.round() + gw.w as f32, y.round() + gw.h as f32);
         let src = Rect::new(gw.x as f32, gw.y as f32, (gw.x + gw.w) as f32, (gw.y + gw.h) as f32);
         let a = g.color.a * opacity;
-        let mut quad = |dx: f32, dy: f32, color: [f32; 4]| {
+        let mut quad = |pass: Pass, dx: f32, dy: f32, color: [f32; 4]| {
+            out.set_pass(pass);
             out.push_clipped(
                 Quad {
                     dst: dst.translate(dx, dy),
@@ -1067,13 +1060,14 @@ pub(crate) fn emit_layout(
             // fading text does not fade to black. **PROVISIONAL**: how the client fades an outline is not read.
             let each = 1.0 - (1.0 - a.clamp(0.0, 1.0)).cbrt();
             for (dx, dy) in [(-1.0, -1.0), (0.0, -1.0), (1.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (-1.0, 1.0), (0.0, 1.0), (1.0, 1.0)] {
-                quad(dx, dy, [0.0, 0.0, 0.0, each]);
+                quad(Pass::Shadow, dx, dy, [0.0, 0.0, 0.0, each]);
             }
         } else if g.shadow {
-            quad(1.0, 1.0, [0.0, 0.0, 0.0, a * 0.8]);
+            quad(Pass::Shadow, 1.0, 1.0, [0.0, 0.0, 0.0, a * 0.8]);
         }
-        quad(0.0, 0.0, [g.color.r, g.color.g, g.color.b, a]);
+        quad(Pass::Text, 0.0, 0.0, [g.color.r, g.color.g, g.color.b, a]);
     }
+    out.set_pass(Pass::Sprite);
 }
 
 /// What an AML line takes beyond the same text in other windows, across and down. **PROVISIONAL**: measured at 13

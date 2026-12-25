@@ -892,6 +892,8 @@ pub enum ClientRequest {
     ItemUse(openstar_wire::ItemUseRequest),
     /// 0x012A, a bag's crafting material put in the supply satchel (`FUN_1406d34c0`, `bag_window`).
     ItemToSupplySatchel(openstar_wire::ItemToSupplySatchel),
+    /// 0x0802, a right click on a buff's icon (`FUN_14039cda0`, `buff_window`).
+    CancelBuff(openstar_wire::CancelBuff),
     /// 0x00B6, a right click on a bank's item (`FUN_1406d34c0`, `bag_window`).
     BankQuickMove(openstar_wire::BankQuickMoveRequest),
     /// 0x015E, an item salvaged by its use or the `SalvageItem` confirm button (`FUN_1403c1460`, `bag_window`).

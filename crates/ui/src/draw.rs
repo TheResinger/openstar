@@ -112,8 +112,19 @@ impl Transform {
 /// Source rect for a solid fill from the glyph atlas.
 pub const SOLID_SRC: Rect = Rect::new(0.5, 0.5, 1.5, 1.5);
 
-/// Where a quad is drawn among the others: by layer, then by depth in it, then in the order they were added
-/// (**PROVISIONAL**: how the renderer orders equal depths is not read).
+/// What of a picture is drawn over the rest at the same depth (renderer `+0xe8`, 0 but while a text is drawn:
+/// `FUN_1402ba770` sets 1 for its outline or shadow and 2 for its letters).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Pass {
+    #[default]
+    Sprite,
+    Shadow,
+    Text,
+}
+
+/// Where a quad is drawn among the others: by layer, then by depth in it, then by its [`Pass`] (`FUN_140285f80`), then in
+/// the order they were added (**PROVISIONAL**: the client goes on by a state it keeps at `+0x40` and by the texture's
+/// address).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Depth {
     layer: u32,
@@ -128,8 +139,9 @@ pub struct DrawList {
     /// The movies drawn ([`TexRef::Movie`]), each with its window's size in pixels.
     pub movies: Vec<(MovieId, (f32, f32))>,
     /// The depth of each of the quads added since the last [`sort`](Self::sort), the last ones in `quads`.
-    keys: Vec<Depth>,
+    keys: Vec<(Depth, Pass)>,
     current: Depth,
+    pass: Pass,
     /// The last layer given out.
     layers: u32,
     transform: Option<Transform>,
@@ -148,7 +160,7 @@ impl DrawList {
         self.previews.clear();
         self.movies.clear();
         self.keys.clear();
-        (self.current, self.layers) = (Depth::default(), 0);
+        (self.current, self.layers, self.pass) = (Depth::default(), 0, Pass::Sprite);
         (self.transform, self.mask) = (None, None);
         self.turned.clear();
         self.alpha_mask = None;
@@ -199,6 +211,11 @@ impl DrawList {
 
     pub fn set_depth(&mut self, depth: Depth) {
         self.current = depth;
+    }
+
+    /// What follows is part of a text, or of a picture again.
+    pub fn set_pass(&mut self, pass: Pass) {
+        self.pass = pass;
     }
 
     /// Draw what follows `by` higher (renderer `+0x90`).
@@ -275,7 +292,7 @@ impl DrawList {
             self.masked.push((self.quads.len(), m.clone()));
         }
         self.quads.push(q);
-        self.keys.push(self.current);
+        self.keys.push((self.current, self.pass));
     }
 
     fn push_turned(&mut self, mut q: Quad, t: &Transform, clip: &Rect) {
@@ -503,6 +520,26 @@ mod tests {
         assert_eq!((list.quads[2].dst, list.corners(2)), (dst, None));
         list.push_clipped(q, &Rect::new(0.0, 0.0, 10.0, 10.0));
         assert_eq!(list.quads.len(), 3, "fully clipped quads are dropped");
+    }
+
+    #[test]
+    fn text_lies_over_the_pictures_at_its_depth() {
+        let mut list = DrawList::default();
+        let screen = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let add = |list: &mut DrawList, pass: Pass, x: f32| {
+            list.set_pass(pass);
+            list.fill(Rect::new(x, 0.0, x + 1.0, 1.0), [1.0; 4], &screen);
+        };
+        add(&mut list, Pass::Shadow, 0.0);
+        add(&mut list, Pass::Text, 1.0);
+        add(&mut list, Pass::Shadow, 2.0);
+        add(&mut list, Pass::Text, 3.0);
+        add(&mut list, Pass::Sprite, 4.0);
+        list.raise(1);
+        add(&mut list, Pass::Sprite, 5.0);
+        list.sort();
+        let order: Vec<_> = list.quads.iter().map(|q| q.dst.left as i32).collect();
+        assert_eq!(order, [4, 0, 2, 1, 3, 5]);
     }
 
     #[test]

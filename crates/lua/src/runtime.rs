@@ -591,6 +591,7 @@ impl LuaRuntime {
         crate::window::update_action_buttons(&self.lua);
         crate::bag_window::update(&self.lua);
         crate::item_slot_window::update(&self.lua);
+        crate::buff_window::update(&self.lua);
         crate::zone_map::update(&self.lua);
         crate::mini_map::update(&self.lua);
         crate::primal_matrix::update(&self.lua);
