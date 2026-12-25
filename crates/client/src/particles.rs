@@ -1530,7 +1530,7 @@ impl FxInstance {
 
     /// This frame's mesh of the model to draw, `None` for a model without one.
     pub fn mesh_draw(&self) -> Option<crate::scene::EffectMeshDraw> {
-        (self.fx.has_body() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw {
+        (self.fx.has_body() && !self.skin.is_empty()).then(|| crate::scene::EffectMeshDraw { outline: None,
             id: u64::MAX,
             path: self.path.clone(),
             fx: self.fx.clone(),

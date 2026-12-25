@@ -116,7 +116,7 @@ impl Run {
         let layers = life.layers();
         particles.extend(fx.draws(sims, &layers, NO_TINT));
         if fx.has_mesh() && !self.skin.is_empty() {
-            meshes.push(EffectMeshDraw {
+            meshes.push(EffectMeshDraw { outline: None,
                 id: self.id,
                 path: self.path.clone(),
                 fx: fx.clone(),

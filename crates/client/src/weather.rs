@@ -194,7 +194,7 @@ impl Playback {
     /// Its own mesh, `None` for a model without one.
     fn mesh_draw(&self, world: Mat4) -> Option<EffectMeshDraw> {
         let root = StateValue { opacity: self.opacity, ..StateValue::DEFAULT };
-        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| EffectMeshDraw {
+        (self.fx.has_mesh() && !self.skin.is_empty()).then(|| EffectMeshDraw { outline: None,
             id: self.id,
             path: self.path.clone(),
             fx: self.fx.clone(),

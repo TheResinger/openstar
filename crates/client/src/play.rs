@@ -1074,7 +1074,7 @@ impl WorldSession {
             _ => Some(units.marked_unit(over_window)).filter(|&u| u != 0).map(|unit| Marked {
                 unit,
                 disposition: units.marked_disposition(unit),
-                models: units.marked_models(unit),
+                models: units.marked_models(unit).into_iter().chain(self.entities.part_of(unit)).collect(),
             }),
         };
         scene.set_outline(self.outline.tick(self.frame_dt, marked), player);
@@ -1440,7 +1440,6 @@ impl WorldSession {
                     });
                     let world = WorldTriangles { areas: &self.areas, props: &self.collision };
                     self.loot.sync(units, &mut self.entities, &world, player.map(|p| (p, self.position)));
-                    self.entities.rest_loot(|key| Some(scene.world_unit_shape(key)?.min.y));
                 }
                 self.entities.set_stance(|unit| {
                     let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
@@ -1489,13 +1488,13 @@ impl WorldSession {
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
-                        added: self.highlights.other(p.unit),
+                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)),
                         opacity: self.stealths.opacity(p.unit),
                         outline: p.outline,
                         shown: p.actor.is_none_or(|a| a.shown)
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
                         acts: p.actor.is_some(),
-                        attached: p.actor.and_then(|a| a.attached).or(hangs),
+                        attached: p.actor.and_then(|a| a.attached).or(hangs).or(p.hangs),
                         prop: p.prop,
                     }
                 });

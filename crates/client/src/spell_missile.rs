@@ -76,6 +76,8 @@ pub struct Launch {
     /// How long one the server times takes from its start to its target, ms (type 0).
     pub flight_ms: Option<u32>,
     pub seed: u16,
+    /// The colour of the outline its projectile carries, a drop's ([`EffectMeshDraw::outline`]).
+    pub outline: Option<[f32; 3]>,
 }
 
 /// What a cast does with its missiles.
@@ -151,6 +153,8 @@ struct Part {
     flying: Option<bool>,
     /// Stopped: no more spawns, its mesh no longer drawn (`FUN_14061a140`).
     stopped: bool,
+    /// [`Launch::outline`].
+    outline: Option<[f32; 3]>,
 }
 
 impl Part {
@@ -158,7 +162,7 @@ impl Part {
         let sims = fx.sims(seed);
         Part {
             path, fx, sims, seq, over: None, tint, world: Mat4::IDENTITY, skin: Vec::new(), bones: Vec::new(),
-            keys: [].into(), flying: None, stopped: false,
+            keys: [].into(), flying: None, stopped: false, outline: None,
         }
     }
 
@@ -245,6 +249,7 @@ impl Part {
             }
         }
         meshes.push(EffectMeshDraw {
+            outline: self.outline,
             id, path: self.path.clone(), fx: self.fx.clone(), world: self.world, skin: self.skin.clone(), states,
             skins: self.fx.skin_values(&layers),
             lights: self.fx.lights(&layers, StateValue::DEFAULT, self.world, &self.skin),
@@ -294,6 +299,7 @@ struct Impact {
 
 struct Missile {
     id: u64,
+    outline: Option<[f32; 3]>,
     /// The cast it is linked to, until the cast ends.
     cast: Option<u32>,
     row: Arc<MissileRow>,
@@ -582,7 +588,7 @@ fn look(at: Vec3, back: Vec3) -> Mat4 {
 
 impl Missile {
     fn new(id: u64, launch: Launch, seed: u64, event_ms: f32) -> Missile {
-        let Launch { cast, row, from, to, flight_ms, .. } = launch;
+        let Launch { cast, row, from, to, flight_ms, outline, .. } = launch;
         let (scale, _) = row.scales();
         let mut rng = seed | 1;
         let mut draw = || {
@@ -607,6 +613,7 @@ impl Missile {
             to,
             seed,
             object: None,
+            outline,
             voiced: false,
             silenced: false,
             sounds: Vec::new(),
@@ -941,7 +948,7 @@ impl Missile {
         };
         self.projectile = projectile.map(|p| {
             let seq = first(&p.1, true);
-            Part { flying: Some(true), ..Part::new(p, seq, seed, tint) }
+            Part { flying: Some(true), outline: self.outline, ..Part::new(p, seq, seed, tint) }
         });
         if let (Some(p), Some((_, keys))) = (&mut self.projectile, &self.object) {
             p.keys = keys.clone();
@@ -1421,7 +1428,7 @@ impl Missile {
     fn nested_launch(&self) -> Option<Launch> {
         let row = self.row.nested.as_ref()?.row.clone();
         let (cast, seed) = (self.cast.unwrap_or(0), (self.seed >> 32) as u16);
-        Some(Launch { cast, row, from: Anchor::Revolver(self.id), to: self.to, event: None, flight_ms: None, seed })
+        Some(Launch { cast, row, from: Anchor::Revolver(self.id), to: self.to, event: None, flight_ms: None, seed, outline: None })
     }
 
     /// Show the impacts of what it launched, at the point the nested missiles fly to, turned as it stands on its ring
@@ -1523,7 +1530,7 @@ mod tests {
     }
 
     fn launch(row: MissileRow) -> MissileCommand {
-        MissileCommand::Launch(Launch {
+        MissileCommand::Launch(Launch { outline: None,
             cast: 5, row: Arc::new(row), from: Anchor::Unit(1), to: Anchor::Unit(2), event: None, flight_ms: None, seed: 0,
         })
     }
