@@ -125,6 +125,7 @@ impl Run {
                 skin: self.skin.clone(),
                 states: fx.submesh_states(&layers, NO_TINT, crate::particles::StateValue::DEFAULT),
                 skins: fx.skin_values(&layers),
+                lights: fx.lights(&layers, crate::particles::StateValue::DEFAULT, self.world, &self.skin),
             });
         }
     }
