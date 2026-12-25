@@ -63,7 +63,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x0637` | ClientUnitCommands | `C2S` | `derived` | [`0x0637-ClientUnitCommands.md`](../spec/protocol/0x0637-ClientUnitCommands.md) |
 | [ ] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
 | [x] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
-| [ ] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
+| [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
 
 ## Combat, spells and abilities  (27/38 done)
@@ -197,10 +197,10 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x06B2` | RequestPathChange | `C2S` | `verified` | [`0x06B2-RequestPathChange.md`](../spec/protocol/0x06B2-RequestPathChange.md) |
 | [ ] | `0x06BD` | RequestPathUnlock | `C2S` | `verified` | [`0x06BD-RequestPathUnlock.md`](../spec/protocol/0x06BD-RequestPathUnlock.md) |
 | [ ] | `0x06FA` | PublicEventRequestScoreboard | `C2S` | `derived` | [`0x06FA-PublicEventRequestScoreboard.md`](../spec/protocol/0x06FA-PublicEventRequestScoreboard.md) |
-| [ ] | `0x071D` | CinematicCameraVectorReport | `C2S` | `derived` | [`0x071D-CinematicCameraVectorReport.md`](../spec/protocol/0x071D-CinematicCameraVectorReport.md) |
-| [ ] | `0x071F` | CinematicCameraModeOneReport | `C2S` | `derived` | [`0x071F-CinematicCameraModeOneReport.md`](../spec/protocol/0x071F-CinematicCameraModeOneReport.md) |
-| [ ] | `0x0720` | CinematicClientEvent | `C2S` | `derived` | [`0x0720-CinematicClientEvent.md`](../spec/protocol/0x0720-CinematicClientEvent.md) |
-| [ ] | `0x0721` | CinematicTransitionReady | `C2S` | `derived` | [`0x0721-CinematicTransitionReady.md`](../spec/protocol/0x0721-CinematicTransitionReady.md) |
+| [x] | `0x071D` | CinematicCameraVectorReport | `C2S` | `derived` | [`0x071D-CinematicCameraVectorReport.md`](../spec/protocol/0x071D-CinematicCameraVectorReport.md) |
+| [x] | `0x071F` | CinematicCameraModeOneReport | `C2S` | `derived` | [`0x071F-CinematicCameraModeOneReport.md`](../spec/protocol/0x071F-CinematicCameraModeOneReport.md) |
+| [x] | `0x0720` | CinematicClientEvent | `C2S` | `derived` | [`0x0720-CinematicClientEvent.md`](../spec/protocol/0x0720-CinematicClientEvent.md) |
+| [x] | `0x0721` | CinematicTransitionReady | `C2S` | `derived` | [`0x0721-CinematicTransitionReady.md`](../spec/protocol/0x0721-CinematicTransitionReady.md) |
 | [ ] | `0x0754` | GenericMapNodeSelect | `C2S` | `derived` | [`0x0754-GenericMapNodeSelect.md`](../spec/protocol/0x0754-GenericMapNodeSelect.md) |
 | [ ] | `0x0793` | OpenFortunesWorldNotify | `C2S` | `derived` | [`0x0793-OpenFortunesWorldNotify.md`](../spec/protocol/0x0793-OpenFortunesWorldNotify.md) |
 | [x] | `0x07A5` | PlayerLevelUpBroadcastRequest | `C2S` | `derived` | [`0x07A5-PlayerLevelUpBroadcastRequest.md`](../spec/protocol/0x07A5-PlayerLevelUpBroadcastRequest.md) |

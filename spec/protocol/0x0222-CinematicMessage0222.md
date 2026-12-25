@@ -7,7 +7,7 @@ client_functions:
   dispatcher: 0x1403ee85c
   handler: FUN_1405cdaf0
   uses: FUN_1405cc090, FUN_1405cd160, FUN_1405cca00, FUN_14053b3c0, FUN_14053b9c0
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -66,4 +66,4 @@ Types: `u32` = 32-bit unsigned integer (`FUN_14006c090(..., 0x20)`), `u16` = 16-
 ## Evidence
 
 - Registry entry: opcode 546 (`0x0222`, `0x14006e56d..0x14006e599`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

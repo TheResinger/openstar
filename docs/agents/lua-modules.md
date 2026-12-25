@@ -76,6 +76,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `chat`: The chat manager's channels from `ChatChannel.tbl`, the `Game.ChatChannel` class, `ChatSystemLib.GetChannels` / `GetEmotes` and the slash-command routine behind `ChatSystemLib.Command` and `Apollo.ParseInput`.
 - `chat_inbound`: The chat manager's server messages: received lines (0x01C8) with the ignore check and report ids, the echo of the player's own lines (0x01C2), `ChatResult` / `ChatTellFailed` (0x01D3 / 0x01D9), system lines (0x01CA / 0x01C6), and the joinable channels: joined, numbered, left, renamed by zone, flags, actions and member lists (0x01BC / 0x01BF / 0x01DA / 0x01B7 / 0x01B5 / 0x01BB / 0x01C0).
 - `chat_text`: Chat text as the chat manager reads it: the input parse into text and format records, the `arMessageSegments` of `ChatMessage`, and the whitespace split slash commands use.
+- `cinematic`: The scripted cinematics' `CinematicsNotify` and `StoryPanelDialog_Hide` events, the globals `Cinematics_Play` and `Cinematics_Cancel`, and `GameLib.UIStartCinematics`, `UIExitCinematics`, `WhiteOutFadeIn` and `WhiteOutFadeOut` (`spec/rules/cinematics.md` §8).
 - `cluster`: The unit clusters from 0x0262 and `Unit:GetClusterUnits`.
 - `collectibles`: `CollectiblesLib.GetMountList` over the tag-5 spells and the Ability Book, `GetVanityPetList` and `HasPurchasedAllStorePets` over the tag-10 ones, `PetCustomizationLib.CanCustomize`, `GetUnlockedPetFlairByType` and `GetCustomization`, the unlocked pet flair from 0x012E / 0x068D / 0x023B, and the `Game.PetCustomization` and `Game.PetFlair` objects with the 0x07ED flair requests.
 - `combat_floater`: The `CombatFloater` library and the floater requests it queues.
@@ -90,6 +91,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `contracts`: `ContractsLib`'s contract limit from reward property 37, its per-type contract lists and the contract-board check.
 - `costume`: `CostumesLib`'s active slot, slot count and maximum, `SetCostumeIndex` with its 0x0256 request and cooldown, and the Holo-Wardrobe's unlocked items from 0x025A / 0x0259 / 0x0258.
 - `costume_window`: The `CostumeWindow` methods over `openstar_ui`'s `CostumeData`: which model a window shows, its own items, dyes and attachments, camera, mask, sequence, spin and zoom (`spec/rules/costume-window.md`).
+- `movie_window`: The `BinkWindow` methods over `openstar_ui`'s `MovieData`: the movie a window plays, its audio tracks, overlay, mask, looping and holding, and `Play`, `Pause`, `Resume`, `IsPlaying`, `Finish` (`spec/rules/movies.md`).
 - `crafting`: `CraftingLib` over the universal schematics' materials, the tradeskill talents with their pick and reset requests (0x084E / 0x0858), the station checks, the professions, schematics and schematic lists, current craft, power cores, circuit board crafting groups and the additive and catalyst lists.
 - `credd`: `CREDDExchangeLib.RequestExchangeInfo`'s 0x0269, `GetCREDDHistory`'s 0x03E7 and `CancelOrder`'s 0x0267 requests and the `Game.CREDDExchangeOrder` object.
 - `csi`: `CSIsLib.IsCSIRunning`.

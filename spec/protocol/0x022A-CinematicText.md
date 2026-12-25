@@ -7,7 +7,7 @@ client_functions:
   dispatcher: 0x1403eec43
   handler: FUN_1405ce0e0
   uses: FUN_1405ccf20, FUN_140211280, FUN_140211340, FUN_1405cf8e0, FUN_1405cd200, FUN_1405cecb0, FUN_1404db7e0, FUN_14053b6f0, FUN_140712a40, FUN_1403ea100
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -61,4 +61,4 @@ When `cmd.offset_ms` is reached, `FUN_1405cd200` (`0x1405cd6ba..0x1405cd6c8`) ca
 ## Evidence
 
 - Registry entry: opcode 554 (`0x022a`, `0x14006ea67..0x14006ea93`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

@@ -6,6 +6,7 @@
 //!
 //! - [`formula`]: `GameFormula.tbl`, the constants every formula reads.
 //! - [`unit`]: the unit properties (`UnitProperty2.tbl`) a formula reads from a unit.
+//! - [`cinematic`]: `spec/rules/cinematics.md`: the timeline of a scripted cinematic, its camera, bars, fades and texts.
 //! - [`client_event`]: `spec/rules/phasing.md` §6: the skies the client shows for what happens to the
 //!   player, death first.
 //! - [`combat`]: `spec/rules/combat-formulas.md` §1–3 and §5: rating curves, secondary stats, Assault/Support Power,
@@ -27,12 +28,15 @@
 //! - [`locomotion`]: `spec/rules/locomotion.md` §4–5: a moving unit's gear and the sequence it plays.
 //! - [`missile`]: `spec/rules/spell-visuals-and-beams.md` §6: the missiles a spell launches, between which units,
 //!   their flight's speed, arc, scale and pose weight, and their sounds (`spec/rules/audio.md` §8.7).
+//! - [`movies`]: `spec/rules/movies.md`: when a movie's frame is due, where its picture goes, its audio track and volume,
+//!   its subtitles, and the movies the client plays by itself.
 //! - [`screen_effect`]: `spec/rules/full-screen-effects.md`: the overlays over the world, of low health and others, and
 //!   the colour they and the player's death leave it.
 //! - [`spell`]: `spec/rules/combat-formulas.md` §4: a `Spell4Effects` row's magnitude as the client's tooltip
 //!   evaluator computes it.
 //! - [`spell_visual`]: `spec/rules/spell-animation.md`: the model sequences and sounds a spell plays on its caster
 //!   and targets, by weapon, and which of several sequences playing at once moves each bone.
+//! - [`spline`]: `spec/rules/cinematics.md` §5: the paths of `Spline2.tbl` that cameras and units move along.
 //! - [`telegraph`]: `spec/rules/telegraphs.md`: the ground telegraphs a spell draws, their shapes, timing and colours.
 //! - [`unit_sound`]: `spec/rules/audio.md` §8: what units sound like when they step, hit and are hit.
 //! - [`loot`]: `spec/rules/creature-presentation.md` §5.3: the loot on the ground, what it looks like and how it falls.
@@ -45,6 +49,7 @@ pub mod cast;
 pub mod cc_state;
 pub mod cc_visual;
 pub mod character_creation;
+pub mod cinematic;
 pub mod client_event;
 pub mod combat;
 pub mod creature;
@@ -59,9 +64,11 @@ pub mod item;
 pub mod locomotion;
 pub mod loot;
 pub mod missile;
+pub mod movies;
 pub mod screen_effect;
 pub mod spell;
 pub mod spell_visual;
+pub mod spline;
 pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;

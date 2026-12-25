@@ -6,7 +6,7 @@ client_functions:
   read: FUN_14007c340
   dispatcher: 0x1403eec2a
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_140467f50, FUN_140476a20, FUN_140477460
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -60,4 +60,4 @@ Cross-referencing `D + 0x34` across `WildStar64.exe` identifies two sole readers
 ## Evidence
 
 - Registry entry: opcode 555 (`0x022b`, `0x14006ea36..0x14006ea62`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

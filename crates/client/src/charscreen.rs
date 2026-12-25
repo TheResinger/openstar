@@ -27,6 +27,7 @@ use openstar_lua::mlua::{self, Function, IntoLuaMulti, Lua, LuaString, MultiValu
 use openstar_lua::openstar_rules::character_creation::{
     self as rules, check, free_level_50s, is_allowed, is_offered, matching, result, Account, ListRules, NameFragment,
 };
+use openstar_lua::openstar_rules::movies::story_intro;
 use openstar_lua::costume_window::dress_window;
 use openstar_lua::stage::{self, Stage};
 use openstar_lua::user_text::{is_valid_text, CHARACTER_NAME, CHARACTER_NAME_PART};
@@ -373,19 +374,20 @@ impl CharScreen {
                 if code != result::CREATE_OK {
                     return vec![Event::CreateFailed(code)];
                 }
-                // The client enters the world with it at once, after the opening cinematic for the starts that
-                // have one (`rules::has_opening_cinematic`). **PROVISIONAL**: that cinematic (`FUN_14001c590`,
-                // `BinkMovie.tbl` 4 or 5, `FUN_14001ca90`) is not built, so the world follows directly.
+                // The client enters the world with it at once, after the story intro of its faction for the starts that
+                // have one (`FUN_14001c590`, `spec/rules/movies.md` §5).
                 let creating = st.creating.take();
                 let row = |(id, name, path, look)| Some((self.data.row(id)?, name, path, look));
                 if let Some((row, name, path, look)) = creating.and_then(row) {
-                    if rules::has_opening_cinematic(row.start) {
-                        log::info!("the opening cinematic is not built; entering the world");
-                    }
+                    let intro = rules::has_opening_cinematic(row.start).then(|| story_intro(row.faction)).flatten();
                     st.created = Some(created_character(m.character_id, row, name, path, look));
                     st.created_row = row.id;
                     st.pending = Pending::Select;
-                    self.ask(PreGameAction::EnterWorld(m.character_id));
+                    let character = m.character_id;
+                    self.ask(match intro {
+                        Some(movie) => PreGameAction::PlayIntro { movie, character },
+                        None => PreGameAction::EnterWorld(character),
+                    });
                 }
             }
             AnyMessage::CharacterDeleteResult(m) => {
@@ -1147,7 +1149,8 @@ mod tests {
 
         let ok = CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 };
         assert_eq!(s.apply(&AnyMessage::CharacterCreateResult(ok.clone())), []);
-        assert_eq!(s.take_actions(), [PreGameAction::EnterWorld(77)]);
+        // An Exile novice: their story intro comes first.
+        assert_eq!(s.take_actions(), [PreGameAction::PlayIntro { movie: 4, character: 77 }]);
         let (c, row) = s.created().unwrap();
         assert_eq!((c.name.as_str(), c.race, c.class, c.path), ("Ztest Alpha", 1, 1, 2));
         assert_eq!((c.id, row), (77, HUMAN));
@@ -1159,6 +1162,18 @@ mod tests {
         let fail = AnyMessage::CharacterSelectFail(CharacterSelectFail { result: 2 });
         assert_eq!(s.apply(&fail), [Event::SelectFail(2)]);
         assert!(s.idle());
+    }
+
+    #[test]
+    fn a_character_that_starts_on_nexus_has_no_intro() {
+        let s = screen(&[]);
+        // The start needs a level the account has reached.
+        s.apply(&AnyMessage::MaxCharacterLevelAchieved(openstar_protocol::wire::MaxCharacterLevelAchieved { level: 50 }));
+        let rt = runtime(&s);
+        eval::<()>(&rt, "CharacterScreenLib.CreateCharacter('Ztest Alpha', 501, nil, 2)");
+        assert!(matches!(s.take_actions()[..], [PreGameAction::CreateCharacter(_)]));
+        s.apply(&AnyMessage::CharacterCreateResult(CharacterCreateResult { character_id: 77, unknown_8: 0, result: 3 }));
+        assert_eq!(s.take_actions(), [PreGameAction::EnterWorld(77)]);
     }
 
     #[test]

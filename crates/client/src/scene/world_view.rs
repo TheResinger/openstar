@@ -132,6 +132,8 @@ pub(super) struct WorldView {
     characters: HashMap<Arc<str>, Character>,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
+    /// The cameras inside the creature models that have any, by the same key.
+    cameras: HashMap<Arc<str>, Vec<openstar_vfs::m3::Camera>>,
     /// The item models the creature units hold, by held key ([`crate::entities::held_key`]): every unit of a
     /// display holding the same items shares one set's meshes.
     held: HashMap<Arc<str>, HeldSet>,
@@ -263,6 +265,12 @@ pub struct UnitDraw {
     /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
     /// culled; `None` for any other.
     pub outline: Option<[f32; 3]>,
+    /// Whether it is in the picture. One that is not plays on all the same.
+    pub shown: bool,
+    /// A cinematic's actor: its sequences can take it far from where it stands, so it is always posed and never culled.
+    pub acts: bool,
+    /// The unit it hangs on and the attachment point it hangs from, which places it instead of `world`.
+    pub attached: Option<(u32, u16)>,
 }
 
 /// A spell effect model's own mesh to draw this frame ([`crate::spell_fx`]), posed by its play.
@@ -337,6 +345,8 @@ struct UnitPose {
     key: Arc<str>,
     /// Where the unit stands, for a creature's billboard bones.
     world: Mat4,
+    /// [`UnitDraw::acts`].
+    acts: bool,
     pool: vk::DescriptorPool,
     body: Option<SkinCopy>,
     pieces: Vec<Option<SkinCopy>>,
@@ -401,6 +411,7 @@ fn new_pose(
     let mut pose = UnitPose {
         key: key.clone(),
         world: Mat4::IDENTITY,
+        acts: false,
         pool,
         body: None,
         pieces: Vec::new(),
@@ -597,6 +608,7 @@ impl Scene {
             units: Vec::new(),
             characters: HashMap::new(),
             creatures: HashMap::new(),
+            cameras: HashMap::new(),
             held: HashMap::new(),
             poses: HashMap::new(),
             updated_ms: 0.0,
@@ -818,7 +830,11 @@ impl Scene {
                 }
             }
             if let Some(pose) = w.poses.get_mut(&u.unit) {
-                pose.world = u.world;
+                // One that hangs on another is placed once that is posed.
+                if u.attached.is_none() {
+                    pose.world = u.world;
+                }
+                pose.acts = u.acts;
                 pose.sequences.clone_from(&u.sequences);
                 pose.state.legs_class = Some(u.legs_class);
                 pose.blend_ms = u.blend_ms;
@@ -836,6 +852,16 @@ impl Scene {
             w.retired.push((FRAMES_IN_FLIGHT + 1, pose));
         }
         w.units = units;
+    }
+
+    /// Whether `unit` has its model or figure to play sequences on. It is posed from the next frame drawn.
+    pub fn unit_there(&self, unit: u32) -> bool {
+        self.world.as_ref().is_some_and(|w| w.poses.contains_key(&unit))
+    }
+
+    /// Where `unit` is drawn, on what it hangs on too.
+    pub fn unit_place(&self, unit: u32) -> Option<Vec3> {
+        Some(self.world.as_ref()?.poses.get(&unit)?.world.w_axis.truncate())
     }
 
     /// When `e`'s event falls in its unit's animation, ms, `player` being the shown character; `None` for a unit not
@@ -892,6 +918,21 @@ impl Scene {
         }
         let anim = figure.or_else(|| w.creatures.get(&pose.key))?;
         Some(pose.world * anim.point(&pose.skin, id, item, pose.state.actions.weapon.sheathed())?)
+    }
+
+    /// Camera `id` of `unit`'s model in world space, as last posed, and its field of view, `None` for the game's
+    /// (`FUN_1402fc550`): it is placed by its bone's skinning matrix and looks along that one's −Z. `None` for a unit not
+    /// drawn or a model without it.
+    pub fn unit_camera(&self, unit: u32, id: u16) -> Option<(Mat4, Option<f32>)> {
+        let w = self.world.as_ref()?;
+        let pose = w.poses.get(&unit)?;
+        let camera = w.cameras.get(&pose.key)?.iter().find(|c| c.id == id)?;
+        let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        // The sequence an action plays is over the unit's own.
+        let action = pose.state.actions.plays().map(|(clip, ..)| clip).last();
+        let clip = action.or_else(|| pose.state.layers.last().map(|l| l.clip))?;
+        let fov = camera.fov_at(clip.track_time(now_ms) as u32).filter(|&f| f != 0.0);
+        Some((pose.world * *pose.skin.get(camera.bone)?, fov))
     }
 
     /// The path of the item model `unit`'s figure or model holds in `item` slot and side, and the geoset keys turned on
@@ -1156,7 +1197,10 @@ impl Scene {
         let shared = self.shared_sets();
         // A creature bound to its root alone, as the drops on the ground are, moves with it and has its points.
         let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
-        let animator = if is_skinned(model) || creature && !model.bones.is_empty() { PropAnimator::new(model) } else { None };
+        let animator = match creature {
+            true => PropAnimator::of_creature(model).filter(|_| !model.bones.is_empty()),
+            false => PropAnimator::new(model).filter(|_| is_skinned(model)),
+        };
         let pose = animator.as_ref().map(|a| a.pose(0.0));
         let layered = if loaded.sector { LayeredMaterials::Structure } else { LayeredMaterials::All };
         let mesh = build_mesh(
@@ -1165,6 +1209,13 @@ impl Scene {
             pose.as_deref(), None, layered, self.world.as_ref().map(|w| &w.textures),
         );
         let Some(w) = &mut self.world else { return };
+        // A creature that is only a camera, as a cinematic's can be: nothing of it is drawn.
+        if creature && model.submeshes.is_empty() && !model.cameras.is_empty() {
+            if let Some(anim) = Animator::new(model) {
+                w.creatures.insert(loaded.path.as_str().into(), anim);
+                w.cameras.insert(loaded.path.as_str().into(), model.cameras.clone());
+            }
+        }
         let index = match mesh {
             Ok(mesh) => {
                 let min = Vec3::from_array(model.aabb_min);
@@ -1178,10 +1229,14 @@ impl Scene {
                     if let Some(mut anim) = Animator::new(model) {
                         anim.full_matrices = true;
                         w.creatures.insert(loaded.path.as_str().into(), anim);
+                        if !model.cameras.is_empty() {
+                            w.cameras.insert(loaded.path.as_str().into(), model.cameras.clone());
+                        }
                     }
                 }
                 Some(w.meshes.len() - 1)
             }
+            Err(_) if model.submeshes.is_empty() => None,
             Err(e) => {
                 log::warn!("world: prop {}: {e}", loaded.path);
                 None
@@ -1557,12 +1612,12 @@ impl WorldView {
         let ground = ground_start..items.len();
         // The other units, culled like props. **PROVISIONAL**: no back-face culling, as for props; the creature
         // models' winding has not been checked.
-        for u in &self.units {
+        for u in self.units.iter().filter(|u| u.shown) {
             let Some(&Some(i)) = self.models.get(&u.key) else { continue };
             let pm = &self.meshes[i];
             let center = u.world.transform_point3(pm.center);
             let radius = pm.radius * u.world.x_axis.truncate().length();
-            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
+            if !u.acts && ((center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius)) {
                 continue;
             }
             seen[i] = true;
@@ -1585,12 +1640,12 @@ impl WorldView {
             tint(&mut added, first..items.len(), u.added, u.outline);
         }
         // The humanoid units' figures, drawn like the player's.
-        for u in &self.units {
+        for u in self.units.iter().filter(|u| u.shown) {
             let Some(c) = self.characters.get(&u.key) else { continue };
             let world = u.world;
             let center = world.transform_point3(Vec3::Y * FIGURE_CENTRE_Y);
             let radius = FIGURE_RADIUS * world.x_axis.truncate().length();
-            if (center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius) {
+            if !u.acts && ((center - camera.eye).length() - radius > far || !frustum.intersects_sphere(center, radius)) {
                 continue;
             }
             // The unit's own pose, else the figure's shared one.
@@ -1687,9 +1742,9 @@ impl WorldView {
                 casters.push((mesh, p.world, p.cull, None));
             }
         }
-        for u in &self.units {
+        for u in self.units.iter().filter(|u| u.shown) {
             let (centre, radius) = self.unit_sphere(&u.key, u.world);
-            if !fit.casts(centre, radius) {
+            if !u.acts && !fit.casts(centre, radius) {
                 continue;
             }
             let pose = self.poses.get(&u.unit).filter(|p| p.key == u.key);
@@ -1840,7 +1895,7 @@ impl WorldView {
             let in_view = (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius)
                 || shadow.is_some_and(|fit| fit.casts(centre, radius));
             // The first pose is always made: the unit's attachment points are read from it.
-            let posed = in_view || pose.skin.is_empty();
+            let posed = in_view || pose.acts || pose.skin.is_empty();
             groups[group].in_view += usize::from(posed);
             groups[group].jobs.push(PoseJob { unit, pose, posed });
         }
@@ -1887,12 +1942,33 @@ impl WorldView {
             }
         }
         drop(span);
+        self.place_attached();
         let span = crate::frame_profile::span("    update: effects");
         for pose in self.effect_poses.values_mut() {
             write_skin_buffer(&mut pose.skin.buffer, slot, pose.skin.stride, &pose.matrices);
         }
         drop(span);
         self.skies.animate(elapsed_ms, self.sky_time, up, slot);
+    }
+
+    /// Place the units that hang on another at its attachment point as it was just posed (`FUN_140459330`): the point's own
+    /// turn is theirs. One whose unit is not there or lacks the point stays where it was.
+    fn place_attached(&mut self) {
+        for i in 0..self.units.len() {
+            let Some((parent, id)) = self.units[i].attached else { continue };
+            let place = self.poses.get(&parent).and_then(|pose| {
+                let figure = self.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+                let anim = figure.or_else(|| self.creatures.get(&pose.key))?;
+                Some(pose.world * anim.point(&pose.skin, id, (0, 0), [true; 2])?)
+            });
+            let unit = self.units[i].unit;
+            if let (Some(place), Some(pose)) = (place, self.poses.get_mut(&unit)) {
+                pose.world = place;
+            }
+            if let Some(pose) = self.poses.get(&unit) {
+                self.units[i].world = pose.world;
+            }
+        }
     }
 
     /// The light of the skies at the time of day, their fog, their dome's bands, the clouds' light, their models' places and

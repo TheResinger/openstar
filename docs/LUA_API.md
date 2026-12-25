@@ -463,7 +463,8 @@ PreGame-wide libraries (FUN_14003e5b0):
     SetHighlightColor, ...
   - `Apollo.ActorFixedWindow` (FUN_1400016d0).
   - Window classes `Apollo.CostumeWindow` (55 methods: character creator
-    preview), `Apollo.CashWindow` and `Apollo.BinkWindow`.
+    preview), `Apollo.CashWindow` and `Apollo.BinkWindow` (the class and path pages'
+    movies: `movie_window.rs`, all 15 methods, `spec/rules/movies.md`).
 - `Money` (preload, `Game.Money` userdata, 23 methods).
 - `Item` (preload, `Game.ItemData` userdata, 79 methods).
 

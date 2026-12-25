@@ -1904,6 +1904,7 @@ impl UserData for Wnd {
         crate::bag_window::add_bag_methods(m);
         crate::item_slot_window::add_item_slot_methods(m);
         crate::costume_window::add_costume_methods(m);
+        crate::movie_window::add_movie_methods(m);
         // The CostumeWindow and the MatrixWindow both have these; each does nothing on a window of another class.
         m.add_method("SetZoom", |lua, this, args: Variadic<Value>| {
             crate::costume_window::set_zoom(lua, this.0, Some(&args))?;
@@ -4057,6 +4058,9 @@ mod tests {
     <Event Name="EditBoxReturn" Function="OnReturn"/>
     <Event Name="WindowClosed" Function="OnClosed"/>
   </Form>
+  <Form Class="Movie" Name="Clip" Movie="Art/First.bk2" Looping="1" LAnchorOffset="0" TAnchorOffset="0" RAnchorOffset="100" BAnchorOffset="60">
+    <Event Name="MovieFinished" Function="OnMovieFinished"/>
+  </Form>
   <Form Class="Window" Name="Holder">
     <Control Class="Window" Name="Row" Text="row"/>
   </Form>
@@ -4305,6 +4309,47 @@ mod tests {
     }
 
     #[test]
+    fn a_movie_window_plays_what_it_is_given() {
+        let (rt, tree) = runtime();
+        rt.exec(
+            "Test",
+            "t.lua",
+            br#"
+            M = {}
+            function M:OnMovieFinished(wndHandler, wndControl, strMovie) M.done = strMovie end
+            w = Apollo.LoadForm("UI/Test/Test.xml", "Clip", nil, M)
+            assert(w:IsPlaying(), "a form plays the movie it names")
+            w:Finish()
+            assert(not w:IsPlaying())
+            w:SetMovie("Art\\Second.bk2")
+            w:SetLooping(false)
+            w:SetHoldLastFrame(true)
+            w:SetAudioTrack("2")
+            w:SetDefaultLanguageAudioTrack(nil)
+            w:SetMaintainAspectRatio(false)
+            w:SetMask("UI\\Mask.tex")
+            w:SetOverlay("UI\\Over.tex")
+            w:SetExpectedMovieWidth(200)
+            assert(not w:IsPlaying())
+            w:Play()
+            w:Pause()
+            assert(w:IsPlaying())
+            local other = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
+            other:Play()
+            assert(other:IsPlaying() == false)
+            "#,
+        )
+        .unwrap();
+        let (id, m) = tree.borrow().movies().map(|(id, m)| (id, m.clone())).next().unwrap();
+        assert_eq!((m.start.movie.as_str(), m.start.audio_track.as_str()), ("Art\\Second.bk2", "2"));
+        assert!(!m.start.looping && m.start.hold_last_frame && !m.start.default_language_track && !m.keep_aspect && m.paused);
+        assert_eq!((m.mask.as_str(), m.overlay.as_str(), m.expected), ("UI\\Mask.tex", "UI\\Over.tex", (144, 200)));
+        tree.borrow_mut().movie_finished(id, m.start.generation);
+        rt.dispatch_ui_events();
+        assert!(eval_bool(&rt, "return M.done == 'Art\\\\Second.bk2' and not w:IsPlaying()"));
+    }
+
+    #[test]
     fn unmodelled_methods_are_noops_and_unknown_ones_fail() {
         let (rt, _tree) = runtime();
         rt.exec(
@@ -4312,7 +4357,7 @@ mod tests {
             "t.lua",
             br#"
             local w = Apollo.LoadForm("UI/Test/Test.xml", "Main", nil, {})
-            assert(w:SetOverlay('') == nil)                -- CostumeWindow
+            assert(w:SetFrame('') == nil)                  -- CostumeWindow
             assert(not pcall(function() w:NoSuchMethod() end))
             local Window = require "Window"
             assert(Window.is(w) and not Window.is({}) and not Window.is(w:FindChild('Ok')))

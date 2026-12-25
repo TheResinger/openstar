@@ -5,6 +5,9 @@
 //! ([`openstar_vfs::sky::blend`]) and draws their models; their clouds drift in a field of their own
 //! ([`crate::clouds`]). The skies are read on threads of their own.
 //!
+//! A cinematic can put a sky over all of that, too ([`crate::play::cutscene`]). **PROVISIONAL**: it comes in and goes as an
+//! event's does.
+//!
 //! **PROVISIONAL**: a cell that names no sky keeps the last one's, where the client takes the world's default.
 //!
 //! [`openstar_rules::client_event`]: openstar_lua::openstar_rules::client_event
@@ -48,6 +51,8 @@ pub struct WorldSkies {
     /// The place's, by id and weight, as last told.
     place: Vec<(u32, f32)>,
     over: Over,
+    /// The sky a cinematic puts over the world, before any event's.
+    pub cinematic: Option<u32>,
     cloud_tables: Arc<CloudTables>,
     cloud_models: CloudModels,
     clouds: CloudField,
@@ -101,6 +106,7 @@ impl WorldSkies {
             skies: HashMap::new(),
             place: Vec::new(),
             over: Over::default(),
+            cinematic: None,
             clouds: CloudField::new(cloud_tables.clone(), u64::from(world)),
             cloud_tables,
             cloud_models: HashMap::new(),
@@ -148,7 +154,7 @@ impl WorldSkies {
             self.place = place;
         }
         self.collect(scene);
-        let wanted = self.events.sky();
+        let wanted = self.cinematic.or(self.events.sky());
         // Read what is in effect, the heaviest first, and what will be.
         let due = wanted.into_iter().chain(self.place.iter().map(|s| s.0));
         let missing = due.filter(|id| *id != 0 && !self.skies.contains_key(id) && !self.missing.contains(id));

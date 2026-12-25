@@ -22,6 +22,11 @@ Each imported crate keeps the SDK's license file (`crates/wire/LICENSE`,
 >
 > Copyright (c) 2026 Nexus Ascension Contributors
 
+The game's movies are decoded by **`bink2`** (<https://github.com/codingkoala/bink2-decoder>, commit
+`2e709c23023d0af75eead5e93cdeb4e5c19f4128`), a Bink 2 decoder in Rust under the Apache License 2.0, which Openstar links
+unchanged. Its licence comes with the releases in `THIRD-PARTY-LICENSES.txt`, as every linked crate's does. Bink and Bink
+Video are trademarks of their owner.
+
 The rest of Openstar (the client, renderer, networking, data readers, UI and
 Lua host) is Copyright (c) 2026 Openstar Contributors.
 

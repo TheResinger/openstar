@@ -176,6 +176,7 @@ pub(crate) fn add_costume_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
     // 0x1404f8b40.
     m.add_method("SetMask", |lua, this, args: Args| {
         let mask = string_arg(args.first());
+        crate::movie_window::set_mask(lua, this.0, mask.clone())?;
         with(lua, this.0, |c| c.mask = mask)
     });
     // 0x1404f8bb0, 0x1404f8d00 (a `ModelSequence` id).

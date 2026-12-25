@@ -36,8 +36,10 @@
 //! - A unit the store has dead ([`Units::death_pose`]) plays its death and lies in its last frame, one first drawn
 //!   dead from the start (`spec/rules/creature-presentation.md` §5.1).
 //!
+//! - A scripted cinematic's actors are units here too ([`Entities::place_actor`]), which only it moves and shows.
+//!
 //! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
-//! `modelTextureId00..05`), which only the costume windows' models have ([`crate::preview`]), and skin FX; the skin and skinned items of a creature display that names a race (cinematic
+//! `modelTextureId00..05`), which only the costume windows' models ([`crate::preview`]) and the actors have, and skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
 //! bone sliders; pitch and roll from `SetRotation`'s `y` / `z` for the kinds that apply them; the other movement
@@ -48,13 +50,14 @@
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::locomotion::{self, BodyTurn, Motion, Stance, TurnPose};
-use openstar_lua::openstar_rules::unit;
+use openstar_lua::openstar_rules::spline::Spline;
+use openstar_lua::openstar_rules::{cinematic, unit};
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
 use openstar_protocol::commands::{set_position, set_rotation};
@@ -169,8 +172,18 @@ pub struct UnitPlacement {
     pub turn: TurnPose,
     /// The colour of a drop's outline, `None` for any other unit.
     pub outline: Option<[f32; 3]>,
+    /// How a cinematic's actor is shown, `None` for a unit no cinematic does anything with.
+    pub actor: Option<Actor>,
 }
 
+/// A cinematic's actor, as the scene draws it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Actor {
+    /// Whether it is in the picture. One that is not is kept ready.
+    pub shown: bool,
+    /// The unit it hangs on and the `ModelAttachment` it hangs from.
+    pub attached: Option<(u32, u16)>,
+}
 
 
 impl DisplayTables {
@@ -443,6 +456,18 @@ fn groups(fs: &FileSystem, path: &str, group: &str, value: &str) -> HashMap<u32,
     out
 }
 
+/// A creature display's model to be read ([`crate::world::Streamer::request_display_model`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayJob {
+    pub key: String,
+    pub path: String,
+    pub mesh_keys: Vec<u16>,
+    pub textures: Vec<(u16, String)>,
+}
+
+/// The displays made for the models `CinematicRace.tbl` names are numbered from here, past every row's.
+const RIG_DISPLAYS: u32 = 0x8000_0000;
+
 /// What every display model key starts with.
 pub const MODEL_KEY_PREFIX: &str = "display:";
 
@@ -533,8 +558,23 @@ struct Entity {
     flight: Option<(Flight, u32)>,
     /// Whether its landing is raised by what its model reaches under its origin ([`Entities::rest_loot`]).
     rests: bool,
+    /// What a cinematic makes of its actor, and the path it goes along.
+    actor: Option<Actor>,
+    path: Option<Path>,
     /// What it is drawn with ([`DisplayTables::dressed`]), empty until asked for and after [`Entity::undress`].
     dressed: OnceCell<Dressed>,
+}
+
+/// A path an actor goes along (`FUN_1405cf290`).
+#[derive(Debug, Clone)]
+struct Path {
+    spline: Arc<Spline>,
+    mode: u32,
+    /// How many times over a second goes along it, and the client time it began.
+    rate: f32,
+    began: u32,
+    /// Whether it faces the way it goes or the way the path says.
+    faces: bool,
 }
 
 /// What a unit is drawn with, of its display, its outfit and its gear.
@@ -586,9 +626,45 @@ pub enum Assembled {
     Held { model: String, pieces: Vec<costume::Piece>, textures: DecodedTextures },
 }
 
+/// The costume worker's jobs, in order but for those put ahead of it: a starting zone's figures take it 15 s and more,
+/// and a cinematic does not start without its own.
+#[derive(Default)]
+struct Jobs {
+    /// The jobs, `None` once nobody wants any more.
+    queue: Mutex<Option<VecDeque<(String, Job)>>>,
+    more: Condvar,
+}
+
+impl Jobs {
+    fn push(&self, key: String, job: Job, first: bool) {
+        if let Some(queue) = &mut *self.queue.lock().unwrap() {
+            if first { queue.push_front((key, job)) } else { queue.push_back((key, job)) }
+        }
+        self.more.notify_one();
+    }
+
+    /// The next job, once there is one.
+    fn next(&self) -> Option<(String, Job)> {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            if let Some(job) = queue.as_mut()?.pop_front() {
+                return Some(job);
+            }
+            queue = self.more.wait(queue).unwrap();
+        }
+    }
+}
+
+impl Drop for CostumeWorker {
+    fn drop(&mut self) {
+        *self.jobs.queue.lock().unwrap() = None;
+        self.jobs.more.notify_one();
+    }
+}
+
 /// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
 struct CostumeWorker {
-    jobs: Sender<(String, Job)>,
+    jobs: Arc<Jobs>,
     done: Receiver<(String, Option<Assembled>)>,
     /// Keys asked for, so each appearance is assembled once.
     asked: HashSet<String>,
@@ -596,10 +672,11 @@ struct CostumeWorker {
 
 impl CostumeWorker {
     fn new(fs: Arc<FileSystem>) -> Option<CostumeWorker> {
-        let (jobs, rx) = mpsc::channel::<(String, Job)>();
+        let jobs = Arc::new(Jobs { queue: Mutex::new(Some(VecDeque::new())), more: Condvar::new() });
+        let queue = jobs.clone();
         let (tx, done) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("unit-costumes".into()).spawn(move || {
-            for (key, job) in rx {
+            while let Some((key, job)) = queue.next() {
                 let assembled = match job {
                     Job::Figure(appearance) => {
                         let costume = costume::assemble_appearance(&fs, &appearance);
@@ -922,6 +999,116 @@ impl Entities {
         true
     }
 
+    /// Get a cinematic's actor ready where it is to be, not in the picture yet (`FUN_1405caf20`): a creature drawn from its
+    /// groups, or one that looks like the player. `cinematic` is its `Cinematic` row, which can have a model for the
+    /// player's race and sex instead (`rigs`: those by cinematic, race and sex, `FUN_140466ec0`). False before the tables
+    /// are read, or the player is known for one that looks like them.
+    ///
+    /// **PROVISIONAL**: such a model has only its own textures, not the skin and gear the client's costume gives it. The
+    /// world's prop an actor can take the place of is not looked up.
+    pub fn place_actor(&mut self, a: &cinematic::Actor, cinematic: u32, rigs: &HashMap<(u32, u32, u32), String>) -> bool {
+        let Some(tables) = &mut self.tables else { return false };
+        let look = if a.flags & cinematic::actor::PLAYER != 0 {
+            if self.player_look.race == 0 && self.player_look.display_id == 0 {
+                return false;
+            }
+            let look = &self.player_look;
+            match rigs.get(&(cinematic, look.race.into(), look.sex.into())) {
+                Some(path) => {
+                    let display_id = RIG_DISPLAYS | cinematic << 8 | u32::from(look.race) << 1 | u32::from(look.sex);
+                    let model = DisplayModel {
+                        path: path.clone(), scale: 1.0, mesh_keys: Vec::new(), items: Vec::new(), textures: Vec::new(),
+                    };
+                    tables.displays.insert(display_id, model);
+                    Entity { display_id, ..Entity::default() }
+                }
+                // How they look, and nothing of where they stand and what they do.
+                None => Entity {
+                    kind: look.kind,
+                    creature_id: look.creature_id,
+                    display_id: look.display_id,
+                    outfit_id: look.outfit_id,
+                    race: look.race,
+                    sex: look.sex,
+                    visuals: look.visuals.clone(),
+                    bones: look.bones.clone(),
+                    morphed: look.morphed,
+                    ..Entity::default()
+                },
+            }
+        } else {
+            // PROVISIONAL: the client draws at random; the unit's id does as well.
+            let Some((display_id, outfit_id)) = tables.draw_creature(a.creature, a.id) else {
+                log::warn!("cinematic: actor {:#x}: creature {} has no display", a.id, a.creature);
+                return true;
+            };
+            Entity { creature_id: a.creature, display_id, outfit_id, ..Entity::default() }
+        };
+        let e = Entity {
+            position: Some(Vec3::from_array(a.at)),
+            mode: a.mode,
+            actor: Some(Actor::default()),
+            ..look
+        };
+        self.units.insert(a.id, e);
+        true
+    }
+
+    /// What a cinematic makes of `unit`, which need not be an actor of its own: a server can give its units ids of the
+    /// actors' kind, and the client then takes them for actors.
+    fn acting(&mut self, unit: u32) -> Option<&mut Actor> {
+        Some(self.units.get_mut(&unit)?.actor.get_or_insert(Actor { shown: true, attached: None }))
+    }
+
+    pub fn show_actor(&mut self, unit: u32, shown: bool) {
+        if let Some(actor) = self.acting(unit) {
+            actor.shown = shown;
+        }
+    }
+
+    /// Hang an actor on another unit's attachment point, or let it go.
+    pub fn attach_actor(&mut self, unit: u32, to: Option<(u32, u16)>) {
+        if let Some(actor) = self.acting(unit) {
+            // The client passes over another point of the same unit (`FUN_1405cd200`, case 0x1a).
+            if actor.attached.map(|a| a.0) != to.map(|a| a.0) {
+                actor.attached = to;
+            }
+        }
+    }
+
+    pub fn turn_actor(&mut self, unit: u32, yaw: f32) {
+        if let Some(e) = self.units.get_mut(&unit) {
+            (e.yaw, e.yaw_target) = (yaw, yaw);
+        }
+    }
+
+    pub fn move_actor(&mut self, unit: u32, to: Vec3) {
+        if let Some(e) = self.units.get_mut(&unit) {
+            e.position = Some(to);
+        }
+    }
+
+    /// Whether `unit` is another player.
+    pub fn is_player(&self, unit: u32) -> bool {
+        self.units.get(&unit).is_some_and(|e| e.kind == unit::kind::PLAYER)
+    }
+
+    pub fn set_actor_mode(&mut self, unit: u32, mode: u32) {
+        if let Some(e) = self.units.get_mut(&unit) {
+            e.mode = mode;
+        }
+    }
+
+    /// Send an actor along a path at `speed` metres a second, or as its nodes say below 0 (`FUN_1405cf290`).
+    pub fn send_actor(&mut self, unit: u32, spline: Arc<Spline>, mode: u32, speed: f32, faces: bool) {
+        let began = self.now_ms();
+        if let Some(e) = self.units.get_mut(&unit) {
+            let own = spline.rate();
+            let rate = if speed < 0.0 || spline.length <= 0.0 { own } else { speed / spline.length };
+            e.path = Some(Path { spline, mode, rate, began, faces });
+        }
+    }
+
     /// Send the loot unit `unit` the server made on its `flight`, its size and outline as for
     /// [`place_loot`](Self::place_loot); false for a unit that is not drawn.
     pub fn send_loot(&mut self, unit: u32, look: (f32, [f32; 3]), flight: Flight) -> bool {
@@ -1136,7 +1323,7 @@ impl Entities {
     }
 
     /// [`Entities::models`], each handed out once.
-    pub fn poll_models(&mut self) -> Vec<(String, String, Vec<u16>)> {
+    pub fn poll_models(&mut self) -> Vec<DisplayJob> {
         let models = self.models();
         if self.tables.is_some() {
             self.asked_models.extend(self.units.values().filter(|e| e.drawn()).map(|e| e.display_id));
@@ -1144,17 +1331,25 @@ impl Entities {
         models
     }
 
-    /// The display rows the drawn units use that are not yet handed out: `(key, path, mesh keys)`, one per display.
-    pub fn models(&self) -> Vec<(String, String, Vec<u16>)> {
+    /// The display rows the drawn units use that are not yet handed out, one per display.
+    pub fn models(&self) -> Vec<DisplayJob> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut nearest: HashMap<u32, f32> = HashMap::new();
+        let mut acted = HashSet::new();
         for e in self.units.values().filter(|e| e.drawn() && !self.asked_models.contains(&e.display_id)) {
+            if e.actor.is_some() {
+                acted.insert(e.display_id);
+            }
             let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
             *near = near.min(self.distance(e));
         }
         nearest_first(nearest)
             .into_iter()
-            .filter_map(|id| tables.displays.get(&id).map(|d| (model_key(id), d.path.clone(), d.mesh_keys.clone())))
+            .filter_map(|id| {
+                let d = tables.displays.get(&id)?;
+                let textures = if acted.contains(&id) { d.textures.clone() } else { Vec::new() };
+                Some(DisplayJob { key: model_key(id), path: d.path.clone(), mesh_keys: d.mesh_keys.clone(), textures })
+            })
             .collect()
     }
 
@@ -1185,6 +1380,7 @@ impl Entities {
                     held,
                     turn: e.turn,
                     outline: e.outline,
+                    actor: e.actor,
                 })
             })
             .collect()
@@ -1231,6 +1427,9 @@ impl Entities {
     pub fn poll_costumes(&mut self) -> Vec<(String, Assembled)> {
         let wanted = self.appearances();
         let held = self.held_sets();
+        let actors = self.units.values().filter(|e| e.actor.is_some());
+        let acting: HashSet<Arc<str>> =
+            actors.filter_map(|e| Some(e.dressed.get()?.drawn_as.as_ref()?.0.clone())).collect();
         let Some(worker) = &mut self.costumes else { return Vec::new() };
         // A unit not known yet has no key to ask for: only one dressed is done with.
         for dressed in self.units.values().filter_map(|e| e.dressed.get()) {
@@ -1245,14 +1444,15 @@ impl Entities {
                     appearance.sex,
                     appearance.visuals.len()
                 );
-                let _ = worker.jobs.send((key, Job::Figure(appearance)));
+                let first = acting.contains(key.as_str());
+                worker.jobs.push(key, Job::Figure(appearance), first);
             }
         }
         for (key, model, visuals) in held {
             let key = key.to_string();
             if worker.asked.insert(key.clone()) {
                 log::debug!("entities: held items {key}: {visuals:?}");
-                let _ = worker.jobs.send((key, Job::Held { model, visuals }));
+                worker.jobs.push(key, Job::Held { model, visuals }, false);
             }
         }
         worker.done.try_iter().filter_map(|(key, assembled)| Some((key, assembled?))).collect()
@@ -1454,6 +1654,17 @@ impl Entity {
     /// Move along the track to client time `now`, `dt` seconds after the last frame.
     fn advance(&mut self, now: u32, dt: f32) {
         self.take_due(now);
+        if let Some(path) = &self.path {
+            let progress = now.wrapping_sub(path.began) as f32 * 0.001 * path.rate;
+            let sample = path.spline.at(progress, path.mode);
+            self.position = Some(Vec3::from_array(sample.position));
+            let ahead = if path.faces { Quat::from_array(sample.facing) * Vec3::NEG_Z } else { Vec3::from_array(sample.tangent) };
+            if ahead.x * ahead.x + ahead.z * ahead.z > 1e-6 {
+                self.yaw_target = (-ahead.x).atan2(-ahead.z);
+                self.yaw = self.yaw_target;
+            }
+            return;
+        }
         if let Some((flight, began)) = &self.flight {
             self.position = Some(flight.at(now.wrapping_sub(*began)));
         }
@@ -1515,6 +1726,43 @@ mod tests {
             outfit_groups: HashMap::from([(3, Group(vec![(1, 8991)]))]),
             portraits: HashMap::from([(502, 32799)]),
         }
+    }
+
+    #[test]
+    fn an_actor_is_kept_back_turned_and_sent_along_a_path() {
+        use openstar_lua::openstar_rules::spline::Node;
+        let mut e = Entities::with_tables(tables());
+        let id = cinematic::ACTOR_BITS | 5;
+        let actor = cinematic::Actor { id, creature: 500, mode: 3, at: [1.0, 2.0, 3.0], ..Default::default() };
+        assert!(e.place_actor(&actor, 35, &HashMap::new()));
+        let shown = |e: &Entities| e.placements()[0].actor.unwrap();
+        assert!(!shown(&e).shown);
+        // The creature's display has its textures for an actor.
+        assert_eq!(e.models()[0].textures, [(1, "Dagun_Blue.tex".to_string())]);
+        e.show_actor(id, true);
+        e.attach_actor(id, Some((7, 23)));
+        e.attach_actor(id, Some((7, 24)));
+        assert_eq!(shown(&e), Actor { shown: true, attached: Some((7, 23)) });
+        e.turn_actor(id, std::f32::consts::PI);
+        assert!((e.placements()[0].world.z_axis.z / 3.0 - 1.0).abs() < 1e-4, "its model as it was made");
+
+        let node = |x: f32, time| Node { position: [x, 0.0, 0.0], facing: [0.0, 0.0, 0.0, 1.0], time, ..Node::default() };
+        let spline = Spline::new(0, vec![node(-1.0, 0.0), node(0.0, 0.0), node(10.0, 5.0), node(11.0, 0.0)]).unwrap();
+        e.send_actor(id, Arc::new(spline), 0, 5.0, false);
+        let began = e.units[&id].path.as_ref().unwrap().began;
+        e.tick_at(began + 1000);
+        let (at, yaw) = e.place(id).unwrap();
+        assert!((at.x - 5.0).abs() < 1e-3 && (yaw + std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+        // One like the player waits for the player to be known, and a cinematic can have a model for them.
+        let double = cinematic::Actor { id: id + 1, flags: cinematic::actor::PLAYER, ..Default::default() };
+        assert!(!e.place_actor(&double, 35, &HashMap::new()));
+        (e.player_look.race, e.player_look.sex) = (4, 1);
+        e.player_look.track.set(0, Vec3::splat(9.0), false);
+        assert!(e.place_actor(&double, 35, &HashMap::new()));
+        e.tick_at(began + 2000);
+        assert_eq!(e.place(id + 1).unwrap().0, Vec3::ZERO, "not where the player stands");
+        assert!(e.place_actor(&double, 35, &HashMap::from([((35, 4, 1), "Rig.m3".to_string())])));
+        assert!(e.models().iter().any(|j| j.path == "Rig.m3"));
     }
 
     #[test]
@@ -1603,7 +1851,13 @@ mod tests {
         // No model for display 9: tracked, not drawn.
         e.on_net_event(&register(8, 9, [0.0; 3]));
         assert_eq!(e.len(), 2);
-        assert_eq!(e.models(), [("display:21312".to_string(), "Art\\Creature\\Dagun\\Dagun.m3".to_string(), vec![74])]);
+        let job = DisplayJob {
+            key: "display:21312".into(),
+            path: "Art\\Creature\\Dagun\\Dagun.m3".into(),
+            mesh_keys: vec![74],
+            textures: Vec::new(),
+        };
+        assert_eq!(e.models(), [job]);
         let p = e.placements();
         assert_eq!(p.len(), 1);
         let (scale, rot, pos) = p[0].world.to_scale_rotation_translation();
@@ -1951,7 +2205,7 @@ mod tests {
         let placed = e.placements();
         assert_eq!((placed.len(), placed[0].unit, &*placed[0].key), (1, 8, "display:21312"));
         assert_eq!(placed[0].world.w_axis.truncate(), Vec3::new(1.0, 2.0, 3.0));
-        assert_eq!(e.poll_models()[0].2, [74]);
+        assert_eq!(e.poll_models()[0].mesh_keys, [74]);
         assert!(e.poll_models().is_empty(), "handed out once");
     }
 

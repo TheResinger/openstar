@@ -6,7 +6,7 @@ client_functions:
   read: FUN_140081c90
   dispatcher: 0x1403eeb83
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_1405cf640, FUN_1405cfa90, FUN_1405cce50, FUN_1405cd8e0, FUN_140482550, FUN_140459330, FUN_140625ad0
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -23,7 +23,7 @@ Schedules cinematic timeline command kind `0x18` to control unit model opacity (
 | 0 | 32 | u32 | `timeline_offset_ms` | Cinematic timeline timestamp in milliseconds (`+0x00`), passed to `FUN_1405ccf20` |
 | 1 | 32 | u32 | `unit_id` | Target unit ID (`+0x04`), or `0` to toggle global visibility for non-cinematic world units |
 | 2 | 1 | u32 | `hide` | Visibility polarity (`+0x08`): `1` = hide (`opacity = 0.0f`), `0` = show (`opacity = 1.0f`); see Case 3 below for pre-camera whitelist nuance on world units |
-| 3 | 1 | u32 | `players_only` | Scope selector when `unit_id == 0` (`+0x0c`): `1` = player units (`unit->kind == 0x14`, `D + 0x30`), `0` = non-player world units (`unit->kind != 0x14`, `D + 0x2c`); ignored when `unit_id != 0` |
+| 3 | 1 | u32 | `players_only` | Scope selector when `unit_id == 0` (`+0x0c`): `1` = player units alone (`unit->kind == 0x14`, `D + 0x30`), `0` = **every** world unit, the players too (`D + 0x30` and `D + 0x2c`); ignored when `unit_id != 0` |
 
 Types: `u32` = N-bit unsigned integer (`FUN_14006c090`). Total payload size is **66 bits** (8 bytes + 2 bits).
 
@@ -39,7 +39,8 @@ When `cmd.offset_ms` is reached, `FUN_1405cf640(D, &cmd)` (`0x1405cf640..0x1405c
 
 1. **Case 1 — `unit_id == 0` (global non-cinematic world-unit toggle, `0x1405cf661..0x1405cf7a4`):**
    - Clears the per-unit red-black tree at `D + 0xa0` (`FUN_1405cfa90`, count `D + 0xb0 = 0`).
-   - **When `players_only == 0`:** Sets `*(uint32_t *)(D + 0x2c) = hide`, then iterates all active units in `world + 0x6f30` and zeroes `*(uint64_t *)(unit + 0x36f8) = 0` on every non-cinematic (`(unit->id & 0xc0000000) != 0x40000000`), non-player (`*(int *)(unit + 0x80) != 0x14`) unit.
+   - **In both cases** `*(uint32_t *)(D + 0x30) = hide` first: the store at `0x1405cf662` stands before the branch on `players_only` (`0x1405cf665`).
+   - **When `players_only == 0`:** Also sets `*(uint32_t *)(D + 0x2c) = hide`, then iterates all active units in `world + 0x6f30` and zeroes `*(uint64_t *)(unit + 0x36f8) = 0` on every non-cinematic (`(unit->id & 0xc0000000) != 0x40000000`), non-player (`*(int *)(unit + 0x80) != 0x14`) unit.
    - **When `players_only == 1`:** Sets `*(uint32_t *)(D + 0x30) = hide`, then iterates `world + 0x6f30` and zeroes `*(uint64_t *)(unit + 0x36f8) = 0` on every non-cinematic player unit (`*(int *)(unit + 0x80) == 0x14`).
 2. **Case 2 — `unit_id != 0` and `(unit->id & 0xc0000000) == 0x40000000` (client cinematic actor, `0x1405cf7bb..0x1405cf7ca`):**
    - Resolves `unit = FUN_1403d90d0(*D, unit_id)` and writes `*(uint32_t *)(unit + 0x214) = hide` (`players_only` is unread).
@@ -76,4 +77,4 @@ When `cmd.offset_ms` is reached, `FUN_1405cf640(D, &cmd)` (`0x1405cf640..0x1405c
 ## Evidence
 
 - Registry entry: opcode 544 (`0x0220`, `0x14006e972..0x14006e99e`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

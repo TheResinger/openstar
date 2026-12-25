@@ -8,7 +8,7 @@
 > names built at runtime are missed). Object methods (`Unit:`, `Window:`, ...) are not listed. Do not edit by
 > hand: regenerate after building natives.
 
-**Coverage:** 870 of 1006 library natives built; 730 of the 730 the stock addons name.
+**Coverage:** 874 of 1006 library natives built; 730 of the 730 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -611,7 +611,7 @@ The unbuilt natives the stock addons name most often.
 |---|---|---|---|---|
 | [x] | `is` | `FUN_14066a7f0` |  |  |
 
-### GameLib  (212/241 built)
+### GameLib  (216/241 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -686,10 +686,10 @@ The unbuilt natives the stock addons name most often.
 | [x] | `AreQuestUnitCalloutsVisible` | `FUN_1406f6260` | 3 | OptionsInterface |
 | [x] | `ToggleSettlerStructureCallouts` | `FUN_1406f62c0` | 2 | OptionsInterface |
 | [x] | `AreSettlerStructureCalloutsVisible` | `FUN_1406f62f0` | 2 | OptionsInterface |
-| [ ] | `UIStartCinematics` | `FUN_1406f85c0` |  |  |
-| [ ] | `UIExitCinematics` | `FUN_1406f8680` |  |  |
-| [ ] | `WhiteOutFadeIn` | `FUN_1406f8730` |  |  |
-| [ ] | `WhiteOutFadeOut` | `FUN_1406f87c0` |  |  |
+| [x] | `UIStartCinematics` | `FUN_1406f85c0` |  |  |
+| [x] | `UIExitCinematics` | `FUN_1406f8680` |  |  |
+| [x] | `WhiteOutFadeIn` | `FUN_1406f8730` |  |  |
+| [x] | `WhiteOutFadeOut` | `FUN_1406f87c0` |  |  |
 | [x] | `DragDropDataToItemLocation` | `FUN_1406fba40` |  |  |
 | [x] | `ItemLocationToDragDropData` | `FUN_1406fbbd0` |  |  |
 | [x] | `GetXpBonusData` | `FUN_1406f88c0` |  |  |

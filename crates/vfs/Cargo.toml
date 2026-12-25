@@ -9,6 +9,7 @@ thiserror.workspace = true
 log.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
+bink2.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

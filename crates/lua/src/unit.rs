@@ -298,6 +298,8 @@ pub struct Units {
     pub(crate) action_bar: RefCell<crate::action_bar::ActionBarInput>,
     /// The interface is hidden (`DAT_140c89bb4`, [`crate::interface`]).
     pub(crate) interface_hidden: Cell<bool>,
+    /// What the addons asked of the cinematics ([`crate::cinematic`]).
+    pub(crate) cinematic_requests: RefCell<Vec<crate::cinematic::CinematicRequest>>,
     /// The last client cast id handed out (`DAT_140c1e71c`).
     pub(crate) next_cast_id: Cell<u32>,
     /// The local player's cooldowns (`player + 0x1608`).
@@ -1054,6 +1056,7 @@ impl Units {
             abilities: RefCell::new(Abilities::default()),
             action_bar: RefCell::new(crate::action_bar::ActionBarInput::default()),
             interface_hidden: Cell::new(false),
+            cinematic_requests: RefCell::default(),
             next_cast_id: Cell::new(0),
             cooldowns: RefCell::new(Vec::new()),
             threat: RefCell::new(Vec::new()),

@@ -5,6 +5,7 @@
 //! - [`wem`], [`adpcm`], [`vorbis`], [`codebooks`], [`decoder`]: one media file to samples.
 //! - [`bank`], [`hirc`]: a bank's chunks and the objects that say what an event plays.
 //! - [`engine`] (with `voice`, `place` and `music`): posts events and mixes what they start. No I/O, so it is tested (and rendered to files) offline.
+//! - [`stream`]: samples of others, the movies', mixed in with it.
 //! - [`system`], [`output`]: the threads around the engine, and the sound device.
 
 pub mod adpcm;
@@ -18,6 +19,7 @@ pub mod hirc;
 mod music;
 mod output;
 mod place;
+pub mod stream;
 pub mod system;
 pub mod vorbis;
 mod voice;
@@ -27,7 +29,8 @@ pub use codebooks::Codebooks;
 pub use engine::{Engine, Handle};
 pub use files::{AudioFiles, VfsAudioFiles};
 pub use place::{Listener, Place};
-pub use system::AudioSystem;
+pub use stream::Stream;
+pub use system::{AudioSystem, StreamOpener, AHEAD_MS};
 
 /// Why a bank, a media file or the codebook library could not be used.
 #[derive(Debug, thiserror::Error)]

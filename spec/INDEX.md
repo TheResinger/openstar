@@ -15,7 +15,7 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-22), from `spe
 | Specs with remaining `[unproven]` / `unknown_` fields | **96** | listed below |
 | **Not yet specified** | **164** | **70** with a known world handler, sender or Lua binding; 94 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
-| Game rule specs (`spec/rules/`) | **69** | |
+| Game rule specs (`spec/rules/`) | **70** | |
 
 Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDEX-opcodes.json`](INDEX-opcodes.json)
 
@@ -78,6 +78,8 @@ Full machine-readable tables: [`INDEX-opcodes.tsv`](INDEX-opcodes.tsv) · [`INDE
 | [`rules/item-slot-window.md`](rules/item-slot-window.md) | The Item Slot Window (one equipped slot) | `derived` | 138 | 24 |  | `0x0182` |
 | [`rules/matrix-window.md`](rules/matrix-window.md) | The Matrix Window (the Primal Matrix's hex graph) | `derived` | 267 | 25 | PrimalMatrixNode.tbl |  |
 | [`rules/costume-window.md`](rules/costume-window.md) | The Costume Window (3D models inside windows) | `partial` | 247 | 34 | Creature2.tbl, Creature2DisplayGroupEntry.tbl, Creature2DisplayInfo.tbl ... |  |
+| [`rules/movies.md`](rules/movies.md) | Movies (Bink 2 videos in windows and on the whole screen) | `partial` | 248 | 42 | BinkMovie.tbl, BinkMovieSubtitle.tbl, GameFormula.tbl ... | `0x00DC`, `0x07DD` |
+| [`rules/cinematics.md`](rules/cinematics.md) | Scripted Cinematics (the scenes the server lays out and the client plays in the world) | `partial` | 319 | 66 | Cinematic.tbl, CinematicRace.tbl, Creature2.tbl ... | `0x0210` to `0x0232`, `0x071D` to `0x0721` |
 | [`rules/character-customization.md`](rules/character-customization.md) | Character Customization (looks, face sliders, slider codes) | `derived` | 294 | 52 | CharacterCreation.tbl, CharacterCreationPreset.tbl, CharacterCustomization.tbl ... | `0x0117`, `0x025B`, `0x0262`, `0x0931` |
 | [`rules/screen-model-stage.md`](rules/screen-model-stage.md) | The Screen-Model Stage (the PreGame screens' 3D scene and its actors) | `partial` | 282 | 61 | CharacterCreation.tbl, CharacterCreationArmorSet.tbl, Item2.tbl ... |  |
 | [`rules/model-lights.md`](rules/model-lights.md) | The Lights That Models Carry (point, cone and beam lights of the .m3) | `partial` | 176 | 14 |  |  |

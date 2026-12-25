@@ -59,8 +59,8 @@ Openstar: `openstar-rules`' `character_creation` (sections 1 to 4, 7), `openstar
   its own copy. 0x00E6 with result 0 removes the entry asked for; 0x014B with result 18 replaces the name of the entry
   with the message's id and clears its `bRequiresRename`. A delete that empties the list also clears the faction
   restriction (`screen + 0x23c`).
-- A character created (0x00DC, result 3) is entered with at once, after the opening cinematic for the starts that have
-  one (spec 0x00DC). It never shows on the list first.
+- A character created (0x00DC, result 3) is entered with at once, after its faction's story intro for the starts that have
+  one ([movies.md](movies.md) §5). It never shows on the list first.
 - A 0x0117 that does arrive replaces the list and fires `CharacterList(nMaxNumCharacters, arCharacters,
   tCharacterInWorld, eFactionRestriction)`; the third is always a table, empty unless 0x0117 names a listed character
   that is still in the world.
@@ -171,7 +171,6 @@ its length.
 
 ## Open
 
-- The opening cinematic is not built in Openstar: the world follows the create directly.
 - `tLinkInfo` (`{ nOfferGroupId, nVariantIndex }`, `FUN_14044fe00`), the store offer for a row's missing entitlement, is
   left out of the row's table in Openstar: it needs the store's catalogue.
 - What the server checks of the looks a create carries is not known.

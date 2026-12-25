@@ -1391,13 +1391,22 @@ impl PropAnimator {
     /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
     /// map prop plays has not been confirmed in the binary.
     fn new(model: &Model) -> Option<PropAnimator> {
-        let (start_ms, length_ms) = PropAnimator::sequence(model)?;
-        Some(PropAnimator {
+        Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
+    }
+
+    /// One for a creature, whose stand can be a single frame, as a cinematic's actors' are.
+    fn of_creature(model: &Model) -> Option<PropAnimator> {
+        let stand = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
+        Some(PropAnimator::playing(model, PropAnimator::sequence(model).or_else(stand)?))
+    }
+
+    fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
+        PropAnimator {
             bones: model.bones.clone(),
             inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
             start_ms,
             length_ms,
-        })
+        }
     }
 
     /// The looped sequence's start and length in ms.
@@ -4587,18 +4596,19 @@ fn local_pose_of(bones: &[Bone], time: Option<f32>, wanted: impl Fn(usize) -> bo
     .collect()
 }
 
-/// Blend two local poses: `t` = 0 is `a`, 1 is `b`. Rotations slerp (the
-/// short way), scales and translations lerp, bone by bone, before the
-/// hierarchy is composed.
+/// Blend two local poses bone by bone, before the hierarchy is composed ([`blend_transform`]).
 fn blend_pose(a: &[LocalTransform], b: &[LocalTransform], t: f32) -> Vec<LocalTransform> {
-    a.iter()
-        .zip(b)
-        .map(|(a, b)| LocalTransform {
-            scale: a.scale.lerp(b.scale, t),
-            rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
-            translation: a.translation.lerp(b.translation, t),
-        })
-        .collect()
+    a.iter().zip(b).map(|(a, b)| blend_transform(a, b, t)).collect()
+}
+
+/// Blend two local transforms: `t` = 0 is `a`, 1 is `b`. The rotations slerp (the short way), the scales and the
+/// translations lerp.
+fn blend_transform(a: &LocalTransform, b: &LocalTransform, t: f32) -> LocalTransform {
+    LocalTransform {
+        scale: a.scale.lerp(b.scale, t),
+        rotation: a.rotation.normalize().slerp(b.rotation.normalize(), t),
+        translation: a.translation.lerp(b.translation, t),
+    }
 }
 
 /// Compose local transforms down the hierarchy into model-space bone

@@ -1,7 +1,7 @@
 ---
 title: Spell Animations (VisualEffect types 0, 5 and 6: sequences and models on units and in the world)
 status: derived
-date: 2026-12-22
+date: 2026-12-24
 client_functions:
   - FUN_140540c10
   - FUN_140541130
@@ -56,6 +56,8 @@ client_functions:
   - FUN_140310730
   - FUN_140327420
   - FUN_140300fd0
+  - FUN_140307280
+  - FUN_1401b1ee0
   - FUN_1403068b0
   - FUN_140306730
   - FUN_1403069d0
@@ -189,10 +191,30 @@ Each sequence playing has a class, a `ModelBonePriority.BoneSetID`:
 - the legs' (channel 0) is 1 standing and 2 moving or in the air (`FUN_14046cdc0`).
 
 `Priority` for (class, `BoneID`) holds for that `ModelBone` and everything under it until another listed bone;
-`BoneID` 0 is the rest (`FUN_14030dbb0`, `FUN_1402eb270`). For each bone the sequences are taken from the highest
-priority down, each group covering its share of what is left (`FUN_1402f02e0`). So an upper body cast (class 3: 20,
-40 from the spine up) leaves the legs to a run (30) and takes the whole figure from a stand (10).
-**PROVISIONAL**: equal sequences on different channels are taken to cover as much as the fullest channel.
+`BoneID` 0 is the rest (`FUN_14030dbb0`, `FUN_1402eb270`). So an upper body cast (class 3: 20, 40 from the spine up)
+leaves the legs to a run (30) and takes the whole figure from a stand (10).
+
+How the sequences share one bone `[code]` (`FUN_1402f02e0`, read from its disassembly):
+
+1. **On a channel** each sequence has a share, its fade weight times what the newer ones leave (`+0x48`,
+   `FUN_1402f1f50`; a channel being cleared leaves its shares short of 1). The four of the highest (class priority on
+   the bone, the play's own priority `+0x18`, share), compared in that order, count. From the strongest down each one
+   *takes* `share / left`, `left` being 1 less the shares before it, until less than 1e-5 is left. So what a sequence takes
+   is measured against what the stronger ones **of its own channel** leave, and the last of a full channel takes all.
+2. **On the bone** the sequences of all channels go in one list by the same order, again the first four. Each run of
+   equal (class priority, play priority), whatever the channels, covers as much as the one in it that takes the most:
+   its shares are scaled to `most · left / sum`, and `left` is multiplied by `1 − most`.
+3. What each takes is worked out again from those shares as in 1, and the last one takes 1, so the bone is always whole.
+4. **The blend** starts at the weakest's local transform and slerps each stronger one's rotation in by what it takes
+   (`FUN_140307280`, slerp `FUN_1401b1ee0`). A bone with no sequence on it is evaluated at track time 0.
+
+A sequence takes part on every bone, also where its class has priority 0 (the hands' poses, §4.2, off the fingers); it
+shows there only if nothing above it holds the bone whole. Step 1 is what keeps it from showing while the legs change class: a
+run 50% in over a stand takes 0.5 (30), and the stand (10) all the rest, not half of it.
+
+The function goes on with up to four more channels (`model + 0x388`, `+0x390`), each for the bones with its bit from 8 to
+0x40 in the bone's `+4` and each with a weight track of its own, laid over the list. What plays on them was not named, and
+Openstar does not have them `[unproven]`.
 
 ### 4.1 The ready stance after an action
 
@@ -850,6 +872,10 @@ priority (`FUN_140542e20`). `[code]` That it moves the camera is `[unproven]`.
 
 ## 7. Checked
 
+- The change from a stand to a run with a weapon in the hand (§4): on the Human male's own tracks the bones follow the
+  blend of the legs' two sequences alone (151 to 97 and back, every 10 ms), and offline
+  (`OPENSTAR_WORLD_CAST=398 OPENSTAR_WORLD_HOLD=w@2200 OPENSTAR_CAPTURE_COUNT=310`) the figure keeps its height through the
+  150 ms. Not compared with the real client.
 - `[code]` the functions above; `[table]` the columns, build 16042.
 - Offline (`OPENSTAR_WORLD_CAST=39116`): the cast, its loop, its release and the return to standing, and the cast over
   a run. Against the test server: a Stalker's Shred and two more abilities, each with its claw sequence.

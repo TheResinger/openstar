@@ -33,7 +33,7 @@ length, then length UTF-16LE units (see `_MACHINERY.md`); nested `struct`s are i
 - On `result == 3` the row created (`character_select + 0xE0`) decides what follows (`FUN_140021fb0`): for a start of 3
   (Nexus) or 5 (Level50) the client selects the character at once; for any other it first plays the opening cinematic
   (`FUN_14001c590`; `BinkMovie.tbl` 5 for the Dominion, 4 for the Exiles, `FUN_14001ca90`) and selects it when that ends
-  (`0x140021f40`) `[code]`. The character list is not asked for again `[code]`.
+  (`0x140021f40`; `spec/rules/movies.md` §5) `[code]`. The character list is not asked for again `[code]`.
 - `CharacterCreateFailed` (`"i>b"`) returns whether an addon showed the failure; when none did, the client leaves for its
   error screen with `LocalizedText` `0x230A3` for result 6 and `0x230A5` for the rest (`FUN_1400232f0`) `[code]`.
 

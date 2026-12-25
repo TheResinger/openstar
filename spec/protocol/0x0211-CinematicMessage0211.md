@@ -6,7 +6,7 @@ client_functions:
   read: FUN_14007fef0
   dispatcher: 0x1403eebf0
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_1403d90d0, FUN_1403e85d0, FUN_1405b4f50, FUN_140459330, FUN_140579980, FUN_140601260
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -73,4 +73,4 @@ Downstream per-frame unit maintenance consumes `+0xf30..+0xf38` in two stages (h
 ## Evidence
 
 - Registry entry: opcode 529 (`0x0211`, `0x14006e9d4..0x14006ea00`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

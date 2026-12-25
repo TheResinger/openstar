@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use crate::costume::{PreviewDraw, PreviewId};
 use crate::geom::Rect;
+use crate::movie::{MovieId, MoviePicture};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TexRef {
@@ -25,6 +26,8 @@ pub enum TexRef {
     /// The picture the client renders of a costume window's model ([`crate::costume`]), as big as the window and with
     /// premultiplied colour, cut out by `mask`'s alpha.
     Preview { id: PreviewId, mask: Option<PreviewMask> },
+    /// The picture a movie is at ([`crate::movie`]).
+    Movie(MoviePicture),
 }
 
 /// What cuts a [`TexRef::Preview`] out: the alpha of the texels of `src` in `texture`, stretched over the window.
@@ -122,6 +125,8 @@ pub struct DrawList {
     pub quads: Vec<Quad>,
     /// The costume windows drawn, whose pictures [`TexRef::Preview`] names.
     pub previews: Vec<PreviewDraw>,
+    /// The movies drawn ([`TexRef::Movie`]), each with its window's size in pixels.
+    pub movies: Vec<(MovieId, (f32, f32))>,
     /// The depth of each of the quads added since the last [`sort`](Self::sort), the last ones in `quads`.
     keys: Vec<Depth>,
     current: Depth,
@@ -141,6 +146,7 @@ impl DrawList {
     pub fn clear(&mut self) {
         self.quads.clear();
         self.previews.clear();
+        self.movies.clear();
         self.keys.clear();
         (self.current, self.layers) = (Depth::default(), 0);
         (self.transform, self.mask) = (None, None);

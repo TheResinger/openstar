@@ -236,6 +236,8 @@ struct Demo {
     /// Its cast stays open until the next one starts, as a channel's or an aura's does.
     holds: bool,
     at: Instant,
+    /// When its first cast started.
+    began: Option<Instant>,
     step: Option<DemoStep>,
 }
 
@@ -362,7 +364,7 @@ impl CastAnimations {
             missiles: Vec::new(),
             relaunches: Vec::new(),
             hit: HashMap::new(),
-            demo: Demo { going: false, misses: false, target: None, holds: false, at: Instant::now(), step: None },
+            demo: Demo { going: false, misses: false, target: None, holds: false, at: Instant::now(), began: None, step: None },
             cc: Vec::new(),
             next_cc_key: FIRST_CC_KEY,
             held_cc: None,
@@ -469,22 +471,46 @@ impl CastAnimations {
         let Some(t) = &self.tables else { return };
         let ids: Vec<u32> = t.cc.effects(state, spell4_effect_id).collect();
         log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts");
-        self.start_effects(key, unit, &ids, stage);
+        self.start_effects(key, unit, &ids, stage, |_| false);
     }
 
     /// Start `VisualEffect` `id` on `unit` by itself (`FUN_1405787d0`), until the unit is gone. Its key, which its
     /// commands name in place of a cast.
     pub fn start_effect_on(&mut self, unit: u32, id: u32, stage: &dyn Stage) -> u32 {
+        self.start_effect_if(unit, id, stage, |_| false)
+    }
+
+    /// [`start_effect_on`](Self::start_effect_on), `passes` saying whether the unit has the `Prerequisite` a row asks for.
+    pub fn start_effect_if(&mut self, unit: u32, id: u32, stage: &dyn Stage, passes: impl Fn(u32) -> bool) -> u32 {
         let key = self.next_cc_key;
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
-        self.start_effects(key, unit, &[id], stage);
+        self.start_effects(key, unit, &[id], stage, passes);
         key
     }
 
-    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage) {
+    /// Start the model of `VisualEffect` `id` at a place in the world. Its key, as [`start_effect_on`](Self::start_effect_on)
+    /// says. **PROVISIONAL**: its sounds, which have no unit to come from, are left out.
+    pub fn start_effect_at(&mut self, at: Vec3, id: u32) -> u32 {
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        if let Some(play) = self.tables.as_ref().and_then(|t| t.visuals.effect_at(id)) {
+            let place = WorldPlace { anchored: false, frame: Mat4::from_translation(at), platform: 0 };
+            self.effects.push(EffectCommand::Place { cast: key, play, place, event: None, seed: key as u16 });
+        }
+        key
+    }
+
+    /// End what was started by itself under `key`.
+    pub fn end_effect(&mut self, key: u32) {
+        self.commands.push(ActionCommand::End { cast: key });
+        self.sounds.push(CastSound::Stop { cast: key });
+        self.effects.push(EffectCommand::End { cast: key });
+    }
+
+    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage, passes: impl Fn(u32) -> bool) {
         let Some(t) = &self.tables else { return };
         let controlled = Some(unit) == stage.player();
-        let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled)).collect();
+        let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled, &passes)).collect();
         log::debug!("unit {unit}: visual effects {ids:?} start, {} plays", plays.len());
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
@@ -673,6 +699,11 @@ impl CastAnimations {
         std::mem::take(&mut self.sounds)
     }
 
+    /// When the demo's first cast started.
+    pub fn demo_began(&self) -> Option<Instant> {
+        self.demo.began
+    }
+
     /// What the demo cast just did, once.
     pub fn take_demo_step(&mut self) -> Option<DemoStep> {
         self.demo.step.take()
@@ -702,6 +733,7 @@ impl CastAnimations {
             let place = Recorded { at: at.0, yaw: at.1, platform: 0 };
             self.start(DEMO_CAST, cast, spell, (at, vec![(player, place)], TelegraphPlaces::new()), stage);
             self.demo.step = Some(DemoStep::Start(spell4_id, spell));
+            self.demo.began.get_or_insert_with(Instant::now);
             // A channel that is held goes off as it starts.
             if self.demo.holds { spell.cast_time_ms } else { spell.duration_ms() }
         };

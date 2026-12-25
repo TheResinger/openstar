@@ -1,6 +1,6 @@
 //! Draws the window system's [`DrawList`] (openstar-ui) with Vulkan: one
 //! pipeline, textured quads in screen pixels, blended by their alpha. The
-//! costume windows' quads show the textures `scene/preview.rs` renders.
+//! costume windows' quads show the textures `scene/preview.rs` renders, the movies' the pictures `ui_movie.rs` uploads.
 //!
 //! Sprite textures (`.tex`) are decoded on a background thread (the DCT codec
 //! is too slow for the render thread) and uploaded when ready; quads whose
@@ -28,7 +28,9 @@ use openstar_lua::openstar_ui::zone_map::MAP_SIZE;
 use openstar_lua::openstar_ui::{DrawList, PreviewId, TexRef};
 use openstar_vfs::FileSystem;
 
+use crate::movies::MovieView;
 use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, PreviewView, FRAMES_IN_FLIGHT};
+use crate::ui_movie::{self, MoviePass};
 use crate::ui_zone_map::ZoneMapPass;
 
 const SHADER_WGSL: &str = include_str!("ui.wgsl");
@@ -83,6 +85,8 @@ enum Kind {
     MaskedPreview,
     /// A zone map's art under its hexes, whose set this is, drawn with [`ZoneMapPass`]'s pipeline.
     ZoneMap(vk::DescriptorSet),
+    /// A movie's planes, whose set this is, drawn with [`MoviePass`]'s pipeline; `Push::kind` for it.
+    Movie(vk::DescriptorSet, u32),
 }
 
 impl Kind {
@@ -93,6 +97,7 @@ impl Kind {
             Kind::Glyphs => 1,
             Kind::Preview => 2,
             Kind::MaskedPreview => 3,
+            Kind::Movie(_, code) => code,
         }
     }
 }
@@ -102,7 +107,8 @@ struct Draw {
     count: u32,
     set: vk::DescriptorSet,
     kind: Kind,
-    /// Where the alpha mask that `set` has goes on the screen, corner and size, when one cuts this out.
+    /// Where the alpha mask that `set` has goes on the screen, corner and size, when one cuts this out; for a movie,
+    /// where its picture goes in its window, its two corners.
     mask: Option<[f32; 4]>,
 }
 
@@ -119,6 +125,7 @@ pub struct UiRenderer {
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     zone_map: ZoneMapPass,
+    movies: MoviePass,
     sampler: vk::Sampler,
     pool: vk::DescriptorPool,
     atlas: Option<Tex>,
@@ -191,6 +198,7 @@ impl UiRenderer {
         unsafe { device.destroy_shader_module(module, None) };
         let pipeline = pipeline?;
         let zone_map = ZoneMapPass::new(device, set_layout, push_range[0], color_format)?;
+        let movies = MoviePass::new(device, set_layout, push_range[0], color_format)?;
 
         let sampler = unsafe {
             device.create_sampler(
@@ -249,6 +257,7 @@ impl UiRenderer {
             layout,
             pipeline,
             zone_map,
+            movies,
             sampler,
             pool,
             atlas: None,
@@ -277,7 +286,9 @@ impl UiRenderer {
 
     /// Upload what changed and build frame slot `slot`'s vertices. Call
     /// after that slot's fence wait and before recording [`draw`](Self::draw).
-    /// `previews` are the costume windows' textures; a window without one is not drawn.
+    /// `previews` are the costume windows' textures and `movies` the movies' pictures; a window without its own is not
+    /// drawn.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         slot: usize,
@@ -286,6 +297,7 @@ impl UiRenderer {
         list: &DrawList,
         atlas: &mut GlyphAtlas,
         previews: &[PreviewView],
+        movies: &[MovieView],
     ) -> Result<()> {
         self.slot = slot;
         // Both frames that could have read these have finished.
@@ -297,6 +309,7 @@ impl UiRenderer {
             unsafe { self.device.free_descriptor_sets(self.pool, &sets)? };
         }
         self.receive_textures(queue, command_pool)?;
+        self.movies.prepare(&self.device, &self.allocator, slot, movies)?;
 
         let dirty = atlas.take_dirty();
         if dirty || self.atlas.is_none() || self.atlas_generation != atlas.generation() {
@@ -319,6 +332,8 @@ impl UiRenderer {
         let (mut drawn_masked, mut drawn_tiles) = (HashSet::new(), HashSet::new());
         for (i, q) in list.quads.iter().enumerate() {
             let mut mask_rect = None;
+            // A movie: where its picture goes, and its window's size.
+            let mut movie_rects = None;
             let mut black = false;
             let (mut set, view, w, h, kind) = match &q.tex {
                 TexRef::Glyphs => (atlas_set, atlas_view, aw, ah, Kind::Glyphs),
@@ -370,6 +385,46 @@ impl UiRenderer {
                     let kind = if mask_rect.is_some() { Kind::MaskedPreview } else { Kind::Preview };
                     (set, view.view, d.width as f32, d.height as f32, kind)
                 }
+                TexRef::Movie(picture) => {
+                    let Some(view) = movies.iter().find(|m| m.id == picture.id) else { continue };
+                    let Some(planes) = self.movies.set(view.serial) else { continue };
+                    let textures = [&picture.overlay, &picture.mask];
+                    for path in textures.into_iter().flatten().filter(|p| !self.textures.contains_key(*p)).collect::<Vec<_>>() {
+                        self.request(path);
+                    }
+                    // One that could not be read is left out.
+                    let of = |path: &Option<Arc<str>>| match path.as_ref().and_then(|p| self.textures.get(p)) {
+                        Some(TexState::Ready(t)) => Ok(Some(t)),
+                        Some(TexState::Loading) => Err(()),
+                        Some(TexState::Failed) | None => Ok(None),
+                    };
+                    let (Ok(overlay), Ok(cut)) = (of(&picture.overlay), of(&picture.mask)) else { continue };
+                    let (has_overlay, has_mask) = (overlay.is_some(), cut.is_some());
+                    let views = [overlay, cut].map(|t| t.map_or(atlas_view, |t| t.view));
+                    let set = match (&picture.overlay, &picture.mask) {
+                        (None, None) => atlas_set,
+                        (overlay, mask) => {
+                            // Kept with the masked draws' sets, by the mask's name with the overlay's before it.
+                            let name = |p: &Option<Arc<str>>| p.as_deref().unwrap_or_default().to_owned();
+                            let key = (atlas_set, Arc::from(format!("{}|{}", name(overlay), name(mask))));
+                            let set = match self.masked.get(&key) {
+                                Some(&set) => set,
+                                None => {
+                                    let set = self.new_set(views[0], views[1])?;
+                                    self.masked.insert(key.clone(), set);
+                                    set
+                                }
+                            };
+                            drawn_masked.insert(key);
+                            set
+                        }
+                    };
+                    let push = ui_movie::push(&view.frame, picture.size, picture.keep_aspect, has_overlay, has_mask);
+                    let Some((code, rect)) = push else { continue };
+                    movie_rects = Some((rect, picture.size));
+                    // The source rect is in the window's pixels.
+                    (set, atlas_view, 1.0, 1.0, Kind::Movie(planes, code))
+                }
                 TexRef::ZoneMap(picture) => match self.textures.get(&picture.art) {
                     Some(TexState::Ready(t)) => {
                         let hexes = self.zone_map.set(&self.device, &self.allocator, slot, picture)?;
@@ -415,11 +470,14 @@ impl UiRenderer {
                 drawn_masked.insert(key);
                 mask = Some([m.rect.left, m.rect.top, m.rect.width(), m.rect.height()]);
             }
+            if let Some((rect, _)) = movie_rects {
+                mask = Some(rect);
+            }
             let (u0, v0, u1, v1) = (q.src.left / w, q.src.top / h, q.src.right / w, q.src.bottom / h);
             let (x0, y0, x1, y1) = (q.dst.left, q.dst.top, q.dst.right, q.dst.bottom);
             let c = if black { [0.0, 0.0, 0.0, q.color[3]] } else { q.color };
             let tile = mask_rect.or(q.tile.map(|t| [t.left / w, t.top / h, t.width() / w, t.height() / h]));
-            let tile = tile.unwrap_or_default();
+            let tile = movie_rects.map(|(_, (w, h))| [w, h, 0.0, 0.0]).or(tile).unwrap_or_default();
             let v = |x, y, u, v| UiVertex {
                 pos: [x, y],
                 // The atlas is opaque at texel (1, 1).
@@ -505,6 +563,11 @@ impl UiRenderer {
         Ok(())
     }
 
+    /// Record the copies [`draw`](Self::draw) needs done, outside of any rendering.
+    pub fn copy(&mut self, cb: vk::CommandBuffer) {
+        self.movies.copy(&self.device, cb, self.slot);
+    }
+
     /// Record the draws inside an active colour-only rendering pass.
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D) {
         let Some((buf, _)) = &self.vertices[self.slot] else { return };
@@ -549,6 +612,7 @@ impl UiRenderer {
                 );
                 let (pipeline, layout) = match draw.kind {
                     Kind::ZoneMap(_) => (self.zone_map.pipeline, self.zone_map.layout),
+                    Kind::Movie(..) => (self.movies.pipeline, self.movies.layout),
                     _ => (self.pipeline, self.layout),
                 };
                 if pipeline != bound {
@@ -570,8 +634,8 @@ impl UiRenderer {
                     &[draw.set],
                     &[],
                 );
-                if let Kind::ZoneMap(map) = draw.kind {
-                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, layout, 1, &[map], &[]);
+                if let Kind::ZoneMap(own) | Kind::Movie(own, _) = draw.kind {
+                    d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, layout, 1, &[own], &[]);
                 }
                 d.cmd_draw(cb, draw.count, 1, draw.first, 0);
             }
@@ -885,6 +949,7 @@ impl Drop for UiRenderer {
             self.free_buffer(buf);
         }
         self.zone_map.destroy(&self.device, &self.allocator);
+        self.movies.destroy(&self.device, &self.allocator);
         unsafe {
             self.device.destroy_descriptor_pool(self.pool, None);
             self.device.destroy_sampler(self.sampler, None);
@@ -895,7 +960,7 @@ impl Drop for UiRenderer {
     }
 }
 
-fn color_range() -> vk::ImageSubresourceRange {
+pub(crate) fn color_range() -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange {
         aspect_mask: vk::ImageAspectFlags::COLOR,
         base_mip_level: 0,

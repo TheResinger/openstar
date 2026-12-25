@@ -15,6 +15,7 @@
 use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
+use crate::movies::MovieView;
 use crate::ui_render::UiRenderer;
 use openstar_lua::openstar_ui::font::GlyphAtlas;
 use openstar_lua::openstar_ui::DrawList;
@@ -87,6 +88,9 @@ pub struct GfxContext {
     capture_path: Option<String>,
     capture_at: u64,
     capture_frames: u64,
+    /// How many frames in a row to capture yet (`OPENSTAR_CAPTURE_COUNT`), and whether each has its number in its name.
+    capture_left: u64,
+    capture_run: bool,
     capture_done: bool,
     /// Defers the capture past `capture_at` while set (the selected character is
     /// still loading in the background), so captures always show the figure.
@@ -244,6 +248,8 @@ impl GfxContext {
         )
         .map_err(|e| anyhow!("create egui renderer: {e}"))?;
 
+        let count = std::env::var("OPENSTAR_CAPTURE_COUNT").ok().and_then(|s| s.parse().ok());
+        let capture_count: u64 = count.unwrap_or(1).max(1);
         Ok(GfxContext {
             _entry: entry,
             instance,
@@ -280,6 +286,8 @@ impl GfxContext {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(90),
             capture_frames: 0,
+            capture_left: capture_count,
+            capture_run: capture_count > 1,
             capture_done: false,
             capture_hold: false,
             capture_hold_ui: false,
@@ -515,7 +523,7 @@ impl GfxContext {
     }
 
     /// Render one frame: the 3D scene, the window system's draw list (if
-    /// any) and the egui output over it. Returns `Ok(())` even when the
+    /// any, with the pictures of the `movies` it draws) and the egui output over it. Returns `Ok(())` even when the
     /// swapchain was recreated (the frame is simply skipped).
     pub fn render(
         &mut self,
@@ -524,6 +532,7 @@ impl GfxContext {
         primitives: &[egui::ClippedPrimitive],
         textures_delta: &egui::TexturesDelta,
         ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
+        movies: &[MovieView],
     ) -> Result<()> {
         let slot = self.slot;
         let fence = self.in_flight[slot];
@@ -556,7 +565,7 @@ impl GfxContext {
             let costumes = ui_frame.as_ref().map_or(&[][..], |(list, _)| &list.previews);
             let previews = self.scene.as_mut().map(|s| s.prepare_previews(slot, costumes)).unwrap_or_default();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
-                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews)?;
+                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews, movies)?;
             }
 
             // Upload egui textures (does its own internal submit). A replaced
@@ -752,6 +761,10 @@ impl GfxContext {
                 gpu_mark("gpu costume windows");
             }
 
+            if let Some(ui) = self.ui.as_mut().filter(|_| draw_ui) {
+                ui.copy(cb);
+            }
+
             // ---- Pass 2: window-system UI, then egui (loads pass 1's colour) --
             // When there is no scene yet, this pass clears; otherwise it keeps
             // the 3D image underneath.
@@ -878,6 +891,12 @@ impl GfxContext {
             if let Some((buffer, allocation)) = readback {
                 self.device.device_wait_idle()?;
                 if let Some(path) = self.capture_path.clone() {
+                    let path = if self.capture_run {
+                        let stem = path.strip_suffix(".ppm").unwrap_or(&path);
+                        format!("{stem}-{:03}.ppm", self.capture_frames - 1)
+                    } else {
+                        path
+                    };
                     if let Some(slice) = allocation.mapped_slice() {
                         write_ppm_bgra(&path, slice, self.extent);
                         log::info!("captured frame {} to {path}", self.frame);
@@ -885,7 +904,8 @@ impl GfxContext {
                 }
                 self.device.destroy_buffer(buffer, None);
                 let _ = self.allocator.as_ref().unwrap().lock().unwrap().free(allocation);
-                self.capture_done = true;
+                self.capture_left = self.capture_left.saturating_sub(1);
+                self.capture_done = self.capture_left == 0;
             }
 
             self.frame += 1;

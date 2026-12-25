@@ -144,8 +144,9 @@ anything not confirmed **PROVISIONAL**, as elsewhere.
 
 These settings can be stored and saved, but they do nothing until the feature behind them is built.
 
-- **Sound.** `sound.volumeMovie` has no movies, and the other `sound.*` variables (`sound.lowQuality` and the like) are
-  not read.
+- **Sound.** The `sound.*` variables but the volumes, `sound.mute` and `sound.playInBackground` (`sound.lowQuality` and
+  the like) are not read. `sound.volumeMovie` is the full-screen movies' volume and `draw.subtitles` their subtitles
+  (`spec/rules/movies.md`).
 - **Combat.** `spell.useButtonDownForAbilities` and `spell.disableAutoTargeting` need casting and targeting input to
   match them. `player.abilityQueueMax` and `spell.holdToContinueCasting` are read (`action_bar.rs`): the first is how
   long before a cast or a cooldown ends a press is sent instead of refused (`spec/rules/ability-queue.md`).

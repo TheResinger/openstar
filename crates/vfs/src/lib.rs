@@ -27,6 +27,7 @@
 
 mod archive;
 pub mod area;
+pub mod bink;
 mod compress;
 pub mod dgn;
 pub mod i3;
