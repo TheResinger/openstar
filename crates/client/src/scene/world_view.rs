@@ -321,6 +321,8 @@ pub struct EffectMeshDraw {
     pub skins: Vec<crate::particles::SkinValue>,
     /// Its lights, in the world ([`crate::particles::FxModel::lights`]).
     pub lights: Vec<LightBlock>,
+    /// The colour of the outline its model carries, as [`UnitDraw::outline`].
+    pub outline: Option<[f32; 3]>,
 }
 
 impl EffectMeshDraw {
@@ -338,6 +340,7 @@ struct EffectPose {
     matrices: Vec<Mat4>,
     states: Vec<Option<crate::particles::EffectSubmesh>>,
     skins: Vec<crate::particles::SkinValue>,
+    outline: Option<[f32; 3]>,
 }
 
 impl EffectPose {
@@ -1561,7 +1564,7 @@ impl Scene {
                     match made {
                         Ok((pool, skin)) => {
                             let (world, matrices, states, skins) = (d.world, Vec::new(), Vec::new(), Vec::new());
-                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins })
+                            e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins, outline: None })
                         }
                         Err(e) => {
                             log::warn!("world: effect {}: {e}", d.path);
@@ -1571,6 +1574,7 @@ impl Scene {
                 }
             };
             pose.world = d.world;
+            pose.outline = d.outline;
             pose.matrices = d.skin;
             pose.states = d.states;
             pose.skins = d.skins;
@@ -1982,7 +1986,9 @@ impl WorldView {
             for (_, pose) in self.effect_poses.iter().filter(|(&id, _)| on_screen(id) == last) {
                 effect_items.push((items.len(), &pose.states, &pose.skins));
                 in_room(items.len()..items.len() + 1, places.rooms.at(over_feet(pose.world)));
-                items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
+                let cull = if pose.outline.is_some() { vk::CullModeFlags::BACK } else { vk::CullModeFlags::NONE };
+                tint(&mut added, items.len()..items.len() + 1, Vec3::ZERO, pose.outline);
+                items.push((&self.meshes[pose.mesh].mesh, pose.world, cull, Some(pose.skin.binding())));
             }
         }
         overlay.end = items.len();

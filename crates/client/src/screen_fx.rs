@@ -236,7 +236,7 @@ fn mesh_draw(p: &Playing, e: &ScreenEffect, opacity: f32) -> EffectMeshDraw {
     let root = StateValue { opacity, ..StateValue::DEFAULT };
     // Its particles are not drawn, so none are simulated.
     let skin = p.fx.advance(&mut Vec::new(), 0.0, &layers, Mat4::IDENTITY, None, None, Some(screen_view()));
-    EffectMeshDraw {
+    EffectMeshDraw { outline: None,
         id: e.key.into(),
         path: e.row.model.as_str().into(),
         fx: p.fx.clone(),

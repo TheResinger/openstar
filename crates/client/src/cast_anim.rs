@@ -699,6 +699,22 @@ impl CastAnimations {
         std::mem::take(&mut self.effects)
     }
 
+    /// Launch `Spell4ClientMissile` `id` with no spell (`FUN_1406008c0`): its projectile is the model at `model`, `size`
+    /// times as large, from the point `from` to `unit`, its outline in the
+    /// colour given. Nothing without the row or the unit.
+    ///
+    /// **PROVISIONAL**: that the size goes over both the row's `scale` and its `endScale`.
+    pub fn launch_model(&mut self, id: u32, (model, size, outline): (&Arc<str>, f32, [f32; 3]), from: Vec3, unit: u32, stage: &dyn Stage) {
+        let Some(row) = self.tables.as_ref().and_then(|t| t.missiles.row(id)).filter(|_| stage.place(unit).is_some()) else { return };
+        let row = MissileRow { model: model.clone(), scale: row.scale * size, end_scale: row.end_scale * size, ..(**row).clone() };
+        let key = self.next_cc_key;
+        self.next_cc_key = self.next_cc_key.wrapping_sub(1);
+        self.missiles.push(MissileCommand::Launch(Launch {
+            cast: key, row: Arc::new(row), from: Anchor::Point(from), to: Anchor::Unit(unit), event: None, flight_ms: None,
+            seed: (key.wrapping_mul(0x9e37_79b9) >> 16) as u16, outline: Some(outline),
+        }));
+    }
+
     /// What the casts did with missiles since the last call.
     pub fn take_missiles(&mut self) -> Vec<MissileCommand> {
         std::mem::take(&mut self.missiles)
@@ -846,7 +862,7 @@ impl Tables {
             let flight_ms = Some(row.delay_ms.saturating_add(m.unknown_c));
             let (row, event) = (row.for_cast(live.duration_ms), self.event_delay(live, row.event, stage));
             log::debug!("cast {casting_id}: sent missile {} from {from:?} to {to:?} in {flight_ms:?} ms", row.id);
-            let launch = Launch { cast: casting_id, row, from, to, event, flight_ms, seed: live.seed };
+            let launch = Launch { cast: casting_id, row, from, to, event, flight_ms, seed: live.seed, outline: None };
             out.push(MissileCommand::Launch(launch));
         }
     }
@@ -891,7 +907,7 @@ impl Tables {
             let (Some(from), Some(to)) = (anchor(route.to, route.from), anchor(route.from, route.to)) else { continue };
             let event = self.event_delay(live, row.event, stage);
             log::debug!("cast {casting_id}: missile {} from {from:?} to {to:?}", row.id);
-            let launch = Launch { cast: casting_id, row: row.clone(), from, to, event, flight_ms: None, seed: live.seed };
+            let launch = Launch { cast: casting_id, row: row.clone(), from, to, event, flight_ms: None, seed: live.seed, outline: None };
             out.push(MissileCommand::Launch(launch));
         }
     }

@@ -214,6 +214,8 @@ pub struct UnitPlacement {
     pub actor: Option<Actor>,
     /// The map's prop it is ([`Entities::bind_props`]): `key` and `world` are the prop's then.
     pub prop: Option<u64>,
+    /// The unit it hangs in and the `ModelAttachment` it hangs from: the model of a drop's creature, in the drop.
+    pub hangs: Option<(u32, u16)>,
 }
 
 /// A prop of the map a unit stands for: where it is and what it is made of.
@@ -322,6 +324,10 @@ impl DisplayTables {
                 out.objects = objects.map(|r| t.u32(r, id)).collect();
             }
         }
+        let carrier = DisplayModel {
+            path: LOOT_CARRIER.into(), scale: 1.0, mesh_keys: Vec::new(), items: Vec::new(), textures: Vec::new(),
+        };
+        out.displays.insert(LOOT_DISPLAY, carrier);
         log::info!(
             "entities: {} creature displays with a model, {} humanoid displays, {} outfits",
             out.displays.len(),
@@ -513,8 +519,25 @@ pub struct DisplayJob {
     pub textures: Vec<(u16, String)>,
 }
 
+/// The postures of a drop in the air and on its spot (`FUN_14045f080`, `FUN_14045ef50`).
+const POSTURE_FLYING: u32 = 4;
+const POSTURE_LANDED: u32 = 5;
+
 /// The displays made for the models `CinematicRace.tbl` names are numbered from here, past every row's.
 const RIG_DISPLAYS: u32 = 0x8000_0000;
+
+/// The display made for [`LOOT_CARRIER`].
+const LOOT_DISPLAY: u32 = 0x7FFF_FFFF;
+/// The model every drop has for its own (`FUN_140466ec0`, `0x140466ef2`): it shows nothing, and its sequences tumble,
+/// settle, and then turn and bob what hangs from it, the model of the drop's creature (unit `+0x3698`, `0x14046837c`).
+const LOOT_CARRIER: &str = "Art\\Icon\\Animation\\Default\\Icon_Animation_Default_000.m3";
+/// The `ModelAttachment` the drop's creature hangs from (`0x1404683fa`).
+const LOOT_POINT: u16 = 168;
+
+/// The unit the scene knows the model by that hangs in drop `unit`; no unit the server or the client makes has such an id.
+fn loot_model(unit: u32) -> u32 {
+    !unit
+}
 
 /// What every display model key starts with.
 pub const MODEL_KEY_PREFIX: &str = "display:";
@@ -621,8 +644,6 @@ struct Entity {
     size: Option<f32>,
     outline: Option<[f32; 3]>,
     flight: Option<(Flight, u32)>,
-    /// Whether its landing is raised by what its model reaches under its origin ([`Entities::rest_loot`]).
-    rests: bool,
     /// What a cinematic makes of its actor, and the path it goes along.
     actor: Option<Actor>,
     path: Option<Path>,
@@ -1124,6 +1145,7 @@ impl Entities {
             size: Some(look.0),
             outline: Some(look.1),
             flight: Some((flight, now)),
+            posture: POSTURE_FLYING,
             ..Default::default()
         };
         self.units.insert(unit, e);
@@ -1271,21 +1293,19 @@ impl Entities {
         let Some(e) = self.units.get_mut(&unit).filter(|e| e.drawn()) else { return false };
         (e.size, e.outline) = (Some(look.0), Some(look.1));
         (e.flight, e.position) = (Some((flight, now)), Some(flight.from));
+        (e.posture, e.posture_was) = (POSTURE_FLYING, Some(e.posture));
         true
     }
 
-    /// Has the drops lie on the ground with their models' boxes, as the bodies the client drops do, once `bottom` says how
-    /// low a model reaches under its origin (by model key, at its own size).
-    pub fn rest_loot(&mut self, bottom: impl Fn(&str) -> Option<f32>) {
-        let Some(tables) = &self.tables else { return };
-        for e in self.units.values_mut().filter(|e| e.flight.is_some() && !e.rests) {
-            let Some(low) = bottom(&model_key(e.display_id)) else { continue };
-            let size = tables.size(e.creature_id, e.display_id) * e.size.unwrap_or(1.0);
-            if let Some((flight, _)) = &mut e.flight {
-                flight.to.y -= low * size;
-            }
-            e.rests = true;
-        }
+    /// The path of the model `unit`'s display names.
+    pub fn model_path(&self, unit: u32) -> Option<Arc<str>> {
+        let display = self.units.get(&unit)?.display_id;
+        Some(self.tables.as_ref()?.displays.get(&display)?.path.as_str().into())
+    }
+
+    /// What hangs in `unit` as a part of it, by the unit the scene knows it by.
+    pub fn part_of(&self, unit: u32) -> Option<u32> {
+        self.units.get(&unit).filter(|e| e.carried()).map(|_| loot_model(unit))
     }
 
     /// Draw `unit` no more.
@@ -1489,6 +1509,9 @@ impl Entities {
         let models = self.models();
         if self.tables.is_some() {
             self.asked_models.extend(self.units.values().filter(|e| e.drawn()).map(|e| e.display_id));
+            if self.units.values().any(Entity::carried) {
+                self.asked_models.insert(LOOT_DISPLAY);
+            }
         }
         models
     }
@@ -1504,6 +1527,9 @@ impl Entities {
             }
             let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
             *near = near.min(self.distance(e));
+        }
+        if !self.asked_models.contains(&LOOT_DISPLAY) && self.units.values().any(Entity::carried) {
+            nearest.insert(LOOT_DISPLAY, 0.0);
         }
         nearest_first(nearest)
             .into_iter()
@@ -1540,10 +1566,14 @@ impl Entities {
                         // (`FUN_140459330` returns while unit `+0x16f0` is empty).
                         actor: None,
                         prop: e.prop,
+                        hangs: None,
                     });
                 }
                 let dressed = tables.dressed(e);
-                let (key, scale) = dressed.drawn_as.clone()?;
+                let (key, mut scale) = dressed.drawn_as.clone()?;
+                if e.carried() {
+                    scale = 1.0;
+                }
                 let held = dressed.held.as_ref().map(|(key, _)| key.clone());
                 let world = Mat4::from_scale_rotation_translation(
                     Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
@@ -1567,7 +1597,23 @@ impl Entities {
                     outline: e.outline,
                     actor: e.actor,
                     prop: None,
+                    hangs: None,
                 })
+            })
+            .flat_map(|p| match self.units.get(&p.unit) {
+                Some(e) if e.carried() => {
+                    // What hangs has the size of what it hangs in, and none of its display's or its creature's.
+                    let model = UnitPlacement {
+                        unit: loot_model(p.unit),
+                        key: model_key(e.display_id).into(),
+                        sequences: vec![locomotion::SEQ_STAND],
+                        one_shot: None,
+                        hangs: Some((p.unit, LOOT_POINT)),
+                        ..p.clone()
+                    };
+                    vec![UnitPlacement { key: model_key(LOOT_DISPLAY).into(), outline: None, ..p }, model]
+                }
+                _ => vec![p],
             })
             .collect()
     }
@@ -1688,6 +1734,11 @@ impl Entity {
     /// own, whether the prop is there or not (`0x140457a6e`).
     fn drawn(&self) -> bool {
         self.display_id != 0 && self.prop.is_none() && !UNDRAWN_KINDS.contains(&self.kind)
+    }
+
+    /// Whether it is a drop, whose creature's model hangs in one that moves it ([`LOOT_CARRIER`]).
+    fn carried(&self) -> bool {
+        self.kind == unit::kind::PINATA_LOOT && self.drawn()
     }
 
     /// The loops its legs play, the first its model has: standing, its posture's before the plain one.
@@ -1881,7 +1932,12 @@ impl Entity {
             return;
         }
         if let Some((flight, began)) = &self.flight {
-            self.position = Some(flight.at(now.wrapping_sub(*began)));
+            let elapsed = now.wrapping_sub(*began);
+            self.position = Some(flight.at(elapsed));
+            // The timer's end (`FUN_14045ef50`).
+            if elapsed >= flight.duration_ms && self.posture == POSTURE_FLYING {
+                (self.posture, self.posture_was) = (POSTURE_LANDED, Some(POSTURE_FLYING));
+            }
         }
         if self.track.is_set() && self.flight.is_none() {
             let next = self.track.eval(now);
@@ -2047,23 +2103,29 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_flies_to_where_its_model_rests_on_the_ground() {
-        let mut e = Entities::with_tables(tables());
+    fn a_drop_flies_to_where_it_turns_over_the_ground() {
+        let mut t = tables();
+        t.displays.insert(LOOT_DISPLAY, DisplayModel { path: LOOT_CARRIER.into(), ..t.displays[&21312].clone() });
+        let mut e = Entities::with_tables(t);
         let flight = Flight { from: Vec3::ZERO, to: Vec3::new(4.0, 1.0, 0.0), duration_ms: 800 };
         assert!(!e.place_loot(7, 99, (1.0, [0.5; 3]), 0.0, flight), "no such creature");
         assert!(e.place_loot(7, 500, (2.0, [0.5; 3]), 0.0, flight));
-        // Creature 1.5, display 2, quality 2: the model reaches 0.1 under its origin at its own size.
-        e.rest_loot(|key| (key == model_key(21312)).then_some(-0.1));
-        e.rest_loot(|_| Some(-0.1));
+        assert_eq!(e.models().iter().map(|m| m.key.clone()).collect::<Vec<_>>(), [model_key(LOOT_DISPLAY), model_key(21312)]);
         // A message of its own for it changes nothing.
         e.on_net_event(&register(7, 21312, [50.0; 3]));
         let began = e.units[&7].flight.unwrap().1;
         e.tick_at(began.wrapping_add(5_000));
         let at = e.place(7).unwrap().0;
-        assert!(at.distance(Vec3::new(4.0, 1.6, 0.0)) < 1e-4, "{at}");
-        let drawn = &e.placements()[0];
-        assert!((drawn.world.y_axis.length() - 6.0).abs() < 1e-4);
-        assert_eq!(drawn.outline, Some([0.5; 3]));
+        assert!(at.distance(Vec3::new(4.0, 1.0, 0.0)) < 1e-4, "{at}");
+        // The model that moves it, of its quality's size alone, settles, then turns it over the ground.
+        let drawn = e.placements();
+        assert_eq!((drawn.len(), &*drawn[0].key), (2, &*model_key(LOOT_DISPLAY)));
+        assert!((drawn[0].world.y_axis.length() - 2.0).abs() < 1e-4);
+        assert_eq!((drawn[0].one_shot, &drawn[0].sequences[..]), (Some((1113, false)), &[1122, 150][..]));
+        assert_eq!((drawn[0].outline, drawn[0].hangs), (None, None));
+        // Its creature's hangs in that.
+        assert_eq!((&*drawn[1].key, drawn[1].hangs), (&*model_key(21312), Some((7, LOOT_POINT))));
+        assert_eq!((drawn[1].outline, &drawn[1].sequences[..]), (Some([0.5; 3]), &[150][..]));
         e.take_away(7);
         assert!(e.place(7).is_none());
     }

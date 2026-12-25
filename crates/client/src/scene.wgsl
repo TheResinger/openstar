@@ -1052,12 +1052,14 @@ fn layered(in: VsOut) -> vec4<f32> {
     }
     rgb *= tint_rgb;
     // A drop's outline: the shell its model carries under lighting id 56,
-    // which `FUN_1403da9c0` names with the colour. **PROVISIONAL**: that the
-    // colour stands in place of the shell's light was not read.
+    // which `FUN_1403da9c0` names with the colour, half of it neutral as in the
+    // other tints of a model (the plain grey is 0.394, and nearly white in the
+    // real client). **PROVISIONAL**: that the colour stands in place of the
+    // shell's light was not read.
     let outline = lighting.items[item].added.w;
     if (outline > 0.5 && mat.combine.z < 0.0 && mat.combine.w == 56.0) {
         let bits = u32(outline - 0.5);
-        rgb = vec3<f32>(vec3<u32>(bits >> 16u, bits >> 8u, bits) & vec3<u32>(255u)) / 255.0;
+        rgb = vec3<f32>(vec3<u32>(bits >> 16u, bits >> 8u, bits) & vec3<u32>(255u)) * (2.0 / 255.0);
     }
     // The unit's added colour, before the post-processing. **PROVISIONAL**: how
     // the client's shader combines it was not read (`unit-highlight.md` §4).

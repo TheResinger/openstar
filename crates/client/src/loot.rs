@@ -2,10 +2,15 @@
 //! ([`openstar_lua::loot`]), each drawn as the creature its kind shows as, flying from its owner to where it lands and
 //! holding its quality's visual effect. The store takes them away.
 //!
-//! **PROVISIONAL**, not done: the flight to who takes a drop (`FUN_1403dab40`: `Spell4ClientMissile` 3898, or 3956 from a
-//! collectible, with the drop's own model), which vanishes at once; the drops' sounds (`FUN_140615dd0`); and what stands in the way of a drop's flight.
+//! A drop is two models: one that shows nothing and moves, tumbling in the air, then turning and bobbing over the ground,
+//! and in it the model of the drop's creature ([`crate::entities`]). Taken, it flies to who takes it (`FUN_1403dab40`).
+//!
+//! **PROVISIONAL**, not done: the missile a collectible has of its own (3956,
+//! kind 8); the mark over a quest's item and the die over one rolled for (unit `+0x36a0`, `0x1404684d2..0x140468632`); the
+//! drops' sounds (`FUN_140615dd0`); and what stands in the way of a drop's flight.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::Vec3;
 use openstar_lua::loot::LootFall;
@@ -27,6 +32,9 @@ const DROP_SIZE: f32 = 0.1;
 /// How far over and under its owner a drop finds ground (`FUN_14045f080`: 3 m up, half its gravity down), metres.
 const GROUND_ABOVE: f32 = 3.0;
 const GROUND_BELOW: f32 = 25.0;
+
+/// The `Spell4ClientMissile` a drop flies to who takes it as (`FUN_1403dab40`, 0xF3A).
+const TAKEN_MISSILE: u32 = 3898;
 
 /// How a loot unit moves: from its owner to where it lands.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,11 +75,22 @@ fn plan(
     Flight { from, to, duration_ms: fall.duration_ms }
 }
 
+/// A drop drawn.
+struct Shown {
+    /// The key of the visual effect it holds, once that is started.
+    effect: Option<u32>,
+    /// Where it is, what its model is, how large and its outline, for its flight to who takes it.
+    at: Vec3,
+    model: Option<Arc<str>>,
+    look: (f32, [f32; 3]),
+}
+
 /// The drops drawn, by unit.
 #[derive(Default)]
 pub struct GroundLoot {
-    /// Each with the key of the visual effect it holds, once that is started.
-    shown: HashMap<u32, Option<u32>>,
+    shown: HashMap<u32, Shown>,
+    /// The drops taken and not yet sent on their way, and to whom.
+    taken: Vec<(Shown, u32)>,
     /// How long each owner with drops waiting has been waited for, ms.
     waits: HashMap<u32, f32>,
 }
@@ -102,6 +121,13 @@ impl GroundLoot {
     pub fn sync(&mut self, units: &Units, entities: &mut Entities, world: &impl TriangleSource, player: Option<(u32, Vec3)>) {
         if !entities.has_tables() {
             return;
+        }
+        for (id, taker) in units.take_taken_loot() {
+            self.taken.extend(self.shown.remove(&id).map(|s| (s, taker)));
+            entities.take_away(id);
+        }
+        for (id, shown) in &mut self.shown {
+            shown.at = entities.place(*id).map_or(shown.at, |p| p.0);
         }
         let drops = units.loot_units();
         self.shown.retain(|id, _| {
@@ -144,20 +170,28 @@ impl GroundLoot {
             if !sent && !entities.place_loot(id, creature, look, start.1, flight) {
                 log::warn!("loot: creature {creature} of drop {id} has no display");
             }
-            self.shown.insert(id, None);
+            self.shown.insert(id, Shown { effect: None, at: flight.from, model: entities.model_path(id), look });
         }
     }
 
     /// Start the visual effects of the drops that have none yet.
     pub fn start_effects(&mut self, units: &Units, casts: &mut CastAnimations, stage: &dyn Stage) {
-        if !casts.has_tables() || self.shown.values().all(Option::is_some) {
+        if !casts.has_tables() {
+            return;
+        }
+        for (drop, taker) in self.taken.drain(..) {
+            if let Some(model) = &drop.model {
+                casts.launch_model(TAKEN_MISSILE, (model, drop.look.0, drop.look.1), drop.at, taker, stage);
+            }
+        }
+        if self.shown.values().all(|s| s.effect.is_some()) {
             return;
         }
         let tables = units.loot_tables();
         for (id, d) in units.loot_units() {
-            if let Some(key @ None) = self.shown.get_mut(&id) {
+            if let Some(Shown { effect: effect @ None, .. }) = self.shown.get_mut(&id) {
                 let quality = tables.quality(d.kind, d.static_id, d.data);
-                *key = Some(casts.start_effect_on(id, tables.effect(d.kind, d.static_id, quality), stage));
+                *effect = Some(casts.start_effect_on(id, tables.effect(d.kind, d.static_id, quality), stage));
             }
         }
     }

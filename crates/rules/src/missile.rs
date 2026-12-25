@@ -306,6 +306,8 @@ struct SpellRows {
 #[derive(Debug, Clone, Default)]
 pub struct SpellMissiles {
     spells: HashMap<u32, SpellRows>,
+    /// Every row by its own id, for what launches one with no spell.
+    rows: HashMap<u32, Arc<MissileRow>>,
 }
 
 impl SpellMissiles {
@@ -334,7 +336,7 @@ impl SpellMissiles {
             let missile_speed = spell4.u32(r, speed) as f32;
             spells.insert(spell4.u32(r, id), SpellRows { launched, sent, missile_speed, ahead });
         }
-        Ok(SpellMissiles { spells })
+        Ok(SpellMissiles { spells, rows })
     }
 
     /// Built from rows, for tests: `(Spell4 id, its rows, its distance ahead)`.
@@ -346,7 +348,11 @@ impl SpellMissiles {
                 (id, SpellRows { launched, sent, missile_speed: 0.0, ahead: Some(ahead) })
             })
             .collect();
-        SpellMissiles { spells }
+        SpellMissiles { spells, rows: HashMap::new() }
+    }
+
+    pub fn row(&self, id: u32) -> Option<&Arc<MissileRow>> {
+        self.rows.get(&id)
     }
 
     pub fn len(&self) -> usize {
