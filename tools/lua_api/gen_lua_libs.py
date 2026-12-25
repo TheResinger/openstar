@@ -11,7 +11,8 @@ client's fallback. Constants the registration builds from other tables' rows (So
 cannot be read statically; they are listed as unresolved.
 
 It also reads the in-game environment's global function arrays ({char* name, lua_CFunction} entries), which GameMgr
-(FUN_1404218a0) registers as globals: GLOBAL_TABLES below.
+(FUN_1404218a0) registers as globals (GLOBAL_TABLES below), and the method tables of the game's object classes
+(CLASS_TABLES, and guild_methods.txt for the one the client builds on the stack).
 """
 
 import json
@@ -32,6 +33,71 @@ GLOBAL_TABLES = [
     ("INGAME_GLOBALS", 0x140C59AF0, 68, "GameMgr FUN_1404218a0 through FUN_1400e9c20"),
     ("INGAME_EVENT_GLOBALS", 0x140C59100, 38, "GameMgr's callback FUN_140422f30"),
 ]
+
+# The object classes' method tables, {char* name, lua_CFunction} up to a null name (docs/lua_api_catalogue.md).
+CLASS_TABLES = [
+    ("Game.Achievement", 0x140C5D0A0),
+    ("Game.CREDDExchangeOrder", 0x140C5EB30),
+    ("Game.Challenges", 0x140C5C800),
+    ("Game.CharacterTitle", 0x140C5EC40),
+    ("Game.ChatChannel", 0x140C5CEB0),
+    ("Game.CommDialog", 0x140C5F380),
+    ("Game.CommodityOrder", 0x140C5D370),
+    ("Game.Contract", 0x140C5D5F0),
+    ("Game.Costume", 0x140C5F200),
+    ("Game.CustomerSurvey", 0x140C5F030),
+    ("Game.Decor", 0x140C5DC40),
+    ("Game.DialogResponse", 0x140C5EE40),
+    ("Game.Episode", 0x140C5ECD0),
+    ("Game.GalacticArchiveArticle", 0x140C5BF20),
+    ("Game.GalacticArchiveEntry", 0x140C5BE20),
+    ("Game.GenericMapNode", 0x140C5D550),
+    ("Game.HexGroups", 0x140C5D2F0),
+    ("Game.HousingPlot", 0x140C5D7A0),
+    ("Game.ICComm", 0x140C5D6E0),
+    ("Game.IncidentReport", 0x140C5F140),
+    ("Game.ItemAuction", 0x140C5D480),
+    ("Game.ItemData", 0x140C58C00),
+    ("Game.LiveEvent", 0x140C5E020),
+    ("Game.MailSystem", 0x140B700B0),
+    ("Game.MatchMakingEntry", 0x140C5EEC0),
+    ("Game.Money", 0x140C597B0),
+    ("Game.PathEpisode", 0x140C5C3E0),
+    ("Game.PathMission", 0x140C5C490),
+    ("Game.PetCustomization", 0x140C5DEB0),
+    ("Game.PetFlair", 0x140C5DF70),
+    ("Game.PublicEvent", 0x140C5CA00),
+    ("Game.PublicEventObjective", 0x140C5CC30),
+    ("Game.Quest", 0x140C5B8C0),
+    ("Game.QuestCategory", 0x140C5D280),
+    ("Game.QuestHub", 0x140C5F2F0),
+    ("Game.Residence", 0x140C5D930),
+    ("Game.RewardTrack", 0x140C5E160),
+    ("Game.ScientistScanBotProfile", 0x140C5C050),
+    ("Game.SettlerImprovement", 0x140C5C280),
+    ("Game.SoldierEvent", 0x140C5C130),
+    ("Game.SoldierImprovement", 0x140C5C340),
+    ("Game.Spell", 0x140C5A480),
+    ("Game.Unit", 0x140C5A770),
+]
+GUILD = os.path.join(ROOT, "tools", "lua_api", "guild_methods.txt")
+
+
+def class_methods(pe):
+    """{class: [(name, address)]} of every class, without the metamethods."""
+    out = {}
+    for cls, addr in CLASS_TABLES:
+        rows = []
+        while pe.u64(addr):
+            name, fn = pe.cstr(pe.u64(addr)), pe.u64(addr + 8)
+            assert name and pe.is_exec(fn), (cls, hex(addr), name, hex(fn))
+            rows.append((name, fn))
+            addr += 16
+        out[cls] = rows
+    lines = [line.strip() for line in open(GUILD, encoding="utf-8")]
+    pairs = [line.split("=") for line in lines if line and not line.startswith("#")]
+    out["Game.Guild"] = [(name, int(addr, 16)) for addr, name in pairs]
+    return {c: [r for r in out[c] if not r[0].startswith("__")] for c in sorted(out)}
 
 
 def openers():
@@ -168,6 +234,14 @@ def main():
             assert name and pe.is_exec(fn), (rust, i, name, hex(fn))
             w.append(f"    ({rs_str(name)}, {fn:#x}),")
         w.append("];")
+    w.append("")
+    w.append("/// The methods of the game's object classes, by class, without the metamethods.")
+    w.append("pub static OBJECT_CLASSES: &[(&str, &[(&str, u64)])] = &[")
+    for cls, rows in class_methods(pe).items():
+        w.append(f"    ({rs_str(cls)}, &[")
+        w.extend(f"        ({rs_str(n)}, {fn:#x})," for n, fn in rows)
+        w.append("    ]),")
+    w.append("];")
     w.append("")
     text = "\n".join(w)
     used = [v for v in ("Formula", "Int", "Num", "Table") if f"{v}(" in text or f"{v} {{" in text]

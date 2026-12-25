@@ -431,7 +431,7 @@ fn auto_scans_on_quest_zone_and_level() {
     let units = world(rows);
     // Nothing is scanned before scanning is enabled (DAT_140c7cd60).
     set_state(&units, PLAIN, 1);
-    assert!(events(&units).iter().all(|(n, _)| n == "QuestStateChanged"));
+    assert!(!names(&units).iter().any(|n| n.starts_with("Communicator_Show")));
     units.communicator_world_ready();
     drop(units.drain_ui_events());
     set_state(&units, PLAIN, 0);
@@ -562,4 +562,83 @@ fn natives() {
     // QueueMessage: one at a time, a message queued from a handler after the current one.
     rt.eval("t", "CommunicatorLib.QueueMessage({ s = 'a' }) CommunicatorLib.QueueMessage({ s = 'b' })").unwrap();
     assert_eq!(eval(&rt, "return Queued"), [r#"String("acb")"#]);
+}
+
+#[test]
+fn the_callback_list_has_the_calls_that_can_still_be_taken() {
+    let (mut rt, units) = runtime(world(vec![CommRow { flags: 1, creature: 500, quest_delivered: OFFER, ..row(20) }]));
+    rt.register(openstar_lua::QuestLib).unwrap();
+    // The ids and states with and without the argument; the stock addons also call it as a method.
+    let list = "require 'Quest' local function ids(l) local t = {} for i, q in ipairs(l) do t[i] = q:GetId() .. ':' .. q:GetState() end \
+                return table.concat(t, ' ') end return ids(Quest.GetCallbackList(true)), ids(Quest:GetCallbackList(true)), \
+                ids(Quest.GetCallbackList())";
+    let lists = |a: &str, b: &str| vec![format!("String({a:?})"), format!("String({a:?})"), format!("String({b:?})")];
+    assert_eq!(eval(&rt, list), lists("", ""));
+    // The call mentions the quest, which is a callback from then on. A quest that is not offered by communicator is none.
+    units.apply(&message(20, false));
+    set_state(&units, PLAIN, 5);
+    assert_eq!(eval(&rt, list), lists("10:5", "10:5"));
+    // Its `conLevel` 0 is more than 10 below level 11.
+    units.update(PLAYER, |u| u.level = 11);
+    assert_eq!(eval(&rt, list), lists("10:5", ""));
+    set_state(&units, OFFER, 7);
+    assert_eq!(eval(&rt, list), lists("10:7", ""));
+    set_state(&units, OFFER, 1);
+    assert_eq!(eval(&rt, list), lists("", ""));
+}
+
+#[test]
+fn a_missed_call_is_still_the_last_contact_until_its_quest_is_taken() {
+    let units = world(vec![CommRow { flags: 1, creature: 500, quest_delivered: OFFER, ..row(20) }]);
+    units.apply(&message(20, false));
+    units.set_clock(20_000);
+    assert_eq!(units.communicator().ring, -5.0);
+    assert_eq!(units.call_contact_target(None), Some((500, OFFER)));
+    // An Achieved quest turned in by communicator comes first once the call has stopped ringing: 0x10000 asks for a row
+    // that delivers it.
+    accept(&units, TURN_IN, 0);
+    set_state(&units, TURN_IN, 2);
+    assert_eq!(units.call_contact_target(None), None);
+    // The dead take no calls.
+    set_state(&units, TURN_IN, 3);
+    units.update(PLAYER, |u| u.dead = true);
+    assert_eq!(units.call_contact_target(None), None);
+    units.update(PLAYER, |u| u.dead = false);
+    // Taking the quest prunes its call and tells the Datachron that none is left.
+    drop(units.drain_ui_events());
+    set_state(&units, OFFER, 1);
+    assert!(units.communicator().pending.is_empty());
+    let update = ("Communicator_UpdateCallback".to_string(), vec![EventArg::Int(0), EventArg::Bool(false)]);
+    let fired = events(&units);
+    assert_eq!(fired.first(), Some(&update));
+    assert_eq!(fired.last().map(|e| e.0.as_str()), Some("QuestStateChanged"));
+    assert_eq!(units.call_contact_target(None), None);
+}
+
+#[test]
+fn a_turn_in_by_communicator_needs_a_row_that_delivers_it() {
+    let units = world(vec![CommRow { flags: 1, creature: 600, quest_delivered: TURN_IN, world: 99, ..row(20) }]);
+    accept(&units, TURN_IN, 0);
+    assert_eq!(units.call_contact_target(Some(TURN_IN)), None);
+    // The row's own conditions (another world here) do not matter.
+    set_state(&units, TURN_IN, 2);
+    assert_eq!(units.call_contact_target(Some(TURN_IN)), Some((600, TURN_IN)));
+    assert_eq!(units.call_contact_target(None), Some((600, TURN_IN)));
+}
+
+#[test]
+fn a_remembered_call_that_is_no_longer_offered_is_withdrawn() {
+    let units = world(Vec::new());
+    let remembered = |state| {
+        let inactive = openstar_lua::openstar_wire::QuestInitInactive { quest_id: OFFER as u16, state };
+        units.apply(&AnyMessage::QuestInit(QuestInit { inactive: vec![inactive], ..Default::default() }));
+        units.drain_requests()
+    };
+    assert!(remembered(5).is_empty());
+    // Without a player nothing is offered (`FUN_140552550` gives 1).
+    units.set_player(None);
+    let withdrawn = ClientRequest::QuestMentioned(QuestMentioned { quest_id: OFFER as u16, mentioned: false });
+    assert_eq!(remembered(5), [withdrawn]);
+    // An Ignored one is left alone.
+    assert!(remembered(7).is_empty());
 }

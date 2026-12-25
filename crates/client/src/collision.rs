@@ -228,11 +228,14 @@ pub struct CollisionWorld {
     /// The buildings the loaded tiles place, by their record's id, and what each kind is made of once it is read.
     buildings: HashMap<u32, PlacedBuilding>,
     parts: HashMap<String, Arc<Building>>,
+    /// The tiles found settled ([`CollisionWorld::tile_settled`]).
+    settled: HashSet<TileId>,
 }
 
 impl CollisionWorld {
     /// Take a tile's prop placements.
     pub fn add_tile(&mut self, tile: TileId, area: &Area) {
+        self.settled.remove(&tile);
         for prop in area.props.iter().filter(|p| world::is_drawn_prop(p)) {
             let placed = self.props.entry(prop_id(prop.unique_id)).or_insert_with(|| placement(prop));
             placed.tiles.insert(tile);
@@ -299,6 +302,7 @@ impl CollisionWorld {
 
     /// Drop a tile: the props no loaded tile lists any more go.
     pub fn remove_tile(&mut self, tile: TileId) {
+        self.settled.remove(&tile);
         let grid = &mut self.grid;
         self.props.retain(|id, p| {
             p.tiles.remove(&tile);
@@ -356,6 +360,20 @@ impl CollisionWorld {
             }
         }
         self.meshes.insert(path.to_string(), mesh);
+    }
+
+    /// Whether everything solid the tile lists has been read, so that a figure on it meets what is there. The client
+    /// reads what a query of its scene reaches on the spot (the ray `FUN_14036bea0` waits for each object it meets).
+    pub fn tile_settled(&mut self, tile: TileId) -> bool {
+        if self.settled.contains(&tile) {
+            return true;
+        }
+        let settled = self.buildings.values().all(|b| b.built || !b.tiles.contains(&tile))
+            && self.props.values().all(|p| !p.solid || !p.tiles.contains(&tile) || self.meshes.contains_key(&p.path));
+        if settled {
+            self.settled.insert(tile);
+        }
+        settled
     }
 
     /// Props with a collision mesh in the world (a diagnostic).
@@ -1174,6 +1192,24 @@ fn closest_on_triangle(p: Vec3, [a, b, c]: &Triangle) -> Vec3 {
     a + ab * (vb * denom) + ac * (vc * denom)
 }
 
+/// A model a tile places at the origin.
+#[cfg(test)]
+pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
+    Prop {
+        unique_id,
+        parent: 0,
+        model_type: openstar_vfs::area::ModelType::M3,
+        path: path.into(),
+        scale: 1.0,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        position: [0.0; 3],
+        flags,
+        sunlight: 1.0,
+        dressing: None,
+        details: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1219,6 +1255,23 @@ mod tests {
         assert!(!found(Vec3::new(100.0, 0.0, -1.0), Vec3::new(100.5, 0.5, 1.0)).is_empty());
         assert!(found(Vec3::new(40.0, 40.0, -1.0), Vec3::new(41.0, 41.0, 1.0)).is_empty());
         assert!(found(Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 1.0, 6.0)).is_empty());
+    }
+
+    #[test]
+    fn a_tile_is_settled_once_its_solid_props_are_read() {
+        let area = Area { props: vec![test_prop(1, "a.m3", 0), test_prop(2, "b.m3", PASSABLE)], ..Default::default() };
+        let mut world = CollisionWorld::default();
+        // Nothing solid is waited for on a tile that lists nothing.
+        assert!(world.tile_settled((9, 9)));
+        world.add_tile((1, 1), &area);
+        assert!(!world.tile_settled((1, 1)));
+        // A model that could not be read is not waited for either; one nothing collides with never is.
+        world.add_model("a.m3", None);
+        assert!(world.tile_settled((1, 1)));
+        // The tile read again lists what is known.
+        world.remove_tile((1, 1));
+        world.add_tile((1, 1), &area);
+        assert!(world.tile_settled((1, 1)));
     }
 
     fn floor(y: f32, r: f32) -> Vec<Triangle> {

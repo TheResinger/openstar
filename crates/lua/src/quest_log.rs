@@ -62,11 +62,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ContextSpellShortcut, QuestInit, QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState};
+use openstar_wire::{ContextSpellShortcut, QuestIgnore, QuestInit, QuestObjectiveLocationUpdate, QuestObjectiveProgress, QuestState};
 
 use crate::module::ApiModule;
 use crate::ui_event::EventArg;
-use crate::unit::{units, Units};
+use crate::unit::{units, ClientRequest, Units};
+use crate::world_state::NavArrow;
 
 /// The `Quest2.tbl` columns the log reads.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -357,6 +358,8 @@ const FACTION_EXILE: u32 = 167;
 
 /// `Quest2.flags` 0x80000: a contract.
 const QUEST_CONTRACT: u32 = 0x8_0000;
+/// `Quest2.flags` 0x4: the communicator offers it.
+const QUEST_OFFER: u32 = 0x4;
 /// `Quest2.flags` 0x2: its turn-in is not listed after its objectives.
 const QUEST_NO_TURN_IN_ROW: u32 = 0x2;
 /// `QuestObjective.flags` 0x400: shown as a count, not as a percentage.
@@ -365,6 +368,8 @@ const OBJECTIVE_AS_COUNT: u32 = 0x400;
 const OBJECTIVE_OPTIONAL: u32 = 0x20;
 /// `QuestObjective.type` 31: the slot a dynamic objective replaces (`FUN_14054f290`).
 const OBJECTIVE_DYNAMIC: u32 = 31;
+/// `QuestObjective.type` 38: a work order, whose `data` is an item.
+const OBJECTIVE_WORK_ORDER: u32 = 38;
 /// `EpisodeQuest.flags` 0x1: optional for the episode.
 const LINK_OPTIONAL: u32 = 0x1;
 /// The active entry's flag word bit 0x2: tracked (`Quest:IsTracked`).
@@ -447,6 +452,19 @@ pub struct QuestLog {
     active_owner: String,
     /// The context spell shortcuts from 0x0176 (`world + 0x1480`), in the order they were added.
     context_spells: Vec<ContextSpell>,
+    /// The arrow `Quest:ShowHintArrow` last made for a quest (`quest + 0x00`), for the host to draw.
+    pub hint_arrow: Option<QuestArrow>,
+}
+
+/// A hint arrow `Quest:ShowHintArrow` made (`FUN_140553890`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestArrow {
+    pub quest: u32,
+    /// The objective asked for; `None` for wherever the quest leads.
+    pub objective: Option<u32>,
+    /// The `WorldLocation2` row it points to.
+    pub location: u32,
+    pub model: crate::world_state::NavArrow,
 }
 
 /// A 0x0176 ContextSpellShortcut entry: a spell button its owner (a path mission, quest, quest objective, public
@@ -973,6 +991,96 @@ impl Units {
         started.map_or(0, |s| time_left(self.clock(), s, max))
     }
 
+    /// Where the open objective in slot `idx` leads (`FUN_140553bd0`, `0x140553ab4`): where 0x012C last put it, else
+    /// where its quest direction leads, with its counter as the goals passed and its indicators as candidates.
+    fn objective_location(&self, entry: &ActiveQuest, idx: usize, o: &QuestObjectiveRow) -> u32 {
+        let moved = entry.objective_locations.get(idx).copied().unwrap_or(0);
+        if moved != 0 {
+            return moved;
+        }
+        // FUN_140487750 with its last argument set: an id the table lacks is the empty object, 0.
+        let way = if self.quest_directions.directions.contains_key(&o.direction) { o.direction } else { 0 };
+        let counter = entry.objective_counts.get(idx).copied().unwrap_or(0);
+        self.resolve_quest_direction(way, self.current_world(), counter, false, &o.locations, true).location
+    }
+
+    /// The quest's callbacks (`mgr + 0x48`), in id order: its inactive quests (`FUN_1405fbdc0` keeps the two in step for
+    /// states 4 to 7) that the communicator offers.
+    pub fn quest_callbacks(&self) -> Vec<u32> {
+        let offered = |q: &u32| self.quest_data.quests.get(q).is_some_and(|r| r.flags & QUEST_OFFER != 0);
+        self.quest_log.borrow().inactive.keys().copied().filter(offered).collect()
+    }
+
+    /// `Quest:ToggleIgnored` (`FUN_140664ea0` -> `FUN_1405fcad0`): asks the server to ignore the quest, or no longer
+    /// to; its 0x035C changes the state.
+    pub fn toggle_quest_ignored(&self, quest: u32) {
+        if self.quest_known(quest) {
+            let ignore = self.quest_inactive_state(quest) != Some(7);
+            self.push_request(ClientRequest::QuestIgnore(QuestIgnore { quest_id: quest as u16, ignore }));
+        }
+    }
+
+    /// `Quest:CanCompleteObjective` (`FUN_140668c10` -> `FUN_140553790`): whether the objective in slot `idx` is open.
+    pub fn quest_objective_open(&self, quest: u32, idx: u32) -> bool {
+        let Some(row) = self.quest_data.quests.get(&quest) else { return false };
+        let log = self.quest_log.borrow();
+        let objs = objectives(&self.quest_data, &log, quest, row);
+        let state = quest_state(&self.quest_data, &log, quest);
+        let done = |i: usize| objective_done(&log, state, quest, i, objs.len());
+        objective_open(&objs, idx as usize, &done)
+    }
+
+    /// `Quest:ShowHintArrow([nObjective])` (`FUN_140553890`): replaces the quest's arrow with one to where the
+    /// objective leads, or without one the quest ([`Units::quest_location`]). Nothing in a world with `World.flags` 0x10.
+    /// A quest that is not Achieved fires `WorkOrderLocate(nItem)` instead for an objective of type 38, the one asked for
+    /// or its dynamic one. The arrow is the destination's when the player is at the place, else the explorer's
+    /// (`FUN_140485fa0`), and is kept as [`QuestLog::hint_arrow`]. **PROVISIONAL**: nothing draws it yet, and the arrow's
+    /// callbacks (`FUN_140553da0`, `FUN_140553fd0`), which move it on with the quest, are not modelled.
+    pub fn show_quest_hint_arrow(&self, quest: u32, objective: Option<u32>) {
+        let world = self.current_world();
+        if self.content_finder.worlds.get(&world).is_some_and(|w| w.flags & 0x10 != 0) {
+            return;
+        }
+        if self.quest_state(quest) != 2 {
+            let slot = objective.or_else(|| {
+                let log = self.quest_log.borrow();
+                log.dynamic.get(&quest)?;
+                let ids = &self.quest_data.quests.get(&quest)?.objectives;
+                let dynamic = |id: &u32| self.quest_data.objectives.get(id).is_some_and(|o| o.kind == OBJECTIVE_DYNAMIC);
+                ids.iter().position(dynamic).map(|i| i as u32)
+            });
+            let asked = slot.and_then(|i| self.quest_objective(quest, i));
+            if let Some((_, o)) = asked.filter(|(_, o)| o.kind == OBJECTIVE_WORK_ORDER) {
+                self.fire("WorkOrderLocate", vec![EventArg::Int(o.data.into())]);
+                return;
+            }
+        }
+        {
+            let mut log = self.quest_log.borrow_mut();
+            log.hint_arrow = log.hint_arrow.filter(|a| a.quest != quest);
+        }
+        if self.controlled_unit().is_none() || !self.quest_active(quest) {
+            return;
+        }
+        let location = match objective {
+            None => self.quest_location(quest),
+            Some(idx) => {
+                if self.quest_objective_done(quest, idx as usize) || !self.quest_objective_open(quest, idx) {
+                    return;
+                }
+                let Some((_, o)) = self.quest_objective(quest, idx) else { return };
+                let entry = self.quest_log.borrow().active.get(&quest).copied();
+                entry.map_or(0, |e| self.objective_location(&e, idx as usize, &o))
+            }
+        };
+        if location == 0 {
+            return;
+        }
+        let at = self.path_data.world_locations.get(&location).is_some_and(|l| l.holds(self.player_position.get()));
+        let model = if at { NavArrow::Destination } else { NavArrow::Explorer };
+        self.quest_log.borrow_mut().hint_arrow = Some(QuestArrow { quest, objective, location, model });
+    }
+
     /// The `WorldLocation2` row the quest leads the player to, 0 for none: where an Achieved quest is turned in
     /// (`FUN_14054f710`), else the first of its objectives that has a way (`FUN_140553bd0`).
     ///
@@ -995,14 +1103,9 @@ impl Units {
         if quest_state(data, &log, quest) != 2 {
             let Some(entry) = log.active.get(&quest) else { return 0 };
             for (idx, o) in self.open_quest_objectives(&log, quest) {
-                let moved = entry.objective_locations.get(idx).copied().unwrap_or(0);
-                if moved != 0 {
-                    return moved;
-                }
-                let counter = entry.objective_counts.get(idx).copied().unwrap_or(0);
-                let to = self.resolve_quest_direction(way(o.direction), world, counter, false, &o.locations, true);
-                if to.location != 0 {
-                    return to.location;
+                let to = self.objective_location(entry, idx, &o);
+                if to != 0 {
+                    return to;
                 }
             }
             return 0;
@@ -1292,6 +1395,7 @@ impl Units {
                 }
             }
         }
+        self.withdraw_unoffered_callbacks();
         self.fire("QuestInit", Vec::new());
         self.quest_log.borrow_mut().initialized = true;
     }
@@ -1364,14 +1468,25 @@ impl Units {
         }
     }
 
-    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing.
+    /// 0x035C (`FUN_1405fb670`): sets one quest's state; an unknown quest changes nothing. Unless the quest was
+    /// Mentioned and stays so, its pending call goes ([`Units::prune_calls`]), the callbacks are checked, the
+    /// communicator offers the rows under the quest and an open dialog follows. `QuestStateChanged` fires last.
     pub(crate) fn quest_state_message(&self, m: &QuestState) {
         let id = u32::from(m.quest_id);
         if !self.quest_data.quests.contains_key(&id) {
             return;
         }
         self.give_task_episode(id);
+        let old = self.quest_state(id);
         self.set_quest_state(id, m.state, m.dynamic_objective_id);
+        if (old, m.state) != (5, 5) {
+            // `0x1405fb701`: the quest's spam may play again once it is neither accepted, completed nor mentioned.
+            self.prune_calls(id, matches!(m.state, 0 | 4 | 6));
+            self.withdraw_unoffered_callbacks();
+            self.communicator_quest_changed(id);
+            // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
+            self.dialog_quest_changed();
+        }
         self.fire_quest_state(id);
     }
 

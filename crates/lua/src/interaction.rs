@@ -359,13 +359,17 @@ impl Units {
 
     /// Input action 12 Interact (`FUN_1404d9450(world, down)`): for a living player, the key goes to the client-side
     /// interaction that wants it ([`crate::csi`]); else the interact target becomes the target, and on the press is
-    /// acted on.
+    /// acted on. Without one the object `SetInteractHintArrowObject` keeps shows its arrow (`0x1404d952c`), on the
+    /// press and on the release.
     pub fn interact(&self, down: bool) {
         if self.player().and_then(|p| self.get(p).map(|u| !u.dead)).unwrap_or(false) && self.csi_key(down) {
             return;
         }
         let unit = self.choose_interact_target(self.nearby_candidate());
         if unit == 0 {
+            if self.player().and_then(|p| self.get(p)).is_some_and(|p| !p.dead) {
+                self.show_interact_hint_arrow();
+            }
             return;
         }
         self.target_unit(unit);

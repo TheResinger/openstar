@@ -33,7 +33,7 @@ fn eval(rt: &LuaRuntime, code: &str) -> Vec<String> {
 }
 
 fn loc(position: [f32; 3], radius: f32, world: u32) -> WorldLocation {
-    WorldLocation { radius, position, world, phases: 1, zone: 0 }
+    WorldLocation { radius, position, world, phases: 1, zone: 0, max_vertical: 0.0 }
 }
 
 fn node(id: u32, world_location: u32, button: Option<&str>) -> ExplorerNodeRow {

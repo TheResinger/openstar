@@ -104,8 +104,7 @@
 //! hash of 2048-unit cells of scene objects that each test containment, or `FUN_140358d20` over its bounds); without
 //! it, `SetNavPoint` goes through `FUN_14042fbc0` instead. The scene volumes are not modelled, so with a player both
 //! take the actor as outside every volume. Not yet: the 0x00F1 flag bits 2 and 3 timers, and
-//! `GetInteractHintArrowObject`'s targets other than a unit (path missions, quests, public events and objectives,
-//! challenges, the nav and server points), which read as not found.
+//! `GetInteractHintArrowObject`'s public event objectives and server point, which read as not found.
 
 use std::collections::HashMap;
 
@@ -207,12 +206,16 @@ pub const HINT_PATH_MISSION: u32 = 0;
 pub const HINT_QUEST: u32 = 1;
 /// `GameLib.CodeEnumHintType.PublicEvent`.
 pub const HINT_PUBLIC_EVENT: u32 = 3;
+/// `GameLib.CodeEnumHintType.PublicEventObjective`.
+pub const HINT_OBJECTIVE: u32 = 4;
 /// `GameLib.CodeEnumHintType.Unit`.
 pub const HINT_UNIT: u32 = 6;
 /// `GameLib.CodeEnumHintType.Challenge`.
 pub const HINT_CHALLENGE: u32 = 7;
 /// `GameLib.CodeEnumHintType.NavPoint`.
 pub const HINT_NAV_POINT: u32 = 8;
+/// The server's point (`world + 0x7f00`).
+pub const HINT_SERVER_POINT: u32 = 9;
 /// `GameLib.CodeEnumHintType.None`.
 pub const HINT_NONE: u32 = 10;
 
@@ -385,6 +388,31 @@ impl Units {
     /// them.
     pub fn set_hint_arrow(&self, kind: u32, id: u32, extra: i32) {
         self.world.borrow_mut().hint_arrow = (kind, id, extra);
+    }
+
+    /// Shows the hint arrow of the object `SetInteractHintArrowObject` keeps (`FUN_1404d9450`): a quest's (with the extra
+    /// data as the objective), a challenge's or the nav point's. **PROVISIONAL**: a path mission's (`FUN_14056f370`), a
+    /// public event's and its objective's, and a unit's (`FUN_14047ea60`) are not built.
+    pub(crate) fn show_interact_hint_arrow(&self) {
+        let (kind, id, extra) = self.world.borrow().hint_arrow;
+        match kind {
+            HINT_QUEST if self.quest_known(id) => self.show_quest_hint_arrow(id, u32::try_from(extra).ok()),
+            HINT_CHALLENGE => self.show_challenge_hint_arrow(id),
+            HINT_NAV_POINT => self.show_nav_point_hint_arrow(),
+            _ => {}
+        }
+    }
+
+    /// The object a hint arrow of a type that names one by id points at (`FUN_140708120`), while the client has it: a
+    /// path mission, a quest (its id not 0), a joined public event or a challenge the server listed.
+    fn hint_target(&self, kind: u32, id: u32) -> Option<EventArg> {
+        match kind {
+            HINT_PATH_MISSION => self.path_data().mission(id).map(|_| EventArg::PathMission(id)),
+            HINT_QUEST => self.quest_known(id).then_some(EventArg::Quest(id)),
+            HINT_PUBLIC_EVENT => self.public_events().contains_key(&id).then_some(EventArg::PublicEvent(id)),
+            HINT_CHALLENGE => self.challenges().get(id).map(|_| EventArg::Challenge(id)),
+            _ => None,
+        }
     }
 
     /// 0x025E's realm PvP flag (`world + 0x751c`).
@@ -612,7 +640,13 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
                         r.set("objTarget", crate::unit::push_unit(lua, &u, id)?)?;
                     }
                 }
-                0 | 1 | 3 | 4 | 7 | 8 | 9 => {}
+                HINT_OBJECTIVE | HINT_SERVER_POINT => {}
+                HINT_NAV_POINT => r.set("objTarget", nav_point_table(lua)?)?,
+                HINT_PATH_MISSION | HINT_QUEST | HINT_PUBLIC_EVENT | HINT_CHALLENGE => {
+                    if let Some(target) = units(lua).and_then(|u| u.hint_target(kind, id)) {
+                        r.set("objTarget", target.into_value(lua)?)?;
+                    }
+                }
                 _ => r.set("objTarget", 0)?,
             }
             Ok(r)
@@ -691,26 +725,7 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
     // FUN_1407053b0.
     t.set(
         "GetNavPoint",
-        lua.create_function(move |lua, ()| {
-            let w = state(lua);
-            if !w.nav_point_set {
-                return Ok(None);
-            }
-            let ([x, y, z], zone) = w.nav_point;
-            let r = lua.create_table()?;
-            let pos = lua.create_table()?;
-            pos.set("x", x)?;
-            pos.set("y", y)?;
-            pos.set("z", z)?;
-            r.set("tPosition", pos)?;
-            r.set("nMapZoneId", zone)?;
-            let name = units(lua).and_then(|u| {
-                let z = u.map_zones().get(zone).filter(|z| z.flags & 1 == 0)?;
-                Some(z.name.clone())
-            });
-            r.set("strZoneName", name)?;
-            Ok(Some(r))
-        })?,
+        lua.create_function(move |lua, ()| if state(lua).nav_point_set { nav_point_table(lua).map(Some) } else { Ok(None) })?,
     )?;
     t.set(
         "GetGearScore",
@@ -777,6 +792,24 @@ pub(crate) fn add_world_state_natives(lua: &Lua, t: &Table) -> mlua::Result<()> 
         })?,
     )?;
     Ok(())
+}
+
+/// `{ tPosition, nMapZoneId, strZoneName }` of the nav point (`FUN_140705250`).
+fn nav_point_table(lua: &Lua) -> mlua::Result<Table> {
+    let ([x, y, z], zone) = units(lua).map_or(([0.0; 3], 0), |u| u.world_state().nav_point);
+    let r = lua.create_table()?;
+    let pos = lua.create_table()?;
+    pos.set("x", x)?;
+    pos.set("y", y)?;
+    pos.set("z", z)?;
+    r.set("tPosition", pos)?;
+    r.set("nMapZoneId", zone)?;
+    let name = units(lua).and_then(|u| {
+        let z = u.map_zones().get(zone).filter(|z| z.flags & 1 == 0)?;
+        Some(z.name.clone())
+    });
+    r.set("strZoneName", name)?;
+    Ok(r)
 }
 
 /// A number, or a string Lua converts to one, truncated; anything else is 0 (`FUN_140701650`'s first two arguments).

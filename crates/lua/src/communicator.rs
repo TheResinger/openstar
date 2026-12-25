@@ -72,8 +72,7 @@
 //! - The level hook runs when an applied message changes the registered player's level; the zone hook from
 //!   [`Units::set_player_zone`] when the zone changes.
 //! - A row scheduled while it is already waiting is not scheduled again.
-//! - Nothing takes a quest off the pending list (the 0x035C handler's `FUN_14043c490` is not read), and the manager
-//!   reset (`FUN_14043c620` from `FUN_14043af30`) is [`Units::communicator_reset`], which no host calls yet.
+//! - The manager reset (`FUN_14043c620` from `FUN_14043af30`) is [`Units::communicator_reset`], which no host calls yet.
 //! - The record text is the row's `localizedTextIdMessage` with the variable `target` bound to the player's name
 //!   (as `PathMission:GetSummary` does); the second key (`DAT_140b0a7c8`, `self`) is not bound. A
 //!   0x073A text is its `LocalizedMessage` formatted with each argument under `self` / `target`, its name and its
@@ -89,8 +88,8 @@
 //!   (`FUN_140554580`, [`crate::dialog`]); when it opens the ring stops (ring timer 0, `Communicator_EndIncoming`).
 //!   `IsVisible` is whether that dialog is open (`DAT_140c7dc68 != 0`). `Close` (`FUN_140554ea0(dlg, 1)`) ends an
 //!   open dialog and fires `Dialog_Close`; PROVISIONAL: the second argument is taken to be "fire the event", and
-//!   with no dialog open nothing fires. The dialog's `FUN_14043d1f0` filters out server-only rows (flag 1), as the
-//!   dialog notes read it; `CallContact`'s use of it (`quest_has_delivery_row`) does not, its arguments not read.
+//!   with no dialog open nothing fires. The dialog's `FUN_14043d1f0` looks for a row that can play, server-only
+//!   rows (flag 1) left out; `CallContact` has it only ask that a row delivers the quest and that the delivery is allowed.
 //! - `QueueMessage` fires `Communicator_ShowQueuedMsg` at once when idle and queues it behind a running one
 //!   otherwise; the notification queue's type timeout and gap (`DAT_140c65a28`) are not modelled.
 //! - Path mission calls have no hook yet: no message the path manager handles changes a mission's state to 1 or 6.
@@ -110,6 +109,9 @@ use crate::module::ApiModule;
 use crate::ui_event::{fire_now, EventArg};
 use crate::unit::{units, ClientRequest, Units};
 
+/// `InputAction.tbl` 6, `Communicator`: the world's listener takes the last call (`FUN_1404d7a10`, `0x1404d7b2a`:
+/// [`Units::call_contact`] with no quest).
+pub const ACTION_COMMUNICATOR: u32 = 6;
 /// `CommunicatorMessages.flags` 0x1: server-triggered only.
 pub const FLAG_SERVER_ONLY: u32 = 0x1;
 /// `CommunicatorMessages.flags` 0x2: repeatable spam.
@@ -747,6 +749,39 @@ impl Units {
         }
     }
 
+    /// `FUN_14043c490`, from 0x035C: takes the quest's pending call off the list and, with `forget_spam`, the spam of the
+    /// rows under the quest off the session's, so that it may play again; then `Communicator_UpdateCallback(bPending,
+    /// bReceiver = false)`.
+    pub(crate) fn prune_calls(&self, quest: u32, forget_spam: bool) {
+        let pending = {
+            let mut c = self.communicator.borrow_mut();
+            if let Some(i) = c.pending.iter().position(|e| e.quest == quest) {
+                c.pending.remove(i);
+            }
+            if forget_spam {
+                for row in self.communicator_data.by_quest.get(&quest).into_iter().flatten() {
+                    if let Some(i) = c.spam.iter().position(|e| e.row == *row) {
+                        c.spam.remove(i);
+                    }
+                }
+            }
+            !c.pending.is_empty()
+        };
+        self.fire("Communicator_UpdateCallback", vec![EventArg::Int(pending.into()), EventArg::Bool(false)]);
+    }
+
+    /// `FUN_1405fccb0`: tells the server (0x0360 with `mentioned` 0) of each callback that is not Ignored and that the
+    /// player is not offered now, which makes it Mentioned here (`FUN_1405fca00`).
+    pub(crate) fn withdraw_unoffered_callbacks(&self) {
+        for quest in self.quest_callbacks() {
+            if self.quest_accept_check(quest, OFFER_CHECK_MASK) != 0 && self.quest_inactive_state(quest) != Some(7) {
+                self.set_quest_state(quest, 5, 0);
+                let mentioned = QuestMentioned { quest_id: quest as u16, mentioned: false };
+                self.push_request(ClientRequest::QuestMentioned(mentioned));
+            }
+        }
+    }
+
     /// The quest hooks (0x035C `FUN_1405fb670`, 0x0361 `FUN_1405fb830`): the rows under the quest.
     pub(crate) fn communicator_quest_changed(&self, quest: u32) {
         let candidates = self.communicator_data.by_quest.get(&quest).cloned().unwrap_or_default();
@@ -755,6 +790,7 @@ impl Units {
 
     /// The zone hook (`FUN_14043b3f0`): the rows of the zone and the zones above it.
     pub(crate) fn communicator_zone_changed(&self, zone: u32) {
+        self.withdraw_unoffered_callbacks();
         let candidates = self
             .communicator_data
             .rows
@@ -769,6 +805,7 @@ impl Units {
     /// `factionIdReputation`): the faction's rows whose `reputationMin` is above `old`, the reputation before the
     /// change (the filter `0x14043db00`).
     pub(crate) fn communicator_reputation_changed(&self, faction: u32, old: f32) {
+        self.withdraw_unoffered_callbacks();
         let rows = self.communicator_data.rows.values();
         let candidates =
             rows.filter(|r| r.reputation_faction == faction && old < r.reputation_min as f32).map(|r| r.id).collect();
@@ -778,6 +815,7 @@ impl Units {
     /// The level hook (`FUN_14045edd0` -> `FUN_14043b4e0` on `DAT_140c7ccd0`, keyed by `minLevel`): the rows whose
     /// `minLevel` is the player's new level (`unit + 0x38`).
     pub(crate) fn communicator_level_changed(&self) {
+        self.withdraw_unoffered_callbacks();
         let Some(level) = self.communicator_player_level() else { return };
         let rows = self.communicator_data.rows.values();
         let candidates = rows.filter(|r| r.min_level == level).map(|r| r.id).collect();
@@ -896,17 +934,6 @@ impl Units {
         }
     }
 
-    /// `FUN_14043d1f0(quest)` (module docs, PROVISIONAL): a row delivering the quest whose conditions hold.
-    pub fn quest_has_delivery_row(&self, quest: u32) -> bool {
-        let data = &self.communicator_data;
-        data.by_delivered
-            .get(&quest)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| data.rows.get(id))
-            .any(|r| self.row_conditions_hold(r))
-    }
-
     /// `FUN_14043d050(quest)`: the rows under the quest with it in state 2 and a passing prerequisite, preferring
     /// one that delivers the quest.
     pub(crate) fn achieved_layout_row(&self, quest: u32) -> Option<&CommRow> {
@@ -956,42 +983,57 @@ impl Units {
     }
 
     /// `FUN_14043c700(quest)`: the (creature, quest) the communicator dialog would open on, `None` when nothing
-    /// qualifies (module docs).
+    /// qualifies or the player is dead.
+    ///
+    /// Without a quest it is the oldest pending call while one rings; else the first Achieved quest that is turned in by
+    /// communicator; else the oldest pending call all the same. A quest is turned in to its first receiver the player's
+    /// faction is not hostile to, and offered by its first such giver.
     pub fn call_contact_target(&self, quest: Option<u32>) -> Option<(u32, u32)> {
-        self.player().and_then(|p| self.get(p).map(|_| ()))?;
+        self.player().and_then(|p| self.get(p)).filter(|p| !p.dead)?;
         let quest = match quest {
             Some(q) => q,
             None => {
-                let c = self.communicator.borrow();
-                if !c.pending.is_empty() && c.ring > 0.0 {
-                    let head = &c.pending[0];
-                    return Some((head.creature, head.quest));
+                let (head, ring) = {
+                    let c = self.communicator.borrow();
+                    (c.pending.first().map(|e| (e.creature, e.quest)), c.ring)
+                };
+                if head.is_some() && ring > 0.0 {
+                    return head;
                 }
-                drop(c);
-                // PROVISIONAL: the quest log's order is taken as quest id order.
+                // The active tree's order (`FUN_1405fc730`), by quest id.
                 let ids: Vec<u32> = self.quest_log.borrow().active.keys().copied().collect();
-                ids.into_iter().find(|&q| {
+                let turn_in = ids.into_iter().find(|&q| {
                     let remote = self.quest_data.quests.get(&q).is_some_and(|r| r.flags & REMOTE_TURN_IN != 0);
                     self.quest_state(q) == 2 && remote
-                })?
+                });
+                match turn_in {
+                    Some(q) => q,
+                    None => return head,
+                }
             }
         };
         let row = self.quest_data.quests.get(&quest).copied()?;
         let data = &self.communicator_data;
+        // Without the faction tables the first contact is taken.
+        let contact = |list: Option<&Vec<u32>>| match self.first_not_hostile(list) {
+            Some(found) => found,
+            None => list.and_then(|l| l.first().copied()),
+        };
         if self.quest_state(quest) == 2 {
             if row.flags & REMOTE_TURN_IN == 0 {
                 return None;
             }
-            // PROVISIONAL: the player's check on each receiver is not read; the first receiver is taken.
-            let creature = data.receivers.get(&quest).and_then(|l| l.first().copied()).unwrap_or(0);
-            if row.flags & QUEST_COMM_RECEIVED_FROM_REC != 0 && !self.quest_has_delivery_row(quest) {
+            let creature = contact(data.receivers.get(&quest)).unwrap_or(0);
+            // FUN_14043d1f0 with its last argument 0: a row that delivers the quest, then the delivery check.
+            let delivered = || data.by_delivered.contains_key(&quest) && self.delivery_allowed(creature, quest);
+            if row.flags & QUEST_COMM_RECEIVED_FROM_REC != 0 && !delivered() {
                 return None;
             }
             Some((creature, quest))
         } else {
             // FUN_140552fd0: the inactive tree.
             self.quest_inactive_state(quest)?;
-            let creature = data.givers.get(&quest).and_then(|l| l.first().copied())?;
+            let creature = contact(data.givers.get(&quest))?;
             self.delivery_allowed(creature, quest).then_some((creature, quest))
         }
     }

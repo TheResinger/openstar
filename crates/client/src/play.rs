@@ -646,6 +646,20 @@ impl cast_anim::Stage for WorldStage<'_> {
     }
 }
 
+/// Whether the figure can move at `at`: the tile there is in, with what is solid on it.
+///
+/// After its physics step the client's movement update (`FUN_1403a25c0`, `0x1403a595a`) asks the scene about the point
+/// the step led to (`CScene` vtable `+0x1b8`, `FUN_14036d040`, mask `0xa0041`) and leaves the figure where it was when
+/// that fails. It fails for a point outside the world's tiles (`scene + 0x88c..+0x898`) and for a tile that is not in
+/// the scene (`scene + 0x8e0`); whether the tile has terrain is not asked, so a hall made of props alone is walked like
+/// any ground. A tile or an object that is still being read is waited for on the spot (`FUN_14037cb70`,
+/// `FUN_14036bea0`), where ours arrive later: the figure is held until they do. **PROVISIONAL**: a tile with neither
+/// cells nor props is taken for one the map has no file for.
+fn tile_is_in(areas: &HashMap<TileId, Arc<Area>>, collision: &mut CollisionWorld, at: Vec3) -> bool {
+    let Some(tile) = area::tile_at(at.x, at.z) else { return false };
+    areas.get(&tile).is_some_and(|a| !a.cells.is_empty() || !a.props.is_empty()) && collision.tile_settled(tile)
+}
+
 /// Terrain height under world `(x, z)` from the loaded tiles.
 fn terrain_height(areas: &HashMap<TileId, Arc<Area>>, x: f32, z: f32) -> Option<f32> {
     let tile = area::tile_at(x, z)?;
@@ -1925,8 +1939,6 @@ impl WorldSession {
                 self.jumped_at = Instant::now();
             }
         }
-        // Hold still while the ground under us is not loaded, or we would
-        // fall through it.
         // On the ground the velocity reaches the move within about a tenth of a second (`ground_velocity`). In the
         // air it is kept and the move only steers it, ramping up (`air_velocity`); the drag slows the fall and the
         // rise as well.
@@ -1953,9 +1965,10 @@ impl WorldSession {
             self.slide = self.slide.map(|v| Vec3::Y * v.y);
             (self.jumping, self.double_jumped) = (false, false);
         }
-        if self.height_at(self.body.position.x, self.body.position.z).is_some() {
+        // Held while what is under the figure is not there yet (`tile_is_in`), or it would fall through it.
+        if tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+            let before = self.body;
             let triangles = WorldTriangles { areas: &self.areas, props: &self.collision };
-            let before = self.body.position;
             if sliding {
                 // It starts with the velocity the figure had along the ground it came off, less what points into
                 // the face; from a fall, with the fall's.
@@ -1971,6 +1984,11 @@ impl WorldSession {
                 self.slide = None;
                 self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
             }
+            // The client asks at the place the step led to, and drops the step without an answer.
+            if !tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+                self.body = before;
+            }
+            let before = before.position;
             log::trace!(target: "move", "walk at {:.2?} v {:.2?} ground {:.2?} grounded {} sliding {}", self.body.position, self.velocity, self.body.ground, self.body.grounded, self.body.sliding);
             if sliding != self.body.sliding || sliding {
                 log::debug!(
@@ -2345,6 +2363,27 @@ fn screen_point(view_proj: glam::Mat4, size: (f32, f32), at: [f32; 3]) -> Screen
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_figure_moves_where_its_tile_is_in_with_or_without_terrain() {
+        let at = Vec3::new(-4329.78, -446.27, -4104.64);
+        let tile = area::tile_at(at.x, at.z).unwrap();
+        let hall = Area { props: vec![crate::collision::test_prop(1, "hall.m3", 0)], ..Default::default() };
+        let (mut areas, mut collision) = (HashMap::new(), CollisionWorld::default());
+        // The tile is still loading.
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        // A tile with props alone: once its hall is read.
+        collision.add_tile(tile, &hall);
+        areas.insert(tile, Arc::new(hall));
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        collision.add_model("hall.m3", None);
+        assert!(tile_is_in(&areas, &mut collision, at));
+        assert!(terrain_height(&areas, at.x, at.z).is_none());
+        // A tile the map has no file for, and a place outside the world.
+        areas.insert(tile, Arc::default());
+        assert!(!tile_is_in(&areas, &mut collision, at));
+        assert!(!tile_is_in(&areas, &mut collision, Vec3::splat(1.0e6)));
+    }
 
     #[test]
     fn a_weapon_without_its_own_sheathing_takes_anothers() {
