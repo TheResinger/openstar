@@ -105,6 +105,7 @@ Nothing remembers a result. What depends on one is asked again when something ch
 | 70 | 23 | `+0x448` | `FUN_14049f9d0` | == / !=: its tier (`+0x20`) is above `value` |
 | 74 | 236 | `+0x450` | `FUN_14049fa80` | == / !=: the player is where challenge `objectId` starts (`+0x2c`) |
 | 80 | 8 | inline | - | the unit's health compares to `value` |
+| 83, 84 | 74, 15 | `+0xe0`, `+0xe8` | `FUN_14049cbb0`, `FUN_14049ccc0` | == / !=: the unit rides a vehicle, or for 84 a mount (its `+0xc0`, kind 7), of creature `objectId` (0 for any) in seat `value` (`+0xc8`, -1 for any) |
 | 91 | 137 | `+0x4b0` | `FUN_14049ffb0` | the active path's level compares to `value` |
 | 94 | 750 | `+0x410` | `FUN_14049f5b0` | == / !=: quest `objectId` is active, its objective in slot `value` is a checklist and the bit of the checklist unit (`+0x35f8`) is set (`FUN_140551730`). The unit is the first of the two that is no player and no ghost; without one only != passes |
 | 107 | 123 | `+0x4b8` | `FUN_14049fff0` | == / !=: the same bit of path mission `objectId`'s progress (vtable `+0x40`) |
@@ -182,7 +183,6 @@ so read them again before building one.
 | 37 | 117 | `0x1404a3842` | a random number up to `value` |
 | 148 | 89 | `FUN_1404a0150` | a settler infrastructure's state (`FUN_1403d2d60`) |
 | 56 | 81 | `0x1404a2523` | the unit is under crowd control state `value` (`+0x2d8`) |
-| 83 | 74 | `FUN_14049cbb0` | the unit rides a vehicle, `objectId` and `value` being the vehicle and the seat |
 | 108 | 72 | `FUN_14049d940` | where the unit is about the other one, by a row of `FUN_140225580` |
 | 64 | 66 | `0x1404a24ad` | the unit's resource `objectId` (`+0x21c`) |
 | 218 | 59 | `FUN_1404a1580` | the datacube `value` is found (`FUN_1404a7f50`) |
@@ -197,7 +197,7 @@ so read them again before building one.
 
 The rest, with their rows (`PrerequisiteType.tbl` has the text each shows when it fails):
 
-8 (25), 9 (24), 18 (17), 20 (8), 41 (14), 42 (1), 53 (32), 55 (4), 61 (25), 62 (4), 77 (9), 82 (1), 84 (15),
+8 (25), 9 (24), 18 (17), 20 (8), 41 (14), 42 (1), 53 (32), 55 (4), 61 (25), 62 (4), 77 (9), 82 (1),
 85 (14), 86 (22), 87 (26), 88 (1), 90 (9), 92 (1), 93 (5), 103 (35), 104 (3), 105 (5), 106 (10), 112 (4), 113 (27),
 114 (7), 115 (15), 122 (1), 124 (7), 128 (7), 133 (13), 134 (33), 135 (31), 136 (9), 137 (21), 139 (2), 141 (26),
 145 (1), 146 (34), 150 (2), 151 (2), 152 (2), 159 (1), 162 (8), 170 (14), 171 (6), 175 (1), 176 (25), 178 (2),

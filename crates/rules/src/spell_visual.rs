@@ -14,8 +14,9 @@
 //! - [`BonePriorities`]: which of several sequences playing at once moves each bone (`ModelBonePriority.tbl`,
 //!   `FUN_1402eb270`).
 //!
-//! **PROVISIONAL**: a row or effect with a `prerequisiteId` is left out (the client tests it, `FUN_140543630`);
-//! the finish stages (3 and 6) and 0x0818's added targets play nothing. Of the rows that play at the cast's position
+//! A row or effect with a `prerequisiteId` plays when the unit it is about has it (`FUN_140543630`, [`Passes`]).
+//!
+//! **PROVISIONAL**: the finish stages (3 and 6) and 0x0818's added targets play nothing. Of the rows that play at the cast's position
 //! (`targetTypeFlags` 8) only the world models do, and of those at its telegraphs (0x10) nothing.
 
 use std::collections::HashMap;
@@ -194,6 +195,24 @@ struct VisualRow {
     other_attachment: u16,
     effect: Option<Effect>,
     sounds: Option<RowSounds>,
+    gates: Gates,
+}
+
+/// The `Prerequisite.tbl` rows an effect asks for (`FUN_140543630`), 0 for none: `VisualEffect.prerequisiteId` of the unit
+/// it plays on, `Spell4Visual.prerequisiteId` of the unit it works from (of the first for a spell on oneself).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Gates {
+    unit: u32,
+    other: u32,
+}
+
+/// Whether a unit (0 for none) has a prerequisite.
+pub type Passes<'a> = dyn Fn(u32, u32) -> bool + 'a;
+
+impl Gates {
+    fn open(self, passes: &Passes, unit: u32, other: u32) -> bool {
+        (self.unit == 0 || passes(unit, self.unit)) && (self.other == 0 || passes(other, self.other))
+    }
 }
 
 /// One sequence effect to play on a unit.
@@ -351,6 +370,7 @@ pub struct HitTarget {
 struct VisualGroup {
     primary: Option<Effect>,
     primary_sounds: Option<RowSounds>,
+    primary_gate: u32,
     rows: Vec<VisualRow>,
 }
 
@@ -373,15 +393,8 @@ pub struct SpellVisuals {
     /// The `VisualEffect` rows by id, for those played by themselves ([`SpellVisuals::effect_on`]).
     effects: HashMap<u32, Effect>,
     sound_effects: HashMap<u32, SoundEffect>,
-    /// The same of the rows with a `prerequisiteId`, by id, and that, for [`SpellVisuals::effect_on`] alone.
-    gated: Gated,
-}
-
-#[derive(Debug, Clone, Default)]
-struct Gated {
+    /// The `prerequisiteId` of those with one.
     prerequisites: HashMap<u32, u32>,
-    effects: HashMap<u32, Effect>,
-    sound_effects: HashMap<u32, SoundEffect>,
 }
 
 /// The `VisualEffect` rows with a `prerequisiteId`, and that.
@@ -441,8 +454,7 @@ impl SpellVisuals {
     pub fn from_tbls(t: SpellVisualTables) -> Result<SpellVisuals, Error> {
         let e = t.effect;
         let gates = read_gates(e)?;
-        let (gated_sounds, sound_effects): (HashMap<u32, SoundEffect>, HashMap<u32, SoundEffect>) =
-            read_all_effects(e)?.into_iter().partition(|(id, _)| gates.contains_key(id));
+        let sound_effects = read_all_effects(e)?;
         let (id, kind, delay, duration, flags) = (
             column(e, "ID")?,
             column(e, "visualType")?,
@@ -497,15 +509,12 @@ impl SpellVisuals {
                 Effect::Model(m) | Effect::World(m) => !m.path.is_empty(),
             })
             .collect();
-        let (gated_effects, effects): (HashMap<u32, Effect>, HashMap<u32, Effect>) =
-            effects.into_iter().partition(|(id, _)| gates.contains_key(id));
-        let gated = Gated { prerequisites: gates, effects: gated_effects, sound_effects: gated_sounds };
 
         let v = t.visual;
         let id = column(v, "ID")?;
         let (on, stage, stage_flags) =
             (column(v, "targetTypeFlags")?, column(v, "stageType")?, column(v, "stageFlags")?);
-        let (effect, event) = (column(v, "visualEffectId")?, column(v, "modelEventIdDelay")?);
+        let (effect_id, event) = (column(v, "visualEffectId")?, column(v, "modelEventIdDelay")?);
         let (pre_delay, phases) = (column(v, "preDelayTimeMs")?, column(v, "phaseFlags")?);
         let prerequisite = column(v, "prerequisiteId")?;
         let offset = [column(v, "modelOffsetX")?, column(v, "modelOffsetY")?, column(v, "modelOffsetZ")?];
@@ -516,13 +525,12 @@ impl SpellVisuals {
         let types = numbered("soundEventType");
         let (origins, hit) = (numbered("soundImpactDescriptionIdOrigin"), numbered("soundImpactDescriptionIdTarget"));
         let rows: HashMap<u32, VisualRow> = (0..v.row_count)
-            .filter(|&r| v.u32(r, prerequisite) == 0)
             .filter_map(|r| {
                 let uint = |c: Option<usize>| c.map_or(0, |c| v.u32(r, c));
                 // `FUN_14054eb60`: the sounds are another effect's when the row names one, played with the times of
                 // the row's own effect where it has one.
                 let sound_effect = sound_effects.get(&uint(effect_sound));
-                let mut sounds = sound_effects.get(&v.u32(r, effect)).or(sound_effect).cloned().unwrap_or_default();
+                let mut sounds = sound_effects.get(&v.u32(r, effect_id)).or(sound_effect).cloned().unwrap_or_default();
                 if let Some(other) = sound_effect {
                     sounds.sounds = other.sounds.clone();
                 }
@@ -544,7 +552,7 @@ impl SpellVisuals {
                     sounds.sounds = Some(Arc::new(own));
                 }
                 let sounds = sounds.row_sounds();
-                let effect = effects.get(&v.u32(r, effect)).cloned();
+                let effect = effects.get(&v.u32(r, effect_id)).cloned();
                 if effect.is_none() && sounds.is_none() {
                     return None;
                 }
@@ -558,6 +566,10 @@ impl SpellVisuals {
                     offset: offset.map(|c| v.f32(r, c)),
                     scale: v.f32(r, scale),
                     other_attachment: v.u32(r, other_attachment) as u16,
+                    gates: Gates {
+                        unit: gates.get(&v.u32(r, effect_id)).copied().unwrap_or(0),
+                        other: v.u32(r, prerequisite),
+                    },
                     effect,
                     sounds,
                 };
@@ -574,6 +586,7 @@ impl SpellVisuals {
                 let group = VisualGroup {
                     primary: effects.get(&g.u32(r, primary)).cloned(),
                     primary_sounds: sound_effects.get(&g.u32(r, primary)).and_then(SoundEffect::row_sounds),
+                    primary_gate: gates.get(&g.u32(r, primary)).copied().unwrap_or(0),
                     rows: visuals.iter().filter_map(|&c| rows.get(&g.u32(r, c)).cloned()).collect(),
                 };
                 (g.u32(r, id), group)
@@ -599,7 +612,7 @@ impl SpellVisuals {
                 (s.u32(r, id), (s.u32(r, group), caster, target))
             })
             .collect();
-        Ok(SpellVisuals { groups, spells, effects, sound_effects, gated })
+        Ok(SpellVisuals { groups, spells, effects, sound_effects, prerequisites: gates })
     }
 
     /// How many spells play a sequence, a model or a sound.
@@ -659,13 +672,11 @@ impl SpellVisuals {
     /// **PROVISIONAL**: the types that are not 0 or 5 play their sounds only.
     pub fn effect_on(&self, id: u32, unit: u32, controlled: bool, passes: impl Fn(u32) -> bool) -> Vec<VisualPlay> {
         let mut plays = Vec::new();
-        let (effects, sound_effects) = match self.gated.prerequisites.get(&id) {
-            Some(&prerequisite) if !passes(prerequisite) => return plays,
-            Some(_) => (&self.gated.effects, &self.gated.sound_effects),
-            None => (&self.effects, &self.sound_effects),
-        };
+        if self.prerequisites.get(&id).is_some_and(|&prerequisite| !passes(prerequisite)) {
+            return plays;
+        }
         let cast = VisualCast::default();
-        match effects.get(&id) {
+        match self.effects.get(&id) {
             Some(Effect::Sequence(e)) => plays.push(VisualPlay::Sequence(SequencePlay {
                 own_channel: e.flags & EFFECT_OWN_CHANNEL != 0 || (!controlled && e.flags & EFFECT_NOT_OWN_CHANNEL == 0),
                 priority: e.priority,
@@ -676,7 +687,7 @@ impl SpellVisuals {
             Some(effect @ Effect::Model(_)) => plays.push(self.play(&cast, effect, (unit, 0), 0, None)),
             _ => {}
         }
-        let sounds = sound_effects.get(&id).and_then(SoundEffect::row_sounds);
+        let sounds = self.sound_effects.get(&id).and_then(SoundEffect::row_sounds);
         self.add(&mut plays, &cast, (None, sounds.as_ref()), (unit, 0), 0, None);
         plays
     }
@@ -686,11 +697,11 @@ impl SpellVisuals {
     /// light over a hologram. `controlled` as for [`effect_on`](Self::effect_on).
     ///
     /// **PROVISIONAL**: every row plays, whatever its stage and targets: what `FUN_140575dd0` asks of them was not read.
-    pub fn attached(&self, group: u32, unit: u32, controlled: bool) -> Vec<VisualPlay> {
+    pub fn attached(&self, group: u32, unit: u32, controlled: bool, passes: &Passes) -> Vec<VisualPlay> {
         let mut plays = Vec::new();
         let Some(group) = self.groups.get(&group) else { return plays };
         let cast = VisualCast { caster: unit, target: unit, local: controlled, ..VisualCast::default() };
-        for row in &group.rows {
+        for row in group.rows.iter().filter(|r| r.gates.open(passes, unit, unit)) {
             self.add(&mut plays, &cast, (row.effect.as_ref(), row.sounds.as_ref()), (unit, 0), 0, Some(row));
         }
         plays
@@ -699,7 +710,9 @@ impl SpellVisuals {
     /// The model `VisualEffect` `id` puts at a place when it is started by itself on no unit (`FUN_1405787d0`), `None` for
     /// one with no model.
     pub fn effect_at(&self, id: u32) -> Option<ModelPlay> {
-        let effect = self.effects.get(&id).filter(|e| !matches!(e, Effect::Sequence(_)))?;
+        // **PROVISIONAL**: one with a prerequisite, which no unit is there to have, plays nothing.
+        let effect = self.effects.get(&id).filter(|_| !self.prerequisites.contains_key(&id))?;
+        let effect = Some(effect).filter(|e| !matches!(e, Effect::Sequence(_)))?;
         match self.play(&VisualCast::default(), effect, (0, 0), 0, None) {
             VisualPlay::Model(model) | VisualPlay::World(WorldModelPlay { model, .. }) => Some(model),
             _ => None,
@@ -775,15 +788,18 @@ impl SpellVisuals {
 
     /// What a cast plays when it starts (`FUN_140540c10`): the primary effect on the caster, then the stage 1 rows
     /// on the caster and on the cast's target, which is the caster for a self spell.
-    pub fn start(&self, spell: &SpellCast, cast: &VisualCast) -> Vec<VisualPlay> {
+    pub fn start(&self, spell: &SpellCast, cast: &VisualCast, passes: &Passes) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast) else { return Vec::new() };
         let mut plays = Vec::new();
-        self.add(&mut plays, cast, (group.primary.as_ref(), group.primary_sounds.as_ref()), (cast.caster, 0), STAGE_START, None);
+        if group.primary_gate == 0 || passes(cast.caster, group.primary_gate) {
+            let primary = (group.primary.as_ref(), group.primary_sounds.as_ref());
+            self.add(&mut plays, cast, primary, (cast.caster, 0), STAGE_START, None);
+        }
         let target = if spell.is_self() { cast.caster } else { cast.target };
         for row in group.rows.iter().filter(|r| r.stage == STAGE_START && r.shown(cast)) {
             // What plays on the target works from the caster (`FUN_140540c10`).
             for (bit, unit, other) in [(1, cast.caster, 0), (2, target, cast.caster)] {
-                if row.on & bit != 0 && unit != 0 {
+                if row.on & bit != 0 && unit != 0 && row.open(spell, passes, unit, other) {
                     let from = plays.len();
                     self.add(&mut plays, cast, row.plays(), (unit, other), STAGE_START, Some(row));
                     if bit == 2 {
@@ -805,7 +821,14 @@ impl SpellVisuals {
     /// on each target hit, the critical ones on a critical hit.
     /// The caster's and the cast's target's rows are the critical ones when that target was hit critically
     /// (`0x14053edad`). A channel's last pulse, which ends it, plays nothing.
-    pub fn go(&self, spell: &SpellCast, cast: &VisualCast, phase: u8, targets: &[HitTarget]) -> Vec<VisualPlay> {
+    pub fn go(
+        &self,
+        spell: &SpellCast,
+        cast: &VisualCast,
+        phase: u8,
+        targets: &[HitTarget],
+        passes: &Passes,
+    ) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast) else { return Vec::new() };
         let multiphase = spell.cast_method == method::MULTIPHASE;
         let pulses = spell.pulses();
@@ -827,7 +850,7 @@ impl SpellVisuals {
         let at_target = spell.cast_method == 3 || at_position(spell);
         let mut plays = Vec::new();
         for row in rows.iter().filter(|r| in_stage(r, stage)) {
-            if row.on & 1 != 0 {
+            if row.on & 1 != 0 && row.open(spell, passes, cast.caster, 0) {
                 self.add(&mut plays, cast, row.plays(), (cast.caster, 0), stage, Some(row));
             }
             if row.on & 2 != 0 {
@@ -839,7 +862,9 @@ impl SpellVisuals {
                     0
                 };
                 let from = plays.len();
-                if unit != 0 {
+                if !row.open(spell, passes, unit, cast.caster) {
+                    // Nothing of it.
+                } else if unit != 0 {
                     self.add(&mut plays, cast, row.plays(), (unit, cast.caster), stage, Some(row));
                 } else if at_position(spell) {
                     self.add_world(&mut plays, cast, row, stage);
@@ -848,7 +873,7 @@ impl SpellVisuals {
             }
             // The cast's position (`param_2` 3). **PROVISIONAL**: when `FUN_140541130` plays these rows, and that they
             // work from the caster.
-            if row.on & 8 != 0 {
+            if row.on & 8 != 0 && row.open(spell, passes, 0, cast.caster) {
                 let from = plays.len();
                 self.add_world(&mut plays, cast, row, stage);
                 for play in &mut plays[from..] {
@@ -860,7 +885,8 @@ impl SpellVisuals {
         }
         for t in targets.iter().filter(|t| t.flags & 4 != 0) {
             let stage = stage_of(t.hit_kind == 1);
-            for row in rows.iter().filter(|r| r.on & 4 != 0 && in_stage(r, stage)) {
+            let open = |r: &VisualRow| r.open(spell, passes, t.unit, cast.caster);
+            for row in rows.iter().filter(|r| r.on & 4 != 0 && in_stage(r, stage) && open(r)) {
                 self.add(&mut plays, cast, row.plays(), (t.unit, cast.caster), stage, Some(row));
             }
         }
@@ -871,6 +897,11 @@ impl SpellVisuals {
 impl VisualRow {
     fn plays(&self) -> (Option<&Effect>, Option<&RowSounds>) {
         (self.effect.as_ref(), self.sounds.as_ref())
+    }
+
+    /// Whether the units have what its effect and it ask for, on `unit` from `other`.
+    fn open(&self, spell: &SpellCast, passes: &Passes, unit: u32, other: u32) -> bool {
+        self.gates.open(passes, unit, if spell.is_self() { unit } else { other })
     }
 
     fn shown(&self, cast: &VisualCast) -> bool {
@@ -1229,6 +1260,7 @@ pub(crate) mod tests {
     }
 
     const CAST: VisualCast = VisualCast { spell4_id: 1, caster: 7, target: 8, executions: 1, local: false, visual_group: 0 };
+    const NOBODY: fn(u32, u32) -> bool = |_, _| false;
     const AT_ENEMY: SpellCast = SpellCast { target_type: 1, ..DEFAULT };
     const DEFAULT: SpellCast = SpellCast {
         cast_method: 0, cast_bar_type: 0, cast_time_ms: 0, threshold_time_ms: 0, channel_initial_delay_ms: 0,
@@ -1245,9 +1277,9 @@ pub(crate) mod tests {
     fn a_cast_starts_with_its_primary_effect() {
         let v = visuals();
         assert_eq!(v.len(), 1);
-        let all = v.start(&AT_ENEMY, &CAST);
+        let all = v.start(&AT_ENEMY, &CAST, &NOBODY);
         let plays = sequences(&all);
-        // The stage 1 row's effect has a prerequisite and is left out.
+        // The stage 1 row's effect has a prerequisite, which nobody has.
         assert_eq!(plays.len(), 1);
         let heard = sounds(&all);
         assert_eq!(heard.len(), 1);
@@ -1257,10 +1289,13 @@ pub(crate) mod tests {
         // Caster, stage 1, priority 2: 1 + (1 + 2·3)·2.
         assert_eq!(p.priority, 15);
         assert_eq!(v.event_sequence(&CAST), Some(102));
+        // The caster is asked for it, and then it plays.
+        let gated = v.start(&AT_ENEMY, &CAST, &|unit, id| (unit, id) == (7, 9));
+        assert_eq!(sequences(&gated).iter().map(|p| p.sequences[0]).collect::<Vec<_>>(), [100, 115]);
         // A creature's own group goes before the spell's, for a spell without one too.
         let by_creature = VisualCast { spell4_id: 2, visual_group: 30, ..CAST };
-        assert_eq!(v.start(&AT_ENEMY, &by_creature), v.start(&AT_ENEMY, &CAST));
-        assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }).is_empty());
+        assert_eq!(v.start(&AT_ENEMY, &by_creature, &NOBODY), v.start(&AT_ENEMY, &CAST, &NOBODY));
+        assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }, &NOBODY).is_empty());
         // The shield goes on the target and stays until the cast ends, at its own size and both rows' scales, the
         // visual row's offset along its own axes, stood off toward the caster's point 2 and facing it.
         let models: Vec<&ModelPlay> = all.iter().filter_map(|p| if let VisualPlay::Model(m) = p { Some(m) } else { None }).collect();
@@ -1318,7 +1353,7 @@ pub(crate) mod tests {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
         let skipped = HitTarget { unit: 11, flags: 0, hit_kind: 0 };
-        let plays = sequences(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped]));
+        let plays = sequences(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped], &NOBODY));
         let seen: Vec<_> = plays.iter().map(|p| (p.unit, p.sequences[0], p.event, p.delay_ms, p.remap)).collect();
         assert_eq!(seen, [(7, 110, 0, 75, true), (9, 1472, 2, 0, true), (10, 1473, 2, 0, false)]);
         assert_eq!(plays[1].duration_ms, Some(0));
@@ -1332,7 +1367,7 @@ pub(crate) mod tests {
         let v = visuals();
         let hit = |unit| HitTarget { unit, flags: 4, hit_kind: 0 };
         let worlds = |spell: &SpellCast, cast: &VisualCast, targets: &[HitTarget]| -> Vec<WorldModelPlay> {
-            let plays = v.go(spell, cast, 0, targets).into_iter();
+            let plays = v.go(spell, cast, 0, targets, &NOBODY).into_iter();
             plays.filter_map(|p| if let VisualPlay::World(w) = p { Some(w) } else { None }).collect()
         };
         let seen = |w: &[WorldModelPlay]| w.iter().map(|w| (w.model.unit, w.at)).collect::<Vec<_>>();
@@ -1357,7 +1392,7 @@ pub(crate) mod tests {
     fn a_go_sounds_on_who_it_hits() {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
-        let sounds = sounds(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1)]));
+        let sounds = sounds(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1)], &NOBODY));
         let cue = |source, offset_ms, local_only| SoundCue { source, offset_ms, local_only };
         let event = SoundSource::Event;
         let seen: Vec<_> = sounds.iter().map(|p| (p.unit, p.delay_ms, p.event, p.sounds.cues.clone())).collect();
@@ -1382,14 +1417,14 @@ pub(crate) mod tests {
             cast_method: 1, channel_max_time_ms: 2000, channel_pulse_time_ms: 1000, target_type: 1, ..DEFAULT
         };
         let v = visuals();
-        assert_eq!(sequences(&v.go(&channel, &VisualCast { executions: 2, ..CAST }, 0, &[])).len(), 1);
-        assert!(v.go(&channel, &VisualCast { executions: 3, ..CAST }, 0, &[]).is_empty());
+        assert_eq!(sequences(&v.go(&channel, &VisualCast { executions: 2, ..CAST }, 0, &[], &NOBODY)).len(), 1);
+        assert!(v.go(&channel, &VisualCast { executions: 3, ..CAST }, 0, &[], &NOBODY).is_empty());
         assert!(!SpellVisuals::go_ends_loops(&channel));
         assert!(SpellVisuals::go_ends_loops(&AT_ENEMY));
         // A later phase plays its own rows, this one only for the local player.
         let phased = SpellCast { cast_method: method::MULTIPHASE, target_type: 1, ..DEFAULT };
-        assert!(v.go(&phased, &CAST, 1, &[]).is_empty());
-        assert_eq!(sequences(&v.go(&phased, &VisualCast { local: true, ..CAST }, 1, &[])).len(), 1);
+        assert!(v.go(&phased, &CAST, 1, &[], &NOBODY).is_empty());
+        assert_eq!(sequences(&v.go(&phased, &VisualCast { local: true, ..CAST }, 1, &[], &NOBODY)).len(), 1);
     }
 
     #[test]

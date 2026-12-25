@@ -189,6 +189,16 @@ impl Units {
             12 => Some(self.get(unit).is_some_and(|u| {
                 equality(e.comparison, u32::from(u.dead || u.kind == KIND_GHOST) == e.value)
             })),
+            // FUN_14049cbb0 (`+0xe0`) and FUN_14049ccc0 (`+0xe8`): the unit rides any vehicle, or a mount (kind 7), which is
+            // creature `objectId` unless that is 0, in its seat `value` (`unit + 0xc8`) unless that is -1.
+            83 | 84 => {
+                let (vehicle, _, seat) = self.get(unit).map_or((0, 0, 0), |u| u.riding);
+                let rides = self.get(vehicle).filter(|_| vehicle != 0).is_some_and(|v| {
+                    let kind = v.kind == crate::vehicle::KIND_MOUNT || (e.kind == 83 && matches!(v.kind, 3 | 9));
+                    kind && (e.object == 0 || v.creature_id == e.object) && (e.value == u32::MAX || seat == e.value)
+                });
+                Some(equality(e.comparison, rides))
+            }
             // FUN_14049c4e0 (`+0x30`) and FUN_14049c5e0 (`+0x50`): the local player's race (`unit + 0xd8`, 17 without
             // one) and sex (`unit + 0x34`, 3 without one), whatever the unit.
             2 => Some(equality(e.comparison, self.local_player().map_or(17, |p| p.race) == e.value)),

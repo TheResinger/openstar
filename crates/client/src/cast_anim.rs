@@ -142,6 +142,10 @@ pub trait Stage {
     fn player(&self) -> Option<u32>;
     /// `ModelSequence.FallBackID` by id.
     fn fallbacks(&self) -> &HashMap<u16, u16>;
+    /// Whether `unit` (0 for none) has `Prerequisite.tbl` row `id`; one that cannot be told counts as not.
+    fn passes(&self, _unit: u32, _id: u32) -> bool {
+        false
+    }
     /// Whether `unit` rolls out of a knockdown or waits after it (`SetState` 0x38000).
     fn rolling(&self, _unit: u32) -> bool {
         false
@@ -500,7 +504,7 @@ impl CastAnimations {
         let Some(t) = &self.tables else { return false };
         let key = self.next_cc_key;
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
-        let plays = t.visuals.attached(group, unit, Some(unit) == stage.player());
+        let plays = t.visuals.attached(group, unit, Some(unit) == stage.player(), &|unit, id| stage.passes(unit, id));
         log::debug!("unit {unit}: visual group {group} attached, {} plays", plays.len());
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;
         let live =
@@ -589,7 +593,7 @@ impl CastAnimations {
         self.places.extend(places.into_iter().map(|(unit, p)| ((casting_id, unit), p)));
         self.telegraphs.extend(telegraphs);
         let Some(t) = &self.tables else { return };
-        let plays = t.visuals.start(&spell, &cast);
+        let plays = t.visuals.start(&spell, &cast, &|unit, id| stage.passes(unit, id));
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
@@ -643,7 +647,7 @@ impl CastAnimations {
             self.sounds.push(CastSound::Stop { cast: casting_id });
         }
         let Some(t) = &self.tables else { return };
-        let plays = t.visuals.go(&live.spell, &live.cast, phase, targets);
+        let plays = t.visuals.go(&live.spell, &live.cast, phase, targets, &|unit, id| stage.passes(unit, id));
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
         t.dispatch(casting_id, &live, plays, &self.places, stage, out);
@@ -1008,7 +1012,7 @@ mod tests {
         let missiles = SpellMissiles::from_rows([(7, vec![often, row(2, 0)], 0.0)]);
         casts.tables = Some(Tables { missiles, ..Tables::default() });
         let cast = VisualCast { spell4_id: 7, caster: 1, target: 2, local: true, ..VisualCast::default() };
-        casts.start(3, cast, SpellCast::default(), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
+        casts.start(3, cast, (SpellCast::default(), 0), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
         // To a unit the client does not know, where the record says; flag 2 alone would not launch it there.
         let sent = SpellMissileInfo {
             unknown_c: 500, unknown_10: 8, unknown_14: Vector3 { x: 1.0, y: 2.0, z: 3.0 }, unknown_20: true,
@@ -1073,7 +1077,7 @@ mod tests {
         casts.tables = Some(Tables::default());
         units.apply(&AnyMessage::SpellStart(SpellStart { casting_id: 5, caster_unit_id: 1, ..Default::default() }));
         let cast = VisualCast { caster: 1, target: 1, ..VisualCast::default() };
-        casts.start(5, cast, SpellCast::default(), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
+        casts.start(5, cast, (SpellCast::default(), 0), ((Vec3::ZERO, 0.0), Vec::new(), TelegraphPlaces::new()), &stage);
         let targets = [1, 2].map(|unit_id| SpellTargetInfo { unit_id, ..Default::default() }).to_vec();
         units.apply(&AnyMessage::SpellGo(SpellGo { casting_id: 5, targets, ..Default::default() }));
         let mut take_off = |unit| {

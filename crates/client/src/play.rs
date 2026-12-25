@@ -657,6 +657,9 @@ impl cast_anim::Stage for WorldStage<'_> {
     fn fallbacks(&self) -> &HashMap<u16, u16> {
         self.fallbacks
     }
+    fn passes(&self, unit: u32, id: u32) -> bool {
+        self.units.is_some_and(|u| u.check_prerequisite(unit, id) == Some(true))
+    }
     fn rolling(&self, unit: u32) -> bool {
         let state = if Some(unit) == self.player { self.state } else { self.entities.state(unit) };
         state & (STATE_ROLL | STATE_ROLL_BACK | STATE_ROLL_RECOVERY) != 0
@@ -787,6 +790,7 @@ struct WorldStage<'a> {
     state: u32,
     fallbacks: &'a HashMap<u16, u16>,
     areas: &'a HashMap<TileId, Arc<Area>>,
+    units: Option<&'a Units>,
 }
 
 impl WorldSession {
@@ -1150,6 +1154,7 @@ impl WorldSession {
             state: self.dash.state,
             fallbacks: &self.fallbacks,
             areas: &self.areas,
+            units: Some(units),
         };
         self.casts.on_message(m, units, &stage);
         self.telegraphs.on_message(m, units);
@@ -1568,6 +1573,7 @@ impl WorldSession {
                 state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
+                units,
             };
             if let Some(units) = units {
                 self.loot.start_effects(units, &mut self.casts, &stage);

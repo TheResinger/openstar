@@ -639,6 +639,7 @@ impl WorldSession {
                 state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
+                units,
             };
             let passes = |id: u32| units.is_some_and(|u| u.check_prerequisite(e.unit, id) == Some(true));
             self.casts.start_effect_if(e.unit, e.effect, &stage, passes)
