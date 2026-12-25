@@ -2081,16 +2081,19 @@ impl WorldSession {
         let (launch, airtime) = jump_launch(drive.jump_height, drive.gravity);
         let mut jumped = false;
         // What it jumps from need not hold it: a slide refuses it only once that has gone on for half a second (state
-        // 0x20), or while it carries the figure up. **PROVISIONAL**: the client lets a unit jump as soon after a ledge too,
-        // while the ground is near.
+        // 0x20), or while it carries the figure up. Just off the ground the jump waits for it: the controller adds the
+        // impulse to a velocity only where it points away from something it touches (`FUN_1407ba940`, `+0x80`), and the
+        // flag stays until that is spent, or the fall has gone on for as long.
         let slides = self.body.sliding && !self.jumping && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER);
         let footing = self.body.grounded || slides && self.slide.is_none_or(|v| v.y <= 0.0);
         if std::mem::take(&mut self.jump) && drive.jumps {
             let since = self.jumped_at.elapsed().as_secs_f32();
             if footing {
                 if since >= airtime * 0.5 {
+                    // On top of the way the ground takes it: higher off a ramp, lower down a slope.
+                    let rise = if self.body.grounded { self.rise() } else { 0.0 };
                     (self.body.grounded, self.body.sliding, self.body.slope) = (false, false, Vec3::ZERO);
-                    self.body.fall_speed = launch;
+                    self.body.fall_speed = rise + launch;
                     self.jumping = true;
                     self.double_jumped = false;
                     self.jumped_at = Instant::now();
@@ -2101,6 +2104,8 @@ impl WorldSession {
                 self.double_jumped = true;
                 self.replay_jump_start = true;
                 self.jumped_at = Instant::now();
+            } else if !self.jumping && !self.body.sliding && self.falling.is_none_or(|t| t < FALLS_LONG_AFTER) {
+                self.jump = true;
             }
         }
         // On the ground the velocity reaches the move within about a tenth of a second (`ground_velocity`). In the
@@ -2115,6 +2120,7 @@ impl WorldSession {
             self.velocity = if self.body.grounded { laid_along(target, self.body.ground) } else { target };
         }
         let sliding = self.body.sliding;
+        self.mover.pull = drive.gravity + PUSH * self.velocity.length();
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
         } else if was_grounded {
@@ -2125,7 +2131,9 @@ impl WorldSession {
             // Off a ledge it is pushed down for a while, as on the ground; not after a jump.
             let push = if self.jumping || self.air_time >= PUSH_TIME { 0.0 } else { PUSH * self.velocity.length() };
             self.velocity = air_velocity(self.velocity, target, drag, dt);
-            self.body.fall_speed -= (push + drag * self.body.fall_speed) * dt;
+            let push = push + drag * self.body.fall_speed;
+            self.body.fall_speed -= push * dt;
+            self.mover.pull = drive.gravity + push;
         }
         // Held in place it stops dead, a jump ends and only the fall goes on (`FUN_1403a25c0`, `0x1403a5650` on).
         if cc.no_move {
@@ -2159,7 +2167,15 @@ impl WorldSession {
                 self.slide = self.body.sliding.then_some(slide);
             } else {
                 self.slide = None;
+                let rise = if was_grounded && self.body.grounded { self.rise() } else { self.body.fall_speed };
                 self.mover.advance(&mut self.body, self.velocity * dt, dt, &triangles);
+                // Ground it comes down on, or that turns up, takes what of the velocity points into it and leaves
+                // the rest (`FUN_1407b89b0`): a slope that falls away under a landing speeds it up.
+                if self.body.grounded {
+                    let (n, had) = (self.body.ground, self.velocity + Vec3::Y * rise);
+                    let left = had - n * had.dot(n).min(0.0);
+                    self.velocity = Vec3::new(left.x, 0.0, left.z);
+                }
             }
             // The client asks at the place the step led to, and drops the step without an answer.
             if !tile_is_in(&self.areas, &mut self.collision, self.body.position) {
@@ -2231,6 +2247,11 @@ impl WorldSession {
         if self.steering.is_some() { Motion::Stand } else { motion }
     }
 
+    /// How fast it rises while it is on the ground.
+    fn rise(&self) -> f32 {
+        along_ground(self.velocity, self.body.ground) + self.body.lift
+    }
+
     /// The state flags of what the player moves as it is now ([`movement_state`]).
     fn movement_flags(&self) -> u32 {
         let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
@@ -2251,7 +2272,7 @@ impl WorldSession {
             return;
         }
         // On the ground the real client's velocity follows the slope (its 0x0637 of a ride: 13 to 17 down at 25 along).
-        let up = if self.body.grounded { along_ground(self.velocity, self.body.ground) } else { self.body.fall_speed };
+        let up = if self.body.grounded { self.rise() } else { self.body.fall_speed };
         let velocity = Vec3::new(self.velocity.x, up, self.velocity.z);
         let movement = Movement {
             time: 0,
