@@ -193,6 +193,7 @@ pub(crate) fn fire_now<R>(lua: &Lua, units: &Units, f: impl FnOnce() -> R) -> R 
 pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
     let name = event.name;
     let held = event.departed.take().map(|d| units.swap_departed(*d));
+    let csi = event.csi.take().map(|v| units.swap_csi_view(Some(v)));
     let args = event.lua_args(lua);
     match &args {
         Ok(args) => {
@@ -202,6 +203,9 @@ pub(crate) fn fire(lua: &Lua, units: &Units, mut event: UiEvent) -> bool {
     }
     if let Some(before) = held {
         units.swap_departed(before);
+    }
+    if let Some(before) = csi {
+        units.swap_csi_view(before);
     }
     args.is_ok()
 }
@@ -216,11 +220,13 @@ pub struct UiEvent {
     pub buff_window_unit: Option<u32>,
     /// For `UnitDestroyed`: the unit as it was, which its handlers still read ([`fire`]).
     pub(crate) departed: Option<Box<Departed>>,
+    /// For `ProgressClickWindowDisplay`: what `CSIsLib` answers its handlers ([`crate::csi`]).
+    pub(crate) csi: Option<Box<crate::csi::CsiView>>,
 }
 
 impl UiEvent {
     pub fn new(name: &'static str, args: Vec<EventArg>) -> UiEvent {
-        UiEvent { name, args, buff_window_unit: None, departed: None }
+        UiEvent { name, args, buff_window_unit: None, departed: None, csi: None }
     }
 
     /// The arguments as Lua values.
@@ -435,7 +441,7 @@ impl Units {
             _ => false,
         };
         let args = vec![EventArg::Unit(unit), EventArg::Table(self.buff_fields(b))];
-        self.queue(UiEvent { name, args, buff_window_unit: (!grouped).then_some(unit), departed: None });
+        self.queue(UiEvent { buff_window_unit: (!grouped).then_some(unit), ..UiEvent::new(name, args) });
     }
 }
 

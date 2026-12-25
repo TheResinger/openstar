@@ -115,42 +115,11 @@ impl Drive {
                 for interaction_result in [3, 1] {
                     if let Some(net) = net {
                         let (casting_id, spell4_base_id_plus_one) = (*cast as u32, *base as u32 + 1);
-                        net.send(&SpellInteractionResult { casting_id, interaction_result, spell4_base_id_plus_one });
+                        net.send(&wire::SpellInteractionResult { casting_id, interaction_result, spell4_base_id_plus_one });
                     }
                 }
             }
             _ => log::warn!(target: "drive", "unknown command `{line}`"),
         }
     }
-}
-
-/// 0x0805 SpellInteractionResult (`spec/protocol/0x0805-SpellInteractionResult.md`), which `gen_wire.py` skips.
-#[derive(Debug)]
-struct SpellInteractionResult {
-    casting_id: u32,
-    interaction_result: u8,
-    spell4_base_id_plus_one: u32,
-}
-
-impl wire::Wire for SpellInteractionResult {
-    const MIN_BITS: usize = 67;
-
-    fn encode(&self, w: &mut wire::BitWriter) -> Result<(), wire::EncodeError> {
-        w.put(self.casting_id.into(), 32);
-        w.put(self.interaction_result.into(), 3);
-        w.put(self.spell4_base_id_plus_one.into(), 32);
-        Ok(())
-    }
-
-    fn decode(r: &mut wire::BitReader<'_>) -> Result<Self, wire::DecodeError> {
-        let casting_id = r.read_bits(32)? as u32;
-        let interaction_result = r.read_bits(3)? as u8;
-        Ok(Self { casting_id, interaction_result, spell4_base_id_plus_one: r.read_bits(32)? as u32 })
-    }
-}
-
-impl wire::Message for SpellInteractionResult {
-    const OPCODE: u16 = 0x0805;
-    const NAME: &'static str = "SpellInteractionResult";
-    const DIRECTION: wire::Direction = wire::Direction::C2s;
 }

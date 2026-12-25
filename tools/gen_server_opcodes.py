@@ -71,6 +71,12 @@ DONE = {
     0x0105,  # GalacticArchiveSetViewed
     0x0103,  # GalacticArchiveUnlockRequest (acting on a unit with an archive article)
     0x07EA,  # SetInteraction (interacting with a service or talk unit, and ending it)
+    0x0805,  # SpellInteractionResult (client-side interactions)
+    0x071D,  # CinematicCameraVectorReport (the scripted cinematics)
+    0x071E,  # CinematicCameraSplineReport
+    0x071F,  # CinematicCameraModeOneReport
+    0x0720,  # CinematicClientEvent
+    0x0721,  # CinematicTransitionReady
     0x0097,  # ActivateTarget (interacting with a unit that has an activation spell)
     0x0098,  # ActivateUnit (binding at a transmat terminal)
     0x00B3,  # ActivateUnitNoSpell

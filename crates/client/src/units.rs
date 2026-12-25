@@ -50,6 +50,7 @@ const ACCOUNT_CURRENCY_TYPE: &str = "ClientData://DB/AccountCurrencyType.tbl";
 const LANGUAGE: &str = "ClientDataEN://en-US.bin";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_CAST_RESULT: &str = "ClientData://DB/Spell4CastResult.tbl";
+const CLIENT_SIDE_INTERACTION: &str = "ClientData://DB/ClientSideInteraction.tbl";
 const VITAL: &str = "ClientData://DB/Vital.tbl";
 const PATH_LEVEL: &str = "ClientData://DB/PathLevel.tbl";
 const ICON_SPRITES: &str = "ClientData://UI/Assets/Docs/Sprites/IconSprites.xml";
@@ -303,6 +304,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
     let mut hazards = Vec::new();
     let mut unit_tooltips = openstar_lua::unit_tooltip::UnitTooltipTables::default();
     let mut activations = openstar_lua::activation::ActivationTables::default();
+    let mut interactions = fs.map(|fs| csi_tables(fs, spell4_base.as_ref(), &|_| String::new())).unwrap_or_default();
     let mut tutorials = BTreeMap::new();
     let mut taxi_nodes = Vec::new();
     let mut generic_unlocks = openstar_lua::generic_unlock::GenericUnlocks::default();
@@ -409,6 +411,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 reward_tracks = Some(reward_track_tables(fs, &text));
                 unit_tooltips = unit_tooltip_tables(fs, creature2.as_ref(), &text);
                 activations = activation_tables(fs, creature2.as_ref(), &text);
+                interactions = csi_tables(fs, spell4_base.as_ref(), &text);
                 datacubes = datacube_tables(fs, &text);
                 achievement_categories = achievement_category_rows(fs, &text);
                 costume_tables = costume_table_rows(fs, &text);
@@ -607,7 +610,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
             .with_loot_tables(loot)
     });
     let units = stage(units, move |u| {
-        u.with_activation_tables(activations).with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
+        u.with_activation_tables(activations)
+            .with_csi_tables(interactions)
+            .with_taxi_routes(fs.map(taxi_routes).unwrap_or_default())
     });
     let units = stage(units, move |u| u.with_quest_directions(fs.map(quest_direction_tables).unwrap_or_default()));
     let units = stage(units, move |u| {
@@ -1499,6 +1504,53 @@ fn guild_table_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_l
                 })
                 .collect();
         }
+    }
+    out
+}
+
+/// `ClientSideInteraction.tbl` with its texts, and which row each `Spell4Base` row names.
+fn csi_tables(fs: &FileSystem, base: Option<&Tbl>, text: &dyn Fn(u32) -> String) -> openstar_lua::csi::CsiTables {
+    use openstar_lua::csi::{CsiKind, CsiRow, CsiTables};
+    let mut out = CsiTables::default();
+    if let Some((t, [id, row])) =
+        base.and_then(|t| Some((t, columns(t, SPELL4_BASE, ["ID", "clientSideInteractionId"])?)))
+    {
+        out.by_base = (0..t.row_count).map(|r| (t.u32(r, id), t.u32(r, row))).filter(|&(_, row)| row != 0).collect();
+    }
+    let path = CLIENT_SIDE_INTERACTION;
+    let Some(t) = table(fs, path) else { return out };
+    let names = [
+        "ID", "interactionType", "threshold", "duration", "incrementValue", "windowSize", "decay", "flags", "tapTime0",
+        "tapTime1", "localizedTextIdContext",
+    ];
+    let own = ["visualEffectId0", "visualEffectId1", "visualEffectId2", "visualEffectId3"];
+    let (Some(c), Some(own), Some(target), Some(caster)) = (
+        columns(&t, path, names),
+        columns(&t, path, own),
+        numbered_columns::<5>(&t, path, "visualEffectIdTarget"),
+        numbered_columns::<5>(&t, path, "visualEffectIdCaster"),
+    ) else {
+        return out;
+    };
+    for r in 0..t.row_count {
+        let [id, kind, threshold, duration_ms, increment, window, decay, flags, tap0, tap1, context] = c.map(|c| t.u32(r, c));
+        let Some(kind) = CsiKind::new(kind) else { continue };
+        let row = CsiRow {
+            id,
+            kind,
+            threshold,
+            duration_ms,
+            increment,
+            window,
+            decay,
+            flags,
+            tap_times: [tap0, tap1],
+            effects: own.map(|c| t.u32(r, c)),
+            target_effects: target.map(|c| t.u32(r, c)),
+            caster_effects: caster.map(|c| t.u32(r, c)),
+            context: text(context),
+        };
+        out.rows.insert(id, std::sync::Arc::new(row));
     }
     out
 }

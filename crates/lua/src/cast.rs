@@ -46,6 +46,8 @@ pub struct Cast {
     pub caster: u32,
     /// `cast + 0x158`.
     pub target: u32,
+    /// `cast + 0xbc`: the times and the reach are the target creature's where it has its own.
+    pub use_target_cast_info: bool,
     /// `cast + 0x160` / `+ 0x170`.
     pub position: [f32; 3],
     pub yaw: f32,
@@ -165,6 +167,7 @@ impl Units {
                     parent_spell4_id: m.parent_spell4_id,
                     caster: m.caster_unit_id,
                     target: m.target_unit_id,
+                    use_target_cast_info: m.use_target_cast_info,
                     position: [m.position.x, m.position.y, m.position.z],
                     yaw: m.yaw,
                     ..self.new_cast()
@@ -215,6 +218,7 @@ impl Units {
                 let removed = self.casts.borrow_mut().remove(&m.casting_id);
                 if let Some(cast) = removed {
                     self.clear_bar(cast.caster, m.casting_id);
+                    self.end_csi(m.casting_id);
                     self.sprint_state(&cast, false);
                     self.detach_nodes(m.casting_id, cast.targets);
                 }
@@ -252,6 +256,7 @@ impl Units {
                 drop(casts);
                 // It goes through FUN_140561ad0 like a finished one: the server ends a sprint spell this way.
                 if let Some(cast) = ended {
+                    self.end_csi(m.casting_id);
                     self.sprint_state(&cast, false);
                 }
                 self.detach_nodes(m.casting_id, gone);
@@ -337,6 +342,7 @@ impl Units {
             parent_spell4_id: 0,
             caster: 0,
             target: 0,
+            use_target_cast_info: false,
             position: [0.0; 3],
             yaw: 0.0,
             state: CastState::Casting,
@@ -375,7 +381,9 @@ impl Units {
             shows_bar,
         });
         self.sprint_state(&cast, true);
-        self.casts.borrow_mut().insert(cast.casting_id, cast);
+        let casting_id = cast.casting_id;
+        self.casts.borrow_mut().insert(casting_id, cast);
+        self.start_csi(casting_id);
     }
 
     /// `SprintStateUpdated(bEnabled)` when the player's own sprint spell starts (`FUN_14053dd00`) or its cast is
@@ -441,6 +449,7 @@ impl Units {
         let (spell4_id, caster) = (cast.spell4_id, cast.caster);
         drop(casts);
         self.clear_bar(caster, casting_id);
+        self.end_csi(casting_id);
         self.push(CombatEvent::CastStopped { casting_id, spell4_id, caster, reason });
         self.detach_nodes(casting_id, gone);
     }

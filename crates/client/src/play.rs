@@ -54,6 +54,7 @@ use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
 use openstar_lua::auto_walk::{WalkInput, WalkSettings};
+use openstar_lua::csi::CsiEffect;
 use openstar_lua::input_dispatch::ActionEvent;
 use openstar_lua::keybinding::KeyBindings;
 use openstar_lua::targeting::{PlayerMotion, TabUnit};
@@ -582,6 +583,8 @@ pub struct WorldSession {
     creature: Option<(u32, f32)>,
     /// The drops on the ground, and `OPENSTAR_WORLD_LOOT`'s still to be dropped.
     loot: GroundLoot,
+    /// The visual effects of the client-side interaction, by its slot ([`CsiEffect`]): their keys in `casts`.
+    csi_effects: HashMap<u8, u32>,
     offline_loot: Vec<openstar_protocol::wire::LootItem>,
     /// `OPENSTAR_WORLD_HEALTH`: the part of the player's health to leave them, percent, until it is done.
     offline_health: Option<u32>,
@@ -896,6 +899,7 @@ impl WorldSession {
             fighting: offline && std::env::var_os("OPENSTAR_WORLD_COMBAT").is_some(),
             creature: world_creature().filter(|_| offline),
             loot: GroundLoot::default(),
+            csi_effects: HashMap::new(),
             offline_loot: if offline { crate::loot::offline_loot() } else { Vec::new() },
             offline_health: if offline { crate::screen_fx::env_number("OPENSTAR_WORLD_HEALTH") } else { None },
             entities: Entities::new(fs_for_tables),
@@ -1122,6 +1126,7 @@ impl WorldSession {
                 self.casts.clear();
                 self.highlights.clear();
                 self.loot.clear();
+                self.csi_effects.clear();
                 self.spell_fx.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
@@ -1461,6 +1466,21 @@ impl WorldSession {
             };
             if let Some(units) = units {
                 self.loot.start_effects(units, &mut self.casts, &stage);
+                for e in units.drain_csi_effects() {
+                    match e {
+                        CsiEffect::Start { slot, unit, visual_effect } => {
+                            let key = self.casts.start_effect_on(unit, visual_effect, &stage);
+                            if let Some(old) = self.csi_effects.insert(slot, key) {
+                                self.casts.end_effect(old);
+                            }
+                        }
+                        CsiEffect::Stop { slot } => {
+                            if let Some(key) = self.csi_effects.remove(&slot) {
+                                self.casts.end_effect(key);
+                            }
+                        }
+                    }
+                }
             }
             if self.offline && !self.loading && scene.character_has_sequence(SEQ_STAND).is_some() {
                 self.casts.hold_demo_cc(&stage);

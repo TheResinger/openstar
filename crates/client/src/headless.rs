@@ -28,6 +28,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use openstar_lua::csi::CsiInput;
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_rules::dash::{Asked, Dash, Direction, Kind};
 use openstar_lua::openstar_rules::{cinematic, CcHold, CombatUnit};
@@ -187,6 +188,8 @@ commands:
   interact [<id>|list|end]  act on the unit the Interact key would, or on that one, as a click does (0x07EA, 0x0097,
                         ...), walking there first when it is out of reach; list what the units nearby offer; end the
                         open interaction
+  csi [start|yes|no|down|up|pick <n>|cancel]  the client-side interaction a cast opened, or what to do in it: answer
+                        it, press or let go of its key, a memory game's button 1..4 or a keypad's code
   vendor [buy <id> [<n>]|sell <location> <slot> [<n>]|junk|back <id>]  the open vendor's stock and the buyback list
                         (after `interact`), or trade with it; repairs go through `lua RepairAllItemsVendor()`
   loot [take <id> [yes]|vacuum]  the drops we know of, or ask for one (`yes`: a bind-on-pickup one confirmed) or all;
@@ -977,6 +980,25 @@ impl Session {
                         }
                     }
                     None => println!("no target, or its position is unknown; see `target`"),
+                }
+            }
+            "csi" => {
+                let mut words = rest.split_whitespace();
+                let input = match (words.next(), words.next().and_then(|n| n.parse().ok())) {
+                    (Some("start"), _) => Some(CsiInput::Start),
+                    (Some("yes" | "down"), _) => Some(CsiInput::Process(true)),
+                    (Some("no" | "up"), _) => Some(CsiInput::Process(false)),
+                    (Some("pick"), Some(n)) => Some(CsiInput::Select(n)),
+                    (Some("cancel"), _) => Some(CsiInput::Cancel),
+                    (None, _) => None,
+                    _ => {
+                        println!("usage: csi [start|yes|no|down|up|pick <n>|cancel]");
+                        return Ok(None);
+                    }
+                };
+                match input {
+                    Some(input) => self.units.csi_input(input),
+                    None => println!("{}", self.units.describe_csi()),
                 }
             }
             "interact" => match rest {

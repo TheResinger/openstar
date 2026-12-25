@@ -665,6 +665,9 @@ pub struct Units {
     pub(crate) hit_radii: RefCell<HashMap<u32, f32>>,
     /// Where the dialog's NPC has its speech bubble's point on the screen (`crate::world_window`).
     pub(crate) overhead_anchor: Cell<(u32, [f32; 2])>,
+    /// `ClientSideInteraction.tbl` and the world's interaction (`world + 0x7188`, `crate::csi`).
+    pub(crate) csi_tables: crate::csi::CsiTables,
+    pub(crate) csi: RefCell<crate::csi::CsiState>,
 }
 
 /// A message a Lua call asks the client to send to the server.
@@ -1028,6 +1031,8 @@ pub enum ClientRequest {
     VendorRepair(openstar_wire::VendorRepair),
     /// 0x01AD: take the loot around ([`Units::vacuum_loot`]).
     LootVacuum(openstar_wire::LootVacuumRequest),
+    /// 0x0805: how a client-side interaction goes ([`crate::csi`]).
+    SpellInteraction(openstar_wire::SpellInteractionResult),
 }
 
 impl Units {
@@ -1242,6 +1247,8 @@ impl Units {
             hit_radii: RefCell::default(),
             taxi_routes: Vec::new(),
             overhead_anchor: Cell::default(),
+            csi_tables: Default::default(),
+            csi: RefCell::default(),
         }
     }
 
@@ -1382,6 +1389,7 @@ impl Units {
         self.expire_level_change();
         self.fire_throttled();
         self.communicator_tick();
+        self.csi_tick();
         self.update_interaction();
         self.update_loot_units();
         self.update_vacuum();
@@ -1463,6 +1471,7 @@ impl Units {
     /// Forgets every unit and cast (a world change). Each unit is announced as destroyed ([`crate::unit_presence`]).
     pub fn clear(&self) {
         self.all_units_destroyed();
+        self.drop_csi();
         self.units.borrow_mut().clear();
         self.casts.borrow_mut().clear();
         self.buffs.borrow_mut().clear();

@@ -292,7 +292,7 @@ on (`+0x04`) and has a handler (`+0x40`).
 ## 3. Acting on it (`FUN_14039d2c0(world, unitId)`)
 
 Input action 12 Interact (`FUN_1404d9450(world, down)`), for a living player with no placement or cinematic
-pending: if a CSI is running (`world + 0x7188`) it fires `CSIKeyPressed` (`b`) and stops. With an interact target,
+pending: if there is a CSI that takes the key (`world + 0x7188`, vtable `+0x60`; `client-side-interactions.md` §5) it fires `CSIKeyPressed` (`b`) and stops. With an interact target,
 it becomes the target if it is not already, and on the press `FUN_14039d2c0` runs. With none, the prompt at
 `world + 0x7f20` is answered instead (a quest, a path mission, a challenge, a public event and so on by its kind).
 

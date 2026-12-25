@@ -28,7 +28,6 @@
 //! - `FUN_1403ebe80` fails for an activation spell without a `Spell4` row; here the row's own reach stands in for it. The
 //!   row `Resurrect` is measured by its own reach, not by the player class's resurrection spell's.
 //! - `FUN_1403dd1c0` and `FUN_14047a140`, and the prompts the Interact key answers with no unit (`world + 0x7f20`).
-//! - No CSI runs ([`crate::csi`]), so `CSIKeyPressed` never fires.
 //! - The local cast checks of the spells sent (`FUN_1403988d0`) are not made; the server answers.
 //! - The chest (1) without a key item, which opens the store at the item's offer (`FUN_1403fa580`), and the housing
 //!   door (6), which sends 0x052F with the decor's ids, do nothing.
@@ -358,9 +357,13 @@ impl Units {
         best.map_or(if target_counts { target } else { 0 }, |b| b.2)
     }
 
-    /// Input action 12 Interact (`FUN_1404d9450(world, down)`): for a living player, the interact target becomes the
-    /// target, and on the press is acted on.
+    /// Input action 12 Interact (`FUN_1404d9450(world, down)`): for a living player, the key goes to the client-side
+    /// interaction that wants it ([`crate::csi`]); else the interact target becomes the target, and on the press is
+    /// acted on.
     pub fn interact(&self, down: bool) {
+        if self.player().and_then(|p| self.get(p).map(|u| !u.dead)).unwrap_or(false) && self.csi_key(down) {
+            return;
+        }
         let unit = self.choose_interact_target(self.nearby_candidate());
         if unit == 0 {
             return;
@@ -434,6 +437,9 @@ impl Units {
             return false;
         }
         let Some(row) = self.actionable(unit) else { return false };
+        if self.csi_unit() == Some(unit) {
+            return false;
+        }
         let reach = self.reach(unit, row);
         if !self.in_reach(unit, reach) {
             log::debug!(target: "interaction", "unit {unit}: {} is out of reach", row.name);

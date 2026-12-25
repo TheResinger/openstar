@@ -929,7 +929,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0801	2049	CancelCast	C2S	derived	1	12	FUN_140094190	FUN_1400941a0			FUN_14039cc30,FUN_14039cce0		protocol/0x0801-CancelCast.md	protocol/_COMBAT.md,protocol/_WORLD-ENTRY.md	Resolve 1 unproven/unknown field(s) via FUN_14039cc30, FUN_14039cce0
 0x0802	2050	CancelBuff	C2S	derived	0	4	FUN_14007d000	FUN_14007d010			FUN_14039cda0		protocol/0x0802-CancelBuff.md	protocol/_COMBAT.md,protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x0804	2052	SpellCooldown	S2C	verified	0	16			FUN_140095660	FUN_14046a3d0			protocol/0x0804-SpellCooldown.md	protocol/_COMBAT.md,protocol/_ITEM-USE-ACTION-BARS.md,protocol/_TAXI.md	
-0x0805	2053	SpellInteractionResult	C2S	derived	0	12	FUN_1400943c0	FUN_1400943d0			FUN_1405465a0		protocol/0x0805-SpellInteractionResult.md		Verify against a real-client capture
+0x0805	2053	SpellInteractionResult	C2S	verified	0	12	FUN_1400943c0	FUN_1400943d0			FUN_1405465a0		protocol/0x0805-SpellInteractionResult.md		
 0x080E	2062	SpellCooldownsCleared	S2C	derived	1	4			FUN_1400807f0	FUN_14046b440			protocol/0x080E-SpellCooldownsCleared.md	protocol/_COMBAT.md	Resolve 1 unproven/unknown field(s) via FUN_14046b440
 0x080F	2063	SpellTargetDurationReset	S2C	derived	1	16			FUN_140095da0	FUN_1405a5a10			protocol/0x080F-SpellTargetDurationReset.md	protocol/_COMBAT.md,protocol/_STRUCTS.md	Resolve 1 unproven/unknown field(s) via FUN_1405a5a10
 0x0810	2064	SpellTargetStacks	S2C	verified	0	16			FUN_140095da0	FUN_1405a5980			protocol/0x0810-SpellTargetStacks.md	protocol/_COMBAT.md,protocol/_STRUCTS.md	
