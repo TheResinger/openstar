@@ -267,10 +267,10 @@ figure is rebuilt whenever its visuals change (`sync_world_character`).
 
 ## Still open / deferred
 
-- **The normal atlases are read on the PreGame stage only.** Its figures are drawn through their materials' layers
-  (`scene.rs` `CharacterAtlas`), with their normal maps, gloss, glow and lighting ids, and lit by the light rigs
-  (`spec/rules/model-lights.md`). The world's figures and the costume windows' still take the legacy path: the colour
-  atlas alone, lit from vertex normals by a stand-in light.
+- **The costume windows' figures take the legacy path**: the colour atlas alone, lit from vertex normals by a stand-in
+  light. The PreGame stage's and the world's are drawn through their materials' layers (`scene.rs` `CharacterAtlas`),
+  with their normal maps, gloss, glow and lighting ids, and lit by the sky and the models' lights around them
+  (`spec/rules/model-lights.md`).
 - Facial animation: facial bones are static (neutral); only the shared neck/head
   bones follow the body idle.
 

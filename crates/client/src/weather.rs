@@ -202,6 +202,7 @@ impl Playback {
             skin: self.skin.clone(),
             states: self.fx.submesh_states(&self.layers(), NO_TINT, root),
             skins: self.fx.skin_values(&self.layers()),
+            lights: Vec::new(),
         })
     }
 }

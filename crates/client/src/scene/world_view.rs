@@ -6,7 +6,6 @@
 //! map and tints them by its colour map (`scene.wgsl` terrain path,
 //! docs/WORLD_LOADING.md).
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use glam::Vec4Swizzles;
@@ -17,6 +16,8 @@ use openstar_vfs::sky::blend::blend;
 use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 use openstar_vfs::sky::fog::{Gradient, SkyFog};
 use crate::costume::Piece;
+use crate::lights::{ModelLights, PosedLights};
+use crate::rooms::{Numbers, Rooms, SectorFile};
 use crate::shadow::{ShadowFit, ShadowSettings};
 use super::skies::{CloudBlock, Skies};
 use crate::structure::{self, Building, BuildingRef};
@@ -108,9 +109,18 @@ pub(super) struct WorldView {
     /// The placement each skinned mesh's billboard bones face from (see
     /// [`WorldView::update`]); `None` after props or models change.
     placements: Option<HashMap<usize, Mat4>>,
-    /// Every prop whose model is loaded, the buildings' parts among them, as its model's index and its transform: made
-    /// with `placements`, so that a frame does not look each prop's model up by its path.
-    prop_list: Vec<ListedProp>,
+    /// What is placed: made with `placements`, so that a frame does not look each prop's model up by its path.
+    places: Places,
+    /// The models that carry lights, and each one's place there by its key in `models`. A model that is nothing but
+    /// lights has no mesh.
+    lamps: Vec<Lamp>,
+    lamp_of: HashMap<Arc<str>, usize>,
+    /// The sectors read, by the key of their models.
+    sectors: HashMap<String, SectorFile>,
+    /// The light of the rooms' skies at a time of day, by sky ([`WorldView::room_light`]).
+    room_lights: RefCell<HashMap<u32, (u32, ModelLighting)>>,
+    /// The lights of the spell effects playing.
+    effect_lights: Vec<LightBlock>,
     pub(super) skies: Skies,
     /// The time of day the skies were last sampled at, in seconds from midnight ([`Scene::world_set_time_of_day`]).
     pub(super) sky_time: u32,
@@ -294,6 +304,8 @@ pub struct EffectMeshDraw {
     pub states: Vec<Option<crate::particles::EffectSubmesh>>,
     /// Its model's skins ([`crate::particles::FxModel::skin_values`]).
     pub skins: Vec<crate::particles::SkinValue>,
+    /// Its lights, in the world ([`crate::particles::FxModel::lights`]).
+    pub lights: Vec<LightBlock>,
 }
 
 impl EffectMeshDraw {
@@ -470,6 +482,8 @@ fn destroy_pose(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, mut pos
 struct GroundTexture {
     image: Option<GpuImage>,
     meters_per_tile: f32,
+    /// [`world::GroundLayer::second_material`].
+    second_material: f32,
 }
 
 /// A prop placed by one or more loaded tiles (a prop spanning tiles is
@@ -508,36 +522,100 @@ struct ListedProp {
     /// `m3::Material::is_two_sided`). The city's large models are open shells with a smaller hull inside for the
     /// camera (`spec/rules/camera.md` §7), so the camera gets behind their walls, and must see through them from there.
     cull: vk::CullModeFlags,
+    /// The room it is in ([`Places::rooms`]).
+    room: Option<usize>,
+}
+
+/// A model that carries lights.
+struct Lamp {
+    lights: ModelLights,
+    player: PropAnimator,
+    /// Its lights as they shine now on its placements, and how far from the model's origin they reach.
+    posed: PosedLights,
+    reach: f32,
+}
+
+impl Lamp {
+    fn of(model: &Model, mask: impl Fn(&str) -> Option<MaskPlace>) -> Option<Lamp> {
+        let lights = ModelLights::of(model, mask)?;
+        let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
+        let mut lamp = Lamp { lights, player: PropAnimator::playing(model, sequence), posed: Default::default(), reach: 0.0 };
+        lamp.play(0.0);
+        Some(lamp)
+    }
+
+    fn play(&mut self, elapsed_ms: f32) {
+        self.posed = self.lights.pose(self.player.track_time(elapsed_ms), &self.player.pose(elapsed_ms));
+        let spheres = self.posed.at(Mat4::IDENTITY).filter_map(|l| l.bounds());
+        self.reach = spheres.map(|(centre, radius)| centre.length() + radius).fold(0.0, f32::max);
+    }
+}
+
+/// What the loaded tiles place, by what of it is loaded.
+#[derive(Default)]
+struct Places {
+    /// Every prop whose model is, the buildings' parts among them.
+    props: Vec<ListedProp>,
+    /// Those that carry lights: the model ([`WorldView::lamps`]), its transform and the room it is in.
+    lamps: Vec<(usize, Mat4, Option<usize>)>,
+    rooms: Rooms,
 }
 
 impl ListedProp {
     fn new(mesh: usize, of: &PropMesh, world: Mat4, light: Vec4, casts: bool, cull: vk::CullModeFlags) -> ListedProp {
         // The largest of its scales: a structure's own props have one for each axis.
         let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
-        ListedProp { mesh, world, light, casts, cull, centre: world.transform_point3(of.center), radius: of.radius * scale }
+        let centre = world.transform_point3(of.center);
+        ListedProp { mesh, world, light, casts, cull, centre, radius: of.radius * scale, room: None }
     }
 }
 
-/// Every placed prop and part of a building whose model is loaded.
-fn list_props(w: &WorldView) -> Vec<ListedProp> {
+/// Every placed prop and part of a building whose model is loaded, every light among them, and every room.
+fn list_places(w: &WorldView) -> Places {
+    let mut places = Places::default();
+    // Each building's rooms first, so that a map's own prop standing in one is found there.
+    let rooms: HashMap<u32, Vec<Option<usize>>> = w
+        .placed_buildings
+        .iter()
+        .filter_map(|(&id, b)| Some((id, places.rooms.add(w.buildings.get(&b.key)?, b.world, &w.sectors))))
+        .collect();
     let mesh = |path: &str| w.models.get(path).copied().flatten();
-    let props = w.props.values().filter_map(|p| {
-        let i = mesh(&p.path)?;
-        let light = Vec3::ONE.extend(p.sunlight).wxyz();
-        Some(ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK))
-    });
-    let parts = w.placed_buildings.values().flat_map(|b| {
-        let building = w.buildings.get(&b.key);
-        building.into_iter().flat_map(|building| &building.parts).filter_map(move |part| {
-            let i = mesh(&part.model)?;
-            let light = part.tint.extend(b.sunlight).wxyz();
-            // A prop goes by its own flags, not the building's, and by how much sun reaches the building
-            // (`FUN_140376790`).
-            let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
-            Some(ListedProp::new(i, &w.meshes[i], b.world * part.place, light, casts, vk::CullModeFlags::BACK))
-        })
-    });
-    props.chain(parts).collect()
+    let up = |at: Mat4| at.w_axis.truncate();
+    for p in w.props.values() {
+        let mut room = None;
+        if let Some(i) = mesh(&p.path) {
+            let light = Vec3::ONE.extend(p.sunlight).wxyz();
+            let mut listed = ListedProp::new(i, &w.meshes[i], p.world, light, p.casts, vk::CullModeFlags::BACK);
+            room = places.rooms.at(listed.centre);
+            listed.room = room;
+            places.props.push(listed);
+        }
+        if let Some(&lamp) = w.lamp_of.get(p.path.as_str()) {
+            places.lamps.push((lamp, p.world, room.or_else(|| places.rooms.at(up(p.world)))));
+        }
+    }
+    for (id, b) in &w.placed_buildings {
+        let Some(building) = w.buildings.get(&b.key) else { continue };
+        for part in &building.parts {
+            let world = b.world * part.place;
+            let room = match part.room {
+                Some(sector) => rooms.get(id).and_then(|r| r.get(sector).copied().flatten()),
+                None => places.rooms.at(up(world)),
+            };
+            if let Some(i) = mesh(&part.model) {
+                let light = part.tint.extend(b.sunlight).wxyz();
+                // A prop goes by its own flags, not the building's, and by how much sun reaches the building
+                // (`FUN_140376790`).
+                let casts = if part.sector { b.casts } else { part.casts && b.sunlight > 0.0 };
+                let listed = ListedProp::new(i, &w.meshes[i], world, light, casts, vk::CullModeFlags::BACK);
+                places.props.push(ListedProp { room, ..listed });
+            }
+            if let Some(&lamp) = w.lamp_of.get(&part.model) {
+                places.lamps.push((lamp, world, room));
+            }
+        }
+    }
+    places
 }
 
 /// What the world holds, for the log and the loading screen.
@@ -562,7 +640,8 @@ impl Scene {
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
-            tables.as_ref(), &self.env_map, &self.shadow_pass, self.texture_samplers,
+            tables.as_ref(), &self.env_map, &self.shadow_pass, &self.light_masks,
+            self.texture_samplers,
         );
         let lighting = match lighting {
             Ok(l) => l,
@@ -596,7 +675,12 @@ impl Scene {
             placed_buildings: HashMap::new(),
             buildings: HashMap::new(),
             placements: None,
-            prop_list: Vec::new(),
+            places: Places::default(),
+            lamps: Vec::new(),
+            lamp_of: HashMap::new(),
+            sectors: HashMap::new(),
+            room_lights: RefCell::new(HashMap::new()),
+            effect_lights: Vec::new(),
             color_lut: None,
             lut_parts: Vec::new(),
             skies: Skies::default(),
@@ -1220,6 +1304,18 @@ impl Scene {
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
+        if let Some(w) = &mut self.world {
+            if loaded.sector {
+                w.sectors.insert(loaded.path.clone(), SectorFile { walls: loaded.solid.clone(), sky: loaded.sky });
+                w.placements = None;
+            }
+            self.light_masks.add(&loaded.masks);
+            let mask = |path: &str| self.light_masks.places.get(path).copied();
+            if let Some(lamp) = loaded.model.as_ref().and_then(|m| Lamp::of(m, mask)) {
+                w.lamp_of.insert(loaded.path.as_str().into(), w.lamps.len());
+                w.lamps.push(lamp);
+            }
+        }
         let Some(model) = &loaded.model else {
             if let Some(w) = &mut self.world {
                 w.models.insert(loaded.path.as_str().into(), None);
@@ -1295,14 +1391,14 @@ impl Scene {
         if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
             return;
         }
-        let pool = match create_descriptor_pool(&self.device, 64) {
+        let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("world: figure {key}: {e}");
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::None) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1342,6 +1438,7 @@ impl Scene {
                 w.retired_effects.push((left - 1, pose));
             }
         }
+        w.effect_lights = draws.iter().flat_map(|d| &d.lights).copied().collect();
         let mut seen = HashSet::new();
         for d in draws {
             let Some(&Some(mesh)) = w.effect_models.get(&d.path) else { continue };
@@ -1428,7 +1525,7 @@ impl Scene {
             }
             return false;
         };
-        let pool = match create_descriptor_pool(&self.device, 64) {
+        let pool = match create_descriptor_pool(&self.device, pieces.iter().map(|p| sets_needed(&p.model)).sum::<u32>() + 1) {
             Ok(p) => p,
             Err(e) => {
                 log::warn!("world: held items {key}: {e}");
@@ -1448,7 +1545,7 @@ impl Scene {
             let Some(anchor) = hold.at([false; 2]) else { continue };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &body_skin0);
-            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::None, Some(fs), pool) {
+            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::All, Some(fs), pool) {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
@@ -1472,6 +1569,17 @@ impl Scene {
             }
         }
         true
+    }
+
+    /// The sky of the building's room the camera is in, by `WorldSky.tbl` id; `None` in the open air.
+    pub fn world_eye_sky(&self) -> Option<u32> {
+        let w = self.world.as_ref()?;
+        w.places.rooms.sky(w.places.rooms.at(w.camera.eye)?)
+    }
+
+    /// The skies that light the rooms near the camera, the nearest first.
+    pub fn world_room_skies(&self) -> Vec<u32> {
+        self.world.as_ref().map_or_else(Vec::new, |w| w.places.rooms.skies(w.camera.eye, w.view_distance))
     }
 
     /// The world's time of day in whole seconds from midnight, as the client's world frame gives it to its scene
@@ -1528,6 +1636,12 @@ impl Scene {
 /// `model`: a texture set and a material set per submesh, and a skin set.
 pub(super) fn sets_needed(model: &Model) -> u32 {
     model.submeshes.len() as u32 * 2 + 1
+}
+
+/// The same of a figure: its body, its pieces and its two atlases.
+pub(super) fn figure_sets(costume: &Costume) -> u32 {
+    let pieces: u32 = costume.pieces.iter().map(|p| sets_needed(&p.model)).sum();
+    sets_needed(&costume.body) + pieces + 2
 }
 
 impl WorldView {
@@ -1633,16 +1747,34 @@ impl WorldView {
                 items.push((&land.mesh, Mat4::IDENTITY, vk::CullModeFlags::NONE, None));
             }
         }
-        // The list `update` made; before the first update after a change, the props themselves.
-        let listed = if self.placements.is_some() { Cow::Borrowed(&self.prop_list) } else { Cow::Owned(list_props(self)) };
+        // The list `update` made; before the first update after a change, a new one.
+        let fresh;
+        let places = if self.placements.is_some() {
+            &self.places
+        } else {
+            fresh = list_places(self);
+            &fresh
+        };
+        let numbers = places.rooms.number(camera.eye, far);
+        // The rooms of the items in one, by item.
+        let mut item_rooms: Vec<(usize, (u8, u8))> = Vec::new();
+        let mut in_room = |items: std::ops::Range<usize>, room: Option<usize>| {
+            if room.is_some() {
+                item_rooms.extend(items.map(|i| (i, numbers.of(room))));
+            }
+        };
+        if let Some(at) = self.player.filter(|_| !items.is_empty()) {
+            in_room(0..items.len(), places.rooms.at(over_feet(at)));
+        }
         // How much of the sun the props drawn have and their tint, by item.
         let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
-        for p in listed.iter() {
+        for p in &places.props {
             if (p.centre - camera.eye).length() - p.radius > far || !frustum.intersects_sphere(p.centre, p.radius) {
                 continue;
             }
             seen[p.mesh] = true;
             prop_light.push((items.len(), p.light));
+            in_room(items.len()..items.len() + 1, p.room);
             items.push((&self.meshes[p.mesh].mesh, p.world, p.cull, None));
         }
         let ground = ground_start..items.len();
@@ -1680,6 +1812,7 @@ impl WorldView {
                 outlined.extend(first..items.len());
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
         }
         // The humanoid units' figures, drawn like the player's.
         for u in self.units.iter().filter(|u| u.shown) {
@@ -1702,6 +1835,7 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
             if is_marked(u.unit) {
                 outlined.extend(first..items.len());
             }
@@ -1721,6 +1855,7 @@ impl WorldView {
             overlay.start = items.len();
             for (_, pose) in self.effect_poses.iter().filter(|(&id, _)| on_screen(id) == last) {
                 effect_items.push((items.len(), &pose.states, &pose.skins));
+                in_room(items.len()..items.len() + 1, places.rooms.at(over_feet(pose.world)));
                 items.push((&self.meshes[pose.mesh].mesh, pose.world, vk::CullModeFlags::NONE, Some(pose.skin.binding())));
             }
         }
@@ -1747,12 +1882,105 @@ impl WorldView {
             } else {
                 CloudBlock::new(&self.cloud_light, self.fog.cloud_fog, self.focus)
             };
-            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &added, &prop_light, slot);
+            lighting.lights.clear();
+            self.gather_lights(places, &numbers, &frustum, far, &mut lighting.lights);
+            lighting.grid = LightGrid::new(&lighting.lights, &camera, aspect, far);
+            lighting.room_skies = numbers.skies.iter().map(|&sky| self.room_light(sky)).collect();
+            self.tell_lights(places, &numbers, &lighting);
+            let looks = ItemLooks { added: &added, props: &prop_light, rooms: &item_rooms };
+            let offset = lighting.write(&self.light, shadow.as_ref().map(|s| &s.fit), &worlds, &looks, slot);
             ((lighting.set, offset), submeshes)
         };
         Frame {
             camera, items, ground, overlay, marked: outlined, submeshes, skies, clouds, sky_fog, shadow, lighting_set,
             near: WORLD_NEAR, far: far_plane, fog,
+        }
+    }
+
+    /// The lights that may show in `frustum` no further than `far` from the eye: of the placed props, the structures,
+    /// the units and the spell effects, each with the rooms it shines in, the nearest first. The client draws every light of each model it has
+    /// in view (`FUN_140310f70`).
+    fn gather_lights(&self, places: &Places, numbers: &Numbers, frustum: &Frustum, far: f32, lights: &mut Vec<LightBlock>) {
+        let _s = crate::frame_profile::span("  lights: gather");
+        let eye = self.camera.eye;
+        let mut found: Vec<(f32, LightBlock)> = Vec::new();
+        let in_view = |centre: Vec3, radius: f32| {
+            (centre - eye).length() - radius <= far && frustum.intersects_sphere(centre, radius)
+        };
+        let mut shine = |mut light: LightBlock, room: Option<usize>| {
+            let Some(extent) = light.extent() else { return };
+            let (centre, radius) = extent.bounds();
+            if in_view(centre, radius) {
+                light.set_rooms(places.rooms.lit_by(&extent, room, numbers));
+                found.push(((centre - eye).length() - radius, light));
+            }
+        };
+        for &(lamp, world, room) in &places.lamps {
+            let lamp = &self.lamps[lamp];
+            let scale = [world.x_axis, world.y_axis, world.z_axis].map(|a| a.truncate().length()).into_iter().fold(0.0, f32::max);
+            if in_view(world.w_axis.truncate(), lamp.reach * scale) {
+                lamp.posed.at(world).for_each(|l| shine(l, room));
+            }
+        }
+        for &(light, room) in places.rooms.lights() {
+            shine(light, room);
+        }
+        for u in self.units.iter().filter(|u| u.shown) {
+            let Some(lamp) = self.lamp_of.get(&u.key).map(|&i| &self.lamps[i]) else { continue };
+            let room = places.rooms.at(over_feet(u.world));
+            // On the unit's own pose, at the time of the sequence it plays. **PROVISIONAL**: one that is nothing but
+            // lights is not posed by itself, and plays what a prop does whatever its unit's state.
+            match self.poses.get(&u.unit).filter(|p| p.key == u.key && !p.skin.is_empty()) {
+                Some(pose) => {
+                    let time = pose.state.layers.last().map_or(0.0, |l| l.clip.track_time(self.updated_ms));
+                    lamp.lights.pose(time, &pose.skin).at(u.world).for_each(|l| shine(l, room));
+                }
+                None => lamp.posed.at(u.world).for_each(|l| shine(l, room)),
+            }
+        }
+        for &light in &self.effect_lights {
+            shine(light, places.rooms.at(light.position.truncate()));
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lights.extend(found.into_iter().map(|l| l.1));
+    }
+
+    /// How sky `id` lights a room of a building at the time of day; as the open air is lit until it is there.
+    fn room_light(&self, id: u32) -> ModelLighting {
+        let Some(sky) = self.skies.shown.iter().find(|s| s.id == id) else { return self.light };
+        let mut lights = self.room_lights.borrow_mut();
+        match lights.get(&id) {
+            Some(&(time, light)) if time == self.sky_time => light,
+            _ => {
+                let light = sky.sky.model_lighting(self.sky_time);
+                lights.insert(id, (self.sky_time, light));
+                light
+            }
+        }
+    }
+
+    /// Every five seconds, log how many lights there are and how full the lists of the view's cells (with the frame
+    /// profile), and what lights the point the camera looks at (`RUST_LOG=lights=debug`).
+    fn tell_lights(&self, places: &Places, numbers: &Numbers, lighting: &SceneLighting) {
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let now = self.updated_ms as u32 / 5000;
+        if LAST.swap(now, std::sync::atomic::Ordering::Relaxed) == now {
+            return;
+        }
+        if crate::frame_profile::enabled() {
+            let (longest, entries) = lighting.grid.load();
+            log::info!(target: "perf", "lights: {} in view of {} placed with {} rooms; a cell has {longest} at most, all {entries}",
+                lighting.lights.len(), places.lamps.len() + places.rooms.lights().len(), places.rooms.len());
+        }
+        if !log::log_enabled!(target: "lights", log::Level::Debug) {
+            return;
+        }
+        let room = places.rooms.at(self.focus + Vec3::Y);
+        log::debug!(target: "lights", "{:.1} is in room {room:?} (number and sky {:?}) of sky {:?}; the eye's is {:?}",
+            self.focus, numbers.of(room), room.and_then(|r| places.rooms.sky(r)), places.rooms.at(self.camera.eye));
+        for l in lighting.lights.iter().filter(|l| l.at(self.focus) > 0.0) {
+            log::debug!(target: "lights", "kind {} at {:.1}, colour {:.2}, reaches it with {:.2}{}",
+                l.x.w, l.position.truncate(), l.colour.truncate(), l.at(self.focus), if l.colour.w > 0.0 { ", masked" } else { "" });
         }
     }
 
@@ -1785,7 +2013,7 @@ impl WorldView {
             }
         }
         // As in `frame`, the props are listed from the first update on.
-        for p in self.prop_list.iter().filter(|p| p.casts && self.placements.is_some()) {
+        for p in self.places.props.iter().filter(|p| p.casts && self.placements.is_some()) {
             let mesh = &self.meshes[p.mesh].mesh;
             if !mesh.shadow_draws.is_empty() && fit.casts(p.centre, p.radius) {
                 seen[p.mesh] = true;
@@ -1849,9 +2077,9 @@ impl WorldView {
         // A skinned model's skin buffer is shared by its placements: its
         // billboard bones face the camera from the first one found.
         if self.placements.is_none() {
-            self.prop_list = list_props(self);
+            self.places = list_places(self);
             let mut placement = HashMap::new();
-            for p in &self.prop_list {
+            for p in &self.places.props {
                 placement.entry(p.mesh).or_insert(p.world);
             }
             self.placements = Some(placement);
@@ -1883,6 +2111,9 @@ impl WorldView {
             }
         }
         drop(span);
+        for lamp in &mut self.lamps {
+            lamp.play(elapsed_ms);
+        }
         let span = crate::frame_profile::span("    update: figures");
         // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.
         let shared: std::collections::HashSet<&str> = self
@@ -2057,6 +2288,11 @@ impl WorldView {
     }
 }
 
+/// The place that tells what room something standing at `world` is in: a little over its feet, which are on the floor.
+fn over_feet(world: Mat4) -> Vec3 {
+    world.w_axis.truncate() + Vec3::Y
+}
+
 /// The model time each of a unit's sequences is at, at scene time `now_ms`, and its weight, oldest first.
 fn shares(layers: &[Layer], now_ms: f32) -> Vec<crate::particles::Layer> {
     layers.iter().map(|l| (l.clip.track_time(now_ms), l.weight(now_ms))).collect()
@@ -2192,7 +2428,8 @@ impl Scene {
                 .ok()
             });
             if let Some(w) = &mut self.world {
-                w.ground.insert(layer.id, GroundTexture { image, meters_per_tile: layer.meters_per_tile });
+                let (meters_per_tile, second_material) = (layer.meters_per_tile, layer.second_material);
+                w.ground.insert(layer.id, GroundTexture { image, meters_per_tile, second_material });
             }
         }
     }
@@ -2232,6 +2469,7 @@ impl Scene {
                 if let Some(img) = &g.image {
                     views[k] = img.view;
                 }
+                material.height_scale[k] = g.second_material;
                 if g.meters_per_tile > 0.0 {
                     material.uv_scale[k] = 1.0 / g.meters_per_tile;
                 }

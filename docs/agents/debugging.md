@@ -75,6 +75,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_POSE_THREADS=<n>` poses the units in view and the props' models on that many threads (1 for none); by
   itself the scene uses up to six (`workers.rs`). The profile logs how many units it posed, and on how many threads,
   and what the scene drew: its items, draws and triangles.
+- Lights: `RUST_LOG=info,lights=debug` tells every five seconds what lights reach the point the camera looks at in the world,
+  each with its kind (`spec/rules/model-lights.md` §1), its place and how much of it arrives, and the building's room that
+  point and the camera are in. The frame profile logs how many lights are in view and how full the lists of the view's cells are.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
   heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.

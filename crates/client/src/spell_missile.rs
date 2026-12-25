@@ -234,7 +234,7 @@ impl Part {
         let layers = self.layers();
         let scale = self.world.row(0).truncate().length();
         particles.extend(self.fx.draws(&self.sims, &layers, scale, self.tint));
-        if self.stopped || !self.fx.has_mesh() || self.skin.is_empty() {
+        if self.stopped || !self.fx.has_body() || self.skin.is_empty() {
             return;
         }
         let model = self.fx.model();
@@ -248,6 +248,7 @@ impl Part {
         meshes.push(EffectMeshDraw {
             id, path: self.path.clone(), fx: self.fx.clone(), world: self.world, skin: self.skin.clone(), states,
             skins: self.fx.skin_values(&layers),
+            lights: self.fx.lights(&layers, StateValue::DEFAULT, self.world, &self.skin),
         });
     }
 }
