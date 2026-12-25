@@ -35,6 +35,7 @@
 //! | 0x50 | u32 | colour and opacity, `0xAARRGGBB`, `7f` neutral ([`Prop::colour`]); `ff7f7f7f` on 95 % of props |
 //! | 0x54 | u16 | how much of the sun the shadows baked into the map leave it, over 65535 (`FUN_1402e3b50`, [`Prop::sunlight`]) |
 //! | 0x56 | u16 | over 65535 (`FUN_1402e3b70`); 65535 on every prop checked; not read |
+//! | 0x5C | u32 | the id the server names the prop by, where a unit stands for it ([`Prop::guid`], `0x1402e3b10`) |
 //! | 0x60 | u32 | of a `.dgn`: the dressing it shows, 0xFFFFFFFF for none named (`FUN_1402e3ba0`, `spec/rules/structure-dgn.md` §4) |
 //!
 //! ## `CHNK`
@@ -188,6 +189,9 @@ pub struct Detail {
 pub struct Prop {
     /// Map-wide unique id. The same prop appears in every tile it overlaps.
     pub unique_id: u32,
+    /// The id a unit that stands for the prop names it by (record `+0x5C`, the prop's `+0x58`), or for a structure the low
+    /// half of the ones of its props (`spec/rules/doors-and-barriers.md` §2.3); 0 for none.
+    pub guid: u32,
     /// The group this one belongs to (record `+0x04`), 0 for none: a record of type 4 with no model. A member's
     /// scale, rotation and position are stored in its group's frame; they are given here in the world's.
     pub parent: u32,
@@ -503,6 +507,7 @@ fn read_props(block: &[u8], out: &mut Vec<Prop>) -> Result<()> {
         let dressing = u32_at(block, r + 0x60)?;
         out.push(Prop {
             unique_id: u32_at(block, r)?,
+            guid: u32_at(block, r + 0x5C)?,
             parent: u32_at(block, r + 0x04)?,
             model_type,
             path,
@@ -984,6 +989,15 @@ mod tests {
     fn rejects_short_and_bad_signature() {
         assert!(matches!(Area::parse(&[0u8; 4]), Err(AreaError::TooShort(4))));
         assert!(matches!(Area::parse(&[0u8; 8]), Err(AreaError::BadSignature)));
+    }
+
+    #[test]
+    fn a_prop_has_a_guid_beside_its_records_id() {
+        let rec = Rec { id: 4, model_type: 0, path: "a.m3", scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], position: [0.0; 3] };
+        let mut block = prop_block(&[rec]);
+        block[4 + 0x5C..4 + 0x60].copy_from_slice(&7_150_774u32.to_le_bytes());
+        let prop = Area::parse(&area_file(&[(TAG_PROP, block)])).unwrap().props.remove(0);
+        assert_eq!((prop.unique_id, prop.guid), (4, 7_150_774));
     }
 
     #[test]

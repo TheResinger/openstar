@@ -710,6 +710,7 @@ mod tests {
             pose_layers: Default::default(),
             shuffles: None,
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],
+            sounds: Default::default(),
             priorities: HashMap::new(),
             actions: Actions::default(),
             full_matrices: false,
@@ -959,7 +960,10 @@ mod tests {
         a.events = [(400, 29), (1001, 30), (3301, 2)].map(|(time_ms, event)| ModelEvent { time_ms, event }).to_vec();
         let hear = |a: &mut Animator, from, to| {
             let mut heard = Vec::new();
-            a.advance_hearing(from, to, |e| heard.push(e));
+            a.advance_hearing(from, to, |e| match e {
+                ModelCue::Event(e) => heard.push(e),
+                other => panic!("{other:?}"),
+            });
             heard
         };
         assert_eq!(hear(&mut a, 0.0, 400.0), [0u32; 0]);

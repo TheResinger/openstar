@@ -6,8 +6,8 @@
 //! `RUST_LOG=info,cinematics=debug` prints every message whole as it arrives, what is done of it and what is told to the
 //! server; with `trace` also where the camera and the actors are each frame.
 //!
-//! **PROVISIONAL**, not built: the missiles (0x021B), the render passes (0x0227), the prop an actor takes the place of, and
-//! the camera's keeping out of the world (flag 2).
+//! **PROVISIONAL**, not built: the missiles (0x021B), the render passes of 0x0227 that `cinematic::pass` does not name, and the camera's keeping out of the
+//! world (flag 2).
 //!
 //! [`openstar_rules::cinematic::Director`]: openstar_lua::openstar_rules::cinematic::Director
 

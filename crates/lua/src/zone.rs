@@ -5,6 +5,8 @@
 //! The client works the zone out itself: the controlled unit's terrain query (`FUN_14036d040` with flag 0x2000,
 //! `FUN_140388a30`) reads the `WorldZone.tbl` id from the tile cell under it (`.area` `CHNK` bits 28 and 16), and
 //! keeps it at `unit + 0x17e8`. The host passes that id to [`Units::set_player_zone`] once a frame.
+//! In a building's room the zone is the room's where it has one (`FUN_1402d1210`, `spec/rules/structure-i3.md` §4), which
+//! the window client asks first (`WorldSession::player_zone`); the headless one, which reads no rooms, does not.
 //!
 //! **Frame update (`FUN_14053a990`).** When the unit's zone differs from `world + 0x74ec`, the client stores it
 //! there and as the pending zone (`+0x74e8`) with the time (`+0x74f0`). If the name the old zone resolved to
@@ -31,8 +33,7 @@
 //! **PROVISIONAL / not modelled:** the housing case (world type 2 or 5, names from the residence,
 //! `FUN_1405b16c0`), the per-zone name overrides at `world + 0x7560` (phasing, `spec/rules/phasing.md`), the
 //! cinematic gate on the delayed event (`world + 0x71a8` / `+0x7198`, `spec/protocol/0x0219`), the forced
-//! refresh flag `world + 0x7580`, interior structures' zones (the query's structure list, which takes
-//! precedence over the terrain), and the 0x063A ZoneChanged report the movement timer sends.
+//! refresh flag `world + 0x7580`, and the 0x063A ZoneChanged report the movement timer sends.
 
 use std::collections::HashMap;
 

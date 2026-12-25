@@ -31,6 +31,8 @@ const DETAIL_LOOK: u32 = 2;
 const DETAIL_SEQUENCE: u32 = 5;
 /// The detail that names the sky of a sector, over the dressing's.
 const DETAIL_SKY: u32 = 1;
+/// The detail that names the zone of a sector, over the sector's own.
+const DETAIL_ZONE: u32 = 0;
 /// The sky of a sector for which nothing names one (`Sky\Interoir_Test01.sky`, `FUN_1402d1280`).
 pub const DEFAULT_SKY: u32 = 35;
 /// A submesh's flags (`m3::Submesh::flags`): not in the colour pass, not in the shadow map.
@@ -54,6 +56,8 @@ pub struct BuildingRef {
     looks: Vec<(u32, u32)>,
     /// The hashes of the names of sectors and their `WorldSky.tbl` ids.
     skies: Vec<(u32, u32)>,
+    /// The same of a sector (0: all) and its `WorldZone.tbl` id.
+    zones: Vec<(u32, u32)>,
 }
 
 impl BuildingRef {
@@ -63,14 +67,21 @@ impl BuildingRef {
             return None;
         }
         let details = |kind| prop.details.iter().filter(move |d| d.kind == kind).map(|d| (d.key, d.value)).collect();
-        let (looks, skies) = (details(DETAIL_LOOK), details(DETAIL_SKY));
-        Some(BuildingRef { path: prop.path.clone(), model_type: prop.model_type, dressing: prop.dressing, looks, skies })
+        let (looks, skies, zones) = (details(DETAIL_LOOK), details(DETAIL_SKY), details(DETAIL_ZONE));
+        let (path, model_type, dressing) = (prop.path.clone(), prop.model_type, prop.dressing);
+        Some(BuildingRef { path, model_type, dressing, looks, skies, zones })
     }
 
     /// What every placement that shows the same goes by.
     pub fn key(&self) -> String {
         let path = crate::world::texture_key(&self.path);
-        format!("{BUILDING_KEY_PREFIX}{path}|{:?}|{:x?}|{:x?}", self.dressing, self.looks, self.skies)
+        format!("{BUILDING_KEY_PREFIX}{path}|{:?}|{:x?}|{:x?}|{:?}", self.dressing, self.looks, self.skies, self.zones)
+    }
+
+    /// The `WorldZone.tbl` id the record gives the sector of a name's hash: its own detail's, else the one for all.
+    fn zone(&self, hash: u32) -> u32 {
+        let named = |key: u32| self.zones.iter().find(|z| z.0 == key && z.1 != 0).map(|z| z.1);
+        named(hash).or_else(|| named(0)).unwrap_or(0)
     }
 
     /// The hash of the name of the look sector `name` is to show: its own detail's, else the one for all sectors.
@@ -99,6 +110,8 @@ pub struct Part {
     /// The sector it is or stands in, into [`Building::rooms`]; `None` for a prop whose place has to tell. **PROVISIONAL**
     /// for a prop in several, a door between two rooms: it is lit as in the first alone.
     pub room: Option<usize>,
+    /// The dressing's id of the prop, by which a unit can stand for it; 0 for any other part.
+    pub id: u32,
 }
 
 /// A sector of a building as a place with a light of its own.
@@ -110,6 +123,8 @@ pub struct Room {
     pub exterior: bool,
     /// The `WorldSky.tbl` id the placement or the dressing gives it, 0 for what its own file says.
     pub sky: u32,
+    /// The `WorldZone.tbl` id the placement gives it, 0 for what its own file says.
+    pub zone: u32,
 }
 
 /// An opening between two rooms, as the sphere around it.
@@ -174,17 +189,17 @@ pub fn load(
         lights.clone_from(&structure.lights);
         for (i, sector) in structure.sectors.iter().enumerate() {
             let hash = name_hash(&sector.name);
-            let (exterior, sky) = (sector.exterior, given(hash).unwrap_or(0));
+            let (exterior, sky, zone) = (sector.exterior, given(hash).unwrap_or(0), building.zone(hash));
             let Some(path) = structure.sector_path(&structure_path, i) else {
-                rooms.push(Room { model: "".into(), exterior, sky });
+                rooms.push(Room { model: "".into(), exterior, sky, zone });
                 continue;
             };
             let wanted = building.look(&sector.name);
             let look = structure.looks.iter().position(|l| Some(name_hash(&l.name)) == wanted).unwrap_or(0);
             let key: Arc<str> = format!("{}#{look}", crate::world::texture_key(&path)).into();
-            rooms.push(Room { model: key.clone(), exterior, sky });
+            rooms.push(Room { model: key.clone(), exterior, sky, zone });
             let (place, tint) = (Mat4::IDENTITY, Vec3::ONE);
-            parts.push(Part { model: key.clone(), place, tint, casts: true, sector: true, flags: 0, room: Some(i) });
+            parts.push(Part { model: key.clone(), place, tint, casts: true, sector: true, flags: 0, room: Some(i), id: 0 });
             sectors.push(SectorRef { key, path, structure: structure.clone(), look });
         }
         // The structure's own come before the dressing's, whichever that is (`FUN_1402cd310`).
@@ -192,7 +207,7 @@ pub fn load(
             let p = &prop.placement;
             let place = transform(Vec3::from_array(p.scale), p.rotation, p.position);
             let model = prop.path.as_str().into();
-            parts.push(Part { model, place, tint: Vec3::ONE, casts: true, sector: false, flags: 0, room: None });
+            parts.push(Part { model, place, tint: Vec3::ONE, casts: true, sector: false, flags: 0, room: None, id: 0 });
         }
     }
     for prop in dressing.iter().flat_map(|d| &d.props) {
@@ -206,6 +221,7 @@ pub fn load(
             sector: false,
             flags: prop.flags,
             room: prop.sectors.iter().map(|&s| s as usize).find(|&s| s < rooms.len()),
+            id: prop.id & 0xFF_FFFF,
         });
     }
     parts.retain(|p| !p.model.is_empty());
@@ -315,15 +331,15 @@ impl Solid {
     }
 }
 
-/// Read `sector`: as a model, `None` when it shows nothing, what of it is solid, and the `WorldSky.tbl` id its file has,
-/// 0 for none. Nothing of it when it is missing.
-pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Option<Solid>, u32) {
-    let Some(geometry) = read(fs, &sector.path, Sector::parse) else { return (None, None, 0) };
+/// Read `sector`: as a model, `None` when it shows nothing, what of it is solid, and the `WorldSky.tbl` and
+/// `WorldZone.tbl` ids its file has, 0 for none. Nothing of it when it is missing.
+pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Option<Solid>, [u32; 2]) {
+    let Some(geometry) = read(fs, &sector.path, Sector::parse) else { return (None, None, [0; 2]) };
     let model = sector.structure.looks.get(sector.look).zip(geometry.looks.get(sector.look)).and_then(|(look, shown)| {
         let model = sector_model(&geometry, shown, &look.materials);
         (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
     });
-    (model, Solid::of(&geometry), geometry.world_sky)
+    (model, Solid::of(&geometry), [geometry.world_sky, geometry.world_zone])
 }
 
 fn read<T, E: std::fmt::Display>(fs: &FileSystem, path: &str, parse: impl Fn(&[u8]) -> Result<T, E>) -> Option<T> {
@@ -452,6 +468,7 @@ mod tests {
     fn record(model_type: ModelType, flags: u32, details: Vec<Detail>) -> area::Prop {
         area::Prop {
             unique_id: 1,
+            guid: 0,
             parent: 0,
             model_type,
             path: r"Art\Foo.dgn".into(),

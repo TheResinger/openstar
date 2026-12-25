@@ -199,13 +199,22 @@ The renderer can be checked without anyone looking at the screen:
   next to the Windows config).
 - `OPENSTAR_NO_SOUND=1` starts the client without sound, as `OPENSTAR_CAPTURE` does. `OPENSTAR_CLIENT_EXE=<file>` is the
   `WildStar64.exe` music is decoded with, if not `Client64/` next to the `Patch` folder or in the working directory.
+  `OPENSTAR_SOUND_FILE=<file.wav>` writes the mix there, by the clock, and leaves the device alone: to measure what plays.
   `RUST_LOG=info,openstar_audio=debug,sound=debug` shows the zones' kits as they change, the events
   posted for them, the fight's combat and difficulty states, the UI sounds asked for and what the engine could not do. `OPENSTAR_WORLD` plays its zone's sound too.
 - `RUST_LOG=info,move=debug` logs the player's slides on steep ground (where each starts and ends, the face's
   normal and the speed); `move=trace` also logs the walk's position, velocity and ground normal every frame.
 - `cargo run --release -p openstar-audio --example render_event -- <Patch dir> <event name or hash> [<seconds>] [<out.wav>] [<second>:<state event> ...]`
   plays an event of `SoundEvent.tbl`, or writes it to a WAV file (outside the repository) and prints its loudness.
-  State events (`4:Set_State_Zone_Mood_02`) are posted on the way, to hear music change over.
+  State events (`4:Set_State_Zone_Mood_02`) are posted on the way, to hear music change over, and states set by number
+  (`4:1227356799=2472882549`, what a full-screen movie sets).
+- `cargo run --release -p openstar-audio --example dump_event -- <Patch dir> <event name, hash or object id>... [states:<group>]`
+  prints what an event does: its actions, the tree each plays with its volumes, and what states change on it. `states:<group>`
+  lists all that a state group changes.
+- `cargo run --release -p openstar-audio --example check_music -- <Patch dir> <seconds> [dominion] <event name>...` mixes
+  events in the states of a player out of combat, and tells where each is silent for more than 5 s or ends.
+- `cargo run --release -p openstar-vfs --example m3_sounds -- <Patch dir> <model|all>` prints the sounds a model's sequences
+  play (`SoundEvent.tbl` ids), or counts the models that have some.
 - `cargo run --release -p openstar-audio --example check_media -- <Patch dir> [<n>]` reads every bank to its last object
   and decodes every media file, or one in `n` (about 80 s for all of them on 8 threads).
 - `OPENSTAR_USER_DIR=<dir>` overrides the user folder the in-game addons'

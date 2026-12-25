@@ -567,7 +567,12 @@ impl SpellVisuals {
                     scale: v.f32(r, scale),
                     other_attachment: v.u32(r, other_attachment) as u16,
                     gates: Gates {
-                        unit: gates.get(&v.u32(r, effect_id)).copied().unwrap_or(0),
+                        // A row with only another effect's sounds has that effect's.
+                        unit: [v.u32(r, effect_id), uint(effect_sound)]
+                            .into_iter()
+                            .find(|id| sound_effects.contains_key(id))
+                            .and_then(|id| gates.get(&id).copied())
+                            .unwrap_or(0),
                         other: v.u32(r, prerequisite),
                     },
                     effect,

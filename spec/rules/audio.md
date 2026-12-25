@@ -283,6 +283,23 @@ none): [0] volume, [1] and [2] the auxiliary sends, [3] low-pass, [4] spread; `u
 `u16` points, 12 bytes a point (§3.1); then parameter curves as in §3.1. The curves' `x` is the distance in metres.
 `Structure_SFX` has 42 and `Structure_Voice` 2 `[table]`.
 
+### 3.5 States
+
+An object of type **1** is what a state sets: `u32` ID, then properties without ranges (§3.1) `[table]`. A node's list of
+states (§3.1, 6) names for each group (`u32`, then a `u8` that says when music follows it) its states and the type-1 object of each
+(`u32`, `u32`). What it sets is added to the node's own, decibels to decibels. A state that is not listed sets nothing, and
+a group in which none was set is in the state `None`, 748895195.
+
+`STMG` (§2) has the groups' times: `u32` group, `u32` default ms, a list of `u32` from, `u32` to, `u32` ms; 0 stands for `None`.
+They run from 0 to 4 s. **PROVISIONAL**: that the change goes evenly in decibels, and at once on music, whatever the `u8` says.
+
+`examples/dump_event` prints them. The ones on the top bus (3444197610, which all others play into) `[table]`:
+
+| Group | State | Sets | Who sets it |
+|---|---|---|---|
+| 1227356799 | 2472882549 | −96 dB over 500 ms | a full-screen movie, while it is up ([movies.md](movies.md) §5) |
+| 3132607279 | 3321600236 | −96 dB over 1 s | the client while it is silenced (§7.1) |
+
 ## 4. Actions (`FUN_140855e70`, made by `FUN_1408557d0`)
 
 `u16` kind, `u32` target, `u8` target is a bus, properties and ranges (14 delay, 15 fade), then by kind. The kind's high
@@ -394,7 +411,7 @@ Counted over all 140 banks (`crates/audio/examples/survey_fx.rs`):
   each, 0x6e on one more node; 0x74 on 19 sounds; 0x7e on one node; the two reverbs, 0x73 and 0x76, on one node each
   (objects 10203051 and 636713675 of bank 3252780248). None of their processing is traced.
 
-Not done: effects, ducking, voice limits and priorities, cones, and (but for music, §3.3) switching what plays when a
+Not done: effects, ducking, voice limits and priorities, cones, the volume actions, and (but for music, §3.3) switching what plays when a
 switch changes.
 
 ## 7. What the client plays
@@ -416,7 +433,9 @@ gain, which go from 0 to 1 in a straight line.
 | `sound.volumeUI` | 102 | 7 | 3152543886 |
 | `sound.volumeVoice` | 103 | 8 | 807569528 |
 
-How `sound.mute` and `sound.playInBackground` silence the client is not traced. Ours plays on unheard: **PROVISIONAL**.
+**Silence** (`FUN_140051e90`, each frame) `[code]`: `SoundContext` 0xa9 with `sound.mute` on, or with the window not active
+(app `+0x40` bit 0x2000 clear, `[inferred]` to be that) and `sound.playInBackground` off; else 0xaa. Both are of type 3 and set the state that takes the top
+bus down (§3.5), so everything plays on unheard. A movie's sound is not the engine's: ours is silenced apart.
 
 ### 7.2 UI sounds
 
@@ -512,6 +531,14 @@ The difficulty is the greatest level differential of the fight `[code]`. For eac
 combat and targets the player or the unit they control, `FUN_140472f70` looks up the `LevelDifferentialAttribute.tbl` row
 for the creature's level less the player's (1 for -4 and below, 5 for the same level, 9 for +4 and above) and raises
 `world + 0x7a10` to it. `FUN_1406139c0` puts that back to 10 while the controlled unit (`world + 0x6490`) is out of combat.
+
+And the player's **faction** (`0x140613f11`, by the local player's faction object, `world + 0x1bf0`): `SoundContext` 0x8b for 166
+(Dominion), 0x8c for 167 (Exiles), group 1861014819. The housing music (`Play_Housing_Music`, the Protostar skyplot of the
+opening, too) is a music switch by this group alone and has nothing for no faction: without it such a zone is silent.
+
+`FUN_140051cc0(category, context)` sets a type-3 row's state when it is not the category's last one. The others: 1, contexts
+0x94 / 0x95, whose rows name no state; 3, contexts 0x96 / 0x97 (group 3286112044, which nothing in the banks goes by); 6, 0xa1 as
+a world is left (group 2654748154, whose other state, 0xa0, muffles music and effects).
 
 So **most fights have no combat music** `[table]`. Of the 59 music switches that go by combat, 50 leave the calm music only
 from 7 on, against a creature two levels or more above the player; in between, and with no difficulty, their tree names the
@@ -612,6 +639,39 @@ deep), in deep water (6). A row plays when `((~ctx & 2 | ctx & 5) & (flags ^ 2))
 `WorldLayer.materialType` of the heaviest of the cell's four layers there; a material of 0 keeps the last one
 (`unit + 0x1334`), and 22 is skipped `[code]`. Ours reads the terrain's blend map at the unit's feet and, on a prop
 (more than half a metre off the terrain), keeps the last: **PROVISIONAL**.
+
+**The models' own sounds.** A model's file also names `SoundEvent` rows itself (718 of 34,712 models have single sounds, 469
+have loops `[data]`): the mounts, most props with a motor or a hum, and some creatures. The names say what they belong to
+(`Play_HoverBoard_Sprint`). Nothing in the tables refers to them.
+
+| Header slot | What |
+|---|---|
+| `0x2C8` | the events used: 8 bytes, the `SoundEvent` id at `+4` (`FUN_1402f4233`) |
+| `0x280` / `0x290` | the timeline's events (§8.5) of **kind 1**: `u16` 1, `u16` bone, `u16` emitter, `u16` index into `0x2C8` |
+| `0x2B8` | the emitters, 40 bytes: `u16` bone; at `+0x08` the game parameters it moves (32 bytes: `u32` `SoundParameter`, a track); at `+0x18` its loops |
+| a loop, 32 bytes | `u16` start and `u16` stop event (indices into `0x2C8`); at `+0x08` a track of `u32` times and `u8` values |
+
+- Each emitter is a game object of its own at its bone (`0x140304c38`) `[code]`.
+- A **single sound** is posted as the sequence comes to it, with 0x300000, so culled by distance (`0x1403056a5`). An event
+  whose `SoundEvent.flags` has 0x20000 is posted with 0x80300000 and a callback; what that is for was not read.
+- A **loop** is started when its track's value at the bone's time turns from 0, and stopped when it turns to 0
+  (`0x140304cb0`) or the model goes (`FUN_1402f27b0`).
+
+The hoverboard (`Invisible_Board.m3`, which carries every board's sound; the boards themselves have none):
+
+| Sequence | Sound |
+|---|---|
+| 152 run, 153 | loop 57755 `Play_HoverBoard_Flying_Constant` |
+| 154 walk backwards | loop 57758 |
+| 282 sprint | loop 59955 `Play_HoverBoard_Sprint` |
+| 1589 run start, 556 stop, 5472 double jump, 159 and 266 landing | 57756, 57757, 57752, 57753, 57754 |
+
+It has none for standing, getting on or getting off. Other mounts do: `Mount_DefianceSpeeder.m3` has 7545 in 1334 (birth) and 7546 in
+1614 (dismount).
+
+Ours (`m3::ModelSounds`, `UnitSounds::model_sound` and `model_loop`) plays those of the units' models. **PROVISIONAL**: from the
+unit's place, not the bone's; a loop plays while the unit is within its event's radius. Not done: the emitters' parameters, and the sounds
+of placed props and effect models.
 
 ### 8.6 Battle cries
 

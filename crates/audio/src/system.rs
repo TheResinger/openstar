@@ -1,6 +1,7 @@
 //! The threads around the engine: one mixes and keeps the device fed, one reads banks and media.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -125,7 +126,7 @@ impl AudioSystem {
         StreamOpener(self.commands.clone())
     }
 
-    /// Play on without being heard, or be heard again.
+    /// Play the streams on without being heard, or be heard again. What events play is silenced by a state of theirs.
     pub fn set_silent(&self, silent: bool) {
         self.send(Command::Silence(silent));
     }
@@ -238,7 +239,7 @@ struct Mixer {
     early: Vec<Command>,
     streams: Vec<Stream>,
     silent: bool,
-    /// The whole mix's gain, sliding to 0 or 1 by `silent`.
+    /// The streams' gain, sliding to 0 or 1 by `silent`.
     gain: f32,
 }
 
@@ -286,13 +287,54 @@ impl Mixer {
             None => out.fill(0.0),
         }
         self.streams.retain(|s| !s.is_over());
-        self.streams.iter().for_each(|s| s.mix(out));
+        let mut streamed = vec![0.0; out.len()];
+        self.streams.iter().for_each(|s| s.mix(&mut streamed));
         // A hundredth of a second from one to the other.
         let step = if self.silent { -100.0 } else { 100.0 } / RATE as f32;
-        for frame in out.chunks_exact_mut(2) {
+        for (frame, streamed) in out.as_chunks_mut::<2>().0.iter_mut().zip(streamed.as_chunks::<2>().0) {
             self.gain = (self.gain + step).clamp(0.0, 1.0);
-            frame.iter_mut().for_each(|v| *v *= self.gain);
+            frame.iter_mut().zip(streamed).for_each(|(v, s)| *v += s * self.gain);
         }
+    }
+}
+
+/// The mix written to a WAV file and not to the device (`OPENSTAR_SOUND_FILE`), to be measured. Its header is put right as
+/// it grows, so that a client that is ended leaves a file that can be read.
+struct Recording {
+    file: std::fs::File,
+    frames: u32,
+}
+
+impl Recording {
+    fn start() -> Option<Recording> {
+        let path = std::env::var_os("OPENSTAR_SOUND_FILE")?;
+        let file = std::fs::File::create(&path).map_err(|e| log::warn!("{}: {e}", path.display())).ok()?;
+        let mut recording = Recording { file, frames: 0 };
+        recording.header().map_err(|e| log::warn!("{}: {e}", path.display())).ok()?;
+        log::info!("the sound goes to {}", path.display());
+        Some(recording)
+    }
+
+    fn header(&mut self) -> std::io::Result<()> {
+        let size = self.frames.saturating_mul(4);
+        let mut header = b"RIFF".to_vec();
+        header.extend(size.saturating_add(36).to_le_bytes());
+        header.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        header.extend(RATE.to_le_bytes());
+        header.extend((RATE * 4).to_le_bytes());
+        header.extend(b"\x04\0\x10\0data");
+        header.extend(size.to_le_bytes());
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&header)?;
+        self.file.seek(SeekFrom::End(0)).map(|_| ())
+    }
+
+    fn write(&mut self, samples: &[f32]) -> std::io::Result<()> {
+        let bytes: Vec<u8> = samples.iter().flat_map(|v| ((v * 32_767.0) as i16).to_le_bytes()).collect();
+        self.file.write_all(&bytes)?;
+        let before = self.frames;
+        self.frames += samples.len() as u32 / 2;
+        if before / RATE != self.frames / RATE { self.header() } else { Ok(()) }
     }
 }
 
@@ -300,6 +342,7 @@ fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
     let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
     let mut output: Option<(Output, Option<Resampler>)> = None;
     let mut tried: Option<Instant> = None;
+    let mut recording = Recording::start();
     // Without a device the sound goes on unheard, by the clock.
     let mut clock = Instant::now();
     let (mut chunk, mut resampled) = ([0.0; CHUNK * 2], Vec::new());
@@ -320,7 +363,7 @@ fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
             output = None;
             clock = Instant::now();
         }
-        if output.is_none() && tried.is_none_or(|t| t.elapsed() > RETRY) {
+        if recording.is_none() && output.is_none() && tried.is_none_or(|t| t.elapsed() > RETRY) {
             match Output::open() {
                 Ok(o) => {
                     let resampler = (o.rate != RATE).then(|| Resampler::new(o.rate));
@@ -356,6 +399,10 @@ fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
                 }
                 while clock.elapsed() >= length {
                     mixer.render(&mut chunk, requests);
+                    if let Some(Err(e)) = recording.as_mut().map(|r| r.write(&chunk)) {
+                        log::warn!("the sound's file: {e}");
+                        recording = None;
+                    }
                     clock += length;
                 }
             }

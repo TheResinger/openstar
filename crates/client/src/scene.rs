@@ -1485,7 +1485,7 @@ pub struct Scene {
     start: Instant,
     /// The scene time of the last update, and the model events the shown character's sequences came to since.
     updated_ms: f32,
-    character_events: Vec<u32>,
+    character_events: Vec<ModelCue>,
     /// The player's own figure in the world, if any.
     character: Option<Character>,
     /// The world the player is in; while set, it is drawn instead of the
@@ -1545,17 +1545,24 @@ struct PropAnimator {
 }
 
 impl PropAnimator {
-    /// Sequence 150 (`DefaultStand`) if the model has it, else its first
-    /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
-    /// map prop plays has not been confirmed in the binary.
+    /// Sequence 1118 (`AP_State0_Idle`), which a placed prop plays (its `+0x16c`, set at `0x1403759e1` and played by
+    /// `FUN_140379330`), if the model has it, else 150 (`DefaultStand`), else its first looping sequence.
+    /// **PROVISIONAL**: what a model without 1118 goes on to, and what an unanimated actor plays, was not read.
     fn new(model: &Model) -> Option<PropAnimator> {
         Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
     }
 
-    /// One for a creature, whose stand can be a single frame, as a cinematic's actors' are.
+    /// One for a creature, which stands; its stand can be a single frame, as a cinematic's actors' are.
     fn of_creature(model: &Model) -> Option<PropAnimator> {
-        let stand = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
-        Some(PropAnimator::playing(model, PropAnimator::sequence(model).or_else(stand)?))
+        let still = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
+        let sequence = PropAnimator::span(model, 150).or_else(|| PropAnimator::sequence(model)).or_else(still);
+        Some(PropAnimator::playing(model, sequence?))
+    }
+
+    /// The start and length in ms of sequence `id`, if the model has one with a length.
+    fn span(model: &Model, id: u16) -> Option<(f32, f32)> {
+        let anim = model.animations.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)?;
+        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
     }
 
     fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
@@ -1569,12 +1576,10 @@ impl PropAnimator {
 
     /// The looped sequence's start and length in ms.
     fn sequence(model: &Model) -> Option<(f32, f32)> {
-        let anim = model
-            .animations
-            .iter()
-            .find(|a| a.sequence_id == 150 && a.end_ms > a.start_ms)
-            .or_else(|| model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms))?;
-        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        PropAnimator::span(model, 1118).or_else(|| PropAnimator::span(model, 150)).or_else(|| {
+            let anim = model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms)?;
+            Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
+        })
     }
 
     /// The time of the model's timeline it is at.
@@ -3815,8 +3820,9 @@ struct Animator {
     body_type: Option<(openstar_vfs::m3::Pose, f32)>,
     /// How long its shuffles last, s, left then right, if it has both.
     shuffles: Option<[f32; 2]>,
-    /// The model's events, on the sequences' timeline.
+    /// The model's events and sounds, on the sequences' timeline.
     events: Vec<openstar_vfs::m3::ModelEvent>,
+    sounds: Arc<openstar_vfs::m3::ModelSounds>,
     /// Each bone's priority by sequence class, for the classes an action has needed.
     priorities: HashMap<u32, Vec<i32>>,
     /// What spells play over the layers ([`actions`]).
@@ -3843,6 +3849,17 @@ struct Animator {
     render_states: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     /// The render state of each attachment point's bone (bone `+0x06`), by `ModelAttachment` id.
     point_states: HashMap<u16, u16>,
+}
+
+/// What a model's sequence came to ([`openstar_vfs::m3::ModelEvent`], [`openstar_vfs::m3::ModelSounds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCue {
+    /// A `ModelEvent` id.
+    Event(u32),
+    /// A `SoundEvent` id to post.
+    Sound(u32),
+    /// The `SoundEvent` ids that start and stop a sound that is to be playing now.
+    Loop { start: u32, stop: u32 },
 }
 
 /// What an [`Animator`] is playing, apart from the model it plays.
@@ -4013,6 +4030,7 @@ impl Animator {
             body_type: None,
             shuffles: shuffle_seconds(anims),
             events: model.events.clone(),
+            sounds: model.sounds.clone(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,
@@ -4190,16 +4208,19 @@ impl Animator {
         }
     }
 
-    /// The model's sequence `id`, if it has one with a length.
+    /// The model's sequence `id`, one with a length before one that is a single frame, which is held: a mine that lies
+    /// still, an open barrier that shows nothing.
     fn sequence(&self, id: u16) -> Option<&openstar_vfs::m3::Animation> {
-        self.sequences.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)
+        let known = || self.sequences.iter().filter(|a| a.sequence_id == id);
+        known().find(|a| a.end_ms > a.start_ms).or_else(|| known().next())
     }
 
     /// Start sequence `id` (which the model carries) with its own loop flag,
     /// fading in over `blend_ms` or else its own blend time.
     fn start_sequence(&mut self, id: u16, now_ms: f32, blend_ms: Option<f32>) {
         if let Some(a) = self.sequence(id) {
-            let mut clip = Clip::new(a, now_ms, a.loops());
+            let rests = openstar_lua::openstar_rules::locomotion::is_resting_state(id);
+            let mut clip = Clip::new(a, now_ms, a.loops() || rests);
             clip.class = self.legs_class;
             let blend = blend_ms.unwrap_or(a.blend_ms as f32);
             self.push(clip, blend, now_ms);
@@ -4284,27 +4305,40 @@ impl Animator {
         }
     }
 
-    /// [`Animator::advance`], handing over the model events its sequences come to from scene time `from_ms` on.
+    /// [`Animator::advance`], handing over the model events and the sounds its sequences come to from scene time
+    /// `from_ms` on, and the sounds that go on now, each time.
     ///
-    /// **PROVISIONAL**: of the sequences blending on the legs and on each action channel, the newest one's are told.
-    fn advance_hearing(&mut self, from_ms: f32, now_ms: f32, mut hear: impl FnMut(u32)) {
-        if self.events.is_empty() {
+    /// **PROVISIONAL**: of the sequences blending on the legs and on each action channel, the newest one's are told. The
+    /// client goes by the sequence that the bone of the event is in.
+    fn advance_hearing(&mut self, from_ms: f32, now_ms: f32, mut hear: impl FnMut(ModelCue)) {
+        if self.events.is_empty() && self.sounds.cues.is_empty() && self.sounds.loops.is_empty() {
             return self.advance(now_ms);
         }
+        let (events, sounds) = (&self.events, Arc::clone(&self.sounds));
         let mut tell = |events: &[openstar_vfs::m3::ModelEvent], plays: &[(Clip, f32, f32)]| {
             for (clip, since, until) in plays {
-                for e in events.iter().filter(|e| clip.comes_to(e.time_ms as f32, since.max(from_ms), until.min(now_ms))) {
-                    hear(e.event);
-                }
+                let comes = |e: &&openstar_vfs::m3::ModelEvent| {
+                    clip.comes_to(e.time_ms as f32, since.max(from_ms), until.min(now_ms))
+                };
+                events.iter().filter(comes).for_each(|e| hear(ModelCue::Event(e.event)));
+                sounds.cues.iter().filter(comes).for_each(|e| hear(ModelCue::Sound(e.event)));
             }
         };
         let before = self.plays();
-        tell(&self.events, &before);
+        tell(events, &before);
         self.advance(now_ms);
         // A sequence that followed on another began before now.
         let mut followed = self.plays();
         followed.retain(|(clip, ..)| clip.offset_ms < now_ms && !before.iter().any(|(old, ..)| old == clip));
         tell(&self.events, &followed);
+        if !sounds.loops.is_empty() {
+            let playing = self.plays();
+            let newest = playing.iter().filter(|(_, since, until)| (*since..*until).contains(&now_ms));
+            let times: Vec<f32> = newest.map(|(clip, ..)| clip.track_time(now_ms)).collect();
+            for l in sounds.loops.iter().filter(|l| times.iter().any(|t| l.is_on(*t))) {
+                hear(ModelCue::Loop { start: l.start, stop: l.stop });
+            }
+        }
     }
 
     /// Each sequence playing, with the scene time from and up to which it is the newest of its channel.
@@ -6038,6 +6072,7 @@ mod tests {
             pose_layers: Default::default(),
             shuffles: None,
             events: Vec::new(),
+            sounds: Arc::default(),
             priorities: HashMap::new(),
             actions: actions::Actions::default(),
             full_matrices: false,

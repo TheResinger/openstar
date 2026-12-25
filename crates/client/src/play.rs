@@ -64,7 +64,7 @@ use winit::event::WindowEvent;
 
 use crate::backdrop::CameraPose;
 use crate::renderer::GfxContext;
-use crate::scene::{Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
+use crate::scene::{ModelCue, Scene, UnitDraw, WeaponSequences, WeaponUse, SHEATH_SEQUENCES};
 use openstar_lua::openstar_rules::dash::{STATE_ROLL, STATE_ROLL_BACK, STATE_ROLL_RECOVERY};
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
@@ -439,6 +439,8 @@ pub struct WorldSession {
     tiles: VecDeque<world::LoadedTile>,
     /// The skies, and what is read of them.
     skies: crate::world_sky::WorldSkies,
+    /// The zone of the building's room the player is in, `None` for the ground's.
+    room_zone: Option<u32>,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
     /// The props' collision meshes placed around the player.
@@ -826,6 +828,7 @@ impl WorldSession {
             far_fog_distance: world::FAR_RADIUS,
             map_stem: def.map_stem().into(),
             skies: crate::world_sky::WorldSkies::new(fs.clone(), def.id),
+            room_zone: None,
             def,
             tiles: VecDeque::new(),
             streamer,
@@ -986,9 +989,13 @@ impl WorldSession {
         self.yaw
     }
 
-    /// The `WorldZone.tbl` id under the player, from the streamed tile it stands on (`Area::zone_at`, as
+    /// The `WorldZone.tbl` id where the player is: that of the building's room they are in, which goes before the ground's
+    /// (`FUN_1402d1210`), else from the streamed tile it stands on (`Area::zone_at`, as
     /// [`world::ZoneProbe`] reads it); `None` until that tile has loaded.
     pub fn player_zone(&self) -> Option<u32> {
+        if self.room_zone.is_some() {
+            return self.room_zone;
+        }
         let (x, z) = (self.position.x, self.position.z);
         let id = area::tile_at(x, z)?;
         let tile = self.areas.get(&id)?;
@@ -1408,6 +1415,7 @@ impl WorldSession {
             scene.set_world_player_turn(&if ride.is_some() { TurnPose::default() } else { self.turn_pose });
             let director = &self.cutscene.director;
             let looked_through = self.cutscene.view.is_none() && self.camera.first_person();
+            scene.set_world_passes_off(director.passes_off());
             scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
             scene.set_world_player_added(self.highlights.player(player));
@@ -1443,6 +1451,7 @@ impl WorldSession {
                 self.entities.set_riders(|unit| {
                     units.and_then(|u| u.get(unit).map(|u| u.riding.0)).filter(|&vehicle| vehicle != 0)
                 });
+                self.bind_props();
                 self.entities.tick();
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|mut p| {
@@ -1458,7 +1467,9 @@ impl WorldSession {
                     let class = self.entities.weapon_class(p.unit);
                     // What the player has done can hold it in a pose of its own while it stands (a switch, a shrine).
                     let held = units.map_or(0, |u| u.held_sequence(p.unit)) as u16;
-                    let sequences = if held != 0 && p.sequences == [SEQ_STAND] { vec![held, SEQ_STAND] } else { p.sequences };
+                    // It comes before its posture (`FUN_14046e720`).
+                    let stands = p.sequences.last() == Some(&SEQ_STAND);
+                    let sequences = if held != 0 && stands { vec![held, SEQ_STAND] } else { p.sequences };
                     let legs = Legs {
                         ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
                         weapon: class,
@@ -1485,6 +1496,7 @@ impl WorldSession {
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
                         acts: p.actor.is_some(),
                         attached: p.actor.and_then(|a| a.attached).or(hangs),
+                        prop: p.prop,
                     }
                 });
                 let draws = draws.collect();
@@ -1634,12 +1646,23 @@ impl WorldSession {
                 self.sounds.cast_sound(&sound, event_ms, player);
             }
             for (unit, event) in scene.take_model_events(player) {
-                if let (crate::loot::EVENT_BURST, Some(units)) = (event, units) {
+                if let (ModelCue::Event(crate::loot::EVENT_BURST), Some(units)) = (event, units) {
                     units.burst_loot(unit);
                 }
                 if self.cutscene.director.quiets_units() {
                     continue;
                 }
+                let event = match event {
+                    ModelCue::Event(event) => event,
+                    ModelCue::Sound(event) => {
+                        self.sounds.model_sound(unit, event);
+                        continue;
+                    }
+                    ModelCue::Loop { start, stop } => {
+                        self.sounds.model_loop(unit, start, stop);
+                        continue;
+                    }
+                };
                 let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
                 let ground = at.and_then(|at| self.material_at(at));
                 self.sounds.model_event(unit, event, ground);
@@ -1914,7 +1937,28 @@ impl WorldSession {
         if let Some(scene) = gfx.scene_mut() {
             self.skies.cinematic = self.cutscene.sky();
             self.skies.tick(self.frame_dt, scene, skies.unwrap_or_default(), units);
+            // Up from the soles, which can be a hair under the floor.
+            self.room_zone = scene.world_room_zone(self.position + Vec3::Y * 0.5);
         }
+    }
+
+    /// Give the units that stand for props of the map those props, with a model to play their sequences on, and open and
+    /// shut the doors among them.
+    fn bind_props(&mut self) {
+        let collision = &self.collision;
+        let mut wanted: HashMap<Arc<str>, (&str, u32)> = HashMap::new();
+        let wanted_of = std::cell::RefCell::new(&mut wanted);
+        self.entities.bind_props(|guid| {
+            let prop = collision.find(guid)?;
+            let path = prop.path.split_once('|').map_or(prop.path, |(path, _)| path);
+            let key: Arc<str> = entities::prop_model_key(path, prop.flags & world::ALL_DEFAULT_PARTS != 0).into();
+            wanted_of.borrow_mut().entry(key.clone()).or_insert((path, prop.flags));
+            Some(entities::BoundProp { key, world: prop.world })
+        });
+        for (key, (path, flags)) in wanted {
+            self.streamer.request_bound_model(&key, path, flags);
+        }
+        self.collision.set_doors(self.entities.doors());
     }
 
     /// Give the player `OPENSTAR_WORLD_HEALTH`'s part of their health once the world is in, 0 being dead (which needs
