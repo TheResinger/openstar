@@ -294,7 +294,10 @@ on (`+0x04`) and has a handler (`+0x40`).
 Input action 12 Interact (`FUN_1404d9450(world, down)`), for a living player with no placement or cinematic
 pending: if a CSI is running (`world + 0x7188`) it fires `CSIKeyPressed` (`b`) and stops. With an interact target,
 it becomes the target if it is not already, and on the press `FUN_14039d2c0` runs. With none, the prompt at
-`world + 0x7f20` is answered instead (a quest, a path mission, a challenge, a public event and so on by its kind).
+`world + 0x7f20` (`GameLib.SetInteractHintArrowObject`) is answered instead, on the press and on the release: the arrow of
+the object is shown, by its kind (jump table `0x1404d9668`) a path mission's (`FUN_14056f370`), a quest's (`FUN_140553890`
+with the extra data `+0x7f28` as the objective), a public event's or its objective's, a unit's (`FUN_14047ea60`), a
+challenge's (`FUN_14048d680`) or the nav point's (`FUN_1403aa0a0`).
 
 `FUN_14039d2c0`:
 

@@ -64,7 +64,8 @@ The renderer can be checked without anyone looking at the screen:
   that spawn report offline for any position.
   `--dump-particles <m3 path> [<seconds>]` runs a model's particle emitters and ribbons at
   the origin through its first sequence and prints the live counts and boxes, and the ribbons' two ends.
-- `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md`; it needs the game data.
+- `openstar --gen-natives-todo <out.md>` regenerates `docs/LUA_NATIVES_TODO.md` (the libraries' natives, the in-game
+  globals and the object classes' methods); it needs the game data.
 - Frame profiling (`crates/client/src/frame_profile.rs`, log target `perf`):
   `OPENSTAR_FRAME_PROFILE=<frames>` logs the fps and each frame phase's
   average and worst time (world tick, Lua, egui, and the renderer's fence

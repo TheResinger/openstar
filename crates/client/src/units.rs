@@ -3927,11 +3927,14 @@ fn path_locations(fs: &FileSystem, data: &mut openstar_lua::path_episode::PathDa
     use openstar_lua::path_episode::WorldLocation;
     let path = "ClientData://DB/WorldLocation2.tbl";
     if let Some(t) = table(fs, path) {
-        let cols = ["ID", "radius", "position0", "position1", "position2", "worldId", "worldZoneId", "phases"];
-        if let Some([id, radius, x, y, z, world, zone, phases]) = columns(&t, path, cols) {
+        let cols = [
+            "ID", "radius", "maxVerticalDistance", "position0", "position1", "position2", "worldId", "worldZoneId", "phases",
+        ];
+        if let Some([id, radius, vertical, x, y, z, world, zone, phases]) = columns(&t, path, cols) {
             for r in 0..t.row_count {
                 let row = WorldLocation {
                     radius: t.f32(r, radius),
+                    max_vertical: t.f32(r, vertical),
                     position: [t.f32(r, x), t.f32(r, y), t.f32(r, z)],
                     world: t.u32(r, world),
                     zone: t.u32(r, zone),

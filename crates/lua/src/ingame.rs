@@ -30,6 +30,20 @@ fn some_or_nothing(v: Option<u32>) -> MultiValue {
     v.map_or_else(MultiValue::new, |v| MultiValue::from_vec(vec![Value::Integer(i64::from(v))]))
 }
 
+/// `ChatChannel.tbl` `Datachron`, the type `FUN_14050d0b0` posts on.
+const DATACHRON_CHANNEL: u32 = 0x17;
+
+/// A global that fires `event`, then ends the player's interaction when it is of type `ends`.
+fn fire_global(lua: &Lua, event: &'static str, ends: Option<u32>) -> mlua::Result<Function> {
+    lua.create_function(move |lua, _: MultiValue| {
+        host(lua).fire(lua, event, &MultiValue::new());
+        if let Some(u) = units(lua).filter(|u| ends == Some(u.interaction().1)) {
+            crate::ui_event::fire_now(lua, &u, || u.end_interaction());
+        }
+        Ok(())
+    })
+}
+
 /// The globals implemented here.
 fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
     // FUN_14042ef80..FUN_14042f440, the `Event_Cancel*` globals ([`crate::interaction`]).
@@ -94,6 +108,52 @@ fn native(lua: &Lua, name: &str) -> mlua::Result<Option<Function>> {
                 _ => String::new(),
             };
             log::info!(target: "lua::chat", "{text}");
+            Ok(())
+        })?,
+        // The `Event_*` globals that fire one event with no arguments, `FUN_14042e350` .. `FUN_14042e5e0`: the event, and
+        // the interaction type the native then ends (0x07EA) when it is the player's.
+        "Event_ToggleCodex" => fire_global(lua, "ToggleCodex", None)?,
+        "Event_ToggleQuestLog" => fire_global(lua, "ToggleQuestLog", None)?,
+        "Event_HideQuestLog" => fire_global(lua, "HideQuestLog", None)?,
+        "Event_ToggleAchievementWindow" => fire_global(lua, "ToggleAchievementWindow", None)?,
+        "Event_ToggleMailWindow" => fire_global(lua, "ToggleMailWindow", None)?,
+        "Event_CloseCraftingWindow" => fire_global(lua, "CloseCraftingWindow", None)?,
+        // FUN_14050c500 / FUN_14050c7f0: the same.
+        "ToggleInventory" => fire_global(lua, "ToggleInventory", None)?,
+        "ToggleTradeSkillsInventory" => fire_global(lua, "ToggleTradeSkillsInventory", None)?,
+        // FUN_14050c790 / FUN_14050c820: with whether argument 1 is true, and with false.
+        "ShowInventory" => lua.create_function(|lua, show: Value| {
+            let show = !matches!(show, Value::Nil | Value::Boolean(false));
+            host(lua).fire(lua, "ShowInventory", &MultiValue::from_vec(vec![Value::Boolean(show)]));
+            Ok(())
+        })?,
+        "ToggleAbilitiesWindow" => lua.create_function(|lua, _: MultiValue| {
+            host(lua).fire(lua, "ToggleAbilitiesWindow", &MultiValue::from_vec(vec![Value::Boolean(false)]));
+            Ok(())
+        })?,
+        // 0x140001ba0, which does nothing.
+        "ToggleCharacterWindow" | "GetAbilitiesWindow" | "GetCharacterWindow" | "GetResourceCooldownPercent" => {
+            lua.create_function(|_, _: MultiValue| Ok(()))?
+        }
+        "Event_CloseVendorWindow" => fire_global(lua, "CloseVendorWindow", Some(0x31))?,
+        "Event_CloseTradeskillTrainerWindow" => fire_global(lua, "CloseTradeskillTrainerWindow", Some(0x2b))?,
+        "Event_CloseBankWindow" => fire_global(lua, "HideBank", Some(0x42))?,
+        "Event_CloseRealmBankWindow" => fire_global(lua, "HideRealmBank", Some(0x43))?,
+        // FUN_14042e3b0: `ShowQuestLog(idQuest)`, 0 without an argument.
+        "Event_ShowQuestLog" => lua.create_function(|lua, id: Value| {
+            let id = crate::costume::int_arg(lua, id, 0, "Event_ShowQuestLog")?;
+            host(lua).fire(lua, "ShowQuestLog", &MultiValue::from_vec(vec![Value::Integer(id as i64)]));
+            Ok(())
+        })?,
+        // FUN_14050d0b0: `(idCreature, strText)`: the text on the Datachron channel, in the name of the creature; nothing
+        // for no text or a creature without a row (`FUN_1404835c0`).
+        "Chat_PostDatachronMsg" => lua.create_function(|lua, (id, text): (Value, Option<String>)| {
+            let id = crate::costume::int_arg(lua, id, 0, "Chat_PostDatachronMsg")? as u32;
+            if let (Some(u), Some(text)) = (units(lua), text) {
+                if let Some(name) = u.creature_names.get(&id).cloned() {
+                    u.system_line(DATACHRON_CHANNEL, 0, text.encode_utf16().collect(), name);
+                }
+            }
             Ok(())
         })?,
         // FUN_14042e610: `FUN_140437a10(tutorials, id, popup, wnd, x, y, z = 1)`, which raises

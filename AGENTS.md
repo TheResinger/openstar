@@ -89,7 +89,7 @@ the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep.workspace = tr
   registered, addon lifecycle, event dispatch and the PreGame minimum API. The
   full generated catalogue is `docs/lua_api_catalogue.md`; regenerate it with
   the scripts in `tools/lua_api/` (commands in `docs/LUA_API.md`).
-- `docs/LUA_NATIVES_TODO.md`: the library natives as a roadmap, each ticked when built, with how often the stock
+- `docs/LUA_NATIVES_TODO.md`: the library natives, in-game globals and object methods as a roadmap, each ticked when built, with how often the stock
   addons call it. It is **generated**: regenerate with
   `cargo run -p openstar-client -- --gen-natives-todo docs/LUA_NATIVES_TODO.md` (needs the game data) instead of
   hand-editing it, after building natives. The headless `unbuilt` command lists the same natives in a live session.

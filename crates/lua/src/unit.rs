@@ -984,8 +984,15 @@ pub enum ClientRequest {
     MatchCastVoteSurrender(openstar_wire::MatchCastVoteSurrender),
     /// 0x05B2, from `MatchingGameLib.ConfirmRole` / `DeclineRoleCheck` (`FUN_1405c36e0` / `FUN_1407697a0`).
     MatchingRoleCheckResponse(openstar_wire::MatchingRoleCheckResponse),
-    /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`).
+    /// 0x0360, when a communicator call mentions an `Unknown` quest (`FUN_14043c1a0` -> `FUN_1405fca00`), and for a
+    /// remembered one that is not offered now (`FUN_1405fccb0`).
     QuestMentioned(openstar_wire::QuestMentioned),
+    /// 0x035E, from `Quest:ToggleIgnored` (`FUN_1405fcad0`).
+    QuestIgnore(openstar_wire::QuestIgnore),
+    /// 0x045F, from `Quest:Share` (`FUN_140668520`).
+    QuestShare(openstar_wire::QuestShare),
+    /// 0x045E, from `Quest:AcceptShare` / `RejectShare` (`FUN_1406683d0` / `FUN_140668420`).
+    QuestShareResponse(openstar_wire::QuestShareResponse),
     /// 0x0356, when an NPC dialog opens with a topic (`FUN_1405546b0`).
     DialogOpened(openstar_wire::DialogOpened),
     /// 0x035B, from `DialogResponse:Select` on a QuestAccept response (`FUN_140556b20`).

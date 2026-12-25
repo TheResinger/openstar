@@ -12,9 +12,9 @@ The crate does no I/O. `docs/LUA_API.md` has the reverse-engineered API and the 
 - `LuaRuntime`: mlua, Lua 5.1 vendored, matching the client's 5.1.4.
 - `ApiModule`: trait for native libraries registered eagerly or via `package.preload`.
 - `addon`: addon loading through an `AddonSource`: toc.xml, reading and writing `Addons.xml` and the client's rules for which addons load; `LuaRuntime::add_addons` / `load_addons` (replacements, `ModuleLoaded`, `OnLoad` in name order); `LuaRuntime::addons_xml`.
-- `catalog`: every other library's constants and native names, generated from the client (over `generated/lua_libs.rs`, `LuaRuntime::register_catalog`; natives not built raise errors naming them).
+- `catalog`: every other library's constants and native names, generated from the client (over `generated/lua_libs.rs`, `LuaRuntime::register_catalog`; natives not built raise errors naming them), and the game's object classes with their methods (`object_classes`, `method_built`).
 - `host`: event/timer dispatch; `LuaError` and the error limit; `RequestReloadUI`'s flag, `LuaRuntime::take_reload_request`, which the hosts act on by rebuilding the in-game UI.
-- `ingame`: the in-game globals.
+- `ingame`: the in-game globals; those not built raise an error naming their native, and are listed in `docs/LUA_NATIVES_TODO.md`.
 - `activation`: the client's 102-row activation table, which rows each unit has on (from `Creature2`, quests, taxis, loot, ...), `UnitActivationTypeChanged`, `Unit:GetActivationState`, the prompt texts (`spec/rules/interaction.md` §1).
 - `auto_walk`: the character's walk to a unit out of reach (`world + 0x70b0`), its console variables, what ends it and the units' hit radii (`spec/rules/interaction.md` §3.4).
 - `interaction`: the unit the Interact key acts on (`InteractiveUnitChanged`, `GameLib.GetInteractiveUnit`), acting on it (0x07EA, 0x0097, 0x0098, 0x00B3, 0x00E3, 0x00E4, 0x014E, 0x014F, 0x01B0, 0x0943, 0x0103), the player's interaction (world `+0x6640` / `+0x6644`) with its open and close events and 0x0237, and the 25 `Event_Cancel*` globals (`spec/rules/interaction.md`, `spec/rules/interaction-windows.md`).
@@ -145,8 +145,8 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `pvp_rating`: The personal PvP ratings from 0x0140 / 0x05ED with `PvpRatingUpdated` and `MatchMakingLib.GetPvpRatingByType` with its `PvPRatingFloor.tbl` floor.
 - `quest_direction`: The quest direction manager: where a quest direction points the map and the hint arrow (`spec/rules/quests.md` §11).
 - `quest_target`: The units that quests and public events are after: the `TargetGroup.tbl` test, and the activation rows that mark them or let the player talk to them (`spec/rules/quests.md` §2.4, `public-events.md` §5.1).
-- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
-- `quest`: The `Quest` library and its constants.
+- `quest_log`: The local player's quest log from 0x035F / 0x035C / 0x0361 / 0x012C with its timers and where each quest leads (`Units::quest_location`), the episodes derived from it, `QuestLib.GetTrackedEpisodes`, `QuestLib.IsInitialized`, the PvP quest count and `QuestLib.AbandonAllPvPQuests` and `Quest:Abandon` with their 0x035A requests, the communicator's callbacks (`Units::quest_callbacks`) with 0x035E, the quest hint arrow, the known quest categories (`QuestLib.GetKnownCategories`, `Game.QuestCategory`) the `Game.Episode` object and its `Game.QuestHub`.
+- `quest`: The `Quest` library and its constants, and the `Game.Quest` methods, sharing (0x045F / 0x045E) among them.
 - `recall`: The default recall command and the bind point.
 - `relationship`: `GameLib.SearchRelationshipStatusByCharacterName` over the friends, neighbors and group.
 - `repair`: `GameLib.CanRepairAll` / `GetRepairAllCost` over the items' durability and base value.

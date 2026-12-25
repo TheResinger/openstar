@@ -160,9 +160,29 @@ fn the_interact_hint_arrow_starts_as_none() {
     assert_eq!(eval(&rt, "return GameLib.GetInteractHintArrowObject().objTarget == GameLib.GetUnitById(42)"), "Boolean(true)");
     units.set_hint_arrow(6, 99, 0);
     assert_eq!(eval(&rt, get), r#"Integer(6) Integer(0) String("nil") String("nil")"#);
-    // A quest with its objective index as the extra data: the quest is not looked up yet.
+    // A quest the client has no record of, with its objective index as the extra data.
     units.set_hint_arrow(1, 5, 2);
     assert_eq!(eval(&rt, get), r#"Integer(1) Integer(2) String("nil") String("nil")"#);
+    // The nav point: what `GetNavPoint` gives.
+    units.set_player(Some(42));
+    eval(&rt, "GameLib.SetNavPoint({x = 1, y = 2, z = 3}, 7)");
+    units.set_hint_arrow(8, 0, 0);
+    let point = "local t = GameLib.GetInteractHintArrowObject().objTarget return t.tPosition.y, t.nMapZoneId";
+    assert_eq!(eval(&rt, point), "Number(2.0) Integer(7)");
+}
+
+#[test]
+fn a_quest_is_the_hint_arrows_target() {
+    use openstar_lua::quest_log::{QuestData, QuestRow};
+    let quests = QuestData { quests: [(5, QuestRow::default())].into(), ..Default::default() };
+    let units = std::rc::Rc::new(Units::new(Formulas::from_rows([])).with_quest_data(quests));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(std::rc::Rc::clone(&units));
+    rt.register(GameLib::new(Rc::new(GameInfo::default()))).unwrap();
+    rt.lua().globals().set("Q", openstar_lua::LuaQuest(5)).unwrap();
+    eval(&rt, "GameLib.SetInteractHintArrowObject(Q, 1)");
+    let get = "local o = GameLib.GetInteractHintArrowObject() return o.eHintArrowType, o.nExtraData, o.objTarget == Q";
+    assert_eq!(eval(&rt, get), "Integer(1) Integer(1) Boolean(true)");
 }
 
 

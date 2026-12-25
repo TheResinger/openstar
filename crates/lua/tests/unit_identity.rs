@@ -7,7 +7,7 @@ use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
     AccountTier, AnyMessage, RegisterUnitCreature, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
-use openstar_lua::{LuaRuntime, LuaUnit, Units, UNKNOWN_NAME_TEXT};
+use openstar_lua::{LuaRuntime, LuaUnit, UnitState, Units, UNKNOWN_NAME_TEXT};
 
 fn runtime() -> (LuaRuntime, Rc<Units>) {
     let names = HashMap::from([(100, "Bloodwing Swooper".to_string()), (101, String::new())]);
@@ -113,7 +113,7 @@ fn a_missing_unit_answers_as_the_client_does() {
             &rt,
             "return U:GetName(), U:GetRaceId(), select('#', U:GetClassId()), select('#', U:GetGender()), U:GetType()"
         ),
-        ["Nil", "Nil", "Integer(0)", "Integer(0)", "String(\"\")"]
+        ["String(\"\")", "Nil", "Integer(0)", "Integer(0)", "String(\"\")"]
     );
 }
 
@@ -259,4 +259,17 @@ fn the_effective_item_level_is_the_players_average() {
     // Any other unit reads 0; a missing one nil.
     assert_eq!(read(0x20), ["Integer(0)"]);
     assert_eq!(read(0x99), ["Nil"]);
+}
+
+#[test]
+fn a_name_is_a_string_whatever_the_unit() {
+    let units = std::rc::Rc::new(Units::new(Formulas::from_rows([])));
+    let mut rt = LuaRuntime::new().unwrap();
+    rt.attach_units(std::rc::Rc::clone(&units));
+    units.insert(7, UnitState::default());
+    // One without a name (a drop of account currency under the mouse) and one that has gone: the tooltip formats both.
+    for id in [7, 8] {
+        rt.lua().globals().set("U", LuaUnit(id)).unwrap();
+        assert_eq!(rt.lua().load("return string.format('%s.', U:GetName())").eval::<String>().unwrap(), ".");
+    }
 }

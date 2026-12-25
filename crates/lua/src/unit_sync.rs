@@ -209,10 +209,6 @@ impl Units {
             AnyMessage::QuestInit(m) => self.quest_init(m),
             AnyMessage::QuestState(m) => {
                 self.quest_state_message(m);
-                // FUN_1405fb670 -> FUN_14043b4e0 over the rows of the quest.
-                self.communicator_quest_changed(u32::from(m.quest_id));
-                // PROVISIONAL (`crate::dialog`): an open dialog is rebuilt from the new state.
-                self.dialog_quest_changed();
             }
             AnyMessage::QuestObjectiveLocationUpdate(m) => self.quest_objective_moved(m),
             // `FUN_1403dc280`: `unit + 0x35f8`, not for the local player.
@@ -224,6 +220,7 @@ impl Units {
             // FUN_1405fb830: the counter, then FUN_14043b4e0.
             AnyMessage::QuestObjectiveProgress(m) => {
                 self.quest_objective_progress(m);
+                self.withdraw_unoffered_callbacks();
                 self.communicator_quest_changed(u32::from(m.quest_id));
             }
             AnyMessage::CommunicatorMessage(m) => self.communicator_message(m),

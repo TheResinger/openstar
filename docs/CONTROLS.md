@@ -38,6 +38,8 @@ The chain from a physical key to an input action follows the client and uses the
      shortcut yet.
    - The 33 window toggles fire their Apollo events (`input_dispatch::apollo_event`), so the addons open their
      windows. Examples are `ToggleInventory`, `InvokeOptionsDialog` and `ToggleZoneMap`.
+   - Communicator (6) takes the last communicator call, or hands in the first quest that can be by communicator, on
+     each dispatch (`FUN_1404d7a10`, `0x1404d7b2a` -> `FUN_14043c700`; `Units::call_contact`).
    - Movement (actions 24–29), mouse turn (32), mouse look (47) and camera zoom (45, 46) are handled in
      [play.rs](../crates/client/src/play.rs). The movement follows the client's update (`FUN_1403a25c0`, §6.7):
      - the player walks at 3 m/s and runs at 8 m/s, or 4 m/s backwards;
@@ -148,7 +150,7 @@ built (spec §6.9, §6.10). What is left:
   `MouseOverInteractive`. Interact (12) acts on the interact target, and a click's ActivateTarget on the target: the
   service windows (0x07EA), the dialog, spells (0x0097, 0x00B3), loot (0x014F), taxis, vehicles, chairs and gathering
   nodes. DefaultAttack sends 0x00E3 as is. Left: walking to a unit out of reach, the path missions' rows (2, 28..35,
-  74), the prompts Interact answers with no unit, and the class's basic attack spell and its range.
+  74), the arrows Interact shows with no unit but a quest's, a challenge's and the nav point's (none is drawn yet), and the class's basic attack spell and its range.
 - **Unknown tests.** The visibility test `FUN_140466b90`, a few unit flags and the actor test of the tab target
   are skipped, as is the mount redirect of `SetTarget`. Automatic mouse mode is always off.
 - **The drop range.** With `player.stickyTargeting` off the client drops a target past GameFormula 1009's range.
