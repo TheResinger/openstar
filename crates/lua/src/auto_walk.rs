@@ -89,6 +89,15 @@ impl Units {
         Some((between - radius(unit) - radius(self.player()?)).max(0.0))
     }
 
+    /// The metres between them up or down, less how far both reach (`FUN_1403b2240`), on the same terms.
+    pub(crate) fn edge_height(&self, unit: u32) -> Option<f32> {
+        let radii = self.hit_radii.borrow();
+        let radius = |id: u32| radii.get(&id).copied().unwrap_or(0.0);
+        let player = self.player()?;
+        let (a, b) = (self.unit_position(player)?, self.unit_position(unit)?);
+        Some(((a[1] - b[1]).abs() - radius(unit) - radius(player)).max(0.0))
+    }
+
     /// `FUN_1405592f0(world + 0x70b0, unit, 3, _, range, _, resurrect)`: starts walking to `unit`, unless the console
     /// variable is off.
     pub(crate) fn start_walk(&self, unit: u32, range: f32, resurrect: bool) -> bool {

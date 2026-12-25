@@ -90,13 +90,8 @@ const DEBOUNCE_DEFAULT_MS: u32 = 150;
 const TARGET_TYPE_RETICLE: u32 = 4;
 /// The spell tags `FUN_1403d8c10` looks for.
 const CAST_NOW_TAGS: [u32; 4] = [3, 4, 5, 10];
-/// `Spell4CastResult.tbl` 151, `Prereq_CasterCast`.
-const PREREQ_CASTER_CAST: u16 = 151;
 /// The unit kind of a vehicle whose cast counts as its rider's (`FUN_14039df50`).
 const KIND_VEHICLE: u32 = 3;
-
-/// The unit kind of a ghost, which casts as the dead do (`0x1403afd20`).
-const KIND_GHOST: u32 = 23;
 
 /// A shortcut a key activates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,6 +113,8 @@ pub(crate) struct ActionBarInput {
     debounce: HashMap<u32, (u8, u64)>,
     /// The time last given ([`Units::set_action_bar_time`], ms), which a mouse signal acts at.
     now: u64,
+    /// The input actions of the slots and the innate whose key is down.
+    keys: Vec<u32>,
     /// The settings last given ([`Units::action_bar_tick`]).
     pub(crate) settings: ActionBarSettings,
 }
@@ -214,6 +211,16 @@ pub(crate) struct CastCheck {
     pub queued: bool,
 }
 
+/// The `Spell4CastResult` row for a vital that is not as `casterInnateRequirement` asks (`FUN_1403b1780`).
+pub(crate) fn vital_failure(vital: u32) -> u16 {
+    match vital {
+        1 => 44,
+        3 => 176,
+        // `CasterVitalCost`.
+        _ => cost_failure(vital).unwrap_or(175),
+    }
+}
+
 /// The `Spell4CastResult` row for a cost the caster cannot pay in `vital` (`FUN_1403b3320`), for the vitals whose
 /// amount is known here.
 fn cost_failure(vital: u32) -> Option<u16> {
@@ -289,30 +296,40 @@ impl Units {
     /// queue of `queue_max_ms`. The press asks it before it sends, and the shortcut's refresh (`FUN_1405c8ec0`) for
     /// the button's display.
     ///
-    /// **PROVISIONAL**: built are the timers (`spec/rules/ability-queue.md`), whether the caster is dead
-    /// (`Spell4Conditions`, [`openstar_rules::SpellCasts::dead_caster_failure`]) or rides (`riding_failure`), the costs and the caster's
-    /// prerequisite (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat). One that needs a condition
-    /// not built counts as met. Range, target, crowd control, charges and the caster's other states are not looked at.
+    /// Asked are the charges, what [`Units::caster_failures`] does and the caster's prerequisite
+    /// (`Spell4.prerequisiteIdCasterCast`; an Esper's innate asks for combat).
+    ///
+    /// **PROVISIONAL**: the target and its range are left to the server here, since the client picks a target or walks up
+    /// to it before it refuses (`FUN_14055bdc0`, `FUN_140559500`); the button's own check
+    /// ([`Units::shown_failure`]) looks at them.
     pub(crate) fn cast_check(&self, spell4_id: u32, queue_max_ms: u32) -> CastCheck {
         let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
             return CastCheck::default();
         };
-        let timers = self.cast_timers(spell4_id).check(queue_max_ms);
-        let dead = self.get(player).is_some_and(|u| u.dead || u.kind == KIND_GHOST);
-        let dead = self.spells.dead_caster_failure(spell, dead);
-        let riding = self.riding_failure(spell);
-        let mut failures: Vec<u16> = [timers.cast, dead, riding, timers.cooldown].into_iter().flatten().collect();
-        failures.extend(self.unpaid_cost(spell4_id));
-        let prerequisite = spell.caster_prerequisite;
-        if prerequisite != 0 && self.check_prerequisite(player, prerequisite) == Some(false) {
-            failures.push(PREREQ_CASTER_CAST);
+        if self.out_of_charges(spell) {
+            return CastCheck { failures: vec![openstar_rules::cast_rules::NO_CHARGES], queued: false };
         }
+        let mut check = self.caster_failures(spell4_id, queue_max_ms, 0);
+        check.failures.extend(self.caster_prerequisite_failure(player, self.cast_target(spell4_id), spell));
+        check
+    }
+
+    /// The failures of `FUN_1403afb10` in its order: the cast in progress, the caster's states but the conditions
+    /// `ignored`, and their crowd control ([`Units::caster_failure`]), the cooldowns (`spec/rules/ability-queue.md`), the
+    /// vitals the spell asks for and its costs.
+    pub(crate) fn caster_failures(&self, spell4_id: u32, queue_max_ms: u32, ignored: u32) -> CastCheck {
+        let (Some(spell), Some(player)) = (self.spells.get(spell4_id), self.player()) else {
+            return CastCheck::default();
+        };
+        let timers = self.cast_timers(spell4_id).check(queue_max_ms);
+        let caster = self.caster_failure(player, spell4_id, spell, ignored);
+        let (requirement, cost) = (self.requirement_failure(player, spell), self.unpaid_cost(spell4_id));
+        let failures = [timers.cast, caster, timers.cooldown, requirement, cost].into_iter().flatten().collect();
         CastCheck { failures, queued: timers.queued }
     }
 
-    /// Whether the player cannot cast `spell4_id` now, which turns the button's key red: any failure of the
-    /// [cast check](Units::cast_check) does (`FUN_1405c8130`, the shortcut's vtable `+0x88`). A spell the queue
-    /// covers has none, so its key stays white.
+    /// Whether the player cannot cast `spell4_id` now, by the [cast check](Units::cast_check). A spell the queue covers
+    /// can be.
     pub(crate) fn cannot_cast(&self, spell4_id: u32, queue_max_ms: u32) -> bool {
         !self.cast_check(spell4_id, queue_max_ms).failures.is_empty()
     }
@@ -415,8 +432,23 @@ impl Units {
         self.events.borrow_mut().push(refused);
     }
 
+    fn key_held(&self, action: u32, down: bool) {
+        let keys = &mut self.action_bar.borrow_mut().keys;
+        keys.retain(|&k| k != action);
+        if down {
+            keys.push(action);
+        }
+    }
+
+    /// Whether the key of an ActionBarButton is held down, for the pressed art (`FUN_1406c7400`, which asks the input
+    /// manager). **PROVISIONAL**: only the action bar's slots and the innate are known.
+    pub(crate) fn button_key_held(&self, content_type: &str, content_id: i32) -> bool {
+        button_action(content_type, content_id).is_some_and(|a| self.action_bar.borrow().keys.contains(&a))
+    }
+
     /// `FUN_1404da740`: action bar slot `slot`'s key went down or up at `now` (ms).
     pub fn action_bar_key(&self, slot: u8, down: bool, settings: ActionBarSettings, now: u64) {
+        self.key_held(FIRST_SLOT_ACTION + u32::from(slot), down);
         self.activate_slot(slot, u8::from(down), settings, now);
         if down {
             // FUN_1404da870, at once or from the timer (taken as at once).
@@ -426,6 +458,7 @@ impl Units {
 
     /// `FUN_1404da2e0`: the innate key (input action 123) went down or up at `now` (ms).
     pub fn innate_key(&self, down: bool, settings: ActionBarSettings, now: u64) {
+        self.key_held(INNATE_ACTION, down);
         self.activate_innate(u8::from(down), settings, now);
         if down {
             // At once or from the timer at `world + 0x14f0` (taken as at once).
@@ -643,10 +676,10 @@ impl Units {
     /// it has targeted. The real client named the player's own unit with every button of an Esper's (149 of them,
     /// recorded 2026-12-24); with another's a server refuses what is cast round the caster.
     ///
-    /// **PROVISIONAL**, not done: for the first group with no target the client takes the enemy nearest ahead within
-    /// `GameFormula` 325's 5 m; and spells with bits 26 and 28 of the record's `+0x10c`, which is no table column
-    /// known, name the target only when they may be cast on it, else the caster.
-    fn cast_target(&self, spell4_id: u32) -> u32 {
+    /// **PROVISIONAL**, not done: for the first group with no target a press (not the button's check) takes the enemy
+    /// nearest ahead within `GameFormula` 325's 5 m; and with the preference at bit 0 of `world + 0x7ba0` a helpful spell
+    /// that may go on its caster (`Spell4TargetMechanics.flags` 1 and 2) does so unless the target is friendly.
+    pub(crate) fn cast_target(&self, spell4_id: u32) -> u32 {
         /// `Spell4Base.castMethod` of the casts that name no unit.
         const NAMES_NONE: u32 = 3;
         let spell = self.spell(spell4_id);

@@ -143,7 +143,9 @@ impl WindowTree {
         }
         if w.class == "ActionBarButton" && !w.shortcut_icon.is_empty() {
             let held = self.hover == Some(id) && self.shortcut_pressed.iter().any(|p| p.0 == id);
-            draw_shortcut_icon(w, res, opacity, t, held, &own_clip, out);
+            let hovered = self.hover == Some(id);
+            draw_shortcut_icon(w, res, opacity, t, (held, hovered), self.time, &own_clip, out);
+            draw_shortcut_count(w, res, opacity, t, &own_clip, out);
             draw_shortcut_cooldown(w, res, opacity, t, &own_clip, out);
         }
         if w.class == "ActionBarButton" {
@@ -610,40 +612,122 @@ fn uses_base_button_art(w: &Window) -> bool {
     w.attrs.get("UseBaseButtonArt").is_some_and(|v| v.trim() == "1")
 }
 
-/// The pressed art an ActionBarButton draws over its icon (`+0x798`, loaded by name in `FUN_1406c3de0`).
+/// The art an ActionBarButton draws over its icon, loaded by name in `FUN_1406c3de0`: pressed (`+0x798`), its spell being
+/// cast (`+0x768`), the global cooldown over (`+0x7c8`), its cast cut short (`+0x7f8`) and its own cooldowns over
+/// (`+0x858`).
 const PRESSED_OVERLAY: &str = "sprAS_ButtonPress";
+const CASTING_OVERLAY: &str = "sprAS_ChannelCast";
+const READY_FLASH: &str = "sprAS_ReadyFlash";
+const INTERRUPT_FLASH: &str = "sprAS_Interrupt";
+const OFF_COOLDOWN_FLASH: &str = "sprAS_OffCooldownFlash";
+/// How long each flash shows, in seconds: its value starts here and falls by 1 a second (`FUN_1406c7e60`).
+const READY_FLASH_S: f64 = 0.25;
+const INTERRUPT_FLASH_S: f64 = 0.5;
+const OFF_COOLDOWN_FLASH_S: f64 = 0.5;
 
-/// An ActionBarButton's shortcut icon, as its paint (`FUN_1406c7400`) draws it when the button has a shortcut and no
-/// `UseBaseButtonArt`: the icon sprite (`+0x708`) over the content rect (`FUN_1406c5d70`), white,
-/// or 0.4 grey when the window is disabled (`+0x1c` bit 3, `IsEnabled`), and [`PRESSED_OVERLAY`] over it while the
-/// button is `held` down with the mouse inside (the Button's pressed states).
+/// The colour an ActionBarButton's icon and what lies over it are multiplied by (`FUN_1406c7400`): 0.4 grey on a disabled
+/// button (`+0x1c` bit 3, `IsEnabled`); else 1.4 with the mouse over it (bit 7) times 0.4 for a shortcut whose display is
+/// darkened.
+fn shortcut_tint(enabled: bool, hovered: bool, darkened: bool) -> Color {
+    const DARK: f32 = 0.4;
+    let (over, dark) = (if hovered { 1.4 } else { 1.0 }, if darkened { DARK } else { 1.0 });
+    let v = if enabled { over * dark } else { DARK };
+    Color::rgba(v, v, v, 1.0)
+}
+
+/// An ActionBarButton's shortcut icon and the art of its state, as its paint (`FUN_1406c7400`) draws them when the
+/// button has a shortcut and no `UseBaseButtonArt`: over the content rect (`FUN_1406c5d70`), all in one tint
+/// ([`shortcut_tint`]) and saturation, each a step higher than the one before (`spec/rules/action-bar-button.md` §7).
+/// `held` is the button held down with the mouse inside, and `now` the tree's clock.
 ///
-/// **PROVISIONAL**:
-/// - The rect's scale about its centre (the `+0x620` animation) and the jitter (`+0x6c0`) are taken as at rest.
-/// - The pressed art of a key held down (the paint asks the input manager for the button's action) is not drawn.
-/// - The shortcut's own tint (`display + 0xc0` when `+0xe4` is set, the unusable grey), the mouse-over brightening
-///   (×1.4, `+0x1c` bit 7) and the other overlays drawn after the icon (`+0x768`, `+0x7c8`, `+0x738`, `+0x7f8`,
-///   `+0x858`) and the count text (`FUN_1406c6db0`) are not drawn.
+/// The rect's scale (the `+0x620` animation) stays 1: nothing in the client moves it from there.
+/// **PROVISIONAL**: the two effects of the pet and vehicle bars' shortcuts and of one failure (the jitter `+0x6c0` of a
+/// refused press and the soft glow `+0x6a0` of 112, `Target_CannotBe_Moving`) are not drawn.
+#[allow(clippy::too_many_arguments)]
 fn draw_shortcut_icon(
     w: &Window,
     res: &mut UiResources,
     opacity: f32,
     t: f32,
-    held: bool,
+    (held, hovered): (bool, bool),
+    now: f64,
     clip: &Rect,
     out: &mut DrawList,
 ) {
-    const DISABLED: Color = Color::rgba(0.4, 0.4, 0.4, 1.0);
     if uses_base_button_art(w) {
         return;
     }
     let (rect, _) = shortcut_rects(w, res);
-    let tint = if w.enabled { Color::WHITE } else { DISABLED };
+    let state = &w.shortcut_state;
+    let tint = shortcut_tint(w.enabled, hovered, state.darkened);
+    out.set_saturation(state.saturation);
     draw_sprite(res, &w.shortcut_icon, rect, tint, opacity, t, None, clip, out);
-    if held {
+    let mut over = |sprite: &str, tint: Color, t: f32| {
         out.raise(1);
-        draw_sprite(res, PRESSED_OVERLAY, rect, Color::WHITE, opacity, t, None, clip, out);
+        draw_sprite(res, sprite, rect, tint, opacity, t, None, clip, out);
+    };
+    if w.enabled && (held || state.pressed) {
+        over(PRESSED_OVERLAY, tint, t);
     }
+    let flash = |at: Option<f64>, lasts: f64| at.map(|at| now - at).filter(|age| (0.0..lasts).contains(age));
+    if state.casting {
+        over(CASTING_OVERLAY, tint, t);
+    } else if let Some(age) = flash(state.ready_at, READY_FLASH_S) {
+        over(READY_FLASH, tint, age as f32);
+    }
+    if let Some((sprite, colour, rate)) = &state.prompt {
+        over(sprite, tint.tint(*colour), t * rate);
+    }
+    if let Some(age) = flash(state.interrupted_at, INTERRUPT_FLASH_S) {
+        over(INTERRUPT_FLASH, tint, age as f32);
+    }
+    if let Some(age) = flash(state.off_cooldown_at, OFF_COOLDOWN_FLASH_S) {
+        over(OFF_COOLDOWN_FLASH, tint, age as f32);
+    }
+    out.set_saturation(1.0);
+}
+
+/// The charges of an ActionBarButton's shortcut and the recharge of the next (`FUN_1406c6db0`): the count in white at the
+/// top right (text flags 2) of the content rect less `RightMargin` and `BottomMargin`, in the `CountFontAttribute` font;
+/// and while one recharges, over the rect the `RechargeBar` anchors give in the content rect, the empty art and then the
+/// full one, cut to the part that is done from the bottom up.
+fn draw_shortcut_count(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
+    let state = &w.shortcut_state;
+    if state.count.is_empty() || uses_base_button_art(w) {
+        return;
+    }
+    let attr = |k: &str| w.attrs.get(k).map_or("", |v| v.trim());
+    let number = |k: &str| attr(k).parse::<f32>().unwrap_or(0.0);
+    let (content, _) = shortcut_rects(w, res);
+    out.raise(1);
+    // The constructor's font for a form that names none.
+    let font = Some(attr("CountFontAttribute")).filter(|f| !f.is_empty()).unwrap_or("Thick");
+    let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
+    let rect =
+        Rect { right: content.right - number("RightMargin"), bottom: content.bottom - number("BottomMargin"), ..content };
+    let flags = TextFlags { right: true, singleline: true, ..Default::default() };
+    draw_text(res, &[(state.count.as_str(), &style)], rect, flags, opacity, clip, out);
+    if state.recharge <= 0.0 {
+        return;
+    }
+    let sides = ["L", "T", "R", "B"];
+    let points = sides.map(|s| number(&format!("RechargeBar{s}AnchorPoint")));
+    let offsets = sides.map(|s| number(&format!("RechargeBar{s}AnchorOffset")));
+    let whole =
+        Rect::new(content.left.trunc(), content.top.trunc(), content.right.trunc(), content.bottom.trunc());
+    let bar = crate::tree::anchor_rect(whole, points, offsets);
+    let art = |sprite: &str, colour: &str, default: &str| {
+        let sprite = Some(attr(sprite)).filter(|s| !s.is_empty()).unwrap_or("WhiteFill").to_owned();
+        let colour = Some(attr(colour)).filter(|c| !c.is_empty()).unwrap_or(default);
+        (sprite, res.colors.resolve(colour).unwrap_or(Color::WHITE))
+    };
+    let (empty, behind) = art("RechargeBarEmptyAttribute", "RechargeBarEmptyColorAttribute", "black");
+    let (full, colour) = art("RechargeBarFullAttribute", "RechargeBarFullColorAttribute", "blue");
+    out.raise(1);
+    draw_sprite(res, &empty, bar, behind, opacity, t, None, clip, out);
+    let done = Rect { top: bar.bottom - (1.0 - state.recharge) * bar.height(), ..bar };
+    out.raise(1);
+    draw_sprite(res, &full, bar, colour, opacity, t, None, &clip.intersect(&done), out);
 }
 
 /// The art over an ActionBarButton while the global cooldown runs (`+0x828`, loaded by name in `FUN_1406c3de0`).
@@ -663,9 +747,8 @@ pub(crate) fn global_cooldown_rect(content: Rect, gone: f32) -> Rect {
 ///
 /// There is no radial sweep: the constructor turns the window's off for this class (`+0x1d` bit 4).
 ///
-/// **PROVISIONAL**:
-/// - The font at `+0xc08` is taken to be `CooldownFontAttribute`, by its name; the window's font stands in without it.
-/// - Class flag bit 14, which leaves it out, has no known attribute.
+/// The font at `+0xc08` is `CooldownFontAttribute` (`FUN_1406c98e0`), `CRB_HeaderMedium` without it.
+/// **PROVISIONAL**: class flag bit 14, which leaves it out, has no known attribute.
 fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f32, clip: &Rect, out: &mut DrawList) {
     const TINT: Color = Color::rgba(0.15, 0.15, 0.15, 0.75);
     let cooldown = &w.shortcut_cooldown;
@@ -681,7 +764,7 @@ fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f3
     if !uses_base_button_art(w) {
         draw_sprite(res, &w.shortcut_icon, rect, TINT, opacity, t, None, clip, out);
     }
-    let font = w.attrs.get("CooldownFontAttribute").map(|v| v.trim()).filter(|f| !f.is_empty()).unwrap_or(&w.font);
+    let font = w.attrs.get("CooldownFontAttribute").map(|v| v.trim()).filter(|f| !f.is_empty()).unwrap_or("CRB_HeaderMedium");
     let style = TextStyle { font: res.fonts.table.resolve(font), color: Color::WHITE };
     let flags = TextFlags { center: true, vcenter: true, ..Default::default() };
     draw_text(res, &[(cooldown.text.as_str(), &style)], rect, flags, opacity, clip, out);
@@ -748,18 +831,20 @@ fn squeeze(quads: Vec<Quad>, left: f32, scale: f32) -> impl Iterator<Item = Quad
 /// `UseBaseButtonArt` button returns before that (`spec/rules/action-bar-button.md`).
 ///
 /// It is written in the window's text colour, which the frame update takes from the shortcut's display: white after
-/// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used.
+/// each refresh (`FUN_1405c8ec0`), red while the shortcut cannot be used (`FUN_1405c8130`, for any failure of the cast
+/// check) and on a disabled button.
 ///
-/// The red is the display's (`FUN_1405c8130`, for any failure of the cast check). **PROVISIONAL**: without
-/// `DrawShortcutBottom` the client writes the key at the content rect's top left, moved by two attributes (`+0xc10`, `+0xc14`) whose names
-/// are not known; no stock form does, so it is not drawn then, nor on a button that names no hotkey font.
+/// **PROVISIONAL**: without `DrawShortcutBottom` the client writes the key at the content rect's top left, moved by
+/// `LeftMargin` and `TopMargin` (`+0xc10`, `+0xc14`); no stock form does, so it is not drawn then, nor on a button that
+/// names no hotkey font.
 fn shortcut_label(w: &Window, res: &mut UiResources) -> Option<(Rect, TextStyle)> {
     const UNUSABLE: Color = Color::rgba(0.8, 0.0, 0.0, 1.0);
     if w.shortcut_hotkey.is_empty() || uses_base_button_art(w) {
         return None;
     }
     let (strip, font) = shortcut_rects(w, res).1?;
-    Some((strip, TextStyle { font, color: if w.shortcut_unusable { UNUSABLE } else { Color::WHITE } }))
+    let red = w.shortcut_state.refused || !w.enabled;
+    Some((strip, TextStyle { font, color: if red { UNUSABLE } else { Color::WHITE } }))
 }
 
 /// Where a `DrawAsCheckbox` button's box and label go: the box keeps its cell size, at the left (or right) edge,
@@ -1500,7 +1585,7 @@ mod tests {
         let mut label = |name: &str, hotkey: &str, unusable: bool| {
             let id = tree.find_child(p, name).unwrap();
             let w = tree.get_mut(id).unwrap();
-            (w.shortcut_hotkey, w.shortcut_unusable) = (hotkey.into(), unusable);
+            (w.shortcut_hotkey, w.shortcut_state.refused) = (hotkey.into(), unusable);
             shortcut_label(w, &mut res).map(|(rect, style)| (rect, style.font.name, style.color))
         };
         assert_eq!(label("Bottom", "", false), None, "no key, no label");
@@ -1527,6 +1612,16 @@ mod tests {
             shortcut_rects(w, &mut res).0.bottom
         };
         assert!(icon_bottom("R") > icon_bottom("C-1"));
+    }
+
+    #[test]
+    fn the_tint_of_a_button_is_dark_when_refused_and_bright_under_the_mouse() {
+        let v = |enabled, hovered, darkened| shortcut_tint(enabled, hovered, darkened).r;
+        assert_eq!(v(true, false, false), 1.0);
+        assert_eq!(v(true, true, false), 1.4);
+        assert_eq!(v(true, false, true), 0.4);
+        assert!((v(true, true, true) - 0.56).abs() < 1e-6);
+        assert_eq!(v(false, true, false), 0.4);
     }
 
     #[test]

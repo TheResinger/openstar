@@ -1,5 +1,5 @@
 ---
-title: The ActionBarButton's Paint and Mouse (icon, key, count, clicks)
+title: The ActionBarButton's Paint, States and Mouse (icon, key, count, refusals, prompts, flashes, clicks)
 status: derived
 date: 2026-12-23
 client_functions:
@@ -32,11 +32,32 @@ client_functions:
   - FUN_1405650e0
   - FUN_1406c5a40
   - FUN_1406c5d00
+  - FUN_1406c7e60
+  - FUN_1406c98e0
+  - FUN_1405c8600
+  - FUN_140398800
+  - FUN_1403ace00
+  - FUN_1403ae8c0
+  - FUN_1403afb10
+  - FUN_1403b0880
+  - FUN_1403b1780
+  - FUN_1403b2240
+  - FUN_1403b2c40
+  - FUN_140568540
+  - FUN_1405a6c90
+  - FUN_1405a6f40
 tables:
   - InputAction.tbl
   - Prerequisite.tbl
   - PrerequisiteType.tbl
+  - GameFormula.tbl
   - Spell4.tbl
+  - Spell4CastResult.tbl
+  - Spell4CCConditions.tbl
+  - Spell4Conditions.tbl
+  - Spell4Runner.tbl
+  - Spell4TargetMechanics.tbl
+  - Spell4ValidTargets.tbl
   - SpellCoolDown.tbl
 files:
   - UI/ActionBarFrame/ActionBarFrame.xml
@@ -48,7 +69,8 @@ files:
 # The ActionBarButton's Paint (`WildStar64.exe` Build 16042)
 
 Openstar: `openstar-ui`'s `render.rs` (`draw_shortcut_icon`, `draw_shortcut_hotkey`, `draw_shortcut_cooldown`), fed each frame by
-`openstar-lua`'s `window.rs` (`update_action_buttons`) from `action_bar.rs` and `keybinding.rs`. The mouse (§5) is
+`openstar-lua`'s `window.rs` (`update_action_buttons`) from `action_bar.rs`, `cast_check.rs` and `keybinding.rs`. The
+tables' side of the checks is `openstar-rules`' `cast_rules.rs`. The mouse (§5) is
 `openstar-ui`'s `input.rs` (`ShortcutSignal`), acted on by `action_bar.rs` (`action_bar_mouse`).
 
 The control draws the key under its icon itself. The stock ActionBarFrame addon never sets one.
@@ -66,7 +88,8 @@ The control draws the key under its icon itself. The stock ActionBarFrame addon 
 
 The client rect. With `DrawShortcutBottom` (bit 13) its bottom goes up by the line height (`+0x5c`) of the hotkey font:
 the long one (`+0xbf0`, `LongHotkeyFontAttribute`) for a hotkey text (`+0x5e8`) longer than one character, else the
-short one (`+0xbf8`, `ShortHotkeyFontAttribute`). It is then scaled about its centre by the `+0x620` animation.
+short one (`+0xbf8`, `ShortHotkeyFontAttribute`). It is then scaled about its centre by the `+0x620` animation, and moved sideways by the
+`+0x6c0` one (§8). The scale is always 1: the constructor starts it there and the update only ever sends it to 1.
 
 ## 3. The key
 
@@ -108,12 +131,13 @@ only shown while the player carries a potion (`RedrawPotions`) `[lua]`.
 - **Mouse.** The left, right and middle buttons and the wheel up and down (codes 0, 1, 2, 5, 6) are sprites instead,
   drawn after the short modifier prefix (vtable `+0x100`), or alone without one: pairs at `+0x9a8`, `+0xa08`, `+0xa68`,
   `+0xac8` and `+0xb28`, the second of each (`+0x30`) while the text colour is not white. Codes 3 and 4 are named.
-- **No binding.** For an unknown action or an unbound slot the text is the constant at `0x140b39ff8`. It is not empty
-  (its length count starts at 1); what it says is not read.
+- **No binding.** For an unknown action or an unbound slot the text is the constant at `0x140b39ff8`: a bullet (U+0095)
+  between two apostrophes.
 - **Font.** The long hotkey font for more than one character, else the short one.
 - **Place with `DrawShortcutBottom`.** Centred (text flags 1) in the bottom line of the client rect, as high as the
   **long** font's line whichever font the text takes. A mouse sprite moves the text left by half its width plus one.
-- **Place without it.** The content rect (§2) with its left plus `+0xc10` and its top plus `+0xc14`, top left (flags 0),
+- **Place without it.** The content rect (§2) with its left plus `LeftMargin` (`+0xc10`) and its top plus `TopMargin`
+  (`+0xc14`, `FUN_1406c98e0`), top left (flags 0),
   or with word breaks (flags 0x10) for the long font. No stock form has `DrawHotkey="1"` without
   `DrawShortcutBottom="1"` `[lua]`.
 - **Too wide.** The text is measured first; wider than its rect, with the sprite, it is squeezed horizontally to fit.
@@ -130,15 +154,13 @@ The place, the short names and the fonts agree with a new character's main bar (
   failure. With one it sets the colour to (0.8, 0, 0), whatever failed; only a spell whose last failure is 104
   (`TargetRangeMin`) and that aims at the ground (target type 4, 7 or 8) is left alone, unless it is the one being aimed
   `[code]`. A timer the ability queue covers is no failure (`ability-queue.md` §5).
-- Unless the last failure is a cooldown (14 to 16) or 25, it also sets 0.4 grey at `+0xe0` with its switch at `+0x104`,
-  taken to be the darkened icon `[inferred]`; for a cooldown it sets `+0xf0` to 0.4, whose use is not read `[code]`.
+- What the icon looks like then is §6.
 - The red is (0.8, 0, 0), and the icon is darkened as well `[capture]`.
 - On a level 3 Esper with no Psi Points, no target and out of combat, two of the four keys are red `[capture]`:
   - Mind Burst costs one Psi Point (`innateCostType0` 6, `innateCost0` 1) `[table]`.
   - Spectral Form, the innate (`Spell4` 58586), has `prerequisiteIdCasterCast` 903: one condition of type 28, whose
     text is "You must be in combat" (`localizedTextIdFailure` 558197, and `PrerequisiteType.tbl` 28's own error text)
-    `[table]`. That this is the failure the check reports is `[inferred]`: `FUN_140398800`, which collects most of
-    them, is not read, and the key has not been seen in combat.
+    `[table]`. The check reports it last of all (§6.2) `[code]`; the key has not been seen in combat.
   - The two free abilities, white, have neither.
 - **While the player is dead** the abilities are red by the same check: `FUN_1403ace00` -> `FUN_1403ae8c0` ->
   `FUN_1403afb10` holds the caster to the spell's `Spell4Conditions` row (`Spell4.spell4ConditionsIdCaster`, the bits
@@ -151,12 +173,17 @@ The place, the short names and the fonts agree with a new character's main bar (
 
 The shortcut's display record (vtable `+0x78`) has two strings: `+0x68`, and `+0x40` for when that one is empty. The
 text is written in the font at `+0xc00`, white, in the content rect with its right less `+0xc18` and its bottom less
-`+0xc1c`, with text flags 2. The font follows the two hotkey fonts and is taken to be `CountFontAttribute`
-`[unproven]`; it is not the key's.
+`+0xc1c` (`RightMargin` and `BottomMargin`), with text flags 2: right, at the top. The font is `CountFontAttribute`
+(`FUN_1406c98e0`); it is not the key's.
+
+For an ability with charges (`Spell4.abilityChargeCount` and its bonus, `FUN_1405a76a0`) the `+0x68` string is the
+charges left (`FUN_1405a6c30`, 0x0914) as `%d`, and `+0x8c` the part of the recharge that is **left** (`FUN_1405a6f40`:
+the timer against `Spell4.abilityRechargeTime` times the player's cooldown modifier, `+0xa04`).
 
 With the `+0x68` string set and the display's `+0x8c` above 0, the recharge bar is drawn over the rect the
-`RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`), then the full one (`+0x8b8`) clipped to
-the bottom `+0x8c` of it.
+`RechargeBar*Anchor*` attributes give (`+0xb90`): the empty sprite (`+0x888`, `RechargeBarEmptyAttribute` in
+`RechargeBarEmptyColorAttribute`), then the full one (`+0x8b8`, `RechargeBarFull...`) clipped to the bottom 1 - `+0x8c` of
+it, the part that is done. Without the attributes both are `WhiteFill`, black and blue.
 
 ## 4a. The cooldown `[code]`
 
@@ -210,17 +237,14 @@ Nothing without a display or with class flag bit 14 (`+0x298`). Otherwise, over 
   under 3,600,000 `%dm` of `(ms + 30000) / 60000`, else `%dh`.
 
 The constructor loads `+0xc08` with `CRB_HeaderMedium`, `+0xc00` with `Thick` and the two hotkey fonts with
-`CRB_Pixel_O`, before the form's attributes. That `CooldownFontAttribute` sets `+0xc08` is taken from its name
-`[unproven]`. An item slot (`FUN_1406d1da0`) draws the same through `FUN_1406c5a40`, unless the display's `+0x90` or
+`CRB_Pixel_O`, before the form's attributes; `CooldownFontAttribute` sets `+0xc08` (`FUN_1406c98e0`). An item slot (`FUN_1406d1da0`) draws the same through `FUN_1406c5a40`, unless the display's `+0x90` or
 `+0x94` is set (its spell is the current cast, without or with a channel record).
 
-The constructor's other art: `sprAS_Prompt_Resource` (`+0x738`), `sprAS_ChannelCast` (`+0x768`, drawn while `+0x90` or
-`+0x94` is set), `sprAS_ButtonPress` (`+0x798`), `sprAS_ReadyFlash` (`+0x7c8`), `sprAS_Interrupt` (`+0x7f8`) and
-`sprAS_OffCooldownFlash` (`+0x858`).
+The constructor's other art is in §7 and §8.
 
 Openstar draws both kinds on the ActionBarButton (`render.rs`, `draw_shortcut_cooldown`; `combat_state.rs`,
 `shown_cooldown`). A bag's item has both kinds too, the
-global one with `sprAS_GCD_Fill` (`bag-window.md` §3). Neither the channel art nor the flashes are drawn.
+global one with `sprAS_GCD_Fill` (`bag-window.md` §3).
 
 ## 5. The mouse `[code]`
 
@@ -293,16 +317,117 @@ The mount button (ActionBarFrame `ActionBarMount`), the loot prompt (HUDAlerts `
 their forms, and no stock script changes it, so a click does not land on them. Whether the real client's prompts answer
 a click all the same was not checked.
 
+## 6. Refused `[code]`
+
+### 6.1 What it looks like (`FUN_1405c8130`, `FUN_1406c7400`)
+
+The key is red for any failure (§3.3). The icon goes by the **last** failure the check wrote (the list's `+0x10`):
+
+| Last failure | Display | Icon |
+|---|---|---|
+| 14, 15, 16 (the cooldowns) | `+0xe0` = 0.4 | loses colour: 0.4 of its saturation is left |
+| 25 (`ItemCharges`) | `+0xe0` = 0 | grey |
+| any other | `+0xd0` = 0.4 grey, `+0xf4` = 1 | darkened: multiplied by 0.4 |
+
+There is no other look: too little of a resource, no target, out of range, stunned, dead and in the wrong stance are all
+the red key and the dark icon.
+
+- The renderer keeps both with its state. `+0xa0` multiplies the saturation, `+0xb0` the tint (stored halved, so that it
+  can brighten); the sprite shader (`SpritePS`) mixes the texel with its luminance (0.2125, 0.7154, 0.0721) by the
+  saturation, then multiplies by the tint `[code]`.
+- The mouse over the button multiplies by 1.4 as well (`+0x1c` bit 7), so a dark icon under the mouse is at 0.56.
+- A **disabled** button (`+0x1c` bit 3 clear) is at 0.4 whatever its shortcut, its key red too, and shows no pressed art.
+- All of it applies to the icon and the art over it (§7, §8), not to the count, the key or the cooldown (§4a).
+- On the real client an Esper's refused innate and Mind Burst are at 0.40 of their lit colours (103, 76, 125 to 41, 30,
+  50; 116, 86, 163 to 46, 34, 65), and an icon held back by a cooldown has under half its saturation `[capture]`.
+- 112 (`Target_CannotBe_Moving`) also sets `+0xa0`: nine more copies of the icon, up to 2 px around it, at 1/16 to 1/4,
+  for 0.25 s.
+
+### 6.2 What refuses (`FUN_14039a040`, `FUN_1403ae8c0`, `FUN_1403ace00`)
+
+The button's list collects (`+0x14`) instead of stopping, and leaves out the caster conditions 0x60 (its `+0x1c`), which
+are steering and riding: **the bar stays lit on a mount**, whose rider a press gets off first. In order:
+
+1. An ability with charges and none left: 182 alone, nothing else is asked (`FUN_1405a7020`).
+2. A target type of 1, 3, 5 or 8 without a target: 91 (`NoTarget`) alone.
+3. The caster is the target and may not be (32; `Spell4TargetMechanics.flags` 0x02 allows it), or needs one of their own
+   and has none (31; flag 0x04).
+4. The cast in progress (13).
+5. The caster's `Spell4Conditions`, the first that is not as asked, in the order 0x001 dead, 0x002 in combat, 0x008
+   moving, 0x020, 0x080 on a taxi, 0x040, 0x100 swimming, 0x200 jumping, 0x010 in stealth (`+0x54` above 1), 0x004
+   falling, 0x400 sprinting. **Sprinting** (314) is a cast on the player of the spell `GameFormula` 415 names for how
+   they move: 1316 on foot, 56621 on a hoverboard, 45956 in a vehicle, 56476 on a mount (`FUN_1403982a0`,
+   `FUN_140469990`). Row 43, which most of a class's abilities have, refuses it.
+6. If none of those, crowd control: the caster's `Spell4CCConditions` row, by state 0 to 27 (`FUN_1403b2c40`).
+7. The cooldowns (14, 15, 16; `ability-queue.md`).
+8. The zone (140), the instance's bans (252), then `casterInnateRequirement0/1`: vital, value and test (`FUN_1403b1780`,
+   `FUN_1407a1750`: 0 to 4 are ==, >, >=, <, <=; 5 to 9 the same in percent). A Warrior's Rampage asks for 250 or more
+   kinetic energy here, not as a cost `[table]`. With `propertyFlags` bit 2 the caster prerequisite will do instead.
+9. The costs (`FUN_1403b3320`), then the spell's item level, reagents and weapon.
+10. The target (`FUN_1403b0880`), for the types other than 4, 7 and 8 through `FUN_1403b2240`: its conditions (the results
+    106 to 121) and crowd control, a player or not (102, 103; `Spell4ValidTargets.targetBitmask` 0x01, 0x04), the range
+    below, the spell's angle (101) unless `propertyFlags` bit 18, and the line of sight (166).
+11. Only if the target did not fail: `prerequisiteIdCasterCast` (151), else `prerequisiteIdTargetCast` (281).
+
+**Which target** (`FUN_14055bdc0`): the current one for types 1, 3, 5 and 8, the caster for 0, 2, 6 and 7, none for 4 and
+for `castMethod` 3. A press also looks for an enemy ahead when there is none; the button does not.
+
+**Range** (`FUN_1407a17d0`): from edge to edge, the distance less both hit radii. Below `targetMinRange` is 104, above
+`targetMaxRange` 105, and with `targetVerticalRange` above -1 a height above it, less both radii, 183. A cast on its own
+caster has no range. So **the telegraphed abilities never go dark for range or for want of a target**: they are of type 2,
+round their caster. Of the abilities a class can put on its bar only the few of type 1 or 3 do, such as an Esper's
+Bolster (35 m) `[table]`.
+
+## 7. Prompts and the cast `[code]`
+
+Drawn over the icon one above the other, each in the icon's tint and saturation: the pressed art (§5.1), then one of the
+cast art and the ready flash (§8), the prompt, the interrupt flash and the off-cooldown flash.
+
+**The prompt** is what glows when a proc is up. No message turns it on: a spell names up to two **runners**
+(`Spell4.spell4RunnerId00/01`), each with a prerequisite, and `FUN_1405c8600` asks them every frame.
+
+- Nothing while the check of the frame before found a failure (`+0x138`): **a prompt means that the spell can be cast**.
+- For each runner in turn: `runnerTargetTypeEnum` 0 asks the player, 1 the spell's target, which must be of unit kind 0 (a
+  creature) or no runner is asked any more; the first whose `prerequisiteIdRunner` holds is shown (display `+0xe8`).
+- `Spell4Runner.tbl` gives the sprite, its tint and its speed `[table]`: 1 `sprAS_Prompt_Interrupt`, 2
+  `sprAS_Prompt_Interrupt2`, 3 `sprAS_Prompt_Resource` (also the constructor's), 4 `sprAS_Prompt_Stealth`, 5
+  `sprActionBar_OrangeBorder`, 7 `sprAS_Prompt_Interrupt` again, for the tutorial quests' "use this ability".
+
+What the prerequisites ask `[table]`: a class resource to be high enough (an Esper's builders and finishers at full Psi
+Points, 4918; a Warrior's above 250; a Medic's four actuators out of combat), a buff of a proc (`15`: the Spellslinger's
+Spell Surge 47439, the Stalker's Decimate 29903), stealth (the Stalker's Shred and Impale, 13653), or Suit Power of 35 or
+less (Punish, 22114).
+
+**The cast** (`sprAS_ChannelCast`, `+0x768`) shows while the player's current cast is of this spell, with a channel record
+(display `+0x94`) or without (`+0x90`). It turns the icon pale blue, as on the real client `[capture]`.
+
+## 8. Flashes `[code]`
+
+`FUN_1406c7e60` starts each from one flag of the display. Its value is set to the seconds below and falls by 1 a second;
+the art shows while it is above 0, its frames from the start.
+
+| Display | Art | Seconds | From |
+|---|---|---:|---|
+| `+0x9c` | `sprAS_ReadyFlash` (`+0x7c8`) | 0.25 | an event of the global cooldown (`0x1405c8950`); not while the cast art shows |
+| `+0x98` | `sprAS_OffCooldownFlash` (`+0x858`) | 0.5 | one of the spell's own cooldown or a group of it, when `FUN_14046a690` finds neither the global one nor another of the spell |
+| `+0xa8` | `sprAS_Interrupt` (`+0x7f8`) | 0.5 | the end of a cast of the spell with a result other than 0, 7, 8 and 185 (`0x1405c8ab0`, `0x1405c8b30`) |
+| `+0xa4` | none: the content rect jumps 2 px left and right each frame (`+0x6c0`) | 0.25 | a refused press of an item or of a pet, vehicle or spell bar (types 6, 7, 10); an ability's does not |
+
+`sprAS_ReadyFlash` and the other flashes are not repeating sprites `[table]`.
+
 ## Open
 
-- `[unproven]` The rest of the failures `FUN_140398800` collects. Openstar checks the cast in progress, the cooldowns,
-  the spell's Focus and class resource costs and its caster prerequisite.
-- `[unproven]` The text of an unbound key (`0x140b39ff8`); Openstar writes none.
+- Of the check (§6.2) Openstar leaves out: moving, swimming, jumping and falling casters, the instance's and the zone's
+  bans, reagents, the weapon slot, the target's immunities and group, factions between players, the angle and the line of
+  sight, a ground reticle's place, and bonus charges.
+- Openstar writes nothing for an unbound key (§3.2).
+- `[unproven]` Which way the cooldown event of §8 goes; that it is the end is taken from the check and the art's names.
+- Not built, of §7 and §8: the pet and vehicle bars' jitter, the soft glow of failure 112, the premium banner, and the
+  runners whose prerequisites need types 92, 102, 129 or 233 (`prerequisites.md`).
 - `[unproven]` The mouse sprites' names; Openstar writes the button's short name.
-- `[unproven]` The attributes behind `+0xc10` and `+0xc14`, and the hotkey fonts of a button that names none; Openstar
-  writes no key in either case.
+- `[unproven]` The four margins of a button that names none (`DAT_140c7ed50`, set at run time), taken as 0.
+- Openstar writes no key on a button without `DrawShortcutBottom` or without a hotkey font.
 - `[unproven]` What sends signal `0x1f` (§5); Openstar sends nothing for it.
-- Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the pressed art while the key is held,
-  the mouse-over tint, the vacuum's sound, and the activates of the built-ins §5.2 does not list and of the potion.
-- Not built: automatic mouse mode, the count, the recharge bar, and the bars whose shortcuts are not modelled (a
+- Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the vacuum's sound, and the activates of the built-ins §5.2 does not list and of the potion.
+- Not built: automatic mouse mode, the count of an item's shortcut, and the bars whose shortcuts are not modelled (a
   click on one does nothing).

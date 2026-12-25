@@ -142,10 +142,13 @@ impl Units {
 
     /// Why `spell`'s caster conditions keep the player from it for what they ride (`FUN_1403afb10`, `0x1403afdbd` on).
     /// **PROVISIONAL**: only the states a rider must not be in.
-    pub(crate) fn riding_failure(&self, spell: &SpellCast) -> Option<u16> {
+    ///
+    /// `ignored` are the conditions not asked, as a button's check has them.
+    pub(crate) fn riding_failure(&self, spell: &SpellCast, ignored: u32) -> Option<u16> {
         let player = self.get(self.player()?)?;
         let kind = self.get(player.riding.0)?.kind;
         let (mask, value) = self.spells.caster_conditions(spell);
+        let mask = mask & !ignored;
         let states = [player.riding.1 == SEAT_PILOT || kind == KIND_MOUNT, kind == KIND_TAXI, true];
         let refused = RIDER_STATES.iter().zip(states).find(|((bit, _), now)| *now && mask & bit != 0 && value & bit == 0);
         refused.map(|((_, reason), _)| *reason)
@@ -155,7 +158,7 @@ impl Units {
     /// `held` is done once they are (`FUN_1403988d0`, `FUN_14047bfd0`).
     pub(crate) fn disembark_for(&self, spell4_id: u32, held: Held) -> bool {
         let Some(spell) = self.spells.get(spell4_id) else { return false };
-        let riding = self.riding_failure(spell);
+        let riding = self.riding_failure(spell, 0);
         if !matches!(riding, Some(CANNOT_BE_PILOTING | CANNOT_BE_EMBARKED)) {
             return false;
         }

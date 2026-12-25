@@ -8,6 +8,7 @@
 //! states and cast results the combat events show. The values in the spells' texts come from these and the tables of
 //! [`TooltipData`].
 
+use openstar_lua::openstar_rules::cast_rules::{CastRuleTable, CastRuleTables};
 use openstar_lua::openstar_rules::dash::KnockdownLockouts;
 use openstar_lua::openstar_rules::screen_effect::SpellScreenEffects;
 use openstar_lua::openstar_rules::CcFlags;
@@ -33,6 +34,9 @@ const SPELL4_AOE: &str = "ClientData://DB/Spell4AoeTargetConstraints.tbl";
 const SPELL4_STACK_GROUP: &str = "ClientData://DB/Spell4StackGroup.tbl";
 const SPELL_PHASE: &str = "ClientData://DB/SpellPhase.tbl";
 const SPELL4_CONDITIONS: &str = "ClientData://DB/Spell4Conditions.tbl";
+const SPELL4_CC_CONDITIONS: &str = "ClientData://DB/Spell4CCConditions.tbl";
+const SPELL4_VALID_TARGETS: &str = "ClientData://DB/Spell4ValidTargets.tbl";
+const SPELL4_RUNNER: &str = "ClientData://DB/Spell4Runner.tbl";
 const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
@@ -235,6 +239,20 @@ fn open_tag_creatures(t: &Tbl) -> Vec<u32> {
     (0..t.row_count).filter(|&r| t.u32(r, flags) & OPEN_TAG != 0).map(|r| t.u32(r, id)).collect()
 }
 
+/// What the spells ask of their caster and target, and the prompts of their buttons.
+fn cast_rules(fs: &FileSystem, spell4: Option<&Tbl>, base: Option<&Tbl>) -> Option<CastRuleTable> {
+    let tables = CastRuleTables {
+        spell4: spell4?,
+        base: base?,
+        conditions: &table(fs, SPELL4_CONDITIONS)?,
+        cc_conditions: &table(fs, SPELL4_CC_CONDITIONS)?,
+        mechanics: &table(fs, SPELL4_TARGET_MECHANICS)?,
+        valid_targets: &table(fs, SPELL4_VALID_TARGETS)?,
+        runners: &table(fs, SPELL4_RUNNER)?,
+    };
+    CastRuleTable::from_tbls(&tables).map_err(|e| log::warn!("the spells' cast rules: {e}")).ok()
+}
+
 pub(crate) fn table(fs: &FileSystem, path: &str) -> Option<Tbl> {
     let start = std::time::Instant::now();
     let bytes = fs.read(path).map_err(|e| log::warn!("{path}: {e}")).ok()?;
@@ -268,6 +286,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         }
         if let Some((spell4, t)) = spell4.as_ref().zip(table(fs, SPELL4_CONDITIONS)) {
             spells.read_caster_conditions(spell4, &t).unwrap_or_else(|e| log::warn!("{SPELL4_CONDITIONS}: {e}"));
+        }
+        if let Some(rules) = cast_rules(fs, spell4.as_ref(), spell4_base.as_ref()) {
+            spells.cast_rules = rules;
         }
         if let Some(t) = table(fs, SPELL_COOL_DOWN) {
             spells.read_cooldown_rows(&t).unwrap_or_else(|e| log::warn!("{SPELL_COOL_DOWN}: {e}"));

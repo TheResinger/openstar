@@ -133,12 +133,6 @@ pub struct SpellCast {
 /// `Spell4Tag` ids whose spells cooldown reduction shortens (`FUN_1404823c0`).
 pub const COOLDOWN_REDUCTION_TAGS: [u32; 3] = [1, 2, 7];
 
-/// The bit of `Spell4Conditions.conditionMask` and `conditionValue` for a dead caster or a ghost (`FUN_1403afb10`).
-pub const CASTER_DEAD: u32 = 0x001;
-/// `Spell4CastResult.tbl` 57 and 58, `Caster_CannotBeDead` and `Caster_MustBeDead`.
-pub const CASTER_CANNOT_BE_DEAD: u16 = 57;
-pub const CASTER_MUST_BE_DEAD: u16 = 58;
-
 impl SpellCast {
     /// `FUN_1404823c0`: whether `CooldownReductionModifier` applies, i.e. one of the spell's tags is 1, 2 or 7.
     pub fn cooldown_reducible(&self) -> bool {
@@ -283,6 +277,8 @@ pub struct SpellCasts {
     service_token_costs: HashMap<u32, u32>,
     /// `Spell4Conditions` rows: (`conditionMask`, `conditionValue`).
     conditions: HashMap<u32, (u32, u32)>,
+    /// What else each spell asks for, and the prompts of its button.
+    pub cast_rules: crate::cast_rules::CastRuleTable,
     /// `SpellCoolDown.cooldownTime` in ms by row ([`crate::global_cooldown`]).
     pub(crate) cooldown_rows: HashMap<u32, u32>,
 }
@@ -553,21 +549,10 @@ impl SpellCasts {
     }
 
     /// The states `spell`'s caster must be in or out of: `conditionMask`, the states looked at
-    /// ([`CASTER_DEAD`] and the others of `spec/rules/mounts-and-taxis.md` §3.2), and `conditionValue`, those they
+    /// (`spec/rules/mounts-and-taxis.md` §3.2), and `conditionValue`, those they
     /// must be in. (0, 0) without a row.
     pub fn caster_conditions(&self, spell: &SpellCast) -> (u32, u32) {
         self.conditions.get(&spell.caster_conditions_id).copied().unwrap_or_default()
-    }
-
-    /// Why a caster who is `dead`, or a ghost, cannot cast `spell` (`FUN_1403afb10`, `0x1403afd0f`): a
-    /// `Spell4CastResult` id, `None` when that does not keep them from it.
-    pub fn dead_caster_failure(&self, spell: &SpellCast, dead: bool) -> Option<u16> {
-        let (mask, value) = self.caster_conditions(spell);
-        match (mask & CASTER_DEAD != 0, value & CASTER_DEAD != 0) {
-            (true, false) if dead => Some(CASTER_CANNOT_BE_DEAD),
-            (true, true) if !dead => Some(CASTER_MUST_BE_DEAD),
-            _ => None,
-        }
     }
 
     /// Reads `Spell4ServiceTokenCost.tbl`; the client's scan stops at the first row for a spell.
@@ -678,7 +663,7 @@ mod condition_tests {
     use crate::spell_visual::tests::tbl;
 
     #[test]
-    fn a_dead_caster_is_kept_from_the_spells_whose_conditions_say_so() {
+    fn a_spell_has_the_conditions_its_row_names() {
         let spell = |id| (id, SpellCast::default());
         let mut spells = SpellCasts::from_spells([spell(1), spell(2), spell(3), spell(4), spell(5)]);
         let spell4 =
@@ -688,8 +673,7 @@ mod condition_tests {
         spells
             .read_caster_conditions(&spell4, &tbl("Spell4Conditions", &["ID", "conditionMask", "conditionValue"], rows))
             .unwrap();
-        let failure = |id, dead| spells.dead_caster_failure(spells.get(id).unwrap(), dead);
-        assert_eq!([1, 2, 3, 4, 5].map(|id| failure(id, true)), [Some(57), None, None, None, None]);
-        assert_eq!([1, 2, 3, 4, 5].map(|id| failure(id, false)), [None, Some(58), None, None, None]);
+        let row = |id| spells.caster_conditions(spells.get(id).unwrap());
+        assert_eq!([1, 2, 3, 4, 5].map(row), [(225, 0), (225, 1), (224, 0), (0, 0), (0, 0)]);
     }
 }

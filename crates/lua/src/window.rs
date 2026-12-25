@@ -39,7 +39,7 @@ use mlua::{
 };
 use openstar_ui::aml::{self, Paragraph, Run};
 use openstar_ui::render::{cash_count_width, COIN_GAP, COIN_SIZE};
-use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, TextFlags};
+use openstar_ui::tree::{CashCoin, Pixie, ShortcutCooldown, ShortcutState, TextFlags};
 use openstar_ui::fade::Opacity;
 use openstar_ui::{
     Color, DragAction, DragResult, EventArg, FormDoc, FormNode, Parent, ProgressData, UiFiles, UiResources, Window,
@@ -235,6 +235,39 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
     u.spells.spell4_for(base_id, tier)
 }
 
+/// What the button of `spell` shows of its state (`FUN_1405c8600`, `FUN_1405c8ec0`, `FUN_1405c8130`; `spec/rules/action-bar-button.md`
+/// §6 to §8). The flashes `before` go on; `events` start new ones at `now`.
+fn shortcut_state(
+    u: &crate::unit::Units,
+    spell: u32,
+    queue_max_ms: u32,
+    events: &crate::cast_check::ShortcutEvents,
+    now: f64,
+    before: &ShortcutState,
+) -> ShortcutState {
+    let failure = u.shown_failure(spell, queue_max_ms);
+    let look = crate::unit::Units::refused_look(failure);
+    let charges = u.spells().get(spell).and_then(|s| u.shown_charges(s));
+    let prompt = failure.is_none().then(|| u.prompt(spell)).flatten().map(|art| {
+        let [r, g, b, a] = art.tint;
+        (art.sprite.clone(), Color::rgba(r, g, b, a), art.rate)
+    });
+    let started = |starts: bool, before: Option<f64>| if starts { Some(now) } else { before };
+    ShortcutState {
+        refused: failure.is_some(),
+        darkened: look.darkened,
+        saturation: look.saturation,
+        casting: u.current_cast().is_some_and(|c| c.spell4_id == spell),
+        pressed: false,
+        prompt,
+        count: charges.map(|(left, _, _)| left.to_string()).unwrap_or_default(),
+        recharge: charges.map_or(0.0, |(_, _, recharge)| recharge),
+        ready_at: started(events.ready, before.ready_at),
+        off_cooldown_at: started(u.off_cooldown(spell, events), before.off_cooldown_at),
+        interrupted_at: started(events.interrupted.contains(&spell), before.interrupted_at),
+    }
+}
+
 /// Each ActionBarButton's frame update (`FUN_1406c7e60`), the part that loads its icon: with a shortcut
 /// (FUN_1406c5440, [`crate::unit::Units::button_shortcut`]) the shortcut refreshes (vtable `+0x30`; for a `GCBar`
 /// built-in, [`crate::gc_bar::refresh`]) and the icon sprite (`+0x708`) is loaded
@@ -244,15 +277,16 @@ fn ability_spell(u: &crate::unit::Units, base_id: u32) -> Option<u32> {
 /// The key its paint writes under the icon ([`crate::action_bar::button_action`]'s, named by
 /// [`crate::keybinding::KeyBindings::button_label`]) is read here too, so a rebind shows on the next frame.
 ///
-/// **PROVISIONAL**: the rest of the update (the shortcut's refresh through vtable `+0x30`, the flash, proc and
-/// charge animations, the shortcut's text as the window's text and its colour) is not modelled, nor the condition
-/// on `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
+/// **PROVISIONAL**: the shortcut's text as the window's text (vtable `+0x50`) is not modelled, nor the condition on
+/// `+0x718` that keeps the sprite of a button without a shortcut. A button whose icon changes drops its tooltip,
 /// which the next mouse move makes again; where the client drops it is not traced.
 pub(crate) fn update_action_buttons(lua: &Lua) {
     let Ok(ui) = ui(lua) else { return };
     let units = crate::unit::units(lua);
     let queue_max_ms = crate::action_bar::ActionBarSettings::read(&crate::host::host(lua).cvars).queue_max_ms;
     let mut changed = Vec::new();
+    let events = units.as_deref().map(crate::unit::Units::take_shortcut_events).unwrap_or_default();
+    let now = ui.tree.borrow().time();
     ui.tree.borrow_mut().for_each_window_mut(|id, w| {
         // FUN_1406da8d0: an AbilityItemWindow whose ability is not in the Ability Book loses its icon and text.
         if w.class == "AbilityItemWindow" && !w.shortcut_icon.is_empty() {
@@ -276,9 +310,14 @@ pub(crate) fn update_action_buttons(lua: &Lua) {
                 u.key_bindings().button_label(crate::action_bar::button_action(&w.content_type, w.content_id)?)
             })
             .unwrap_or_default();
-        w.shortcut_unusable = shortcut
-            .as_ref()
-            .is_some_and(|(u, s)| s.spell4_id.is_some_and(|spell| u.cannot_cast(spell, queue_max_ms)));
+        let spell = shortcut.as_ref().and_then(|(u, s)| Some((*u, s.spell4_id?)));
+        w.shortcut_state = match spell {
+            Some((u, spell)) => ShortcutState {
+                pressed: u.button_key_held(&w.content_type, w.content_id),
+                ..shortcut_state(u, spell, queue_max_ms, &events, now, &w.shortcut_state)
+            },
+            None => ShortcutState::default(),
+        };
         let shown = shortcut.as_ref().and_then(|(u, s)| Some(u.shown_cooldown(s.spell4_id?))).unwrap_or_default();
         w.shortcut_cooldown = ShortcutCooldown {
             gone: shown.fraction,

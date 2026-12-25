@@ -31,6 +31,7 @@ mod buff_window;
 pub mod addon;
 mod apollo;
 pub mod cast;
+mod cast_check;
 pub mod cluster;
 pub mod catalog;
 pub mod combat_floater;
