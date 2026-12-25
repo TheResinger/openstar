@@ -97,7 +97,7 @@ today, but nothing acts on them:
 | Actions | What the client does | What it needs |
 |---|---|---|
 | 57 gadget, 103–105 stances | casts the gadget (`FUN_1404da3e0`), switches stance | the gadget shortcut, stances |
-| 38 ToggleSit, 37 Dismount | sit (`FUN_1404db6d0`), dismount | the requests to the server, and sitting and mounts in `play.rs` |
+| 38 ToggleSit | sit (`FUN_1404db6d0`) | the request to the server, and sitting in `play.rs` |
 | 9 Control | flips `world + 0x70a8` on the release | what that state is |
 | 154–161 target marks | marks the target (`FUN_1406020b0`, 0x0432) | the key's call of `target_marker` |
 | 35 PathAction, 48 CastObjectiveAbility | the path ability, the objective ability | the matching requests |

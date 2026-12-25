@@ -174,6 +174,7 @@ DONE = {
     0x03AF,  # FriendshipAccountRemove
     0x03B7,  # FriendshipSetAutoResponseMessages
     0x03BD,  # FriendshipInvitesMarkSeen
+    0x01AF,  # VehicleDisembarkRequest
     0x03E0,  # ServerConsoleCommand
     0x03E6,  # RequestCommodityInfo
     0x03EC,  # RequestOwnedCommodityOrders

@@ -484,7 +484,9 @@ flags into a move `[code]`:
   gravity and clamped to 10 (`DAT_140c54a08`). For each horizontal axis with a move `m` (|m| > 1e-5) it adds
   `2 m clamp(1 − v / m, 0, 1)`. So the velocity is kept through the jump and the move steers it, ramping up. With
   `k` 0.25 a held move levels off at `m / 1.125` (7.1 m/s for a run). Within half a second of leaving the ground
-  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well.
+  without a jump (`+0xac < 0.5`, `+0xc0` clear) the horizontal speed × 1.33 pulls down along gravity as well. On the
+  ground it does too, and so adds to the grip below: 97 changes of speed in a recorded session, on foot and on a
+  hoverboard, fit `38.1 + 1.98 v` m/s² `[measured]`.
 - **On the ground** (`FUN_1407ba940`, decompiled lines `403..545`) the move (`+0x70`) is laid along the ground
   (`FUN_1407b89b0`, or the slide `FUN_1407b8e80` gives it against a slope) and the acceleration is
   `D = (that − v) * DAT_140c54a08` (10). The ground's grip limits it. With `A` the acceleration the function

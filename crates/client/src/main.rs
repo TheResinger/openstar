@@ -2194,10 +2194,10 @@ fn world_action(
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
             game.units.innate_key(ev.down, bar, now_ms);
         }
-        play::ACTION_DISMOUNT => game.units.dismount_key(ev.down),
+        play::ACTION_DISMOUNT => game.units.dismount_key(ev.held_down()),
         openstar_lua::action_bar::MOUNT_ACTION => {
             let bar = openstar_lua::action_bar::ActionBarSettings::read(lua.cvars());
-            game.units.mount_key(ev.down, bar, now_ms);
+            game.units.mount_key(ev.held_down(), bar, now_ms);
         }
         openstar_lua::communicator::ACTION_COMMUNICATOR => game.units.call_contact(None),
         openstar_lua::interface::ACTION_TOGGLE_INTERFACE => game.units.toggle_interface(),

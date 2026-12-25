@@ -827,6 +827,7 @@ impl Entities {
     }
 
     /// The motion of `unit`, the one-shot this frame's change of it raised, and whether it came to a stand.
+    #[allow(clippy::type_complexity)]
     pub fn legs(&self, unit: u32) -> Option<(Motion, Option<(u16, bool)>, bool)> {
         self.units.get(&unit).map(|e| (e.motion, e.one_shot, e.stopped))
     }

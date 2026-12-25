@@ -129,7 +129,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   NPCs, opens their windows, buys, sells and repairs at vendors, uses objects
   and asks for loot, but only from close by: the character does not walk to a
   unit out of reach, and none of it is checked against a live server yet. Settler and Soldier
-  builds, mounting and sitting are not built
+  builds and sitting are not built
   ([`docs/CONTROLS.md`](docs/CONTROLS.md)).
 - **In-game UI.** Much of the state behind the addons only fills in as the
   server sends it, and some natives are partial. The minimap shows no interiors

@@ -1459,6 +1459,7 @@ impl WorldSession {
                 });
                 let draws = draws.collect();
                 scene.set_world_units(draws, &self.transitions);
+                scene.carry_attached();
             }
             if self.can_strafe.is_none() {
                 self.can_strafe = scene.character_has_sequence(SEQ_STRAFE_LEFT);
@@ -2146,7 +2147,9 @@ impl WorldSession {
         if self.offline || !self.has_control() || (!self.dash.told && self.last_send.elapsed() < self.interval) {
             return;
         }
-        let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
+        // On the ground the real client's velocity follows the slope (its 0x0637 of a ride: 13 to 17 down at 25 along).
+        let up = if self.body.grounded { along_ground(self.velocity, self.body.ground) } else { self.body.fall_speed };
+        let velocity = Vec3::new(self.velocity.x, up, self.velocity.z);
         let movement = Movement {
             time: 0,
             position: self.position.to_array(),
@@ -2210,6 +2213,11 @@ impl WorldSession {
 fn camera_radius(fov_y_deg: f32) -> f32 {
     let half = (fov_y_deg.to_radians() * 0.5).tan();
     crate::scene::WORLD_NEAR * Vec3::new(half * 16.0 / 9.0, half, 1.0).length()
+}
+
+/// How fast `velocity` over ground of normal `ground` (zero: not known, level) goes up.
+fn along_ground(velocity: Vec3, ground: Vec3) -> f32 {
+    if ground.y > 0.1 { -(ground.x * velocity.x + ground.z * velocity.z) / ground.y } else { 0.0 }
 }
 
 /// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
@@ -2663,6 +2671,13 @@ mod tests {
             v = ground_velocity(v, target, 1.0 / 60.0);
         }
         assert!(v.z < -7.6 && v.z > -7.7, "{v}");
+    }
+
+    #[test]
+    fn the_sent_velocity_follows_the_slope() {
+        let run = Vec3::new(0.0, 0.0, 10.0);
+        assert!((along_ground(run, Vec3::new(0.0, 1.0, 1.0).normalize()) + 10.0).abs() < 1e-4);
+        assert_eq!(along_ground(run, Vec3::ZERO), 0.0);
     }
 
     /// The hoverboard of the opening, from the real client's 0x0637: speeds in `SetVelocity` and the seconds between.

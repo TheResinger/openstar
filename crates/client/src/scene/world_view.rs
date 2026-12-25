@@ -733,6 +733,14 @@ impl Scene {
         }
     }
 
+    /// Move what hangs on a unit to where that now stands, its points as they were last posed: for what is asked of their
+    /// own points before the next pose.
+    pub fn carry_attached(&mut self) {
+        if let Some(w) = &mut self.world {
+            w.place_attached();
+        }
+    }
+
     /// Whether `unit`'s model has attachment point `id`.
     pub fn unit_has_point(&self, unit: u32, id: u16) -> bool {
         self.unit_attachment(unit, None, id, (0, 0)).is_some()

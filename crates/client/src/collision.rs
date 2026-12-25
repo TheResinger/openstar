@@ -566,8 +566,9 @@ fn terrain_triangles(areas: &HashMap<TileId, Arc<Area>>, min: Vec3, max: Vec3, o
                 continue;
             }
             let Some(tris) = cell.quad_triangles(lx, lz) else { continue };
-            for tri in tris {
-                let tri = tri.map(|v| origin + Vec3::from_array(v));
+            // Wound to face up, as the mover takes only what faces it ([`Space::facing`]).
+            for [centre, a, b] in tris {
+                let tri = [centre, b, a].map(|v| origin + Vec3::from_array(v));
                 if overlaps(&tri, min, max) {
                     out.push(tri);
                 }
@@ -689,7 +690,7 @@ impl Mover {
         let centre = body.position + Vec3::Y * self.radius.y;
         let mut tris = Vec::new();
         world.triangles_in_box(centre - reach, centre + reach, &mut tris);
-        let space = Space::new(self.radius, &tris);
+        let space = Space::facing(self.radius, &tris, centre);
         let start = space.to(centre);
         let start = space.push_out(start);
 
@@ -817,7 +818,7 @@ impl Mover {
         let centre = body.position + Vec3::Y * self.radius.y;
         let mut tris = Vec::new();
         world.triangles_in_box(centre - reach, centre + reach, &mut tris);
-        let space = Space::new(self.radius, &tris);
+        let space = Space::facing(self.radius, &tris, centre);
         let start = space.push_out(space.to(centre));
         let (mut at, _) = space.slide(start, space.to_dir(step), false);
         // Stay on the face over its bumps: a short sweep into it finds the ground under the shape.
@@ -892,6 +893,15 @@ struct Space {
 }
 
 impl Space {
+    /// The triangles that face `centre`: the mover goes through any other from behind (`FUN_1407b6f20`, `0x1407b7053` to
+    /// `0x1407b70c0`: a triangle whose `(v1 - v0) x (v2 - v0)` points away from the shape's centre makes no contact plane).
+    /// So a `Collision_Plane` prop keeps the player in on one side only: the one at the hoverboard course's finish lets
+    /// them down into the pit and not back up.
+    fn facing(radius: Vec3, tris: &[Triangle], centre: Vec3) -> Space {
+        let faces = |[a, b, c]: &Triangle| (centre - *a).dot((*b - *a).cross(*c - *a)) >= 0.0;
+        Space::new(radius, &tris.iter().copied().filter(faces).collect::<Vec<_>>())
+    }
+
     fn new(radius: Vec3, tris: &[Triangle]) -> Space {
         let scale = radius.recip();
         Space { scale, radius, tris: tris.iter().map(|t| t.map(|v| v * scale)).collect() }
@@ -1252,12 +1262,42 @@ pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
 mod tests {
     use super::*;
 
-    /// Triangles listed directly.
+    /// Triangles listed directly, met from either side.
     struct Tris(Vec<Triangle>);
     impl TriangleSource for Tris {
         fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
-            out.extend(self.0.iter().filter(|t| overlaps(t, min, max)));
+            out.extend(self.0.iter().filter(|t| overlaps(t, min, max)).flat_map(|&[a, b, c]| [[a, b, c], [a, c, b]]));
         }
+    }
+
+    /// The same met from their front alone, as the world's are.
+    struct OneSided(Tris);
+    impl TriangleSource for OneSided {
+        fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+            out.extend(self.0.0.iter().filter(|t| overlaps(t, min, max)));
+        }
+    }
+
+    #[test]
+    fn a_plane_stops_what_comes_from_its_front_only() {
+        // A floor facing up, and across it a wall at x = 0 that faces +x.
+        let (o, r) = (Vec3::ZERO, 20.0);
+        let mut world = vec![[o + Vec3::new(-r, 0.0, -r), Vec3::new(0.0, 0.0, 2.0 * r), Vec3::new(3.0 * r, 0.0, -r)]];
+        let wall = |y: f32, z: f32| Vec3::new(0.0, y, z);
+        world.extend([[wall(0.0, -r), wall(4.0, -r), wall(4.0, r)], [wall(0.0, -r), wall(4.0, r), wall(0.0, r)]]);
+        let world = OneSided(Tris(world));
+        let mover = Mover::new(0.4, 1.8);
+        let walk = |from: f32, step: f32| {
+            let mut body = Body { position: Vec3::new(from, 0.05, 0.0), grounded: true, ..Default::default() };
+            for _ in 0..60 {
+                mover.advance(&mut body, Vec3::X * step, 1.0 / 60.0, &world);
+            }
+            assert!(body.grounded, "{body:?}");
+            body.position.x
+        };
+        let (through, back) = (walk(-3.0, 0.1), walk(3.0, -0.1));
+        // Once its middle is through, the wall pushes it out ahead.
+        assert!((2.95..3.45).contains(&through) && (back - 0.4).abs() < 0.05, "{through} {back}");
     }
 
     /// A square of floor at height `y` (two triangles) spanning ±`r`.

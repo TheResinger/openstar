@@ -160,7 +160,7 @@ impl TriangleSource for OverWater<'_> {
     fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
         self.world.triangles_in_box(min, max, out);
         let Some(y) = self.level.filter(|y| (min.y..=max.y).contains(y)) else { return };
-        // Past the box, so that no edge of it is met.
+        // Past the box, so that no edge of it is met. Facing up: what is under the water goes through it.
         let (lo, hi) = (min - Vec3::splat(4.0), max + Vec3::splat(4.0));
         let corner = |x, z| Vec3::new(x, y, z);
         let [a, b, c, d] = [corner(lo.x, lo.z), corner(lo.x, hi.z), corner(hi.x, hi.z), corner(hi.x, lo.z)];

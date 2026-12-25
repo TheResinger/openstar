@@ -682,7 +682,10 @@ meshes and units that collide.
 - Move (slot +0x28, `FUN_1407ba850(dt)`): up to 64 collide-and-slide
   iterations over the step. The triangles around the path are cached
   (`FUN_1407b64c0`), turned into contact planes in the ellipsoid's unit
-  space (`FUN_1407b74e0`); a move into a contact plane is refused
+  space (`FUN_1407b74e0`), those alone whose front faces the shape's centre
+  (`FUN_1407b6f20`, `0x1407b7053` to `0x1407b70c0`: it goes through the back of
+  any other, so an `Art/FX/Collision/Collision_Plane` prop stops it from one
+  side only); a move into a contact plane is refused
   (`FUN_1407b80b0`), otherwise the fraction of the move before the first
   hit is found (`FUN_1407b93e0`, +0x480) and the rest slides.
 - Steps (`FUN_1407ba0d0`): rise by **⅔ of the vertical radius** (a third of

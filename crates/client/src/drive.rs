@@ -90,7 +90,7 @@ impl Drive {
             }
             // `way <within m> <x> <z> <x> <z> ...`: the same from corner to corner without a stop, as for a ride.
             ("way", [within, corners @ ..]) if corners.len() >= 2 => {
-                let mut then: Vec<Vec3> = corners.chunks_exact(2).rev().map(|c| Vec3::new(c[0], here.y, c[1])).collect();
+                let mut then: Vec<Vec3> = corners.as_chunks().0.iter().rev().map(|&[x, z]| Vec3::new(x, here.y, z)).collect();
                 let to = then.pop().expect("two numbers or more");
                 self.walk = Some(Walk { to, then, within: *within, nearest: f32::MAX, nearest_at: Instant::now() });
             }
