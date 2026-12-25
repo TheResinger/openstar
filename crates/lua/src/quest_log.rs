@@ -807,6 +807,22 @@ impl Units {
         objective_done(&log, quest_state(data, &log, quest), quest, idx, count)
     }
 
+    /// Whether the quest is active (`FUN_140552f50`) and its objective in slot `idx` is not complete (`FUN_1405510d0`)
+    /// and is open (`FUN_140553790`).
+    pub fn quest_objective_open(&self, quest: u32, idx: u32) -> bool {
+        self.quest_active(quest)
+            && self.open_quest_objectives(&self.quest_log.borrow(), quest).iter().any(|&(i, _)| i == idx as usize)
+    }
+
+    /// `FUN_140551730` (`FUN_140611680`): whether the quest is active, its objective in slot `idx` is a checklist
+    /// ([`Units::is_checklist`]) and bit `bit`, below 32, of its counter is set.
+    pub(crate) fn quest_checklist_bit(&self, quest: u32, idx: u32, bit: i32) -> bool {
+        let Some((_, o)) = self.quest_objective(quest, idx).filter(|_| (0..32).contains(&bit)) else { return false };
+        let log = self.quest_log.borrow();
+        let counter = log.active.get(&quest).and_then(|e| e.objective_counts.get(idx as usize)).copied().unwrap_or(0);
+        self.is_checklist(&o) && counter >> bit & 1 != 0
+    }
+
     /// `FUN_1405517a0`: whether the objective's counter is a bit mask: types 10, 13, 14 and 18, and 27 and 28 whose
     /// `PathSoldierActivate.tbl` row has `soldierActivateModeEnum` 1 or 2.
     pub(crate) fn is_checklist(&self, o: &QuestObjectiveRow) -> bool {

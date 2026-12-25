@@ -112,6 +112,7 @@ const TRADESKILL: &str = "ClientData://DB/Tradeskill.tbl";
 const TRADESKILL_HARVESTING_INFO: &str = "ClientData://DB/TradeskillHarvestingInfo.tbl";
 const INSTANCE_PORTAL: &str = "ClientData://DB/InstancePortal.tbl";
 const MINI_MAP_MARKER: &str = "ClientData://DB/MiniMapMarker.tbl";
+const GENERIC_STRING_GROUPS: &str = "ClientData://DB/GenericStringGroups.tbl";
 const CREATURE2_AFFILIATION: &str = "ClientData://DB/Creature2Affiliation.tbl";
 const TRADESKILL_TIER: &str = "ClientData://DB/TradeskillTier.tbl";
 const TRADESKILL_TALENT_TIER: &str = "ClientData://DB/TradeskillTalentTier.tbl";
@@ -2419,8 +2420,8 @@ fn crafting_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lu
 }
 
 /// What the units' activation rows (`openstar_lua::activation`) read of `Creature2.tbl`, `BindPoint.tbl`,
-/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts, and what the
-/// minimap markers read of `MiniMapMarker.tbl`, `InstancePortal.tbl` and `Creature2Affiliation.tbl`.
+/// `TradeskillHarvestingInfo.tbl`, `TradeskillTier.tbl` and `UnitVehicle.tbl`, with the prompts' texts
+/// (`GenericStringGroups.tbl`), and what the minimap markers read of `MiniMapMarker.tbl`, `InstancePortal.tbl` and `Creature2Affiliation.tbl`.
 fn activation_tables(
     fs: &FileSystem,
     creature2: Option<&Tbl>,
@@ -2443,6 +2444,7 @@ fn activation_tables(
     let tier_skills = pairs(TRADESKILL_TIER, "tradeSkillId");
     let portal_types = pairs(INSTANCE_PORTAL, "instancePortalTypeEnum");
     let affiliation_markers = pairs(CREATURE2_AFFILIATION, "miniMapMarkerId");
+    let prompts = pairs(GENERIC_STRING_GROUPS, "localizedTextId");
     if let Some(t) = table(fs, MINI_MAP_MARKER) {
         if let Some([id, name]) = columns(&t, MINI_MAP_MARKER, ["ID", "luaName"]) {
             out.minimap_markers = (0..t.row_count).map(|r| (t.u32(r, id), t.str(r, name))).collect();
@@ -2452,19 +2454,21 @@ fn activation_tables(
 
     let Some(t) = creature2 else { return out };
     let cols = [
-        "ID", "activationFlags", "localizedTextIdActivateSpellText", "tradeSkillIdTrainer",
+        "ID", "activationFlags", "genericStringGroupsIdInteractContext", "tradeSkillIdTrainer",
         "tradeSkillIdStation", "questAnimStateId", "questAnimObjectiveIndex", "prerequisiteIdAnimState", "bindPointId",
         "resourceConversionGroupId", "taxiNodeId", "pathScientistExperimentationId", "datacubeId", "datacubeVolumeId",
         "instancePortalId", "pathMissionIdSoldier", "unitRaceId", "archiveArticleIdInteractUnlock",
         "tradeskillHarvestingInfoId", "unitVehicleId", "creature2AffiliationId",
     ];
     let ranges = ["activateSpellMinRange", "activateSpellMaxRange"];
-    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys)) = (
+    let (Some(c), Some([min_range, max_range]), Some(spells), Some(prerequisites), Some(keys), Some(sequences), Some(priorities)) = (
         columns(t, CREATURE2, cols),
         columns(t, CREATURE2, ranges),
         numbered_columns::<4>(t, CREATURE2, "spell4IdActivate"),
         numbered_columns::<4>(t, CREATURE2, "prerequisiteIdActivateSpell"),
         numbered_columns::<2>(t, CREATURE2, "item2IdMTXKey"),
+        numbered_columns::<5>(t, CREATURE2, "modelSequenceIdAnimationPriority"),
+        numbered_columns::<5>(t, CREATURE2, "prerequisiteIdPriority"),
     ) else {
         return out;
     };
@@ -2478,11 +2482,12 @@ fn activation_tables(
             flags,
             spells: std::array::from_fn(|i| (t.u32(r, spells[i]), t.u32(r, prerequisites[i]))),
             spell_range: (t.f32(r, min_range), t.f32(r, max_range)),
-            prompt,
+            prompt: prompts.get(&prompt).copied().unwrap_or(0),
             tradeskill_trainer,
             tradeskill_station,
             quest_anim: (quest, objective),
             anim_prerequisite: anim_preq,
+            sequences: std::array::from_fn(|i| (t.u32(r, sequences[i]), t.u32(r, priorities[i]))),
             bind_point,
             conversion_group,
             taxi_node,

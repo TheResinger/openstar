@@ -342,6 +342,9 @@ const KIND_COLLECTIBLE: u32 = 8;
 const KIND_MAILBOX: u32 = 12;
 pub(crate) const KIND_PINATA_LOOT: u32 = 18;
 const KIND_PLAYER: u32 = 20;
+/// `AP_State0_Idle` and `AP_State1_Idle` (`ModelSequence.tbl`).
+const AP_STATE0: u32 = 1118;
+const AP_STATE1: u32 = 1120;
 const KIND_DESTRUCTIBLE_DOOR: u32 = 30;
 const KIND_LOCKBOX: u32 = 36;
 
@@ -390,7 +393,8 @@ pub struct CreatureActivation {
     pub spells: [(u32, u32); 4],
     /// `activateSpellMinRange` and `activateSpellMaxRange`, which go before the spell's own unless the latter is 0.
     pub spell_range: (f32, f32),
-    /// `localizedTextIdActivateSpellText`: the prompt's text, 0 for the row's own.
+    /// The prompt's text, 0 for the row's own: the `localizedTextId` of the `GenericStringGroups` row that
+    /// `genericStringGroupsIdInteractContext` (`def + 0x134`) names (`0x140397405`).
     pub prompt: u32,
     /// `tradeSkillIdTrainer`.
     pub tradeskill_trainer: u32,
@@ -400,6 +404,8 @@ pub struct CreatureActivation {
     pub quest_anim: (u32, u32),
     /// `prerequisiteIdAnimState`.
     pub anim_prerequisite: u32,
+    /// `modelSequenceIdAnimationPriority00..04` with `prerequisiteIdPriority00..04` (`def + 0xd0`).
+    pub sequences: [(u32, u32); 5],
     /// `bindPointId`.
     pub bind_point: u32,
     /// `resourceConversionGroupId`.
@@ -545,14 +551,14 @@ impl Units {
 
     /// `unit + 0x1900` (`FUN_14046c4d0`): 2 when the creature's animation condition passed, 1 when it failed, 0 for
     /// none. Its quest is asked first, then its prerequisite.
-    fn anim_state(&self, c: &CreatureActivation) -> u32 {
+    fn anim_state(&self, unit: u32, c: &CreatureActivation) -> u32 {
         let quest = c.quest_anim.0 != 0;
         if quest && !self.quest_anim_holds(c) {
             return 1;
         }
         if c.anim_prerequisite != 0 {
             let player = self.player().unwrap_or(0);
-            return match self.check_prerequisite(player, c.anim_prerequisite) {
+            return match self.check_prerequisite_about(player, unit, c.anim_prerequisite) {
                 Some(true) => 2,
                 Some(false) => 1,
                 None => 0,
@@ -578,7 +584,7 @@ impl Units {
 
     /// [`Self::gate_holds`] for the rows `unit` has now.
     pub(crate) fn held_back(&self, unit: u32) -> bool {
-        let state = self.anim_state(&self.creature_activation(unit));
+        let state = self.anim_state(unit, &self.creature_activation(unit));
         let mask = self.activation_mask(unit);
         self.gate_holds(unit, state, mask)
     }
@@ -594,13 +600,51 @@ impl Units {
         if c.bind_point != 0 || c.soldier_mission != 0 {
             return 0;
         }
-        self.passing_spell(&c)
+        self.passing_spell(unit, &c)
     }
 
-    fn passing_spell(&self, c: &CreatureActivation) -> u32 {
+    fn passing_spell(&self, unit: u32, c: &CreatureActivation) -> u32 {
         let player = self.player().unwrap_or(0);
-        let passes = |preq: u32| preq == 0 || self.check_prerequisite(player, preq) != Some(false);
+        let passes = |preq: u32| preq == 0 || self.check_prerequisite_about(player, unit, preq) != Some(false);
         c.spells.iter().find(|&&(spell, preq)| spell != 0 && passes(preq)).map_or(0, |s| s.0)
+    }
+
+    /// `FUN_14046c700` (`unit + 0x35d0`): the `ModelSequence.tbl` row the unit's model holds in place of its stand, for
+    /// this player; 0 for none. A door (kinds 4 and 30) has none. A bind point is in AP_State1 while it is the
+    /// player's and a datacube until the player has it, else in AP_State0. Any other creature holds the first of
+    /// `modelSequenceIdAnimationPriority00..04` whose `prerequisiteIdPriority` is 0 or passes; one of its sequences may
+    /// be 0 only with a prerequisite.
+    ///
+    /// **PROVISIONAL**: a soldier's mission (AP_State0 to 2 by its holdout, `FUN_140570810`) holds none here.
+    pub fn held_sequence(&self, unit: u32) -> u32 {
+        let (kind, checklist) = match self.get(unit) {
+            Some(u) if u.creature_id != 0 => (u.kind, u.checklist_index),
+            _ => return 0,
+        };
+        let c = self.creature_activation(unit);
+        if kind == KIND_DOOR || kind == KIND_DESTRUCTIBLE_DOOR || c.soldier_mission != 0 {
+            return 0;
+        }
+        if c.datacube != 0 || c.datacube_volume != 0 {
+            return if self.datacube_found(&c, checklist.max(0) as u32) { AP_STATE0 } else { AP_STATE1 };
+        }
+        if c.bind_point != 0 {
+            return if c.bind_point == self.bind_point() { AP_STATE1 } else { AP_STATE0 };
+        }
+        let player = self.player().unwrap_or(0);
+        for &(sequence, preq) in &c.sequences {
+            match preq {
+                0 if sequence == 0 => {}
+                0 => return sequence,
+                // A condition not built leaves the pose unknown, not the next slot's.
+                preq => match self.check_prerequisite_about(player, unit, preq) {
+                    Some(true) => return sequence,
+                    Some(false) => {}
+                    None => return 0,
+                },
+            }
+        }
+        0
     }
 
     /// `FUN_14046c300`: the rows on for `unit`: `FUN_140479560`'s, less those that do not go with its state
@@ -654,7 +698,7 @@ impl Units {
         if ui_flags & UI_FLAG_INSTANCE_LOCKBOX != 0 {
             rows.insert(rows::INSTANCE_LOCKBOX);
         }
-        let anim_state = self.anim_state(&c);
+        let anim_state = self.anim_state(unit, &c);
         let anothers = self.is_tagged(unit) && !self.is_tagged_by_me(unit);
         if anothers || ui_flags & UI_FLAG_UNTARGETABLE != 0 || anim_state == 1 {
             return rows;
@@ -693,7 +737,7 @@ impl Units {
         }
         let asked = c.anim_prerequisite != 0
             && c.flags & FLAG_NO_SPELL_ROW == 0
-            && self.check_prerequisite(player, c.anim_prerequisite) == Some(true);
+            && self.check_prerequisite_about(player, unit, c.anim_prerequisite) == Some(true);
         if asked || c.quest_anim.0 != 0 || self.quest_delivers_to(wants, unit) {
             rows.insert(rows::INTERACT);
         }

@@ -1368,6 +1368,9 @@ impl WorldSession {
                 // Each unit's loop, its one-shot and the stand's blend, as the player's figure plays them.
                 let draws = self.entities.placements().into_iter().map(|p| {
                     let class = self.entities.weapon_class(p.unit);
+                    // What the player has done can hold it in a pose of its own while it stands (a switch, a shrine).
+                    let held = units.map_or(0, |u| u.held_sequence(p.unit)) as u16;
+                    let sequences = if held != 0 && p.sequences == [SEQ_STAND] { vec![held, SEQ_STAND] } else { p.sequences };
                     let legs = Legs {
                         ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
                         weapon: class,
@@ -1378,8 +1381,8 @@ impl WorldSession {
                         unit: p.unit,
                         key: p.key,
                         world: p.world,
-                        sequences: p.sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
-                        legs_class: p.sequences.first().map_or(1, |&id| locomotion_class(id)),
+                        sequences: sequences.iter().flat_map(|&id| legs.chain(id)).collect(),
+                        legs_class: sequences.first().map_or(1, |&id| locomotion_class(id)),
                         one_shot: p.one_shot.map(|(id, _)| legs.one_shot(id)).unwrap_or_default(),
                         replay: p.one_shot.is_some_and(|(_, replay)| replay),
                         blend_ms: p.stopped.then_some(self.stand_blend_ms).flatten(),

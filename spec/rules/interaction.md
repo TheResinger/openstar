@@ -254,8 +254,8 @@ A quest its giver also receives turns on both its rows. A quest with `subMission
 ### 1.2 Prompt texts
 
 The rows' text ids (`+0x30`) were not read. By their wording in the text tables, five are 166604 "Talk to $n" (37), 166606
-"Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text is
-`localizedTextIdActivateSpellText`.
+"Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text
+comes from its `genericStringGroupsIdInteractContext` (§2).
 
 ### 1.3 The row that stands for the unit (`FUN_14047a060`) `[code]`
 
@@ -284,8 +284,11 @@ on (`+0x04`) and has a handler (`+0x40`).
    current target if it qualifies. In automatic mouse mode: the unit under the mouse, else the current target,
    else the nearby candidate, with no range test here.
 3. When the choice changes (`world + 0x6724` remembers it), `InteractiveUnitChanged` (`US`) fires with the unit
-   and the prompt text: the creature row's text (`def + 0x134`) or the activation row's (`+0x30`), formatted with
-   the unit as its argument. With no unit it fires with nil and an empty string.
+   and the prompt text, formatted with the unit as its argument: `localizedTextId` of the `GenericStringGroups` row
+   (`FUN_140200ee0`) that `Creature2.genericStringGroupsIdInteractContext` (`def + 0x134`) names, or without that row
+   the activation row's (`+0x30`) `[code][table]`. Checked against the unmodified client: "Summon" (90) at the
+   Hoverboard Projector 73419, "Upload" (24) at the Combat Projector 73735, "Detonate $n" (8) at a Sim-Mine, "Activate"
+   (2) at a Circuit Switch 74745. `localizedTextIdActivateSpellText` ("Uploading Combat") is not the prompt. With no unit it fires with nil and an empty string.
 
 `GameLib.GetInteractiveUnit` returns this unit.
 

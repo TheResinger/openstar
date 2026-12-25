@@ -658,6 +658,11 @@ impl Units {
         spec == a.spec && !exclude_pending && a.pending_amps.iter().any(|&x| u32::from(x) == id)
     }
 
+    /// Whether AMP `id` is one the player has unlocked (`world + 0x6df4`, `FUN_14049d7b0`).
+    pub(crate) fn amp_unlocked(&self, id: u32) -> bool {
+        self.abilities.borrow().unlocked_amps.iter().any(|&x| u32::from(x) == id)
+    }
+
     /// `FUN_1403cde70`: the `powerCost` of the current spec's committed AMPs in `category` (0: all of them).
     fn amp_power_in_category(&self, category: u32) -> i16 {
         let a = self.abilities.borrow();
