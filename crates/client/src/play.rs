@@ -1355,10 +1355,8 @@ impl WorldSession {
                         turn: p.turn,
                         added: self.highlights.other(p.unit),
                         outline: p.outline,
-                        shown: match p.actor {
-                            Some(actor) => actor.shown,
-                            None => !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
-                        },
+                        shown: p.actor.is_none_or(|a| a.shown)
+                            && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
                         acts: p.actor.is_some(),
                         attached: p.actor.and_then(|a| a.attached),
                     }
@@ -1734,6 +1732,7 @@ impl WorldSession {
             clutter.tick(eye, &self.areas, scene);
         }
         if let Some(scene) = gfx.scene_mut() {
+            self.skies.cinematic = self.cutscene.sky();
             self.skies.tick(self.frame_dt, scene, skies.unwrap_or_default(), units);
         }
     }

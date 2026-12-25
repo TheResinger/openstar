@@ -1391,13 +1391,22 @@ impl PropAnimator {
     /// looping sequence. **PROVISIONAL**: which sequence an unanimated actor or
     /// map prop plays has not been confirmed in the binary.
     fn new(model: &Model) -> Option<PropAnimator> {
-        let (start_ms, length_ms) = PropAnimator::sequence(model)?;
-        Some(PropAnimator {
+        Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
+    }
+
+    /// One for a creature, whose stand can be a single frame, as a cinematic's actors' are.
+    fn of_creature(model: &Model) -> Option<PropAnimator> {
+        let stand = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
+        Some(PropAnimator::playing(model, PropAnimator::sequence(model).or_else(stand)?))
+    }
+
+    fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
+        PropAnimator {
             bones: model.bones.clone(),
             inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
             start_ms,
             length_ms,
-        })
+        }
     }
 
     /// The looped sequence's start and length in ms.

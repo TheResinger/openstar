@@ -459,7 +459,8 @@ impl Director {
 
     /// Go on to `now`. `world_ready`: the world is loaded; `stage_ready`: so are the actors.
     pub fn tick(&mut self, world_ready: bool, stage_ready: bool, now: u64) {
-        if world_ready {
+        // The client brings the cover and waits under it; ours waits before, under the loading screen.
+        if world_ready && stage_ready {
             self.tick_hold(now);
         }
         if self.ready && self.hold.is_none() && self.held.is_empty() && world_ready && stage_ready {

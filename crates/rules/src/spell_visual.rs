@@ -370,22 +370,37 @@ pub struct SpellVisuals {
     /// The `VisualEffect` rows by id, for those played by themselves ([`SpellVisuals::effect_on`]).
     effects: HashMap<u32, Effect>,
     sound_effects: HashMap<u32, SoundEffect>,
+    /// The same of the rows with a `prerequisiteId`, by id, and that, for [`SpellVisuals::effect_on`] alone.
+    gated: Gated,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Gated {
+    prerequisites: HashMap<u32, u32>,
+    effects: HashMap<u32, Effect>,
+    sound_effects: HashMap<u32, SoundEffect>,
+}
+
+/// The `VisualEffect` rows with a `prerequisiteId`, and that.
+fn read_gates(e: &Tbl) -> Result<HashMap<u32, u32>, Error> {
+    let (id, prerequisite) = (column(e, "ID")?, column(e, "prerequisiteId")?);
+    Ok((0..e.row_count).map(|r| (e.u32(r, id), e.u32(r, prerequisite))).filter(|gate| gate.1 != 0).collect())
 }
 
 /// Every `VisualEffect` row's times and sounds by its id. **PROVISIONAL**: but for those with a `prerequisiteId`.
 pub(crate) fn read_effects(e: &Tbl) -> Result<HashMap<u32, SoundEffect>, Error> {
-    let (id, delay, duration, flags, prerequisite) = (
-        column(e, "ID")?,
-        column(e, "startDelay")?,
-        column(e, "duration")?,
-        column(e, "flags")?,
-        column(e, "prerequisiteId")?,
-    );
+    let (mut effects, gates) = (read_all_effects(e)?, read_gates(e)?);
+    effects.retain(|id, _| !gates.contains_key(id));
+    Ok(effects)
+}
+
+fn read_all_effects(e: &Tbl) -> Result<HashMap<u32, SoundEffect>, Error> {
+    let (id, delay, duration, flags) =
+        (column(e, "ID")?, column(e, "startDelay")?, column(e, "duration")?, column(e, "flags")?);
     let sounds = [0, 1, 2, 3, 4, 5]
         .map(|i| (e.column_index(&format!("soundEventId{i:02}")), e.column_index(&format!("soundEventOffset{i:02}"))));
     let sound_stop = e.column_index("soundEventIdStop");
     let effects = (0..e.row_count)
-        .filter(|&r| e.u32(r, prerequisite) == 0)
         .map(|r| {
             let flags = e.u32(r, flags);
             let uint = |c: Option<usize>| c.map_or(0, |c| e.u32(r, c));
@@ -422,14 +437,15 @@ impl SoundEffect {
 impl SpellVisuals {
     pub fn from_tbls(t: SpellVisualTables) -> Result<SpellVisuals, Error> {
         let e = t.effect;
-        let sound_effects = read_effects(e)?;
-        let (id, kind, delay, duration, flags, prerequisite) = (
+        let gates = read_gates(e)?;
+        let (gated_sounds, sound_effects): (HashMap<u32, SoundEffect>, HashMap<u32, SoundEffect>) =
+            read_all_effects(e)?.into_iter().partition(|(id, _)| gates.contains_key(id));
+        let (id, kind, delay, duration, flags) = (
             column(e, "ID")?,
             column(e, "visualType")?,
             column(e, "startDelay")?,
             column(e, "duration")?,
             column(e, "flags")?,
-            column(e, "prerequisiteId")?,
         );
         let targets = [
             column(e, "modelSequenceIdTarget00")?,
@@ -443,7 +459,6 @@ impl SpellVisuals {
         let tint = column(e, "particleDiffuseColor")?;
         let (item_slot, item_side) = (column(e, "modelItemSlot")?, column(e, "modelItemCostumeSide")?);
         let effects: HashMap<u32, Effect> = (0..e.row_count)
-            .filter(|&r| e.u32(r, prerequisite) == 0)
             .filter_map(|r| {
                 let effect = match e.u32(r, kind) {
                     TYPE_SEQUENCE => Effect::Sequence(SequenceEffect {
@@ -479,6 +494,9 @@ impl SpellVisuals {
                 Effect::Model(m) | Effect::World(m) => !m.path.is_empty(),
             })
             .collect();
+        let (gated_effects, effects): (HashMap<u32, Effect>, HashMap<u32, Effect>) =
+            effects.into_iter().partition(|(id, _)| gates.contains_key(id));
+        let gated = Gated { prerequisites: gates, effects: gated_effects, sound_effects: gated_sounds };
 
         let v = t.visual;
         let id = column(v, "ID")?;
@@ -578,7 +596,7 @@ impl SpellVisuals {
                 (s.u32(r, id), (s.u32(r, group), caster, target))
             })
             .collect();
-        Ok(SpellVisuals { groups, spells, effects, sound_effects })
+        Ok(SpellVisuals { groups, spells, effects, sound_effects, gated })
     }
 
     /// How many spells play a sequence, a model or a sound.
@@ -628,13 +646,19 @@ impl SpellVisuals {
     /// What `VisualEffect` `id` plays on `unit` when it is started by itself, not by a cast (`FUN_140578770` ->
     /// `FUN_1405787d0`, for a crowd-control state's): a sequence at the row's own `modelSequencePriority`, a model at
     /// its point with no offset, or neither for the other types, and its sounds. `controlled`: the unit is moved by
-    /// this client, not by the server (unit `+0xd58` 0). Nothing for an id with no row.
+    /// this client, not by the server (unit `+0xd58` 0). Nothing for an id with no row, or with a `prerequisiteId` that
+    /// `passes` does not let through (`FUN_140543630`).
     ///
     /// **PROVISIONAL**: the types that are not 0 or 5 play their sounds only.
-    pub fn effect_on(&self, id: u32, unit: u32, controlled: bool) -> Vec<VisualPlay> {
+    pub fn effect_on(&self, id: u32, unit: u32, controlled: bool, passes: impl Fn(u32) -> bool) -> Vec<VisualPlay> {
         let mut plays = Vec::new();
+        let (effects, sound_effects) = match self.gated.prerequisites.get(&id) {
+            Some(&prerequisite) if !passes(prerequisite) => return plays,
+            Some(_) => (&self.gated.effects, &self.gated.sound_effects),
+            None => (&self.effects, &self.sound_effects),
+        };
         let cast = VisualCast::default();
-        match self.effects.get(&id) {
+        match effects.get(&id) {
             Some(Effect::Sequence(e)) => plays.push(VisualPlay::Sequence(SequencePlay {
                 own_channel: e.flags & EFFECT_OWN_CHANNEL != 0 || (!controlled && e.flags & EFFECT_NOT_OWN_CHANNEL == 0),
                 priority: e.priority,
@@ -645,7 +669,7 @@ impl SpellVisuals {
             Some(effect @ Effect::Model(_)) => plays.push(self.play(&cast, effect, (unit, 0), 0, None)),
             _ => {}
         }
-        let sounds = self.sound_effects.get(&id).and_then(SoundEffect::row_sounds);
+        let sounds = sound_effects.get(&id).and_then(SoundEffect::row_sounds);
         self.add(&mut plays, &cast, (None, sounds.as_ref()), (unit, 0), 0, None);
         plays
     }
@@ -1247,19 +1271,21 @@ pub(crate) mod tests {
         let v = visuals();
         // Another unit's plays on its own channel, the controlled one's on the one others' spells use.
         for (controlled, own_channel) in [(false, true), (true, false)] {
-            let plays = v.effect_on(10, 7, controlled);
+            let plays = v.effect_on(10, 7, controlled, |_| false);
             let p = sequences(&plays)[0];
             assert_eq!((p.unit, p.sequences, p.duration_ms, p.priority), (7, [100, 101, 102], None, 100));
             assert_eq!((p.own_channel, p.delay_ms, p.event), (own_channel, 0, 0));
             assert_eq!(sounds(&plays)[0].sounds.stop, 501);
         }
-        let plays = v.effect_on(16, 7, false);
+        let plays = v.effect_on(16, 7, false, |_| false);
         let [VisualPlay::Model(m)] = &plays[..] else { panic!("{plays:?}") };
         assert_eq!((m.unit, m.attachment, m.scale, m.offset, m.attach), (7, 180, 1.2, [0.0; 3], Attach::Point));
         assert_eq!((m.duration_ms, m.other, m.target), (None, 0, 0));
         // A type that is only heard, one with a prerequisite, and no row at all.
-        assert!(matches!(&v.effect_on(14, 7, false)[..], [VisualPlay::Sound(_)]));
-        assert!(v.effect_on(15, 7, false).is_empty() && v.effect_on(99, 7, false).is_empty());
+        assert!(matches!(&v.effect_on(14, 7, false, |_| false)[..], [VisualPlay::Sound(_)]));
+        assert!(v.effect_on(15, 7, false, |_| false).is_empty() && v.effect_on(99, 7, false, |_| true).is_empty());
+        // Which plays for one who has it.
+        assert!(!v.effect_on(15, 7, false, |id| id != 0).is_empty());
     }
 
     #[test]

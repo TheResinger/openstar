@@ -469,15 +469,20 @@ impl CastAnimations {
         let Some(t) = &self.tables else { return };
         let ids: Vec<u32> = t.cc.effects(state, spell4_effect_id).collect();
         log::debug!("unit {unit}: crowd-control state {state} (effect {spell4_effect_id}) starts");
-        self.start_effects(key, unit, &ids, stage);
+        self.start_effects(key, unit, &ids, stage, |_| false);
     }
 
     /// Start `VisualEffect` `id` on `unit` by itself (`FUN_1405787d0`), until the unit is gone. Its key, which its
     /// commands name in place of a cast.
     pub fn start_effect_on(&mut self, unit: u32, id: u32, stage: &dyn Stage) -> u32 {
+        self.start_effect_if(unit, id, stage, |_| false)
+    }
+
+    /// [`start_effect_on`](Self::start_effect_on), `passes` saying whether the unit has the `Prerequisite` a row asks for.
+    pub fn start_effect_if(&mut self, unit: u32, id: u32, stage: &dyn Stage, passes: impl Fn(u32) -> bool) -> u32 {
         let key = self.next_cc_key;
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
-        self.start_effects(key, unit, &[id], stage);
+        self.start_effects(key, unit, &[id], stage, passes);
         key
     }
 
@@ -500,10 +505,10 @@ impl CastAnimations {
         self.effects.push(EffectCommand::End { cast: key });
     }
 
-    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage) {
+    fn start_effects(&mut self, key: u32, unit: u32, ids: &[u32], stage: &dyn Stage, passes: impl Fn(u32) -> bool) {
         let Some(t) = &self.tables else { return };
         let controlled = Some(unit) == stage.player();
-        let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled)).collect();
+        let plays: Vec<_> = ids.iter().flat_map(|&id| t.visuals.effect_on(id, unit, controlled, &passes)).collect();
         log::debug!("unit {unit}: visual effects {ids:?} start, {} plays", plays.len());
         // No cast stands behind it: nobody attacks, and nothing waits for a caster's animation.
         let seed = (key.wrapping_mul(0x9e37_79b9) >> 16) as u16;

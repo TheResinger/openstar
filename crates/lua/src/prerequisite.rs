@@ -1,6 +1,6 @@
 //! `Prerequisite.tbl` and the part of the client's prerequisite checker (`FUN_1404a1ca0`, one entry
 //! `FUN_1404a2100`) built so far, by `prerequisiteTypeId`: 1 (the unit's level), 3 (its class), 11 (another
-//! prerequisite), 28 (the unit is in combat), 52 (the active path), 177 (the unit's own level), 224 (the asked level grants an ability point), 225
+//! prerequisite), 28 (the unit is in combat), 52 (the active path), 63 (the unit is the local player), 177 (the unit's own level), 224 (the asked level grants an ability point), 225
 //! (the asked level grants AMP power), 227 (an AMP in the current spec), 250 (the unit's base faction) and 292 (a
 //! Primal Matrix node's rank). Any other type is unknown, and so is a prerequisite that needs one
 //! (`spec/rules/prerequisites.md`).
@@ -131,6 +131,8 @@ impl Units {
             })),
             // The unit is in combat (`+0x2ac`, `0x1404a3045`), `value` unread; no unit fails.
             28 => Some(self.get(unit).is_some_and(|u| equality(e.comparison, u.in_combat))),
+            // FUN_14049c7b0 (`+0x78`): the unit is the local player.
+            63 => Some(equality(e.comparison, self.player() == Some(unit))),
             // FUN_14049fd50 (`+0x478`): the path manager's active path (`DAT_140c65970 + 0x08`), whatever the unit;
             // without a path manager no path is active.
             52 => Some(equality(e.comparison, self.paths().is_some_and(|p| p.active == e.value))),

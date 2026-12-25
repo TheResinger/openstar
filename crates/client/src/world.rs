@@ -1024,7 +1024,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         show_prop_parts(&mut m, *all);
                         m
                     }),
-                    ModelSource::Display(path, mesh_keys, textures) => read_model(&fs, path).map(|mut m| {
+                    ModelSource::Display(path, mesh_keys, textures) => read_creature(&fs, path).map(|mut m| {
                         for (slot, texture) in textures {
                             crate::costume::substitute_texture(&mut m, *slot, texture);
                         }
@@ -1149,11 +1149,20 @@ fn load_water(fs: &FileSystem, shared: &Shared, area: &Area) -> TileWater {
     water
 }
 
+/// A model with something to draw.
 fn read_model(fs: &FileSystem, path: &str) -> Option<Model> {
+    parse_model(fs, path).filter(|m| !m.indices.is_empty())
+}
+
+/// A creature's, which can be a camera alone: a cinematic's actors are such.
+fn read_creature(fs: &FileSystem, path: &str) -> Option<Model> {
+    parse_model(fs, path).filter(|m| !m.indices.is_empty() || !m.cameras.is_empty())
+}
+
+fn parse_model(fs: &FileSystem, path: &str) -> Option<Model> {
     let qualified = backdrop::qualify(path);
     match fs.read(&qualified).map_err(anyhow::Error::from).and_then(|b| Model::parse(&b).map_err(anyhow::Error::from)) {
-        Ok(m) if !m.indices.is_empty() => Some(m),
-        Ok(_) => None,
+        Ok(m) => Some(m),
         Err(e) => {
             log::warn!("world: prop model {qualified}: {e}");
             None

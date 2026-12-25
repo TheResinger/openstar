@@ -3,10 +3,11 @@
 //! units ([`crate::entities`]), the effects are started by themselves ([`crate::cast_anim`]), and the camera is looked
 //! through in place of the player's. [`draw`] puts the bars, the texts and the fades over the picture.
 //!
-//! `RUST_LOG=info,cinematics=debug` prints every message whole as it arrives, and what is told to the server.
+//! `RUST_LOG=info,cinematics=debug` prints every message whole as it arrives, what is done of it and what is told to the
+//! server; with `trace` also where the camera and the actors are each frame.
 //!
-//! **PROVISIONAL**, not built: the camera inside a unit's model (0x0213 with `attach_mode` 0), the missiles (0x021B), the
-//! render passes (0x0227), the prop an actor takes the place of, and the camera's keeping out of the world (flag 2).
+//! **PROVISIONAL**, not built: the missiles (0x021B), the render passes (0x0227), the prop an actor takes the place of, and
+//! the camera's keeping out of the world (flag 2).
 //!
 //! [`openstar_rules::cinematic::Director`]: openstar_lua::openstar_rules::cinematic::Director
 
@@ -14,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::cinematic::{
     self, Act, Actor, Camera, Change, Command, Director, Effect, Overlay, Pose, Track,
 };
@@ -44,6 +45,8 @@ const GAME_FORMULA: &str = "ClientData://DB/GameFormula.tbl";
 
 /// `VisualEffect.visualType` of one that plays a `SoundZoneKit` (`soundZoneKitId`) while it lasts.
 const TYPE_MUSIC: u32 = 8;
+/// `VisualEffect.visualType` of one that puts a sky (`WorldSky`, `data00`) over the world while it lasts.
+const TYPE_SKY: u32 = 3;
 /// How long the start waits for the actors' models, milliseconds. Ours: the client starts with what it has, as it loads
 /// them from the moment they are made.
 const ACTOR_WAIT: u64 = 15_000;
@@ -58,6 +61,8 @@ struct Tables {
     splines: Option<Splines>,
     /// `VisualEffect` rows of [`TYPE_MUSIC`] and their kits.
     music: HashMap<u32, u32>,
+    /// And those of [`TYPE_SKY`] and their skies.
+    skies: HashMap<u32, u32>,
     /// `CinematicRace.tbl`'s models by cinematic, race and sex.
     rigs: HashMap<(u32, u32, u32), String>,
     /// `LocalizedText.soundEventId` where there is one.
@@ -71,12 +76,14 @@ impl Tables {
         let paths = table(fs, "ClientData://DB/Spline2.tbl").zip(table(fs, "ClientData://DB/Spline2Node.tbl"));
         let splines = paths.and_then(|(s, n)| Splines::from_tbls(&s, &n).map_err(|e| log::warn!("splines: {e}")).ok());
         let mut out = Tables {
-            splines, music: HashMap::new(), rigs: HashMap::new(), voices: HashMap::new(), relocation_ms: 0,
+            splines, music: HashMap::new(), skies: HashMap::new(), rigs: HashMap::new(), voices: HashMap::new(), relocation_ms: 0,
         };
         if let Some(t) = table(fs, VISUAL_EFFECT) {
-            if let Some([id, kind, kit]) = columns(&t, VISUAL_EFFECT, ["ID", "visualType", "soundZoneKitId"]) {
-                let rows = (0..t.row_count).filter(|&r| t.u32(r, kind) == TYPE_MUSIC);
-                out.music = rows.map(|r| (t.u32(r, id), t.u32(r, kit))).collect();
+            if let Some([id, kind, kit, sky]) = columns(&t, VISUAL_EFFECT, ["ID", "visualType", "soundZoneKitId", "data00"]) {
+                let t = &t;
+                let of = |wanted: u32| (0..t.row_count).filter(move |&r| t.u32(r, kind) == wanted);
+                out.music = of(TYPE_MUSIC).map(|r| (t.u32(r, id), t.u32(r, kit))).collect();
+                out.skies = of(TYPE_SKY).map(|r| (t.u32(r, id), t.f32(r, sky) as u32)).collect();
             }
         }
         if let Some(t) = table(fs, CINEMATIC_RACE) {
@@ -125,10 +132,13 @@ pub(super) struct Cutscene {
     awaited: Vec<Actor>,
     unmade: Vec<Actor>,
     waiting_since: Option<u64>,
+    told_late: bool,
     /// What each effect was started as.
     effects: HashMap<u32, u32>,
     /// The music of the effects that have one, the newest last.
     music: Vec<(u32, u32)>,
+    /// The skies of those that have one, too.
+    skies: Vec<(u32, u32)>,
     voices: Vec<u32>,
     /// The size of the window, pixels.
     pub screen: (f32, f32),
@@ -300,8 +310,10 @@ impl Cutscene {
             awaited: Vec::new(),
             unmade: Vec::new(),
             waiting_since: None,
+            told_late: false,
             effects: HashMap::new(),
             music: Vec::new(),
+            skies: Vec::new(),
             voices: Vec::new(),
             screen: (0.0, 0.0),
             view: None,
@@ -327,6 +339,11 @@ impl Cutscene {
                 Err(e) => log::warn!("cinematics: cannot read the tables: {e}"),
             }
         }
+    }
+
+    /// The sky over the world's own, `None` without one.
+    pub fn sky(&self) -> Option<u32> {
+        self.skies.last().map(|s| s.1)
     }
 
     fn poll(&mut self) {
@@ -357,17 +374,19 @@ impl Cutscene {
         CinematicSound { on, camera, kit: self.music.last().map(|m| m.1), voices: std::mem::take(&mut self.voices) }
     }
 
-    /// The scripted camera's view (`FUN_1405d49d0`, `FUN_1405d5190`), `None` with none. `game` is the game's own, and `unit` and `point` give where
-    /// a unit's middle and its attachment point are.
+    /// The scripted camera's view (`FUN_1405d49d0`, `FUN_1405d5190`), `None` with none. `game` is the game's own, and
+    /// `unit`, `point` and `lens` give
+    /// where a unit's middle, its attachment point and its model's camera are, the last with its field of view.
     fn look(
         &mut self,
         game: Pose,
         now: u64,
         unit: impl Fn(u32) -> Option<Vec3>,
-        point: impl Fn(u32, u16) -> Option<glam::Mat4>,
+        point: impl Fn(u32, u16) -> Option<Mat4>,
+        lens: impl Fn(u32, u16) -> Option<(Mat4, Option<f32>)>,
     ) -> Option<Pose> {
         let camera = *self.director.camera()?;
-        let to = if camera.returns() && !camera.shows { game } else { self.track_view(&camera, game, now, unit, point) };
+        let to = if camera.returns() && !camera.shows { game } else { self.track_view(&camera, game, now, unit, point, lens) };
         let Some((from, ..)) = camera.blend else { return Some(to) };
         Some(between(&from, &to, camera.moved(now)))
     }
@@ -378,7 +397,8 @@ impl Cutscene {
         game: Pose,
         now: u64,
         unit: impl Fn(u32) -> Option<Vec3>,
-        point: impl Fn(u32, u16) -> Option<glam::Mat4>,
+        point: impl Fn(u32, u16) -> Option<Mat4>,
+        lens: impl Fn(u32, u16) -> Option<(Mat4, Option<f32>)>,
     ) -> Pose {
         let seconds = now.saturating_sub(camera.since) as f32 * 0.001;
         let moved = |at: [f32; 3], velocity: [f32; 3]| Vec3::from_array(at) + Vec3::from_array(velocity) * seconds;
@@ -404,7 +424,12 @@ impl Cutscene {
                 own = faces.then(|| (-m.z_axis.truncate().normalize_or_zero(), m.y_axis.truncate().normalize_or_zero()));
                 m.w_axis.truncate()
             }),
-            Track::Model { .. } => None,
+            Track::Model { unit, id, .. } => lens(unit, id as u16).map(|(m, fov)| {
+                fov_y = fov.unwrap_or(game.fov_y);
+                let faces = matches!(camera.eye, Track::Model { faces: true, .. });
+                own = faces.then(|| (-m.z_axis.truncate().normalize_or_zero(), m.y_axis.truncate().normalize_or_zero()));
+                m.w_axis.truncate()
+            }),
         };
         let subject = match camera.subject {
             Track::Point { at, velocity } => Some(moved(at, velocity)),
@@ -465,15 +490,17 @@ impl WorldSession {
         let cutscene = &mut self.cutscene;
         let ready = cutscene.tables.is_some()
             && cutscene.unmade.is_empty()
-            && cutscene.awaited.iter().all(|a| scene.unit_posed(a.id))
+            && cutscene.awaited.iter().all(|a| scene.unit_there(a.id))
             && self.casts.has_tables();
         let waited = *cutscene.waiting_since.get_or_insert(now);
         if !(world_ready && cutscene.director.is_waiting()) {
             cutscene.waiting_since = None;
+            cutscene.told_late = false;
         }
         let late = now.saturating_sub(waited) > ACTOR_WAIT;
-        if late && !ready && cutscene.director.is_waiting() {
-            log::warn!("cinematic: it starts without some of its actors");
+        if late && !ready && cutscene.director.is_waiting() && !std::mem::replace(&mut cutscene.told_late, true) {
+            let missing: Vec<u32> = cutscene.awaited.iter().map(|a| a.id).filter(|&id| !scene.unit_there(id)).collect();
+            log::warn!("cinematic: it starts without some of its actors: {missing:x?}, {} not made", cutscene.unmade.len());
         }
         cutscene.director.set_game_view(self.camera.pose().into());
         cutscene.director.tick(world_ready, ready || late, now);
@@ -484,9 +511,14 @@ impl WorldSession {
             let at = if Some(id) == player { Some(position) } else { entities.place(id).map(|p| p.0) };
             at.map(|at| at + Vec3::Y * UNIT_MIDDLE * entities.size(id).unwrap_or(1.0))
         };
-        let view = self.cutscene.look(self.camera.pose().into(), now, unit, |unit, id| scene.unit_attachment(unit, player, id, (0, 0)));
+        let point = |unit, id| scene.unit_attachment(unit, player, id, (0, 0));
+        let view = self.cutscene.look(self.camera.pose().into(), now, unit, point, |unit, id| scene.unit_camera(unit, id));
         if let Some(view) = view {
             self.cutscene.director.set_shown(view);
+        }
+        if let Some(v) = view.filter(|_| log::log_enabled!(target: "cinematics", log::Level::Trace)) {
+            let actors: Vec<_> = self.cutscene.awaited.iter().filter_map(|a| Some((a.id, scene.unit_place(a.id)?))).collect();
+            log::trace!(target: "cinematics", "seen from {:?} along {:?}, actors {actors:.1?}", v.eye, v.forward);
         }
         let widening = self.cutscene.director.widening(self.cutscene.screen, now);
         self.cutscene.view = view.map(|v| CameraPose {
@@ -542,9 +574,10 @@ impl WorldSession {
                     }
                 }
                 Act::ScreenEffect { id, on } => self.screen_fx.set(id, on),
-                Act::PlayEffect(e) => self.start_effect(&e, player),
+                Act::PlayEffect(e) => self.start_effect(&e, player, units),
                 Act::EndEffect(instance) => {
                     cutscene.music.retain(|m| m.0 != instance);
+                    cutscene.skies.retain(|s| s.0 != instance);
                     if let Some(key) = cutscene.effects.remove(&instance) {
                         self.casts.end_effect(key);
                     }
@@ -586,10 +619,14 @@ impl WorldSession {
     }
 
     /// `FUN_1405ce970`.
-    fn start_effect(&mut self, e: &Effect, player: Option<u32>) {
+    fn start_effect(&mut self, e: &Effect, player: Option<u32>, units: Option<&Units>) {
         let cutscene = &mut self.cutscene;
         if let Some(&kit) = cutscene.tables.as_ref().and_then(|t| t.music.get(&e.effect)) {
             cutscene.music.push((e.instance, kit));
+            return;
+        }
+        if let Some(&sky) = cutscene.tables.as_ref().and_then(|t| t.skies.get(&e.effect)) {
+            cutscene.skies.push((e.instance, sky));
             return;
         }
         let key = if e.unit == 0 {
@@ -603,7 +640,8 @@ impl WorldSession {
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
             };
-            self.casts.start_effect_on(e.unit, e.effect, &stage)
+            let passes = |id: u32| units.is_some_and(|u| u.check_prerequisite(e.unit, id) == Some(true));
+            self.casts.start_effect_if(e.unit, e.effect, &stage, passes)
         };
         cutscene.effects.insert(e.instance, key);
     }
@@ -662,9 +700,9 @@ impl WorldSession {
 /// The interface under what a cinematic puts over the picture (`FUN_1403e9aa0`, `FUN_1403ea100`): the cover, the bars, the
 /// text at the bottom and what Escape does at the top right. `text` gives a `LocalizedText`.
 pub fn draw(
-    interface: Option<&DrawList>, o: &Overlay, (width, height): (f32, f32), text: impl Fn(u32) -> String, res: &mut UiResources,
+    interface: DrawList, o: &Overlay, (width, height): (f32, f32), text: impl Fn(u32) -> String, res: &mut UiResources,
 ) -> DrawList {
-    let mut list = interface.filter(|_| o.interface > 0.0).cloned().unwrap_or_default();
+    let mut list = interface;
     for quad in &mut list.quads {
         quad.color[3] *= o.interface;
     }

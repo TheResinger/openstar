@@ -1082,12 +1082,10 @@ impl App {
                 let text = self.lua.text(id);
                 self.game.as_ref().map_or(text.clone(), |g| g.units.cinematic_text(&text))
             };
-            let resources = self.lua.resources().clone();
+            let shows = o.interface > 0.0 && ingame_ui && !scene_only;
+            let interface = if shows { self.lua.with_draw_data(|list, _| list.clone()) } else { DrawList::default() };
             let size = (size.width as f32, size.height as f32);
-            self.lua.with_draw_data(|list, _| {
-                let interface = Some(list).filter(|_| ingame_ui && !scene_only);
-                play::cutscene::draw(interface, &o, size, text, &mut resources.borrow_mut())
-            })
+            play::cutscene::draw(interface, &o, size, text, &mut self.lua.resources().borrow_mut())
         });
         let render_span = frame_profile::span("render");
         let result = self.lua.with_draw_data(|list, atlas| {
