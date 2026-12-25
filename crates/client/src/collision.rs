@@ -647,6 +647,11 @@ const MAX_SLIDES: usize = 64;
 /// How far (in ellipsoid units) the shape stops short of what it hits, so it
 /// does not start the next slide touching it. **PROVISIONAL**.
 const SKIN: f32 = 0.005;
+/// How far ahead (seconds) the controller looks along its acceleration, for the ground under it and for the way of a
+/// step alike: `v + a * 0.05` (`FUN_1407ba940`, `FUN_1407bb5f0`).
+const LEAD: f32 = 0.05;
+/// How near the ground counts as touched (units): the gaps the skin leaves. Ours.
+const TOUCH: f32 = 0.015;
 /// Gravity (m/s²): the controller's default, `DAT_140c44ad0` (`spec/rules/forced-movement.md`), which the jump
 /// also uses (`play::jump_launch`), at gravity multipliers of 1. The fastest fall is **PROVISIONAL**: not traced.
 pub const GRAVITY: f32 = 32.0;
@@ -692,6 +697,8 @@ pub struct Mover {
     pub step: f32,
     /// The gravity it falls under ([`GRAVITY`] times what the properties of the unit say).
     pub gravity: f32,
+    /// All that pulls it down, `gravity` and what the caller adds to it (the push of a fast unit, the drag).
+    pub pull: f32,
 }
 
 /// A walker's state between moves.
@@ -709,6 +716,10 @@ pub struct Body {
     pub slope: Vec3,
     /// The normal of the ground it stands on, zero when not known (taken as level).
     pub ground: Vec3,
+    /// While grounded, how much faster it rises than the ground under it does (units/s): what is left of the rise it
+    /// had before a crest. The controller keeps one velocity and only takes from it what points into the ground
+    /// (`FUN_1407b89b0`), so it carries over an edge and up off a ramp.
+    pub lift: f32,
 }
 
 impl Mover {
@@ -718,7 +729,7 @@ impl Mover {
     /// `FUN_1407ba0d0`.
     pub fn new(half_width: f32, height: f32) -> Mover {
         let ry = height * 0.5;
-        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0, gravity: GRAVITY }
+        Mover { radius: Vec3::new(half_width, ry, half_width), step: ry * 2.0 / 3.0, gravity: GRAVITY, pull: GRAVITY }
     }
 
     /// Move `body` by `wanted` (horizontal, this frame) and let it fall for
@@ -729,14 +740,22 @@ impl Mover {
         // On the ground the move goes along it (`FUN_1407b8e80` lays the move along the ground): swept level into
         // rising ground it would slide up it and lose `1 - cos²` of its way across, more of it the more frames
         // a second.
-        let g = body.ground;
-        let wanted = if body.grounded && g.y > 1e-3 {
-            Vec3::new(across.x, -(g.x * across.x + g.z * across.z) / g.y, across.z)
-        } else {
-            across
-        };
+        let along = |g: Vec3| if g.y > 1e-3 { -(g.x * across.x + g.z * across.z) / g.y } else { 0.0 };
+        let rise = if dt > 0.0 { along(body.ground) / dt } else { 0.0 };
+        // It is off the ground once its velocity, `LEAD` ahead, does not point into it any more (`FUN_1407b7fe0`).
+        if body.grounded && body.lift >= LEAD * self.pull {
+            (body.grounded, body.ground, body.fall_speed) = (false, Vec3::ZERO, rise + body.lift);
+        }
+        if !body.grounded {
+            body.lift = 0.0;
+        }
+        let wanted = if body.grounded { across + Vec3::Y * along(body.ground) } else { across };
         let fall = (body.fall_speed - self.gravity * dt).max(-TERMINAL_SPEED);
-        let drop = (-fall * dt).max(self.step);
+        // A step goes by the velocity `LEAD` ahead, not by the one it ends with (`FUN_1407bb5f0`): a falling unit is
+        // that much lower. The real client's 0x0637 show it: 1.17 m/s more than its velocities in the air, for the
+        // 1.2 this gives at its frame rate.
+        let lead = self.pull * (LEAD - dt).max(0.0) * dt;
+        let drop = (lead - fall * dt).max(self.step);
         // One gather for the whole move, as the client caches its triangles.
         let reach = self.radius + Vec3::new(wanted.length(), self.step + drop, wanted.length()) + Vec3::splat(0.5);
         let centre = body.position + Vec3::Y * self.radius.y;
@@ -769,9 +788,14 @@ impl Mover {
             }
         }
 
-        // Down: stick to the ground within a step while grounded, else fall.
+        // Down: the client does not hold a unit to the ground. It has ground while what it touches is in the way of
+        // its fall, so it stays on ground that falls away no faster than it would fall in this step, and flies off
+        // any other with the speed it has.
         if body.grounded {
-            let (landed, hit) = space.sweep_move(at, space.to_dir(Vec3::Y * -self.step));
+            let falls = (LEAD * self.pull - body.lift).max(0.0) * dt;
+            let (landed, hit) = space.sweep_move(at, space.to_dir(Vec3::NEG_Y * (falls + TOUCH)));
+            let speed = rise + body.lift - self.pull * dt;
+            body.fall_speed = 0.0;
             match hit {
                 Some(n) => {
                     at = landed;
@@ -780,13 +804,18 @@ impl Mover {
                     body.ground = if body.grounded { n } else { Vec3::ZERO };
                     // Walked onto ground too steep to hold it: it slides from here.
                     (body.sliding, body.slope) = (!body.grounded, if body.grounded { Vec3::ZERO } else { n });
+                    let rises = if dt > 0.0 { along(body.ground) / dt } else { 0.0 };
+                    body.lift = if body.grounded { (speed - rises).max(0.0) } else { 0.0 };
                 }
-                // Walked off an edge: start falling from here.
-                None => (body.grounded, body.sliding, body.slope, body.ground) = (false, false, Vec3::ZERO, Vec3::ZERO),
+                // Off an edge, or off a crest faster than it falls: it flies on from here.
+                None => {
+                    at += space.to_dir(Vec3::NEG_Y * falls);
+                    (body.grounded, body.sliding, body.slope, body.ground) = (false, false, Vec3::ZERO, Vec3::ZERO);
+                    (body.fall_speed, body.lift) = (speed, 0.0);
+                }
             }
-            body.fall_speed = 0.0;
         } else {
-            let wanted_fall = fall * dt;
+            let wanted_fall = fall * dt - lead;
             let (landed, hit) = space.slide(at, space.to_dir(Vec3::Y * wanted_fall), false);
             let fell = space.from(landed).y - space.from(at).y;
             at = landed;
@@ -1498,6 +1527,59 @@ mod tests {
         assert!(body.position.y.abs() < 0.02, "{}", body.position.y);
     }
 
+    /// A board at 30 m/s, with the pull of one (`play::PUSH` on top of the gravity), over `ground`, given as the points
+    /// (x, y) of its side: each step's place, and whether it was on the ground.
+    fn ride(ground: &[(f32, f32)], from: Vec3, seconds: f32) -> Vec<(Vec3, bool)> {
+        const SPEED: f32 = 30.0;
+        const PUSH: f32 = 1.33 * SPEED;
+        let quad = |p: &[(f32, f32)]| {
+            let at = |i: usize, z: f32| Vec3::new(p[i].0, p[i].1, z);
+            vec![[at(0, -9.0), at(0, 9.0), at(1, 9.0)], [at(0, -9.0), at(1, 9.0), at(1, -9.0)]]
+        };
+        let world = Tris(ground.windows(2).filter(|p| p[1].0 - p[0].0 > 0.01).flat_map(quad).collect());
+        let mover = Mover { gravity: 25.6, pull: 25.6 + PUSH, ..Mover::new(0.4, 1.8) };
+        let (mut body, dt) = (standing(from), 1.0 / 60.0);
+        (0..(seconds / dt) as u32)
+            .map(|_| {
+                if !body.grounded {
+                    body.fall_speed -= PUSH * dt;
+                }
+                mover.advance(&mut body, Vec3::X * SPEED * dt, dt, &world);
+                (body.position, body.grounded)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_board_flies_off_the_lip_of_a_ramp() {
+        // Up 3 on 10, then level ground 3 below the lip.
+        let path = ride(&[(0.0, 0.0), (10.0, 0.0), (20.0, 3.0), (20.0, 0.0), (90.0, 0.0)], Vec3::X, 1.5);
+        assert!(path.iter().filter(|(p, _)| p.x > 1.5 && p.x < 19.5).all(|(_, on)| *on), "{path:?}");
+        let top = path.iter().map(|(p, _)| p.y).fold(0.0, f32::max);
+        let landed = path.iter().find(|(p, on)| p.x > 21.0 && *on).unwrap().0;
+        // It leaves at 9 m/s up against 65 m/s²: 0.4 higher than the lip, and down again 13 m and more on.
+        assert!(top > 3.25 && top < 3.7, "{top}");
+        assert!(landed.x > 32.0 && landed.x < 40.0, "{landed}");
+    }
+
+    #[test]
+    fn a_board_crosses_a_small_gap_and_a_dip() {
+        // A gap a metre wide, two deep; then a lip of 0.3 down, less than a step.
+        let ground = [(0.0, 0.0), (10.0, 0.0), (10.0, -2.0), (11.0, -2.0), (11.0, 0.0), (20.0, 0.0), (20.0, -0.3), (60.0, -0.3)];
+        let path = ride(&ground, Vec3::X, 1.2);
+        assert!(path.iter().all(|(p, _)| p.y > -0.35), "{path:?}");
+        let over = |a: f32, b: f32| path.iter().filter(move |(p, _)| p.x > a && p.x < b);
+        assert!(over(10.0, 11.5).all(|(p, _)| p.y > -0.15), "{path:?}");
+        assert!(over(20.0, 21.5).any(|(p, on)| !on && p.y > -0.25), "{path:?}");
+    }
+
+    #[test]
+    fn a_board_keeps_to_ground_that_falls_away_gently() {
+        // 3 degrees down: 1.6 m/s at this speed, for the 3.3 it looks ahead.
+        let path = ride(&[(0.0, 0.0), (10.0, 0.0), (60.0, -2.6)], Vec3::X, 1.5);
+        assert!(path.iter().skip(2).all(|(_, on)| *on), "{path:?}");
+    }
+
     #[test]
     fn a_wall_stops_it_and_it_slides_along() {
         let mut tris = floor(0.0, 50.0);
@@ -1537,8 +1619,8 @@ mod tests {
             mover.advance(&mut body, ahead, 1.0 / 120.0, &world);
             top = top.max(body.position.y);
         }
-        // 12 m/s against 32 m/s² is 2.25 m in the open.
-        assert!(top > 1.8, "{top}");
+        // 12 m/s against 32 m/s² is 2.25 m in the open, less the 0.6 the look ahead takes.
+        assert!(top > 1.55, "{top}");
         assert!(body.grounded && body.position.y.abs() < 0.02, "{:?}", body.position);
     }
 

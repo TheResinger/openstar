@@ -746,7 +746,8 @@ props' "has collision" answer.
     the walk, so walking into a cliff does not climb it;
   - a step must land on a walkable face, judged by the face's slope and not
     the rounded edge contact. Its threshold is at least 0.2;
-  - while grounded, the mover sticks to the ground within a step;
+  - what counts as touching the ground: within 0.015. The rest of the hold is the client's: nothing sticks a unit to the
+    ground, it flies off what falls away faster than it would fall (`spec/rules/key-bindings.md` §6.7);
   - it rests when it is wedged between steep faces;
   - a 0.005 skin distance, and a push out of triangles it starts inside.
 - `play.rs` holds the player still while the tile under it has not loaded,

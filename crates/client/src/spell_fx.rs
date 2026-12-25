@@ -576,7 +576,7 @@ impl SpellEffects {
                 world: r.world,
                 skin: r.skin.clone(),
                 states: r.fx.submesh_states(&r.layers, r.tint, r.root),
-                skins: r.fx.skin_values(&r.layers),
+                skins: if e.world.is_none() { r.fx.held_skin_values(&r.layers) } else { r.fx.skin_values(&r.layers) },
                 lights: r.fx.lights(&r.layers, r.root, r.world, &r.skin),
             })
             .collect();
