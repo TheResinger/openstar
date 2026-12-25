@@ -27,6 +27,7 @@ pub mod movie_window;
 pub mod escape;
 pub mod targeting;
 pub mod buff;
+mod buff_window;
 pub mod addon;
 mod apollo;
 pub mod cast;

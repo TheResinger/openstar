@@ -12,13 +12,22 @@ client_functions:
   - FUN_140102760
   - FUN_140104fd0
   - FUN_140108e80
+  - FUN_1402849e0
+  - FUN_140284c30
+  - FUN_140285a00
+  - FUN_140285a30
+  - FUN_140285f80
+  - FUN_140286030
+  - FUN_1402b98b0
+  - FUN_1402ba770
 ---
 
 # Drawing Windows (`WildStar64.exe` Build 16042)
 
 Openstar: `openstar-ui`'s `sprite` and `render`, and `ui.wgsl` in the client.
 
-`DAT_140c65680` is the renderer every function here draws through; it is called by vtable offset (`+0xe8` below).
+`DAT_140c65680` is the renderer every function here draws through (vtable `0x140b61570`, made by `FUN_1402830d0`); it is
+called by vtable offset (`+0xe8` below).
 
 ## 1. A sprite frame's pieces `[code]`
 
@@ -99,9 +108,9 @@ of the 7484 frames) or leave it out (583); none has `"0"` `[data]`. Two of those
 | 4 | depth | `+0x90(n)` raises it by `n`, `+0x88` starts a new layer |
 | 0x10 | opacity | `+0xb8` |
 
-**PROVISIONAL**: the renderer's functions are not read. That `+0x90` adds to a depth, and that bit 4 is that depth,
-follows from the calls: `FUN_1401039e0` calls `+0x90(1)` between the layers of a composite sprite, and every painter
-between two things that overlap; `FUN_1400d0a00` saves 0x17 around a window that starts with `+0x90`.
+`+0x40` is `FUN_1402849e0`, `+0x48` `FUN_140284c30`. Bit 4's state is a number that `+0x80` sets (0 to 1), a layer and a depth.
+`+0x90` (`FUN_140285a30`) adds to the depth. `+0x88` (`FUN_140285a00`) counts one up in the renderer itself (`+0x188`), which no
+restore undoes, takes the count as the layer, and sets the depth to 0.
 
 ## 4. Clipping `[code]`
 
@@ -112,7 +121,15 @@ and text, and the children with `RelativeToClient` (bit 8), are clipped to the c
 
 ## 5. Depth
 
-What covers what is decided by layer and then by depth, not by the order windows are drawn in alone.
+What covers what is decided by layer and then by depth, not by the order windows are drawn in alone. Each picture is kept with
+its state (`FUN_140286030`), and they are sorted before they are drawn (compared by `FUN_140285f80`) by, in this order: `+0x80`'s
+number, the higher first; the layer; the depth; **what part of a text it is**; the state at `+0x40` of the state block; the
+texture's address `[code]`.
+
+The part of a text is the renderer's `+0xe8`: 0, but 1 while the outline or shadow of a text is drawn and 2 for its letters
+(`FUN_1402b98b0`, `FUN_1402ba770`) `[code]`. So a text lies over every picture of its own layer and depth, also one drawn after it.
+The Stalker's `CenterMeterText` stands before `Base` in its form, at the depth that the pictures in `Base` have, and shows over
+them. (Its `NewControlDepth` of 1 raises what comes after it just as much.)
 
 `FUN_1400d0a00` raises the depth by twice the window's `+0x2a0` (`NewControlDepth`), **then** saves the state, draws
 the window and its children, and restores it `[code]`. The parent saves only the clip (mask 2) around each child. So a
@@ -147,8 +164,9 @@ far they are raised. All three show in the real client `[capture]`:
 
 **PROVISIONAL**
 
-- `+0x2a0` is taken as `NewControlDepth`, and a layer as lying over all layers started before it.
-- Equal depths are drawn in the order they come.
+- `+0x2a0` is taken as `NewControlDepth`.
+- Pictures of equal depth are drawn in the order they come, where the client goes by the state at `+0x40` and by the texture's
+  address.
 - Openstar has one group of pixies and draws the second group of adornments with the first. The raises inside the
   class paints (grids `FUN_1401618e0`, tabs `FUN_140178e80`, action bar buttons `FUN_1406c7400`, ...) are left out:
   they only matter against a window's siblings.

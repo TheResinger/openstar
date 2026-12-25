@@ -136,16 +136,6 @@ pub struct Pixie {
     pub flags: TextFlags,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct ProgressData {
-    pub max: f64,
-    pub value: f64,
-    pub full_sprite: String,
-    pub empty_sprite: String,
-    pub bar_color: Option<Color>,
-    pub vertical: bool,
-}
-
 /// One of a `CashWindow`'s two amounts (`wnd + 0x438 + i * 0xe8`, `FUN_1405071c0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CashSlot {
@@ -317,7 +307,10 @@ pub struct Window {
     /// (`spec/rules/ui-controls.md` §5).
     pub ml_document: bool,
     pub ml_source: String,
-    pub progress: Option<ProgressData>,
+    /// A `ProgressBar`'s state ([`crate::progress`]).
+    pub progress: Option<Box<crate::progress::ProgressData>>,
+    /// The buff an icon of a `BuffContainerWindow` shows ([`crate::buff`]).
+    pub buff: Option<Box<crate::buff::BuffIcon>>,
     /// CashWindow state.
     pub cash: Option<CashData>,
     pub grid: Option<GridData>,
@@ -449,6 +442,7 @@ impl Window {
             ml_document: false,
             ml_source: String::new(),
             progress: None,
+            buff: None,
             cash: None,
             grid: None,
             bag: None,
@@ -787,6 +781,9 @@ impl WindowTree {
             }
             if let Some(c) = w.costume.as_mut().filter(|_| w.shown) {
                 c.advance(dt);
+            }
+            if let Some(p) = w.progress.as_mut() {
+                p.advance(dt as f32);
             }
             let Some(t) = &w.transition else { continue };
             let f = if t.duration <= 0.0 {
@@ -1966,14 +1963,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             w.ml = Some(crate::aml::parse(&w.text));
         }
         "ProgressBar" => {
-            w.progress = Some(ProgressData {
-                max: a("Max").and_then(|v| v.trim().parse().ok()).unwrap_or(100.0),
-                value: 0.0,
-                full_sprite: a("ProgressFull").unwrap_or("").to_owned(),
-                empty_sprite: a("ProgressEmpty").unwrap_or("").to_owned(),
-                bar_color: color("BarColor"),
-                vertical: flag("VerticallyAligned"),
-            });
+            w.progress = Some(Box::new(crate::progress::ProgressData::from_attrs(|k| a(k), color("BarColor"))));
         }
         "CashWindow" => {
             w.cash = Some(CashData {

@@ -336,6 +336,7 @@ pub(crate) fn send_request(net: &NetHandle, request: ClientRequest) {
         ClientRequest::ItemUse(m) => net.send(&m),
         ClientRequest::ItemToSupplySatchel(m) => net.send(&m),
         ClientRequest::BankQuickMove(m) => net.send(&m),
+        ClientRequest::CancelBuff(m) => net.send(&m),
         ClientRequest::ItemDelete(m) => net.send(&m),
         ClientRequest::ItemSalvage(m) => net.send(&m),
         ClientRequest::AbilityButton(m) => net.send(&m),
