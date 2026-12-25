@@ -27,7 +27,12 @@ impl Units {
 
     /// `text` with named variables and the game's values.
     pub(crate) fn format_text(&self, text: &str, vars: &[(&str, String)]) -> String {
-        crate::weasel::format(text, &crate::weasel::named_args(vars), Some(&GameTokens { units: self, items: None }))
+        self.format_args(text, &crate::weasel::named_args(vars))
+    }
+
+    /// `text` with these arguments and the game's values.
+    pub(crate) fn format_args(&self, text: &str, args: &[Arg]) -> String {
+        crate::weasel::format(text, args, Some(&GameTokens { units: self, items: None }))
     }
 }
 

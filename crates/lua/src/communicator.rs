@@ -92,7 +92,6 @@
 //!   rows (flag 1) left out; `CallContact` has it only ask that a row delivers the quest and that the delivery is allowed.
 //! - `QueueMessage` fires `Communicator_ShowQueuedMsg` at once when idle and queues it behind a running one
 //!   otherwise; the notification queue's type timeout and gap (`DAT_140c65a28`) are not modelled.
-//! - Path mission calls have no hook yet: no message the path manager handles changes a mission's state to 1 or 6.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};

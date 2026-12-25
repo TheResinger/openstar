@@ -189,6 +189,7 @@ impl Units {
             }
             AnyMessage::PathEpisodeSnapshot(m) => self.path_episode_snapshot(m),
             AnyMessage::PathSetCurrentEpisode(m) => self.path_set_current_episode(m),
+            AnyMessage::PathMissionUpdate(m) => self.path_mission_update(m),
             AnyMessage::SoldierHoldoutStatus(m) => self.soldier_holdout_status(m),
             AnyMessage::SoldierHoldoutNextWave(m) => self.soldier_holdout_next_wave(m),
             AnyMessage::SoldierHoldoutEnd(m) => self.soldier_holdout_end(m),

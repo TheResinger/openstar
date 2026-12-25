@@ -13,21 +13,26 @@
 //! mission's state (`FUN_14056b410`) and every method that needs one.
 //!
 //! **PROVISIONAL**: which missions the static data lists under an episode is taken to be every `PathMission.tbl`
-//! row whose `pathEpisodeId` names it (what `FUN_140491c60`'s lookup implies; the builder was not read). 0x06BF's
-//! activation of the episode's missions (`FUN_140572f10`, `FUN_140570340`, `PlayerPathMissionActivate`) is not
-//! done, nor 0x06BB's mission updates. A snapshot's duplicate check keys missions by type and `objectId`, without
+//! row whose `pathEpisodeId` names it (what `FUN_140491c60`'s lookup implies; the builder was not read). 0x06BA's
+//! missions unlocked in the middle of an episode are not done, nor what the explorer node engine does with a mission
+//! of an episode that becomes current (`FUN_140570340`). A snapshot's duplicate check keys missions by type and `objectId`, without
 //! the client's remapping of types 0x15 and 0x1b through their own tables. Missions with a prerequisite raise
 //! errors where the client would evaluate it, as prerequisites are not evaluated.
 //!
-//! Not yet: `GetSummary`, `IsComplete` and `GetRewards` on an episode, and most mission
-//! methods (`PathMission:GetSummary` is done). They raise errors naming the client function.
+//! 0x06BB PathMissionUpdate (`FUN_14056f150`) changes a held mission, in any held episode, and tells the addons
+//! ([`Units::path_mission_update`]). The missions of the current episode are active until they are complete
+//! (`+0x18`), which `PlayerPathMissionActivate` and `PlayerPathMissionDeactivate` tell of.
+//!
+//! Not yet: `IsComplete` and `GetRewards` on an episode, and many mission methods ([`MISSION_NOT_BUILT`]). They raise
+//! errors naming the client function.
 
 use std::collections::{BTreeMap, HashMap};
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value};
-use openstar_wire::{ExperimentationOpen, PathEpisodeSnapshot, PathSetCurrentEpisode};
+use openstar_wire::{ExperimentationOpen, PathEpisodeSnapshot, PathMissionUpdate, PathSetCurrentEpisode};
 
 use crate::module::ApiModule;
+use crate::ui_event::EventArg;
 use crate::unit::{units, Units};
 
 /// A `PathEpisode.tbl` row.
@@ -35,6 +40,8 @@ use crate::unit::{units, Units};
 pub struct PathEpisodeRow {
     /// `localizedTextIdName` as text.
     pub name: String,
+    /// `localizedTextIdSummary` (`+0x08`) as text.
+    pub summary: String,
     /// `worldId` (`+0x0c`).
     pub world: u32,
     /// `worldZoneId` (`+0x10`).
@@ -61,6 +68,10 @@ pub struct PathMissionRow {
     pub summary: String,
     /// `localizedTextIdUnlock` (`+0x44`) as text.
     pub unlock: String,
+    /// `localizedTextIdCommunicator` (`+0x40`) as text: what the path's contact says once it is complete.
+    pub completed: String,
+    /// `creature2IdContactOverride` (`+0x4c`): who says it, 0 for the path's contact.
+    pub contact: u32,
     /// `pathEpisodeId` (`+0x20`).
     pub episode: u32,
     /// `pathMissionFlags` (`+0x34`).
@@ -73,6 +84,18 @@ pub struct PathMissionRow {
     pub world_locations: [u32; 4],
     /// `questDirectionId` (`+0x50`).
     pub quest_direction: u32,
+}
+
+/// What `GetSettlerMayorInfo` and `GetSettlerSheriffInfo` read from a `PathSettlerMayor.tbl` or
+/// `PathSettlerSheriff.tbl` row.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SettlerBoardRow {
+    /// The eight slots' texts: `localizedTextId00..07` (`+0x04`) or `localizedTextIdDescription00..07` (`+0x24`).
+    pub texts: [String; 8],
+    /// `quest2IdSheriff00..07` (`+0x04`), 0 for a mayor's.
+    pub quests: [u32; 8],
+    /// `characterTitleIdReward` (`+0x64` / `+0x44`).
+    pub title: u32,
 }
 
 /// A `WorldLocation2.tbl` row (`FUN_14024b980`): the columns the path missions' locations read.
@@ -153,6 +176,8 @@ pub struct PathData {
     pub settler_depots: HashMap<u32, u32>,
     /// `PathSettlerImprovementGroup.tbl` by ID.
     pub settler_groups: HashMap<u32, crate::settler_hub::SettlerImprovementGroupRow>,
+    /// `PathSettlerMayor.tbl` (mission type 0x19) and `PathSettlerSheriff.tbl` (0x1a) by mission type and ID.
+    pub settler_boards: HashMap<(u32, u32), SettlerBoardRow>,
 }
 
 /// A `PathExplorerNode.tbl` row.
@@ -216,6 +241,8 @@ pub struct Episodes {
     pub episodes: BTreeMap<u32, BTreeMap<u32, MissionRecord>>,
     /// The current episode's ID.
     pub current: Option<u32>,
+    /// The missions that are active (`mission + 0x18`).
+    pub active: std::collections::BTreeSet<u32>,
 }
 
 /// `Faction2.tbl` ids `FUN_1403d7c30` compares a mission's faction with.
@@ -300,7 +327,13 @@ impl Units {
             }
             records.insert(mission, MissionRecord { complete: r.complete, progress: r.progress, state: r.state });
         }
-        self.path_episodes.borrow_mut().episodes.insert(id, records);
+        {
+            // The new records' missions are new objects, not active before the episode becomes current (again).
+            let mut e = self.path_episodes.borrow_mut();
+            for mission in e.episodes.insert(id, records).into_iter().flat_map(BTreeMap::into_keys) {
+                e.active.remove(&mission);
+            }
+        }
         if whole {
             self.fire("PlayerPathRefresh", Vec::new());
         }
@@ -321,9 +354,14 @@ impl Units {
 
     /// 0x06BF (`FUN_14056ea80`): clears the current episode, then with an ID the static data has makes that one
     /// current, creating it empty (and firing `PlayerPathRefresh`) when 0x06B5 sent none; `PlayerPathRefresh`.
-    /// An ID of 0 only fires `PlayerPathRefresh`; an unknown one fires nothing.
+    /// An ID of 0 only fires `PlayerPathRefresh`; an unknown one fires nothing. The missions of the episode that was
+    /// current go inactive first (`FUN_140572fc0`), and those of the new one become active before the last refresh
+    /// (`FUN_140572f10`), in ID order.
     pub(crate) fn path_set_current_episode(&self, m: &PathSetCurrentEpisode) {
         let id = u32::from(m.episode_id);
+        for mission in self.current_missions() {
+            self.deactivate_mission(mission);
+        }
         self.path_episodes.borrow_mut().current = None;
         if id == 0 {
             self.fire("PlayerPathRefresh", Vec::new());
@@ -342,7 +380,139 @@ impl Units {
         if created {
             self.fire("PlayerPathRefresh", Vec::new());
         }
+        for mission in self.current_missions() {
+            self.activate_mission(mission);
+        }
         self.fire("PlayerPathRefresh", Vec::new());
+    }
+
+    /// The missions the player has of the current episode, in ID order.
+    fn current_missions(&self) -> Vec<u32> {
+        let e = self.path_episodes.borrow();
+        e.current.and_then(|c| e.episodes.get(&c)).map_or_else(Vec::new, |r| r.keys().copied().collect())
+    }
+
+    /// The mission's vtable `+0x18` (`FUN_14056b380`): one that is neither active nor complete becomes active,
+    /// `PlayerPathMissionActivate(mission)`, and its type's tutorial (`FUN_14056d740`).
+    fn activate_mission(&self, mission: u32) {
+        if self.mission_record(mission).is_none_or(|r| r.complete) || !self.path_episodes.borrow_mut().active.insert(mission) {
+            return;
+        }
+        self.fire("PlayerPathMissionActivate", vec![EventArg::PathMission(mission)]);
+        let Some(row) = self.path_data.mission(mission) else { return };
+        let tutorial = match row.mission_type {
+            0 => match self.path_data.soldier_events.get(&row.object_id).map(|e| e.kind) {
+                Some(4) => 0x52,
+                Some(5 | 6) => 0x73,
+                Some(7 | 8) => 0x72,
+                _ => return,
+            },
+            3 => 0x59,
+            12 => 0x5a,
+            13 => 0x5b,
+            15 => 0x58,
+            18 => 0x5c,
+            20 => 0x5e,
+            21 => 0x61,
+            _ => return,
+        };
+        self.show_tutorial(tutorial);
+    }
+
+    /// The mission's vtable `+0x20` (`FUN_14056b3d0`): an active one goes inactive, `PlayerPathMissionDeactivate`.
+    fn deactivate_mission(&self, mission: u32) {
+        if self.path_episodes.borrow_mut().active.remove(&mission) {
+            self.fire("PlayerPathMissionDeactivate", vec![EventArg::PathMission(mission)]);
+        }
+    }
+
+    /// 0x06BB (`FUN_14056f150` -> `FUN_14056ded0` -> `FUN_14079d700`): new values for a mission the player has, in
+    /// whichever episode. Nothing for one the player does not have, or without a change.
+    ///
+    /// - A mission that becomes complete: `PlayerPathMissionComplete`, its communicator call and tutorial 0x4b
+    ///   (`FUN_14056d690`), and it goes inactive.
+    /// - Otherwise `PlayerPathMissionUpdate` (`0x14056d710`), and in the current episode it becomes active.
+    /// - New progress: `PlayerPathMissionAdvanced`, but not as it completes (`FUN_14056d8c0`).
+    /// - State bit 0 set: a scan is revealed (tutorial 0x5d, after `PlayerPathMissionUnlocked` and its unlock call
+    ///   unless bit 1 is set too), and a Soldier's mission of types 4 to 7 starts (tutorials 0x53 to 0x56,
+    ///   `FUN_14056d920`).
+    /// - Once complete, `PlayerPathRewardAvailable(episode)` and tutorial 0x4c when that completes the episode
+    ///   (`FUN_140573130`), else `PlayerPathMissionCompleteSound(mission)`.
+    /// - Last `PlayerPathMissionUpdate` (`FUN_14056b530`), but not for a mission that was complete before.
+    pub(crate) fn path_mission_update(&self, m: &PathMissionUpdate) {
+        let mission = u32::from(m.mission_id);
+        let Some(row) = self.path_data.mission(mission) else { return };
+        let Some(old) = self.mission_record(mission) else { return };
+        let new = MissionRecord { complete: m.complete, progress: m.progress, state: m.state };
+        if old == new {
+            return;
+        }
+        if let Some(r) = self.path_episodes.borrow_mut().episodes.get_mut(&row.episode).and_then(|e| e.get_mut(&mission)) {
+            *r = new;
+        }
+        let fire = |event| self.fire(event, vec![EventArg::PathMission(mission)]);
+        let completes = new.complete && !old.complete;
+        if completes {
+            fire("PlayerPathMissionComplete");
+            self.path_call(mission, row, &row.completed);
+            self.show_tutorial(0x4b);
+            self.deactivate_mission(mission);
+        } else {
+            fire("PlayerPathMissionUpdate");
+            if self.path_episodes.borrow().current == Some(row.episode) {
+                self.activate_mission(mission);
+            }
+        }
+        if old.progress != new.progress && !completes {
+            fire("PlayerPathMissionAdvanced");
+        }
+        if (old.state ^ new.state) & new.state & 1 != 0 {
+            match row.mission_type {
+                2 | 0xe if new.state & 2 == 0 => {
+                    self.path_call(mission, row, &row.unlock);
+                    fire("PlayerPathMissionUnlocked");
+                    self.show_tutorial(0x5d);
+                }
+                t @ 4..=7 => self.show_tutorial(0x53 + [0, 2, 3, 1][t as usize - 4]),
+                _ => {}
+            }
+        }
+        if completes {
+            let path = self.player().and_then(|p| self.get(p)).map_or(crate::path::NO_PATH, |p| p.path);
+            if self.episode_reward_earned(row.episode, path) {
+                self.show_tutorial(0x4c);
+                self.fire("PlayerPathRewardAvailable", vec![EventArg::PathEpisode(row.episode)]);
+            } else {
+                fire("PlayerPathMissionCompleteSound");
+            }
+        }
+        if !old.complete {
+            fire("PlayerPathMissionUpdate");
+        }
+    }
+
+    /// `FUN_14056f210`: the path's contact, or the mission's own, calls with this text, if there is one.
+    fn path_call(&self, mission: u32, row: &PathMissionRow, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let path = self.paths().map_or(u32::MAX, |p| p.active);
+        let faction = self.player().and_then(|p| self.get(p)).map_or(0, |p| p.initial_faction);
+        let creature = if path < 4 { self.path_contact_creature(path, faction, row.contact) } else { row.contact };
+        if creature != 0 {
+            self.communicator_path_call(creature, self.quest_text(text, creature), mission);
+        }
+    }
+
+    /// `text` with the player as the only argument, called `target` too when `named`.
+    fn path_text(&self, text: &str, named: bool) -> String {
+        let player = self.player_arg().map(|mut p| {
+            if named {
+                p.keys.push("target".into());
+            }
+            p
+        });
+        self.format_args(text, player.as_slice())
     }
 
     /// 0x06B4's clearing (`FUN_14056e380`): every episode goes. PROVISIONAL: the current one is taken to go with
@@ -750,7 +920,8 @@ impl Units {
 /// (`FUN_14077d110`; 200 in the shipped table).
 const EXPLORER_HINT_RANGE_FORMULA: u32 = 0x1da;
 
-/// The Explorer path (`DAT_140c65970 + 0x08`).
+/// The Settler and Explorer paths (`DAT_140c65970 + 0x08`).
+const SETTLER: u32 = 1;
 const EXPLORER: u32 = 3;
 
 /// `PathMission.tbl` `pathMissionFlags` 0x40: an optional mission, which an episode's completion skips.
@@ -981,7 +1152,12 @@ impl UserData for LuaPathEpisode {
             }
             Ok(t)
         });
-        m.add_function("GetSummary", not_built("PathEpisode", "GetSummary", 0x140679480));
+        // FUN_140679480: `localizedTextIdSummary` with the player as `target`, "" without a manager, player or episode.
+        m.add_function("GetSummary", |lua, this: Value| {
+            Ok(ready_episode(lua, &this)
+                .and_then(|(u, id)| u.path_data().episode(id).map(|e| u.path_text(&e.summary, true)))
+                .unwrap_or_default())
+        });
         m.add_function("IsComplete", not_built("PathEpisode", "IsComplete", 0x1406798b0));
         // FUN_140679960 -> FUN_1404a1aa0(row, ID, 1): the player's episode's missions whose record is complete
         // (vtable `+0x38`), optional ones (`PathMission.tbl` flag 0x40) included; 0 without a manager, player,
@@ -1005,7 +1181,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("IsInArea", 0x14067c190),
     ("IsOptional", 0x14067c290),
     ("GetMapLocations", 0x14067cb20),
-    ("GetCompletedString", 0x14067c750),
     ("GetScientistIcon", 0x14067d4e0),
     ("GetScientistFieldStudy", 0x14067d660),
     ("GetScientistSpecimenSurvey", 0x14067d9a0),
@@ -1027,8 +1202,6 @@ const MISSION_NOT_BUILT: &[(&str, u64)] = &[
     ("IsExplorerPowerMapActive", 0x14067fbf0),
     ("IsExplorerPowerMapReady", 0x14067fcb0),
     ("ShowExplorerClueHintArrow", 0x14067fd70),
-    ("GetSettlerMayorInfo", 0x14067fe10),
-    ("GetSettlerSheriffInfo", 0x140680180),
     ("GetSettlerResourceRegions", 0x140680ad0),
     ("ShowHintArrow", 0x140680f60),
     ("ShowPathChecklistHintArrow", 0x14067dca0),
@@ -1103,28 +1276,29 @@ impl UserData for LuaPathMission {
                 .unwrap_or_default())
         });
         // FUN_14067b9c0: once the mission shows (state 2 or more), `localizedTextIdSummary` through the text builder
-        // with the variable `target` bound to the player; else "". PROVISIONAL: the builder's `target` is the player
-        // unit's text object (`FUN_1404db7e0`), taken here as its name, so the summaries' faction
-        // choices (`$?f/.../`) take their first part ([`crate::weasel`]).
+        // with the player (`FUN_1404db7e0`) as `target`; else "".
         m.add_function("GetSummary", |lua, this: Value| {
             let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
             if s < 2 {
                 return Ok(String::new());
             }
             let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
-            let player = u.player().and_then(|p| u.get(p)).map(|p| p.name.clone()).unwrap_or_default();
-            Ok(u.format_text(&row.summary, &[("target", player)]))
+            Ok(u.path_text(&row.summary, true))
         });
         // FUN_14067c550: as `GetSummary`, with `localizedTextIdUnlock` and no variable bound by name (the builder
-        // has the player unit only as its argument).
-        m.add_function("GetUnlockString", |lua, this: Value| {
-            let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
-            if s < 2 {
-                return Ok(String::new());
-            }
-            let Some(row) = u.path_data().mission(id) else { return Ok(String::new()) };
-            Ok(u.format_text(&row.unlock, &[]))
-        });
+        // has the player unit only as its argument). FUN_14067c750: `localizedTextIdCommunicator` the same way.
+        for (name, text) in [
+            ("GetUnlockString", (|r| &r.unlock) as fn(&PathMissionRow) -> &String),
+            ("GetCompletedString", |r| &r.completed),
+        ] {
+            m.add_function(name, move |lua, this: Value| {
+                let Some((u, id, s)) = mission_state(lua, &this)? else { return Ok(String::new()) };
+                if s < 2 {
+                    return Ok(String::new());
+                }
+                Ok(u.path_data().mission(id).map(|r| u.path_text(text(r), false)).unwrap_or_default())
+            });
+        }
         // FUN_14067bcb0 / FUN_14067be10: `pathMissionTypeEnum` / `pathMissionDisplayTypeEnum` once the mission
         // shows, else 28 / -1.
         m.add_function("GetType", |lua, this: Value| {
@@ -1223,10 +1397,50 @@ impl UserData for LuaPathMission {
         // FUN_14067e870 / FUN_1406805b0: the area's next node and how close the player is to it ([`node_info`]).
         m.add_function("GetExplorerNodeInfo", |lua, this: Value| node_info(lua, &this, false));
         m.add_function("GetSettlerScoutInfo", |lua, this: Value| node_info(lua, &this, true));
+        m.add_function("GetSettlerMayorInfo", |lua, this: Value| settler_board(lua, &this, 0x19));
+        m.add_function("GetSettlerSheriffInfo", |lua, this: Value| settler_board(lua, &this, 0x1a));
         for &(name, addr) in MISSION_NOT_BUILT {
             m.add_function(name, not_built("PathMission", name, addr));
         }
     }
+}
+
+/// `PathMission:GetSettlerMayorInfo()` (`FUN_14067fe10`, mission type 0x19) and `GetSettlerSheriffInfo()`
+/// (`FUN_140680180`, 0x1a): for a Settler (`DAT_140c65970 + 0x08`), a mission of that type that shows (state 2 or
+/// more) and is active (vtable `+0x28`), one table a slot of its `PathSettlerMayor.tbl` or `PathSettlerSheriff.tbl`
+/// row, `{ strDescription, bIsComplete }` with the slot's progress bit (vtable `+0x50`), and the row's
+/// `characterTitleIdReward` as `titleReward` or, for a sheriff, `arTitles`. A mayor's slots without a text are left out;
+/// a sheriff's all come, with `queObjective` for a quest the client knows (`FUN_1405a8a40`). nil otherwise.
+fn settler_board(lua: &Lua, this: &Value, mission_type: u32) -> mlua::Result<Value> {
+    let Some(u) = units(lua).filter(|u| u.path_ready()) else { return Ok(Value::Nil) };
+    let Some(id) = mission_of(this) else { return Ok(Value::Nil) };
+    let Some(row) = u.path_data().mission(id).filter(|r| r.mission_type == mission_type) else { return Ok(Value::Nil) };
+    if u.paths().is_none_or(|p| p.active != SETTLER) || !u.path_episodes.borrow().active.contains(&id) {
+        return Ok(Value::Nil);
+    }
+    let (Some(record), Some(board)) =
+        (u.mission_record(id), u.path_data().settler_boards.get(&(mission_type, row.object_id)))
+    else {
+        return Ok(Value::Nil);
+    };
+    let sheriff = mission_type == 0x1a;
+    let t = lua.create_table()?;
+    for (i, text) in board.texts.iter().enumerate() {
+        if text.is_empty() && !sheriff {
+            continue;
+        }
+        let slot = lua.create_table()?;
+        // The sheriff's texts go through the formatter, without arguments.
+        slot.set("strDescription", if sheriff { u.format_args(text, &[]) } else { text.clone() })?;
+        slot.set("bIsComplete", record.progress & (1 << i) != 0)?;
+        if sheriff && u.quest_known(board.quests[i]) {
+            slot.set("queObjective", crate::quest::LuaQuest(board.quests[i]))?;
+        }
+        t.raw_push(slot)?;
+    }
+    let title = crate::character_title::CharacterTitle(board.title);
+    t.set(if sheriff { "arTitles" } else { "titleReward" }, title)?;
+    Ok(Value::Table(t))
 }
 
 /// `PlayerPathLib.GetCurrentEpisode` (`FUN_1406eda40`): the current episode, nil without a local player, a path

@@ -763,8 +763,8 @@ impl ApiModule for PlayerPathLib {
                 Ok(())
             })?,
         )?;
-        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, bActive } }, fCooldownRemaining,
-        // monCooldownBypassCost }` (unlocked bit and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
+        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, nLevel, nXp, bActive } }, fCooldownRemaining,
+        // monCooldownBypassCost }` (unlocked bit, level `mgr + 0x20 + 4i`, XP `mgr + 0x10 + 4i` and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
         // Service Tokens); nil without a manager. **PROVISIONAL**: the client also needs `DAT_140c65968`, taken to
         // exist with the manager.
         t.set(
@@ -776,6 +776,8 @@ impl ApiModule for PlayerPathLib {
                 for i in 0..4u32 {
                     let e = lua.create_table()?;
                     e.set("bUnlocked", p.unlocked & (1 << i) != 0)?;
+                    e.set("nLevel", p.level[i as usize])?;
+                    e.set("nXp", p.xp[i as usize])?;
                     e.set("bActive", p.active == i)?;
                     paths.set(i, e)?;
                 }

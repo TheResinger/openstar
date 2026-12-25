@@ -3751,12 +3751,12 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
     use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
     let mut data = PathData::default();
     if let Some(t) = table(fs, PATH_EPISODE) {
-        if let Some([id, name, world, zone, path]) =
-            columns(&t, PATH_EPISODE, ["ID", "localizedTextIdName", "worldId", "worldZoneId", "pathTypeEnum"])
-        {
+        let cols = ["ID", "localizedTextIdName", "localizedTextIdSummary", "worldId", "worldZoneId", "pathTypeEnum"];
+        if let Some([id, name, summary, world, zone, path]) = columns(&t, PATH_EPISODE, cols) {
             for r in 0..t.row_count {
                 let row = PathEpisodeRow {
                     name: text(t.u32(r, name)),
+                    summary: text(t.u32(r, summary)),
                     world: t.u32(r, world),
                     world_zone: t.u32(r, zone),
                     path_type: t.u32(r, path),
@@ -3782,11 +3782,13 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
         let places = ["worldLocation2Id00", "worldLocation2Id01", "worldLocation2Id02", "worldLocation2Id03", "questDirectionId"];
         let places = columns(&t, PATH_MISSION, places);
         let path_type = columns(&t, PATH_MISSION, ["pathTypeEnum"]);
+        let call = columns(&t, PATH_MISSION, ["localizedTextIdCommunicator", "creature2IdContactOverride"]);
         if let Some([id, kind, display, object, name, summary, episode, flags, faction, prereq, unlock]) =
             columns(&t, PATH_MISSION, cols)
         {
             for r in 0..t.row_count {
                 let [l0, l1, l2, l3, qd] = places.map_or([0; 5], |c| c.map(|c| t.u32(r, c)));
+                let [completed, contact] = call.map_or([0; 2], |c| c.map(|c| t.u32(r, c)));
                 let row = PathMissionRow {
                     path_type: path_type.map_or(0, |[c]| t.u32(r, c)),
                     mission_type: t.u32(r, kind),
@@ -3795,6 +3797,8 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                     name: text(t.u32(r, name)),
                     summary: text(t.u32(r, summary)),
                     unlock: text(t.u32(r, unlock)),
+                    completed: text(completed),
+                    contact,
                     episode: t.u32(r, episode),
                     flags: t.u32(r, flags),
                     faction: t.u32(r, faction),
@@ -3906,10 +3910,33 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
             }
         }
     }
+    settler_boards(fs, text, &mut data);
     path_locations(fs, &mut data);
     explorer_areas(fs, text, &mut data);
     settler_tables(fs, text, &mut data);
     data
+}
+
+/// `PathSettlerMayor.tbl` and `PathSettlerSheriff.tbl`: their missions' slots and the title they give.
+fn settler_boards(fs: &FileSystem, text: &dyn Fn(u32) -> String, data: &mut openstar_lua::path_episode::PathData) {
+    use openstar_lua::path_episode::SettlerBoardRow;
+    for (kind, path, texts, quests) in [
+        (0x19, "ClientData://DB/PathSettlerMayor.tbl", "localizedTextId", None),
+        (0x1a, "ClientData://DB/PathSettlerSheriff.tbl", "localizedTextIdDescription", Some("quest2IdSheriff")),
+    ] {
+        let Some(t) = table(fs, path) else { continue };
+        let Some([id, title]) = columns(&t, path, ["ID", "characterTitleIdReward"]) else { continue };
+        let Some(texts) = numbered_columns::<8>(&t, path, texts) else { continue };
+        let quests = quests.and_then(|q| numbered_columns::<8>(&t, path, q));
+        for r in 0..t.row_count {
+            let row = SettlerBoardRow {
+                texts: texts.map(|c| text(t.u32(r, c))),
+                quests: quests.map_or([0; 8], |q| q.map(|c| t.u32(r, c))),
+                title: t.u32(r, title),
+            };
+            data.settler_boards.insert((kind, t.u32(r, id)), row);
+        }
+    }
 }
 
 /// `PathSettlerHub.tbl`, `PathSettlerInfrastructure.tbl` and `PathSettlerImprovementGroup.tbl`: the settler hub

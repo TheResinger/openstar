@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::{
-    AnyMessage, PathEpisodeSnapshot, PathInitialization, PathMissionRecord, PathRefresh, PathSetCurrentEpisode,
-    RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
+    AnyMessage, PathEpisodeSnapshot, PathInitialization, PathMissionRecord, PathMissionUpdate, PathRefresh,
+    PathSetCurrentEpisode, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, UnitPath,
 };
-use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
+use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow, SettlerBoardRow};
 use openstar_lua::zone::ZoneRow;
 use openstar_lua::{LuaRuntime, PathEpisodeLib, PathMissionLib, PlayerPathLib, Units};
 
@@ -584,4 +584,105 @@ fn datacube_discovery_points_at_the_zone_s_open_datacubes() {
     assert_eq!(eval(&rt, &format!("{ms} return m[51]:GetNumCompleted(), m[51]:GetNumNeeded()")), ["Integer(0)", "Integer(100)"]);
     snapshot(&units, 8, vec![rec(51, true, 0)]);
     assert_eq!(eval(&rt, &format!("{ms} return m[51]:GetNumCompleted()")), ["Integer(100)"]);
+}
+
+/// Logs the path events with their mission's or episode's id, and the tutorials.
+const PATH_LOG: &str = "local function on(name) Obj['On' .. name] = function(_, a) \
+       Log[#Log + 1] = name:gsub('PlayerPath', '') .. (type(a) == 'userdata' and a.GetId and ':' .. a:GetId() or '') end \
+     Apollo.RegisterEventHandler(name, 'On' .. name, Obj) end \
+     for _, n in ipairs({'Activate', 'Advanced', 'Complete', 'CompleteSound', 'Deactivate', 'Unlocked', 'Update'}) do \
+       on('PlayerPathMission' .. n) end \
+     on('PlayerPathRewardAvailable')";
+
+fn update(units: &Units, mission_id: u16, complete: bool, progress: u32, state: u32) {
+    units.apply(&AnyMessage::PathMissionUpdate(PathMissionUpdate { mission_id, complete, progress, state }));
+}
+
+#[test]
+fn a_mission_update_changes_the_held_mission_and_tells_the_addons() {
+    let (rt, units) = runtime();
+    player(&rt, &units);
+    rt.eval("t", PATH_LOG).unwrap();
+    // Without a record there is nothing to update.
+    update(&units, 35, false, 1, 0);
+    assert_eq!(log(&rt), "");
+    snapshot(&units, 8, vec![record(33, false, 0), record(35, false, 0), record(36, false, 0)]);
+    // In an episode that is not current: no mission is active.
+    update(&units, 35, false, 1, 0);
+    assert_eq!(log(&rt), "refresh MissionUpdate:35 MissionAdvanced:35 MissionUpdate:35");
+    current(&units, 8);
+    assert_eq!(log(&rt), "MissionActivate:33 MissionActivate:35 MissionActivate:36 refresh");
+    // The same values again.
+    update(&units, 35, false, 1, 0);
+    assert_eq!(log(&rt), "");
+    // A scan's progress shows at once.
+    update(&units, 36, false, 0, 1);
+    assert_eq!(log(&rt), "MissionUpdate:36 MissionUnlocked:36 MissionUpdate:36");
+    update(&units, 36, false, 3, 1);
+    assert_eq!(log(&rt), "MissionUpdate:36 MissionAdvanced:36 MissionUpdate:36");
+    // Completion, then a change to a complete mission.
+    update(&units, 35, true, 2, 0);
+    assert_eq!(log(&rt), "MissionComplete:35 MissionDeactivate:35 MissionCompleteSound:35 MissionUpdate:35");
+    update(&units, 35, true, 3, 0);
+    assert_eq!(log(&rt), "MissionUpdate:35 MissionAdvanced:35");
+    // Leaving the episode puts the others to rest.
+    current(&units, 0);
+    assert_eq!(log(&rt), "MissionDeactivate:33 MissionDeactivate:36 refresh");
+}
+
+#[test]
+fn the_last_mission_makes_the_episodes_reward_available() {
+    let mut d = data();
+    for m in [34, 36, 38] {
+        d.missions.remove(&m);
+    }
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    units.apply(&AnyMessage::UnitPath(UnitPath { unit_id: PLAYER, path: 1 }));
+    rt.eval("t", PATH_LOG).unwrap();
+    snapshot(&units, 8, vec![record(33, true, 0), record(35, false, 0)]);
+    log(&rt);
+    update(&units, 35, true, 0, 0);
+    assert_eq!(log(&rt), "MissionComplete:35 RewardAvailable MissionUpdate:35");
+}
+
+#[test]
+fn an_episodes_and_a_missions_texts_know_the_player() {
+    let mut d = data();
+    d.episodes.get_mut(&8).unwrap().summary = "Go, $n(target)!".into();
+    d.missions.get_mut(&35).unwrap().completed = "Well done, $1n.".into();
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    snapshot(&units, 8, vec![record(33, false, 0), record(35, true, 0)]);
+    current(&units, 8);
+    let code = "local e = PlayerPathLib.GetCurrentEpisode() local m = e:GetMissions() \
+        return e:GetSummary(), m[2]:GetCompletedString(), m[1]:GetSettlerMayorInfo(), m[1]:GetSettlerSheriffInfo()";
+    assert_eq!(eval(&rt, code), ["String(\"Go, Tessa!\")", "String(\"Well done, Tessa.\")", "Nil", "Nil"]);
+}
+
+#[test]
+fn a_settlers_boards_list_their_slots_and_title() {
+    let mut d = data();
+    d.missions.insert(41, PathMissionRow { mission_type: 0x19, object_id: 3, ..mission(8, 9, 0, "Mayor") });
+    d.missions.insert(42, PathMissionRow { mission_type: 0x1a, object_id: 3, ..mission(8, 9, 0, "Sheriff") });
+    let texts = |a: &str, c: &str| {
+        let mut t: [String; 8] = Default::default();
+        (t[0], t[2]) = (a.into(), c.into());
+        t
+    };
+    d.settler_boards.insert((0x19, 3), SettlerBoardRow { texts: texts("Well", "Barn"), title: 7, ..Default::default() });
+    d.settler_boards.insert((0x1a, 3), SettlerBoardRow { texts: texts("Rob", "Bob"), title: 8, ..Default::default() });
+    let (rt, units) = runtime_with(d);
+    player(&rt, &units);
+    let slots = |mission_id| PathMissionRecord { mission_id, complete: false, progress: 0b100, state: 0 };
+    snapshot(&units, 8, vec![slots(41), slots(42)]);
+    let code = "local r = {} for _, m in ipairs(PlayerPathLib.GetEpisodes()[1]:GetMissions()) do \
+          for _, t in ipairs({m:GetSettlerMayorInfo() or false, m:GetSettlerSheriffInfo() or false}) do if t then \
+            local s = '' for _, e in ipairs(t) do s = s .. e.strDescription .. (e.bIsComplete and '+ ' or '- ') end \
+            r[#r + 1] = #t .. ' ' .. s .. type(t.titleReward) .. ' ' .. type(t.arTitles) end end end \
+        return table.concat(r, '|')";
+    // Not before the episode is current, when its missions become active.
+    assert_eq!(eval(&rt, code), ["String(\"\")"]);
+    current(&units, 8);
+    assert_eq!(eval(&rt, code), ["String(\"2 Well- Barn+ userdata nil|8 Rob- - Bob+ - - - - - nil userdata\")"]);
 }
