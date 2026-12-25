@@ -463,11 +463,20 @@ pub struct ActivationTables {
     pub minimap_markers: HashMap<u32, String>,
 }
 
-/// The rows' own prompt texts (`+0x30`) known: "Talk to $n" (PROVISIONAL, by its wording), "Examine", "Loot",
-/// "Activate" twice and "Mail". **PROVISIONAL**: the other rows' texts were not read; they give an empty prompt,
-/// for which HUDInteract shows its own "Interact".
-pub const PROMPT_TEXTS: [(u32, u32); 6] =
-    [(rows::TALK_TO, 166_604), (rows::DATACUBE, 166_606), (rows::LOOT, 166_842), (66, 164_997), (67, 164_997), (rows::MAIL, 264_776)];
+/// The rows' own prompt texts (`+0x30` of each, read from the binary): 166604 "Talk to $n" for every row of a quest's
+/// giver or receiver, 164997 "Activate", 166841 "Buy / Sell" and so on. A row without one gives an empty prompt, for
+/// which HUDInteract shows its own "Interact".
+#[rustfmt::skip]
+pub static PROMPT_TEXTS: [u32; 102] = [
+    0, 164997, 166834, 166834, 164997, 166841, 166834, 166841, 166604, 166604, 0, 166604, 166604, 166604,
+    166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 164997, 166604, 164997, 166836,
+    164997, 164997, 166837, 164997, 166838, 166838, 166606, 166606, 166839, 166604, 166606, 166604, 166841, 166841,
+    166840, 282564, 235150, 282565, 282565, 282565, 282565, 166841, 164997, 166604, 166604, 166604, 166604, 166604,
+    166604, 166604, 166604, 166604, 166604, 166604, 166604, 166604, 166842, 164997, 164997, 164997, 264776, 164997,
+    166604, 166604, 166604, 166604, 164997, 374579, 407854, 386458, 164997, 164997, 164997, 470547, 166604, 628856,
+    166604, 164997, 164997, 164997, 164997, 166843, 166843, 0, 0, 0, 0, 0, 0, 0,
+    0, 164997, 0, 0,
+];
 
 /// The units' rows as last built.
 #[derive(Debug, Default)]
@@ -960,7 +969,7 @@ impl Units {
     pub(crate) fn activation_prompt(&self, unit: u32) -> String {
         let own = self.creature_activation(unit).prompt;
         let row = self.primary_activation(unit).id;
-        let id = if own != 0 { own } else { PROMPT_TEXTS.iter().find(|(r, _)| *r == row).map_or(0, |t| t.1) };
+        let id = if own != 0 { own } else { PROMPT_TEXTS.get(row as usize).copied().unwrap_or(0) };
         let Some(text) = self.activation_tables.prompts.get(&id) else { return String::new() };
         let name = self.get(unit).map(|u| u.name.clone()).unwrap_or_default();
         self.format_text(text, &[("n", name)])

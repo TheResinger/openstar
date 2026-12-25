@@ -253,9 +253,23 @@ A quest its giver also receives turns on both its rows. A quest with `subMission
 
 ### 1.2 Prompt texts
 
-The rows' text ids (`+0x30`) were not read. By their wording in the text tables, five are 166604 "Talk to $n" (37), 166606
-"Examine" (38), 166842 "Loot" (64), 164997 "Activate" and 264776 "Mail" (68) `[table]`. The creature row's own text
-comes from its `genericStringGroupsIdInteractContext` (§2).
+The rows' text ids (`+0x30`), read from the table `[data]`, with their English text `[table]`:
+
+| Text | Rows |
+|---|---|
+| 166604 "Talk to $n" | 8, 9, 11 to 23 (a quest's receiver and givers), 25, 37, 39, 51 to 63, 70 to 73, 82, 84 |
+| 164997 "Activate" | 1, 4, 24, 26, 28, 29, 31, 50, 65 to 67, 69, 74, 78 to 80, 85 to 88, 99 |
+| 166834 "Open $n" | 2, 3, 6 |
+| 166841 "Buy / Sell" | 5, 7, 40, 41, 49 |
+| 166606 "Examine" | 34, 35, 38 |
+| 282565 "Take Taxi" | 45 to 48 |
+| 166838 "Activate Beacon" | 32, 33 |
+| 166843 "Scan" | 89, 90 |
+| one row each | 27 166836 "Embark", 30 166837 "Deposit Resources in Depot", 36 166839 "Activate Portal", 42 166840 "Train", 43 282564 "Train Tradeskill", 44 235150 "Craft", 64 166842 "Loot", 68 264776 "Mail", 75 374579 "Commodities Exchange", 76 407854 "Auction House", 77 386458 "Resurrect Target", 81 470547 "Get Directions", 83 628856 "Harvest" |
+| none | 0, 10, 91 to 98, 100, 101 |
+
+The unmodified client shows "Talk to Scout Frostfield" at a quest's receiver (recorded 2026-12-24). The creature row's own
+text comes from its `genericStringGroupsIdInteractContext` (§2).
 
 ### 1.3 The row that stands for the unit (`FUN_14047a060`) `[code]`
 

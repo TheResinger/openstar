@@ -2515,7 +2515,7 @@ fn activation_tables(
         }
     }
     let used: std::collections::HashSet<u32> =
-        out.creatures.values().map(|c| c.prompt).chain(PROMPT_TEXTS.iter().map(|t| t.1)).filter(|&id| id != 0).collect();
+        out.creatures.values().map(|c| c.prompt).chain(PROMPT_TEXTS).filter(|&id| id != 0).collect();
     out.prompts = used.into_iter().map(|id| (id, text(id))).collect();
     out
 }
