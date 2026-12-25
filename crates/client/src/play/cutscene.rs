@@ -762,8 +762,11 @@ mod tests {
         }
         d.tick(true, true, 0);
         assert_eq!(d.camera().unwrap().anchor, Some([1.0, 2.0, 3.0]));
-        let told: Vec<bool> = d.take_acts().iter().map(|a| tell(None, a, |_| 0.0)).collect();
-        assert_eq!(told, [true; 3], "accepted, a camera, its place");
+        // What clears the stage for it is the client's own.
+        let told: Vec<Act> = d.take_acts().into_iter().filter(|a| tell(None, a, |_| 0.0)).collect();
+        let [Act::State { state: 0, .. }, Act::State { state: 2, .. }, last] = &told[..] else { panic!("{told:?}") };
+        let place = Track::Point { at: [1.0, 2.0, 3.0], velocity: [0.0; 3] };
+        assert_eq!(*last, Act::Report(place));
     }
 
     #[test]

@@ -6,7 +6,7 @@ client_functions:
   read: FUN_14007a040
   dispatcher: 0x1403eea46
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_140578050, FUN_14071a150, FUN_1405cc090, FUN_1405cc920
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -51,4 +51,4 @@ When `cmd.offset_ms` is reached, `FUN_1405cd200` (`0x1405cd5f9..0x1405cd615`) ca
 ## Evidence
 
 - Registry entry: opcode 549 (`0x0225`, `0x14006e7ea..0x14006e816`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

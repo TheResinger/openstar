@@ -6,7 +6,7 @@ client_functions:
   read: FUN_140081840
   dispatcher: 0x1403ee9de
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_1405d49d0, FUN_1405d3870, FUN_1403d90d0
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -69,4 +69,4 @@ Once [0x0216](0x0216-CinematicMessage0216.md) promotes the staged eye track (`+0
 ## Evidence
 
 - Registry entry: opcode 531 (`0x0213`, `0x14006e6f5..0x14006e721`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

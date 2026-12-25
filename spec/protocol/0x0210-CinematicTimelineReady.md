@@ -6,7 +6,7 @@ client_functions:
   read: FUN_14007d8e0
   dispatcher: 0x1403ee816
   uses: FUN_1405cca00, FUN_1405cc090, FUN_1405ccee0, FUN_1405cd070, FUN_1405cd150, FUN_1405ce500, FUN_14053b9c0, FUN_1406016c0
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -33,7 +33,7 @@ Let `D = *(world + 0x7198)` be the client cinematic director (`R14 = *(RBX + 0x7
 1. `*(int *)(D + 0x1c) == 0` — pre-start hold timer (`D + 0x20`, armed by [0x0222](0x0222-CinematicMessage0222.md) via `FUN_1405cdad0`) is not active.
 2. `*(uint64_t *)(D + 0x260) == 0` — pending [0x0228](0x0228-CinematicActor.md) cinematic actor-load list (`D + 0x258`, count at `+0x260`) is empty.
 3. `*(int *)(D + 0x28) == 0` — director is not already in the post-readiness `world + 0x28 == 0` wait stage.
-4. `FUN_1405ccee0(D) == 0` (`AL == 0`) — walks the prepared sound list at `D + 0x308` (populated by `FUN_1405cf8e0`) and returns `1` if any sound object returns `0` (not yet loaded) from `(*sound + 0x20)(sound)`.
+4. `FUN_1405ccee0(D) == 0` — walks the prepared sound list at `D + 0x308` (populated by `FUN_1405cf8e0`) and returns `1` if any sound object returns non-zero (still loading) from `(*sound + 0x20)(sound)`.
 
 - **Immediate start:** When all four checks pass, `0x1403ee845` calls `FUN_1405cca00(D)` directly.
 - **Deferred start:** If any check fails, `0x1403ee84c` sets `*(uint32_t *)(D + 0x24) = 1`. On subsequent client ticks (`FUN_1405cc090` at `0x1405cc7d6..0x1405cc852`), while `D + 0x24 != 0`, the director re-evaluates `D + 0x1c == 0`, `D + 0x260 == 0`, `D + 0x308` sound readiness, and spawned `D + 0x230` actor `(*(unit + 0x16f0))->vtable[0x168]() != 0`. Once satisfied, it transitions `*(D + 0x24) = 0`, `*(D + 0x28) = 1`; as soon as `*(int *)(world + 0x28) == 0`, `FUN_1405cc090` (`0x1405cc848`) clears `*(D + 0x28) = 0` and calls `FUN_1405cca00(D)`.
@@ -46,7 +46,7 @@ Let `D = *(world + 0x7198)` be the client cinematic director (`R14 = *(RBX + 0x7
 2. **Anchors timeline clock and dispatches `offset == 0` commands:** Sets `*(uint32_t *)(D + 0x18) = DAT_140c636a8` (`now_ms`, non-zero anchor marking the timeline started) and calls `FUN_1405cd070(D)` (`0x1405cca30`), which pops and executes all priority-queue commands (`D + 0x240`) whose `timeline_offset_ms <= now_ms - *(D + 0x18)` via `FUN_1405cd200` and arms the next command wakeup timer at `D + 0xc0` (`callback = FUN_1405cd130`).
 3. **Marks post-hold actor unhide:** Sets `*(uint32_t *)(D + 0x7c) = 1` (`0x1405cca35`), causing the next `FUN_1405cc090` tick to decrement `unit + 0x1338` hold-hide refcounts applied during pre-start hold.
 4. **Activates prepared models:** Iterates `D + 0x268` (`count = *(D + 0x270)`) and calls `(*model + 0x128)(model, 1)`.
-5. **Arms overall cinematic duration timer (`D + 0x108`):** Reads `duration_ms = *(int *)(D + 0x10)` (from [0x0232](0x0232-CinematicNotify.md), clamped to `>= 1`) and arms timer **`D + 0x108`** (`0x1405cca9f`, `callback = FUN_1405cd150`), which calls `FUN_1405ce500(D, 1)` when the cinematic's total duration elapses.
+5. **Arms overall cinematic duration timer (`D + 0x108`):** Reads `duration_ms = *(int *)(D + 0x10)` (from [0x0232](0x0232-CinematicNotify.md)) and, unless it is 0 (then the cinematic lasts until it is ended), arms timer **`D + 0x108`** (`0x1405cca9f`, `callback = FUN_1405cd150`), which calls `FUN_1405ce500(D, 1)` when the cinematic's total duration elapses.
 6. **Refreshes world units and spell visuals:** Iterates active units in `world + 0x6f30` calling `(*(unit + 0x18b0))->vtable[0x3a8]()` where non-null, and calls `FUN_1406016c0(*(world + 0x6c50), 0)`.
 
 ## Second-reading verification
@@ -66,4 +66,4 @@ Let `D = *(world + 0x7198)` be the client cinematic director (`R14 = *(RBX + 0x7
 ## Evidence
 
 - Registry entry: opcode 528 (`0x0210`, `0x14006e53c..0x14006e568`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

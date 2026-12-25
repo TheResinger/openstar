@@ -6,7 +6,7 @@ client_functions:
   read: FUN_140081580
   dispatcher: 0x1403ee8b0
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_14062cd90, FUN_14062cf20, FUN_14062b9f0, FUN_1405ce500, FUN_1405d31f0, FUN_1405d3270, FUN_1405d3310, FUN_1405d3360, FUN_1405d3380, FUN_1405d3870, FUN_1405d5190, FUN_14053b5c0, FUN_1403f4900
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -22,10 +22,10 @@ Schedules cinematic timeline command kind `3` (`(flags & 1) != 0`, create/enter 
 |---|---|---|---|---|
 | 0 | 32 | u32 | `timeline_offset_ms` | Cinematic timeline timestamp in milliseconds (`+0x00`), passed to `FUN_1405ccf20` |
 | 1 | 32 | u32 | `flags` | Scripted-camera bitmask (`+0x04`): bit `0` (`0x01`) = `1` enter/create camera (`kind = 3`), `0` exit camera (`kind = 4`); bit `1` (`0x02`) = enable terrain/geometry camera collision raycast (`camera + 0x2ac & 2`); bit `2` (`0x04`) = hold fade cover at midpoint and send `0x0720 {4, 0}` waiting for S2C [0x021F](0x021F-CinematicMessage021F.md); bit `3` (`0x08`) = echoed as `flag` (`0`/`1`) in C2S `0x0720 {2, flag}` on enter; bits `4..31` unread |
-| 2 | 32 | u32 | `exit_transition_type` | Exit transition mode (`+0x08`, used only when `(flags & 1) == 0`; ignored on enter): `0` = instant release, `1` = smooth 3D blend to gameplay camera, `2` = fade through black, `3` = fade through white |
-| 3 | 16 | u16 | `exit_fade_out_ms` | Exit smooth-blend duration (`1`) or fade-out duration (`2`/`3`) in ms (`+0x0c`; ignored on enter and for exit mode `0`) |
-| 4 | 16 | u16 | `exit_hold_ms` | Exit full-cover hold duration in ms (`+0x0e`, modes `2`/`3` only; ignored on enter) |
-| 5 | 16 | u16 | `exit_fade_in_ms` | Exit screen + letterbox fade-in duration in ms (`+0x10`, modes `2`/`3` only; ignored on enter) |
+| 2 | 32 | u32 | `exit_transition_type` | How the camera will go, **said as it is made** (`+0x08`, kept at `camera + 0x2d4`; not read when `(flags & 1) == 0`): `0` = instant release, `1` = smooth 3D blend to gameplay camera, `2` = fade through black, `3` = fade through white |
+| 3 | 16 | u16 | `exit_fade_out_ms` | Exit smooth-blend duration (`1`) or fade-out duration (`2`/`3`) in ms (`+0x0c`, kept at `camera + 0x2d8` as the camera is made; unused for exit mode `0`) |
+| 4 | 16 | u16 | `exit_hold_ms` | Exit full-cover hold duration in ms (`+0x0e`, modes `2`/`3` only; kept at `camera + 0x2dc` as the camera is made) |
+| 5 | 16 | u16 | `exit_fade_in_ms` | Exit screen + letterbox fade-in duration in ms (`+0x10`, modes `2`/`3` only; kept at `camera + 0x2e0` as the camera is made) |
 
 Types: `u32` = 32-bit unsigned integer (`FUN_14006c090(..., 0x20)`); `u16` = 16-bit unsigned integer (`FUN_14006bf60(..., 0x10)`). Total payload size is **144 bits** (18 bytes on the wire; struct padded to `0x14` in memory).
 
@@ -33,26 +33,26 @@ Types: `u32` = 32-bit unsigned integer (`FUN_14006c090(..., 0x20)`); `u16` = 16-
 
 ### 1. Timeline Queueing (`0x1403ee8b0..0x1403ee90b` -> `FUN_1405ccf20`)
 
-- If `(msg.flags & 1) != 0` (`TEST BYTE PTR [RBP - 0x45], 0x1`): builds `cmd` with `cmd.kind = 3`, `cmd.offset_ms = timeline_offset_ms`, `cmd.u32_08 = flags` (dropping the exit transition fields) and calls `FUN_1405ccf20(*(world + 0x7198), &cmd)` (high confidence).
-- If `(msg.flags & 1) == 0`: builds `cmd` with `cmd.kind = 4`, `cmd.offset_ms = timeline_offset_ms`, `cmd.u32_08 = flags`, `cmd.u32_0c = exit_transition_type`, `cmd.u32_10 = exit_fade_out_ms`, `cmd.u32_14 = exit_hold_ms`, `cmd.u32_18 = exit_fade_in_ms` and calls `FUN_1405ccf20(*(world + 0x7198), &cmd)` (high confidence).
+- If `(msg.flags & 1) != 0` (`TEST BYTE PTR [RBP - 0x45], 0x1`): builds `cmd` with `cmd.kind = 3`, `cmd.offset_ms = timeline_offset_ms`, `cmd.u32_08 = flags`, `cmd.u32_0c = exit_transition_type`, `cmd.u32_10 = exit_fade_out_ms`, `cmd.u32_14 = exit_hold_ms`, `cmd.u32_18 = exit_fade_in_ms` (`0x1403ee8c4..0x1403ee8ed`) and calls `FUN_1405ccf20(*(world + 0x7198), &cmd)` (high confidence).
+- If `(msg.flags & 1) == 0`: builds `cmd` with `cmd.kind = 4` and `cmd.offset_ms = timeline_offset_ms` alone (`0x1403ee8f9..0x1403ee904`): the rest of the message is not read, and `FUN_14062cf20` goes by what the camera was made with. Seen live: made with `{2, 1000, 0, 1500}`, let go with `{0, 1000, 0, 1000}`. It calls `FUN_1405ccf20(*(world + 0x7198), &cmd)` (high confidence).
 
 ### 2. Enter / Create Scripted Camera (`FUN_1405cd200` Case `3` -> `FUN_14062cd90`)
 
 `FUN_14062cd90(world + 0x71a0, flags)` (`0x14062cd90..0x14062cf14`, high confidence):
 1. Frees any previous scripted camera at `world + 0x71a8`, allocates a `0x4b0`-byte camera (`FUN_1405d30b0`, storing `flags` at `camera + 0x2ac`, staged subject mode `+0x380 = 3`, active tracks initialized from the current gameplay camera `world + 0x71a0`), and stores it at `world + 0x71a8`.
-2. Hides main HUD / fades in letterbox bars over `500 ms` (`0x1f4`) via `FUN_14053b5c0(<ui>, 1, 500)` and hides the local player's first-person / helm overlap state as needed.
+2. Keeps `flags` and the four exit fields at `camera + 0x2ac`, `+0x2d4..0x2e0`, and sets `world + 0x79a0` (`0x14062ce64..0x14062ceff`). It does not touch the letterbox.
 3. Sends C2S [0x0720](0x0720-CinematicClientEvent.md) via `FUN_1403f4900` with **`{state = 2, flag = (flags >> 3) & 1}`** (`0x14062cec5..0x14062cef3`).
 4. **Effect of `flags` bit `1` (`0x02`, `camera + 0x2ac & 2`) during active playback (`FUN_1405d5190`):** Every frame, `FUN_1405d5190` checks `(*(uint8_t *)(camera + 0x2ac) & 2)`. When `1`, the client performs a physics raycast (`(*world_phys + 0x1a8)` with collision mask `0x4015`) from the active subject `+0x40` to the camera eye `+0x20` and pulls the rendered camera position (`camera + 0xd0..0xd8`) inward by `hit_fraction * 0.8f` to avoid clipping through terrain/world geometry; when `0`, camera collision is disabled and the raw eye position is rendered directly.
 
 ### 3. Exit / Release Scripted Camera (`FUN_1405cd200` Case `4` -> `FUN_14062cf20`)
 
-`FUN_14062cf20(world + 0x71a0, flags, exit_transition_type, exit_fade_out_ms, exit_hold_ms, exit_fade_in_ms)` (`0x14062cf20..0x14062d0e9`, high confidence):
+`FUN_14062cf20(world + 0x71a0)` (`0x14062cf20..0x14062d0e9`, high confidence), with the exit fields the camera was made with:
 1. Returns immediately if `camera = *(world + 0x71a8) == NULL` or `*(int *)(camera + 0x2b0) != 0` (already exiting).
-2. Updates `*(uint32_t *)(camera + 0x2ac) = flags` (so exit `flags & 4` and `flags & 2` govern the exit sequence).
+2. The flags of the camera's making stay (`camera + 0x2ac`), so its bit `2` decides whether the exit waits for 0x021F.
 3. Branches on `exit_transition_type`:
-   - **`exit_transition_type == 0` (instant release):** Immediately destroys `camera` (`world + 0x71a8 = 0`), restores HUD / hides letterbox bars immediately (`FUN_14053b5c0(<ui>, 0, 0)`), and sends C2S [0x0720](0x0720-CinematicClientEvent.md) **`{state = 3, flag = 0}`** (`0x14062cfa4..0x14062cfd5`). (`flags & 4` is not consulted for mode `0`.)
+   - **`exit_transition_type == 0` (instant release):** Immediately destroys `camera` (`world + 0x71a8 = 0`), slides the letterbox bars away over `world + 0x747c` (500 ms) if they are on, takes any screen cover away over `world + 0x7478` (500 ms), and sends C2S [0x0720](0x0720-CinematicClientEvent.md) **`{state = 3, flag = 0}`** (`0x14062cfa4..0x14062cfd5`). (`flags & 4` is not consulted for mode `0`.)
    - **`exit_transition_type != 0` (`1`, `2`, or `3`):** Calls `FUN_1405d31f0` (sets `*(camera + 0x2b0) = 1`, snapshots the live gameplay camera `world + 0x71a0` into staged tracks `+0x350/+0x380`, and invokes `FUN_1405d3870`):
-     - **Mode `1` (smooth blend back to gameplay camera):** Fades out letterbox over `exit_fade_out_ms` (`FUN_14053b5c0(<ui>, 0, exit_fade_out_ms)`). When `DAT_140c636a8 >= *(camera + 0x47c)` in `FUN_1405d5190`, sets `*(camera + 0x2a8) = 1`; `FUN_14062b9f0` then frees `camera` and sends C2S `0x0720` **`{state = 3, flag = 0}`**. (`flags & 4` does not pause mode `1`.)
+     - **Mode `1` (smooth blend back to gameplay camera):** Slides the letterbox away over `world + 0x747c` (500 ms, `0x1405d47a6`), whatever `exit_fade_out_ms` is, and marks the camera as not the one seen through (`+0x2b8 = 0`) at once. When `DAT_140c636a8 >= *(camera + 0x47c)` in `FUN_1405d5190`, sets `*(camera + 0x2a8) = 1`; `FUN_14062b9f0` then frees `camera` and sends C2S `0x0720` **`{state = 3, flag = 0}`**. (`flags & 4` does not pause mode `1`.)
      - **Modes `2` / `3` (fade through black / white):** Fades screen out over `exit_fade_out_ms` (`FUN_1405d3270`) and holds for `exit_hold_ms` (`FUN_1405d3310`). At full cover (`0x1405d32bf` / `0x1405d3326`), if `(*(camera + 0x2ac) & 4) != 0`, sets `*(camera + 0x2b4) = 1` and sends C2S `0x0720` **`{state = 4, flag = 0}`**, holding the black/white screen cover until S2C [0x021F](0x021F-CinematicMessage021F.md) calls `FUN_1405d3380`! `FUN_1405d3380` then swaps to the gameplay camera, fades out letterbox and screen cover over `exit_fade_in_ms`, and on `FUN_1405d3360` sets `*(camera + 0x2a8) = 1` so `FUN_14062b9f0` frees `camera` and sends C2S `0x0720` **`{state = 3, flag = 0}`**.
 4. **Forced cinematic teardown (`FUN_1405ce500`):** If the cinematic ends (`0x0210` duration expiry, `0x0229`, or `0x0231`) while a kind `3` or `4` command with `(flags & 4) != 0` is still queued (`FUN_1405ce500`), the client executes `FUN_14053b920(..., black, 0, 1)` + `*(camera + 0x2b4) = 1` and sends `0x0720 {4, 0}` so the server handshake is not skipped.
 
@@ -72,4 +72,4 @@ Types: `u32` = 32-bit unsigned integer (`FUN_14006c090(..., 0x20)`); `u16` = 16-
 ## Evidence
 
 - Registry entry: opcode 536 (`0x0218`, `0x14006e600..0x14006e62c`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

@@ -1262,7 +1262,7 @@ impl WorldSession {
         let cc = units.zip(self.unit).map(|(units, id)| units.cc_hold(id)).unwrap_or_default();
         // Nor does the figure move by itself while a cinematic has the keys (`FUN_1403a25c0`).
         let locked = self.is_locked();
-        let cc = if locked { CcHold { no_move: true, no_turn: true, ..cc } } else { cc };
+        let cc = if locked { CcHold { no_move: true, no_turn: true } } else { cc };
         if locked {
             (self.dragging, self.cursor_hold, self.autorun) = (false, None, false);
         }

@@ -7,7 +7,7 @@ client_functions:
   dispatcher: 0x1403ee800
   handler: FUN_1405cd990
   uses: FUN_1405ccf20, FUN_1405ccb20, FUN_14062cc70, FUN_1400ea3e0, FUN_14050bd70, FUN_14050a350, FUN_1403b9710, FUN_1405cca00, FUN_1405ce500, FUN_1403ea100, FUN_1403b6de0, FUN_140466ec0, FUN_1401f2910, FUN_1401f29c0
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -50,7 +50,7 @@ When `(flags & 1) != 0`, `FUN_1405cd990` (`0x1405cd9bd..0x1405cdae5`) resets the
    - **Escape key & skip prompt (`FUN_1403ea100`, `FUN_1403b6de0`):**
      - `0`: Non-skippable—Escape is ignored and the skip prompt (`world + 0x7490`) is hidden.
      - `1`: Camera-only skip—skip prompt renders only while a scripted camera `*(world + 0x71a8) != NULL` is active; Escape (or world teardown `FUN_1403b6de0` at `0x1403b6e3c..0x1403b6e55`) calls `FUN_14062cf20(*D)` (sending `0x0720 {3, 0}` or running the camera exit transition).
-     - `2`: Full-cinematic skip—skip prompt renders throughout active playback (`*(D + 0x18) != 0`); Escape calls `FUN_1405ce500(D, 1)` (sending `0x0720 {1, 0}`), while world teardown `FUN_1403b6de0` calls `FUN_1405ce500(D, 0)`.
+     - `2`: Full-cinematic skip—skip prompt renders throughout active playback (`*(D + 0x18) != 0`); Escape jumps to `FUN_1405ce500(D, 0)` (`0x1404d8b17..0x1404d8b30`, `EDX` counted down to 0; sending `0x0720 {1, 0}`), so that the actors stay until the camera's fade is dark, while world teardown `FUN_1403b6de0` calls `FUN_1405ce500(D, 0)`.
 2. **`duration_ms` (`D + 0x10`):** When [0x0210](0x0210-CinematicTimelineReady.md) activates playback (`FUN_1405cca00`), `max(duration_ms, 1)` arms overall expiry timer `D + 0x108` (`FUN_1405cd150` -> `FUN_1405ce500(D, 1)`).
 3. **`cinematic_id` (`D + 0x14`, `Cinematic.tbl` / `CinematicRace.tbl`):** In `FUN_140466ec0`, when a `0x40000000`-prefixed cinematic actor lacks `Creature2` model info, the client scans `CinematicRace.tbl` (`FUN_1401f2910` / `FUN_1401f29c0`) for `row->cinematicId == *(D + 0x14)` and `row->raceId == unit->race_id`, choosing `maleAssetPath` (`sex == 0`) or `femaleAssetPath` (`sex == 1`, e.g. race/gender-specific cryo-pod arrival `.m3` rigs).
 
@@ -70,4 +70,4 @@ When `(flags & 1) != 0`, `FUN_1405cd990` (`0x1405cd9bd..0x1405cdae5`) resets the
 ## Evidence
 
 - Registry entry: opcode 562 (`0x0232`, `0x14006e50b..0x14006e537`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

@@ -6,7 +6,7 @@ client_functions:
   read: FUN_140081d10
   dispatcher: 0x1403eebaa
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_1405cf840, FUN_1405d3700, FUN_140459330, FUN_1403f4900
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -14,7 +14,7 @@ date: 2026-11-18
 
 Schedules cinematic timeline command kind `0x19` to pin the active scripted camera's world streaming/LOD anchor (`camera + 0x490`, override flag `camera + 0x4a0 = 1`) to `{position_x, position_y, position_z}` and immediately report that anchor to the server via C2S [0x071D](0x071D-CinematicCameraVectorReport.md) with zero velocity.
 
-**Where in the flow:** in world during a cinematic while a scripted camera (`*(*(world + 0x7198)) + 8`, created by [0x0218 CinematicTransition](0x0218-CinematicTransition.md) with `flags & 1`) is active; cleared by [0x021A](0x021A-CinematicMessage021A.md) (`camera + 0x4a0 = 0`). Strictly **S2C** (`FUN_14006c290` at `0x14006e9a3..0x14006e9cf` registers struct size `0x10`, `size = 0`, `write = 0`, `read = FUN_140081d10`; world S2C jump-table slot `0x1403f1a08` dispatches to `0x1403eebaa..0x1403eebeb`).
+**Where in the flow:** in world during a cinematic while a scripted camera (`*(*(world + 0x7198)) + 8`, created by [0x0218 CinematicTransition](0x0218-CinematicTransition.md) with `flags & 1`) is active; it lasts as long as the camera. Strictly **S2C** (`FUN_14006c290` at `0x14006e9a3..0x14006e9cf` registers struct size `0x10`, `size = 0`, `write = 0`, `read = FUN_140081d10`; world S2C jump-table slot `0x1403f1a08` dispatches to `0x1403eebaa..0x1403eebeb`).
 
 ## Fields in wire order
 
@@ -43,7 +43,7 @@ When `timeline_offset_ms` is reached, `FUN_1405cd200` (`0x1405cd6dc..0x1405cd6e9
 
 ### 3. Client Effects of `camera + 0x4a0` and `camera + 0x490`
 
-Exhaustive cross-references on `camera + 0x4a0` and `+0x490` establish two downstream effects until [0x021A](0x021A-CinematicMessage021A.md) (`FUN_1405cd200` case `0x0d`) sets `camera + 0x4a0 = 0` or the camera is destroyed (high confidence):
+Exhaustive cross-references on `camera + 0x4a0` and `+0x490` establish two downstream effects until the camera is destroyed (high confidence; a new one starts with `+0x4a0 = 0`, `0x14062ce3d`; case `0x0d`, 0x021A, does not touch it):
 1. **Suppresses automatic C2S camera-subject telemetry on transitions (`FUN_1405d3700`, `0x1405d3715`):** On every subsequent [0x0216](0x0216-CinematicMessage0216.md) camera transition, `FUN_1405d3700` checks `*(int *)(camera + 0x4a0) == 0` before emitting `0x071D`, `0x071E`, or `0x071F`. While `+0x4a0 != 0`, per-cut subject/spline/unit telemetry packets are suppressed so the server's interest position stays pinned to `0x0212`'s `{x, y, z}`.
 2. **Overrides unit distance-fade LOD reference point (`FUN_140459330`):** When computing horizontal `(x, z)` distance fade for world units while a scripted camera is active, `FUN_140459330` measures distance from `camera + 0x490` (`x`, `z`) instead of the rendered camera eye `camera + 0x20` whenever `*(int *)(camera + 0x4a0) != 0`. (Rendered camera eye/look transforms in `FUN_1405d49d0` / `FUN_1405d5190` are unaffected.)
 
@@ -63,4 +63,4 @@ Exhaustive cross-references on `camera + 0x4a0` and `+0x490` establish two downs
 ## Evidence
 
 - Registry entry: opcode 530 (`0x0212`, `0x14006e9a3..0x14006e9cf`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

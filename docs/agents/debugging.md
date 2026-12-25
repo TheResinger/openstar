@@ -40,6 +40,10 @@ The renderer can be checked without anyone looking at the screen:
   pictures were shown and left out, how much sound the mixer took and missed, and how far the two were apart at most.
   `OPENSTAR_START_MOVIES=0` leaves out the logos and the trailer of a first start (`app.introVideoPlayedStory` not set in the user
   folder's `Machine.ini`), and `1` plays them again. Starts that a switch drives or takes somewhere have none anyway.
+- `RUST_LOG=info,cinematics=debug` prints every message of a scripted cinematic (0x0210 to 0x0232) decoded as it arrives, and
+  what is told to the server; `trace` adds where the camera and the actors are each frame. The test server sends a cinematic
+  on a character's first entry only, so each run needs a new one (`--roster`, `create ... expert <name>` for a Veteran); the
+  headless client answers the server as the window does.
 - `openstar --dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says: size, frames, rate and audio tracks.
   Without one it lists `BinkMovie.tbl`.
 - `openstar --dump-customization [<race> <sex> [<faction>] [<look>]]` prints what the create screen offers a race and sex:

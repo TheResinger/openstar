@@ -67,6 +67,8 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - The game's movies: the logos and the trailer of a first start, the story intro
   of a new character and the previews of the character creation. Escape or the
   space bar skips one.
+- The cinematics that play in the world, as a new character's landing: the
+  camera, the actors, effects, sound and subtitles. Escape skips one.
 - The same user folder as the real client (`%APPDATA%\NCSOFT\WildStar`,
   `~/.local/share/Wildstar` on Linux): the downloaded addons in `Addons`,
   `Addons.xml`, the addons' saved data in `AddonSaveData` and the settings

@@ -72,4 +72,4 @@ When `cmd.offset_ms` is reached, `FUN_1405cd200` (`0x1405cd816..0x1405cd825`) ca
 ## Evidence
 
 - Registry entry: opcode 551 (`0x0227`, `0x14006eb2b..0x14006eb57`).
-- Capture verification is pending.
+- Decoded live (2026-12-25) from what the test server sends as a new character of the novice start first enters the world. Openstar reads the mask and does nothing with it, so what the bits do is not checked. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.

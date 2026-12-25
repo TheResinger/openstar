@@ -6,7 +6,7 @@ client_functions:
   read: FUN_140081790
   dispatcher: 0x1403ee9a4
   uses: FUN_1405ccf20, FUN_1405cd200, FUN_1405d3580, FUN_1405d3640, FUN_140633cb0, FUN_140633380, FUN_1407a2bb0, FUN_1407a2ed0, FUN_1407a2f70, FUN_1407a37c0, FUN_1407a3400, FUN_1407a4ce0, FUN_1405d49d0, FUN_1405d3700
-status: derived
+status: rig-verified
 date: 2026-11-18
 ---
 
@@ -80,4 +80,4 @@ Types: `u32` = 32-bit unsigned integer (`FUN_14006c090(..., 0x20)`); `f32` = raw
 ## Evidence
 
 - Registry entry: opcode 533 (`0x0215`, `0x14006e6c4..0x14006e6f0`).
-- Capture verification is pending.
+- Decoded live and carried out in the window client (2026-12-25), from what the test server sends as a new character first enters the world. Not compared with the running client. What each start sends is in [cinematics.md](../rules/cinematics.md) §9.
