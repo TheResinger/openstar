@@ -483,9 +483,11 @@ impl Window {
     /// Whether the mouse goes to what is under the window (flag bit 14).
     ///
     /// **PROVISIONAL**: the client hands a press to such a window too and goes on to what is under it unless a handler
-    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself.
+    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself,
+    /// but for those of [`crate::input::HOVER_EVENTS`], which it gets without.
     pub fn lets_mouse_through(&self) -> bool {
-        self.ignore_mouse || self.passes_mouse && self.events.is_empty()
+        let only_hover = || self.events.iter().all(|(e, _)| crate::input::HOVER_EVENTS.contains(&e.as_str()));
+        self.ignore_mouse || self.passes_mouse && only_hover()
     }
 
     /// Whether the window has the flag `name` (one of [`crate::template::WINDOW_FLAGS`]).
@@ -629,6 +631,8 @@ pub struct WindowTree {
     pub(crate) screen: Rect,
     pub(crate) events: Vec<UiEvent>,
     pub(crate) hover: Option<WindowId>,
+    /// The windows the mouse is inside of that let it through and were told so ([`WindowTree::update_hover`]).
+    pub(crate) hover_through: Vec<WindowId>,
     pub(crate) pressed: Option<(WindowId, u8)>,
     pub(crate) focus: Option<WindowId>,
     pub(crate) mouse: (f32, f32),
@@ -717,6 +721,7 @@ impl WindowTree {
             screen: Rect::new(0.0, 0.0, 1280.0, 720.0),
             events: Vec::new(),
             hover: None,
+            hover_through: Vec::new(),
             pressed: None,
             focus: None,
             mouse: (0.0, 0.0),
@@ -866,7 +871,7 @@ impl WindowTree {
 
     /// Whether the mouse is inside `id` (`FUN_1400d0f30`'s `+0x1c` bit 0x80): in its rect, and in its parent's client
     /// rect unless it is `NoClip`.
-    fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
+    pub(crate) fn mouse_inside(&self, mut id: WindowId, x: f32, y: f32) -> bool {
         loop {
             let Some(w) = self.get(id) else { return false };
             if !w.rect.contains(x, y) {

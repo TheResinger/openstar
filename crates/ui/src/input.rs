@@ -67,9 +67,24 @@ pub enum Key {
     Down,
 }
 
+/// The events that tell a window of the mouse without its having it.
+pub(crate) const HOVER_EVENTS: [&str; 2] = ["MouseEnter", "MouseExit"];
+
 impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
+        self.hit_through(x, y).0
+    }
+
+    /// [`Self::hit_test`], and what it went through on the way that listens for the mouse coming and going: a window that
+    /// lets the mouse through is told of it all the same ([`Self::update_hover`]).
+    fn hit_through(&self, x: f32, y: f32) -> (Option<WindowId>, Vec<WindowId>) {
+        let through = std::cell::RefCell::new(Vec::new());
+        let hit = self.hit_topmost(x, y, &through);
+        (hit, through.into_inner())
+    }
+
+    fn hit_topmost(&self, x: f32, y: f32, through: &std::cell::RefCell<Vec<WindowId>>) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
             // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
             // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
@@ -78,7 +93,11 @@ impl WindowTree {
             // where a plain window's (`FUN_1400d2120`) passes it on. The alert icons of the stock HUDAlerts are such.
             let takes = |id, w: &crate::tree::Window| {
                 let whatever = w.button.is_some() || w.matrix.is_some() || self.bag_takes_mouse(w, x, y);
-                (whatever || !w.lets_mouse_through()).then_some(id)
+                let has = whatever || !w.lets_mouse_through();
+                if !has && HOVER_EVENTS.iter().any(|e| w.event_function(e).is_some()) {
+                    through.borrow_mut().push(id);
+                }
+                has.then_some(id)
             };
             // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
             // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
@@ -244,21 +263,42 @@ impl WindowTree {
     /// is no longer inside or the mouse went to a window that is not inside it. The stock MiniMap form shows its
     /// buttons from its own `MouseEnter`, with the mouse always over one of its children.
     ///
+    /// A window that lets the mouse through (flag bit 14) never has it, but is walked before what is under it: it gets its
+    /// `MouseEnter` if nothing over it has the mouse (`0x1400d1540`), and `MouseExit` only when the mouse leaves its rect
+    /// (`0x1400d14bb`). The stock ObjectiveTracker lays such a window over the whole tracker, whose buttons are under it.
+    ///
     /// **PROVISIONAL**: `MouseEnter` has a third argument, whether the window itself has the mouse, which is not
     /// sent. The client sends them as its walk leaves each window, children first; the order here is taken from that.
     pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
-        let hit = self.hit_test(self.mouse.0, self.mouse.1);
+        let (mx, my) = self.mouse;
+        let (hit, through) = self.hit_through(mx, my);
+        let inside = |t: &WindowTree, id| t.is_visible(id) && t.mouse_inside(id, mx, my);
+        let mut over = std::mem::take(&mut self.hover_through);
+        over.retain(|id| self.contains(*id));
+        let mut exits: Vec<WindowId> = over.extract_if(.., |id| !inside(self, *id)).collect();
+        let mut enters = Vec::new();
         if hit != self.hover {
             let old = self.with_ancestors(self.hover.filter(|o| self.contains(*o)));
             let new = self.with_ancestors(hit);
             for &id in old.iter().filter(|id| !new.contains(id)) {
-                let args = self.xy_args(id);
-                self.push_event("MouseExit", id, args);
+                let stays = self.get(id).is_some_and(|w| w.lets_mouse_through()) && inside(self, id);
+                if stays { over.push(id) } else { exits.push(id) }
             }
+            enters.extend(new.iter().rev().filter(|id| !old.contains(id) && !over.contains(id)));
+            over.retain(|id| !new.contains(id));
             self.hover = hit;
-            for &id in new.iter().rev().filter(|id| !old.contains(id)) {
+        }
+        for id in through {
+            if !over.contains(&id) {
+                over.push(id);
+                enters.push(id);
+            }
+        }
+        self.hover_through = over;
+        for (event, ids) in [("MouseExit", exits), ("MouseEnter", enters)] {
+            for id in ids {
                 let args = self.xy_args(id);
-                self.push_event("MouseEnter", id, args);
+                self.push_event(event, id, args);
             }
         }
         hit
@@ -1218,6 +1258,38 @@ mod tests {
         };
         assert_eq!([over(""), over(r#"SwallowMouseClicks="0""#)], ["B", "B"]);
         assert_eq!([over(r#"SwallowMouseClicks="1""#), over(r#"IgnoreMouse="0""#)], ["Over", "Over"]);
+    }
+
+    #[test]
+    fn a_window_over_a_button_hears_of_the_mouse_and_leaves_it_the_press() {
+        // As the stock ObjectiveTracker has it.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="F" RAnchorOffset="200" BAnchorOffset="100" IgnoreMouse="1">
+                <Control Class="Button" Name="B" RAnchorOffset="50" BAnchorOffset="100"/>
+                <Control Class="Window" Name="Over" RAnchorOffset="100" BAnchorOffset="100">
+                    <Event Name="MouseEnter" Function="On"/>
+                    <Event Name="MouseExit" Function="On"/>
+                </Control>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let mut to = |x: f32| {
+            tree.mouse_move(x, 50.0);
+            let events = tree.take_events();
+            let over = events.iter().filter(|e| tree.get(e.target).is_some_and(|w| w.name == "Over"));
+            let over: Vec<String> = over.map(|e| e.name.clone()).collect();
+            (tree.hover.and_then(|h| tree.get(h)).map(|w| w.name.clone()), over)
+        };
+        let b = || Some("B".to_string());
+        assert_eq!(to(25.0), (b(), vec!["MouseEnter".to_string()]));
+        assert_eq!(to(75.0), (None, vec![]));
+        assert_eq!(to(25.0), (b(), vec![]));
+        assert_eq!(to(150.0), (None, vec!["MouseExit".to_string()]));
     }
 
     #[test]
