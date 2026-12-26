@@ -18,8 +18,7 @@
 //!   (`FUN_1403d02a0`, [`Units::validate_amp_spec`]).
 //!
 //! **PROVISIONAL** in the staging:
-//! - The tier's level requirement (`FUN_1403bb040`: the class spell level and its prerequisite, the path level, or
-//!   `DAT_140c65b70 + 0x4f0[tier]` against the player's level) is taken as met.
+//! - The path level a path ability's tier needs is taken as met ([`crate::ability_book::level_met`]).
 //! - The player's override spells (`FUN_1403acd90`) are not modelled: the ability's tier-1 `Spell4` row stands for
 //!   the player's spell.
 //! - The Ability Book record's cost per tier (`+0x18`) is read from each tier's `Spell4.abilityPointCost`; a tier
@@ -101,6 +100,12 @@ impl Abilities {
     /// Forgets the character's abilities, not the tables.
     pub(crate) fn clear(&mut self) {
         *self = Abilities { amp_table: std::mem::take(&mut self.amp_table), ..Abilities::default() };
+    }
+
+    /// Drops the staged tiers (`world + 0x1458`) and points (`+0x6DDC`).
+    fn clear_staged_tiers(&mut self) {
+        self.staged_tiers.clear();
+        self.staged_points = None;
     }
 
     fn add(&mut self, location: u16, slot: u32, spell4_base_id: u32) {
@@ -195,9 +200,9 @@ impl Units {
                 }
                 self.fire("AbilityBookChange", Vec::new());
             }
-            // FUN_1403cd9e0: the staged points and AMPs. PROVISIONAL: its combat-log record 0x1f is not kept.
+            // FUN_1403cd9e0: the staged tiers, points and AMPs. PROVISIONAL: its combat-log record 0x1f is not kept.
             AnyMessage::ActionSetCacheClear(_) => {
-                a.staged_points = None;
+                a.clear_staged_tiers();
                 a.pending_amps.clear();
                 self.fire("AbilityBookChange", Vec::new());
             }
@@ -215,9 +220,16 @@ impl Units {
                 }
                 self.fire("AbilityBookChange", Vec::new());
             }
-            // FUN_1403cd930, on result 0 (Ok).
-            AnyMessage::SpecChanged(m) if m.result == 0 => a.spec = m.spec_index,
-            AnyMessage::SpecChanged(_) => {}
+            // `0x1403f0eea`: on result 0 (Ok) FUN_1403cd930 changes the spec and drops what is staged. PROVISIONAL: its
+            // combat-log record 0x20 is not kept.
+            AnyMessage::SpecChanged(m) => {
+                if m.result == 0 {
+                    a.spec = m.spec_index;
+                    a.clear_staged_tiers();
+                    a.pending_amps.clear();
+                }
+                self.fire("SpecChanged", vec![EventArg::Int(i64::from(a.spec) + 1), EventArg::Int(m.result.into())]);
+            }
             // FUN_1403b97a0: only the listed slots change; a set past 3 fails, a slot past 0x2F is skipped, and
             // type 0 (FUN_1403c1bf0 returns no shortcut) empties the slot.
             AnyMessage::ActionSet(m) if m.action_set_index < ACTION_SETS => {
@@ -233,6 +245,10 @@ impl Units {
                         a.action_sets.insert((m.action_set_index, slot), (e.shortcut_type, e.object_id));
                     }
                 }
+                if m.result != 1 {
+                    self.fire("ActionSetError", vec![EventArg::Int(m.result.into())]);
+                }
+                a.clear_staged_tiers();
             }
             AnyMessage::ActionSet(_) => {}
             // FUN_1403b95c0: a staged count (`+0x6DDC`) moves by the change in the unspent points, clamped to
@@ -250,8 +266,20 @@ impl Units {
             AnyMessage::AmpList(m) if usize::from(m.spec_index) < SPECS => {
                 a.amps[usize::from(m.spec_index)] = m.amp_ids.clone();
                 a.pending_amps.clear();
+                self.fire("CharacterEldanAugmentationsUpdated", Vec::new());
             }
             AnyMessage::AmpList(_) => {}
+            // FUN_1403d1ce0: empties the listed specs; 0x01A3 brings what is left. PROVISIONAL: the results are not
+            // kept (`world + 0x6ec0`, `AbilityBook.GetEldanAugmentationResetData`).
+            AnyMessage::AmpRespecResult(m) => {
+                for &spec in &m.spec_indexes {
+                    if let Some(list) = a.amps.get_mut(usize::from(spec)) {
+                        list.clear();
+                    }
+                }
+                a.pending_amps.clear();
+                self.fire("CharacterEldanAugmentationsReset", Vec::new());
+            }
             // FUN_1403b9920: a set id of 0 hides the bar; any other shows it. **PROVISIONAL**: the client hides it
             // too when `ActionBarShortcutSet.tbl` has no such row, which is not checked, and `ShowActionBarShortcut`
             // (whose count needs that row) is fired only for the clear.
@@ -346,13 +374,14 @@ impl Units {
         total as i16
     }
 
-    /// AMP power left (`FUN_1403cdd00`): the total less the `powerCost` of each AMP committed in the current spec.
-    /// Pending additions (`world + 0x6EB0`) are not counted, so `GetAvailableLockedInPower` answers the same.
-    pub(crate) fn available_amp_power(&self) -> i16 {
+    /// AMP power left (`FUN_1403cdd00`): the total less the `powerCost` of each AMP committed in the current spec and,
+    /// unless `locked_in`, of each staged one (`world + 0x6EB0`).
+    pub(crate) fn available_amp_power(&self, locked_in: bool) -> i16 {
         let total = self.total_amp_power();
         let a = self.abilities.borrow();
         let Some(amps) = a.amps.get(usize::from(a.spec)) else { return 0 };
-        amps.iter().fold(total, |left, &id| left.wrapping_sub(a.amp_table.power_cost(u32::from(id))))
+        let staged = if locked_in { &[][..] } else { &a.pending_amps[..] };
+        amps.iter().chain(staged).fold(total, |left, &id| left.wrapping_sub(a.amp_table.power_cost(u32::from(id))))
     }
 
     /// The current spec (`world + 0x6DEC`).
@@ -888,8 +917,8 @@ impl Units {
             self.stage_tier(base_id, new);
             return None;
         }
-        // FUN_1403bb040, the tier's level requirement: **PROVISIONAL**, taken as met.
-        if base_id == 0 || self.spells.spell4_for(base_id, new).is_none() {
+        let tier_spell = self.spells.spell4_for(base_id, new);
+        if base_id == 0 || !tier_spell.is_some_and(|s| crate::ability_book::level_met(self, s)) {
             return Some(false);
         }
         let mut avail = {
@@ -915,9 +944,7 @@ impl Units {
 
     /// `FUN_140748630` past its guard: drops the staged tiers and points.
     pub(crate) fn clear_staged_tiers(&self) {
-        let mut a = self.abilities.borrow_mut();
-        a.staged_tiers.clear();
-        a.staged_points = None;
+        self.abilities.borrow_mut().clear_staged_tiers();
     }
 
     /// The points `GameLib.GetAbilityPoints` answers: the staged count (`world + 0x6DDC`) while something is
@@ -987,7 +1014,17 @@ impl Units {
                     }
                 }
             }
-            let (title, description) = table.texts.get(&id).cloned().unwrap_or_default();
+            // An AMP without texts of its own has its spell's name and description (`0x1403ceb06`). PROVISIONAL: the
+            // player's override spells (`FUN_1403acd90`) are not applied.
+            let (mut title, mut description) = table.texts.get(&id).cloned().unwrap_or_default();
+            if let Some(s) = self.spells.get(row.spell4_id) {
+                if title.is_empty() {
+                    title = self.spell_text(s.name_text_id).to_owned();
+                }
+                if description.is_empty() {
+                    description = self.spell_text(s.description_text_id).to_owned();
+                }
+            }
             amps.push(AmpData {
                 id,
                 availability: if active { ACTIVATED } else if unlocked { INACCESSIBLE } else { UNAVAILABLE },
@@ -1002,8 +1039,8 @@ impl Units {
                 category_id: row.category_id,
                 category_tier: row.category_tier + 1,
                 spell4_id: row.spell4_id,
-                title,
-                description,
+                title: self.format_text(&title, &[]),
+                description: self.format_text(&description, &[]),
             });
         }
         // Each category's highest open tier: 3, lowered for each of its tier-2 categories to 2 when that one's tier 3

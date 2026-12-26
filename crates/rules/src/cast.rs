@@ -273,6 +273,8 @@ pub struct SpellCasts {
     /// `SpellLevel` rows by `classId` (`FUN_140560b20`, `spellMgr + 0x58 + class * 0x10`), in table order:
     /// (`spell4Id`, `characterLevel`, `prerequisiteId`).
     spell_levels: HashMap<u32, Vec<(u32, u32, u32)>>,
+    /// The character level each spell tier needs, by `tierIndex` (spell manager `+0x4f0`).
+    tier_levels: [u32; 11],
     /// `Spell4ServiceTokenCost.serviceTokenCost` by `spell4Id` (`FUN_1405a4d90`, the first row).
     service_token_costs: HashMap<u32, u32>,
     /// `Spell4Conditions` rows: (`conditionMask`, `conditionValue`).
@@ -503,6 +505,29 @@ impl SpellCasts {
             }
         }
         Ok(())
+    }
+
+    /// Reads `Spell4TierRequirements.tbl` as the client keeps it (`0x140560d64`): `levelRequirement` by `tierIndex`, up to 10.
+    pub fn read_tier_requirements(&mut self, tbl: &Tbl) -> Result<(), Error> {
+        let (tier, level) = (column(tbl, "tierIndex")?, column(tbl, "levelRequirement")?);
+        for r in 0..tbl.row_count {
+            if let Some(l) = self.tier_levels.get_mut(tbl.u32(r, tier) as usize) {
+                *l = tbl.u32(r, level);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the character level tier `tier` needs.
+    pub fn set_tier_level(&mut self, tier: u8, level: u32) {
+        if let Some(l) = self.tier_levels.get_mut(usize::from(tier)) {
+            *l = level;
+        }
+    }
+
+    /// The character level a spell of tier index `tier` needs: 0 for a tier with no row, and past 10 none is enough.
+    pub fn tier_level(&self, tier: u8) -> u32 {
+        self.tier_levels.get(usize::from(tier)).copied().unwrap_or(u32::MAX)
     }
 
     /// Adds a `SpellLevel` row with no prerequisite.
