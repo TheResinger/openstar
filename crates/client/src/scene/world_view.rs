@@ -26,7 +26,7 @@ use crate::structure::{self, Building, BuildingRef};
 use crate::world::{LoadedBuilding, LoadedModel, LoadedTile, TileId, WorldDef};
 
 #[path = "evict.rs"]
-mod evict;
+pub(super) mod evict;
 
 /// Near plane in the world. **PROVISIONAL**: not traced.
 pub(crate) const WORLD_NEAR: f32 = 0.25;
@@ -114,6 +114,8 @@ pub(super) struct WorldView {
     textures: RefCell<TextureCache>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
+    /// The ids of the props and buildings that are near enough to be there, all of them while `None`.
+    near: Option<Arc<HashSet<u32>>>,
     /// Placed buildings, likewise, and what each kind of them is made of, by [`BuildingRef::key`].
     placed_buildings: HashMap<u32, WorldBuilding>,
     buildings: HashMap<String, Arc<Building>>,
@@ -161,6 +163,11 @@ pub(super) struct WorldView {
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
     characters: HashMap<Arc<str>, Character>,
+    /// The figures asked for again with other atlases, how high the picture is, in pixels, and whether the device's memory
+    /// is short enough for far figures to have small ones.
+    remaking: HashSet<Arc<str>>,
+    height: f32,
+    tight: bool,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
     /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
@@ -741,6 +748,7 @@ impl Scene {
             meshes: Vec::new(),
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
+            near: None,
             placed_buildings: HashMap::new(),
             buildings: HashMap::new(),
             placements: None,
@@ -775,6 +783,9 @@ impl Scene {
             units: Vec::new(),
             bound: HashSet::new(),
             characters: HashMap::new(),
+            remaking: HashSet::new(),
+            height: 1080.0,
+            tight: false,
             creatures: HashMap::new(),
             creature_states: HashMap::new(),
             prop_states: HashMap::new(),
@@ -1424,6 +1435,13 @@ impl Scene {
         }
     }
 
+    /// Which props and buildings are near enough to keep their models for ([`crate::near`]).
+    pub fn world_set_near(&mut self, ids: Arc<HashSet<u32>>) {
+        if let Some(w) = &mut self.world {
+            w.near = Some(ids);
+        }
+    }
+
     /// Take what a kind of building is made of; its placements are drawn as its models arrive.
     pub fn world_add_building(&mut self, loaded: LoadedBuilding) {
         if let Some(w) = &mut self.world {
@@ -1561,8 +1579,8 @@ impl Scene {
     }
 
     /// Upload a humanoid unit's costume as the figure every unit placed under
-    /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
-    /// world or when `key` already has one.
+    /// `key` (see [`Scene::set_world_units`]) is drawn with, its atlases as large as it is seen when memory is short. A no-op outside a
+    /// world, or when `key` already has one and none was asked for in its place ([`Gone::figures`]).
     pub fn world_add_character(
         &mut self,
         key: String,
@@ -1570,9 +1588,13 @@ impl Scene {
         fs: &dyn TextureSource,
         animator: FigureAnimator,
     ) {
-        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
+        let Some(w) = &mut self.world else { return };
+        if !w.remaking.remove(key.as_str()) && w.characters.contains_key(key.as_str()) {
             return;
         }
+        let densities = costume.atlas_densities();
+        let seen = w.atlas_levels_seen(&key, densities).filter(|_| w.tight);
+        let first_levels = seen.unwrap_or(densities.map(|d| evict::atlas_level(d, 0.0, textures::skip())));
         let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
@@ -1581,7 +1603,7 @@ impl Scene {
             }
         };
         let cache = self.world.as_ref().map(|w| &w.textures);
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All, cache) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All, cache, first_levels) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1597,12 +1619,18 @@ impl Scene {
             anim.play(&[SEQ_STAND], now_ms, &HashMap::new(), None, Some(0.0));
         }
         if let Some(w) = &mut self.world {
-            log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
+            log::debug!("world: figure {key} uploaded ({} pieces, atlases from mips {first_levels:?})", c.attachments.len());
             let key: Arc<str> = key.into();
             if c.mesh.lacks || c.attachments.iter().any(|a| a.mesh.lacks) {
                 w.missed.push(key.clone());
             }
-            w.characters.insert(key, c);
+            if let Some(old) = w.characters.get_mut(&key) {
+                // It goes on as it was, with other atlases.
+                std::mem::swap(&mut old.animator, &mut c.animator);
+            }
+            if let Some(old) = w.characters.insert(key, c) {
+                w.retired_meshes.extend(character_meshes(old).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
+            }
         }
     }
 
@@ -2672,11 +2700,9 @@ impl Scene {
             if self.world.as_ref().is_none_or(|w| w.ground.contains_key(&layer.id)) {
                 continue;
             }
-            let image = layer.colour.as_ref().and_then(|(width, height, mips)| {
-                let levels: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                GpuImage::upload_rgba_mips(
-                    &self.device, &self.allocator, self.queue, self.command_pool, *width, *height, &levels,
-                    "world.ground",
+            let image = layer.colour.as_ref().and_then(|colour| {
+                GpuImage::upload(
+                    &self.device, &self.allocator, self.queue, self.command_pool, colour, "world.ground",
                 )
                 .map_err(|e| crate::gpu_memory::log_failure("world: ground layer", &layer.id.to_string(), &e))
                 .ok()

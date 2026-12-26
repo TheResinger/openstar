@@ -29,7 +29,9 @@ use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::light_grid::{self, LightGrid};
 use crate::lights::{LightBlock, Mask, MaskPlace, MAX_LIGHTS};
 use crate::rooms;
+use crate::textures;
 use crate::world;
+use openstar_vfs::tex::Levels;
 use openstar_lua::openstar_rules::locomotion::{Stance, TurnPose, KEEPS_LOOK_OFF, SEQ_SHUFFLE_LEFT, SEQ_SHUFFLE_RIGHT};
 use openstar_lua::openstar_rules::{death::DEATH_CLASS, spell_visual::{BonePriorities, LEGS_CLASSES}};
 use openstar_vfs::m3::{Bone, Model};
@@ -1008,7 +1010,7 @@ fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image:
             device.destroy_image(img.image, None);
         }
         if let Some(a) = img.allocation.take() {
-            let _ = allocator.lock().unwrap().free(a);
+            gpu_memory::free_image(allocator, a);
         }
     }
 }
@@ -1154,15 +1156,11 @@ impl Mesh {
     }
 
     fn destroy(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        for texture in self.textures.drain(..) {
+            destroy_image(device, allocator, Some(texture));
+        }
         unsafe {
             let mut alloc = allocator.lock().unwrap();
-            for tex in &mut self.textures {
-                device.destroy_image_view(tex.view, None);
-                device.destroy_image(tex.image, None);
-                if let Some(a) = tex.allocation.take() {
-                    let _ = alloc.free(a);
-                }
-            }
             device.destroy_buffer(self.vertex_buffer.buffer, None);
             if let Some(a) = self.vertex_buffer.allocation.take() {
                 let _ = alloc.free(a);
@@ -1453,6 +1451,10 @@ struct Character {
     /// The composited atlases ([`CharacterAtlas`]), bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
     atlases: Vec<GpuImage>,
+    /// Which of their mips the skin's and the armour's begin with, and how often they repeat over a metre
+    /// ([`Costume::atlas_densities`]): from these the world tells when a figure needs others.
+    atlas_levels: [usize; 2],
+    atlas_densities: [Option<f32>; 2],
     /// This character's own descriptor pool (atlas + skin + any embedded-texture
     /// sets). Destroying it frees every set at once when the character leaves the
     /// stage, so switching characters never exhausts the scene's shared pool.
@@ -2140,7 +2142,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All, None) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All, None, [0; 2]) {
             Ok(mut c) => {
                 if let (Some(anim), Some((mut state, body, actions))) = (&mut c.animator, was) {
                     let same_body = body == anim.signature();
@@ -2162,6 +2164,7 @@ impl Scene {
 
     /// Upload `costume` into a staged [`Character`], allocating every descriptor
     /// set from `pool` (which the character then owns).
+    #[allow(clippy::too_many_arguments)]
     fn build_character(
         &self,
         costume: &Costume,
@@ -2171,6 +2174,8 @@ impl Scene {
         layered: LayeredMaterials,
         // As `build_mesh` takes it.
         cache: Option<&RefCell<TextureCache>>,
+        // The mips the skin's and the armour's atlas begin with.
+        first_levels: [usize; 2],
     ) -> Result<Character> {
         let model = &costume.body;
         // What is made of it before a failure goes with this.
@@ -2193,11 +2198,14 @@ impl Scene {
         // built, pieces fall back to their embedded textures (bare skin).
         // The normal maps go up with them for a figure that is shaded through its materials' layers, slot 2.
         let atlases = &mut making.images;
-        let mut upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<Option<AtlasMaps>> {
+        type Atlas = crate::costume::SkinAtlas;
+        let mut upload_atlas = |atlas: Option<&Atlas>, first: usize, name: &str| -> Result<Option<AtlasMaps>> {
             let Some(atlas) = atlas else { return Ok(None) };
-            let mut upload = |rgba: &[u8]| -> Result<vk::ImageView> {
-                let img = GpuImage::upload_rgba(
-                    &self.device, &self.allocator, self.queue, self.command_pool, atlas.width, atlas.height, rgba, name,
+            let mut upload = |levels: &[Vec<u8>]| -> Result<vk::ImageView> {
+                let levels: Vec<&[u8]> = levels.iter().skip(first).map(Vec::as_slice).collect();
+                let (width, height, format) = (atlas.width >> first, atlas.height >> first, vk::Format::R8G8B8A8_UNORM);
+                let img = GpuImage::upload_levels(
+                    &self.device, &self.allocator, self.queue, self.command_pool, width, height, format, &levels, name,
                 )?;
                 let view = img.view;
                 atlases.push(img);
@@ -2208,9 +2216,9 @@ impl Scene {
             let set = allocate_texture_set(&self.device, pool, self.set_layout, self.sampler, colour)?;
             Ok(Some(AtlasMaps { set, colour, normal }))
         };
-        let skin = upload_atlas(costume.skin.as_ref(), "skin.atlas")?;
-        let armor = upload_atlas(costume.armor.as_ref(), "armor.atlas")?;
-        let board = upload_atlas(costume.board.as_ref(), "board.atlas")?;
+        let skin = upload_atlas(costume.skin.as_ref(), first_levels[0], "skin.atlas")?;
+        let armor = upload_atlas(costume.armor.as_ref(), first_levels[1], "armor.atlas")?;
+        let board = upload_atlas(costume.board.as_ref(), 0, "board.atlas")?;
         let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor, board: None });
         let board_set = board.map(|board| CharacterAtlas { skin: None, armor: None, board: Some(board) });
 
@@ -2320,6 +2328,8 @@ impl Scene {
             body_bones,
             attachments,
             atlases,
+            atlas_levels: first_levels,
+            atlas_densities: costume.atlas_densities(),
             descriptor_pool: pool,
         })
     }
@@ -5740,14 +5750,14 @@ type TextureCache = PathCache<GpuImage>;
 /// ([`world::DecodedTextures`] for the world's streamed props).
 pub(crate) trait TextureSource {
     /// The texture at a model's path (`Art\...\Foo.tex`, either slash, or
-    /// already qualified), decoded to RGBA8.
-    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>>;
+    /// already qualified), as the GPU is to have it.
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, Levels>>;
 }
 
 impl TextureSource for FileSystem {
-    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, openstar_vfs::tex::Texture>> {
+    fn texture(&self, path: &str) -> Result<std::borrow::Cow<'_, Levels>> {
         let bytes = self.read(&qualify_path(path))?;
-        Ok(std::borrow::Cow::Owned(openstar_vfs::tex::decode(&bytes)?))
+        Ok(std::borrow::Cow::Owned(textures::of_world(&bytes)?))
     }
 }
 
@@ -5762,10 +5772,8 @@ fn load_texture_image(
 ) -> Result<GpuImage> {
     let fs = fs.ok_or_else(|| anyhow!("no mounted data"))?;
     let tex = fs.texture(model_path)?;
-    log::debug!("scene texture upload {}x{} {model_path}", tex.width, tex.height);
-    GpuImage::upload_rgba(
-        device, allocator, queue, command_pool, tex.width, tex.height, &tex.rgba, model_path,
-    )
+    log::debug!("scene texture upload {}x{} {:?} {model_path}", tex.width, tex.height, tex.texels);
+    GpuImage::upload(device, allocator, queue, command_pool, &tex, model_path)
 }
 
 /// The flat normal map (stored RGBA 0, 128, 255, 128: normal x in A, y in G,
@@ -5806,23 +5814,39 @@ impl GpuImage {
         rgba: &[u8],
         name: &str,
     ) -> Result<GpuImage> {
-        GpuImage::upload_rgba_mips(device, allocator, queue, command_pool, width, height, &[rgba], name)
+        let format = vk::Format::R8G8B8A8_UNORM;
+        GpuImage::upload_levels(device, allocator, queue, command_pool, width, height, format, &[rgba], name)
     }
 
-    /// [`GpuImage::upload_rgba`] with a mip chain: `levels[i]` is mip `i`,
+    /// Upload a texture with its mips.
+    fn upload(
+        device: &ash::Device,
+        allocator: &Arc<Mutex<Allocator>>,
+        queue: vk::Queue,
+        command_pool: vk::CommandPool,
+        texture: &Levels,
+        name: &str,
+    ) -> Result<GpuImage> {
+        let texture = textures::for_device(texture);
+        let levels: Vec<&[u8]> = texture.levels.iter().map(Vec::as_slice).collect();
+        let (width, height, format) = (texture.width, texture.height, textures::format(texture.texels));
+        GpuImage::upload_levels(device, allocator, queue, command_pool, width, height, format, &levels, name)
+    }
+
+    /// An image in `format` with a mip chain: `levels[i]` is mip `i`,
     /// `max(1, width >> i)` × `max(1, height >> i)` texels.
     #[allow(clippy::too_many_arguments)]
-    fn upload_rgba_mips(
+    fn upload_levels(
         device: &ash::Device,
         allocator: &Arc<Mutex<Allocator>>,
         _queue: vk::Queue,
         command_pool: vk::CommandPool,
         width: u32,
         height: u32,
+        format: vk::Format,
         levels: &[&[u8]],
         name: &str,
     ) -> Result<GpuImage> {
-        let format = vk::Format::R8G8B8A8_UNORM;
         let level_count = levels.len().max(1) as u32;
         let extent = vk::Extent3D {
             width: width.max(1),
@@ -5846,12 +5870,12 @@ impl GpuImage {
             )?
         };
         let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let allocation = gpu_memory::allocate(allocator, &AllocationCreateDesc {
+        let allocation = gpu_memory::allocate_image(allocator, &AllocationCreateDesc {
             name,
             requirements,
             location: MemoryLocation::GpuOnly,
             linear: false,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+            allocation_scheme: gpu_memory::image_scheme(image, requirements.size),
         })
         .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
@@ -5907,7 +5931,7 @@ impl GpuImage {
         });
         if let Err(e) = recorded {
             unsafe { device.destroy_image(image, None) };
-            let _ = allocator.lock().unwrap().free(allocation);
+            gpu_memory::free_image(allocator, allocation);
             return Err(e);
         }
 
@@ -6123,7 +6147,7 @@ mod tests {
     fn a_layers_textures_are_read_outside_as_their_records_say() {
         use openstar_vfs::m3::{Material, MaterialLayer, TextureAddress::*, TextureRef};
         let textures = [[Clamp, Clamp], [Wrap, Border], [Mirror, Wrap]]
-            .map(|address| TextureRef { slot: None, path: String::new(), address });
+            .map(|address| TextureRef { slot: None, path: String::new(), address, density: 1.0 });
         let layer = |texture_a, texture_b| MaterialLayer { texture_a, texture_b, ..Default::default() };
         let layers = vec![layer(Some(0), Some(1)), layer(Some(2), None)];
         let material = Material { layers, ..Default::default() };

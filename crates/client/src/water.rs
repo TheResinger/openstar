@@ -322,8 +322,8 @@ pub struct TileWater {
 /// A layer's texture with its mip chain.
 pub struct Texture {
     pub path: String,
-    /// `(width, height, mips)`; `None` when it is missing or fails to decode (logged).
-    pub image: Option<(u32, u32, Vec<Vec<u8>>)>,
+    /// `None` when it is missing or fails to decode (logged).
+    pub image: Option<openstar_vfs::tex::Levels>,
 }
 
 /// Lay out `area`'s sheets, those of one material together. The textures are left to the caller.
@@ -513,6 +513,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water,
         }
     }

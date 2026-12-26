@@ -2,6 +2,8 @@
 //! share (`spec/rules/weather.md` §4), under one dome, and the clouds drifting between them and the fog
 //! (`spec/rules/clouds.md`).
 
+use std::collections::HashSet;
+
 use openstar_vfs::sky::blend::{Weights, GROUPS};
 use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 
@@ -135,6 +137,20 @@ pub(super) struct CloudDraw<'a> {
 }
 
 impl Skies {
+    /// The cloud models held, and those of them a cloud wears.
+    pub fn cloud_models(&self) -> Vec<Arc<str>> {
+        self.cloud_meshes.keys().cloned().collect()
+    }
+
+    pub fn cloud_models_drawn(&self) -> HashSet<Arc<str>> {
+        self.clouds.values().map(|c| c.model.clone()).collect()
+    }
+
+    /// Take out the cloud models of `keys`; one that a cloud wears again is uploaded again.
+    pub fn drop_cloud_models<'a>(&'a mut self, keys: &'a [Arc<str>]) -> impl Iterator<Item = Mesh> + 'a {
+        keys.iter().filter_map(|key| self.cloud_meshes.remove(key).flatten()).map(|c| c.mesh)
+    }
+
     pub fn destroy(self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
         let clouds = self.cloud_meshes.into_values().flatten().map(|c| c.mesh);
         for mut mesh in self.dome.into_iter().chain(self.fog).chain(clouds) {

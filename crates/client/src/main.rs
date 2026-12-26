@@ -39,6 +39,7 @@ mod nav_ground;
 mod nav_walk;
 mod nav_worker;
 mod natives_todo;
+mod near;
 mod options_ui;
 mod outline;
 mod store_ui;
@@ -83,6 +84,8 @@ mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
+mod texture_report;
+mod textures;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -1804,6 +1807,11 @@ fn main() -> anyhow::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--nav-walk") {
         return nav_walk::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
     }
+    // Dev tool: `--texture-memory <world id> <x> <z> [<distance>]` sizes up the textures of a place (`texture_report.rs`),
+    // offline.
+    if let Some(i) = args.iter().position(|a| a == "--texture-memory") {
+        return texture_report::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
+    }
     // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--dump-movie") {
         return movies::dump(&FileSystem::mount(data_cfg.resolve_data_dir())?, args.get(i + 1).map(String::as_str));
@@ -1895,7 +1903,7 @@ fn dump_atlas(data_cfg: &DataConfig, race: u8, sex: u8, out_dir: &str) -> anyhow
         .skin
         .ok_or_else(|| anyhow::anyhow!("no skin atlas was built (fell back to embedded textures)"))?;
     std::fs::create_dir_all(out_dir)?;
-    for (kind, buf) in [("color", &skin.color), ("normal", &skin.normal)] {
+    for (kind, buf) in [("color", &skin.color[0]), ("normal", &skin.normal[0])] {
         let path = format!(
             "{out_dir}/r{race}_s{sex}.{kind}.{}x{}.rgba",
             skin.width, skin.height
@@ -2130,6 +2138,7 @@ fn print_costume(fs: &FileSystem, ch: &Character) {
                     c.body.submeshes.len(),
                 ),
             }
+            println!("the skin's and the armour's atlas repeat {:?} times a metre", c.atlas_densities());
             println!("pieces: {}", c.pieces.len());
             for p in &c.pieces {
                 let nbones = p.model.bones.len();

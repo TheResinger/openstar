@@ -7,12 +7,13 @@
 //! Two storage modes exist. Mode 0 is "raw": uncompressed BGRA/16-bit/luminance
 //! or DXT1/3/5 block compression. Mode 1 is a bespoke JPEG-like DCT codec used
 //! for most in-world colour and normal maps; it is handled in [`crate::tex_dct`].
-//! Both are decoded here to full-resolution RGBA8.
+//! Both are decoded here to full-resolution RGBA8 ([`decode`]), or made into what the client gives the GPU, stored mips and
+//! DXT blocks ([`levels`]).
 //!
 //! Verified against real data: the archives' textures decode and render as
 //! the real client shows them (`ARCHITECTURE.md`).
 
-use crate::{tex_dct, Result, VfsError};
+use crate::{bc3, tex_dct, Result, VfsError};
 
 const MAGIC: u32 = 0x0047_4658; // "GFX\0"
 const VERSION: u32 = 3;
@@ -84,6 +85,11 @@ pub fn is_luminance8(bytes: &[u8]) -> bool {
         && u32_at(bytes, 0x1C) == 6
 }
 
+/// Whether a `.tex` is stored in the DCT codec.
+pub fn is_dct(bytes: &[u8]) -> bool {
+    bytes.len() >= DATA_START && u32_at(bytes, 0) == MAGIC && u32_at(bytes, 0x20) == 1
+}
+
 /// A `.tex`'s full-resolution width and height from its header, without
 /// decoding; `None` when the header is not a `.tex` one.
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -94,137 +100,244 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// Decode a `.tex`'s full-resolution image to RGBA8.
-pub fn decode(bytes: &[u8]) -> Result<Texture> {
-    let err = |detail: &str| VfsError::Decompress {
-        what: "tex".into(),
-        detail: detail.into(),
-    };
+/// The most levels a `.tex` has (the size table of the header has room for as many).
+const MAX_LEVELS: u32 = 12;
 
-    if bytes.len() < DATA_START {
-        return Err(err("shorter than a GFX header"));
-    }
-    if u32_at(bytes, 0) != MAGIC {
-        return Err(err("missing GFX signature"));
-    }
-    if u32_at(bytes, 4) != VERSION {
-        return Err(err("unsupported GFX version"));
-    }
+/// The header's fields of a 2D `.tex`, and where its levels lie.
+struct Header {
+    width: u32,
+    height: u32,
+    /// Raw storage's format. The client leaves 0 in the DCT codec's place for one.
+    format: u32,
+    /// Stored in the DCT codec, with these pixel mode and channel parameters.
+    codec: Option<Codec>,
+    /// Field `+0x68` is [`KEEP_RGBA8`]: a picture of the DCT codec that is not to be made into blocks.
+    keep_rgba8: bool,
+    /// The bytes of each level, the largest first.
+    levels: Vec<std::ops::Range<usize>>,
+}
 
-    let width = u32_at(bytes, 0x08);
-    let height = u32_at(bytes, 0x0C);
-    let depth = u32_at(bytes, 0x10);
-    let faces = u32_at(bytes, 0x14);
-    let mips = u32_at(bytes, 0x18);
-    let format = u32_at(bytes, 0x1C);
-    let storage = u32_at(bytes, 0x20);
-    let pixel_mode = u32_at(bytes, 0x24);
+struct Codec {
+    pixel_mode: u32,
+    quality: [u8; 4],
+    is_constant: [bool; 4],
+    constant_value: [u8; 4],
+}
 
-    if width == 0 || height == 0 || mips == 0 || mips > 12 {
-        return Err(err("implausible dimensions"));
-    }
-    if depth != 1 || faces != 1 {
-        return Err(err("only 2D textures (depth/faces == 1) are supported"));
-    }
-    if storage != 0 && storage != 1 {
-        return Err(err("unknown storage mode"));
-    }
+/// The format field `+0x68` asks for, through the table at `0x140ae6390`: 1 is RGBA8, 2 DXT5, 0 leaves it to the client. Of
+/// the archives' 43,445 textures in the DCT codec 196 have 1, skies and store cards for the most part, and none 2.
+const KEEP_RGBA8: u32 = 1;
 
-    let (w, h) = (width as usize, height as usize);
-    let mut rgba = vec![0u8; w * h * 4];
+fn err(detail: &str) -> VfsError {
+    VfsError::Decompress { what: "tex".into(), detail: detail.into() }
+}
 
-    if storage == 1 {
-        // Per-channel codec parameters live at 0x28 as four (quality, constant
-        // flag, constant value) triples.
-        let mut quality = [0u8; 4];
-        let mut is_constant = [false; 4];
-        let mut constant_value = [0u8; 4];
-        for c in 0..4 {
-            quality[c] = bytes[0x28 + c * 3];
-            is_constant[c] = bytes[0x29 + c * 3] != 0;
-            constant_value[c] = bytes[0x2A + c * 3];
+impl Header {
+    fn parse(bytes: &[u8]) -> Result<Header> {
+        if bytes.len() < DATA_START {
+            return Err(err("shorter than a GFX header"));
         }
-
-        // Mode-1 level sizes are an explicit table at 0x38 (u32 each), stored
-        // smallest-first like the data; walk to the full-resolution level.
-        let sizes_table = 0x38;
-        if sizes_table + 4 * mips as usize > bytes.len() {
-            return Err(err("level size table runs past the end of the file"));
+        if u32_at(bytes, 0) != MAGIC {
+            return Err(err("missing GFX signature"));
         }
-        let mut offset = DATA_START;
-        let mut mip0_off = DATA_START;
-        let mut mip0_len = 0usize;
-        for i in 0..mips as usize {
-            let size = u32_at(bytes, sizes_table + i * 4) as usize;
-            if i == mips as usize - 1 {
-                mip0_off = offset;
-                mip0_len = size;
+        if u32_at(bytes, 4) != VERSION {
+            return Err(err("unsupported GFX version"));
+        }
+        let [width, height, depth, faces, mips, format, storage] =
+            [0x08, 0x0C, 0x10, 0x14, 0x18, 0x1C, 0x20].map(|at| u32_at(bytes, at));
+        if width == 0 || height == 0 || mips == 0 || mips > MAX_LEVELS {
+            return Err(err("implausible dimensions"));
+        }
+        if depth != 1 || faces != 1 {
+            return Err(err("only 2D textures (depth/faces == 1) are supported"));
+        }
+        // The size of level `mip`: an explicit table in the DCT codec, else what the format makes of it.
+        let (codec, size): (_, Box<dyn Fn(u32) -> usize>) = match storage {
+            0 => {
+                let f = format_desc(format).ok_or_else(|| err("unsupported raw format index"))?;
+                (None, Box::new(move |mip| level_size(&f, width >> mip, height >> mip)))
             }
-            offset = offset
-                .checked_add(size)
-                .ok_or_else(|| err("level offsets overflow"))?;
-        }
-        if mip0_off + mip0_len > bytes.len() {
-            return Err(err("level data runs past the end of the file"));
-        }
-
-        rgba = tex_dct::decode_level(
-            bytes,
-            mip0_off,
-            mip0_len,
-            w,
-            h,
-            pixel_mode,
-            quality,
-            is_constant,
-            constant_value,
-        );
-    } else {
-        let Some(f) = format_desc(format) else {
-            return Err(err("unsupported raw format index"));
+            1 => {
+                // Four (quality, constant flag, constant value) triples.
+                let channel = |field: usize| std::array::from_fn(|c| bytes[0x28 + field + c * 3]);
+                let codec = Codec {
+                    pixel_mode: u32_at(bytes, 0x24),
+                    quality: channel(0),
+                    is_constant: channel(1).map(|b: u8| b != 0),
+                    constant_value: channel(2),
+                };
+                (Some(codec), Box::new(move |mip| u32_at(bytes, 0x38 + 4 * (mips - 1 - mip) as usize) as usize))
+            }
+            _ => return Err(err("unknown storage mode")),
         };
-
-        // Mips are stored smallest-first; walk to the full-resolution level (last).
-        let mut offset = DATA_START;
-        let mut mip0_off = DATA_START;
-        for i in 0..mips {
-            let mip = mips - 1 - i;
-            let w = (width >> mip).max(1);
-            let h = (height >> mip).max(1);
-            if mip == 0 {
-                mip0_off = offset;
-            }
-            offset = offset
-                .checked_add(level_size(&f, w, h))
-                .ok_or_else(|| err("level offsets overflow"))?;
+        // Levels are stored smallest first.
+        let mut levels = Vec::with_capacity(mips as usize);
+        let mut start = DATA_START;
+        for mip in (0..mips).rev() {
+            let end = start.checked_add(size(mip)).ok_or_else(|| err("level offsets overflow"))?;
+            levels.push(start..end);
+            start = end;
         }
-
-        let size0 = level_size(&f, width, height);
-        if mip0_off + size0 > bytes.len() {
+        if start > bytes.len() {
             return Err(err("level data runs past the end of the file"));
         }
-
-        decode_level(&bytes[mip0_off..mip0_off + size0], w, h, format, &mut rgba);
+        levels.reverse();
+        Ok(Header { width, height, format, codec, keep_rgba8: u32_at(bytes, 0x68) == KEEP_RGBA8, levels })
     }
 
-    // Pixel mode 1 (normal maps) is returned as stored, the way the client
-    // uploads it: `ModelPS` samples it raw (`t4.yzxw`), rebuilds the normal
-    // from A (x) and G (y) itself, and reads R and B as the layer's mask
-    // channels (see `m3::CHANNEL_SOURCE_SELECTORS`). Repacking it into an
-    // RGB normal, as a viewer would, overwrote those masks.
+    /// Width and height of level `mip`.
+    fn size(&self, mip: usize) -> (usize, usize) {
+        ((self.width >> mip).max(1) as usize, (self.height >> mip).max(1) as usize)
+    }
 
-    Ok(Texture {
-        width,
-        height,
-        rgba,
-    })
+    /// Level `mip` decoded to RGBA8, `width` × `height` texels of it.
+    fn decode_level(&self, bytes: &[u8], mip: usize, width: usize, height: usize) -> Vec<u8> {
+        let range = self.levels[mip].clone();
+        match &self.codec {
+            Some(c) => tex_dct::decode_level(
+                bytes, range.start, range.len(), width, height, c.pixel_mode, c.quality, c.is_constant, c.constant_value,
+            ),
+            None => {
+                let mut rgba = vec![0u8; width * height * 4];
+                decode_level(&bytes[range], width, height, self.format, &mut rgba);
+                rgba
+            }
+        }
+    }
+}
+
+/// Decode a `.tex`'s full-resolution image to RGBA8.
+///
+/// Pixel mode 1 (normal maps) is returned as stored, the way the client
+/// uploads it: `ModelPS` samples it raw (`t4.yzxw`), rebuilds the normal
+/// from A (x) and G (y) itself, and reads R and B as the layer's mask
+/// channels (see `m3::CHANNEL_SOURCE_SELECTORS`). Repacking it into an
+/// RGB normal, as a viewer would, overwrote those masks.
+pub fn decode(bytes: &[u8]) -> Result<Texture> {
+    let header = Header::parse(bytes)?;
+    let (width, height) = header.size(0);
+    Ok(Texture { width: header.width, height: header.height, rgba: header.decode_level(bytes, 0, width, height) })
+}
+
+/// How the texels of [`Levels`] are laid out, all tightly packed and top-left first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Texels {
+    Rgba8,
+    /// DXT1, DXT3 and DXT5: blocks of 4 × 4 texels.
+    Bc1,
+    Bc2,
+    Bc3,
+}
+
+impl Texels {
+    /// The bytes of a level of `width` × `height` texels.
+    pub fn level_bytes(self, width: u32, height: u32) -> usize {
+        let blocks = || width.max(1).div_ceil(4) as usize * height.max(1).div_ceil(4) as usize;
+        match self {
+            Texels::Rgba8 => width.max(1) as usize * height.max(1) as usize * 4,
+            Texels::Bc1 => blocks() * 8,
+            Texels::Bc2 | Texels::Bc3 => blocks() * 16,
+        }
+    }
+}
+
+/// A texture as the GPU is to have it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Levels {
+    /// The size of the first level.
+    pub width: u32,
+    pub height: u32,
+    pub texels: Texels,
+    /// The stored mips, each half the one before.
+    pub levels: Vec<Vec<u8>>,
+}
+
+impl Levels {
+    pub fn bytes(&self) -> usize {
+        self.levels.iter().map(Vec::len).sum()
+    }
+}
+
+/// A `.tex` as the client gives it to the GPU (`spec/rules/textures.md` §2 to §4): with its stored mips, less the `skip`
+/// largest; blocks as stored, and a picture of the DCT codec as DXT5, unless the file or its size says otherwise. Without
+/// `blocks` every texture comes out as RGBA8.
+///
+/// **PROVISIONAL**: 16-bit and L8 texels, which the client uploads as they are, come out as RGBA8 too, an L8 one grey
+/// where the client's shaders read `(l, 0, 0, 1)`.
+pub fn levels(bytes: &[u8], skip: u32, blocks: bool) -> Result<Levels> {
+    let header = Header::parse(bytes)?;
+    let Form { first, texels, encode } = Form::of(&header, skip, blocks);
+    let (width, height) = header.size(first);
+    let levels = (first..header.levels.len()).map(|mip| {
+        let (w, h) = header.size(mip);
+        match texels {
+            Texels::Rgba8 => header.decode_level(bytes, mip, w, h),
+            // The codec's own blocks are larger, so what lies past a small level's edge is there too.
+            Texels::Bc3 if encode => {
+                let (w, h) = (w.next_multiple_of(4), h.next_multiple_of(4));
+                bc3::encode(&header.decode_level(bytes, mip, w, h), w, h)
+            }
+            _ => bytes[header.levels[mip].clone()].to_vec(),
+        }
+    });
+    Ok(Levels { width: width as u32, height: height as u32, texels, levels: levels.collect() })
+}
+
+/// How the texels of the [`levels`] a texture would come out with are laid out, and the bytes of each, from its header
+/// alone.
+pub fn level_bytes(bytes: &[u8], skip: u32, blocks: bool) -> Result<(Texels, Vec<usize>)> {
+    let header = Header::parse(bytes)?;
+    let Form { first, texels, .. } = Form::of(&header, skip, blocks);
+    let of = |mip| texels.level_bytes(header.width >> mip, header.height >> mip);
+    Ok((texels, (first..header.levels.len()).map(of).collect()))
+}
+
+/// The largest level of a texture of `count` the client has while it is seen from as far as this and no nearer
+/// (`FUN_1402887a0`). `side` is its longer side in texels, `per_pixel` how much of it a pixel spans (0 to 1 is the whole
+/// texture), `least` and `bias` `lod.textureLodMin` and `lod.texLodBias`.
+pub fn level_of(side: u32, per_pixel: f32, least: u32, bias: f32, count: usize) -> usize {
+    let level = ((side as f32 * per_pixel).log2() + bias).max(least as f32);
+    if level < 1.0 { 0 } else { (level as usize).min(count.saturating_sub(1)) }
+}
+
+/// What [`levels`] makes of a texture.
+struct Form {
+    /// The largest level taken.
+    first: usize,
+    texels: Texels,
+    /// The blocks are to be made.
+    encode: bool,
+}
+
+impl Form {
+    fn of(header: &Header, skip: u32, blocks: bool) -> Form {
+        let stored = match (header.codec.is_none(), header.format) {
+            (true, 13) => Texels::Bc1,
+            (true, 14) => Texels::Bc2,
+            (true, 15) => Texels::Bc3,
+            _ => Texels::Rgba8,
+        };
+        let last = header.levels.len() as u32 - 1;
+        // The first level of a texture stored in blocks stays a whole number of them.
+        let blocks_evenly = (header.width / 4).trailing_zeros().min((header.height / 4).trailing_zeros());
+        let whole = if stored == Texels::Rgba8 { last } else { blocks_evenly };
+        let first = skip.min(last).min(whole) as usize;
+        let (width, height) = header.size(first);
+        let whole_blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
+        let encode = header.codec.is_some() && !header.keep_rgba8 && whole_blocks;
+        let texels = match stored {
+            _ if !blocks => Texels::Rgba8,
+            Texels::Rgba8 if encode => Texels::Bc3,
+            stored => stored,
+        };
+        Form { first, texels, encode }
+    }
 }
 
 /// Decode each face of a texture at full resolution: the six of a cube (+x, -x, +y, -y, +z, -z), or the one of any other
 /// ([`decode`]). A cube keeps its faces together level by level, the smallest first: read so, the faces of the shipped
 /// light masks are whole pictures.
 pub fn decode_faces(bytes: &[u8]) -> Result<Vec<Texture>> {
-    let err = |detail: &str| VfsError::Decompress { what: "tex".into(), detail: detail.into() };
     if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 0x14) == 1 {
         return Ok(vec![decode(bytes)?]);
     }
@@ -266,10 +379,6 @@ const FORMAT_HALF4: u32 = 18;
 /// Decode a raw format-18 `.tex` (four half floats per texel) at full
 /// resolution, keeping the half bit patterns.
 pub fn decode_half4(bytes: &[u8]) -> Result<HalfTexture> {
-    let err = |detail: &str| VfsError::Decompress {
-        what: "tex".into(),
-        detail: detail.into(),
-    };
     if bytes.len() < DATA_START || u32_at(bytes, 0) != MAGIC || u32_at(bytes, 4) != VERSION {
         return Err(err("not a GFX v3 texture"));
     }
@@ -632,5 +741,69 @@ mod tests {
             assert_eq!(px[3], 255);
             assert!((px[0] as i32 - 180).abs() <= 1);
         }
+    }
+
+    /// A texture of the DCT codec whose channels are all constant, with `mips` levels.
+    fn constant(width: u32, height: u32, mips: u32) -> Vec<u8> {
+        let mut bytes = header(width, height, 0);
+        bytes[0x18..0x1C].copy_from_slice(&mips.to_le_bytes());
+        bytes[0x20..0x24].copy_from_slice(&1u32.to_le_bytes()); // storage mode 1
+        bytes[0x24..0x28].copy_from_slice(&1u32.to_le_bytes()); // pixel mode 1, a normal map
+        for (c, value) in [128, 200, 255, 40].into_iter().enumerate() {
+            bytes[0x28 + c * 3..0x2B + c * 3].copy_from_slice(&[75, 1, value]);
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_picture_of_the_codec_comes_in_blocks_with_its_mips() {
+        let l = levels(&constant(16, 8, 5), 0, true).unwrap();
+        assert_eq!((l.width, l.height, l.texels), (16, 8, Texels::Bc3));
+        // 16 x 8, 8 x 4, and a block each for 4 x 2, 2 x 1 and 1 x 1.
+        assert_eq!(l.levels.iter().map(Vec::len).collect::<Vec<_>>(), [8, 2, 1, 1, 1].map(|blocks| blocks * 16));
+        let sizes = l.levels.iter().map(Vec::len).collect();
+        assert_eq!(level_bytes(&constant(16, 8, 5), 0, true).unwrap(), (Texels::Bc3, sizes));
+        // Alpha is the first channel, red the last; colours keep 5, 6 and 5 bits.
+        assert_eq!(decode_blocks(&l.levels[0], 16, 8, 15)[..4], [41, 203, 255, 128]);
+        // Without blocks, the same levels as RGBA8.
+        let plain = levels(&constant(16, 8, 5), 0, false).unwrap();
+        assert_eq!((plain.texels, plain.levels.len(), plain.levels[4].as_slice()), (Texels::Rgba8, 5, &[40, 200, 255, 128][..]));
+    }
+
+    #[test]
+    fn the_largest_levels_are_left_out() {
+        let of = |skip| levels(&constant(16, 8, 5), skip, true).map(|l| (l.width, l.height, l.texels, l.levels.len())).unwrap();
+        assert_eq!(of(1), (8, 4, Texels::Bc3, 4));
+        // 4 x 2 is no whole number of blocks: the client takes RGBA8 then.
+        assert_eq!(of(2), (4, 2, Texels::Rgba8, 3));
+        assert_eq!(of(9), (1, 1, Texels::Rgba8, 1));
+    }
+
+    #[test]
+    fn a_texture_is_had_at_the_level_it_is_seen_at() {
+        // A texel a pixel or less takes the largest level, four the third.
+        assert_eq!([0.5, 1.0, 1.9, 2.0, 4.0, 1e6].map(|texels| level_of(1024, texels / 1024.0, 0, 0.0, 11)), [0, 0, 0, 1, 2, 10]);
+        // The setting holds from the start, the bias adds.
+        assert_eq!((level_of(1024, 0.0, 1, 0.0, 11), level_of(1024, 1.0 / 1024.0, 0, 1.0, 11), level_of(4, 0.0, 5, 0.0, 3)), (1, 1, 2));
+    }
+
+    #[test]
+    fn some_pictures_of_the_codec_stay_rgba8() {
+        assert_eq!(levels(&constant(10, 8, 1), 0, true).unwrap().texels, Texels::Rgba8);
+        let mut marked = constant(8, 8, 1);
+        marked[0x68] = 1;
+        assert_eq!(levels(&marked, 0, true).unwrap().texels, Texels::Rgba8);
+    }
+
+    #[test]
+    fn stored_blocks_are_taken_as_they_are() {
+        // 8 x 4 DXT1 with its mips: a block each for 1 x 1, 2 x 1 and 4 x 2, then two.
+        let mut bytes = header(8, 4, 13);
+        bytes[0x18..0x1C].copy_from_slice(&4u32.to_le_bytes());
+        bytes.extend((0..5).flat_map(|block| [block; 8]));
+        let l = levels(&bytes, 0, true).unwrap();
+        assert_eq!((l.texels, l.levels.len(), &l.levels[0][..], &l.levels[3][..]), (Texels::Bc1, 4, &[[3; 8], [4; 8]].concat()[..], &[0; 8][..]));
+        // The next level's 4 x 2 is not whole blocks, so none is left out.
+        assert_eq!(levels(&bytes, 1, true).unwrap().width, 8);
     }
 }

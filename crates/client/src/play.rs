@@ -455,6 +455,8 @@ pub struct WorldSession {
     room_zone: Option<u32>,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
+    /// Which of what they place is near enough to be there.
+    near: crate::near::Near,
     /// The props' collision meshes placed around the player.
     collision: CollisionWorld,
     /// The player's shape and its state between moves.
@@ -879,6 +881,7 @@ impl WorldSession {
             tiles: VecDeque::new(),
             streamer,
             areas: HashMap::new(),
+            near: Default::default(),
             collision: CollisionWorld::default(),
             mover: Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT),
             body: Body { position, grounded: true, ..Default::default() },
@@ -1995,6 +1998,7 @@ impl WorldSession {
     fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
         let interest = self.interest();
         let far = self.streamer.update(interest.x, interest.z, self.view_distance);
+        let mut tiles_changed = !far.is_empty();
         if !far.is_empty() {
             let _s = crate::frame_profile::span("stream: remove tiles");
             // The scene frees their meshes once no frame in flight draws them.
@@ -2014,11 +2018,14 @@ impl WorldSession {
             }
         }
         let used = gfx.memory_used();
-        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used)).unwrap_or_default();
+        let height = gfx.height();
+        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used, height)).unwrap_or_default();
         self.streamer.forget(&gone.keys, &gone.textures);
         self.entities.forget(&gone.keys);
+        self.entities.forget(&gone.figures);
+        let focus = [interest.x, interest.z];
         if gone.wanted {
-            self.areas.values().for_each(|area| self.streamer.want_models(area));
+            self.streamer.want_props(self.areas.values().map(|a| &**a), self.near.ids(), focus);
         }
         for loaded in self.streamer.poll() {
             match loaded {
@@ -2031,6 +2038,7 @@ impl WorldSession {
                     let _s = crate::frame_profile::span("stream: collision tile");
                     self.collision.add_tile(tile.id, &tile.area);
                     self.areas.insert(tile.id, tile.area.clone());
+                    tiles_changed = true;
                     self.tiles.push_back(*tile);
                 }
                 // Small enough to go in as it comes.
@@ -2060,6 +2068,16 @@ impl WorldSession {
                 }
             }
         }
+        if tiles_changed {
+            self.near.tiles_changed();
+        }
+        if let Some(came) = self.near.look(&self.areas, focus, self.view_distance) {
+            let _s = crate::frame_profile::span("stream: props near");
+            self.streamer.want_props(self.areas.values().map(|a| &**a), &came, focus);
+            if let Some(scene) = gfx.scene_mut() {
+                scene.world_set_near(self.near.ids().clone());
+            }
+        }
         // The tiles' terrain and props: all at once while loading, then one a frame. The models below share
         // the frame's upload budget with it.
         let start = Instant::now();
@@ -2068,7 +2086,8 @@ impl WorldSession {
             if !self.streamer.is_requested(tile.id) {
                 continue;
             }
-            self.streamer.want_models(&tile.area);
+            // The scene may have let go of a model since that nothing of it used yet.
+            self.streamer.want_props([&*tile.area], self.near.ids(), focus);
             if let Some(scene) = gfx.scene_mut() {
                 let _s = crate::frame_profile::span("stream: scene tile");
                 scene.world_add_tile(&tile);

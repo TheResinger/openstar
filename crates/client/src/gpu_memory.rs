@@ -12,8 +12,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
-use gpu_allocator::{AllocationError, MemoryLocation};
+use ash::vk;
+use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
+use gpu_allocator::{AllocationError, AllocationSizes, MemoryLocation};
 
 /// An allocation failed for want of memory: of what it was for.
 #[derive(Debug)]
@@ -29,8 +30,8 @@ impl std::error::Error for NoMemory {}
 
 /// Whether `e` is for want of memory.
 pub fn is_shortage(e: &anyhow::Error) -> bool {
-    let result = e.downcast_ref::<ash::vk::Result>();
-    e.is::<NoMemory>() || result.is_some_and(|&r| r == ash::vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
+    let result = e.downcast_ref::<vk::Result>();
+    e.is::<NoMemory>() || result.is_some_and(|&r| r == vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)
 }
 
 /// Memory as `desc` says, for something the picture can do without. Past the client's share of the device ([`set_room`])
@@ -53,6 +54,56 @@ pub fn allocate_needed(allocator: &Mutex<Allocator>, desc: &AllocationCreateDesc
         }
         e => anyhow::anyhow!("allocate {}: {e}", desc.name),
     })
+}
+
+/// The memory taken from the device at a time, in MiB: for itself, and for what the host writes.
+const DEVICE_BLOCK: u64 = 64;
+const HOST_BLOCK: u64 = 64;
+
+/// How large the blocks are the allocator takes. One goes back to the device only once nothing is left in it, so blocks of
+/// 256 MiB, its own choice, stayed for the few things in them. What is larger than a block has one of its own.
+pub fn block_sizes() -> AllocationSizes {
+    AllocationSizes::new(DEVICE_BLOCK << 20, HOST_BLOCK << 20)
+}
+
+/// The size from which a texture has memory of its own, given back with it: most of a world's bytes are in textures of a
+/// megabyte and more, and a block that holds a few dozen is hardly ever empty. After three moves between places of
+/// 1.3 GiB, simulated with the allocator's rules, 64 MiB blocks for all kept up to 1.4 GiB more than was in use, and with
+/// this 0.2 GiB.
+const OWN_FROM: u64 = 1 << 20;
+
+/// How many allocations of their own textures have, and may have.
+static OWN: AtomicI64 = AtomicI64::new(0);
+static OWN_MOST: AtomicI64 = AtomicI64::new(0);
+
+/// Say how many allocations the device allows (`maxMemoryAllocationCount`, 4096 on many). Half are left to the blocks.
+pub fn set_most_allocations(most: u32) {
+    OWN_MOST.store(i64::from(most / 2), Ordering::Relaxed);
+}
+
+/// How a texture's `image` of `size` bytes is to get its memory. [`free_image`] what is allocated so.
+pub fn image_scheme(image: vk::Image, size: u64) -> AllocationScheme {
+    if has_own(size, OWN.load(Ordering::Relaxed), OWN_MOST.load(Ordering::Relaxed)) {
+        AllocationScheme::DedicatedImage(image)
+    } else {
+        AllocationScheme::GpuAllocatorManaged
+    }
+}
+
+fn has_own(size: u64, own: i64, most: i64) -> bool {
+    size >= OWN_FROM && own < most
+}
+
+/// Memory for a texture's image, as [`allocate`] has it.
+pub fn allocate_image(allocator: &Mutex<Allocator>, desc: &AllocationCreateDesc) -> Result<Allocation> {
+    let allocation = allocate(allocator, desc)?;
+    OWN.fetch_add(i64::from(allocation.is_dedicated()), Ordering::Relaxed);
+    Ok(allocation)
+}
+
+pub fn free_image(allocator: &Mutex<Allocator>, allocation: Allocation) {
+    OWN.fetch_sub(i64::from(allocation.is_dedicated()), Ordering::Relaxed);
+    let _ = allocator.lock().unwrap().free(allocation);
 }
 
 /// The bytes [`allocate`] may still give out.
@@ -127,12 +178,17 @@ pub fn log_failure(kind: &'static str, what: &str, e: &anyhow::Error) {
     }
 }
 
+/// Whether so much of the budget is taken, `used` of it, that what is far off is to do with less.
+pub fn is_tight(used: f32) -> bool {
+    used >= 0.5
+}
+
 /// How long the world keeps what nothing uses any more, in seconds, with `used` of the client's budget taken: a while,
 /// as the player may come back to it, but none of it once there may be too little for the next place.
 pub fn keep_seconds(used: f32) -> f32 {
     match used {
         u if u < 0.35 => 60.0,
-        u if u < 0.5 => 10.0,
+        u if !is_tight(u) => 10.0,
         _ => 0.0,
     }
 }
@@ -189,6 +245,12 @@ mod tests {
         assert_eq!((room(0, 0, 1000), room(850, 0, 1000), room(950, 0, 1000)), (900, 50, -50));
         // Room comes back as things go, though their blocks stay.
         assert_eq!(room(950, 400, 1000), 150);
+    }
+
+    #[test]
+    fn large_textures_have_memory_of_their_own_while_the_device_allows() {
+        assert!(has_own(OWN_FROM, 0, 2048) && !has_own(OWN_FROM - 1, 0, 2048));
+        assert!(has_own(OWN_FROM, 2047, 2048) && !has_own(OWN_FROM, 2048, 2048));
     }
 
     #[test]

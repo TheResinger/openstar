@@ -677,7 +677,7 @@ impl Scene {
         *uploaded = true;
         let start = Instant::now();
         let built = create_descriptor_pool(&self.device, world_view::figure_sets(costume)).and_then(|pool| {
-            self.build_character(costume, Some(&**models.fs() as &dyn TextureSource), pool, None, LayeredMaterials::All, None)
+            self.build_character(costume, Some(&**models.fs() as &dyn TextureSource), pool, None, LayeredMaterials::All, None, [0; 2])
                 .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
         });
         match built {

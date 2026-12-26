@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_light_has_masks_only_in_pairs() {
-        let texture = |path: &str| openstar_vfs::m3::TextureRef { slot: None, path: path.into(), address: Default::default() };
+        let texture = |path: &str| openstar_vfs::m3::TextureRef { slot: None, path: path.into(), address: Default::default(), density: 1.0 };
         let light = |masks| Light { masks, ..beam() };
         let model = Model {
             lights: vec![light([Some(0), Some(1)]), light([Some(0), None]), light([Some(0), Some(2)])],

@@ -11,7 +11,9 @@
 //! the translucent meshes, where the client sorts its transparents together.
 
 use super::ribbon_pass::{fx_pipeline, FxDraw, RibbonBatch, RibbonPass, RibbonRange};
+use super::world_view::evict::Retiring;
 use super::*;
+use crate::gpu_memory::LastUse;
 use crate::particles::{Look, Particle, LOOK_SAMPLES, VARIATIONS};
 
 /// The shader, its fog included.
@@ -38,9 +40,9 @@ pub struct ParticleDraw {
     pub tint: [f32; 4],
     pub particles: Vec<Particle>,
     /// The texture (t0), by its qualified path, decoded; white without one.
-    pub texture: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+    pub texture: Option<(String, Arc<Levels>)>,
     /// The normal map (t4) of an emitter lit by one ([`crate::particles::Lighting::normal_map`]).
-    pub normal_map: Option<(String, Arc<openstar_vfs::tex::Texture>)>,
+    pub normal_map: Option<(String, Arc<Levels>)>,
 }
 
 /// The constant the draw uses for an instance with no tint (`FUN_140315e90`).
@@ -198,6 +200,8 @@ pub(super) struct ParticlePass {
     /// The white stand-in for an emitter without a texture.
     white: Option<PassTexture>,
     textures: HashMap<String, PassTexture>,
+    textures_used: LastUse<String>,
+    pub(super) retiring: Retiring,
     /// The ribbons' own part, `None` only while the pass is made.
     ribbons: Option<RibbonPass>,
 }
@@ -226,6 +230,8 @@ impl ParticlePass {
             sets: Vec::new(),
             white: None,
             textures: HashMap::new(),
+            textures_used: LastUse::default(),
+            retiring: Retiring::default(),
             ribbons: None,
         };
         let info = vk::SamplerCreateInfo::default()
@@ -347,12 +353,12 @@ impl ParticlePass {
     }
 
     /// A set (set 1) for `image`; the image is freed on failure.
-    fn texture_set(&self, image: GpuImage) -> Result<PassTexture> {
+    fn texture_set(&mut self, image: GpuImage) -> Result<PassTexture> {
         let layouts = [self.texture_layout];
-        let set = unsafe {
-            self.device.allocate_descriptor_sets(
-                &vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts),
-            )
+        let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(self.pool).set_layouts(&layouts);
+        let set = match self.retiring.spare.pop() {
+            Some(set) => Ok(vec![set]),
+            None => unsafe { self.device.allocate_descriptor_sets(&info) },
         };
         match set {
             Ok(sets) => {
@@ -364,6 +370,15 @@ impl ParticlePass {
                 Err(anyhow!("particle texture set: {e}"))
             }
         }
+    }
+
+    /// Let go of the textures that none of the effects drawn has had for `keep` seconds at `now`.
+    pub(super) fn let_go(&mut self, draws: &[FxDraw], now: f32, keep: f32) {
+        let used = draws.iter().flat_map(FxDraw::textures).map(|(key, _)| key.clone()).collect();
+        let gone = self.textures_used.stale(self.textures.keys().cloned(), &used, now, keep);
+        let gone = gone.iter().filter_map(|key| self.textures.remove(key)).map(|t| (t.image, t.set));
+        let (images, sets) = gone.unzip();
+        self.retiring.add(images, sets);
     }
 
     fn set_depth(&self, depth: vk::ImageView) {
@@ -381,6 +396,7 @@ impl ParticlePass {
 
 impl Drop for ParticlePass {
     fn drop(&mut self) {
+        self.retiring.clear(&self.device, &self.allocator);
         for t in self.textures.drain().map(|(_, t)| t).chain(self.white.take()) {
             destroy_image(&self.device, &self.allocator, Some(t.image));
         }
@@ -424,12 +440,11 @@ impl Scene {
     pub fn set_particles(&mut self, draws: Vec<FxDraw>) {
         if let Some(pass) = self.particle_pass.as_mut() {
             for (key, tex) in draws.iter().flat_map(FxDraw::textures) {
-                if pass.textures.contains_key(key) || pass.textures.len() >= MAX_TEXTURES as usize {
+                let sets = pass.textures.len() + pass.retiring.sets();
+                if pass.textures.contains_key(key) || sets >= MAX_TEXTURES as usize {
                     continue;
                 }
-                let image = GpuImage::upload_rgba(
-                    &self.device, &self.allocator, self.queue, self.command_pool, tex.width, tex.height, &tex.rgba, key,
-                );
+                let image = GpuImage::upload(&self.device, &self.allocator, self.queue, self.command_pool, tex, key);
                 match image.and_then(|image| pass.texture_set(image)) {
                     Ok(t) => {
                         pass.textures.insert(key.clone(), t);

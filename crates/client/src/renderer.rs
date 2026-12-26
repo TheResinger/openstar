@@ -14,6 +14,7 @@
 
 use crate::gpu_memory;
 use crate::graphics::GraphicsSettings;
+use crate::textures;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
 use crate::movies::MovieView;
@@ -195,11 +196,16 @@ impl GfxContext {
         let mut features13 =
             vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(false);
         // Anisotropic filtering, where the device has it (`lod.textureFilter` 2).
-        let anisotropy = unsafe { instance.get_physical_device_features(physical_device) }.sampler_anisotropy != 0;
+        let has = unsafe { instance.get_physical_device_features(physical_device) };
+        let anisotropy = has.sampler_anisotropy != 0;
+        // DXT blocks, as every desktop device has.
+        let blocks = has.texture_compression_bc != 0;
+        textures::set_blocks(blocks);
+        textures::set_skip(graphics.texture_skip);
         let max_anisotropy = anisotropy.then(|| {
             unsafe { instance.get_physical_device_properties(physical_device) }.limits.max_sampler_anisotropy
         });
-        let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy);
+        let features = vk::PhysicalDeviceFeatures::default().sampler_anisotropy(anisotropy).texture_compression_bc(blocks);
         let device_info = vk::DeviceCreateInfo::default()
             .queue_create_infos(&queue_info)
             .enabled_extension_names(&device_ext)
@@ -271,9 +277,11 @@ impl GfxContext {
             physical_device,
             debug_settings: Default::default(),
             buffer_device_address: false,
-            allocation_sizes: Default::default(),
+            allocation_sizes: gpu_memory::block_sizes(),
         })
         .map_err(|e| anyhow!("create gpu allocator: {e}"))?;
+        let limits = unsafe { instance.get_physical_device_properties(physical_device) }.limits;
+        gpu_memory::set_most_allocations(limits.max_memory_allocation_count);
         let allocator = Arc::new(Mutex::new(allocator));
 
         let memory = Memory::of(&instance, physical_device, has_budget);
@@ -283,8 +291,9 @@ impl GfxContext {
         let (depth_image, depth_view, depth_allocation) =
             create_depth(&device, &allocator, depth_format, scene_extent(extent, graphics.render_scale))?;
 
-        let egui = Renderer::with_gpu_allocator(
-            allocator.clone(),
+        let egui = Renderer::with_default_allocator(
+            &instance,
+            physical_device,
             device.clone(),
             DynamicRendering { color_attachment_format: surface_format.format, depth_attachment_format: None },
             Options { in_flight_frames: FRAMES_IN_FLIGHT, ..Default::default() },
@@ -428,7 +437,7 @@ impl GfxContext {
         // The report is a list of every allocation, so it is made only when it matters.
         let near = told.is_none_or(|(taken, _)| taken > most / 2);
         let report = self.allocator.as_ref().filter(|_| near).map(|a| a.lock().unwrap().generate_report());
-        let (reserved, used) = report.map_or((0, 0), |r| (r.total_reserved_bytes, r.total_allocated_bytes));
+        let (reserved, used) = report.map_or((0, 0), |r| (r.total_capacity_bytes, r.total_allocated_bytes));
         (self.memory.taken, self.memory.budget) = (told.map_or(reserved, |t| t.0), most);
         gpu_memory::set_room(self.memory.taken, reserved - used, most);
     }
@@ -453,7 +462,7 @@ impl GfxContext {
             "gpu memory {when}: {} MiB in use, {} MiB reserved in {} blocks (limit {} allocations); device heap {} MiB, the \
              client has {} MiB of a budget of {}",
             mib(report.total_allocated_bytes),
-            mib(report.total_reserved_bytes),
+            mib(report.total_capacity_bytes),
             report.blocks.len(),
             limits.max_memory_allocation_count,
             mib(self.memory.size),
@@ -493,6 +502,11 @@ impl GfxContext {
     /// The picture's width over its height.
     pub fn aspect(&self) -> f32 {
         self.extent.width as f32 / self.extent.height.max(1) as f32
+    }
+
+    /// The picture's height in pixels.
+    pub fn height(&self) -> f32 {
+        self.extent.height as f32
     }
 
     pub fn scene_mut(&mut self) -> Option<&mut Scene> {
@@ -552,6 +566,7 @@ impl GfxContext {
         if let Some(scene) = self.scene_idle_if(|s| s.shadow_map_differs(graphics.shadows)) {
             scene.set_shadows(graphics.shadows)?;
         }
+        textures::set_skip(graphics.texture_skip);
         if let Some(scene) = self.scene.as_mut() {
             scene.set_view_distance(graphics.view_distance, graphics.far_fog_distance);
             scene.set_shadows(graphics.shadows)?;

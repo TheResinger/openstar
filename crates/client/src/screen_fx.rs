@@ -16,7 +16,7 @@ use openstar_lua::openstar_rules::screen_effect::{ScreenChange, ScreenEffect, Sc
 use openstar_lua::openstar_rules::{CombatUnit, Formulas};
 use openstar_lua::Units;
 use openstar_tables::format::Tbl;
-use openstar_vfs::tex::Texture;
+use openstar_vfs::tex::Levels as Texture;
 use openstar_vfs::FileSystem;
 
 use crate::particles::{FxModel, StateValue};
@@ -198,7 +198,7 @@ fn vitals(player: &openstar_lua::UnitState) -> Vitals {
 fn decode(fs: Arc<FileSystem>, path: Arc<str>) -> Picture {
     let read = move || {
         let bytes = fs.read(&crate::scene::qualify_path(&path)).map_err(anyhow::Error::from);
-        let texture = bytes.and_then(|b| Ok(openstar_vfs::tex::decode(&b)?));
+        let texture = bytes.and_then(|b| crate::textures::of_world(&b));
         texture.map_err(|e| log::warn!("full screen effect {path}: {e:#}")).ok()
     };
     match std::thread::Builder::new().name("screen-tex".into()).spawn(read) {

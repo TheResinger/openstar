@@ -115,7 +115,8 @@ format in `docs/ARCHIVE_FORMAT.md`), decodes `.tex` images, and parses `.m3` mod
 `.tex` is a `GFX`-signed container (v3, 112-byte header) with two storage modes:
 **0** = raw (BGRA8888, 16-bit, L8, DXT1/3/5 — decoded in `vfs::tex`) and **1** =
 a bespoke JPEG-like DCT codec (Huffman + zig-zag + 8×8 IDCT + YCoCg, three pixel
-modes — decoded in `vfs::tex_dct`). UI art is mostly mode 0; nearly all in-world
+modes — decoded in `vfs::tex_dct`). What the client makes of them on the GPU, DXT blocks and
+mips, is in `spec/rules/textures.md`. UI art is mostly mode 0; nearly all in-world
 model colour/normal maps are mode 1. Both are verified against the real files:
 `UI_CRB_LoginScreen.tex` (1920×1080 DXT1), `UI_Login_Logo.tex` (627×203
 BGRA8888), the login frame atlas page `UI_CRB_Login_0_0.tex` (476×356 DXT5), and

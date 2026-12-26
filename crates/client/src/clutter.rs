@@ -12,11 +12,12 @@ use glam::{Mat3, Mat4, Quat, Vec3, Vec4};
 use openstar_vfs::area::{self, Area, TerrainCell};
 use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::tbl::Tbl;
+use openstar_vfs::tex::Levels;
 use openstar_vfs::FileSystem;
 
 use crate::backdrop;
 use crate::scene::Scene;
-use crate::world::{mip_chain, texture_key, TileId};
+use crate::world::{texture_key, TileId};
 
 const CLUTTER_TABLE: &str = "ClientData://DB/WorldClutter.tbl";
 const LAYER_TABLE: &str = "ClientData://DB/WorldLayer.tbl";
@@ -520,9 +521,7 @@ impl ClutterModel {
 /// A texture of the clutter with its mips.
 pub struct ClutterTexture {
     pub key: String,
-    pub width: u32,
-    pub height: u32,
-    pub mips: Vec<Vec<u8>>,
+    pub image: Levels,
 }
 
 /// Pieces of one model in a [`PlacedCell`].
@@ -575,11 +574,9 @@ impl Library {
             return texture.clone();
         }
         let read = self.fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from);
-        let read = read.and_then(|b| Ok(openstar_vfs::tex::decode(&b)?));
-        let texture = read.map_err(|e| log::warn!("clutter: {path}: {e:#}")).ok().map(|t| {
-            let mips = mip_chain(t.width, t.height, t.rgba);
-            Arc::new(ClutterTexture { key: key.clone(), width: t.width, height: t.height, mips })
-        });
+        let read = read.and_then(|b| crate::textures::of_world(&b));
+        let texture = read.map_err(|e| log::warn!("clutter: {path}: {e:#}")).ok();
+        let texture = texture.map(|image| Arc::new(ClutterTexture { key: key.clone(), image }));
         self.textures.insert(key, texture.clone());
         texture
     }
@@ -819,6 +816,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water: Vec::new(),
         }
     }

@@ -29,7 +29,7 @@ pub enum FxDraw {
 
 impl FxDraw {
     /// The textures it uses, by path.
-    pub(super) fn textures(&self) -> impl Iterator<Item = &(String, Arc<openstar_vfs::tex::Texture>)> {
+    pub(super) fn textures(&self) -> impl Iterator<Item = &(String, Arc<Levels>)> {
         let textures = match self {
             FxDraw::Particles(d) => [&d.texture, &d.normal_map, &None],
             FxDraw::Ribbon(d) => d.textures.each_ref(),
@@ -51,7 +51,7 @@ pub struct RibbonDraw {
     /// `rec+0x14`: the fog goes over it.
     pub fogged: bool,
     /// Textures t0, t1 and t2, by their qualified path, decoded; white without one.
-    pub textures: [Option<(String, Arc<openstar_vfs::tex::Texture>)>; 3],
+    pub textures: [Option<(String, Arc<Levels>)>; 3],
 }
 
 /// `ribbon.wgsl` `Ribbon`.

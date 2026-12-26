@@ -1,6 +1,6 @@
 //! The scene's texture uploads, batched per frame so the main thread never waits on the GPU for one.
 //!
-//! [`GpuImage::upload_rgba_mips`](super::GpuImage) records its copy into the batch being recorded and leaves its
+//! [`GpuImage::upload_levels`](super::GpuImage) records its copy into the batch being recorded and leaves its
 //! staging buffer with it. The renderer [`submit`]s the batch just before the frame that may draw the new images,
 //! on the same queue: submission order and the copy's barrier (to `FRAGMENT_SHADER` reads) make the frame see
 //! them. The batch's staging buffers and command buffer are freed once its fence has signalled, checked at the

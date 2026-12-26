@@ -1,35 +1,96 @@
 //! What the world keeps on the GPU for later, and when it lets go of it.
 //!
 //! A prop's or a creature's model, the figure of a humanoid's look, the item models a creature holds, a spell effect's
-//! model and a ground layer are each uploaded once and shared by all that show them. They stay for a while after the last
+//! model and a ground layer are each uploaded once and shared by all that show them, a prop or building counting while it
+//! is near enough for the client to have it ([`crate::near`]). They stay for a while after the last
 //! of these is gone ([`gpu_memory::keep_seconds`]), as the player may turn round, and go then; the textures models share
 //! go with the last model that has them ([`super::PathCache`]). Kept for the world's life they filled a card of 12 GiB
 //! within a few flights over one continent.
 //!
+//! The textures of the water, the clutter and the particles, the clutter's models and the clouds' go by the same rule, each
+//! pass knowing what it draws with.
+//!
 //! What goes has to be read again when it is next wanted, so [`Scene::world_let_go`] says what went, and those that read
 //! each thing once ([`crate::world::Streamer`], [`crate::entities::Entities`]) forget they had.
 
+use openstar_vfs::tex;
+
 use super::*;
+use crate::costume::{ATLAS_LEVELS, ATLAS_SIDE};
 use crate::gpu_memory::{self, LastUse};
+use crate::textures;
 
 /// How often it is looked for what nothing uses, in seconds.
 const EVERY: f32 = 2.0;
 const EVERY_SHORT: f32 = 1.0;
+/// How often it is looked how near the figures are seen from.
+const EVERY_FIGURES: f32 = 0.25;
+/// The atlases of a figure are for this part of the distance it is seen from. The client makes them larger on the GPU the
+/// frame they are wanted; here the figure is assembled again, and has until the distance is half for it. That takes a third
+/// of a second for each, one after the other, too long for a crowd one runs into: so they are made smaller only while memory
+/// is short, where the client always does.
+const AHEAD: f32 = 0.5;
 
 /// When each thing the world keeps was last in use, and what became of it.
 #[derive(Default)]
 pub(super) struct Keeping {
     looked: f32,
+    figures_looked: f32,
     models: LastUse<Arc<str>>,
     buildings: LastUse<Arc<str>>,
     figures: LastUse<Arc<str>>,
     held: LastUse<Arc<str>>,
     effects: LastUse<Arc<str>>,
     ground: LastUse<u32>,
+    clouds: LastUse<Arc<str>>,
     /// What was made again for having come out short of memory once: it stays as it then is.
     retried: HashSet<Arc<str>>,
     /// What went since [`Scene::world_let_go`] last said.
     pub gone: Gone,
+}
+
+type Unused = (Vec<GpuImage>, Vec<vk::DescriptorSet>);
+
+/// Images and descriptor sets nothing draws with any more, until no frame in flight can be drawing with them either.
+#[derive(Default)]
+pub(in crate::scene) struct Retiring {
+    waiting: Vec<(usize, Unused)>,
+    /// Sets that can be written again.
+    pub spare: Vec<vk::DescriptorSet>,
+}
+
+impl Retiring {
+    pub fn add(&mut self, images: Vec<GpuImage>, sets: Vec<vk::DescriptorSet>) {
+        if !images.is_empty() || !sets.is_empty() {
+            self.waiting.push((FRAMES_IN_FLIGHT + 1, (images, sets)));
+        }
+    }
+
+    /// Free what no frame draws with any more. Call once a frame.
+    pub fn frame(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        for (images, sets) in due(&mut self.waiting) {
+            images.into_iter().for_each(|image| destroy_image(device, allocator, Some(image)));
+            self.spare.extend(sets);
+        }
+    }
+
+    /// Free all of it; the sets go with their pool. The GPU must be idle.
+    pub fn clear(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        let images = self.waiting.drain(..).flat_map(|(_, (images, _))| images);
+        images.for_each(|image| destroy_image(device, allocator, Some(image)));
+        self.spare.clear();
+    }
+
+    /// How many sets wait.
+    pub fn sets(&self) -> usize {
+        self.waiting.iter().map(|(_, (_, sets))| sets.len()).sum()
+    }
+}
+
+/// Count one frame off those `waiting`, and take out the ones that have waited theirs.
+fn due<T>(waiting: &mut Vec<(usize, T)>) -> Vec<T> {
+    waiting.iter_mut().for_each(|(left, _)| *left = left.saturating_sub(1));
+    waiting.extract_if(.., |(left, _)| *left == 0).map(|(_, t)| t).collect()
 }
 
 /// What the world let go of, which has to be read again to be shown again.
@@ -41,6 +102,9 @@ pub struct Gone {
     pub textures: Vec<String>,
     /// Some of `keys` are in use, and are to be read again now.
     pub wanted: bool,
+    /// The keys of figures to be assembled again, which stay until they are: they are seen from nearer or further off than
+    /// their atlases are for.
+    pub figures: Vec<Arc<str>>,
 }
 
 /// Where each of `count` things is once those of `gone` are taken out, `None` for these.
@@ -65,16 +129,36 @@ fn split<T>(list: Vec<T>, to: &[Option<usize>]) -> (Vec<T>, Vec<T>) {
 impl Scene {
     /// Let go of what nothing of the world has used for a while, `used` of the device's memory being taken, or of all that
     /// nothing uses when an allocation has failed; what came out short of memory is then to be made once more. Returns what
-    /// went since the last call. Call once a frame.
-    pub fn world_let_go(&mut self, used: f32) -> Gone {
+    /// went since the last call. Call once a frame, with the picture's height in pixels.
+    pub fn world_let_go(&mut self, used: f32, height: f32) -> Gone {
         let now = self.start.elapsed().as_secs_f32();
+        self.clutter_pass.retiring.frame(&self.device, &self.allocator);
+        if let Some(pass) = &mut self.water_pass {
+            pass.retiring.frame(&self.device, &self.allocator);
+        }
+        if let Some(pass) = &mut self.particle_pass {
+            pass.retiring.frame(&self.device, &self.allocator);
+        }
         let Some(w) = &mut self.world else { return Gone::default() };
+        (w.height, w.tight) = (height, gpu_memory::is_tight(used));
+        if now - w.keeping.figures_looked >= EVERY_FIGURES {
+            w.keeping.figures_looked = now;
+            w.look_at_figures();
+        }
         let since = now - w.keeping.looked;
         // An allocation that fails every frame has it looked for once a second.
         let short = since >= EVERY_SHORT && gpu_memory::take_shortage();
         if short || since >= EVERY {
             w.keeping.looked = now;
-            w.let_go(now, if short { 0.0 } else { gpu_memory::keep_seconds(used) });
+            let keep = if short { 0.0 } else { gpu_memory::keep_seconds(used) };
+            w.let_go(now, keep);
+            self.clutter_pass.let_go(now, keep);
+            if let Some(pass) = &mut self.water_pass {
+                pass.let_go(now, keep);
+            }
+            if let Some(pass) = &mut self.particle_pass {
+                pass.let_go(&self.particle_draws, now, keep);
+            }
             if short {
                 w.make_again();
             }
@@ -96,8 +180,9 @@ impl WorldView {
                 }
             }
         };
-        self.props.values().for_each(|p| use_model(&p.path));
-        for b in self.placed_buildings.values() {
+        let near = |id: &u32| self.near.as_ref().is_none_or(|ids| ids.contains(id));
+        self.props.iter().filter(|(id, _)| near(id)).for_each(|(_, p)| use_model(&p.path));
+        for (_, b) in self.placed_buildings.iter().filter(|(id, _)| near(id)) {
             if buildings.contains(b.key.as_str()) {
                 continue;
             }
@@ -116,6 +201,7 @@ impl WorldView {
         let effects = self.effect_models.iter().filter(|(_, mesh)| mesh.is_some_and(|m| playing.contains(&m)));
         let effects: HashSet<Arc<str>> = effects.map(|(path, _)| path.clone()).collect();
         let ground: HashSet<u32> = self.tile_layers.values().flatten().copied().collect();
+        let clouds = self.skies.cloud_models_drawn();
 
         let k = &mut self.keeping;
         let models = k.models.stale(self.models.keys().cloned(), &models, now, keep);
@@ -123,6 +209,8 @@ impl WorldView {
         let figures = k.figures.stale(self.characters.keys().cloned(), &figures, now, keep);
         let held = k.held.stale(self.held.keys().cloned(), &held, now, keep);
         let ground = k.ground.stale(self.ground.keys().copied(), &ground, now, keep);
+        let clouds = k.clouds.stale(self.skies.cloud_models(), &clouds, now, keep);
+        self.retired_meshes.extend(self.skies.drop_cloud_models(&clouds).map(|mesh| (FRAMES_IN_FLIGHT + 1, mesh)));
         let buildings = k.buildings.stale(self.buildings.keys().map(|key| key.as_str().into()), &buildings, now, keep);
 
         if !models.is_empty() || !figures.is_empty() || !effects.is_empty() || !ground.is_empty() {
@@ -217,7 +305,34 @@ impl WorldView {
         self.placements = None;
     }
 
+    /// The mips the skin's and the armour's atlas of the figure `key` are to begin with, by the nearest unit that wears it
+    /// (`FUN_1401e1a80`); `None` while none does.
+    pub(super) fn atlas_levels_seen(&self, key: &str, densities: [Option<f32>; 2]) -> Option<[usize; 2]> {
+        let camera = &self.camera;
+        let pixel = textures::pixel(camera.fov_for_aspect(self.aspect.get()), self.height);
+        let worn = self.units.iter().filter(|u| &*u.key == key).map(|u| {
+            let (centre, radius) = self.unit_sphere(key, u.world);
+            let scale = u.world.x_axis.truncate().length().max(1e-3);
+            textures::metres_per_pixel((centre - camera.eye).length() * AHEAD, radius, WORLD_NEAR, scale, pixel)
+        });
+        let metres = worn.min_by(f32::total_cmp)?;
+        Some(densities.map(|density| atlas_level(density, metres, textures::skip())))
+    }
+
+    /// Ask for the figures again whose atlases are too small for how they are seen, or needlessly large while memory is short.
+    fn look_at_figures(&mut self) {
+        let other = |(key, c): (&Arc<str>, &Character)| {
+            let wanted = self.atlas_levels_seen(key, c.atlas_densities)?;
+            let differs = wanted.iter().zip(c.atlas_levels).any(|(&wanted, have)| is_other(have, wanted, self.tight));
+            (differs && !self.remaking.contains(key)).then(|| key.clone())
+        };
+        let figures: Vec<Arc<str>> = self.characters.iter().filter_map(other).collect();
+        self.remaking.extend(figures.iter().cloned());
+        self.keeping.gone.figures.extend(figures);
+    }
+
     fn drop_figure(&mut self, key: &Arc<str>) {
+        self.remaking.remove(key);
         if let Some(c) = self.characters.remove(key) {
             self.retired_meshes.extend(character_meshes(c).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         }
@@ -232,9 +347,40 @@ impl WorldView {
     }
 }
 
+/// The mip an atlas is wanted at that repeats `density` times a metre, a pixel covering `metres`. One that no model of the
+/// figure reads has no density and is the smallest there is: the client starts from an infinite one (`FUN_1401e7fb0`).
+pub(super) fn atlas_level(density: Option<f32>, metres: f32, least: u32) -> usize {
+    density.map_or(ATLAS_LEVELS - 1, |d| tex::level_of(ATLAS_SIDE, d * metres, least, 0.0, ATLAS_LEVELS))
+}
+
+/// Whether an atlas that begins with mip `have` is to be made again to begin with `wanted`: at once when that is larger, and
+/// only for two steps when smaller, as the client waits too (5 s, `0x1401e1ca2`), and while memory is `tight`.
+fn is_other(have: usize, wanted: usize, tight: bool) -> bool {
+    wanted < have || tight && wanted >= have + 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_atlas_is_as_large_as_it_is_seen() {
+        // Half a repeat a metre: 512 texels, which a pixel of 2 mm just about shows one by one.
+        let at = |metres| atlas_level(Some(0.5), metres, 0);
+        assert_eq!([0.0005, 0.002, 0.004, 0.02, 1.0].map(at), [0, 0, 1, 3, 6]);
+        assert_eq!((atlas_level(Some(0.5), 0.0005, 1), atlas_level(None, 0.0005, 0)), (1, 6));
+        let other = |tight| [1, 2, 3, 4].map(|wanted| is_other(2, wanted, tight));
+        assert_eq!((other(true), other(false)), ([true, false, false, true], [true, false, false, false]));
+    }
+
+    #[test]
+    fn what_retires_waits_its_frames() {
+        let mut waiting = vec![(2, 'a'), (1, 'b')];
+        assert_eq!(due(&mut waiting), ['b']);
+        waiting.push((3, 'c'));
+        assert_eq!(due(&mut waiting), ['a']);
+        assert_eq!((due(&mut waiting), due(&mut waiting), waiting.len()), (vec![], vec!['c'], 0));
+    }
 
     #[test]
     fn what_stays_moves_up_over_what_goes() {

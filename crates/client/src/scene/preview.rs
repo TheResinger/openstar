@@ -249,7 +249,7 @@ impl Scene {
         };
         let pool = create_descriptor_pool(&self.device, pool_size)?;
         let built = match model {
-            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None, None).map(|c| (c, &costume.body)),
+            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None, None, [0; 2]).map(|c| (c, &costume.body)),
             PreviewModel::Creature { model, textures, pieces } => {
                 self.build_creature(model, textures, pieces, LayeredMaterials::All, fs, pool).map(|c| (c, &**model))
             }
@@ -341,6 +341,8 @@ impl Scene {
             body_bones: model.bones.clone(),
             attachments,
             atlases: Vec::new(),
+            atlas_levels: [0; 2],
+            atlas_densities: [None; 2],
             descriptor_pool: pool,
         })
     }
