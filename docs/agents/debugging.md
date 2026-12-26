@@ -142,6 +142,8 @@ The renderer can be checked without anyone looking at the screen:
   a knockdown, to capture it.
   `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever
   the server's clock says; without it and without a clock (offline) the world is lit at 06:00.
+  `OPENSTAR_WORLD_EYE="<x> <y> <z> <x> <y> <z>"` keeps the camera at the first place, looking along the second, wherever the
+  player goes, to take the same picture as another one whose camera is known.
   `OPENSTAR_WORLD_TURN=<degrees>` turns the player's facing that far (positive to the left) once its figure stands, the
   camera staying, to capture the turn a standing body holds (up to 90) and the feet shuffling round (past it).
   `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects, ribbons and mesh at the player over and over

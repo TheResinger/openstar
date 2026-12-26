@@ -568,6 +568,8 @@ pub struct WorldSession {
     turn_once: Option<f32>,
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
     fixed_time: Option<u32>,
+    /// `OPENSTAR_WORLD_EYE`: where the camera stands and which way it looks, whatever the player does.
+    fixed_eye: Option<(Vec3, Vec3)>,
     move_speed_sent: MoveSpeedSent,
     /// The zone told to the server, and what 0x0636 has it told next.
     zone_report: ZoneReport,
@@ -966,6 +968,11 @@ impl WorldSession {
             turn_pose: TurnPose::default(),
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
+            fixed_eye: std::env::var("OPENSTAR_WORLD_EYE").ok().and_then(|v| {
+                let v: Vec<f32> = v.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let [x, y, z, along_x, along_y, along_z] = v[..] else { return None };
+                Some((Vec3::new(x, y, z), Vec3::new(along_x, along_y, along_z).try_normalize()?))
+            }),
             stance: Stance::default(),
             weapon_toggle: None,
             move_speed_sent: MoveSpeedSent::NotYet,
@@ -1056,7 +1063,8 @@ impl WorldSession {
 
     /// This frame's camera: a scripted cinematic's, or the one behind the player (`world_camera.rs`).
     pub fn camera(&self) -> CameraPose {
-        self.cutscene.view.unwrap_or_else(|| self.camera.pose())
+        let pose = self.cutscene.view.unwrap_or_else(|| self.camera.pose());
+        self.fixed_eye.map_or(pose, |(eye, forward)| CameraPose { eye, forward, up: Vec3::Y, ..pose })
     }
 
     /// Whether this frame's camera is under water.
