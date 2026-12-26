@@ -1656,16 +1656,29 @@ pub(crate) fn install_apollo(lua: &Lua, t: &Table) -> mlua::Result<()> {
             point_table(lua, x, y)
         })?,
     )?;
-    let screen = lua.create_function(|lua, ()| {
-        let r = ui(lua)?.tree.borrow().screen();
-        let t = lua.create_table()?;
-        t.set("nWidth", r.width())?;
-        t.set("nHeight", r.height())?;
-        Ok(t)
-    })?;
-    t.set("GetScreenSize", &screen)?;
-    // PROVISIONAL: no UI scaling, so the display and screen sizes agree.
-    t.set("GetDisplaySize", screen)?;
+    // FUN_14011bd90: the UI's size (`ui + 0x50`, `+ 0x54`), as two numbers.
+    t.set(
+        "GetScreenSize",
+        lua.create_function(|lua, ()| {
+            let r = ui(lua)?.tree.borrow().screen();
+            Ok((r.width(), r.height()))
+        })?,
+    )?;
+    // FUN_14011c3f0: the UI's size, the picture's in pixels and the scale between them (`ui + 0x58`, which
+    // `FUN_1400e63a0` works out). PROVISIONAL: no UI scaling is built, so the two sizes agree and the scale is 1.
+    t.set(
+        "GetDisplaySize",
+        lua.create_function(|lua, ()| {
+            let r = ui(lua)?.tree.borrow().screen();
+            let t = lua.create_table()?;
+            t.set("nWidth", r.width())?;
+            t.set("nHeight", r.height())?;
+            t.set("nRawWidth", r.width())?;
+            t.set("nRawHeight", r.height())?;
+            t.set("fScale", 1.0)?;
+            Ok(t)
+        })?,
+    )?;
     t.set(
         "GetMouseTargetWindow",
         lua.create_function(|lua, ()| {

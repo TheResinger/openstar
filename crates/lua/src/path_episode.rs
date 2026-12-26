@@ -16,8 +16,7 @@
 //! row whose `pathEpisodeId` names it (what `FUN_140491c60`'s lookup implies; the builder was not read). 0x06BA's
 //! missions unlocked in the middle of an episode are not done, nor what the explorer node engine does with a mission
 //! of an episode that becomes current (`FUN_140570340`). A snapshot's duplicate check keys missions by type and `objectId`, without
-//! the client's remapping of types 0x15 and 0x1b through their own tables. Missions with a prerequisite raise
-//! errors where the client would evaluate it, as prerequisites are not evaluated.
+//! the client's remapping of types 0x15 and 0x1b through their own tables.
 //!
 //! 0x06BB PathMissionUpdate (`FUN_14056f150`) changes a held mission, in any held episode, and tells the addons
 //! ([`Units::path_mission_update`]). The missions of the current episode are active until they are complete
@@ -642,26 +641,20 @@ impl Units {
     }
 
     /// `FUN_1403d7c30(mission, player, 1)`: whether the local player sees the mission. Its path must be unlocked
-    /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met, which raises an error
-    /// as prerequisites are not evaluated.
-    fn mission_listed(&self, mission: u32, row: &PathMissionRow) -> mlua::Result<bool> {
-        let Some(paths) = self.paths() else { return Ok(false) };
+    /// (`mgr + 0x0c`), its faction the player's (`unit + 0x110`), and its prerequisite met. The shipped missions' ask
+    /// types 2, 7 and 250 alone; one that cannot be told counts as not met.
+    fn mission_listed(&self, row: &PathMissionRow) -> bool {
+        let (Some(paths), Some(player)) = (self.paths(), self.player()) else { return false };
         if (paths.unlocked >> (mission_path(row.mission_type) & 0x1f)) & 1 == 0 {
-            return Ok(false);
+            return false;
         }
-        let faction = self.player().and_then(|id| self.get(id)).map_or(0, |u| u.initial_faction);
+        let faction = self.get(player).map_or(0, |u| u.initial_faction);
         match row.faction {
-            2 if faction != FACTION_DOMINION => return Ok(false),
-            1 if faction != FACTION_EXILE => return Ok(false),
+            2 if faction != FACTION_DOMINION => return false,
+            1 if faction != FACTION_EXILE => return false,
             _ => {}
         }
-        if row.prerequisite != 0 {
-            return Err(mlua::Error::runtime(format!(
-                "PathEpisode:GetMissions is not implemented for a mission with a prerequisite ({mission} needs {})",
-                row.prerequisite
-            )));
-        }
-        Ok(true)
+        row.prerequisite == 0 || self.check_prerequisite(player, row.prerequisite) == Some(true)
     }
 
     /// `FUN_140721ef0(row, row + 0x14)`: the mission's area, its `objectId` looked up in the explorer node manager's
@@ -973,8 +966,7 @@ impl Units {
     /// `FUN_1406f1b00` for an episode reward (type 2): the player's episode (`FUN_1406849e0`, `mgr + 0x40`) whose
     /// static episode's `pathTypeEnum` is the unit's path, and then `FUN_140573130`: every mission of the static
     /// episode that the player sees (`FUN_1403d7c30(mission, unit, 1)`) and that is not optional (`pathMissionFlags`
-    /// 0x40) has a record in the episode that is complete (vtable `+0x38`). **PROVISIONAL**: a mission with a
-    /// prerequisite counts as seen, as prerequisites are not evaluated here.
+    /// 0x40) has a record in the episode that is complete (vtable `+0x38`).
     pub(crate) fn episode_reward_earned(&self, episode: u32, unit_path: u32) -> bool {
         let Some(row) = self.path_data.episode(episode) else { return false };
         if row.path_type != unit_path {
@@ -983,7 +975,7 @@ impl Units {
         let held = self.path_episodes.borrow();
         let Some(records) = held.episodes.get(&episode) else { return false };
         for (mission, m) in self.path_data.episode_missions(episode) {
-            if !self.mission_listed(mission, m).unwrap_or(true) || m.flags & OPTIONAL_MISSION != 0 {
+            if !self.mission_listed(m) || m.flags & OPTIONAL_MISSION != 0 {
                 continue;
             }
             if !records.get(&mission).is_some_and(|r| r.complete) {
@@ -1147,7 +1139,7 @@ impl UserData for LuaPathEpisode {
             let t = lua.create_table()?;
             let Some((u, id)) = ready_episode(lua, &this) else { return Ok(t) };
             for (mission, row) in u.path_data().episode_missions(id) {
-                if u.mission_listed(mission, row)? {
+                if u.mission_listed(row) {
                     t.raw_push(LuaPathMission(mission))?;
                 }
             }

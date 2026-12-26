@@ -166,9 +166,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn
   (but a Psyblade) and they stand ready. Without it they stand sheathed and `OPENSTAR_WORLD_CAST` draws the weapon for
   the cast and 2 s after it (`crates/client/src/scene/sheath.rs`).
-  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (an
-  Exile with no name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
-  floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
+  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it one (an
+  Exile of level 1 with no class, stats or experience), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
+  floater on it.
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the

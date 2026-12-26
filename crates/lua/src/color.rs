@@ -80,9 +80,9 @@ fn from_args(lua: &Lua, args: Variadic<Value>) -> mlua::Result<ApolloColor> {
         first => {
             let (Some(r), Some(g), Some(b)) = (num(first), num(args.get(1)), num(args.get(2)))
             else {
-                return Err(mlua::Error::runtime(
-                    "ApolloColor.new: expected a colour name, AARRGGBB string, table or r, g, b[, a]",
-                ));
+                // `0x140143670`: nil, or anything else that is no colour, is the palette's first one without an error:
+                // black (`0x140c777d0`). The stock Challenges window asks for one past the gold tier's.
+                return Ok(ApolloColor { name: None, rgba: [0.0, 0.0, 0.0, 1.0] });
             };
             Ok(ApolloColor {
                 name: None,

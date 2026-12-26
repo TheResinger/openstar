@@ -11,7 +11,7 @@
 //!
 //! The wallet (`world + 0x15f0`, `mgr + 0xd0`) is kept in [`Units`]: 0x025E CharacterInitialize and 0x0919
 //! PlayerCounterUpdate set the character's currencies, 0x0966 AccountCurrencyList and 0x0967 AccountCurrencyUpdate
-//! the account's.
+//! the account's, 0x096F AccountWeeklyOmnibits the OmniBits of the week.
 //!
 //! Not here: `AddToTooltip` / `AppendToTooltip` (tooltip windows), and an exchange item's denomination, name and
 //! count (the item's icon and name, and how many the player holds).
@@ -281,6 +281,8 @@ pub struct Wallet {
     currencies: [u64; 16],
     /// `mgr + 0xd0 + type * 8`, `AccountCurrencyType` 1..=18; each bound account item of one counts 1 (`account_inventory`).
     account: [u64; 19],
+    /// `mgr + 0x168`: the OmniBits the account has earned this week (0x096F).
+    pub weekly_omnibits: u32,
     /// `world + 0x1670`: the remaining cash-trade allowance (0x025E `+0x88`, 0x0919 type 30).
     pub trade_limit: u64,
 }
@@ -337,6 +339,10 @@ impl Units {
                 }
                 true
             }
+            AnyMessage::AccountWeeklyOmnibits(m) => {
+                self.wallet.borrow_mut().weekly_omnibits = m.earned;
+                true
+            }
             AnyMessage::AccountCurrencyList(_) => self.apply_wallet(msg),
             _ => false,
         }
@@ -380,6 +386,12 @@ impl Units {
                         self.request_event(Throttled::AccountCurrencyChanged);
                     }
                 }
+            }
+            // FUN_140003fb0 (`0x140004325`): the event is asked for whether or not the number changed. PROVISIONAL: here
+            // it reaches the store's environment too, where the client asks the in-game one alone.
+            AnyMessage::AccountWeeklyOmnibits(m) => {
+                self.wallet.borrow_mut().weekly_omnibits = m.earned;
+                self.request_event(Throttled::AccountCurrencyChanged);
             }
             // 0x048D (`FUN_14057cce0`) requests it for a guild the client knows. PROVISIONAL: of what it carries
             // only the bank's credits are kept, and `GuildInfluenceAndMoney` and `GuildWarCoinsChanged` are not fired.
