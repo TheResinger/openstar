@@ -3,7 +3,10 @@ title: UI Addon Lifecycle, Apollo.LoadForm, CharacterCreated & Class Innate (R) 
 status: derived
 date: 2026-11-20
 client_functions:
+  - FUN_140016c70
+  - FUN_140016e90
   - FUN_140022480
+  - FUN_140034330
   - FUN_1400446d0
   - FUN_1400447f0
   - FUN_1400d6530
@@ -21,6 +24,7 @@ client_functions:
   - FUN_14012f270
   - FUN_140139ae0
   - FUN_14013b140
+  - FUN_140195960
   - FUN_14039a040
   - FUN_1403b5ad0
   - FUN_1403b5f80
@@ -132,7 +136,7 @@ Inside `FUN_140538fd0`, initialization proceeds in strict deterministic order:
 2. **Load all addons (`FUN_140139ae0(uiMgr + 0x9c0, ...)` at `0x1405393e8`) `[code][lua]`:**
    - Executes each addon's Lua chunk (`Apollo.RegisterAddon` `FUN_14013b140` sets `uiMgr + 0x9e0 = addon` while synchronously calling `addon:OnLoad()`, then resets `uiMgr + 0x9e0 = 0`) `[code]`.
    - In `ActionBarFrame.lua:192-206`, `ActionBarFrame:OnLoad()` synchronously loads `ActionBarResources` (`Apollo.LoadForm("ActionBarFrame.xml", "ActionBarResources", "FixedHudStratumLow", self)` — note `Apollo.RegisterAddon` calls `OnLoad` with `uiMgr + 0x9e0` cleared after `Init`, or `ActionBarFrame` loads via `XmlDoc`), assigns the **Lua global `g_wndActionBarResources`**, and fires Lua generic event **`"ActionBarLoaded"`** (`ActionBarFrame.lua:206`) `[lua]`.
-   - In `ClassResources.lua:51-58`, `ClassResources:OnLoad()` calls `XmlDoc.CreateFromFile("ClassResources.xml")` (`FUN_14012d680`) and `self.xmlDoc:RegisterCallback("OnDocumentReady", self)` (`FUN_14012f270 -> FUN_14012a180`), which arms a **0 ms one-shot UI timer named `"ADL_%d"`** (`DAT_140c8a0f0`) to fire `OnDocumentReady` asynchronously on a subsequent `CUIManager` tick `[code][lua]`.
+   - In `ClassResources.lua:51-58`, `ClassResources:OnLoad()` calls `XmlDoc.CreateFromFile("ClassResources.xml")` (`FUN_14012d680`) and `self.xmlDoc:RegisterCallback("OnDocumentReady", self)` (`FUN_14012f270 -> FUN_14012a180`), which, for a loaded document, queues `FUN_14012a180` on the engine's own event queue with a delay of 0 (`FUN_140195960`, `0x14012f53d`; the event is embedded in the document at `+0x310`); that function fires the UI event `"ADL_%d"` and so `OnDocumentReady` `[code][lua]`. It is not one of the UI's timers.
 3. **Replay `"UnitCreated"` on `/reloadui` (`0x14053957f..0x1405395e9`) `[code]`:**
    - Iterates existing `world + 0x6f30` units and emits `"UnitCreated"` (never `"CharacterCreated"`) `[code]`.
 
@@ -146,6 +150,11 @@ still from 0x00AD to 0x084C (the player's 0x0262, 0x019B, 0x025E, 0x035F and the
   `QuestLib.IsInitialized()` there instead `[lua]`.
 - `GameLib.IsCharacterLoaded()` is still `false` in it. FloatTextPanel sets its `bIsCharacterLoaded` from that and
   from `QuestInit`, so after a login it never shows "Episode Unlocked"; after `/reloadui` in the world it does `[lua]`.
+
+The character's settings file is read before any of this: on the first 0x00AD `FUN_140034330` closes the last character's
+(`FUN_140016e90`), takes the new one's name and id, raises the settings layer to Character and reads its file
+(`FUN_140016c70`), and only then makes the world (`FUN_1403e1400`) `[code]`. So the addons see the character's console
+variables from the start, and what they set on a login is saved for that character.
 
 Openstar loads the in-game addons as it takes the first 0x00AD (`headless.rs`, `main.rs`) and fires the events of the
 messages up to the first unit after 0x035F, or 0x0061, before the documents' callbacks (`DocumentsAt`, `ui_event.rs`): it
@@ -179,8 +188,8 @@ Exhaustive xref inspection of all string literals and all 80 builtin UI events (
 `FUN_1400e74a0`, the UI manager's frame, advances the timers (`ui + 0x9c0`), fires `"NextFrame"` and `"FrameCount"` and works out the UI's
 size. For the in-game UI it has two callers:
 
-- `CWorld::InitUI` (`FUN_140538fd0`, `0x140539541`): one frame of no length, right after the addons are loaded. The `0 ms` `XmlDoc` timers
-  of §4 fire in it.
+- `CWorld::InitUI` (`FUN_140538fd0`, `0x140539541`): one frame of no length, right after the addons are loaded. The documents'
+  callbacks do not come from it: they are on the engine's event queue (§1.1).
 - `FUN_14053a990` (`0x14053abb7`), which only `CWorld::Update` (`FUN_1403e85d0`, `0x1403e92cd`) calls, on the branch where
   `world + 0x7b48 == 0x7f` (`0x1403e8750`).
 

@@ -35,6 +35,9 @@ Everything else depends on this layer. What the binary showed, and where it is b
   account, realm and character change, the way the client's own switches do, and saves the rest on exit.
   `OPENSTAR_NO_ADDON_SAVE=1` reads them but never writes. A login with the real client's files leaves them
   byte-identical.
+- **When the Character file is read.** On the 0x00AD that enters the world, before the world and its UI are made
+  (`FUN_140034330`), here in `LuaHost::enter_world`. Read later, the addons start on the defaults and what they set lands in
+  the Realm file, for every character of the account.
 - **Change notification.** `ConsoleVars::take_changed` lists the variables whose value moved: set from Lua, read
   from a file or dropped with a layer. This is where the client calls a variable's change callback.
   `LuaHost::follow_settings` drains the list every frame, and the settings of section 2 are applied from there.

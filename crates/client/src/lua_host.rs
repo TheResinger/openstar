@@ -769,6 +769,11 @@ impl LuaHost {
         items: Rc<openstar_lua::ItemData>,
         mut log_line: impl FnMut(String),
     ) {
+        // The character's settings are open before the world and its UI are made (`FUN_140034330`, on the first
+        // 0x00AD): the addons' ready callbacks and the login's events see that character's console variables
+        // (`hud.xpBarDisplay`), and what they set is kept for it. What the variables drive follows with the frame's
+        // `follow_settings`.
+        self.settings.follow(&self.cvars, &info.save_identity());
         self.start_world(units, info, items, &mut log_line);
     }
 
@@ -1591,6 +1596,33 @@ mod tests {
         fire_resized(&rt, 1920.0, 1080.0);
         let log = format!("{:?}", rt.eval("t", "return table.concat(Log, ' ')").unwrap());
         assert!(log.contains("app 1920x1080"), "{log}");
+    }
+
+    /// The in-game UI is built with the character's settings read, not a frame after it.
+    #[test]
+    fn a_character_s_settings_are_open_as_its_ui_is_built() {
+        let dir = std::env::temp_dir().join(format!("openstar-enter-world-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Character.1@test.com.OpenStar.Aurin Female.bbbbbbbbbbbbabbb.ini"), "hud.xpBarDisplay=1\r\n")
+            .unwrap();
+        let mut host = LuaHost::new(None, |_| {});
+        // Not the user's own folder.
+        host.settings = crate::user_data::SettingsFiles::in_dir(&dir);
+        let info = Rc::new(GameInfo::default());
+        *info.account_name.borrow_mut() = "1@test.com".into();
+        info.realm_token.set(1);
+        *info.realm_name.borrow_mut() = Some("OpenStar".into());
+        *info.character_name.borrow_mut() = "Aurin Female".into();
+        info.character_id.set(5);
+        let cvars = Rc::clone(&host.cvars);
+        let mut at_build = None;
+        // Without game data the UI's build stops at once and says so.
+        host.enter_world(Rc::new(crate::units::account_only(None)), info, Rc::default(), |_| {
+            at_build = Some((cvars.borrow().layer(), cvars.borrow().get("hud.xpBarDisplay").cloned()));
+        });
+        assert_eq!(at_build, Some((openstar_lua::cvars::Layer::Character, Some(CVar::Number(1.0)))));
+        drop(host);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The stock character screen's own handlers create, rename and delete, against the answers a server gives. Needs

@@ -116,6 +116,13 @@ Once `unitPlayer:GetLevel() == 50`, `XPBar.lua` switches the main XP bar to **El
   - `GetElderPoints()` (`FUN_14050ccb0`): `*(uint32 *)(gWorld + 0x168c)` — progress toward the next Elder Gem (`0 .. 74,999`).
   - `GetLifetimeElderPoints()` (`FUN_14050cce0`): `*(uint32 *)(gWorld + 0x1690)`.
   - `GetPeriodicElderPoints()`: weekly accumulated Elder Points toward the weekly cap.
+- **When the bar shows `[lua][code]`** (at every level): `XPBar.lua` (`RedrawAllPastCooldown`) goes by the console variable
+  `hud.xpBarDisplay` (home layer Character, default 0): 1 always, 2 never, 3 in combat, 4 out of combat, and at 0 the bar
+  is hidden. `OnXpChanged` (`UI_XPChanged`, `UpdatePathXp`, `ElderPointsGained`) has the Options addon set it to 1 the first
+  time, which the settings files keep. The `UI_XPChanged` of a login's 0x025E comes before `XPBar` has its handlers
+  ([ui-lifecycle.md](ui-lifecycle.md) §1.1), so a character without a saved value has no bar until its first experience, path
+  experience or Elder Points. That case itself was not seen on the real client: in the captures of 2026-12-25 and -26 the
+  account's `Realm.<account>.<realm>.ini` already held `hud.xpBarDisplay=1`, and the bar was there from the login.
 - **`GameFormula[645]` (`0x285`) Constants (`FUN_140709460` `@0x14070b4a4..0x14070b55a`) `[code][table][lua]`**:
   - **`GameLib.ElderPointsPerGem`** = `GameFormula[645].dataint0` (`+0x04`, fallback `10,000`) = **`75,000`** EP per Elder Gem (`CurrencyType` `3`). Note that `75,000` equals `XpPerLevel[50].baseQuestXpPerLevel`.
   - **`GameLib.ElderPointsDailyMax`** *(UI tooltip key `BaseBar_ElderPointsWeeklyMax` — weekly periodic cap)* = `GameFormula[645].dataint01` (`+0x08`, fallback `15,000`) = **`18,750,000`** EP (`250` Elder Gems per reset period).
