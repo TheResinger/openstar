@@ -13,17 +13,29 @@
 //! What goes has to be read again when it is next wanted, so [`Scene::world_let_go`] says what went, and those that read
 //! each thing once ([`crate::world::Streamer`], [`crate::entities::Entities`]) forget they had.
 
+use openstar_vfs::tex;
+
 use super::*;
+use crate::costume::ATLAS_SIDE;
 use crate::gpu_memory::{self, LastUse};
+use crate::textures;
 
 /// How often it is looked for what nothing uses, in seconds.
 const EVERY: f32 = 2.0;
 const EVERY_SHORT: f32 = 1.0;
+/// How often it is looked how near the figures are seen from.
+const EVERY_FIGURES: f32 = 0.25;
+/// The atlases of a figure are for this part of the distance it is seen from. The client makes them larger on the GPU the
+/// frame they are wanted; here the figure is assembled again, and has until the distance is half for it. That takes a third
+/// of a second for each, one after the other, too long for a crowd one runs into: so they are made smaller only while memory
+/// is short, where the client always does.
+const AHEAD: f32 = 0.5;
 
 /// When each thing the world keeps was last in use, and what became of it.
 #[derive(Default)]
 pub(super) struct Keeping {
     looked: f32,
+    figures_looked: f32,
     models: LastUse<Arc<str>>,
     buildings: LastUse<Arc<str>>,
     figures: LastUse<Arc<str>>,
@@ -37,10 +49,12 @@ pub(super) struct Keeping {
     pub gone: Gone,
 }
 
+type Unused = (Vec<GpuImage>, Vec<vk::DescriptorSet>);
+
 /// Images and descriptor sets nothing draws with any more, until no frame in flight can be drawing with them either.
 #[derive(Default)]
 pub(in crate::scene) struct Retiring {
-    waiting: Vec<(usize, (Vec<GpuImage>, Vec<vk::DescriptorSet>))>,
+    waiting: Vec<(usize, Unused)>,
     /// Sets that can be written again.
     pub spare: Vec<vk::DescriptorSet>,
 }
@@ -88,6 +102,9 @@ pub struct Gone {
     pub textures: Vec<String>,
     /// Some of `keys` are in use, and are to be read again now.
     pub wanted: bool,
+    /// The keys of figures to be assembled again, which stay until they are: they are seen from nearer or further off than
+    /// their atlases are for.
+    pub figures: Vec<Arc<str>>,
 }
 
 /// Where each of `count` things is once those of `gone` are taken out, `None` for these.
@@ -112,8 +129,8 @@ fn split<T>(list: Vec<T>, to: &[Option<usize>]) -> (Vec<T>, Vec<T>) {
 impl Scene {
     /// Let go of what nothing of the world has used for a while, `used` of the device's memory being taken, or of all that
     /// nothing uses when an allocation has failed; what came out short of memory is then to be made once more. Returns what
-    /// went since the last call. Call once a frame.
-    pub fn world_let_go(&mut self, used: f32) -> Gone {
+    /// went since the last call. Call once a frame, with the picture's height in pixels.
+    pub fn world_let_go(&mut self, used: f32, height: f32) -> Gone {
         let now = self.start.elapsed().as_secs_f32();
         self.clutter_pass.retiring.frame(&self.device, &self.allocator);
         if let Some(pass) = &mut self.water_pass {
@@ -123,6 +140,11 @@ impl Scene {
             pass.retiring.frame(&self.device, &self.allocator);
         }
         let Some(w) = &mut self.world else { return Gone::default() };
+        (w.height, w.tight) = (height, gpu_memory::is_tight(used));
+        if now - w.keeping.figures_looked >= EVERY_FIGURES {
+            w.keeping.figures_looked = now;
+            w.look_at_figures();
+        }
         let since = now - w.keeping.looked;
         // An allocation that fails every frame has it looked for once a second.
         let short = since >= EVERY_SHORT && gpu_memory::take_shortage();
@@ -283,7 +305,34 @@ impl WorldView {
         self.placements = None;
     }
 
+    /// The mips the skin's and the armour's atlas of the figure `key` are to begin with, by the nearest unit that wears it
+    /// (`FUN_1401e1a80`); `None` while none does.
+    pub(super) fn atlas_levels_seen(&self, key: &str, densities: [Option<f32>; 2]) -> Option<[usize; 2]> {
+        let camera = &self.camera;
+        let pixel = textures::pixel(camera.fov_for_aspect(self.aspect.get()), self.height);
+        let worn = self.units.iter().filter(|u| &*u.key == key).map(|u| {
+            let (centre, radius) = self.unit_sphere(key, u.world);
+            let scale = u.world.x_axis.truncate().length().max(1e-3);
+            textures::metres_per_pixel((centre - camera.eye).length() * AHEAD, radius, WORLD_NEAR, scale, pixel)
+        });
+        let metres = worn.min_by(f32::total_cmp)?;
+        Some(densities.map(|density| density.map_or(0, |d| atlas_level(d, metres, textures::skip()))))
+    }
+
+    /// Ask for the figures again whose atlases are too small for how they are seen, or needlessly large while memory is short.
+    fn look_at_figures(&mut self) {
+        let other = |(key, c): (&Arc<str>, &Character)| {
+            let wanted = self.atlas_levels_seen(key, c.atlas_densities)?;
+            let differs = wanted.iter().zip(c.atlas_levels).any(|(&wanted, have)| is_other(have, wanted, self.tight));
+            (differs && !self.remaking.contains(key)).then(|| key.clone())
+        };
+        let figures: Vec<Arc<str>> = self.characters.iter().filter_map(other).collect();
+        self.remaking.extend(figures.iter().cloned());
+        self.keeping.gone.figures.extend(figures);
+    }
+
     fn drop_figure(&mut self, key: &Arc<str>) {
+        self.remaking.remove(key);
         if let Some(c) = self.characters.remove(key) {
             self.retired_meshes.extend(character_meshes(c).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         }
@@ -298,9 +347,30 @@ impl WorldView {
     }
 }
 
+/// The mip an atlas is wanted at that repeats `density` times a metre, a pixel covering `metres`.
+fn atlas_level(density: f32, metres: f32, least: u32) -> usize {
+    tex::level_of(ATLAS_SIDE, density * metres, least, 0.0, crate::costume::ATLAS_LEVELS)
+}
+
+/// Whether an atlas that begins with mip `have` is to be made again to begin with `wanted`: at once when that is larger, and
+/// only for two steps when smaller, as the client waits too (5 s, `0x1401e1ca2`), and while memory is `tight`.
+fn is_other(have: usize, wanted: usize, tight: bool) -> bool {
+    wanted < have || tight && wanted >= have + 2
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_atlas_is_as_large_as_it_is_seen() {
+        // Half a repeat a metre: 512 texels, which a pixel of 2 mm just about shows one by one.
+        let at = |metres| atlas_level(0.5, metres, 0);
+        assert_eq!([0.0005, 0.002, 0.004, 0.02, 1.0].map(at), [0, 0, 1, 3, 6]);
+        assert_eq!(atlas_level(0.5, 0.0005, 1), 1);
+        let other = |tight| [1, 2, 3, 4].map(|wanted| is_other(2, wanted, tight));
+        assert_eq!((other(true), other(false)), ([true, false, false, true], [true, false, false, false]));
+    }
 
     #[test]
     fn what_retires_waits_its_frames() {

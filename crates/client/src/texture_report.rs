@@ -11,6 +11,7 @@ use openstar_vfs::m3::Model;
 use openstar_vfs::{tex, FileSystem};
 
 use crate::structure::{self, BuildingRef};
+use crate::textures;
 use crate::world::{self, TileId, WorldDef};
 
 /// A picture this high seen at the client's default angle, for the levels by distance.
@@ -62,20 +63,20 @@ pub fn run(fs: Arc<FileSystem>, args: &[String]) -> anyhow::Result<()> {
         def.id, areas.len(), models.len(), placed.len(), placed.iter().filter(|p| p.2).count(),
     );
 
-    // Metres a pixel covers at one metre's distance (`FUN_14036e3a0`).
-    let pixel = 2.0 * (FOV_Y.to_radians() * 0.5).tan() / HEIGHT;
+    let pixel = textures::pixel(FOV_Y.to_radians(), HEIGHT);
     let mut sizes: HashMap<String, Option<Texture>> = HashMap::new();
     let (mut all, mut wanted) = (HashSet::new(), HashMap::<String, f32>::new());
     for (key, at, near) in &placed {
         let shown = &models[key];
         let (scale, _, position) = at.to_scale_rotation_translation();
         let scale = scale.abs().max_element();
-        let off = (Vec3::new(position.x - x, 0.0, position.z - z).length() - shown.reach * scale).max(NEAREST);
+        let off = Vec3::new(position.x - x, 0.0, position.z - z).length();
+        let metres = textures::metres_per_pixel(off, shown.reach * scale, NEAREST, scale, pixel);
         for (texture, path, density) in &shown.textures {
             all.insert(texture.clone());
             let Some(size) = sizes.entry(texture.clone()).or_insert_with(|| Texture::read(&fs, path)) else { continue };
             if *near {
-                let level = tex::level_of(size.side, density * off * pixel / scale, 0, 0.0, size.bytes.len());
+                let level = tex::level_of(size.side, density * metres, 0, 0.0, size.bytes.len());
                 let finest = wanted.entry(texture.clone()).or_insert(f32::MAX);
                 *finest = finest.min(level as f32);
             }

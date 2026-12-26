@@ -1445,6 +1445,10 @@ struct Character {
     /// The composited atlases ([`CharacterAtlas`]), bound by the body and every piece. Owned
     /// here (not by any one mesh) and freed when the character leaves the stage.
     atlases: Vec<GpuImage>,
+    /// Which of their mips the skin's and the armour's begin with, and how often they repeat over a metre
+    /// ([`Costume::atlas_densities`]): from these the world tells when a figure needs others.
+    atlas_levels: [usize; 2],
+    atlas_densities: [Option<f32>; 2],
     /// This character's own descriptor pool (atlas + skin + any embedded-texture
     /// sets). Destroying it frees every set at once when the character leaves the
     /// stage, so switching characters never exhausts the scene's shared pool.
@@ -2151,7 +2155,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All, None) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All, None, [0; 2]) {
             Ok(mut c) => {
                 if let (Some(anim), Some((mut state, body, actions))) = (&mut c.animator, was) {
                     let same_body = body == anim.signature();
@@ -2173,6 +2177,7 @@ impl Scene {
 
     /// Upload `costume` into a staged [`Character`], allocating every descriptor
     /// set from `pool` (which the character then owns).
+    #[allow(clippy::too_many_arguments)]
     fn build_character(
         &self,
         costume: &Costume,
@@ -2182,6 +2187,8 @@ impl Scene {
         layered: LayeredMaterials,
         // As `build_mesh` takes it.
         cache: Option<&RefCell<TextureCache>>,
+        // The mips the skin's and the armour's atlas begin with.
+        first_levels: [usize; 2],
     ) -> Result<Character> {
         let model = &costume.body;
         // What is made of it before a failure goes with this.
@@ -2204,11 +2211,14 @@ impl Scene {
         // built, pieces fall back to their embedded textures (bare skin).
         // The normal maps go up with them for a figure that is shaded through its materials' layers, slot 2.
         let atlases = &mut making.images;
-        let mut upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<Option<AtlasMaps>> {
+        type Atlas = crate::costume::SkinAtlas;
+        let mut upload_atlas = |atlas: Option<&Atlas>, first: usize, name: &str| -> Result<Option<AtlasMaps>> {
             let Some(atlas) = atlas else { return Ok(None) };
-            let mut upload = |rgba: &[u8]| -> Result<vk::ImageView> {
-                let img = GpuImage::upload_rgba(
-                    &self.device, &self.allocator, self.queue, self.command_pool, atlas.width, atlas.height, rgba, name,
+            let mut upload = |levels: &[Vec<u8>]| -> Result<vk::ImageView> {
+                let levels: Vec<&[u8]> = levels.iter().skip(first).map(Vec::as_slice).collect();
+                let (width, height, format) = (atlas.width >> first, atlas.height >> first, vk::Format::R8G8B8A8_UNORM);
+                let img = GpuImage::upload_levels(
+                    &self.device, &self.allocator, self.queue, self.command_pool, width, height, format, &levels, name,
                 )?;
                 let view = img.view;
                 atlases.push(img);
@@ -2219,9 +2229,9 @@ impl Scene {
             let set = allocate_texture_set(&self.device, pool, self.set_layout, self.sampler, colour)?;
             Ok(Some(AtlasMaps { set, colour, normal }))
         };
-        let skin = upload_atlas(costume.skin.as_ref(), "skin.atlas")?;
-        let armor = upload_atlas(costume.armor.as_ref(), "armor.atlas")?;
-        let board = upload_atlas(costume.board.as_ref(), "board.atlas")?;
+        let skin = upload_atlas(costume.skin.as_ref(), first_levels[0], "skin.atlas")?;
+        let armor = upload_atlas(costume.armor.as_ref(), first_levels[1], "armor.atlas")?;
+        let board = upload_atlas(costume.board.as_ref(), 0, "board.atlas")?;
         let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor, board: None });
         let board_set = board.map(|board| CharacterAtlas { skin: None, armor: None, board: Some(board) });
 
@@ -2331,6 +2341,8 @@ impl Scene {
             body_bones,
             attachments,
             atlases,
+            atlas_levels: first_levels,
+            atlas_densities: costume.atlas_densities(),
             descriptor_pool: pool,
         })
     }

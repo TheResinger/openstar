@@ -1903,7 +1903,7 @@ fn dump_atlas(data_cfg: &DataConfig, race: u8, sex: u8, out_dir: &str) -> anyhow
         .skin
         .ok_or_else(|| anyhow::anyhow!("no skin atlas was built (fell back to embedded textures)"))?;
     std::fs::create_dir_all(out_dir)?;
-    for (kind, buf) in [("color", &skin.color), ("normal", &skin.normal)] {
+    for (kind, buf) in [("color", &skin.color[0]), ("normal", &skin.normal[0])] {
         let path = format!(
             "{out_dir}/r{race}_s{sex}.{kind}.{}x{}.rgba",
             skin.width, skin.height
@@ -2138,6 +2138,7 @@ fn print_costume(fs: &FileSystem, ch: &Character) {
                     c.body.submeshes.len(),
                 ),
             }
+            println!("the skin's and the armour's atlas repeat {:?} times a metre", c.atlas_densities());
             println!("pieces: {}", c.pieces.len());
             for p in &c.pieces {
                 let nbones = p.model.bones.len();

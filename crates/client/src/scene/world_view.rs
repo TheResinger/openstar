@@ -163,6 +163,11 @@ pub(super) struct WorldView {
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
     characters: HashMap<Arc<str>, Character>,
+    /// The figures asked for again with other atlases, how high the picture is, in pixels, and whether the device's memory
+    /// is short enough for far figures to have small ones.
+    remaking: HashSet<Arc<str>>,
+    height: f32,
+    tight: bool,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
     /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
@@ -779,6 +784,9 @@ impl Scene {
             units: Vec::new(),
             bound: HashSet::new(),
             characters: HashMap::new(),
+            remaking: HashSet::new(),
+            height: 1080.0,
+            tight: false,
             creatures: HashMap::new(),
             creature_states: HashMap::new(),
             prop_states: HashMap::new(),
@@ -1572,8 +1580,8 @@ impl Scene {
     }
 
     /// Upload a humanoid unit's costume as the figure every unit placed under
-    /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
-    /// world or when `key` already has one.
+    /// `key` (see [`Scene::set_world_units`]) is drawn with, its atlases as large as it is seen when memory is short. A no-op outside a
+    /// world, or when `key` already has one and none was asked for in its place ([`Gone::figures`]).
     pub fn world_add_character(
         &mut self,
         key: String,
@@ -1581,9 +1589,12 @@ impl Scene {
         fs: &dyn TextureSource,
         animator: FigureAnimator,
     ) {
-        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
+        let Some(w) = &mut self.world else { return };
+        if !w.remaking.remove(key.as_str()) && w.characters.contains_key(key.as_str()) {
             return;
         }
+        let seen = w.atlas_levels_seen(&key, costume.atlas_densities()).filter(|_| w.tight);
+        let first_levels = seen.unwrap_or([textures::skip() as usize; 2]);
         let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
@@ -1592,7 +1603,7 @@ impl Scene {
             }
         };
         let cache = self.world.as_ref().map(|w| &w.textures);
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All, cache) {
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All, cache, first_levels) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
@@ -1613,7 +1624,13 @@ impl Scene {
             if c.mesh.lacks || c.attachments.iter().any(|a| a.mesh.lacks) {
                 w.missed.push(key.clone());
             }
-            w.characters.insert(key, c);
+            if let Some(old) = w.characters.get_mut(&key) {
+                // It goes on as it was, with other atlases.
+                std::mem::swap(&mut old.animator, &mut c.animator);
+            }
+            if let Some(old) = w.characters.insert(key, c) {
+                w.retired_meshes.extend(character_meshes(old).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
+            }
         }
     }
 

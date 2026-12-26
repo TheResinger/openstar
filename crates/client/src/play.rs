@@ -2010,9 +2010,11 @@ impl WorldSession {
             }
         }
         let used = gfx.memory_used();
-        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used)).unwrap_or_default();
+        let height = gfx.height();
+        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used, height)).unwrap_or_default();
         self.streamer.forget(&gone.keys, &gone.textures);
         self.entities.forget(&gone.keys);
+        self.entities.forget(&gone.figures);
         let focus = [interest.x, interest.z];
         if gone.wanted {
             self.streamer.want_props(self.areas.values().map(|a| &**a), self.near.ids(), focus);

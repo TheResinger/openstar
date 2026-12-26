@@ -504,6 +504,11 @@ impl GfxContext {
         self.extent.width as f32 / self.extent.height.max(1) as f32
     }
 
+    /// The picture's height in pixels.
+    pub fn height(&self) -> f32 {
+        self.extent.height as f32
+    }
+
     pub fn scene_mut(&mut self) -> Option<&mut Scene> {
         self.scene.as_mut()
     }

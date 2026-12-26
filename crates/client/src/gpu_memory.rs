@@ -178,12 +178,17 @@ pub fn log_failure(kind: &'static str, what: &str, e: &anyhow::Error) {
     }
 }
 
+/// Whether so much of the budget is taken, `used` of it, that what is far off is to do with less.
+pub fn is_tight(used: f32) -> bool {
+    used >= 0.5
+}
+
 /// How long the world keeps what nothing uses any more, in seconds, with `used` of the client's budget taken: a while,
 /// as the player may come back to it, but none of it once there may be too little for the next place.
 pub fn keep_seconds(used: f32) -> f32 {
     match used {
         u if u < 0.35 => 60.0,
-        u if u < 0.5 => 10.0,
+        u if !is_tight(u) => 10.0,
         _ => 0.0,
     }
 }
