@@ -504,6 +504,11 @@ fn apollo_color_forms() {
         "ApolloColor.new('FFFF0000'):ToTable().r == 1"
     ));
     assert_eq!(
+        global::<String>(&rt, "ApolloColor.new(nil):GetColorString()"),
+        "FF000000",
+        "no colour is black, not an error"
+    );
+    assert_eq!(
         global::<String>(&rt, "ApolloColor.new(1, 0, 0, 1):GetColorString()"),
         "FFFF0000"
     );

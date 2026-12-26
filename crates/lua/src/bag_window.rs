@@ -987,10 +987,10 @@ pub(crate) fn add_bag_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
             }
         })
     });
-    // FUN_1406d71d0: an error for anything but a function.
-    m.add_method("SetItemSortComparer", |lua, this, f: Function| {
+    // FUN_1406d71d0: nil takes the comparer away (`0x1406d7426`), anything else but a function is an error.
+    m.add_method("SetItemSortComparer", |lua, this, f: Option<Function>| {
         with_state(lua, this.0, |s| {
-            s.comparer = Some(f);
+            s.comparer = f;
             s.resort.set(true);
         })
     });

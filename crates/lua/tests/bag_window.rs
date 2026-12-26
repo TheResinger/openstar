@@ -284,6 +284,10 @@ fn sorting_by_the_comparer() {
     assert_eq!(s.eval("return Calls"), calls);
     s.add(10, POTION, 1, 0, 1);
     assert_eq!(s.order()[..5], [0, 3, 1, 6, 2]);
+    // Nil takes the comparer away, which leaves the slots' order with the empty ones last.
+    s.eval("B:SetItemSortComparer(nil)");
+    s.frame();
+    assert_eq!(s.order()[..5], [0, 1, 3, 6, 2]);
     s.eval("B:SetSort(false)");
     s.frame();
     assert_eq!(s.order()[..4], [0, 1, 2, 3]);

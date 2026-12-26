@@ -138,7 +138,7 @@ those of both items.
 
 With `SetSort(true)` the cells are sorted when the contents changed, the comparer was set or `SetSort` was called. Empty
 cells go last. The function of `SetItemSortComparer(fn)` gets two items and returns -1, 0 or 1; without one they go by
-slot. The items keep their slots: only the order of the cells changes.
+slot. Nil takes the function away (`FUN_1406d71d0`), as the stock bank does while it does not sort `[lua]`. The items keep their slots: only the order of the cells changes.
 
 ## 6. Tooltip (`FUN_1406d31c0`)
 
