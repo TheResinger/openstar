@@ -140,7 +140,7 @@ the largest `n` any of them wants:
     n = trunc(max(lod.textureLodMin, log2(1024 x density x metres) + lod.texLodBias))       0 to 6
 
 `density` is the least of the body's and the pieces' textures in substitution slot 1, 5, 9 or 11, for the four atlases
-(`FUN_1401e1880`). For 5 s after `n` last changed, a wish less than two steps up leaves it as it is. Going down composes the atlas anew;
+(`FUN_1401e1880`, `FUN_1401e7fb0`); infinite where none has the slot, which makes that atlas 16 texels a side. For 5 s after `n` last changed, a wish less than two steps up leaves it as it is. Going down composes the atlas anew;
 going up copies the mips there are.
 
 ## 7. Which props are there (`FUN_14037f4a0`)

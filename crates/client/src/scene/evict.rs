@@ -16,7 +16,7 @@
 use openstar_vfs::tex;
 
 use super::*;
-use crate::costume::ATLAS_SIDE;
+use crate::costume::{ATLAS_LEVELS, ATLAS_SIDE};
 use crate::gpu_memory::{self, LastUse};
 use crate::textures;
 
@@ -316,7 +316,7 @@ impl WorldView {
             textures::metres_per_pixel((centre - camera.eye).length() * AHEAD, radius, WORLD_NEAR, scale, pixel)
         });
         let metres = worn.min_by(f32::total_cmp)?;
-        Some(densities.map(|density| density.map_or(0, |d| atlas_level(d, metres, textures::skip()))))
+        Some(densities.map(|density| atlas_level(density, metres, textures::skip())))
     }
 
     /// Ask for the figures again whose atlases are too small for how they are seen, or needlessly large while memory is short.
@@ -347,9 +347,10 @@ impl WorldView {
     }
 }
 
-/// The mip an atlas is wanted at that repeats `density` times a metre, a pixel covering `metres`.
-fn atlas_level(density: f32, metres: f32, least: u32) -> usize {
-    tex::level_of(ATLAS_SIDE, density * metres, least, 0.0, crate::costume::ATLAS_LEVELS)
+/// The mip an atlas is wanted at that repeats `density` times a metre, a pixel covering `metres`. One that no model of the
+/// figure reads has no density and is the smallest there is: the client starts from an infinite one (`FUN_1401e7fb0`).
+pub(super) fn atlas_level(density: Option<f32>, metres: f32, least: u32) -> usize {
+    density.map_or(ATLAS_LEVELS - 1, |d| tex::level_of(ATLAS_SIDE, d * metres, least, 0.0, ATLAS_LEVELS))
 }
 
 /// Whether an atlas that begins with mip `have` is to be made again to begin with `wanted`: at once when that is larger, and
@@ -365,9 +366,9 @@ mod tests {
     #[test]
     fn an_atlas_is_as_large_as_it_is_seen() {
         // Half a repeat a metre: 512 texels, which a pixel of 2 mm just about shows one by one.
-        let at = |metres| atlas_level(0.5, metres, 0);
+        let at = |metres| atlas_level(Some(0.5), metres, 0);
         assert_eq!([0.0005, 0.002, 0.004, 0.02, 1.0].map(at), [0, 0, 1, 3, 6]);
-        assert_eq!(atlas_level(0.5, 0.0005, 1), 1);
+        assert_eq!((atlas_level(Some(0.5), 0.0005, 1), atlas_level(None, 0.0005, 0)), (1, 6));
         let other = |tight| [1, 2, 3, 4].map(|wanted| is_other(2, wanted, tight));
         assert_eq!((other(true), other(false)), ([true, false, false, true], [true, false, false, false]));
     }

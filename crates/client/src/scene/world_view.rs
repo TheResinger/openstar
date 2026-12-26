@@ -1593,8 +1593,9 @@ impl Scene {
         if !w.remaking.remove(key.as_str()) && w.characters.contains_key(key.as_str()) {
             return;
         }
-        let seen = w.atlas_levels_seen(&key, costume.atlas_densities()).filter(|_| w.tight);
-        let first_levels = seen.unwrap_or([textures::skip() as usize; 2]);
+        let densities = costume.atlas_densities();
+        let seen = w.atlas_levels_seen(&key, densities).filter(|_| w.tight);
+        let first_levels = seen.unwrap_or(densities.map(|d| evict::atlas_level(d, 0.0, textures::skip())));
         let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
@@ -1619,7 +1620,7 @@ impl Scene {
             anim.play(&[SEQ_STAND], now_ms, &HashMap::new(), None, Some(0.0));
         }
         if let Some(w) = &mut self.world {
-            log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
+            log::debug!("world: figure {key} uploaded ({} pieces, atlases from mips {first_levels:?})", c.attachments.len());
             let key: Arc<str> = key.into();
             if c.mesh.lacks || c.attachments.iter().any(|a| a.mesh.lacks) {
                 w.missed.push(key.clone());
