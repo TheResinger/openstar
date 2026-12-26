@@ -294,8 +294,12 @@ struct SpellRows {
     /// `Spell4.minMissileSpeed`, as ms, whatever the row says (`FUN_1405450f0` writes it over the row's
     /// `birthDuration`).
     sent: Vec<Arc<MissileRow>>,
+    /// The row of the spell's first slot as the table has it, whatever its type (descriptor `+0x38` or `+0x54`).
+    first: Option<Arc<MissileRow>>,
     /// `Spell4.missileSpeed`, m/s: what a server would time them by.
     missile_speed: f32,
+    /// `Spell4.minMissileSpeed` (descriptor `+0xa4`).
+    min_missile_speed: f32,
     /// The distance ahead of the origin unit a flag-0x400 missile flies to, `None` without an AoE-constraint row, when
     /// none is launched: **PROVISIONAL**, `Spell4AoeTargetConstraints.maxRange` (the client reads the float at `+4` of
     /// that row's cooked record, whose column was not traced, §6.2).
@@ -330,11 +334,12 @@ impl SpellMissiles {
             if sent.is_empty() && launched.is_empty() {
                 continue;
             }
-            let birth_ms = spell4.u32(r, least_speed) as f32;
-            let sent = sent.iter().map(|row| Arc::new(MissileRow { birth_ms, ..(**row).clone() })).collect();
+            let min_missile_speed = spell4.u32(r, least_speed) as f32;
+            let sent = sent.iter().map(|row| Arc::new(MissileRow { birth_ms: min_missile_speed, ..(**row).clone() })).collect();
+            let first = rows.get(&spell4.u32(r, ids[0])).cloned();
             let ahead = ranges.get(&spell4.u32(r, constraint)).copied();
             let missile_speed = spell4.u32(r, speed) as f32;
-            spells.insert(spell4.u32(r, id), SpellRows { launched, sent, missile_speed, ahead });
+            spells.insert(spell4.u32(r, id), SpellRows { launched, sent, first, missile_speed, min_missile_speed, ahead });
         }
         Ok(SpellMissiles { spells, rows })
     }
@@ -344,8 +349,10 @@ impl SpellMissiles {
         let spells = rows
             .into_iter()
             .map(|(id, rows, ahead)| {
-                let (sent, launched) = rows.into_iter().map(Arc::new).partition(|r| r.kind == 0);
-                (id, SpellRows { launched, sent, missile_speed: 0.0, ahead: Some(ahead) })
+                let rows: Vec<_> = rows.into_iter().map(Arc::new).collect();
+                let first = rows.first().cloned();
+                let (sent, launched) = rows.into_iter().partition(|r| r.kind == 0);
+                (id, SpellRows { launched, sent, first, missile_speed: 0.0, min_missile_speed: 0.0, ahead: Some(ahead) })
             })
             .collect();
         SpellMissiles { spells, rows: HashMap::new() }
@@ -384,6 +391,23 @@ impl SpellMissiles {
     /// a record of `0x07F4.missiles[]` would be given for a distance.
     pub fn missile_speed(&self, spell4_id: u32) -> f32 {
         self.spells.get(&spell4_id).map_or(0.0, |s| s.missile_speed)
+    }
+
+    /// How long what `spell4_id` launches takes over `distance` metres, as the impacts reckon with it (`FUN_140543460`): by
+    /// the speed and the delays of the missile in the spell's first slot, whatever its type, and 0 without one. With
+    /// `distance` `None`, for a unit there is not, only the delays count, and two units in one place take none.
+    ///
+    /// The client adds the spell's `minMissileSpeed` to the milliseconds as it is.
+    pub fn arrival_ms(&self, spell4_id: u32, distance: Option<f32>) -> u32 {
+        const SAME_PLACE: f32 = 1e-5;
+        let Some((spell, row)) = self.spells.get(&spell4_id).and_then(|s| Some((s, s.first.as_ref()?))) else { return 0 };
+        let flight = match distance {
+            Some(d) if d < SAME_PLACE => return 0,
+            Some(d) if row.speed as u32 != 0 => d / row.speed * 1000.0 + spell.min_missile_speed,
+            _ => 0.0,
+        };
+        let birth = if row.stage == 0 { row.birth_ms } else { 0.0 };
+        row.delay_ms + birth as u32 + flight as u32
     }
 
     /// How far ahead of the origin unit a flag-0x400 missile of `spell4_id` flies (**PROVISIONAL**, §6.2), `None` when the
@@ -966,5 +990,20 @@ mod tests {
         assert!((r.angles([1.0, 0.0]).0 - PI / 2.0).abs() < 1e-6);
         assert_eq!(r.motion(), (0.0, 5.0));
         assert_eq!(r.scales(), (1.0, 1.0));
+    }
+
+    #[test]
+    fn what_a_missile_brings_waits_for_it_to_arrive() {
+        // Telekinetic Strike's first sword: 125 m/s, launched on the go, its birth 1 ms.
+        let sword = MissileRow { birth_ms: 1.0, speed: 125.0, ..row(2, 0) };
+        let late = MissileRow { delay_ms: 40, stage: 0, ..sword.clone() };
+        let spells = SpellMissiles::from_rows([(1, vec![late], 0.0), (2, vec![], 0.0)]);
+        assert_eq!(spells.arrival_ms(1, Some(10.0)), 40 + 1 + 80);
+        assert_eq!(spells.arrival_ms(1, None), 41, "a unit there is not");
+        assert_eq!(spells.arrival_ms(1, Some(0.0)), 0);
+        assert_eq!((spells.arrival_ms(2, Some(9.0)), spells.arrival_ms(3, Some(9.0))), (0, 0), "no missile");
+        // One launched as the cast starts does not wait for its birth.
+        let early = SpellMissiles::from_rows([(1, vec![MissileRow { stage: 1, ..sword }], 0.0)]);
+        assert_eq!(early.arrival_ms(1, Some(10.0)), 80);
     }
 }
