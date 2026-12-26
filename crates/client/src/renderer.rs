@@ -277,9 +277,11 @@ impl GfxContext {
             physical_device,
             debug_settings: Default::default(),
             buffer_device_address: false,
-            allocation_sizes: Default::default(),
+            allocation_sizes: gpu_memory::block_sizes(),
         })
         .map_err(|e| anyhow!("create gpu allocator: {e}"))?;
+        let limits = unsafe { instance.get_physical_device_properties(physical_device) }.limits;
+        gpu_memory::set_most_allocations(limits.max_memory_allocation_count);
         let allocator = Arc::new(Mutex::new(allocator));
 
         let memory = Memory::of(&instance, physical_device, has_budget);
@@ -289,8 +291,9 @@ impl GfxContext {
         let (depth_image, depth_view, depth_allocation) =
             create_depth(&device, &allocator, depth_format, scene_extent(extent, graphics.render_scale))?;
 
-        let egui = Renderer::with_gpu_allocator(
-            allocator.clone(),
+        let egui = Renderer::with_default_allocator(
+            &instance,
+            physical_device,
             device.clone(),
             DynamicRendering { color_attachment_format: surface_format.format, depth_attachment_format: None },
             Options { in_flight_frames: FRAMES_IN_FLIGHT, ..Default::default() },
@@ -434,7 +437,7 @@ impl GfxContext {
         // The report is a list of every allocation, so it is made only when it matters.
         let near = told.is_none_or(|(taken, _)| taken > most / 2);
         let report = self.allocator.as_ref().filter(|_| near).map(|a| a.lock().unwrap().generate_report());
-        let (reserved, used) = report.map_or((0, 0), |r| (r.total_reserved_bytes, r.total_allocated_bytes));
+        let (reserved, used) = report.map_or((0, 0), |r| (r.total_capacity_bytes, r.total_allocated_bytes));
         (self.memory.taken, self.memory.budget) = (told.map_or(reserved, |t| t.0), most);
         gpu_memory::set_room(self.memory.taken, reserved - used, most);
     }
@@ -459,7 +462,7 @@ impl GfxContext {
             "gpu memory {when}: {} MiB in use, {} MiB reserved in {} blocks (limit {} allocations); device heap {} MiB, the \
              client has {} MiB of a budget of {}",
             mib(report.total_allocated_bytes),
-            mib(report.total_reserved_bytes),
+            mib(report.total_capacity_bytes),
             report.blocks.len(),
             limits.max_memory_allocation_count,
             mib(self.memory.size),

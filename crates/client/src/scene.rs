@@ -1009,7 +1009,7 @@ fn destroy_image(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, image:
             device.destroy_image(img.image, None);
         }
         if let Some(a) = img.allocation.take() {
-            let _ = allocator.lock().unwrap().free(a);
+            gpu_memory::free_image(allocator, a);
         }
     }
 }
@@ -1150,15 +1150,11 @@ impl Mesh {
     }
 
     fn destroy(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        for texture in self.textures.drain(..) {
+            destroy_image(device, allocator, Some(texture));
+        }
         unsafe {
             let mut alloc = allocator.lock().unwrap();
-            for tex in &mut self.textures {
-                device.destroy_image_view(tex.view, None);
-                device.destroy_image(tex.image, None);
-                if let Some(a) = tex.allocation.take() {
-                    let _ = alloc.free(a);
-                }
-            }
             device.destroy_buffer(self.vertex_buffer.buffer, None);
             if let Some(a) = self.vertex_buffer.allocation.take() {
                 let _ = alloc.free(a);
@@ -5875,12 +5871,12 @@ impl GpuImage {
             )?
         };
         let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let allocation = gpu_memory::allocate(allocator, &AllocationCreateDesc {
+        let allocation = gpu_memory::allocate_image(allocator, &AllocationCreateDesc {
             name,
             requirements,
             location: MemoryLocation::GpuOnly,
             linear: false,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+            allocation_scheme: gpu_memory::image_scheme(image, requirements.size),
         })
         .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
@@ -5936,7 +5932,7 @@ impl GpuImage {
         });
         if let Err(e) = recorded {
             unsafe { device.destroy_image(image, None) };
-            let _ = allocator.lock().unwrap().free(allocation);
+            gpu_memory::free_image(allocator, allocation);
             return Err(e);
         }
 

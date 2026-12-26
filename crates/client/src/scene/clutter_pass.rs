@@ -292,7 +292,7 @@ impl ClutterPass {
                 device.destroy_image(image.image, None);
             }
             if let Some(a) = image.allocation.take() {
-                let _ = allocator.lock().unwrap().free(a);
+                crate::gpu_memory::free_image(allocator, a);
             }
         }
         unsafe {
