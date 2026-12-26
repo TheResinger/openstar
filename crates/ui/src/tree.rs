@@ -309,6 +309,8 @@ pub struct Window {
     /// ([`crate::render`]).
     pub control_depth: i32,
     pub escapable: bool,
+    /// The sounds it makes (`+0x168`).
+    pub sounds: Option<std::sync::Arc<crate::template::SoundTemplate>>,
     pub opacity: f32,
     pub bg_opacity: f32,
     pub nc_opacity: f32,
@@ -500,6 +502,7 @@ impl Window {
             movie: None,
             slider: None,
             spinner: None,
+            sounds: None,
             pixies: Vec::new(),
             next_pixie: 1,
             events: Vec::new(),
@@ -670,6 +673,8 @@ pub struct WindowTree {
     default_stratum: usize,
     pub(crate) screen: Rect,
     pub(crate) events: Vec<UiEvent>,
+    /// The sounds the windows made since the host last asked, by their names in the `Sound` library.
+    sounds: Vec<String>,
     pub(crate) hover: Option<WindowId>,
     /// The windows the mouse is inside of that let it through and were told so ([`WindowTree::update_hover`]).
     pub(crate) hover_through: Vec<WindowId>,
@@ -760,6 +765,7 @@ impl WindowTree {
             default_stratum,
             screen: Rect::new(0.0, 0.0, 1280.0, 720.0),
             events: Vec::new(),
+            sounds: Vec::new(),
             hover: None,
             hover_through: Vec::new(),
             pressed: None,
@@ -1096,6 +1102,17 @@ impl WindowTree {
 
     pub fn take_events(&mut self) -> Vec<UiEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Window `id` makes one of the sounds of its template ([`crate::template::SoundTemplate`]).
+    pub fn sound(&mut self, id: WindowId, which: impl FnOnce(&crate::template::SoundTemplate) -> &String) {
+        let name = self.get(id).and_then(|w| w.sounds.as_deref()).map(which).filter(|n| !n.is_empty()).cloned();
+        self.sounds.extend(name);
+    }
+
+    /// The sounds the windows made since the last call, by their names in the `Sound` library, in order.
+    pub fn take_sounds(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.sounds)
     }
 
     pub fn push_event(&mut self, name: &str, target: WindowId, args: Vec<EventArg>) {
@@ -1912,6 +1929,7 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             }
         }
     }
+    w.sounds = res.templates.sounds(a("WindowSoundTemplate"), &template);
     w.template = template;
     w.border = flag("Border");
     w.template_bg = flag("UseTemplateBG");

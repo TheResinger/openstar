@@ -69,6 +69,8 @@ pub struct PathMissionRow {
     pub unlock: String,
     /// `localizedTextIdCommunicator` (`+0x40`) as text: what the path's contact says once it is complete.
     pub completed: String,
+    /// The voices of `unlock` and `completed` (`LocalizedText.soundEventId`).
+    pub voices: [u32; 2],
     /// `creature2IdContactOverride` (`+0x4c`): who says it, 0 for the path's contact.
     pub contact: u32,
     /// `pathEpisodeId` (`+0x20`).
@@ -453,7 +455,7 @@ impl Units {
         let completes = new.complete && !old.complete;
         if completes {
             fire("PlayerPathMissionComplete");
-            self.path_call(mission, row, &row.completed);
+            self.path_call(mission, row, &row.completed, row.voices[1]);
             self.show_tutorial(0x4b);
             self.deactivate_mission(mission);
         } else {
@@ -468,7 +470,7 @@ impl Units {
         if (old.state ^ new.state) & new.state & 1 != 0 {
             match row.mission_type {
                 2 | 0xe if new.state & 2 == 0 => {
-                    self.path_call(mission, row, &row.unlock);
+                    self.path_call(mission, row, &row.unlock, row.voices[0]);
                     fire("PlayerPathMissionUnlocked");
                     self.show_tutorial(0x5d);
                 }
@@ -491,7 +493,7 @@ impl Units {
     }
 
     /// `FUN_14056f210`: the path's contact, or the mission's own, calls with this text, if there is one.
-    fn path_call(&self, mission: u32, row: &PathMissionRow, text: &str) {
+    fn path_call(&self, mission: u32, row: &PathMissionRow, text: &str, voice: u32) {
         if text.is_empty() {
             return;
         }
@@ -499,7 +501,7 @@ impl Units {
         let faction = self.player().and_then(|p| self.get(p)).map_or(0, |p| p.initial_faction);
         let creature = if path < 4 { self.path_contact_creature(path, faction, row.contact) } else { row.contact };
         if creature != 0 {
-            self.communicator_path_call(creature, self.quest_text(text, creature), mission);
+            self.communicator_path_call(creature, self.quest_text(text, creature), voice, mission);
         }
     }
 

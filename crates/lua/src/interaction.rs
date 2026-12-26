@@ -453,6 +453,9 @@ impl Units {
         let outcome = if done { "done" } else { "failed" };
         log::debug!(target: "interaction", "unit {unit}: {} (row {}) {outcome}", row.name, row.id);
         if done {
+            if row.flag(0x0d) {
+                self.greet(unit);
+            }
             self.end_walk();
             // FUN_14049aa10.
             let article = self.creature_activation(unit).archive_article;

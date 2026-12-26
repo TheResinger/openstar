@@ -877,9 +877,10 @@ impl LuaHost {
         }
     }
 
-    /// What the addons asked `Sound` to play since the last call, and the game's own UI sounds.
+    /// What the addons asked `Sound` to play since the last call, the windows' sounds and the game's own UI sounds.
     pub fn take_sounds(&self) -> Vec<SoundRequest> {
         let mut out = self.sound.as_ref().map(SoundLib::drain).unwrap_or_default();
+        out.extend(self.trees().flat_map(|t| t.borrow_mut().take_sounds()).map(SoundRequest::Named));
         out.extend(self.ingame_units.iter().flat_map(|u| u.drain_context_sounds()));
         out
     }

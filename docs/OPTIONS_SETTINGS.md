@@ -123,8 +123,8 @@ Everything else depends on this layer. What the binary showed, and where it is b
   `RefreshCustomTelegraphColors` has nothing left to do.
 
 - **Sound.** The master, music, effects, UI, voice and ambient volumes, `sound.mute` and `sound.playInBackground`
-  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). Music, ambience, the UI's sounds and the units' sounds
-  play; voices do not.
+  (`crates/client/src/sound.rs`; `spec/rules/audio.md` §7.1). Music, ambience, the UI's sounds, the units' sounds
+  and the lines of dialogs and calls play.
 
 - **Dashes.** `player.doubleTapToDash` and `player.directionalDashBackward` (`crates/client/src/play/dash.rs`;
   `docs/CONTROLS.md`).

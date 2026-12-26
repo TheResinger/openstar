@@ -448,7 +448,9 @@ pub struct Units {
     /// The hint arrows' numbers (`hint_arrow`).
     pub(crate) hint_arrows: RefCell<crate::hint_arrow::HintArrows>,
     /// The `SoundContext` rows the client's own code asked to hear (`sound`).
-    pub(crate) context_sounds: RefCell<Vec<u32>>,
+    pub(crate) context_sounds: RefCell<Vec<crate::sound::SoundRequest>>,
+    /// Whether the host plays voices and tells when one is over ([`Units::set_voices`]).
+    pub(crate) voices: Cell<bool>,
     /// The tutorial manager's viewed set (`DAT_140c658d8 + 0x20`, `tutorial`).
     pub(crate) viewed_tutorials: RefCell<std::collections::BTreeSet<u32>>,
     /// The loot manager (`world + 0x7d90`): drops and the roll set (`loot`).
@@ -1204,6 +1206,7 @@ impl Units {
             hint_arrow_distance: Cell::new(true),
             hint_arrows: RefCell::default(),
             context_sounds: RefCell::default(),
+            voices: Cell::default(),
             viewed_tutorials: RefCell::default(),
             world: RefCell::default(),
             prime_levels: RefCell::default(),

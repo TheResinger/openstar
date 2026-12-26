@@ -396,7 +396,7 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
                 account_items = account_item_tables(fs, &text);
                 key_bindings = input_map(fs, &text);
                 map_zones = map_zone_tables(fs, &text);
-                path_data = path_tables(fs, &text);
+                path_data = path_tables(fs, &text, &dialog.vo);
                 pet_flairs = pet_flair_rows(fs, &text);
                 bug_categories = bug_category_tables(fs, &text);
                 ticket_tables = ticket_category_tables(fs, &text);
@@ -3615,11 +3615,19 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
         }
     }
     if let Some(c) = creature2 {
-        let cols = ["ID", "localizedTextIdDefaultGreeting", "randomTextLineIdIntro", "localizedTextIdReturnGreeting"];
+        let cols = [
+            "ID",
+            "localizedTextIdDefaultGreeting",
+            "randomTextLineIdIntro",
+            "localizedTextIdReturnGreeting",
+            "randomTextLineIdCompleted",
+            "localizedTextIdCompletedGreeting",
+        ];
+        let hellos: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdHello");
         let returns: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdReturn");
         let goodbyes: Option<[usize; 10]> = numbered_columns(c, CREATURE2, "randomTextLineIdGoodbye");
-        if let (Some([id, greeting, intro, back]), Some(returns), Some(goodbyes)) =
-            (columns(c, CREATURE2, cols), returns, goodbyes)
+        if let (Some([id, greeting, intro, back, line, completed]), Some(returns), Some(goodbyes), Some(hellos)) =
+            (columns(c, CREATURE2, cols), returns, goodbyes, hellos)
         {
             for r in 0..c.row_count {
                 let row = CreatureDialogText {
@@ -3627,7 +3635,10 @@ fn dialog_tables(fs: &FileSystem, creature2: Option<&Tbl>) -> openstar_lua::dial
                     intro_line: c.u32(r, intro),
                     return_greeting: c.u32(r, back),
                     return_lines: returns.map(|col| c.u32(r, col)),
+                    completed_line: c.u32(r, line),
+                    completed_greeting: c.u32(r, completed),
                     goodbye_lines: goodbyes.map(|col| c.u32(r, col)),
+                    hello_lines: hellos.map(|col| c.u32(r, col)),
                 };
                 if row != CreatureDialogText::default() {
                     data.creatures.insert(c.u32(r, id), row);
@@ -3752,7 +3763,11 @@ fn pet_flair_rows(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua
 }
 
 /// `PathEpisode.tbl` and `PathMission.tbl`, the static path data (`openstar_lua::path_episode`).
-fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::path_episode::PathData {
+fn path_tables(
+    fs: &FileSystem,
+    text: &dyn Fn(u32) -> String,
+    voices: &HashMap<u32, u32>,
+) -> openstar_lua::path_episode::PathData {
     use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow};
     let mut data = PathData::default();
     if let Some(t) = table(fs, PATH_EPISODE) {
@@ -3803,6 +3818,7 @@ fn path_tables(fs: &FileSystem, text: &dyn Fn(u32) -> String) -> openstar_lua::p
                     summary: text(t.u32(r, summary)),
                     unlock: text(t.u32(r, unlock)),
                     completed: text(completed),
+                    voices: [t.u32(r, unlock), completed].map(|id| voices.get(&id).copied().unwrap_or(0)),
                     contact,
                     episode: t.u32(r, episode),
                     flags: t.u32(r, flags),
