@@ -57,7 +57,8 @@ pub struct CollisionTree {
     /// like a submesh's): the tree is skipped while that geoset is hidden.
     /// `0xFFFF` = always on.
     pub geoset_id: u16,
-    /// 0–4 in the shipped models; meaning unknown.
+    /// The material it is of, an index into [`Model::materials`](super::Model::materials): a ray that hits it reports that
+    /// one's first layer's surface (`0x1402fee80`). 0–4 in the shipped models.
     pub kind: u16,
 }
 

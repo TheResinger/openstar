@@ -257,7 +257,7 @@ mod tests {
                 sway: 0,
             })
             .collect();
-        SectorFile { walls: Solid::of(&sector).map(Arc::new), sky, zone: sky + 300 }
+        SectorFile { walls: Solid::of(&sector, &[]).map(Arc::new), sky, zone: sky + 300 }
     }
 
     /// The outside, then two rooms side by side with an opening between them, and a door out of the first.

@@ -1800,23 +1800,53 @@ pub struct MeshStates {
     submeshes: Vec<(u16, u32)>,
     /// What its header does to all of them ([`openstar_vfs::m3::Model::overlay`]).
     overlay: Option<Box<openstar_vfs::m3::RenderState>>,
-    /// By submesh, its material's layers' glow colour tracks ([`MeshStates::of_unit`]); empty when none is animated.
+    /// By submesh, its material's layers' glow tracks ([`MeshStates::of_unit`]); empty when none is animated.
     glows: Vec<Option<GlowTracks>>,
 }
 
-/// The glow colour tracks of a material's layers (layer `+0x108`), linear.
-type GlowTracks = [Vec<(u32, [f32; 3])>; 4];
+/// The glow of a material's layers over its model's timeline, linear.
+type GlowTracks = [GlowTrack; 4];
+
+#[derive(Debug, Clone, Default)]
+struct GlowTrack {
+    /// Layer `+0x108`; white without keys.
+    colour: Vec<(u32, [f32; 3])>,
+    /// What the glow channel is multiplied by (layer `+0x60`), 1 without keys: of a model that went through
+    /// [`free_glow`].
+    strength: Vec<(u32, f32)>,
+}
+
+/// The glow channel of a layer's tracks.
+const GLOW: usize = 3;
+
+/// Whether `layer`'s glow channel changes over its model's timeline.
+fn glow_moves(layer: &openstar_vfs::m3::MaterialLayer) -> bool {
+    let track = &layer.channel_tracks[GLOW];
+    (layer.sources[GLOW] == 0 || layer.gates[GLOW] != 0) && track.iter().any(|k| k.1 != track[0].1)
+}
+
+/// Take the glow that changes over the model's timeline out of its materials, which are then drawn as if it were 1, for
+/// [`MeshStates::of_stage`] to give it.
+pub fn free_glow(model: &mut openstar_vfs::m3::Model) {
+    for layer in model.materials.iter_mut().flat_map(|m| &mut m.layers).filter(|l| glow_moves(l)) {
+        layer.channel_values[GLOW] = Some(1.0);
+    }
+}
 
 fn lerp3(a: [f32; 3], b: [f32; 3], k: f32) -> [f32; 3] {
     std::array::from_fn(|i| lerp(a[i], b[i], k))
 }
 
-/// The glow colour tracks of a material whose glow changes over its model's timeline.
-fn glow_tracks(material: &openstar_vfs::m3::Material) -> Option<GlowTracks> {
+/// The glow tracks of a material whose glow colour, or with `strength` the glow itself, changes over its model's
+/// timeline.
+fn glow_tracks(material: &openstar_vfs::m3::Material, strength: bool) -> Option<GlowTracks> {
     let moves = |t: &[(u32, [f32; 3])]| t.iter().any(|k| k.1 != t[0].1);
-    material.layers.iter().any(|l| moves(&l.glow_colour_track)).then(|| {
-        std::array::from_fn(|i| material.layers.get(i).map_or_else(Vec::new, |l| l.glow_colour_track.clone()))
-    })
+    let track = |l: &openstar_vfs::m3::MaterialLayer| GlowTrack {
+        colour: l.glow_colour_track.clone(),
+        strength: if strength && glow_moves(l) { l.channel_tracks[GLOW].clone() } else { Vec::new() },
+    };
+    let changes = material.layers.iter().any(|l| moves(&l.glow_colour_track) || strength && glow_moves(l));
+    changes.then(|| std::array::from_fn(|i| material.layers.get(i).map(track).unwrap_or_default()))
 }
 
 impl MeshStates {
@@ -1832,7 +1862,17 @@ impl MeshStates {
     /// The same for a unit's model, which plays its own sequences: with the glow colours of its materials, which are on
     /// the model's timeline too (an Eldan circuit's stand is red, its AP_State0 green).
     pub fn of_unit(model: &openstar_vfs::m3::Model) -> Option<MeshStates> {
-        let tracks = |s: &openstar_vfs::m3::Submesh| glow_tracks(model.materials.get(s.material?)?);
+        MeshStates::glowing(model, false)
+    }
+
+    /// The same for a model a script stands on a stage, which went through [`free_glow`]: with how much its materials glow,
+    /// too (the light behind each faction on the character creation's race page comes up so).
+    pub fn of_stage(model: &openstar_vfs::m3::Model) -> Option<MeshStates> {
+        MeshStates::glowing(model, true)
+    }
+
+    fn glowing(model: &openstar_vfs::m3::Model, strength: bool) -> Option<MeshStates> {
+        let tracks = |s: &openstar_vfs::m3::Submesh| glow_tracks(model.materials.get(s.material?)?, strength);
         let glows: Vec<Option<GlowTracks>> = model.submeshes.iter().map(tracks).collect();
         match MeshStates::of(model) {
             states if glows.iter().all(Option::is_none) => states,
@@ -1862,8 +1902,8 @@ impl MeshStates {
             let (Some(draw), Some(tracks)) = (draw, tracks) else { continue };
             draw.glow = Some(tracks.each_ref().map(|t| {
                 // An empty track leaves the layer's glow white (`MaterialUniform::from_material`).
-                let colour = at.blend(|ms| sample(t, ms, [1.0; 3], lerp3), lerp3);
-                [colour[0], colour[1], colour[2], 0.0]
+                let [r, g, b] = at.blend(|ms| sample(&t.colour, ms, [1.0; 3], lerp3), lerp3);
+                [r, g, b, at.blend(|ms| sample(&t.strength, ms, 1.0, lerp), lerp)]
             }));
         }
         if out.iter().all(|s| s.as_ref().is_some_and(EffectSubmesh::is_plain)) { Vec::new() } else { out }
@@ -2485,16 +2525,18 @@ mod tests {
         const RED: [f32; 3] = [1.5, 0.0, 0.0];
         const GREEN: [f32; 3] = [0.05, 1.5, 0.47];
         let track = vec![(0, GREEN), (10000, GREEN), (13333, RED), (16333, RED), (20000, GREEN), (30000, GREEN)];
-        let glows = vec![Some([track, Vec::new(), Vec::new(), Vec::new()]), None];
+        let mut tracks = GlowTracks::default();
+        tracks[0].colour = track;
+        let glows = vec![Some(tracks), None];
         let states = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0); 2], overlay: None, glows };
         let glow = |layers: &[Layer]| states.at_layers(layers)[0].unwrap().glow.unwrap()[0];
-        assert_eq!(glow(&[(14000.0, 1.0)]), [1.5, 0.0, 0.0, 0.0]);
-        assert_eq!(glow(&[(25000.0, 1.0)]), [0.05, 1.5, 0.47, 0.0]);
+        assert_eq!(glow(&[(14000.0, 1.0)]), [1.5, 0.0, 0.0, 1.0]);
+        assert_eq!(glow(&[(25000.0, 1.0)]), [0.05, 1.5, 0.47, 1.0]);
         // Half way over from one to the other.
         assert_eq!(glow(&[(14000.0, 1.0), (25000.0, 0.5)])[1], 0.75);
         // The other submesh has no glow of its own, and a layer without a track stays white.
         let drawn = states.at_layers(&[(14000.0, 1.0)]);
-        assert_eq!((drawn[1].unwrap().glow, drawn[0].unwrap().glow.unwrap()[1]), (None, [1.0, 1.0, 1.0, 0.0]));
+        assert_eq!((drawn[1].unwrap().glow, drawn[0].unwrap().glow.unwrap()[1]), (None, [1.0; 4]));
         // One that changes nothing is left as it is.
         let still = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0)], overlay: None, glows: Vec::new() };
         assert!(still.at_layers(&[(14000.0, 1.0)]).is_empty());
@@ -3246,5 +3288,32 @@ mod tests {
             let angle = v.normalize().dot(Vec3::Y).acos();
             assert!((0.0999..=0.2001).contains(&angle), "{angle}");
         }
+    }
+
+    #[test]
+    fn a_stages_model_glows_by_its_sequence() {
+        use openstar_vfs::m3::{Material, MaterialLayer, Model, RenderState, Submesh};
+        // A plane that adds, dark in one sequence and glowing in the next.
+        let track = vec![(0, 0.0), (1000, 0.0), (2000, 1.0), (3000, 1.0)];
+        let mut layer = MaterialLayer { glow_colour_track: vec![(0, [0.0, 0.2, 0.4])], ..Default::default() };
+        (layer.channel_values[GLOW], layer.channel_tracks[GLOW]) = (Some(0.0), track);
+        let submesh = Submesh {
+            start_index: 0, index_count: 3, start_vertex: 0, vertex_count: 3, material: Some(0), group_id: -1,
+            anatomy_id: 0, geoset_id: 0xFFFF, flags: 0, queries: 0, uv_animations: [0xFFFF; 4], field_18: 0,
+            layer_uv_sets: [3; 4], skin: None,
+        };
+        let mut model = Model {
+            submeshes: vec![submesh],
+            materials: vec![Material { layers: vec![layer], blend: 3, ..Default::default() }],
+            render_states: vec![RenderState { parent: 0xFFFF, ..Default::default() }],
+            ..Default::default()
+        };
+        // Only its glow changes, which a unit's states do not follow.
+        assert!(MeshStates::of_unit(&model).is_none());
+        free_glow(&mut model);
+        assert_eq!(model.materials[0].layers[0].channel_values[GLOW], Some(1.0));
+        let states = MeshStates::of_stage(&model).unwrap();
+        let glow = |ms: f32| states.at_layers(&[(ms, 1.0)])[0].unwrap().glow.unwrap()[0];
+        assert_eq!((glow(500.0), glow(1500.0), glow(2500.0)), ([0.0, 0.2, 0.4, 0.0], [0.0, 0.2, 0.4, 0.5], [0.0, 0.2, 0.4, 1.0]));
     }
 }

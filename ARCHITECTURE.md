@@ -390,7 +390,8 @@ Known gaps:
   `0.45 + 0.55 · N·L`. The layers' normal maps bend the lighting normal in every combine family.
 - **UV modes.** Layer +0x120 (default 3) indexes a table of 4×4 matrices
   (`DAT_140c79e10`); entry `m` scales by `2^(m − 3)` (`scene.rs`
-  `uv_mode_scale`). Layer +0x124 is unknown (seen 0, 7, 9).
+  `uv_mode_scale`). Layer +0x124 is what it is made of, a
+  `MaterialType.tbl` id (`spec/rules/audio.md` §8.5).
 - **Skins.** Submesh `+0x1C` names a record of header slot `0x560` (`m3::Skin`): a pass that dissolves the submesh
   through a mask and a ramp, or draws a glow over it. Only the spell effect models draw theirs so far
   (`spec/rules/spell-animation.md` §5.2).
@@ -703,10 +704,11 @@ disassembled). `scene.wgsl` `deferred_light` ports its mode-0 case.
     `FUN_1407cb160` (+0xF60, block 2) fill the same constants for other
     draws. The env-cube pass draws one with a flat SH (DC 1.738). The gradient track
   (block +128: pitch, yaw, then 16 RGBA bands at +16) is added to it in the world
-  (`vfs::sky::fog`, `fog.wgsl` `sky_band`; the bands' heights are in `spec/rules/fog.md` §2). Both
-  PreGame skies' bands are black and their pitch and yaw 0. Login sky 467's block 1
-  holds three coloured sphere lights; char-select sky 383's is empty, so its
-  dome is black.
+  (`vfs::sky::fog`, `fog.wgsl` `sky_band`; the bands' heights are in `spec/rules/fog.md` §2), and on
+  the PreGame stage. Login sky 467's block 1
+  holds three coloured sphere lights; char-select sky 383's is empty, but all 16 of its bands are
+  (0, 0.108, 0.180): the room is open behind, and that blue shows through its vignette on every page of character
+  select and creation (real-client capture of 2026-12-25; within 5 of 255 of it in the middle of the race page).
 - **Sky models.** `Sky_HalonRing_Nebula_002.m3` is cards whose materials
   (blend 4, UV mode 3) pick layers by vertex blend weights; the picked layers
   1–2 have opacity 0, so the cards fade out toward their edges. Drawn with
@@ -1136,8 +1138,10 @@ What is still missing:
 
 - The room `CharacterCreation_BG_001.m3` now draws, lit by the sky's model
   lighting (none, for sky 383), so only its emissive teal shell and scanlines
-  show. The CC_LIT rig lights do not reach it: its materials are drawn in the
-  forward pass.
+  show, before the blue of the sky's dome. The CC_LIT rig lights do not reach it: its materials are drawn in the
+  forward pass. What is blue and red on it on the race page are the glowing planes of `CC_LIT_FactionSelect_*`
+  (`spec/rules/model-lights.md` §6). At its far sides ours shows faint scanlines that the client does not: the vignette
+  lies over them there, and under them here, where what adds is drawn after what blends. **PROVISIONAL**
 - Soft-particle submeshes (material flag 0x2000, e.g. `PRP_Planet_All_000`
   material 11) are skipped until the depth fade exists (see **Layered M3
   materials**).

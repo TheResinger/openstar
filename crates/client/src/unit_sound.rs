@@ -24,8 +24,8 @@ use crate::units::table;
 /// The `SoundContext` rows of the male and the female switch (`FUN_14045aec0`); of type 4, a `SoundSwitch` id.
 const MALE_CONTEXT: u32 = 0x3d;
 const FEMALE_CONTEXT: u32 = 0x3c;
-/// `materialType` 22 is not stepped on (`FUN_140472cd0`).
-const NO_STEPS: u32 = 22;
+/// `MaterialType` 22 is not stepped on: the ray goes on through it (`0x1404729d7`).
+pub const NO_STEPS: u32 = 22;
 /// How often the units' looks are read again, for a change of weapon or armour.
 const LOOK_AGAIN_MS: f32 = 1000.0;
 
@@ -232,14 +232,11 @@ impl UnitSounds {
         }
     }
 
-    /// A unit's model came to an event of its sequence (`FUN_140472700`). `ground` is the `materialType` under it,
-    /// `None` off the terrain, where the last one stays.
-    ///
-    /// **PROVISIONAL**: the client casts a ray down and takes the heaviest material of what it hits, props as well as
-    /// the terrain; standing on a prop keeps the terrain's last one here.
+    /// A unit's model came to an event of its sequence (`FUN_140472700`). `ground` is the `MaterialType` it steps
+    /// on; with none (`None` or 0) the last one stays (`0x140472a25`).
     pub fn model_event(&mut self, unit: u32, event: u32, ground: Option<u32>) {
         let (Some(tables), Some(heard)) = (&self.tables, self.heard.get_mut(&unit)) else { return };
-        if let Some(material) = ground.filter(|&m| m != 0 && m != NO_STEPS) {
+        if let Some(material) = ground.filter(|&m| m != 0) {
             heard.material = material;
         }
         let sounds = tables.steps.of(event, heard.voice.visual_type, heard.material);

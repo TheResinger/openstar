@@ -44,12 +44,12 @@ use openstar_protocol::wire::{
 };
 use openstar_vfs::area::{self, Area};
 
-use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
+use crate::collision::{floor_under, Body, CollisionWorld, LandTriangles, Mover, ViewTriangles, WorldTriangles};
 use crate::cast_anim::{self, CastAnimations};
 use crate::world_camera::{CameraSettings, Steer, Surroundings, WorldCamera};
 use crate::telegraph::{GroundTelegraphs, TelegraphSettings};
 use crate::outline::{Marked, Outline};
-use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
+use crate::unit_sound::{NO_STEPS, UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, EmoteCue, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
 use crate::particles::StateValue;
@@ -590,8 +590,8 @@ pub struct WorldSession {
     /// The units' sounds, and this frame's for the sound system.
     sounds: UnitSounds,
     audio: Option<UnitAudio>,
-    /// `WorldLayer.materialType` by id, what the units step on.
-    materials: HashMap<u32, u32>,
+    /// What the ground's layers are made of, for the units' steps.
+    materials: HashMap<u32, world::LayerMaterial>,
     /// Whether the player's figure was last drawn dead; `None` before the first time.
     was_dead: Option<bool>,
     offline: bool,
@@ -1035,7 +1035,8 @@ impl WorldSession {
             // Nothing to keep out of yet: start over once the world is there.
             self.camera.cut();
         }
-        let ground = |x: f32, z: f32| self.height_at(x, z);
+        let solid = WorldTriangles { areas: &self.areas, props: &self.collision };
+        let ground = |at: Vec3, depth: f32| floor_under(&solid, at, depth);
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,
@@ -1714,8 +1715,12 @@ impl WorldSession {
                         continue;
                     }
                 };
-                let at = if Some(unit) == player { Some(self.position) } else { self.entities.place(unit).map(|p| p.0) };
-                let ground = at.and_then(|at| self.material_at(at));
+                let (at, size) = if Some(unit) == player {
+                    (Some(self.position), 1.0)
+                } else {
+                    (self.entities.place(unit).map(|p| p.0), self.entities.size(unit).unwrap_or(1.0))
+                };
+                let ground = at.and_then(|at| self.material_at(at, PLAYER_HEIGHT * 0.5 * size));
                 self.sounds.model_event(unit, event, ground);
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
@@ -1844,16 +1849,21 @@ impl WorldSession {
         self.audio = Some(UnitAudio { listener, places, missiles, commands });
     }
 
-    /// The `materialType` of the ground at `at`, the heaviest of its layers but those of none; `None` off the
-    /// terrain, more than half a metre above or below it.
-    fn material_at(&self, at: Vec3) -> Option<u32> {
-        let tile = area::tile_at(at.x, at.z)?;
-        if (self.height_at(at.x, at.z)? - at.y).abs() > 0.5 {
-            return None;
+    /// The `MaterialType` a unit at `at` steps on, 0 for a surface of none, `None` for no surface (`0x140472820` to
+    /// `0x140472a36`): a ray from half the unit's height above its feet to as far below them, over the terrain and the
+    /// props' drawn triangles (flags `0x8009`), of whose hits the first counts that is not of [`NO_STEPS`].
+    ///
+    /// **PROVISIONAL**: `half` is ours (the client's is the unit's `+0x570` at its size, `+0x12c4`), and the other units
+    /// are not asked.
+    fn material_at(&self, at: Vec3, half: f32) -> Option<u32> {
+        let from = at + Vec3::Y * half;
+        let mut hits = self.collision.surfaces_under(from, half * 2.0);
+        if let Some(land) = floor_under(&LandTriangles(&self.areas), from, half * 2.0) {
+            let tile = area::tile_at(at.x, at.z)?;
+            let layers = world::ground_at(self.areas.get(&tile)?, tile, at.x, at.z);
+            hits.push((from.y - land, layers.map_or(0, |l| world::ground_material(l, &self.materials))));
         }
-        let layers = world::ground_at(self.areas.get(&tile)?, tile, at.x, at.z)?;
-        let material = |layer: u32| self.materials.get(&layer).copied().unwrap_or(0);
-        layers.into_iter().filter(|&(layer, _)| material(layer) != 0).max_by_key(|&(_, weight)| weight).map(|(l, _)| material(l))
+        hits.into_iter().filter(|&(_, m)| m != NO_STEPS).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, m)| m)
     }
 
     fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
@@ -1909,7 +1919,7 @@ impl WorldSession {
                         self.collision.add_sector(&m.path, m.solid.clone());
                     } else if !m.path.starts_with(entities::MODEL_KEY_PREFIX) {
                         let _s = crate::frame_profile::span("stream: collision model");
-                        self.collision.add_model(&m.path, m.model.as_ref());
+                        self.collision.add_model(&m.path, m.model.as_ref(), m.drawn.clone());
                     }
                     self.models.push_back(*m);
                 }
@@ -2661,7 +2671,7 @@ mod tests {
         collision.add_tile(tile, &hall);
         areas.insert(tile, Arc::new(hall));
         assert!(!tile_is_in(&areas, &mut collision, at));
-        collision.add_model("hall.m3", None);
+        collision.add_model("hall.m3", None, None);
         assert!(tile_is_in(&areas, &mut collision, at));
         assert!(terrain_height(&areas, at.x, at.z).is_none());
         // A tile the map has no file for, and a place outside the world.

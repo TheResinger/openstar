@@ -2405,8 +2405,9 @@ impl Scene {
 
     /// Record the scene draw into `cb` (inside an active dynamic-rendering pass
     /// with a bound colour+depth attachment of the pipeline's formats). With telegraphs to draw, the frame is
-    /// [`Part::Ground`], [`Scene::draw_telegraphs`], then [`Part::Rest`]; otherwise it is [`Part::All`]. With water in
-    /// view [`Scene::draw_water`] goes before [`Part::Blended`], which the last of those leaves out.
+    /// [`Part::Ground`], [`Scene::draw_telegraphs`], [`Part::Units`], [`Scene::cut_telegraphs`], then [`Part::Rest`];
+    /// otherwise it is [`Part::All`]. With water in view [`Part::Clutter`], [`Scene::draw_water`] and [`Part::Blended`]
+    /// take the place of [`Part::Rest`], and [`Part::Solid`], the water and [`Part::Blended`] that of [`Part::All`].
     /// `mark` labels the GPU time since the last mark (the frame profile's `gpu sky`, `gpu opaque`, ...).
     pub fn draw(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, frame: &Frame, part: Part, mark: &dyn Fn(&'static str)) {
         let device = &self.device;
@@ -2802,12 +2803,14 @@ pub enum Part {
     All,
     /// The sky and the opaque terrain and props, which telegraphs lie on.
     Ground,
-    /// The opaque units, the clutter, then everything translucent.
+    /// The opaque units, which telegraphs do not lie on.
+    Units,
+    /// The clutter, then everything translucent.
     Rest,
+    /// The clutter alone, which the water lies over.
+    Clutter,
     /// The sky, everything opaque and the clutter, which the water lies over.
     Solid,
-    /// The opaque units and the clutter.
-    Units,
     /// Everything translucent, over the water.
     Blended,
     /// The models on the screen, over all of it and the particles; no other part has them.
@@ -2827,17 +2830,17 @@ impl Part {
         match self {
             Part::All | Part::Overlay => true,
             Part::Ground => opaque && ground,
-            Part::Rest => !(opaque && ground),
-            Part::Solid => opaque,
             Part::Units => opaque && !ground,
-            Part::Blended => !opaque,
+            Part::Clutter => false,
+            Part::Solid => opaque,
+            Part::Rest | Part::Blended => !opaque,
         }
     }
 
     /// Whether the ground's clutter goes over what it has of the opaque: once a frame, before the water, which shows
     /// it through as it does the ground (`spec/rules/water.md` §8).
     fn has_clutter(self) -> bool {
-        matches!(self, Part::All | Part::Rest | Part::Solid | Part::Units)
+        matches!(self, Part::All | Part::Rest | Part::Solid | Part::Clutter)
     }
 }
 
@@ -5865,9 +5868,9 @@ mod tests {
     fn a_frames_parts_draw_everything_once() {
         let splits: [&[Part]; 4] = [
             &[Part::All],
-            &[Part::Ground, Part::Rest],
+            &[Part::Ground, Part::Units, Part::Rest],
             &[Part::Solid, Part::Blended],
-            &[Part::Ground, Part::Units, Part::Blended],
+            &[Part::Ground, Part::Units, Part::Clutter, Part::Blended],
         ];
         for parts in splits {
             assert_eq!(parts.iter().filter(|p| p.has_clutter()).count(), 1, "{parts:?}");

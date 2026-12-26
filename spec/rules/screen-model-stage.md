@@ -254,7 +254,7 @@ two arkships (2) attached to its point 78. Choosing a realm plays 1109 on the sh
 | 25 | its shadow | at (0, 50, 0), dressed alike, for the customization's portraits |
 | 33 | `Rowsdower.m3` | on the turntable when the roster is empty |
 | 10013, 10014 | the alarm lights | attached to 76 and 77; 1122 off, 1071 while deleting |
-| 10015 to 10018 | the `CC_LIT_*` lights | models of lights alone (`model-lights.md`); 1118, 1120 and 1122 are their states |
+| 10015 to 10018 | the `CC_LIT_*` lights | models of lights, the two factions' with glowing planes as well (`model-lights.md` §6); 1118, 1120 and 1122 are their states |
 | 20001 to 20025 | the line-up, one of each race and sex | follow points 20 to 24, 68 and 129 to 137, or 70 when they are not shown |
 | 20000 | `CharacterDelete_RED.m3` | attached to the character; its 150 played once, with its end told, ends a deletion |
 

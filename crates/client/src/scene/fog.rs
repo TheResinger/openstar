@@ -41,11 +41,21 @@ pub(super) struct FogBlock {
     sky_bands: [[f32; 4]; FOG_BANDS],
 }
 
+/// The heights of the dome's rings as the shader has them.
+fn band_heights() -> [[f32; 4]; FOG_BANDS / 4] {
+    std::array::from_fn(|i| std::array::from_fn(|k| FOG_BAND_HEIGHTS[4 * i + k]))
+}
+
 impl FogBlock {
     /// The same without the fog.
     pub fn clear(mut self) -> FogBlock {
         self.eye[3] = 0.0;
         self
+    }
+
+    /// No fog, and a dome with this gradient added to its light.
+    pub fn dome(sky: &Gradient) -> FogBlock {
+        FogBlock { heights: band_heights(), ..FogBlock::default() }.with_sky(sky)
     }
 
     /// The same with the gradient of the sky's dome.
@@ -64,7 +74,7 @@ impl FogBlock {
         FogBlock {
             sh: fog.sh.map(|[r, g, b]| [r, g, b, 0.0]),
             bands: fog.gradient.bands,
-            heights: std::array::from_fn(|i| std::array::from_fn(|k| FOG_BAND_HEIGHTS[4 * i + k])),
+            heights: band_heights(),
             up: [fog.gradient.up[0], fog.gradient.up[1], fog.gradient.up[2], fog.sky_fog],
             eye: eye.extend(1.0).to_array(),
             focus: [focus.x, focus.z, fade, fade_bias],
@@ -251,6 +261,11 @@ mod tests {
     #[test]
     fn no_block_is_no_fog() {
         assert_eq!(FogBlock::default().eye[3], 0.0);
+        // Nor does a stage's sky, whose dome has its bands at the rings' heights.
+        let bands = Gradient { bands: [[0.0, 0.1, 0.2, 1.0]; FOG_BANDS], ..Gradient::default() };
+        let dome = FogBlock::dome(&bands);
+        assert_eq!((dome.eye[3], dome.sky_bands[7], dome.sky_up[1]), (0.0, [0.0, 0.1, 0.2, 1.0], 1.0));
+        assert_eq!(dome.heights, block(0.0, 0.0).heights);
         assert_eq!((block(50.0, 700.0).eye[3], block(50.0, 700.0).clear().eye[3]), (1.0, 0.0));
         assert_eq!(FOG_VEC4, 52);
     }

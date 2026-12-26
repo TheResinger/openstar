@@ -606,6 +606,13 @@ pub struct Submesh {
     pub skin: Option<usize>,
 }
 
+impl Material {
+    /// What its first four layers are made of ([`MaterialLayer::surface`]), 0 for those it has not.
+    pub fn surfaces(&self) -> [u32; 4] {
+        std::array::from_fn(|i| self.layers.get(i).map_or(0, |l| l.surface))
+    }
+}
+
 impl Submesh {
     /// Whether material layer `layer` samples the vertex's second
     /// texture-coordinate set. The client's shader key (`FUN_14030e510`)
@@ -625,6 +632,12 @@ impl Submesh {
     /// (`FUN_1402fd330`).
     pub fn blocks_view(&self) -> bool {
         self.queries & 0x02 != 0
+    }
+
+    /// Whether the ray that finds what a unit steps on takes its triangles: it asks a prop for 1 (`0x8009`,
+    /// `0x140472924`, `FUN_140379200`), and a model answers with the submeshes that have that bit (`0x1402ff790`).
+    pub fn stepped_on(&self) -> bool {
+        self.queries & 0x01 != 0
     }
 
     /// Not drawn in the main (colour) pass (flag `0x02`).
@@ -731,6 +744,9 @@ pub struct MaterialLayer {
     /// of per-layer texture-coordinate transforms (`DAT_140c79e10`, filled at
     /// start-up) that `ModelVS` applies. The table's contents are not decoded.
     pub uv_mode: u32,
+    /// What the layer is made of (layer `+0x124`): a `MaterialType.tbl` id, 0 for none. A ray that hits the material
+    /// reports its first four layers' (`FUN_1402fe940`, `0x140300990`), which the steps on it sound by.
+    pub surface: u32,
 }
 
 impl MaterialLayer {
@@ -1321,6 +1337,7 @@ pub(crate) fn read_layers(bytes: &[u8], layers_at: usize, count: usize) -> Resul
             std::array::from_fn(|k| first_track_value(bytes, l + 0xA8 + k * 0x18, layer_nested, 1))
                 .map(|v| v.map(|v| v[0]));
         let uv_mode = u32_at(bytes, l + 0x120)?;
+        let surface = u32_at(bytes, l + 0x124)?;
         let channel_tracks = std::array::from_fn(|c| {
             read_f32_track(bytes, layer_nested, l + 0x18 + c * 0x18).unwrap_or_default()
         });
@@ -1336,6 +1353,7 @@ pub(crate) fn read_layers(bytes: &[u8], layers_at: usize, count: usize) -> Resul
             glow_colour_track,
             extra_values,
             uv_mode,
+            surface,
         });
     }
     Ok(layers)
@@ -2378,6 +2396,7 @@ mod tests {
             glow_colour_track: Vec::new(),
             extra_values: [None; 4],
             uv_mode: 3,
+            surface: 0,
         }
     }
 

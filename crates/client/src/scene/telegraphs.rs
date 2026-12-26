@@ -3,23 +3,26 @@
 //! 1. `TelegraphPS` draws each volume's box into a mask over the frame. Every pixel rebuilds the ground's position
 //!    from the depth, drops out when it lies outside the volume, and writes how bright the wave is there into the
 //!    channel of the telegraph's class. Overlaps keep the brighter value (MAX blending).
-//! 2. `TelegraphColorPS` turns the mask into the classes' colours with an outline, weaker on steep ground.
+//! 2. `TelegraphColorPS` turns the mask into the classes' colours with an outline, weaker on steep ground, in a picture
+//!    of its own (the renderer's `+0x790`).
+//! 3. The picture is laid over the whole frame, premultiplied, once all of it is drawn and graded (`FUN_14035f590`): over
+//!    the clutter, the water and what is translucent, which have no part in the mask.
 //!
-//! The client draws them between its lighting and its transparents, over terrain and props but not units (it marks
-//! those in the stencil). [`Scene::draw`] gets the same by drawing in two parts: the ground, then, over the
-//! telegraphs, everything else.
+//! The mask is made from the depth of what is opaque, and only where the stencil has terrain or props, not units.
+//! [`Scene::draw`] has no stencil: it draws the ground first, whose depth makes the mask, then the opaque units, and the
+//! picture is cleared where those came in front ([`Scene::cut_telegraphs`]).
 //!
-//! **PROVISIONAL**: how the client lays the colours over the scene is not traced; they are premultiplied, so they go
-//! on as such. The ground's normal comes from the depth, where the client has it in its G-buffer. The mask is 16-bit
-//! float.
+//! **PROVISIONAL**: the ground's normal comes from the depth, where the client has it in its G-buffer. The mask is 16-bit
+//! float. The picture goes on after the smoothing, not before it.
 
 use super::*;
-use crate::post::SCENE_FORMAT;
 use openstar_lua::openstar_rules::telegraph::{in_half, ColourSet, Look, Volume};
 use openstar_lua::openstar_rules::cinematic;
 
 const TELEGRAPH_WGSL: &str = include_str!("../telegraph.wgsl");
 const MASK_FORMAT: vk::Format = vk::Format::R16G16B16A16_SFLOAT;
+const PICTURE_FORMAT: vk::Format = vk::Format::R8G8B8A8_UNORM;
+const GROUND_FORMAT: vk::Format = vk::Format::R32_SFLOAT;
 /// Volumes drawn at most; any past it are left out.
 const CAPACITY: usize = 256;
 /// The edge's wobble on a highlighted telegraph, in metres.
@@ -41,6 +44,8 @@ const DEPTH_BINDING: u32 = 1;
 const MASK_BINDING: u32 = 2;
 const SAMPLER_BINDINGS: [u32; 2] = [3, 4];
 const TEXTURE_BINDING: u32 = 5;
+const PICTURE_BINDING: u32 = 12;
+const GROUND_BINDING: u32 = 13;
 
 /// One volume of a telegraph to draw this frame.
 #[derive(Debug, Clone, Copy)]
@@ -173,15 +178,28 @@ pub(super) struct TelegraphPass {
     /// A buffer and set per frame in flight.
     buffers: Vec<GpuBuffer>,
     sets: Vec<vk::DescriptorSet>,
-    mask: Option<GpuImage>,
+    targets: Option<Targets>,
+}
+
+/// What the passes draw into, the size of the scene's target.
+struct Targets {
+    mask: GpuImage,
+    /// The telegraphs in colour, premultiplied.
+    picture: GpuImage,
+    /// The ground's depth where they are, 0 elsewhere.
+    ground: GpuImage,
 }
 
 /// The pipelines, by index.
 const MASK_PIPELINE: usize = 0;
 const COLOUR_PIPELINE: usize = 1;
+const KEEP_PIPELINE: usize = 2;
+const CUT_PIPELINE: usize = 3;
+const LAY_PIPELINE: usize = 4;
 
 impl TelegraphPass {
-    fn new(scene: &Scene, fs: &FileSystem) -> Result<TelegraphPass> {
+    /// `format` is the frame's.
+    fn new(scene: &Scene, fs: &FileSystem, format: vk::Format) -> Result<TelegraphPass> {
         let device = &scene.device;
         // What is made so far is freed by the drop should a later step fail.
         let mut pass = TelegraphPass {
@@ -195,7 +213,7 @@ impl TelegraphPass {
             textures: Vec::new(),
             buffers: Vec::new(),
             sets: Vec::new(),
-            mask: None,
+            targets: None,
         };
         for path in TEXTURES {
             pass.textures.push(load_texture_image(
@@ -223,14 +241,14 @@ impl TelegraphPass {
         let fragment = vk::ShaderStageFlags::FRAGMENT;
         let mut bindings =
             vec![binding(0, vk::DescriptorType::STORAGE_BUFFER, fragment | vk::ShaderStageFlags::VERTEX)];
-        let images = [DEPTH_BINDING, MASK_BINDING].into_iter().chain((0..TEXTURES.len() as u32).map(|i| TEXTURE_BINDING + i));
+        let images = [DEPTH_BINDING, MASK_BINDING, PICTURE_BINDING, GROUND_BINDING].into_iter().chain((0..TEXTURES.len() as u32).map(|i| TEXTURE_BINDING + i));
         bindings.extend(images.map(|b| binding(b, vk::DescriptorType::SAMPLED_IMAGE, fragment)));
         bindings.extend(SAMPLER_BINDINGS.map(|b| binding(b, vk::DescriptorType::SAMPLER, fragment)));
         let frames = FRAMES_IN_FLIGHT as u32;
         let size = |ty, count: u32| vk::DescriptorPoolSize::default().ty(ty).descriptor_count(count * frames);
         let sizes = [
             size(vk::DescriptorType::STORAGE_BUFFER, 1),
-            size(vk::DescriptorType::SAMPLED_IMAGE, 2 + TEXTURES.len() as u32),
+            size(vk::DescriptorType::SAMPLED_IMAGE, 4 + TEXTURES.len() as u32),
             size(vk::DescriptorType::SAMPLER, 2),
         ];
         unsafe {
@@ -278,43 +296,71 @@ impl TelegraphPass {
 
         let module = telegraph_shader(device)?;
         // The box's far side, so that the camera can stand in it.
-        let mask = telegraph_pipeline(
-            device, pass.layout, module, (c"vs_box", c"fs_mask"), MASK_FORMAT, vk::CullModeFlags::FRONT,
-            vk::PipelineColorBlendAttachmentState::default()
-                .src_color_blend_factor(vk::BlendFactor::ONE)
-                .dst_color_blend_factor(vk::BlendFactor::ONE)
-                .color_blend_op(vk::BlendOp::MAX)
-                .src_alpha_blend_factor(vk::BlendFactor::ONE)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
-                .alpha_blend_op(vk::BlendOp::MAX),
-        );
-        let colour = telegraph_pipeline(
-            device, pass.layout, module, (c"vs_screen", c"fs_colour"), SCENE_FORMAT, vk::CullModeFlags::NONE,
-            vk::PipelineColorBlendAttachmentState::default()
-                .src_color_blend_factor(vk::BlendFactor::ONE)
-                .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
-                .color_blend_op(vk::BlendOp::ADD)
-                .src_alpha_blend_factor(vk::BlendFactor::ZERO)
-                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
-                .alpha_blend_op(vk::BlendOp::ADD),
-        );
+        let brighter = vk::PipelineColorBlendAttachmentState::default()
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE)
+            .color_blend_op(vk::BlendOp::MAX)
+            .src_alpha_blend_factor(vk::BlendFactor::ONE)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::MAX);
+        let over = vk::PipelineColorBlendAttachmentState::default()
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD);
+        let (back, none) = (vk::CullModeFlags::FRONT, vk::CullModeFlags::NONE);
+        // In the order of their indices.
+        let made = [
+            ((c"vs_box", c"fs_mask"), MASK_FORMAT, back, Some(brighter)),
+            ((c"vs_screen", c"fs_colour"), PICTURE_FORMAT, none, None),
+            ((c"vs_screen", c"fs_keep"), GROUND_FORMAT, none, None),
+            ((c"vs_screen", c"fs_cut"), PICTURE_FORMAT, none, None),
+            ((c"vs_lay", c"fs_lay"), format, none, Some(over)),
+        ]
+        .into_iter()
+        .try_for_each(|(entry, format, cull, blend)| {
+            pass.pipelines.push(screen_pipeline(device, pass.layout, module, entry, format, cull, blend)?);
+            Ok(())
+        });
         unsafe { device.destroy_shader_module(module, None) };
-        // Both are kept before either error is returned, for the drop.
-        let (mask, colour) = (mask.map(|p| pass.pipelines.push(p)), colour.map(|p| pass.pipelines.push(p)));
-        mask.and(colour)?;
-        Ok(pass)
+        made.map(|()| pass)
     }
 
-    /// A mask the size of the scene's target, read beside that target's depth. The GPU must be idle.
+    /// Targets the size of the scene's, read beside that one's depth. The GPU must be idle.
     fn resize(&mut self, extent: vk::Extent2D, depth: vk::ImageView) -> Result<()> {
-        destroy_image(&self.device, &self.allocator, self.mask.take());
-        let mask = create_mask(&self.device, &self.allocator, extent, MASK_FORMAT, "telegraph mask")?;
+        self.free_targets();
+        let make = |format, name| create_mask(&self.device, &self.allocator, extent, format, name);
+        let mut made = Vec::new();
+        for (format, name) in
+            [(MASK_FORMAT, "telegraph mask"), (PICTURE_FORMAT, "telegraph picture"), (GROUND_FORMAT, "telegraph ground")]
+        {
+            match make(format, name) {
+                Ok(image) => made.push(image),
+                Err(e) => {
+                    made.into_iter().for_each(|i| destroy_image(&self.device, &self.allocator, Some(i)));
+                    return Err(e);
+                }
+            }
+        }
+        let Ok([mask, picture, ground]) = <[GpuImage; 3]>::try_from(made) else { unreachable!("three were made") };
         for &set in &self.sets {
             write_image(&self.device, set, DEPTH_BINDING, depth);
             write_image(&self.device, set, MASK_BINDING, mask.view);
+            write_image(&self.device, set, PICTURE_BINDING, picture.view);
+            write_image(&self.device, set, GROUND_BINDING, ground.view);
         }
-        self.mask = Some(mask);
+        self.targets = Some(Targets { mask, picture, ground });
         Ok(())
+    }
+
+    fn free_targets(&mut self) {
+        if let Some(Targets { mask, picture, ground }) = self.targets.take() {
+            for image in [mask, picture, ground] {
+                destroy_image(&self.device, &self.allocator, Some(image));
+            }
+        }
     }
 
     fn write(&self, slot: usize, params: &GpuParams, items: &[GpuTelegraph]) {
@@ -332,7 +378,7 @@ impl TelegraphPass {
 
 impl Drop for TelegraphPass {
     fn drop(&mut self) {
-        destroy_image(&self.device, &self.allocator, self.mask.take());
+        self.free_targets();
         for t in self.textures.drain(..) {
             destroy_image(&self.device, &self.allocator, Some(t));
         }
@@ -358,15 +404,16 @@ impl Drop for TelegraphPass {
 
 impl Scene {
     /// Set up the telegraphs over the scene's target (`extent`, its depth `depth`), or again for a new one. The GPU
-    /// must be idle. Without its textures or pipelines the world is drawn with no telegraphs.
-    pub fn resize_telegraphs(&mut self, fs: Option<&FileSystem>, extent: vk::Extent2D, depth: vk::ImageView) {
-        if self.telegraph_pass.is_none() && fs.is_none() {
+    /// must be idle. To set them up it takes the game's files and the format of the frame they are laid over. Without its
+    /// textures or pipelines the world is drawn with no telegraphs.
+    pub fn resize_telegraphs(&mut self, setup: Option<(&FileSystem, vk::Format)>, extent: vk::Extent2D, depth: vk::ImageView) {
+        if self.telegraph_pass.is_none() && setup.is_none() {
             return;
         }
         let mut build = || -> Result<TelegraphPass> {
-            let mut pass = match (self.telegraph_pass.take(), fs) {
+            let mut pass = match (self.telegraph_pass.take(), setup) {
                 (Some(pass), _) => pass,
-                (None, Some(fs)) => TelegraphPass::new(self, fs)?,
+                (None, Some((fs, format))) => TelegraphPass::new(self, fs, format)?,
                 (None, None) => return Err(anyhow!("not set up")),
             };
             pass.resize(extent, depth)?;
@@ -383,23 +430,22 @@ impl Scene {
         self.telegraphs = Some((draws, style)).filter(|(d, _)| !d.is_empty());
     }
 
-    /// Whether this frame has telegraphs to draw between [`Part::Ground`] and [`Part::Rest`].
+    /// Whether this frame has telegraphs to draw, for which it is drawn in more parts ([`Scene::draw`]).
     pub fn has_telegraphs(&self) -> bool {
         self.world.as_ref().is_some_and(|w| w.passes_off & cinematic::pass::TELEGRAPHS == 0) && self.telegraphs.is_some() && self.telegraph_pass.is_some()
     }
 
-    /// Draw the telegraphs over `target` (a colour attachment, left so), outside any rendering pass. `depth_image` is
-    /// the ground's depth, a depth attachment before and after.
+    /// Draw the telegraphs into their picture, outside any rendering pass, after [`Part::Ground`]. `depth_image` is the
+    /// ground's depth, a depth attachment before and after.
     pub fn draw_telegraphs(
         &self,
         cb: vk::CommandBuffer,
         extent: vk::Extent2D,
         frame: &Frame,
-        target: vk::ImageView,
         depth_image: vk::Image,
     ) {
         let (Some(pass), Some((draws, style))) = (&self.telegraph_pass, &self.telegraphs) else { return };
-        let Some(mask) = &pass.mask else { return };
+        let Some(Targets { mask, picture, ground }) = &pass.targets else { return };
         let device = &self.device;
         let aspect = extent.width.max(1) as f32 / extent.height.max(1) as f32;
         let camera = &frame.camera;
@@ -425,24 +471,72 @@ impl Scene {
             device, cb, depth_image, depth, as_depth, as_texture, depth_access, vk::AccessFlags::SHADER_READ,
             depth_tests, shading,
         );
-        // Also after the last frame's read of the mask.
-        texture_barrier(
-            device, cb, mask.image, colour, vk::ImageLayout::UNDEFINED, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            vk::AccessFlags::empty(), write, shading, output,
-        );
+        // Also after the last frame's reads of them.
+        for image in [mask, picture, ground] {
+            texture_barrier(
+                device, cb, image.image, colour, vk::ImageLayout::UNDEFINED, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                vk::AccessFlags::empty(), write, shading, output,
+            );
+        }
         let clear = vk::AttachmentLoadOp::CLEAR;
         self.telegraph_draw(cb, pass, extent, mask.view, clear, MASK_PIPELINE, 36, items.len() as u32);
         texture_barrier(
             device, cb, mask.image, colour, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, as_texture, write,
             vk::AccessFlags::SHADER_READ, output, shading,
         );
-        self.wait_for_colour(cb);
-        self.telegraph_draw(cb, pass, extent, target, vk::AttachmentLoadOp::LOAD, COLOUR_PIPELINE, 3, 1);
-        self.wait_for_colour(cb);
+        self.telegraph_draw(cb, pass, extent, picture.view, clear, COLOUR_PIPELINE, 3, 1);
+        self.telegraph_draw(cb, pass, extent, ground.view, clear, KEEP_PIPELINE, 3, 1);
+        texture_barrier(
+            device, cb, ground.image, colour, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, as_texture, write,
+            vk::AccessFlags::SHADER_READ, output, shading,
+        );
         texture_barrier(
             device, cb, depth_image, depth, as_texture, as_depth, vk::AccessFlags::empty(), depth_access, shading,
             depth_tests,
         );
+    }
+
+    /// Take out of the telegraphs' picture what [`Part::Units`] drew in front of the ground, outside any rendering pass.
+    /// `depth_image` is a depth attachment before and after.
+    pub fn cut_telegraphs(&self, cb: vk::CommandBuffer, extent: vk::Extent2D, depth_image: vk::Image) {
+        let Some((pass, Targets { picture, .. })) = self.telegraph_pass.as_ref().and_then(|p| Some((p, p.targets.as_ref()?)))
+        else {
+            return;
+        };
+        let device = &self.device;
+        let colour = vk::ImageSubresourceRange {
+            aspect_mask: vk::ImageAspectFlags::COLOR, base_mip_level: 0, level_count: 1, base_array_layer: 0, layer_count: 1,
+        };
+        let depth = vk::ImageSubresourceRange { aspect_mask: vk::ImageAspectFlags::DEPTH, ..colour };
+        let (as_depth, as_texture) =
+            (vk::ImageLayout::DEPTH_ATTACHMENT_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
+        let depth_tests = vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS;
+        let depth_access =
+            vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        let shading = vk::PipelineStageFlags::FRAGMENT_SHADER;
+        texture_barrier(
+            device, cb, depth_image, depth, as_depth, as_texture, depth_access, vk::AccessFlags::SHADER_READ,
+            depth_tests, shading,
+        );
+        self.wait_for_colour(cb);
+        self.telegraph_draw(cb, pass, extent, picture.view, vk::AttachmentLoadOp::LOAD, CUT_PIPELINE, 3, 1);
+        texture_barrier(
+            device, cb, picture.image, colour, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, as_texture,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE, vk::AccessFlags::SHADER_READ,
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, shading,
+        );
+        texture_barrier(
+            device, cb, depth_image, depth, as_texture, as_depth, vk::AccessFlags::empty(), depth_access, shading,
+            depth_tests,
+        );
+    }
+
+    /// Lay the telegraphs' picture over the finished frame `target` (a colour attachment, left so) of `extent`, outside
+    /// any rendering pass.
+    pub fn lay_telegraphs(&self, cb: vk::CommandBuffer, target: vk::ImageView, extent: vk::Extent2D) {
+        let Some(pass) = self.telegraph_pass.as_ref().filter(|p| p.targets.is_some()) else { return };
+        self.wait_for_colour(cb);
+        self.telegraph_draw(cb, pass, extent, target, vk::AttachmentLoadOp::LOAD, LAY_PIPELINE, 3, 1);
     }
 
     /// The scene's colour is written by one rendering pass and blended over by the next.
@@ -574,6 +668,19 @@ pub(super) fn telegraph_pipeline(
     cull: vk::CullModeFlags,
     blend: vk::PipelineColorBlendAttachmentState,
 ) -> Result<vk::Pipeline> {
+    screen_pipeline(device, layout, module, (vs, fs), format, cull, Some(blend))
+}
+
+/// The same, writing over what is there without `blend`.
+fn screen_pipeline(
+    device: &ash::Device,
+    layout: vk::PipelineLayout,
+    module: vk::ShaderModule,
+    (vs, fs): (&std::ffi::CStr, &std::ffi::CStr),
+    format: vk::Format,
+    cull: vk::CullModeFlags,
+    blend: Option<vk::PipelineColorBlendAttachmentState>,
+) -> Result<vk::Pipeline> {
     let stage = |stage, name| vk::PipelineShaderStageCreateInfo::default().stage(stage).module(module).name(name);
     let stages = [stage(vk::ShaderStageFlags::VERTEX, vs), stage(vk::ShaderStageFlags::FRAGMENT, fs)];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default();
@@ -588,7 +695,8 @@ pub(super) fn telegraph_pipeline(
     let multisample =
         vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
     let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
-    let attachments = [blend.blend_enable(true).color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let state = blend.unwrap_or_default().blend_enable(blend.is_some());
+    let attachments = [state.color_write_mask(vk::ColorComponentFlags::RGBA)];
     let blend_state = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
