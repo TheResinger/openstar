@@ -388,8 +388,7 @@ inside a Thrasher Fern.
 
 **PROVISIONAL**, not done yet:
 
-- **Displays.** The display's texture overrides (`assetTexture00..05`) and
-  skin FX.
+- **Displays.** Skin FX.
 - **Creature item visuals.** Creature displays hold their items' object models;
   the skin and skinned items of a creature display that names a race are left out.
 - **Weapons and held items.** `Creature2.itemIdDisplayItemRight` and the items'

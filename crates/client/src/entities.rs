@@ -6,8 +6,9 @@
 //!   entity commands (`entries_98`) place it. 0x0905 UnitModelUpdate changes the display, 0x0638 UnitCommands
 //!   move and turn the unit, and 0x0355 UnitDestroy removes it. A world change forgets every unit.
 //! - The model is the display row's `assetPath` (the `Creature2DisplayInfo` route of `FUN_140466ec0` /
-//!   `FUN_1401dab50`), its submeshes gated by the row's `modelMeshId00..15`, at scale `Creature2.modelScale *
-//!   Creature2DisplayInfo.scale` (`FUN_14047a940`).
+//!   `FUN_1401dab50`), its submeshes gated by the row's `modelMeshId00..15`, its `assetTexture00..05` in the model's
+//!   substitution slots `modelTextureId00..05`, at scale `Creature2.modelScale * Creature2DisplayInfo.scale`
+//!   (`FUN_14047a940`).
 //! - The facing is `SetRotation`'s `x`, the yaw (0 faces −z, `spec/protocol/_STRUCTS.md`), turned like the player's
 //!   figure (the model faces +z).
 //! - Between commands the unit moves along its position track, on the client's clock, eased toward each new
@@ -41,8 +42,7 @@
 //!
 //! - A scripted cinematic's actors are units here too ([`Entities::place_actor`]), which only it moves and shows.
 //!
-//! **PROVISIONAL**, not done yet: the display row's texture overrides (`assetTexture00..05` /
-//! `modelTextureId00..05`), which only the costume windows' models ([`crate::preview`]) and the actors have, and skin FX; the skin and skinned items of a creature display that names a race (cinematic
+//! **PROVISIONAL**, not done yet: skin FX; the skin and skinned items of a creature display that names a race (cinematic
 //! and test models, `LavekaBoss`, `Chua_M`); `Creature2.itemIdDisplayItemRight` (the slot-20 item `FUN_1404674c0`
 //! reads at `unit + 0x18`'s `+0x144`) and the items' attached models (`attachedModel`); the player
 //! bone sliders; the other movement
@@ -1520,11 +1520,7 @@ impl Entities {
     pub fn models(&self) -> Vec<DisplayJob> {
         let Some(tables) = &self.tables else { return Vec::new() };
         let mut nearest: HashMap<u32, f32> = HashMap::new();
-        let mut acted = HashSet::new();
         for e in self.units.values().filter(|e| e.drawn() && !self.asked_models.contains(&e.display_id)) {
-            if e.actor.is_some() {
-                acted.insert(e.display_id);
-            }
             let near = nearest.entry(e.display_id).or_insert(f32::INFINITY);
             *near = near.min(self.distance(e));
         }
@@ -1535,8 +1531,12 @@ impl Entities {
             .into_iter()
             .filter_map(|id| {
                 let d = tables.displays.get(&id)?;
-                let textures = if acted.contains(&id) { d.textures.clone() } else { Vec::new() };
-                Some(DisplayJob { key: model_key(id), path: d.path.clone(), mesh_keys: d.mesh_keys.clone(), textures })
+                Some(DisplayJob {
+                    key: model_key(id),
+                    path: d.path.clone(),
+                    mesh_keys: d.mesh_keys.clone(),
+                    textures: d.textures.clone(),
+                })
             })
             .collect()
     }
@@ -2008,7 +2008,7 @@ mod tests {
         assert!(e.place_actor(&actor, 35, &HashMap::new()));
         let shown = |e: &Entities| e.placements()[0].actor.unwrap();
         assert!(!shown(&e).shown);
-        // The creature's display has its textures for an actor.
+        // With its display's textures.
         assert_eq!(e.models()[0].textures, [(1, "Dagun_Blue.tex".to_string())]);
         e.show_actor(id, true);
         e.attach_actor(id, Some((7, 23)));
@@ -2178,7 +2178,7 @@ mod tests {
             key: "display:21312".into(),
             path: "Art\\Creature\\Dagun\\Dagun.m3".into(),
             mesh_keys: vec![74],
-            textures: Vec::new(),
+            textures: vec![(1, "Dagun_Blue.tex".to_string())],
         };
         assert_eq!(e.models(), [job]);
         let p = e.placements();
