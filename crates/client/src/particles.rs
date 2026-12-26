@@ -1260,6 +1260,19 @@ impl FxModel {
         animated.then_some(rows)
     }
 
+    /// What it does to the colours of the model it hangs on with its sequences at `layers`, or to its own when it hangs on
+    /// none ([`openstar_vfs::m3::Model::overlay`]); `None` for a model that does nothing.
+    pub fn overlay(&self, layers: &[Layer]) -> Option<StateValue> {
+        let (overlay, &(time, _)) = (self.model.overlay.as_deref()?, layers.last()?);
+        let at = At { main: time.max(0.0) as u32, layers };
+        render_states(std::slice::from_ref(overlay), at, None, StateValue::DEFAULT).pop()
+    }
+
+    /// The state its render states build on when it hangs on nothing.
+    pub fn own_root(&self, layers: &[Layer]) -> StateValue {
+        self.overlay(layers).unwrap_or(StateValue::DEFAULT)
+    }
+
     /// The model's skins ([`openstar_vfs::m3::Model::skins`]) with the instance's sequences at `layers`, as
     /// [`FxModel::submesh_states`] takes them, by record.
     pub fn skin_values(&self, layers: &[Layer]) -> Vec<SkinValue> {
@@ -1536,7 +1549,7 @@ impl FxInstance {
             fx: self.fx.clone(),
             world: self.world,
             skin: self.skin.clone(),
-            states: self.fx.submesh_states(&self.layers(), crate::scene::NO_TINT, StateValue::DEFAULT),
+            states: self.fx.submesh_states(&self.layers(), crate::scene::NO_TINT, self.fx.own_root(&self.layers())),
             skins: self.fx.skin_values(&self.layers()),
             lights: self.fx.lights(&self.layers(), StateValue::DEFAULT, self.world, &self.skin),
         })
@@ -1667,6 +1680,20 @@ impl StateValue {
         rim_power: 0.0,
     };
 
+    /// This state under `over`, what the models hanging on its model do to it, or its own header does (`FUN_140305c20`): the
+    /// colour and the opacity are multiplied, the added colour is added, the rim laid over.
+    pub fn under(&self, over: &StateValue) -> StateValue {
+        StateValue {
+            colour: self.colour * over.colour,
+            add: self.add + over.add,
+            opacity: self.opacity * over.opacity,
+            value_9: self.value_9 + over.value_9 - self.value_9 * over.value_9,
+            visible: self.visible,
+            rim: self.rim + over.rim * (1.0 - self.rim.w),
+            rim_power: self.rim_power.max(over.rim_power),
+        }
+    }
+
     /// The tint a submesh taking this state is drawn with, `None` when it is not drawn: `FUN_140310f70` leaves out a
     /// submesh whose state is hidden or has both `[8]` and `[9]` zero. In the forward `ModelPS` the colour's R, G, B
     /// multiply the lit colour (`cb2[6]` / `cb2[7]`, their `.w` never read) and the opacity the alpha (the instance
@@ -1771,6 +1798,8 @@ fn submesh_draws(
 pub struct MeshStates {
     records: std::sync::Arc<[openstar_vfs::m3::RenderState]>,
     submeshes: Vec<(u16, u32)>,
+    /// What its header does to all of them ([`openstar_vfs::m3::Model::overlay`]).
+    overlay: Option<Box<openstar_vfs::m3::RenderState>>,
     /// By submesh, its material's layers' glow colour tracks ([`MeshStates::of_unit`]); empty when none is animated.
     glows: Vec<Option<GlowTracks>>,
 }
@@ -1794,12 +1823,10 @@ impl MeshStates {
     /// `None` when they change nothing about how `model` is drawn.
     pub fn of(model: &openstar_vfs::m3::Model) -> Option<MeshStates> {
         let submeshes: Vec<(u16, u32)> = model.submeshes.iter().map(|s| state_and_blend(model, s)).collect();
-        let plain = |r: &openstar_vfs::m3::RenderState| {
-            r.colour.is_empty() && r.add.is_empty() && r.scalar_38.is_empty() && r.scalar_50.is_empty()
-                && r.visible.is_empty() && r.colour_98.is_empty()
-        };
-        let changes = !model.render_states.iter().all(plain);
-        changes.then(|| MeshStates { records: model.render_states.clone().into(), submeshes, glows: Vec::new() })
+        let changes = model.overlay.is_some() || !model.render_states.iter().all(|r| r.changes_nothing());
+        changes.then(|| MeshStates {
+            records: model.render_states.clone().into(), submeshes, overlay: model.overlay.clone(), glows: Vec::new(),
+        })
     }
 
     /// The same for a unit's model, which plays its own sequences: with the glow colours of its materials, which are on
@@ -1812,9 +1839,16 @@ impl MeshStates {
             Some(states) => Some(MeshStates { glows, ..states }),
             None => {
                 let submeshes = model.submeshes.iter().map(|s| state_and_blend(model, s)).collect();
-                Some(MeshStates { records: model.render_states.clone().into(), submeshes, glows })
+                Some(MeshStates { records: model.render_states.clone().into(), submeshes, overlay: None, glows })
             }
         }
+    }
+
+    /// The state the model's own build on.
+    fn root(&self, at: At) -> StateValue {
+        let overlay = self.overlay.as_deref();
+        let state = overlay.and_then(|o| render_states(std::slice::from_ref(o), at, None, StateValue::DEFAULT).pop());
+        state.unwrap_or(StateValue::DEFAULT)
     }
 
     /// What each submesh is drawn with, with the model's sequences at `layers` (oldest first, the main one last);
@@ -1823,7 +1857,7 @@ impl MeshStates {
     pub fn at_layers(&self, layers: &[Layer]) -> Vec<Option<EffectSubmesh>> {
         let Some(&(time, _)) = layers.last() else { return Vec::new() };
         let at = At { main: time.max(0.0) as u32, layers };
-        let mut out = submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, StateValue::DEFAULT);
+        let mut out = submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, self.root(at));
         for (draw, tracks) in out.iter_mut().zip(&self.glows) {
             let (Some(draw), Some(tracks)) = (draw, tracks) else { continue };
             draw.glow = Some(tracks.each_ref().map(|t| {
@@ -1838,7 +1872,7 @@ impl MeshStates {
     /// What each submesh is drawn with at `time_ms` of the model's timeline.
     pub fn at(&self, time_ms: f32) -> Vec<Option<EffectSubmesh>> {
         let at = At { main: time_ms.max(0.0) as u32, layers: &[] };
-        submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, StateValue::DEFAULT)
+        submesh_draws(&self.records, self.submeshes.iter().copied(), at, None, self.root(at))
     }
 }
 
@@ -2452,7 +2486,7 @@ mod tests {
         const GREEN: [f32; 3] = [0.05, 1.5, 0.47];
         let track = vec![(0, GREEN), (10000, GREEN), (13333, RED), (16333, RED), (20000, GREEN), (30000, GREEN)];
         let glows = vec![Some([track, Vec::new(), Vec::new(), Vec::new()]), None];
-        let states = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0); 2], glows };
+        let states = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0); 2], overlay: None, glows };
         let glow = |layers: &[Layer]| states.at_layers(layers)[0].unwrap().glow.unwrap()[0];
         assert_eq!(glow(&[(14000.0, 1.0)]), [1.5, 0.0, 0.0, 0.0]);
         assert_eq!(glow(&[(25000.0, 1.0)]), [0.05, 1.5, 0.47, 0.0]);
@@ -2462,7 +2496,7 @@ mod tests {
         let drawn = states.at_layers(&[(14000.0, 1.0)]);
         assert_eq!((drawn[1].unwrap().glow, drawn[0].unwrap().glow.unwrap()[1]), (None, [1.0, 1.0, 1.0, 0.0]));
         // One that changes nothing is left as it is.
-        let still = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0)], glows: Vec::new() };
+        let still = MeshStates { records: vec![state(u16::MAX)].into(), submeshes: vec![(0, 0)], overlay: None, glows: Vec::new() };
         assert!(still.at_layers(&[(14000.0, 1.0)]).is_empty());
     }
 
@@ -2492,7 +2526,7 @@ mod tests {
         // The login planet's hologram: nothing, then a flare.
         let mut flare = state(0);
         flare.scalar_38 = vec![(1000, 0), (1100, 255), (2000, 0)];
-        let states = MeshStates { records: vec![state(u16::MAX), flare].into(), submeshes: vec![(0, 0), (1, 4)], glows: Vec::new() };
+        let states = MeshStates { records: vec![state(u16::MAX), flare].into(), submeshes: vec![(0, 0), (1, 4)], overlay: None, glows: Vec::new() };
         assert!(states.at(500.0)[0].is_some() && states.at(500.0)[1].is_none());
         assert_eq!(states.at(1100.0)[1].unwrap().tint, [1.0; 4]);
         assert_eq!(states.at(1550.0)[1].unwrap().tint[3], 0.5);

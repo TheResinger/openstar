@@ -1,12 +1,15 @@
 ---
-title: The unit under the mouse: the selection model, the outline switch and the models' highlight colours
+title: The unit under the mouse: the selection model, the outline switch and the models' highlight colours; the target's ring
 status: derived
-date: 2026-12-22
+date: 2026-12-25
 client_functions:
   - FUN_1403a2060
   - FUN_1403e5c80
   - FUN_1404792b0
   - FUN_14045e9e0
+  - FUN_14055bac0
+  - FUN_14055c2c0
+  - FUN_14055c530
 ---
 
 # The unit under the mouse: outline, selection model and highlight colours
@@ -32,6 +35,9 @@ unit's disposition to the player `[code]`:
 | hostile (`FUN_14045bed0(unit, player)` set, or `FUN_14045a950(player, unit)` 0) | 0x4C9 |
 | neutral (1) | 0x4CB |
 | friendly (2) | 0x4CA |
+
+When one of these has ended, `FUN_14055c2c0`, the model's sequence callback, plays the loop that goes with it: 0x4C3, 0x4C5 and 0x4C4.
+The model itself is never drawn; the ring on the ground is another (§5).
 
 The world's draw reads a value from this model each frame (`vtable + 0x200(model, out, 0x3c)`) into the parameters
 it hands the scene renderer. This is the colour the outline is drawn in (§3.2, §3.3): red, green or yellow by disposition; a friendly NPC's
@@ -143,3 +149,24 @@ maximum health (GameFormula 0x3BA: 10, 67 and 33 percent) and plays effect 0xFC 
 hit effect, not the outline. The strength is `amount / (max health × the first percentage)`; below 1, that times the
 second and at least the third; capped at 1 `[code]`. The table of build 16042 holds 6, 100 and 40 in row 0x3BA's
 `datafloat0..02` `[data]`: 10, 67 and 33 are what stand in without the row.
+
+## 5. The ring under the target (`world + 0x6630`, `FUN_14055bac0`)
+
+The unit the player has targeted (`+0x108` of the unit at `world + 0x6490`) has a ring at its feet, a model of its own. The function
+runs when the target or its disposition changes `[code]`:
+
+- The model is one of nine (`0x140af6d40`), `Art\FX\UI\Selection\Selection_<Hostile|Neutral|Friendly>_<Sml|Med|Lrg>.m3`. The disposition is
+  that of the player to the unit (`FUN_14045a950`; neutral without a player), hostile when `FUN_14045bed0(unit, player)` is set.
+- **The size.** `r` is the unit's hit radius: `Creature2DisplayInfo.hitRadius` × the model's scale (`FUN_14047a940`), or
+  `Race.hitRadius` without a display. `R` are the bounding radii (header `+0x3C0`) of the three hostile models, which `FUN_1403e5c80` keeps
+  at `0x140c65880`: 1.204, 1.983 and 4.249 `[data]`. `r ≤ R[0]` takes the small one, `r ≥ R[2]` the large one, anything between the medium one.
+- When that model is there already, nothing more happens. Otherwise it is made anew and attached to the unit's model at `ModelAttachment`
+  9, with the scale `r / R[size] / (unit + 0x12c4)`, as the point has the unit's size. A unit's model without the point gets none (the client
+  logs it).
+- It plays its stand (150) and again at each end (`FUN_14055c530`).
+- The setting of §3 at `0x140c450a0` turns it off with the outline.
+
+What the effects on the target do to its colours they do to the ring ([spell-animation.md](spell-animation.md) §5.4): under a Mystwing the
+neutral ring, yellow, is orange `[capture]`.
+
+Openstar: `unit_marks.rs`.

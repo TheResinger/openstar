@@ -26,6 +26,11 @@ fn roundtrip_struct_guild_identity() {
 }
 
 #[test]
+fn roundtrip_struct_visual_effect_instance() {
+    roundtrip_value(VisualEffectInstance::arb, None, |_: &VisualEffectInstance| 0, 0);
+}
+
+#[test]
 fn roundtrip_struct_account_friend_character() {
     roundtrip_value(AccountFriendCharacter::arb, None, |_: &AccountFriendCharacter| 0, 0);
 }
@@ -608,6 +613,21 @@ fn roundtrip_0252_contract_good_quality_changed() {
 #[test]
 fn roundtrip_0258_costume_item_unlock_batch_result() {
     roundtrip::<CostumeItemUnlockBatchResult>();
+}
+
+#[test]
+fn roundtrip_0261_unit_visual_effects() {
+    roundtrip::<UnitVisualEffects>();
+}
+
+#[test]
+fn roundtrip_0263_unit_visual_effect() {
+    roundtrip::<UnitVisualEffect>();
+}
+
+#[test]
+fn roundtrip_0264_unit_visual_group() {
+    roundtrip::<UnitVisualGroup>();
 }
 
 #[test]
@@ -1523,6 +1543,21 @@ fn roundtrip_0763_realm_messages() {
 #[test]
 fn roundtrip_0770_redeem_c_r_e_d_d() {
     roundtrip::<RedeemCREDD>();
+}
+
+#[test]
+fn roundtrip_077e_visual_effects_end() {
+    roundtrip::<VisualEffectsEnd>();
+}
+
+#[test]
+fn roundtrip_0784_visual_effect_end() {
+    roundtrip::<VisualEffectEnd>();
+}
+
+#[test]
+fn roundtrip_0785_unit_visual_effects_end() {
+    roundtrip::<UnitVisualEffectsEnd>();
 }
 
 #[test]

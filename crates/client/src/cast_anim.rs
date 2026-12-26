@@ -499,6 +499,11 @@ impl CastAnimations {
         key
     }
 
+    /// The `Prerequisite` `VisualEffect` `id` asks of its unit, `None` for none.
+    pub fn effect_prerequisite(&self, id: u32) -> Option<u32> {
+        self.tables.as_ref()?.visuals.effect_prerequisite(id)
+    }
+
     /// Start the visuals `unit` carries ([`SpellVisuals::attached`]) until it is gone. `false` while the tables are not read.
     pub fn start_attached(&mut self, unit: u32, group: u32, stage: &dyn Stage) -> bool {
         let Some(t) = &self.tables else { return false };

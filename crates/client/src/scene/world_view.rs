@@ -141,6 +141,8 @@ pub(super) struct WorldView {
     player_hangs: Option<(u32, u16)>,
     /// The colour added to the player's figure ([`crate::highlight`]).
     player_added: Vec3,
+    /// The colour it is multiplied by ([`UnitDraw::tint`]).
+    player_tint: Vec3,
     /// How see-through it is, 1 for not ([`crate::stealth`]).
     player_opacity: f32,
     /// The other units drawn ([`crate::entities`]), replaced every tick.
@@ -288,6 +290,9 @@ pub struct UnitDraw {
     pub turn: TurnPose,
     /// The colour added to its model and what it holds ([`crate::highlight`]).
     pub added: Vec3,
+    /// The colour its model and what it holds are multiplied by: what the effects on it do to it
+    /// ([`crate::spell_fx::SpellEffects::overlay`]).
+    pub tint: Vec3,
     /// The opacity its model and what it holds are drawn with ([`crate::stealth`]).
     pub opacity: f32,
     /// The colour of the outline a drop's model carries: a shell around it that shows its far side alone. Such a model is
@@ -750,6 +755,7 @@ impl Scene {
             passes_off: 0,
             player_hangs: None,
             player_added: Vec3::ZERO,
+            player_tint: Vec3::ONE,
             player_opacity: 1.0,
             units: Vec::new(),
             bound: HashSet::new(),
@@ -906,10 +912,11 @@ impl Scene {
         }
     }
 
-    /// The colour added to the player's figure this frame ([`crate::highlight`]).
-    pub fn set_world_player_added(&mut self, added: Vec3) {
+    /// The colour added to the player's figure this frame ([`crate::highlight`]) and the one it is multiplied by
+    /// ([`UnitDraw::tint`]).
+    pub fn set_world_player_colours(&mut self, added: Vec3, tint: Vec3) {
         if let Some(w) = &mut self.world {
-            w.player_added = added;
+            (w.player_added, w.player_tint) = (added, tint);
         }
     }
 
@@ -1837,6 +1844,13 @@ impl WorldView {
                 faded.extend(items.map(|i| (i, opacity)));
             }
         };
+        // The props and the coloured units: how much of the sun each has, and its tint.
+        let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
+        let coloured = |light: &mut Vec<(usize, Vec4)>, items: std::ops::Range<usize>, colour: Vec3| {
+            if colour != Vec3::ONE {
+                light.extend(items.map(|i| (i, Vec4::new(1.0, colour.x, colour.y, colour.z))));
+            }
+        };
         let mut outlined = Vec::new();
         let is_marked = |unit: u32| marked.0.contains(&unit);
         // The player's character, culled as on the stage (`Scene::frame`).
@@ -1849,6 +1863,7 @@ impl WorldView {
             }
             // **PROVISIONAL**: the colour goes to the attached models too, as the outline switch does (§3.1).
             tint(&mut added, 0..items.len(), self.player_added, None);
+            coloured(&mut prop_light, 0..items.len(), self.player_tint);
             fade(&mut faded, 0..items.len(), self.player_opacity);
             if marked.1.is_some_and(is_marked) {
                 outlined.extend(0..items.len());
@@ -1891,8 +1906,6 @@ impl WorldView {
         }
         // The props' and the units' models drawn with render states, by item.
         let mut stated: Vec<(usize, Cow<[Option<crate::particles::EffectSubmesh>]>)> = Vec::new();
-        // How much of the sun the props drawn have and their tint, by item.
-        let mut prop_light: Vec<(usize, Vec4)> = Vec::new();
         for p in places.props.iter().filter(|p| !off(p.pass())) {
             if (p.centre - camera.eye).length() - p.radius > far || !frustum.intersects_sphere(p.centre, p.radius) {
                 continue;
@@ -1940,6 +1953,9 @@ impl WorldView {
                 outlined.extend(first..items.len());
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            if prop.is_none() {
+                coloured(&mut prop_light, first..items.len(), u.tint);
+            }
             fade(&mut faded, first..items.len(), u.opacity);
             in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
         }
@@ -1964,6 +1980,7 @@ impl WorldView {
                 items.push((&att.mesh, world, cull, skin));
             }
             tint(&mut added, first..items.len(), u.added, u.outline);
+            coloured(&mut prop_light, first..items.len(), u.tint);
             fade(&mut faded, first..items.len(), u.opacity);
             in_room(first..items.len(), places.rooms.at(over_feet(u.world)));
             if is_marked(u.unit) {

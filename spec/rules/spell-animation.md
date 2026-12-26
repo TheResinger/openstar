@@ -100,6 +100,9 @@ client_functions:
   - FUN_1401e6820
   - FUN_1401e7a30
   - FUN_1401e7c40
+  - FUN_140300fd0
+  - FUN_140305c20
+  - FUN_140566350
 ---
 
 # Spell animations
@@ -190,6 +193,9 @@ effects start this way (`FUN_14045d440`, [0x087F](../protocol/0x087F-UnitCCState
 - **6** plays only with a place given; a crowd-control state gives none **PROVISIONAL** (the decompiled call has lost
   its arguments), so its rows of type 6 play nothing.
 - The other types were not followed. Openstar plays their sounds only.
+
+The server starts and ends such effects by an id of their own with [0x0261](../protocol/0x0261-UnitVisualEffects.md) and its like: a unit's
+lasting ones, which wait for the unit's model and for its `prerequisiteId` (`FUN_140575dd0`).
 
 Openstar takes the unit it controls for the one with `+0xd58` 0 (**PROVISIONAL**: that flag is not kept, so the player's
 figure while the server moves it stays on channel 5). A state that starts on a unit not drawn yet gets its models once it
@@ -792,6 +798,39 @@ handed down, to emitters and points too.
 Openstar does this for the effect models' meshes, emitters and ribbons, not for the points of a missile's anchor models
 (their poses are read before it is placed). Units, props and sky models turn only the `0x1` and `0x80` bones themselves
 (`billboard_bones`).
+
+### 5.4 What an effect does to the colours of its unit
+
+An effect model can colour the model it hangs on. Its header has a render state of its own, which goes to its parent and
+not to itself. `[code]` The red of the Mystwings of Everstar Grove is this: `Pulsing_Waves_RED.m3`, held on them by
+[0x0261](../protocol/0x0261-UnitVisualEffects.md), has 41 colour keys between (229, 66, 66) and (230, 128, 128) `[data]`, and their blue
+and white is black and red in the real client `[capture]`.
+
+| Header | Track, as in §5.1 | Into the overlay |
+|---|---|---|
+| `+0x100` | colour (`FUN_1403068b0`) | `[0..4]`, multiplied |
+| `+0x118` | colour | `[4..8]`, added |
+| `+0x130` | byte / 255 (`FUN_140306730`) | `[8]`, the opacity, multiplied |
+| `+0x148` | byte / 255 | `[9]`, the distortion, `a + b − ab` |
+| `+0x160` | colour (`FUN_140306b90`) | the rim's, its RGB × its alpha |
+| `+0x178` | `f32` | the rim's exponent |
+
+- **Each frame** (`FUN_140300fd0`, `0x1403018db` on) an instance clears its own overlay (`+0x200..+0x240`: white, nothing added, opaque)
+  and then puts these tracks, at its sequence's time, into the overlay of the model it hangs on (`+0x4c0`), or into its own when it
+  hangs on none. So several effects on a unit multiply.
+- **Then** (`FUN_140305c20`), from the root down, a model that hangs on another takes its parent's overlay into its own, unless its
+  `+0x28` has bit 0, as a visual effect's model has (§5.2): what a unit holds is coloured with it, and the ring under a
+  target ([unit-highlight.md](unit-highlight.md) §5), but not the effects themselves. The overlay goes over the instance's own state and
+  every evaluated render state: colour and opacity multiplied, the added colour added, `[9]` `a + b − ab`, the rim laid
+  under the state's own, the larger exponent.
+- An effect held at a point builds on that point's state (§5.1) from before the overlay.
+
+`[data]` 323 of the 34712 models have the colour, 291 the added one, 12 the opacity, 5 the distortion and 7 a rim; 37 and
+28 of the first two are not under `Art\FX`: holograms, turrets, ships, which hang on nothing and colour themselves.
+
+Openstar: `FxModel::overlay`, `SpellEffects::overlay`; the scene multiplies the unit's lit colour by it as it does a building's prop's,
+from the frame after. **PROVISIONAL**, not done: the distortion and the rim on a unit, and an effect on an item model (it colours only
+that item).
 
 ## 6. Effect models in the world (type 6)
 

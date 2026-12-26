@@ -241,7 +241,7 @@ impl Part {
             return;
         }
         let model = self.fx.model();
-        let mut states = self.fx.submesh_states(&layers, self.tint, StateValue::DEFAULT);
+        let mut states = self.fx.submesh_states(&layers, self.tint, self.fx.own_root(&layers));
         for (state, s) in states.iter_mut().zip(&model.submeshes) {
             let key = model.geoset_key(s.geoset_id);
             if key.is_some_and(|k| !self.shows(k, model.geoset_default_on(s.geoset_id))) {

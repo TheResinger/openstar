@@ -38,7 +38,10 @@ use openstar_lua::openstar_ui::draw::{DrawList, Quad, TexRef};
 use openstar_lua::openstar_ui::geom::Rect;
 use openstar_net::{NetEvent, NetHandle, Status};
 use openstar_protocol::commands::{last_position, movement_batch, Movement};
-use openstar_protocol::wire::{AnyMessage, ClientUnitCommands, LootList};
+use openstar_protocol::wire::{
+    AnyMessage, ClientUnitCommands, LootList, RegisterUnitEntries88, RegisterUnitEntries88Body, RegisterUnitEntries88Tag0,
+    UnitVisualEffect, VisualEffectInstance,
+};
 use openstar_vfs::area::{self, Area};
 
 use crate::collision::{Body, CollisionWorld, Mover, ViewTriangles, WorldTriangles};
@@ -49,6 +52,7 @@ use crate::outline::{Marked, Outline};
 use crate::unit_sound::{UnitAudio, UnitHere, UnitSounds};
 use crate::entities::{self, Entities, BODY_TURN_RATE};
 use crate::highlight::Highlights;
+use crate::particles::StateValue;
 use crate::stealth::Stealths;
 use crate::loot::GroundLoot;
 use crate::unit_track::ease_angle;
@@ -563,6 +567,8 @@ pub struct WorldSession {
     /// The effect models those spells hold at the units' attachment points or put in the world.
     spell_fx: crate::spell_fx::SpellEffects,
     marks: crate::unit_marks::UnitMarks,
+    /// The effects the server keeps on units.
+    unit_effects: crate::unit_effects::UnitEffects,
     /// The units whose carried visuals were started ([`CastAnimations::start_attached`]).
     carriers: std::collections::HashSet<u32>,
     /// The missiles those spells launch.
@@ -744,12 +750,24 @@ impl crate::spell_fx::FxUnits for FxStage<'_> {
     }
 }
 
-impl crate::unit_marks::MarkStage for FxStage<'_> {
+/// The units as their marks see them, with the effects on them.
+struct MarkedUnits<'a>(&'a FxStage<'a>, &'a crate::spell_fx::SpellEffects);
+
+impl crate::unit_marks::MarkStage for MarkedUnits<'_> {
     fn point(&self, unit: u32, id: u16) -> Option<glam::Mat4> {
-        self.scene.unit_attachment(unit, self.stage.player, id, (0, 0))
+        self.0.scene.unit_attachment(unit, self.0.stage.player, id, (0, 0))
     }
     fn place(&self, unit: u32) -> Option<Vec3> {
-        self.scene.unit_place(unit)
+        self.0.scene.unit_place(unit)
+    }
+    fn extent(&self, unit: u32) -> (f32, f32) {
+        let size = crate::spell_fx::FxUnits::size(self.0, unit);
+        // The player's figure is drawn from its race, at its own size.
+        let other = (Some(unit) != self.0.stage.player).then(|| self.0.stage.entities.radius(unit)).flatten();
+        (other.unwrap_or(crate::telegraph::HIT_RADIUS), size)
+    }
+    fn overlay(&self, unit: u32) -> StateValue {
+        self.1.overlay(unit)
     }
 }
 
@@ -931,6 +949,7 @@ impl WorldSession {
             materials: world::layer_materials(&fs_for_tables),
             spell_fx: crate::spell_fx::SpellEffects::new(fs_for_tables.clone()),
             marks: crate::unit_marks::UnitMarks::new(fs_for_tables.clone()),
+            unit_effects: Default::default(),
             carriers: Default::default(),
             missiles: crate::spell_missile::SpellMissiles::new(fs_for_tables.clone()),
             cutscene: cutscene::Cutscene::new(fs_for_tables.clone()),
@@ -1164,6 +1183,7 @@ impl WorldSession {
             units: Some(units),
         };
         self.casts.on_message(m, units, &stage);
+        self.unit_effects.on_message(m);
         self.telegraphs.on_message(m, units);
         self.highlights.on_events(&units.drain_events(), units);
         let now = self.cinematic_now();
@@ -1191,6 +1211,7 @@ impl WorldSession {
                 self.spell_fx.clear();
                 self.marks.clear();
                 self.carriers.clear();
+                self.unit_effects.clear();
                 self.missiles.clear();
                 self.cutscene.clear();
                 self.weather.clear();
@@ -1418,10 +1439,13 @@ impl WorldSession {
             scene.set_world_passes_off(director.passes_off());
             scene.hide_world_player(looked_through || director.hides(player.unwrap_or(0), true));
             self.highlights.tick(dt, units, self.entities.positions().map(|(unit, ..)| unit));
-            scene.set_world_player_added(self.highlights.player(player));
+            // What the effects on the units did to their colours on the last frame.
+            let over = player.map_or(StateValue::DEFAULT, |p| self.spell_fx.overlay(p));
+            let added = self.highlights.player(player) + over.add.truncate();
+            scene.set_world_player_colours(added, over.colour.truncate());
             let others = self.entities.positions().map(|(unit, at, _)| (unit, at)).filter(|&(unit, _)| Some(unit) != player);
             self.stealths.tick(dt, units, player, others.chain(player.map(|p| (p, self.position))));
-            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)));
+            scene.set_world_player_opacity(player.map_or(1.0, |p| self.stealths.opacity(p)) * over.opacity);
             if self.sheath_sequences.is_empty() && self.casts.has_tables() {
                 self.sheath_sequences = sheath_sequences(|id, class| self.casts.by_weapon(id, class), &self.fallbacks);
             }
@@ -1475,6 +1499,7 @@ impl WorldSession {
                         casts: &self.casts,
                         fallbacks: &self.fallbacks,
                     };
+                    let over = self.spell_fx.overlay(p.hangs.map_or(p.unit, |h| h.0));
                     UnitDraw {
                         unit: p.unit,
                         key: p.key,
@@ -1488,8 +1513,9 @@ impl WorldSession {
                         held: p.held,
                         weapon: weapon_use(units, p.unit, class, &self.sheath_sequences, offline),
                         turn: p.turn,
-                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)),
-                        opacity: self.stealths.opacity(p.unit),
+                        added: self.highlights.other(p.hangs.map_or(p.unit, |h| h.0)) + over.add.truncate(),
+                        tint: over.colour.truncate(),
+                        opacity: self.stealths.opacity(p.unit) * over.opacity,
                         outline: p.outline,
                         shown: p.actor.is_none_or(|a| a.shown)
                             && !self.cutscene.director.hides(p.unit, self.entities.is_player(p.unit)),
@@ -1600,6 +1626,7 @@ impl WorldSession {
                         self.carriers.insert(unit);
                     }
                 }
+                self.unit_effects.tick(dt, &mut self.casts, &stage, units, |unit| scene.unit_there(unit));
                 for e in units.drain_csi_effects() {
                     match e {
                         CsiEffect::Start { slot, unit, visual_effect } => {
@@ -1681,7 +1708,7 @@ impl WorldSession {
                     let others: Vec<(u32, Vec3)> = self.entities.positions().map(|(unit, at, _)| (unit, at)).collect();
                     let quiet = self.cutscene.director.quiets_units();
                     let (player, seen) = ((self.position, self.yaw), (self.camera(), aspect));
-                    let (sparks, marks) = self.marks.tick(dt, units, &others, &fx_stage, player, seen, quiet);
+                    let (sparks, marks) = self.marks.tick(dt, units, &others, &MarkedUnits(&fx_stage, &self.spell_fx), player, seen, quiet);
                     particles.extend(sparks);
                     meshes.extend(marks);
                 }
@@ -1987,7 +2014,14 @@ impl WorldSession {
         };
         if let Some(units) = units {
             m.field_d4 = units.creature_faction(creature) as u16;
+            // Alive.
+            let health = RegisterUnitEntries88Body::Tag0(RegisterUnitEntries88Tag0 { value_0: 100 });
+            m.entries_88.push(RegisterUnitEntries88 { stat: 0, body: health });
             units.apply(&AnyMessage::RegisterWorldUnit(m));
+        }
+        if let Some(visual_effect_id) = std::env::var("OPENSTAR_WORLD_EFFECT").ok().and_then(|v| v.parse().ok()) {
+            let effect = VisualEffectInstance { instance_id: 1, unit_id: OFFLINE_CREATURE, visual_effect_id, ..Default::default() };
+            self.unit_effects.on_message(&AnyMessage::UnitVisualEffect(UnitVisualEffect { effect }));
         }
     }
 

@@ -667,6 +667,11 @@ impl SpellVisuals {
         }
     }
 
+    /// `VisualEffect.prerequisiteId` of row `id`, `None` for none.
+    pub fn effect_prerequisite(&self, id: u32) -> Option<u32> {
+        self.prerequisites.get(&id).copied()
+    }
+
     /// What `VisualEffect` `id` plays on `unit` when it is started by itself, not by a cast (`FUN_140578770` ->
     /// `FUN_1405787d0`, for a crowd-control state's): a sequence at the row's own `modelSequencePriority`, a model at
     /// its point with no offset, or neither for the other types, and its sounds. `controlled`: the unit is moved by
