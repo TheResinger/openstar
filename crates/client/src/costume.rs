@@ -38,10 +38,10 @@
 //! `AMR_..._Chest_Mordesh_M.m3`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use openstar_net::Character;
-use openstar_vfs::m3::Model;
+use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::tex;
 use openstar_vfs::FileSystem;
@@ -196,11 +196,44 @@ impl HoldPoints {
 pub struct SkinAtlas {
     pub width: u32,
     pub height: u32,
-    pub color: Vec<u8>,
+    /// Its [`ATLAS_LEVELS`] mips.
+    pub color: Vec<Vec<u8>>,
     /// The composited normal and mask atlas (substitution slot 2), which the figures
     /// that are shaded through their materials' layers read: the PreGame stage's. The
     /// legacy path of the others lights from vertex normals.
-    pub normal: Vec<u8>,
+    pub normal: Vec<Vec<u8>>,
+}
+
+/// How large the client's atlases are at most, and the mips they have, down to 16 texels a side (`FUN_1401e65c0`).
+pub const ATLAS_SIDE: u32 = 1024;
+pub const ATLAS_LEVELS: usize = 7;
+
+impl SkinAtlas {
+    /// The client composes each mip from the pieces' own of that size (`FUN_1401e5bc0`). **PROVISIONAL**: here they are
+    /// halvings of the composed picture.
+    fn new(width: u32, height: u32, color: Vec<u8>, normal: Vec<u8>) -> SkinAtlas {
+        let levels = |whole: Vec<u8>| {
+            let mut levels = vec![whole];
+            for level in 1..ATLAS_LEVELS {
+                levels.push(halved(&levels[level - 1], (width >> (level - 1)) as usize));
+            }
+            levels
+        };
+        SkinAtlas { width, height, color: levels(color), normal: levels(normal) }
+    }
+}
+
+/// An RGBA8 picture `width` texels wide, both sides even, at half the size: each texel the mean of four.
+fn halved(rgba: &[u8], width: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len() / 4);
+    for rows in rgba.chunks_exact(width * 8) {
+        let (upper, lower) = rows.split_at(width * 4);
+        for (a, b) in upper.as_chunks::<8>().0.iter().zip(lower.as_chunks::<8>().0) {
+            let mean = |c: usize| (u16::from(a[c]) + u16::from(a[c + 4]) + u16::from(b[c]) + u16::from(b[c + 4]) + 2) >> 2;
+            out.extend([mean(0) as u8, mean(1) as u8, mean(2) as u8, mean(3) as u8]);
+        }
+    }
+    out
 }
 
 /// The fully-assembled visible character: the base body, the composited skin
@@ -219,6 +252,18 @@ pub struct Costume {
     /// The body type: a `ModelPose.tbl` id the body holds over all it plays, and its weight (`ItemDisplay.modelPoseId`
     /// and `modelPoseBlend` of the display in slot 70, on the model's pose channel 0, `FUN_1401e4220`).
     pub body_pose: Option<(u16, f32)>,
+}
+
+impl Costume {
+    /// How often the skin's and the armour's atlas repeat over a metre of the figure, the least of the body's and the pieces'
+    /// textures in their slots (`FUN_1401e1880`, the slots at `0x140c2d3f8`); `None` where none is.
+    pub fn atlas_densities(&self) -> [Option<f32>; 2] {
+        [1, 5].map(|slot| {
+            let models = std::iter::once(&self.body).chain(self.pieces.iter().map(|p| &p.model));
+            let named = models.flat_map(|m| &m.textures).filter(|t| t.slot == Some(slot));
+            named.map(|t| t.density).min_by(f32::total_cmp)
+        })
+    }
 }
 
 /// Assemble a figure's visible costume from the mounted game data: its race's body with every visual of
@@ -241,6 +286,7 @@ fn assemble_visuals(
 ) -> Option<Costume> {
     let body_path = resolve_body_path(fs, race, sex)?;
     let mut body = load_model(fs, &body_path)?;
+    body.bones = shared_bones(&body_path, body.bones);
 
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
@@ -741,7 +787,7 @@ fn build_skin_atlas(
     }
 
     log::info!("skin atlas: {width}x{height}, layout {layout}, {} regions", rects.len());
-    Some(SkinAtlas { width, height, color, normal })
+    Some(SkinAtlas::new(width, height, color, normal))
 }
 
 /// The packed dye for a layer: the visual's own dye when it carries one, with
@@ -849,7 +895,7 @@ fn build_gear_atlas(
     }
     let kind = if map == BOARD_MAP { "hoverboard" } else { "armour" };
     log::info!("{kind} atlas: {width}x{height}, {} layers", ordered.len());
-    Some(SkinAtlas { width, height, color, normal })
+    Some(SkinAtlas::new(width, height, color, normal))
 }
 
 /// A decoded region crop and where it lands in the atlas.
@@ -1370,6 +1416,20 @@ fn read_tbl(fs: &FileSystem, path: &str) -> Option<Tbl> {
     Tbl::parse(&bytes).ok()
 }
 
+/// The bones of the body at `path`, the same for every figure that has it while any does. A body's bones carry every
+/// keyframe of its hundreds of sequences: a copy for each figure took 17 ms to free, and a town left behind has sixty.
+fn shared_bones(path: &str, bones: Arc<Vec<Bone>>) -> Arc<Vec<Bone>> {
+    static OF: Mutex<Option<HashMap<String, Weak<Vec<Bone>>>>> = Mutex::new(None);
+    let mut of = OF.lock().unwrap();
+    let of = of.get_or_insert_with(HashMap::new);
+    if let Some(shared) = of.get(path).and_then(Weak::upgrade) {
+        return shared;
+    }
+    of.retain(|_, bones| bones.strong_count() > 0);
+    of.insert(path.to_string(), Arc::downgrade(&bones));
+    bones
+}
+
 pub fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {
     match fs.read(path).map(|b| Model::parse(&b)) {
         Ok(Ok(model)) => Some(model),
@@ -1387,6 +1447,17 @@ pub fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_atlas_has_its_mips() {
+        // 128 x 64 of grey rising along x by 2 a texel.
+        let picture: Vec<u8> = (0..128 * 64).flat_map(|i| [(i % 128 * 2) as u8; 4]).collect();
+        let atlas = SkinAtlas::new(128, 64, picture.clone(), picture);
+        let sizes: Vec<usize> = atlas.color.iter().map(|level| level.len() / 4).collect();
+        assert_eq!(sizes, [128 * 64, 64 * 32, 32 * 16, 16 * 8, 8 * 4, 4 * 2, 2]);
+        // Each texel the mean of four: 0 and 2, then 1 and 5.
+        assert_eq!((atlas.color[1][0], atlas.color[2][0], atlas.normal[1][4]), (1, 3, 5));
+    }
 
     #[test]
     fn a_weapon_hangs_from_its_types_points() {

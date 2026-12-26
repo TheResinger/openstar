@@ -57,6 +57,12 @@ impl Units {
         self
     }
 
+    /// The same store with `Class.tbl`'s resource columns by class.
+    pub fn with_class_resources(mut self, columns: HashMap<u32, [u32; CLASS_RESOURCES]>) -> Units {
+        self.class_resources = columns;
+        self
+    }
+
     /// The vitals the player's class names itself.
     fn player_vital_names(&self) -> Option<&BTreeMap<u32, String>> {
         let class = self.player().and_then(|id| self.get(id))?.class_id;

@@ -74,11 +74,12 @@ fields 19 and 20, and a colour from 31, drawn by `OceanVS` / `OceanPS`; the `.ma
 ## 2. The tables
 
 - **`WorldWaterType`**: `worldWaterFogId` (which fog, §6; the client keeps the row's place in that table, not its id),
-  `SurfaceType` (0 the sea, 1 everything else), `particleFile` (motes that `FUN_14035ce90` plays around an eye under
-  water), `soundDirectionalAmbienceId`. `FUN_140374f40`.
+  `SurfaceType` (0 the sea, 1 everything else), `particleFile` (motes: a model of effects like a sky's weather, playing sequence 150, placed
+  at the eye while that is under water, `0x14035fe90` to `0x14035ff4e`, scene `+0x12B0`; [weather.md](weather.md)), `soundDirectionalAmbienceId`. `FUN_140374f40`.
 - **`WorldWaterLayer`**: §3.
 - **`WorldWaterFog`**: §6.
-- `WorldWaterWake` and `WaterSurfaceEffect` are the ripples units leave: not read further `[unproven]`.
+- `WorldWaterWake` and `WaterSurfaceEffect` are the ripples units leave: when is in [swimming.md](swimming.md) §8, how they are drawn
+  not read `[unproven]`.
 
 ## 3. A layer (`FUN_140375160`, `FUN_140375590`)
 
@@ -201,20 +202,25 @@ point, on the triangle it is over; none for a point below the cell's box. `[code
 | `0x800` | `+0x60`, `+0x70` | how the texture coordinates run over X and Z |
 | `0x1000` | `+0x80` | the current in X and Z: Σ weight × the layer's own (`+0x60` of the layer: its scroll and swing, §3), taken through those |
 
-The controller of the player (`FUN_1403a25c0`) asks with `0xA0041` (ground and surface height) to enter and leave the
-water and with `0x10C1` (height, normal, current) while swimming. Swimming is not built in Openstar: a figure in deep water
-walks on the bottom, and leaves it where the bank can be walked or jumped.
+**The current** (`0x140388344` to `0x140388476`). A layer's own (`+0x60`, `0x14037567d` to `0x1403756ce`) is how fast its picture goes
+over the mesh's texture coordinates: what §3's scroll and swing add up to a second, with the scale and the turn taken off,
 
-What swimming needs, of `FUN_1403a25c0`: mode 1 (unit `+0x1088`, `SetMode`) entered once the surface is above the feet by the
-race's `swimWaterDepth` and left when it is not, or when the water over the ground is shallower than the unit is tall
-(`local_218` against `+0x570`, `+0x574`); state bits 0x80 and 0x200; the move in three dimensions along the camera's pitch at
-`walkWater` / `runWater`; the controller's control value 3.0 with no gravity, and the current as its target velocity; Jump held
-to rise and a jump out at the surface; the swim sequences (`ModelSequenceByMode.tbl` mode 1); and mounts that do not skim
-getting their rider off. `[code]`
+    a = cos θ × OscMagnitude × OscFrequency × sin OscRotation
+    b = cos θ × OscMagnitude × OscFrequency × cos OscRotation + Speed × s
+    (u, v) = (cos r × a + sin r × b,  cos r × b − sin r × a) / s
+
+The layers' are added by their weights at the point, and the sum is turned into a velocity by how `u` and `v` run over X and Z on that
+triangle, nothing where they do not span it (determinant under 1e-5). `[code]` So a river carries along its picture, and a lake
+with a swinging layer sways. `[data]` On the sloping triangles of Eastern's sheets this runs downhill: a mean cosine of 0.57 with the
+slope for type 3 (4943 triangles, 5.5 m/s), 0.45 for type 2 (1120, 8.8 m/s, falls among them) and 0.92 for type 5 (1486, 2 m/s).
+
+The controller of the player (`FUN_1403a25c0`) asks with `0xA0041` (ground and surface height) to enter and leave the
+water and with `0x10C1` (height, normal, current) for what it does there: [swimming.md](swimming.md).
 
 ## 8. In Openstar
 
-`vfs::area::water` reads the chunk (`WaterMesh::height_at`, `TerrainCell::water_height` for whoever needs the surface),
+`vfs::area::water` reads the chunk (`WaterMesh::point_at` for whoever needs the surface, through `client/src/water.rs`'s
+`water_at` and its `WaterTables::current`),
 `vfs::sky::fog` the liquids' colours, `client/src/water.rs` the tables, the layers' motion and the fog's curves, and
 `scene/water_pass.rs` with `water.wgsl` draws. The order is the sky with its clouds, the opaque meshes, the clutter, the water,
 the translucent meshes, the particles, and then the bloom and the grade. The scene's colour and depth are copied before the
@@ -229,10 +235,12 @@ sea, §3 to §6. What differs:
 - The translucent meshes are drawn after the water, not before it: those under it show over its surface.
 - The air's fog is already on the scene when the water is drawn: it is taken off by its own formula again.
 - With the eye under water there is no air fog at all; the water's goes over the scene before the particles, whose own
-  fog is off. The motes of `particleFile`, and the ripples around units, are not drawn. **PROVISIONAL**
+  fog is off. The ripples around units ([swimming.md](swimming.md) §8) are not drawn. **PROVISIONAL**
 - The sheets are drawn by tile, out to the far plane, and not cell by cell.
 - An eye in a cave under a lake is taken to be out of the water when it is below its cell's lowest ground; the client
   tests the cell's box, whose making was not read. **PROVISIONAL**
+- The motes are a flat grey square among others (`Art\Dev\BLANK_Grey.tex` in `Water_Lake.m3`): the client shows it too, as a
+  screenshot of 2026-12-23 under Thermock Lake has it.
 - The 8 bits of the client's targets are kept only as a cut at 1.
 - Compared with the client at 18:00: in world 51 at `2400 -922.4 -2800.1` (`camera.fovY` 120 in both) the stream has the same
   green, mirror image and shore; under Thermock Lake at `4295.2 -968.4 -489` the water is the same blue, (30, 130, 180), though

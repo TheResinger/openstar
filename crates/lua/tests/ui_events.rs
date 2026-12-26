@@ -338,6 +338,8 @@ fn the_effective_level_and_the_energies_are_the_players() {
     assert_eq!(fired(&units, stat_int(PLAYER, 11, 12)), [("UI_EffectiveLevelChanged", vec![int(12)])]);
     let energy = |unit_id, stat, value| AnyMessage::UnitStatFloat(UnitStatFloat { unit_id, stat, value });
     assert_eq!(fired(&units, energy(PLAYER, 2, 450.0)), [("SprintEnergyUpdated", vec![int(450), int(500)])]);
+    // Breath is the server's to say, out of the client's own 100.
+    assert_eq!(fired(&units, energy(PLAYER, 19, 98.6)), [("BreathChanged", vec![int(98), EventArg::Float(100.0)])]);
     assert_eq!(fired(&units, energy(PLAYER, 9, 100.0)), [("DashEnergyUpdated", vec![int(100), int(200)])]);
     assert_eq!(fired(&units, energy(PLAYER, 3, 1.0)), []);
     assert_eq!(fired(&units, energy(0x11, 2, 1.0)), []);

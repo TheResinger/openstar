@@ -61,6 +61,7 @@ use glam::{Mat4, Quat, Vec3};
 use openstar_lua::openstar_rules::emote::{self, Emotes, POSTURE_EMOTE};
 use openstar_lua::openstar_rules::locomotion::{self, BodyTurn, Motion, Stance, TurnPose};
 use openstar_lua::openstar_rules::spline::Spline;
+use openstar_lua::openstar_rules::swim::{self, Lie, MODE_SWIM, PLAYER_WATER_SPEEDS, STATE_IN_WATER, STATE_PITCH};
 use openstar_lua::openstar_rules::{cinematic, unit};
 use openstar_lua::{registered_creature_id, Units};
 use openstar_net::NetEvent;
@@ -75,8 +76,8 @@ use crate::loot::Flight;
 use crate::unit_track::{ease_angle, ease_yaw, ClockFit, PositionTrack};
 
 /// Halvings a second of the body's turn toward its move: `FUN_1405b5070` passes `exp(−dt · ln 2 · 32)` (its
-/// `local_3fc`, in `xmm11` at `0x1405b75e8`) to the ease at `0x1405b75ef`. PROVISIONAL: a swimming unit (mode 1)
-/// turns at 8, not applied.
+/// `local_3fc`, in `xmm11` at `0x1405b75e8`) to the ease at `0x1405b75ef`. A swimming unit's (mode 1) is
+/// [`swim::TURN_RATE`].
 pub(crate) const BODY_TURN_RATE: f32 = 32.0;
 
 use crate::costume::{self, Appearance, Costume, FaceBones, Visual};
@@ -177,6 +178,8 @@ pub struct DisplayTables {
     pub objects: HashSet<u32>,
     /// `Creature2DisplayInfo` `walkLand` / `runLand` by id.
     pub land_speeds: HashMap<u32, (f32, f32)>,
+    /// The same in the water: `walkWater`, `runWater`.
+    pub water_speeds: HashMap<u32, (f32, f32)>,
     /// `Creature2DisplayInfo.hitRadius` by id.
     pub hit_radii: HashMap<u32, f32>,
     /// `Creature2` id → its `(creature2DisplayGroupId, creature2OutfitGroupId)`, for a creature shown by its id alone
@@ -262,6 +265,9 @@ impl DisplayTables {
             let rig = crate::units::columns(&t, DISPLAY_INFO, ["raceId", "sex"]);
             if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkLand", "runLand"]) {
                 out.land_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
+            }
+            if let Some([id, walk, run]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "walkWater", "runWater"]) {
+                out.water_speeds = (0..t.row_count).map(|r| (t.u32(r, id), (t.f32(r, walk), t.f32(r, run)))).collect();
             }
             if let Some([id, radius]) = crate::units::columns(&t, DISPLAY_INFO, ["ID", "hitRadius"]) {
                 out.hit_radii = (0..t.row_count).map(|r| (t.u32(r, id), t.f32(r, radius))).collect();
@@ -660,6 +666,13 @@ struct Entity {
     bound: Option<BoundProp>,
     /// The last `SetMode` (unit `+0x1088`): 0 land, 1 swim, 2 hover, 3 fly.
     mode: u32,
+    /// How it lies in the water, how far it is drawn above where it is, and the ground under a swimmer.
+    lie: Lie,
+    lift: f32,
+    floor: Option<f32>,
+    /// Its model's middle, and whether its legs play what is laid down to swim ([`Entities::set_afloat`]).
+    middle: f32,
+    lies: bool,
     /// The sequence it died with, `None` while it stands.
     death: Option<u16>,
     /// A drop's size over its creature's (`SetScale`), and its flight and the client time it began.
@@ -684,6 +697,8 @@ pub struct Steered {
     pub yaw: f32,
     /// `SetState` and `SetMove` as the server is told them.
     pub state: u32,
+    /// `SetMode`.
+    pub mode: u32,
     pub moving_to: Vec3,
 }
 
@@ -780,11 +795,15 @@ impl Jobs {
 impl Drop for CostumeWorker {
     fn drop(&mut self) {
         *self.jobs.queue.lock().unwrap() = None;
-        self.jobs.more.notify_one();
+        self.jobs.more.notify_all();
     }
 }
 
-/// Assembles costumes off the render thread: jobs in, `(key, assembled)` out.
+/// How many costumes are assembled at once. One at a time, a figure every half second, left a town's people standing
+/// unseen for half a minute.
+const COSTUME_THREADS: usize = 4;
+
+/// Assembles costumes off the render thread: jobs in, `(key, assembled)` out, in the order they are done in.
 struct CostumeWorker {
     jobs: Arc<Jobs>,
     done: Receiver<(String, Option<Assembled>)>,
@@ -795,9 +814,8 @@ struct CostumeWorker {
 impl CostumeWorker {
     fn new(fs: Arc<FileSystem>) -> Option<CostumeWorker> {
         let jobs = Arc::new(Jobs { queue: Mutex::new(Some(VecDeque::new())), more: Condvar::new() });
-        let queue = jobs.clone();
         let (tx, done) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("unit-costumes".into()).spawn(move || {
+        let work = move |fs: Arc<FileSystem>, queue: Arc<Jobs>, tx: mpsc::Sender<(String, Option<Assembled>)>| {
             while let Some((key, job)) = queue.next() {
                 let assembled = match job {
                     Job::Figure(appearance) => {
@@ -822,14 +840,17 @@ impl CostumeWorker {
                     break;
                 }
             }
-        });
-        match spawned {
-            Ok(_) => Some(CostumeWorker { jobs, done, asked: HashSet::new() }),
-            Err(e) => {
-                log::warn!("entities: cannot assemble unit costumes: {e}");
-                None
+        };
+        // Those that started go on with the work if a later one does not.
+        let mut started = 0;
+        for _ in 0..COSTUME_THREADS {
+            let (fs, queue, tx) = (fs.clone(), jobs.clone(), tx.clone());
+            match std::thread::Builder::new().name("unit-costumes".into()).spawn(move || work(fs, queue, tx)) {
+                Ok(_) => started += 1,
+                Err(e) => log::warn!("entities: cannot start a costume thread: {e}"),
             }
         }
+        (started > 0).then(|| CostumeWorker { jobs, done, asked: HashSet::new() })
     }
 }
 
@@ -838,6 +859,8 @@ pub struct Entities {
     player: Option<u32>,
     /// Where the player stands, for the units that face it ([`Entities::set_player_position`]).
     player_at: Option<Vec3>,
+    /// The player's `SetMode`, which their death goes by.
+    pub player_mode: u32,
     /// What the player looks like (it is drawn by the world session, from the character list).
     player_look: Entity,
     /// The sequence the player died with, `None` while alive.
@@ -873,6 +896,7 @@ impl Entities {
         Entities {
             player: None,
             player_at: None,
+            player_mode: 0,
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
@@ -894,6 +918,7 @@ impl Entities {
         Entities {
             player: None,
             player_at: None,
+            player_mode: 0,
             player_look: Entity::default(),
             player_death: None,
             units: HashMap::new(),
@@ -958,6 +983,39 @@ impl Entities {
         speeds.unwrap_or(locomotion::PLAYER_LAND_SPEEDS)
     }
 
+    /// The same in the water: `walkWater` and `runWater`.
+    pub fn water_speeds(&self, unit: u32) -> (f32, f32) {
+        let display = self.units.get(&unit).map_or(0, |e| e.display_id);
+        let speeds = self.tables.as_ref().and_then(|t| t.water_speeds.get(&display)).copied();
+        speeds.unwrap_or(PLAYER_WATER_SPEEDS)
+    }
+
+    /// `unit`'s `SetMode`, 0 for one not known.
+    pub fn mode(&self, unit: u32) -> u32 {
+        self.units.get(&unit).map_or(0, |e| e.mode)
+    }
+
+    /// The middle of `unit`, a metre until its model has said, and how fast it goes up or down.
+    pub fn afloat(&self, unit: u32) -> (f32, f32) {
+        self.units.get(&unit).map_or((1.0, 0.0), |e| (if e.middle > 0.0 { e.middle } else { 1.0 }, e.track_velocity.y))
+    }
+
+    /// Say of each swimmer what its model says ([`crate::scene::Scene::unit_afloat`]), for the next [`Entities::tick`].
+    pub fn set_afloat(&mut self, afloat: impl Fn(u32) -> Option<([f32; 2], bool)>) {
+        for (&unit, e) in self.units.iter_mut().filter(|(_, e)| e.mode == MODE_SWIM) {
+            if let Some(([middle, _], lies)) = afloat(unit) {
+                (e.middle, e.lies) = (middle.max(0.5), lies);
+            }
+        }
+    }
+
+    /// Say where the ground under each swimmer is, `None` for none near, for the next [`Entities::tick`].
+    pub fn set_floors(&mut self, floor: impl Fn(Vec3) -> Option<f32>) {
+        for e in self.units.values_mut().filter(|e| e.mode == MODE_SWIM) {
+            e.floor = e.position.and_then(&floor);
+        }
+    }
+
     /// Say where the player stands, for the units told to face it (`SetRotationUnit`).
     pub fn set_player_position(&mut self, at: Vec3) {
         self.player_at = Some(at);
@@ -984,12 +1042,20 @@ impl Entities {
                 e.face(at);
             }
         }
-        let speeds = self.tables.as_ref().map(|t| &t.land_speeds);
+        let speeds = self.tables.as_ref().map(|t| (&t.land_speeds, &t.water_speeds));
         let emotes = self.tables.as_ref().map(|t| &t.emotes);
         for (unit, e) in self.units.iter_mut() {
             let before = e.position;
             e.advance(now, dt.max(0.0));
-            let speeds = speeds.and_then(|s| s.get(&e.display_id)).copied().unwrap_or(locomotion::PLAYER_LAND_SPEEDS);
+            let swims = e.mode == MODE_SWIM;
+            let speeds = speeds.and_then(|(land, water)| if swims { water } else { land }.get(&e.display_id)).copied();
+            let speeds = speeds.unwrap_or(if swims { PLAYER_WATER_SPEEDS } else { locomotion::PLAYER_LAND_SPEEDS });
+            if let Some(at) = e.position.filter(|_| swims || e.lift != 0.0) {
+                e.lift = swim::lift(e.lift, at.y, e.floor, swims, dt.max(0.0));
+                if e.lift < 1e-3 {
+                    e.lift = 0.0;
+                }
+            }
             let faced = e.yaw - e.faced.replace(e.yaw).unwrap_or(e.yaw);
             let motion = e.motion(speeds, faced, dt.max(0.0));
             e.set_motion(motion, emotes);
@@ -1510,7 +1576,7 @@ impl Entities {
             _ => return,
         };
         let (death, mode) = if Some(unit) == self.player {
-            (&mut self.player_death, 0)
+            (&mut self.player_death, self.player_mode)
         } else {
             let Some(e) = self.units.get_mut(&unit) else { return };
             (&mut e.death, e.mode)
@@ -1654,15 +1720,24 @@ impl Entities {
                     scale = 1.0;
                 }
                 let held = dressed.held.as_ref().map(|(key, _)| key.clone());
-                let world = Mat4::from_scale_rotation_translation(
-                    Vec3::splat((scale * e.size.unwrap_or(1.0)).max(0.001)),
-                    // About its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
-                    Quat::from_rotation_y(e.yaw + e.body.offset)
-                        * Quat::from_rotation_x(e.lean.0)
-                        * Quat::from_rotation_z(e.lean.1)
-                        * Quat::from_rotation_y(std::f32::consts::PI),
-                    position,
-                );
+                let size = (scale * e.size.unwrap_or(1.0)).max(0.001);
+                let world = if e.lie.is_none() && e.lift == 0.0 {
+                    Mat4::from_scale_rotation_translation(
+                        Vec3::splat(size),
+                        // About its own axes, the yaw first (`0x1405b5d08..0x1405b5df8`).
+                        Quat::from_rotation_y(e.yaw + e.body.offset)
+                            * Quat::from_rotation_x(e.lean.0)
+                            * Quat::from_rotation_z(e.lean.1)
+                            * Quat::from_rotation_y(std::f32::consts::PI),
+                        position,
+                    )
+                } else {
+                    let lean = (e.lie.pitch - e.lie.lay, e.middle * size);
+                    crate::scene::leaning(position + Vec3::Y * e.lift, e.yaw + e.body.offset, lean)
+                        * Mat4::from_scale_rotation_translation(
+                            Vec3::splat(size), Quat::from_rotation_y(std::f32::consts::PI), Vec3::ZERO,
+                        )
+                };
                 Some(UnitPlacement {
                     unit,
                     key,
@@ -1767,6 +1842,25 @@ impl Entities {
             }
         }
         worker.done.try_iter().filter_map(|(key, assembled)| Some((key, assembled?))).collect()
+    }
+
+    /// Forget having asked for the models, figures and held items of `keys`, which the scene let go of: they are asked for
+    /// again when a unit wears one.
+    pub fn forget(&mut self, keys: &[Arc<str>]) {
+        if keys.is_empty() {
+            return;
+        }
+        let keys: HashSet<&str> = keys.iter().map(|key| &**key).collect();
+        self.asked_models.retain(|&id| !keys.contains(model_key(id).as_str()));
+        if let Some(worker) = &mut self.costumes {
+            worker.asked.retain(|key| !keys.contains(key.as_str()));
+        }
+        for dressed in self.units.values().filter_map(|e| e.dressed.get()) {
+            let drawn = dressed.drawn_as.as_ref().map(|d| &d.0);
+            if drawn.into_iter().chain(dressed.held.as_ref().map(|h| &h.0)).any(|key| keys.contains(&**key)) {
+                dressed.assembled.set(false);
+            }
+        }
     }
 
     /// Units registered (drawn or not).
@@ -1937,6 +2031,12 @@ impl Entity {
             None if self.track_velocity.length_squared() > 1e-4 => (0x102, self.track_velocity),
             None => (0x101, Vec3::ZERO),
         };
+        if self.mode == MODE_SWIM {
+            // `SetStateDefault` has a swimmer in the water, not on the ground (`FUN_1407831b0`).
+            let state = if self.state.is_none() { state & !0x100 | STATE_PITCH | STATE_IN_WATER } else { state };
+            return self.swim_motion(state, moving_to, (walk, run), faced, dt);
+        }
+        self.lie.ease(Lie::default(), dt);
         // The move in the unit's frame: +x to its right, +z ahead (yaw 0 faces −z). The frame is the facing the
         // unit was sent, not the eased one shown, which lags a turn and would make a run look like a strafe.
         let frame = |yaw: f32| {
@@ -1973,13 +2073,41 @@ impl Entity {
         motion
     }
 
+    /// [`motion`](Self::motion) of one that swims: the whole body turns along the move, up and down as well, and nothing
+    /// strafes (`FUN_1405b5070`, state bit 0x80).
+    fn swim_motion(&mut self, state: u32, moving_to: Vec3, (walk, run): (f32, f32), faced: f32, dt: f32) -> Motion {
+        let (sy, cy) = self.yaw_target.sin_cos();
+        let moving = state & 0x2 != 0;
+        let to = if moving { moving_to } else { Vec3::ZERO };
+        let local = (to.dot(Vec3::new(cy, 0.0, -sy)), to.y, to.dot(Vec3::new(-sy, 0.0, -cy)));
+        let (lie, turn, backs) = Lie::toward(local, walk, self.lies);
+        self.lie.ease(lie, dt);
+        let speed = if backs { -to.length() } else { to.length() };
+        let motion = Motion::of(state, &locomotion::gear_speeds(walk, run), 0.0, speed, None);
+        let first = motion.airborne() || matches!(motion, Motion::Dash(_));
+        let motion = if self.no_move && !first { Motion::Idle } else { motion };
+        let held = if moving {
+            self.body.moves(&self.stance);
+            false
+        } else {
+            self.body.stand(faced, dt, motion == Motion::Idle && self.death.is_none(), false, &self.stance)
+        };
+        if !held {
+            self.body.offset = ease_angle(self.body.offset, turn, dt, swim::TURN_RATE);
+        }
+        self.turn = TurnPose::of(&self.body, 0.0, state, self.kind == unit::kind::PLAYER);
+        motion
+    }
+
     /// Move on to `next`, noting the one-shot the change plays for this frame.
     fn set_motion(&mut self, next: Motion, emotes: Option<&Emotes>) {
         self.one_shot = None;
         // Out of a dash it ends in a sequence of its own, not in the stop (state 0x28).
         self.stopped = next == Motion::Idle && next != self.motion && !matches!(self.motion, Motion::Dash(_));
         if next != self.motion {
-            let pitch_3d = self.state.is_some_and(|s| s & 0x80 != 0);
+            let pitch_3d = self.mode == MODE_SWIM || self.state.is_some_and(|s| s & 0x80 != 0);
+            // Nor does it stop with the blend of the land (state 0x28).
+            self.stopped &= !pitch_3d;
             self.one_shot = locomotion::one_shot(self.motion, next, pitch_3d);
             self.motion = next;
             // Crowd control goes to idle at once, past the landing and the stop (states 0x18.., 0x28).
@@ -2002,7 +2130,7 @@ impl Entity {
         self.take_due(now);
         if let Some(to) = self.steered {
             (self.position, self.yaw, self.yaw_target) = (Some(to.position), to.yaw, to.yaw);
-            (self.state, self.moving_to) = (Some(to.state), to.moving_to);
+            (self.state, self.moving_to, self.mode) = (Some(to.state), to.moving_to, to.mode);
             (self.move_default, self.yaw_default, self.face_unit) = (false, false, None);
             return;
         }
@@ -2118,6 +2246,7 @@ mod tests {
                 (5205, 24), (5369, 25), (3074, 2), (3073, 1), (3075, 5), (3080, 5), (9000, 20), (9100, 20),
             ]),
             land_speeds: HashMap::from([(21312, (3.0, 10.0))]),
+            water_speeds: HashMap::from([(21312, (2.25, 7.5))]),
             // A pistol.
             item_types: HashMap::from([(9000, 0x2d)]),
             hit_radii: HashMap::from([(21312, 0.8)]),

@@ -370,7 +370,7 @@ Three distinct scale layers combine in `FUN_14047a940` and `FUN_1405b5070`:
 4. **Locomotion Vertical Ground Offset (`FUN_1405b5070`) `[code][table]`**:
    Added to world `Y` based on locomotion `mode` (`unit + 0x1088`):
    - `mode == 0` (`Land`): `+0.0m`
-   - `mode == 1` (`Swim`): `+1.0m` (or `Creature2DisplayInfo.swimWaterDepth` `+0xb4` for submergence checks)
+   - `mode == 1` (`Swim`): at least `1.0 m` above the ground below ([swimming.md](swimming.md) §6)
    - `mode == 2` (`Hover`): `+Creature2DisplayInfo.groundOffsetHover` (`+0x150`; `-1.0` sentinel = no extra offset)
    - `mode == 3` (`Fly`): `+Creature2DisplayInfo.groundOffsetFly` (`+0x154`; `-1.0` sentinel = no extra offset) `[code][table]`.
 

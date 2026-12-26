@@ -45,6 +45,9 @@ The renderer can be checked without anyone looking at the screen:
   what is told to the server; `trace` adds where the camera and the actors are each frame. The test server sends a cinematic
   on a character's first entry only, so each run needs a new one (`--roster`, `create ... expert <name>` for a Veteran); the
   headless client answers the server as the window does.
+- `openstar --texture-memory <world id> <x> <z> [<distance>]` says what the textures of the models a map places about a point
+  take on the GPU, from the files alone: as RGBA8, as the client has them, of the near props, and by the mip each would be had
+  at (`texture_report.rs`).
 - `openstar --dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says: size, frames, rate and audio tracks.
   Without one it lists `BinkMovie.tbl`.
 - `openstar --dump-customization [<race> <sex> [<faction>] [<look>]]` prints what the create screen offers a race and sex:
@@ -79,8 +82,13 @@ The renderer can be checked without anyone looking at the screen:
   each with its kind (`spec/rules/model-lights.md` §1), its place and how much of it arrives, and the building's room that
   point and the camera are in. The frame profile logs how many lights are in view and how full the lists of the view's cells are.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
-  heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
-  model texture uploaded, with its size.
+  heap and allocation limit; `GfxContext::log_memory`). `OPENSTAR_GPU_MEMORY=<seconds>` logs it that often, with the bytes
+  and the number of allocations of each kind (buffers by name, textures by the first two folders of their path) and what the
+  scene holds of tiles, models, figures and so on, to see what grows.
+  `OPENSTAR_GPU_MEMORY_LIMIT=<MiB>` has allocations fail past nine tenths of that, to see the client do without. `OPENSTAR_GPU_MEMORY_STOP_MIB=<MiB>`
+  ends the client when it has more: set it on any run meant to fill the memory, and run one client at a time, as a card
+  that several fill takes Windows down with it (2026-12-26). `RUST_LOG=info,openstar::scene=debug` also logs every
+  model texture uploaded, with its size. `OPENSTAR_TEXTURE_BLOCKS=0` uploads RGBA8 where blocks would do, to compare pictures.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
@@ -137,6 +145,8 @@ The renderer can be checked without anyone looking at the screen:
   a knockdown, to capture it.
   `OPENSTAR_WORLD_TIME=<seconds>` shows the world's sky and light at that time of day (seconds from midnight) whatever
   the server's clock says; without it and without a clock (offline) the world is lit at 06:00.
+  `OPENSTAR_WORLD_EYE="<x> <y> <z> <x> <y> <z>"` keeps the camera at the first place, looking along the second, wherever the
+  player goes, to take the same picture as another one whose camera is known.
   `OPENSTAR_WORLD_TURN=<degrees>` turns the player's facing that far (positive to the left) once its figure stands, the
   camera staying, to capture the turn a standing body holds (up to 90) and the feet shuffling round (past it).
   `OPENSTAR_WORLD_FX=<m3 path> [<height>]` plays that model's particle effects, ribbons and mesh at the player over and over
@@ -166,9 +176,9 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_WORLD_COMBAT=1` has the offline player and `OPENSTAR_WORLD_CREATURE`'s creature fight: their weapons are drawn
   (but a Psyblade) and they stand ready. Without it they stand sheathed and `OPENSTAR_WORLD_CAST` draws the weapon for
   the cast and 2 s after it (`crates/client/src/scene/sheath.rs`).
-  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it a bare one (an
-  Exile with no name, level or stats), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
-  floater on it; some stock addons (PathTracker, XPBar, TargetFrame) raise errors over what it lacks.
+  An offline world also runs the in-game addons, with no player unit. `OPENSTAR_WORLD_UNIT=1` gives it one (an
+  Exile of level 1 with no class, stats or experience), so that an `OPENSTAR_LUA_SCRIPT` can use `GameLib.GetPlayerUnit()`, e.g. to show a combat
+  floater on it.
   `OPENSTAR_WORLD_OUTLINE=<hostile|neutral|friendly>` outlines the player's own figure as the marked unit of that
   disposition (`outline.rs`), whatever is under the mouse, to capture the outline without other units.
   `OPENSTAR_HIDE_UNITS=1` leaves the other units (`entities.rs`) out of the
@@ -178,8 +188,8 @@ The renderer can be checked without anyone looking at the screen:
   `"22 -3536 -762 -3600"` for rain. `OPENSTAR_NO_FOG=1` leaves out the fog and the land past the view distance.
   `OPENSTAR_NO_CLUTTER=1` leaves out the grass and stones on the ground (`clutter.rs`), and the profile counts what is drawn of them.
   `OPENSTAR_NO_WATER=1` leaves out the water. Find some with
-  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box; an offline player sinks, so stand in the
-  shallows (`OPENSTAR_WORLD="51 2400 -920 -2800"`) or capture early. The log target `openstar::weather` at debug names the models that play.
+  `vfs_ls <Patch dir> water:Map/Eastern`, which lists every sheet of a map with its box: a stream (`OPENSTAR_WORLD="51 2400 -920 -2800"`), or
+  the shore of a deep lake to swim in, east of `OPENSTAR_WORLD="51 4160 -948 -640 -1.57"`. The log target `openstar::weather` at debug names the models that play.
 - `RUST_LOG=info,openstar::scene=debug,openstar::world=debug` also names each building a tile places, with where it stands,
   and how many parts it was read as (`structure.rs`).
 - `OPENSTAR_AUTO_LOGIN=<character index or name>` logs the window client in
@@ -191,9 +201,11 @@ The renderer can be checked without anyone looking at the screen:
   `WM_KEYDOWN`; `PrintWindow` with flag 3 takes the picture): the posted mouse stays on the PreGame stage although the real
   one is elsewhere.
 - `OPENSTAR_DRIVE=<file>` runs the lines another program appends to that file in the window client once a world is in
-  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos`, `near [<n>]` (the units
+  (`drive.rs`), and logs what they give to the target `drive`: `lua <code>` (`lua return ...` prints), `pos` (with the state, mode and
+  velocity the server is told), `near [<n>]` (the units
   nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
-  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `hold <InputAction id>` and `release <InputAction id>`
+  (as if the action's key were down, for the figure's move: 24 forward, 36 jump, 150 down in the water), `put <x> <y> <z>` (there at once, in an offline world), `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
   `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
   script can play a session through.
 - `RUST_LOG=info,messages=trace` prints every world message whole, both ways.

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec3;
-use openstar_vfs::area::{Area, WaterMesh};
+use openstar_vfs::area::{Area, WaterMesh, WaterPoint};
 use openstar_vfs::sky::fog::{Liquid, SkyFog};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -65,6 +65,21 @@ impl Layer {
             u: [self.scale * c, -self.scale * s, -sin * self.osc_magnitude * toward_u, weight],
             v: [self.scale * s, self.scale * c, -scroll - sin * self.osc_magnitude * toward_v, self.material_blend],
         }
+    }
+
+    /// How fast its picture goes over the texture coordinates at that time, u and v a second (layer `+0x60`,
+    /// `0x14037567d` to `0x1403756ce`): what the scroll and the swing add up to, before the scale and the turn.
+    fn flow(&self, ms: u32) -> [f32; 2] {
+        if self.scale == 0.0 {
+            return [0.0; 2];
+        }
+        let round = if self.osc_frequency == 0.0 { 1 } else { (1000.0 * std::f32::consts::TAU / self.osc_frequency.abs()) as u32 };
+        let swing = (ms % round.max(1)) as f32 * 0.001 + self.osc_weight_phase + self.osc_phase;
+        let swinging = (swing * self.osc_frequency).cos() * self.osc_magnitude * self.osc_frequency;
+        let (toward_u, toward_v) = self.osc_rotation.sin_cos();
+        let (u, v) = (swinging * toward_u, swinging * toward_v + self.speed * self.scale);
+        let (s, c) = self.rotation.sin_cos();
+        [(c * u + s * v) / self.scale, (c * v - s * u) / self.scale]
     }
 }
 
@@ -126,6 +141,8 @@ pub struct WaterTables {
     fogs: Vec<FogRow>,
     /// By `WorldWaterType` id: which of `fogs`, and whether it is a lake's or a river's (`SurfaceType` 1), not the sea's.
     types: HashMap<u32, (u32, bool)>,
+    /// `WorldWaterType.particleFile`, what drifts in each kind that has something.
+    motes: HashMap<u32, Arc<str>>,
 }
 
 impl WaterTables {
@@ -167,6 +184,10 @@ impl WaterTables {
         rows(fs, "WorldWaterType", |row| {
             let fog = fog_index.get(&row.uint("worldWaterFogId")).copied().unwrap_or(0);
             tables.types.insert(row.uint("ID"), (fog, row.uint("SurfaceType") != 0));
+            let motes = row.string("particleFile");
+            if !motes.is_empty() {
+                tables.motes.insert(row.uint("ID"), motes.into());
+            }
         });
         tables
     }
@@ -182,6 +203,29 @@ impl WaterTables {
             let row = self.fogs.get(i).copied().unwrap_or_default();
             row.fog(sky.liquids.get(row.colour).unwrap_or(&Liquid::default()), eye_under)
         })
+    }
+
+    /// The current at a point of the water, `ms` into the world's clock, world X and Z in m/s (`0x140388344` to
+    /// `0x140388476`): what its layers' pictures do there, by the weight of each, over the ground.
+    pub fn current(&self, at: &WaterPoint, ms: u32) -> [f32; 2] {
+        let mut flow = [0.0; 2];
+        for (&layer, weight) in at.layers.iter().zip(at.weights) {
+            if let Some(layer) = self.layers.get(self.index(layer) as usize).filter(|_| layer != 0) {
+                let [u, v] = layer.flow(ms);
+                flow = [flow[0] + u * weight, flow[1] + v * weight];
+            }
+        }
+        let [[ux, uz], [vx, vz]] = at.texture_rows;
+        let whole = ux * vz - uz * vx;
+        if whole.abs() <= 1e-5 {
+            return [0.0; 2];
+        }
+        [(vz * flow[0] - uz * flow[1]) / whole, (ux * flow[1] - vx * flow[0]) / whole]
+    }
+
+    /// The model of what drifts in a `WorldWaterType`.
+    pub fn motes_of(&self, water_type: u32) -> Option<&Arc<str>> {
+        self.motes.get(&water_type)
     }
 
     /// Which fog a `WorldWaterType` has.
@@ -278,8 +322,8 @@ pub struct TileWater {
 /// A layer's texture with its mip chain.
 pub struct Texture {
     pub path: String,
-    /// `(width, height, mips)`; `None` when it is missing or fails to decode (logged).
-    pub image: Option<(u32, u32, Vec<Vec<u8>>)>,
+    /// `None` when it is missing or fails to decode (logged).
+    pub image: Option<openstar_vfs::tex::Levels>,
 }
 
 /// Lay out `area`'s sheets, those of one material together. The textures are left to the caller.
@@ -335,17 +379,21 @@ impl WaterTables {
     }
 }
 
-/// The kind of water the point is in and how deep, if it is in any (`FUN_14036e3a0`, `FUN_140387910`): under the highest
-/// sheet over it, and not below its cell's lowest ground. `(x, z)` is in the tile whose corner is `origin`.
-pub fn water_over(area: &Area, origin: [f32; 2], point: Vec3) -> Option<(u32, f32)> {
+/// The water a point is in, if it is in any (`FUN_14036e3a0`, `FUN_140387910`): under the highest sheet over it, and not
+/// below its cell's lowest ground. `(x, z)` is in the tile whose corner is `origin`.
+pub fn water_over(area: &Area, origin: [f32; 2], point: Vec3) -> Option<WaterPoint> {
+    water_at(area, origin, point).filter(|w| w.height > point.y)
+}
+
+/// The highest sheet of water at `point`, over it or under it; none for a point below its cell's lowest ground.
+pub fn water_at(area: &Area, origin: [f32; 2], point: Vec3) -> Option<WaterPoint> {
     use openstar_vfs::area::CELL_SIZE;
     let place = |c: f32, from: f32| ((c - from) / CELL_SIZE).floor().max(0.0) as usize;
     let cell = area.cell(place(point.x, origin[0]), place(point.z, origin[1]))?;
-    let sheets = cell.water.iter().filter_map(|w| Some((w.water_type, w.height_at(point.x, point.z)?)));
-    let (water_type, height) = sheets.max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let sheets = cell.water.iter().filter_map(|w| w.point_at(point.x, point.z));
+    let highest = sheets.max_by(|a, b| a.height.total_cmp(&b.height))?;
     let ground = cell.heights.iter().flat_map(|h| h.iter()).map(|&h| openstar_vfs::area::decode_height(h));
-    let lowest = ground.fold(height, f32::min);
-    (height > point.y && point.y >= lowest).then_some((water_type, height - point.y))
+    (point.y >= ground.fold(highest.height, f32::min)).then_some(highest)
 }
 
 #[cfg(test)]
@@ -378,6 +426,27 @@ mod tests {
         close(pond.state(500).v, [0.0, 0.5, -0.1, 0.4]);
         assert!((pond.state(500).u[3] - 0.5).abs() < 1e-4);
         assert!((pond.state(1000).u[3] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_river_flows_as_its_picture_scrolls() {
+        // Its picture is 2 m long (u and v of 0.5 a metre, scaled by 0.5: 4 m) and goes round once a second along v.
+        let river = Layer { speed: 2.0, ..layer() };
+        let tables = WaterTables {
+            layers: vec![Layer::default(), river, Layer { osc_frequency: 2.0, osc_magnitude: 0.25, ..layer() }],
+            layer_index: HashMap::from([(98, 1), (99, 2)]),
+            ..WaterTables::default()
+        };
+        let at = |layers: [u32; 4], texture_rows| WaterPoint {
+            height: 0.0, normal: [0.0, 1.0, 0.0], water_type: 1, layers, weights: [1.0, 0.0, 0.0, 0.0], texture_rows,
+        };
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-4 && (a[1] - b[1]).abs() < 1e-4;
+        let (along_z, along_x) = ([[0.5, 0.0], [0.0, 0.5]], [[0.0, 0.5], [0.5, 0.0]]);
+        assert!(near(tables.current(&at([98, 0, 0, 0], along_z), 0), [0.0, 4.0]));
+        assert!(near(tables.current(&at([98, 0, 0, 0], along_x), 700), [4.0, 0.0]));
+        // One that swings goes back and forth; none, and a sheet without coordinates, stand.
+        assert!(near(tables.current(&at([99, 0, 0, 0], along_z), 0), [0.0, 2.0]));
+        assert!(near(tables.current(&at([0; 4], along_z), 0), [0.0; 2]) && near(tables.current(&at([98; 4], [[0.0; 2]; 2]), 0), [0.0; 2]));
     }
 
     #[test]
@@ -444,6 +513,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water,
         }
     }
@@ -455,6 +525,7 @@ mod tests {
             layer_index: HashMap::from([(98, 1)]),
             fogs: Vec::new(),
             types: HashMap::from([(5, (4, true)), (1, (1, false))]),
+            ..WaterTables::default()
         };
         let area = Area {
             props: Vec::new(),
@@ -474,7 +545,7 @@ mod tests {
     #[test]
     fn knows_when_a_point_is_under_water() {
         let area = Area { props: Vec::new(), cells: vec![cell(0, vec![sheet(5, 0.0, 0.0), sheet(1, 0.0, 2.0)])] };
-        let at = |y: f32| water_over(&area, [0.0; 2], Vec3::new(4.0, y, 4.0));
+        let at = |y: f32| water_over(&area, [0.0; 2], Vec3::new(4.0, y, 4.0)).map(|w| (w.water_type, w.height - y));
         assert_eq!(at(-1.0), Some((1, 3.0)));
         assert_eq!((at(2.5), at(-30.0)), (None, None));
         assert_eq!(water_over(&area, [0.0; 2], Vec3::new(20.0, -1.0, 4.0)), None);

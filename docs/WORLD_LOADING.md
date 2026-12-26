@@ -330,15 +330,33 @@ What is ours, not the client's (**PROVISIONAL**):
   goes (`lua_host.rs`, `ingame_ui.rs`). Input goes to the UI first; the
   world gets what no window took. **PROVISIONAL**: one `DefaultStratum`
   stratum, and the UI stays loaded across world changes.
-- Prop models stay uploaded for the world's life (tiles and placements are
-  freed as they go out of range). Each texture is decoded once per world, on up
+- Tiles and placements are freed as they go out of range. What they and the units
+  show (models with the textures they share, humanoids' figures, held items, spell
+  effect models, ground layers, the textures of water, clutter and particles, cloud
+  models) stays for a while after the last use, 60 s down to
+  none by how full the device is, and is read again when it is next wanted
+  (`scene/evict.rs`, `gpu_memory.rs`). Kept for the world's life, two places of
+  world 51 filled a 12 GiB card (2026-12-26). The client takes nine tenths of
+  the budget the OS gives it (`VK_EXT_memory_budget`), which other programs lower.
+  When an allocation fails or is past that, all that is not
+  in use goes and what failed is made once more; the log says so once a kind and
+  minute, and neither the world nor the UI ends for it. Each texture is decoded once while it stays, on up
   to 8 threads; world 990 loads offline in about 4.5 s (2026-12-20).
 - The models' textures are uploaded once each and shared (`TextureCache` in
-  `scene.rs`), as RGBA8 with one level. A copy per model ran out of device
+  `scene.rs`), with their stored mips and in DXT blocks as the client has them
+  (`spec/rules/textures.md`). A copy per model ran out of device
   memory in world 22 (at −3189, −913, −704; 2026-12-20, 12 GiB card):
   4741 uploads of 11.1 GiB for 1532 textures of 4.2 GiB. Shared, that spot
-  loads with 5.2 GiB in use. Uploading the block-compressed `.tex` as stored
-  would take less still; it is not done.
+  loads with 5.2 GiB in use. That was with RGBA8 and one level. By the files' sizes
+  (`openstar --texture-memory`) the placed models' textures of world 51 come to
+  5,198 MiB so at the lake (4160, -640) and 1,730 in blocks with their mips, and
+  to 6,486 and 2,193 in Thayd (3984, -2300).
+- Of what the tiles place, the models are read of the props that are near: a cell
+  of 32 m that names them is within `lod.viewDistance` (`near.rs`;
+  `spec/rules/textures.md` §7). At the lake that leaves 1,325 MiB of textures, in
+  Thayd 1,885.
+- A texture of 1 MiB and more has an allocation of its own, given back with it, and
+  the rest shares blocks of 64 MiB (`gpu_memory.rs`).
 
 ### Other units
 
@@ -398,7 +416,7 @@ inside a Thrasher Fern.
   `SetPositionPath` paths (`unit_track.rs`); curved and looping paths are walked
   as straight one-shot ones, and splines and velocities are not played.
 - **Offsets.** The hover and fly offsets.
-- **Animation.** The swim, hover, fly and seated sequences.
+- **Animation.** The hover and fly sequences.
 - **Culling and fade.** Back-face culling of creature models, a fixed culling
   sphere for figures, and the AOI fade.
 - **Underwear.** The rule that drops the underwear under chest and legs gear.
@@ -674,8 +692,16 @@ mean heights, each weighted by how flat it is (`FUN_14037d790`):
 `centre = (wA·(h00+h11) + wB·(h10+h01)) / (2·(wA+wB))`. Bit 15 of a raw
 height (0x8000) marks a hole: the height is `(raw & 0x7FFF)·0.125 − 2048`, and
 collision skips the quad. Of Eastern's cells, 410 have hole bits set.
-Which corner's bit marks the quad is **PROVISIONAL** (we take its first
-corner). The terrain we draw uses the same four-triangle fan.
+The bit is that of the quad's first corner, its lowest x and z: so
+`FUN_14037e410` fills a cell's index buffer, twelve indices for each quad whose
+corner has not the bit (`0x14037e820`), and a cell without any takes one buffer
+they all share (3072 indices). So the ground is not drawn there either. The
+maps cut it where the mouth of a cave, a mine or a tunnel goes through it: a
+structure (`spec/rules/structure-i3.md`) stands in the hole, and the land runs
+on above its rooms. The holes under Thayd's Traverse Tunnels (world 51, 3983,
+−2279) are as wide as the portal in them. The `_Low` cells of Eastern and
+Western (6 112) have no hole bits.
+The terrain we draw uses the same four-triangle fan and leaves out the same quads.
 
 ### The mover: a swept ellipsoid
 
@@ -761,7 +787,7 @@ props' "has collision" answer.
 1. Interact with units: the activation table, the Interact key and what each
    activation sends (`spec/rules/interaction.md`).
 2. Finish the other units ("Other units"): texture overrides, attached models,
-   and the swim, hover, fly and seated sequences.
+   and the hover and fly sequences.
 3. Streaming detail: load cell by cell as the client does, rather than whole
    tiles ("Tile streaming").
 4. Terrain detail: the layers' normal maps (and `HeightScale`/`Parallax*`),

@@ -3,7 +3,7 @@
 //! the controlled unit, world `+0x6490`).
 //!
 //! **PROVISIONAL**, not done: a vehicle's own collision box (the hoverboard has the player's), the air domain of the flying
-//! ones and the glider's, swimming ones getting their rider off, the leaning into a turn (`unit + 0x1328`), and the water's
+//! ones and the glider's, the leaning into a turn (`unit + 0x1328`), and the water's
 //! ripples under a board (`UnitVehicle.waterSurfaceEffectId*`).
 
 use super::*;
@@ -107,7 +107,8 @@ impl WorldSession {
             Some(v) => {
                 let speeds = self.entities.land_speeds(v);
                 let mount = units.get(v).is_some_and(|u| u.kind == KIND_MOUNT);
-                Drive::new(speeds, units.unit_vehicle(v), mount, read(v), Some(&read(player)))
+                let drive = Drive::new(speeds, units.unit_vehicle(v), mount, read(v), Some(&read(player)));
+                Drive { water: self.entities.water_speeds(v), ..drive }
             }
         };
     }
@@ -117,6 +118,7 @@ impl WorldSession {
         self.position = at;
         self.body = Body { position: at, grounded: true, ..Default::default() };
         (self.velocity, self.slide, self.jumping, self.double_jumped) = (Vec3::ZERO, None, false, false);
+        self.swimming.on = false;
         (self.sent, self.snap_next) = (None, true);
     }
 
@@ -127,6 +129,7 @@ impl WorldSession {
                 position: self.position,
                 yaw: self.yaw,
                 state: self.state,
+                mode: self.swimming.mode(),
                 moving_to: self.move_target,
             };
             self.entities.steer(vehicle, Some(steer));
@@ -139,12 +142,6 @@ impl WorldSession {
         }
     }
 
-    /// The height of the water at `at`, `None` where there is none.
-    pub(super) fn water_at(&self, at: Vec3) -> Option<f32> {
-        let (tx, tz) = area::tile_at(at.x, at.z)?;
-        let cell = |c: f32, tile: u8| ((c - area::tile_origin(tile)) / area::CELL_SIZE) as usize;
-        self.areas.get(&(tx, tz))?.cell(cell(at.x, tx), cell(at.z, tz))?.water_height(at.x, at.z)
-    }
 }
 
 /// The world with the surface of the water as ground, for what rides over it (`FUN_14047bf60`, the controller's

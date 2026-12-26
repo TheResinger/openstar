@@ -4869,7 +4869,7 @@
       "opcode_hex": "0x0177",
       "spec_name": "SetWeaponSheathed",
       "direction": "C2S",
-      "spec_status": "derived",
+      "spec_status": "verified",
       "date": "2026-11-18",
       "unknown_fields": 0,
       "struct_size": 4,
@@ -4885,7 +4885,7 @@
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
       ],
-      "provenance_next_step": "Verify against a real-client capture"
+      "provenance_next_step": ""
     },
     {
       "opcode": 376,
@@ -25464,10 +25464,10 @@
     {
       "opcode": 2415,
       "opcode_hex": "0x096F",
-      "spec_name": "",
+      "spec_name": "AccountWeeklyOmnibits",
       "direction": "S2C",
-      "spec_status": "unreversed",
-      "date": "",
+      "spec_status": "verified",
+      "date": "2026-12-26",
       "unknown_fields": 0,
       "struct_size": 4,
       "size_fn": "",
@@ -25476,11 +25476,11 @@
       "world_handlers": [],
       "world_senders": [],
       "lua_bindings": [],
-      "spec_file": "",
+      "spec_file": "protocol/0x096F-AccountWeeklyOmnibits.md",
       "topic_docs": [
         "protocol/_STORE.md"
       ],
-      "provenance_next_step": "Decompile read=FUN_14007ab50"
+      "provenance_next_step": "Verify against a real-client capture"
     },
     {
       "opcode": 2416,

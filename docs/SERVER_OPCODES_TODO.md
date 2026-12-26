@@ -55,7 +55,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x00FB` | FallReport | `C2S` | `derived` | [`0x00FB-FallReport.md`](../spec/protocol/0x00FB-FallReport.md) |
 | [ ] | `0x00FC` | BelowWorldReport | `C2S` | `derived` | [`0x00FC-BelowWorldReport.md`](../spec/protocol/0x00FC-BelowWorldReport.md) |
 | [x] | `0x015C` | KnockdownBreak | `C2S` | `verified` | [`0x015C-KnockdownBreak.md`](../spec/protocol/0x015C-KnockdownBreak.md) |
-| [ ] | `0x0177` | SetWeaponSheathed | `C2S` | `derived` | [`0x0177-SetWeaponSheathed.md`](../spec/protocol/0x0177-SetWeaponSheathed.md) |
+| [ ] | `0x0177` | SetWeaponSheathed | `C2S` | `verified` | [`0x0177-SetWeaponSheathed.md`](../spec/protocol/0x0177-SetWeaponSheathed.md) |
 | [x] | `0x017E` | Sprint | `C2S` | `derived` | [`0x017E-Sprint.md`](../spec/protocol/0x017E-Sprint.md) |
 | [x] | `0x0356` | DialogOpened | `C2S` | `verified` | [`0x0356-DialogOpened.md`](../spec/protocol/0x0356-DialogOpened.md) |
 | [ ] | `0x037E` | Emote | `C2S` | `derived` | [`0x037E-Emote.md`](../spec/protocol/0x037E-Emote.md) |

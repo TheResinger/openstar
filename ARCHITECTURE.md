@@ -115,7 +115,8 @@ format in `docs/ARCHIVE_FORMAT.md`), decodes `.tex` images, and parses `.m3` mod
 `.tex` is a `GFX`-signed container (v3, 112-byte header) with two storage modes:
 **0** = raw (BGRA8888, 16-bit, L8, DXT1/3/5 — decoded in `vfs::tex`) and **1** =
 a bespoke JPEG-like DCT codec (Huffman + zig-zag + 8×8 IDCT + YCoCg, three pixel
-modes — decoded in `vfs::tex_dct`). UI art is mostly mode 0; nearly all in-world
+modes — decoded in `vfs::tex_dct`). What the client makes of them on the GPU, DXT blocks and
+mips, is in `spec/rules/textures.md`. UI art is mostly mode 0; nearly all in-world
 model colour/normal maps are mode 1. Both are verified against the real files:
 `UI_CRB_LoginScreen.tex` (1920×1080 DXT1), `UI_Login_Logo.tex` (627×203
 BGRA8888), the login frame atlas page `UI_CRB_Login_0_0.tex` (476×356 DXT5), and
@@ -453,7 +454,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
 - **Forward light** (`ModelPS` forward permutations, e.g. shader 10161 for
   key 0xA080, family 6 with no layer bits): `diffuse · cb2[6..7] · vcol ·
   SH(n) + emissive`, then fog toward cb2[0] (cb0[7..9], cb2[2].x = 1 unless
-  material flag 0x8000). There is no sun term. cb0[0..6] is filled in
+  material flag 0x8000). There is no sun term, and in a building's room the SH is the open air's
+  (`spec/rules/structure-i3.md` §4). cb0[0..6] is filled in
   `FUN_1403283c0` by `FUN_140262d50`, the same irradiance-weighted packing
   as the deferred pass (cb0[7..9] by `FUN_140262750`). Normal and SH are
   both in view space (see *View space* below), so `scene.wgsl` evaluates

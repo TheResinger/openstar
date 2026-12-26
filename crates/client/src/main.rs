@@ -24,6 +24,7 @@ mod dye;
 mod entities;
 mod env_map;
 mod frame_profile;
+mod gpu_memory;
 mod graphics;
 mod headless;
 mod highlight;
@@ -38,6 +39,7 @@ mod nav_ground;
 mod nav_walk;
 mod nav_worker;
 mod natives_todo;
+mod near;
 mod options_ui;
 mod outline;
 mod store_ui;
@@ -82,6 +84,8 @@ mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
+mod texture_report;
+mod textures;
 
 use config::DataConfig;
 use lua_host::{LuaHost, PreGameAction, Screen};
@@ -431,8 +435,17 @@ impl App {
                     game.info.loaded.set(true);
                     // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, an Exile, for a script to use.
                     if std::env::var_os("OPENSTAR_WORLD_UNIT").is_some() {
-                        // `Faction2` 167.
-                        let exile = openstar_lua::UnitState { faction: 167, ..Default::default() };
+                        // `Faction2` 167. A player (kind 20) with a name and a level, as the stock addons take for granted:
+                        // `Unit:GetBasicStats` is nil for the kinds that have no stats, which XPBar does not expect.
+                        let exile = openstar_lua::UnitState {
+                            kind: 20,
+                            name: "Offline Player".into(),
+                            level: 1,
+                            scaled_level: 1,
+                            faction: 167,
+                            initial_faction: 167,
+                            ..Default::default()
+                        };
                         game.units.insert(play::OFFLINE_PLAYER, exile);
                         game.units.set_player(Some(play::OFFLINE_PLAYER));
                     }
@@ -554,6 +567,12 @@ impl App {
         let (Some(session), Some(fs)) = (&self.world, &self.vfs) else { return };
         let camera = session.camera();
         let def = session.def.clone();
+        if let Some(gfx) = self.gfx.as_mut() {
+            if let Some(scene) = gfx.scene_idle() {
+                scene.leave_world();
+            }
+            gfx.log_memory("before the world");
+        }
         if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
             if let Err(e) = scene.enter_world(def, camera, fs) {
                 self.login.push_log(format!("world unavailable: {e:#}"));
@@ -869,7 +888,9 @@ impl App {
                         session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
                     }
                 }
-                self.world_input.context = game.units.input_context(session.player_motion(), false);
+                let motion = session.player_motion();
+                game.units.set_player_motion(motion);
+                self.world_input.context = game.units.input_context(motion, false);
             }
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading() || session.awaits_first_cast();
@@ -1126,6 +1147,11 @@ impl App {
             return;
         }
         self.lua.end_frame();
+        if gfx.memory_past_stop() {
+            gfx.log_memory("past OPENSTAR_GPU_MEMORY_STOP_MIB, ending");
+            event_loop.exit();
+            return;
+        }
 
         // Headless capture mode (OPENSTAR_CAPTURE): quit once the frame is saved.
         if gfx.capture_finished() {
@@ -1781,6 +1807,11 @@ fn main() -> anyhow::Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--nav-walk") {
         return nav_walk::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
     }
+    // Dev tool: `--texture-memory <world id> <x> <z> [<distance>]` sizes up the textures of a place (`texture_report.rs`),
+    // offline.
+    if let Some(i) = args.iter().position(|a| a == "--texture-memory") {
+        return texture_report::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
+    }
     // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--dump-movie") {
         return movies::dump(&FileSystem::mount(data_cfg.resolve_data_dir())?, args.get(i + 1).map(String::as_str));
@@ -1872,7 +1903,7 @@ fn dump_atlas(data_cfg: &DataConfig, race: u8, sex: u8, out_dir: &str) -> anyhow
         .skin
         .ok_or_else(|| anyhow::anyhow!("no skin atlas was built (fell back to embedded textures)"))?;
     std::fs::create_dir_all(out_dir)?;
-    for (kind, buf) in [("color", &skin.color), ("normal", &skin.normal)] {
+    for (kind, buf) in [("color", &skin.color[0]), ("normal", &skin.normal[0])] {
         let path = format!(
             "{out_dir}/r{race}_s{sex}.{kind}.{}x{}.rgba",
             skin.width, skin.height
@@ -2107,6 +2138,7 @@ fn print_costume(fs: &FileSystem, ch: &Character) {
                     c.body.submeshes.len(),
                 ),
             }
+            println!("the skin's and the armour's atlas repeat {:?} times a metre", c.atlas_densities());
             println!("pieces: {}", c.pieces.len());
             for p in &c.pieces {
                 let nbones = p.model.bones.len();
@@ -2225,6 +2257,7 @@ fn world_action(
             game.units.vacuum_loot();
         }
         play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
+        play::ACTION_TOGGLE_WEAPONS => session.toggle_weapon(&game.units),
         openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
         _ => {}
     }

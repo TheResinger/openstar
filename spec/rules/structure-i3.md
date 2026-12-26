@@ -324,12 +324,17 @@ files 58 are `WorldSky.tbl` rows, and they fit: `Interior_AlgorocMine_002`, `Int
   it or let in by its portals (`FUN_140390390`, where flag `0x400` is on), then at each portal the two rooms' skies blended
   (`FUN_1403914b0`, renderer vtable `+0x88`), then the room's sun and sky (`+0x80`). The open air is lit the same way with
   its own list of lights (`+0x1528`) and block. Water (0x11) has the open air's sun and sky alone, and no lights.
+- **The forward pass has the open air's light, in a room too**: what is blended or has material flag `0x2` (`FUN_1403283c0`, `0x14032905D`), and
+  the particles (`0x140316552`, `0x140316F21`). `[measured]` In a real-client capture of 2026-12-26 inside Riverstone Caverns, all of their constants
+  had the open air's SH while the deferred passes had one block for each room. A cave's cobwebs are grey-blue by it, not brown.
 - The fog (passes 9 and 0xD): the room the camera is in fogs the whole picture with its sky's, what is seen through a portal has the
   fog of what lies there (`FUN_1403916d0`), and with the camera outside it is the open air's.
 
 **What it does to the open air's** `[code]`. The scene keeps the room the camera is in at `+0x1538` (`0x140359c7f`). While there is one its sky
 is the second group of the blend (`+0xA40`, `weather.md` §4), whose share `+0x3b4` goes up as an event's does and back
-down once the camera is outside (`FUN_140356560`). So the dome, the clouds and the grade go over to the room's too. An event's sky (the
+down once the camera is outside (`FUN_140356560`). So the dome, the clouds and the grade go over to the room's too. **The open air's light does
+not**: `FUN_140356560` runs twice a frame, first with 0 in place of that share (its second argument 0, `0x14036DE98`), which gives the open air's block, and then
+with it (`0x1403600D9`). What lies outside keeps its own light when seen from inside `[measured]`. An event's sky (the
 third group) goes away meanwhile, but for one that is for interiors (`0x140356614`, `phasing.md` §6.2).
 
 **Which room a point is in** `[code]` (`FUN_1402d0e00`, `FUN_1402d4800`). It is in one that is no outside, whose bounds hold it, and the first

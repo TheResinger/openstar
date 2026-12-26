@@ -10,6 +10,8 @@
 //! - Otherwise a `Moveable` window moves whole, unless it has `RequireMetaKeyToMove` and the meta key is not held
 //!   (`mgr+0x6c & mgr+0xb3c`). The meta key is Ctrl (`mgr+0x6c = 2`, `0x1400e2fde`); `Apollo.SetMoveMetaKey`, which no
 //!   stock addon calls, is the only thing that changes it.
+//! - A button's own press (`FUN_140130ce0`) calls the base window's only while the button is disabled, or for another
+//!   mouse button without its flag `+0x298` bit 7: a left press on an enabled button neither sizes nor moves it.
 //! - Either way the press starts the move (`FUN_1400ca2d0`: the manager's capture `+0xb48`, the mouse kept at
 //!   `+0x358`, the edges in `+0x1d`), and the window gets no `MouseButtonDown`.
 //! - While it moves, each mouse move shifts the moving edges' offsets by how far the mouse went since the last one
@@ -260,6 +262,17 @@ mod tests {
         assert_eq!(tree.moving_window(), None);
         tree.mouse_move(0.0, 0.0);
         assert_eq!(tree.get(id).unwrap().anchor_offsets[0], -600.0);
+    }
+
+    #[test]
+    fn a_moveable_button_is_pressed_and_does_not_move() {
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let id = window(&mut tree, &["Moveable"]);
+        tree.get_mut(id).unwrap().button = Some(Default::default());
+        press_at(&mut tree, 200.0, 200.0);
+        assert_eq!(tree.moving_window(), None);
+        assert!(events(&mut tree).iter().any(|(e, _)| e == "ButtonDown"));
     }
 
     #[test]

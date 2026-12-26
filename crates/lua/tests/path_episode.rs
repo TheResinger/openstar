@@ -10,6 +10,7 @@ use openstar_lua::openstar_wire::{
     PathSetCurrentEpisode, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit, UnitPath,
 };
 use openstar_lua::path_episode::{PathData, PathEpisodeRow, PathMissionRow, SettlerBoardRow};
+use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow, Prerequisites};
 use openstar_lua::zone::ZoneRow;
 use openstar_lua::{LuaRuntime, PathEpisodeLib, PathMissionLib, PlayerPathLib, Units};
 
@@ -49,8 +50,14 @@ fn runtime() -> (LuaRuntime, Rc<Units>) {
 }
 
 fn runtime_with(data: PathData) -> (LuaRuntime, Rc<Units>) {
+    runtime_from(data, HashMap::new())
+}
+
+fn runtime_from(data: PathData, prerequisites: Prerequisites) -> (LuaRuntime, Rc<Units>) {
     let zones = HashMap::from([(5, ZoneRow { name: "Algoroc".into(), ..ZoneRow::default() })]);
-    let units = Rc::new(Units::new(Formulas::from_rows([])).with_path_data(data).with_world_zones(zones));
+    let units = Rc::new(
+        Units::new(Formulas::from_rows([])).with_path_data(data).with_world_zones(zones).with_prerequisites(prerequisites),
+    );
     let mut rt = LuaRuntime::new().unwrap();
     rt.attach_units(Rc::clone(&units));
     rt.register(PlayerPathLib).unwrap();
@@ -208,12 +215,25 @@ fn a_repeated_mission_ends_the_snapshot_without_a_refresh() {
 }
 
 #[test]
-fn a_prerequisite_is_not_evaluated() {
+fn a_mission_with_a_prerequisite_is_listed_when_it_passes() {
+    let listed = |entry: PrerequisiteEntry| {
+        let row = PrerequisiteRow { flags: 0, entries: [entry, Default::default(), Default::default()] };
+        let (rt, units) = runtime_from(data(), HashMap::from([(77, row)]));
+        player(&rt, &units);
+        current(&units, 9);
+        eval(&rt, "return #PlayerPathLib.GetCurrentEpisode():GetMissions()")
+    };
+    // Type 250: the base faction, as the shipped prerequisites 18 and 19 ask.
+    let faction = |value| PrerequisiteEntry { kind: 250, comparison: 1, object: 0, value };
+    assert_eq!(listed(faction(u32::from(EXILE))), ["Integer(1)"]);
+    assert_eq!(listed(faction(166)), ["Integer(0)"]);
+    // A type that is not built leaves the mission out, without an error.
+    assert_eq!(listed(PrerequisiteEntry { kind: 38, comparison: 1, object: 0, value: 1 }), ["Integer(0)"]);
+    // So does a prerequisite that has no row, as in the client.
     let (rt, units) = runtime();
     player(&rt, &units);
     current(&units, 9);
-    let err = rt.eval("t", "return PlayerPathLib.GetCurrentEpisode():GetMissions()").unwrap_err().to_string();
-    assert!(err.contains("prerequisite"), "{err}");
+    assert_eq!(eval(&rt, "return #PlayerPathLib.GetCurrentEpisode():GetMissions()"), ["Integer(0)"]);
 }
 
 #[test]

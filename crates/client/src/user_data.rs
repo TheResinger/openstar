@@ -298,9 +298,10 @@ fn saving_off() -> bool {
 /// [`close`](Self::close) (`FUN_140017130`).
 ///
 /// **PROVISIONAL**: when the client calls `FUN_140017130` (only at exit, or also as the Options screen closes) is
-/// not traced; here it is as the window or the headless session closes. Where the Character file is read is not
-/// traced either: here it is as the character enters the world. `OPENSTAR_NO_ADDON_SAVE=1` reads the files but
-/// never writes them.
+/// not traced; here it is as the window or the headless session closes. The Character file is read on the 0x00AD that
+/// enters the world, before the world and its UI are made (`FUN_140034330`: `FUN_140016e90` closes the last
+/// character's, `FUN_140016c70` raises the layer and reads the new one's, then `FUN_1403e1400` makes the world).
+/// `OPENSTAR_NO_ADDON_SAVE=1` reads the files but never writes them.
 pub(crate) struct SettingsFiles {
     dir: Option<PathBuf>,
     /// The session the open layers were read for: the account, realm and character files open.
@@ -318,7 +319,7 @@ impl SettingsFiles {
 
     /// Settings files in `dir`, for tests.
     #[cfg(test)]
-    fn in_dir(dir: &Path) -> SettingsFiles {
+    pub(crate) fn in_dir(dir: &Path) -> SettingsFiles {
         SettingsFiles { dir: Some(dir.to_path_buf()), open: SaveIdentity::default() }
     }
 

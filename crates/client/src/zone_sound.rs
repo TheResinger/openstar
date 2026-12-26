@@ -47,6 +47,8 @@ pub struct Kit {
     pub mood: Option<u32>,
     pub day: Option<u32>,
     pub night: Option<u32>,
+    /// The ambience under water.
+    pub under: Option<u32>,
     pub stop: Option<u32>,
     pub pre_stop: Option<u32>,
 }
@@ -84,7 +86,13 @@ impl Kit {
             night: field(flags, 10, own.night, parent.night),
             stop: field(flags, 12, own.stop, parent.stop),
             pre_stop: field(flags, 14, own.pre_stop, parent.pre_stop),
+            under: field(flags, 22, own.under, parent.under),
         }
+    }
+
+    /// This kit as it is heard under water, where its ambience is another by day and by night alike (`FUN_1400bbca0`).
+    pub fn under_water(self) -> Kit {
+        Kit { day: self.under, night: self.under, ..self }
     }
 
     /// This kit laid over another: each field is the upper one's that is set (`FUN_1400ba9f0`).
@@ -98,6 +106,7 @@ impl Kit {
             night: self.night.or(below.night),
             stop: self.stop.or(below.stop),
             pre_stop: self.pre_stop.or(below.pre_stop),
+            under: self.under.or(below.under),
         }
     }
 }
@@ -304,9 +313,7 @@ impl ZoneSound {
         self.music.pump(now, mood, out);
     }
 
-    /// `FUN_1400bbca0`.
-    ///
-    /// **PROVISIONAL**: the kits' ambience under water is not played, as nothing here knows when the camera is.
+    /// `FUN_1400bbca0`. Under water the kit is [`Kit::under_water`]'s.
     fn update_ambience(&mut self, kit: &Kit, night: bool, now: u64, out: &mut dyn Poster) {
         let ambient = if night { kit.night } else { kit.day }.unwrap_or(0);
         self.ambience.notice_end(now, false);
@@ -389,6 +396,19 @@ mod tests {
         assert_eq!((kits.of_zone(6), kits.of_zone(99)), (Kit::default(), Kit::default()));
         let over = kits.kit(20).over(Kit { night: Some(7), mood: Some(8), ..Kit::default() });
         assert_eq!(fields(over), (Some(200), Some(101), Some(7)));
+    }
+
+    #[test]
+    fn ambience_is_another_under_water() {
+        let (mut sound, mut log) = (ZoneSound::new(1), Log::default());
+        let kit = Kit { day: Some(3), night: Some(4), under: Some(5), stop: Some(6), ..music(10, 0, 0.0, 0) };
+        sound.update(&kit, false, 0, &mut log);
+        sound.update(&kit.under_water(), true, 100, &mut log);
+        // The music goes on.
+        assert_eq!(log.take(), [10, 3, 6, 5]);
+        sound.update(&kit, true, 200, &mut log);
+        sound.update(&Kit { under: None, ..kit }.under_water(), true, 300, &mut log);
+        assert_eq!(log.take(), [6, 4, 6]);
     }
 
     #[test]

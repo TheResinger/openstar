@@ -7,10 +7,9 @@ use std::sync::Arc;
 use openstar_tables::format::Tbl;
 
 use crate::spell_visual::{read_effects, EffectSounds};
+use crate::swim::Footing;
 use crate::{column, Error};
 
-/// `ModelEventVisualJoin.flags`: not on dry ground (`FUN_14062f300`).
-const JOIN_NOT_DRY: u32 = 0x2;
 
 /// `SoundImpactEvents.tbl`: the sound of one thing hitting another (`FUN_140050d30`).
 #[derive(Debug, Clone, Default)]
@@ -204,13 +203,14 @@ pub struct EventSound {
 /// `ModelEventVisualJoin.tbl`: what the events of the units' models, such as their steps, sound like on each ground
 /// (`FUN_14062f9d0`).
 ///
-/// **PROVISIONAL**: every unit is taken to be on dry ground. The rows' `itemVisualTypeId` and `modelSequenceId` are
-/// not looked at, all of them being 0.
+/// The rows' `itemVisualTypeId` and `modelSequenceId` are not looked at, all of them being 0.
 #[derive(Debug, Clone, Default)]
 pub struct ModelEventSounds {
-    /// (`modelEventId`, `unitVisualTypeId`) → (`materialTypeId`, sounds).
-    joins: HashMap<(u32, u32), Vec<(u32, EventSound)>>,
+    joins: Joins,
 }
+
+/// (`modelEventId`, `unitVisualTypeId`) → (`materialTypeId`, `flags`, sounds).
+type Joins = HashMap<(u32, u32), Vec<(u32, u32, EventSound)>>;
 
 impl ModelEventSounds {
     pub fn from_tbls(joins: &Tbl, effects: &Tbl) -> Result<ModelEventSounds, Error> {
@@ -219,22 +219,24 @@ impl ModelEventSounds {
             (column(j, "modelEventId")?, column(j, "unitVisualTypeId")?, column(j, "materialTypeId")?);
         let (effect, flags) = (column(j, "visualEffectId")?, column(j, "flags")?);
         let effects = read_effects(effects)?;
-        let mut joins: HashMap<(u32, u32), Vec<(u32, EventSound)>> = HashMap::new();
-        for r in (0..j.row_count).filter(|&r| j.u32(r, flags) & JOIN_NOT_DRY == 0) {
+        let mut joins = Joins::new();
+        for r in 0..j.row_count {
             let id = j.u32(r, effect);
             let Some(e) = effects.get(&id) else { continue };
             let Some(sounds) = e.sounds.clone() else { continue };
             let sound = EventSound { effect: id, sounds, delay_ms: e.start_delay_ms, duration_ms: e.duration_ms };
-            joins.entry((j.u32(r, event), j.u32(r, unit))).or_default().push((j.u32(r, material), sound));
+            joins.entry((j.u32(r, event), j.u32(r, unit))).or_default().push((j.u32(r, material), j.u32(r, flags), sound));
         }
         Ok(ModelEventSounds { joins })
     }
 
-    /// What `event` (a `ModelEvent` id) sounds like on a unit of `visual_type` standing on `material`: the rows for
-    /// any ground, then those for this one, each effect once.
-    pub fn of(&self, event: u32, visual_type: u32, material: u32) -> Vec<&EventSound> {
+    /// What `event` (a `ModelEvent` id) sounds like on a unit of `visual_type` standing on `material` with its feet in
+    /// water or not: the rows for any ground, then those for this one, each effect once.
+    pub fn of(&self, event: u32, visual_type: u32, material: u32, footing: Footing) -> Vec<&EventSound> {
         let rows = self.joins.get(&(event, visual_type)).map(Vec::as_slice).unwrap_or_default();
-        let on = |wanted| rows.iter().filter(move |(material, _)| *material == wanted).map(|(_, sound)| sound);
+        let on = |wanted| {
+            rows.iter().filter(move |(material, flags, _)| *material == wanted && footing.hears(*flags)).map(|(.., sound)| sound)
+        };
         let mut out: Vec<&EventSound> = Vec::new();
         for sound in on(0).chain(on(material)) {
             if !out.iter().any(|s| s.effect == sound.effect) {
@@ -324,11 +326,12 @@ mod tests {
         let (a, b, c) = (effect(10, 100), effect(11, 101), effect(12, 102));
         let sounds = ModelEventSounds::from_tbls(&joins, &tbl("VisualEffect", &columns, &[&a, &b, &c])).unwrap();
         let events = |event, unit, material| -> Vec<(SoundSource, u32)> {
-            sounds.of(event, unit, material).iter().map(|s| (s.sounds.cues[0].source, s.delay_ms)).collect()
+            sounds.of(event, unit, material, Footing::Dry).iter().map(|s| (s.sounds.cues[0].source, s.delay_ms)).collect()
         };
         assert_eq!(events(29, 1, 4), [(SoundSource::Event(101), 5), (SoundSource::Event(100), 5)]);
-        // The rest is for wet ground.
+        // The rest is for wet ground, where those are not heard.
         assert_eq!(events(29, 1, 5), [(SoundSource::Event(101), 5)]);
+        assert!(sounds.of(29, 1, 5, Footing::Shallow).is_empty());
         assert!(events(29, 2, 4).is_empty());
     }
 }

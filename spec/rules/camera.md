@@ -125,19 +125,21 @@ With `D` asked for, `d` shown and `c` what obstacles left, each frame:
   behind the figure; under a hill it is the sweeps that stop it. Closer than 4 m the
   clearance eases down, to the box's size within 1 m: with `r` that size, `r + (0.8 − r) / 2 * (sin(x) + 1)`, where
   `x` is `(d − 2) * π/4` from 2 m on and `(d − 1) * π/2 − π/2` below. `[code]`
-- **Water.** The eye is kept the box's size off the water's surface, on the side it is on. `[code]`
+- **Water** (`0x1405d1df0` on). Where the surface under or over the eye is above the ground there, the eye is kept `normal.y × r`
+  off it, `r` the box's size, on the side it is on; with something in the way (flags `0x4011`) it goes to the other side. `[code]`
 - The lift does not turn the view: the look direction stays that of the angles. `[code]`
 
 ## 8. Lean and shake
 
-- `camera.lean` (on by default) eases `unit + 0x1328` into `+0x2a4` and moves the view sideways by twice that.
-  **PROVISIONAL**: what the unit's value holds is not traced. `[code]`
+- `camera.lean` (on by default) eases `unit + 0x1328` into `+0x2a4` and moves the view sideways by twice that. The unit's value
+  is written at the end of `FUN_1405b5070`: `clamp(−turn / 2π × m_z / run, −1, 1)`, eased by `exp(−4 ln2 dt)`, with `turn` how fast its
+  facing turns (rad/s), `m_z` its move ahead and `run` its land speed of gear 4; without a move it goes to 0 at the body's
+  rate. A rider's is its vehicle's. `[code]`
 - `camera.shake` plays `Art\Camera\Camera_Shake.m3`. **PROVISIONAL**: when it does is not traced.
 
 ## 9. What Openstar does (`crates/client/src/world_camera.rs`)
 
-Sections 2 to 7 are built, except the look keys (41 to 44), the water's surface, and the near and far heights of a
-model (players have none). **PROVISIONAL**:
+Sections 2 to 7 are built, except the look keys (41 to 44) and the near and far heights of a model (players have none). **PROVISIONAL**:
 
 - a sphere is swept instead of the box, sized for our near plane (0.25 m) in a 16:9 window;
 - the figure is hidden while the distance shown is below 1 m: how the client hides it in first person is not traced;

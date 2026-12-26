@@ -2,6 +2,8 @@
 //! share (`spec/rules/weather.md` §4), under one dome, and the clouds drifting between them and the fog
 //! (`spec/rules/clouds.md`).
 
+use std::collections::HashSet;
+
 use openstar_vfs::sky::blend::{Weights, GROUPS};
 use openstar_vfs::sky::clouds::{CloudLight, RAMP_COLOURS};
 
@@ -135,6 +137,20 @@ pub(super) struct CloudDraw<'a> {
 }
 
 impl Skies {
+    /// The cloud models held, and those of them a cloud wears.
+    pub fn cloud_models(&self) -> Vec<Arc<str>> {
+        self.cloud_meshes.keys().cloned().collect()
+    }
+
+    pub fn cloud_models_drawn(&self) -> HashSet<Arc<str>> {
+        self.clouds.values().map(|c| c.model.clone()).collect()
+    }
+
+    /// Take out the cloud models of `keys`; one that a cloud wears again is uploaded again.
+    pub fn drop_cloud_models<'a>(&'a mut self, keys: &'a [Arc<str>]) -> impl Iterator<Item = Mesh> + 'a {
+        keys.iter().filter_map(|key| self.cloud_meshes.remove(key).flatten()).map(|c| c.mesh)
+    }
+
     pub fn destroy(self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
         let clouds = self.cloud_meshes.into_values().flatten().map(|c| c.mesh);
         for mut mesh in self.dome.into_iter().chain(self.fog).chain(clouds) {
@@ -196,7 +212,7 @@ impl Skies {
                 let stride = m.mesh.skin_stride;
                 if let (Some(anim), Some(buf)) = (&m.animator, &mut m.mesh.skin_buffer) {
                     let by_the_day = s.sky.models.get(m.model).is_some_and(|model| model.kind & 0x2 != 0);
-                    let at = if by_the_day { time as f32 / 86400.0 * anim.length_ms } else { elapsed_ms };
+                    let at = if by_the_day { time as f32 / 86400.0 * anim.play.length_ms() } else { elapsed_ms };
                     write_skin_buffer(buf, slot, stride, &anim.pose_facing(at, m.mesh.rotation, Vec3::ZERO, up));
                 }
             }
@@ -348,7 +364,7 @@ impl Scene {
         for c in clouds {
             let Some(Some(m)) = skies.cloud_meshes.get(&c.model) else { continue };
             // Short of its end, where the sequence would start over.
-            let matrices = m.animator.pose(c.progress().min(0.9999) * m.animator.length_ms);
+            let matrices = m.animator.pose(c.progress().min(0.9999) * m.animator.play.length_ms());
             let world = c.world();
             let (centre, radius) = posed_sphere(&m.spheres, &matrices, world);
             log::trace!("cloud {} {} at {centre:.0}, radius {radius:.0}, opacity {:.2}", c.id, c.model, c.opacity);
@@ -386,7 +402,7 @@ impl Scene {
     fn upload_cloud(&mut self, path: &str, cloud: &CloudModel) -> Option<CloudMesh> {
         let model = &cloud.model;
         let animator = PropAnimator::new(model)?;
-        let pool = self.world_pool(super::world_view::sets_needed(model))?;
+        let pool = self.model_pool(super::world_view::sets_needed(model))?;
         let shared = self.shared_sets();
         let pose = animator.pose(0.0);
         let mesh = build_mesh(
@@ -394,13 +410,8 @@ impl Scene {
             Some(&*cloud.textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&pose), None,
             LayeredMaterials::All, self.world.as_ref().map(|w| w.textures()),
         );
-        match mesh {
-            Ok(mesh) => Some(CloudMesh { mesh, animator, spheres: bone_spheres(model) }),
-            Err(e) => {
-                log::warn!("world: cloud {path}: {e}");
-                None
-            }
-        }
+        let mesh = self.with_pool(mesh, pool, "world: cloud", path)?;
+        Some(CloudMesh { mesh, animator, spheres: bone_spheres(model) })
     }
 }
 

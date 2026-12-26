@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::bank::{Bank, StateTimes};
+use crate::bank::{Bank, Follower, StateTimes};
 use crate::buses::{Buses, Ducks};
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
@@ -185,6 +185,8 @@ pub(crate) struct World {
     ramps: HashMap<u32, Ramp>,
     states: HashMap<u32, StateChange>,
     state_times: HashMap<u32, StateTimes>,
+    /// The switch groups that follow a parameter.
+    followers: HashMap<u32, Follower>,
     game_objects: HashMap<u64, GameObject>,
     /// The game object of what is being started or mixed.
     current: u64,
@@ -212,6 +214,7 @@ impl World {
             ramps: HashMap::new(),
             states: HashMap::new(),
             state_times: HashMap::new(),
+            followers: HashMap::new(),
             game_objects: HashMap::new(),
             current: 0,
             muted: HashSet::new(),
@@ -505,6 +508,9 @@ impl World {
     fn group_value(&self, state: bool, group: u32) -> Option<u32> {
         if state {
             return Some(self.states.get(&group).map_or(NO_STATE, |change| change.state));
+        }
+        if let Some(follower) = self.followers.get(&group) {
+            return follower.switch(self.parameter(follower.parameter));
         }
         self.game_objects.get(&self.current)?.switches.get(&group).copied()
     }
@@ -1001,6 +1007,7 @@ impl Engine {
                 self.world.parameters.entry(id).or_insert(value);
             }
             self.world.state_times.extend(settings.state_times);
+            self.world.followers.extend(settings.followers);
         }
         for (id, object) in bank.objects {
             if let Object::Blend(_, _, layers) = &object {
@@ -1382,6 +1389,20 @@ mod tests {
     fn switches_are_their_game_objects_own() {
         let mut e = placed();
         e.set_switch(6, 5, 2);
+        e.post(1, 6);
+        e.post(1, 7);
+        let mut asked: Vec<u32> = e.take_requests().iter().map(|m| m.id).collect();
+        asked.sort();
+        assert_eq!(asked, [3, 4]);
+    }
+
+    #[test]
+    fn a_switch_can_follow_its_objects_parameter() {
+        let mut e = placed();
+        let follower = Follower { parameter: 9, steps: vec![(0.0, 1), (0.5, 2)] };
+        let settings = crate::bank::GlobalSettings { followers: HashMap::from([(5, follower)]), ..Default::default() };
+        e.load(Bank { settings: Some(settings), ..Bank::default() });
+        e.set_object_parameter(6, 9, 0.6);
         e.post(1, 6);
         e.post(1, 7);
         let mut asked: Vec<u32> = e.take_requests().iter().map(|m| m.id).collect();

@@ -636,6 +636,7 @@ impl WorldSession {
                 entities: &self.entities,
                 player,
                 place: (self.position, self.yaw),
+                mode: self.swimming.mode(),
                 state: self.dash.state,
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,

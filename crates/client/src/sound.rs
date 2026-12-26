@@ -109,6 +109,12 @@ const LOOP_LEEWAY: f32 = 1.1;
 const RADIO_CONTEXT: u32 = 0x68;
 /// The `SoundContext` row of the units' health parameter (`FUN_140472f70`), of type 2.
 const HEALTH_CONTEXT: u32 = 0x75;
+/// The rows of a unit's splash out of the water and into it, of type 1, and of how hard it is, of type 2
+/// (`FUN_1405b82a0`).
+const SPLASH_CONTEXTS: [u32; 2] = [0xa3, 0xa2];
+const SPLASH_FORCE_CONTEXTS: [u32; 2] = [0xa5, 0xa4];
+/// The rows posted as the camera comes out of the water and goes under it, which muffle what is heard there.
+const WATER_CONTEXTS: [u32; 2] = [0x57, 0x56];
 
 /// A table's rows by ID.
 struct Table(Tbl);
@@ -162,8 +168,9 @@ fn load_kits(fs: &FileSystem) -> Option<Kits> {
         "soundEventIdAmbientNight",
         "soundEventIdAmbientStop",
         "soundEventIdAmbientPreStopOverride",
+        "soundEventIdAmbientUnderwater",
     ];
-    let kit = |[parent, zone, inherit, set, intro, mood, day, night, stop, pre_stop]: [u32; 10], [wait]: [f32; 1]| {
+    let kit = |[parent, zone, inherit, set, intro, mood, day, night, stop, pre_stop, under]: [u32; 11], [wait]: [f32; 1]| {
         let values = Kit {
             music: Some(sets.get(&set).copied().unwrap_or_default()),
             intro: Some(intro),
@@ -173,6 +180,7 @@ fn load_kits(fs: &FileSystem) -> Option<Kits> {
             night: Some(night),
             stop: Some(stop),
             pre_stop: Some(pre_stop),
+            under: Some(under),
         };
         KitRow { zone, parent: parent as i32, inherit, values }
     };
@@ -207,6 +215,7 @@ impl Place {
             difficulty: units.combat_difficulty(),
             faction: units.player().and_then(|unit| units.get(unit)).map_or(0, |unit| unit.initial_faction),
             time_of_day: units.time_of_day(),
+            under_water: session.eye_under_water(),
         })
     }
 }
@@ -224,6 +233,8 @@ pub struct InWorld {
     pub faction: u32,
     /// Seconds since midnight, `None` when the server has not said.
     pub time_of_day: Option<f32>,
+    /// The camera is under water.
+    pub under_water: bool,
 }
 
 /// When each event was last posted, by its `SoundEvent` ID, in milliseconds. A spell that hits five starts the sound of its
@@ -273,6 +284,10 @@ pub struct Sound {
     switches: Option<Table>,
     /// The hash of the units' health parameter.
     health: Option<u32>,
+    /// Those of the splashes, out of the water and into it.
+    splash_force: [Option<u32>; 2],
+    /// Whether the camera was last under water.
+    under_water: bool,
     /// When each event was last posted on a unit or a missile.
     posted: Posted,
     /// The state group and the state of each `SoundContext` row that names one (type 3).
@@ -332,6 +347,7 @@ impl Sound {
         let kits = load_kits(fs).unwrap_or_default();
         let mut volumes = Vec::new();
         let (mut health, mut radio) = (None, None);
+        let mut splash_force = [None; 2];
         let [mut first_loading, mut ghost] = [Kit::default(); 2];
         let mut context_states = HashMap::new();
         let mut cinematic_events = [[0; 2]; 2];
@@ -346,6 +362,7 @@ impl Sound {
             }
             if let Some(parameters) = Table::load(fs, "SoundParameter") {
                 [health, radio] = [HEALTH_CONTEXT, RADIO_CONTEXT].map(|c| parameters.get(contexts.get(c, "eventId")?, "hash"));
+                splash_force = SPLASH_FORCE_CONTEXTS.map(|c| parameters.get(contexts.get(c, "eventId")?, "hash"));
             }
             // Rows of type 3: a `SoundStates` ID.
             if let Some(states) = Table::load(fs, "SoundStates") {
@@ -374,6 +391,8 @@ impl Sound {
             events,
             switches: Table::load(fs, "SoundSwitch"),
             health,
+            splash_force,
+            under_water: false,
             posted: Posted::default(),
             states: context_states,
             volumes,
@@ -484,6 +503,7 @@ impl Sound {
                 let kit = if here.dead && here.zone.is_some() { self.ghost.over(zone) } else { zone };
                 // **PROVISIONAL**: a visual effect's layer is taken to be over them all.
                 let kit = self.cinematic_kit.map_or(kit, |id| self.kits.kit(id).over(kit));
+                let kit = if here.under_water { kit.under_water() } else { kit };
                 // **PROVISIONAL**: day until the server says what time it is.
                 self.kit = (kit, here.time_of_day.is_some_and(|time| !DAYTIME.contains(&time)));
                 if self.in_combat.replace(here.in_combat) != Some(here.in_combat) {
@@ -505,6 +525,11 @@ impl Sound {
                     self.system.set_state(DIFFICULTY_GROUP, difficulty_state(difficulty));
                 }
             }
+        }
+        // On the way out of a world the last word is that the camera is out of the water.
+        let under_water = matches!(place, Place::World(here) if here.under_water);
+        if std::mem::replace(&mut self.under_water, under_water) != under_water {
+            self.play_context(WATER_CONTEXTS[usize::from(under_water)], UI);
         }
         if self.kit != before {
             log::debug!(target: "sound", "{place:?}: {:?}", self.kit);
@@ -586,6 +611,13 @@ impl Sound {
                     if let Some(parameter) = self.health {
                         self.system.set_object_parameter(UNITS | unit as u64, parameter, value);
                     }
+                }
+                UnitSoundCommand::Splash { unit, enters, force } => {
+                    let (way, object) = (usize::from(enters), UNITS | unit as u64);
+                    if let Some(parameter) = self.splash_force[way] {
+                        self.system.set_object_parameter(object, parameter, force);
+                    }
+                    self.play_context(SPLASH_CONTEXTS[way], object);
                 }
                 UnitSoundCommand::Post { unit, event, culled } => {
                     // `FUN_140340210`: one with a radius is not started from beyond it.

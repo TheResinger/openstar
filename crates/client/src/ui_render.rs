@@ -17,6 +17,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use ash::vk;
@@ -28,6 +29,7 @@ use openstar_lua::openstar_ui::zone_map::MAP_SIZE;
 use openstar_lua::openstar_ui::{DrawList, PreviewId, TexRef};
 use openstar_vfs::FileSystem;
 
+use crate::gpu_memory::{self, LastUse};
 use crate::movies::MovieView;
 use crate::scene::{texture_barrier, upload_buffer, GpuBuffer, PreviewView, FRAMES_IN_FLIGHT};
 use crate::ui_movie::{self, MoviePass};
@@ -38,6 +40,11 @@ const SHADER_WGSL: &str = include_str!("ui.wgsl");
 const MAX_TEXTURES: u32 = 2048;
 /// The minimap tiles kept: the nine around the player and as many it came from.
 const MAX_MAP_TILES: usize = 18;
+/// How long a texture there was no memory for is left out before it is read again.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// How long a texture stays that is not drawn, and how often it is looked for such, in seconds.
+const KEEP: f32 = 300.0;
+const LOOK: f32 = 5.0;
 
 /// One vertex; must match `VsIn` in ui.wgsl.
 #[repr(C)]
@@ -117,8 +124,8 @@ struct Draw {
 /// A costume window's texture and its mask, as a descriptor set is made for them.
 type PreviewKey = (PreviewId, u64, Option<Arc<str>>);
 
-/// Decoded texture from the loader thread: path, then (width, height, RGBA).
-type Decoded = (Arc<str>, Option<(u32, u32, Vec<u8>)>);
+/// A texture read by the loader thread, by path.
+type Decoded = (Arc<str>, Option<openstar_vfs::tex::Levels>);
 
 pub struct UiRenderer {
     device: ash::Device,
@@ -133,6 +140,8 @@ pub struct UiRenderer {
     atlas: Option<Tex>,
     atlas_generation: u64,
     textures: HashMap<Arc<str>, TexState>,
+    /// Those of `textures` there was no memory for, and since when.
+    short: Vec<(Arc<str>, Instant)>,
     requests: Option<Sender<Arc<str>>>,
     decoded: Option<Receiver<Decoded>>,
     /// Each frame slot's vertex buffer and its capacity in bytes.
@@ -148,6 +157,10 @@ pub struct UiRenderer {
     masked: HashMap<(vk::DescriptorSet, Arc<str>), vk::DescriptorSet>,
     /// The minimap tiles in `textures`.
     map_tiles: HashSet<Arc<str>>,
+    /// Since when, and when each of `textures` was last seen drawn.
+    start: Instant,
+    looked: f32,
+    used: LastUse<Arc<str>>,
     draws: Vec<Draw>,
 }
 
@@ -265,6 +278,7 @@ impl UiRenderer {
             atlas: None,
             atlas_generation: u64::MAX,
             textures: HashMap::new(),
+            short: Vec::new(),
             requests,
             decoded,
             vertices: Default::default(),
@@ -274,6 +288,9 @@ impl UiRenderer {
             retired_sets: Default::default(),
             masked: HashMap::new(),
             map_tiles: HashSet::new(),
+            start: Instant::now(),
+            looked: 0.0,
+            used: LastUse::default(),
             draws: Vec::new(),
         })
     }
@@ -310,11 +327,13 @@ impl UiRenderer {
         if !sets.is_empty() {
             unsafe { self.device.free_descriptor_sets(self.pool, &sets)? };
         }
-        self.receive_textures(queue, command_pool)?;
+        self.receive_textures(queue, command_pool);
         self.movies.prepare(&self.device, &self.allocator, slot, movies)?;
 
         let dirty = atlas.take_dirty();
         if dirty || self.atlas.is_none() || self.atlas_generation != atlas.generation() {
+            // Should it fail, the next frame tries again.
+            self.atlas_generation = u64::MAX;
             self.upload_atlas(queue, command_pool, atlas)?;
             self.atlas_generation = atlas.generation();
         }
@@ -535,6 +554,7 @@ impl UiRenderer {
             keep
         });
         self.trim_map_tiles(&drawn_tiles);
+        self.let_go(list);
         if verts.is_empty() {
             return Ok(());
         }
@@ -675,14 +695,52 @@ impl UiRenderer {
         });
     }
 
-    fn receive_textures(&mut self, queue: vk::Queue, pool: vk::CommandPool) -> Result<()> {
-        let Some(rx) = &self.decoded else { return Ok(()) };
+    /// Let go of the textures that were not drawn for [`KEEP`] seconds: a window that is opened again after longer has its
+    /// pictures read again, as the first time.
+    fn let_go(&mut self, list: &DrawList) {
+        let now = self.start.elapsed().as_secs_f32();
+        if now - self.looked < LOOK {
+            return;
+        }
+        self.looked = now;
+        let ready = self.textures.iter().filter(|(_, t)| matches!(t, TexState::Ready(_))).map(|(path, _)| path.clone());
+        for path in self.used.stale(ready, &textures_of(list), now, KEEP) {
+            self.map_tiles.remove(&path);
+            if let Some(TexState::Ready(t)) = self.textures.remove(&path) {
+                self.retired[self.slot].push(t);
+            }
+        }
+    }
+
+    fn receive_textures(&mut self, queue: vk::Queue, pool: vk::CommandPool) {
+        // Those there was no memory for are asked for again when they are next drawn.
+        let now = Instant::now();
+        let textures = &mut self.textures;
+        self.short.retain(|(path, since)| {
+            let wait = now.duration_since(*since) < TRY_AGAIN;
+            if !wait {
+                textures.remove(path);
+            }
+            wait
+        });
+        let Some(rx) = &self.decoded else { return };
         let ready: Vec<Decoded> = rx.try_iter().collect();
         for (path, result) in ready {
             let state = match result {
-                Some((w, h, rgba)) => {
-                    let tex = self.create_texture(queue, pool, w, h, vk::Format::R8G8B8A8_UNORM, &rgba)?;
-                    TexState::Ready(tex)
+                Some(t) => {
+                    let t = crate::textures::for_device(&t);
+                    let format = crate::textures::format(t.texels);
+                    match self.create_texture(queue, pool, t.width, t.height, format, &t.levels[0]) {
+                        Ok(tex) => TexState::Ready(tex),
+                        // The UI goes without its picture rather than the client without its UI.
+                        Err(e) => {
+                            gpu_memory::log_failure("ui: texture", &path, &e);
+                            if gpu_memory::is_shortage(&e) {
+                                self.short.push((path.clone(), now));
+                            }
+                            TexState::Failed
+                        }
+                    }
                 }
                 None => {
                     log::warn!(target: "ui", "texture unavailable: {path}");
@@ -691,7 +749,6 @@ impl UiRenderer {
             };
             self.textures.insert(path, state);
         }
-        Ok(())
     }
 
     fn upload_atlas(&mut self, queue: vk::Queue, pool: vk::CommandPool, atlas: &GlyphAtlas) -> Result<()> {
@@ -701,10 +758,6 @@ impl UiRenderer {
                 self.copy_to_image(queue, pool, image, atlas.width, atlas.height, atlas.pixels(), false)
             }
             _ => {
-                // The other frame in flight may still sample the old one.
-                if let Some(old) = self.atlas.take() {
-                    self.retired[self.slot].push(old);
-                }
                 let t = self.create_texture(
                     queue,
                     pool,
@@ -713,7 +766,10 @@ impl UiRenderer {
                     vk::Format::R8_UNORM,
                     atlas.pixels(),
                 )?;
-                self.atlas = Some(t);
+                // The other frame in flight may still sample the old one. It stays until there is a new one: the sets that
+                // go by its own are let go of as they are no longer drawn.
+                let old = self.atlas.replace(t);
+                self.retired[self.slot].extend(old);
                 Ok(())
             }
         }
@@ -749,20 +805,20 @@ impl UiRenderer {
             )?
         };
         let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let allocation = self
-            .allocator
-            .lock()
-            .unwrap()
-            .allocate(&AllocationCreateDesc {
-                name: "ui.texture",
-                requirements,
-                location: MemoryLocation::GpuOnly,
-                linear: false,
-                allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-            })
-            .map_err(|e| anyhow!("allocate ui texture: {e}"))?;
+        let allocation = gpu_memory::allocate_needed(&self.allocator, &AllocationCreateDesc {
+            name: "ui.texture",
+            requirements,
+            location: MemoryLocation::GpuOnly,
+            linear: false,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+        })
+        .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
-        self.copy_to_image(queue, pool, image, width, height, pixels, true)?;
+        if let Err(e) = self.copy_to_image(queue, pool, image, width, height, pixels, true) {
+            unsafe { device.destroy_image(image, None) };
+            let _ = self.allocator.lock().unwrap().free(allocation);
+            return Err(e);
+        }
 
         let device = &self.device;
         let view = unsafe {
@@ -775,15 +831,17 @@ impl UiRenderer {
                 None,
             )?
         };
-        let set = self.new_set(view, view)?;
-        Ok(Tex {
-            image,
-            view,
-            allocation: Some(allocation),
-            set,
-            width,
-            height,
-        })
+        let mut tex = Tex { image, view, allocation: Some(allocation), set: vk::DescriptorSet::null(), width, height };
+        match self.new_set(view, view) {
+            Ok(set) => {
+                tex.set = set;
+                Ok(tex)
+            }
+            Err(e) => {
+                self.free_tex(tex);
+                Err(e)
+            }
+        }
     }
 
     /// A descriptor set of a texture and its mask.
@@ -923,7 +981,9 @@ impl UiRenderer {
 
     fn free_tex(&self, mut t: Tex) {
         unsafe {
-            let _ = self.device.free_descriptor_sets(self.pool, &[t.set]);
+            if t.set != vk::DescriptorSet::null() {
+                let _ = self.device.free_descriptor_sets(self.pool, &[t.set]);
+            }
             self.device.destroy_image_view(t.view, None);
             self.device.destroy_image(t.image, None);
         }
@@ -974,18 +1034,28 @@ pub(crate) fn color_range() -> vk::ImageSubresourceRange {
     }
 }
 
+/// The textures `list` is drawn with, its masks' too.
+fn textures_of(list: &DrawList) -> HashSet<Arc<str>> {
+    let mut paths = HashSet::new();
+    for (i, q) in list.quads.iter().enumerate() {
+        match &q.tex {
+            TexRef::Glyphs => {}
+            TexRef::Texture(path) | TexRef::MapTile(path) => drop(paths.insert(path.clone())),
+            TexRef::ZoneMap(picture) => drop(paths.insert(picture.art.clone())),
+            TexRef::Preview { mask, .. } => paths.extend(mask.as_ref().map(|m| m.texture.clone())),
+            TexRef::Movie(picture) => paths.extend([&picture.overlay, &picture.mask].into_iter().flatten().cloned()),
+        }
+        paths.extend(list.alpha_mask(i).map(|m| m.texture.clone()));
+    }
+    paths
+}
+
 /// Read and decode a UI texture. The localised archive is tried first.
-fn decode_texture(fs: &FileSystem, path: &str) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_texture(fs: &FileSystem, path: &str) -> Option<openstar_vfs::tex::Levels> {
     let bytes = ["ClientDataEN", "ClientData"]
         .iter()
         .find_map(|a| fs.read(&format!("{a}://{path}")).ok())?;
-    match openstar_vfs::tex::decode(&bytes) {
-        Ok(t) => Some((t.width, t.height, t.rgba)),
-        Err(e) => {
-            log::warn!(target: "ui", "{path}: {e}");
-            None
-        }
-    }
+    crate::textures::of_ui(&bytes).map_err(|e| log::warn!(target: "ui", "{path}: {e}")).ok()
 }
 
 pub(crate) fn compile(device: &ash::Device, wgsl: &str) -> Result<vk::ShaderModule> {
@@ -1103,6 +1173,16 @@ pub(crate) fn build_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openstar_lua::openstar_ui::{Quad, Rect};
+
+    #[test]
+    fn a_lists_textures_are_its_quads() {
+        let quad = |tex| Quad { dst: Rect::default(), src: Rect::default(), tile: None, tex, color: [1.0; 4] };
+        let mut list = DrawList::default();
+        let texs = [TexRef::Glyphs, TexRef::Texture("a".into()), TexRef::MapTile("tile".into()), TexRef::Texture("a".into())];
+        list.quads.extend(texs.into_iter().map(quad));
+        assert_eq!(textures_of(&list), ["a", "tile"].map(Arc::from).into());
+    }
 
     #[test]
     fn the_shader_compiles_and_its_push_constants_are_laid_out_for_it() {

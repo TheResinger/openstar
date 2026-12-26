@@ -709,7 +709,6 @@ checksum = "68b62f9b5e8e3317c7aa715498eea336968ff22633e209e10acb6e129a06098c"
 dependencies = [
  "ash",
  "egui",
- "gpu-allocator",
  "log",
  "thiserror 2.0.21",
 ]
@@ -960,14 +959,14 @@ checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
 
 [[package]]
 name = "gpu-allocator"
-version = "0.27.0"
+version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c151a2a5ef800297b4e79efa4f4bec035c5f51d5ae587287c9b952bdf734cacd"
+checksum = "51255ea7cfaadb6c5f1528d43e92a82acb2b96c43365989a28b2d44ee38f8795"
 dependencies = [
  "ash",
  "log",
  "presser",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

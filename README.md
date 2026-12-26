@@ -34,6 +34,7 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
   lighting, bloom and colour grade.
 - The player's own character, moving as the client's does:
   - it runs, sprints, walks, backpedals, strafes, autoruns, jumps and double jumps;
+  - it wades and swims, dives where the camera looks, floats up and leaps out of the water;
   - it has the client's grip on the ground: it slides down steep slopes and runs up short banks;
   - its animations blend the way the client blends them;
   - it collides with the terrain and the props' collision meshes, steps up
@@ -138,11 +139,11 @@ WildStar install, and it needs a WildStar-compatible server to log in to.
 - **Most gameplay requests.** 201 of the 386 client→server messages are
   implemented, and 6 in part
   ([`docs/SERVER_OPCODES_TODO.md`](docs/SERVER_OPCODES_TODO.md)).
-- **Sound.** What units shout and mutter of their own accord, reverb and underwater ambience.
+- **Sound.** What units shout and mutter of their own accord, and reverb.
 - **World detail:**
   - terrain normal maps;
   - wind on the weather's particles;
-  - swimming;
+  - the wakes and ripples of what moves through water;
   - camera shake and lean.
 - **Login extras:** two-step verification. Character rendering also has open
   issues per race ([`docs/CHARACTERS.md`](docs/CHARACTERS.md#render-issues)).

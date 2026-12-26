@@ -27,12 +27,13 @@ use glam::Vec3;
 use openstar_vfs::area::{self, Area, Prop, TerrainCell};
 use openstar_vfs::m3::Model;
 use openstar_vfs::tbl::Tbl;
-use openstar_vfs::tex::Texture;
+use openstar_vfs::tex::{Levels, Texture};
 use openstar_vfs::FileSystem;
 
 use crate::backdrop;
 use crate::scene::TextureSource;
 use crate::structure::{self, Building, BuildingRef, SectorRef};
+use crate::textures;
 use crate::water::{self, TileWater, WaterTables};
 
 /// Tiles whose square comes within `lod.viewDistance` units (in X/Z) of the
@@ -222,7 +223,8 @@ pub fn tile_maps(area: &Area) -> TileMaps {
 
 /// Mesh every cell of `area` that has a heightmap: 17 × 17 vertices 2 units
 /// apart per cell, each quad split along its (x+1, z)–(x, z+1) diagonal like
-/// [`TerrainCell::height_at`], wound counter-clockwise seen from above.
+/// [`TerrainCell::height_at`], wound counter-clockwise seen from above. The
+/// quads flagged as holes have no triangles.
 /// Normals are central differences, which reach into the heightmap's border
 /// (the neighbours' edge vertices), so they match across cell and tile seams.
 pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
@@ -286,15 +288,24 @@ pub fn terrain_mesh(area: &Area, tile: TileId) -> TerrainMesh {
         let at = |x: usize, z: usize| base + (z * side + x) as u32;
         for z in 0..quads {
             for x in 0..quads {
+                // As the client fills a cell's index buffer (`FUN_14037e410`): a hole's quad has no triangles. The map
+                // cuts the ground so where the mouth of a cave or a cellar goes through it.
+                if cell.quad_is_hole(x as i32, z as i32) {
+                    continue;
+                }
                 let c = centres + (z * quads + x) as u32;
                 let (i00, i10, i01, i11) = (at(x, z), at(x + 1, z), at(x, z + 1), at(x + 1, z + 1));
                 // Counter-clockwise seen from above (+y), as before.
                 mesh.indices.extend_from_slice(&[c, i10, i00, c, i11, i10, c, i01, i11, c, i00, i01]);
             }
         }
+        let index_count = mesh.indices.len() as u32 - first_index;
+        if index_count == 0 {
+            continue; // nothing but holes
+        }
         mesh.cells.push(CellDraw {
             first_index,
-            index_count: mesh.indices.len() as u32 - first_index,
+            index_count,
             layers: cell.layers.unwrap_or([0; 4]),
         });
     }
@@ -436,8 +447,7 @@ pub struct LoadedTile {
     pub water_tables: Arc<WaterTables>,
 }
 
-/// A `WorldLayer.tbl` row's colour map with its mip chain, decoded on a
-/// streamer thread.
+/// A `WorldLayer.tbl` row's colour map, read on a streamer thread.
 pub struct GroundLayer {
     pub id: u32,
     /// World units one repeat of the texture covers (`MetersPerTextureTile`).
@@ -446,9 +456,8 @@ pub struct GroundLayer {
     /// `LandPS` adds up by the layers' weights into the G-buffer's mix of the two (o1.z). **PROVISIONAL**: its mean; it is
     /// the same all over in the maps looked at.
     pub second_material: f32,
-    /// `(width, height, mips)`, mip 0 first; `None` when the texture is
-    /// missing (the layer draws white).
-    pub colour: Option<(u32, u32, Vec<Vec<u8>>)>,
+    /// `None` when the texture is missing (the layer draws white).
+    pub colour: Option<Levels>,
 }
 
 /// The `WorldLayer.tbl` fields the ground uses, by id.
@@ -542,12 +551,12 @@ pub fn ground_at(area: &Area, tile: TileId, x: f32, z: f32) -> Option<[(u32, u8)
     Some([(layers[0], r), (layers[1], g), (layers[2], b), (layers[3], rest)])
 }
 
-/// Decode a ground layer's colour map and build its mips (2 × 2 box filter).
+/// Read a ground layer's maps.
 fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer {
     let meters_per_tile = row.map_or(0.0, |r| r.meters_per_tile);
     let colour = row
         .filter(|r| !r.colour_map.is_empty())
-        .and_then(|r| decode_mips(fs, &r.colour_map, &format!("ground layer {id}")));
+        .and_then(|r| read_texture(fs, &r.colour_map, &format!("ground layer {id}")));
     let normal = row.filter(|r| !r.normal_map.is_empty()).and_then(|r| {
         let bytes = fs.read(&backdrop::qualify(&r.normal_map)).ok()?;
         openstar_vfs::tex::decode(&bytes).map_err(|e| log::warn!("world: ground normal map {}: {e}", r.normal_map)).ok()
@@ -559,18 +568,11 @@ fn decode_layer(fs: &FileSystem, id: u32, row: Option<&LayerRow>) -> GroundLayer
     GroundLayer { id, meters_per_tile, colour, second_material: normal.map_or(1.0, blue) }
 }
 
-/// The texture at `path` as the data names it, for `what`: its width, height and mips. `None` when it is missing or
-/// fails to decode (logged).
-fn decode_mips(fs: &FileSystem, path: &str, what: &str) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+/// The texture at `path` as the data names it, for `what`. `None` when it is missing or fails to decode (logged).
+fn read_texture(fs: &FileSystem, path: &str, what: &str) -> Option<Levels> {
     let path = backdrop::qualify(path);
     let bytes = fs.read(&path).map_err(anyhow::Error::from);
-    match bytes.and_then(|b| openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)) {
-        Ok(tex) => Some((tex.width, tex.height, mip_chain(tex.width, tex.height, tex.rgba))),
-        Err(e) => {
-            log::warn!("world: {what} {path}: {e}");
-            None
-        }
-    }
+    bytes.and_then(|b| textures::of_world(&b)).map_err(|e| log::warn!("world: {what} {path}: {e}")).ok()
 }
 
 /// `rgba` (`width` × `height`) and its halvings down to 1 × 1, each texel
@@ -624,6 +626,8 @@ pub struct LoadedBuilding {
     /// [`BuildingRef::key`].
     pub key: String,
     pub building: Arc<Building>,
+    /// The sectors its parts name.
+    sectors: Vec<SectorRef>,
 }
 
 /// What the [`Streamer`] delivers.
@@ -639,7 +643,7 @@ pub enum Loaded {
 /// decoded ahead.
 pub struct DecodedTextures {
     fs: Arc<FileSystem>,
-    by_path: HashMap<String, Arc<Texture>>,
+    by_path: HashMap<String, Arc<Levels>>,
 }
 
 impl DecodedTextures {
@@ -672,9 +676,7 @@ impl DecodedTextures {
                 }
             }
             // Failures are left to the fallback, which logs them on use.
-            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
-                openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
-            }) {
+            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| textures::of_world(&b)) {
                 let tex = Arc::new(tex);
                 let mut share = shared.textures.lock().unwrap();
                 share.in_flight.retain(|_, t| t.strong_count() > 0);
@@ -703,9 +705,7 @@ impl DecodedTextures {
             if by_path.contains_key(&key) {
                 continue;
             }
-            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| {
-                openstar_vfs::tex::decode(&b).map_err(anyhow::Error::from)
-            }) {
+            if let Ok(tex) = fs.read(&backdrop::qualify(path)).map_err(anyhow::Error::from).and_then(|b| textures::of_world(&b)) {
                 by_path.insert(key, Arc::new(tex));
             }
         }
@@ -765,13 +765,13 @@ impl PreparedSky {
 }
 
 impl TextureSource for PreparedSky {
-    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
+    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Levels>> {
         self.textures.texture(path)
     }
 }
 
 impl TextureSource for DecodedTextures {
-    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Texture>> {
+    fn texture(&self, path: &str) -> anyhow::Result<Cow<'_, Levels>> {
         match self.by_path.get(&texture_key(path)) {
             Some(tex) => Ok(Cow::Borrowed(&**tex)),
             None => self.fs.as_ref().texture(path),
@@ -852,7 +852,7 @@ struct TextureShare {
     /// Keys ([`texture_key`]) the scene holds uploaded for this world.
     uploaded: HashSet<String>,
     /// Decoded textures that delivered models, not yet uploaded, still carry.
-    in_flight: HashMap<String, Weak<Texture>>,
+    in_flight: HashMap<String, Weak<Levels>>,
 }
 
 /// Reads tiles and prop models on background threads. Dropping it stops the
@@ -988,6 +988,36 @@ impl Streamer {
         }
     }
 
+    /// Forget having read the models and buildings of `keys` and having `textures` uploaded: the scene let go of them.
+    pub fn forget(&mut self, keys: &[Arc<str>], textures: &[String]) {
+        if !keys.is_empty() {
+            let mut seen = self.shared.seen_models.lock().unwrap();
+            let forgotten = keys.iter().filter(|key| seen.remove(&***key)).count();
+            self.models_delivered = self.models_delivered.saturating_sub(forgotten);
+        }
+        if !textures.is_empty() {
+            let mut share = self.shared.textures.lock().unwrap();
+            for key in textures {
+                share.uploaded.remove(key);
+            }
+        }
+    }
+
+    /// Have the models and buildings of those props of `areas` read whose ids are `wanted` and that are not there nor on
+    /// their way, the nearest to `(x, z)` first.
+    pub fn want_props<'a>(&self, areas: impl IntoIterator<Item = &'a Area>, wanted: &HashSet<u32>, [x, z]: [f32; 2]) {
+        let mut props: Vec<&Prop> =
+            areas.into_iter().flat_map(|a| &a.props).filter(|p| wanted.contains(&p.unique_id)).collect();
+        let distance = |p: &Prop| (p.position[0] - x).hypot(p.position[2] - z);
+        props.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        self.shared.queue_props(&props);
+    }
+
+    /// The same of what a building is made of.
+    pub fn want_building(&self, building: &LoadedBuilding) {
+        self.shared.queue_models(building_jobs(&building.building, &building.sectors));
+    }
+
     /// Whether `tile` is requested (loaded or on its way).
     pub fn is_requested(&self, tile: TileId) -> bool {
         self.requested.contains(&tile)
@@ -999,8 +1029,7 @@ impl Streamer {
         (queue.tiles.len() + queue.far.len(), queue.buildings.len() + queue.models.len())
     }
 
-    /// Models and buildings found in the loaded tiles and not delivered yet (queued or
-    /// being read).
+    /// Models and buildings asked for and not delivered yet (queued or being read).
     pub fn models_outstanding(&self) -> usize {
         self.shared.seen_models.lock().unwrap().len().saturating_sub(self.models_delivered)
     }
@@ -1065,16 +1094,6 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let maps = tile_maps(&area);
                 let layers = tile_layers(&fs, &shared, &area);
                 let water = load_water(&fs, &shared, &area);
-                // Queue the models and buildings this tile places that no tile has yet.
-                shared.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
-                let fresh: Vec<BuildingRef> = {
-                    let mut seen = shared.seen_models.lock().unwrap();
-                    area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
-                };
-                if !fresh.is_empty() {
-                    shared.queue.lock().unwrap().buildings.extend(fresh);
-                    shared.wake.notify_all();
-                }
                 let gpu_vertices = crate::scene::terrain_vertices(&terrain);
                 let water_tables = shared.water_tables.clone();
                 Loaded::Tile(Box::new(LoadedTile {
@@ -1084,11 +1103,9 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             Job::Building(building) => {
                 let (parts, sectors) = structure::load(&fs, &building, |path| shared.structure(&fs, path));
                 // Before the building itself, so that the models are waited for as soon as it is in.
-                let sectors = sectors.into_iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s) });
-                let props = parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags));
-                shared.queue_models(sectors.chain(props));
+                shared.queue_models(building_jobs(&parts, &sectors));
                 log::debug!("world: read {}: {} parts", building.key(), parts.parts.len());
-                Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts) })
+                Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts), sectors })
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
@@ -1169,7 +1186,26 @@ fn prop_part_shown(entry: Option<u32>, all_defaults: bool) -> bool {
     entry.is_none_or(|e| e & 0x1_0000 != 0 && (all_defaults || PROP_KEYS.contains(&(e as u16))))
 }
 
+/// The jobs that read the models of a building's `parts`, `sectors` being those they name.
+fn building_jobs<'a>(parts: &'a Building, sectors: &'a [SectorRef]) -> impl Iterator<Item = ModelJob> + 'a {
+    let sectors = sectors.iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s.clone()) });
+    sectors.chain(parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags)))
+}
+
 impl Shared {
+    /// Queue the models and the buildings of `props` that this world has not had yet.
+    fn queue_props(&self, props: &[&Prop]) {
+        self.queue_models(props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
+        let fresh: Vec<BuildingRef> = {
+            let mut seen = self.seen_models.lock().unwrap();
+            props.iter().filter_map(|p| BuildingRef::of(p)).filter(|b| seen.insert(b.key())).collect()
+        };
+        if !fresh.is_empty() {
+            self.queue.lock().unwrap().buildings.extend(fresh);
+            self.wake.notify_all();
+        }
+    }
+
     /// Queue those of `jobs` whose model this world has not had yet.
     fn queue_models(&self, jobs: impl Iterator<Item = ModelJob>) {
         let fresh: Vec<ModelJob> = {
@@ -1220,7 +1256,7 @@ fn load_water(fs: &FileSystem, shared: &Shared, area: &Area) -> TileWater {
             if let Some(texture) = shared.water_textures.lock().unwrap().get(path) {
                 return texture.clone();
             }
-            let texture = Arc::new(water::Texture { path: path.to_string(), image: decode_mips(fs, path, "water") });
+            let texture = Arc::new(water::Texture { path: path.to_string(), image: read_texture(fs, path, "water") });
             shared.water_textures.lock().unwrap().entry(path.to_string()).or_insert(texture).clone()
         })
         .collect();
@@ -1358,6 +1394,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water: Vec::new(),
         }
     }
@@ -1418,6 +1455,25 @@ mod tests {
         let mesh = terrain_mesh(&area, (64, 64));
         assert_eq!(mesh.vertices.len(), 17 * 17 + 16 * 16);
         assert_eq!(*mesh.indices.iter().max().unwrap(), 17 * 17 + 16 * 16 - 1);
+    }
+
+    #[test]
+    fn holes_are_left_out_of_the_ground() {
+        let side = area::CELL_VERTICES + 2;
+        let mut holed = cell(0, 0, |_, _| 0.0);
+        // The quad whose first corner is vertex (3, 5) alone; the border and the last row and column flag none here.
+        let heights = holed.heights.as_mut().unwrap();
+        for (vx, vz) in [(3, 5), (-1, 5), (16, 5), (3, 16)] {
+            heights[(vz + 1) as usize * side + (vx + 1) as usize] |= 0x8000;
+        }
+        let mut open = cell(1, 0, |_, _| 0.0);
+        open.heights.as_mut().unwrap().iter_mut().for_each(|h| *h |= 0x8000);
+        let area = Area { props: Vec::new(), cells: vec![holed, open] };
+        let mesh = terrain_mesh(&area, (64, 64));
+        assert_eq!(mesh.indices.len(), (16 * 16 - 1) * 12);
+        assert!(!mesh.indices.contains(&(17 * 17 + 5 * 16 + 3)), "the hole's centre is in no triangle");
+        assert!(mesh.indices.contains(&(17 * 17 + 5 * 16 + 2)));
+        assert_eq!(mesh.cells.len(), 1, "a cell of holes alone draws nothing");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 ---
 title: The ActionBarButton's Paint, States and Mouse (icon, key, count, refusals, prompts, flashes, clicks)
 status: derived
-date: 2026-12-23
+date: 2026-12-26
 client_functions:
   - FUN_14039a040
   - FUN_1405c8130
@@ -160,7 +160,7 @@ The place, the short names and the fonts agree with a new character's main bar (
   - Mind Burst costs one Psi Point (`innateCostType0` 6, `innateCost0` 1) `[table]`.
   - Spectral Form, the innate (`Spell4` 58586), has `prerequisiteIdCasterCast` 903: one condition of type 28, whose
     text is "You must be in combat" (`localizedTextIdFailure` 558197, and `PrerequisiteType.tbl` 28's own error text)
-    `[table]`. The check reports it last of all (§6.2) `[code]`; the key has not been seen in combat.
+    `[table]`. The check reports it last of all (§6.2) `[code]`; in combat the key is white `[capture]`.
   - The two free abilities, white, have neither.
 - **While the player is dead** the abilities are red by the same check: `FUN_1403ace00` -> `FUN_1403ae8c0` ->
   `FUN_1403afb10` holds the caster to the spell's `Spell4Conditions` row (`Spell4.spell4ConditionsIdCaster`, the bits
@@ -199,8 +199,8 @@ function.
 1. A spell with a channel record (spell `+0x50`), while the current cast (`ability-queue.md` §2.1) is of this spell or
    shares one of its cooldown groups: the fraction is 1 and nothing is drawn.
 2. The global cooldown, when it holds the spell back (`FUN_1403bd2f0`: `globalCooldownEnum` 0 or 2). A press-hold or
-   charge-release spell is left out while it is in the set at `world + 0x1588` (`0x1403bf980`), kept by the button-down
-   path **PROVISIONAL**.
+   charge-release spell is left out while it is in the set at `world + 0x1588` (`0x1403bf980`), that is while it is held
+   (`ability-queue.md` §2.2).
 3. The spell's own cooldown (type 1) replaces it only when it has **longer** left, and then each of its groups (type 2)
    the same way. A group's whole length is its `SpellCoolDown.cooldownTime`, or the spell's own cooldown when that is 0.
 
@@ -350,33 +350,59 @@ are steering and riding: **the bar stays lit on a mount**, whose rider a press g
 
 1. An ability with charges and none left: 182 alone, nothing else is asked (`FUN_1405a7020`).
 2. A target type of 1, 3, 5 or 8 without a target: 91 (`NoTarget`) alone.
+   Before either, a target of the wrong side: 99 alone (`FUN_1403ad540`, `ability-queue.md` §3.1).
 3. The caster is the target and may not be (32; `Spell4TargetMechanics.flags` 0x02 allows it), or needs one of their own
    and has none (31; flag 0x04).
-4. The cast in progress (13).
+4. Not the cast in progress (`ability-queue.md` §2.1).
 5. The caster's `Spell4Conditions`, the first that is not as asked, in the order 0x001 dead, 0x002 in combat, 0x008
-   moving, 0x020, 0x080 on a taxi, 0x040, 0x100 swimming, 0x200 jumping, 0x010 in stealth (`+0x54` above 1), 0x004
-   falling, 0x400 sprinting. **Sprinting** (314) is a cast on the player of the spell `GameFormula` 415 names for how
+   moving (the gear `+0x1320` is not 2; 63, 64), 0x020, 0x080 on a taxi, 0x040, 0x100 swimming (`+0x1088` 1; 279, 280), 0x200 jumping
+   (`+0x1070` 0x840; 171, 170), 0x010 in stealth (`+0x54` above 1), 0x004 falling (`+0x1070` 4, off the ground at all; 310, 309),
+   0x400 sprinting. **Sprinting** (314) is a cast on the player of the spell `GameFormula` 415 names for how
    they move: 1316 on foot, 56621 on a hoverboard, 45956 in a vehicle, 56476 on a mount (`FUN_1403982a0`,
    `FUN_140469990`). Row 43, which most of a class's abilities have, refuses it.
 6. If none of those, crowd control: the caster's `Spell4CCConditions` row, by state 0 to 27 (`FUN_1403b2c40`).
 7. The cooldowns (14, 15, 16; `ability-queue.md`).
-8. The zone (140), the instance's bans (252), then `casterInnateRequirement0/1`: vital, value and test (`FUN_1403b1780`,
+8. For three states of the caster's crowd control row again, by the spell's `Spell4Base.school`: subdued unless it is 3 (268), disarmed with 1 or 2 (39), silenced
+   with 0 (40). Step 6 has refused them already, so this only matters for which failure is the last.
+   The zone (140), a recent event the spell needs (17; `Spell4Base.spell4PrerequisiteId`'s flags against the list at `world + 0x7178`), the instance's
+   bans (252), then `casterInnateRequirement0/1`: vital, value and test (`FUN_1403b1780`,
    `FUN_1407a1750`: 0 to 4 are ==, >, >=, <, <=; 5 to 9 the same in percent). A Warrior's Rampage asks for 250 or more
    kinetic energy here, not as a cost `[table]`. With `propertyFlags` bit 2 the caster prerequisite will do instead.
-9. The costs (`FUN_1403b3320`), then the spell's item level, reagents and weapon.
-10. The target (`FUN_1403b0880`), for the types other than 4, 7 and 8 through `FUN_1403b2240`: its conditions (the results
-    106 to 121) and crowd control, a player or not (102, 103; `Spell4ValidTargets.targetBitmask` 0x01, 0x04), the range
+9. The costs (`FUN_1403b3320`): health 44, shield 176, the class resources 50 to 56, 177 and 327 to 329, Focus 167 (times its modifier). A vital without a place of its own
+   goes to the class (`FUN_1405e7980`): each column of `Class.tbl`'s `vitalEnumResource00..07` that names it is a resource of the player's, one that can pay is enough, and the
+   last one's failure (50 to 56, 177) counts otherwise. That is a Medic's Core: vital 18, columns 1 to 5. Then an item's level (26), the reagents, and the weapon: with
+   `Spell4Base.weaponSlot` 1 there must be an item in the weapon's slot (location 0, slot 16), else 169.
+10. The target (`FUN_1403b0880`): not of the caster's party with `Spell4ValidTargets.targetBitmask` 0x10 (286); then for the types other than 4, 7 and 8 through
+    `FUN_1403b2240`: a unit that cannot be a target (96: `+0x528` above 0, or on a taxi), its conditions (the results
+    106 to 121) and crowd control, a player or not (102, 103; `Spell4ValidTargets.targetBitmask` 0x01, 0x04), a unit of kind 24, 25 or 27 (305; 0x100), the range
     below, the spell's angle (101) unless `propertyFlags` bit 18, and the line of sight (166).
 11. Only if the target did not fail: `prerequisiteIdCasterCast` (151), else `prerequisiteIdTargetCast` (281).
 
-**Which target** (`FUN_14055bdc0`): the current one for types 1, 3, 5 and 8, the caster for 0, 2, 6 and 7, none for 4 and
+**What a press does with them.** Only the answers of steps 1, 2, 3, 10 and 11 keep a press from being sent (`ability-queue.md` §3.1); the caster's states, cooldowns and costs only
+colour the button. So an Esper's Spectral Form, which asks for combat by step 11, is not even asked of the server out of combat: the client says "You must be in combat" and sends only the
+release of the key, while Mind Burst without a Psi Point or Crush on its cooldown goes out and comes back refused (0x07FC) `[capture]`. The innates `[table]`, each tried on the real client
+out of combat `[capture]`:
+
+| Class | Innate | Step 11 asks for | Out of combat |
+|---|---|---|---|
+| Warrior | 46867, 47022 | Onslaught: neither spell 35458 nor 35703 on the caster | goes out |
+| Engineer | 47866, 47881 | nothing | goes out |
+| Esper | 58586 | combat (type 28) | refused here, "You must be in combat" |
+| Medic | 69450 | nothing | goes out |
+| Stalker | 46073, 46074, 38782 | no spell of group 313 on the caster (type 129) | goes out |
+| Spellslinger | 47273 | 25 Spell Power (type 64), or Spell Surge on already | goes out |
+
+A Stalker's Analyze Weakness asks for stealth and one more spell the same way: out of stealth it stays here, with "Prerequisites not met" `[capture]`.
+
+**Which target** (`FUN_14055bdc0`): for a spell that helps and may be cast on its caster (`Spell4TargetMechanics.flags` 0x01 and 0x02) the current one if it
+is a friend, else the caster; the option it asks for (bit 0 of `world + 0x7ba0`) is always on (0x00D5). So such a spell, an Esper's Bolster, is lit with no
+target and with a neutral one `[capture]`. For any other the current one for types 1, 3, 5 and 8, the caster for 0, 2, 6 and 7, none for 4 and
 for `castMethod` 3. A press also looks for an enemy ahead when there is none; the button does not.
 
 **Range** (`FUN_1407a17d0`): from edge to edge, the distance less both hit radii. Below `targetMinRange` is 104, above
 `targetMaxRange` 105, and with `targetVerticalRange` above -1 a height above it, less both radii, 183. A cast on its own
 caster has no range. So **the telegraphed abilities never go dark for range or for want of a target**: they are of type 2,
-round their caster. Of the abilities a class can put on its bar only the few of type 1 or 3 do, such as an Esper's
-Bolster (35 m) `[table]`.
+round their caster. Of the abilities a class can put on its bar only the few of type 1 or 3 do `[table]`.
 
 ## 7. Prompts and the cast `[code]`
 
@@ -417,16 +443,15 @@ the art shows while it is above 0, its frames from the start.
 
 ## Open
 
-- Of the check (§6.2) Openstar leaves out: moving, swimming, jumping and falling casters, the instance's and the zone's
-  bans, reagents, the weapon slot, the target's immunities and group, factions between players, the angle and the line of
-  sight, a ground reticle's place, and bonus charges.
+- Of the check (§6.2) Openstar leaves out: the instance's and the zone's bans, the recent event (17), an item's level, reagents, costs in the vitals
+  20 to 24, how the target moves, its immunities and group, duels between players, the angle and the line of sight, a ground reticle's place, and bonus charges.
 - Openstar writes nothing for an unbound key (§3.2).
 - `[unproven]` Which way the cooldown event of §8 goes; that it is the end is taken from the check and the art's names.
 - Not built, of §7 and §8: the pet and vehicle bars' jitter, the soft glow of failure 112, the premium banner, and the
-  runners whose prerequisites need types 92, 102, 129 or 233 (`prerequisites.md`).
+  one runner whose prerequisite needs type 92, the Spellslinger's Flame Burst (`prerequisites.md`).
 - `[unproven]` The mouse sprites' names; Openstar writes the button's short name.
 - `[unproven]` The four margins of a button that names none (`DAT_140c7ed50`, set at run time), taken as 0.
-- Openstar writes no key on a button without `DrawShortcutBottom` or without a hotkey font.
+- Openstar writes no key on a button without `DrawShortcutBottom`.
 - `[unproven]` What sends signal `0x1f` (§5); Openstar sends nothing for it.
 - Not built, of the mouse: dragging a shortcut (`FUN_1406c8740`, `FUN_1406c8fb0`), the vacuum's sound, and the activates of the built-ins §5.2 does not list and of the potion.
 - Not built: automatic mouse mode, the count of an item's shortcut, and the bars whose shortcuts are not modelled (a

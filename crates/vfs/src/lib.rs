@@ -27,6 +27,7 @@
 
 mod archive;
 pub mod area;
+mod bc3;
 pub mod bink;
 mod compress;
 pub mod dgn;

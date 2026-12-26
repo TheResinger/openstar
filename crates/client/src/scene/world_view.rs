@@ -25,6 +25,9 @@ use super::skies::{CloudBlock, Skies};
 use crate::structure::{self, Building, BuildingRef};
 use crate::world::{LoadedBuilding, LoadedModel, LoadedTile, TileId, WorldDef};
 
+#[path = "evict.rs"]
+pub(super) mod evict;
+
 /// Near plane in the world. **PROVISIONAL**: not traced.
 pub(crate) const WORLD_NEAR: f32 = 0.25;
 // The far plane in the world is past the far land's end (`lod.farFogDistance`, `WorldView::far`). **PROVISIONAL**:
@@ -33,11 +36,18 @@ pub(crate) const WORLD_NEAR: f32 = 0.25;
 /// Item matrices set 3 holds in the world (terrain tiles, props, sky models).
 /// Items past it are drawn with an identity matrix's lighting.
 const WORLD_ITEM_CAPACITY: usize = 16384;
-/// Descriptor sets per world pool; another pool is added when one is full.
-const WORLD_POOL_SETS: u32 = 2048;
+/// The size of the pool of set 3 alone, which has more samplers than the other sets the pools are laid out for.
+const LIGHTING_POOL_SETS: u32 = 4;
 
 /// Terrain's vertex colour: neutral (the shader doubles RGB, so 128 is 1.0).
 const TERRAIN_COLOUR: [u8; 4] = [128, 128, 128, 255];
+
+/// Where a unit at `position` that faces `yaw` is, turned about its own side by the first of `lean`, its head back for a
+/// positive one, round the point the second is above its feet (`FUN_1405b5070`, `0x1405b7612` on).
+pub fn leaning(position: Vec3, yaw: f32, (by, about): (f32, f32)) -> Mat4 {
+    let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(by);
+    Mat4::from_rotation_translation(turn, position + Vec3::Y * about) * Mat4::from_translation(Vec3::NEG_Y * about)
+}
 
 /// A terrain mesh's vertices as its vertex buffer holds them, built on the streamer's thread ([`terrain_vertices`]).
 pub struct TerrainVertices(pub(super) Vec<GpuVertex>);
@@ -68,9 +78,8 @@ pub fn terrain_vertices(terrain: &world::TerrainMesh) -> TerrainVertices {
 /// The world's GPU state.
 pub(super) struct WorldView {
     pub(super) def: WorldDef,
-    /// Descriptor pools for everything below, with the sets left in the last.
-    pools: Vec<vk::DescriptorPool>,
-    sets_left: u32,
+    /// The pool of the sky's lighting set. The meshes have their own.
+    pool: vk::DescriptorPool,
     /// `lod.viewDistance`: nothing further from the point the camera looks at is drawn but the far land.
     pub(super) view_distance: f32,
     /// `lod.farFogDistance`: where that ends.
@@ -105,6 +114,8 @@ pub(super) struct WorldView {
     textures: RefCell<TextureCache>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
+    /// The ids of the props and buildings that are near enough to be there, all of them while `None`.
+    near: Option<Arc<HashSet<u32>>>,
     /// Placed buildings, likewise, and what each kind of them is made of, by [`BuildingRef::key`].
     placed_buildings: HashMap<u32, WorldBuilding>,
     buildings: HashMap<String, Arc<Building>>,
@@ -152,13 +163,17 @@ pub(super) struct WorldView {
     /// The humanoid units' costumed figures by appearance key: every unit with
     /// the same appearance shares one figure's meshes.
     characters: HashMap<Arc<str>, Character>,
+    /// The figures asked for again with other atlases, how high the picture is, in pixels, and whether the device's memory
+    /// is short enough for far figures to have small ones.
+    remaking: HashSet<Arc<str>>,
+    height: f32,
+    tight: bool,
     /// What animates the creature models, by the same key as `models`: each unit plays its own sequences.
     creatures: HashMap<Arc<str>, Animator>,
     /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
     /// time of its own sequences.
     creature_states: HashMap<Arc<str>, crate::particles::MeshStates>,
-    /// The props' models' render states, by their index in `meshes`, with the start and the length of the sequence they
-    /// play, ms, and what the states make of the submeshes this frame, nothing where that is what the materials say.
+    /// The props' models' render states, by their index in `meshes`, with the sequence they play, and what the states make of the submeshes this frame, nothing where that is what the materials say.
     prop_states: HashMap<usize, PropStates>,
     /// The cameras inside the creature models that have any, by the same key.
     cameras: HashMap<Arc<str>, Vec<openstar_vfs::m3::Camera>>,
@@ -188,6 +203,14 @@ pub(super) struct WorldView {
     /// mesh. Counted down by [`WorldView::free_retired_meshes`] each frame, so dropping a tile or changing the sky
     /// never waits for the GPU.
     pub(super) retired_meshes: Vec<(usize, Mesh)>,
+    /// Ground textures gone, likewise.
+    retired_images: Vec<(usize, GpuImage)>,
+    /// The ground layers each loaded tile is drawn with.
+    tile_layers: HashMap<TileId, Vec<u32>>,
+    /// When what the world keeps was last in use, and what it is still to say it let go of (`scene/evict.rs`).
+    keeping: evict::Keeping,
+    /// The models, figures and held sets made without some of what they need for want of memory, or not at all.
+    missed: Vec<Arc<str>>,
     /// `ModelSequenceTransition.tbl`, for the units' moves between sequences.
     transitions: HashMap<(u16, u16), u16>,
     /// `ModelBonePriority.tbl`, once read.
@@ -571,20 +594,20 @@ struct Lamp {
 impl Lamp {
     fn of(model: &Model, mask: impl Fn(&str) -> Option<MaskPlace>) -> Option<Lamp> {
         let lights = ModelLights::of(model, mask)?;
-        let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
-        let mut lamp = Lamp { lights, player: PropAnimator::playing(model, sequence), posed: Default::default(), reach: 0.0 };
-        lamp.play(0.0);
-        Some(lamp)
+        let play = PropPlay::of(model).unwrap_or_default();
+        Some(Lamp { lights, player: PropAnimator::playing(model, play), posed: Default::default(), reach: 0.0 })
     }
 
-    fn play(&mut self, elapsed_ms: f32) {
-        self.posed = self.lights.pose(self.player.track_time(elapsed_ms), &self.player.pose(elapsed_ms));
+    /// Its lights at scene time `elapsed_ms`, at second `hour` of the day.
+    fn play(&mut self, elapsed_ms: f32, hour: u32) {
+        self.player.play.advance(elapsed_ms, hour);
+        self.posed = self.lights.pose_layers(&self.player.play.layers(elapsed_ms), &self.player.pose(elapsed_ms));
         let spheres = self.posed.at(Mat4::IDENTITY, Vec4::ONE).filter_map(|l| l.bounds());
         self.reach = spheres.map(|(centre, radius)| centre.length() + radius).fold(0.0, f32::max);
     }
 }
 
-type PropStates = (crate::particles::MeshStates, (f32, f32), Vec<Option<crate::particles::EffectSubmesh>>);
+type PropStates = (crate::particles::MeshStates, PropPlay, Vec<Option<crate::particles::EffectSubmesh>>);
 
 /// What the loaded tiles place, by what of it is loaded.
 #[derive(Default)]
@@ -690,7 +713,7 @@ impl Scene {
     pub fn enter_world(&mut self, def: WorldDef, camera: CameraPose, fs: &FileSystem) -> Result<()> {
         self.clear_stage();
         self.leave_world();
-        let pool = create_descriptor_pool(&self.device, WORLD_POOL_SETS)?;
+        let pool = create_descriptor_pool(&self.device, LIGHTING_POOL_SETS)?;
         let tables = LightingTables::load(fs);
         let lighting = SceneLighting::new(
             &self.device, &self.allocator, pool, self.lighting_set_layout, WORLD_ITEM_CAPACITY,
@@ -707,8 +730,7 @@ impl Scene {
         log::info!("scene: entering world {} ({})", def.id, def.asset_path);
         self.world = Some(WorldView {
             def,
-            pools: vec![pool],
-            sets_left: WORLD_POOL_SETS - 1,
+            pool,
             view_distance: self.view_distance,
             far_distance: self.far_distance,
             focus: camera.eye,
@@ -726,6 +748,7 @@ impl Scene {
             meshes: Vec::new(),
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
+            near: None,
             placed_buildings: HashMap::new(),
             buildings: HashMap::new(),
             placements: None,
@@ -760,6 +783,9 @@ impl Scene {
             units: Vec::new(),
             bound: HashSet::new(),
             characters: HashMap::new(),
+            remaking: HashSet::new(),
+            height: 1080.0,
+            tight: false,
             creatures: HashMap::new(),
             creature_states: HashMap::new(),
             prop_states: HashMap::new(),
@@ -776,6 +802,10 @@ impl Scene {
             effect_poses: HashMap::new(),
             retired_effects: Vec::new(),
             retired_meshes: Vec::new(),
+            retired_images: Vec::new(),
+            tile_layers: HashMap::new(),
+            keeping: Default::default(),
+            missed: Vec::new(),
             transitions: HashMap::new(),
             bones: None,
         });
@@ -805,11 +835,11 @@ impl Scene {
         for pm in &mut w.meshes {
             pm.mesh.destroy(device, allocator);
         }
-        for (_, image) in w.textures.get_mut().by_path.drain() {
+        for (_, (image, _)) in w.textures.get_mut().by_path.drain() {
             destroy_image(device, allocator, Some(image));
         }
-        for (_, g) in w.ground.drain() {
-            destroy_image(device, allocator, g.image);
+        for image in w.ground.drain().filter_map(|(_, g)| g.image).chain(w.retired_images.drain(..).map(|(_, i)| i)) {
+            destroy_image(device, allocator, Some(image));
         }
         for (_, mut c) in w.characters.drain() {
             destroy_character(device, allocator, &mut c);
@@ -833,9 +863,7 @@ impl Scene {
                 let _ = allocator.lock().unwrap().free(a);
             }
         }
-        for pool in w.pools {
-            unsafe { device.destroy_descriptor_pool(pool, None) };
-        }
+        unsafe { device.destroy_descriptor_pool(w.pool, None) };
         log::info!("scene: left world {}", w.def.id);
     }
 
@@ -846,6 +874,17 @@ impl Scene {
             buildings: w.placed_buildings.len(),
             models: w.meshes.len(),
         })
+    }
+
+    /// How much the world keeps of each thing, for the log of the GPU's memory.
+    pub fn holdings(&self) -> String {
+        let Some(w) = &self.world else { return "no world".into() };
+        format!(
+            "{} tiles, {} models, {} model textures, {} ground layers, {} figures, {} held sets, {} units ({} posed), {} effects \
+             playing",
+            w.terrain.len(), w.meshes.len(), w.textures.borrow().by_path.len(), w.ground.len(), w.characters.len(),
+            w.held.len(), w.units.len(), w.poses.len(), w.effect_poses.len(),
+        )
     }
 
     /// What the world's sky multiplies the minimap's tiles by ([`minimap_tint`]); white without a world.
@@ -864,12 +903,12 @@ impl Scene {
     /// space, so it turns by `yaw + π`: checked on screen (offline Everstar
     /// capture), where the camera behind the player sees the character's
     /// back. Not traced in the client.
-    pub fn set_world_player(&mut self, position: Vec3, yaw: f32) {
+    ///
+    /// `lean` turns it about its own side, its head back for a positive one, round a point that high above its feet: how a
+    /// swimmer lies in the water.
+    pub fn set_world_player(&mut self, position: Vec3, yaw: f32, lean: (f32, f32)) {
         if let Some(w) = &mut self.world {
-            w.player = Some(Mat4::from_rotation_translation(
-                Quat::from_rotation_y(yaw + std::f32::consts::PI),
-                position,
-            ));
+            w.player = Some(leaning(position, yaw, lean) * Mat4::from_rotation_y(std::f32::consts::PI));
         }
     }
 
@@ -1021,7 +1060,7 @@ impl Scene {
                         w.poses.insert(u.unit, pose);
                     }
                     Err(e) => {
-                        log::warn!("world: unit {} pose: {e}", u.unit);
+                        crate::gpu_memory::log_failure("world: pose of unit", &u.unit.to_string(), &e);
                         continue;
                     }
                 }
@@ -1085,6 +1124,11 @@ impl Scene {
         self.world.as_ref().and_then(|w| w.poses.get(&unit)).is_some_and(|p| p.state.actions.ready(now_ms))
     }
 
+    /// What the player's own key that draws and sheathes would ask for (`Weapon::toggled`).
+    pub fn weapon_toggle(&self) -> Option<bool> {
+        self.character.as_ref()?.animator.as_ref()?.actions.weapon.toggled()
+    }
+
     /// What `unit`'s figure or model says of the turn it holds standing; `player` is the shown character. Whether the
     /// unit is ready or casts is not the scene's to say. A unit not drawn holds none.
     pub fn unit_stance(&self, unit: u32, player: Option<u32>) -> Stance {
@@ -1103,6 +1147,21 @@ impl Scene {
             strafe_poses: anim.strafe_poses(),
             ..Stance::default()
         })
+    }
+
+    /// The middle and the draught of `unit`'s figure or model at size 1 ([`openstar_vfs::m3::Model::middle`]), and whether the
+    /// sequence its legs play is one made upright that is laid down to swim (M3 sequence flag 0x10, unit `+0x1384`).
+    /// `player` is the shown character. `None` for a unit not drawn.
+    pub fn unit_afloat(&self, unit: u32, player: Option<u32>) -> Option<([f32; 2], bool)> {
+        let lies = |layers: &[Layer]| layers.last().is_some_and(|l| l.clip.flags & 0x10 != 0);
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return Some((anim.extent, lies(&anim.layers)));
+        }
+        let w = self.world.as_ref()?;
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        Some((figure.or_else(|| w.creatures.get(&pose.key))?.extent, lies(&pose.state.layers)))
     }
 
     /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`
@@ -1316,6 +1375,9 @@ impl Scene {
     /// model arrives, see [`Scene::world_add_model`]).
     pub fn world_add_tile(&mut self, tile: &LoadedTile) {
         self.upload_ground(tile);
+        if let Some(w) = &mut self.world {
+            w.tile_layers.insert(tile.id, tile.layers.iter().map(|l| l.id).collect());
+        }
         self.add_water(tile.id, &tile.area, &tile.water, &tile.water_tables);
         let terrain = if tile.terrain.indices.is_empty() {
             None
@@ -1323,7 +1385,8 @@ impl Scene {
             match self.build_terrain(tile) {
                 Ok(mesh) => Some(mesh),
                 Err(e) => {
-                    log::warn!("world: terrain of tile {:02x}{:02x}: {e}", tile.id.1, tile.id.0);
+                    let id = format!("{:02x}{:02x}", tile.id.1, tile.id.0);
+                    crate::gpu_memory::log_failure("world: terrain of tile", &id, &e);
                     None
                 }
             }
@@ -1372,6 +1435,13 @@ impl Scene {
         }
     }
 
+    /// Which props and buildings are near enough to keep their models for ([`crate::near`]).
+    pub fn world_set_near(&mut self, ids: Arc<HashSet<u32>>) {
+        if let Some(w) = &mut self.world {
+            w.near = Some(ids);
+        }
+    }
+
     /// Take what a kind of building is made of; its placements are drawn as its models arrive.
     pub fn world_add_building(&mut self, loaded: LoadedBuilding) {
         if let Some(w) = &mut self.world {
@@ -1381,8 +1451,7 @@ impl Scene {
     }
 
     /// Drop a tile that went out of range: its terrain, and the props and buildings no
-    /// other loaded tile places. Models stay uploaded for the world's life.
-    /// The GPU must be idle.
+    /// other loaded tile places. Models stay for a while (`scene/evict.rs`).
     pub fn world_remove_tile(&mut self, id: TileId) {
         self.remove_water(id);
         let Some(w) = &mut self.world else { return };
@@ -1390,6 +1459,7 @@ impl Scene {
             w.retired_meshes.push((FRAMES_IN_FLIGHT + 1, mesh));
         }
         w.terrain_bounds.remove(&id);
+        w.tile_layers.remove(&id);
         w.placements = None;
         let still_placed = |tiles: &mut Vec<TileId>| {
             tiles.retain(|&t| t != id);
@@ -1413,6 +1483,9 @@ impl Scene {
     /// Upload a streamed prop model (its textures were decoded on the
     /// streamer's thread).
     pub fn world_add_model(&mut self, loaded: &LoadedModel) {
+        if self.world.as_ref().is_some_and(|w| w.models.contains_key(loaded.path.as_str())) {
+            return;
+        }
         if let Some(w) = &mut self.world {
             if loaded.sector {
                 w.sectors.insert(loaded.path.clone(), SectorFile { walls: loaded.solid.clone(), sky: loaded.sky, zone: loaded.zone });
@@ -1431,7 +1504,13 @@ impl Scene {
             }
             return;
         };
-        let Some(pool) = self.world_pool(sets_needed(model)) else { return };
+        let Some(pool) = self.model_pool(sets_needed(model)) else {
+            if let Some(w) = &mut self.world {
+                w.models.insert(loaded.path.as_str().into(), None);
+                w.missed.push(loaded.path.as_str().into());
+            }
+            return;
+        };
         let shared = self.shared_sets();
         // A creature bound to its root alone, as the drops on the ground are, moves with it and has its points.
         let creature = loaded.path.starts_with(crate::entities::MODEL_KEY_PREFIX);
@@ -1446,7 +1525,19 @@ impl Scene {
             Some(&loaded.textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE,
             pose.as_deref(), None, layered, self.world.as_ref().map(|w| &w.textures),
         );
+        let missed = mesh.as_ref().map_or_else(crate::gpu_memory::is_shortage, |m| m.lacks);
+        let mesh = match mesh {
+            // Nothing to draw, as a camera alone.
+            Err(_) if model.submeshes.is_empty() => {
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+                None
+            }
+            mesh => self.with_pool(mesh, pool, "world: model", &loaded.path),
+        };
         let Some(w) = &mut self.world else { return };
+        if missed {
+            w.missed.push(loaded.path.as_str().into());
+        }
         // A creature that is only a camera, as a cinematic's can be: nothing of it is drawn.
         if creature && model.submeshes.is_empty() && !model.cameras.is_empty() {
             if let Some(anim) = Animator::new(model) {
@@ -1455,13 +1546,13 @@ impl Scene {
             }
         }
         let index = match mesh {
-            Ok(mesh) => {
+            Some(mesh) => {
                 let min = Vec3::from_array(model.aabb_min);
                 let max = Vec3::from_array(model.aabb_max);
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
                 if let (false, Some(states)) = (creature || loaded.sector, crate::particles::MeshStates::of(model)) {
-                    let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
-                    w.prop_states.insert(w.meshes.len() - 1, (states, sequence, Vec::new()));
+                    let play = PropPlay::of(model).unwrap_or_default();
+                    w.prop_states.insert(w.meshes.len() - 1, (states, play, Vec::new()));
                 }
                 if !loaded.sector {
                     w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
@@ -1481,19 +1572,15 @@ impl Scene {
                 }
                 Some(w.meshes.len() - 1)
             }
-            Err(_) if model.submeshes.is_empty() => None,
-            Err(e) => {
-                log::warn!("world: prop {}: {e}", loaded.path);
-                None
-            }
+            None => None,
         };
         w.models.insert(loaded.path.as_str().into(), index);
         w.placements = None;
     }
 
     /// Upload a humanoid unit's costume as the figure every unit placed under
-    /// `key` (see [`Scene::set_world_units`]) is drawn with. A no-op outside a
-    /// world or when `key` already has one.
+    /// `key` (see [`Scene::set_world_units`]) is drawn with, its atlases as large as it is seen when memory is short. A no-op outside a
+    /// world, or when `key` already has one and none was asked for in its place ([`Gone::figures`]).
     pub fn world_add_character(
         &mut self,
         key: String,
@@ -1501,9 +1588,13 @@ impl Scene {
         fs: &dyn TextureSource,
         animator: FigureAnimator,
     ) {
-        if self.world.as_ref().is_none_or(|w| w.characters.contains_key(key.as_str())) {
+        let Some(w) = &mut self.world else { return };
+        if !w.remaking.remove(key.as_str()) && w.characters.contains_key(key.as_str()) {
             return;
         }
+        let densities = costume.atlas_densities();
+        let seen = w.atlas_levels_seen(&key, densities).filter(|_| w.tight);
+        let first_levels = seen.unwrap_or(densities.map(|d| evict::atlas_level(d, 0.0, textures::skip())));
         let pool = match create_descriptor_pool(&self.device, figure_sets(costume)) {
             Ok(p) => p,
             Err(e) => {
@@ -1511,11 +1602,15 @@ impl Scene {
                 return;
             }
         };
-        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All) {
+        let cache = self.world.as_ref().map(|w| &w.textures);
+        let mut c = match self.build_character(costume, Some(fs), pool, Some(animator), LayeredMaterials::All, cache, first_levels) {
             Ok(c) => c,
             Err(e) => {
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
-                log::warn!("world: figure {key}: {e}");
+                crate::gpu_memory::log_failure("world: figure", &key, &e);
+                if let Some(w) = self.world.as_mut().filter(|_| crate::gpu_memory::is_shortage(&e)) {
+                    w.missed.push(key.into());
+                }
                 return;
             }
         };
@@ -1524,8 +1619,18 @@ impl Scene {
             anim.play(&[SEQ_STAND], now_ms, &HashMap::new(), None, Some(0.0));
         }
         if let Some(w) = &mut self.world {
-            log::debug!("world: figure {key} uploaded ({} pieces)", c.attachments.len());
-            w.characters.insert(key.into(), c);
+            log::debug!("world: figure {key} uploaded ({} pieces, atlases from mips {first_levels:?})", c.attachments.len());
+            let key: Arc<str> = key.into();
+            if c.mesh.lacks || c.attachments.iter().any(|a| a.mesh.lacks) {
+                w.missed.push(key.clone());
+            }
+            if let Some(old) = w.characters.get_mut(&key) {
+                // It goes on as it was, with other atlases.
+                std::mem::swap(&mut old.animator, &mut c.animator);
+            }
+            if let Some(old) = w.characters.insert(key, c) {
+                w.retired_meshes.extend(character_meshes(old).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
+            }
         }
     }
 
@@ -1574,7 +1679,7 @@ impl Scene {
                             e.insert(EffectPose { mesh, pool, skin, world, matrices, states, skins, outline: None })
                         }
                         Err(e) => {
-                            log::warn!("world: effect {}: {e}", d.path);
+                            crate::gpu_memory::log_failure("world: effect", &d.path, &e);
                             continue;
                         }
                     }
@@ -1599,28 +1704,20 @@ impl Scene {
         let model = d.fx.model();
         let textures = d.fx.mesh_textures()?;
         let skins: usize = model.submeshes.iter().map(|sm| model.submesh_skins(sm).count()).sum();
-        let pool = self.world_pool(sets_needed(model) + skins as u32)?;
+        let pool = self.model_pool(sets_needed(model) + skins as u32)?;
         let shared = self.shared_sets();
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &shared, model,
             Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&d.skin), None,
             LayeredMaterials::Effect, self.world.as_ref().map(|w| &w.textures),
         );
+        let mesh = self.with_pool(mesh, pool, "world: effect model", &d.path)?;
         let w = self.world.as_mut()?;
-        match mesh {
-            Ok(mesh) => {
-                let min = Vec3::from_array(model.aabb_min);
-                let max = Vec3::from_array(model.aabb_max);
-                let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
-                w.meshes.push(PropMesh { mesh, animator: None, center, radius });
-                log::debug!("world: effect model {} uploaded", d.path);
-                Some(w.meshes.len() - 1)
-            }
-            Err(e) => {
-                log::warn!("world: effect model {}: {e}", d.path);
-                None
-            }
-        }
+        let (min, max) = (Vec3::from_array(model.aabb_min), Vec3::from_array(model.aabb_max));
+        let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
+        w.meshes.push(PropMesh { mesh, animator: None, center, radius });
+        log::debug!("world: effect model {} uploaded", d.path);
+        Some(w.meshes.len() - 1)
     }
 
     /// Upload the item models `pieces` a creature of model key `model` holds, as the set every unit placed with held
@@ -1648,6 +1745,7 @@ impl Scene {
         };
         let body_skin0 = vec![Mat4::IDENTITY; anim.bones.len()];
         let now_ms = self.start.elapsed().as_secs_f32() * 1000.0;
+        let mut missed = false;
         let mut set = HeldSet { attachments: Vec::new(), points: HashMap::new(), states: HashMap::new(), objects: HashMap::new(), pool };
         for piece in pieces {
             let Some(points) = piece.hold else { continue };
@@ -1659,7 +1757,7 @@ impl Scene {
             let Some(anchor) = hold.at([false; 2]) else { continue };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &body_skin0);
-            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::All, Some(fs), pool) {
+            match self.build_character_mesh(&piece.model, Some(&init), None, LayeredMaterials::All, Some(fs), pool, Some(&w.textures)) {
                 Ok(mesh) => {
                     held_points(&mut set.points, piece.slot, &piece.model, &hold);
                     held_states(&mut set.states, (piece.slot, piece.side), &piece.model, points, now_ms);
@@ -1667,20 +1765,23 @@ impl Scene {
                     let driver = vec![None; bones];
                     set.attachments.push(Attachment { mesh, slot: piece.slot, driver, hold: Some(hold) });
                 }
-                Err(e) => log::warn!("world: held items {key} (slot {}): {e}", piece.slot),
+                Err(e) => {
+                    missed |= crate::gpu_memory::is_shortage(&e);
+                    crate::gpu_memory::log_failure("world: held items", &key, &e);
+                }
             }
         }
+        missed |= set.attachments.iter().any(|a| a.mesh.lacks);
+        if set.attachments.is_empty() {
+            unsafe { self.device.destroy_descriptor_pool(std::mem::take(&mut set.pool), None) };
+        }
         log::debug!("world: held items {key} on {model}: {} pieces", set.attachments.len());
-        match &mut self.world {
-            Some(w) => {
-                w.held.insert(key.into(), set);
+        if let Some(w) = &mut self.world {
+            let key: Arc<str> = key.into();
+            if missed {
+                w.missed.push(key.clone());
             }
-            None => {
-                for att in &mut set.attachments {
-                    att.mesh.destroy(&self.device, &self.allocator);
-                }
-                unsafe { self.device.destroy_descriptor_pool(pool, None) };
-            }
+            w.held.insert(key, set);
         }
         true
     }
@@ -1716,26 +1817,26 @@ impl Scene {
     }
 
 
-    /// A descriptor pool of the world's with room for `sets` more sets,
-    /// adding one when the current pool is short. Every set of a model's comes
-    /// from one pool.
-    pub(super) fn world_pool(&mut self, sets: u32) -> Option<vk::DescriptorPool> {
-        let w = self.world.as_mut()?;
-        if w.sets_left < sets {
-            let size = WORLD_POOL_SETS.max(sets);
-            match create_descriptor_pool(&self.device, size) {
-                Ok(pool) => {
-                    w.pools.push(pool);
-                    w.sets_left = size;
-                }
-                Err(e) => {
-                    log::warn!("world: descriptor pool: {e}");
-                    return None;
-                }
+    /// A descriptor pool of `sets` sets for one model of the world, freed with its mesh ([`Scene::with_pool`]).
+    pub(super) fn model_pool(&self, sets: u32) -> Option<vk::DescriptorPool> {
+        self.world.as_ref()?;
+        create_descriptor_pool(&self.device, sets).map_err(|e| crate::gpu_memory::log_failure("world:", "descriptor pool", &e)).ok()
+    }
+
+    /// `mesh` as the owner of the `pool` its sets are from, which goes at once when it could not be made (logged, as
+    /// `what` of the kind `kind`).
+    pub(super) fn with_pool(&self, mesh: Result<Mesh>, pool: vk::DescriptorPool, kind: &'static str, what: &str) -> Option<Mesh> {
+        match mesh {
+            Ok(mut mesh) => {
+                mesh.pool = Some(pool);
+                Some(mesh)
+            }
+            Err(e) => {
+                unsafe { self.device.destroy_descriptor_pool(pool, None) };
+                crate::gpu_memory::log_failure(kind, what, &e);
+                None
             }
         }
-        w.sets_left -= sets;
-        w.pools.last().copied()
     }
 
     /// The scene-wide layouts and fallbacks a mesh build draws on.
@@ -1765,15 +1866,34 @@ pub(super) fn figure_sets(costume: &Costume) -> u32 {
     sets_needed(&costume.body) + pieces + 2
 }
 
+/// How long a frame frees retired meshes and images for. **PROVISIONAL**: ours; the client's is not read.
+const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
 impl WorldView {
-    /// Free the retired meshes no frame in flight draws any more. Call once per frame, after the renderer has
-    /// waited on the frame's slot.
+    /// Free the retired meshes no frame in flight draws any more, for [`FREE_BUDGET`] a frame: a place left behind has a
+    /// thousand and more with their textures, which took a second and more to free in one frame. Call once per frame,
+    /// after the renderer has waited on the frame's slot.
     pub(super) fn free_retired_meshes(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        let start = std::time::Instant::now();
         for (left, mut mesh) in std::mem::take(&mut self.retired_meshes) {
-            if left <= 1 {
+            if left <= 1 && start.elapsed() < FREE_BUDGET {
                 mesh.destroy(device, allocator);
+                let textures = self.textures.get_mut();
+                for key in mesh.shared.drain(..) {
+                    if let Some(image) = textures.release(&key) {
+                        destroy_image(device, allocator, Some(image));
+                        self.keeping.gone.textures.push(key);
+                    }
+                }
             } else {
-                self.retired_meshes.push((left - 1, mesh));
+                self.retired_meshes.push((left.saturating_sub(1), mesh));
+            }
+        }
+        for (left, image) in std::mem::take(&mut self.retired_images) {
+            if left <= 1 && start.elapsed() < FREE_BUDGET {
+                destroy_image(device, allocator, Some(image));
+            } else {
+                self.retired_images.push((left.saturating_sub(1), image));
             }
         }
         self.skies.free_retired(device, allocator);
@@ -2258,7 +2378,12 @@ impl WorldView {
         seen.resize(self.meshes.len(), false);
         self.model_posed.resize(self.meshes.len(), 0);
         let mut animated: Vec<(usize, Mat4)> = Vec::new();
-        for (i, pm) in self.meshes.iter().enumerate() {
+        for (i, pm) in self.meshes.iter_mut().enumerate() {
+            // In view or not, so that a model's bones, lights and textures all play the same.
+            pm.mesh.advance_play(elapsed_ms, self.sky_time);
+            if let Some(animator) = &mut pm.animator {
+                animator.play.advance(elapsed_ms, self.sky_time);
+            }
             if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
                 continue;
             }
@@ -2270,10 +2395,11 @@ impl WorldView {
         }
         drop(span);
         for lamp in &mut self.lamps {
-            lamp.play(elapsed_ms);
+            lamp.play(elapsed_ms, self.sky_time);
         }
-        for (states, (start, length), now) in self.prop_states.values_mut() {
-            *now = states.at_layers(&[(*start + elapsed_ms.rem_euclid(length.max(1.0)), 1.0)]);
+        for (states, play, now) in self.prop_states.values_mut() {
+            play.advance(elapsed_ms, self.sky_time);
+            *now = states.at_layers(&play.layers(elapsed_ms));
         }
         let span = crate::frame_profile::span("    update: figures");
         // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.
@@ -2579,15 +2705,17 @@ impl Scene {
             if self.world.as_ref().is_none_or(|w| w.ground.contains_key(&layer.id)) {
                 continue;
             }
-            let image = layer.colour.as_ref().and_then(|(width, height, mips)| {
-                let levels: Vec<&[u8]> = mips.iter().map(Vec::as_slice).collect();
-                GpuImage::upload_rgba_mips(
-                    &self.device, &self.allocator, self.queue, self.command_pool, *width, *height, &levels,
-                    "world.ground",
+            let image = layer.colour.as_ref().and_then(|colour| {
+                GpuImage::upload(
+                    &self.device, &self.allocator, self.queue, self.command_pool, colour, "world.ground",
                 )
-                .map_err(|e| log::warn!("world: ground layer {}: {e}", layer.id))
+                .map_err(|e| crate::gpu_memory::log_failure("world: ground layer", &layer.id.to_string(), &e))
                 .ok()
             });
+            // One there was no memory for is tried again with the next tile that has it.
+            if image.is_none() && layer.colour.is_some() {
+                continue;
+            }
             if let Some(w) = &mut self.world {
                 let (meters_per_tile, second_material) = (layer.meters_per_tile, layer.second_material);
                 w.ground.insert(layer.id, GroundTexture { image, meters_per_tile, second_material });
@@ -2609,16 +2737,27 @@ impl Scene {
                 combos.push(cell.layers);
             }
         }
-        let pool = self.world_pool(combos.len() as u32).ok_or_else(|| anyhow!("no descriptor pool"))?;
+        let pool = self.model_pool(combos.len() as u32).ok_or_else(|| anyhow!("no descriptor pool"))?;
+        self.build_terrain_mesh(tile, &combos, pool)
+            .map(|mesh| Mesh { pool: Some(pool), ..mesh })
+            .inspect_err(|_| unsafe { self.device.destroy_descriptor_pool(pool, None) })
+    }
+
+    /// [`Scene::build_terrain`]'s mesh, with the sets of the tile's `combos` of layers from `pool`.
+    fn build_terrain_mesh(&self, tile: &LoadedTile, combos: &[[u32; 4]], pool: vk::DescriptorPool) -> Result<Mesh> {
+        let terrain = &tile.terrain;
         let shared = self.shared_sets();
         let (device, allocator) = (&self.device, &self.allocator);
+        let mut making = Making::new(device, allocator, None);
         let w = self.world.as_ref().ok_or_else(|| anyhow!("no world"))?;
 
         let side = world::TILE_MAP_SIDE as u32;
         let upload = |rgba: &[u8], name: &str| {
             GpuImage::upload_rgba(device, allocator, self.queue, self.command_pool, side, side, rgba, name)
         };
-        let textures = vec![upload(&tile.maps.blend, "world.blend")?, upload(&tile.maps.colour, "world.colour")?];
+        for (rgba, name) in [(&tile.maps.blend, "world.blend"), (&tile.maps.colour, "world.colour")] {
+            making.images.push(upload(rgba, name)?);
+        }
 
         let mut uniforms = vec![0u8; combos.len() * MATERIAL_UNIFORM_STRIDE];
         let mut sets = Vec::with_capacity(combos.len());
@@ -2635,31 +2774,32 @@ impl Scene {
                     material.uv_scale[k] = 1.0 / g.meters_per_tile;
                 }
             }
-            views[4] = textures[0].view;
-            views[5] = textures[1].view;
+            views[4] = making.images[0].view;
+            views[5] = making.images[1].view;
             let offset = i * MATERIAL_UNIFORM_STRIDE;
             let bytes = bytemuck_cast(std::slice::from_ref(&material));
             uniforms[offset..offset + bytes.len()].copy_from_slice(bytes);
             sets.push((offset, views));
         }
-        let material_buffer = upload_buffer(
+        making.buffers.push(upload_buffer(
             device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "world.terrain.material",
-        )?;
+        )?);
+        let constants = making.buffers[0].buffer;
         let sets: Vec<vk::DescriptorSet> = sets
             .into_iter()
             .map(|(offset, views)| {
-                allocate_material_set(device, pool, shared.material_set_layout, material_buffer.buffer, offset as u64, views)
+                allocate_material_set(device, pool, shared.material_set_layout, constants, offset as u64, views)
             })
             .collect::<Result<_>>()?;
 
-        let vertex_buffer = device_buffer(
+        making.buffers.push(device_buffer(
             device, allocator, self.command_pool, bytemuck_cast(&tile.gpu_vertices.0),
             vk::BufferUsageFlags::VERTEX_BUFFER, "world.terrain.vertices",
-        )?;
-        let index_buffer = device_buffer(
+        )?);
+        making.buffers.push(device_buffer(
             device, allocator, self.command_pool, bytemuck_cast(&terrain.indices), vk::BufferUsageFlags::INDEX_BUFFER,
             "world.terrain.indices",
-        )?;
+        )?);
         let draws = terrain
             .cells
             .iter()
@@ -2680,10 +2820,14 @@ impl Scene {
             })
             .collect();
         let cells = terrain.cells.iter().map(|cell| super::shadow_pass::cell_sphere(terrain, cell)).collect();
+        let [material_buffer, vertex_buffer, index_buffer] = std::array::from_fn(|_| making.buffers.remove(0));
         Ok(Mesh {
             vertex_buffer,
             index_buffer,
-            textures,
+            textures: std::mem::take(&mut making.images),
+            shared: Vec::new(),
+            lacks: false,
+            pool: None,
             opaque_draws: draws,
             alpha_draws: Vec::new(),
             additive_draws: Vec::new(),

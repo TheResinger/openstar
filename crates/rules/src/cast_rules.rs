@@ -8,17 +8,32 @@ use openstar_tables::format::Tbl;
 
 use crate::{column, Error};
 
+/// `Spell4TargetMechanics.flags`: the spell helps (`Spell:IsBeneficial`, descriptor `+0x10c` bit 26).
+pub const MECHANIC_HELPFUL: u32 = 0x01;
 /// `Spell4TargetMechanics.flags`: the spell may be cast on its caster (descriptor `+0x10c` bit 28).
 pub const MECHANIC_ON_CASTER: u32 = 0x02;
 /// `Spell4TargetMechanics.flags`: the caster must have a target of their own (descriptor `+0x10c` bit 30).
 pub const MECHANIC_NEEDS_TARGET: u32 = 0x04;
-/// `Spell4ValidTargets.targetBitmask`: not on players, not on others (descriptor `+0x110` bits 2 and 3).
+/// `Spell4TargetMechanics.flags`: it may be cast on friends (descriptor `+0x10c` bit 31), and on enemies (`+0x110`
+/// bit 0).
+pub const MECHANIC_ON_FRIENDS: u32 = 0x08;
+pub const MECHANIC_ON_ENEMIES: u32 = 0x10;
+/// `Spell4ValidTargets.targetBitmask`: not on players, not on others (descriptor `+0x110` bits 2 and 3), and on any
+/// unit whatever its disposition (bit 4).
 pub const VALID_NOT_PLAYERS: u32 = 0x01;
 pub const VALID_ONLY_PLAYERS: u32 = 0x04;
+pub const VALID_ANY_DISPOSITION: u32 = 0x02;
+/// `Spell4ValidTargets.targetBitmask`: of the caster's party alone (`+0x110` bit 5), and not on a pet (bit 6: the unit kinds
+/// 24, 25 and 27).
+pub const VALID_ONLY_PARTY: u32 = 0x10;
+pub const VALID_NOT_PETS: u32 = 0x100;
+/// `Spell4Base.weaponSlot` (descriptor `+0x100`): a weapon must be worn.
+pub const WEAPON_WORN: u32 = 1;
 
 /// `Spell4CastResult` ids of the checks here.
 pub const NO_TARGET: u16 = 91;
 pub const TARGET_IS_CASTER: u16 = 32;
+pub const TARGET_WRONG_FACTION: u16 = 99;
 pub const CASTER_MUST_HAVE_TARGET: u16 = 31;
 pub const TARGET_CANNOT_BE_PLAYER: u16 = 102;
 pub const TARGET_CANNOT_BE_NPC: u16 = 103;
@@ -26,6 +41,9 @@ pub const TARGET_RANGE_MIN: u16 = 104;
 pub const TARGET_RANGE_MAX: u16 = 105;
 pub const TARGET_RANGE_VERTICAL: u16 = 183;
 pub const NO_CHARGES: u16 = 182;
+pub const NO_WEAPON: u16 = 169;
+pub const TARGET_MUST_BE_PARTY: u16 = 286;
+pub const TARGET_CANNOT_BE_PET: u16 = 305;
 
 /// A prompt a spell's button shows while a prerequisite holds (`Spell4.spell4RunnerId00/01` and their columns).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -58,11 +76,48 @@ pub struct CastRules {
     pub target_conditions: (u32, u32),
     /// `Spell4.prerequisiteIdTargetCast` (descriptor `+0x16c`).
     pub target_prerequisite: u32,
+    /// `Spell4.prerequisiteIdCasterPersistence` and `prerequisiteIdTargetPersistence` (descriptor `+0x170`, `+0x174`).
+    pub persistence: [u32; 2],
+    /// `Spell4Base.weaponSlot`.
+    pub weapon_slot: u32,
     /// `Spell4TargetMechanics.flags`.
     pub mechanic_flags: u32,
     /// `Spell4ValidTargets.targetBitmask`.
     pub valid_targets: u32,
+    /// `Spell4.spell4GroupListId`.
+    pub group_list: u32,
     pub runners: [Runner; 2],
+}
+
+/// What a unit is to the caster (`FUN_14045a950`).
+const HOSTILE: u32 = 0;
+const NEUTRAL: u32 = 1;
+const FRIENDLY: u32 = 2;
+
+impl CastRules {
+    /// `FUN_1403ad540`: a target other than the caster that the spell's faction rule refuses. `party`: the two are of
+    /// one party (`FUN_140561e60`), which makes a friend of any.
+    pub fn faction_failure(&self, disposition: u32, party: bool) -> Option<u16> {
+        let may = |flag| self.mechanic_flags & flag != 0;
+        if self.valid_targets & VALID_ANY_DISPOSITION != 0 {
+            return None;
+        }
+        let refused = match disposition {
+            _ if party => !may(MECHANIC_ON_FRIENDS),
+            FRIENDLY => !may(MECHANIC_ON_FRIENDS),
+            HOSTILE => !may(MECHANIC_ON_ENEMIES),
+            NEUTRAL => may(MECHANIC_HELPFUL),
+            _ => false,
+        };
+        refused.then_some(TARGET_WRONG_FACTION)
+    }
+
+    /// Whether a cast goes to the caster unless their target is a friend (`FUN_14055bdc0`): a helpful spell that may be
+    /// cast on its caster. The option it asks for (bit 0 of `world + 0x7ba0`) is always on (0x00D5).
+    pub fn falls_back_to_caster(&self) -> bool {
+        const BOTH: u32 = MECHANIC_HELPFUL | MECHANIC_ON_CASTER;
+        self.mechanic_flags & BOTH == BOTH
+    }
 }
 
 /// The checks of every spell that has any, and the prompts.
@@ -70,6 +125,8 @@ pub struct CastRules {
 pub struct CastRuleTable {
     rules: HashMap<u32, CastRules>,
     runners: HashMap<u32, RunnerArt>,
+    /// `Spell4GroupList.tbl`: the groups of each list.
+    groups: HashMap<u32, Vec<u32>>,
 }
 
 /// The tables [`CastRuleTable::from_tbls`] reads.
@@ -81,6 +138,7 @@ pub struct CastRuleTables<'a> {
     pub mechanics: &'a Tbl,
     pub valid_targets: &'a Tbl,
     pub runners: &'a Tbl,
+    pub group_lists: &'a Tbl,
 }
 
 impl CastRuleTable {
@@ -95,24 +153,27 @@ impl CastRuleTable {
         let valid = pairs(t.valid_targets, "targetBitmask", "targetBitmask")?;
         let b = |name| column(t.base, name);
         let (b_id, b_mechanic, b_valid) = (b("ID")?, b("spell4TargetMechanicId")?, b("spell4ValidTargetId")?);
+        let b_weapon = b("weaponSlot")?;
         let flags = |rows: &HashMap<u32, (u32, u32)>, id| rows.get(&id).map_or(0, |r| r.0);
-        let bases: HashMap<u32, (u32, u32)> = (0..t.base.row_count)
+        let bases: HashMap<u32, (u32, u32, u32)> = (0..t.base.row_count)
             .map(|r| {
                 let mechanic = flags(&mechanics, t.base.u32(r, b_mechanic));
-                (t.base.u32(r, b_id), (mechanic, flags(&valid, t.base.u32(r, b_valid))))
+                (t.base.u32(r, b_id), (mechanic, flags(&valid, t.base.u32(r, b_valid)), t.base.u32(r, b_weapon)))
             })
             .collect();
         let s = |name| column(t.spell4, name);
         let (id, base_id, vertical) = (s("ID")?, s("spell4BaseIdBaseSpell")?, s("targetVerticalRange")?);
         let (caster_cc, target_cc) = (s("spell4CCConditionsIdCaster")?, s("spell4CCConditionsIdTarget")?);
         let (on_target, prerequisite) = (s("spell4ConditionsIdTarget")?, s("prerequisiteIdTargetCast")?);
+        let group_list = s("spell4GroupListId")?;
+        let persistence = [s("prerequisiteIdCasterPersistence")?, s("prerequisiteIdTargetPersistence")?];
         let runners = [
             (s("spell4RunnerId00")?, s("runnerTargetTypeEnum00")?, s("prerequisiteIdRunner00")?),
             (s("spell4RunnerId01")?, s("runnerTargetTypeEnum01")?, s("prerequisiteIdRunner01")?),
         ];
         let row = |r: usize| {
             let at = |c| t.spell4.u32(r, c);
-            let (mechanic_flags, valid_targets) = bases.get(&at(base_id)).copied().unwrap_or_default();
+            let (mechanic_flags, valid_targets, weapon_slot) = bases.get(&at(base_id)).copied().unwrap_or_default();
             let of = |rows: &HashMap<u32, (u32, u32)>, c| rows.get(&at(c)).copied().unwrap_or_default();
             let rules = CastRules {
                 vertical_range: t.spell4.f32(r, vertical),
@@ -120,8 +181,11 @@ impl CastRuleTable {
                 target_cc: of(&cc, target_cc),
                 target_conditions: of(&conditions, on_target),
                 target_prerequisite: at(prerequisite),
+                persistence: persistence.map(at),
+                weapon_slot,
                 mechanic_flags,
                 valid_targets,
+                group_list: at(group_list),
                 runners: runners.map(|(i, k, p)| Runner { id: at(i), target_type: at(k), prerequisite: at(p) }),
             };
             (at(id), rules)
@@ -136,7 +200,21 @@ impl CastRuleTable {
             rate: t.runners.f32(r, rate),
         };
         let runners = (0..t.runners.row_count).map(|r| (t.runners.u32(r, id), art(r))).collect();
-        Ok(CastRuleTable { rules, runners })
+        let id = column(t.group_lists, "ID")?;
+        let columns = (0..32).map_while(|i| t.group_lists.column_index(&format!("spellGroupId{i:02}"))).collect::<Vec<_>>();
+        let of = |r: usize| columns.iter().map(|&c| t.group_lists.u32(r, c)).filter(|&g| g != 0).collect();
+        let groups = (0..t.group_lists.row_count).map(|r| (t.group_lists.u32(r, id), of(r))).collect();
+        Ok(CastRuleTable { rules, runners, groups })
+    }
+
+    /// Whether `spell4_id` is in spell group `group` (`0x140561d80`).
+    pub fn in_group(&self, spell4_id: u32, group: u32) -> bool {
+        self.rules.get(&spell4_id).and_then(|r| self.groups.get(&r.group_list)).is_some_and(|g| g.contains(&group))
+    }
+
+    /// Sets a list of spell groups (tests, tools).
+    pub fn set_group_list(&mut self, id: u32, groups: Vec<u32>) {
+        self.groups.insert(id, groups);
     }
 
     /// The checks of `spell4_id`; one without a row asks for nothing.
@@ -160,9 +238,7 @@ impl CastRuleTable {
 }
 
 /// `FUN_1403b2c40`: the failure of a unit `in_state` some crowd control states against a `Spell4CCConditions` row, the
-/// lowest state first: (`Cannot be`, `Must be`) as the caster's results or the target's. The results of the states up to
-/// 4, 6 and 8 are read from the code, the others are the rows of `Spell4CastResult.tbl` with the state's name
-/// **PROVISIONAL**.
+/// lowest state first: (`Cannot be`, `Must be`) as the caster's results or the target's.
 pub fn cc_failure((mask, required): (u32, u32), caster: bool, in_state: impl Fn(u8) -> bool) -> Option<u16> {
     let state = (0..CC_RESULTS.len()).find(|&s| {
         let must = required >> s & 1 != 0;
@@ -272,6 +348,18 @@ mod tests {
         assert_eq!(cc_failure(row, true, |s| s == 2 || s == 4), None);
         assert_eq!(cc_failure((1 << 8, 1 << 8), false, |_| false), Some(154));
         assert_eq!(cc_failure((1 << 8, 1 << 8), false, |_| true), None);
+    }
+
+    #[test]
+    fn a_spell_is_for_friends_or_for_enemies() {
+        let of = |mechanic_flags, valid_targets| CastRules { mechanic_flags, valid_targets, ..Default::default() };
+        let all = |r: CastRules| [HOSTILE, NEUTRAL, FRIENDLY].map(|d| r.faction_failure(d, false).is_none());
+        // Bolster (row 4 of `Spell4TargetMechanics`), an attack (3), and one for any unit.
+        assert_eq!(all(of(0x0B, 0)), [false, false, true]);
+        assert_eq!(all(of(0x10, 0)), [true, true, false]);
+        assert_eq!(all(of(0x10, 0x02)), [true, true, true]);
+        assert_eq!(of(0x10, 0).faction_failure(HOSTILE, true), Some(TARGET_WRONG_FACTION));
+        assert!(of(0x0B, 0).falls_back_to_caster() && !of(0x09, 0).falls_back_to_caster());
     }
 
     #[test]

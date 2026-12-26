@@ -8,7 +8,7 @@ use openstar_rules::creature::effective_level;
 use openstar_rules::death::{death_sequence, is_mortal, UI_FLAG_LIES_DEAD};
 use openstar_rules::unit::prop::RESOURCE_MAX;
 use openstar_rules::unit::PROPERTY_COUNT;
-use openstar_rules::UnitProperties;
+use openstar_rules::{CombatUnit, UnitProperties};
 use openstar_wire::{
     AnyMessage, RegisterUnitEntries88Body, RegisterUnitKindBody, RegisterUnitVariant108, RegisterUnitVariantE8,
     RegisterWorldUnit,
@@ -18,6 +18,9 @@ use crate::activation::UI_FLAG_UNTARGETABLE;
 use crate::cast::CombatEvent;
 use crate::ui_event::EventArg;
 use crate::unit::{stat, UnitState, Units};
+
+/// `PlayerHealth.flags`: the health is lost for want of breath.
+const HEALTH_SUFFOCATES: u32 = 0x200;
 
 impl Units {
     /// Applies `msg` if it is a unit, spell or combat message; returns whether it was one. The Apollo events the
@@ -96,7 +99,17 @@ impl Units {
             // FUN_1403da0b0: only for the local player.
             AnyMessage::PlayerHealth(m) => {
                 if Some(m.unit_id) == self.player() {
-                    self.update(m.unit_id, |u| u.health = m.health);
+                    let mut most = 0;
+                    self.update(m.unit_id, |u| {
+                        u.health = m.health;
+                        most = u.max_health();
+                    });
+                    // Out of breath: the breath bar flashes. PROVISIONAL: the damage floater that goes with it (of type 7) is
+                    // not shown.
+                    if m.flags & HEALTH_SUFFOCATES != 0 {
+                        let left = f64::from(m.health) / f64::from(most.max(1));
+                        self.fire("Breath_FlashEvent", vec![EventArg::Float(left)]);
+                    }
                 }
             }
             // Both go to FUN_1403d9a60, the integer one with 0.0 as the float and the float one with 0 as the
@@ -420,6 +433,8 @@ impl Units {
             9 => self.fire("DashEnergyUpdated", energy(7)),
             stat::SCALED_LEVEL => self.fire("UI_EffectiveLevelChanged", vec![EventArg::Int(int.into())]),
             stat::LEVEL => self.level_changed(old_level, int),
+            // `FUN_140466490`: the server says how much is left, and the client's own most is 100 (vtable `+0x60`).
+            stat::BREATH => self.fire("BreathChanged", vec![EventArg::Int(float as i64), EventArg::Float(100.0)]),
             _ => {}
         }
     }

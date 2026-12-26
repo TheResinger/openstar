@@ -74,6 +74,7 @@ use openstar_lua::openstar_rules::dash::{STATE_ROLL, STATE_ROLL_BACK, STATE_ROLL
 use openstar_lua::openstar_rules::death::SEQ_DEATH;
 use openstar_lua::openstar_rules::locomotion::{self, ready_one_shot, ready_sequence, BodyTurn, Stance, TurnPose};
 use openstar_lua::openstar_rules::spell_visual::locomotion_class;
+use openstar_lua::openstar_rules::swim::STATE_IN_WATER;
 use openstar_lua::openstar_rules::vehicle::Drive;
 use openstar_lua::openstar_rules::unit::kind::PLAYER;
 use openstar_lua::openstar_rules::CcHold;
@@ -82,10 +83,10 @@ use crate::world::{self, Loaded, LoadedModel, Streamer, TileId, WorldDef};
 pub mod cutscene;
 mod dash;
 mod ride;
+mod swim;
 
 /// The player's run (m/s) on land (`spec/rules/locomotion.md` §4.1): a player has no `Creature2DisplayInfo`, so it is
-/// `DAT_140b21328[0]`. What the player moves goes by [`Drive`]. **PROVISIONAL**: swimming, hovering and flying are not
-/// modelled.
+/// `DAT_140b21328[0]`. What the player moves goes by [`Drive`]. **PROVISIONAL**: hovering and flying are not modelled.
 pub const RUN_SPEED: f32 = 8.0;
 /// `player.moveSpeed`'s walk and its default, run.
 const MOVE_SPEED_WALK: u32 = 0;
@@ -110,9 +111,13 @@ pub const ACTION_DISMOUNT: u32 = 37;
 /// Its game command is run by the host ([`toggle_walk`]), as the console variables are the host's.
 pub const ACTION_TOGGLE_WALK: u32 = 39;
 const ACTION_TOGGLE_AUTORUN: u32 = 40;
+/// `InputAction.tbl` 119, ToggleWeapons.
+pub const ACTION_TOGGLE_WEAPONS: u32 = 119;
 const ACTION_CAMERA_IN: u32 = 45;
 const ACTION_CAMERA_OUT: u32 = 46;
 const ACTION_MOUSE_LOOK: u32 = 47;
+/// Down in the water (`0x1403a2de7`). No input map binds it.
+const ACTION_MOVE_DOWN: u32 = 150;
 /// Movement send interval until `ServerInstanceSettings` gives one.
 /// The player's collision box: half its width and its height.
 /// **PROVISIONAL**: the box the client gives the mover for the player
@@ -404,6 +409,8 @@ const WEAPON_CLASSES: u32 = 10;
 struct Legs<'a> {
     ready: bool,
     weapon: u32,
+    /// How the unit moves (`SetMode`): one that swims has sequences of its own.
+    mode: u32,
     casts: &'a CastAnimations,
     fallbacks: &'a HashMap<u16, u16>,
 }
@@ -411,11 +418,11 @@ struct Legs<'a> {
 impl Legs<'_> {
     /// What to play for `id`, best first: ready, its combat sequence as the weapon has it, before `id` itself.
     fn chain(&self, id: u16) -> Vec<u16> {
-        let plain = sequence_chain(self.fallbacks, id);
+        let plain = sequence_chain(self.fallbacks, self.casts.sequence(id, self.mode, 0));
         if !self.ready {
             return plain;
         }
-        let mut chain = sequence_chain(self.fallbacks, self.casts.by_weapon(ready_sequence(id), self.weapon));
+        let mut chain = sequence_chain(self.fallbacks, self.casts.sequence(ready_sequence(id), self.mode, self.weapon));
         chain.extend(plain);
         chain
     }
@@ -448,6 +455,8 @@ pub struct WorldSession {
     room_zone: Option<u32>,
     /// Loaded tiles, for heights and skies.
     areas: HashMap<TileId, Arc<Area>>,
+    /// Which of what they place is near enough to be there.
+    near: crate::near::Near,
     /// The props' collision meshes placed around the player.
     collision: CollisionWorld,
     /// The player's shape and its state between moves.
@@ -511,6 +520,10 @@ pub struct WorldSession {
     air_time: f32,
     /// The evade dash or knockdown break under way.
     dash: dash::PlayerDash,
+    /// The player in the water.
+    swimming: swim::Swimming,
+    /// The actions a script holds down ([`WorldSession::hold_action`]).
+    held_actions: std::collections::HashSet<u32>,
     /// A move key or autorun is down, whether or not crowd control lets it move the figure.
     move_keys: bool,
 
@@ -551,10 +564,14 @@ pub struct WorldSession {
     turn_pose: TurnPose,
     /// How the figure stood on the last frame: only one ready to fight (`FUN_140482370`) strafes.
     stance: Stance,
+    /// What the key that draws and sheathes would ask for ([`crate::scene::Scene::weapon_toggle`]).
+    weapon_toggle: Option<bool>,
     /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
     turn_once: Option<f32>,
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
     fixed_time: Option<u32>,
+    /// `OPENSTAR_WORLD_EYE`: where the camera stands and which way it looks, whatever the player does.
+    fixed_eye: Option<(Vec3, Vec3)>,
     move_speed_sent: MoveSpeedSent,
     /// The zone told to the server, and what 0x0636 has it told next.
     zone_report: ZoneReport,
@@ -660,6 +677,9 @@ pub const OFFLINE_CREATURE: u32 = OFFLINE_PLAYER - 1;
 impl cast_anim::Stage for WorldStage<'_> {
     fn weapon_class(&self, unit: u32) -> u32 {
         self.entities.weapon_class(unit)
+    }
+    fn mode(&self, unit: u32) -> u32 {
+        if Some(unit) == self.player { self.mode } else { self.entities.mode(unit) }
     }
     fn place(&self, unit: u32) -> Option<(Vec3, f32)> {
         if Some(unit) == self.player { Some(self.place) } else { self.entities.place(unit) }
@@ -814,6 +834,8 @@ struct WorldStage<'a> {
     entities: &'a Entities,
     player: Option<u32>,
     place: (Vec3, f32),
+    /// The player's `SetMode`.
+    mode: u32,
     /// The player's `SetState` bits of a dash.
     state: u32,
     fallbacks: &'a HashMap<u16, u16>,
@@ -859,6 +881,7 @@ impl WorldSession {
             tiles: VecDeque::new(),
             streamer,
             areas: HashMap::new(),
+            near: Default::default(),
             collision: CollisionWorld::default(),
             mover: Mover::new(PLAYER_HALF_WIDTH, PLAYER_HEIGHT),
             body: Body { position, grounded: true, ..Default::default() },
@@ -923,6 +946,8 @@ impl WorldSession {
             move_input: false,
             air_time: 0.0,
             dash: dash::PlayerDash::new(offline),
+            swimming: swim::Swimming::default(),
+            held_actions: Default::default(),
             move_keys: false,
             unit: None,
             control: None,
@@ -946,7 +971,13 @@ impl WorldSession {
             turn_pose: TurnPose::default(),
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
+            fixed_eye: std::env::var("OPENSTAR_WORLD_EYE").ok().and_then(|v| {
+                let v: Vec<f32> = v.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let [x, y, z, along_x, along_y, along_z] = v[..] else { return None };
+                Some((Vec3::new(x, y, z), Vec3::new(along_x, along_y, along_z).try_normalize()?))
+            }),
             stance: Stance::default(),
+            weapon_toggle: None,
             move_speed_sent: MoveSpeedSent::NotYet,
             zone_report: ZoneReport::default(),
             zone_due: None,
@@ -1035,7 +1066,19 @@ impl WorldSession {
 
     /// This frame's camera: a scripted cinematic's, or the one behind the player (`world_camera.rs`).
     pub fn camera(&self) -> CameraPose {
-        self.cutscene.view.unwrap_or_else(|| self.camera.pose())
+        let pose = self.cutscene.view.unwrap_or_else(|| self.camera.pose());
+        self.fixed_eye.map_or(pose, |(eye, forward)| CameraPose { eye, forward, up: Vec3::Y, ..pose })
+    }
+
+    /// Whether this frame's camera is under water.
+    pub fn eye_under_water(&self) -> bool {
+        self.eye_in().is_some()
+    }
+
+    /// The water this frame's camera is in.
+    fn eye_in(&self) -> Option<openstar_vfs::area::WaterPoint> {
+        let eye = self.camera().eye;
+        self.sheet_at(eye).filter(|w| w.height > eye.y)
     }
 
     /// Bring the camera along once the figure has moved.
@@ -1046,11 +1089,13 @@ impl WorldSession {
         }
         let solid = WorldTriangles { areas: &self.areas, props: &self.collision };
         let ground = |at: Vec3, depth: f32| floor_under(&solid, at, depth);
+        let water = |at: Vec3| self.sheet_at(at).map(|w| (w.height, w.normal[1]));
         let at = Surroundings {
             feet: self.position,
             height: PLAYER_HEIGHT,
             world: &ViewTriangles { areas: &self.areas, props: &self.collision },
             ground: &ground,
+            water: &water,
             radius: camera_radius(self.settings.camera.fov_y_deg),
         };
         let mut camera = self.camera.clone();
@@ -1166,10 +1211,28 @@ impl WorldSession {
 
     /// What the player's character is doing, for the input context (`openstar_lua::targeting::PlayerMotion`).
     /// **PROVISIONAL**: running is our run motion (the client's `unit + 0x1320` 4), and there is no sitting, lying
-    /// down, swimming or sprinting here yet.
+    /// down or sprinting here yet; moving is any motion of the legs but standing.
     pub fn player_motion(&self) -> PlayerMotion {
         let running = self.motion == Motion::Run || self.steering.is_some() && self.move_input;
-        PlayerMotion { jumping: self.jumping, running, ..Default::default() }
+        let moving = self.steering.is_some() && self.move_input || !matches!(self.motion, Motion::Stand);
+        PlayerMotion {
+            jumping: self.jumping,
+            swimming: self.swimming.on,
+            running,
+            in_air: self.state & 0x4 != 0,
+            moving,
+            ..Default::default()
+        }
+    }
+
+    /// The key that draws and sheathes the weapon (`FUN_1404da9d0`): the server is asked (0x0177), and the weapon goes at
+    /// once.
+    /// On a mount or in a vehicle it only sheathes.
+    pub fn toggle_weapon(&self, units: &openstar_lua::Units) {
+        let rides = units.player().and_then(|p| units.get(p).map(|u| u.riding.0 != 0)).unwrap_or(true);
+        if let Some(sheathe) = self.weapon_toggle.filter(|&sheathe| !rides || sheathe) {
+            units.toggle_weapon(sheathe);
+        }
     }
 
     /// Whether a mouse button holds the camera (the input manager's mouse look, `mgr + 0x6a874`).
@@ -1191,6 +1254,7 @@ impl WorldSession {
             player: self.unit,
             place: (self.position, self.yaw),
             state: self.dash.state,
+            mode: self.swimming.mode(),
             fallbacks: &self.fallbacks,
             areas: &self.areas,
             units: Some(units),
@@ -1269,14 +1333,19 @@ impl WorldSession {
                 });
                 if let Some(p) = last_position(&c.commands).filter(|_| aboard.unwrap_or(0) == 0) {
                     log::info!("world: the server moved us to {p:?}");
-                    self.position = Vec3::from_array(p);
-                    self.body = Body { position: self.position, grounded: true, ..Default::default() };
-                    self.sent = None;
-                    self.snap_next = true;
+                    self.put(Vec3::from_array(p));
                 }
             }
             _ => {}
         }
+    }
+
+    /// Put the player at `position`, wherever it was.
+    pub fn put(&mut self, position: Vec3) {
+        self.position = position;
+        self.body = Body { position, grounded: true, ..Default::default() };
+        self.sent = None;
+        self.snap_next = true;
     }
 
     /// An input action going down or up (`spec/rules/key-bindings.md` §6).
@@ -1293,7 +1362,7 @@ impl WorldSession {
             // Flipped on each dispatch, as the listener does: the action is bound Click, which has no release.
             ACTION_TOGGLE_AUTORUN => self.autorun = !self.autorun,
             // Neither down nor up is heard while a dash is under way (`FUN_1404d9f20`).
-            ACTION_JUMP if !self.dash.active() => self.jump = ev.down,
+            ACTION_JUMP if !self.dash.active() => (self.jump, self.swimming.rise) = (ev.down, ev.down),
             ACTION_CAMERA_IN if ev.down => self.camera.zoom_in(),
             ACTION_CAMERA_OUT if ev.down => self.camera.zoom_out(self.settings.camera.distance_max),
             _ => {}
@@ -1310,6 +1379,20 @@ impl WorldSession {
                 None => self.camera.face(self.yaw),
             }
         }
+    }
+
+    /// `OPENSTAR_DRIVE`: hold an input action down for the figure's move, or let it go.
+    pub fn hold_action(&mut self, action: u32, down: bool) {
+        if down { self.held_actions.insert(action) } else { self.held_actions.remove(&action) };
+        if action == ACTION_JUMP {
+            (self.jump, self.swimming.rise) = (down, down);
+        }
+    }
+
+    /// `OPENSTAR_DRIVE`: the state, the mode and the velocity the server is told.
+    pub fn told(&self) -> String {
+        let v = [self.velocity.x, self.body.fall_speed, self.velocity.z];
+        format!("state {:#x} mode {} velocity {v:.2?} water {:?}", self.state, self.swimming.mode(), self.water_at(self.position))
     }
 
     /// `OPENSTAR_WORLD_HOLD`'s scan codes, once: the caller presses them through the bindings as real keys.
@@ -1450,7 +1533,15 @@ impl WorldSession {
             let ride = units.zip(player).and_then(|(units, player)| ride::Ride::of(units, player, &self.entities, scene));
             let turned = if ride.is_some() { 0.0 } else { self.body_turn.offset };
             let yaw = ride.as_ref().and_then(|r| self.entities.place(r.vehicle)).map_or(self.yaw, |p| p.1);
-            scene.set_world_player(self.position, yaw + turned);
+            let lean = if ride.is_some() { (0.0, 0.0) } else { self.swimming.lean() };
+            scene.set_world_player(self.position + Vec3::Y * self.swimming.lift, yaw + turned, lean);
+            let moved = self.steering.or(player);
+            if let Some((extent, lies)) = moved.and_then(|unit| scene.unit_afloat(unit, player)) {
+                let size = self.steering.and_then(|v| self.entities.size(v)).unwrap_or(1.0);
+                // A race's own `swimWaterDepth` allows deeper than any of its bodies floats.
+                self.swimming.extent = openstar_lua::openstar_rules::swim::Extent::new(extent[0], extent[1], None, size);
+                self.swimming.lies = lies;
+            }
             scene.hang_world_player(ride.as_ref().and_then(|r| Some((r.vehicle, r.point?))));
             scene.set_world_player_turn(&if ride.is_some() { TurnPose::default() } else { self.turn_pose });
             let director = &self.cutscene.director;
@@ -1488,8 +1579,11 @@ impl WorldSession {
                     let ready = fighting || ready(units, unit, scene.unit_ready(unit, player));
                     stance(units, unit, ready, scene.unit_stance(unit, player))
                 });
+                self.entities.set_afloat(|unit| scene.unit_afloat(unit, player));
+                self.float_units();
                 self.entities.set_held_in_place(|unit| units.is_some_and(|u| u.cc_hold(unit).no_move));
                 self.entities.set_player_position(self.position);
+                self.entities.player_mode = self.swimming.mode();
                 self.entities.set_riders(|unit| {
                     units.and_then(|u| u.get(unit).map(|u| u.riding.0)).filter(|&vehicle| vehicle != 0)
                 });
@@ -1515,6 +1609,7 @@ impl WorldSession {
                     let legs = Legs {
                         ready: fighting || ready(units, p.unit, scene.unit_ready(p.unit, player)),
                         weapon: class,
+                        mode: self.entities.mode(p.unit),
                         casts: &self.casts,
                         fallbacks: &self.fallbacks,
                     };
@@ -1557,9 +1652,11 @@ impl WorldSession {
             let legs = Legs {
                 ready: fighting || player.is_some_and(|p| scene.unit_ready(p, player) || ready(units, p, false)),
                 weapon: class,
+                mode: if self.steering.is_some() { 0 } else { self.swimming.mode() },
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
+            self.weapon_toggle = scene.weapon_toggle();
             self.stance = player.map_or(Stance { ready: legs.ready, ..Stance::default() }, |p| {
                 stance(units, p, legs.ready, scene.unit_stance(p, player))
             });
@@ -1580,6 +1677,8 @@ impl WorldSession {
             let lead_in = match (was, self.motion) {
                 // Crowd control goes to standing at once (`FUN_14046cdc0`, state 0x27).
                 _ if cc.no_move => None,
+                // Nor do the starts, the landings and the stop belong to a swimmer (state bit 0x80).
+                _ if self.swimming.on => None,
                 (Motion::Dash(start), to) => to.after_dash(start, self.settings.move_speed == MOVE_SPEED_WALK),
                 (Motion::Stand, Motion::Run) => Some(SEQ_RUN_START),
                 (w, Motion::Jump) if w != Motion::Jump => Some(SEQ_JUMP_START),
@@ -1605,7 +1704,7 @@ impl WorldSession {
             let changed = self.ride.is_some() != ride.is_some();
             // Only coming to a stand blends over that time (state 0x28); the ready stance and the plain stand
             // trade places over their own.
-            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed && !changed)
+            let blend = (self.motion == Motion::Stand && was != Motion::Stand && !cc.no_move && !dashed && !changed && !self.swimming.on)
                 .then_some(self.stand_blend_ms)
                 .flatten();
             let death = self.entities.player_death();
@@ -1628,6 +1727,7 @@ impl WorldSession {
                 player,
                 place: (self.position, self.yaw),
                 state: self.dash.state,
+                mode: self.swimming.mode(),
                 fallbacks: &self.fallbacks,
                 areas: &self.areas,
                 units,
@@ -1734,8 +1834,10 @@ impl WorldSession {
                 } else {
                     (self.entities.place(unit).map(|p| p.0), self.entities.size(unit).unwrap_or(1.0))
                 };
-                let ground = at.and_then(|at| self.material_at(at, PLAYER_HEIGHT * 0.5 * size));
-                self.sounds.model_event(unit, event, ground);
+                let middle = scene.unit_afloat(unit, player).map_or(PLAYER_HEIGHT * 0.5, |(extent, _)| extent[0].max(0.5)) * size;
+                let ground = at.and_then(|at| self.material_at(at, middle));
+                let footing = at.map_or(Default::default(), |at| self.footing(at, middle));
+                self.sounds.model_event(unit, event, ground, footing);
             }
             let draws = self.telegraphs.tick(units.filter(|_| !self.offline), &stage, self.casts.take_demo_step());
             scene.set_telegraphs(draws, self.telegraphs.settings.style);
@@ -1766,7 +1868,9 @@ impl WorldSession {
                     meshes.extend(fx.mesh_draw());
                 }
                 let (skies, over) = self.skies.in_effect();
-                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies, over);
+                let tables = self.swimming.tables.clone();
+                let motes = self.eye_in().zip(tables.as_ref()).and_then(|(w, tables)| tables.motes_of(w.water_type));
+                let (falling, sky_meshes) = self.weather.tick(dt, view, &skies, over, motes);
                 particles.extend(falling);
                 meshes.extend(sky_meshes);
                 scene.set_particles(particles);
@@ -1836,7 +1940,17 @@ impl WorldSession {
             .map(|unit| (unit, self.position))
             .into_iter()
             .chain(others)
-            .map(|(unit, at)| UnitHere { unit, at: at.to_array(), health: health(unit) })
+            .map(|(unit, at)| {
+                let own = Some(unit) == player;
+                let (wet, middle, climb) = if own {
+                    (self.state & STATE_IN_WATER != 0, self.swimming.extent.middle, self.body.fall_speed)
+                } else {
+                    let (middle, climb) = self.entities.afloat(unit);
+                    (self.entities.state(unit) & STATE_IN_WATER != 0, middle, climb)
+                };
+                let wet = wet && self.water_at(at + Vec3::Y * middle).is_some_and(|y| y > at.y + middle * 0.5);
+                UnitHere { unit, at: at.to_array(), health: health(unit), wet, climb }
+            })
             .collect();
         let creatures: HashMap<u32, u32> = self.entities.positions().map(|(unit, _, creature)| (unit, creature)).collect();
         let entities = &self.entities;
@@ -1867,8 +1981,9 @@ impl WorldSession {
     /// `0x140472a36`): a ray from half the unit's height above its feet to as far below them, over the terrain and the
     /// props' drawn triangles (flags `0x8009`), of whose hits the first counts that is not of [`NO_STEPS`].
     ///
-    /// **PROVISIONAL**: `half` is ours (the client's is the unit's `+0x570` at its size, `+0x12c4`), and the other units
-    /// are not asked.
+    /// `half` is the unit's middle (`+0x570`) at its size (`+0x12c4`).
+    ///
+    /// **PROVISIONAL**: the other units are not asked.
     fn material_at(&self, at: Vec3, half: f32) -> Option<u32> {
         let from = at + Vec3::Y * half;
         let mut hits = self.collision.surfaces_under(from, half * 2.0);
@@ -1883,6 +1998,7 @@ impl WorldSession {
     fn stream(&mut self, gfx: &mut GfxContext, units: Option<&Units>) {
         let interest = self.interest();
         let far = self.streamer.update(interest.x, interest.z, self.view_distance);
+        let mut tiles_changed = !far.is_empty();
         if !far.is_empty() {
             let _s = crate::frame_profile::span("stream: remove tiles");
             // The scene frees their meshes once no frame in flight draws them.
@@ -1901,9 +2017,30 @@ impl WorldSession {
                 scene.world_remove_far(t);
             }
         }
-        for loaded in self.streamer.poll() {
+        let used = gfx.memory_used();
+        let height = gfx.height();
+        let gone = {
+            let _s = crate::frame_profile::span("stream: let go");
+            gfx.scene_mut().map(|scene| scene.world_let_go(used, height)).unwrap_or_default()
+        };
+        let focus = [interest.x, interest.z];
+        {
+            let _s = crate::frame_profile::span("stream: forget");
+            self.streamer.forget(&gone.keys, &gone.textures);
+            self.entities.forget(&gone.keys);
+            self.entities.forget(&gone.figures);
+            if gone.wanted {
+                self.streamer.want_props(self.areas.values().map(|a| &**a), self.near.ids(), focus);
+            }
+        }
+        let polled = {
+            let _s = crate::frame_profile::span("stream: poll");
+            self.streamer.poll()
+        };
+        for loaded in polled {
             match loaded {
                 Loaded::Tile(tile) => {
+                    self.swimming.tables.get_or_insert_with(|| tile.water_tables.clone());
                     // A tile can arrive after it went out of range.
                     if !self.streamer.is_requested(tile.id) {
                         continue;
@@ -1911,6 +2048,7 @@ impl WorldSession {
                     let _s = crate::frame_profile::span("stream: collision tile");
                     self.collision.add_tile(tile.id, &tile.area);
                     self.areas.insert(tile.id, tile.area.clone());
+                    tiles_changed = true;
                     self.tiles.push_back(*tile);
                 }
                 // Small enough to go in as it comes.
@@ -1923,6 +2061,7 @@ impl WorldSession {
                 }
                 Loaded::Building(building) => {
                     self.collision.add_building(&building.key, building.building.clone());
+                    self.streamer.want_building(&building);
                     if let Some(scene) = gfx.scene_mut() {
                         scene.world_add_building(building);
                     }
@@ -1939,6 +2078,20 @@ impl WorldSession {
                 }
             }
         }
+        if tiles_changed {
+            self.near.tiles_changed();
+        }
+        let came = {
+            let _s = crate::frame_profile::span("stream: look near");
+            self.near.look(&self.areas, focus, self.view_distance)
+        };
+        if let Some(came) = came {
+            let _s = crate::frame_profile::span("stream: props near");
+            self.streamer.want_props(self.areas.values().map(|a| &**a), &came, focus);
+            if let Some(scene) = gfx.scene_mut() {
+                scene.world_set_near(self.near.ids().clone());
+            }
+        }
         // The tiles' terrain and props: all at once while loading, then one a frame. The models below share
         // the frame's upload budget with it.
         let start = Instant::now();
@@ -1947,6 +2100,8 @@ impl WorldSession {
             if !self.streamer.is_requested(tile.id) {
                 continue;
             }
+            // The scene may have let go of a model since that nothing of it used yet.
+            self.streamer.want_props([&*tile.area], self.near.ids(), focus);
             if let Some(scene) = gfx.scene_mut() {
                 let _s = crate::frame_profile::span("stream: scene tile");
                 scene.world_add_tile(&tile);
@@ -2102,24 +2257,30 @@ impl WorldSession {
     fn walk(&mut self, dt: f32, input: &KeyBindings, cc: CcHold, units: Option<&openstar_lua::Units>) -> Motion {
         // PROVISIONAL: the dead do not move; the client hands control to a ghost instead.
         let dead = self.entities.player_death().is_some();
-        let (ours, drive) = (self.has_control(), self.drive_by);
+        let (ours, mut drive) = (self.has_control(), self.drive_by);
+        let swims = self.swimming.on;
+        if !swims {
+            drive.wading = self.wading(&drive);
+        }
         if dead {
             (self.autorun, self.jump) = (false, false);
             self.dash.stop();
         }
-        let held = |id: u32| (!dead && input.is_action_down(id)) as i32;
+        let held = |id: u32| (!dead && (input.is_action_down(id) || self.held_actions.contains(&id))) as i32;
         let (mouse_turn, mouse_look) = (held(ACTION_MOUSE_TURN), held(ACTION_MOUSE_LOOK));
         let forward = held(ACTION_MOVE_FORWARD) | self.autorun as i32 | (mouse_turn & mouse_look);
         let ahead = forward - held(ACTION_MOVE_BACKWARD);
         let (left, right) = (held(ACTION_TURN_LEFT), held(ACTION_TURN_RIGHT));
         // The turn keys strafe while the mouse does the turning (`FUN_1404dac20`).
         let side = (held(ACTION_STRAFE_RIGHT) | (right & mouse_turn)) - (held(ACTION_STRAFE_LEFT) | (left & mouse_turn));
-        let steered = ahead != 0 || side != 0 || left != right;
+        // Up in the water with the jump key, down with the other.
+        let rise = if swims { (self.swimming.rise as i32 & held(ACTION_JUMP)) - held(ACTION_MOVE_DOWN) } else { 0 };
+        let steered = ahead != 0 || side != 0 || left != right || rise > 0;
         let toward = units.and_then(|u| {
             u.set_walk_settings(self.settings.walk);
             let held = dead || cc.no_move && cc.no_turn;
             // Not our mover's brief drops off a step.
-            let airborne = !self.body.grounded && (self.jumping || self.air_time > 0.1);
+            let airborne = !swims && !self.body.grounded && (self.jumping || self.air_time > 0.1);
             u.walk_step(WalkInput { steered, held, airborne })
         });
         // The walk to a unit out of reach goes forward, like the key (`world + 0x70b8`).
@@ -2128,7 +2289,8 @@ impl WorldSession {
         // A dash moves the figure its own way, whatever the keys, the mouse and even the knockdown it breaks say.
         let dash = self.dash.frame(dt, cc.no_move);
         let (ahead, side) = dash.map_or_else(|| cc.direction(ahead, side), |f| (f.ahead, f.side));
-        let moving = ahead != 0 || side != 0;
+        let rise = if cc.no_move { 0 } else { rise };
+        let moving = ahead != 0 || side != 0 || rise != 0;
         // Jump going down is refused while the figure may not move (`FUN_1404d9f20`).
         self.jump &= !cc.no_move;
         let steer = Steer {
@@ -2156,11 +2318,15 @@ impl WorldSession {
         // Backwards when the motion leans more than half against the camera's facing (`local_450`).
         let backward = dir.dot(-forward) > 0.5;
         let walking = self.settings.move_speed == MOVE_SPEED_WALK;
-        let speed = dash.map_or(drive.land_speed(backward, walking), |f| f.speed);
+        let speed = if swims { drive.water_speed(backward, walking) } else { drive.land_speed(backward, walking) };
+        let speed = dash.map_or(speed, |f| f.speed);
         // The jump flag leaves the ground at the speed that reaches the jump height once half the jump's air time
         // has passed since the last jump. In the air after a jump, within 1.35 air times of it, it jumps again,
         // once (`FUN_1403a25c0`, spec/rules/key-bindings.md §6.7). Otherwise it is dropped, not kept for later.
         let (launch, airtime) = jump_launch(drive.jump_height, drive.gravity);
+        if swims {
+            return self.swim_on(dt, (ahead, side, rise), speed, (launch, airtime), &drive, cc, (faced, dead, ours));
+        }
         let mut jumped = false;
         // What it jumps from need not hold it: a slide refuses it only once that has gone on for half a second (state
         // 0x20), or while it carries the figure up. Just off the ground the jump waits for it: the controller adds the
@@ -2202,20 +2368,20 @@ impl WorldSession {
             self.velocity = if self.body.grounded { laid_along(target, self.body.ground) } else { target };
         }
         let sliding = self.body.sliding;
-        self.mover.pull = drive.gravity + PUSH * self.velocity.length();
+        self.mover.pull = drive.weight() + PUSH * self.velocity.length();
         if sliding {
             // The slide has its own velocity; it starts from what the figure had, laid along the ground.
         } else if was_grounded {
             self.velocity = slope_velocity(self.velocity, target, self.body.ground, dt, &drive);
         } else {
             let all = self.velocity + Vec3::Y * self.body.fall_speed;
-            let drag = air_drag(all, drive.slow_fall);
+            let drag = air_drag(all, drive.slow_fall) * drive.wading.drag / AIR_DRAG;
             // Off a ledge it is pushed down for a while, as on the ground; not after a jump.
             let push = if self.jumping || self.air_time >= PUSH_TIME { 0.0 } else { PUSH * self.velocity.length() };
-            self.velocity = air_velocity(self.velocity, target, drag, dt);
+            self.velocity = air_velocity(self.velocity, target, drag, dt) + Vec3::from_array(drive.wading.current) * drag * dt;
             let push = push + drag * self.body.fall_speed;
             self.body.fall_speed -= push * dt;
-            self.mover.pull = drive.gravity + push;
+            self.mover.pull = drive.weight() + push;
         }
         // Held in place it stops dead, a jump ends and only the fall goes on (`FUN_1403a25c0`, `0x1403a5650` on).
         if cc.no_move {
@@ -2227,7 +2393,7 @@ impl WorldSession {
         // server lets it move nothing.
         if ours && tile_is_in(&self.areas, &mut self.collision, self.body.position) {
             let before = self.body;
-            self.mover.gravity = drive.gravity;
+            self.mover.gravity = drive.weight();
             // Water holds a board up whose middle is above it, here or where this step leads: as with any face, only what
             // is behind it goes through (`FUN_1407b6f20`). What has its feet in it is lifted out.
             let ahead = before.position + self.velocity * dt;
@@ -2296,6 +2462,9 @@ impl WorldSession {
             self.double_jumped = false;
         }
         self.air_time = if self.body.grounded { 0.0 } else { self.air_time + dt };
+        if ours {
+            self.go_in_or_out(&drive, airtime, moving);
+        }
         // Unsure of its footing (controller `+0xb4`): at once after a jump, soon off the ground, and sliding.
         let unsure = self.body.sliding || !self.body.grounded && (self.jumping || self.air_time >= FALLS_AFTER);
         self.falling = unsure.then(|| self.falling.map_or(0.0, |t| t + dt));
@@ -2324,9 +2493,50 @@ impl WorldSession {
         let twists = moving && strafes && self.stance.strafe_poses;
         let diagonal = if twists { locomotion::diagonal_twist(side as f32, ahead as f32) } else { 0.0 };
         self.turn_pose = TurnPose::of(&self.body_turn, diagonal, if moving { 0x2 } else { 0 }, true);
+        self.settle_figure(dt);
         self.state = self.movement_flags();
         // On a vehicle the figure itself only rides.
         if self.steering.is_some() { Motion::Stand } else { motion }
+    }
+
+    /// The rest of [`walk`](Self::walk) for one that swims: `(ahead, side, rise)` the way at `speed`, `(launch, airtime)` the
+    /// jump, and whether the figure is dead and the server lets it move, with where it faced before.
+    #[allow(clippy::too_many_arguments)]
+    fn swim_on(
+        &mut self, dt: f32, (ahead, side, rise): (i32, i32, i32), speed: f32, (launch, airtime): (f32, f32), drive: &Drive,
+        cc: CcHold, (faced, dead, ours): (f32, bool, bool),
+    ) -> Motion {
+        let moving = ahead != 0 || side != 0 || rise != 0;
+        // The jump waits half its time in the air for the next here too.
+        self.jump &= self.jumped_at.elapsed().as_secs_f32() >= airtime * 0.5;
+        let wanted = self.swim_way(ahead, side, rise) * speed;
+        (self.move_target, self.move_input) = (wanted, moving);
+        if cc.no_move {
+            self.velocity = Vec3::ZERO;
+        }
+        if ours && tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+            let before = self.body;
+            self.swim(wanted, drive, launch, dt);
+            if !tile_is_in(&self.areas, &mut self.collision, self.body.position) {
+                self.body = before;
+            }
+            self.position = self.body.position;
+            self.go_in_or_out(drive, airtime, moving);
+        }
+        let motion = self.lie_in_water(moving, drive, self.yaw - faced, dead, dt);
+        self.settle_figure(dt);
+        self.state = self.movement_flags();
+        match (self.steering, self.jumping) {
+            (Some(_), _) => Motion::Stand,
+            (None, true) => Motion::Jump,
+            _ => motion,
+        }
+    }
+
+    /// The units that swim keep off the bottom ([`Entities::set_floors`]).
+    fn float_units(&mut self) {
+        let world = WorldTriangles { areas: &self.areas, props: &self.collision };
+        self.entities.set_floors(|at| floor_under(&world, at + Vec3::Y, 3.0));
     }
 
     /// How fast it rises while it is on the ground.
@@ -2336,13 +2546,14 @@ impl WorldSession {
 
     /// The state flags of what the player moves as it is now ([`movement_state`]).
     fn movement_flags(&self) -> u32 {
+        if self.swimming.on {
+            return self.swim_state() | self.dash.state | self.wet();
+        }
         let velocity = Vec3::new(self.velocity.x, self.body.fall_speed, self.velocity.z);
         let air = (!self.body.grounded).then_some(self.air_time);
         let state = movement_state(self.move_input, velocity, self.move_target, air, self.falling,
             self.jumping, self.double_jumped);
-        // `local_218`: below the water's surface.
-        let under = self.water_at(self.position).is_some_and(|y| self.position.y < y);
-        state | self.dash.state | if under { 0x200 } else { 0 }
+        state | self.dash.state | self.wet()
     }
 
     /// Send our position and facing at the server's interval when they
@@ -2363,7 +2574,7 @@ impl WorldSession {
             moving_to: self.move_target.to_array(),
             yaw: self.yaw,
             state: self.state,
-            mode: 0,
+            mode: self.swimming.mode(),
             blend: !self.snap_next,
         };
         if self.sent == Some(movement) {
@@ -2444,8 +2655,8 @@ fn along_ground(velocity: Vec3, ground: Vec3) -> f32 {
 /// `SetState`'s flags for the local player (`FUN_1403a25c0`): 0x1 standing still with no move held, 0x2 moving
 /// with a move held; on the ground 0x100, in the air 0x4 (0x8 more once it has been half a second); 0x40 after a
 /// jump and 0x800 after a double jump; 0x10 while it falls or slides, for `falling` seconds, and 0x20 more once that is
-/// half a second. `air`: how long it has been off the ground, if it is. **PROVISIONAL**: swimming and hovering (0x80,
-/// 0x400) are not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
+/// half a second. `air`: how long it has been off the ground, if it is. A swimmer's are [`WorldSession::swim_state`]'s.
+/// **PROVISIONAL**: hovering (0x400) is not modelled; the test that gates 0x1 and 0x2 is taken to be the move input.
 fn movement_state(
     input: bool, velocity: Vec3, target: Vec3, air: Option<f32>, falling: Option<f32>, jumping: bool, double_jumped: bool,
 ) -> u32 {
@@ -2553,9 +2764,10 @@ pub fn slope_velocity(v: Vec3, target: Vec3, n: Vec3, dt: f32, drive: &Drive) ->
     let (mut u, mut left) = (lift(Vec3::new(v.x, 0.0, v.z)), dt.max(0.0));
     while left > 0.0 {
         let h = left.min(STEP);
-        let gravity = Vec3::NEG_Y * (drive.gravity + PUSH * u.x.hypot(u.z));
+        let gravity = Vec3::NEG_Y * (drive.weight() + PUSH * u.x.hypot(u.z));
         let grip = GROUND_FRICTION * drive.grip * (gravity - along(gravity)).length();
-        let pull = along(gravity) - AIR_DRAG * u;
+        // In water that and the current draw it.
+        let pull = along(gravity) + (along(Vec3::from_array(drive.wading.current)) - u) * drive.wading.drag;
         let asked = (wanted - u) * GROUND_RATE;
         u += (pull + (asked - pull).clamp_length_max(grip)) * h;
         left -= h;
@@ -2762,7 +2974,7 @@ mod tests {
     fn a_ready_unit_falls_back_to_the_plain_sequences() {
         let casts = CastAnimations::without_tables();
         let fallbacks = HashMap::from([(7669, 152), (153, 152)]);
-        let legs = |ready| Legs { ready, weapon: 9, casts: &casts, fallbacks: &fallbacks };
+        let legs = |ready| Legs { ready, weapon: 9, mode: 0, casts: &casts, fallbacks: &fallbacks };
         assert_eq!(legs(false).chain(SEQ_STAND), [150]);
         assert_eq!(legs(true).chain(SEQ_STAND), [151, 150]);
         assert_eq!(legs(true).chain(SEQ_RUN), [7669, 152, 152]);

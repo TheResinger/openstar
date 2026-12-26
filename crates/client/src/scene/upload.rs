@@ -1,6 +1,6 @@
 //! The scene's texture uploads, batched per frame so the main thread never waits on the GPU for one.
 //!
-//! [`GpuImage::upload_rgba_mips`](super::GpuImage) records its copy into the batch being recorded and leaves its
+//! [`GpuImage::upload_levels`](super::GpuImage) records its copy into the batch being recorded and leaves its
 //! staging buffer with it. The renderer [`submit`]s the batch just before the frame that may draw the new images,
 //! on the same queue: submission order and the copy's barrier (to `FRAGMENT_SHADER` reads) make the frame see
 //! them. The batch's staging buffers and command buffer are freed once its fence has signalled, checked at the
@@ -10,8 +10,8 @@
 //! Staging buffers are kept once their batch has run and reused for later uploads (up to [`POOL_BYTES`]), so an
 //! upload rarely allocates host memory or touches fresh pages.
 //!
-//! An image must not be destroyed between its upload and the next [`submit`]; the scene only frees images after
-//! [`wait_idle`], which submits the batch first.
+//! An image must not be destroyed between its upload and the next [`submit`]: the scene frees what it draws some frames
+//! after it last did, and [`discard`]s what it never drew.
 
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +19,7 @@ use anyhow::Result;
 use ash::vk;
 use gpu_allocator::vulkan::Allocator;
 
-use super::{host_buffer, GpuBuffer};
+use super::{destroy_image, free_buffer, host_buffer, GpuBuffer, GpuImage};
 
 /// The most bytes of idle staging buffers kept for reuse.
 const POOL_BYTES: usize = 192 << 20;
@@ -36,6 +36,8 @@ struct Batch {
     pool: vk::CommandPool,
     cb: vk::CommandBuffer,
     staging: Vec<Staging>,
+    /// What the batch fills that is not wanted any more ([`discard`]), freed with it.
+    unwanted: (Vec<GpuBuffer>, Vec<GpuImage>),
 }
 
 struct Submitted {
@@ -89,7 +91,7 @@ pub(super) fn record(
             unsafe { device.free_command_buffers(pool, &[cb]) };
             return Err(e.into());
         }
-        up.recording = Some(Batch { pool, cb, staging: Vec::new() });
+        up.recording = Some(Batch { pool, cb, staging: Vec::new(), unwanted: Default::default() });
     }
     let len: usize = levels.iter().map(|l| l.len()).sum();
     // The smallest idle buffer that holds it, or a new one.
@@ -115,6 +117,36 @@ pub(super) fn record(
     commands(batch.cb, staging.buffer.buffer);
     batch.staging.push(staging);
     Ok(())
+}
+
+/// Free buffers and images that no frame has drawn, once what uploads they are in have run.
+pub(super) fn discard(
+    device: &ash::Device,
+    allocator: &Arc<Mutex<Allocator>>,
+    buffers: Vec<GpuBuffer>,
+    images: Vec<GpuImage>,
+) {
+    if buffers.is_empty() && images.is_empty() {
+        return;
+    }
+    let mut up = UPLOADS.lock().unwrap();
+    let Uploads { recording, submitted, .. } = &mut *up;
+    match recording.as_mut().or(submitted.last_mut().map(|s| &mut s.batch)) {
+        Some(batch) => {
+            batch.unwanted.0.extend(buffers);
+            batch.unwanted.1.extend(images);
+        }
+        None => free(device, allocator, (buffers, images)),
+    }
+}
+
+fn free(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, (buffers, images): (Vec<GpuBuffer>, Vec<GpuImage>)) {
+    for mut buffer in buffers {
+        free_buffer(device, allocator, &mut buffer);
+    }
+    for image in images {
+        destroy_image(device, allocator, Some(image));
+    }
 }
 
 /// Submit the open batch, if any, and free the batches that have finished. Call before submitting a frame.
@@ -161,13 +193,16 @@ pub(crate) fn shutdown(device: &ash::Device) {
         batches.push(s.batch);
     }
     let idle = std::mem::take(&mut up.idle);
-    batches.push(Batch { pool: vk::CommandPool::null(), cb: vk::CommandBuffer::null(), staging: idle });
+    batches.push(Batch { pool: vk::CommandPool::null(), cb: vk::CommandBuffer::null(), staging: idle, unwanted: Default::default() });
     for batch in batches {
         if batch.cb != vk::CommandBuffer::null() {
             unsafe { device.free_command_buffers(batch.pool, &[batch.cb]) };
         }
         for s in batch.staging {
             destroy(device, allocator.as_ref(), s);
+        }
+        if let Some(allocator) = &allocator {
+            free(device, allocator, batch.unwanted);
         }
     }
     for f in std::mem::take(&mut up.fences) {
@@ -192,7 +227,12 @@ fn reap(device: &ash::Device, up: &mut Uploads, wait: bool) {
         }
         let _ = unsafe { device.reset_fences(&[s.fence]) };
         fences.push(s.fence);
-        done.push(Batch { pool: s.batch.pool, cb: s.batch.cb, staging: std::mem::take(&mut s.batch.staging) });
+        done.push(Batch {
+            pool: s.batch.pool,
+            cb: s.batch.cb,
+            staging: std::mem::take(&mut s.batch.staging),
+            unwanted: std::mem::take(&mut s.batch.unwanted),
+        });
         false
     });
     for batch in done {
@@ -203,6 +243,9 @@ fn reap(device: &ash::Device, up: &mut Uploads, wait: bool) {
 /// Free a batch that has run (or never will), keeping its staging buffers for reuse up to [`POOL_BYTES`].
 fn recycle(device: &ash::Device, up: &mut Uploads, batch: Batch) {
     unsafe { device.free_command_buffers(batch.pool, &[batch.cb]) };
+    if let Some(allocator) = &up.allocator {
+        free(device, allocator, batch.unwanted);
+    }
     let mut kept: usize = up.idle.iter().map(|s| s.capacity).sum();
     for s in batch.staging {
         if kept + s.capacity <= POOL_BYTES {

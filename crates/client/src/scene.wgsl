@@ -1050,7 +1050,8 @@ fn layered(in: VsOut) -> vec4<f32> {
         rgb += model_lights(at, world_normal, view, albedo, gloss, shader, mat.combine.zw, room.y);
         rgb = light_target(rgb);
     } else {
-        rgb = diffuse * sky_light(room.x, world_normal) * in.colour.rgb + emissive;
+        // In a room of a building too it is the open air's (`structure-i3.md` §4).
+        rgb = diffuse * irradiance_sh(0u, world_normal) * in.colour.rgb + emissive;
     }
     rgb *= tint_rgb;
     // A drop's outline: the shell its model carries under lighting id 56,

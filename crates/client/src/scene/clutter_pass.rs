@@ -8,8 +8,11 @@
 //! A pass of its own: its pipeline layout shares only set 3 (the light, the fog and the shadow map) with the scene's.
 
 use std::cell::Cell;
+use std::collections::HashSet;
 
+use super::world_view::evict::Retiring;
 use super::*;
+use crate::gpu_memory::LastUse;
 use crate::clutter::{fade_constants, CellId, ClutterInstance, ClutterModel, ClutterSettings, ClutterTexture, ClutterVertex, PlacedCell};
 use crate::wind::{WindFrame, WindSource};
 use openstar_lua::openstar_rules::cinematic;
@@ -105,8 +108,11 @@ pub(super) struct ClutterPass {
     textures: HashMap<String, GpuImage>,
     texture_sets: HashMap<[Option<String>; 2], vk::DescriptorSet>,
     cells: HashMap<CellId, GpuCell>,
-    /// Cells gone, freed once no frame in flight can still draw them.
+    /// Cells and models gone, freed once no frame in flight can still draw them.
     retired: Vec<(usize, GpuBuffer)>,
+    models_used: LastUse<String>,
+    sets_used: LastUse<[Option<String>; 2]>,
+    pub(super) retiring: Retiring,
 }
 
 /// The two sides of what a frame's wind stands on: how wide the ground is, and its map's texels along it.
@@ -243,7 +249,28 @@ impl ClutterPass {
             texture_sets: HashMap::new(),
             cells: HashMap::new(),
             retired: Vec::new(),
+            models_used: LastUse::default(),
+            sets_used: LastUse::default(),
+            retiring: Retiring::default(),
         })
+    }
+
+    /// Let go of the models and textures no cell has drawn with for `keep` seconds at `now`.
+    pub(super) fn let_go(&mut self, now: f32, keep: f32) {
+        let draws = || self.cells.values().flat_map(|c| &c.draws);
+        let models: HashSet<String> = draws().map(|d| d.model.clone()).collect();
+        let drawn: HashSet<vk::DescriptorSet> = draws().map(|d| d.textures).collect();
+        let pairs = self.texture_sets.iter().filter(|(_, set)| drawn.contains(set)).map(|(key, _)| key.clone()).collect();
+        for key in self.models_used.stale(self.models.keys().cloned(), &models, now, keep) {
+            let gone = self.models.remove(&key).into_iter().flat_map(|m| [m.vertices, m.indices]);
+            self.retired.extend(gone.map(|buffer| (FRAMES_IN_FLIGHT + 1, buffer)));
+        }
+        let gone = self.sets_used.stale(self.texture_sets.keys().cloned(), &pairs, now, keep);
+        let sets = gone.iter().filter_map(|key| self.texture_sets.remove(key)).collect();
+        // A texture goes with the last pair it is in.
+        let left: HashSet<&String> = self.texture_sets.keys().flatten().flatten().collect();
+        let images = self.textures.extract_if(|key, _| !left.contains(key)).map(|(_, image)| image).collect();
+        self.retiring.add(images, sets);
     }
 
     /// Free the cells no frame in flight draws any more. Once a frame, after the wait for its slot.
@@ -270,6 +297,7 @@ impl ClutterPass {
         for (_, image) in self.textures.drain() {
             destroy_image(device, allocator, Some(image));
         }
+        self.retiring.clear(device, allocator);
         self.texture_sets.clear();
         for pool in self.texture_pools.drain(..) {
             unsafe { device.destroy_descriptor_pool(pool, None) };
@@ -292,7 +320,7 @@ impl ClutterPass {
                 device.destroy_image(image.image, None);
             }
             if let Some(a) = image.allocation.take() {
-                let _ = allocator.lock().unwrap().free(a);
+                crate::gpu_memory::free_image(allocator, a);
             }
         }
         unsafe {
@@ -358,7 +386,7 @@ impl Scene {
                     self.clutter_pass.retired.push((FRAMES_IN_FLIGHT + 1, old.instances));
                 }
             }
-            Err(e) => log::warn!("clutter: cell {:?}: {e:#}", cell.id),
+            Err(e) => crate::gpu_memory::log_failure("clutter: cell", &format!("{:?}", cell.id), &e),
         }
     }
 
@@ -406,14 +434,14 @@ impl Scene {
             if self.clutter_pass.textures.contains_key(&t.key) {
                 continue;
             }
-            let levels: Vec<&[u8]> = t.mips.iter().map(Vec::as_slice).collect();
-            let image = GpuImage::upload_rgba_mips(
-                &self.device, &self.allocator, self.queue, self.command_pool, t.width, t.height, &levels, "clutter.texture",
+            let image = GpuImage::upload(
+                &self.device, &self.allocator, self.queue, self.command_pool, &t.image, "clutter.texture",
             )?;
             self.clutter_pass.textures.insert(t.key.clone(), image);
         }
         let (device, pass) = (&self.device, &mut self.clutter_pass);
-        if pass.sets_left == 0 {
+        let spare = pass.retiring.spare.pop();
+        if spare.is_none() && pass.sets_left == 0 {
             let sizes = [vk::DescriptorPoolSize::default()
                 .ty(vk::DescriptorType::SAMPLED_IMAGE)
                 .descriptor_count(2 * POOL_SETS)];
@@ -421,11 +449,17 @@ impl Scene {
             pass.texture_pools.push(unsafe { device.create_descriptor_pool(&info, None)? });
             pass.sets_left = POOL_SETS;
         }
-        let layouts = [pass.texture_layout];
-        let pool = *pass.texture_pools.last().expect("made above");
-        let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts);
-        let set = unsafe { device.allocate_descriptor_sets(&info)? }[0];
-        pass.sets_left -= 1;
+        let set = match spare {
+            Some(set) => set,
+            None => {
+                let layouts = [pass.texture_layout];
+                let pool = *pass.texture_pools.last().expect("made above");
+                let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts);
+                let set = unsafe { device.allocate_descriptor_sets(&info)? }[0];
+                pass.sets_left -= 1;
+                set
+            }
+        };
         for (binding, fallback) in [&pass.white, &pass.flat].into_iter().enumerate() {
             let image = key[binding].as_ref().and_then(|k| pass.textures.get(k)).unwrap_or(fallback);
             let info = [vk::DescriptorImageInfo::default()

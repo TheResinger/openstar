@@ -429,8 +429,11 @@ impl WindowTree {
                 return;
             }
         }
-        // A left press that starts moving or sizing the window is not its `MouseButtonDown` (`crate::window_move`).
-        if enabled && button == MouseButton::Left && self.press_move(target) {
+        // A left press that starts moving or sizing the window is not its `MouseButtonDown` (`crate::window_move`). A
+        // button's own press (`FUN_140130ce0`) goes to the base window's only while it is disabled, or for another mouse
+        // button: the stock Collectables' tabs are `Moveable` buttons, and they are pressed.
+        let is_button = self.get(target).is_some_and(|w| w.button.is_some());
+        if enabled && button == MouseButton::Left && !is_button && self.press_move(target) {
             return;
         }
         self.pressed = Some((target, button as u8));

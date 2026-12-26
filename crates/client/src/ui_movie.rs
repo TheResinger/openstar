@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use ash::vk;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
 use gpu_allocator::MemoryLocation;
@@ -263,17 +263,13 @@ fn create_plane(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, size: (
         .usage(vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED)
         .initial_layout(vk::ImageLayout::UNDEFINED);
     let image = unsafe { device.create_image(&info, None)? };
-    let allocation = allocator
-        .lock()
-        .map_err(|e| anyhow!("{e}"))?
-        .allocate(&AllocationCreateDesc {
-            name: "ui.movie",
-            requirements: unsafe { device.get_image_memory_requirements(image) },
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate a movie's plane: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name: "ui.movie",
+        requirements: unsafe { device.get_image_memory_requirements(image) },
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
     let info = vk::ImageViewCreateInfo::default()
         .image(image)

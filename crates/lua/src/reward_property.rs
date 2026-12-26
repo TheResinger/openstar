@@ -55,9 +55,7 @@
 //! reference.
 //!
 //! **PROVISIONAL / not modelled:** the modifier breakdowns in `tModifiers` (always empty; the client lists
-//! `{ eOwnerType, nOwnerId, nValue }` per modifier) and the integer readers. `nWeeklyBonusEarned` is the account item manager's `+0x168`
-//! (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets (`spec/protocol/_STORE.md`); that message has no spec yet, so
-//! it is 0 here.
+//! `{ eOwnerType, nOwnerId, nValue }` per modifier) and the integer readers.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -423,14 +421,15 @@ pub(crate) fn add_reward_property_natives(lua: &Lua, t: &Table) -> mlua::Result<
         "GetNumInventoryBagSlots",
         lua.create_function(|lua, ()| Ok(units(lua).map_or(0, |u| u.reward_property_int(BAG_SLOTS, 0))))?,
     )?;
-    // FUN_1407087c0: `{ nWeeklyBonusMax, nWeeklyBonusEarned }`. With no world `FUN_140006ac0` gives the formula's
+    // FUN_1407087c0: `{ nWeeklyBonusMax, nWeeklyBonusEarned }`, the second the account item manager's
+    // `+0x168` (`*(DAT_140c635f0 + 0x15d0)`), which 0x096F sets. With no world `FUN_140006ac0` gives the formula's
     // value alone; with no store attached here, 0.
     t.set(
         "GetOmnibitsBonusInfo",
         lua.create_function(|lua, ()| {
             let t = lua.create_table()?;
             t.set("nWeeklyBonusMax", units(lua).map_or(0, |u| u.omnibit_weekly_max()))?;
-            t.set("nWeeklyBonusEarned", 0)?;
+            t.set("nWeeklyBonusEarned", units(lua).map_or(0, |u| u.wallet.borrow().weekly_omnibits))?;
             Ok(t)
         })?,
     )?;

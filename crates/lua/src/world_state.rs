@@ -442,7 +442,10 @@ impl Units {
     /// a world changes it (`FUN_1403b6de0`), which also ends the removal warning and the trade and fires
     /// `PendingWorldRemovalCancel`, `P2PCancelTrade(1)` and `ChangeWorld`; entering from the character screen is
     /// another handler, which fires none of them.
+    ///
+    /// Until 0x0061 the world loads, and the UI has no frames ([`Units::is_world_loading`]).
     pub fn change_world(&self, world: u32) {
+        self.world_loading.set(true);
         self.set_current_world(world);
         self.clear();
         if self.in_world.get() {
@@ -453,12 +456,21 @@ impl Units {
         }
     }
 
+    /// Whether a world is loading, when `CWorld::Update` (`FUN_1403e85d0`) leaves out the in-game UI's frame
+    /// (`FUN_14053a990`): it runs only with every bit of `world + 0x7b48` set (0x7f), which 0x00AD clears
+    /// (`FUN_1403e70d0`) and 0x0061 completes. So no addon sees a frame or a timer while `GameLib.GetPlayerUnit()` is
+    /// nil between two worlds. The bits the client sets for its own loading are not kept here.
+    pub fn is_world_loading(&self) -> bool {
+        self.world_loading.get()
+    }
+
     /// 0x0061 WorldEntered (`FUN_1403c74d0`): `ZoneCompletionUpdated(mapZoneId)` for the map zone the search
     /// (`FUN_140448be0`, no hint) finds where the player stands, when there is one, then `PlayerEnteredWorld`. The
     /// host gives the player's position and zone first.
     pub fn entered_world(&self) {
         self.login_data_ends();
         self.in_world.set(true);
+        self.world_loading.set(false);
         let world = self.communicator.borrow().world;
         if let Some(zone) = self.player().and_then(|_| self.current_map_zone(world, None)) {
             let id = i64::from(zone.id);

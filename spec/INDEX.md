@@ -1,6 +1,6 @@
 # WildStar Client Specification Index (Build 16042)
 
-Generated 2026-12-13, updated by hand since (last recount 2026-12-25), from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
+Generated 2026-12-13, updated by hand since (last recount 2026-12-26), from `spec/protocol/`, `spec/rules/` and the client's message registry (`FUN_14006c290` / `FUN_1400a8190`, `WildStar64.exe` build `16042`).
 
 > Derived only from the client binary, its `.tbl` tables, its stock UI Lua/XML and real-client captures (see [`README.md`](README.md)).
 
@@ -9,11 +9,11 @@ Generated 2026-12-13, updated by hand since (last recount 2026-12-25), from `spe
 | Metric | Count | Detail |
 |---|---|---|
 | Registered + transport opcodes | **1135** | 1132 registered by the client + transport (`0x0000`–`0x0002`) |
-| Specified (`spec/protocol/0x*.md`) | **977** | **86.1%** (`verified`: 261, `derived`: 711, `complete`: 4, `partial`: 1) |
-| Specified, by direction | | `C2S`: 339, `S2C`: 638 |
-| Specs with **0** `[unproven]` / `unknown_` fields | **879** | 90.0% of specs fully named |
+| Specified (`spec/protocol/0x*.md`) | **978** | **86.2%** (`verified`: 262, `derived`: 711, `complete`: 4, `partial`: 1) |
+| Specified, by direction | | `C2S`: 339, `S2C`: 639 |
+| Specs with **0** `[unproven]` / `unknown_` fields | **880** | 90.0% of specs fully named |
 | Specs with remaining `[unproven]` / `unknown_` fields | **98** | listed below |
-| **Not yet specified** | **158** | **64** with a known world handler, sender or Lua binding; 94 other |
+| **Not yet specified** | **157** | **64** with a known world handler, sender or Lua binding; 93 other |
 | Topic docs (`spec/protocol/_*.md`) | **20** | |
 | Game rule specs (`spec/rules/`) | **70** | |
 
@@ -395,7 +395,6 @@ Pregame/login/auxiliary opcodes with no world-dispatch or world-sender match; ea
 | `0x096A` | `S2C` | 48 | - | - | `FUN_1400a0300` | Decompile read=FUN_1400a0300 |
 | `0x096B` | `S2C` | 16 | - | - | `FUN_1400a0350` | Decompile read=FUN_1400a0350 |
 | `0x096C` | `S2C` | 16 | - | - | `FUN_140098280` | Decompile read=FUN_140098280 |
-| `0x096F` | `S2C` | 4 | - | - | `FUN_14007ab50` | Decompile read=FUN_14007ab50 |
 | `0x0978` | `S2C` | 16 | - | - | `FUN_1400a0160` | Decompile read=FUN_1400a0160 |
 | `0x097A` | `S2C` | 16 | - | - | `FUN_1400a0210` | Decompile read=FUN_1400a0210 |
 | `0x097B` | `S2C` | 4 | - | - | `FUN_1400804e0` | Decompile read=FUN_1400804e0 |

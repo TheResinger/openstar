@@ -979,6 +979,7 @@ pub enum AnyMessage {
     ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup),
     AccountEntitlements(AccountEntitlements),
     AccountItemCooldowns(AccountItemCooldowns),
+    AccountWeeklyOmnibits(AccountWeeklyOmnibits),
     AccountPrivilegeRestrictionUpdate(AccountPrivilegeRestrictionUpdate),
     AccountSupportTicketResult(AccountSupportTicketResult),
     AccountItemCooldownUpdate(AccountItemCooldownUpdate),
@@ -1967,6 +1968,7 @@ impl AnyMessage {
             ZoneMapUpdateHexGroup::OPCODE => Self::ZoneMapUpdateHexGroup(ZoneMapUpdateHexGroup::decode(&mut r)?),
             AccountEntitlements::OPCODE => Self::AccountEntitlements(AccountEntitlements::decode(&mut r)?),
             AccountItemCooldowns::OPCODE => Self::AccountItemCooldowns(AccountItemCooldowns::decode(&mut r)?),
+            AccountWeeklyOmnibits::OPCODE => Self::AccountWeeklyOmnibits(AccountWeeklyOmnibits::decode(&mut r)?),
             AccountPrivilegeRestrictionUpdate::OPCODE => Self::AccountPrivilegeRestrictionUpdate(AccountPrivilegeRestrictionUpdate::decode(&mut r)?),
             AccountSupportTicketResult::OPCODE => Self::AccountSupportTicketResult(AccountSupportTicketResult::decode(&mut r)?),
             AccountItemCooldownUpdate::OPCODE => Self::AccountItemCooldownUpdate(AccountItemCooldownUpdate::decode(&mut r)?),
@@ -2956,6 +2958,7 @@ impl AnyMessage {
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::OPCODE,
             Self::AccountEntitlements(_) => AccountEntitlements::OPCODE,
             Self::AccountItemCooldowns(_) => AccountItemCooldowns::OPCODE,
+            Self::AccountWeeklyOmnibits(_) => AccountWeeklyOmnibits::OPCODE,
             Self::AccountPrivilegeRestrictionUpdate(_) => AccountPrivilegeRestrictionUpdate::OPCODE,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::OPCODE,
             Self::AccountItemCooldownUpdate(_) => AccountItemCooldownUpdate::OPCODE,
@@ -3942,6 +3945,7 @@ impl AnyMessage {
             Self::ZoneMapUpdateHexGroup(_) => ZoneMapUpdateHexGroup::NAME,
             Self::AccountEntitlements(_) => AccountEntitlements::NAME,
             Self::AccountItemCooldowns(_) => AccountItemCooldowns::NAME,
+            Self::AccountWeeklyOmnibits(_) => AccountWeeklyOmnibits::NAME,
             Self::AccountPrivilegeRestrictionUpdate(_) => AccountPrivilegeRestrictionUpdate::NAME,
             Self::AccountSupportTicketResult(_) => AccountSupportTicketResult::NAME,
             Self::AccountItemCooldownUpdate(_) => AccountItemCooldownUpdate::NAME,
@@ -4929,6 +4933,7 @@ impl AnyMessage {
             Self::ZoneMapUpdateHexGroup(m) => m.encode(&mut w)?,
             Self::AccountEntitlements(m) => m.encode(&mut w)?,
             Self::AccountItemCooldowns(m) => m.encode(&mut w)?,
+            Self::AccountWeeklyOmnibits(m) => m.encode(&mut w)?,
             Self::AccountPrivilegeRestrictionUpdate(m) => m.encode(&mut w)?,
             Self::AccountSupportTicketResult(m) => m.encode(&mut w)?,
             Self::AccountItemCooldownUpdate(m) => m.encode(&mut w)?,
@@ -10756,6 +10761,12 @@ impl From<AccountEntitlements> for AnyMessage {
 impl From<AccountItemCooldowns> for AnyMessage {
     fn from(m: AccountItemCooldowns) -> Self {
         Self::AccountItemCooldowns(m)
+    }
+}
+
+impl From<AccountWeeklyOmnibits> for AnyMessage {
+    fn from(m: AccountWeeklyOmnibits) -> Self {
+        Self::AccountWeeklyOmnibits(m)
     }
 }
 

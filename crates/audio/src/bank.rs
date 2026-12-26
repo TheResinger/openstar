@@ -16,6 +16,22 @@ pub struct GlobalSettings {
     pub parameters: HashMap<u32, f32>,
     /// How long each state group takes from one state to another.
     pub state_times: HashMap<u32, StateTimes>,
+    /// The switch groups a game parameter sets.
+    pub followers: HashMap<u32, Follower>,
+}
+
+/// A switch group that follows a game parameter: its switch goes by where the parameter's value is.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Follower {
+    pub parameter: u32,
+    /// From which value on each switch is set, rising.
+    pub steps: Vec<(f32, u32)>,
+}
+
+impl Follower {
+    pub fn switch(&self, value: f32) -> Option<u32> {
+        self.steps.iter().rfind(|s| s.0 <= value).or(self.steps.first()).map(|s| s.1)
+    }
 }
 
 /// How long a state group takes to change, in milliseconds.
@@ -112,14 +128,18 @@ fn global_settings(r: &mut Reader) -> Option<GlobalSettings> {
         let between = (0..r.u32()?).map(|_| Some((r.u32()?, r.u32()?, r.u32()?))).collect::<Option<_>>()?;
         state_times.insert(group, StateTimes { default, between });
     }
-    // Switch groups that follow a game parameter.
+    // Switch groups that follow a game parameter. The third word of a step is its curve, constant.
+    let mut followers = HashMap::new();
     for _ in 0..r.u32()? {
-        r.bytes(8)?;
-        let points = r.u32()? as usize;
-        r.bytes(points.checked_mul(12)?)?;
+        let (group, parameter) = (r.u32()?, r.u32()?);
+        let step = |r: &mut Reader| -> Option<(f32, u32)> { Some((r.f32()?, r.u32()?, r.u32()?)).map(|(from, to, _)| (from, to)) };
+        let steps = (0..r.u32()?).map(|_| step(r)).collect::<Option<Vec<_>>>()?;
+        if !steps.is_empty() {
+            followers.insert(group, Follower { parameter, steps });
+        }
     }
     let parameters = (0..r.u32()?).map(|_| Some((r.u32()?, r.f32()?))).collect::<Option<_>>()?;
-    (r.remaining() == 0).then_some(GlobalSettings { parameters, state_times })
+    (r.remaining() == 0).then_some(GlobalSettings { parameters, state_times, followers })
 }
 
 #[cfg(test)]
@@ -142,6 +162,20 @@ mod tests {
         assert_eq!(bank.id, 1234);
         assert_eq!(&f[bank.media[&9].clone()][..4], [0xb, 0, 0, 0]);
         assert_eq!(bank.media[&7].len(), 4);
+    }
+
+    #[test]
+    fn a_switch_group_follows_a_parameter() {
+        // The splash's, as `Init.bnk` has it.
+        let steps = [0.0f32, 0.272, 0.807].iter().zip([1, 2, 3]).flat_map(|(x, to)| [x.to_bits(), to, 9]);
+        let words: Vec<u32> = [0, 1, 5, 30, 3].into_iter().chain(steps).chain([1, 30, 1.0f32.to_bits()]).collect();
+        let mut body = [0u8; 6].to_vec();
+        body.extend(words.iter().flat_map(|w| w.to_le_bytes()));
+        let settings = global_settings(&mut Reader::new(&body)).unwrap();
+        assert_eq!((settings.followers.len(), settings.parameters[&30]), (1, 1.0));
+        let follower = &settings.followers[&5];
+        assert_eq!(follower.parameter, 30);
+        assert_eq!([-1.0, 0.0, 0.3, 0.8, 1.0].map(|v| follower.switch(v)), [1, 1, 2, 2, 3].map(Some));
     }
 
     #[test]

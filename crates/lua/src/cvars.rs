@@ -219,6 +219,11 @@ impl ConsoleVars {
         self.vars.get(&key(name)).map(|e| e.value(self.layer))
     }
 
+    /// Whether a settings file or anything since has set the variable.
+    pub fn is_set(&self, name: &str) -> bool {
+        self.vars.get(&key(name)).is_some_and(|e| e.mask != 0)
+    }
+
     pub fn kind(&self, name: &str) -> Option<Kind> {
         self.vars.get(&key(name)).map(|e| e.kind)
     }

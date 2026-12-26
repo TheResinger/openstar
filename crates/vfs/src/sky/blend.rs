@@ -48,9 +48,14 @@ pub struct Blended {
 }
 
 /// Add up `skies` at `time` (seconds of day).
+///
+/// The second group, that of the room of a building the camera is in, has no say in how the open air is lit (`light`'s SH, its sun and
+/// its colours): the client adds the skies up once without it for that (`FUN_140356560` from `0x14036DE98`) and once with it
+/// for what is seen of the sky and the grade (`0x1403600D9`; `spec/rules/structure-i3.md` §4).
 pub fn blend(skies: &[(&Sky, Weights)], over: [f32; GROUPS - 1], time: u32) -> Blended {
     let weights: Vec<Weights> = skies.iter().map(|s| s.1).collect();
     let part = |has: &dyn Fn(&Sky) -> bool| shares(&weights, over, |i| has(skies[i].0));
+    let outside = |has: &dyn Fn(&Sky) -> bool| shares(&weights, [0.0, over[1]], |i| has(skies[i].0));
     // The sum over the skies of `value`, each by its share.
     fn sum<const N: usize>(shares: &[f32], value: impl Fn(usize) -> Option<[f32; N]>) -> [f32; N] {
         let mut total = [0.0; N];
@@ -68,7 +73,7 @@ pub fn blend(skies: &[(&Sky, Weights)], over: [f32; GROUPS - 1], time: u32) -> B
     }
     // One lighting block, its SH and its gradient, which share their weight.
     let block = |k: usize, gradient: fn(&Sky) -> Option<&FloatTrack>| {
-        let (shares, _) = part(&|s| s.sets_block(k));
+        let (shares, _) = if k == 0 { outside(&|s| s.sets_block(k)) } else { part(&|s| s.sets_block(k)) };
         let mut sh: ShRgb = [[0.0; 3]; SH_COEFFICIENTS];
         for (i, &share) in shares.iter().enumerate().filter(|s| *s.1 > 0.0) {
             let one = skies[i].0.blocks.get(k).map(|b| b.sh(time)).unwrap_or([[0.0; 3]; SH_COEFFICIENTS]);
@@ -83,10 +88,10 @@ pub fn blend(skies: &[(&Sky, Weights)], over: [f32; GROUPS - 1], time: u32) -> B
     let (fog_sh, fog_bands) = block(2, |s| Some(&s.fog.gradient));
     let (cloud_sh, ramp) = block(3, |s| Some(&s.clouds.ramp));
 
-    let (shares, _) = part(&|s| !s.sun.keys.is_empty());
+    let (shares, _) = outside(&|s| !s.sun.keys.is_empty());
     // The angles are added up as they are, in degrees.
     let [elevation, azimuth, _, _, r, g, b, _] = sum::<8>(&shares, |i| at(&skies[i].0.sun, time));
-    let (shares, _) = part(&|s| !s.light_colour.keys.is_empty());
+    let (shares, _) = outside(&|s| !s.light_colour.keys.is_empty());
     let light_colour = sum::<3>(&shares, |i| at(&skies[i].0.light_colour, time));
 
     let (shares, rest) = part(&|s| !s.post.keys.is_empty());
@@ -223,6 +228,27 @@ mod tests {
         // The same sky in both groups is one sky.
         let both = blend(&[(&day, [1.0, 0.0, 1.0])], [0.0, 0.5], 0);
         assert_eq!((both.fog.start, both.fog.end), (100.0, 500.0));
+    }
+
+    #[test]
+    fn a_rooms_sky_leaves_the_open_airs_light_alone() {
+        let lit = |v: f32| {
+            let mut s = sky();
+            s.blocks[0].ambient = vec![track(&[v, v, v, 1.0])];
+            s.blocks[1].ambient = vec![track(&[v, v, v, 1.0])];
+            s.light_colour = track(&[v, v, v, 1.0]);
+            s.sun = track(&[30.0 * v, 0.0, 0.0, 0.0, v, v, v, 1.0]);
+            s.fog.distance = track(&[0.0, 100.0 * v, 0.0, 0.0, 0.0, 0.0]);
+            s
+        };
+        let (place, room) = (lit(1.0), lit(2.0));
+        let skies = [(&place, [1.0, 0.0, 0.0]), (&room, [0.0, 1.0, 0.0])];
+        let (open, inside) = (blend(&skies, [0.0; 2], 0), blend(&skies, [1.0, 0.0], 0));
+        assert_eq!((inside.light.sh, inside.light.light_dir), (open.light.sh, open.light.light_dir));
+        assert_eq!((inside.light.light_colour, inside.light.sun_colour), (open.light.light_colour, open.light.sun_colour));
+        // What is seen of the sky is the room's.
+        near(inside.light.dome_sh[0][0], 2.0 * open.light.dome_sh[0][0]);
+        assert_eq!((open.fog.end, inside.fog.end), (100.0, 200.0));
     }
 
     #[test]

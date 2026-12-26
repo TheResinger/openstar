@@ -243,6 +243,8 @@ pub struct Host {
     /// manager's subclass map, CUIMgr +0xa18).
     pub window_subclasses: RefCell<HashMap<String, WindowSubclass>>,
     pub strings: RefCell<HashMap<String, String>>,
+    /// The localised texts by id, for `Apollo.GetString` with a number.
+    pub texts: RefCell<Option<openstar_ui::resources::TextById>>,
     /// Named colours for `ApolloColor.new("Name")`, RGBA in 0..1.
     pub colors: RefCell<HashMap<String, [f32; 4]>>,
     pub keys: Cell<KeyMods>,
@@ -281,6 +283,7 @@ impl Host {
             load_context: RefCell::new(None),
             window_subclasses: RefCell::default(),
             strings: RefCell::default(),
+            texts: RefCell::default(),
             colors: RefCell::default(),
             keys: Cell::default(),
             global_anchors: RefCell::default(),

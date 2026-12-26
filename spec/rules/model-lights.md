@@ -1,7 +1,7 @@
 ---
 title: The Lights That Models Carry (point, cone and beam lights of the .m3)
 status: partial
-date: 2026-12-24
+date: 2026-12-26
 client_functions:
   - FUN_14025d7f0
   - FUN_14025f0c0
@@ -12,6 +12,7 @@ client_functions:
   - FUN_1402f2170
   - FUN_1402f39e0
   - FUN_1402f66f0
+  - FUN_1402f6c40
   - FUN_1402fc240
   - FUN_140300fd0
   - FUN_140306cb0
@@ -20,6 +21,7 @@ client_functions:
   - FUN_140310f70
   - FUN_14032c4d0
   - FUN_140366730
+  - FUN_140379330
 client_tables: []
 ---
 
@@ -95,6 +97,30 @@ coloured, most of them far under 1 `[data]`. A map's prop has them from its reco
 | `+0x80` .. `+0x8C` | the edge |
 | `+0x90`, `+0x94`, `+0x98`, `+0x9C` | near begin, near whole, far begin, far end |
 | `+0xA0`, `+0xA8` | the masks |
+
+### 2.1 By day and by night
+
+A placed prop plays sequence 1118 (its `+0x16c`), or what the model's lookup table falls back on, 150 for nearly all (`FUN_140379330`).
+**A model can have several records of one id, each for its own hours.** The record (header slot `0x10`, 0x70 bytes) has at
+`+0x18` the second of the day it is for from and at `+0x1C` the one it is for until. `FUN_1402f6c40` `[code]`:
+
+1. It goes through the records that follow one another with the id, 32 at most, and keeps those that are for the scene's time
+   of day (the model manager's `+0x1f0`, set by `0x140310710`): all day when the two are equal, `from <= t < until` when the first is less, else over
+   midnight, `t < until` or `t >= from`.
+2. When none is, it keeps them all.
+3. Of more than one, `sum of the weights (+0x08) * seed >> 16` picks; with weights of 0 each is as likely.
+
+`FUN_1402f6eb0` (vtable `+0x1a0`) tells whether the next record has the same id. A prop with a single record loops by itself (flag 0x10); one with
+several plays the record once (flags 0x40), and at its end the callback `0x140379300` has `FUN_140379330` pick again with a new random seed. So
+**a lamp comes on or goes out at the first end of its loop after its hour**, over the new record's own blend time (`+0x0A`). A record of a
+single frame lasts as long as its blend time (`FUN_1402f80c0`).
+
+63 of the 34,712 models have such hours `[data]`. The maps' night lights are `Art\Light\N_LIT_*.m3`: two stands of 3.3 s, the
+intensity 0 in the one for 9000 to 77400 (02:30 to 21:30) and 1 in the one for 77400 to 9000, blending in 1 s. The western
+continent alone places 2,254 of them. The `Mask_LIT_*` are the same with 81000; lamp posts and lanterns change at 64800 and 28800 (18:00 and 08:00) or 21600.
+
+`[measured]` Real-client capture of 2026-12-26: the light at (-2631.6, -718.5, -4101.3) of world 22, an `N_LIT_Point_Med.m3`, is drawn with an
+intensity of 1 at 504 s and at 2683 s of the day, and not at 32578 s.
 
 ## 3. How it is drawn
 
@@ -196,7 +222,10 @@ None of the `CC_LIT_*` lights has a mask.
   target keeps no more than 1 of it (`light_target`).
 - An effect's lights shine without masks, and what a figure or a creature holds in its hand has none. **PROVISIONAL**
 - A unit that is nothing but lights plays its stand whatever its state. **PROVISIONAL**
-- The blend from one sequence into the next: a rig goes over at once here. **PROVISIONAL**
+- The blend from one sequence into the next: a rig of the PreGame stage goes over at once here. **PROVISIONAL**
+- The placements of a prop's model all play the same record from the same moment, as they share its pose; the client draws for each
+  (`crates/client/src/scene/prop_play.rs`). **PROVISIONAL**
+- A unit's model, and the PreGame stage's props, do not go by the hours. **PROVISIONAL**
 - Blend 7 is drawn as in §5 for the PreGame figures alone, and takes the scene behind by its colour's luminance, not
   channel by channel. **PROVISIONAL**
 - The figures of the costume windows keep the stand-in light: they are drawn without their materials' layers (`scene.rs`
@@ -214,3 +243,15 @@ and (0.34, 0.25, 0.16), and in white they turn its dusk into day.
 **Open.** Two glows differ, for a reason not found; neither prop's record has details. The lamps of the reef's dome pillars are
 red in the client's picture and cyan in ours, and the floor round the ice cave's Cryo Projector glows green all over in ours, where the
 client's is dark with thin lines.
+
+Outside Riverstone Caverns by night (world 22 at (-2633, -728.4, -4109), 5172 s of the day; real-client capture of 2026-12-26), Openstar with the
+same eye, mean colours of the same parts of the picture `[measured]`:
+
+| Part | Client | Without the night light | With it |
+|---|---|---|---|
+| Grass right of the path | 33, 68, 54 | 7, 21, 32 | 30, 63, 51 |
+| The path | 48, 48, 39 | 12, 17, 24 | 47, 49, 39 |
+| Rock on the right | 28, 36, 38 | 6, 10, 20 | 28, 35, 38 |
+| Rock on the left | 21, 27, 32 | 7, 11, 21 | 22, 27, 32 |
+
+The grass is about 7% darker than the client's; why was not looked into.

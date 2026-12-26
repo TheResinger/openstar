@@ -40,6 +40,10 @@ pub struct Model {
     pub aabb_min: [f32; 3],
     /// Axis-aligned bounding box maximum (model space), if the file carries one.
     pub aabb_max: [f32; 3],
+    /// How high its middle is, and how deep it floats in water (header `0x388` and `0x38C`, the model's vtable `+0x4D0` and
+    /// `+0x4D8`; `spec/rules/swimming.md` §1).
+    pub middle: f32,
+    pub draught: f32,
     /// Skeleton bones with their animation tracks (empty for static models).
     /// Camera rigs like `Camera_Login.m3` are expressed entirely as animated
     /// bones; see [`Bone`].
@@ -350,9 +354,22 @@ pub struct Animation {
     pub blend_ms: u16,
     pub start_ms: u32,
     pub end_ms: u32,
+    /// The hours it is for, `u32` at 0x18 and 0x1C: from which second of the day until which, over midnight when the
+    /// first is the later. Equal for one that is for the whole day, as nearly all are.
+    pub hours: (u32, u32),
 }
 
 impl Animation {
+    /// Whether it may be picked at second `time` of the day (`0x1402f6d10`).
+    pub fn is_for(&self, time: u32) -> bool {
+        let (from, until) = self.hours;
+        match from.cmp(&until) {
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Less => (from..until).contains(&time),
+            std::cmp::Ordering::Greater => time < until || time >= from,
+        }
+    }
+
     /// Whether this sequence loops (`M3Animation.LoopFlag`, bit 0).
     pub fn loops(&self) -> bool {
         self.flags & 0x1 != 0
@@ -830,6 +847,9 @@ pub struct TextureRef {
     pub path: String,
     /// How it is read outside 0..1, along U and V (the record's `+0x04`, [`TextureAddress`]).
     pub address: [TextureAddress; 2],
+    /// How often it repeats over a metre of the model (the record's `+0x08`): with the distance, the level it is seen at
+    /// (`spec/rules/textures.md` §5).
+    pub density: f32,
 }
 
 /// How a texture is read outside 0..1 along one axis: two bits of the texture record's `u32` at `+0x04`, U in bits 0
@@ -946,6 +966,8 @@ const BONE_LIMITS_RECORD_SIZE: usize = 0x4C;
 const SLOT_CAMERAS: usize = 0x328;
 const CAMERA_RECORD_SIZE: usize = 56;
 const CAMERA_FOV_TRACK: usize = 0x10;
+const HEADER_MIDDLE: usize = 0x388;
+const HEADER_DRAUGHT: usize = 0x38C;
 const HEADER_AABB_MIN: usize = 0x390;
 const HEADER_AABB_MAX: usize = 0x3A0;
 
@@ -1113,6 +1135,8 @@ impl Model {
             textures,
             aabb_min,
             aabb_max,
+            middle: f32_at(bytes, HEADER_MIDDLE)?,
+            draught: f32_at(bytes, HEADER_DRAUGHT)?,
             bones: std::sync::Arc::new(bones),
             animations,
             // Without them the model plays its sequences alone.
@@ -1258,6 +1282,7 @@ pub(crate) fn read_texture_records(bytes: &[u8], data: usize, count: usize) -> R
             slot: (slot != NO_TEXTURE_SLOT).then_some(slot),
             path,
             address: TextureAddress::of(u32_at(bytes, r + 0x04)?),
+            density: f32::from_bits(u32_at(bytes, r + 0x08)?),
         });
     }
     Ok(textures)
@@ -1390,6 +1415,7 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
             blend_ms: u16_at(bytes, r + 0x0A)?,
             start_ms: u32_at(bytes, r + 0x0C)?,
             end_ms: u32_at(bytes, r + 0x10)?,
+            hours: (u32_at(bytes, r + 0x18)?, u32_at(bytes, r + 0x1C)?),
         });
     }
     Ok(animations)

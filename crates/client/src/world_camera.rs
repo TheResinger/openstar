@@ -95,6 +95,8 @@ pub struct Surroundings<'a, W: TriangleSource> {
     /// The height of the nearest ground at a point or up to so far below it: the terrain or what a mover stands on,
     /// not what lies above the point.
     pub ground: &'a dyn Fn(Vec3, f32) -> Option<f32>,
+    /// The height of the water's surface at a point, and how much it faces up (its normal's y).
+    pub water: &'a dyn Fn(Vec3) -> Option<(f32, f32)>,
     /// How far from the eye anything solid must stay: the distance to the near plane's corners.
     pub radius: f32,
 }
@@ -164,6 +166,11 @@ impl WorldCamera {
     /// The figure's facing: moves go along it.
     pub fn facing(&self) -> f32 {
         self.base.y
+    }
+
+    /// How far up the figure looks, as the camera does behind it: a swimmer's moves go along it.
+    pub fn pitch(&self) -> f32 {
+        self.base.x
     }
 
     /// Whether the camera is at the figure's eyes, too close to show it. **PROVISIONAL**: how the client leaves the
@@ -268,8 +275,7 @@ impl WorldCamera {
 
     /// Place the eye for a frame, once the figure has moved (`FUN_1405d0300`).
     ///
-    /// **PROVISIONAL**: a sphere is swept where the client sweeps a box; the eye is not kept off the water's surface;
-    /// `camera.lean` and `camera.shake` are not built.
+    /// **PROVISIONAL**: a sphere is swept where the client sweeps a box; `camera.lean` and `camera.shake` are not built.
     pub fn follow<W: TriangleSource>(&mut self, dt: f32, set: &CameraSettings, at: &Surroundings<W>) {
         let smooth = 1.0 - left_after(dt, SMOOTH_HALF_LIFE);
         self.eased_offset += (self.offset - self.eased_offset) * smooth;
@@ -319,6 +325,16 @@ impl WorldCamera {
                 eye.y += rise * sweep_sphere(at.world, at.radius, eye, raised).unwrap_or(1.0);
             }
         }
+        // Off the water's surface by its own size, on the side it is on, or the other where something is in the way
+        // (`0x1405d1df0` on).
+        if let Some((surface, up)) = (at.water)(eye) {
+            let off = off_the_water(eye.y - surface, up * at.radius);
+            if off != 0.0 {
+                let free = sweep_sphere(at.world, at.radius, eye, eye + Vec3::Y * off).is_none();
+                let side = if eye.y > surface { 1.0 } else { -1.0 };
+                eye.y += if free { off } else { surface - eye.y - side * up * at.radius };
+            }
+        }
         self.last_eye = Some(eye);
         self.eye = eye;
     }
@@ -356,6 +372,15 @@ impl WorldCamera {
             up: Vec3::new(sy * sp, cp, cy * sp),
             fov_y: self.fov_y_deg.to_radians(),
         }
+    }
+}
+
+/// How far to move an eye that is `above` the water's surface (negative: under it) to be `clear` of it.
+fn off_the_water(above: f32, clear: f32) -> f32 {
+    match above {
+        a if a > 0.0 && a < clear => clear - a,
+        a if a <= 0.0 && a > -clear => -clear - a,
+        _ => 0.0,
     }
 }
 
@@ -423,7 +448,7 @@ mod tests {
 
     fn follow(cam: &mut WorldCamera, seconds: f32, world: &Tris) {
         let ground = |_: Vec3, _: f32| None;
-        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world, ground: &ground, radius: 0.3 };
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world, ground: &ground, water: &|_| None, radius: 0.3 };
         for _ in 0..(seconds / DT).round() as u32 {
             cam.follow(DT, &CameraSettings::default(), &at);
         }
@@ -531,7 +556,7 @@ mod tests {
 
         let ground = |p: Vec3, depth: f32| (0.0..=depth).contains(&p.y).then_some(0.0);
         let world = floor(0.0);
-        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, water: &|_| None, radius: 0.3 };
         let mut cam = WorldCamera::new(0.0, 0.0, 0.5, 10.0);
         cam.follow(DT, &CameraSettings::default(), &at);
         let clearance = ground_clearance(cam.distance, 0.3);
@@ -539,11 +564,23 @@ mod tests {
     }
 
     #[test]
+    fn the_eye_stays_off_the_waters_surface() {
+        assert_eq!([0.1, 0.0, -0.1, 0.4, -0.4].map(|a| (off_the_water(a, 0.3) * 10.0).round() / 10.0), [0.2, -0.3, -0.2, 0.0, 0.0]);
+        let (world, ground) = (Tris(Vec::new()), |_: Vec3, _: f32| None);
+        // 0.1 m over the surface without it.
+        let water = |_: Vec3| Some((FOCUS_HEIGHT - 0.1, 1.0));
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, water: &water, radius: 0.3 };
+        let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
+        cam.follow(DT, &CameraSettings::default(), &at);
+        assert!((cam.pose().eye.y - (FOCUS_HEIGHT + 0.2)).abs() < 1e-4, "{}", cam.pose().eye.y);
+    }
+
+    #[test]
     fn the_land_over_a_room_does_not_lift_it() {
         // A ceiling 8 m up, and the land's surface far above it: the ground asked for is only what is under the eye.
         let ground = |p: Vec3, depth: f32| [0.0, 180.0].into_iter().rfind(|h| (0.0..=depth).contains(&(p.y - h)));
         let world = Tris([floor(0.0).0, floor(8.0).0, floor(180.0).0].concat());
-        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, water: &|_| None, radius: 0.3 };
         let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
         for _ in 0..120 {
             cam.follow(DT, &CameraSettings::default(), &at);
@@ -556,7 +593,7 @@ mod tests {
         let set = CameraSettings { fov_y_deg: 100.0, ..Default::default() };
         let world = Tris(Vec::new());
         let ground = |_: Vec3, _: f32| None;
-        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, radius: 0.3 };
+        let at = Surroundings { feet: Vec3::ZERO, height: 1.8, world: &world, ground: &ground, water: &|_| None, radius: 0.3 };
         let mut cam = WorldCamera::new(0.0, 0.0, 0.0, 10.0);
         for _ in 0..240 {
             cam.follow(DT, &set, &at);

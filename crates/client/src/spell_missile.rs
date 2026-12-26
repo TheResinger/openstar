@@ -1598,7 +1598,7 @@ mod tests {
         model.attachments.push(Attachment { id: missile::ANCHOR_POINT, bone: 0 });
         model.animations.push(Animation {
             sequence_id: missile::SEQ_STAND, flags: 1, ground_align: 0, region: 0, weight: 0, blend_ms: 0, start_ms: 0,
-            end_ms: 1000,
+            end_ms: 1000, hours: (0, 0),
         });
         FxModel::bare(model)
     }

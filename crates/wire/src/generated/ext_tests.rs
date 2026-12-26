@@ -1831,6 +1831,11 @@ fn roundtrip_0969_account_item_cooldowns() {
 }
 
 #[test]
+fn roundtrip_096f_account_weekly_omnibits() {
+    roundtrip::<AccountWeeklyOmnibits>();
+}
+
+#[test]
 fn roundtrip_0971_account_privilege_restriction_update() {
     roundtrip::<AccountPrivilegeRestrictionUpdate>();
 }

@@ -39,17 +39,14 @@
 //! **PROVISIONAL**:
 //! - The world's other slot source (`world + 0x1498` zero: the `+0x10e8` shortcuts, slots 0..=11) is not modelled;
 //!   every slot comes from the action set.
-//! - The cast check looks at the timers, whether the caster is dead, the costs and the caster's prerequisite only
-//!   ([`Units::cast_check`]). What
-//!   it does not look at goes to the server, which answers with 0x07FC.
+//! - What the cast check ([`Units::cast_check`], [`Units::press_failure`]) does not look at goes to the server, which
+//!   answers with 0x07FC.
 //! - With hold-to-continue off, the press's timer (`DAT_140c65904`) is taken as immediate.
 //! - The press-hold and charge-release path (cast methods 2 and 7 with hold-to-continue off or a tagged spell:
 //!   `FUN_1403bdb90`, behind `spell.useButtonDownForAbilities`) and the stand-up queue (`controlled + 0x1cc`) are not
 //!   built: such a press sends nothing.
 //! - The innate key first runs `FUN_1403bdac0(world)`, which empties a list at `world + 0x6358` and may stop a
 //!   timer (`+0x1628`). What they hold is not read; neither is modelled.
-//! - The target is the controlled unit's target; the client's `FUN_14055bdc0` (which may pick one for the spell) is
-//!   not traced.
 
 use std::cell::Ref;
 use std::collections::HashMap;
@@ -80,6 +77,8 @@ const FLOATING_BAR_SLOT_7_ACTION: u32 = 218;
 const PET_BAR_ACTION: u32 = 190;
 /// `Vital.tbl` 15, Focus.
 const VITAL_FOCUS: u32 = 15;
+/// `FUN_14045a950`'s answer for a friend.
+const FRIENDLY: u32 = 2;
 /// Slots per action set.
 const SLOTS: u32 = 48;
 /// `GameFormula.tbl` row whose `dataint0` is the debounce in ms (`FUN_140200220(0x472)`).
@@ -309,12 +308,15 @@ impl Units {
         if self.out_of_charges(spell) {
             return CastCheck { failures: vec![openstar_rules::cast_rules::NO_CHARGES], queued: false };
         }
+        if let Some(f) = self.faction_failure(spell4_id) {
+            return CastCheck { failures: vec![f], queued: false };
+        }
         let mut check = self.caster_failures(spell4_id, queue_max_ms, 0);
         check.failures.extend(self.caster_prerequisite_failure(player, self.cast_target(spell4_id), spell));
         check
     }
 
-    /// The failures of `FUN_1403afb10` in its order: the cast in progress, the caster's states but the conditions
+    /// The failures of `FUN_1403afb10` in its order: the caster's states but the conditions
     /// `ignored`, and their crowd control ([`Units::caster_failure`]), the cooldowns (`spec/rules/ability-queue.md`), the
     /// vitals the spell asks for and its costs.
     pub(crate) fn caster_failures(&self, spell4_id: u32, queue_max_ms: u32, ignored: u32) -> CastCheck {
@@ -324,7 +326,8 @@ impl Units {
         let timers = self.cast_timers(spell4_id).check(queue_max_ms);
         let caster = self.caster_failure(player, spell4_id, spell, ignored);
         let (requirement, cost) = (self.requirement_failure(player, spell), self.unpaid_cost(spell4_id));
-        let failures = [timers.cast, caster, timers.cooldown, requirement, cost].into_iter().flatten().collect();
+        let weapon = self.weapon_failure(spell4_id);
+        let failures = [caster, timers.cooldown, requirement, cost, weapon].into_iter().flatten().collect();
         CastCheck { failures, queued: timers.queued }
     }
 
@@ -341,20 +344,26 @@ impl Units {
         current(self.player()).or_else(|| current(self.player_ridden(&[KIND_VEHICLE])))
     }
 
-    /// What holds the player back from `spell4_id`: the [cast in progress](Units::current_cast) (`FUN_1403afb10`) and
-    /// the cooldowns (`FUN_1403b14c0`).
+    /// Whether the player holds `spell4_id` down: a press-hold or charge-release spell being cast. The global cooldown its
+    /// own press began does not hold it back (`FUN_1403bfd60`, `FUN_1403bd2f0`, the set at `world + 0x1588`): on the real
+    /// client a held Soothe keeps its white key while the others turn red (capture of 2026-12-26).
+    ///
+    /// **PROVISIONAL**: the set is taken to hold the spell of the cast in progress.
+    pub(crate) fn is_held(&self, spell4_id: u32) -> bool {
+        const HELD: [u32; 3] = [2, 6, 7];
+        HELD.contains(&self.spell(spell4_id).cast_method) && self.current_cast().is_some_and(|c| c.spell4_id == spell4_id)
+    }
+
+    /// What holds the player back from `spell4_id`: the cooldowns (`FUN_1403b14c0`). A cast in progress does not: the check
+    /// looks at one only with `+0x14` of its parameters set, which no caller does (`spec/rules/ability-queue.md` §2.1).
     fn cast_timers(&self, spell4_id: u32) -> Timers {
         let Some(spell) = self.spells.get(spell4_id) else { return Timers::default() };
         let clock = self.clock();
-        let cast = self
-            .current_cast()
-            .filter(|c| spell.blocked_by_cast(&self.spell(c.spell4_id)))
-            .map(|c| c.duration_ms.saturating_sub(clock.wrapping_sub(c.started_ms)));
-        let mut timers = Timers { cast, ..Default::default() };
+        let mut timers = Timers::default();
         for c in self.cooldowns() {
             let left = c.remaining_ms(clock);
             match c.kind {
-                0 if spell.on_global_cooldown() => timers.global = left,
+                0 if spell.on_global_cooldown() && !self.is_held(spell4_id) => timers.global = left,
                 1 if c.cooldown_id == spell4_id => timers.spell = left,
                 2 if c.cooldown_id != 0 && spell.cooldown_ids.contains(&c.cooldown_id) => {
                     timers.group = timers.group.max(left);
@@ -368,26 +377,45 @@ impl Units {
     /// The failure for the first of `spell4_id`'s costs (`Spell4.innateCostType0/1`, `innateCost0/1`) the player
     /// cannot pay from their Focus and class resources (`FUN_1403b3320`, which compares whole numbers). On the real
     /// client an Esper's Mind Burst (one Psi Point) is red with none.
+    ///
+    /// **PROVISIONAL**: the vitals 20 to 24 (interrupt armor's, the pets') are not looked at.
     fn unpaid_cost(&self, spell4_id: u32) -> Option<u16> {
         let spell = self.spells.get(spell4_id)?;
         let player = self.player().and_then(|p| self.get(p))?;
         spell.innate_costs.iter().filter(|&&(_, cost)| cost != 0).find_map(|&(vital, cost)| {
-            let (have, cost) = if vital == VITAL_FOCUS {
-                let modifier = openstar_rules::combat::focus_cost_modifier(self.formulas(), &*player);
-                (player.focus, (modifier * cost as f32 + 0.5) as i32)
-            } else {
-                (*player.resources.get(crate::unit_lib::vital_resource(vital)?)?, cost as i32)
+            let (have, cost) = match self.vital(&player, vital) {
+                Some((focus, _)) if vital == VITAL_FOCUS => {
+                    let modifier = openstar_rules::combat::focus_cost_modifier(self.formulas(), &*player);
+                    (focus, (modifier * cost as f32 + 0.5) as i32)
+                }
+                Some((have, _)) => (have, cost as i32),
+                None => return self.class_cost_failure(&player, vital, cost as f32),
             };
-            if (have as i32) < cost { cost_failure(vital) } else { None }
+            ((have as i32) < cost).then(|| vital_failure(vital))
         })
+    }
+
+    /// `FUN_1405e7980`: whether the player cannot pay `cost` of a vital that only their class knows, by `Class.tbl`'s columns
+    /// `vitalEnumResource00..07`: a Medic's Core (18) is their resource 1, and 2 to 5. It is enough that one resource of that
+    /// vital pays; else the failure is the last one's. A vital the class does not have refuses nothing.
+    fn class_cost_failure(&self, player: &crate::unit::UnitState, vital: u32, cost: f32) -> Option<u16> {
+        const REASONS: [u16; crate::unit_lib::CLASS_RESOURCES] = [50, 51, 52, 53, 54, 55, 56, 177];
+        let columns = self.class_resources.get(&player.class_id)?;
+        let mut last = None;
+        for (i, _) in columns.iter().enumerate().filter(|(_, &v)| v == vital) {
+            if player.resources[i] >= cost {
+                return None;
+            }
+            last = Some(REASONS[i]);
+        }
+        last
     }
 
     /// Asks the [cast check](Units::cast_check) whether a request for `spell4_id` goes out, which it does for a free
     /// spell and for a queued one alike: `Some` of whether it is queued. A refusal raises `SpellCastFailed`
     /// (`FUN_1403a12a0`) with the first failure, which is where the client's check stops when it casts.
     ///
-    /// The 0x04DB press does not ask: the client's check only lists a timer or a cost that refuses there and sends
-    /// the press all the same (`spec/rules/ability-queue.md` §3).
+    /// The 0x04DB press asks [`Units::press_failure`] instead.
     fn may_cast(&self, spell4_id: u32, settings: ActionBarSettings) -> Option<bool> {
         let check = self.cast_check(spell4_id, settings.queue_max_ms);
         let Some(&reason) = check.failures.first() else {
@@ -525,9 +553,15 @@ impl Units {
         let tagged = spell.tags.iter().any(|t| CAST_NOW_TAGS.contains(t));
         let last = self.action_bar.borrow().states.get(&shortcut).copied().unwrap_or(0);
         match state {
-            // The 0x04DB press goes out whatever the check lists: the server refuses it or holds it
+            // The 0x04DB press goes out while a timer or a cost refuses: the server refuses it or holds it
             // (`spec/rules/ability-queue.md` §3). The key is red meanwhile.
-            2 => self.press_ability(base_id, settings, now),
+            2 => match self.press_failure(spell4_id) {
+                None => self.press_ability(base_id, settings, now),
+                Some(reason) => {
+                    log::debug!(target: "action_bar", "spell {spell4_id}: press refused here, reason {reason}");
+                    self.cast_refused(spell4_id, reason);
+                }
+            },
             0 => {
                 if !tagged && settings.hold_to_continue && last == 2 {
                     self.release_ability(base_id, now);
@@ -674,15 +708,21 @@ impl Units {
     /// The unit a cast of `spell4_id` from the bar names (`FUN_14055bdc0`): by the spell's target type
     /// (`0x14055bed3`) the target for 1, 3, 5 and 8, none for a ground reticle's 4, else the caster itself, whatever
     /// it has targeted. The real client named the player's own unit with every button of an Esper's (149 of them,
-    /// recorded 2026-12-24); with another's a server refuses what is cast round the caster.
+    /// recorded 2026-12-24); with another's a server refuses what is cast round the caster. A helpful spell that may go on
+    /// its caster does so unless the target is friendly: Bolster is lit without a target (capture of 2026-12-26).
     ///
-    /// **PROVISIONAL**, not done: for the first group with no target a press (not the button's check) takes the enemy
-    /// nearest ahead within `GameFormula` 325's 5 m; and with the preference at bit 0 of `world + 0x7ba0` a helpful spell
-    /// that may go on its caster (`Spell4TargetMechanics.flags` 1 and 2) does so unless the target is friendly.
+    /// **PROVISIONAL**, not done: for the first group with no target a 0x009A cast (not a check) takes the enemy nearest
+    /// ahead within `GameFormula` 325's 5 m; and a friend outside the spell's target group is not passed over.
     pub(crate) fn cast_target(&self, spell4_id: u32) -> u32 {
         /// `Spell4Base.castMethod` of the casts that name no unit.
         const NAMES_NONE: u32 = 3;
         let spell = self.spell(spell4_id);
+        if self.spells.cast_rules.get(spell4_id).falls_back_to_caster() {
+            let caster = self.controlled_unit().unwrap_or(0);
+            let target = self.current_target();
+            let friend = self.get(target).is_some() && self.disposition(caster, target) == FRIENDLY;
+            return if friend { target } else { caster };
+        }
         match spell.target_type {
             _ if spell.cast_method == NAMES_NONE => 0,
             1 | 3 | 5 | 8 => self.current_target(),
