@@ -27,6 +27,9 @@ use crate::grid::GridClick;
 use crate::slider::SliderPart;
 use crate::tree::{EventArg, UiEvent, WindowId, WindowTree};
 
+/// The class that keeps its presses to itself.
+const ABILITY_WINDOW: &str = "AbilityItemWindow";
+
 /// Seconds between two clicks on one window that count as a double click.
 const DOUBLE_CLICK: f64 = 0.4;
 
@@ -73,18 +76,24 @@ pub(crate) const HOVER_EVENTS: [&str; 2] = ["MouseEnter", "MouseExit"];
 impl WindowTree {
     /// The topmost window under (x, y) that takes the mouse.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<WindowId> {
-        self.hit_through(x, y).0
+        self.hit_through(x, y, &[]).0
     }
 
     /// [`Self::hit_test`], and what it went through on the way that listens for the mouse coming and going: a window that
-    /// lets the mouse through is told of it all the same ([`Self::update_hover`]).
-    fn hit_through(&self, x: f32, y: f32) -> (Option<WindowId>, Vec<WindowId>) {
+    /// lets the mouse through is told of it all the same ([`Self::update_hover`]). `passed` are looked past.
+    fn hit_through(&self, x: f32, y: f32, passed: &[WindowId]) -> (Option<WindowId>, Vec<WindowId>) {
         let through = std::cell::RefCell::new(Vec::new());
-        let hit = self.hit_topmost(x, y, &through);
+        let hit = self.hit_topmost(x, y, passed, &through);
         (hit, through.into_inner())
     }
 
-    fn hit_topmost(&self, x: f32, y: f32, through: &std::cell::RefCell<Vec<WindowId>>) -> Option<WindowId> {
+    fn hit_topmost(
+        &self,
+        x: f32,
+        y: f32,
+        passed: &[WindowId],
+        through: &std::cell::RefCell<Vec<WindowId>>,
+    ) -> Option<WindowId> {
         for id in self.roots_topmost_first() {
             // PROVISIONAL: a matrix window takes the mouse all over although its form has `IgnoreMouse`: its nodes
             // light up under it and the stock addon works its tooltip from the window's `MouseMove`.
@@ -97,7 +106,7 @@ impl WindowTree {
                 if !has && HOVER_EVENTS.iter().any(|e| w.event_function(e).is_some()) {
                     through.borrow_mut().push(id);
                 }
-                has.then_some(id)
+                (has && !passed.contains(&id)).then_some(id)
             };
             // A `NewWindowDepth` window is drawn in a layer over everything drawn before it and over its later
             // siblings (`crate::render`), so the layers are tried from the last drawn to the root's own.
@@ -252,6 +261,7 @@ impl WindowTree {
         }
         self.query_begin_drag();
         self.bag_drag();
+        self.ability_drag();
     }
 
     /// The window under the mouse. When it changed, the old one and each of its ancestors the mouse is no longer
@@ -271,7 +281,7 @@ impl WindowTree {
     /// sent. The client sends them as its walk leaves each window, children first; the order here is taken from that.
     pub(crate) fn update_hover(&mut self) -> Option<WindowId> {
         let (mx, my) = self.mouse;
-        let (hit, through) = self.hit_through(mx, my);
+        let (hit, through) = self.hit_through(mx, my, &[]);
         let inside = |t: &WindowTree, id| t.is_visible(id) && t.mouse_inside(id, mx, my);
         let mut over = std::mem::take(&mut self.hover_through);
         over.retain(|id| self.contains(*id));
@@ -334,57 +344,21 @@ impl WindowTree {
                 .last_click
                 .is_some_and(|(w, t)| w == target && self.time - t < DOUBLE_CLICK);
             self.last_click = Some((target, self.time));
-            let enabled = self.enabled_in_tree(target);
-            let is_edit = self.get(target).is_some_and(|w| w.edit.is_some());
-            self.set_focus(if is_edit && enabled { Some(target) } else { None });
-            if is_edit && enabled {
-                // PROVISIONAL: a click puts the caret at the end.
-                if let Some(w) = self.get_mut(target) {
-                    let n = w.text.chars().count();
-                    if let Some(e) = w.edit.as_mut() {
-                        e.cursor = n;
-                        e.anchor = n;
-                    }
-                }
-            }
-            // A left press on a tab window's strip switches tabs (FUN_140179b80, `crate::tab`).
-            if enabled && button == MouseButton::Left && self.get(target).is_some_and(|w| w.tabs.is_some()) {
-                let (mx, my) = self.mouse;
-                if self.press_tab(target, mx, my) {
-                    return true;
-                }
-            }
-            // A left press that starts moving or sizing the window is not its `MouseButtonDown` (`crate::window_move`).
-            if enabled && button == MouseButton::Left && self.press_move(target) {
-                return true;
-            }
-            self.pressed = Some((target, button as u8));
-            if enabled {
-                self.slider_press(target, button);
-                self.spinner_press(target, button);
-                self.grid_press(target, b, double);
-                self.bag_press(target, button);
-                self.matrix_press(target, button);
-                self.costume_press(target, button);
-                self.zone_map_press(target, button);
-                self.shortcut_press(target, button);
-            }
-            let (x, y) = self.local(target);
-            self.push_event(
-                "MouseButtonDown",
-                target,
-                vec![
-                    EventArg::Int(b),
-                    EventArg::Int(x as i64),
-                    EventArg::Int(y as i64),
-                    EventArg::Bool(double),
-                ],
-            );
-            if enabled && self.get(target).is_some_and(|w| w.button.is_some()) {
-                self.push_event("ButtonDown", target, vec![EventArg::Int(b)]);
-            }
+            self.press_passed = (Vec::new(), button as u8, double);
+            self.press(target, button, double);
             true
         } else {
+            if button == MouseButton::Left {
+                self.ability_release();
+            }
+            // The windows the press went through are under the mouse too.
+            let (mut passed, passed_button, _) = std::mem::take(&mut self.press_passed);
+            passed.retain(|id| passed_button == button as u8 && self.contains(*id) && self.mouse_over(*id));
+            for &id in &passed {
+                let (x, y) = self.local(id);
+                self.push_event("MouseButtonUp", id, vec![EventArg::Int(b), EventArg::Int(x as i64), EventArg::Int(y as i64)]);
+            }
+            let hover = if passed.is_empty() { self.hover } else { self.hit_through(self.mouse.0, self.mouse.1, &passed).0 };
             // The release ends a tab's hold (0x140179cc3) or a window's move (`FUN_1400ca410`); the press was the
             // tab's or the move's, so the release is too.
             if button == MouseButton::Left {
@@ -406,14 +380,17 @@ impl WindowTree {
             if pb != button as u8 || !self.contains(target) {
                 return false;
             }
+            // An ability's window has its own release (`crate::drag`).
+            if self.get(target).is_some_and(|w| w.class == ABILITY_WINDOW) {
+                return true;
+            }
             let (x, y) = self.local(target);
             self.push_event(
                 "MouseButtonUp",
                 target,
                 vec![EventArg::Int(b), EventArg::Int(x as i64), EventArg::Int(y as i64)],
             );
-            let over = self
-                .hover
+            let over = hover
                 .is_some_and(|h| h == target || self.is_ancestor(target, h));
             let enabled = self.enabled_in_tree(target);
             let accepts = self.get(target).and_then(|w| w.button.as_ref()).is_some_and(|bd| {
@@ -427,6 +404,86 @@ impl WindowTree {
             }
             true
         }
+    }
+
+    /// The press of `button` on `target`.
+    fn press(&mut self, target: WindowId, button: MouseButton, double: bool) {
+        let b = button as i64;
+        let enabled = self.enabled_in_tree(target);
+        let is_edit = self.get(target).is_some_and(|w| w.edit.is_some());
+        self.set_focus(if is_edit && enabled { Some(target) } else { None });
+        if is_edit && enabled {
+            // PROVISIONAL: a click puts the caret at the end.
+            if let Some(w) = self.get_mut(target) {
+                let n = w.text.chars().count();
+                if let Some(e) = w.edit.as_mut() {
+                    e.cursor = n;
+                    e.anchor = n;
+                }
+            }
+        }
+        // A left press on a tab window's strip switches tabs (FUN_140179b80, `crate::tab`).
+        if enabled && button == MouseButton::Left && self.get(target).is_some_and(|w| w.tabs.is_some()) {
+            let (mx, my) = self.mouse;
+            if self.press_tab(target, mx, my) {
+                return;
+            }
+        }
+        // A left press that starts moving or sizing the window is not its `MouseButtonDown` (`crate::window_move`).
+        if enabled && button == MouseButton::Left && self.press_move(target) {
+            return;
+        }
+        self.pressed = Some((target, button as u8));
+        if self.get(target).is_some_and(|w| w.class == ABILITY_WINDOW) {
+            if enabled && button == MouseButton::Left {
+                self.ability_press(target);
+            }
+            return;
+        }
+        if enabled {
+            self.slider_press(target, button);
+            self.spinner_press(target, button);
+            self.grid_press(target, b, double);
+            self.bag_press(target, button);
+            self.matrix_press(target, button);
+            self.costume_press(target, button);
+            self.zone_map_press(target, button);
+            self.shortcut_press(target, button);
+        }
+        let (x, y) = self.local(target);
+        self.push_event(
+            "MouseButtonDown",
+            target,
+            vec![
+                EventArg::Int(b),
+                EventArg::Int(x as i64),
+                EventArg::Int(y as i64),
+                EventArg::Bool(double),
+            ],
+        );
+        if enabled && self.get(target).is_some_and(|w| w.button.is_some()) {
+            self.push_event("ButtonDown", target, vec![EventArg::Int(b)]);
+        }
+    }
+
+    /// After the `MouseButtonDown` of `id` was not taken: a window that lets the mouse through (flag bit 14) leaves the press
+    /// to what is under it (`FUN_1400d2120`). Nothing if the button is up again.
+    pub fn press_through(&mut self, id: WindowId) {
+        let Some((_, button)) = self.pressed.filter(|p| p.0 == id) else { return };
+        if self.get(id).is_none_or(|w| !w.passes_mouse) {
+            return;
+        }
+        self.press_passed.0.push(id);
+        self.pressed = None;
+        let Some(target) = self.hit_through(self.mouse.0, self.mouse.1, &self.press_passed.0).0 else { return };
+        let button = match button {
+            0 => MouseButton::Left,
+            1 => MouseButton::Right,
+            2 => MouseButton::Middle,
+            3 => MouseButton::Button4,
+            _ => MouseButton::Button5,
+        };
+        self.press(target, button, self.press_passed.2);
     }
 
     /// The wheel over a MiniMapWindow (vtable `+0x150`, `FUN_1406bfb80`): with the mouse in its client rect
@@ -1290,6 +1347,55 @@ mod tests {
         assert_eq!(to(75.0), (None, vec![]));
         assert_eq!(to(25.0), (b(), vec![]));
         assert_eq!(to(150.0), (None, vec!["MouseExit".to_string()]));
+    }
+
+    #[test]
+    fn a_press_not_taken_goes_through_to_the_ability_under_it() {
+        // As a slot of the stock ability builder has it.
+        let doc = FormDoc::parse(
+            r#"<Forms><Form Name="F" RAnchorOffset="200" BAnchorOffset="100" IgnoreMouse="1">
+                <Control Class="AbilityItemWindow" Name="Display" ListItem="1" IgnoreMouse="0" RAnchorOffset="50" BAnchorOffset="50"/>
+                <Control Class="Window" Name="Catcher" RAnchorOffset="50" BAnchorOffset="50">
+                    <Event Name="MouseButtonDown" Function="On"/>
+                </Control>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(800.0, 600.0);
+        let form = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let [display, catcher] = ["Display", "Catcher"].map(|n| tree.find_child(form, n).unwrap());
+        tree.get_mut(display).unwrap().ability_id = 7;
+        let press = |tree: &mut WindowTree| {
+            tree.mouse_move(10.0, 10.0);
+            tree.mouse_button(MouseButton::Left, true);
+            let down: Vec<_> = tree.take_events().into_iter().filter(|e| e.name == "MouseButtonDown").map(|e| e.target).collect();
+            assert_eq!(down, [catcher]);
+        };
+        use crate::drag::AbilityAction::*;
+        // The handler took it: nothing under the window hears of it.
+        press(&mut tree);
+        tree.mouse_move(30.0, 10.0);
+        tree.mouse_button(MouseButton::Left, false);
+        assert!(tree.take_ability_actions().is_empty());
+        // It did not: the ability is selected, and dragged once the mouse is 7 pixels away.
+        press(&mut tree);
+        tree.press_through(catcher);
+        assert_eq!(tree.take_ability_actions(), [Selected(display)]);
+        tree.mouse_move(16.0, 10.0);
+        assert!(tree.take_ability_actions().is_empty());
+        tree.mouse_move(17.0, 10.0);
+        tree.mouse_move(18.0, 10.0);
+        assert_eq!(tree.take_ability_actions(), [Drag(display)]);
+        tree.take_events();
+        tree.mouse_button(MouseButton::Left, false);
+        let up: Vec<_> = tree.take_events().into_iter().filter(|e| e.name == "MouseButtonUp").map(|e| e.target).collect();
+        assert_eq!(up, [catcher]);
+        // A drag asks both of them, and what they are in.
+        tree.begin_drag(display, "DDSpellbookItem", "", 0, "", false);
+        assert_eq!(tree.drag_query_chain(), [catcher, display, form]);
     }
 
     #[test]

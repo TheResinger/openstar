@@ -10,7 +10,7 @@ use openstar_lua::openstar_rules::spell::EffectDef;
 use openstar_lua::openstar_rules::tooltip_data::{AoeRow, EffectRow, SpellExtra, TooltipData};
 use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_wire::{
-    AbilityBook, AbilityBookEntry, AnyMessage, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
+    AbilityBook, AbilityBookEntry, AnyMessage, ItemAdd, ItemLocation, ItemRecord, RegisterUnitKind20, RegisterUnitKindBody, RegisterWorldUnit,
 };
 use openstar_lua::ingame::install_ingame_globals;
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, LuaSpell, Units};
@@ -106,6 +106,9 @@ fn units(text: &str) -> Rc<Units> {
     units.apply(&AnyMessage::AbilityBook(AbilityBook {
         entries: vec![AbilityBookEntry { spell4_base_id: IMPALE, tier: 2, spec_index: 4 }],
     }));
+    let location = ItemLocation { location: 4, slot: 0 };
+    let item = ItemRecord { item_id: IMPALE, location, ..Default::default() };
+    units.apply(&AnyMessage::ItemAdd(ItemAdd { item, reason: 0 }));
     Rc::new(units)
 }
 

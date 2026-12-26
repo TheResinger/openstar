@@ -41,6 +41,7 @@ const CC_STATE_DATA: &str = "ClientData://DB/CCStateAdditionalData.tbl";
 const SPELL4_MODIFICATION: &str = "ClientData://DB/Spell4Modification.tbl";
 const SPELL4_EFFECT_MODIFICATION: &str = "ClientData://DB/Spell4EffectModification.tbl";
 const SPELL_LEVEL: &str = "ClientData://DB/SpellLevel.tbl";
+const SPELL4_TIER_REQUIREMENTS: &str = "ClientData://DB/Spell4TierRequirements.tbl";
 const XP_PER_LEVEL: &str = "ClientData://DB/XpPerLevel.tbl";
 const SPELL4_SERVICE_TOKEN_COST: &str = "ClientData://DB/Spell4ServiceTokenCost.tbl";
 const CREATURE2: &str = "ClientData://DB/Creature2.tbl";
@@ -295,6 +296,9 @@ pub fn load(fs: Option<&FileSystem>) -> Units {
         }
         if let Some(t) = table(fs, SPELL_LEVEL) {
             spells.read_spell_levels(&t).unwrap_or_else(|e| log::warn!("{SPELL_LEVEL}: {e}"));
+        }
+        if let Some(t) = table(fs, SPELL4_TIER_REQUIREMENTS) {
+            spells.read_tier_requirements(&t).unwrap_or_else(|e| log::warn!("{SPELL4_TIER_REQUIREMENTS}: {e}"));
         }
         if let Some(t) = table(fs, SPELL4_SERVICE_TOKEN_COST) {
             spells.read_service_token_costs(&t).unwrap_or_else(|e| log::warn!("{SPELL4_SERVICE_TOKEN_COST}: {e}"));

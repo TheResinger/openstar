@@ -526,8 +526,8 @@ impl Window {
     /// Whether the mouse goes to what is under the window (flag bit 14).
     ///
     /// **PROVISIONAL**: the client hands a press to such a window too and goes on to what is under it unless a handler
-    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself,
-    /// but for those of [`crate::input::HOVER_EVENTS`], which it gets without.
+    /// took it (`FUN_1400d2120`); here a [`Window::passes_mouse`] one with handlers has the mouse for itself, until its
+    /// `MouseButtonDown` was not taken ([`WindowTree::press_through`]), but for those of [`crate::input::HOVER_EVENTS`], which it gets without.
     pub fn lets_mouse_through(&self) -> bool {
         let only_hover = || self.events.iter().all(|(e, _)| crate::input::HOVER_EVENTS.contains(&e.as_str()));
         self.ignore_mouse || self.passes_mouse && only_hover()
@@ -690,6 +690,12 @@ pub struct WindowTree {
     /// The button held on a bag's cell or an item slot, and what the mouse did to their items ([`crate::bag`]).
     pub(crate) bag_pressed: Option<crate::bag::BagPress>,
     pub(crate) bag_actions: Vec<crate::bag::BagAction>,
+    /// The AbilityItemWindow the left button is held on, and what the mouse did to such windows (`crate::drag`).
+    pub(crate) ability_pressed: Option<crate::drag::AbilityPress>,
+    pub(crate) ability_actions: Vec<crate::drag::AbilityAction>,
+    /// The press in progress: the windows it went through ([`WindowTree::press_through`]), its button, and whether it was a
+    /// double click.
+    pub(crate) press_passed: (Vec<WindowId>, u8, bool),
     /// The ActionBarButtons held down, each with its mouse button, and what the mouse did to them since the script
     /// host last asked ([`crate::input::ShortcutSignal`]).
     pub(crate) shortcut_pressed: Vec<(WindowId, crate::input::MouseButton)>,
@@ -775,6 +781,9 @@ impl WindowTree {
             drag_query_sent: false,
             bag_pressed: None,
             bag_actions: Vec::new(),
+            ability_pressed: None,
+            ability_actions: Vec::new(),
+            press_passed: (Vec::new(), 0, false),
             shortcut_pressed: Vec::new(),
             shortcut_signals: Vec::new(),
             zone_map_wheels: Vec::new(),
@@ -1611,6 +1620,7 @@ impl WindowTree {
             None if w.relative_to_client => parent_client,
             None => parent_rect,
         };
+        let whole = w.world_anchor.is_none();
         let mut rect = anchor_rect(base, w.anchor_points, w.anchor_offsets).translate(-scroll.0, -scroll.1);
         // A named edge starts from its controller's edge, in the parent's
         // coordinates (`FUN_14014e200`), instead of `point × size`; with no
@@ -1638,6 +1648,18 @@ impl WindowTree {
                     _ => rect.bottom = base.top + local + offsets[3] - scroll.1,
                 }
             }
+        }
+        // Each edge is a whole pixel of the parent, cut towards its left top corner (`FUN_14014e8d0`).
+        if whole {
+            let cut = |edge: f32, from: f32, scroll: f32| {
+                let at = edge + scroll - from;
+                let whole = at.round();
+                from + if (at - whole).abs() < CUT_SLACK { whole } else { at.trunc() } - scroll
+            };
+            rect.left = cut(rect.left, parent_rect.left, scroll.0);
+            rect.top = cut(rect.top, parent_rect.top, scroll.1);
+            rect.right = cut(rect.right, parent_rect.left, scroll.0);
+            rect.bottom = cut(rect.bottom, parent_rect.top, scroll.1);
         }
         let margins = if w.border { res.template_margins(&w.template) } else { [0.0; 4] };
         let client = rect.inset(margins[0], margins[1], margins[2], margins[3]);
@@ -1677,10 +1699,10 @@ impl WindowTree {
         self.get(id).map(|w| w.rect).unwrap_or_default()
     }
 
-    /// Rect of the parent's client area (or the screen) a window anchors to.
-    pub fn parent_client(&self, id: WindowId) -> Rect {
+    /// The parent's rect (or the screen), whose left top corner a window's own rect counts from (`FUN_1400cb3d0`).
+    pub fn parent_rect(&self, id: WindowId) -> Rect {
         match self.get(id).and_then(|w| w.parent).and_then(|p| self.get(p)) {
-            Some(p) => p.client,
+            Some(p) => p.rect,
             None => self.screen,
         }
     }
@@ -1819,6 +1841,9 @@ pub fn parse_anchor_point(v: &str) -> (f32, Option<String>) {
         Some(_) => (0.0, Some(v.to_owned())),
     }
 }
+
+/// Keeps an edge that is whole but for the rounding of what was added up to it from losing a pixel to the cut.
+const CUT_SLACK: f32 = 1.0 / 512.0;
 
 /// `edge = base edge + point × base size + offset` for each edge.
 pub fn anchor_rect(base: Rect, points: [f32; 4], offsets: [f32; 4]) -> Rect {
@@ -2440,6 +2465,25 @@ mod tests {
 
     /// FUN_1400cb890: the parent's client rect with `RelativeToClient`, else its whole rect. A window without a
     /// `Template` has its parent's, a top-level one `Default`.
+    #[test]
+    fn edges_are_cut_to_whole_pixels_of_the_parent() {
+        let doc = crate::form::FormDoc::parse(
+            r#"<Forms><Form Name="F" LAnchorOffset="10" RAnchorOffset="858" BAnchorOffset="50">
+                <Control Name="Tab" LAnchorPoint="0.33" RAnchorPoint="0.66" BAnchorPoint="1"/>
+            </Form></Forms>"#,
+        )
+        .unwrap();
+        let res = UiResources::empty();
+        let mut tree = WindowTree::default();
+        tree.set_screen_size(1920.0, 1080.0);
+        let form = tree.create_form(&doc.forms[0], Parent::Default, None, &res);
+        tree.layout(&res);
+        let tab = tree.find_child(form, "Tab").unwrap();
+        // 279.84 and 559.68 of 848.
+        let r = tree.get(tab).unwrap().rect;
+        assert_eq!([r.left, r.right, r.width()], [289.0, 569.0, 280.0]);
+    }
+
     #[test]
     fn client_relative_anchors_and_inherited_templates() {
         let mut res = UiResources::empty();

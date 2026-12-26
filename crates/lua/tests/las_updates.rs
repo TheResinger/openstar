@@ -147,10 +147,51 @@ fn staging_tiers_moves_the_points() {
     assert_eq!(tier(&rt, STRIKE, 258), "MultiValue([Integer(1), Boolean(false), Integer(4)])");
     // A tier the ability does not have: false.
     assert_eq!(tier(&rt, STRIKE, 5), "MultiValue([Integer(1), Boolean(false), Integer(4)])");
-    // The committed tier is unchanged.
-    assert_eq!(ask(&rt, "A.GetAbilitiesList(1)[1].nCurrentTier"), "MultiValue([Integer(1)])");
     assert!(units.drain_ui_events().is_empty());
     assert!(units.drain_requests().is_empty());
+}
+
+#[test]
+fn the_entries_read_the_staged_tier() {
+    let (rt, units) = runtime();
+    let entry = "(function() local a, s = A.GetAbilitiesList(1)[1], '' for _, t in ipairs(a.tTiers) do s = s .. (t.bIsActive and 'X' or 'o') end return a.nCurrentTier, a.bIsActive, s end)()";
+    assert_eq!(ask(&rt, entry), "MultiValue([Integer(1), Boolean(true), String(\"Xooo\")])");
+    rt.eval("t", "A.UpdateSpellTier(500, 3)").unwrap();
+    assert_eq!(ask(&rt, entry), "MultiValue([Integer(3), Boolean(true), String(\"XXXo\")])");
+    // A set the server sends drops what is staged.
+    units.apply(&AnyMessage::ActionSet(openstar_lua::openstar_wire::ActionSet { result: 1, ..Default::default() }));
+    assert_eq!(ask(&rt, entry), "MultiValue([Integer(1), Boolean(true), String(\"Xooo\")])");
+    assert_eq!(ask(&rt, "G.GetAbilityPoints()"), "MultiValue([Integer(4)])");
+}
+
+#[test]
+fn the_answers_to_an_edit_fire_their_events() {
+    use openstar_lua::openstar_wire::{ActionSet, AmpRespecResult, SpecChanged};
+    let (rt, units) = runtime();
+    let events = |units: &Units| -> Vec<String> { units.drain_ui_events().iter().map(|e| e.name.to_string()).collect() };
+    units.apply(&AnyMessage::AmpList(AmpList { spec_index: 0, amp_ids: vec![10] }));
+    assert_eq!(events(&units), ["CharacterEldanAugmentationsUpdated"]);
+    units.apply(&AnyMessage::AmpRespecResult(AmpRespecResult { spec_indexes: vec![0], results: vec![1] }));
+    assert_eq!(events(&units), ["CharacterEldanAugmentationsReset"]);
+    assert_eq!(ask(&rt, "A.GetAvailablePower()"), ask(&rt, "A.GetTotalPower()"));
+    units.apply(&AnyMessage::ActionSet(ActionSet { result: 1, ..Default::default() }));
+    assert!(events(&units).is_empty());
+    units.apply(&AnyMessage::ActionSet(ActionSet { result: 39, ..Default::default() }));
+    assert_eq!(events(&units), ["ActionSetError"]);
+    // Only a change that went through drops what is staged.
+    rt.eval("t", "A.UpdateSpellTier(500, 2)").unwrap();
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 3 }));
+    assert_eq!(ask(&rt, "A.GetCurrentSpec(), G.GetAbilityPoints()"), "MultiValue([Integer(1), Integer(3)])");
+    units.apply(&AnyMessage::SpecChanged(SpecChanged { spec_index: 1, result: 0 }));
+    assert_eq!(ask(&rt, "A.GetCurrentSpec(), G.GetAbilityPoints()"), "MultiValue([Integer(2), Integer(4)])");
+    assert_eq!(events(&units), ["SpecChanged", "SpecChanged"]);
+}
+
+#[test]
+fn staged_amps_come_off_the_available_power() {
+    let (rt, _units) = runtime();
+    rt.eval("t", "assert(A.UpdateEldanAugmentationSpec(10) == 1)").unwrap();
+    assert_eq!(ask(&rt, "A.GetTotalPower() - A.GetAvailablePower(), A.GetTotalPower() - A.GetAvailableLockedInPower()"), "MultiValue([Integer(2), Integer(0)])");
 }
 
 #[test]

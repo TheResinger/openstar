@@ -251,11 +251,14 @@ impl WindowTree {
     /// roots and each window's children topmost first, children before their parent (`FUN_1400e6d10`,
     /// `FUN_1400c84b0`).
     pub fn take_tooltip_chain(&mut self) -> Vec<WindowId> {
+        if std::mem::take(&mut self.tip.pending) { self.hovered_windows() } else { Vec::new() }
+    }
+
+    /// The windows under the mouse, topmost first, children before their parent.
+    pub(crate) fn hovered_windows(&self) -> Vec<WindowId> {
         let mut out = Vec::new();
-        if std::mem::take(&mut self.tip.pending) {
-            for r in self.roots_topmost_first() {
-                self.hovered(r, true, &mut out);
-            }
+        for r in self.roots_topmost_first() {
+            self.hovered(r, true, &mut out);
         }
         out
     }
