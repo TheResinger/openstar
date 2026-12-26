@@ -1,7 +1,7 @@
 ---
 title: Audio (sound banks, media, events, mixing, positions, volumes, the zones' music and ambience, and the units' sounds)
 status: verified
-date: 2026-12-20
+date: 2026-12-25
 client_functions:
   - FUN_14034b030
   - FUN_14083f1f0
@@ -111,6 +111,20 @@ client_functions:
   - FUN_1408776d0
   - FUN_140877de0
   - FUN_140878910
+  - FUN_14084eef0
+  - FUN_14085ac00
+  - FUN_140843fb0
+  - FUN_14084d690
+  - FUN_14085c7e0
+  - FUN_140867fd0
+  - FUN_140864b80
+  - FUN_14089f730
+  - FUN_1408bf110
+  - FUN_1408d1e50
+  - FUN_1408d2380
+  - FUN_1408d2bc0
+  - FUN_140719090
+  - FUN_1403469f0
 tables:
   - SoundEvent.tbl
   - SoundContext.tbl
@@ -209,20 +223,23 @@ Each chunk is a 4-byte tag, a `u32` size and that many bytes. All numbers are li
    user sends, `u8` has user sends, then if set four `u32` auxiliary buses (`FUN_14084ff60`, 0 for none). Voice limits
    (`FUN_14084f950`), 13 bytes: `u8` how a silent voice comes back, `u8` drop the newest, `u8` keep the dropped one running
    unheard, `u16` the most at once (0: any number), `u8` counted over all game objects, `u8` what a voice below the
-   threshold does, `u8` its own limit counts besides its parent's, `u8`, four `u8` flags not followed.
+   threshold does, `u8` its own limit counts besides its parent's, `u8` what is below the threshold is its own setting, `u8` of
+   the dynamic range, `u8` **own loudness setting**, `u8` **bring the media to one loudness** (§6.1), `u8` of the dynamic range.
 6. States (`FUN_140853c70`): list of `u32` group, `u8`, `u16` count, 8 bytes each.
 7. Parameter curves (`FUN_140854560`): `u16` count of: `u32` parameter, `u32` property, `u32` curve ID, `u8` scaling,
    `u16` points, each `f32` x, `f32` y, `u32` interpolation.
 
-**Voice limits** `[code]`. A sound that starts goes up its parents (`FUN_14085ac00`): the limit of the nearest object with
-one of its own (the eighth byte), else of the topmost, is the one asked, on its game object or everywhere. With the
-most reached, the voice of the lowest priority goes (`FUN_140843fb0`; property 5, of the nearest object whose first priority
-byte is set, else of the topmost): the new one when its priority is lower, or as low with "drop the newest"; else the old one.
-It ends, or runs on unheard. `[data]` The announcer's lines (`Play_GameEvent_Announcer_*`) are below 923815847: one
-everywhere, the newest dropped. The level-up is cast twice, 2 s apart, and its line takes 2 to 4 s, so **it is spoken once**.
-Its music (`Play_Level_Up_Rock`) has no limit, but its stop ends every one on the unit (§8.3).
-**PROVISIONAL**: the limits of buses and those of what a container plays are left out; of equals the oldest goes; one
-that fades out is not counted.
+**Voice limits** `[code]`. Each *sound* that starts goes up its parents (`FUN_14084eef0`): the limit of the nearest object with
+one of its own (the eighth byte), else of the topmost, is the one asked, on its game object or everywhere. Then up its buses
+the same way (`FUN_14085ac00`), always everywhere. With the most reached, the voice of the lowest priority goes
+(`FUN_140843fb0`; property 5, of the nearest object whose first priority byte is set, else of the topmost): the new one when its
+priority is lower, or as low with "drop the newest"; else the old one. It ends, or runs on unheard. `[table]` The buses with a limit:
+1276053785, of the units' and the communicator's voices, has **one, the newest dropped**; the top bus 100, the oldest dropped.
+`[data]` The announcer's lines (`Play_GameEvent_Announcer_*`) are below 923815847: one everywhere, the newest dropped. The level-up
+is cast twice, 2 s apart, and its line takes 2 to 4 s, so **it is spoken once**. Its music (`Play_Level_Up_Rock`) has no limit, but
+its stop ends every one on the unit (§8.3). **PROVISIONAL**: of equals the oldest goes; one that fades out is not counted; the
+distance is not taken off the priority (property 6, on 4,126 nodes); music counts for no limit, and what a voice below the
+volume threshold does (`STMG`, -60.3 dB) is left out.
 
 | Property | Meaning | Property | Meaning |
 |---|---|---|---|
@@ -230,7 +247,11 @@ that fades out is not counted.
 | 2 | pitch, cents | 14 | delay, ms (integer) |
 | 3 | low-pass filter | 15 | fade time, ms (integer) |
 | 4 | bus volume, dB | 5, 6 | priority and its distance offset |
-| 7 | times to play (integer, 0 = for ever) | | |
+| 7 | times to play (integer, 0 = for ever) | 24 to 27, 28 | an effect slot switched off (at 0.5 or more), all four |
+| 25 | seconds before it starts, random range too (`0x14084ed4b`) | 33 | dB more (`0x14084d7b3`) |
+
+The pan (11, 12) is -100 to 100, left to right and behind to in front. 26 to 32 are of a dynamic range no bus uses (all 44 have its
+settings at their defaults and off). **PROVISIONAL**: that 33 is just added to the volume.
 
 A curve with scaling 2 holds a **gain stored as the gain less one** (`FUN_1408688f0` adds it back) `[code]`; other
 scalings are decibels. Between two points `t` runs from 0 to 1 and the value from the first to the second by the first
@@ -255,7 +276,8 @@ point's interpolation (`FUN_140835ca0`, `FUN_140837010`) `[code]`:
 | Random / sequence (`FUN_14086dcf0`) | node; `u16` loops (0 = for ever), 4 bytes of its range; `f32` transition ms, two `f32` of its range; `u16` avoid repeats; `u8` transition mode, `u8` shuffle, `u8` sequence; 3 flags; `u8` continuous, `u8` global; list of children; `u16` count of `u32` child, `u32` weight |
 | Switch (`FUN_14086b660`) | node; `u32` 1 for states, `u32` group, `u32` default; `u8`; list of children; list of `u32` value, list of children it plays; list of 18 bytes |
 | Blend (`FUN_14086eb20`, `FUN_140865960`) | node, list of children, list of layers: `u32` ID, parameter curves, `u32` parameter, list of `u32` child, `u32` points, 12 bytes each |
-| Bus (`FUN_14085c240`) | `u32` parent bus; properties (no ranges); 13 bytes; `u32` ducking recovery, `f32` most ducking; list of 18-byte ducks; effects (with no "replace" byte); parameter curves; states |
+| Bus (`FUN_14085c240`, `0x14085c110`) | `u32` parent bus; properties (no ranges); 13 bytes: 2 x `u8`, `u8` drop the newest, `u8` keep it unheard, `u16` most voices, `u8` its own limit counts, `u16` its channels (0: its parent's), 2 bytes, 2 x `u8` dynamic range; `u32` ducking recovery ms, `f32` most ducking; list of ducks: `u32` bus, `f32` dB, `u32` fade out ms, `u32` fade in ms, `u8` curve, `u8` property (0 or 4); effects (with no "replace" byte); parameter curves; states |
+| Effect (types 18, 19) | `u32` plug-in, `u32` size and that many bytes of its settings (§6.2), 3 bytes |
 
 - **Plug-in** `0x20001` is ADPCM and `0x40001` Vorbis (§5). A low nibble of 2 is a generator, not a file (135 of them
   silence, `0x650002`); these are skipped for now.
@@ -334,7 +356,7 @@ with a fade of 4000 `[table]`.
 | 0x0A, 0x0B | set, reset volume | not done |
 | 0x0C .. 0x0F | bus volume, filter | not done |
 | 0x12 | set a state | `u32` group, `u32` state |
-| 0x13 | set a game parameter | not done |
+| 0x13 | set a game parameter over the fade time | `u8` curve, `u8` 1 for the value itself, `f32` value, `f32` x 2 random range, list of exceptions. Two events have it, the loading screen's (§7.2): 2119998174 to 0 over 2 s, and back to 1 over 0.5 s, which every bus but the music's follows |
 | 0x19 | set a switch | `u32` group, `u32` value |
 
 | Scope | Applies to |
@@ -345,7 +367,8 @@ with a fade of 4000 `[table]`.
 
 ## 5. Media (`.wem`)
 
-A RIFF WAVE file. The `fmt ` tag gives the codec.
+A RIFF WAVE file. The `fmt ` tag gives the codec. An `akd ` chunk, where there is one, starts with an `f32`: the **gain** that brings
+the file to the loudness of the others (§6.1).
 
 ### 5.1 Tag 2: ADPCM (`FUN_140881150`)
 
@@ -384,8 +407,15 @@ A sound's gain is the sum in decibels of the volume of it and all its parents, t
 named on that chain, times the gain curves and blend layers on the way. Pitch adds up over the parents. Random
 ranges are drawn once, when a sound starts.
 
-A sound that is not heard from a place: mono goes to both sides at equal power (-3 dB) and surround channels are folded
-down to stereo: **PROVISIONAL**, not traced.
+**Loudness** `[code][table][capture]`. Where the nearest object with a loudness setting of its own (§3.1, 5), else the topmost, says
+so (`0x14084d770`), the media's gain (§5) applies too. It is most of the difference between one sound and another: the
+communicator's ringing has 0.279, 11 dB less; the units' own sounds, as the Esper's hits, 0.35. Measured against the
+real client on 2026-12-25, 11.4 dB too loud without it.
+
+A sound that is not heard from a place: mono goes to both sides at equal power (-3 dB), stereo to its own, and surround channels are
+folded down to stereo: **PROVISIONAL**, not traced. With the 2D byte of its positioning (§3.1, 4) set it is put between the speakers by
+its pan `x` and `y` (from 0 to 1; `FUN_140864b80`) `[code]`: `FL² = y(1 - x)`, `FR² = yx`, `BL² = (1 - y)(1 - x)`, `BR² = (1 - y)x`; mono goes to all by
+these, and each channel of stereo to its side's times these (`0x140864777`). 958 nodes are.
 
 ### 6.1 Where a sound is heard from
 
@@ -416,23 +446,78 @@ The **low-pass** value `v` (0..100) is a cutoff of `7000 + (30 − v) · 433.333
 `c = 1 / tan(π · min(f / rate, 0.45))`, `b0 = 1 / (1 + √2 c + c²)`, `b1 = 2 b0`, `b2 = b0`, `a1 = 2 (1 − c²) b0`,
 `a2 = (1 − √2 c + c²) b0`; at 0.1 or less it is left out `[code]`.
 
-### 6.2 Effects and auxiliary sends `[table]`
+### 6.2 Effects and auxiliary sends
 
-Counted over all 140 banks (`crates/audio/examples/survey_fx.rs`):
+Counted over all 140 banks (`crates/audio/examples/survey_fx.rs`) `[table]`:
 
 - **No node has user auxiliary sends.** 505 take the game's (the environments of §7.3), 5 override them.
 - The two auxiliary buses (type 20, in `Init`) are the two `SoundEnvironment.tbl` rows: 29 is 1249806341
   (0x4a7e8805), 30 is 1249000899 (0x4a723dc3). Neither has an effect, so what is sent to them is heard unchanged.
 - The game's sends come only from the zone kits (`soundEnvironmentId00` / `01`, the one reader of
   `SoundEnvironment.tbl` in the executable's strings). All 1427 kits have `environmentDry` 1 and only kits 59 and 102 name
-  an environment, 17 and 27, which the table does not have. So **the client plays no reverb from the zones**.
-- Effects are plug-ins (`u32` after the effect's ID: plug-in in the high 16 bits, company in bits 4..15, type 3 in the
-  low four). Inserts in use: 0x69 on 2 buses, 14 sounds and 7 other nodes; 0x6c and 0x6e (company 0x100) on one bus
-  each, 0x6e on one more node; 0x74 on 19 sounds; 0x7e on one node; the two reverbs, 0x73 and 0x76, on one node each
-  (objects 10203051 and 636713675 of bank 3252780248). None of their processing is traced.
+  an environment, 17 and 27, which the table does not have. So **the client plays no reverb from the zones**. The real client sends
+  every game object an empty list `[capture]`.
 
-Not done: effects, ducking, the voice limits of buses, cones, the volume actions, and (but for music, §3.3) switching what plays when a
-switch changes.
+Effects are plug-ins (`u32` after the effect's ID: plug-in in the high 16 bits, company in bits 4..15, type 3 in the
+low four). A sound has those of the nearest object that replaces its parent's, else of the topmost, run on the resampled voice before its
+filter and volume; a bus's run on the sum of what plays into it, before its own volume. One marked rendered is in the media already.
+
+| Plug-in | What | On | Ours |
+|---|---|---|---|
+| 0x69 | equaliser, 3 bands | buses 1229948536 (ambience, high-pass 60 Hz) and 3170124113 (all voices, high-pass 80 Hz); 15 sounds, 6 containers (56 sounds in all) | built |
+| 0x6c | compressor | bus 1030799411: **all voices** | built |
+| 0x6e of company 0x100 | small speaker, overdriven | 923815847, the top of 30,888 voices, off but for the communicator (§7.2.1); bus 96258379, which nothing plays into | built, with these settings |
+| 0x7e | distortion | one music playlist, 490727513, after an equaliser | no |
+| 0x74 | resonances of an impact | 19 sounds | no |
+| 0x73, 0x76 | reverbs | 10203051 (2 sounds), 636713675 (5) | no |
+| 0x650002, 0x640002, 0x770002 | generators: silence, tone, wind | 135, 3 and 1 sounds | no |
+
+Each of ours gives what the client's own code gives for the same samples `[code]`.
+
+**Equaliser** (`FUN_1408bf110`). Settings: three bands of `u32` kind, `f32` dB, `f32` Hz, `f32` quality, `u8` on; `f32` level in dB, `u8` low-frequency
+channel too. Kinds: 0 low-pass, 1 high-pass, 2 band-pass, 3 notch, 4 low shelf, 5 high shelf, 6 peak: the usual biquads by the bilinear
+transform, `A = 10^(dB / 40)`. The passes are Butterworth whatever the quality, the shelves have slope 1.
+
+**Compressor** (`FUN_14089f730`, `0x1408a0480`). Settings: `f32` threshold dB, `f32` ratio, `f32` attack s, `f32` release s, `f32` make-up dB, `u8` low-frequency
+channel too, `u8` channels linked. The voices' are -40, 3.1, 0.001, 0.1, 7, both set. Each frame, `m` the mean of the channels' squares:
+
+```
+s = m + (s - m) * exp(-1 / (0.02322 rate))          the mean square of the last 23 ms
+o = max(10 log10 s - threshold, 0)                  dB over
+g = o + (g - o) * exp(-2.2 / (rate * t))            t the attack where o >= g, else the release
+gain = 10^((g * (1 / ratio - 1) + makeup) / 20)
+```
+
+The mean is over **all channels of the bus**, the silent ones too. The client's mix has six where the device does (`[capture]`: front, centre, low, rear;
+the centre and low never sound), and so its voices are 3 dB louder there than from two. Ours mixes in stereo and counts six where the
+device has six or more.
+
+**The small speaker** (`FUN_1408d2bc0` reads 139 bytes, `FUN_1408d2380` sets it up, `FUN_1408d1e50` runs it). Both effects of the banks have the same settings.
+A channel goes through:
+
+1. 12 dB more.
+2. A Butterworth high-pass at 560 Hz and low-pass at 4090 Hz, each twice.
+3. The drive at 6 % (`FUN_1408d4db0`, `FUN_1408d4fb0`): a gain `(1 + v / f)^(1 / 1.54 - 1)`, `f = 10^-2.4`, from a table of 256 steps, `v` half of what the level is over `f`,
+   through a first order low-pass at 103 Hz. The gain is approached by `1 / (6.26 ms)` rising and `1 / (0.73 ms)` falling, the faster the louder.
+   Then 9.05 dB more, held to +-1, and a first order high-pass at 20 Hz. So what is quiet comes up and what is loud is bent.
+4. The speaker, number 69 at 95 % of its size (`0x1408de7da`): a first order high-pass at 307.56 Hz, peaks of +15, -9, +10.5, +14.36 and 0 dB at 311.3, 500, 2700, 4328.96
+   and 10,000 Hz times 0.95 (quality 16, the fourth 8.1; `FUN_1408d9680`), a first order low-pass at 3479.29 Hz, 7 dB less.
+5. A gate with a range of 0 dB: it opens over 1 ms as the voice starts, and stays open.
+6. **Each third sample held for three**, at 16 bits: the grit in the high notes. First order passes at 20 Hz and 20 kHz.
+7. 3 dB more.
+
+Its equaliser, its noise, the other kinds of drive and speakers are not read. `[capture]` The call of Commander Durek (34821) through ours and in the real
+client's recording of 2026-12-25: the same to 0.0 dB, coherence 0.99.
+
+### 6.3 Ducking `[code]`
+
+While something plays through a bus, or one below it, each bus in its list of ducks (§3.2) has that many dB less (`FUN_14085c7e0`). It goes down over the fade out at once,
+and back over the fade in once nothing has played for the recovery time. The gain itself slides, not its decibels, by the curve (§3.1), and one that falls takes curve
+`8 - c` (but 3 and 5; `FUN_140867fd0`, `0x1408682ae`). Ducks on one bus multiply. The ones that matter `[table]`: the voices' bus takes 8 dB off effects, ambience
+and music, at once and back over 1.5 s from 1 s after; others take 3 to 11 dB off music, ambience or effects.
+
+Not done: the rows above marked no, cones, the actions on volumes and filters (0x0A to 0x0F, in 6 ambience events), objects with several places (the client sets them for what
+lies along a shore), and (but for music, §3.3) switching what plays when a switch changes.
 
 ## 7. What the client plays
 
@@ -499,6 +584,9 @@ voice: `Play_GenVO_MordeshMale_HelloScientist_01_V1` is that of the greeting tex
 | a dialog's text (`CommDialog:PlayVO`, `0x1407423c0`) and its last words (`FUN_140557c30`) | the NPC's unit |
 | the same of a communicator dialog, and a call (`CommunicatorLib.PlaySpamVO`, `FUN_14043ca00`) | the communicator |
 | a hello to who uses a service, as a vendor's (`FUN_1403dd1c0`) | the unit |
+
+Only the communicator sounds as one `[code][capture]`: before a voice the client sets `SoundContext` 0x68 (parameter 3325302631) to 1 on its game object
+(`0x14043caaa`, `0x14043cb7c`), and at 0, as on all others, a curve switches the effect of §6.2 off. The same line face to face is clean.
 
 A quest's text while it is looked at and its more info have none, whatever their rows say (`FUN_140557fd0`: the switches at
 `0x140c4d0d0` and `0x140c4d190` are off, those of the greeting, accept, decline, completion and goodbye on)
@@ -643,6 +731,13 @@ them out over 500 ms, as the client does a visual effect's when the world goes (
 A post with flag 0x100000 is **culled by distance** (`FUN_140340210`): with the event's `SoundEvent.radius` not 0 and the
 emitter farther than it, it is not started. The visual effects post with 0x80100000; the battle cries (§8.6) without.
 Most radii are 0, 40 or 25 `[table]`.
+
+A post with flag 0x200000 is **left out when the same event was posted no more than 50 ms ago**, on whatever object (`0x140346a8e`; a table of times by a
+detail level, `0x140c43cc0`, 50 at each) `[code]`. The visual effects post with it unless `SoundEvent.flags` has 0x40000 (27 events; `0x1407190ee`), and so do the models' single
+sounds. So **a spell that hits five is heard as one hit**, though each target has its effect: of the five due in one frame the first posts. `[capture]`
+18 casts of Telekinetic Strike (32893), 2026-12-25: `Play_Esper_AVKit041_Target` posted once a cast. In the four whose messages were recorded too, five units
+were hit, and it was on the first of the 0x07F4's list; an event due at other times for each target plays again after 50 ms. The stop events of effects that end (0xC0000000, `0x14071933b`), the cries
+and the missiles have neither flag. `limitPriority` is 0 in every row.
 
 On a new unit (`FUN_14045aec0`) the emitter gets the switch of its sex: `SoundContext` 0x3d for sex 0, 0x3c for sex 1,
 type 4, the `SoundSwitch` ids 30 and 27 (`groupHash` is the group, `nameHash` the value); and the switch of its `Race`

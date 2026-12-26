@@ -241,16 +241,31 @@ struct Mixer {
     silent: bool,
     /// The streams' gain, sliding to 0 or 1 by `silent`.
     gain: f32,
+    /// The device's channels ([`Engine::set_channels`]).
+    channels: usize,
 }
 
 impl Mixer {
+    fn new() -> Mixer {
+        Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0, channels: 2 }
+    }
+
+    fn set_channels(&mut self, channels: usize) {
+        if std::mem::replace(&mut self.channels, channels) != channels {
+            if let Some(engine) = &mut self.engine {
+                engine.set_channels(channels);
+            }
+        }
+    }
+
     /// False to quit.
     fn handle(&mut self, command: Command) -> bool {
         match (command, &mut self.engine) {
             (Command::Quit, _) => return false,
             (Command::Silence(silent), _) => self.silent = silent,
             (Command::Stream(stream), _) => self.streams.push(stream),
-            (Command::Loaded(engine), _) => {
+            (Command::Loaded(mut engine), _) => {
+                engine.set_channels(self.channels);
                 self.engine = Some(engine);
                 for command in std::mem::take(&mut self.early) {
                     self.handle(command);
@@ -339,10 +354,13 @@ impl Recording {
 }
 
 fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
-    let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
+    let mut mixer = Mixer::new();
     let mut output: Option<(Output, Option<Resampler>)> = None;
     let mut tried: Option<Instant> = None;
     let mut recording = Recording::start();
+    if recording.is_some() {
+        mixer.set_channels(Output::default_channels().unwrap_or(2));
+    }
     // Without a device the sound goes on unheard, by the clock.
     let mut clock = Instant::now();
     let (mut chunk, mut resampled) = ([0.0; CHUNK * 2], Vec::new());
@@ -366,6 +384,7 @@ fn mix(commands: &Receiver<Command>, requests: &Sender<MediaRef>) {
         if recording.is_none() && output.is_none() && tried.is_none_or(|t| t.elapsed() > RETRY) {
             match Output::open() {
                 Ok(o) => {
+                    mixer.set_channels(o.channels);
                     let resampler = (o.rate != RATE).then(|| Resampler::new(o.rate));
                     output = Some((o, resampler));
                 }
@@ -445,7 +464,7 @@ mod tests {
 
     #[test]
     fn commands_wait_for_the_objects() {
-        let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
+        let mut mixer = Mixer::new();
         assert!(mixer.handle(Command::Parameter(1, 0.5)) && mixer.handle(Command::Silence(true)));
         assert!(mixer.handle(Command::Loaded(Box::new(Engine::new(1)))));
         assert!(mixer.silent && mixer.early.is_empty());
@@ -454,7 +473,7 @@ mod tests {
 
     #[test]
     fn streams_play_without_the_objects_and_as_loud_as_the_mix() {
-        let mut mixer = Mixer { engine: None, early: Vec::new(), streams: Vec::new(), silent: false, gain: 1.0 };
+        let mut mixer = Mixer::new();
         let (commands, received) = channel();
         let (requests, _requested) = channel();
         let stream = StreamOpener(commands).open(RATE, 2);

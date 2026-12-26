@@ -60,16 +60,23 @@ pub(crate) struct Output {
     pub ring: Arc<Ring>,
     /// Its frames per second.
     pub rate: u32,
+    pub channels: usize,
     /// Set once the stream stopped for good, for a new one to be opened.
     pub lost: Arc<AtomicBool>,
 }
 
 impl Output {
+    /// How many channels the default device has, without opening it.
+    pub fn default_channels() -> Option<usize> {
+        let device = cpal::default_host().default_output_device()?;
+        device.default_output_config().ok().map(|config| config.channels().into())
+    }
+
     pub fn open() -> Result<Output, cpal::Error> {
         let device = cpal::default_host().default_output_device().ok_or(ErrorKind::DeviceNotAvailable)?;
         let config = device.default_output_config()?;
         let (format, config) = (config.sample_format(), config.config());
-        let rate = config.sample_rate;
+        let (rate, channels) = (config.sample_rate, usize::from(config.channels));
         let ring = Arc::new(Ring::new(32768));
         let lost = Arc::new(AtomicBool::new(false));
         let open = match format {
@@ -82,7 +89,7 @@ impl Output {
         let stream = open(&device, config, Arc::clone(&ring), Arc::clone(&lost))?;
         stream.play()?;
         log::info!("sound device open: {} channels at {rate} Hz, {format}", config.channels);
-        Ok(Output { _stream: stream, ring, rate, lost })
+        Ok(Output { _stream: stream, ring, rate, channels, lost })
     }
 }
 

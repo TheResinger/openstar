@@ -77,10 +77,19 @@ pub mod property {
     pub const PRIORITY: u8 = 5;
     /// Times to play, 0 for ever (an integer).
     pub const LOOP: u8 = 7;
+    /// Where a sound played flat is between the sides, and between behind and in front, each -100 to 100.
+    pub const PAN_SIDE: u8 = 11;
+    pub const PAN_FRONT: u8 = 12;
     /// An action's delay in milliseconds (an integer).
     pub const DELAY: u8 = 14;
     /// An action's fade in milliseconds (an integer).
     pub const TRANSITION: u8 = 15;
+    /// The first effect slot's switch: a curve gives 1 for off. The other three follow, then that of all four.
+    pub const BYPASS_EFFECT: u8 = 24;
+    /// Seconds before an object starts (`0x14084ed4b`). Only as a property, not in a curve.
+    pub const INITIAL_DELAY: u8 = 25;
+    /// Decibels more (`0x14084d7b3`).
+    pub const MAKEUP: u8 = 33;
 }
 
 /// Property values by ID, each a float or an integer.
@@ -154,7 +163,7 @@ impl Curve {
 }
 
 /// How far a segment of a curve has gone from its first point to the next, `t` of the way (`FUN_140837010`).
-fn shape(interpolation: u32, t: f32) -> f32 {
+pub(crate) fn shape(interpolation: u32, t: f32) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI};
     match interpolation {
         0 => 1.0 - (1.0 - t).powi(3),
@@ -214,6 +223,16 @@ pub struct EffectSlot {
     pub effect: u32,
     /// Whether the effect was rendered into the media, and so is not run.
     pub rendered: bool,
+    /// Switched off until a curve says otherwise ([`property::BYPASS_EFFECT`]).
+    pub bypassed: bool,
+}
+
+/// An effect's settings (types 18 and 19): `u32` plug-in, `u32` size, that many bytes only the plug-in knows, and three
+/// empty lists (but for one generator's).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct EffectSettings {
+    pub plugin: u32,
+    pub parameters: Vec<u8>,
 }
 
 /// The effects on a node or a bus (`FUN_1408500f0`): `u8` count; with any, `u8` bypass bits, then each `u8` slot,
@@ -223,13 +242,31 @@ fn effects(r: &mut Reader) -> Option<Vec<EffectSlot>> {
     if count == 0 {
         return Some(Vec::new());
     }
-    r.u8()?; // bypass bits
+    let bypassed = r.u8()?;
     (0..count)
         .map(|_| {
             let (index, effect, _shared, rendered) = (r.u8()?, r.u32()?, r.u8()?, r.flag()?);
-            Some(EffectSlot { index, effect, rendered })
+            Some(EffectSlot { index, effect, rendered, bypassed: bypassed >> index.min(7) & 1 != 0 })
         })
         .collect()
+}
+
+/// A bus turned down while something plays through another (`FUN_14085c240`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Duck {
+    pub bus: u32,
+    pub decibels: f32,
+    /// Milliseconds down, and up again.
+    pub fade_out: u32,
+    pub fade_in: u32,
+    pub curve: u32,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Ducking {
+    /// Milliseconds from the end of what played until the others come up again.
+    pub recovery: u32,
+    pub ducks: Vec<Duck>,
 }
 
 /// How a sound is placed (`FUN_140850410`).
@@ -241,6 +278,8 @@ pub struct Positioning {
     pub attenuation: u32,
     /// Whether it comes from its game object's direction.
     pub spatialise: bool,
+    /// Played flat, whether it is put between the speakers ([`property::PAN_SIDE`], [`property::PAN_FRONT`]).
+    pub pan: bool,
 }
 
 /// How a sound changes with its distance in metres (`FUN_14083d630`). The auxiliary sends' curves are not used yet, and
@@ -293,6 +332,15 @@ pub struct Node {
     pub limit: VoiceLimit,
     /// Whether its priority counts and not its parent's.
     pub own_priority: bool,
+    pub loudness: Loudness,
+}
+
+/// Whether the media below a node are brought to one loudness ([`crate::wem::Wem::loudness`]), and whether that is its own
+/// setting or its parent's (the last but one, and the one before it, of the 13 bytes of `FUN_14084f950`; `0x14084d770`).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Loudness {
+    pub own: bool,
+    pub normalised: bool,
 }
 
 /// How many may play below a node at once (`FUN_14084f950`).
@@ -316,7 +364,8 @@ impl VoiceLimit {
         let (drops_newest, keeps_silent, most, everywhere) = (r.flag()?, r.flag()?, r.u16()?, r.flag()?);
         r.u8()?; // what one too quiet to be heard does
         let own = r.flag()?;
-        r.bytes(5)?;
+        // Whether the setting for quiet ones is its own, and of a dynamic range no bus uses.
+        r.bytes(2)?;
         Some(VoiceLimit { most, everywhere, drops_newest, keeps_silent, own })
     }
 }
@@ -345,11 +394,11 @@ impl Node {
             let placed = positioning.insert(Positioning::default());
             let (two_d, three_d) = (r.flag()?, r.flag()?);
             if two_d {
-                r.u8()?;
+                placed.pan = r.flag()?;
             }
             if three_d {
                 let kind = r.u32()?;
-                *placed = Positioning { in_world: kind & 3 == 1, attenuation: r.u32()?, spatialise: r.flag()? };
+                *placed = Positioning { in_world: kind & 3 == 1, attenuation: r.u32()?, spatialise: r.flag()?, pan: false };
                 if kind & 3 == 1 {
                     r.u8()?;
                 } else {
@@ -369,9 +418,11 @@ impl Node {
             }
         }
         let limit = VoiceLimit::parse(r)?;
+        let loudness = Loudness { own: r.flag()?, normalised: r.flag()? };
+        r.u8()?; // whether the media's envelope is used, by the dynamic range
         let states = state_groups(r)?;
         let curves = parameter_curves(r)?;
-        Some(Node { bus, parent, properties, ranges, positioning, curves, states, effects, replace_effects, aux, limit, own_priority })
+        Some(Node { bus, parent, properties, ranges, positioning, curves, states, effects, replace_effects, aux, limit, own_priority, loudness })
     }
 }
 
@@ -541,6 +592,8 @@ pub struct Action {
     pub value: Option<(u32, u32)>,
     /// The objects an action on all others leaves alone.
     pub except: Vec<u32>,
+    /// The value one on a game parameter sets, and the curve it goes there by.
+    pub parameter: Option<(f32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -554,8 +607,9 @@ pub enum Object {
     /// An actor-mixer: only the parent of others.
     Mixer(Node),
     Blend(Node, Vec<u32>, Vec<Layer>),
-    /// A bus, whose `bus` is the one it plays into.
-    Bus(Node),
+    /// A bus, whose `bus` is the one it plays into, and what it turns down while something plays through it.
+    Bus(Node, Ducking),
+    Effect(EffectSettings),
     Segment(Node, Vec<u32>, Segment),
     Track(Node, Track),
     MusicSwitch(Node, MusicSwitch),
@@ -584,6 +638,7 @@ impl Object {
             12 => music_switch(r),
             13 => music_playlist(r),
             14 => r.u32().and_then(|_| Attenuation::parse(r)).map(Object::Attenuation),
+            18 | 19 => effect(r),
             _ => return Ok(None),
         };
         match object {
@@ -596,13 +651,15 @@ impl Object {
     /// What it has as a node of the tree.
     pub fn node(&self) -> Option<&Node> {
         match self {
-            Object::Action(_) | Object::Event(_) | Object::Attenuation(_) | Object::State(_) => None,
+            Object::Action(_) | Object::Event(_) | Object::Attenuation(_) | Object::State(_) | Object::Effect(_) => {
+                None
+            }
             Object::Sound(n, _)
             | Object::RanSeq(n, _)
             | Object::Switch(n, _)
             | Object::Mixer(n)
             | Object::Blend(n, ..)
-            | Object::Bus(n)
+            | Object::Bus(n, _)
             | Object::Segment(n, ..)
             | Object::Track(n, _)
             | Object::MusicSwitch(n, _)
@@ -623,7 +680,7 @@ fn action(r: &mut Reader) -> Option<Object> {
     let (kind, target) = (r.u16()?, r.u32()?);
     r.u8()?;
     let (properties, ranges) = (Properties::parse(r)?, Ranges::parse(r)?);
-    let (mut value, mut except) = (None, Vec::new());
+    let (mut value, mut except, mut parameter) = (None, Vec::new(), None);
     match kind >> 8 {
         0x12 | 0x19 => value = Some((r.u32()?, r.u32()?)),
         // A fade curve, then the exceptions.
@@ -631,12 +688,19 @@ fn action(r: &mut Reader) -> Option<Object> {
             r.u8()?;
             except = r.list(|r| Some((r.u32()?, r.u8()?).0))?;
         }
+        // A fade curve, 1 for the value itself and not more or less than it is, the value, its random range, exceptions.
+        0x13 => {
+            let (curve, set) = (r.u8()?, r.u8()? == 1);
+            let value = r.f32()?;
+            parameter = set.then_some((value, curve.into()));
+            r.bytes(r.remaining())?;
+        }
         // A fade curve, then the sound's bank or a value, by kind: none used yet.
         _ => {
             r.bytes(r.remaining())?;
         }
     }
-    Some(Object::Action(Action { kind, target, properties, ranges, value, except }))
+    Some(Object::Action(Action { kind, target, properties, ranges, value, except, parameter }))
 }
 
 fn mixer(r: &mut Reader) -> Option<Object> {
@@ -709,13 +773,31 @@ fn bus(r: &mut Reader) -> Option<Object> {
     r.u32()?;
     let bus = r.u32()?;
     let properties = Properties::parse(r)?;
-    r.bytes(13)?;
-    r.bytes(8)?; // ducking recovery time and limit
-    r.list(|r| r.bytes(18).map(|_| ()))?;
+    // `0x14085c110`: what is above these is the same for all game objects, so the limit is too.
+    r.bytes(2)?;
+    let (drops_newest, keeps_silent, most, own) = (r.flag()?, r.flag()?, r.u16()?, r.flag()?);
+    let limit = VoiceLimit { most, everywhere: true, drops_newest, keeps_silent, own };
+    r.bytes(6)?; // the channels it has, and two switches of its dynamic range, which no bus uses
+    let recovery = r.u32()?;
+    r.f32()?; // the most it may be ducked by itself: -96 dB for all
+    let ducks = r.list(|r| {
+        let (bus, decibels, fade_out, fade_in, curve) = (r.u32()?, r.f32()?, r.u32()?, r.u32()?, r.u8()?);
+        r.u8()?; // its volume or its bus volume, which come to the same
+        Some(Duck { bus, decibels, fade_out, fade_in, curve: curve.into() })
+    })?;
     let effects = effects(r)?;
     let curves = parameter_curves(r)?;
     let states = state_groups(r)?;
-    Some(Object::Bus(Node { bus, properties, curves, states, effects, ..Node::default() }))
+    let node = Node { bus, properties, curves, states, effects, limit, ..Node::default() };
+    Some(Object::Bus(node, Ducking { recovery, ducks }))
+}
+
+fn effect(r: &mut Reader) -> Option<Object> {
+    r.u32()?;
+    let (plugin, size) = (r.u32()?, r.u32()? as usize);
+    let parameters = r.bytes(size)?.to_vec();
+    r.bytes(r.remaining())?;
+    Some(Object::Effect(EffectSettings { plugin, parameters }))
 }
 
 fn track(r: &mut Reader) -> Option<Object> {
@@ -848,11 +930,32 @@ mod tests {
             "00000002008e00e8bb04000000fdc8192802020000000000fffe7fbf040000000000803f0000000004000000de9a5c7e04000000",
             "833c8a2902030000000000fffe7fbf0400000077be7f3f000080bf040000000000803f000000000400000000000000",
         ));
-        let Ok(Some(Object::Bus(node))) = Object::parse(8, &body) else { panic!() };
-        assert_eq!(node.bus, 0xcd4a_48ea);
+        let Ok(Some(Object::Bus(node, ducking))) = Object::parse(8, &body) else { panic!() };
+        assert_eq!((node.bus, node.limit.most, ducking.recovery, ducking.ducks.len()), (0xcd4a_48ea, 0, 1000, 0));
         let volume = &node.curves[0];
         assert_eq!((volume.parameter, volume.property, volume.curve.scaling), (3_152_543_886, 4, 2));
         assert!((1.0 + volume.curve.at(0.5) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn reads_what_a_bus_ducks_and_its_limit() {
+        // Init.bnk, 1276053785: the bus of the units' and the communicator's voices.
+        let body = hex(concat!(
+            "19090f4c33c0703d05041a1b1c1f00002041000000000000c842000000000000c84200000100010001000000000001e803000000",
+            "00c0c2030000003e5d7017000000c100000000dc050000030078864f49000000c100000000dc0500000300d636f0ed000000c100",
+            "000000dc0500000300000300bdef8da4030000008e57850200040000000000000082420400000012ab8141000028420400000000",
+            "00a04100000000090000000000c8420000000004000000de9a5c7e04000000d8802e0a02030000000000000080bf090000007",
+            "7be7f3f000080bf040000000000803f00000000040000007888223004000000e07b2d1b02020000000000fffe7fbf04000000000",
+            "0803f000000000400000000000000",
+        ));
+        let Ok(Some(Object::Bus(node, ducking))) = Object::parse(8, &body) else { panic!() };
+        assert_eq!((node.bus, node.properties.float(property::BUS_VOLUME)), (1_030_799_411, Some(10.0)));
+        // One voice at a time, and the newest is the one that has to wait.
+        let limit = VoiceLimit { most: 1, everywhere: true, drops_newest: true, keeps_silent: false, own: true };
+        assert_eq!(node.limit, limit);
+        let duck = |bus| Duck { bus, decibels: -8.0, fade_out: 0, fade_in: 1500, curve: 3 };
+        assert_eq!(ducking.ducks, [393_239_870, 1_229_948_536, 3_991_942_870].map(duck));
+        assert_eq!(ducking.recovery, 1000);
     }
 
     #[test]

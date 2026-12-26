@@ -8,18 +8,24 @@
 //! Events are posted on game objects. Each can have a place ([`Place`]), which sets the volume, the filter and the side
 //! of the sounds that are heard from where they are, and switches and parameters of its own.
 //!
-//! Not done yet, each left out of the mix: effects, reverb, bus ducking, the voice limits of buses, crossfades between a container's entries, the segments and the beats
-//! music changes over with, and sounds a plug-in makes.
+//! What goes through a bus with effects is mixed apart ([`crate::buses`]), and how many may play at once is
+//! [`crate::limits`]'.
+//!
+//! Not done yet, each left out of the mix: the reverbs and two rare effects, crossfades between a container's entries, the
+//! segments and the beats music changes over with, and sounds a plug-in makes.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::bank::{Bank, StateTimes};
+use crate::buses::{Buses, Ducks};
 use crate::codebooks::Codebooks;
 use crate::decoder::Media;
-use crate::hirc::{property, Action, Curve, MusicSwitch, Node, Object, Properties, RanSeq, Source, VoiceLimit};
+use crate::effects::Effect;
+use crate::hirc::{property, shape, Action, Curve, EffectSettings, MusicSwitch, Node, Object, Properties, RanSeq, Source};
 use crate::hirc::{SYNC_EXIT_CUE, TRANSITION_DELAY, TRANSITION_RATE};
+use crate::limits::Admissions;
 use crate::music::{Cursor, Music, Playlist};
 use crate::place::{Panning, Place};
 use crate::voice::{Block, Stretch, Voice};
@@ -35,7 +41,7 @@ const BLOCK: usize = 512;
 /// Deepest tree of containers, and longest chain of parents and buses, followed.
 const MAX_DEPTH: usize = 64;
 
-/// Most play actions playing at once. Only a guard: the client's own limits are the banks' ([`Engine::make_room`]).
+/// Most play actions playing at once. Only a guard: the client's own limits are the banks' ([`crate::limits`]).
 const MAX_PLAYING: usize = 256;
 
 /// Entries in a row with nothing to hear before a container's list is given up.
@@ -133,6 +139,8 @@ pub(crate) struct Mix {
     /// 0 to 100, as [`property::LOW_PASS`].
     pub low_pass: f32,
     pub panning: Panning,
+    /// The first bus with effects on the way out, whose gain and that of those after it are not in [`Mix::gain`].
+    pub bus: Option<u32>,
 }
 
 /// The state of a group no state was set in: the hash of `None`, which the banks name it by.
@@ -159,18 +167,32 @@ impl StateChange {
     }
 }
 
+/// A game parameter on its way to a value (action 0x13).
+struct Ramp {
+    from: f32,
+    to: f32,
+    since: u64,
+    time: u64,
+    curve: u32,
+}
+
 /// All that what is playing reads: the objects, the game's parameters and states, and the media.
 pub(crate) struct World {
     objects: HashMap<u32, Object>,
     /// The gain curves blend containers give their children: the parameter and the curve, by child.
     blends: HashMap<u32, Vec<(u32, Curve)>>,
     parameters: HashMap<u32, f32>,
+    ramps: HashMap<u32, Ramp>,
     states: HashMap<u32, StateChange>,
     state_times: HashMap<u32, StateTimes>,
     game_objects: HashMap<u64, GameObject>,
     /// The game object of what is being started or mixed.
     current: u64,
     muted: HashSet<u32>,
+    /// The buses with effects we have.
+    effect_buses: HashSet<u32>,
+    pub ducks: Ducks,
+    pub admissions: Admissions,
     /// What containers that play one entry each time picked last.
     pickers: HashMap<u32, Picker>,
     pub codebooks: Option<Arc<Codebooks>>,
@@ -187,11 +209,15 @@ impl World {
             objects: HashMap::new(),
             blends: HashMap::new(),
             parameters: HashMap::new(),
+            ramps: HashMap::new(),
             states: HashMap::new(),
             state_times: HashMap::new(),
             game_objects: HashMap::new(),
             current: 0,
             muted: HashSet::new(),
+            effect_buses: HashSet::new(),
+            ducks: Ducks::default(),
+            admissions: Admissions::default(),
             pickers: HashMap::new(),
             codebooks: None,
             media: HashMap::new(),
@@ -250,39 +276,99 @@ impl World {
         .take(MAX_DEPTH)
     }
 
-    /// The limit what plays `id` on `object` is under (`FUN_14085ac00`): that of the nearest object with one of its own,
-    /// else of the topmost. **PROVISIONAL**: the buses' limits, and those of what a container plays, are left out.
-    fn limit(&self, id: u32, object: u64) -> Option<Limit> {
-        let mut found = None;
-        let mut at = id;
-        for _ in 0..MAX_DEPTH {
-            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
-            found = Some((at, node.limit));
-            if node.limit.own || node.parent == 0 {
-                break;
-            }
-            at = node.parent;
-        }
-        let (node, rule) = found.filter(|(_, rule)| rule.most != 0)?;
-        Some(Limit { node, object: (!rule.everywhere).then_some(object), rule })
+    /// An object and those above it.
+    pub fn objects_above(&self, id: u32) -> impl Iterator<Item = (u32, &Node)> {
+        self.chain(id).take_while(|(id, _)| !self.is_bus(*id))
     }
 
-    /// The priority of `id`, 0 to 100: that of the nearest object with its own, else of the topmost, 50 where none is given.
-    /// **PROVISIONAL**: what the distance takes off it is left out.
-    fn priority(&self, id: u32) -> f32 {
-        let mut at = id;
-        for _ in 0..MAX_DEPTH {
-            let Some(node) = self.objects.get(&at).and_then(|o| o.node()) else { break };
-            if node.own_priority || node.parent == 0 {
-                return node.properties.float(property::PRIORITY).unwrap_or(50.0);
-            }
-            at = node.parent;
+    /// The buses an object plays through, from the first one named.
+    pub fn buses_above(&self, id: u32) -> impl Iterator<Item = (u32, &Node)> {
+        self.chain(id).skip_while(|(id, _)| !self.is_bus(*id))
+    }
+
+    /// A bus and those it plays into.
+    pub fn buses_from(&self, bus: u32) -> impl Iterator<Item = (u32, &Node)> {
+        self.chain(bus)
+    }
+
+    fn is_bus(&self, id: u32) -> bool {
+        matches!(self.objects.get(&id), Some(Object::Bus(..)))
+    }
+
+    /// The game object of what is being started or mixed.
+    pub fn current(&self) -> u64 {
+        self.current
+    }
+
+    pub fn effect_buses(&self) -> &HashSet<u32> {
+        &self.effect_buses
+    }
+
+    pub fn effects_of_bus(&self, bus: u32) -> impl Iterator<Item = &EffectSettings> {
+        let slots = self.objects.get(&bus).and_then(Object::node).map_or(&[][..], |node| &node.effects);
+        slots.iter().filter(|slot| !slot.rendered && !slot.bypassed).filter_map(|slot| self.effect(slot.effect))
+    }
+
+    fn effect(&self, id: u32) -> Option<&EffectSettings> {
+        match self.objects.get(&id)? {
+            Object::Effect(settings) => Some(settings),
+            _ => None,
         }
-        50.0
+    }
+
+    /// The effects on a sound, each with the node that has it and its slot: those of the nearest object whose own
+    /// replace its parent's, else of the topmost.
+    pub fn inserts(&self, id: u32) -> impl Iterator<Item = (u32, u8, &EffectSettings)> {
+        let mut nodes = self.objects_above(id).peekable();
+        let mut found = None;
+        while let Some((id, node)) = nodes.next() {
+            if node.replace_effects || nodes.peek().is_none() {
+                found = Some((id, node));
+                break;
+            }
+        }
+        found.into_iter().flat_map(move |(id, node)| {
+            let run = node.effects.iter().filter(|slot| !slot.rendered);
+            run.filter_map(move |slot| Some((id, slot.index, self.effect(slot.effect)?)))
+        })
+    }
+
+    /// Whether the media of an object is brought to the loudness of the others: as the nearest that has a setting of its own
+    /// says, else the topmost.
+    pub fn is_normalised(&self, id: u32) -> bool {
+        let mut nodes = self.objects_above(id).peekable();
+        while let Some((_, node)) = nodes.next() {
+            if node.loudness.own || nodes.peek().is_none() {
+                return node.loudness.normalised;
+            }
+        }
+        false
+    }
+
+    /// Whether an effect of a node is switched off now, by its curve if it has one.
+    pub fn is_bypassed(&self, node: u32, slot: u8) -> bool {
+        let Some(node) = self.objects.get(&node).and_then(Object::node) else { return false };
+        let of = u32::from(property::BYPASS_EFFECT + slot);
+        match node.curves.iter().find(|c| c.property == of) {
+            Some(curve) => curve.curve.at(self.parameter(curve.parameter)) >= 0.5,
+            None => node.effects.iter().any(|e| e.index == slot && e.bypassed),
+        }
+    }
+
+    /// Something plays through the buses of an object.
+    pub fn plays(&mut self, id: u32) {
+        let buses: Vec<u32> = self.buses_above(id).map(|(bus, _)| bus).collect();
+        self.ducks.playing.extend(buses);
     }
 
     fn parameter(&self, id: u32) -> f32 {
         let own = self.game_objects.get(&self.current).and_then(|o| o.parameters.get(&id));
+        if own.is_none() {
+            if let Some(ramp) = self.ramps.get(&id) {
+                let gone = (self.now - ramp.since) as f32 / ramp.time.max(1) as f32;
+                return if gone >= 1.0 { ramp.to } else { ramp.from + (ramp.to - ramp.from) * shape(ramp.curve, gone) };
+            }
+        }
         own.or_else(|| self.parameters.get(&id)).copied().unwrap_or(0.0)
     }
 
@@ -322,42 +408,72 @@ impl World {
         })
     }
 
-    /// How an object sounds, with all that is above it and from where the game object it plays on is.
-    pub fn mix(&self, id: u32) -> Mix {
-        let (mut decibels, mut gain, mut cents, mut low_pass) = (0.0, 1.0, 0.0, 0.0);
-        let mut positioning = None;
-        for (id, node) in self.chain(id) {
-            if self.muted.contains(&id) {
-                return Mix { gain: 0.0, cents: 0.0, low_pass: 0.0, panning: Panning::Flat };
+    /// What a node by itself does to the gain, the pitch and the low-pass value of what plays through it.
+    fn own_mix(&self, id: u32, node: &Node) -> (f32, f32, f32) {
+        let value = |id| node.properties.float(id).unwrap_or(0.0);
+        let mut decibels = value(property::VOLUME) + value(property::BUS_VOLUME) + value(property::MAKEUP);
+        let (mut gain, mut cents, mut low_pass) = (self.ducks.gain(id), value(property::PITCH), value(property::LOW_PASS));
+        for curve in &node.curves {
+            let y = curve.curve.at(self.parameter(curve.parameter));
+            match u8::try_from(curve.property) {
+                Ok(property::VOLUME | property::BUS_VOLUME) if curve.curve.scaling == 2 => gain *= 1.0 + y,
+                Ok(property::VOLUME | property::BUS_VOLUME) => decibels += y,
+                Ok(property::PITCH) => cents += y,
+                Ok(property::LOW_PASS) => low_pass += y,
+                _ => {}
             }
-            positioning = positioning.or(node.positioning);
-            let value = |id| node.properties.float(id).unwrap_or(0.0);
+        }
+        // What the groups' states set is added, sliding from one state's to the next's over the group's time.
+        for (state, share) in self.state_shares(node) {
+            let value = |id| state.float(id).unwrap_or(0.0) * share;
             decibels += value(property::VOLUME) + value(property::BUS_VOLUME);
             cents += value(property::PITCH);
             low_pass += value(property::LOW_PASS);
-            for curve in &node.curves {
-                let y = curve.curve.at(self.parameter(curve.parameter));
-                match u8::try_from(curve.property) {
-                    Ok(property::VOLUME | property::BUS_VOLUME) if curve.curve.scaling == 2 => gain *= 1.0 + y,
-                    Ok(property::VOLUME | property::BUS_VOLUME) => decibels += y,
-                    Ok(property::PITCH) => cents += y,
-                    Ok(property::LOW_PASS) => low_pass += y,
-                    _ => {}
-                }
+        }
+        for (parameter, curve) in self.blends.get(&id).into_iter().flatten() {
+            gain *= curve.at(self.parameter(*parameter));
+        }
+        if self.muted.contains(&id) {
+            gain = 0.0;
+        }
+        (gain.max(0.0) * 10f32.powf(decibels / 20.0), cents, low_pass)
+    }
+
+    /// The gain of a bus with effects and those it plays into, up to the next that has some, and that one.
+    pub fn mix_bus(&self, bus: u32) -> (f32, Option<u32>) {
+        let mut gain = 1.0;
+        for (id, node) in self.chain(bus) {
+            if id != bus && self.effect_buses.contains(&id) {
+                return (gain, Some(id));
             }
-            // What the groups' states set is added, sliding from one state's to the next's over the group's time.
-            for (state, share) in self.state_shares(node) {
-                let value = |id| state.float(id).unwrap_or(0.0) * share;
-                decibels += value(property::VOLUME) + value(property::BUS_VOLUME);
-                cents += value(property::PITCH);
-                low_pass += value(property::LOW_PASS);
+            gain *= self.own_mix(id, node).0;
+        }
+        (gain, None)
+    }
+
+    /// How an object sounds, with all that is above it and from where the game object it plays on is. The buses' filter
+    /// and pitch are the voices', wherever their effects are.
+    pub fn mix(&self, id: u32) -> Mix {
+        let (mut gain, mut cents, mut low_pass) = (1.0, 0.0, 0.0);
+        let (mut placed, mut bus) = (None, None);
+        for (id, node) in self.chain(id) {
+            placed = placed.or(node.positioning.map(|positioning| (positioning, node)));
+            if bus.is_none() && self.effect_buses.contains(&id) {
+                bus = Some(id);
             }
-            for (parameter, curve) in self.blends.get(&id).into_iter().flatten() {
-                gain *= curve.at(self.parameter(*parameter));
+            let own = self.own_mix(id, node);
+            if bus.is_none() {
+                gain *= own.0;
             }
+            cents += own.1;
+            low_pass += own.2;
         }
         let mut panning = Panning::Flat;
-        if let Some(positioning) = positioning.filter(|p| p.in_world) {
+        if let Some((_, node)) = placed.filter(|(p, _)| p.pan) {
+            let share = |id| ((node.properties.float(id).unwrap_or(0.0) + 100.0) / 200.0).clamp(0.0, 1.0);
+            panning = Panning::Between { side: share(property::PAN_SIDE), front: share(property::PAN_FRONT) };
+        }
+        if let Some((positioning, _)) = placed.filter(|(p, _)| p.in_world) {
             // One never placed is right in front (FUN_140343380).
             let place = self.game_objects.get(&self.current).and_then(|o| o.place).unwrap_or_default();
             let mut spread = 0.0;
@@ -371,18 +487,19 @@ impl World {
                 panning = Panning::From { azimuth: place.azimuth, spread };
             }
         }
-        Mix { gain: gain.max(0.0) * 10f32.powf(decibels / 20.0), cents, low_pass, panning }
+        Mix { gain, cents, low_pass, panning, bus }
     }
 
-    /// The gain and the cents a sound that starts is offset by, from the random ranges of it and those above it.
-    pub fn random_offsets(&mut self, id: u32) -> (f32, f32) {
+    /// The gain, the cents and the low-pass value a sound that starts is offset by, from the random ranges of it and those
+    /// above it.
+    pub fn random_offsets(&mut self, id: u32) -> (f32, f32, f32) {
         let ranges = |property| -> Vec<(f32, f32)> {
             self.chain(id).filter_map(|(_, node)| node.ranges.float(property)).collect()
         };
-        let (volumes, pitches) = (ranges(property::VOLUME), ranges(property::PITCH));
+        let [volumes, pitches, filters] = [property::VOLUME, property::PITCH, property::LOW_PASS].map(ranges);
         let mut sum = |ranges: Vec<(f32, f32)>| ranges.into_iter().map(|(low, high)| self.random(low, high)).sum::<f32>();
-        let (decibels, cents) = (sum(volumes), sum(pitches));
-        (10f32.powf(decibels / 20.0), cents)
+        let (decibels, cents, low_pass) = (sum(volumes), sum(pitches), sum(filters));
+        (10f32.powf(decibels / 20.0), cents, low_pass)
     }
 
     fn group_value(&self, state: bool, group: u32) -> Option<u32> {
@@ -404,8 +521,18 @@ impl World {
         Some(at.1)
     }
 
-    /// Start an object, `None` when it plays nothing.
+    /// Start an object, `None` when it plays nothing. Its own delay is waited for first (`0x14084ed4b`).
     fn start(&mut self, id: u32, depth: usize) -> Option<Play> {
+        let node = self.objects.get(&id)?.node()?;
+        let delay = node.properties.float(property::INITIAL_DELAY).unwrap_or(0.0);
+        let range = node.ranges.float(property::INITIAL_DELAY);
+        let delay = delay + range.map_or(0.0, |(low, high)| self.random(low, high));
+        let play = self.start_now(id, depth)?;
+        let wait = frames(f64::from(delay) * 1000.0);
+        Some(if wait == 0 { play } else { Play::Delayed(wait, Box::new(play)) })
+    }
+
+    fn start_now(&mut self, id: u32, depth: usize) -> Option<Play> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -417,7 +544,7 @@ impl World {
                     return None;
                 }
                 let media = MediaRef::of(source);
-                return Some(Play::Voice(Voice::new(self, id, media, Stretch::default(), loops)));
+                return Some(Play::Voice(Voice::new(self, id, media, Stretch::default(), loops).limited()));
             }
             Object::RanSeq(_, list) => {
                 let list = list.clone();
@@ -449,7 +576,8 @@ impl World {
             Object::Action(_)
             | Object::Event(_)
             | Object::Mixer(_)
-            | Object::Bus(_)
+            | Object::Bus(..)
+            | Object::Effect(_)
             | Object::Track(..)
             | Object::Attenuation(_)
             | Object::State(_) => return None,
@@ -462,6 +590,8 @@ impl World {
 /// Something playing.
 enum Play {
     Voice(Voice),
+    /// Some frames from now.
+    Delayed(usize, Box<Play>),
     /// All at once, over when the last one is.
     Together(Vec<Play>),
     List(Box<List>),
@@ -474,6 +604,14 @@ impl Play {
     fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
         match self {
             Play::Voice(voice) => voice.run(world, block, from),
+            Play::Delayed(wait, play) => {
+                let room = block.frames() - from.min(block.frames());
+                if *wait >= room {
+                    *wait -= room;
+                    return None;
+                }
+                play.run(world, block, from + std::mem::take(wait))
+            }
             Play::Together(all) => run_all(all, world, block, from),
             Play::List(list) => list.run(world, block, from),
             Play::Music(music) => music.run(world, block, from),
@@ -486,6 +624,7 @@ impl Play {
         match self {
             Play::Music(music) => music.finish(finish),
             Play::Follow(follow) => return follow.finish(finish),
+            Play::Delayed(_, play) => return play.finish(finish),
             Play::Voice(_) | Play::Together(_) | Play::List(_) => return false,
         }
         true
@@ -496,6 +635,7 @@ impl Play {
         match self {
             Play::Music(music) => music.left(),
             Play::Follow(follow) => follow.left(),
+            Play::Delayed(_, play) => play.left(),
             Play::Voice(_) | Play::Together(_) | Play::List(_) => None,
         }
     }
@@ -504,6 +644,7 @@ impl Play {
     fn ready(&self, world: &mut World) -> bool {
         match self {
             Play::Voice(voice) => voice.ready(world),
+            Play::Delayed(_, play) => play.ready(world),
             Play::Together(all) => all.iter().filter(|play| !play.ready(world)).count() == 0,
             Play::List(list) => list.next.as_ref().is_none_or(|next| next.ready(world)),
             Play::Music(music) => music.ready(world),
@@ -541,7 +682,8 @@ impl Faded {
         let frames = block.frames();
         let end = (self.gain + self.slope * frames.saturating_sub(from) as f32).clamp(0.0, 1.0);
         let fade = (block.fade.0 * self.gain, block.fade.1 * end);
-        let over = self.play.run(world, &mut Block { out: &mut *block.out, fade }, from);
+        let stopping = block.stopping || self.stopping();
+        let over = self.play.run(world, &mut Block { mix: &mut *block.mix, fade, stopping }, from);
         self.gain = end;
         if self.slope > 0.0 && end >= 1.0 {
             self.slope = 0.0;
@@ -779,17 +921,7 @@ struct Instance {
     target: u32,
     delay: usize,
     paused: bool,
-    /// Past a limit that keeps such a one running unheard.
-    silent: bool,
     play: Faded,
-}
-
-/// The limit that counts for what plays: its node, and the game object it is counted on.
-#[derive(Clone, Copy, PartialEq)]
-struct Limit {
-    node: u32,
-    object: Option<u64>,
-    rule: VoiceLimit,
 }
 
 /// An event's action waiting for its delay.
@@ -831,6 +963,10 @@ pub struct Engine {
     instances: Vec<Instance>,
     pending: Vec<Pending>,
     swept: u64,
+    /// Made anew after a bank is loaded.
+    buses: Option<Buses>,
+    /// The channels the client's mix would have on this device.
+    channels: usize,
 }
 
 impl Engine {
@@ -841,7 +977,16 @@ impl Engine {
             instances: Vec::new(),
             pending: Vec::new(),
             swept: 0,
+            buses: None,
+            channels: 2,
         }
+    }
+
+    /// Say how many channels the sound device has. The client mixes for as many as six, and though ours is stereo its
+    /// compressor goes by the mean over them all, the silent ones too, and so turns down less.
+    pub fn set_channels(&mut self, channels: usize) {
+        self.channels = if channels >= 6 { 6 } else { 2 };
+        self.buses = None;
     }
 
     /// What Vorbis media is decoded with; without it, only ADPCM plays.
@@ -865,8 +1010,16 @@ impl Engine {
                     }
                 }
             }
+            self.world.ducks.load(id, &object);
             self.world.objects.insert(id, object);
         }
+        let world = &mut self.world;
+        let with_effects = world.objects.iter().filter_map(|(id, object)| match object {
+            Object::Bus(..) => world.effects_of_bus(*id).any(Effect::is_known).then_some(*id),
+            _ => None,
+        });
+        world.effect_buses = with_effects.collect();
+        self.buses = None;
     }
 
     /// Run an event on a game object. False when there is no such event.
@@ -930,6 +1083,7 @@ impl Engine {
 
     /// Set a game parameter by its ID.
     pub fn set_parameter(&mut self, id: u32, value: f32) {
+        self.world.ramps.remove(&id);
         self.world.parameters.insert(id, value);
     }
 
@@ -983,59 +1137,13 @@ impl Engine {
             log::debug!("too much playing to start {}", action.target);
             return;
         }
-        let Some(silent) = self.make_room(action.target, object) else {
-            log::debug!("{} is one too many", action.target);
-            return;
-        };
         self.world.current = object;
         let Some(play) = self.world.start(action.target, 0) else {
             log::debug!("{} plays nothing", action.target);
             return;
         };
         let (handle, play) = (handle.clone(), Faded::new(play, fade_frames(action)));
-        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, silent, play });
-    }
-
-    /// What starting `target` on `object` does to those its limit counts it with (`FUN_140853430`, `FUN_140853180`): `None`
-    /// when it may not start, else whether it runs silently. The one of the lowest priority goes (`FUN_140843fb0`); among
-    /// equals the limit says whether that is the new one or the oldest.
-    fn make_room(&mut self, target: u32, object: u64) -> Option<bool> {
-        let Some(limit) = self.world.limit(target, object) else { return Some(false) };
-        // **PROVISIONAL**: one that is fading out is not counted any more.
-        let counted: Vec<usize> = (0..self.instances.len())
-            .filter(|&n| {
-                let i = &self.instances[n];
-                !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == Some(limit)
-            })
-            .collect();
-        if counted.len() < usize::from(limit.rule.most) {
-            return Some(false);
-        }
-        let priority = |n: &usize| self.world.priority(self.instances[*n].target);
-        let lowest = counted.iter().copied().min_by(|a, b| priority(a).total_cmp(&priority(b)))?;
-        let (new, old) = (self.world.priority(target), priority(&lowest));
-        if new < old || new == old && limit.rule.drops_newest {
-            return limit.rule.keeps_silent.then_some(true);
-        }
-        if limit.rule.keeps_silent {
-            self.instances[lowest].silent = true;
-        } else {
-            self.instances[lowest].play.stop(BLOCK);
-        }
-        Some(false)
-    }
-
-    /// Let those that went silent be heard again where there is room (`FUN_140851f80` counts them back in).
-    fn wake_silent(&mut self) {
-        for n in 0..self.instances.len() {
-            if !self.instances[n].silent {
-                continue;
-            }
-            let limit = self.world.limit(self.instances[n].target, self.instances[n].object);
-            let same = |i: &&Instance| !i.silent && !i.play.stopping() && self.world.limit(i.target, i.object) == limit;
-            let room = limit.is_none_or(|l| self.instances.iter().filter(same).count() < usize::from(l.rule.most));
-            self.instances[n].silent = !room;
-        }
+        self.instances.push(Instance { handle, object, target: action.target, delay, paused: false, play });
     }
 
     /// Whether an action on `target` is meant for the instance: what it plays, or anything above that.
@@ -1089,6 +1197,13 @@ impl Engine {
                     world.set_state(group, state);
                 }
             }
+            // **PROVISIONAL**: on all game objects, whatever its scope. The two there are, of the loading screen, are.
+            0x13 => {
+                let Some((to, curve)) = action.parameter else { return };
+                let (from, time) = (world.parameter(action.target), fade_frames(action) as u64);
+                let ramp = Ramp { from, to, since: world.now, time, curve };
+                world.ramps.insert(action.target, ramp);
+            }
             0x19 => world.game_objects.entry(object).or_default().switches.extend(action.value),
             kind => log::debug!("action {kind:#x} on {} is not done yet", action.target),
         }
@@ -1096,7 +1211,6 @@ impl Engine {
 
     /// Mix the next frames into `out` (interleaved stereo).
     pub fn render(&mut self, out: &mut [f32]) {
-        out.fill(0.0);
         for block in out.chunks_mut(BLOCK * 2) {
             self.render_block(block);
         }
@@ -1110,9 +1224,12 @@ impl Engine {
             self.run(&action, object);
         }
 
-        self.wake_silent();
         let count = out.len() / 2;
         let world = &mut self.world;
+        world.admissions.wake();
+        world.ducks.next(now);
+        let mut mix = self.buses.take().unwrap_or_else(|| Buses::new(world, self.channels));
+        mix.clear(count);
         self.instances.retain_mut(|i| {
             if i.delay >= count {
                 i.delay -= count;
@@ -1123,8 +1240,10 @@ impl Engine {
             }
             let from = std::mem::take(&mut i.delay);
             world.current = i.object;
-            i.play.run(world, &mut Block { out: &mut *out, fade: if i.silent { (0.0, 0.0) } else { (1.0, 1.0) } }, from).is_none()
+            i.play.run(world, &mut Block { mix: &mut mix, fade: (1.0, 1.0), stopping: false }, from).is_none()
         });
+        mix.finish(world, out);
+        self.buses = Some(mix);
         for sample in out.iter_mut() {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -1153,7 +1272,7 @@ fn int_range(action: &Action) -> (i32, i32) {
 mod tests {
     use super::*;
     use crate::decoder::tests::flat;
-    use crate::hirc::{Clip, Layer, Positioning, ParameterCurve, PlaylistItem, Ranges, Segment, StateGroup, Switch, Track, Transition};
+    use crate::hirc::{Clip, Ducking, Layer, Positioning, ParameterCurve, PlaylistItem, Ranges, Segment, StateGroup, Switch, Track, Transition};
 
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const VALUE: i16 = 16384;
@@ -1211,7 +1330,7 @@ mod tests {
         let mut objects = event(1, 0x403, 2, &[]);
         objects.push(sound(2, Node { bus: 9, ..node(3, &[(property::VOLUME, (-6.0206f32).to_bits())]) }));
         objects.push((3, Object::Mixer(node(0, &[(property::VOLUME, 12.0412f32.to_bits())]))));
-        objects.push((9, Object::Bus(node(0, &[(property::BUS_VOLUME, (-6.0206f32).to_bits())]))));
+        objects.push((9, Object::Bus(node(0, &[(property::BUS_VOLUME, (-6.0206f32).to_bits())]), Ducking::default())));
         let mut e = engine(objects);
         assert!(e.post(1, 0) && !e.post(77, 0));
         // Nothing is heard, or lost, until the media is here.
@@ -1231,7 +1350,7 @@ mod tests {
             volume: curve(&[(0.0, 0.0), (40.0, -1.0)], 2),
             ..Default::default()
         };
-        let positioning = Some(Positioning { in_world: true, attenuation: 8, spatialise: true });
+        let positioning = Some(Positioning { in_world: true, attenuation: 8, spatialise: true, pan: false });
         let switch = Switch { group: 5, default: 1, values: vec![(1, vec![3]), (2, vec![4])], ..Switch::default() };
         let mut objects = event(1, 0x403, 2, &[]);
         objects.push((2, Object::Switch(Node { positioning, ..Node::default() }, switch)));
@@ -1353,35 +1472,43 @@ mod tests {
             engine(objects)
         };
         let one = VoiceLimit { most: 1, everywhere: true, drops_newest: true, ..Default::default() };
-        let playing = |e: &Engine| e.instances.iter().map(|i| (i.target, i.object, i.silent)).collect::<Vec<_>>();
+        let playing = |e: &mut Engine| {
+            // They are let in as they first run.
+            left(e, 1);
+            let silent = |i: &Instance| match &i.play.play {
+                Play::Voice(voice) => voice.is_silent().unwrap(),
+                _ => unreachable!(),
+            };
+            e.instances.iter().map(|i| (i.target, i.object, silent(i))).collect::<Vec<_>>()
+        };
         // The level-up's announcer: a second line while the first is spoken, on whatever object, is not.
         let mut e = with(one);
         for (event, object) in [(1, 7), (1, 7), (5, 8)] {
             e.post(event, object);
         }
-        assert_eq!(playing(&e), [(2, 7, false)]);
+        assert_eq!(playing(&mut e), [(2, 7, false)]);
         // Counted by game object.
         let mut e = with(VoiceLimit { everywhere: false, ..one });
         for object in [7, 8, 8] {
             e.post(1, object);
         }
-        assert_eq!(playing(&e), [(2, 7, false), (2, 8, false)]);
+        assert_eq!(playing(&mut e), [(2, 7, false), (2, 8, false)]);
         // The oldest goes, and is out within a block.
         let mut e = with(VoiceLimit { drops_newest: false, ..one });
         e.post(1, 7);
         left(&mut e, 1);
         e.post(5, 7);
         left(&mut e, 2 * BLOCK);
-        assert_eq!(playing(&e), [(6, 7, false)]);
+        assert_eq!(playing(&mut e), [(6, 7, false)]);
         // Kept running unheard until there is room.
         let mut e = with(VoiceLimit { keeps_silent: true, ..one });
         e.post(1, 7);
         e.post(5, 8);
         left(&mut e, 1);
-        assert_eq!(playing(&e), [(2, 7, false), (6, 8, true)]);
+        assert_eq!(playing(&mut e), [(2, 7, false), (6, 8, true)]);
         e.forget(7, 0);
         left(&mut e, 2 * BLOCK);
-        assert_eq!(playing(&e), [(6, 8, false)]);
+        assert_eq!(playing(&mut e), [(6, 8, false)]);
     }
 
     #[test]
@@ -1406,8 +1533,8 @@ mod tests {
         let bus = Node { curves: vec![ParameterCurve { parameter: 50, property: 4, curve }], ..Node::default() };
         let mut objects = event(1, 0x403, 2, &[]);
         objects.push(sound(2, Node { bus: 9, ..node(0, &[(property::LOOP, 0)]) }));
-        objects.push((9, Object::Bus(Node { bus: 10, ..Node::default() })));
-        objects.push((10, Object::Bus(bus)));
+        objects.push((9, Object::Bus(Node { bus: 10, ..Node::default() }, Ducking::default())));
+        objects.push((10, Object::Bus(bus, Ducking::default())));
         let mut e = engine(objects);
         e.set_parameter(50, 1.0);
         e.post(1, 0);
@@ -1557,6 +1684,29 @@ mod tests {
     }
 
     #[test]
+    fn media_are_normalised_as_the_nearest_with_a_setting_says() {
+        use crate::hirc::Loudness;
+        let gain = |own: Loudness, above: Loudness| {
+            let mut objects = event(1, 0x403, 2, &[]);
+            objects.push(sound(2, Node { loudness: own, ..node(3, &[]) }));
+            objects.push((3, Object::Mixer(Node { loudness: above, ..Node::default() })));
+            let mut e = engine(objects);
+            e.post(1, 0);
+            let media = e.take_requests()[0];
+            let mut file = flat(&vec![VALUE; 10], RATE);
+            let mut akd = b"akd \x04\0\0\0".to_vec();
+            akd.extend(0.5f32.to_le_bytes());
+            file.splice(12..12, akd);
+            e.supply(media, Some(Media::whole(file)));
+            left(&mut e, 512)[100]
+        };
+        let set = |own, normalised| Loudness { own, normalised };
+        assert!((gain(set(false, true), set(false, false)) - 0.5).abs() < 0.01);
+        assert!((gain(set(true, true), set(false, false)) - 0.25).abs() < 0.01);
+        assert!((gain(set(false, false), set(false, true)) - 0.25).abs() < 0.01);
+    }
+
+    #[test]
     fn an_event_with_nothing_to_play_leaves_its_handle_empty() {
         let mut objects = event(1, 0x403, 2, &[]);
         objects.extend(event(3, 0x403, 40, &[]));
@@ -1575,7 +1725,7 @@ mod tests {
         let states = vec![StateGroup { group: 70, states: vec![(71, 60)] }];
         let mut objects = event(1, 0x403, 2, &[]);
         objects.push(sound(2, Node { bus: 9, ..node(0, &[(property::LOOP, 0)]) }));
-        objects.push((9, Object::Bus(Node { states, ..Node::default() })));
+        objects.push((9, Object::Bus(Node { states, ..Node::default() }, Ducking::default())));
         objects.push((60, Object::State(Properties(vec![(property::BUS_VOLUME, (-12.0412f32).to_bits())]))));
         let mut e = Engine::new(7);
         let times = StateTimes { default: 0, between: vec![(72, 71, 64)] };

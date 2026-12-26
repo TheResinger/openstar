@@ -1,8 +1,13 @@
 //! One playing media file: decoded ahead, resampled to the mix's rate and added to it.
 
+use std::sync::Arc;
+
+use crate::buses::Buses;
 use crate::decoder::{Decoder, Media};
+use crate::effects::Effect;
 use crate::engine::{World, RATE};
-use crate::place::{Biquad, MAX_CHANNELS};
+use crate::limits::Admitted;
+use crate::place::{LowPass, MAX_CHANNELS};
 
 /// A media file by the bank that holds it (0 when it is a file of its own) and its ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,17 +16,26 @@ pub struct MediaRef {
     pub id: u32,
 }
 
-/// The mix being rendered: interleaved stereo.
+/// The mix being rendered.
 pub(crate) struct Block<'a> {
-    pub out: &'a mut [f32],
+    pub mix: &'a mut Buses,
     /// The gain of what is playing at the block's start and its end.
     pub fade: (f32, f32),
+    /// Whether that is to end it.
+    pub stopping: bool,
 }
 
 impl Block<'_> {
     pub fn frames(&self) -> usize {
-        self.out.len() / 2
+        self.mix.frames()
     }
+}
+
+/// An effect on a voice, with the node that has it and its slot there.
+struct Insert {
+    node: u32,
+    slot: u8,
+    effect: Effect,
 }
 
 struct Stream {
@@ -37,7 +51,10 @@ struct Stream {
     ended: bool,
     /// Each channel's gain to the left and the right in the last block, to slide from.
     gains: Option<[(f32, f32); MAX_CHANNELS]>,
-    low_pass: [Biquad; MAX_CHANNELS],
+    inserts: Vec<Insert>,
+    /// The gain that brings the media to the loudness of the others.
+    loudness: f32,
+    low_pass: [LowPass; MAX_CHANNELS],
 }
 
 impl Stream {
@@ -94,8 +111,12 @@ pub(crate) struct Voice {
     stretch: Stretch,
     /// Times to play, 0 for ever.
     loops: u32,
-    /// Random offsets picked when it started: a gain, and cents.
-    random: (f32, f32),
+    /// Random offsets picked when it started: a gain, cents, and of the low-pass value.
+    random: (f32, f32, f32),
+    /// Whether it is under the banks' limits: a sound is, and music is not.
+    limited: bool,
+    /// Since it was let in.
+    admitted: Option<Arc<Admitted>>,
     state: State,
 }
 
@@ -103,7 +124,18 @@ impl Voice {
     pub fn new(world: &mut World, node: u32, media: MediaRef, stretch: Stretch, loops: u32) -> Voice {
         world.media(media);
         let random = world.random_offsets(node);
-        Voice { node, media, stretch, loops, random, state: State::Waiting }
+        Voice { node, media, stretch, loops, random, limited: false, admitted: None, state: State::Waiting }
+    }
+
+    /// The same under the banks' limits, which it is held to from when it first runs.
+    pub fn limited(self) -> Voice {
+        Voice { limited: true, ..self }
+    }
+
+    /// What a limit made of it, for tests.
+    #[cfg(test)]
+    pub fn is_silent(&self) -> Option<bool> {
+        self.admitted.as_ref().map(|a| a.is_silent())
     }
 
     /// Whether its media is here (or never will be).
@@ -122,7 +154,13 @@ impl Voice {
         let rate = f64::from(decoder.sample_rate()) / 1000.0;
         let total = decoder.total_frames().max(1);
         decoder.skip((self.stretch.start.max(0.0) * rate).round() as u64 % total);
+        let channels = decoder.channels();
+        let inserts = world.inserts(self.node).filter_map(|(node, slot, settings)| {
+            Some(Insert { node, slot, effect: Effect::new(settings, channels, channels)? })
+        });
         State::Playing(Box::new(Stream {
+            inserts: inserts.collect(),
+            loudness: if world.is_normalised(self.node) { decoder.loudness() } else { 1.0 },
             decoder,
             buffer: Vec::new(),
             at: 0.0,
@@ -136,6 +174,13 @@ impl Voice {
 
     /// Add it to the block from frame `from` on. Returns the frame it ended at, if it did.
     pub fn run(&mut self, world: &mut World, block: &mut Block, from: usize) -> Option<usize> {
+        if self.limited && self.admitted.is_none() {
+            self.admitted = world.admit(self.node);
+            if self.admitted.is_none() {
+                log::debug!("{} is one too many", self.node);
+                self.state = State::Over;
+            }
+        }
         if matches!(self.state, State::Waiting) {
             self.state = match world.media(self.media) {
                 None => return None,
@@ -147,11 +192,20 @@ impl Voice {
 
         let channels = stream.decoder.channels();
         let mix = world.mix(self.node);
+        world.plays(self.node);
+        let admitted = self.admitted.as_deref();
+        if let Some(admitted) = admitted.filter(|_| block.stopping) {
+            admitted.stopping();
+        }
+        let (silent, ended) = admitted.map_or((false, false), |a| (a.is_silent(), a.is_ended()));
         let pans = mix.panning.gains(channels);
-        let faded = |fade: f32| pans.map(|(l, r)| (l * mix.gain * self.random.0 * fade, r * mix.gain * self.random.0 * fade));
-        let ends = faded(block.fade.1);
-        let starts = stream.gains.replace(ends).unwrap_or_else(|| faded(block.fade.0));
-        stream.low_pass.iter_mut().for_each(|filter| filter.set(mix.low_pass));
+        let faded = |fade: f32| {
+            let gain = mix.gain * self.random.0 * stream.loudness * fade;
+            pans.map(|(l, r)| (l * gain, r * gain))
+        };
+        let ends = faded(if silent || ended { 0.0 } else { block.fade.1 });
+        let starts = stream.gains.replace(ends).unwrap_or_else(|| faded(if silent { 0.0 } else { block.fade.0 }));
+        stream.low_pass.iter_mut().for_each(|filter| filter.set(mix.low_pass + self.random.2));
         let pitch = ((mix.cents + self.random.1) / 1200.0).clamp(-4.0, 4.0).exp2();
         let step = f64::from(stream.decoder.sample_rate()) / f64::from(RATE) * f64::from(pitch);
 
@@ -159,29 +213,40 @@ impl Voice {
         // All the block needs, with the two frames after that the last one is drawn from.
         stream.fill((stream.at + (frames - from.min(frames)) as f64 * step) as usize + 3);
         let buffered = stream.buffer.len() / channels;
+        let Stream { inserts, low_pass, buffer, at: at_frame, .. } = &mut **stream;
+        let on = inserts.iter_mut().filter(|insert| !world.is_bypassed(insert.node, insert.slot));
+        let mut inserts: Vec<&mut Effect> = on.map(|insert| &mut insert.effect).collect();
         let mut finished = None;
-        for (i, out) in block.out.chunks_exact_mut(2).enumerate().skip(from) {
-            let at = stream.at as usize;
+        let heard = channels.min(MAX_CHANNELS);
+        for (i, out) in block.mix.into(mix.bus).as_chunks_mut::<2>().0.iter_mut().enumerate().skip(from) {
+            let at = *at_frame as usize;
             if at >= buffered {
                 finished = Some(i);
                 break;
             }
-            let t = (stream.at - at as f64) as f32;
+            let t = (*at_frame - at as f64) as f32;
             let along = i as f32 / frames.max(1) as f32;
-            for channel in 0..channels.min(MAX_CHANNELS) {
-                let sample = |frame: usize| stream.buffer.get(frame * channels + channel).copied().unwrap_or(0.0);
+            let mut values = [0.0; MAX_CHANNELS];
+            for (channel, value) in values[..heard].iter_mut().enumerate() {
+                let sample = |frame: usize| buffer.get(frame * channels + channel).copied().unwrap_or(0.0);
                 let before = if at == 0 { 0.0 } else { sample(at - 1) };
-                let value = hermite(before, sample(at), sample(at + 1), sample(at + 2), t);
-                let value = stream.low_pass[channel].run(value);
+                *value = hermite(before, sample(at), sample(at + 1), sample(at + 2), t);
+            }
+            inserts.iter_mut().for_each(|effect| effect.run(&mut values[..heard]));
+            for (channel, &value) in values[..heard].iter().enumerate() {
+                let value = low_pass[channel].run(value);
                 let (start, end) = (starts[channel], ends[channel]);
                 out[0] += value * (start.0 + (end.0 - start.0) * along);
                 out[1] += value * (start.1 + (end.1 - start.1) * along);
             }
-            stream.at += step;
+            *at_frame += step;
         }
         let played = (stream.at as usize).saturating_sub(1).min(buffered);
         stream.buffer.drain(..played * channels);
         stream.at -= played as f64;
+        if ended {
+            finished = finished.or(Some(frames));
+        }
         if finished.is_some() {
             self.state = State::Over;
         }

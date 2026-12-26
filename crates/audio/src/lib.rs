@@ -4,18 +4,22 @@
 //! - [`files`]: where banks and media come from (the mounted archives).
 //! - [`wem`], [`adpcm`], [`vorbis`], [`codebooks`], [`decoder`]: one media file to samples.
 //! - [`bank`], [`hirc`]: a bank's chunks and the objects that say what an event plays.
-//! - [`engine`] (with `voice`, `place` and `music`): posts events and mixes what they start. No I/O, so it is tested (and rendered to files) offline.
+//! - [`engine`] (with `voice`, `place`, `music`, `limits`, `buses`, `effects` and `filter`): posts events and mixes what they start. No I/O, so it is tested (and rendered to files) offline.
 //! - [`stream`]: samples of others, the movies', mixed in with it.
 //! - [`system`], [`output`]: the threads around the engine, and the sound device.
 
 pub mod adpcm;
 pub mod bank;
 pub mod bits;
+mod buses;
 pub mod codebooks;
 pub mod decoder;
+mod effects;
 pub mod engine;
 pub mod files;
+mod filter;
 pub mod hirc;
+mod limits;
 mod music;
 mod output;
 mod place;

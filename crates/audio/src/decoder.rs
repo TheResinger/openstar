@@ -88,6 +88,11 @@ impl Decoder {
         self.wem.sample_rate
     }
 
+    /// [`Wem::loudness`].
+    pub fn loudness(&self) -> f32 {
+        self.wem.loudness
+    }
+
     /// Frames in one playthrough.
     pub fn total_frames(&self) -> u64 {
         self.total

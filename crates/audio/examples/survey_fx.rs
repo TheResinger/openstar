@@ -41,7 +41,7 @@ fn main() {
         for (oid, object) in bank.objects {
             if let Some(node) = object.node() {
                 let kind = match object {
-                    Object::Bus(_) => "bus",
+                    Object::Bus(..) => "bus",
                     Object::Sound(..) => "sound",
                     _ => "other",
                 };

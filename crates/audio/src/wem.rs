@@ -30,7 +30,7 @@ pub struct VorbisInfo {
     pub block_sizes: [u8; 2],
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Wem {
     pub codec: Codec,
     pub channels: u16,
@@ -38,6 +38,9 @@ pub struct Wem {
     pub block_align: u16,
     /// The `data` chunk, as a range of the file.
     pub data: std::ops::Range<usize>,
+    /// The gain that brings it to the loudness of the others, for the objects that ask for it (the first number of the
+    /// `akd ` chunk; 1 without one).
+    pub loudness: f32,
 }
 
 impl Wem {
@@ -47,7 +50,7 @@ impl Wem {
         if file.get(..4) != Some(b"RIFF") || file.get(8..12) != Some(b"WAVE") {
             return Err(malformed("not a RIFF WAVE file"));
         }
-        let (mut fmt, mut data) = (None, None);
+        let (mut fmt, mut data, mut loudness) = (None, None, 1.0);
         let mut at = 12;
         while let (Some(tag), Some(size)) = (file.get(at..at + 4), u32_at(file, at + 4)) {
             let start = at + 8;
@@ -56,6 +59,7 @@ impl Wem {
                 b"fmt " => fmt = file.get(start..end),
                 // A prefetched stream's copy in a bank stops early.
                 b"data" => data = Some(start..end.min(file.len())),
+                b"akd " => loudness = u32_at(file, start).map_or(1.0, f32::from_bits),
                 _ => {}
             }
             at = end.saturating_add(size as usize & 1);
@@ -87,7 +91,7 @@ impl Wem {
             }
             tag => return Err(AudioError::UnsupportedCodec(tag)),
         };
-        Ok(Wem { codec, channels, sample_rate, block_align, data })
+        Ok(Wem { codec, channels, sample_rate, block_align, data, loudness })
     }
 }
 
@@ -110,6 +114,17 @@ mod tests {
         let Codec::Vorbis(v) = wem.codec else { panic!("{:?}", wem.codec) };
         assert_eq!((v.total_frames, v.loop_start, v.loop_end, v.loop_skip), (1_474_560, 230, 1_187_190, 0));
         assert_eq!((v.seek_size, v.audio_start, v.block_sizes), (2620, 2850, [8, 11]));
+    }
+
+    #[test]
+    fn reads_what_makes_it_as_loud_as_the_others() {
+        // Media 430596023, the communicator's ringing, up to its data.
+        let mut f = b"RIFF\0\0\0\0WAVEfmt \x18\0\0\0\x02\0\x01\0\x44\xac\0\0\xe6\x60\0\0\x24\0\x04\0\x06\0\0\0\x04\0\0\0".to_vec();
+        let without = f.len();
+        f.extend(b"akd \x0c\0\0\0\x94\xdb\x8e\x3e\0\0\0\0\0\0\0\0JUNK\0\0\0\0data\0\0\0\0");
+        assert!((Wem::parse(&f).unwrap().loudness - 0.279_019).abs() < 1e-6);
+        f.drain(without..without + 20);
+        assert_eq!(Wem::parse(&f).unwrap().loudness, 1.0);
     }
 
     #[test]
