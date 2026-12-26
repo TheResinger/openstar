@@ -46,6 +46,28 @@ pub trait TriangleSource {
     fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>);
 }
 
+/// A drawn triangle with what it is made of.
+#[derive(Debug, Clone, Copy)]
+pub struct Face {
+    pub corners: Triangle,
+    /// Each corner's share of the material's layers, 0 to 255.
+    pub weights: [[u8; 4]; 3],
+    /// What those layers are made of ([`openstar_vfs::m3::MaterialLayer::surface`]).
+    pub surfaces: [u32; 4],
+}
+
+/// The heaviest of the materials `surfaces` names by `weights`, the first of equals; none after the first 0 counts
+/// (`FUN_140472cd0`).
+pub fn heaviest(surfaces: [u32; 4], weights: [f32; 4]) -> u32 {
+    let mut best = 0;
+    for i in (1..4).take_while(|&i| surfaces[0] != 0 && surfaces[i] != 0) {
+        if weights[best] < weights[i] {
+            best = i;
+        }
+    }
+    surfaces[best]
+}
+
 /// Side of the grid the placed props are bucketed on.
 const GRID: f32 = 32.0;
 
@@ -54,8 +76,9 @@ const GRID: f32 = 32.0;
 struct PropMesh {
     /// What a mover collides with.
     mesh: Option<Shape>,
-    /// What the camera is kept out of: a model's drawn triangles ([`Drawn`]); a sector has both in one.
-    drawn: Option<Drawn>,
+    /// What the camera is kept out of and what is stepped on: a model's drawn triangles ([`Drawn`]); a sector has all in
+    /// one.
+    drawn: Option<Arc<Drawn>>,
     min: Vec3,
     max: Vec3,
 }
@@ -69,14 +92,22 @@ enum Shape {
 /// `+0x110` (`FUN_14037a110`), which is this bit cleared (`FUN_140379200`): small plants and the like have it.
 const UNSEEN: u32 = 0x20;
 
-/// The drawn triangles of a model's submeshes that the camera is kept out of ([`Submesh::blocks_view`]), in a grid
-/// over their bounds.
+/// The drawn triangles of a model's submeshes that the camera is kept out of ([`Submesh::blocks_view`]) or that tell what
+/// is stepped on ([`Submesh::stepped_on`]), in a grid over their bounds.
 ///
 /// **PROVISIONAL**: skinned as the model's sequence starts, not as it plays; the client takes them as drawn
 /// (`FUN_1402fd530`).
-struct Drawn {
+///
+/// [`Submesh::blocks_view`]: openstar_vfs::m3::Submesh::blocks_view
+/// [`Submesh::stepped_on`]: openstar_vfs::m3::Submesh::stepped_on
+pub struct Drawn {
     positions: Vec<[f32; 3]>,
+    /// Each position's share of its material's layers.
+    weights: Vec<[u8; 4]>,
     triangles: Vec<[u32; 3]>,
+    /// Each triangle's part of the model.
+    part_of: Vec<u16>,
+    parts: Vec<DrawnPart>,
     min: Vec3,
     max: Vec3,
     /// Cells along each axis, then for each cell where its triangles start in `members` (one more at the end).
@@ -85,8 +116,17 @@ struct Drawn {
     members: Vec<u32>,
 }
 
+/// What a submesh gives to its triangles.
+#[derive(Debug, Clone, Copy)]
+struct DrawnPart {
+    blocks_view: bool,
+    stepped_on: bool,
+    /// [`Face::surfaces`].
+    surfaces: [u32; 4],
+}
+
 impl Drawn {
-    fn of(model: &Model) -> Option<Drawn> {
+    pub fn of(model: &Model) -> Option<Drawn> {
         // Many props are shaped by their bones: a buttress is a stub until its bones stretch it.
         let skin = crate::scene::prop_rest_skin(model);
         let placed = |v: &openstar_vfs::m3::Vertex| {
@@ -99,8 +139,11 @@ impl Drawn {
             sum
         };
         let mut remap = vec![u32::MAX; model.vertices.len()];
-        let (mut positions, mut triangles) = (Vec::new(), Vec::new());
-        for s in model.submeshes.iter().filter(|s| s.blocks_view()) {
+        let (mut positions, mut weights, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut parts, mut part_of) = (Vec::new(), Vec::new());
+        for s in model.submeshes.iter().filter(|s| s.blocks_view() || s.stepped_on()) {
+            let surfaces = s.material.and_then(|m| model.materials.get(m)).map_or([0; 4], |m| m.surfaces());
+            parts.push(DrawnPart { blocks_view: s.blocks_view(), stepped_on: s.stepped_on(), surfaces });
             let range = s.start_index as usize..(s.start_index + s.index_count) as usize;
             for tri in model.indices.get(range).unwrap_or_default().chunks_exact(3) {
                 let mut corners = [0u32; 3];
@@ -110,15 +153,18 @@ impl Drawn {
                     if *slot == u32::MAX {
                         *slot = positions.len() as u32;
                         positions.push(placed(&model.vertices[v]).to_array());
+                        weights.push(model.vertices[v].blend_weights);
                     }
                     *corner = *slot;
                 }
                 triangles.push(corners);
+                part_of.push((parts.len() - 1) as u16);
             }
         }
-        (!triangles.is_empty()).then(|| Drawn::new(positions, triangles))
+        (!triangles.is_empty()).then(|| Drawn { weights, parts, part_of, ..Drawn::new(positions, triangles) })
     }
 
+    /// The triangles in their grid, none with a part yet.
     fn new(positions: Vec<[f32; 3]>, triangles: Vec<[u32; 3]>) -> Drawn {
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for p in &positions {
@@ -129,7 +175,18 @@ impl Drawn {
         let size = (max - min).max(Vec3::splat(1e-3));
         let side = (size.x * size.y * size.z / (triangles.len() as f32 / 8.0).max(1.0)).cbrt().max(1e-3);
         let cells = (size / side).to_array().map(|n| (n.ceil() as usize).clamp(1, 32));
-        let mut drawn = Drawn { positions, triangles, min, max, cells, starts: Vec::new(), members: Vec::new() };
+        let mut drawn = Drawn {
+            positions,
+            weights: Vec::new(),
+            triangles,
+            part_of: Vec::new(),
+            parts: Vec::new(),
+            min,
+            max,
+            cells,
+            starts: Vec::new(),
+            members: Vec::new(),
+        };
         let mut lists: Vec<Vec<u32>> = vec![Vec::new(); cells[0] * cells[1] * cells[2]];
         for t in 0..drawn.triangles.len() {
             let tri = drawn.triangle(t);
@@ -165,14 +222,14 @@ impl Drawn {
         }
     }
 
-    /// Call `f` with the corners of the triangles in the cells the box reaches. One in several cells comes as often.
-    fn for_each_triangle_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut([Vec3; 3])) {
+    /// Call `f` with the triangles in the cells the box reaches. One in several cells comes as often.
+    fn for_each_triangle_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut(usize)) {
         if max.cmplt(self.min).any() || min.cmpgt(self.max).any() {
             return;
         }
         self.for_each_cell(min, max, |c| {
             for &t in &self.members[self.starts[c] as usize..self.starts[c + 1] as usize] {
-                f(self.triangle(t as usize));
+                f(t as usize);
             }
         });
     }
@@ -374,8 +431,8 @@ impl CollisionWorld {
         });
     }
 
-    /// Take a streamed model's collision mesh and the triangles the camera is kept out of (`None`: missing model).
-    pub fn add_model(&mut self, path: &str, model: Option<&Model>) {
+    /// Take a streamed model's collision mesh (`None`: missing model) and its drawn triangles.
+    pub fn add_model(&mut self, path: &str, model: Option<&Model>, drawn: Option<Arc<Drawn>>) {
         let solid = model.and_then(|m| {
             let mesh = m.collision.first().filter(|c| !c.is_empty())?.clone();
             let (mut min, mut max) = (Vec3::from_array(m.collision_min), Vec3::from_array(m.collision_max));
@@ -390,7 +447,6 @@ impl CollisionWorld {
             }
             Some((Shape::Model(mesh), min, max))
         });
-        let drawn = model.and_then(Drawn::of);
         let bounds = [solid.as_ref().map(|s| (s.1, s.2)), drawn.as_ref().map(|d| (d.min, d.max))];
         let mesh = bounds.into_iter().flatten().reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).map(|(min, max)| {
             Arc::new(PropMesh { mesh: solid.map(|s| s.0), drawn, min, max })
@@ -492,7 +548,11 @@ impl CollisionWorld {
                 };
                 match (&mesh.mesh, &mesh.drawn) {
                     (Some(Shape::Sector(s)), _) => s.for_each_triangle_near(lmin, lmax, view, take),
-                    (_, Some(drawn)) if view => drawn.for_each_triangle_near(lmin, lmax, take),
+                    (_, Some(drawn)) if view => drawn.for_each_triangle_near(lmin, lmax, |t| {
+                        if drawn.parts[drawn.part_of[t] as usize].blocks_view {
+                            take(drawn.triangle(t));
+                        }
+                    }),
                     // Every tree: props draw all their geosets.
                     (Some(Shape::Model(m)), _) if !view => {
                         m.for_each_triangle_near(lmin.to_array(), lmax.to_array(), |_| true, |t| {
@@ -503,6 +563,42 @@ impl CollisionWorld {
                 }
             }
         }
+    }
+}
+
+impl CollisionWorld {
+    /// What the props' drawn triangles under `from` are made of, down to `depth` below: how far down each shows it its
+    /// front, with its material there, 0 for none.
+    pub fn surfaces_under(&self, from: Vec3, depth: f32) -> Vec<(f32, u32)> {
+        let (min, max) = (from - Vec3::Y * depth - Vec3::splat(0.01), from + Vec3::splat(0.01));
+        let mut found = Vec::new();
+        for id in buckets(min, max).filter_map(|b| self.grid.get(&b)).flatten() {
+            let Some(placed) = self.props.get(id) else { continue };
+            let Some(Some(mesh)) = self.meshes.get(&placed.path) else { continue };
+            let (lmin, lmax) = transform_box(&placed.inverse, min, max);
+            if lmax.cmplt(mesh.min).any() || lmin.cmpgt(mesh.max).any() {
+                continue;
+            }
+            let mut take = |face: Face| {
+                let Some((down, at)) = drop_onto(from, &face.corners.map(|v| placed.world.transform_point3(v))) else { return };
+                if down <= depth {
+                    let weight = |layer: usize| (0..3).map(|k| face.weights[k][layer] as f32 * at[k]).sum();
+                    found.push((down, heaviest(face.surfaces, [weight(0), weight(1), weight(2), weight(3)])));
+                }
+            };
+            match (&mesh.mesh, &mesh.drawn) {
+                (Some(Shape::Sector(s)), _) => s.for_each_face_near(lmin, lmax, take),
+                (_, Some(drawn)) => drawn.for_each_triangle_near(lmin, lmax, |t| {
+                    let part = drawn.parts[drawn.part_of[t] as usize];
+                    if part.stepped_on {
+                        let weights = drawn.triangles[t].map(|v| drawn.weights[v as usize]);
+                        take(Face { corners: drawn.triangle(t), weights, surfaces: part.surfaces });
+                    }
+                }),
+                _ => {}
+            }
+        }
+        found
     }
 }
 
@@ -558,6 +654,15 @@ fn overlaps(tri: &Triangle, min: Vec3, max: Vec3) -> bool {
     let lo = tri[0].min(tri[1]).min(tri[2]);
     let hi = tri[0].max(tri[1]).max(tri[2]);
     !(hi.cmplt(min).any() || lo.cmpgt(max).any())
+}
+
+/// The loaded tiles' terrain alone, without its holes.
+pub struct LandTriangles<'a>(pub &'a HashMap<TileId, Arc<Area>>);
+
+impl TriangleSource for LandTriangles<'_> {
+    fn triangles_in_box(&self, min: Vec3, max: Vec3, out: &mut Vec<Triangle>) {
+        terrain_triangles(self.0, min, max, out);
+    }
 }
 
 /// The loaded world as a [`TriangleSource`]: terrain from the tiles' cells,
@@ -978,11 +1083,11 @@ pub fn sweep_sphere(world: &impl TriangleSource, radius: f32, from: Vec3, to: Ve
 pub fn floor_under(world: &impl TriangleSource, at: Vec3, depth: f32) -> Option<f32> {
     let mut tris = Vec::new();
     world.triangles_in_box(at - Vec3::Y * depth - Vec3::splat(0.01), at + Vec3::splat(0.01), &mut tris);
-    tris.iter().filter_map(|t| drop_onto(at, t)).filter(|d| *d <= depth).min_by(f32::total_cmp).map(|d| at.y - d)
+    tris.iter().filter_map(|t| drop_onto(at, t)).map(|(d, _)| d).filter(|d| *d <= depth).min_by(f32::total_cmp).map(|d| at.y - d)
 }
 
-/// How far straight below `p` the triangle is, when it shows `p` its front.
-pub fn drop_onto(p: Vec3, tri: &Triangle) -> Option<f32> {
+/// How far straight below `p` the triangle is, when it shows `p` its front, and the share of each corner in that point.
+fn drop_onto(p: Vec3, tri: &Triangle) -> Option<(f32, [f32; 3])> {
     let [a, b, c] = tri.map(|v| v - p);
     // By the areas its corners leave seen from above, all positive for a front that looks up.
     let area = |a: Vec3, b: Vec3| a.z * b.x - a.x * b.z;
@@ -992,7 +1097,7 @@ pub fn drop_onto(p: Vec3, tri: &Triangle) -> Option<f32> {
         return None;
     }
     let down = -(a.y * u + b.y * v + c.y * w) / whole;
-    (down >= 0.0).then_some(down)
+    (down >= 0.0).then_some((down, [u / whole, v / whole, w / whole]))
 }
 
 /// The triangles in the ellipsoid's unit space, where the shape is a sphere
@@ -1402,6 +1507,8 @@ pub(crate) fn test_prop(unique_id: u32, path: &str, flags: u32) -> Prop {
 
 #[cfg(test)]
 mod tests {
+    use openstar_vfs::m3::{Material, MaterialLayer, Submesh, Vertex};
+
     use super::*;
 
     /// Triangles listed directly, each met from the side it faces.
@@ -1455,7 +1562,7 @@ mod tests {
         let drawn = Drawn::new(positions, triangles);
         let found = |min: Vec3, max: Vec3| {
             let mut found = Vec::new();
-            drawn.for_each_triangle_near(min, max, |t| found.push(t));
+            drawn.for_each_triangle_near(min, max, |t| found.push(drawn.triangle(t)));
             found
         };
         // Every triangle the box touches is among those found, and far fewer than all of them are.
@@ -1467,6 +1574,76 @@ mod tests {
         assert!(!found(Vec3::new(100.0, 0.0, -1.0), Vec3::new(100.5, 0.5, 1.0)).is_empty());
         assert!(found(Vec3::new(40.0, 40.0, -1.0), Vec3::new(41.0, 41.0, 1.0)).is_empty());
         assert!(found(Vec3::new(0.0, 0.0, 5.0), Vec3::new(1.0, 1.0, 6.0)).is_empty());
+    }
+
+    fn vertex_at_origin() -> Vertex {
+        Vertex {
+            position: [0.0; 3],
+            normal: [0.0, 1.0, 0.0],
+            tangent: [0.0; 3],
+            bitangent: [0.0; 3],
+            uv0: [0.0; 2],
+            uv1: [0.0; 2],
+            bone_indices: [0; 4],
+            bone_weights: [1.0, 0.0, 0.0, 0.0],
+            colour: [128; 4],
+            blend_weights: [255, 0, 0, 0],
+            sway: 0,
+        }
+    }
+
+    fn submesh() -> Submesh {
+        Submesh {
+            start_index: 0,
+            index_count: 0,
+            start_vertex: 0,
+            vertex_count: 0,
+            material: None,
+            group_id: -1,
+            anatomy_id: 0,
+            geoset_id: 0xFFFF,
+            flags: 0,
+            queries: 0,
+            uv_animations: [0xFFFF; 4],
+            field_18: 0,
+            layer_uv_sets: [3; 4],
+            skin: None,
+        }
+    }
+
+    #[test]
+    fn a_step_finds_what_the_drawn_floor_is_made_of() {
+        // A floor 2 m up, of two layers whose shares go over from one to the other along x, and a face looking down.
+        let layer = |surface| MaterialLayer { surface, ..Default::default() };
+        let vertex = |x: f32, y: f32, z: f32, w: [u8; 4]| Vertex { position: [x, y, z], blend_weights: w, ..vertex_at_origin() };
+        let (a, b) = ([255, 0, 0, 0], [0, 255, 0, 0]);
+        let part = |start_index, queries| Submesh { start_index, index_count: 3, material: Some(0), queries, ..submesh() };
+        let model = Model {
+            vertices: vec![vertex(0.0, 2.0, 0.0, a), vertex(0.0, 2.0, 9.0, a), vertex(9.0, 2.0, 0.0, b)],
+            indices: vec![0, 1, 2, 0, 2, 1],
+            submeshes: vec![part(0, 1), part(3, 1)],
+            materials: vec![Material { layers: vec![layer(14), layer(4)], ..Default::default() }],
+            ..Default::default()
+        };
+        let mut world = CollisionWorld::default();
+        let area = Area { props: vec![test_prop(1, "a.m3", PASSABLE)], ..Default::default() };
+        world.add_tile((64, 64), &area);
+        world.add_model("a.m3", Some(&model), Drawn::of(&model).map(Arc::new));
+        let materials = |x: f32, y: f32| {
+            let mut found = world.surfaces_under(Vec3::new(x, y, 1.0), 1.0);
+            found.dedup();
+            found
+        };
+        assert_eq!(materials(1.0, 2.5), [(0.5, 14)]);
+        assert_eq!(materials(7.0, 2.5), [(0.5, 4)]);
+        assert!(materials(1.0, 1.5).is_empty() && materials(1.0, 4.0).is_empty());
+    }
+
+    #[test]
+    fn the_heaviest_layer_names_the_surface() {
+        assert_eq!(heaviest([3, 8, 4, 0], [0.2, 0.5, 0.3, 0.9]), 8);
+        assert_eq!(heaviest([3, 8, 0, 0], [0.5, 0.5, 0.0, 0.0]), 3);
+        assert_eq!(heaviest([0, 8, 0, 0], [0.1, 0.9, 0.0, 0.0]), 0);
     }
 
     #[test]
@@ -1509,7 +1686,7 @@ mod tests {
         world.add_tile((1, 1), &area);
         assert!(!world.tile_settled((1, 1)));
         // A model that could not be read is not waited for either; one nothing collides with never is.
-        world.add_model("a.m3", None);
+        world.add_model("a.m3", None, None);
         assert!(world.tile_settled((1, 1)));
         // The tile read again lists what is known.
         world.remove_tile((1, 1));
@@ -1969,7 +2146,7 @@ mod tests {
             indices: vec![0, 1, 2, 1, 3, 2],
             nodes: Vec::new(),
         };
-        world.add_model("a.m3", Some(&Model { collision: vec![mesh], ..Default::default() }));
+        world.add_model("a.m3", Some(&Model { collision: vec![mesh], ..Default::default() }), None);
         let solids = world.solids();
         assert_eq!((solids.len(), solids[0].places.len(), solids[0].tris.len()), (1, 1, 2));
         assert_eq!(solids[0].tris[1], [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0]);

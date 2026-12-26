@@ -21,6 +21,7 @@ use openstar_vfs::m3::{Material, Model, Submesh, Vertex};
 use openstar_vfs::FileSystem;
 
 use crate::backdrop;
+use crate::collision::Face;
 
 /// What [`BuildingRef::key`] starts with.
 const BUILDING_KEY_PREFIX: &str = "building:";
@@ -254,18 +255,25 @@ pub struct Solid {
     positions: Vec<[f32; 3]>,
     /// Three to a triangle, for every triangle of the sector, as the tree counts them.
     indices: Vec<u32>,
-    /// Bit 0: a mover collides with it; bit 1: the camera does; bit 2: it is of the shell.
+    /// Bit 0: a mover collides with it; bit 1: the camera does; bit 2: it is of the shell; bit 3: it is drawn.
     kinds: Vec<u8>,
+    /// Each vertex's share of its material's layers, each triangle's material, and what the materials' layers are made of.
+    weights: Vec<[u8; 4]>,
+    materials: Vec<u8>,
+    surfaces: Vec<[u32; 4]>,
     tree: TriangleTree,
     pub min: Vec3,
     pub max: Vec3,
 }
 
 impl Solid {
-    /// `None` for a sector nothing collides with.
-    pub fn of(sector: &Sector) -> Option<Solid> {
+    /// `None` for a sector with nothing to collide with or to see. `materials` are those of the look shown.
+    pub fn of(sector: &Sector, materials: &[Material]) -> Option<Solid> {
         let kind = |t: &TriangleFlags| {
-            u8::from(t.collides()) | u8::from(t.blocks_view()) << 1 | u8::from(t.0 & TriangleFlags::SHELL != 0) << 2
+            u8::from(t.collides())
+                | u8::from(t.blocks_view()) << 1
+                | u8::from(t.0 & TriangleFlags::SHELL != 0) << 2
+                | u8::from(t.0 & TriangleFlags::DRAWN != 0) << 3
         };
         let kinds: Vec<u8> = sector.triangles.iter().map(kind).collect();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -279,6 +287,9 @@ impl Solid {
             positions: sector.vertices.iter().map(|v| v.position).collect(),
             indices: sector.indices.clone(),
             kinds,
+            weights: sector.vertices.iter().map(|v| v.blend_weights).collect(),
+            materials: sector.triangles.iter().map(|t| t.material() as u8).collect(),
+            surfaces: materials.iter().map(Material::surfaces).collect(),
             tree: sector.tree.clone(),
             min,
             max,
@@ -319,6 +330,22 @@ impl Solid {
         (0..self.kinds.len()).filter(|&t| self.kinds[t] & 1 != 0).map(move |t| [corner(t, 0), corner(t, 1), corner(t, 2)])
     }
 
+    /// Call `f` with every drawn triangle in the tree's leaves the box reaches, and what it is made of: a hit reports the
+    /// material in the triangle's high byte (`FUN_1402d4020`, `FUN_1402d9040`), of the look shown. One in several leaves
+    /// comes as often.
+    pub fn for_each_face_near(&self, min: Vec3, max: Vec3, mut f: impl FnMut(Face)) {
+        self.tree.for_each_triangle_near(min.to_array(), max.to_array(), |t| {
+            if self.kinds[t] & 8 != 0 {
+                let corners = [0, 1, 2].map(|k| self.indices[t * 3 + k] as usize);
+                f(Face {
+                    corners: corners.map(|v| Vec3::from_array(self.positions[v])),
+                    weights: corners.map(|v| self.weights[v]),
+                    surfaces: self.surfaces.get(self.materials[t] as usize).copied().unwrap_or_default(),
+                });
+            }
+        });
+    }
+
     /// Call `f` with the corners of every triangle in the tree's leaves the box reaches that a mover collides with, or
     /// with `view` the camera, in the sector's frame. One in several leaves comes as often.
     pub fn for_each_triangle_near(&self, min: Vec3, max: Vec3, view: bool, mut f: impl FnMut([Vec3; 3])) {
@@ -339,7 +366,8 @@ pub fn read_sector(fs: &FileSystem, sector: &SectorRef) -> (Option<Model>, Optio
         let model = sector_model(&geometry, shown, &look.materials);
         (!model.indices.is_empty()).then(|| Model { textures: look.textures.clone(), ..model })
     });
-    (model, Solid::of(&geometry), [geometry.world_sky, geometry.world_zone])
+    let materials = sector.structure.looks.get(sector.look).map_or(&[][..], |l| &l.materials);
+    (model, Solid::of(&geometry, materials), [geometry.world_sky, geometry.world_zone])
 }
 
 fn read<T, E: std::fmt::Display>(fs: &FileSystem, path: &str, parse: impl Fn(&[u8]) -> Result<T, E>) -> Option<T> {
@@ -566,13 +594,13 @@ mod tests {
         s.indices = (0..18).collect();
         s.triangles = [0x08, 0x08, 0x08, 0x08, 0x02, 0x02].map(TriangleFlags).to_vec();
         s.tree = TriangleTree::flat(6);
-        let solid = Solid::of(&s).unwrap();
+        let solid = Solid::of(&s, &[]).unwrap();
         assert!(solid.holds(Vec3::new(0.5, 2.0, 0.5)) && solid.holds(Vec3::new(4.0, 0.5, -4.0)));
         // Under the floor, over the ceiling and beside it.
         assert!(![Vec3::Y * -1.0, Vec3::Y * 5.0, Vec3::new(6.0, 1.0, 0.0)].into_iter().any(|p| solid.holds(p)));
         // The table's top alone is no room.
         s.triangles = vec![TriangleFlags(0x02); 6];
-        assert!(!Solid::of(&s).unwrap().holds(Vec3::new(0.5, 2.0, 0.5)));
+        assert!(!Solid::of(&s, &[]).unwrap().holds(Vec3::new(0.5, 2.0, 0.5)));
     }
 
     #[test]

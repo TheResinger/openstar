@@ -147,7 +147,8 @@ The families are 0, 4, 5, 6, 7, 8, 9, 9, 10, 10, 11, 11 for combine 0 to 11. Fam
 combine 6 a range that shows one layer (§3.3) takes one of those in place of 9. That is most of them `[data]`.
 
 A **layer** is an `.m3`'s 296 bytes (`FUN_1402c8f30` fixes up the same tracks): two `u16` textures, colour and normal; the
-channels' sources, gates and tracks; the glow. Its `+0x120` scales the texture coordinates by
+channels' sources, gates and tracks; the glow. Its `+0x124` is what it is made of, a `MaterialType.tbl`
+id (`audio.md` §8.5). Its `+0x120` scales the texture coordinates by
 `2^(mode − 3)` (the table at `0x140c58b38`: ⅛, ¼, ½, 1, 2, 4, 8, 16), so the usual 3 leaves them.
 `InteriorPS` multiplies the coordinates by it and no more (`mul r0, v2, cb0[28].xxyy`), where an `.m3`'s are also shifted by
 1 − the scale in v.
@@ -254,7 +255,7 @@ The normal map gives `A·tangent + G·bitangent + z·normal`, as a model's does.
 
 ### 3.2 Triangles
 
-The high byte is a **material** of the look: `FUN_1402d4020` reports its layers' shader ids and the light at the point
+The high byte is a **material** of the look: `FUN_1402d4020` reports what its layers are made of and their weights at the point
 for a hit. It is set for undrawn triangles too, and for drawn ones it is their range's `[data: all]`.
 
 The low byte says what the triangle is for. A ray asks for some of the bits; its own flags 1, 2, 4, 8 stand for these 1, 4, 2, 8:

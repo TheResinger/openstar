@@ -84,6 +84,9 @@ client_functions:
   - FUN_140472590
   - FUN_140472700
   - FUN_140472cd0
+  - FUN_140387270
+  - FUN_1402fe940
+  - FUN_1402d9040
   - FUN_14062f9d0
   - FUN_14062f300
   - FUN_14062f230
@@ -667,10 +670,21 @@ swimming, 67 `LandRun`, 68 `RunStart`, 69, 70 shuffles, 71 stop; item and sequen
 deep), in deep water (6). A row plays when `((~ctx & 2 | ctx & 5) & (flags ^ 2)) != 0`: flag 2 unset for dry ground,
 1 shallow, 4 deep `[code]`. Ours knows no water, and takes every unit to be on dry ground: **PROVISIONAL**.
 
-**Ground.** `FUN_140472cd0` casts a ray down from the unit and takes the material of what it hits: on the terrain, the
-`WorldLayer.materialType` of the heaviest of the cell's four layers there; a material of 0 keeps the last one
-(`unit + 0x1334`), and 22 is skipped `[code]`. Ours reads the terrain's blend map at the unit's feet and, on a prop
-(more than half a metre off the terrain), keeps the last: **PROVISIONAL**.
+**Ground.** The event casts a ray from half the unit's height (`unit + 0x570` at its size, `+0x12c4`) above its feet to
+as far below them (`CScene` vtable `+0x1b0`, flags `0x8009`, `0x140472820` to `0x140472a36`). It meets the terrain and the props'
+*drawn* triangles: a prop's bit 1 (`FUN_140379200`), so a model's submeshes whose byte `+0x39` has bit 1 (`0x1402ff790`), and a
+structure's triangles with bit 1. The nearest hit whose material is not 22 counts, in or out of doors; a material of 0, or no hit,
+keeps the last one (`unit + 0x1334`) `[code]`. A hit names up to four `MaterialType.tbl` ids with weights, and the heaviest is
+taken, the first of equals (`FUN_140472cd0`) `[code]`:
+
+- **Terrain** (`FUN_140387270`): each of the four layers has its share of the blend map times its mean height
+  (`WorldLayer.AverageColor`'s alpha by `HeightScale`, plus `HeightOffset`), squared; layers of one `materialType` weigh together, those of
+  none are left out.
+- **A model or a structure**: a material's layer has the id at `+0x124` (`0x140300990`, `FUN_1402d9040`), and the weights are the
+  blend weights of the vertices at the hit.
+
+Checked in Exo-Lab 71 against a real-client capture of 2026-12-25: metal on the floor (4031), dirt in the planters (640) and stone (643),
+as there. **PROVISIONAL**: ours takes half of 1.8 m at the unit's size for the half height, and no other units are stepped on.
 
 **The models' own sounds.** A model's file also names `SoundEvent` rows itself (718 of 34,712 models have single sounds, 469
 have loops `[data]`): the mounts, most props with a motor or a hum, and some creatures. The names say what they belong to
