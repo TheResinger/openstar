@@ -431,8 +431,17 @@ impl App {
                     game.info.loaded.set(true);
                     // `OPENSTAR_WORLD_UNIT=1`: the player's figure is a unit after all, an Exile, for a script to use.
                     if std::env::var_os("OPENSTAR_WORLD_UNIT").is_some() {
-                        // `Faction2` 167.
-                        let exile = openstar_lua::UnitState { faction: 167, ..Default::default() };
+                        // `Faction2` 167. A player (kind 20) with a name and a level, as the stock addons take for granted:
+                        // `Unit:GetBasicStats` is nil for the kinds that have no stats, which XPBar does not expect.
+                        let exile = openstar_lua::UnitState {
+                            kind: 20,
+                            name: "Offline Player".into(),
+                            level: 1,
+                            scaled_level: 1,
+                            faction: 167,
+                            initial_faction: 167,
+                            ..Default::default()
+                        };
                         game.units.insert(play::OFFLINE_PLAYER, exile);
                         game.units.set_player(Some(play::OFFLINE_PLAYER));
                     }
