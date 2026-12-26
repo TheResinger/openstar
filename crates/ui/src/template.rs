@@ -14,6 +14,7 @@
 //!   the flags the adornment names.
 //! - `VScroll` and `HScroll`: the scroll bars' skins ([`crate::scroll`]); a
 //!   SliderBar starts with `HScroll`'s.
+//! - `WindowSoundTemplate`: the sounds of a window that names none of its own ([`SoundTemplate`]).
 //! - `BlankButton`, `CheckButton`, `RadioButton`: a button's skin when its
 //!   `Base` is empty.
 //!
@@ -24,6 +25,7 @@
 //! **PROVISIONAL**: the scroll bars' `ButtonSoundTemplate`s are not read.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The border piece attributes, in the client's order (0x140a33250): clockwise from the top left.
 pub const BORDER_PIECES: [&str; 8] = [
@@ -75,9 +77,25 @@ pub struct ScrollSkin {
     pub thumb: Option<String>,
 }
 
+/// A `<WindowSoundTemplate>` (`FUN_14010b6d0`): the sounds a window makes, by their names in the `Sound` library, empty
+/// for none. What makes them: `Window:Invoke` (`FUN_1400ca060`) and `Close` (`FUN_1400ca0f0`), a push button's press
+/// (`FUN_1400c3d70`), and the release of a button with the mouse still on it (`FUN_1400c3e20`).
+/// **PROVISIONAL**: `ButtonUpCancel`, `MouseEnter` and `MouseLeave` are not read; no stock template has any.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SoundTemplate {
+    pub button_down: String,
+    pub button_click: String,
+    pub button_check: String,
+    pub button_uncheck: String,
+    pub invoke: String,
+    pub close: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WindowTemplate {
     pub name: String,
+    /// `WindowSoundTemplate`: the name of the [`SoundTemplate`] of windows with this template.
+    pub sounds: Option<String>,
     pub single_border_frame: Option<String>,
     /// The sprites named by [`BORDER_PIECES`], used without a `single_border_frame`.
     pub border_pieces: [Option<String>; 8],
@@ -99,12 +117,26 @@ pub struct WindowTemplate {
 #[derive(Debug, Clone, Default)]
 pub struct Templates {
     map: HashMap<String, WindowTemplate>,
+    sounds: HashMap<String, Arc<SoundTemplate>>,
 }
 
 impl Templates {
     /// Add a templates file; later files replace same-named templates.
     pub fn load_xml(&mut self, xml: &str) -> Result<usize, roxmltree::Error> {
         let doc = roxmltree::Document::parse(xml.trim_start_matches('\u{feff}'))?;
+        for node in doc.descendants().filter(|n| n.has_tag_name("WindowSoundTemplate")) {
+            let Some(name) = node.attribute("Name") else { continue };
+            let sound = |a: &str| node.attribute(a).unwrap_or("").to_owned();
+            let sounds = SoundTemplate {
+                button_down: sound("ButtonDown"),
+                button_click: sound("ButtonClick"),
+                button_check: sound("ButtonCheck"),
+                button_uncheck: sound("ButtonUncheck"),
+                invoke: sound("WindowInvoke"),
+                close: sound("WindowClose"),
+            };
+            self.sounds.insert(name.to_ascii_lowercase(), Arc::new(sounds));
+        }
         let mut n = 0;
         for node in doc.descendants().filter(|n| n.has_tag_name("WindowTemplate")) {
             let Some(name) = node.attribute("Name") else {
@@ -147,6 +179,7 @@ impl Templates {
                 name.to_ascii_lowercase(),
                 WindowTemplate {
                     name: name.to_owned(),
+                    sounds: node.attribute("WindowSoundTemplate").map(str::to_owned),
                     single_border_frame: sprite("SingleBorderFrame"),
                     border_pieces: BORDER_PIECES.map(sprite),
                     client_frame: sprite("ClientFrame"),
@@ -170,6 +203,13 @@ impl Templates {
 
     pub fn get(&self, name: &str) -> Option<&WindowTemplate> {
         self.map.get(&name.trim().to_ascii_lowercase())
+    }
+
+    /// The sounds of a window that names `own`, or without that attribute of its window template (`0x1400f72ae`,
+    /// `FUN_14010dc00`); an unknown name has none.
+    pub fn sounds(&self, own: Option<&str>, template: &str) -> Option<Arc<SoundTemplate>> {
+        let name = own.or_else(|| self.get(template)?.sounds.as_deref())?;
+        self.sounds.get(&name.to_ascii_lowercase()).cloned()
     }
 }
 
@@ -197,6 +237,20 @@ mod tests {
         </WindowTemplate></WindowTemplates>"#).unwrap();
         let h: Vec<_> = t.get("C").unwrap().adornments.iter().map(|a| a.resize_handle).collect();
         assert_eq!(h, [Some(5), None, None, None]);
+    }
+
+    #[test]
+    fn a_window_sounds_as_it_says_or_as_its_template_does() {
+        let mut t = Templates::default();
+        t.load_xml(r#"<WindowTemplates>
+            <WindowSoundTemplate Name="MetalWindow" WindowInvoke="Open" WindowClose="Close"/>
+            <WindowSoundTemplate Name="Press" ButtonDown="Down"/>
+            <WindowTemplate Name="Metal" WindowSoundTemplate="metalwindow"/><WindowTemplate Name="Plain"/>
+        </WindowTemplates>"#).unwrap();
+        let of = |own, template| t.sounds(own, template).map(|s| (s.invoke.clone(), s.button_down.clone()));
+        assert_eq!(of(None, "metal"), Some(("Open".into(), "".into())));
+        assert_eq!(of(Some("press"), "Metal"), Some(("".into(), "Down".into())));
+        assert_eq!((of(Some(""), "Metal"), of(None, "Plain"), of(None, "Other")), (None, None, None));
     }
 
     #[test]

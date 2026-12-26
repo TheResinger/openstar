@@ -380,7 +380,10 @@ impl WindowTree {
                     EventArg::Bool(double),
                 ],
             );
-            if enabled && self.get(target).is_some_and(|w| w.button.is_some()) {
+            if let Some(check) = self.get(target).and_then(|w| w.button.as_ref()).filter(|_| enabled).map(|b| b.check) {
+                if !check {
+                    self.sound(target, |s| &s.button_down);
+                }
                 self.push_event("ButtonDown", target, vec![EventArg::Int(b)]);
             }
             true
@@ -667,11 +670,14 @@ impl WindowTree {
             return;
         };
         if !bd.check {
+            self.sound(id, |s| &s.button_click);
             self.push_event("ButtonSignal", id, vec![EventArg::Int(b)]);
             return;
         }
         let radio = !bd.radio_group.is_empty() || !bd.global_radio_group.is_empty();
         let checked = self.is_checked(id);
+        // Before the radio group has its say: one that stays checked sounds as if it did not.
+        self.sound(id, |s| if checked { &s.button_uncheck } else { &s.button_check });
         let now = if radio && checked && bd.radio_disallow_none {
             true
         } else {
@@ -988,6 +994,7 @@ impl WindowTree {
             if let Some(w) = self.get_mut(id) {
                 w.shown = false;
             }
+            self.sound(id, |s| &s.close);
             self.push_event("WindowClosed", id, vec![]);
             closed = true;
         }
@@ -1522,6 +1529,47 @@ mod tests {
         tree.set_focus(None);
         tree.get_mut(edit).unwrap().shown = false;
         assert!(!tree.default_target_key(0x1c));
+    }
+
+    #[test]
+    fn buttons_make_the_sounds_of_their_template() {
+        let mut res = UiResources::empty();
+        res.templates
+            .load_xml(
+                r#"<T><WindowSoundTemplate Name="Push" ButtonDown="Down" ButtonClick="Click"/>
+                <WindowSoundTemplate Name="Toggle" ButtonDown="Down" ButtonCheck="On" ButtonUncheck="Off"/></T>"#,
+            )
+            .unwrap();
+        let mut tree = WindowTree::default();
+        let button = |x: i32, sounds: &str, more: &str| {
+            format!(
+                r#"<Forms><Form Class="Button" Name="B" LAnchorOffset="{x}" RAnchorOffset="{}" BAnchorOffset="20"
+                    WindowSoundTemplate="{sounds}" {more}/></Forms>"#,
+                x + 20
+            )
+        };
+        for xml in [
+            button(0, "Push", r#"ButtonType="PushButton""#),
+            button(20, "Toggle", r#"ButtonType="Check""#),
+            button(40, "Toggle", r#"ButtonType="Check" RadioGroup="G" RadioDisallowNonSelection="1""#),
+        ] {
+            let form = FormDoc::parse(&xml).unwrap().form("B").unwrap();
+            tree.create_form(&form, Parent::Default, None, &res);
+        }
+        tree.layout(&res);
+        let mut click = |x: f32, up: f32| {
+            tree.mouse_move(x, 10.0);
+            tree.mouse_button(MouseButton::Left, true);
+            tree.mouse_move(up, 10.0);
+            tree.mouse_button(MouseButton::Left, false);
+            tree.take_sounds()
+        };
+        assert_eq!(click(10.0, 10.0), ["Down", "Click"]);
+        // Let go beside it.
+        assert_eq!(click(10.0, 200.0), ["Down"]);
+        assert_eq!(click(30.0, 30.0), ["On"]);
+        assert_eq!(click(30.0, 30.0), ["Off"]);
+        assert_eq!(click(50.0, 50.0), ["On"]);
     }
 
     #[test]

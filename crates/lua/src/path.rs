@@ -601,9 +601,18 @@ fn path_level_data(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
 /// **PROVISIONAL**: a prerequisite this crate cannot check counts as met; `itemReward` is left out for an item
 /// without an `Item2.tbl` row (what `FUN_140415c70` pushes for none is not traced).
 fn level_rewards(lua: &Lua, u: &Units, path: u32, level: u32) -> mlua::Result<Table> {
+    rewards(lua, u, |r| r.reward_type == 0 && r.level == Some((path, level)))
+}
+
+/// The same for an episode's rewards (type 2).
+pub(crate) fn episode_rewards(lua: &Lua, u: &Units, episode: u32) -> mlua::Result<Table> {
+    rewards(lua, u, |r| r.reward_type == 2 && r.object_id == episode)
+}
+
+fn rewards(lua: &Lua, u: &Units, listed: impl Fn(&PathRewardRow) -> bool) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let Some(player) = u.player() else { return Ok(out) };
-    for r in u.path_rewards.iter().filter(|r| r.reward_type == 0 && r.level == Some((path, level))) {
+    for r in u.path_rewards.iter().filter(|r| listed(r)) {
         if r.prerequisite != 0 && !u.check_prerequisite(player, r.prerequisite).unwrap_or(true) {
             continue;
         }
@@ -763,8 +772,8 @@ impl ApiModule for PlayerPathLib {
                 Ok(())
             })?,
         )?;
-        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, bActive } }, fCooldownRemaining,
-        // monCooldownBypassCost }` (unlocked bit and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
+        // FUN_1406f0b30: `{ tPaths = { [0..3] = { bUnlocked, nLevel, nXp, bActive } }, fCooldownRemaining,
+        // monCooldownBypassCost }` (unlocked bit, level `mgr + 0x20 + 4i`, XP `mgr + 0x10 + 4i` and `mgr + 0x08`; FUN_140527540; GameFormula 2366 `dataint01`
         // Service Tokens); nil without a manager. **PROVISIONAL**: the client also needs `DAT_140c65968`, taken to
         // exist with the manager.
         t.set(
@@ -776,6 +785,8 @@ impl ApiModule for PlayerPathLib {
                 for i in 0..4u32 {
                     let e = lua.create_table()?;
                     e.set("bUnlocked", p.unlocked & (1 << i) != 0)?;
+                    e.set("nLevel", p.level[i as usize])?;
+                    e.set("nXp", p.xp[i as usize])?;
                     e.set("bActive", p.active == i)?;
                     paths.set(i, e)?;
                 }

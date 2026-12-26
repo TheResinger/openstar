@@ -478,9 +478,9 @@ fn world_ready_scan_and_queue_next_call() {
 #[test]
 fn path_calls_map_their_mission() {
     let units = world(Vec::new());
-    assert!(units.communicator_path_call(20231, "Go there".into(), 42));
+    assert!(units.communicator_path_call(20231, "Go there".into(), 0, 42));
     assert_eq!(units.communicator().missions.get(&1), Some(&42));
-    assert!(!units.communicator_path_call(20231, String::new(), 43));
+    assert!(!units.communicator_path_call(20231, String::new(), 0, 43));
 }
 
 fn runtime(units: Units) -> (LuaRuntime, Rc<Units>) {

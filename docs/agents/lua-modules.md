@@ -72,7 +72,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `bag_window`: The `BagWindow` class over the player's items: its cells each frame, natives, sorting, tooltips, clicks, drags and drops, what a right click does with a vendor, bank, mail, trade or wardrobe window open, the refusals of a move, and the item move, split, use, salvage, delete, satchel and bank requests (0x0182, 0x017D, 0x0943, 0x015E, 0x0149, 0x012A, 0x00B6).
 - `bug_report`: The bug report categories, `GameLib.GetErrorCategories` and `GameLib.ReportBug`'s 0x0830, and the support ticket categories of `PlayerTicket_GetErrorTypeList` / `PlayerTicket_GetSubtype`.
 - `callouts`: The quest and settler callout toggles.
-- `challenge`: The challenges from 0x00C7, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
+- `challenge`: The challenges from 0x00C7 and what 0x00C6 says of them, the running one per type, `ChallengesLib.GetActiveChallengeList`, their timers, the activate, abandon and shared-challenge requests, the reward track points, the zones' and challenges' reward tracks and the `Game.Challenges` object.
 - `character_flags`: 0x00FE's character flags, the duel-request and guild holomark natives.
 - `character_title`: The player's titles from 0x018B / 0x018A / 0x0189, `CharacterTitle` and the `Game.CharacterTitle` object.
 - `chat`: The chat manager's channels from `ChatChannel.tbl`, the `Game.ChatChannel` class, `ChatSystemLib.GetChannels` / `GetEmotes` and the slash-command routine behind `ChatSystemLib.Command` and `Apollo.ParseInput`.
@@ -135,7 +135,7 @@ the Apollo events they raise are queued by `Units::apply` and fired by `LuaRunti
 - `marketplace`: `MarketplaceLib`'s commodity and auctionable browse trees and searches, its auction and order limits, the auction deposit, `GetItemProperties`, and its 0x03ED / 0x03EC / 0x03E6 / 0x07DC requests.
 - `matching`: The current match, the matchmaking queues and pending game, `MatchingGameLib`'s getters, `MatchMakingLib.IsQueuedForMatching` and `MatchMakingLib.Queue` / `QueueAsGroup` with their 0x05EF / 0x05F3 / 0x05F8 / 0x05F9 requests over the per-`MatchType` capability table.
 - `money`: The `Money` library and `Game.Money` class; the local player's wallet.
-- `path_episode`: The local player's path episodes, `PlayerPathLib.GetCurrentEpisode` / `GetEpisodes` and the `Game.PathEpisode` / `Game.PathMission` objects with a mission's subtype, completed and needed counts and map regions.
+- `path_episode`: The local player's path episodes and the missions' updates (0x06BB), `PlayerPathLib.GetCurrentEpisode` / `GetEpisodes` and the `Game.PathEpisode` / `Game.PathMission` objects with a mission's subtype, completed and needed counts and map regions.
 - `path`, `settler_hub`: The local player's paths, their level caps and `PathLevel.tbl` / `PathReward.tbl` level rewards, the Scientist's scanbot from 0x0669, its unlocked profiles and the 0x068C scanner name, the Settler hubs' avenue totals from 0x08B7 and the infrastructures from 0x0674, and `PlayerPathLib`.
 - `pet`: The player's pets from 0x0068 / 0x077F, the pet bars' shortcuts from 0x016C / 0x016B, `GameLib.GetPlayerPets`, `GetPetDismissCommand` and `SummonVanityPet`.
 - `player_info`: The level caps, teleport spells, base faction and class names of `GameLib`.

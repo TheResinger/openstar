@@ -13,7 +13,7 @@
 
 - 876 of 1006 library natives built; 730 of the 730 the stock addons name.
 - 86 of 106 in-game globals built; 62 of the 66 the stock addons name.
-- 678 of 1208 object methods built; 559 of the 893 the stock addons name.
+- 685 of 1208 object methods built; 566 of the 893 the stock addons name.
 
 Legend: `[x]` built · `[ ]` not yet.
 
@@ -109,8 +109,6 @@ None.
 | `Game.Guild:SetMemberNoteSelf` | `FUN_14069b8f0` | 3 | Circles, Communities, GuildContentRoster |
 | `Game.HousingPlot:IsBuilding` | `FUN_1406a5860` | 3 | Housing |
 | `Game.MatchMakingEntry:GetRotationRewards` | `FUN_14073c340` | 3 | MatchMaker |
-| `Game.PathMission:GetSettlerMayorInfo` | `FUN_14067fe10` | 3 | PathSettlerContent, PathTracker, PlayerPath |
-| `Game.PathMission:GetSettlerSheriffInfo` | `FUN_140680180` | 3 | PathSettlerContent, PathTracker, PlayerPath |
 | `Game.PetFlair:GetIconPath` | `FUN_1406b67a0` | 3 | PathScientistContent |
 | `Game.PublicEvent:GetRewardType` | `FUN_14068b8d0` | 3 | PrimalMatrix |
 | `Game.PublicEvent:RequestScoreboard` | `FUN_140689580` | 3 | PublicEventStats |
@@ -156,7 +154,6 @@ None.
 | `Game.MailSystem:ReturnToSender` | `FUN_1406b4810` | 2 | Mail |
 | `Game.MatchMakingEntry:GetReward` | `FUN_14073b390` | 2 | MatchMaker |
 | `Game.MatchMakingEntry:IsQueued` | `FUN_14073bc90` | 2 | MatchMaker |
-| `Game.PathMission:GetCompletedString` | `FUN_14067c750` | 2 | PlayerPath |
 | `Game.PathMission:GetExplorerClueStatus` | `FUN_14067f0e0` | 2 | PathExplorerContent |
 | `Game.PathMission:GetExplorerClueString` | `FUN_14067f2f0` | 2 | PathExplorerContent |
 | `Game.PathMission:GetScientistExperimentationInfo` | `FUN_14067de30` | 2 | PathScientistContent |
@@ -316,12 +313,10 @@ None.
 | `Game.Unit:GetInfo` | `FUN_140649da0` | 51 | Leaderboards, MatchMaker, WelcomeWindow |
 | `Game.GalacticArchiveArticle:IsComplete` | `FUN_14066bc80` | 39 | Achievements, FloatText, GuildContentPerks, MatchMaker, PathExplorerContent, PathSettlerContent, +3 |
 | `Game.ItemAuction:GetItem` | `FUN_1406a1530` | 39 | BankViewer, GuildBank, Housing, Inventory, MarketplaceAuction, MarketplaceCommodity, +3 |
-| `Game.PathEpisode:IsComplete` | `FUN_1406798b0` | 39 | Achievements, FloatText, GuildContentPerks, MatchMaker, PathExplorerContent, PathSettlerContent, +3 |
 | `Game.Achievement:GetNumNeeded` | `FUN_1406948a0` | 33 | Achievements, FloatText, PathExplorerContent, PathSettlerContent, PathTracker, PlayerPath, +2 |
 | `Game.ItemAuction:GetCount` | `FUN_1406a1a60` | 29 | MarketplaceAuction, MarketplaceCommodity, MarketplaceListings, MatchTracker, Protogames, PubliceventTracker, +3 |
 | `Game.PublicEventObjective:GetCount` | `FUN_14068e110` | 29 | MarketplaceAuction, MarketplaceCommodity, MarketplaceListings, MatchTracker, Protogames, PubliceventTracker, +3 |
 | `Game.Achievement:GetNumCompleted` | `FUN_140694800` | 26 | Achievements, FloatText, PathExplorerContent, PathSettlerContent, PathTracker, PlayerPath, +2 |
-| `Game.PathEpisode:GetSummary` | `FUN_140679480` | 18 | Contracts, MatchMaker, PathSettlerContent, PathTracker, PlayerPath, QuestLog, +1 |
 | `Game.PathMission:ShowHintArrow` | `FUN_140680f60` | 17 | ContextMenuPlayer, ContractTracker, GroupFrame, MatchTracker, PathExplorerContent, PathSettlerContent, +4 |
 | `Game.PublicEvent:ShowHintArrow` | `FUN_14068ad40` | 17 | ContextMenuPlayer, ContractTracker, GroupFrame, MatchTracker, PathExplorerContent, PathSettlerContent, +4 |
 | `Game.PublicEventObjective:ShowHintArrow` | `FUN_14068fff0` | 17 | ContextMenuPlayer, ContractTracker, GroupFrame, MatchTracker, PathExplorerContent, PathSettlerContent, +4 |
@@ -347,7 +342,6 @@ None.
 | `Game.PathMission:GetRewardData` | `FUN_14067be90` | 9 | CommDisplay, Contracts, Dialog, QuestLog |
 | `Game.ItemAuction:GetExpirationTime` | `FUN_1406a1de0` | 8 | Mail, MarketplaceAuction, MarketplaceListings |
 | `Game.MailSystem:GetExpirationTime` | `FUN_1406b44c0` | 8 | Mail, MarketplaceAuction, MarketplaceListings |
-| `Game.Challenges:GetMapRegions` | `FUN_1406871a0` | 7 | ZoneMap |
 | `Game.GalacticArchiveEntry:GetCompletionTitle` | `FUN_14066d9c0` | 7 | GalacticArchive |
 | `Game.GalacticArchiveEntry:GetHeaderCreature` | `FUN_14066d770` | 7 | GalacticArchive |
 | `Game.GalacticArchiveEntry:GetProgress` | `FUN_14066d280` | 7 | Challenges, Contracts, QuestLog, TargetFrame |
@@ -369,7 +363,6 @@ None.
 | `Game.CustomerSurvey:Cancel` | `FUN_14073d7a0` | 3 | CustomerSurvey, MarketplaceListings |
 | `Game.ItemAuction:Cancel` | `FUN_1406a20c0` | 3 | CustomerSurvey, MarketplaceListings |
 | `Game.MailSystem:PrepareInfractionReport` | `FUN_1406b4850` | 3 | PublicEventStats, ReportPlayer |
-| `Game.PathEpisode:GetRewards` | `FUN_140679c10` | 3 | Achievements, PlayerPath |
 | `Game.PublicEvent:GetLocations` | `FUN_14068a1a0` | 3 | MiniMap, ZoneMap |
 | `Game.PublicEvent:PrepareInfractionReport` | `FUN_14068bb80` | 3 | PublicEventStats, ReportPlayer |
 | `Game.PublicEventObjective:GetLocations` | `FUN_14068f2f0` | 3 | MiniMap, ZoneMap |
@@ -2010,7 +2003,7 @@ None.
 | [x] | `Post` | `FUN_1406f2330` | 10 | GuildAlerts, GuildContentInfo |
 | [x] | `Cancel` | `FUN_1406f23c0` | 3 | CustomerSurvey, MarketplaceListings |
 
-### Game.Challenges  (20/29 built)
+### Game.Challenges  (21/29 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -2040,7 +2033,7 @@ None.
 | [ ] | `GetMapStartLocation` | `FUN_1406867d0` |  |  |
 | [ ] | `GetMapStartRegions` | `FUN_140686b50` |  |  |
 | [ ] | `GetMapLocation` | `FUN_140686e20` |  |  |
-| [ ] | `GetMapRegions` | `FUN_1406871a0` | 7 | ZoneMap |
+| [x] | `GetMapRegions` | `FUN_1406871a0` | 7 | ZoneMap |
 | [ ] | `ShouldDisplayPercentProgress` | `FUN_140687610` | 1 | RewardIcons |
 | [x] | `GetDistance` | `FUN_1406876b0` | 13 | Challenges, PathTracker, QuestTracker |
 
@@ -2643,20 +2636,20 @@ None.
 | [x] | `IsAccountCurrencyType` | `FUN_140503080` | 2 | ServiceTokenConfirmation |
 | [x] | `CanAfford` | `FUN_140503100` | 2 | Housing |
 
-### Game.PathEpisode  (5/8 built)
+### Game.PathEpisode  (8/8 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
 | [x] | `GetName` | `FUN_1406793a0` | 464 | AbilityAMPs, Achievements, ArenaTeam, BankViewer, BuildMap, CastBar, +86 |
-| [ ] | `GetSummary` | `FUN_140679480` | 18 | Contracts, MatchMaker, PathSettlerContent, PathTracker, PlayerPath, QuestLog, +1 |
+| [x] | `GetSummary` | `FUN_140679480` | 18 | Contracts, MatchMaker, PathSettlerContent, PathTracker, PlayerPath, QuestLog, +1 |
 | [x] | `GetWorldZone` | `FUN_140679790` | 9 | GalacticArchive, PlayerPath |
-| [ ] | `IsComplete` | `FUN_1406798b0` | 39 | Achievements, FloatText, GuildContentPerks, MatchMaker, PathExplorerContent, PathSettlerContent, +3 |
+| [x] | `IsComplete` | `FUN_1406798b0` | 39 | Achievements, FloatText, GuildContentPerks, MatchMaker, PathExplorerContent, PathSettlerContent, +3 |
 | [x] | `GetNumCompleted` | `FUN_140679960` | 26 | Achievements, FloatText, PathExplorerContent, PathSettlerContent, PathTracker, PlayerPath, +2 |
 | [x] | `GetMissions` | `FUN_140679a10` | 10 | Challenges, MiniMap, PathSoldierContent, PathTracker, PlayerPath, ZoneMap |
-| [ ] | `GetRewards` | `FUN_140679c10` | 3 | Achievements, PlayerPath |
+| [x] | `GetRewards` | `FUN_140679c10` | 3 | Achievements, PlayerPath |
 | [x] | `GetPathType` | `FUN_140679dc0` | 2 | PlayerPath |
 
-### Game.PathMission  (20/52 built)
+### Game.PathMission  (23/52 built)
 
 | | Native | Client | Uses | Addons |
 |---|---|---|---|---|
@@ -2681,7 +2674,7 @@ None.
 | [ ] | `GetMapLocations` | `FUN_14067cb20` |  |  |
 | [x] | `GetMapRegions` | `FUN_14067cfd0` | 7 | ZoneMap |
 | [x] | `GetUnlockString` | `FUN_14067c550` | 1 | PlayerPath |
-| [ ] | `GetCompletedString` | `FUN_14067c750` | 2 | PlayerPath |
+| [x] | `GetCompletedString` | `FUN_14067c750` | 2 | PlayerPath |
 | [ ] | `GetScientistIcon` | `FUN_14067d4e0` | 2 | PathTracker |
 | [ ] | `GetScientistFieldStudy` | `FUN_14067d660` | 2 | PathTracker, RewardIcons |
 | [ ] | `GetScientistSpecimenSurvey` | `FUN_14067d9a0` | 1 | PathTracker |
@@ -2704,8 +2697,8 @@ None.
 | [ ] | `IsExplorerPowerMapActive` | `FUN_14067fbf0` | 1 | PathTracker |
 | [ ] | `IsExplorerPowerMapReady` | `FUN_14067fcb0` | 2 | PathExplorerContent, PathTracker |
 | [ ] | `ShowExplorerClueHintArrow` | `FUN_14067fd70` | 1 | PathExplorerContent |
-| [ ] | `GetSettlerMayorInfo` | `FUN_14067fe10` | 3 | PathSettlerContent, PathTracker, PlayerPath |
-| [ ] | `GetSettlerSheriffInfo` | `FUN_140680180` | 3 | PathSettlerContent, PathTracker, PlayerPath |
+| [x] | `GetSettlerMayorInfo` | `FUN_14067fe10` | 3 | PathSettlerContent, PathTracker, PlayerPath |
+| [x] | `GetSettlerSheriffInfo` | `FUN_140680180` | 3 | PathSettlerContent, PathTracker, PlayerPath |
 | [x] | `GetSettlerScoutInfo` | `FUN_1406805b0` | 8 | PathSettlerContent, PathTracker |
 | [ ] | `GetSettlerResourceRegions` | `FUN_140680ad0` |  |  |
 | [x] | `GetSoldierHoldout` | `FUN_140680e30` | 7 | Challenges, PathSoldierContent, PathTracker, PlayerPath |

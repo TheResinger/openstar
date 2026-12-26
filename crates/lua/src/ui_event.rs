@@ -73,6 +73,8 @@ pub enum EventArg {
     PetFlair(u32),
     /// A `Game.PathMission` (`PathMission.tbl` id).
     PathMission(u32),
+    /// A `Game.PathEpisode` (`PathEpisode.tbl` id).
+    PathEpisode(u32),
     /// A `Game.SoldierEvent` (`PathSoldierEvent.tbl` id).
     SoldierEvent(u32),
     /// A `Game.SettlerImprovement` (`PathSettlerImprovementGroup.tbl` id).
@@ -137,6 +139,7 @@ impl EventArg {
             }
             EventArg::PetFlair(id) => Value::UserData(lua.create_userdata(crate::collectibles::LuaPetFlair(id))?),
             EventArg::PathMission(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathMission(id))?),
+            EventArg::PathEpisode(id) => Value::UserData(lua.create_userdata(crate::path_episode::LuaPathEpisode(id))?),
             EventArg::SoldierEvent(id) => {
                 Value::UserData(lua.create_userdata(crate::soldier_event::LuaSoldierEvent(id))?)
             }

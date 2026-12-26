@@ -6,11 +6,13 @@ use std::rc::Rc;
 
 use openstar_lua::activation::{ActivationTables, CreatureActivation, Harvest, ACTIVATION_TABLE, NONE};
 use openstar_lua::auto_walk::{WalkInput, WalkSettings};
+use openstar_lua::communicator::CommunicatorData;
+use openstar_lua::dialog::{CreatureDialogText, DialogData};
 use openstar_lua::keybinding::{CONTEXT_MOUSE_OVER_HOSTILE, CONTEXT_MOUSE_OVER_INTERACTIVE, CONTEXT_NO_SOFT_TARGET};
 use openstar_lua::openstar_rules::Formulas;
 use openstar_lua::openstar_wire::*;
 use openstar_lua::path_episode::{PathData, WorldLocation};
-use openstar_lua::communicator::CommunicatorData;
+use openstar_lua::sound::{SoundRequest, Speaker};
 use openstar_lua::quest_log::{QuestData, QuestGates, QuestObjectiveRow, QuestRow};
 use openstar_lua::targeting::{PlayerMotion, GAME_COMMAND_ACTIVATE_TARGET, GAME_COMMAND_DEFAULT_ATTACK};
 use openstar_lua::taxi::TaxiNodeRow;
@@ -609,6 +611,47 @@ fn talking_opens_the_dialog_whose_vendor_topic_opens_the_vendor() {
     assert_eq!(names(&u), ["Dialog_ResponseText", "Dialog_Close"]);
     assert_eq!(u.drain_requests(), [set_interaction(NPC, 0x31)]);
     assert_eq!((u.dialog_npc(), u.interaction()), (0, (NPC, 0x31)));
+}
+
+/// The voices asked for since the last call.
+fn voices(u: &Units) -> Vec<SoundRequest> {
+    u.drain_context_sounds().into_iter().filter(|s| matches!(s, SoundRequest::Voice { .. })).collect()
+}
+
+#[test]
+fn a_vendor_greets_who_opens_it_by_the_quests_it_has() {
+    // Lines 1 and 2 are a hello and a return line, 3 the one after its quests.
+    let creature = CreatureDialogText {
+        hello_lines: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        return_lines: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        completed_line: 3,
+        ..Default::default()
+    };
+    let dialog = DialogData {
+        line_texts: HashMap::from([(1, 101), (2, 102), (3, 103)]),
+        creatures: HashMap::from([(10, creature)]),
+        vo: HashMap::from([(101, 7001), (102, 7002), (103, 7003)]),
+        text: Some(std::sync::Arc::new(|id| Some(format!("Line {id}.")))),
+        ..Default::default()
+    };
+    let says = |event| [SoundRequest::Voice { speaker: Speaker::Unit(NPC), event }];
+    let u = store(CreatureActivation::default()).with_dialog_data(dialog.clone());
+    u.update(NPC, |n| n.vendor = Some(0));
+    u.activations_changed();
+    assert!(u.act_on(NPC));
+    assert_eq!(voices(&u), says(7001));
+    // One that gives a quest: not started, under way, then done.
+    let givers = HashMap::from([(TALK_QUEST.into(), vec![10])]);
+    let communicator = CommunicatorData::new([], givers, HashMap::new());
+    let u = store(CreatureActivation::default()).with_dialog_data(dialog).with_communicator(communicator);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7001));
+    quest(&u, TALK_QUEST, 1);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7002));
+    quest(&u, TALK_QUEST, 3);
+    u.greet(NPC);
+    assert_eq!(voices(&u), says(7003));
 }
 
 #[test]

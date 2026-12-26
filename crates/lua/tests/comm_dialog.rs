@@ -12,6 +12,7 @@ use openstar_lua::openstar_wire::{
     QuestInitActive, QuestState,
 };
 use openstar_lua::quest_log::{QuestData, QuestRewardRow, QuestRow};
+use openstar_lua::sound::{SoundRequest, Speaker};
 use openstar_lua::{ClientRequest, DialogSysLib, LuaRuntime, UnitState, Units};
 
 const PLAYER: u32 = 1;
@@ -82,6 +83,7 @@ fn store() -> Units {
     dialog.quests.insert(TURN_IN, QuestDialogText { title: 110, complete_response: 112, ..QuestDialogText::default() });
     dialog.quests.insert(OTHER, QuestDialogText { title: 120, ..QuestDialogText::default() });
     dialog.vo.insert(102, 4242);
+    dialog.vo.insert(103, 4343);
     dialog.text = Some(std::sync::Arc::new(text_of));
     let units = Units::new(Formulas::from_rows([]))
         .with_quest_data(quests)
@@ -179,9 +181,9 @@ fn comm_call_opens_the_dialog_and_accept_sends_quest_accept() {
             r#"String("")"#,
             r#"String("Tell me more")"#,
             r#"String("Not now")"#,
-            // The text is there only while `Dialog_ShowState` fires.
+            // The text is there only while `Dialog_ShowState` fires. A quest that is looked at has no voice.
             "Nil",
-            "Boolean(true)",
+            "Boolean(false)",
             "Integer(10)",
             "Boolean(true)",
             "Boolean(false)",
@@ -205,6 +207,16 @@ fn comm_call_opens_the_dialog_and_accept_sends_quest_accept() {
         eval(&rt, "return DialogSys.GetState(), CommunicatorLib.IsVisible()"),
         ["Integer(0)", "Boolean(false)"]
     );
+    // The accept line is said as a call, with its voice where the host plays them.
+    units.drain_context_sounds();
+    let call = units.communicator().spam.last().cloned().unwrap();
+    assert_eq!((call.text.as_str(), call.vo), ("Thanks!", 4343));
+    let play = format!("return CommunicatorLib.PlaySpamVO({})", call.seq);
+    assert_eq!(eval(&rt, &play), ["Boolean(false)"]);
+    units.set_voices(true);
+    assert_eq!(eval(&rt, &play), ["Boolean(true)"]);
+    let speaker = Speaker::Communicator { spam: true };
+    assert_eq!(units.drain_context_sounds(), [SoundRequest::Voice { speaker, event: 4343 }]);
 }
 
 #[test]

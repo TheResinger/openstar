@@ -464,7 +464,56 @@ bus down (§3.5), so everything plays on unheard. A movie's sound is not the eng
 ### 7.2 UI sounds
 
 `Sound.Play(id)` (`FUN_1401218f0`) looks `id` up in `SoundUIContext.tbl` and posts the `hash` of its `soundEventId`'s
-`SoundEvent` row.
+`SoundEvent` row. The rows without a `soundEventId` have no constant (`FUN_140121730`), so a script that plays one, as
+the communicator's `PlayUI37OpenRemoteWindowDigital`, plays nothing.
+
+**The windows' own sounds** `[code]`. A `WindowSoundTemplate` (`UI/Assets/Docs/General/WindowTemplates.xml`,
+`FUN_14010b6d0`) names constants of `Sound` for what happens to a window. A window has the one its form names, else
+the one its `Template` does (`0x1400f72ae`).
+
+| Attribute | Played by |
+|---|---|
+| `WindowInvoke`, `WindowClose` | `Window:Invoke` (`FUN_1400ca060`), `Close` (`FUN_1400ca0f0`; Escape too); not `Show` |
+| `ButtonDown` | the press of a push button (`FUN_1400c3d70`) |
+| `ButtonClick`, `ButtonUpCancel` | its release, on it and beside it (`FUN_1400c3e20`) |
+| `ButtonCheck`, `ButtonUncheck` | the release of a check button on it, by what it turns to |
+| `MouseEnter`, `MouseLeave` | no stock template has them |
+
+**The client's own** (`FUN_140051af0`, `SoundContext` rows of type 1) `[code][capture]`:
+
+| `SoundContext` | Event | When |
+|---|---|---|
+| 0x7f, 0x80 | `Set_LoadingScreenDuckingOn`, `Off` | a loading screen comes up (`0x1400363c8`), goes (`FUN_1404d5940`) |
+| 0x51, 0x52 | `UI_Game_State_Enter_Death_Mode`, `Exit` | the player's death and revival (`0x14061521b`), and `Exit` once as the world starts |
+| 0x69, 0x6a | `Play_Datachron_SFX_Start`, `End` | before and after each voice on the communicator (`FUN_140712ce0`) |
+
+### 7.2.1 Voices
+
+A spoken line is the `soundEventId` of the `LocalizedText.tbl` row of its text; a client set so takes `soundEventIdFemale`
+where its language has it (`soundAvailabilityFlagFemale`, `FUN_140472ed0`). So the choice of the line is the choice of the
+voice: `Play_GenVO_MordeshMale_HelloScientist_01_V1` is that of the greeting text the dialog picked
+([interaction.md](interaction.md)). `[capture]` All ten lines of the recording of 2026-12-25 are rows of this kind.
+
+| Line | Speaker |
+|---|---|
+| a dialog's text (`CommDialog:PlayVO`, `0x1407423c0`) and its last words (`FUN_140557c30`) | the NPC's unit |
+| the same of a communicator dialog, and a call (`CommunicatorLib.PlaySpamVO`, `FUN_14043ca00`) | the communicator |
+| a hello to who uses a service, as a vendor's (`FUN_1403dd1c0`) | the unit |
+
+A quest's text while it is looked at and its more info have none, whatever their rows say (`FUN_140557fd0`: the switches at
+`0x140c4d0d0` and `0x140c4d190` are off, those of the greeting, accept, decline, completion and goodbye on)
+`[code][capture]`.
+
+The hello comes with an activation whose row has the ninth flag set ([interaction.md](interaction.md) §1). Its text
+goes by the states of the quests the creature receives and gives: with none started one of `randomTextLineIdHello00..09`;
+with completed ones only `localizedTextIdCompletedGreeting` or `randomTextLineIdCompleted`; else
+`localizedTextIdReturnGreeting` or one of `randomTextLineIdReturn00..09`.
+
+Voices wait for each other (`FUN_140712c00`, the queue at `DAT_140c65a28`): the next starts some 500 ms after the last is
+over, or not at all when it waited longer than `PlayerNotificationType` 2 `lifetimeMs`, 5 s. After a call's voice
+`Communicator_SpamVOEnded` fires (`FUN_14043cbd0`), which closes its window.
+
+Ours: **PROVISIONAL** the queue holds voices only, where the client's has the calls' windows and others too.
 
 ### 7.3 Zone kits
 
@@ -517,6 +566,11 @@ put in order) and `flags`. Music and ambience each have a game object, and one e
 - An **intro** is played first when it changes or the music starts over, unless `introReplayWait` seconds have not passed
   since it was last over. The music follows when it ends. A new set waits for a playing intro to end, unless its flag
   bit 0 is set and it has another intro.
+- An event is **got ready** before it is set (`FUN_1400bb5e0`; `PrepareEvent`, `FUN_140345e50`). One that is not, 3 s
+  after what played was over, is set as none (`FUN_1400bb4e0`): the old music is stopped and nothing follows. So it goes
+  with an event whose sounds no bank has. `[data]` 43492 `Play_Aurin_Intro_Cinematic_Music` is one: its action names
+  object 353058026, which is in none, and the real client stops the zone's music at the Aurin's arrival and posts
+  nothing after it (real-client capture of 2026-12-25).
 - Music that **ends** starts over after a time drawn between the two delays at each start: at once with 0, as the login
   theme does. That the event is over is told by Wwise's callback (`FUN_1400b9de0`).
 
@@ -764,4 +818,4 @@ launch, routes, attachment points, trajectories, speeds, beams and revolvers), s
 drawn; there is no other model of a missile. One whose models do not load is still flown for its sounds. Ours keeps an ended missile's emitter 5 s for what it still plays: **PROVISIONAL**, the
 client releases it with the missile and what that does to its sounds is not traced.
 
-Not done: `SoundCombatLoop` (§7.5), voices and the `Race.soundEventId*HealthStart` / `Stop` low-health loops.
+Not done: `SoundCombatLoop` (§7.5), the voices of 0x0753, 0x075C and a creature's action texts, and the `Race.soundEventId*HealthStart` / `Stop` low-health loops.

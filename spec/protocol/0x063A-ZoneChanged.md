@@ -35,6 +35,8 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 
 ## Evidence
 
+- Real-client capture of 2026-12-25: `(0, 0)` after the `0x0636` of each world entry, which comes before `0x00F2`; the last zone twice after the `0x0636` of each teleport in the world (`0x0639` came first), then `(old, new)` within half a second; `(old, new)` alone when the player walks into another zone.
+
 - Registry entry: opcode 1594 (`struct_size = 8`, `size = FUN_1400b0a40` `30 bits`, `write = FUN_1400b0a50`, `read = FUN_1400b0be0`), from `FUN_14006c290` `[code]`.
 
 ## Second-reading verification

@@ -115,6 +115,11 @@ impl Units {
         args
     }
 
+    /// `FUN_14054f9e0` for a text with no quest: with the creature as `self` and the player as `target`.
+    pub(crate) fn quest_text(&self, text: &str, creature: u32) -> String {
+        self.format_args(text, &self.quest_text_args(creature))
+    }
+
     /// The first creature that gives (`quest + 0x78`) or receives (`+ 0x88`) the quest, 0 for none.
     fn first_contact(&self, quest: u32, receiver: bool) -> u32 {
         let data = self.communicator_data();

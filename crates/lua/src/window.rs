@@ -2225,16 +2225,19 @@ fn add_base_methods<M: UserDataMethods<Wnd>>(m: &mut M) {
                 if let Some(w) = t.get_mut(this.0) {
                     w.shown = false;
                 }
+                t.sound(this.0, |s| &s.close);
                 t.push_event("WindowClosed", this.0, Vec::new());
             }
         })
     });
-    // PROVISIONAL: Invoke shows the window and brings it to the front.
+    // `Invoke` (0x1400d7ab0 -> FUN_1400ca060): PROVISIONAL that it shows the window and brings it to the front; the
+    // window makes its sound even if it was there.
     m.add_method("Invoke", |lua, this, ()| {
         with_tree(lua, |t, _| {
             if let Some(w) = t.get_mut(this.0) {
                 w.shown = true;
             }
+            t.sound(this.0, |s| &s.invoke);
             let root = t.root_of(this.0);
             t.bring_to_top(root);
         })

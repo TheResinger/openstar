@@ -55,6 +55,7 @@ use crate::highlight::Highlights;
 use crate::particles::StateValue;
 use crate::stealth::Stealths;
 use crate::loot::GroundLoot;
+use crate::server_reports::ZoneReport;
 use crate::unit_track::ease_angle;
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::FileSystem;
@@ -555,6 +556,11 @@ pub struct WorldSession {
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
     fixed_time: Option<u32>,
     move_speed_sent: MoveSpeedSent,
+    /// The zone told to the server, and what 0x0636 has it told next.
+    zone_report: ZoneReport,
+    zone_due: Option<openstar_protocol::wire::ZoneChanged>,
+    /// When the zone was last looked at, once a movement interval.
+    zone_checked: Instant,
     /// Whether the server was last told the player sprints (world `+0x6820`).
     sprinting: bool,
     /// The other units the server registers, drawn with their creature models.
@@ -942,6 +948,9 @@ impl WorldSession {
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
             move_speed_sent: MoveSpeedSent::NotYet,
+            zone_report: ZoneReport::default(),
+            zone_due: None,
+            zone_checked: now,
             sprinting: false,
             casts: CastAnimations::new(fs_for_tables.clone(), offline),
             highlights: Highlights::new(),
@@ -1207,6 +1216,7 @@ impl WorldSession {
             NetEvent::Status(Status::InWorld) => self.server_ready = true,
             NetEvent::PlayerUnit(u) => self.unit = Some(*u),
             NetEvent::ChangeWorld(_) => {
+                self.zone_report = ZoneReport::default();
                 self.casts.clear();
                 self.highlights.clear();
                 self.stealths.clear();
@@ -1235,6 +1245,8 @@ impl WorldSession {
                 self.control = (m.unit_id != 0).then_some(m.unit_id);
                 if self.control != self.unit {
                     self.dash.stop();
+                } else if self.control.is_some() {
+                    self.zone_due = self.zone_report.given();
                 }
                 match self.control {
                     Some(c) if self.control != self.unit => log::info!("world: movement control of unit {c:#x}"),
@@ -1244,6 +1256,7 @@ impl WorldSession {
             // `FUN_1403ea660`'s other half (0x0639): the client sends no more moves until it is given control again.
             NetEvent::Message(m) if matches!(**m, AnyMessage::ControlRevoked(_)) => {
                 self.control = None;
+                self.zone_report.revoked();
                 self.dash.stop();
                 log::info!("world: movement control revoked");
             }
@@ -1419,6 +1432,7 @@ impl WorldSession {
             self.tick_cinematic(self.world_ready || !self.loading, scene, net, units);
         }
         self.send_movement(net);
+        self.send_zone(net, units);
         let _scene_span = crate::frame_profile::span("tick: scene");
         let aspect = gfx.aspect();
         if let Some(scene) = gfx.scene_mut() {
@@ -2362,6 +2376,21 @@ impl WorldSession {
         self.sent = Some(Movement { blend: true, ..movement });
         self.snap_next = false;
         self.last_send = Instant::now();
+    }
+
+    /// 0x063A: the zone the player is in, as the movement timer finds it changed.
+    fn send_zone(&mut self, net: Option<&NetHandle>, units: Option<&openstar_lua::Units>) {
+        let (Some(net), Some(units)) = (net, units) else { return };
+        if let Some(m) = self.zone_due.take() {
+            net.send(&m);
+        }
+        if self.offline || self.loading || !self.has_control() || self.zone_checked.elapsed() < self.interval {
+            return;
+        }
+        self.zone_checked = Instant::now();
+        if let Some(m) = self.zone_report.step(units.zone_state().current) {
+            net.send(&m);
+        }
     }
 
     /// The loading screen as a UI draw list: the world's picture covering the

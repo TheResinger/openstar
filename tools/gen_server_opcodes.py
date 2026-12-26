@@ -40,6 +40,8 @@ DONE = {
     0x00F2,  # WorldLoaded
     0x0635,  # ControlAck: net acks every SetControlledUnit
     0x0637,  # ClientUnitCommands (SetPosition / SetRotation)
+    0x00D5,  # ClientOptionFlags: after each 0x00F1
+    0x063A,  # ZoneChanged: on a new zone and as the player gets control back
     0x063B,  # ClientOptionValue: player.moveSpeed after each 0x00F1 and on a change
     0x00DE,  # Dash (the dash keys and a double-tapped move key / headless `dash`)
     0x015C,  # KnockdownBreak (the same keys, knocked down)
@@ -342,11 +344,6 @@ def main():
     L.append("- **Keepalive.** Openstar sends `Ping` (0x0000) as an in-world keepalive; the client")
     L.append("  pings every 500 ms and expects the echo (`_TRANSPORT-PING.md`). The pre-game")
     L.append("  keepalive is `PregameKeepAlive` (0x0241).")
-    L.append("- **Next milestone.** Login, realm, character select, world entry and the player's")
-    L.append("  movement are done. Next are the client's replies at world entry,")
-    L.append("  `ClientOptionFlags` (0x00D5) and `ClientOptionValue` (0x063B) (`_WORLD-ENTRY.md`")
-    L.append("  step 7; a server may ignore both), then targeting (`TargetUnitChanged`) and")
-    L.append("  interaction (`ActivateUnit`, `ActivateTarget`).")
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(L) + "\n")
     print("wrote", OUT, "rows", total, "done", n_done, "partial", n_part)

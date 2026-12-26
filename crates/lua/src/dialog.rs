@@ -89,14 +89,14 @@
 //!   creature's first non-zero `randomTextLineIdReturn*`. The creature columns behind `creatureInfo + 0xe4 / 0xe8 /
 //!   0xec / 0x128` are taken to be `localizedTextIdDefaultGreeting`, `randomTextLineIdIntro`,
 //!   `localizedTextIdReturnGreeting` and `randomTextLineIdReturn00..09`.
-//! - VO is "on" (the UI setting the client indexes its per-call tables with is not identified) and always
-//!   `soundEventId`: the `soundEventIdFemale` alternative (`+0x08`) is not chosen. No audio plays: `PlayVO` only
-//!   reports whether there is a VO.
+//! - The VO is always `soundEventId`: the `soundEventIdFemale` alternative (`+0x08`), which a client set so takes when the language has
+//!   it (`soundAvailabilityFlagFemale`), is not chosen. A NPC speaks its lines itself ([`Units::speak`]), those of a
+//!   communicator dialog come from the communicator.
 //! - The TopicChoice greeting re-pick follows `FUN_140558930`'s fourth argument, taken to mean "pick the greeting".
 //! - The TradeskillTier refusal of `FUN_140557000` (`GenericError` when a type-4 reward needs a profession the
 //!   player lacks) is not made.
 //! - The NPC text is cleared once the queued `Dialog_ShowState` has fired, so that its handlers still read it.
-//! - The goodbye line is picked by the clock (`FUN_140612f70` picks one other than the last, by the player's race, sex and
+//! - The goodbye and hello lines are picked by the clock (`FUN_140612f70` picks one other than the last, by the player's race, sex and
 //!   class). Its speech bubble is not shown: the client draws those itself, and nothing here does yet.
 //! - `IsItemQuestGiver` reads false (the unit flag at `+0x28` is not kept).
 
@@ -107,6 +107,7 @@ use openstar_wire::{DialogOpened, DialogStart, ItemLocation, QuestAccept, QuestC
 
 use crate::activation::rows;
 use crate::module::ApiModule;
+use crate::sound::Speaker;
 use crate::tutorial::raised;
 use crate::ui_event::{fire_now, EventArg};
 use crate::unit::{units, ClientRequest, LuaUnit, Units};
@@ -240,8 +241,13 @@ pub struct CreatureDialogText {
     pub return_greeting: u32,
     /// `randomTextLineIdReturn00..09` (`+0x128`).
     pub return_lines: [u32; 10],
+    /// `randomTextLineIdCompleted` (`+0xf0`) and `localizedTextIdCompletedGreeting` (`+0xf4`).
+    pub completed_line: u32,
+    pub completed_greeting: u32,
     /// `randomTextLineIdGoodbye00..09` (`+0x128`'s list at `+0x10`).
     pub goodbye_lines: [u32; 10],
+    /// `randomTextLineIdHello00..09` (`+0x20`).
+    pub hello_lines: [u32; 10],
 }
 
 /// The quests each creature gives and receives, by `Creature2` id.
@@ -401,22 +407,29 @@ impl Units {
 
     /// `FUN_140557c30`: the last words of the open dialog, and its NPC is no longer the player's target (module docs).
     fn say_farewell(&self) {
-        let (npc, comm, said, text) = {
+        let (npc, comm, said, text, vo) = {
             let mut d = self.dialog.borrow_mut();
             // A text that was shown is gone in the client.
             let text = if std::mem::take(&mut d.clear_text_pending) { 0 } else { d.npc_text };
-            (d.npc_unit, d.comm_creature, d.farewell_said, text)
+            (d.npc_unit, d.comm_creature, d.farewell_said, text, d.vo)
         };
         if !said && (npc != 0 || comm != 0) {
-            let text = if text != 0 { text } else { self.goodbye_text() };
+            let (text, vo) = if text != 0 {
+                (text, vo)
+            } else {
+                let lines = self.dialog_data.creatures.get(&self.dialog_creature()).map_or([0; 10], |c| c.goodbye_lines);
+                let text = self.pick_line(&lines);
+                (text, self.text_vo(text))
+            };
             if text != 0 {
                 self.dialog.borrow_mut().farewell_said = true;
                 let line = self.format_dialog_text(text, 0);
                 if comm != 0 {
-                    let record = crate::communicator::CallRecord { creature: comm, text: line, priority: true, ..Default::default() };
+                    let record = crate::communicator::CallRecord { creature: comm, text: line, vo, priority: true, ..Default::default() };
                     self.show_call(record);
                 } else if let Some(u) = self.get(npc) {
                     self.system_line(NPC_SAY, 0, line.encode_utf16().collect(), u.name.clone());
+                    self.speak(Speaker::Unit(npc), vo);
                 }
             }
         }
@@ -428,11 +441,45 @@ impl Units {
         d.vo = 0;
     }
 
-    /// One of the goodbye lines of the dialog's creature, 0 without any.
-    fn goodbye_text(&self) -> u32 {
-        let lines = self.dialog_data.creatures.get(&self.dialog_creature()).map_or([0; 10], |c| c.goodbye_lines);
-        let lines: Vec<u32> = lines.into_iter().map(|l| self.line_text(l)).filter(|&t| t != 0).collect();
+    /// The text of one of a creature's lines, 0 without any.
+    fn pick_line(&self, lines: &[u32]) -> u32 {
+        let lines: Vec<u32> = lines.iter().map(|&l| self.line_text(l)).filter(|&t| t != 0).collect();
         if lines.is_empty() { 0 } else { lines[self.clock() as usize % lines.len()] }
+    }
+
+    /// `FUN_1403dd1c0`: what a unit says when it is used for a service, a vendor's hello. By its creature's quests
+    /// (`FUN_1405fbc40` for those it receives and gives; one that is not completed goes before one that is):
+    /// - none started: a hello line, in its speech bubble alone;
+    /// - the only ones started completed: its completed greeting, or that line;
+    /// - else its return greeting, or a return line.
+    ///
+    /// A line of the last two is said on the `NPCSay` channel too. The voice is that of the greeting, else the line's.
+    /// **PROVISIONAL**: the speech bubble and the gesture that goes with it are not shown.
+    pub fn greet(&self, unit: u32) {
+        let Some(u) = self.get(unit) else { return };
+        let Some(info) = self.dialog_data.creatures.get(&u.creature_id).copied() else { return };
+        let (gives, receives) = self.creature_quests(u.creature_id);
+        let mut state = 0;
+        for &q in receives.iter().chain(gives.iter().filter(|q| !receives.contains(q))) {
+            let s = self.quest_state(q);
+            if state == 0 || (state == 3 && s != 0) {
+                state = s;
+            }
+        }
+        let (greeting, line) = match state {
+            0 => (self.pick_line(&info.hello_lines), 0),
+            3 => (info.completed_greeting, self.line_text(info.completed_line)),
+            _ => (info.return_greeting, self.pick_line(&info.return_lines)),
+        };
+        if line != 0 {
+            let said = Some(self.format_dialog_text(greeting, 0)).filter(|t| !t.is_empty());
+            let said = said.unwrap_or_else(|| self.format_dialog_text(line, 0));
+            if !said.is_empty() {
+                self.system_line(NPC_SAY, 0, said.encode_utf16().collect(), u.name.clone());
+            }
+        }
+        let vo = Some(self.text_vo(greeting)).filter(|&v| v != 0).unwrap_or_else(|| self.text_vo(line));
+        self.speak(Speaker::Unit(unit), vo);
     }
 
     /// 0x0358 DialogEnd (`0x1403eecd1` → `FUN_14050f770`): ends the dialog and queues `Dialog_Close`. The
@@ -460,7 +507,7 @@ impl Units {
     }
 
     /// The text's VO (`FUN_140211280(text) + 4`), 0 for none.
-    fn text_vo(&self, id: u32) -> u32 {
+    pub(crate) fn text_vo(&self, id: u32) -> u32 {
         self.dialog_data.vo.get(&id).copied().unwrap_or(0)
     }
 
@@ -821,6 +868,12 @@ impl Units {
         // FUN_14077cb20, PROVISIONAL: the first line.
         let line = self.dialog_data.random_lines.get(&(quest, kind)).and_then(|l| l.first().copied()).unwrap_or(0);
         self.set_npc_text(primary, self.line_text(line));
+        // Viewing a quest and its more info go without a voice (`DAT_140c4d0d0` and `DAT_140c4d190`, off; those of the
+        // greeting, the goodbye and the other answers are on).
+        if matches!(mode, 0 | 5) {
+            let mut d = self.dialog.borrow_mut();
+            (d.vo_text, d.vo) = (0, 0);
+        }
     }
 
     /// The text id of the `CommunicatorMessages` row behind the quest: `FUN_14043d050` for an Achieved quest, else
@@ -1164,10 +1217,15 @@ impl UserData for LuaCommDialog {
         m.add_method("GetText", |_, c, ()| Ok(c.text.clone()));
         // 0x140742350.
         m.add_method("HasVO", |_, c, ()| Ok(c.vo != 0));
-        // 0x1407423c0: plays the VO through `DAT_140c7dc80` (logged: no audio), returns whether there is one.
-        m.add_method("PlayVO", |_, c, ()| {
-            if c.vo != 0 {
-                log::debug!(target: "lua", "dialog: VO {}", c.vo);
+        // 0x1407423c0: plays the VO through `DAT_140c7dc80`, the open dialog's, returns whether there is one.
+        m.add_method("PlayVO", |lua, c, ()| {
+            if let Some(u) = units(lua) {
+                let (npc, comm) = (u.dialog.borrow().npc_unit, u.dialog.borrow().comm_creature);
+                if npc != 0 {
+                    u.speak(Speaker::Unit(npc), c.vo);
+                } else if comm != 0 {
+                    u.speak(Speaker::Communicator { spam: false }, c.vo);
+                }
             }
             Ok(c.vo != 0)
         });

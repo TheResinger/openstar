@@ -102,6 +102,8 @@ pub(crate) fn register_ingame_libs(
     items: Rc<openstar_lua::ItemData>,
 ) -> IngameLibs {
     runtime.attach_units(units);
+    // Before any library: their constants are set as they are registered, and `Sound`'s are all of these rows'.
+    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
     if let Err(e) = runtime.register(UnitLib) {
         log::warn!("Unit unavailable: {e}");
     }
@@ -294,7 +296,6 @@ pub(crate) fn register_ingame_libs(
     }
     // Every other library the client registers in-game, from the catalogue: its constants, and its natives as
     // errors naming them until they are built.
-    runtime.attach_lib_rows(Rc::new(crate::units::lib_rows(Some(fs))));
     if let Err(e) = openstar_lua::ingame::install_ingame_globals(runtime.lua()) {
         log::warn!("in-game globals unavailable: {e}");
     }

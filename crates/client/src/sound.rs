@@ -3,14 +3,15 @@
 //! are (`spec/rules/audio.md`). The sounds themselves are `openstar-audio`'s business; here table rows become its
 //! events.
 //!
-//! Not there yet: voices, the zones' reverb, and `Sound.PlayFile`.
+//! Not there yet: the zones' reverb, and `Sound.PlayFile`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
 use openstar_audio::{AudioSystem, Codebooks, Handle, StreamOpener, VfsAudioFiles};
 use openstar_audio::Place as Heard;
+use openstar_lua::sound::Speaker;
 use openstar_lua::{CVar, ConsoleVariables, SoundRequest};
 use openstar_lua::openstar_rules::cinematic::{SOUND_CAMERA, SOUND_CINEMATIC};
 use openstar_lua::openstar_rules::movies::{SOUND_CONTEXT_ENDED, SOUND_CONTEXT_STARTED};
@@ -41,6 +42,21 @@ const PLAY_IN_BACKGROUND: &str = "sound.playInBackground";
 pub const ERROR_CONTEXT: u32 = 8;
 const FIRST_LOADING_CONTEXT: u32 = 9;
 const GHOST_CONTEXT: u32 = 0x61;
+
+/// The `SoundContext` rows, of type 1, for a loading screen that comes up (`0x1400363c8`) and one that goes
+/// (`FUN_1400340c0`, `FUN_1404d5940`): the rest is quieter under it.
+const LOADING_CONTEXTS: [u32; 2] = [0x7f, 0x80];
+/// The same for a player that is not dead and one that is (`0x14061521b`, `world + 0x79d4`), posted as it changes and
+/// first of all.
+const DEATH_CONTEXTS: [u32; 2] = [0x52, 0x51];
+/// The same for the start and the end of a voice on the communicator (`FUN_140712ce0`).
+const COMMUNICATOR_CONTEXTS: [u32; 2] = [0x69, 0x6a];
+/// How long after one voice the next starts, in milliseconds. **PROVISIONAL**: the queue they wait in
+/// (`DAT_140c65a28`) has it at `+0x98`, whose value was not read; it is 510 to 530 in the real-client capture of
+/// 2026-12-25.
+const VOICE_GAP: u64 = 500;
+/// A voice that waited longer is dropped (`PlayerNotificationType` 2, `lifetimeMs`).
+const VOICE_LIFETIME: u64 = 5000;
 
 /// The state groups the zones' music changes with, as `FUN_1406139c0` sets them: whether the player is in combat, and
 /// how hard the fight is.
@@ -76,6 +92,8 @@ const DAYTIME: std::ops::RangeInclusive<f32> = 20_000.0..=75_600.0;
 
 /// The game object the UI's sounds are posted on. `zone_sound.rs` has the music's and the ambience's.
 const UI: u64 = 3;
+/// The one the voices on the communicator come from.
+const COMMUNICATOR: u64 = 4;
 /// The units' game objects are this and their id.
 const UNITS: u64 = 1 << 32;
 /// The missiles' game objects are this and their number (`unit_sound.rs`).
@@ -212,12 +230,12 @@ struct Events<'a> {
 }
 
 impl Poster for Events<'_> {
-    /// An event there is no row for is over from the start.
+    /// An event there is no row for has nothing to play.
     fn post(&mut self, event: u32, object: u64) -> Handle {
         let name = |t: &Table| Some(t.0.get_string(t.0.record_for_id(event)?, t.0.field_index("name")?));
         log::debug!(target: "sound", "event {event} ({}) on {object}", self.table.and_then(name).unwrap_or_default());
         let hash = self.table.and_then(|t| t.get(event, "hash"));
-        hash.map(|hash| self.system.post(hash, object)).unwrap_or_default()
+        hash.map_or_else(Handle::empty, |hash| self.system.post(hash, object))
     }
 
     fn stop(&mut self, handle: &Handle, fade_ms: u32) {
@@ -244,6 +262,15 @@ pub struct Sound {
     cinematic: [bool; 2],
     cinematic_kit: Option<u32>,
     voice: Handle,
+    /// The voices waiting, since when, the one speaking and when the last one was over.
+    voices: VecDeque<(Speaker, u32, u64)>,
+    speaking: Option<(Speaker, Handle)>,
+    voice_over: u64,
+    /// The voice of a call on the communicator was over since the host last asked.
+    spam_over: bool,
+    /// Whether a loading screen is up, and whether the player is dead, `None` before the world.
+    loading: bool,
+    dead: Option<bool>,
     /// The sounds the units' models have going on, by unit and their start and stop events, each with its handle while it
     /// is near enough to play.
     loops: HashMap<(u32, u32, u32), Option<Handle>>,
@@ -325,6 +352,12 @@ impl Sound {
             cinematic: [false; 2],
             cinematic_kit: None,
             voice: Handle::default(),
+            voices: VecDeque::new(),
+            speaking: None,
+            voice_over: 0,
+            spam_over: false,
+            loading: false,
+            dead: None,
             loops: HashMap::new(),
             kits,
             contexts: zone_contexts,
@@ -399,9 +432,14 @@ impl Sound {
     /// client events, soldier holdouts and visual effects have theirs too.
     pub fn set_place(&mut self, place: Place) {
         let before = self.kit;
+        let loading = matches!(place, Place::Loading);
+        if std::mem::replace(&mut self.loading, loading) != loading {
+            self.play_context(LOADING_CONTEXTS[usize::from(!loading)], UI);
+        }
         match place {
             Place::PreGame(context) => {
                 self.was_in_world = false;
+                self.dead = None;
                 // A row that names no kit is silent (`FUN_1400518a0`).
                 self.kit = (self.contexts.get(&context).copied().unwrap_or_default(), false);
             }
@@ -410,6 +448,9 @@ impl Sound {
             Place::Loading => {}
             Place::World(here) => {
                 self.was_in_world = true;
+                if self.dead.replace(here.dead) != Some(here.dead) {
+                    self.play_context(DEATH_CONTEXTS[usize::from(here.dead)], UI);
+                }
                 let zone = here.zone.map_or(Kit::default(), |zone| self.kits.of_zone(zone));
                 let kit = if here.dead && here.zone.is_some() { self.ghost.over(zone) } else { zone };
                 // **PROVISIONAL**: a visual effect's layer is taken to be over them all.
@@ -442,6 +483,39 @@ impl Sound {
         let now = self.started.elapsed().as_millis() as u64;
         let mut events = Events { system: &self.system, table: self.events.as_ref() };
         self.playing.update(&self.kit.0, self.kit.1, now, &mut events);
+        self.play_voices(now);
+    }
+
+    /// The voices one after the other (`FUN_1404cf990`).
+    fn play_voices(&mut self, now: u64) {
+        if let Some((speaker, _)) = self.speaking.take_if(|(_, handle)| handle.is_over()) {
+            self.voice_over = now;
+            if let Speaker::Communicator { spam } = speaker {
+                self.play_context(COMMUNICATOR_CONTEXTS[1], COMMUNICATOR);
+                self.spam_over |= spam;
+            }
+        }
+        while self.speaking.is_none() && (self.voice_over == 0 || now >= self.voice_over + VOICE_GAP) {
+            let Some((speaker, event, since)) = self.voices.pop_front() else { return };
+            if now > since + VOICE_LIFETIME {
+                self.spam_over |= speaker == Speaker::Communicator { spam: true };
+                continue;
+            }
+            let object = match speaker {
+                Speaker::Unit(unit) => UNITS | unit as u64,
+                Speaker::Communicator { .. } => {
+                    self.play_context(COMMUNICATOR_CONTEXTS[0], COMMUNICATOR);
+                    COMMUNICATOR
+                }
+            };
+            let mut events = Events { system: &self.system, table: self.events.as_ref() };
+            self.speaking = Some((speaker, events.post(event, object)));
+        }
+    }
+
+    /// Whether the voice of a call on the communicator was over since the last call.
+    pub fn take_spam_over(&mut self) -> bool {
+        std::mem::take(&mut self.spam_over)
     }
 
     /// Follow a cinematic (`FUN_1406139c0`): what mutes the world for it and gives it back, its music and its voices.
@@ -549,8 +623,22 @@ impl Sound {
     }
 
     /// Play what an addon asked for.
-    pub fn play_request(&self, request: SoundRequest) {
+    pub fn play_request(&mut self, request: SoundRequest) {
         match request {
+            SoundRequest::Voice { speaker, event } => {
+                self.voices.push_back((speaker, event, self.started.elapsed().as_millis() as u64));
+            }
+            SoundRequest::Named(name) => {
+                let row = self.ui_contexts.as_ref().and_then(|t| {
+                    let field = t.0.field_index("luaVariableName")?;
+                    let row = (0..t.0.record_count()).find(|&r| t.0.get_string(r, field).eq_ignore_ascii_case(&name))?;
+                    Some(t.0.get_uint(row, 0))
+                });
+                log::debug!(target: "sound", "a window's sound: {name}");
+                if let Some(id) = row {
+                    self.play_request(SoundRequest::UiContext(id as i32));
+                }
+            }
             SoundRequest::UiContext(id) => {
                 // FUN_1401218f0: the context's event, when there is one.
                 let event = u32::try_from(id).ok().and_then(|id| {
@@ -562,18 +650,18 @@ impl Sound {
                     self.system.post(event, UI);
                 }
             }
-            SoundRequest::Context(id) => {
-                // FUN_140051af0: only a row that names an event (type 1) sounds.
-                let event = self.sound_contexts.as_ref().and_then(|t| {
-                    (t.get(id, "type")? == 1).then(|| t.get(id, "eventId"))?.filter(|&e| e != 0)
-                });
-                let event = event.and_then(|e| self.events.as_ref()?.get(e, "hash"));
-                log::debug!(target: "sound", "sound context {id}: event {event:?}");
-                if let Some(event) = event {
-                    self.system.post(event, UI);
-                }
-            }
+            SoundRequest::Context(id) => self.play_context(id, UI),
             SoundRequest::File(path) => log::debug!(target: "sound", "not played yet: {path}"),
+        }
+    }
+
+    /// `FUN_140051af0`: the event of a `SoundContext` row that names one (type 1).
+    fn play_context(&self, id: u32, object: u64) {
+        let row = self.sound_contexts.as_ref();
+        let event = row.and_then(|t| (t.get(id, "type")? == 1).then(|| t.get(id, "eventId"))?);
+        log::debug!(target: "sound", "sound context {id:#x}: event {event:?}");
+        if let Some(event) = event {
+            Events { system: &self.system, table: self.events.as_ref() }.post(event, object);
         }
     }
 }

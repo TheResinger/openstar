@@ -78,6 +78,7 @@ mod world;
 mod world_camera;
 mod world_input;
 mod world_sky;
+mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
@@ -985,8 +986,14 @@ impl App {
             }
             self.lua.frame(screen.0, screen.1, view, stage.as_ref().map(|s| s as &dyn FloaterStage));
             for request in self.lua.take_sounds() {
-                if let Some(sound) = &self.sound {
+                if let Some(sound) = &mut self.sound {
                     sound.play_request(request);
+                }
+            }
+            if let Some(game) = &self.game {
+                game.units.set_voices(self.sound.is_some());
+                if self.sound.as_mut().is_some_and(|s| s.take_spam_over()) {
+                    game.units.spam_voice_ended();
                 }
             }
             if let Some(game) = &self.game {
@@ -1410,8 +1417,13 @@ impl App {
                 }
             }
             // In-world traffic: taken by the world session above.
+            // Each 0x00F1 is answered with 0x00D5, before the session's 0x063B.
+            NetEvent::InstanceSettings(_) => {
+                if let Some(net) = &self.net {
+                    net.send(&server_reports::option_flags(self.lua.cvars()));
+                }
+            }
             NetEvent::PlayerUnit(_)
-            | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_) => {}
             // The rest is taken by the game state above.

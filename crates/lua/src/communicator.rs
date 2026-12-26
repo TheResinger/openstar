@@ -78,8 +78,8 @@
 //!   0x073A text is its `LocalizedMessage` formatted with each argument under `self` / `target`, its name and its
 //!   index ([`Units::format_text`]); how the client builds those arguments (`FUN_1406416d0`) is not reproduced in
 //!   full.
-//! - The VO id (record `+0x38`) is not resolved: no VO plays, so `PlaySpamVO` is false and
-//!   `Communicator_SpamVOEnded` never fires.
+//! - The VO id (record `+0x38`) is the text's `soundEventId` ([`crate::dialog`] on the female one). `PlaySpamVO` is false
+//!   where the host plays no voices; a 0x073A text's VO is not kept.
 //! - Sounds (call 0x3e, ring 0x38, end 0x92, ignore 0xb1) are logged, not played.
 //! - The ring timer counts down from the host clock ([`Units::set_clock`]): `dt` is the clock step in seconds. As in
 //!   the client, a timer that lands on exactly 0 ends without `Communicator_EndIncoming`.
@@ -92,7 +92,6 @@
 //!   rows (flag 1) left out; `CallContact` has it only ask that a row delivers the quest and that the delivery is allowed.
 //! - `QueueMessage` fires `Communicator_ShowQueuedMsg` at once when idle and queues it behind a running one
 //!   otherwise; the notification queue's type timeout and gap (`DAT_140c65a28`) are not modelled.
-//! - Path mission calls have no hook yet: no message the path manager handles changes a mission's state to 1 or 6.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -268,7 +267,7 @@ pub struct CallRecord {
     pub quest: u32,
     /// `+0x34`: the path mission, 0 for none.
     pub mission: u32,
-    /// `+0x38`: the VO sound event (not resolved, module docs).
+    /// `+0x38`: the VO sound event, 0 for none.
     pub vo: u32,
     /// `+0x3c`.
     pub priority: bool,
@@ -571,6 +570,7 @@ impl Units {
             creature: row.creature,
             text: self.format_text(&row.text, &[("target", self.player_name())]),
             quest: row.quest_delivered,
+            vo: self.text_vo(row.text_id),
             duration: row.display_duration,
             background: row.background,
             portrait: row.portrait,
@@ -871,8 +871,8 @@ impl Units {
     }
 
     /// `FUN_14043bbc0`: a path mission's rowless spam call (mission unlock or completion, `FUN_14056f210`).
-    pub fn communicator_path_call(&self, creature: u32, text: String, mission: u32) -> bool {
-        self.show_call(CallRecord { creature, text, mission, ..CallRecord::default() })
+    pub fn communicator_path_call(&self, creature: u32, text: String, vo: u32, mission: u32) -> bool {
+        self.show_call(CallRecord { creature, text, vo, mission, ..CallRecord::default() })
     }
 
     /// `FUN_14043b1b0` and the delayed calls (`FUN_14043c3f0`), from [`Units::set_clock`].
@@ -1139,8 +1139,16 @@ impl ApiModule for CommunicatorLib {
                 Ok(())
             })?,
         )?;
-        // FUN_140757a40 -> FUN_14043ca00: true only when a VO plays, which none does (module docs).
-        t.set("PlaySpamVO", lua.create_function(|_, _: MultiValue| Ok(false))?)?;
+        // FUN_140757a40 -> FUN_14043ca00: plays the spam entry's VO, false when it has none.
+        t.set(
+            "PlaySpamVO",
+            lua.create_function(|lua, v: Value| {
+                let Some(u) = units(lua).filter(|u| u.voices.get()) else { return Ok(false) };
+                let vo = u.spam_entry(int_arg(&v)).map_or(0, |e| e.vo);
+                u.speak(crate::sound::Speaker::Communicator { spam: true }, vo);
+                Ok(vo != 0)
+            })?,
+        )?;
         // FUN_1407579a0.
         t.set(
             "QueueNextCall",
