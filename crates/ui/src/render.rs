@@ -782,20 +782,20 @@ fn draw_shortcut_cooldown(w: &Window, res: &mut UiResources, opacity: f32, t: f3
 /// The content rect is the client rect (`+0x2cc..+0x2d8`), its bottom raised by the hotkey font's line height
 /// (font `+0x5c`) with `DrawShortcutBottom` (class flag bit 13): the long hotkey font (`+0xbf0`) for a hotkey text
 /// (`+0x5e8`) longer than one character, else the short one (`+0xbf8`). The hotkey's line (`FUN_1406c5f80`) spans the
-/// client rect's bottom, always as high as the long font's line.
+/// client rect's bottom, always as high as the long font's line. A form that names a font none has the constructor's
+/// (`FUN_1406c3de0`), as the recall button's.
 fn shortcut_rects(w: &Window, res: &mut UiResources) -> (Rect, Option<(Rect, FontDef)>) {
     let attr = |k: &str| w.attrs.get(k).map_or("", |v| v.trim());
     let long = w.shortcut_hotkey.chars().nth(1).is_some();
-    let font = attr(if long { "LongHotkeyFontAttribute" } else { "ShortHotkeyFontAttribute" });
+    let font = |k: &str| Some(attr(k)).filter(|f| !f.is_empty()).unwrap_or("CRB_Pixel_O").to_owned();
     let mut content = w.client;
-    if attr("DrawShortcutBottom") != "1" || font.is_empty() {
+    if attr("DrawShortcutBottom") != "1" {
         return (content, None);
     }
-    let def = res.fonts.table.resolve(font);
+    let def = res.fonts.table.resolve(&font(if long { "LongHotkeyFontAttribute" } else { "ShortHotkeyFontAttribute" }));
     content.bottom -= res.fonts.line_metrics(&def).2;
     let mut strip = w.client;
-    let long_font = Some(attr("LongHotkeyFontAttribute")).filter(|f| !f.is_empty()).unwrap_or(font);
-    let long_def = res.fonts.table.resolve(long_font);
+    let long_def = res.fonts.table.resolve(&font("LongHotkeyFontAttribute"));
     strip.top = strip.bottom - res.fonts.line_metrics(&long_def).2;
     (content, Some((strip, def)))
 }
