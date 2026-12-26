@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use openstar_audio::Listener;
 use openstar_lua::openstar_rules::spell_visual::{EffectSounds, SoundSource};
+use openstar_lua::openstar_rules::swim::Footing;
 use openstar_lua::openstar_rules::unit_sound::{
     ImpactSounds, ModelEventSounds, UnitLook, UnitVoice, UnitVoiceTables, UnitVoices,
 };
@@ -35,6 +36,8 @@ pub enum UnitSoundCommand {
     Switch { unit: u32, switch: u32 },
     /// The unit's health over its most, -1 for a unit with none (`FUN_140472f70`).
     Health { unit: u32, value: f32 },
+    /// It went into the water or came out of it (`FUN_1405b82a0`), `force` 0 to 1 by how fast it rises or sinks.
+    Splash { unit: u32, enters: bool, force: f32 },
     /// `culled`: not started from beyond the event's `radius`, nor again within a moment, on whatever unit (post flags
     /// 0x100000 and 0x200000, which come together).
     Post { unit: u32, event: u32, culled: bool },
@@ -66,6 +69,9 @@ pub struct UnitHere {
     pub at: [f32; 3],
     /// [`UnitSoundCommand::Health`].
     pub health: f32,
+    /// In the water to more than half its middle (unit `+0x57c`), and how fast it goes up or down.
+    pub wet: bool,
+    pub climb: f32,
 }
 
 struct Tables {
@@ -109,6 +115,7 @@ struct Heard {
     /// The `materialType` last stood on (unit `+0x1334`).
     material: u32,
     health: Option<f32>,
+    wet: bool,
 }
 
 /// An effect's sounds playing on a unit (`FUN_140719510`).
@@ -234,17 +241,17 @@ impl UnitSounds {
     }
 
     /// A unit's model came to an event of its sequence (`FUN_140472700`). `ground` is the `MaterialType` it steps
-    /// on; with none (`None` or 0) the last one stays (`0x140472a25`).
-    pub fn model_event(&mut self, unit: u32, event: u32, ground: Option<u32>) {
+    /// on; with none (`None` or 0) the last one stays (`0x140472a25`). `footing` is whether that is under water.
+    pub fn model_event(&mut self, unit: u32, event: u32, ground: Option<u32>, footing: Footing) {
         let (Some(tables), Some(heard)) = (&self.tables, self.heard.get_mut(&unit)) else { return };
         if let Some(material) = ground.filter(|&m| m != 0) {
             heard.material = material;
         }
-        let sounds = tables.steps.of(event, heard.voice.visual_type, heard.material);
+        let sounds = tables.steps.of(event, heard.voice.visual_type, heard.material, footing);
         if sounds.is_empty() {
             return;
         }
-        log::debug!(target: "sound", "unit {unit}: model event {event} on material {}, {} effects", heard.material,
+        log::debug!(target: "sound", "unit {unit}: model event {event} on material {} {footing:?}, {} effects", heard.material,
             sounds.len());
         let now = self.now_ms();
         let sounds: Vec<_> = sounds.into_iter().map(|s| (s.sounds.clone(), s.delay_ms, s.duration_ms)).collect();
@@ -391,13 +398,19 @@ impl UnitSounds {
                     }
                     let material = self.heard.get(&unit).map_or(0, |h| h.material);
                     let health = self.heard.get(&unit).and_then(|h| h.health);
-                    self.heard.insert(unit, Heard { look: seen, voice, material, health });
+                    let wet = self.heard.get(&unit).is_some_and(|h| h.wet);
+                    self.heard.insert(unit, Heard { look: seen, voice, material, health, wet });
                 }
             }
             let Some(heard) = self.heard.get_mut(&unit) else { continue };
             if heard.health != Some(here.health) {
                 heard.health = Some(here.health);
                 self.commands.push(UnitSoundCommand::Health { unit, value: here.health });
+            }
+            if std::mem::replace(&mut heard.wet, here.wet) != here.wet {
+                // From 1 m/s to 15 (`0x140c4d590`, `0x140c4d5f0`).
+                let force = ((here.climb.abs() - 1.0) / 14.0).clamp(0.0, 1.0);
+                self.commands.push(UnitSoundCommand::Splash { unit, enters: here.wet, force });
             }
         }
         self.advance(now);
@@ -462,7 +475,7 @@ mod tests {
         let mut s = UnitSounds::with_tables(tables);
         for &unit in units {
             let voice = UnitVoice::default();
-            s.heard.insert(unit, Heard { look: UnitLook::default(), voice, material: 0, health: Some(1.0) });
+            s.heard.insert(unit, Heard { look: UnitLook::default(), voice, material: 0, health: Some(1.0), wet: false });
         }
         s
     }
@@ -554,7 +567,7 @@ mod tests {
         let at = s.live[0].starts_at - s.now_ms();
         assert!((140.0..=150.0).contains(&at), "{at}");
         assert!(s.live[0].local);
-        s.tick(&[UnitHere { unit: 2, at: [0.0; 3], health: 0.5 }], |_| UnitLook::default());
+        s.tick(&[UnitHere { unit: 2, at: [0.0; 3], health: 0.5, wet: false, climb: 0.0 }], |_| UnitLook::default());
         // Unit 1 left, unit 2's health changed.
         let commands = s.take();
         assert!(commands.contains(&UnitSoundCommand::Gone { unit: 1 }));

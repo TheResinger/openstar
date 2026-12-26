@@ -39,6 +39,13 @@ const WORLD_POOL_SETS: u32 = 2048;
 /// Terrain's vertex colour: neutral (the shader doubles RGB, so 128 is 1.0).
 const TERRAIN_COLOUR: [u8; 4] = [128, 128, 128, 255];
 
+/// Where a unit at `position` that faces `yaw` is, turned about its own side by the first of `lean`, its head back for a
+/// positive one, round the point the second is above its feet (`FUN_1405b5070`, `0x1405b7612` on).
+pub fn leaning(position: Vec3, yaw: f32, (by, about): (f32, f32)) -> Mat4 {
+    let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(by);
+    Mat4::from_rotation_translation(turn, position + Vec3::Y * about) * Mat4::from_translation(Vec3::NEG_Y * about)
+}
+
 /// A terrain mesh's vertices as its vertex buffer holds them, built on the streamer's thread ([`terrain_vertices`]).
 pub struct TerrainVertices(pub(super) Vec<GpuVertex>);
 
@@ -864,12 +871,12 @@ impl Scene {
     /// space, so it turns by `yaw + π`: checked on screen (offline Everstar
     /// capture), where the camera behind the player sees the character's
     /// back. Not traced in the client.
-    pub fn set_world_player(&mut self, position: Vec3, yaw: f32) {
+    ///
+    /// `lean` turns it about its own side, its head back for a positive one, round a point that high above its feet: how a
+    /// swimmer lies in the water.
+    pub fn set_world_player(&mut self, position: Vec3, yaw: f32, lean: (f32, f32)) {
         if let Some(w) = &mut self.world {
-            w.player = Some(Mat4::from_rotation_translation(
-                Quat::from_rotation_y(yaw + std::f32::consts::PI),
-                position,
-            ));
+            w.player = Some(leaning(position, yaw, lean) * Mat4::from_rotation_y(std::f32::consts::PI));
         }
     }
 
@@ -1103,6 +1110,21 @@ impl Scene {
             strafe_poses: anim.strafe_poses(),
             ..Stance::default()
         })
+    }
+
+    /// The middle and the draught of `unit`'s figure or model at size 1 ([`openstar_vfs::m3::Model::middle`]), and whether the
+    /// sequence its legs play is one made upright that is laid down to swim (M3 sequence flag 0x10, unit `+0x1384`).
+    /// `player` is the shown character. `None` for a unit not drawn.
+    pub fn unit_afloat(&self, unit: u32, player: Option<u32>) -> Option<([f32; 2], bool)> {
+        let lies = |layers: &[Layer]| layers.last().is_some_and(|l| l.clip.flags & 0x10 != 0);
+        if Some(unit) == player {
+            let anim = self.character.as_ref()?.animator.as_ref()?;
+            return Some((anim.extent, lies(&anim.layers)));
+        }
+        let w = self.world.as_ref()?;
+        let pose = w.poses.get(&unit)?;
+        let figure = w.characters.get(&pose.key).and_then(|c| c.animator.as_ref());
+        Some((figure.or_else(|| w.creatures.get(&pose.key))?.extent, lies(&pose.state.layers)))
     }
 
     /// Attachment point `id` (`ModelAttachment`) of `unit`'s figure or model in world space, as last posed; `player`

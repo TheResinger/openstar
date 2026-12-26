@@ -440,8 +440,8 @@ impl Scene {
         let eye = w.eye();
         pass.eye_in = area::tile_at(eye.x, eye.z).and_then(|id| {
             let origin = [area::tile_origin(id.0), area::tile_origin(id.1)];
-            let (water_type, _) = crate::water::water_over(pass.areas.get(&id)?, origin, eye)?;
-            Some(pass.tables.fog_of(water_type))
+            let water = crate::water::water_over(pass.areas.get(&id)?, origin, eye)?;
+            Some(pass.tables.fog_of(water.water_type))
         });
         w.eye_under_water = pass.eye_in.is_some();
     }

@@ -49,6 +49,7 @@ const SPELL4_VISUAL_GROUP: &str = "ClientData://DB/Spell4VisualGroup.tbl";
 const VISUAL_EFFECT: &str = "ClientData://DB/VisualEffect.tbl";
 const MODEL_SEQUENCE: &str = "ClientData://DB/ModelSequence.tbl";
 const SEQUENCE_BY_WEAPON: &str = "ClientData://DB/ModelSequenceByWeapon.tbl";
+const SEQUENCE_BY_MODE: &str = "ClientData://DB/ModelSequenceByMode.tbl";
 const BONE_PRIORITY: &str = "ClientData://DB/ModelBonePriority.tbl";
 const CC_STATES: &str = "ClientData://DB/CCStates.tbl";
 const SPELL4_EFFECTS: &str = "ClientData://DB/Spell4Effects.tbl";
@@ -83,6 +84,7 @@ impl Tables {
         let (visual_group, visual, effect) =
             (table(fs, SPELL4_VISUAL_GROUP)?, table(fs, SPELL4_VISUAL)?, table(fs, VISUAL_EFFECT)?);
         let (by_weapon, priorities) = (table(fs, SEQUENCE_BY_WEAPON)?, table(fs, BONE_PRIORITY)?);
+        let by_mode = table(fs, SEQUENCE_BY_MODE)?;
         let read = || -> Result<Tables, openstar_lua::openstar_rules::Error> {
             let demo = match (demo, table(fs, SPELL4_TARGET_MECHANICS)) {
                 (Some(id), Some(mechanics)) => {
@@ -95,7 +97,7 @@ impl Tables {
                     spell4: &spell4, spell4_base: &spell4_base, visual_group: &visual_group, visual: &visual,
                     effect: &effect,
                 })?,
-                remap: SequenceRemap::from_tbl(&by_weapon)?,
+                remap: SequenceRemap::from_tbl(&by_weapon)?.with_modes(&by_mode)?,
                 bones: BonePriorities::from_tbl(&priorities)?,
                 flags: HashMap::new(),
                 missiles: SpellMissiles::default(),
@@ -133,6 +135,10 @@ impl Tables {
 pub trait Stage {
     /// The weapon class a unit holds (`FUN_1401e0b40`), 0 for none.
     fn weapon_class(&self, unit: u32) -> u32;
+    /// How a unit moves (`SetMode`, unit `+0x1088`): 0 on land, 1 swimming, 2 hovering, 3 flying.
+    fn mode(&self, _unit: u32) -> u32 {
+        0
+    }
     /// Where a unit stands and its facing.
     fn place(&self, unit: u32) -> Option<(Vec3, f32)>;
     /// The normal of the ground under `at` (a unit's `+0x1740`); straight up where there is none.
@@ -521,7 +527,7 @@ impl CastAnimations {
     /// Play `sequence` once on `unit`'s own channel, as an emote does (`FUN_1404739b0`), with `seed` for its variant.
     pub fn play_once(&mut self, unit: u32, sequence: u16, seed: u32, stage: &dyn Stage) {
         let Some(t) = &self.tables else { return };
-        let ids = sequence_chain(stage.fallbacks(), t.remap.resolve(sequence, stage.weapon_class(unit)));
+        let ids = sequence_chain(stage.fallbacks(), t.remap.of(sequence, stage.mode(unit), stage.weapon_class(unit)));
         let flags = ids.iter().filter_map(|id| Some((*id, *t.flags.get(id)?))).collect();
         let key = self.next_cc_key;
         self.next_cc_key = self.next_cc_key.wrapping_sub(1);
@@ -705,6 +711,11 @@ impl CastAnimations {
     /// `sequence` as a unit holding a weapon of class `weapon` plays it; as it is until the tables are read.
     pub fn by_weapon(&self, sequence: u16, weapon: u32) -> u16 {
         self.tables.as_ref().map_or(sequence, |t| t.remap.resolve(sequence, weapon))
+    }
+
+    /// `sequence` as a unit in `mode` with such a weapon plays it ([`SequenceRemap::of`]).
+    pub fn sequence(&self, sequence: u16, mode: u32, weapon: u32) -> u16 {
+        self.tables.as_ref().map_or(sequence, |t| t.remap.of(sequence, mode, weapon))
     }
 
     /// Whether the tables have been read.
@@ -936,7 +947,7 @@ impl Tables {
         self.visuals.event_sequence(&live.cast).filter(|_| event != 0).map(|id| EventDelay {
             unit: caster,
             event,
-            sequences: sequence_chain(stage.fallbacks(), self.remap.resolve(id, stage.weapon_class(caster))),
+            sequences: sequence_chain(stage.fallbacks(), self.remap.of(id, stage.mode(caster), stage.weapon_class(caster))),
         })
     }
 
@@ -945,7 +956,11 @@ impl Tables {
     fn fit(&self, casting_id: u32, live: &Live, play: &SequencePlay, stage: &dyn Stage) -> ActionCommand {
         let weapon = stage.weapon_class(play.unit);
         let sequences = play.sequences.map(|id| {
-            let id = if play.remap { self.remap.resolve(wound_for(id, play.unit, live.cast.caster, stage), weapon) } else { id };
+            let id = if play.remap {
+                self.remap.of(wound_for(id, play.unit, live.cast.caster, stage), stage.mode(play.unit), weapon)
+            } else {
+                id
+            };
             if id == 0 { Vec::new() } else { sequence_chain(stage.fallbacks(), id) }
         });
         let event = self.event_delay(live, play.event, stage);

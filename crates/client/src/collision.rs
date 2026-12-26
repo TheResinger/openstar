@@ -1034,6 +1034,24 @@ impl Mover {
         body.position = space.from(at) - Vec3::Y * self.radius.y;
     }
 
+    /// One step of a swim: move by `step` any way, sliding along what is there, which takes from `velocity` what points
+    /// into it (`FUN_1407bb5f0` in the water, with neither steps nor ground to stand on). Returns whether something was in
+    /// the way.
+    pub fn swim(&self, body: &mut Body, velocity: &mut Vec3, step: Vec3, world: &impl TriangleSource) -> bool {
+        let reach = self.radius + Vec3::splat(step.length() + 0.5);
+        let centre = body.position + Vec3::Y * self.radius.y;
+        let mut tris = Vec::new();
+        world.triangles_in_box(centre - reach, centre + reach, &mut tris);
+        let space = Space::new(self.radius, &tris);
+        let start = space.push_out(space.to(centre));
+        let (at, hit) = space.slide(start, space.to_dir(step), false);
+        body.position = space.from(at) - Vec3::Y * self.radius.y;
+        if let Some(n) = hit {
+            *velocity -= n * velocity.dot(n).min(0.0);
+        }
+        hit.is_some()
+    }
+
     /// Rise a step, move across, come back down, each a straight sweep to
     /// the first hit, as `FUN_1407ba0d0` does. Taken when the drop lands on
     /// something and the horizontal share of the whole movement reaches
@@ -2070,6 +2088,25 @@ mod tests {
             let went = body.position.x - from;
             assert!((went - 6.0).abs() < 0.3, "{fps} fps: went {went} of 6");
         }
+    }
+
+    #[test]
+    fn a_swimmer_goes_any_way_and_slides_along_the_bottom() {
+        let mover = Mover::new(0.4, 1.8);
+        let world = Tris(floor(0.0, 20.0));
+        let (mut body, mut v) = (standing(Vec3::new(0.0, 2.0, 0.0)), Vec3::new(3.0, 3.0, 0.0));
+        let step = v * 0.1;
+        assert!(!mover.swim(&mut body, &mut v, step, &world));
+        assert!((body.position - Vec3::new(0.3, 2.3, 0.0)).length() < 1e-4);
+        // Down onto the bottom and on along it.
+        v = Vec3::new(3.0, -3.0, 0.0);
+        let mut touched = false;
+        for _ in 0..20 {
+            let step = Vec3::new(3.0, -3.0, 0.0) * 0.1;
+            touched |= mover.swim(&mut body, &mut v, step, &world);
+        }
+        assert!(touched && body.position.y.abs() < 0.02 && body.position.x > 5.0, "{:?}", body.position);
+        assert!((v - Vec3::X * 3.0).length() < 0.05, "{v:?}");
     }
 
     #[test]

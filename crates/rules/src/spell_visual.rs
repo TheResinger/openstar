@@ -1012,14 +1012,16 @@ const WEAPON_COLUMNS: [&str; 10] = [
     "modelSequenceIdHeavygun",
 ];
 
-/// The sequence a unit plays for the one asked for, by the weapon it holds (`FUN_1401db470` over
-/// `ModelSequenceByWeapon.tbl`).
+/// The sequence a unit plays for the one asked for, by how it moves and by the weapon it holds (`FUN_1401db470` over
+/// `ModelSequenceByMode.tbl`, then `ModelSequenceByWeapon.tbl`).
 ///
-/// **PROVISIONAL**: the seat postures and the swim, hover and fly modes (`ModelSequenceByMode.tbl`), which come
-/// first, are not applied: no unit is drawn seated or in those modes yet.
+/// **PROVISIONAL**: only swimming is asked for: what hovers and flies plays its sequences of the land, and the seat
+/// postures, which come between the two, are applied by the vehicles alone.
 #[derive(Debug, Clone, Default)]
 pub struct SequenceRemap {
     by_weapon: HashMap<u16, [u16; 10]>,
+    /// `modelSequenceIdSwim`, `modelSequenceIdHover` and `modelSequenceIdFly`, 0 for none.
+    by_mode: HashMap<u16, [u16; 3]>,
 }
 
 impl SequenceRemap {
@@ -1032,7 +1034,33 @@ impl SequenceRemap {
         let by_weapon = (0..by_weapon.row_count)
             .map(|r| (by_weapon.u32(r, id) as u16, columns.map(|c| by_weapon.u32(r, c) as u16)))
             .collect();
-        Ok(SequenceRemap { by_weapon })
+        Ok(SequenceRemap { by_weapon, by_mode: HashMap::new() })
+    }
+
+    /// Adds `ModelSequenceByMode.tbl`.
+    pub fn with_modes(mut self, by_mode: &Tbl) -> Result<SequenceRemap, Error> {
+        let id = column(by_mode, "modelSequenceId")?;
+        let columns = [
+            column(by_mode, "modelSequenceIdSwim")?,
+            column(by_mode, "modelSequenceIdHover")?,
+            column(by_mode, "modelSequenceIdFly")?,
+        ];
+        self.by_mode = (0..by_mode.row_count)
+            .map(|r| (by_mode.u32(r, id) as u16, columns.map(|c| by_mode.u32(r, c) as u16)))
+            .collect();
+        Ok(self)
+    }
+
+    /// `sequence` for a unit in `mode` (`SetMode`: 0 land, 1 swim, 2 hover, 3 fly); one with no entry stays as it is.
+    pub fn in_mode(&self, sequence: u16, mode: u32) -> u16 {
+        let Some(column) = (mode as usize).checked_sub(1) else { return sequence };
+        let found = self.by_mode.get(&sequence).and_then(|row| row.get(column)).copied();
+        found.filter(|&id| id != 0).unwrap_or(sequence)
+    }
+
+    /// `sequence` for a unit in `mode` that holds a weapon of class `weapon`: the mode comes first.
+    pub fn of(&self, sequence: u16, mode: u32, weapon: u32) -> u16 {
+        self.resolve(self.in_mode(sequence, mode), weapon)
     }
 
     /// `sequence` for weapon class `weapon` (0 for none); one with no entry stays as it is.

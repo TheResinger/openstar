@@ -54,6 +54,9 @@ struct Playback {
     skin: Vec<Mat4>,
 }
 
+/// The `sky` of the motes in the water, which are no sky's: they are there whole while the eye is under water.
+const MOTES: u32 = u32::MAX;
+
 /// The first [`EffectMeshDraw::id`] of the weather's meshes, past the spell effects' and missiles'.
 const MESH_IDS: u64 = 1 << 63;
 
@@ -86,8 +89,11 @@ impl Weather {
     }
 
     /// Advance by `dt` seconds with the camera at `eye` and `skies` (`WorldSky.tbl` ids and weights) in effect, the
-    /// overriding groups in by `over`, and return what to draw.
-    pub fn tick(&mut self, dt: f32, view: View, skies: &[(u32, Weights)], over: [f32; 2]) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
+    /// overriding groups in by `over`, and return what to draw. `motes` is the model of what drifts in the water the eye is in
+    /// (`WorldWaterType.particleFile`), which the client plays at the eye as it does a sky's (`0x14035fe90`).
+    pub fn tick(
+        &mut self, dt: f32, view: View, skies: &[(u32, Weights)], over: [f32; 2], motes: Option<&Arc<str>>,
+    ) -> (Vec<FxDraw>, Vec<EffectMeshDraw>) {
         if self.hidden {
             return Default::default();
         }
@@ -104,15 +110,21 @@ impl Weather {
             })
             .collect();
         let shares = shares(&known, over);
-        let share = |id: u32| shares.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1);
-        self.playing.retain(|p| share(p.sky) > 0.0);
+        let share = |p: &Playback| match p.sky {
+            MOTES => f32::from(motes == Some(&p.path)),
+            id => shares.iter().find(|s| s.0 == id).map_or(0.0, |s| s.1),
+        };
+        self.playing.retain(|p| share(p) > 0.0);
         for &(id, _) in shares.iter().filter(|s| s.1 > 0.0) {
             self.start(id);
+        }
+        if let Some(path) = motes {
+            self.start_model(MOTES, path);
         }
         let dt_ms = (dt * 1000.0).max(0.0);
         let world = Mat4::from_translation(view.eye);
         for p in &mut self.playing {
-            p.opacity = share(p.sky);
+            p.opacity = share(p);
             p.sequence.clock_ms += dt_ms;
             let layers = p.layers();
             p.skin = p.fx.advance(&mut p.sims, dt_ms, &layers, world, None, None, Some(view));
@@ -152,25 +164,30 @@ impl Weather {
     /// Start sky `id`'s models that are loaded and not playing, and load the others.
     fn start(&mut self, id: u32) {
         let Some(Listed::Ready(listing)) = self.skies.get(&id) else { return };
-        for path in &listing.models {
-            if self.playing.iter().any(|p| p.sky == id && p.path == *path) {
-                continue;
-            }
-            self.loader.request(path);
-            let Some(Slot::Ready(fx)) = self.loader.get(path) else { continue };
-            self.started += 1;
-            log::debug!("weather: sky {id} plays {path}");
-            self.playing.push(Playback {
-                sky: id,
-                path: path.clone(),
-                id: MESH_IDS + self.started,
-                fx: fx.clone(),
-                sims: fx.sims(self.started.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
-                sequence: Playing::new(SEQ_STAND, &**fx),
-                opacity: 0.0,
-                skin: Vec::new(),
-            });
+        for path in listing.models.clone() {
+            self.start_model(id, &path);
         }
+    }
+
+    /// Start one of `sky`'s models unless it plays, once it is loaded.
+    fn start_model(&mut self, sky: u32, path: &Arc<str>) {
+        if self.playing.iter().any(|p| p.sky == sky && p.path == *path) {
+            return;
+        }
+        self.loader.request(path);
+        let Some(Slot::Ready(fx)) = self.loader.get(path) else { return };
+        self.started += 1;
+        log::debug!("weather: {} plays {path}", if sky == MOTES { "the water".to_string() } else { format!("sky {sky}") });
+        self.playing.push(Playback {
+            sky,
+            path: path.clone(),
+            id: MESH_IDS + self.started,
+            fx: fx.clone(),
+            sims: fx.sims(self.started.wrapping_mul(0x9E37_79B9_7F4A_7C15)),
+            sequence: Playing::new(SEQ_STAND, &**fx),
+            opacity: 0.0,
+            skin: Vec::new(),
+        });
     }
 }
 

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use openstar_tables::format::Tbl;
 
 use crate::locomotion::{self, Motion};
+use crate::swim::{Wading, PLAYER_WATER_SPEEDS};
 use crate::{column, Error};
 
 /// `UnitVehicle.vehicleTypeEnum` values the client tells apart.
@@ -218,6 +219,8 @@ pub struct Drive {
     /// Its walk and run on land (m/s) before any property (`FUN_1405b4780`): its `Creature2DisplayInfo` row's.
     pub walk: f32,
     pub run: f32,
+    /// The same in the water: `walkWater` and `runWater`.
+    pub water: (f32, f32),
     /// What its speeds are multiplied by: its own `MoveSpeedMultiplier` (`UnitProperty2` 100), and for a mount the
     /// pilot's `MountSpeedMultiplier` (191) (`FUN_1405b45e0`).
     pub speed: f32,
@@ -232,6 +235,8 @@ pub struct Drive {
     pub jumps: bool,
     pub double_jumps: bool,
     pub skims_water: bool,
+    /// What the water it stands or falls in does to it.
+    pub wading: Wading,
 }
 
 /// The controller's gravity at multipliers of 1 (`DAT_140c44ad0`).
@@ -242,6 +247,7 @@ impl Drive {
     pub const ON_FOOT: Drive = Drive {
         walk: locomotion::PLAYER_LAND_SPEEDS.0,
         run: locomotion::PLAYER_LAND_SPEEDS.1,
+        water: PLAYER_WATER_SPEEDS,
         speed: 1.0,
         gravity: GRAVITY,
         jump_height: 2.5,
@@ -250,6 +256,7 @@ impl Drive {
         jumps: true,
         double_jumps: true,
         skims_water: false,
+        wading: Wading::DRY,
     };
 
     /// `(walk, run)` with the properties `moves` reads of the unit that moves; `player` reads the player's when that
@@ -274,6 +281,7 @@ impl Drive {
         Drive {
             walk,
             run,
+            water: PLAYER_WATER_SPEEDS,
             speed: (moves(MOVE_SPEED) * if mount { rider(MOUNT_SPEED) } else { 1.0 }).max(0.0),
             gravity: GRAVITY * gravity,
             jump_height: moves(JUMP_HEIGHT),
@@ -282,7 +290,18 @@ impl Drive {
             jumps: vehicle.is_none_or(UnitVehicle::jumps),
             double_jumps: vehicle.is_none_or(UnitVehicle::double_jumps),
             skims_water: vehicle.is_some_and(UnitVehicle::skims_water),
+            wading: Wading::DRY,
         }
+    }
+
+    /// Gravity as it has it where it is, the water bearing some of its weight.
+    pub fn weight(&self) -> f32 {
+        self.gravity * self.wading.weight
+    }
+
+    /// [`land_speed`](Self::land_speed) in the water.
+    pub fn water_speed(&self, backward: bool, walking: bool) -> f32 {
+        Drive { walk: self.water.0, run: self.water.1, ..*self }.land_speed(backward, walking)
     }
 
     /// Its speed over land (m/s) going backwards or not, walking or running.

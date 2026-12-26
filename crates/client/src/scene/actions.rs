@@ -709,6 +709,7 @@ mod tests {
             body_type: None,
             pose_layers: Default::default(),
             shuffles: None,
+            extent: [1.0, 1.5],
             events: vec![ModelEvent { time_ms: 3301, event: 2 }],
             sounds: Default::default(),
             priorities: HashMap::new(),

@@ -74,6 +74,7 @@ pub mod spell;
 pub mod spell_visual;
 pub mod spline;
 pub mod stealth;
+pub mod swim;
 pub mod telegraph;
 pub mod tooltip_data;
 pub mod unit;

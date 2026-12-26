@@ -40,10 +40,9 @@
 //!   a pose laid over the stand ([`look_pose`]). A ready unit moving on a diagonal has its chest turned back to the
 //!   facing by another ([`diagonal_twist`]).
 //!
-//! **PROVISIONAL**: the stealth sequences, the other modes (swim, hover, fly) and the mount and
+//! **PROVISIONAL**: the stealth sequences, the other modes (hover, fly; [`crate::swim`] has swimming) and the mount and
 //! hoverboard scale are not applied; a landing into the walk gear (3) plays no one-shot, the spec naming none;
-//! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 32)` (8 swimming, not
-//! applied). Of the held turn, the landing one-shots do not put off the turn back, and `world + 0x6360`, an emote's
+//! moving off into a strafe plays no start. The body's turn eases at `exp(−dt · ln 2 · 32)`. Of the held turn, the landing one-shots do not put off the turn back, and `world + 0x6360`, an emote's
 //! stand (`+0x1314`) and the aim at a target (`+0x1354`) are not modelled.
 
 /// `Default_Stand`, `Default_Run`, `Default_Walk`, `Default_WalkBackwards`, `Default_Sprint`.

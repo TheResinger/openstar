@@ -66,7 +66,7 @@ pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub use water_pass::SceneTargets;
-pub(crate) use world_view::WORLD_NEAR;
+pub(crate) use world_view::{leaning, WORLD_NEAR};
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
 
@@ -3823,6 +3823,8 @@ struct Animator {
     body_type: Option<(openstar_vfs::m3::Pose, f32)>,
     /// How long its shuffles last, s, left then right, if it has both.
     shuffles: Option<[f32; 2]>,
+    /// The model's middle and draught ([`Model::middle`]).
+    extent: [f32; 2],
     /// The model's events and sounds, on the sequences' timeline.
     events: Vec<openstar_vfs::m3::ModelEvent>,
     sounds: Arc<openstar_vfs::m3::ModelSounds>,
@@ -4032,6 +4034,7 @@ impl Animator {
             pose_layers: Default::default(),
             body_type: None,
             shuffles: shuffle_seconds(anims),
+            extent: [model.middle, model.draught],
             events: model.events.clone(),
             sounds: model.sounds.clone(),
             priorities: HashMap::new(),
@@ -6079,6 +6082,7 @@ mod tests {
             body_type: None,
             pose_layers: Default::default(),
             shuffles: None,
+            extent: [1.0, 1.5],
             events: Vec::new(),
             sounds: Arc::default(),
             priorities: HashMap::new(),

@@ -81,7 +81,7 @@ impl Drive {
         let here = Vec3::from_array(session.position());
         match (cmd, nums.as_slice()) {
             ("lua", _) => log::info!(target: "drive", "{} => {}", rest, lua.debug_eval(rest)),
-            ("pos", _) => log::info!(target: "drive", "at {here:?} yaw {:.2}", session.yaw()),
+            ("pos", _) => log::info!(target: "drive", "at {here:?} yaw {:.2} {}", session.yaw(), session.told()),
             // `walk <x> <z> [<within m>]`: run there, as autorun does, facing it.
             ("walk", [x, z, rest @ ..]) => {
                 let to = Vec3::new(*x, here.y, *z);
@@ -98,6 +98,9 @@ impl Drive {
             ("face", [x, z, rest @ ..]) => {
                 session.drive(Some((Vec3::new(*x, here.y, *z) - here, Some(rest.first().copied().unwrap_or(-0.2)))), false);
             }
+            // `hold <InputAction id>` and `release <InputAction id>`: an action as if its key were down (24 forward, 36 jump,
+            // 150 down in the water).
+            ("hold" | "release", [action]) => session.hold_action(*action as u32, cmd == "hold"),
             ("stop", _) => {
                 self.walk = None;
                 session.drive(None, false);
