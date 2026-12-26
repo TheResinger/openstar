@@ -153,6 +153,17 @@ impl Weapon {
         (0..2).any(|c| self.wanted & CHANNELS[c] == 0 && self.timers[c].is_none_or(|until| now_ms < until))
     }
 
+    /// What the key that draws and sheathes (`ToggleWeapons`) asks for now: to sheathe, or to draw, which is all a weapon
+    /// never drawn gets; `None` while an action, or stealth, holds the weapon out (`FUN_1404da9d0`). An action over that
+    /// only waits for its hold to end does not.
+    ///
+    /// **PROVISIONAL**: an emote (bit 8, not fed) does not hold it.
+    pub(super) fn toggled(&self) -> Option<bool> {
+        let held = (0..2).any(|c| self.wanted & CHANNELS[c] == 0 && self.timers[c].is_none());
+        let sheathe = self.applied != SHEATHED;
+        (!sheathe || !held && self.wanted & STEALTH != 0).then_some(sheathe)
+    }
+
     /// An action channel takes a sequence that draws the weapon, or (`draws` false) leaves it: then the bit is set
     /// after [`SHEATHE_DELAY_MS`], or at once with `now` (`FUN_140470b80`, `FUN_140471230`). The sequence this makes the unit
     /// play, as [`Weapon::advance`] and [`Weapon::tell`] give theirs.
@@ -517,5 +528,25 @@ mod tests {
         assert_eq!([1, 2, 3, 4].map(hand_sequences), [[0, 164], [0, 164], [0, 164], [0, 1125]]);
         assert_eq!([5, 7].map(hand_sequences), [[1124; 2], [7524; 2]]);
         assert_eq!([0, 6, 8, 9, 10].map(hand_sequences), [[0; 2]; 5]);
+    }
+
+    #[test]
+    fn the_key_sheathes_and_draws_but_not_during_an_action() {
+        let mut w = weapon(SWORD, false);
+        w.tell(&SWORD, 0.0);
+        assert_eq!(w.toggled(), Some(false));
+        // What the key does itself, before the server says so too.
+        w.tell(&WeaponUse { sheathed: Some(false), told: 2, ..SWORD }, 10.0);
+        assert_eq!(w.toggled(), Some(true));
+        w.action(0, true, false, 20.0);
+        assert_eq!(w.toggled(), None);
+        w.action(0, false, false, 30.0);
+        assert_eq!(w.toggled(), Some(true), "the action is over, its hold is not");
+        w.tell(&WeaponUse { sheathed: Some(false), told: 2, stealthed: true, ..SWORD }, 40.0);
+        assert_eq!(w.toggled(), None);
+        // A Psyblade is always asked to be drawn.
+        let mut blade = weapon(WeaponUse { class: 9, ..SWORD }, false);
+        blade.tell(&WeaponUse { class: 9, sheathed: Some(false), ..SWORD }, 0.0);
+        assert_eq!(blade.toggled(), Some(false));
     }
 }

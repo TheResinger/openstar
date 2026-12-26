@@ -376,7 +376,7 @@ through vtable `+0x258`, on channel 9 or 8: `ModelPose.tbl` 206 `Claws_Pose_Shea
 **In Openstar**: `costume.rs` has the points, `scene/sheath.rs` the masks, timers and moves, for the player, the other
 units' figures and (hands and sequences only) creature models; `scene/actions.rs` plays the hands and the sequences. Not built:
 
-- bit 8 (no emotes yet), the key that asks the server for it (0x0177), a tool in the hand (`+0xc48`), `+0xc4c`, class 8
+- bit 8 (the emotes are not fed to it), a tool in the hand (`+0xc48`), `+0xc4c`, class 8
   from `unit + 0xe0`, the claws' poses, and the previous stand state (`+0x1bc`) in the condition for a sequence;
 - the class of what a creature model holds from its outfit or its display, which plays no hand pose.
 

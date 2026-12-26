@@ -7,7 +7,7 @@ use openstar_rules::CcHold;
 use openstar_wire::AnyMessage;
 
 use crate::cast::CombatEvent;
-use crate::unit::{CcEntry, UnitState, Units};
+use crate::unit::{CcEntry, ClientRequest, UnitState, Units};
 
 /// `CCStates.tbl` ids run 0..=27 (`0x140c38870`); the bindings refuse anything past them.
 pub const CC_STATES: u8 = 28;
@@ -333,6 +333,14 @@ impl Units {
     /// The threat list of the local player's target, as `TargetThreatListUpdated` gives it.
     pub fn threat(&self) -> Vec<(u32, i32)> {
         self.threat.borrow().clone()
+    }
+
+    /// The player's weapon is drawn or sheathed by its key (`FUN_1404da9d0`): the server is asked, and it is done as if it
+    /// had said so already (`FUN_140470650`).
+    pub fn toggle_weapon(&self, sheathe: bool) {
+        let Some(player) = self.player() else { return };
+        self.push_request(ClientRequest::SetWeaponSheathed(openstar_wire::SetWeaponSheathed { sheathed: sheathe }));
+        self.update(player, |u| u.told_sheathed(sheathe));
     }
 
     /// The local player picks a target (`FUN_14055b0e0`): it becomes the player's `unit + 0x108` and the threat

@@ -724,6 +724,8 @@ pub enum ClientRequest {
     AbilityButton(openstar_wire::AbilityButton),
     /// 0x009A, an action bar cast ([`crate::action_bar`]).
     CastAbilitySlot(openstar_wire::CastAbilitySlot),
+    /// 0x0177, the weapon drawn or sheathed by its key ([`Units::toggle_weapon`]).
+    SetWeaponSheathed(openstar_wire::SetWeaponSheathed),
     /// 0x00DE, an evade dash ([`crate::dash`]).
     Dash(openstar_wire::Dash),
     /// 0x015C, the dash that breaks a knockdown ([`crate::dash`]).

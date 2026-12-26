@@ -2225,6 +2225,7 @@ fn world_action(
             game.units.vacuum_loot();
         }
         play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
+        play::ACTION_TOGGLE_WEAPONS => session.toggle_weapon(&game.units),
         openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
         _ => {}
     }
