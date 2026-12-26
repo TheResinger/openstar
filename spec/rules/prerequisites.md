@@ -112,6 +112,7 @@ Nothing remembers a result. What depends on one is asked again when something ch
 | 83, 84 | 74, 15 | `+0xe0`, `+0xe8` | `FUN_14049cbb0`, `FUN_14049ccc0` | == / !=: the unit rides a vehicle, or for 84 a mount (its `+0xc0`, kind 7), of creature `objectId` (0 for any) in seat `value` (`+0xc8`, -1 for any) |
 | 91 | 137 | `+0x4b0` | `FUN_14049ffb0` | the active path's level compares to `value` |
 | 94 | 750 | `+0x410` | `FUN_14049f5b0` | == / !=: quest `objectId` is active, its objective in slot `value` is a checklist and the bit of the checklist unit (`+0x35f8`) is set (`FUN_140551730`). The unit is the first of the two that is no player and no ghost; without one only != passes |
+| 102 | 303 | inline (`0x1404a2cc1`) | `FUN_1404a4fe0` | == / !=: an effect of `Spell4Effects` row `objectId` (its vtable `+0x30`) is in the unit's list `+0x15d0`; no unit fails |
 | 107 | 123 | `+0x4b8` | `FUN_14049fff0` | == / !=: the same bit of path mission `objectId`'s progress (vtable `+0x40`) |
 | 109 | 173 | `+0x2c8` | `FUN_14049e780` | == / !=: the current world is `objectId` |
 | 116 | 32 | inline | - | == / !=: the unit is in stealth (`+0x54` above 1) |
@@ -121,6 +122,7 @@ Nothing remembers a result. What depends on one is asked again when something ch
 | 120 | 39 | `+0x550` | `FUN_1404a0760` | == / !=: the player is in event `objectId` and, unless `value` is 0, on its team `value` (`event + 0xb8`) |
 | 123 | 130 | `+0x568` | `FUN_1404a09d0` | the objective's count, the set bits of a checklist's (types 4 and 18, `FUN_1405f76f0`), compares to `value` |
 | 125 | 153 | `+0x458` | `FUN_14049fac0` | == / !=: challenge `objectId` is on cooldown (`+0x34`) |
+| 129 | 136 | inline (`0x1404a2b5a`) | `0x140561d80` | == / !=: a spell on the unit (`+0x15c8`) is in spell group `objectId`, that is one of its `Spell4GroupList` row's; no unit fails |
 | 131 | 3 | inline | - | the unit's level compares to the other unit's; without that one only != passes |
 | 143 | 113 | `+0x3a0` | `FUN_14049ef70` | == / !=: the world's difficulty (`world + 0x6424`) is `value` |
 | 155 | 145 | `+0x508` | `FUN_1404a0360` | the state of path mission `objectId` (its vtable `+0xd0`), 0 without a record, compares to `value`. Openstar cannot tell a mission of type 0x12 |
@@ -135,6 +137,7 @@ Nothing remembers a result. What depends on one is asked again when something ch
 | 226 | 6 | `+0x670` | `FUN_1404a1620` | == / !=: entitlement `objectId` is held (`FUN_1403d2140`); a unit that is no player and no ghost fails |
 | 227 | 18 | `+0x198` | `FUN_14049d760` | == / !=: the local player has AMP `objectId` (`EldanAugmentation`) in the current spec (`FUN_1403cdf50`, staged ones included); any other unit fails with either |
 | 231 | 241 | `+0x1a0` | `FUN_14049d7b0` | == / !=: the local player has unlocked AMP `objectId` (`world + 0x6df4`); any other unit fails with either |
+| 233 | 55 | `+0x1a8` | `FUN_14049d820` | == / !=: the local player's ability with the base of spell `objectId` is at that spell's tier or above; any other unit, and a player without it, fails with either |
 | 246 | 792 | `+0x130` | `FUN_14049d240` | as type 13 in mask 0x707, anywhere |
 | 250 | 563 | `+0x60` | `FUN_14049c6a0` | == / !=: the unit's base faction is `value`; no unit fails |
 | 273 | 16 | `+0x678` | `FUN_1404a1670` | the count of entitlement `objectId` compares to `value`, as type 226 |
@@ -161,7 +164,7 @@ Whatever the comparison, != included. Only a server can tell these.
 ### 2.3 Not built in Openstar
 
 A prerequisite that needs one of these is unknown there, and each caller says what it makes of that. Before types 2 to 280 of
-§2.1 and those of §2.2 were built, 2574 of the 32131 rows could be answered; now 25968 can (rows whose conditions are all known,
+§2.1 and those of §2.2 were built, 2574 of the 32131 rows could be answered; now 26979 can (rows whose conditions are all known,
 not following type 11).
 
 The most used, with what the check reads. **PROVISIONAL**: the checks were read in passing and the functions they call mostly not,
@@ -171,7 +174,6 @@ so read them again before building one.
 |-----:|-----:|-------|-------|
 | 38 | 919 | `FUN_14049ecc0` | the caller's creature row (context `+0x18`), 0 without one, is `value`: no caller that has one is built |
 | 214 | 639 | `FUN_14049d680` | a player's unlocked thing `value` by `FUN_1403bb170`, not read |
-| 102 | 303 | `0x1404a2cc1` | the unit has an effect of `Spell4Effects` type or id `objectId` in its list `+0x15d0`, not told which |
 | 190 | 292 | `FUN_1404a14d0` | the player has the pet flair `value` unlocked (`FUN_1403a9c40`, `FUN_140224d00`) |
 | 275 | 281 | `FUN_1404a17e0` | `FUN_1403b91d0(world, value)`, not read |
 | 5 | 280 | `0x1404a25aa` | the standing of the unit's faction object with `objectId` (vtable `+0x20`) |
@@ -180,17 +182,16 @@ so read them again before building one.
 | 19 | 243 | `FUN_14049f0f0` | the tier of the tradeskill of `TradeskillTier` row `objectId` (`+0x54` of the profession, 0 when not active) against the row's tier |
 | 44 | 201 | `FUN_14049ee40` | `FUN_1403b4a20` over the units, by target group `value` |
 | 31 | 175 | `FUN_14049ed50` | a unit of creature `objectId` within `value` metres |
-| 129 | 136 | `0x1404a2b5a` | a spell on the unit is in spell group `objectId` |
 | 16 | 134 | `FUN_14049e490` | the distance to `WorldLocation2` row `objectId` |
 | 37 | 117 | `0x1404a3842` | a random number up to `value` |
 | 148 | 89 | `FUN_1404a0150` | a settler infrastructure's state (`FUN_1403d2d60`) |
 | 108 | 72 | `FUN_14049d940` | where the unit is about the other one, by a row of `FUN_140225580` |
 | 218 | 59 | `FUN_1404a1580` | the datacube `value` is found (`FUN_1404a7f50`) |
 | 270 | 56 | `FUN_1404a16c0` | the account's loyalty points (`+0x110`) |
-| 233 | 55 | `FUN_14049d820` | the ability of spell `value` is on the action bar at the right tier |
 | 130 | 51 | `0x1404a2bd8` | as 129, of the other unit's casts |
 | 95 | 49 | `0x1404a2f9d` | the distance to the other unit |
 | 221 | 49 | `FUN_14049d6d0` | an ability with the base spell `value` is in the current action set |
+| 92 | 1 | `FUN_14049d5b0` | something `objectId` names (a row of `FUN_140239cc0` with flags) happened to the player in the last `value` ms (the list at `world + 0x7178`, by kinds 4 to 8) |
 | 110 | 47 | `FUN_1404a00e0` | the count of path mission `objectId` (its vtable `+0x48` or `+0x40`) |
 | 111 | 47 | `FUN_1404a03e0` | hazard `objectId` is active |
 | 149 | 46 | `FUN_14049c840` | the unit fights (`+0x2ac`) or has `+0x1e4` set, a field not traced |

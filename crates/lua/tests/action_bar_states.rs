@@ -10,11 +10,12 @@ use openstar_lua::openstar_rules::{Formulas, SpellCast, SpellCasts};
 use openstar_lua::openstar_ui::tree::ShortcutState;
 use openstar_lua::openstar_ui::{UiFiles, UiResources, WindowTree};
 use openstar_lua::openstar_wire::{
-    AbilityCharges, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemLocation,
-    ItemRecord, RegisterWorldUnit, SpellCooldown, SpellFinishWithReason, SpellStart,
+    AbilityCharges, ActionSet, ActionSetEntry, AnyMessage, CharacterInitialize, CharacterInitializeItem, ItemAdd,
+    ItemLocation, ItemRecord, RegisterWorldUnit, SpellCooldown, SpellFinishWithReason, SpellStart,
 };
 use openstar_lua::prerequisite::{PrerequisiteEntry, PrerequisiteRow};
-use openstar_lua::{CcEntry, GameInfo, GameLib, LuaRuntime, Units};
+use openstar_lua::targeting::PlayerMotion;
+use openstar_lua::{CcEntry, ClientRequest, GameInfo, GameLib, LuaRuntime, Units};
 
 const PLAYER: u32 = 1;
 const FOE: u32 = 2;
@@ -23,6 +24,11 @@ const STRIKE: (u32, u32) = (500, 5001);
 const HEAL: (u32, u32) = (510, 5101);
 const MINES: (u32, u32) = (520, 5201);
 const GHOSTLY: (u32, u32) = (530, 5301);
+const BOLSTER: (u32, u32) = (540, 5401);
+const BASH: (u32, u32) = (550, 5501);
+const GAMMA: (u32, u32) = (560, 5601);
+/// `Class.tbl` 4.
+const MEDIC: u32 = 4;
 const IN_STEALTH: u32 = 13653;
 const STEALTH_PROMPT: u32 = 4;
 
@@ -36,6 +42,9 @@ impl UiFiles for Files {
                 <Control Class="ActionBarButton" Name="Heal" ContentType="LASBar" ContentId="1"/>
                 <Control Class="ActionBarButton" Name="Mines" ContentType="LASBar" ContentId="2"/>
                 <Control Class="ActionBarButton" Name="Ghostly" ContentType="LASBar" ContentId="3"/>
+                <Control Class="ActionBarButton" Name="Bolster" ContentType="LASBar" ContentId="4"/>
+                <Control Class="ActionBarButton" Name="Bash" ContentType="LASBar" ContentId="5"/>
+                <Control Class="ActionBarButton" Name="Gamma" ContentType="LASBar" ContentId="6"/>
             </Form></Forms>"#
                 .to_vec()
         })
@@ -57,17 +66,23 @@ impl Bar {
         let mut spells = SpellCasts::from_spells([
             // Round its caster, for the living who neither steer, ride nor sprint (`Spell4Conditions` 43).
             (STRIKE.1, SpellCast { target_type: 2, caster_conditions_id: 43, global_cooldown: 2, ..spell(STRIKE) }),
-            // On a target within 35 m, as an Esper's Bolster.
+            // On a target within 35 m.
             (HEAL.1, SpellCast { target_type: 1, max_range: 35.0, ..spell(HEAL) }),
             // For the dead alone (`Spell4Conditions` 13).
             (GHOSTLY.1, SpellCast { caster_conditions_id: 13, ..spell(GHOSTLY) }),
+            // Helpful, on a target or on oneself, as an Esper's Bolster, and for one who stands still, as Meditate is
+            // (`Spell4Conditions` 2).
+            (BOLSTER.1, SpellCast { target_type: 1, caster_conditions_id: 2, max_range: 35.0, ..spell(BOLSTER) }),
+            (BASH.1, SpellCast { target_type: 2, ..spell(BASH) }),
+            (GAMMA.1, SpellCast { target_type: 2, innate_costs: [(18, 1), (0, 0)], ..spell(GAMMA) }),
             (MINES.1, SpellCast { charges: [2, 10_000, 1], ..spell(MINES) }),
         ]);
-        for (base, id) in [STRIKE, HEAL, MINES, GHOSTLY] {
+        for (base, id) in [STRIKE, HEAL, MINES, GHOSTLY, BOLSTER, BASH, GAMMA] {
             spells.add_tier(base, 1, id);
             spells.set_icon(base, "Icon");
         }
         spells.add_conditions(43, 0x4E1, 0);
+        spells.add_conditions(2, 0x6ED, 0);
         spells.add_conditions(13, 0xE1, 1);
         spells.cast_rules.set(
             STRIKE.1,
@@ -77,7 +92,10 @@ impl Bar {
                 ..Default::default()
             },
         );
-        spells.cast_rules.set(HEAL.1, CastRules { vertical_range: -1.0, mechanic_flags: 11, ..Default::default() });
+        spells.cast_rules.set(BASH.1, CastRules { weapon_slot: 1, vertical_range: -1.0, ..Default::default() });
+        for (id, mechanic_flags) in [(HEAL.1, 0x10), (BOLSTER.1, 0x0B)] {
+            spells.cast_rules.set(id, CastRules { vertical_range: -1.0, mechanic_flags, ..Default::default() });
+        }
         let art = RunnerArt { sprite: "sprAS_Prompt_Stealth".into(), tint: [1.0; 4], rate: 1.0 };
         spells.cast_rules.set_runner_art(STEALTH_PROMPT, art);
         let mut stealth = PrerequisiteRow::default();
@@ -85,6 +103,7 @@ impl Bar {
         let units = Rc::new(
             Units::new(Formulas::from_rows([]))
                 .with_spells(spells)
+                .with_class_resources(HashMap::from([(MEDIC, [5, 18, 18, 18, 18, 18, 0, 16])]))
                 .with_prerequisites(HashMap::from([(IN_STEALTH, stealth)])),
         );
         for unit_id in [PLAYER, FOE] {
@@ -93,7 +112,7 @@ impl Bar {
             units.update(unit_id, |u| u.dead = false);
         }
         units.set_player(Some(PLAYER));
-        let slots = [(0, STRIKE), (1, HEAL), (2, MINES), (3, GHOSTLY)];
+        let slots = [(0, STRIKE), (1, HEAL), (2, MINES), (3, GHOSTLY), (4, BOLSTER), (5, BASH), (6, GAMMA)];
         let item = |(slot, (item_id, _)): (u32, (u32, u32))| CharacterInitializeItem {
             record: ItemRecord { item_id, location: ItemLocation { location: 4, slot }, ..Default::default() },
             reason: 0,
@@ -121,6 +140,13 @@ impl Bar {
         rt.exec("Test", "t.lua", br#"W = Apollo.LoadForm(XmlDoc.CreateFromFile("UI/T.xml"), "Main", nil, {})"#).unwrap();
         units.set_clock(1000);
         Bar { rt, tree, units }
+    }
+
+    /// How many requests a press of the key of slot `slot` sends.
+    fn press(&self, slot: u8) -> usize {
+        self.units.drain_requests();
+        self.units.action_bar_key(slot, true, Default::default(), 0);
+        self.units.drain_requests().len()
     }
 
     /// `name`'s state on the next frame.
@@ -168,6 +194,10 @@ fn a_targeted_spell_wants_a_target_in_reach() {
     assert_eq!(bar.look("Heal"), LIT);
     bar.units.set_unit_positions([(FOE, [40.0, 0.0, 0.0])].into_iter());
     assert_eq!(bar.look("Heal"), DARK);
+    // A press is kept back for what of the target refuses it, and goes out while only a cooldown does.
+    assert_eq!(bar.press(1), 0);
+    bar.cooldown(1, STRIKE.1, 9000);
+    assert_eq!(bar.press(0), 1);
     // Edge to edge.
     bar.units.set_hit_radii([(FOE, 4.0), (PLAYER, 1.2)].into_iter());
     assert_eq!(bar.look("Heal"), LIT);
@@ -264,4 +294,57 @@ fn the_flashes_start_as_a_cooldown_ends_and_a_cast_is_cut_short() {
     cast(2);
     end(2, 11);
     assert!(bar.state("Strike").interrupted_at.is_some());
+}
+
+#[test]
+fn a_helpful_spell_falls_back_to_its_caster() {
+    // On the real client Bolster is lit without a target and with a neutral one, and its press names the caster (capture
+    // of 2026-12-26).
+    let bar = Bar::new();
+    assert_eq!(bar.look("Bolster"), LIT);
+    bar.units.update(PLAYER, |u| u.target = FOE);
+    bar.units.set_unit_positions([(FOE, [90.0, 0.0, 0.0])].into_iter());
+    assert_eq!((bar.look("Bolster"), bar.look("Heal")), (LIT, DARK));
+    bar.units.drain_requests();
+    bar.units.action_bar_key(4, true, Default::default(), 0);
+    let sent = bar.units.drain_requests();
+    assert!(matches!(&sent[..], [ClientRequest::AbilityButton(b)] if b.target_unit_id == PLAYER));
+}
+
+#[test]
+fn how_the_player_moves_darkens_what_wants_them_still() {
+    let bar = Bar::new();
+    let look = |motion| {
+        bar.units.set_player_motion(motion);
+        (bar.look("Bolster").1, bar.look("Strike").1)
+    };
+    let of = PlayerMotion::default;
+    assert_eq!(look(of()), (false, false));
+    assert_eq!(look(PlayerMotion { moving: true, ..of() }), (true, false));
+    assert_eq!(look(PlayerMotion { jumping: true, in_air: true, ..of() }), (true, false));
+    assert_eq!(look(PlayerMotion { in_air: true, ..of() }), (true, false));
+}
+
+#[test]
+fn a_weapons_ability_wants_the_weapon_worn() {
+    let bar = Bar::new();
+    assert_eq!(bar.look("Bash"), DARK);
+    bar.units.apply(&AnyMessage::ItemAdd(ItemAdd {
+        item: ItemRecord { item_guid: 9, item_id: 1, location: ItemLocation { location: 0, slot: 16 }, ..Default::default() },
+        ..Default::default()
+    }));
+    assert_eq!(bar.look("Bash"), LIT);
+}
+
+#[test]
+fn a_cost_in_the_classes_own_vital_is_paid_from_its_resource() {
+    // A Medic's Core, vital 18, is the class's resources 1 to 5 (`Class.tbl`).
+    let bar = Bar::new();
+    bar.units.update(PLAYER, |u| u.class_id = MEDIC);
+    assert_eq!(bar.look("Gamma"), DARK);
+    bar.units.update(PLAYER, |u| u.resources[1] = 4.0);
+    assert_eq!(bar.look("Gamma"), LIT);
+    // No class of another vital is refused for it.
+    bar.units.update(PLAYER, |u| (u.class_id, u.resources[1]) = (MEDIC + 1, 0.0));
+    assert_eq!(bar.look("Gamma"), LIT);
 }

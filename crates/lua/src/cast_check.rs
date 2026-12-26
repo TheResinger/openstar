@@ -11,12 +11,14 @@ use openstar_rules::unit::prop;
 use openstar_rules::CombatUnit;
 
 use crate::combat_state::Cooldown;
+use crate::targeting::PlayerMotion;
 use crate::unit::{UnitState, Units};
 
 /// Unit kinds: a creature, a player, a ghost.
 const KIND_CREATURE: u32 = 0;
 const KIND_PLAYER: u32 = 20;
 const KIND_GHOST: u32 = 23;
+const PET_KINDS: [u32; 3] = [24, 25, 27];
 
 /// `GameFormula.tbl` 415: the `Spell4` ids of the sprints on foot, on a hoverboard, in a vehicle and on a mount
 /// (`FUN_1403982a0`).
@@ -24,11 +26,16 @@ const SPRINT_FORMULA: u32 = 415;
 
 /// Bits of `Spell4Conditions.conditionMask` and `conditionValue`, with the results of a caster that is and must not be,
 /// and one that is not and must be, then the same of a target (`FUN_1403afb10`, `FUN_1403b2240`), in the order they are
-/// asked in. **PROVISIONAL**: moving (0x008), swimming (0x100), jumping (0x200) and falling (0x004) are not looked at.
-const IN_COMBAT: (u32, [u16; 4]) = (0x002, [59, 60, 108, 109]);
-const DEAD: (u32, [u16; 4]) = (0x001, [57, 58, 106, 107]);
-const IN_STEALTH: (u32, [u16; 4]) = (0x010, [65, 66, 114, 115]);
-const SPRINTING: (u32, [u16; 4]) = (0x400, [314, 313, 315, 316]);
+/// asked in. **PROVISIONAL**: how a target moves is not looked at, so it passes.
+type State = (u32, [u16; 4]);
+const DEAD: State = (0x001, [57, 58, 106, 107]);
+const IN_COMBAT: State = (0x002, [59, 60, 108, 109]);
+const MOVING: State = (0x008, [63, 64, 112, 113]);
+const SWIMMING: State = (0x100, [279, 280, 138, 139]);
+const JUMPING: State = (0x200, [171, 170, 172, 173]);
+const IN_STEALTH: State = (0x010, [65, 66, 114, 115]);
+const FALLING: State = (0x004, [310, 309, 311, 312]);
+const SPRINTING: State = (0x400, [314, 313, 315, 316]);
 
 /// The conditions a button's own check leaves out (the failure list's `+0x1c`, `FUN_1405c8ec0`): steering and riding.
 /// A press gets the player off first, so the bar stays lit on a mount.
@@ -79,13 +86,22 @@ impl Units {
         })
     }
 
-    /// Whether `unit` is in one of the states a `Spell4Conditions` row can ask about and this knows.
+    /// What the player's character is doing, which some spells ask about.
+    pub fn set_player_motion(&self, motion: PlayerMotion) {
+        self.player_motion.set(motion);
+    }
+
+    /// Whether `unit` is in one of the states a `Spell4Conditions` row can ask about.
     fn is_in(&self, unit: u32, bit: u32) -> bool {
         let Some(u) = self.get(unit) else { return false };
         match bit {
             _ if bit == DEAD.0 => u.dead || u.kind == KIND_GHOST,
             _ if bit == IN_COMBAT.0 => u.in_combat,
             _ if bit == IN_STEALTH.0 => u.stealthed,
+            _ if bit == MOVING.0 => self.player_moves(unit, |m| m.moving),
+            _ if bit == SWIMMING.0 => self.player_moves(unit, |m| m.swimming),
+            _ if bit == JUMPING.0 => self.player_moves(unit, |m| m.jumping),
+            _ if bit == FALLING.0 => self.player_moves(unit, |m| m.in_air),
             _ => {
                 // Asked of the unit the player controls alone.
                 self.controlled_unit() == Some(unit)
@@ -97,8 +113,12 @@ impl Units {
         }
     }
 
+    fn player_moves(&self, unit: u32, how: impl Fn(&PlayerMotion) -> bool) -> bool {
+        self.controlled_unit() == Some(unit) && how(&self.player_motion.get())
+    }
+
     /// The first of `states` that is not as a `Spell4Conditions` row wants it.
-    fn state_failure(&self, unit: u32, row: (u32, u32), states: &[(u32, [u16; 4])], target: bool) -> Option<u16> {
+    fn state_failure(&self, unit: u32, row: (u32, u32), states: &[State], target: bool) -> Option<u16> {
         let (mask, value) = row;
         let of = usize::from(target) * 2;
         states.iter().filter(|(bit, _)| mask & bit != 0).find_map(|&(bit, results)| {
@@ -112,9 +132,9 @@ impl Units {
     pub(crate) fn caster_failure(&self, caster: u32, spell4_id: u32, spell: &SpellCast, ignored: u32) -> Option<u16> {
         let (mask, value) = self.spells.caster_conditions(spell);
         let row = (mask & !ignored, value);
-        self.state_failure(caster, row, &[DEAD, IN_COMBAT], false)
+        self.state_failure(caster, row, &[DEAD, IN_COMBAT, MOVING], false)
             .or_else(|| self.riding_failure(spell, ignored))
-            .or_else(|| self.state_failure(caster, row, &[IN_STEALTH, SPRINTING], false))
+            .or_else(|| self.state_failure(caster, row, &[SWIMMING, JUMPING, IN_STEALTH, FALLING, SPRINTING], false))
             .or_else(|| {
                 let cc = self.spells.cast_rules.get(spell4_id).caster_cc;
                 rules::cc_failure(cc, true, |state| self.in_cc_state(caster, state))
@@ -135,6 +155,18 @@ impl Units {
         (!instead).then_some(failed)
     }
 
+    /// 169 for a spell that wants a weapon worn (`Spell4Base.weaponSlot` 1) without one in the weapon's slot
+    /// (`FUN_1403ac780`); a `weaponSlot` of 2 is never let through (`0x1403b07a0` on).
+    pub(crate) fn weapon_failure(&self, spell4_id: u32) -> Option<u16> {
+        const WEAPON: u32 = 16;
+        let refused = match self.spells.cast_rules.get(spell4_id).weapon_slot {
+            rules::WEAPON_WORN => self.item_at(crate::item::EQUIPPED_LOCATION, WEAPON).is_none(),
+            2 => true,
+            _ => false,
+        };
+        refused.then_some(rules::NO_WEAPON)
+    }
+
     /// What of the target refuses `spell4_id` on its button (`FUN_1403ae8c0`, `FUN_1403b0880`, `FUN_1403b2240`), the last
     /// failure the client lists. `target` is the unit the cast names, 0 for none.
     ///
@@ -142,13 +174,16 @@ impl Units {
     /// factions and duels between players, and the place a ground reticle was last at.
     fn target_failure(&self, caster: u32, target: u32, spell: &SpellCast, rules: &CastRules) -> Option<u16> {
         // A cast round its caster: its telegraph finds its targets, so none of them can be missing or too far.
-        let round_caster = matches!(spell.target_type, 0 | 2 | 7);
+        let round_caster = spell.is_self();
         let needs = rules.mechanic_flags & rules::MECHANIC_NEEDS_TARGET != 0;
         if caster == target && !round_caster && rules.mechanic_flags & rules::MECHANIC_ON_CASTER == 0 {
             return Some(rules::TARGET_IS_CASTER);
         }
         if needs && round_caster && self.current_target() == 0 {
             return Some(rules::CASTER_MUST_HAVE_TARGET);
+        }
+        if self.get(target).is_some() && rules.valid_targets & rules::VALID_ONLY_PARTY != 0 && !self.same_party(caster, target) {
+            return Some(rules::TARGET_MUST_BE_PARTY);
         }
         if matches!(spell.target_type, 4 | 7 | 8) || self.get(target).is_none() {
             return None;
@@ -165,7 +200,11 @@ impl Units {
             }
             self.current_target()
         } else {
-            let player = self.get(target).is_some_and(|u| u.kind == KIND_PLAYER);
+            let kind = self.get(target).map_or(0, |u| u.kind);
+            if PET_KINDS.contains(&kind) && rules.valid_targets & rules::VALID_NOT_PETS != 0 {
+                return Some(rules::TARGET_CANNOT_BE_PET);
+            }
+            let player = kind == KIND_PLAYER;
             if player && rules.valid_targets & rules::VALID_NOT_PLAYERS != 0 {
                 return Some(rules::TARGET_CANNOT_BE_PLAYER);
             }
@@ -178,31 +217,46 @@ impl Units {
         rules::range_failure(spell.min_range, spell.max_range, rules.vertical_range, distance, height)
     }
 
+    /// `FUN_1403ad540`: whether the unit a cast of `spell4_id` names is of the wrong side. **PROVISIONAL**: a player whom
+    /// `FUN_140466b90` refuses (181) is not told apart.
+    pub(crate) fn faction_failure(&self, spell4_id: u32) -> Option<u16> {
+        let (player, target) = (self.player()?, self.cast_target(spell4_id));
+        self.get(target).filter(|_| target != player)?;
+        let checks = self.spells.cast_rules.get(spell4_id);
+        checks.faction_failure(self.disposition(player, target), self.same_party(player, target))
+    }
+
     /// The last failure the check of a button lists for `spell4_id` (`FUN_1405c8ec0`, `FUN_14039a040` without a cast), by
     /// which it is drawn ([`RefusedLook`]); `None` while it can be used.
     pub(crate) fn shown_failure(&self, spell4_id: u32, queue_max_ms: u32) -> Option<u16> {
+        // What stops a press is tested after the caster, or alone.
+        self.press_failure(spell4_id)
+            .or_else(|| self.caster_failures(spell4_id, queue_max_ms, SHOWN_IGNORES).failures.last().copied())
+    }
+
+    /// What stops a press of `spell4_id` (`FUN_1405c9900`, `spec/rules/ability-queue.md` §3.1): the answer of the check that
+    /// lists every failure, which is only one of the charges, the target or a prerequisite. The caster's states, cooldowns
+    /// and costs are listed, for the button, and the press goes out all the same.
+    pub(crate) fn press_failure(&self, spell4_id: u32) -> Option<u16> {
         let (spell, player) = (self.spells.get(spell4_id)?, self.player()?);
         if self.out_of_charges(spell) {
             return Some(rules::NO_CHARGES);
+        }
+        if let Some(f) = self.faction_failure(spell4_id) {
+            return Some(f);
         }
         let target = self.cast_target(spell4_id);
         if matches!(spell.target_type, 1 | 3 | 5 | 8) && target == 0 && self.current_target() == 0 {
             return Some(rules::NO_TARGET);
         }
-        let mut last = self.caster_failures(spell4_id, queue_max_ms, SHOWN_IGNORES).failures.last().copied();
         let checks = self.spells.cast_rules.get(spell4_id);
-        if let Some(f) = self.target_failure(player, target, spell, &checks) {
-            return Some(f);
-        }
-        if let Some(f) = self.caster_prerequisite_failure(player, target, spell) {
-            last = Some(f);
-        } else if checks.target_prerequisite != 0
-            && target != 0
-            && self.check_prerequisite_about(target, player, checks.target_prerequisite) == Some(false)
-        {
-            last = Some(PREREQ_TARGET_CAST);
-        }
-        last
+        let of_target = || {
+            let id = Some(checks.target_prerequisite).filter(|&id| id != 0 && target != 0)?;
+            (self.check_prerequisite_about(target, player, id) == Some(false)).then_some(PREREQ_TARGET_CAST)
+        };
+        self.target_failure(player, target, spell, &checks)
+            .or_else(|| self.caster_prerequisite_failure(player, target, spell))
+            .or_else(of_target)
     }
 
     /// `FUN_1403ace00`: 151 while `Spell4.prerequisiteIdCasterCast` does not hold. A spell with a vital requirement and

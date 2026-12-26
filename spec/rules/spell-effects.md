@@ -339,7 +339,16 @@ Ordinary floating combat numbers **never** come from `0x0937`/`0x092F` health up
 ### 3.2 Missile Flight & Impact-Event Floater Delay (`FUN_140543460`, `FUN_140563930`) `[code][table]`
 
 When `FUN_1405d79f0` or `FUN_1405d8350` processes a `DamageDescription`, it does **not** always show the number immediately `[code]`:
-- For projectiles (`Spell4ClientMissile.tbl` spawned by `0x07F4` `missiles[]` in `FUN_1405450f0`) or model hit-frame sequences, `FUN_140543460` computes `impact_delay_ms` (from `Spell4ClientMissile` distance / `missileSpeed` $\times 1000$ + `clientDelay` + `SpellMissileInfo.delay_offset_ms`, or animation event timing) `[code][table]`.
+- For a spell with a missile it waits for the impact, by `FUN_140543460(cast, unit, other)`, in ms `[code]`:
+  1. If `0x07F4.missiles[]` sent the unit a missile, that one's whole flight, `clientDelay + SpellMissileInfo.delay_offset_ms` (the map `cast + 0x1f8`, which
+     `FUN_1405450f0` fills; the first of a unit stays).
+  2. Else by the row in the spell's **first** missile slot (`spell4ClientMissileId00`, whatever its type), 0 without one:
+     `clientDelay + (castStage 0 ? birthDuration : 0) + flight`, where `flight = distance / speedMps * 1000 + Spell4.minMissileSpeed` (0 with a speed of 0;
+     the minimum speed is added to the ms as it is). The distance is between the feet (`+0x11e0`) of the two units; with one of them missing or both the same it is
+     the caster's and the cast's target's. Two units in one place give 0 altogether; an unknown `other` leaves only the first two terms.
+  The visuals and sounds of a `Spell4Visual` row with `stageFlags` 0x10 wait as long on top of their own delays (`FUN_140543630`; 3747 of the 47283 rows `[table]`),
+  `unit` being the one they play on. Telekinetic Strike's impact on five units came after 252 to 315 ms, later the farther off (real-client capture of
+  2026-12-25). Openstar: `openstar-rules`' `missile.rs` (`arrival_ms`) and `spell_visual.rs`; the damage numbers do not wait yet.
 - `FUN_140563930(world, delay_ms, payload)` schedules `FUN_140563ad0` after `delay_ms` (or calls it immediately when `delay_ms <= 0`), synchronizing the floating number, target flinch animation, and sound with visual projectile impact `[code]`.
 - **Relevance filter (`FUN_140563ad0`):** fires Apollo event `DamageOrHealingDone(unitCaster, unitTarget, eDamageType, nDamageAmount, nShieldDamaged, nAbsorptionAmount, bCritical)` (`FUN_140429630`) **only** when the caster, target, or either unit's pet owner (`unit + 0x2b0`) is the local player (`*(world + 0x78)`) or locally controlled unit (`*(world + 0x6490)`), and `combat_result != 0` (`Avoid`) `[code]`.
 

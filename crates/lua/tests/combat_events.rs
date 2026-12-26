@@ -21,10 +21,12 @@ const BOLT_EFFECT: u32 = 1000;
 const MEND_EFFECT: u32 = 2000;
 const BOLT_NAME: u32 = 55;
 const PLAYER_KIND: u32 = 20;
+/// `Prerequisite.tbl` 903, an Esper's Spectral Form's.
+const IN_COMBAT: u32 = 903;
 
 fn store() -> Rc<Units> {
     let spells = SpellCasts::from_spells([
-        (BOLT, SpellCast { name_text_id: BOLT_NAME, ..Default::default() }),
+        (BOLT, SpellCast { name_text_id: BOLT_NAME, caster_prerequisite: IN_COMBAT, ..Default::default() }),
         (MEND, SpellCast::default()),
     ]);
     let timings = EffectTimings::from_effects([
@@ -40,8 +42,10 @@ fn store() -> Rc<Units> {
                 (2, CastResultRow { message_type: 49, text: "Moving".into() }),
                 (20, CastResultRow { message_type: 49, text: "Out of range".into() }),
                 (50, CastResultRow { message_type: 48, text: "Not enough Resources".into() }),
+                (151, CastResultRow { message_type: 49, text: "Prerequisites not met".into() }),
                 (177, CastResultRow { message_type: 48, text: "Not enough Resources".into() }),
             ]))
+            .with_prerequisite_failure_texts(HashMap::from([(IN_COMBAT, "You must be in combat".into())]))
             // The player's class (0 here) names its eighth resource's alert and not its first.
             .with_resource_alerts(HashMap::from([(0, {
                 let mut alerts: [String; 8] = Default::default();
@@ -278,6 +282,8 @@ fn a_cost_the_caster_cannot_pay_is_told_in_the_class_s_words_where_it_has_them()
     };
     assert_eq!(said(177), EventArg::Str("Dash is not ready".into()));
     assert_eq!(said(50), EventArg::Str("Not enough Resources".into()));
+    // A prerequisite in its own words (real-client capture of 2026-12-26).
+    assert_eq!(said(151), EventArg::Str("You must be in combat".into()));
 }
 
 #[test]

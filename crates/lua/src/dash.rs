@@ -12,7 +12,6 @@
 //! dashes are not modelled. `Spell4VisualGroup` 4912 (`GameFormula` 508), which moves the camera (sequence 5437
 //! `Cam_Dash_FWD`), does not play.
 
-use openstar_rules::ability_queue::ALREADY_CASTING;
 use openstar_rules::cc_state::CC_NO_MOVE;
 use openstar_rules::dash::{Asked, Kind, CC_KNOCKDOWN};
 use openstar_wire::{Dash, KnockdownBreak};
@@ -47,10 +46,7 @@ impl Units {
             return None;
         }
         let spell4_id = self.dash_spell(Kind::Evade, asked)?;
-        let check = self.cast_check(spell4_id, 0);
-        // A cast whose time is up but which has not ended counts too.
-        let refused = check.failures.first().copied().or(check.queued.then_some(ALREADY_CASTING));
-        if let Some(reason) = refused {
+        if let Some(&reason) = self.cast_check(spell4_id, 0).failures.first() {
             log::debug!(target: "action_bar", "dash {spell4_id}: refused here, reason {reason}");
             self.cast_refused(spell4_id, reason);
             self.fire("DashCastFail", Vec::new());

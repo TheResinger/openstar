@@ -124,8 +124,12 @@ pub struct PlayerMotion {
     pub sitting: bool,
     /// `unit + 0x1b8` 2.
     pub lying_down: bool,
-    /// `unit + 0x1070 & 0x40`.
+    /// `unit + 0x1070 & 0x40`, set by a double jump too.
     pub jumping: bool,
+    /// `unit + 0x1070 & 0x4`: off the ground, by a jump or not.
+    pub in_air: bool,
+    /// `unit + 0x1320` is not 2, the gear of a unit that stands.
+    pub moving: bool,
     /// `unit + 0x1088` 1.
     pub swimming: bool,
     /// `unit + 0x1320` 4.

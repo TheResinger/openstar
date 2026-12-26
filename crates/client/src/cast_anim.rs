@@ -617,7 +617,8 @@ impl CastAnimations {
         self.places.extend(places.into_iter().map(|(unit, p)| ((casting_id, unit), p)));
         self.telegraphs.extend(telegraphs);
         let Some(t) = &self.tables else { return };
-        let plays = t.visuals.start(&spell, &cast, &|unit, id| stage.passes(unit, id));
+        let arrival = |unit, other| t.arrival_ms(&live.cast, &[], (unit, other), stage);
+        let plays = t.visuals.start(&spell, &cast, &|unit, id| stage.passes(unit, id), &arrival);
         log::debug!("cast {casting_id}: spell {} by {} at {} starts, {} plays", cast.spell4_id, cast.caster,
             cast.target, plays.len());
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
@@ -671,7 +672,9 @@ impl CastAnimations {
             self.sounds.push(CastSound::Stop { cast: casting_id });
         }
         let Some(t) = &self.tables else { return };
-        let plays = t.visuals.go(&live.spell, &live.cast, phase, targets, &|unit, id| stage.passes(unit, id));
+        let sent = t.sent_flights(&live.cast, live.phase, missiles);
+        let arrival = |unit, other| t.arrival_ms(&live.cast, &sent, (unit, other), stage);
+        let plays = t.visuals.go(&live.spell, &live.cast, phase, targets, &|unit, id| stage.passes(unit, id), &arrival);
         log::debug!("cast {casting_id}: goes ({}), {} targets, {} plays", live.cast.executions, targets.len(), plays.len());
         let out = (&mut self.commands, &mut self.effects, &mut self.sounds);
         t.dispatch(casting_id, &live, plays, &self.places, stage, out);
@@ -856,6 +859,31 @@ impl Tables {
                 }
             }
         }
+    }
+
+    /// How long the missiles a `0x07F4` sends take to each unit (`cast + 0x1f8`, which `FUN_1405450f0` fills as it launches
+    /// them): the first of a unit counts.
+    fn sent_flights(&self, cast: &VisualCast, phase: i32, missiles: &[SpellMissileInfo]) -> Vec<(u32, u32)> {
+        let rows = self.missiles.sent(cast.spell4_id, phase);
+        let Some(row) = rows.first() else { return Vec::new() };
+        missiles.iter().map(|m| (m.unknown_10, row.delay_ms.saturating_add(m.unknown_c))).collect()
+    }
+
+    /// How long after a row's own delay what the cast's missile brings plays on `unit`, worked from `other` (either 0 for
+    /// none), as `FUN_140543460` has it: the flight the server sent for it, else the way between the two at the missile's
+    /// speed. Without two units it is the way from the caster to the cast's target.
+    ///
+    /// **PROVISIONAL**: only the flights the same message sends count, where the client keeps the cast's.
+    fn arrival_ms(&self, cast: &VisualCast, sent: &[(u32, u32)], (unit, other): (u32, u32), stage: &dyn Stage) -> u32 {
+        if let Some((_, ms)) = sent.iter().find(|(to, _)| *to == unit) {
+            return *ms;
+        }
+        let between = unit != 0 && other != 0 && unit != other;
+        let (to, from) = if between { (unit, other) } else { (cast.target, cast.caster) };
+        let Some((to, _)) = stage.place(to) else { return 0 };
+        let ms = self.missiles.arrival_ms(cast.spell4_id, stage.place(from).map(|(from, _)| (to - from).length()));
+        log::debug!("spell {}: its missile is {ms} ms on its way to {unit}", cast.spell4_id);
+        ms
     }
 
     /// Launch the type-0 missiles the server times (`FUN_1405450f0`): `missiles` of a `0x07F4`, for each of the spell's

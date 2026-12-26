@@ -1092,6 +1092,11 @@ impl Scene {
         self.world.as_ref().and_then(|w| w.poses.get(&unit)).is_some_and(|p| p.state.actions.ready(now_ms))
     }
 
+    /// What the player's own key that draws and sheathes would ask for (`Weapon::toggled`).
+    pub fn weapon_toggle(&self) -> Option<bool> {
+        self.character.as_ref()?.animator.as_ref()?.actions.weapon.toggled()
+    }
+
     /// What `unit`'s figure or model says of the turn it holds standing; `player` is the shown character. Whether the
     /// unit is ready or casts is not the scene's to say. A unit not drawn holds none.
     pub fn unit_stance(&self, unit: u32, player: Option<u32>) -> Stance {

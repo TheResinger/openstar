@@ -29,6 +29,9 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; neste
 ## Behaviour
 
 - `FUN_1403a12a0` fires `SpellCastFailed(eMessageType, eCastResult, unitTarget, unitSource, strMessage, strSpellName)` using `combatMessageTypeEnum` and `localizedTextIdDisplayText` formatted by `FUN_1405648a0` (suppressed for reasons `0`, `2`, `3`, and `317`); for reasons `15` / `16` on a service-token spell it fires `SpellCastWithServiceToken(spellId)` instead `[code][table][lua]`.
+- The text (`FUN_1405648a0`) is the row's own but for: a resource the class names itself (50 to 56, 177: `Class.localizedTextIdResourceAlert00..07`), and a prerequisite, which is told by its
+  own `Prerequisite.localizedTextIdFailure` when it has one: 151 `Spell4.prerequisiteIdCasterCast`, 281 `prerequisiteIdTargetCast`, 282 `prerequisiteIdCasterPersistence`, 283
+  `prerequisiteIdTargetPersistence` `[code]`. An Esper's Spectral Form out of combat: `(49, 151, player, player, "You must be in combat", "Spectral Form")` (real-client capture of 2026-12-26).
 - Removes the predicted global cooldown (`FUN_14046aa00(player, 0, 0)`), except on reason `13` (`SpellAlreadyCasting`) when `DAT_140c45e50` is enabled `[code]`.
 - Destroys the pending cast via `FUN_140561ad0` `[code]`.
 

@@ -878,7 +878,9 @@ impl App {
                         session.mark_unit(&game.units, self.lua.mouse_over_window(), scene);
                     }
                 }
-                self.world_input.context = game.units.input_context(session.player_motion(), false);
+                let motion = session.player_motion();
+                game.units.set_player_motion(motion);
+                self.world_input.context = game.units.input_context(motion, false);
             }
             // Headless captures wait for the loading screen to go.
             let loading = session.is_loading() || session.awaits_first_cast();
@@ -2234,6 +2236,7 @@ fn world_action(
             game.units.vacuum_loot();
         }
         play::ACTION_TOGGLE_WALK => play::toggle_walk(lua.cvars()),
+        play::ACTION_TOGGLE_WEAPONS => session.toggle_weapon(&game.units),
         openstar_lua::input_dispatch::ACTION_ESCAPE => lua.escape(ev.down),
         _ => {}
     }

@@ -50,12 +50,15 @@ queued: an item's cast (`FUN_1403988d0` passes whether there is no item) and a d
 
 ### 2.1 A cast in progress (`FUN_1403afb10`) `[code]`
 
+**It holds nothing back in the client.** The test is there, but it is only made with the cast parameters' `+0x14` set. The parameters are cleared by each
+caller (`FUN_14039a040`, the abilities; `FUN_1403986f0`, items, pets and vehicles; `FUN_14039c430`; the dashes `FUN_14039eff0`), and none of them, nor
+`FUN_140398800` or `FUN_1403988d0` on the way, writes that field. On the real client the abilities that the global cooldown does not hold stay lit while a held
+Telekinetic Strike is cast (capture of 2026-12-26), and Openstar has no such test. What the test would say:
+
 - The cast is the one the player's cast bar names (`player + 0x1600`, `FUN_140561c30`), else that of the vehicle the
   player rides (`FUN_14039df50`, `FUN_1404695e0`). A cast without a bar holds nothing back.
 - It does not count when its own spell has descriptor `+0x108` bit 0x20 (`Spell4.propertyFlags` 0x40), or the pressed
   spell has bit 0x08 or 0x04 (`propertyFlags` 0x10 or 0x01); the descriptor's bits are in `spell-tooltips.md` §0.4.
-- It is only looked at when the cast parameters' `+0x14` is set. The callers read set it; the whole of its sources is not
-  read, so it is taken as set for a player's press **PROVISIONAL**.
 - What is left is `cast + 0x194` (start) + `cast + 0x50` (duration) - the client clock (`DAT_140c636a8`), at least 0.
 - More than the queue left refuses with 13 (`SpellAlreadyCasting`). Otherwise the press can be queued, also with 0 left
   and also with a queue of 0.
@@ -66,9 +69,13 @@ The player's cooldown list (`player + 0x1608`, `0x0804-SpellCooldown.md`) holds 
 
 | Entry | When | Refusal |
 |---|---|---|
-| type 0, the global cooldown (`global-cooldown.md`) | the spell's `Spell4.globalCooldownEnum` (descriptor `+0x24`) is 0 or 2 | 14 `SpellGlobalCooldown` |
+| type 0, the global cooldown (`global-cooldown.md`) | the spell's `Spell4.globalCooldownEnum` (descriptor `+0x24`) is 0 or 2, and it is not one being held (below) | 14 `SpellGlobalCooldown` |
 | type 1, a spell | the entry's id is the pressed `Spell4` id | 15 `SpellCooldown` |
 | type 2, a group | the entry's id is one of the spell's `spellCoolDownId00..02` | 16 `SpellGroupCooldown` |
+
+A press-hold or charge-release spell (cast methods 2, 6 and 7) goes through `FUN_1403bfd60` first: while the player holds it (the set at
+`world + 0x1588`) the global cooldown its own press began does not refuse it. On the real client a held Soothe keeps its white key while the other keys turn
+red (capture of 2026-12-26). **PROVISIONAL** in Openstar: the spell of the cast in progress is taken to be the one in the set.
 
 The longest of them is compared with the queue: longer refuses, no longer (equal included) can be queued. The refusal
 is the last kind of the table that is running, not the longest.
@@ -76,7 +83,7 @@ is the last kind of the table that is running, not the longest.
 ### 2.2a Charges and costs `[code]`
 
 - `FUN_14039a040` itself refuses with 182 (`SpellNoCharges`), before the timers, an ability that has charges
-  (`FUN_1405a7020`) and none left (`FUN_1405a6c30`). Not built.
+  (`FUN_1405a7020`) and none left (`FUN_1405a6c30`).
 - `FUN_1403afb10` also asks the class object at `world + 0x6d90`. Its vtable is the class's own, set at `0x1403c9f69`
   (`0x140b6e570`, `0x140b6e3d0`, `0x140b66550`, `0x140b66630`, `0x140b66700`, or the base `0x140b6e4a0`), with:
   - `+0x88` (`0x140001ba0`): always 0, nothing to refuse;
@@ -87,7 +94,7 @@ is the last kind of the table that is running, not the longest.
 
 ### 2.3 The answer `[code]`
 
-The cast and the cooldowns are tested one after the other, each against the whole length. Every other test (state, crowd
+Every other test (state, crowd
 control, costs, requirements, target, ...) still runs, and its refusal wins: 317 is returned only when nothing else
 refuses.
 
@@ -112,16 +119,28 @@ The press collects its failures in the shortcut's own list (`shortcut + 0x120`),
 is the last one added and `+0x18` whether there is any. The refresh sets the list's `+0x14` to 1 (at `0x1405c93e8`), which
 makes the check go on after a failure. The value it returns is then only:
 
-- a failure of the first tests of `FUN_14039a040`: 4, 22, 285, 279, 182 (charges) and the target's (`FUN_1403ad540`);
+- a failure of the first tests of `FUN_14039a040`: 4, 22, 285, 279, 182 (charges) and the target's side (`FUN_1403ad540`, below);
 - 91, for a spell that has no target;
 - a failure of the caster's or target's prerequisite (151, 281), in `FUN_1403ace00`;
-- the last test's answer (`FUN_1403b1f40` or `FUN_1403b0880`, not read);
+- the last test's answer, about the target (`FUN_1403b0880`, `action-bar-button.md` §6.2 step 10);
 - 317 when the timers ended in it, else 0.
 
-**A cast in progress, a cooldown, the global cooldown or a missing cost is listed but not returned.** It turns the key red
+**The caster's states, a cooldown, the global cooldown or a missing cost is listed but not returned.** It turns the key red
 (§5), but the press is sent all the same, and the server refuses it with `0x07FC`.
 
-Openstar does the same: the press goes out and the key is red. On the test server two presses of a builder 0.3 s apart
+**The target's side** (`FUN_1403ad540(spell, caster, target, party)`), asked of a target that is not the caster, answers 99:
+
+- never with bit 4 of the spell's `+0x110` (`Spell4ValidTargets.targetBitmask` 0x02);
+- for a friend (`FUN_14045a950` 2), or anyone of the caster's party (`FUN_140561e60`), unless `Spell4TargetMechanics.flags` has 0x08;
+- for an enemy (0) unless they have 0x10;
+- for a neutral unit (1) if the spell helps (0x01).
+
+A player whom `FUN_140466b90` refuses gives 181 first (not read, not built).
+
+`FUN_1403b1f40` is the check of an item's spell effects (28 cases by effect type: a target wanted, a mount or an unlock already had) and no part of a
+press.
+
+Openstar does the same: the press goes out and the key is red, and one of the answers above stops it with `SpellCastFailed`. On the test server two presses of a builder 0.3 s apart
 both cast, the second held by the server (2026-12-23).
 
 ## 4. What replaces or clears a queued cast
@@ -147,13 +166,11 @@ letting go of the key does to a cast that waits, is the server's to decide `[inf
 
 | Function | What it would answer |
 |---|---|
-| `FUN_1403b1f40`, `FUN_1403b0880` | The last tests, whose answer a 0x04DB press's check returns (§3.1) |
-| `FUN_1403ad540` | The target test, which stops a press |
-| `FUN_1405a6c30`, `FUN_1405a7020` | Whether an ability has charges and how many are left (§2.2a) |
+| `FUN_140466b90` | Which players may not be a target (181) |
 
 ## Open
 
-- The check in Openstar covers the timers, the costs and the caster's prerequisite.
+- What the check in Openstar leaves out is in `action-bar-button.md`, "Open".
 - Whether a 0x04DB press during a cooldown really leaves the client (§3.1) can be seen in a capture of its traffic; none
   has been taken.
 - Not checked against a server or a capture.

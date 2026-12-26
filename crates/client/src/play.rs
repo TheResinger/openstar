@@ -111,6 +111,8 @@ pub const ACTION_DISMOUNT: u32 = 37;
 /// Its game command is run by the host ([`toggle_walk`]), as the console variables are the host's.
 pub const ACTION_TOGGLE_WALK: u32 = 39;
 const ACTION_TOGGLE_AUTORUN: u32 = 40;
+/// `InputAction.tbl` 119, ToggleWeapons.
+pub const ACTION_TOGGLE_WEAPONS: u32 = 119;
 const ACTION_CAMERA_IN: u32 = 45;
 const ACTION_CAMERA_OUT: u32 = 46;
 const ACTION_MOUSE_LOOK: u32 = 47;
@@ -560,6 +562,8 @@ pub struct WorldSession {
     turn_pose: TurnPose,
     /// How the figure stood on the last frame: only one ready to fight (`FUN_140482370`) strafes.
     stance: Stance,
+    /// What the key that draws and sheathes would ask for ([`crate::scene::Scene::weapon_toggle`]).
+    weapon_toggle: Option<bool>,
     /// `OPENSTAR_WORLD_TURN`: how far to turn the facing, once, when the figure stands (radians).
     turn_once: Option<f32>,
     /// `OPENSTAR_WORLD_TIME`: the time of day the sky is shown at, in seconds from midnight, whatever the clock.
@@ -963,6 +967,7 @@ impl WorldSession {
             turn_once: std::env::var("OPENSTAR_WORLD_TURN").ok().and_then(|v| v.parse().ok()).map(f32::to_radians),
             fixed_time: std::env::var("OPENSTAR_WORLD_TIME").ok().and_then(|v| v.parse().ok()),
             stance: Stance::default(),
+            weapon_toggle: None,
             move_speed_sent: MoveSpeedSent::NotYet,
             zone_report: ZoneReport::default(),
             zone_due: None,
@@ -1195,10 +1200,28 @@ impl WorldSession {
 
     /// What the player's character is doing, for the input context (`openstar_lua::targeting::PlayerMotion`).
     /// **PROVISIONAL**: running is our run motion (the client's `unit + 0x1320` 4), and there is no sitting, lying
-    /// down or sprinting here yet.
+    /// down or sprinting here yet; moving is any motion of the legs but standing.
     pub fn player_motion(&self) -> PlayerMotion {
         let running = self.motion == Motion::Run || self.steering.is_some() && self.move_input;
-        PlayerMotion { jumping: self.jumping, swimming: self.swimming.on, running, ..Default::default() }
+        let moving = self.steering.is_some() && self.move_input || !matches!(self.motion, Motion::Stand);
+        PlayerMotion {
+            jumping: self.jumping,
+            swimming: self.swimming.on,
+            running,
+            in_air: self.state & 0x4 != 0,
+            moving,
+            ..Default::default()
+        }
+    }
+
+    /// The key that draws and sheathes the weapon (`FUN_1404da9d0`): the server is asked (0x0177), and the weapon goes at
+    /// once.
+    /// On a mount or in a vehicle it only sheathes.
+    pub fn toggle_weapon(&self, units: &openstar_lua::Units) {
+        let rides = units.player().and_then(|p| units.get(p).map(|u| u.riding.0 != 0)).unwrap_or(true);
+        if let Some(sheathe) = self.weapon_toggle.filter(|&sheathe| !rides || sheathe) {
+            units.toggle_weapon(sheathe);
+        }
     }
 
     /// Whether a mouse button holds the camera (the input manager's mouse look, `mgr + 0x6a874`).
@@ -1617,6 +1640,7 @@ impl WorldSession {
                 casts: &self.casts,
                 fallbacks: &self.fallbacks,
             };
+            self.weapon_toggle = scene.weapon_toggle();
             self.stance = player.map_or(Stance { ready: legs.ready, ..Stance::default() }, |p| {
                 stance(units, p, legs.ready, scene.unit_stance(p, player))
             });

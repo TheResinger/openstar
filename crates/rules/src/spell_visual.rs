@@ -47,6 +47,8 @@ const STAGE_NOT_CRITICAL: u32 = 0x2;
 /// `Spell4Visual.stageFlags`: the target row plays on the cast's target whether or not it was hit. A world model is
 /// put at the position the cast recorded for its unit ([`WorldAt::Recorded`]).
 const STAGE_ALWAYS_ON_TARGET: u32 = 0x200;
+/// `Spell4Visual.stageFlags`: the row waits for the spell's missile to reach its unit (`FUN_140543460`, [`Arrival`]).
+const STAGE_ON_ARRIVAL: u32 = 0x10;
 /// `Spell4Visual.stageFlags`: only for the local player's casts.
 const STAGE_LOCAL_ONLY: u32 = 0x4000;
 /// `Spell4Visual.stageFlags`: an effect model's offset is along the model's own axes, not the attachment point's
@@ -209,6 +211,10 @@ struct Gates {
 
 /// Whether a unit (0 for none) has a prerequisite.
 pub type Passes<'a> = dyn Fn(u32, u32) -> bool + 'a;
+
+/// How many ms the cast's missile takes to a unit from another, 0 for none (`FUN_140543460`): the unit a row plays on and
+/// the one it works from, either 0 for none.
+pub type Arrival<'a> = dyn Fn(u32, u32) -> u32 + 'a;
 
 impl Gates {
     fn open(self, passes: &Passes, unit: u32, other: u32) -> bool {
@@ -798,7 +804,7 @@ impl SpellVisuals {
 
     /// What a cast plays when it starts (`FUN_140540c10`): the primary effect on the caster, then the stage 1 rows
     /// on the caster and on the cast's target, which is the caster for a self spell.
-    pub fn start(&self, spell: &SpellCast, cast: &VisualCast, passes: &Passes) -> Vec<VisualPlay> {
+    pub fn start(&self, spell: &SpellCast, cast: &VisualCast, passes: &Passes, arrival: &Arrival) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast) else { return Vec::new() };
         let mut plays = Vec::new();
         if group.primary_gate == 0 || passes(cast.caster, group.primary_gate) {
@@ -812,6 +818,7 @@ impl SpellVisuals {
                 if row.on & bit != 0 && unit != 0 && row.open(spell, passes, unit, other) {
                     let from = plays.len();
                     self.add(&mut plays, cast, row.plays(), (unit, other), STAGE_START, Some(row));
+                    row.wait(&mut plays[from..], arrival, unit, other);
                     if bit == 2 {
                         put_at_cast(spell, &mut plays[from..]);
                     }
@@ -838,6 +845,7 @@ impl SpellVisuals {
         phase: u8,
         targets: &[HitTarget],
         passes: &Passes,
+        arrival: &Arrival,
     ) -> Vec<VisualPlay> {
         let Some(group) = self.group(cast) else { return Vec::new() };
         let multiphase = spell.cast_method == method::MULTIPHASE;
@@ -861,7 +869,9 @@ impl SpellVisuals {
         let mut plays = Vec::new();
         for row in rows.iter().filter(|r| in_stage(r, stage)) {
             if row.on & 1 != 0 && row.open(spell, passes, cast.caster, 0) {
+                let from = plays.len();
                 self.add(&mut plays, cast, row.plays(), (cast.caster, 0), stage, Some(row));
+                row.wait(&mut plays[from..], arrival, cast.caster, 0);
             }
             if row.on & 2 != 0 {
                 let unit = if spell.is_self() {
@@ -880,12 +890,14 @@ impl SpellVisuals {
                     self.add_world(&mut plays, cast, row, stage);
                 }
                 put_at_cast(spell, &mut plays[from..]);
+                row.wait(&mut plays[from..], arrival, unit, cast.caster);
             }
             // The cast's position (`param_2` 3). **PROVISIONAL**: when `FUN_140541130` plays these rows, and that they
             // work from the caster.
             if row.on & 8 != 0 && row.open(spell, passes, 0, cast.caster) {
                 let from = plays.len();
                 self.add_world(&mut plays, cast, row, stage);
+                row.wait(&mut plays[from..], arrival, 0, cast.caster);
                 for play in &mut plays[from..] {
                     if let VisualPlay::World(w) = play {
                         w.at = WorldAt::Cast;
@@ -897,7 +909,9 @@ impl SpellVisuals {
             let stage = stage_of(t.hit_kind == 1);
             let open = |r: &VisualRow| r.open(spell, passes, t.unit, cast.caster);
             for row in rows.iter().filter(|r| r.on & 4 != 0 && in_stage(r, stage) && open(r)) {
+                let from = plays.len();
                 self.add(&mut plays, cast, row.plays(), (t.unit, cast.caster), stage, Some(row));
+                row.wait(&mut plays[from..], arrival, t.unit, cast.caster);
             }
         }
         plays
@@ -912,6 +926,22 @@ impl VisualRow {
     /// Whether the units have what its effect and it ask for, on `unit` from `other`.
     fn open(&self, spell: &SpellCast, passes: &Passes, unit: u32, other: u32) -> bool {
         self.gates.open(passes, unit, if spell.is_self() { unit } else { other })
+    }
+
+    /// Has `plays`, the row's on `unit` from `other`, wait for the missile if the row does.
+    fn wait(&self, plays: &mut [VisualPlay], arrival: &Arrival, unit: u32, other: u32) {
+        if self.stage_flags & STAGE_ON_ARRIVAL == 0 || plays.is_empty() {
+            return;
+        }
+        let ms = arrival(unit, other);
+        for play in plays {
+            let delay = match play {
+                VisualPlay::Sequence(p) => &mut p.delay_ms,
+                VisualPlay::Model(p) | VisualPlay::World(WorldModelPlay { model: p, .. }) => &mut p.delay_ms,
+                VisualPlay::Sound(p) => &mut p.delay_ms,
+            };
+            *delay = delay.saturating_add(ms);
+        }
     }
 
     fn shown(&self, cast: &VisualCast) -> bool {
@@ -1299,6 +1329,7 @@ pub(crate) mod tests {
 
     const CAST: VisualCast = VisualCast { spell4_id: 1, caster: 7, target: 8, executions: 1, local: false, visual_group: 0 };
     const NOBODY: fn(u32, u32) -> bool = |_, _| false;
+    const AT_ONCE: fn(u32, u32) -> u32 = |_, _| 0;
     const AT_ENEMY: SpellCast = SpellCast { target_type: 1, ..DEFAULT };
     const DEFAULT: SpellCast = SpellCast {
         cast_method: 0, cast_bar_type: 0, cast_time_ms: 0, threshold_time_ms: 0, channel_initial_delay_ms: 0,
@@ -1315,7 +1346,7 @@ pub(crate) mod tests {
     fn a_cast_starts_with_its_primary_effect() {
         let v = visuals();
         assert_eq!(v.len(), 1);
-        let all = v.start(&AT_ENEMY, &CAST, &NOBODY);
+        let all = v.start(&AT_ENEMY, &CAST, &NOBODY, &AT_ONCE);
         let plays = sequences(&all);
         // The stage 1 row's effect has a prerequisite, which nobody has.
         assert_eq!(plays.len(), 1);
@@ -1328,12 +1359,12 @@ pub(crate) mod tests {
         assert_eq!(p.priority, 15);
         assert_eq!(v.event_sequence(&CAST), Some(102));
         // The caster is asked for it, and then it plays.
-        let gated = v.start(&AT_ENEMY, &CAST, &|unit, id| (unit, id) == (7, 9));
+        let gated = v.start(&AT_ENEMY, &CAST, &|unit, id| (unit, id) == (7, 9), &AT_ONCE);
         assert_eq!(sequences(&gated).iter().map(|p| p.sequences[0]).collect::<Vec<_>>(), [100, 115]);
         // A creature's own group goes before the spell's, for a spell without one too.
         let by_creature = VisualCast { spell4_id: 2, visual_group: 30, ..CAST };
-        assert_eq!(v.start(&AT_ENEMY, &by_creature, &NOBODY), v.start(&AT_ENEMY, &CAST, &NOBODY));
-        assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }, &NOBODY).is_empty());
+        assert_eq!(v.start(&AT_ENEMY, &by_creature, &NOBODY, &AT_ONCE), v.start(&AT_ENEMY, &CAST, &NOBODY, &AT_ONCE));
+        assert!(v.start(&AT_ENEMY, &VisualCast { spell4_id: 2, ..CAST }, &NOBODY, &AT_ONCE).is_empty());
         // The shield goes on the target and stays until the cast ends, at its own size and both rows' scales, the
         // visual row's offset along its own axes, stood off toward the caster's point 2 and facing it.
         let models: Vec<&ModelPlay> = all.iter().filter_map(|p| if let VisualPlay::Model(m) = p { Some(m) } else { None }).collect();
@@ -1391,7 +1422,7 @@ pub(crate) mod tests {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
         let skipped = HitTarget { unit: 11, flags: 0, hit_kind: 0 };
-        let plays = sequences(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped], &NOBODY));
+        let plays = sequences(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1), skipped], &NOBODY, &AT_ONCE));
         let seen: Vec<_> = plays.iter().map(|p| (p.unit, p.sequences[0], p.event, p.delay_ms, p.remap)).collect();
         assert_eq!(seen, [(7, 110, 0, 75, true), (9, 1472, 2, 0, true), (10, 1473, 2, 0, false)]);
         assert_eq!(plays[1].duration_ms, Some(0));
@@ -1405,7 +1436,7 @@ pub(crate) mod tests {
         let v = visuals();
         let hit = |unit| HitTarget { unit, flags: 4, hit_kind: 0 };
         let worlds = |spell: &SpellCast, cast: &VisualCast, targets: &[HitTarget]| -> Vec<WorldModelPlay> {
-            let plays = v.go(spell, cast, 0, targets, &NOBODY).into_iter();
+            let plays = v.go(spell, cast, 0, targets, &NOBODY, &AT_ONCE).into_iter();
             plays.filter_map(|p| if let VisualPlay::World(w) = p { Some(w) } else { None }).collect()
         };
         let seen = |w: &[WorldModelPlay]| w.iter().map(|w| (w.model.unit, w.at)).collect::<Vec<_>>();
@@ -1430,7 +1461,7 @@ pub(crate) mod tests {
     fn a_go_sounds_on_who_it_hits() {
         let v = visuals();
         let hit = |unit, hit_kind| HitTarget { unit, flags: 4, hit_kind };
-        let sounds = sounds(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1)], &NOBODY));
+        let sounds = sounds(&v.go(&AT_ENEMY, &CAST, 0, &[hit(9, 0), hit(10, 1)], &NOBODY, &AT_ONCE));
         let cue = |source, offset_ms, local_only| SoundCue { source, offset_ms, local_only };
         let event = SoundSource::Event;
         let seen: Vec<_> = sounds.iter().map(|p| (p.unit, p.delay_ms, p.event, p.sounds.cues.clone())).collect();
@@ -1455,14 +1486,14 @@ pub(crate) mod tests {
             cast_method: 1, channel_max_time_ms: 2000, channel_pulse_time_ms: 1000, target_type: 1, ..DEFAULT
         };
         let v = visuals();
-        assert_eq!(sequences(&v.go(&channel, &VisualCast { executions: 2, ..CAST }, 0, &[], &NOBODY)).len(), 1);
-        assert!(v.go(&channel, &VisualCast { executions: 3, ..CAST }, 0, &[], &NOBODY).is_empty());
+        assert_eq!(sequences(&v.go(&channel, &VisualCast { executions: 2, ..CAST }, 0, &[], &NOBODY, &AT_ONCE)).len(), 1);
+        assert!(v.go(&channel, &VisualCast { executions: 3, ..CAST }, 0, &[], &NOBODY, &AT_ONCE).is_empty());
         assert!(!SpellVisuals::go_ends_loops(&channel));
         assert!(SpellVisuals::go_ends_loops(&AT_ENEMY));
         // A later phase plays its own rows, this one only for the local player.
         let phased = SpellCast { cast_method: method::MULTIPHASE, target_type: 1, ..DEFAULT };
-        assert!(v.go(&phased, &CAST, 1, &[], &NOBODY).is_empty());
-        assert_eq!(sequences(&v.go(&phased, &VisualCast { local: true, ..CAST }, 1, &[], &NOBODY)).len(), 1);
+        assert!(v.go(&phased, &CAST, 1, &[], &NOBODY, &AT_ONCE).is_empty());
+        assert_eq!(sequences(&v.go(&phased, &VisualCast { local: true, ..CAST }, 1, &[], &NOBODY, &AT_ONCE)).len(), 1);
     }
 
     #[test]
@@ -1497,5 +1528,23 @@ pub(crate) mod tests {
         assert_eq!((action_class(1, true), action_class(0, true), action_class(9, false)), (3, 9, 13));
         assert_eq!((locomotion_class(150), locomotion_class(152)), (1, 2));
         assert_eq!((locomotion_class(151), locomotion_class(7669)), (1, 2));
+    }
+
+    #[test]
+    fn a_row_that_waits_for_the_missile_plays_on_each_unit_as_it_gets_there() {
+        let row = |stage_flags| VisualRow {
+            on: 4, stage: STAGE_GO, stage_flags, event: 0, pre_delay_ms: 200, phases: u32::MAX, offset: [0.0; 3], scale: 1.0,
+            other_attachment: 0, sounds: None, gates: Gates::default(),
+            effect: Some(Effect::Sequence(SequenceEffect { sequences: [110, 0, 0], ..Default::default() })),
+        };
+        let group = VisualGroup { rows: vec![row(STAGE_ON_ARRIVAL), row(0)], ..Default::default() };
+        let mut v = SpellVisuals::default();
+        v.groups.insert(5, group);
+        let cast = VisualCast { visual_group: 5, ..CAST };
+        let hit = |unit| HitTarget { unit, flags: 4, hit_kind: 0 };
+        let flight = |unit, other| if other == 7 { unit } else { 0 };
+        let plays = sequences(&v.go(&AT_ENEMY, &cast, 0, &[hit(40), hit(90)], &NOBODY, &flight));
+        let delays: Vec<_> = plays.iter().map(|p| (p.unit, p.delay_ms)).collect();
+        assert_eq!(delays, [(40, 240), (40, 200), (90, 290), (90, 200)]);
     }
 }

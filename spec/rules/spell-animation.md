@@ -123,7 +123,7 @@ world (§6).
 |---|---|
 | `Spell4Visual.targetTypeFlags` | 1 the caster, 2 the cast's target, 4 each target hit |
 | `Spell4Visual.stageType` | 1 the cast starts, 2 it goes off, 3 / 6 it finishes / is cancelled |
-| `Spell4Visual.stageFlags` | 1 only on critical hits, 2 not on critical hits (`0x14056318f`, `0x140563258`: the first keeps a row out of the list of its stage, the second out of the critical one; Telekinetic Strike has `Default_Wound_Critical` in a row with 1 and `Default_Wound_D2U` in one with 2 `[data]`, and shows the model of its row with 2 on ordinary hits `[capture]`), 0x200 on the cast's target even when it was not hit, 0x4000 only for the local player's casts |
+| `Spell4Visual.stageFlags` | 1 only on critical hits, 2 not on critical hits (`0x14056318f`, `0x140563258`: the first keeps a row out of the list of its stage, the second out of the critical one; Telekinetic Strike has `Default_Wound_Critical` in a row with 1 and `Default_Wound_D2U` in one with 2 `[data]`, and shows the model of its row with 2 on ordinary hits `[capture]`), 0x10 it waits for the cast's missile to reach the unit it plays on (`FUN_140540c10`'s and `FUN_140541130`'s `FUN_140543630`; how long: `spell-effects.md` §3.2), 0x200 on the cast's target even when it was not hit, 0x4000 only for the local player's casts |
 | `Spell4Visual.phaseFlags` | the phases of a `castMethod` 8 spell it belongs to; other spells are in phase 0 |
 | `Spell4Visual.modelEventIdDelay` | waits for this `ModelEvent` (2 `Hit`) in the caster's sequence |
 | `VisualEffect.modelSequenceIdTarget00..02` | the birth, the loop, the death |
@@ -376,7 +376,7 @@ through vtable `+0x258`, on channel 9 or 8: `ModelPose.tbl` 206 `Claws_Pose_Shea
 **In Openstar**: `costume.rs` has the points, `scene/sheath.rs` the masks, timers and moves, for the player, the other
 units' figures and (hands and sequences only) creature models; `scene/actions.rs` plays the hands and the sequences. Not built:
 
-- bit 8 (no emotes yet), the key that asks the server for it (0x0177), a tool in the hand (`+0xc48`), `+0xc4c`, class 8
+- bit 8 (the emotes are not fed to it), a tool in the hand (`+0xc48`), `+0xc4c`, class 8
   from `unit + 0xe0`, the claws' poses, and the previous stand state (`+0x1bc`) in the condition for a sequence;
 - the class of what a creature model holds from its outfit or its display, which plays no hand pose.
 

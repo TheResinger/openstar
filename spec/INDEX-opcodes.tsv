@@ -204,7 +204,7 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0174	372	SetSpec	C2S	verified	0	1	FUN_14007ede0	FUN_1400881c0			FUN_1403cd800	NextSpec(1),PrevSpec(1),SetCurrentSpec(1)	protocol/0x0174-SetSpec.md		
 0x0175	373	SpecChanged	S2C	derived	0	8			FUN_14008e190	FUN_1403cd930,FUN_1400ea3e0			protocol/0x0175-SpecChanged.md	protocol/_VEHICLES.md	Verify against a real-client capture
 0x0176	374	ContextSpellShortcut	S2C	verified	0	16			FUN_14008dd40	FUN_1403b9fb0			protocol/0x0176-ContextSpellShortcut.md	protocol/_ITEM-USE-ACTION-BARS.md,protocol/_QUESTING.md,protocol/_VEHICLES.md	
-0x0177	375	SetWeaponSheathed	C2S	derived	0	4	FUN_14007e600	FUN_14007e610			FUN_1404da9d0		protocol/0x0177-SetWeaponSheathed.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
+0x0177	375	SetWeaponSheathed	C2S	verified	0	4	FUN_14007e600	FUN_14007e610			FUN_1404da9d0		protocol/0x0177-SetWeaponSheathed.md	protocol/_LEVEL-1-20-MISSING.md	
 0x0178	376	PlayAlertSound	S2C	derived	0	1			FUN_14007d8e0	FUN_1403c9b30			protocol/0x0178-PlayAlertSound.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
 0x0179	377	TutorialPopup	S2C	verified	0	4			FUN_14007ab50	FUN_140437a10			protocol/0x0179-TutorialPopup.md		
 0x017A	378	ActivateToggledSpell	C2S	derived	0	8	FUN_14008a440	FUN_14008a680			FUN_140748190	ActivateSpell(0)	protocol/0x017A-ActivateToggledSpell.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture

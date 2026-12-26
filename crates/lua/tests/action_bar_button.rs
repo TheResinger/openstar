@@ -478,9 +478,9 @@ fn a_click_on_the_innate_button_casts_the_innate() {
     units.update(PLAYER, |u| u.class_id = CLASS);
     units.apply(&AnyMessage::StanceChanged(StanceChanged { stance_index: 0 }));
     add_ability(&units, 2, INNATE_BASE[0]);
-    // It asks for combat: out of it the press goes out all the same, for the server to refuse.
-    let (down, _) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
-    assert!(!down.is_empty());
+    // It asks for combat: out of it the press stays here and only the release goes out (real-client capture of 2026-12-26).
+    let (down, up) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);
+    assert_eq!((down, up), (vec![], vec![("04DB", 2, false)]));
     tick(&units, 1000);
     units.update(PLAYER, |u| u.in_combat = true);
     let (down, up) = click(&rt, &tree, &units, INNATE_AT, INNATE_AT);

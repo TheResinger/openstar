@@ -4869,7 +4869,7 @@
       "opcode_hex": "0x0177",
       "spec_name": "SetWeaponSheathed",
       "direction": "C2S",
-      "spec_status": "derived",
+      "spec_status": "verified",
       "date": "2026-11-18",
       "unknown_fields": 0,
       "struct_size": 4,
@@ -4885,7 +4885,7 @@
       "topic_docs": [
         "protocol/_LEVEL-1-20-MISSING.md"
       ],
-      "provenance_next_step": "Verify against a real-client capture"
+      "provenance_next_step": ""
     },
     {
       "opcode": 376,
