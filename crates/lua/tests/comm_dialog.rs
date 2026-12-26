@@ -36,6 +36,7 @@ fn text_of(id: u32) -> Option<String> {
             105 => "Tell me even more",
             106 => "Here is more.",
             107 => "And more.",
+            108 => "",
             110 => "Turn-in title",
             111 => "Take your pick.",
             112 => "I'll take it",
@@ -73,6 +74,9 @@ fn store() -> Units {
     offer.vo_texts[1] = 103;
     offer.vo_texts[8] = 106;
     offer.vo_texts[9] = 107;
+    // A text that is empty ends the more-info rows.
+    offer.vo_texts[10] = 108;
+    offer.vo_texts[11] = 107;
     dialog.quests.insert(OFFER, offer);
     dialog.quests.insert(ANY_INFO, offer);
     dialog.quests.insert(TURN_IN, QuestDialogText { title: 110, complete_response: 112, ..QuestDialogText::default() });

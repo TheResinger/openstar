@@ -424,6 +424,10 @@ fn the_accept_checks_read_the_quests_gates() {
         let m = openstar_lua::openstar_wire::QuestState { quest_id, state: 3, dynamic_objective_id: 0 };
         units.apply(&AnyMessage::QuestState(m));
     };
+    // A quest in the list is not done, not even with its objectives met.
+    let achieved = openstar_lua::openstar_wire::QuestState { quest_id: 1, state: 2, dynamic_objective_id: 0 };
+    units.apply(&AnyMessage::QuestState(achieved));
+    assert_eq!(codes(&units)[6..], [8, 8, 0]);
     done(2);
     assert_eq!(codes(&units)[6..], [8, 0, 0]);
     done(1);

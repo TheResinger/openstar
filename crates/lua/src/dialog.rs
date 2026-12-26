@@ -677,13 +677,15 @@ impl Units {
         }
     }
 
-    /// The quest's more-info responses: one per non-empty `localizedTextIdMoreInfoText00..04`.
+    /// The quest's more-info responses: one for each `localizedTextIdMoreInfoText00..04`, up to the first that is 0 or
+    /// whose text is empty (`0x140555840`, `0x140555a80`).
     fn add_more_info(&self, state: u32, quest: u32) {
         let texts = self.dialog_data.quests.get(&quest).map(|q| q.vo_texts).unwrap_or_default();
         for idx in 0..5u32 {
-            if texts[8 + idx as usize] != 0 {
-                self.add_response((state, rt::QUEST_MORE_INFO, true), rt::QUEST_MORE_INFO, quest, 0, idx);
+            if self.dialog_text(texts[8 + idx as usize]).is_empty() {
+                break;
             }
+            self.add_response((state, rt::QUEST_MORE_INFO, true), rt::QUEST_MORE_INFO, quest, 0, idx);
         }
     }
 
