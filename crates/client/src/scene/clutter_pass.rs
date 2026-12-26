@@ -358,7 +358,7 @@ impl Scene {
                     self.clutter_pass.retired.push((FRAMES_IN_FLIGHT + 1, old.instances));
                 }
             }
-            Err(e) => log::warn!("clutter: cell {:?}: {e:#}", cell.id),
+            Err(e) => crate::gpu_memory::log_failure("clutter: cell", &format!("{:?}", cell.id), &e),
         }
     }
 

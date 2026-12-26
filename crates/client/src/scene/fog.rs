@@ -166,10 +166,11 @@ impl Scene {
                 (Ok(v), Ok(i)) => (v, i),
                 (v, i) => {
                     mesh.destroy(device, allocator);
-                    let error = v.as_ref().err().or(i.as_ref().err()).map(|e| anyhow!("{e:#}"));
-                    for mut b in v.into_iter().chain(i) {
-                        free_buffer(device, allocator, &mut b);
+                    let (mut made, mut error) = (Vec::new(), None);
+                    for b in [v, i] {
+                        b.map_or_else(|e| error = Some(e), |b| made.push(b));
                     }
+                    super::upload::discard(device, allocator, made, Vec::new());
                     return Err(error.unwrap_or_else(|| anyhow!("no buffer")));
                 }
             };
@@ -184,7 +185,7 @@ impl Scene {
         let mesh = match mesh {
             Ok(mesh) => mesh,
             Err(e) => {
-                log::warn!("world: far land of tile {:02x}{:02x}: {e:#}", tile.id.1, tile.id.0);
+                crate::gpu_memory::log_failure("world: far land of tile", &format!("{:02x}{:02x}", tile.id.1, tile.id.0), &e);
                 return;
             }
         };

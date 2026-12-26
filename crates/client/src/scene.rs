@@ -23,6 +23,7 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator};
 use gpu_allocator::MemoryLocation;
 use crate::backdrop::{self, Backdrop, CameraPose, Rig};
 use crate::costume::{Costume, HoldPoints, WEAPON_PRIMARY};
+use crate::gpu_memory;
 use crate::env_map::{self, EnvMap, ENV_SIZE};
 use crate::graphics::{SamplerSettings, TextureFilter};
 use crate::light_grid::{self, LightGrid};
@@ -509,6 +510,9 @@ fn build_dome_mesh(
         vertex_buffer,
         index_buffer,
         textures: Vec::new(),
+        shared: Vec::new(),
+        lacks: false,
+        pool: None,
         opaque_draws: vec![draw],
         alpha_draws: Vec::new(),
         additive_draws: Vec::new(),
@@ -944,6 +948,12 @@ struct Mesh {
     vertex_buffer: GpuBuffer,
     index_buffer: GpuBuffer,
     textures: Vec<GpuImage>,
+    /// The keys of the textures it draws with from the world's [`TextureCache`], which counts it as a user of each.
+    shared: Vec<String>,
+    /// Some of its textures are drawn white for want of memory.
+    lacks: bool,
+    /// The pool its sets come from, when it is its own.
+    pool: Option<vk::DescriptorPool>,
     opaque_draws: Vec<DrawCall>,
     alpha_draws: Vec<DrawCall>,
     additive_draws: Vec<DrawCall>,
@@ -1107,6 +1117,15 @@ fn destroy_character(device: &ash::Device, allocator: &Arc<Mutex<Allocator>>, c:
     unsafe { device.destroy_descriptor_pool(c.descriptor_pool, None) };
 }
 
+/// The meshes of `c`, the first of which owns its atlases and its pool: to free it as other meshes are, once no frame in
+/// flight draws it.
+fn character_meshes(c: Character) -> Vec<Mesh> {
+    let mut body = c.mesh;
+    body.textures.extend(c.atlases);
+    body.pool = Some(c.descriptor_pool);
+    std::iter::once(body).chain(c.attachments.into_iter().map(|a| a.mesh)).collect()
+}
+
 impl Mesh {
     /// Write this frame's animated texture transforms (see
     /// [`TextureAnimator`]) into the host-mapped material constants.
@@ -1152,7 +1171,48 @@ impl Mesh {
                     let _ = alloc.free(a);
                 }
             }
+            if let Some(pool) = self.pool.take() {
+                device.destroy_descriptor_pool(pool, None);
+            }
         }
+    }
+}
+
+/// What of a mesh or a figure is made so far. Dropped before it is done, for want of memory, all of it is let go of: with
+/// the upload batch its copies are in, as none of it has been drawn ([`upload::discard`]).
+struct Making<'a> {
+    device: &'a ash::Device,
+    allocator: &'a Arc<Mutex<Allocator>>,
+    cache: Option<&'a RefCell<TextureCache>>,
+    buffers: Vec<GpuBuffer>,
+    images: Vec<GpuImage>,
+    /// [`Mesh::shared`].
+    shared: Vec<String>,
+}
+
+impl<'a> Making<'a> {
+    fn new(
+        device: &'a ash::Device, allocator: &'a Arc<Mutex<Allocator>>, cache: Option<&'a RefCell<TextureCache>>,
+    ) -> Making<'a> {
+        Making { device, allocator, cache, buffers: Vec::new(), images: Vec::new(), shared: Vec::new() }
+    }
+
+    /// Take over `mesh`, a part of a figure.
+    fn take_mesh(&mut self, mesh: Mesh) {
+        self.buffers.extend([mesh.vertex_buffer, mesh.index_buffer]);
+        self.buffers.extend(mesh.skin_buffer.into_iter().chain(mesh.material_buffer));
+        self.images.extend(mesh.textures);
+        self.shared.extend(mesh.shared);
+    }
+}
+
+impl Drop for Making<'_> {
+    fn drop(&mut self) {
+        if let Some(cache) = self.cache {
+            let mut cache = cache.borrow_mut();
+            self.images.extend(self.shared.drain(..).filter_map(|key| cache.release(&key)));
+        }
+        upload::discard(self.device, self.allocator, std::mem::take(&mut self.buffers), std::mem::take(&mut self.images));
     }
 }
 
@@ -2093,7 +2153,7 @@ impl Scene {
         // Sets per character: the atlas, one skin set per mesh (body + pieces), and
         // — only without an atlas — one per embedded texture. 64 is ample.
         let pool = create_descriptor_pool(&self.device, world_view::figure_sets(costume))?;
-        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All) {
+        match self.build_character(costume, fs.map(|f| f as &dyn TextureSource), pool, None, LayeredMaterials::All, None) {
             Ok(mut c) => {
                 if let (Some(anim), Some((mut state, body, actions))) = (&mut c.animator, was) {
                     let same_body = body == anim.signature();
@@ -2107,8 +2167,6 @@ impl Scene {
                 Ok(())
             }
             Err(e) => {
-                // GPU objects built before the failure are not reclaimed here
-                // (rare: out of device memory); the pool at least goes.
                 unsafe { self.device.destroy_descriptor_pool(pool, None) };
                 Err(e)
             }
@@ -2124,8 +2182,12 @@ impl Scene {
         pool: vk::DescriptorPool,
         animator: Option<FigureAnimator>,
         layered: LayeredMaterials,
+        // As `build_mesh` takes it.
+        cache: Option<&RefCell<TextureCache>>,
     ) -> Result<Character> {
         let model = &costume.body;
+        // What is made of it before a failure goes with this.
+        let mut making = Making::new(&self.device, &self.allocator, cache);
 
         let FigureAnimator(mut animator, body_bones) = animator.unwrap_or_else(|| FigureAnimator::of(costume));
         // Build it at the first idle frame (or bind pose) so it stands correctly
@@ -2143,7 +2205,7 @@ impl Scene {
         // map goes to the models' substitution slot 1. When the atlas can't be
         // built, pieces fall back to their embedded textures (bare skin).
         // The normal maps go up with them for a figure that is shaded through its materials' layers, slot 2.
-        let mut atlases = Vec::new();
+        let atlases = &mut making.images;
         let mut upload_atlas = |atlas: Option<&crate::costume::SkinAtlas>, name: &str| -> Result<Option<AtlasMaps>> {
             let Some(atlas) = atlas else { return Ok(None) };
             let mut upload = |rgba: &[u8]| -> Result<vk::ImageView> {
@@ -2165,7 +2227,14 @@ impl Scene {
         let atlas_set = (skin.is_some() || armor.is_some()).then_some(CharacterAtlas { skin, armor, board: None });
         let board_set = board.map(|board| CharacterAtlas { skin: None, armor: None, board: Some(board) });
 
-        let mesh = self.build_character_mesh(model, pose.as_deref(), atlas_set, layered, fs, pool)?;
+        let atlases = std::mem::take(&mut making.images);
+        let mesh = match self.build_character_mesh(model, pose.as_deref(), atlas_set, layered, fs, pool, cache) {
+            Ok(mesh) => mesh,
+            Err(e) => {
+                making.images = atlases;
+                return Err(e);
+            }
+        };
 
         // Tail, ear, hair and cloth chains play their keyframes like every other
         // bone: the idle and run sequences animate them (checked against the
@@ -2180,6 +2249,12 @@ impl Scene {
         let only_slot: Option<u16> =
             std::env::var("OPENSTAR_ONLY_SLOT").ok().and_then(|s| s.parse().ok());
         let mut attachments = Vec::new();
+        // Of a figure that a piece of cannot be made nothing is left.
+        let mut abandon = |mesh: Mesh, atlases: Vec<GpuImage>, attachments: Vec<Attachment>| {
+            making.images.extend(atlases);
+            making.take_mesh(mesh);
+            attachments.into_iter().for_each(|a: Attachment| making.take_mesh(a.mesh));
+        };
         for piece in &costume.pieces {
             if only_slot.is_some_and(|s| s != piece.slot) {
                 continue;
@@ -2195,7 +2270,14 @@ impl Scene {
                 let init = hold.sheathed.map(|anchor| anchored_skin(anchor, bones, &body_skin0));
                 // Its own textures: an object model is not painted from the figure's atlases. A hoverboard's have one.
                 let init = init.unwrap_or_else(|| vec![Mat4::IDENTITY; bones]);
-                let pmesh = self.build_character_mesh(pm, Some(&init), board_set.filter(|_| piece.slot != WEAPON_PRIMARY), layered, fs, pool)?;
+                let board = board_set.filter(|_| piece.slot != WEAPON_PRIMARY);
+                let pmesh = match self.build_character_mesh(pm, Some(&init), board, layered, fs, pool, cache) {
+                    Ok(mesh) => mesh,
+                    Err(e) => {
+                        abandon(mesh, atlases, attachments);
+                        return Err(e);
+                    }
+                };
                 log::info!("scene: costume piece slot {} ({} verts) at {points:?}", piece.slot, pm.vertices.len());
                 if let Some(a) = animator.as_mut() {
                     a.hold(piece.slot, pm, points, &hold, self.start.elapsed().as_secs_f32() * 1000.0);
@@ -2222,7 +2304,13 @@ impl Scene {
                 continue;
             }
             let init = attachment_skin(&driver, &body_skin0);
-            let pmesh = self.build_character_mesh(pm, Some(&init), atlas_set, layered, fs, pool)?;
+            let pmesh = match self.build_character_mesh(pm, Some(&init), atlas_set, layered, fs, pool, cache) {
+                Ok(mesh) => mesh,
+                Err(e) => {
+                    abandon(mesh, atlases, attachments);
+                    return Err(e);
+                }
+            };
             log::info!(
                 "scene: costume piece slot {} ({} verts, {} bones, {} driven)",
                 piece.slot,
@@ -2253,6 +2341,7 @@ impl Scene {
     /// When `atlas_set` is set, every submesh paints from the shared skin atlas
     /// (the models' embedded textures are dev placeholders); otherwise each submesh
     /// keeps its own embedded texture.
+    #[allow(clippy::too_many_arguments)]
     fn build_character_mesh(
         &self,
         model: &Model,
@@ -2261,6 +2350,7 @@ impl Scene {
         layered: LayeredMaterials,
         fs: Option<&dyn TextureSource>,
         pool: vk::DescriptorPool,
+        cache: Option<&RefCell<TextureCache>>,
     ) -> Result<Mesh> {
         let shared = SharedSets {
             set_layout: self.set_layout,
@@ -2287,7 +2377,7 @@ impl Scene {
             pose,
             atlas_set,
             layered,
-            None,
+            cache,
         )
     }
 
@@ -3256,16 +3346,17 @@ fn build_mesh(
             bitangent: v.bitangent,
         })
         .collect();
-    let vertex_buffer = device_buffer(
+    let mut making = Making::new(device, allocator, cache);
+    making.buffers.push(device_buffer(
         device, allocator, command_pool, bytemuck_cast(&vertices), vk::BufferUsageFlags::VERTEX_BUFFER,
         "mesh.vertices",
-    )?;
-    let index_buffer = device_buffer(
+    )?);
+    making.buffers.push(device_buffer(
         device, allocator, command_pool, bytemuck_cast(&model.indices), vk::BufferUsageFlags::INDEX_BUFFER,
         "mesh.indices",
-    )?;
+    )?);
 
-    let mut textures: Vec<GpuImage> = Vec::new();
+    let lacks = std::cell::Cell::new(false);
     let mut sets_by_path: HashMap<String, vk::DescriptorSet> = HashMap::new();
     let mut opaque_draws = Vec::new();
     let mut alpha_draws = Vec::new();
@@ -3275,27 +3366,39 @@ fn build_mesh(
     let mut hidden_draws = Vec::new();
 
     // A texture's view, from the shared cache or uploaded for this mesh alone.
-    let load_image = |p: &str, textures: &mut Vec<GpuImage>| -> Result<vk::ImageView> {
+    let load_image = |p: &str, making: &mut Making| -> Result<vk::ImageView> {
         let upload = || load_texture_image(device, allocator, queue, command_pool, fs, p);
         match cache {
-            Some(cache) => Ok(cache.borrow_mut().get_or_make(p, upload)?.view),
+            Some(cache) => {
+                let key = world::texture_key(p);
+                let first = !making.shared.contains(&key);
+                let view = cache.borrow_mut().get_or_make(&key, first, upload)?.view;
+                if first {
+                    making.shared.push(key);
+                }
+                Ok(view)
+            }
             None => {
                 let img = upload()?;
                 let view = img.view;
-                textures.push(img);
+                making.images.push(img);
                 Ok(view)
             }
         }
+    };
+    let unavailable = |p: &str, e: anyhow::Error| {
+        lacks.set(lacks.get() || gpu_memory::is_shortage(&e));
+        gpu_memory::log_failure("scene texture", p, &e);
     };
 
     // Load a texture by path into a descriptor set, caching by path (white on
     // failure). Used by the embedded-texture path when there is no skin atlas.
     let load_cached =
-        |p: &str, textures: &mut Vec<GpuImage>, sets: &mut HashMap<String, vk::DescriptorSet>| {
+        |p: &str, making: &mut Making, sets: &mut HashMap<String, vk::DescriptorSet>| {
             if let Some(&s) = sets.get(p) {
                 return s;
             }
-            let set = load_image(p, textures)
+            let set = load_image(p, making)
                 .and_then(|view| allocate_texture_set(device, descriptor_pool, set_layout, sampler, view));
             match set {
                 Ok(set) => {
@@ -3303,7 +3406,7 @@ fn build_mesh(
                     set
                 }
                 Err(e) => {
-                    log::warn!("scene texture {p} unavailable: {e}");
+                    unavailable(p, e);
                     white_set
                 }
             }
@@ -3312,12 +3415,12 @@ fn build_mesh(
     // Layered materials: every layer texture as an image view (cached by path,
     // white when missing), and each draw's constants in one uniform buffer.
     let mut views_by_path: HashMap<String, vk::ImageView> = HashMap::new();
-    let mut load_view = |p: &str, textures: &mut Vec<GpuImage>| -> vk::ImageView {
+    let mut load_view = |p: &str, making: &mut Making| -> vk::ImageView {
         if let Some(&v) = views_by_path.get(p) {
             return v;
         }
-        let view = load_image(p, textures).unwrap_or_else(|e| {
-            log::warn!("scene texture {p} unavailable: {e}");
+        let view = load_image(p, making).unwrap_or_else(|e| {
+            unavailable(p, e);
             shared.white_view
         });
         views_by_path.insert(p.to_string(), view);
@@ -3385,7 +3488,7 @@ fn build_mesh(
             // client names for empty layer slots (`FUN_140725700`; the draw's
             // own fallbacks, renderer +0x860/+0x868, are **PROVISIONAL**ly taken
             // to be the same). `Art/Dev` fills are real inputs here.
-            let blank_normal = load_view(BLANK_NORMAL, &mut textures);
+            let blank_normal = load_view(BLANK_NORMAL, &mut making);
             let mut views = [shared.white_view, shared.white_view, shared.white_view, shared.white_view,
                 blank_normal, blank_normal, blank_normal, blank_normal, shared.white_view, shared.white_view];
             for (i, layer) in m.layers.iter().take(4).enumerate() {
@@ -3395,7 +3498,7 @@ fn build_mesh(
                     if let Some(view) = substitute {
                         views[i + 4 * k] = view;
                     } else if let Some(t) = texture.filter(|t| !t.path.is_empty()) {
-                        views[i + 4 * k] = load_view(&t.path, &mut textures);
+                        views[i + 4 * k] = load_view(&t.path, &mut making);
                     }
                 }
             }
@@ -3419,7 +3522,7 @@ fn build_mesh(
                     for (view, texture) in [(8, model.skins[i].mask), (9, model.skins[i].ramp)] {
                         let path = texture.and_then(|t| model.textures.get(t)).map(|t| t.path.as_str());
                         if let Some(p) = path.filter(|p| !p.is_empty()) {
-                            views[view] = load_view(p, &mut textures);
+                            views[view] = load_view(p, &mut making);
                         }
                     }
                 }
@@ -3499,7 +3602,7 @@ fn build_mesh(
                 continue;
             }
             match path {
-                Some(p) if !p.is_empty() => load_cached(p, &mut textures, &mut sets_by_path),
+                Some(p) if !p.is_empty() => load_cached(p, &mut making, &mut sets_by_path),
                 // No colour map on layer 0: the surface comes from the other
                 // material layers, which aren't shaded yet. Drawing it plain
                 // white is wrong (a white ring through the login planet), so
@@ -3561,9 +3664,8 @@ fn build_mesh(
     // Animated texture rows rewrite the constants every frame: those meshes
     // keep one copy per frame in flight.
     let mut material_stride = 0;
-    let material_buffer = if layered_draws.is_empty() {
-        None
-    } else {
+    let has_materials = !layered_draws.is_empty();
+    if has_materials {
         let buffer = if texture_animators.is_empty() {
             upload_buffer(device, allocator, &uniforms, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials")?
         } else {
@@ -3571,9 +3673,11 @@ fn build_mesh(
             material_stride = stride;
             upload_buffer(device, allocator, &copies, vk::BufferUsageFlags::UNIFORM_BUFFER, "mesh.materials")?
         };
+        let constants = buffer.buffer;
+        making.buffers.push(buffer);
         for (blend, index, views, offset) in layered_draws {
             let set = allocate_material_set(
-                device, descriptor_pool, shared.material_set_layout, buffer.buffer,
+                device, descriptor_pool, shared.material_set_layout, constants,
                 offset as vk::DeviceSize, views,
             )?;
             let list = match blend {
@@ -3584,8 +3688,7 @@ fn build_mesh(
             };
             list[index].material_set = set;
         }
-        Some(buffer)
-    };
+    }
 
     let shadow_draws = shadow_pass::model_casters(model, &opaque_draws, &alpha_draws, &hidden_draws);
     let anchor = (Vec3::from_array(model.aabb_min) + Vec3::from_array(model.aabb_max)) * 0.5;
@@ -3601,10 +3704,18 @@ fn build_mesh(
         None => (identity_skin_set, None, 0),
     };
 
+    // Made: nothing below fails.
+    let mut buffers = std::mem::take(&mut making.buffers).into_iter();
+    let mut buffer = || buffers.next().expect("pushed above");
+    let (vertex_buffer, index_buffer) = (buffer(), buffer());
+    let material_buffer = has_materials.then(buffer);
     Ok(Mesh {
         vertex_buffer,
         index_buffer,
-        textures,
+        textures: std::mem::take(&mut making.images),
+        shared: std::mem::take(&mut making.shared),
+        lacks: lacks.get(),
+        pool: None,
         opaque_draws,
         alpha_draws,
         additive_draws,
@@ -5242,7 +5353,7 @@ pub(crate) fn device_buffer(
         )?
     };
     let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-    let allocation = allocator.lock().unwrap().allocate(&AllocationCreateDesc {
+    let allocation = gpu_memory::allocate(allocator, &AllocationCreateDesc {
         name,
         requirements,
         location: MemoryLocation::GpuOnly,
@@ -5253,7 +5364,7 @@ pub(crate) fn device_buffer(
         Ok(a) => a,
         Err(e) => {
             unsafe { device.destroy_buffer(buffer, None) };
-            return Err(anyhow!("allocate {name}: {e}"));
+            return Err(e);
         }
     };
     let bound = unsafe { device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset()) };
@@ -5309,17 +5420,14 @@ pub(crate) fn host_buffer(
         )?
     };
     let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name,
-            requirements,
-            location: MemoryLocation::CpuToGpu,
-            linear: true,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+    let allocation = gpu_memory::allocate(allocator, &AllocationCreateDesc {
+        name,
+        requirements,
+        location: MemoryLocation::CpuToGpu,
+        linear: true,
+        allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+    })
+    .inspect_err(|_| unsafe { device.destroy_buffer(buffer, None) })?;
     unsafe {
         device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())?;
     }
@@ -5548,15 +5656,16 @@ fn make_skin_set(
         data.extend_from_slice(&m.to_cols_array());
     }
     let (copies, stride) = per_frame_copies(bytemuck_cast(&data));
-    let buffer = upload_buffer(device, allocator, &copies, vk::BufferUsageFlags::STORAGE_BUFFER, "mesh.skin")?;
+    let mut buffer = upload_buffer(device, allocator, &copies, vk::BufferUsageFlags::STORAGE_BUFFER, "mesh.skin")?;
 
     let layouts = [layout];
-    let set = unsafe {
-        device.allocate_descriptor_sets(
-            &vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(pool)
-                .set_layouts(&layouts),
-        )?[0]
+    let info = vk::DescriptorSetAllocateInfo::default().descriptor_pool(pool).set_layouts(&layouts);
+    let set = match unsafe { device.allocate_descriptor_sets(&info) } {
+        Ok(sets) => sets[0],
+        Err(e) => {
+            free_buffer(device, allocator, &mut buffer);
+            return Err(e.into());
+        }
     };
     let buffer_info = [vk::DescriptorBufferInfo::default()
         .buffer(buffer.buffer)
@@ -5605,9 +5714,9 @@ fn per_frame_copies(data: &[u8]) -> (Vec<u8>, u32) {
     (out, stride as u32)
 }
 
-/// Things made once per texture path and shared from then on.
+/// Things made once per texture key ([`world::texture_key`]), shared from then on and let go of with their last user.
 struct PathCache<T> {
-    by_path: HashMap<String, T>,
+    by_path: HashMap<String, (T, usize)>,
 }
 
 impl<T> PathCache<T> {
@@ -5615,12 +5724,24 @@ impl<T> PathCache<T> {
         PathCache { by_path: HashMap::new() }
     }
 
-    /// What `path` was made into, or what `make` makes of it now. A failure is not kept.
-    fn get_or_make(&mut self, path: &str, make: impl FnOnce() -> Result<T>) -> Result<&T> {
-        match self.by_path.entry(world::texture_key(path)) {
-            Entry::Occupied(e) => Ok(e.into_mut()),
-            Entry::Vacant(e) => Ok(e.insert(make()?)),
+    /// What `key` was made into, or what `make` makes of it now, for one more user when `uses`. A failure is not kept.
+    fn get_or_make(&mut self, key: &str, uses: bool, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+        let (made, users) = match self.by_path.entry(key.to_string()) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert((make()?, 0)),
+        };
+        *users += usize::from(uses);
+        Ok(made)
+    }
+
+    /// One user of `key` less: what it was made into, when that was the last.
+    fn release(&mut self, key: &str) -> Option<T> {
+        let (_, users) = self.by_path.get_mut(key)?;
+        *users = users.saturating_sub(1);
+        if *users > 0 {
+            return None;
         }
+        self.by_path.remove(key).map(|(made, _)| made)
     }
 }
 
@@ -5739,21 +5860,18 @@ impl GpuImage {
             )?
         };
         let requirements = unsafe { device.get_image_memory_requirements(image) };
-        let allocation = allocator
-            .lock()
-            .unwrap()
-            .allocate(&AllocationCreateDesc {
-                name,
-                requirements,
-                location: MemoryLocation::GpuOnly,
-                linear: false,
-                allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-            })
-            .map_err(|e| anyhow!("allocate image {name}: {e}"))?;
+        let allocation = gpu_memory::allocate(allocator, &AllocationCreateDesc {
+            name,
+            requirements,
+            location: MemoryLocation::GpuOnly,
+            linear: false,
+            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+        })
+        .inspect_err(|_| unsafe { device.destroy_image(image, None) })?;
         unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
         // Recorded into this frame's upload batch, which the renderer submits before the frame (`upload`).
-        upload::record(device, allocator, command_pool, levels, |cb, staging_buffer| unsafe {
+        let recorded = upload::record(device, allocator, command_pool, levels, |cb, staging_buffer| unsafe {
             let range = vk::ImageSubresourceRange {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 base_mip_level: 0,
@@ -5800,7 +5918,12 @@ impl GpuImage {
                 vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
                 vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
             );
-        })?;
+        });
+        if let Err(e) = recorded {
+            unsafe { device.destroy_image(image, None) };
+            let _ = allocator.lock().unwrap().free(allocation);
+            return Err(e);
+        }
 
         let view = unsafe {
             device.create_image_view(
@@ -5903,12 +6026,26 @@ mod tests {
     fn path_cache_makes_each_texture_once() {
         let mut cache = PathCache::new();
         // A failure is retried, not remembered.
-        assert!(cache.get_or_make(r"Art\Kit.tex", || Err(anyhow!("no memory"))).is_err());
-        assert_eq!(*cache.get_or_make(r"Art\Kit.tex", || Ok(1)).unwrap(), 1);
+        let key = world::texture_key(r"Art\Kit.tex");
+        assert!(cache.get_or_make(&key, true, || Err(anyhow!("no memory"))).is_err());
+        assert_eq!(*cache.get_or_make(&key, true, || Ok(1)).unwrap(), 1);
         for same in [r"Art\Kit.tex", "art/kit.tex", "ClientData://Art/Kit.tex"] {
-            assert_eq!(*cache.get_or_make(same, || panic!("made twice")).unwrap(), 1);
+            assert_eq!(*cache.get_or_make(&world::texture_key(same), false, || panic!("made twice")).unwrap(), 1);
         }
-        assert_eq!(*cache.get_or_make(r"Art\Other.tex", || Ok(2)).unwrap(), 2);
+        assert_eq!(*cache.get_or_make("art/other.tex", true, || Ok(2)).unwrap(), 2);
+    }
+
+    #[test]
+    fn a_shared_texture_goes_with_its_last_user() {
+        let mut cache = PathCache::new();
+        for _ in 0..2 {
+            cache.get_or_make("kit", true, || Ok(1)).unwrap();
+        }
+        // A user that draws with it twice counts once.
+        cache.get_or_make("kit", false, || Ok(1)).unwrap();
+        assert_eq!((cache.release("kit"), cache.release("kit"), cache.release("kit")), (None, Some(1), None));
+        // Asked for again, it is made again.
+        assert_eq!(*cache.get_or_make("kit", true, || Ok(2)).unwrap(), 2);
     }
 
     const IDLE: u16 = 150;

@@ -12,6 +12,7 @@
 //! vertices) keeps a copy per slot (`scene.rs`, `ui_render.rs`), and the
 //! shared render targets are ordered after the previous frame by barriers.
 
+use crate::gpu_memory;
 use crate::graphics::GraphicsSettings;
 use crate::post::{self, PostChain, PostOptions};
 use crate::scene::{Part, Scene, SceneTargets, FRAMES_IN_FLIGHT};
@@ -26,8 +27,10 @@ use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, Allocator, Allocat
 use gpu_allocator::MemoryLocation;
 use openstar_vfs::FileSystem;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use winit::window::Window;
 
 pub struct GfxContext {
@@ -108,6 +111,40 @@ pub struct GfxContext {
     allocator: Option<Arc<Mutex<Allocator>>>,
     /// Per-pass GPU times for OPENSTAR_FRAME_PROFILE (`None` otherwise).
     gpu_timer: Option<crate::frame_profile::GpuTimer>,
+    /// `OPENSTAR_GPU_MEMORY`: how often what the allocator holds is logged by kind, and when it last was.
+    memory_log: Option<(Duration, Instant)>,
+    memory: Memory,
+}
+
+/// How often [`GfxContext::measure_memory`] does.
+const MEASURE_MEMORY: Duration = Duration::from_millis(250);
+
+/// The device's memory, and the client's part of it.
+struct Memory {
+    /// Its largest heap of its own, and the size of that, bytes.
+    heap: usize,
+    size: u64,
+    /// It tells the budget of each program.
+    has_budget: bool,
+    /// `OPENSTAR_GPU_MEMORY_LIMIT` and `OPENSTAR_GPU_MEMORY_STOP_MIB`, bytes.
+    limit: Option<u64>,
+    stop: Option<u64>,
+    /// What the client has and may have, bytes, and when that was asked.
+    taken: u64,
+    budget: u64,
+    at: Option<Instant>,
+}
+
+impl Memory {
+    fn of(instance: &ash::Instance, device: vk::PhysicalDevice, has_budget: bool) -> Memory {
+        let memory = unsafe { instance.get_physical_device_memory_properties(device) };
+        let heaps = memory.memory_heaps_as_slice().iter().enumerate();
+        let own = heaps.filter(|(_, h)| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL));
+        let (heap, size) = own.map(|(i, h)| (i, h.size)).max_by_key(|h| h.1).unwrap_or((0, 0));
+        let mib = |name| std::env::var(name).ok()?.parse::<u64>().ok().map(|mib| mib << 20);
+        let (limit, stop) = (mib("OPENSTAR_GPU_MEMORY_LIMIT"), mib("OPENSTAR_GPU_MEMORY_STOP_MIB"));
+        Memory { heap, size, has_budget, limit, stop, taken: 0, budget: size, at: None }
+    }
 }
 
 impl GfxContext {
@@ -149,7 +186,11 @@ impl GfxContext {
         let queue_info = [vk::DeviceQueueCreateInfo::default()
             .queue_family_index(queue_family_index)
             .queue_priorities(&queue_priorities)];
-        let device_ext = [ash::khr::swapchain::NAME.as_ptr()];
+        let known = unsafe { instance.enumerate_device_extension_properties(physical_device) }.unwrap_or_default();
+        let budget_ext = ash::ext::memory_budget::NAME;
+        let has_budget = known.iter().any(|e| e.extension_name_as_c_str() == Ok(budget_ext));
+        let mut device_ext = vec![ash::khr::swapchain::NAME.as_ptr()];
+        device_ext.extend(has_budget.then_some(budget_ext.as_ptr()));
 
         let mut features13 =
             vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true).synchronization2(false);
@@ -235,6 +276,8 @@ impl GfxContext {
         .map_err(|e| anyhow!("create gpu allocator: {e}"))?;
         let allocator = Arc::new(Mutex::new(allocator));
 
+        let memory = Memory::of(&instance, physical_device, has_budget);
+
         // ---- Depth buffer for the 3D pass ----------------------------
         let depth_format = pick_depth_format(&instance, physical_device);
         let (depth_image, depth_view, depth_allocation) =
@@ -297,6 +340,11 @@ impl GfxContext {
             egui: Some(egui),
             allocator: Some(allocator),
             gpu_timer,
+            memory,
+            memory_log: std::env::var("OPENSTAR_GPU_MEMORY")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .map(|s: u64| (Duration::from_secs(s.max(1)), Instant::now())),
         })
     }
 
@@ -361,22 +409,84 @@ impl GfxContext {
         Ok(())
     }
 
+    /// Ask how much of the device's memory the client has and may have (its budget: `VK_EXT_memory_budget`, else the
+    /// device's whole heap), some times a second, and tell [`gpu_memory`]. `OPENSTAR_GPU_MEMORY_LIMIT` is another budget.
+    fn measure_memory(&mut self) {
+        if self.memory.at.is_some_and(|at| at.elapsed() < MEASURE_MEMORY) {
+            return;
+        }
+        self.memory.at = Some(Instant::now());
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut properties = vk::PhysicalDeviceMemoryProperties2::default();
+        if self.memory.has_budget {
+            properties = properties.push_next(&mut budget);
+        }
+        unsafe { self.instance.get_physical_device_memory_properties2(self.physical_device, &mut properties) };
+        let heap = self.memory.heap;
+        let told = self.memory.has_budget.then(|| (budget.heap_usage[heap], budget.heap_budget[heap]));
+        let most = told.map_or(self.memory.size, |t| t.1).min(self.memory.limit.unwrap_or(u64::MAX));
+        // The report is a list of every allocation, so it is made only when it matters.
+        let near = told.is_none_or(|(taken, _)| taken > most / 2);
+        let report = self.allocator.as_ref().filter(|_| near).map(|a| a.lock().unwrap().generate_report());
+        let (reserved, used) = report.map_or((0, 0), |r| (r.total_reserved_bytes, r.total_allocated_bytes));
+        (self.memory.taken, self.memory.budget) = (told.map_or(reserved, |t| t.0), most);
+        gpu_memory::set_room(self.memory.taken, reserved - used, most);
+    }
+
+    /// How much of the memory it may have the client has, 0 to 1.
+    pub fn memory_used(&self) -> f32 {
+        self.memory.taken as f32 / self.memory.budget.max(1) as f32
+    }
+
+    /// Whether the client has more than `OPENSTAR_GPU_MEMORY_STOP_MIB`, past which a test run is to end.
+    pub fn memory_past_stop(&self) -> bool {
+        self.memory.stop.is_some_and(|stop| self.memory.taken > stop)
+    }
+
     /// Log what the allocator holds against the device's memory heaps and its allocation limit.
     pub fn log_memory(&self, when: &str) {
         let Some(allocator) = &self.allocator else { return };
         let report = allocator.lock().unwrap().generate_report();
-        let memory = unsafe { self.instance.get_physical_device_memory_properties(self.physical_device) };
         let limits = unsafe { self.instance.get_physical_device_properties(self.physical_device) }.limits;
         let mib = |bytes: u64| bytes >> 20;
-        let heap = memory.memory_heaps_as_slice().iter().filter(|h| h.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL));
         log::info!(
-            "gpu memory {when}: {} MiB in use, {} MiB reserved in {} blocks (limit {} allocations); device heap {} MiB",
+            "gpu memory {when}: {} MiB in use, {} MiB reserved in {} blocks (limit {} allocations); device heap {} MiB, the \
+             client has {} MiB of a budget of {}",
             mib(report.total_allocated_bytes),
             mib(report.total_reserved_bytes),
             report.blocks.len(),
             limits.max_memory_allocation_count,
-            mib(heap.map(|h| h.size).max().unwrap_or(0)),
+            mib(self.memory.size),
+            mib(self.memory.taken),
+            mib(self.memory.budget),
         );
+    }
+
+    /// With `OPENSTAR_GPU_MEMORY`, log what the allocator holds by kind ([`memory_kind`]) and how much of what the scene
+    /// keeps, every so often.
+    fn log_memory_by_kind(&mut self) {
+        let Some((every, last)) = &mut self.memory_log else { return };
+        if last.elapsed() < *every {
+            return;
+        }
+        *last = Instant::now();
+        self.log_memory("now");
+        let Some(allocator) = &self.allocator else { return };
+        let report = allocator.lock().unwrap().generate_report();
+        let mut kinds: HashMap<String, (usize, u64)> = HashMap::new();
+        for a in &report.allocations {
+            let (count, bytes) = kinds.entry(memory_kind(&a.name)).or_default();
+            *count += 1;
+            *bytes += a.size;
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.1.cmp(&a.1.1).then_with(|| a.0.cmp(&b.0)));
+        for (kind, (count, bytes)) in kinds {
+            log::info!("gpu memory:   {:8.1} MiB in {count:6} of {kind}", bytes as f64 / (1 << 20) as f64);
+        }
+        if let Some(scene) = &self.scene {
+            log::info!("gpu memory:   the scene holds {}", scene.holdings());
+        }
     }
 
     /// The scene, for changes that only add to what it draws (or none).
@@ -539,6 +649,8 @@ impl GfxContext {
         ui_frame: Option<(&DrawList, &mut GlyphAtlas)>,
         movies: &[MovieView],
     ) -> Result<()> {
+        self.measure_memory();
+        self.log_memory_by_kind();
         let slot = self.slot;
         let fence = self.in_flight[slot];
         unsafe {
@@ -565,12 +677,20 @@ impl GfxContext {
             // UI uploads may replace what this slot used. Without a draw list
             // this frame there is no UI (the last one's vertices are not
             // drawn again).
-            let draw_ui = ui_frame.is_some();
+            let mut draw_ui = ui_frame.is_some();
             // The costume windows' models, whose textures the UI's quads name.
             let costumes = ui_frame.as_ref().map_or(&[][..], |(list, _)| &list.previews);
             let previews = self.scene.as_mut().map(|s| s.prepare_previews(slot, costumes)).unwrap_or_default();
             if let (Some(ui), Some((list, atlas))) = (self.ui.as_mut(), ui_frame) {
-                ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews, movies)?;
+                let ready = ui.prepare(slot, self.queue, self.command_pool, list, atlas, &previews, movies);
+                // Short of memory the frame goes without the UI, and the next one tries again.
+                if let Err(e) = ready {
+                    if !gpu_memory::is_shortage(&e) {
+                        return Err(e);
+                    }
+                    gpu_memory::log_failure("ui:", "a frame without it", &e);
+                    draw_ui = false;
+                }
             }
 
             // Upload egui textures (does its own internal submit). A replaced
@@ -951,6 +1071,17 @@ impl GfxContext {
     }
 }
 
+/// What an allocation called `name` is counted under in [`GfxContext::log_memory_by_kind`]: a texture, which is called by
+/// its path, by the first two folders of it.
+fn memory_kind(name: &str) -> String {
+    let path = name.replace('\\', "/").to_ascii_lowercase();
+    if !path.ends_with(".tex") {
+        return name.to_string();
+    }
+    let path = path.rsplit_once("://").map_or(path.as_str(), |(_, p)| p);
+    format!("textures of {}", path.split('/').take(2).collect::<Vec<_>>().join("/"))
+}
+
 impl Drop for GfxContext {
     fn drop(&mut self) {
         unsafe {
@@ -1041,17 +1172,13 @@ fn create_readback(
         )?
     };
     let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name: "capture-readback",
-            requirements,
-            location: MemoryLocation::GpuToCpu,
-            linear: true,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate readback: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name: "capture-readback",
+        requirements,
+        location: MemoryLocation::GpuToCpu,
+        linear: true,
+        allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_buffer_memory(buffer, allocation.memory(), allocation.offset())? };
     Ok((buffer, allocation))
 }
@@ -1168,17 +1295,13 @@ fn create_depth(
         )?
     };
     let requirements = unsafe { device.get_image_memory_requirements(image) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name: "depth",
-            requirements,
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate depth image: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name: "depth",
+        requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
 
     let view = unsafe {
@@ -1322,5 +1445,17 @@ fn scene_extent(extent: vk::Extent2D, scale: f32) -> vk::Extent2D {
     vk::Extent2D {
         width: ((extent.width as f32 * scale).round() as u32).max(1),
         height: ((extent.height as f32 * scale).round() as u32).max(1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textures_are_counted_by_their_folders() {
+        assert_eq!(memory_kind(r"Art\Prop\Natural\Log\PRP_Log_Color.tex"), "textures of art/prop");
+        assert_eq!(memory_kind("ClientData://Art/Terrain/Snow/Snow.tex"), "textures of art/terrain");
+        assert_eq!(memory_kind("mesh.vertices"), "mesh.vertices");
     }
 }

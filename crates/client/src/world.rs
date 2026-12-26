@@ -634,6 +634,8 @@ pub struct LoadedBuilding {
     /// [`BuildingRef::key`].
     pub key: String,
     pub building: Arc<Building>,
+    /// The sectors its parts name.
+    sectors: Vec<SectorRef>,
 }
 
 /// What the [`Streamer`] delivers.
@@ -998,6 +1000,32 @@ impl Streamer {
         }
     }
 
+    /// Forget having read the models and buildings of `keys` and having `textures` uploaded: the scene let go of them.
+    pub fn forget(&mut self, keys: &[Arc<str>], textures: &[String]) {
+        if !keys.is_empty() {
+            let mut seen = self.shared.seen_models.lock().unwrap();
+            let forgotten = keys.iter().filter(|key| seen.remove(&***key)).count();
+            self.models_delivered = self.models_delivered.saturating_sub(forgotten);
+        }
+        if !textures.is_empty() {
+            let mut share = self.shared.textures.lock().unwrap();
+            for key in textures {
+                share.uploaded.remove(key);
+            }
+        }
+    }
+
+    /// Have those of the models and buildings `area` places read that are not there nor on their way: the scene may have
+    /// let go of one ([`Streamer::forget`]) after the tile was read.
+    pub fn want_models(&self, area: &Area) {
+        self.shared.queue_area(area);
+    }
+
+    /// The same of what a building is made of.
+    pub fn want_building(&self, building: &LoadedBuilding) {
+        self.shared.queue_models(building_jobs(&building.building, &building.sectors));
+    }
+
     /// Whether `tile` is requested (loaded or on its way).
     pub fn is_requested(&self, tile: TileId) -> bool {
         self.requested.contains(&tile)
@@ -1076,15 +1104,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let layers = tile_layers(&fs, &shared, &area);
                 let water = load_water(&fs, &shared, &area);
                 // Queue the models and buildings this tile places that no tile has yet.
-                shared.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
-                let fresh: Vec<BuildingRef> = {
-                    let mut seen = shared.seen_models.lock().unwrap();
-                    area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
-                };
-                if !fresh.is_empty() {
-                    shared.queue.lock().unwrap().buildings.extend(fresh);
-                    shared.wake.notify_all();
-                }
+                shared.queue_area(&area);
                 let gpu_vertices = crate::scene::terrain_vertices(&terrain);
                 let water_tables = shared.water_tables.clone();
                 Loaded::Tile(Box::new(LoadedTile {
@@ -1094,11 +1114,9 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
             Job::Building(building) => {
                 let (parts, sectors) = structure::load(&fs, &building, |path| shared.structure(&fs, path));
                 // Before the building itself, so that the models are waited for as soon as it is in.
-                let sectors = sectors.into_iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s) });
-                let props = parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags));
-                shared.queue_models(sectors.chain(props));
+                shared.queue_models(building_jobs(&parts, &sectors));
                 log::debug!("world: read {}: {} parts", building.key(), parts.parts.len());
-                Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts) })
+                Loaded::Building(LoadedBuilding { key: building.key(), building: Arc::new(parts), sectors })
             }
             Job::Model(ModelJob { key, source }) => {
                 let start = std::time::Instant::now();
@@ -1179,7 +1197,26 @@ fn prop_part_shown(entry: Option<u32>, all_defaults: bool) -> bool {
     entry.is_none_or(|e| e & 0x1_0000 != 0 && (all_defaults || PROP_KEYS.contains(&(e as u16))))
 }
 
+/// The jobs that read the models of a building's `parts`, `sectors` being those they name.
+fn building_jobs<'a>(parts: &'a Building, sectors: &'a [SectorRef]) -> impl Iterator<Item = ModelJob> + 'a {
+    let sectors = sectors.iter().map(|s| ModelJob { key: s.key.to_string(), source: ModelSource::Sector(s.clone()) });
+    sectors.chain(parts.parts.iter().filter(|p| !p.sector).map(|p| prop_job(&p.model, p.flags)))
+}
+
 impl Shared {
+    /// Queue the models and the buildings `area` places that this world has not had yet.
+    fn queue_area(&self, area: &Area) {
+        self.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
+        let fresh: Vec<BuildingRef> = {
+            let mut seen = self.seen_models.lock().unwrap();
+            area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
+        };
+        if !fresh.is_empty() {
+            self.queue.lock().unwrap().buildings.extend(fresh);
+            self.wake.notify_all();
+        }
+    }
+
     /// Queue those of `jobs` whose model this world has not had yet.
     fn queue_models(&self, jobs: impl Iterator<Item = ModelJob>) {
         let fresh: Vec<ModelJob> = {

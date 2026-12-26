@@ -386,7 +386,7 @@ impl Scene {
     fn upload_cloud(&mut self, path: &str, cloud: &CloudModel) -> Option<CloudMesh> {
         let model = &cloud.model;
         let animator = PropAnimator::new(model)?;
-        let pool = self.world_pool(super::world_view::sets_needed(model))?;
+        let pool = self.model_pool(super::world_view::sets_needed(model))?;
         let shared = self.shared_sets();
         let pose = animator.pose(0.0);
         let mesh = build_mesh(
@@ -394,13 +394,8 @@ impl Scene {
             Some(&*cloud.textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, Some(&pose), None,
             LayeredMaterials::All, self.world.as_ref().map(|w| w.textures()),
         );
-        match mesh {
-            Ok(mesh) => Some(CloudMesh { mesh, animator, spheres: bone_spheres(model) }),
-            Err(e) => {
-                log::warn!("world: cloud {path}: {e}");
-                None
-            }
-        }
+        let mesh = self.with_pool(mesh, pool, "world: cloud", path)?;
+        Some(CloudMesh { mesh, animator, spheres: bone_spheres(model) })
     }
 }
 

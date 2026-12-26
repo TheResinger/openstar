@@ -249,7 +249,7 @@ impl Scene {
         };
         let pool = create_descriptor_pool(&self.device, pool_size)?;
         let built = match model {
-            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None).map(|c| (c, &costume.body)),
+            PreviewModel::Figure(costume) => self.build_character(costume, Some(fs as &dyn TextureSource), pool, None, LayeredMaterials::None, None).map(|c| (c, &costume.body)),
             PreviewModel::Creature { model, textures, pieces } => {
                 self.build_creature(model, textures, pieces, LayeredMaterials::All, fs, pool).map(|c| (c, &**model))
             }
@@ -305,6 +305,7 @@ impl Scene {
             a.full_matrices = true;
         }
         let pose = animator.as_ref().map(|a| a.pose(0.0));
+        let mut making = Making::new(&self.device, &self.allocator, None);
         let mesh = build_mesh(
             &self.device, &self.allocator, self.queue, self.command_pool, pool, &self.shared_sets(), model,
             Some(textures as &dyn TextureSource), false, Mat4::IDENTITY, Vec4::ONE, pose.as_deref(), None,
@@ -321,9 +322,17 @@ impl Scene {
             };
             let bones = piece.model.bones.len().max(1);
             let init = anchored_skin(anchor, bones, &skin);
-            let mesh = self.build_character_mesh(
-                &piece.model, Some(&init), None, LayeredMaterials::None, Some(fs as &dyn TextureSource), pool,
-            )?;
+            let made = self.build_character_mesh(
+                &piece.model, Some(&init), None, LayeredMaterials::None, Some(fs as &dyn TextureSource), pool, None,
+            );
+            let mesh = match made {
+                Ok(mesh) => mesh,
+                Err(e) => {
+                    making.take_mesh(mesh);
+                    attachments.into_iter().for_each(|a: Attachment| making.take_mesh(a.mesh));
+                    return Err(e);
+                }
+            };
             attachments.push(Attachment { mesh, slot: piece.slot, driver: vec![None; bones], hold: Some(hold) });
         }
         Ok(Character {
@@ -535,17 +544,13 @@ fn attachment_image(
         )?
     };
     let requirements = unsafe { device.get_image_memory_requirements(image) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name,
-            requirements,
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name,
+        requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
     let view = unsafe {
         device.create_image_view(

@@ -147,6 +147,7 @@ pub struct Building {
 }
 
 /// A sector to read, in one of the looks of its structure.
+#[derive(Clone)]
 pub struct SectorRef {
     pub key: Arc<str>,
     pub path: String,

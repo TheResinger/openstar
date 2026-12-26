@@ -1838,6 +1838,25 @@ impl Entities {
         worker.done.try_iter().filter_map(|(key, assembled)| Some((key, assembled?))).collect()
     }
 
+    /// Forget having asked for the models, figures and held items of `keys`, which the scene let go of: they are asked for
+    /// again when a unit wears one.
+    pub fn forget(&mut self, keys: &[Arc<str>]) {
+        if keys.is_empty() {
+            return;
+        }
+        let keys: HashSet<&str> = keys.iter().map(|key| &**key).collect();
+        self.asked_models.retain(|&id| !keys.contains(model_key(id).as_str()));
+        if let Some(worker) = &mut self.costumes {
+            worker.asked.retain(|key| !keys.contains(key.as_str()));
+        }
+        for dressed in self.units.values().filter_map(|e| e.dressed.get()) {
+            let drawn = dressed.drawn_as.as_ref().map(|d| &d.0);
+            if drawn.into_iter().chain(dressed.held.as_ref().map(|h| &h.0)).any(|key| keys.contains(&**key)) {
+                dressed.assembled.set(false);
+            }
+        }
+    }
+
     /// Units registered (drawn or not).
     pub fn len(&self) -> usize {
         self.units.len()

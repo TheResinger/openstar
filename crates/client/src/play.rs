@@ -1322,14 +1322,19 @@ impl WorldSession {
                 });
                 if let Some(p) = last_position(&c.commands).filter(|_| aboard.unwrap_or(0) == 0) {
                     log::info!("world: the server moved us to {p:?}");
-                    self.position = Vec3::from_array(p);
-                    self.body = Body { position: self.position, grounded: true, ..Default::default() };
-                    self.sent = None;
-                    self.snap_next = true;
+                    self.put(Vec3::from_array(p));
                 }
             }
             _ => {}
         }
+    }
+
+    /// Put the player at `position`, wherever it was.
+    pub fn put(&mut self, position: Vec3) {
+        self.position = position;
+        self.body = Body { position, grounded: true, ..Default::default() };
+        self.sent = None;
+        self.snap_next = true;
     }
 
     /// An input action going down or up (`spec/rules/key-bindings.md` §6).
@@ -2000,6 +2005,13 @@ impl WorldSession {
                 scene.world_remove_far(t);
             }
         }
+        let used = gfx.memory_used();
+        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used)).unwrap_or_default();
+        self.streamer.forget(&gone.keys, &gone.textures);
+        self.entities.forget(&gone.keys);
+        if gone.wanted {
+            self.areas.values().for_each(|area| self.streamer.want_models(area));
+        }
         for loaded in self.streamer.poll() {
             match loaded {
                 Loaded::Tile(tile) => {
@@ -2023,6 +2035,7 @@ impl WorldSession {
                 }
                 Loaded::Building(building) => {
                     self.collision.add_building(&building.key, building.building.clone());
+                    self.streamer.want_building(&building);
                     if let Some(scene) = gfx.scene_mut() {
                         scene.world_add_building(building);
                     }
@@ -2047,6 +2060,7 @@ impl WorldSession {
             if !self.streamer.is_requested(tile.id) {
                 continue;
             }
+            self.streamer.want_models(&tile.area);
             if let Some(scene) = gfx.scene_mut() {
                 let _s = crate::frame_profile::span("stream: scene tile");
                 scene.world_add_tile(&tile);

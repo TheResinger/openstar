@@ -434,7 +434,7 @@ impl Scene {
                     Ok(t) => {
                         pass.textures.insert(key.clone(), t);
                     }
-                    Err(e) => log::warn!("particles: texture {key}: {e:#}"),
+                    Err(e) => crate::gpu_memory::log_failure("particles: texture", key, &e),
                 }
             }
         }
