@@ -358,10 +358,10 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x025E	606	CharacterInitialize	S2C	derived	0	1288			FUN_14008cee0	FUN_1403b5f80			protocol/0x025E-CharacterInitialize.md	protocol/_BANK.md,protocol/_MACHINERY.md,protocol/_MAIL.md,protocol/_MOUNTS.md,protocol/_QUESTING.md,protocol/_STRUCTS.md,protocol/_TAXI.md,protocol/_WORLD-ENTRY.md	Verify against a real-client capture
 0x025F	607		S2C	unreversed	0	44			FUN_140095c20	FUN_140600e10					Decompile read=FUN_140095c20; inspect handler FUN_140600e10
 0x0260	608		S2C	unreversed	0	16			FUN_140095ce0	FUN_140600e10					Decompile read=FUN_140095ce0; inspect handler FUN_140600e10
-0x0261	609		S2C	unreversed	0	16			FUN_140095a80	FUN_140577920					Decompile read=FUN_140095a80; inspect handler FUN_140577920
+0x0261	609	UnitVisualEffects	S2C	verified	0	16			FUN_140095a80	FUN_140577920			protocol/0x0261-UnitVisualEffects.md		Verify against a real-client capture
 0x0262	610	RegisterWorldUnit	S2C	partial	8	288			FUN_140096fa0	FUN_1403d9760			protocol/0x0262-RegisterWorldUnit.md	protocol/_BANK.md,protocol/_COMBAT.md,protocol/_GROUPS.md,protocol/_ITEM-USE-ACTION-BARS.md,protocol/_LEVEL-1-20-MISSING.md,protocol/_LOOT-ROLLS.md,protocol/_MACHINERY.md,protocol/_MAIL.md,protocol/_MOUNTS.md,protocol/_QUESTING.md,protocol/_STRUCTS.md,protocol/_TAXI.md,protocol/_VEHICLES.md,protocol/_WORLD-ENTRY.md	Resolve 8 unproven/unknown field(s) via FUN_1403d9760
-0x0263	611		S2C	unreversed	0	36			FUN_1400959c0	FUN_140577660					Decompile read=FUN_1400959c0; inspect handler FUN_140577660
-0x0264	612		S2C	unreversed	0	24			FUN_140095b40	FUN_140577d20					Decompile read=FUN_140095b40; inspect handler FUN_140577d20
+0x0263	611	UnitVisualEffect	S2C	derived	0	36			FUN_1400959c0	FUN_140577660			protocol/0x0263-UnitVisualEffect.md		Verify against a real-client capture
+0x0264	612	UnitVisualGroup	S2C	derived	1	24			FUN_140095b40	FUN_140577d20			protocol/0x0264-UnitVisualGroup.md		Resolve 1 unproven/unknown field(s)
 0x0265	613		C2S	unreversed	0	16	FUN_140082c00	FUN_140082c10							Decompile write=FUN_140082c10, size=FUN_140082c00
 0x0267	615	CancelCREDDOrder	C2S	derived	2	24	FUN_140083310	FUN_1400919b0			FUN_140712400	CancelOrder(0)	protocol/0x0267-CancelCREDDOrder.md		Verify against a real-client capture
 0x0269	617	RequestCREDDExchangeInfo	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0			FUN_1407123c0	RequestExchangeInfo(0)	protocol/0x0269-RequestCREDDExchangeInfo.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
@@ -871,10 +871,10 @@ opcode_hex	opcode_dec	spec_name	direction	spec_status	unknown_fields	struct_size
 0x0770	1904	RedeemCREDD	C2S	derived	0	1	FUN_140001b70	FUN_140001ba0					protocol/0x0770-RedeemCREDD.md	protocol/_STORE.md	Verify against a real-client capture
 0x0775	1909		S2C	unreversed	0	8			FUN_140079f70						Decompile read=FUN_140079f70
 0x077D	1917		S2C	unreversed	0	4			FUN_14007ab50	FUN_1406011c0					Decompile read=FUN_14007ab50; inspect handler FUN_1406011c0
-0x077E	1918		S2C	unreversed	0	16			FUN_14008eaa0	FUN_1405781d0					Decompile read=FUN_14008eaa0; inspect handler FUN_1405781d0
+0x077E	1918	VisualEffectsEnd	S2C	derived	0	16			FUN_14008eaa0	FUN_1405781d0			protocol/0x077E-VisualEffectsEnd.md		Verify against a real-client capture
 0x077F	1919	PetDespawned	S2C	derived	0	4			FUN_14007ab50	FUN_1403c09b0			protocol/0x077F-PetDespawned.md	protocol/_LEVEL-1-20-MISSING.md	Verify against a real-client capture
-0x0784	1924		S2C	unreversed	0	4			FUN_14007ab50	FUN_140578050					Decompile read=FUN_14007ab50; inspect handler FUN_140578050
-0x0785	1925		S2C	unreversed	0	4			FUN_14007ab50	FUN_140578350					Decompile read=FUN_14007ab50; inspect handler FUN_140578350
+0x0784	1924	VisualEffectEnd	S2C	derived	0	4			FUN_14007ab50	FUN_140578050			protocol/0x0784-VisualEffectEnd.md		Verify against a real-client capture
+0x0785	1925	UnitVisualEffectsEnd	S2C	derived	0	4			FUN_14007ab50	FUN_140578350			protocol/0x0785-UnitVisualEffectsEnd.md		Verify against a real-client capture
 0x0786	1926	CharacterRename	C2S	verified	0	16	FUN_14007e4f0	FUN_14007e540					protocol/0x0786-CharacterRename.md		
 0x0788	1928	RenameCommunity	C2S	verified	0	32	FUN_140086880	FUN_1400868d0			FUN_1404b87b0		protocol/0x0788-RenameCommunity.md	protocol/_LEVEL-1-20-MISSING.md	
 0x078C	1932		S2C	unreversed	0	16			FUN_14007fef0	FUN_1403f42e0					Decompile read=FUN_14007fef0; inspect handler FUN_1403f42e0

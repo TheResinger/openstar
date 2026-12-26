@@ -54,6 +54,19 @@ impl Arb for GuildIdentity {
     }
 }
 
+impl Arb for VisualEffectInstance {
+    fn arb(g: &mut Gen) -> Self {
+        let f_instance_id = g.uint(32) as u32;
+        let f_unit_id = g.uint(32) as u32;
+        let f_visual_effect_id = g.uint(17) as u32;
+        let f_visual_effect_id_2 = g.uint(17) as u32;
+        let f_spell4_visual_id = g.uint(17) as u32;
+        let f_unknown_14 = g.uint(32) as u32;
+        let f_position = Vector3::arb(g);
+        Self { instance_id: f_instance_id, unit_id: f_unit_id, visual_effect_id: f_visual_effect_id, visual_effect_id_2: f_visual_effect_id_2, spell4_visual_id: f_spell4_visual_id, unknown_14: f_unknown_14, position: f_position }
+    }
+}
+
 impl Arb for AccountFriendCharacter {
     fn arb(g: &mut Gen) -> Self {
         let f_character_name = g.wstring();
@@ -1198,6 +1211,32 @@ impl Arb for CostumeItemUnlockBatchResult {
         let n_count = g.len(32);
         let f_item_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
         Self { result: f_result, item_ids: f_item_ids }
+    }
+}
+
+impl Arb for UnitVisualEffects {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_effects = (0..n_count).map(|_| VisualEffectInstance::arb(g)).collect();
+        Self { effects: f_effects }
+    }
+}
+
+impl Arb for UnitVisualEffect {
+    fn arb(g: &mut Gen) -> Self {
+        let f_effect = VisualEffectInstance::arb(g);
+        Self { effect: f_effect }
+    }
+}
+
+impl Arb for UnitVisualGroup {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unit_id = g.uint(32) as u32;
+        let f_spell4_visual_group_id = g.uint(16) as u16;
+        let f_unknown_08 = g.uint(32) as u32;
+        let n_count = g.len(32);
+        let f_instance_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
+        Self { unit_id: f_unit_id, spell4_visual_group_id: f_spell4_visual_group_id, unknown_08: f_unknown_08, instance_ids: f_instance_ids }
     }
 }
 
@@ -2744,6 +2783,28 @@ impl Arb for RedeemCREDD {
     fn arb(g: &mut Gen) -> Self {
         let _ = g;
         Self {  }
+    }
+}
+
+impl Arb for VisualEffectsEnd {
+    fn arb(g: &mut Gen) -> Self {
+        let n_count = g.len(32);
+        let f_instance_ids = (0..n_count).map(|_| g.uint(32) as u32).collect();
+        Self { instance_ids: f_instance_ids }
+    }
+}
+
+impl Arb for VisualEffectEnd {
+    fn arb(g: &mut Gen) -> Self {
+        let f_instance_id = g.uint(32) as u32;
+        Self { instance_id: f_instance_id }
+    }
+}
+
+impl Arb for UnitVisualEffectsEnd {
+    fn arb(g: &mut Gen) -> Self {
+        let f_unit_id = g.uint(32) as u32;
+        Self { unit_id: f_unit_id }
     }
 }
 

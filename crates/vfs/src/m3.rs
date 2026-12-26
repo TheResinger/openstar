@@ -92,6 +92,10 @@ pub struct Model {
     /// Header slot `0x0F0`'s records in full: the animated render states the submeshes (`+0x18`) and bones (`+0x06`)
     /// take, each evaluated over its parent's (`FUN_140300fd0`, see [`RenderState`]).
     pub render_states: Vec<RenderState>,
+    /// What the model does to the colours of the model it hangs on, or to its own when it hangs on none: the tracks of
+    /// a [`RenderState`] in the header itself, from `0x100` on (`FUN_140300fd0`, `FUN_140305c20`,
+    /// `spec/rules/spell-animation.md` §5.4). `None` for the nearly all that have none.
+    pub overlay: Option<Box<RenderState>>,
     /// The skins that dissolve the submeshes or draw a glow over them (header slot `0x560`, see [`Skin`]).
     pub skins: Vec<Skin>,
     /// The lights the model carries (header slot `0x318`, see [`Light`]).
@@ -212,6 +216,14 @@ pub struct RenderState {
     pub colour_98: Vec<(u32, [u8; 4])>,
     /// `+0xB0`: the larger of it and the parent's state `[20]`.
     pub value_b0: f32,
+}
+
+impl RenderState {
+    /// Whether it has no track, and so leaves its parent's state as it is (the rim's exponent aside).
+    pub fn changes_nothing(&self) -> bool {
+        self.colour.is_empty() && self.add.is_empty() && self.scalar_38.is_empty() && self.scalar_50.is_empty()
+            && self.visible.is_empty() && self.colour_98.is_empty()
+    }
 }
 
 /// The geometry record's tables for spawning particles on the mesh (`FUN_14032da00`, `spec/rules/particles.md` §6).
@@ -1129,6 +1141,7 @@ impl Model {
                 log::warn!("m3: render states: {e}");
                 Vec::new()
             }),
+            overlay: read_overlay(bytes),
             lights: read_lights(bytes, bone_count).unwrap_or_else(|e| {
                 log::warn!("m3: lights unreadable: {e}");
                 Vec::new()
@@ -1840,15 +1853,8 @@ fn read_flags_0f0(bytes: &[u8]) -> Result<Vec<u32>> {
 fn read_render_states(bytes: &[u8]) -> Result<Vec<RenderState>> {
     let (n, at) = resolve_array(bytes, SLOT_0F0, HEADER_SIZE, RECORD_0F0_SIZE)?;
     let nested = at + align_up_16(n * RECORD_0F0_SIZE);
-    let bytes_track = |desc: usize| -> Vec<(u32, u8)> {
-        let Ok((times, values)) = read_track_header(bytes, nested, desc, 1) else { return Vec::new() };
-        times.iter().enumerate().filter_map(|(i, &t)| Some((t, *bytes.get(values + i)?))).collect()
-    };
-    let colour_track = |desc: usize| -> Vec<(u32, [u8; 4])> {
-        let Ok((times, values)) = read_track_header(bytes, nested, desc, 4) else { return Vec::new() };
-        let at = |i: usize| bytes.get(values + i * 4..values + i * 4 + 4).map(|b| [b[0], b[1], b[2], b[3]]);
-        times.iter().enumerate().filter_map(|(i, &t)| Some((t, at(i)?))).collect()
-    };
+    let bytes_track = |desc| byte_track(bytes, nested, desc);
+    let colour_track = |desc| packed_track(bytes, nested, desc);
     (0..n)
         .map(|i| {
             let r = at + i * RECORD_0F0_SIZE;
@@ -1866,6 +1872,33 @@ fn read_render_states(bytes: &[u8]) -> Result<Vec<RenderState>> {
             })
         })
         .collect()
+}
+
+/// A track of bytes, empty when it cannot be read.
+fn byte_track(bytes: &[u8], nested: usize, desc: usize) -> Vec<(u32, u8)> {
+    let Ok((times, values)) = read_track_header(bytes, nested, desc, 1) else { return Vec::new() };
+    times.iter().enumerate().filter_map(|(i, &t)| Some((t, *bytes.get(values + i)?))).collect()
+}
+
+/// A track of packed colours, empty when it cannot be read.
+fn packed_track(bytes: &[u8], nested: usize, desc: usize) -> Vec<(u32, [u8; 4])> {
+    let Ok((times, values)) = read_track_header(bytes, nested, desc, 4) else { return Vec::new() };
+    let at = |i: usize| bytes.get(values + i * 4..values + i * 4 + 4).map(|b| [b[0], b[1], b[2], b[3]]);
+    times.iter().enumerate().filter_map(|(i, &t)| Some((t, at(i)?))).collect()
+}
+
+/// The header's own render state ([`Model::overlay`]).
+fn read_overlay(bytes: &[u8]) -> Option<Box<RenderState>> {
+    let overlay = RenderState {
+        colour: packed_track(bytes, HEADER_SIZE, 0x100),
+        add: packed_track(bytes, HEADER_SIZE, 0x118),
+        scalar_38: byte_track(bytes, HEADER_SIZE, 0x130),
+        scalar_50: byte_track(bytes, HEADER_SIZE, 0x148),
+        colour_98: packed_track(bytes, HEADER_SIZE, 0x160),
+        value_b0: f32_at(bytes, 0x178).ok()?,
+        ..RenderState::default()
+    };
+    (!overlay.changes_nothing() || overlay.value_b0 != 0.0).then(|| Box::new(overlay))
 }
 
 /// Header slot `0x560`'s records ([`Skin`]).
@@ -2650,6 +2683,22 @@ mod tests {
         }
         let address: Vec<_> = Model::parse(&buf).unwrap().textures.iter().map(|t| t.address).collect();
         assert_eq!(address, [[Clamp, Clamp], [Wrap, Wrap], [Wrap, Border], [Border, Border], [Mirror, Wrap]]);
+    }
+
+    #[test]
+    fn a_models_header_colours_what_it_hangs_on() {
+        let (mut buf, at) = model_with_bones(1, 0x100);
+        assert!(Model::parse(&buf).unwrap().overlay.is_none());
+        // Two colour keys, as `Pulsing_Waves_RED.m3` has 41, their times and values from the header's end.
+        write_u32(&mut buf, 0x100, 2);
+        write_i64(&mut buf, 0x100 + TRACK_KEYS_PTR, (at - HEADER_SIZE) as i64);
+        write_i64(&mut buf, 0x100 + TRACK_VALUES_PTR, (at - HEADER_SIZE + 0x10) as i64);
+        write_u32(&mut buf, at + 4, 233);
+        write_u32(&mut buf, at + 0x10, 0x00E5_4444);
+        write_u32(&mut buf, at + 0x14, 0x00E5_4848);
+        let overlay = Model::parse(&buf).unwrap().overlay.unwrap();
+        assert_eq!(overlay.colour, [(0, [0x44, 0x44, 0xE5, 0]), (233, [0x48, 0x48, 0xE5, 0])]);
+        assert!(overlay.add.is_empty());
     }
 
     #[test]

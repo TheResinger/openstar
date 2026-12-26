@@ -200,6 +200,59 @@ impl Wire for GuildIdentity {
     }
 }
 
+/// Nested structure VisualEffectInstance.
+///
+/// Spec: `spec/protocol/_STRUCTS.md` (`## VisualEffectInstance`); read FUN_1400959c0.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisualEffectInstance {
+    /// the effect's id, which ends it ([0x0784](0x0784-VisualEffectEnd.md)) (`+0x00`)
+    /// Wire: 32 bits.
+    pub instance_id: u32,
+    /// the unit it is on, 0 for one at `position` (`+0x04`)
+    /// Wire: 32 bits.
+    pub unit_id: u32,
+    /// `VisualEffect.tbl` row (`+0x08`) ``
+    /// Wire: 17 bits.
+    pub visual_effect_id: u32,
+    /// a second `VisualEffect.tbl` row, as `Spell4Visual.visualEffectIdSound` gives a spell's: whose sounds play (`+0x0c`) ``
+    /// Wire: 17 bits.
+    pub visual_effect_id_2: u32,
+    /// `Spell4Visual.tbl` row whose `modelOffsetX/Y/Z` place the model (`+0x10`) ``
+    /// Wire: 17 bits.
+    pub spell4_visual_id: u32,
+    /// not read by anything traced (`+0x14`)
+    /// Wire: 32 bits.
+    pub unknown_14: u32,
+    /// where, with `unit_id` 0 (`+0x18..+0x20`, `FUN_1400a8a30`)
+    pub position: Vector3,
+}
+
+impl Wire for VisualEffectInstance {
+    const MIN_BITS: usize = 32 + 32 + 17 + 17 + 17 + 32 + <Vector3 as Wire>::MIN_BITS;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.instance_id as u64, 32);
+        w.put(self.unit_id as u64, 32);
+        w.write_uint(self.visual_effect_id as u64, 17, "VisualEffectInstance.visual_effect_id")?;
+        w.write_uint(self.visual_effect_id_2 as u64, 17, "VisualEffectInstance.visual_effect_id_2")?;
+        w.write_uint(self.spell4_visual_id as u64, 17, "VisualEffectInstance.spell4_visual_id")?;
+        w.put(self.unknown_14 as u64, 32);
+        self.position.encode(w)?;
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_instance_id = r.read_bits(32)? as u32;
+        let f_unit_id = r.read_bits(32)? as u32;
+        let f_visual_effect_id = r.read_bits(17)? as u32;
+        let f_visual_effect_id_2 = r.read_bits(17)? as u32;
+        let f_spell4_visual_id = r.read_bits(17)? as u32;
+        let f_unknown_14 = r.read_bits(32)? as u32;
+        let f_position = Vector3::decode(r)?;
+        Ok(Self { instance_id: f_instance_id, unit_id: f_unit_id, visual_effect_id: f_visual_effect_id, visual_effect_id_2: f_visual_effect_id_2, spell4_visual_id: f_spell4_visual_id, unknown_14: f_unknown_14, position: f_position })
+    }
+}
+
 /// Nested structure AccountFriendCharacter.
 ///
 /// Spec: `spec/protocol/_STRUCTS.md` (`## AccountFriendCharacter`); read FUN_14009c460.

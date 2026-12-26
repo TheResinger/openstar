@@ -1067,10 +1067,7 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                         m
                     }),
                     ModelSource::Display(path, mesh_keys, textures) => read_creature(&fs, path).map(|mut m| {
-                        for (slot, texture) in textures {
-                            crate::costume::substitute_texture(&mut m, *slot, texture);
-                        }
-                        crate::costume::apply_geoset_gating(&mut m, mesh_keys, &key);
+                        crate::costume::dress_creature(&mut m, mesh_keys, textures, &key);
                         m
                     }),
                     ModelSource::Sector(sector) => {

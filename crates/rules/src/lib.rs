@@ -59,6 +59,7 @@ pub mod creature;
 pub mod customization;
 pub mod dash;
 pub mod death;
+pub mod emote;
 pub mod faction;
 pub mod formula;
 pub mod global_cooldown;

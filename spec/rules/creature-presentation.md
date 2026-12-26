@@ -623,6 +623,21 @@ Whenever the client plays any generic animation (`seqId < 7864`), **`FUN_1401db4
 
 - **Wire Emotes**: C2S `0x037E` requests an emote; S2C `0x037F` (`FUN_1404739b0` / `FUN_140474400`) plays an `Emotes.tbl` row on any unit (player or NPC):
   - Sheathes weapons if `Emotes.SheathWeapons != 0` (`+0x2c`), transitions stand state if `ChangesStandState != 0` (`+0x38` -> `StandState` `+0x3c`), picks `NoArgAnim` (`+0x0c`), `NotFoundAnim` (`+0x4c`), `SelfAnim` (`+0x28`), or `ArgAnim` (`+0x1c`), spawns `visualEffectId` (`+0x58`), and prints localized chat text on channel `0x1b` (`27`, Emote) `[code][table]`.
+- **In order (`FUN_1404739b0`, `FUN_14045bf30`, `FUN_140474400`) `[code]`**:
+  1. Emote 0 puts the unit in posture 0, unless it rides something. A row with `ChangesStandState` does nothing to a unit that rides
+     (`FUN_14047be00`).
+  2. Such a row puts the unit in the posture `StandState` with the emote (unit `+0x1b8`, `+0x1cc`). In posture 7 it stands in the row's
+     `modelSequenceIdStandState` (§4.2), going into it by `EmoteSequenceTransition.tbl`: the row of the posture before, the emote before and
+     this one, else that with no emote before (`FUN_1403deec0`; the table has six rows, for sitting).
+  3. A sequence is played once on channel 4 with the message's seed: `NoArgAnim` when `has_target` is 0, `NotFoundAnim` for a target the client
+     does not have, `SelfAnim` for the unit itself, else `ArgAnim`. A row with `ChangesStandState` plays none in the postures other than 0, but
+     in posture 7 when that sequence is not the one it stands in.
+  4. The row's `visualEffectId` starts on the unit; one of a row with `ChangesStandState` ends when the unit's emote changes.
+- **What the server sends for creatures `[capture]`**: 8643 messages in 23 minutes, all with `has_target` and `silent` set and no target, for eleven rows
+  that all stand (posture 7): 53 cheer (4726), 35 and 66 `Default_Use`, 50 `Default_Stand`, 199 `Default_NPCTelegraph_Action_01a`, 43
+  `Default_Ready`, 67 shout, 75 talk, 198 cry, 138 vulnerable and 74 salute. About three seconds after each comes 0x093C with posture 3, which most
+  creature models have no sequence for and so stand; two or three seconds later the next emote.
+- **Openstar**: `openstar_rules::emote`, `entities.rs`. **PROVISIONAL**, not done: the player's own emotes, `SheathWeapons`, `TurnToFace` and the chat line.
 - **Automatic Chair Height Selection (`FUN_14047fc40`)**: when sitting on a world chair prop (attachment/bone `0xc1`), the client measures seat height $\Delta y$ and selects `Emotes.tbl` **`366..370`** (`ModelSequence` `7703` `Default_Chair_04`, `7704` `_06`, `7705` `_08`, `7707` `_10`, `7706` `_12` across `0.6m / 0.8m / 1.0m / 1.2m` thresholds) `[code][table]`.
 
 ### 4.4 `Creature2ActionSet`, `Creature2ActionText` Barks, and `NPCGreeting` Speech Bubbles `[code][table][lua]`

@@ -1286,8 +1286,9 @@ fn shade(in: VsOut) -> vec4<f32> {
         glow = sampled.a * pc.glow.y;
     }
     glow = clamp(glow, 0.0, 1.0);
-    let texel = vec4<f32>(sampled.rgb, a) * pc.tint;
-    // The item's added colour, as in `layered`.
+    var texel = vec4<f32>(sampled.rgb, a) * pc.tint;
+    // The item's colour and its added colour, as in `layered`.
+    texel = vec4<f32>(texel.rgb * lighting.items[u32(pc.params.w + 0.5)].light.yzw, texel.a);
     var lit_rgb = texel.rgb * mix(shade, 1.0, glow) + lighting.items[u32(pc.params.w + 0.5)].added.rgb;
     var emissive = texel.rgb * (glow * GLOW_BOOST);
     if (pc.light_dir.w < 0.5) {

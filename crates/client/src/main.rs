@@ -64,6 +64,7 @@ mod ui_render;
 mod ui_zone_map;
 mod unit_sound;
 mod unit_track;
+mod unit_effects;
 mod unit_marks;
 mod units;
 mod user_data;

@@ -736,6 +736,9 @@ pub enum AnyMessage {
     CommunityRenameResult(CommunityRenameResult),
     ContractGoodQualityChanged(ContractGoodQualityChanged),
     CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult),
+    UnitVisualEffects(UnitVisualEffects),
+    UnitVisualEffect(UnitVisualEffect),
+    UnitVisualGroup(UnitVisualGroup),
     CancelCREDDOrder(CancelCREDDOrder),
     RequestCREDDExchangeInfo(RequestCREDDExchangeInfo),
     CustomerSurveyRequest(CustomerSurveyRequest),
@@ -919,6 +922,9 @@ pub enum AnyMessage {
     RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce),
     RealmMessages(RealmMessages),
     RedeemCREDD(RedeemCREDD),
+    VisualEffectsEnd(VisualEffectsEnd),
+    VisualEffectEnd(VisualEffectEnd),
+    UnitVisualEffectsEnd(UnitVisualEffectsEnd),
     RenameCommunity(RenameCommunity),
     PvpLeaderboardRequest(PvpLeaderboardRequest),
     PveLeaderboardRequest(PveLeaderboardRequest),
@@ -1718,6 +1724,9 @@ impl AnyMessage {
             CommunityRenameResult::OPCODE => Self::CommunityRenameResult(CommunityRenameResult::decode(&mut r)?),
             ContractGoodQualityChanged::OPCODE => Self::ContractGoodQualityChanged(ContractGoodQualityChanged::decode(&mut r)?),
             CostumeItemUnlockBatchResult::OPCODE => Self::CostumeItemUnlockBatchResult(CostumeItemUnlockBatchResult::decode(&mut r)?),
+            UnitVisualEffects::OPCODE => Self::UnitVisualEffects(UnitVisualEffects::decode(&mut r)?),
+            UnitVisualEffect::OPCODE => Self::UnitVisualEffect(UnitVisualEffect::decode(&mut r)?),
+            UnitVisualGroup::OPCODE => Self::UnitVisualGroup(UnitVisualGroup::decode(&mut r)?),
             CancelCREDDOrder::OPCODE => Self::CancelCREDDOrder(CancelCREDDOrder::decode(&mut r)?),
             RequestCREDDExchangeInfo::OPCODE => Self::RequestCREDDExchangeInfo(RequestCREDDExchangeInfo::decode(&mut r)?),
             CustomerSurveyRequest::OPCODE => Self::CustomerSurveyRequest(CustomerSurveyRequest::decode(&mut r)?),
@@ -1901,6 +1910,9 @@ impl AnyMessage {
             RealmFirstAchievementAnnounce::OPCODE => Self::RealmFirstAchievementAnnounce(RealmFirstAchievementAnnounce::decode(&mut r)?),
             RealmMessages::OPCODE => Self::RealmMessages(RealmMessages::decode(&mut r)?),
             RedeemCREDD::OPCODE => Self::RedeemCREDD(RedeemCREDD::decode(&mut r)?),
+            VisualEffectsEnd::OPCODE => Self::VisualEffectsEnd(VisualEffectsEnd::decode(&mut r)?),
+            VisualEffectEnd::OPCODE => Self::VisualEffectEnd(VisualEffectEnd::decode(&mut r)?),
+            UnitVisualEffectsEnd::OPCODE => Self::UnitVisualEffectsEnd(UnitVisualEffectsEnd::decode(&mut r)?),
             RenameCommunity::OPCODE => Self::RenameCommunity(RenameCommunity::decode(&mut r)?),
             PvpLeaderboardRequest::OPCODE => Self::PvpLeaderboardRequest(PvpLeaderboardRequest::decode(&mut r)?),
             PveLeaderboardRequest::OPCODE => Self::PveLeaderboardRequest(PveLeaderboardRequest::decode(&mut r)?),
@@ -2701,6 +2713,9 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::OPCODE,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::OPCODE,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::OPCODE,
+            Self::UnitVisualEffects(_) => UnitVisualEffects::OPCODE,
+            Self::UnitVisualEffect(_) => UnitVisualEffect::OPCODE,
+            Self::UnitVisualGroup(_) => UnitVisualGroup::OPCODE,
             Self::CancelCREDDOrder(_) => CancelCREDDOrder::OPCODE,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::OPCODE,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::OPCODE,
@@ -2884,6 +2899,9 @@ impl AnyMessage {
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::OPCODE,
             Self::RealmMessages(_) => RealmMessages::OPCODE,
             Self::RedeemCREDD(_) => RedeemCREDD::OPCODE,
+            Self::VisualEffectsEnd(_) => VisualEffectsEnd::OPCODE,
+            Self::VisualEffectEnd(_) => VisualEffectEnd::OPCODE,
+            Self::UnitVisualEffectsEnd(_) => UnitVisualEffectsEnd::OPCODE,
             Self::RenameCommunity(_) => RenameCommunity::OPCODE,
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::OPCODE,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::OPCODE,
@@ -3681,6 +3699,9 @@ impl AnyMessage {
             Self::CommunityRenameResult(_) => CommunityRenameResult::NAME,
             Self::ContractGoodQualityChanged(_) => ContractGoodQualityChanged::NAME,
             Self::CostumeItemUnlockBatchResult(_) => CostumeItemUnlockBatchResult::NAME,
+            Self::UnitVisualEffects(_) => UnitVisualEffects::NAME,
+            Self::UnitVisualEffect(_) => UnitVisualEffect::NAME,
+            Self::UnitVisualGroup(_) => UnitVisualGroup::NAME,
             Self::CancelCREDDOrder(_) => CancelCREDDOrder::NAME,
             Self::RequestCREDDExchangeInfo(_) => RequestCREDDExchangeInfo::NAME,
             Self::CustomerSurveyRequest(_) => CustomerSurveyRequest::NAME,
@@ -3864,6 +3885,9 @@ impl AnyMessage {
             Self::RealmFirstAchievementAnnounce(_) => RealmFirstAchievementAnnounce::NAME,
             Self::RealmMessages(_) => RealmMessages::NAME,
             Self::RedeemCREDD(_) => RedeemCREDD::NAME,
+            Self::VisualEffectsEnd(_) => VisualEffectsEnd::NAME,
+            Self::VisualEffectEnd(_) => VisualEffectEnd::NAME,
+            Self::UnitVisualEffectsEnd(_) => UnitVisualEffectsEnd::NAME,
             Self::RenameCommunity(_) => RenameCommunity::NAME,
             Self::PvpLeaderboardRequest(_) => PvpLeaderboardRequest::NAME,
             Self::PveLeaderboardRequest(_) => PveLeaderboardRequest::NAME,
@@ -4662,6 +4686,9 @@ impl AnyMessage {
             Self::CommunityRenameResult(m) => m.encode(&mut w)?,
             Self::ContractGoodQualityChanged(m) => m.encode(&mut w)?,
             Self::CostumeItemUnlockBatchResult(m) => m.encode(&mut w)?,
+            Self::UnitVisualEffects(m) => m.encode(&mut w)?,
+            Self::UnitVisualEffect(m) => m.encode(&mut w)?,
+            Self::UnitVisualGroup(m) => m.encode(&mut w)?,
             Self::CancelCREDDOrder(m) => m.encode(&mut w)?,
             Self::RequestCREDDExchangeInfo(m) => m.encode(&mut w)?,
             Self::CustomerSurveyRequest(m) => m.encode(&mut w)?,
@@ -4845,6 +4872,9 @@ impl AnyMessage {
             Self::RealmFirstAchievementAnnounce(m) => m.encode(&mut w)?,
             Self::RealmMessages(m) => m.encode(&mut w)?,
             Self::RedeemCREDD(m) => m.encode(&mut w)?,
+            Self::VisualEffectsEnd(m) => m.encode(&mut w)?,
+            Self::VisualEffectEnd(m) => m.encode(&mut w)?,
+            Self::UnitVisualEffectsEnd(m) => m.encode(&mut w)?,
             Self::RenameCommunity(m) => m.encode(&mut w)?,
             Self::PvpLeaderboardRequest(m) => m.encode(&mut w)?,
             Self::PveLeaderboardRequest(m) => m.encode(&mut w)?,
@@ -9271,6 +9301,24 @@ impl From<CostumeItemUnlockBatchResult> for AnyMessage {
     }
 }
 
+impl From<UnitVisualEffects> for AnyMessage {
+    fn from(m: UnitVisualEffects) -> Self {
+        Self::UnitVisualEffects(m)
+    }
+}
+
+impl From<UnitVisualEffect> for AnyMessage {
+    fn from(m: UnitVisualEffect) -> Self {
+        Self::UnitVisualEffect(m)
+    }
+}
+
+impl From<UnitVisualGroup> for AnyMessage {
+    fn from(m: UnitVisualGroup) -> Self {
+        Self::UnitVisualGroup(m)
+    }
+}
+
 impl From<CancelCREDDOrder> for AnyMessage {
     fn from(m: CancelCREDDOrder) -> Self {
         Self::CancelCREDDOrder(m)
@@ -10366,6 +10414,24 @@ impl From<RealmMessages> for AnyMessage {
 impl From<RedeemCREDD> for AnyMessage {
     fn from(m: RedeemCREDD) -> Self {
         Self::RedeemCREDD(m)
+    }
+}
+
+impl From<VisualEffectsEnd> for AnyMessage {
+    fn from(m: VisualEffectsEnd) -> Self {
+        Self::VisualEffectsEnd(m)
+    }
+}
+
+impl From<VisualEffectEnd> for AnyMessage {
+    fn from(m: VisualEffectEnd) -> Self {
+        Self::VisualEffectEnd(m)
+    }
+}
+
+impl From<UnitVisualEffectsEnd> for AnyMessage {
+    fn from(m: UnitVisualEffectsEnd) -> Self {
+        Self::UnitVisualEffectsEnd(m)
     }
 }
 

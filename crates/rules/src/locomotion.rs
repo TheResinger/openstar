@@ -514,14 +514,6 @@ pub fn posture_idle(posture: u32) -> Option<u16> {
     })
 }
 
-/// Whether `sequence` is one of the four states a prop rests in (`AP_State0_Idle` to `AP_State3_Idle`), which go round for
-/// as long as they last whatever the model says: the only ones with bit 0x4 of `ModelSequence.flag`.
-/// **PROVISIONAL**: what reads the bit was not found. The docking bay's screens say so: their pictures come and go within
-/// a sequence the model does not loop, and the real client shows them for as long as one looks.
-pub fn is_resting_state(sequence: u16) -> bool {
-    matches!(sequence, 0x45e | 0x460 | 0x462 | 0x1a0e)
-}
-
 /// What it plays first as its posture goes from `from` to `to` while it stands, `None` where it goes over at once.
 pub fn posture_change(from: u32, to: u32) -> Option<u16> {
     Some(match (from, to) {

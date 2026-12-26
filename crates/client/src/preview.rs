@@ -65,10 +65,7 @@ fn assemble(fs: &Arc<FileSystem>, look: &Look, sheathed: bool) -> Option<Preview
         }
         Look::Creature { path, mesh_keys, textures, visuals } => {
             let mut model = costume::load_model(fs, &crate::backdrop::qualify(path))?;
-            for (slot, texture) in textures {
-                costume::substitute_texture(&mut model, *slot, texture);
-            }
-            costume::apply_geoset_gating(&mut model, mesh_keys, path);
+            costume::dress_creature(&mut model, mesh_keys, textures, path);
             let mut pieces = costume::held_pieces(fs, visuals);
             place(&mut pieces, sheathed);
             let textures = DecodedTextures::decode_all(Arc::clone(fs), std::slice::from_ref(&model));

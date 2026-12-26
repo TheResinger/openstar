@@ -462,17 +462,26 @@ pub struct SpellEffects {
     loader: FxLoader,
     effects: Vec<Effect>,
     plays: u64,
+    /// What the effects on each unit do to the colours of its model ([`FxModel::overlay`]), as last advanced.
+    overlays: HashMap<u32, StateValue>,
 }
 
 impl SpellEffects {
     /// Start the worker thread the models load on.
     pub fn new(fs: Arc<FileSystem>) -> SpellEffects {
-        SpellEffects { loader: FxLoader::new(fs, "spell-fx"), effects: Vec::new(), plays: 0 }
+        SpellEffects { loader: FxLoader::new(fs, "spell-fx"), effects: Vec::new(), plays: 0, overlays: HashMap::new() }
+    }
+
+    /// What the effects held on `unit` do to the colours of its model, [`StateValue::DEFAULT`] for nothing. The client
+    /// multiplies the model's own render states by it (`FUN_140305c20`), those of what it holds as well.
+    pub fn overlay(&self, unit: u32) -> StateValue {
+        self.overlays.get(&unit).copied().unwrap_or(StateValue::DEFAULT)
     }
 
     /// Forget every effect (a world change); the models stay loaded.
     pub fn clear(&mut self) {
         self.effects.clear();
+        self.overlays.clear();
     }
 
     /// Start an effect once its delay and `event_ms`, the time of the event it waits for, are over.
@@ -566,6 +575,14 @@ impl SpellEffects {
             }
         });
         let runs = || self.effects.iter().filter_map(|e| Some((e, e.run.as_ref()?)));
+        // **PROVISIONAL**: one on an item the unit holds colours that item alone, which is left out here.
+        let mut overlays: HashMap<u32, StateValue> = HashMap::new();
+        for (e, r) in runs().filter(|(e, _)| e.world.is_none() && e.play.item_slot == 0) {
+            if let Some(over) = r.fx.overlay(&r.layers) {
+                let under = overlays.entry(e.play.unit).or_insert(StateValue::DEFAULT);
+                *under = under.under(&over);
+            }
+        }
         let particles = runs().flat_map(|(_, r)| r.fx.draws(&r.sims, &r.layers, r.tint)).collect();
         let meshes = runs()
             .filter(|(_, r)| r.fx.has_body() && !r.skin.is_empty())
@@ -575,11 +592,12 @@ impl SpellEffects {
                 fx: r.fx.clone(),
                 world: r.world,
                 skin: r.skin.clone(),
-                states: r.fx.submesh_states(&r.layers, r.tint, r.root),
+                states: r.fx.submesh_states(&r.layers, r.tint, if e.world.is_none() { r.root } else { r.fx.own_root(&r.layers) }),
                 skins: if e.world.is_none() { r.fx.held_skin_values(&r.layers) } else { r.fx.skin_values(&r.layers) },
                 lights: r.fx.lights(&r.layers, r.root, r.world, &r.skin),
             })
             .collect();
+        self.overlays = overlays;
         (particles, meshes)
     }
 }

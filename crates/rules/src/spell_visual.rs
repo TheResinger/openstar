@@ -40,9 +40,10 @@ const EFFECT_SOUND_SHARED: u32 = 0x2000;
 /// `Spell4Visual.soundEventType00..05`: the sound is the impact table's / only the local player hears their own.
 const SOUND_IMPACT: u32 = 0x1;
 const SOUND_LOCAL_ONLY: u32 = 0x2;
-/// `Spell4Visual.stageFlags`: a stage 2 row left out of the ordinary hits, and of the critical ones.
-const STAGE_NOT_CRITICAL: u32 = 0x1;
-const STAGE_ONLY_CRITICAL: u32 = 0x2;
+/// `Spell4Visual.stageFlags`: a stage 2 row left out of the ordinary hits, and of the critical ones (`0x14056318f` and
+/// `0x140563258`, where the group's rows are sorted into its lists).
+const STAGE_ONLY_CRITICAL: u32 = 0x1;
+const STAGE_NOT_CRITICAL: u32 = 0x2;
 /// `Spell4Visual.stageFlags`: the target row plays on the cast's target whether or not it was hit. A world model is
 /// put at the position the cast recorded for its unit ([`WorldAt::Recorded`]).
 const STAGE_ALWAYS_ON_TARGET: u32 = 0x200;
@@ -667,6 +668,11 @@ impl SpellVisuals {
         }
     }
 
+    /// `VisualEffect.prerequisiteId` of row `id`, `None` for none.
+    pub fn effect_prerequisite(&self, id: u32) -> Option<u32> {
+        self.prerequisites.get(&id).copied()
+    }
+
     /// What `VisualEffect` `id` plays on `unit` when it is started by itself, not by a cast (`FUN_140578770` ->
     /// `FUN_1405787d0`, for a crowd-control state's): a sequence at the row's own `modelSequencePriority`, a model at
     /// its point with no offset, or neither for the other types, and its sounds. `controlled`: the unit is moved by
@@ -1230,8 +1236,8 @@ pub(crate) mod tests {
             &columns,
             &[
                 plain([20, 1, 2, 0, 11, 0, 25, 1, 0]),
-                plain([21, 4, 2, 1, 12, 2, 0, 1, 0]),
-                plain([22, 4, 2, 2, 13, 2, 0, 1, 0]),
+                plain([21, 4, 2, 2, 12, 2, 0, 1, 0]),
+                plain([22, 4, 2, 1, 13, 2, 0, 1, 0]),
                 plain([23, 1, 2, 0, 14, 0, 0, 1, 0]),
                 plain([24, 1, 1, 0, 15, 0, 0, 1, 0]),
                 plain([25, 1, 2, 0x4000, 11, 0, 0, 2, 0]),
