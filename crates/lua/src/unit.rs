@@ -1537,7 +1537,7 @@ impl Units {
         self.vending.borrow_mut().stock.clear();
         self.loot.borrow_mut().clear();
         // 0x00AD wipes both ability containers (FUN_1403baba0, FUN_1403b7f50).
-        *self.abilities.borrow_mut() = Abilities::default();
+        self.abilities.borrow_mut().clear();
         self.cooldowns.borrow_mut().clear();
         self.threat.borrow_mut().clear();
         // PROVISIONAL: the focus target is kept on the world, whose units are gone.

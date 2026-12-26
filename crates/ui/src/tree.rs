@@ -127,9 +127,12 @@ pub struct Pixie {
     pub offsets: [f32; 4],
     pub sprite: String,
     pub bg_color: Color,
-    /// `Rotation`: how far the sprite is turned about the rect's centre, in degrees. **PROVISIONAL**: taken as
-    /// clockwise.
+    /// How far the sprite is turned about the rect's centre, clockwise, in radians (pixie `+0x90`): the form's `Rotation`
+    /// is in degrees (`0x1400f837c`), Lua's `fRotation` in radians.
     pub rotation: f32,
+    /// Lua's `bLine` and `fWidth` (pixie `+0x01`, `+0x94`): a line of that width from the rect's left top to its right
+    /// bottom in place of a sprite, `None` for none.
+    pub line: Option<f32>,
     pub text: String,
     pub font: String,
     pub text_color: Color,
@@ -2164,7 +2167,8 @@ fn window_from_node(node: &FormNode, handler: Option<u32>, template: String, res
             bg_color: pa("BGColor")
                 .and_then(|v| res.colors.resolve(v))
                 .unwrap_or(Color::WHITE),
-            rotation: pn("Rotation"),
+            rotation: pn("Rotation").to_radians(),
+            line: None,
             text: res
                 .string(text_id)
                 .filter(|_| !text_id.is_empty())

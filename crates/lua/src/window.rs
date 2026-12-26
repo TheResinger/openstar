@@ -1784,6 +1784,17 @@ fn pixie_from_table(lua: &Lua, t: &Table, mut p: Pixie) -> mlua::Result<Pixie> {
     if let Some(s) = t.get::<Option<String>>("strSprite")? {
         p.sprite = s;
     }
+    // `FUN_1400dbbb0`: a line has a width and no sprite or rotation, anything else those and no width.
+    if t.get::<Option<bool>>("bLine")?.unwrap_or(p.line.is_some()) {
+        let width = t.get::<Option<f32>>("fWidth")?.or(p.line).unwrap_or(1.0);
+        (p.line, p.rotation) = (Some(width), 0.0);
+        p.sprite.clear();
+    } else {
+        p.line = None;
+        if let Some(r) = t.get::<Option<f32>>("fRotation")? {
+            p.rotation = r;
+        }
+    }
     if let Some(c) = color_arg(lua, &t.get::<Value>("cr")?) {
         p.bg_color = c;
     }
@@ -1814,6 +1825,7 @@ fn pixie_table(lua: &Lua, p: &Pixie) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.set("id", p.id)?;
     t.set("strSprite", p.sprite.as_str())?;
+    t.set("fRotation", p.rotation)?;
     t.set("cr", color_value(lua, p.bg_color)?)?;
     t.set("strText", p.text.as_str())?;
     t.set("strFont", p.font.as_str())?;
@@ -1837,6 +1849,7 @@ fn default_pixie() -> Pixie {
         sprite: String::new(),
         bg_color: Color::WHITE,
         rotation: 0.0,
+        line: None,
         text: String::new(),
         font: "Default".into(),
         text_color: Color::WHITE,

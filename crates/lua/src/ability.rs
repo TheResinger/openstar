@@ -98,6 +98,11 @@ pub(crate) struct Abilities {
 }
 
 impl Abilities {
+    /// Forgets the character's abilities, not the tables.
+    pub(crate) fn clear(&mut self) {
+        *self = Abilities { amp_table: std::mem::take(&mut self.amp_table), ..Abilities::default() };
+    }
+
     fn add(&mut self, location: u16, slot: u32, spell4_base_id: u32) {
         if location == ABILITY_LOCATION {
             if let Ok(index) = u16::try_from(slot) {

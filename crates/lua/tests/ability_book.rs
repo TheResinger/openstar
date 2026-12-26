@@ -120,6 +120,22 @@ fn amp_power() {
 }
 
 #[test]
+fn the_amp_tables_outlive_a_world_change() {
+    let (rt, units) = respec_runtime(20);
+    let amps = "local t = A.GetEldanAugmentationData(1) \
+        return t.tCategories[2].nId, t.tCategories[2].tUnlockedCategories[1].nUnlockCategoryId, #t.tAugments";
+    let before = format!("{:?}", rt.eval("t", amps).unwrap());
+    units.change_world(1);
+    units.apply(&AnyMessage::RegisterWorldUnit(openstar_lua::openstar_wire::RegisterWorldUnit {
+        unit_id: 1,
+        ..Default::default()
+    }));
+    units.set_player(Some(1));
+    assert_eq!(format!("{:?}", rt.eval("t", amps).unwrap()), before);
+    assert_eq!(before, "MultiValue([Integer(2), Integer(2), Integer(4)])");
+}
+
+#[test]
 fn current_spec_is_one_based_from_0x025e_and_0x0175() {
     let (rt, units) = runtime(true);
     assert_eq!(ask(&rt, "A.GetCurrentSpec()"), "MultiValue([Integer(1)])");
