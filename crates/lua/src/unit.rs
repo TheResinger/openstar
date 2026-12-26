@@ -175,6 +175,7 @@ pub mod stat {
     pub const SCALED_LEVEL: u8 = 11;
     pub const POSTURE: u8 = 12;
     pub const SHEATHED: u8 = 15;
+    pub const BREATH: u8 = 19;
     pub const SHIELD: u8 = 20;
     pub const INTERRUPT_ARMOR: u8 = 21;
     pub const ABSORPTION: u8 = 22;
