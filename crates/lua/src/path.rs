@@ -601,9 +601,18 @@ fn path_level_data(lua: &Lua, args: MultiValue) -> mlua::Result<Value> {
 /// **PROVISIONAL**: a prerequisite this crate cannot check counts as met; `itemReward` is left out for an item
 /// without an `Item2.tbl` row (what `FUN_140415c70` pushes for none is not traced).
 fn level_rewards(lua: &Lua, u: &Units, path: u32, level: u32) -> mlua::Result<Table> {
+    rewards(lua, u, |r| r.reward_type == 0 && r.level == Some((path, level)))
+}
+
+/// The same for an episode's rewards (type 2).
+pub(crate) fn episode_rewards(lua: &Lua, u: &Units, episode: u32) -> mlua::Result<Table> {
+    rewards(lua, u, |r| r.reward_type == 2 && r.object_id == episode)
+}
+
+fn rewards(lua: &Lua, u: &Units, listed: impl Fn(&PathRewardRow) -> bool) -> mlua::Result<Table> {
     let out = lua.create_table()?;
     let Some(player) = u.player() else { return Ok(out) };
-    for r in u.path_rewards.iter().filter(|r| r.reward_type == 0 && r.level == Some((path, level))) {
+    for r in u.path_rewards.iter().filter(|r| listed(r)) {
         if r.prerequisite != 0 && !u.check_prerequisite(player, r.prerequisite).unwrap_or(true) {
             continue;
         }

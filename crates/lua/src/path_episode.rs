@@ -23,8 +23,7 @@
 //! ([`Units::path_mission_update`]). The missions of the current episode are active until they are complete
 //! (`+0x18`), which `PlayerPathMissionActivate` and `PlayerPathMissionDeactivate` tell of.
 //!
-//! Not yet: `IsComplete` and `GetRewards` on an episode, and many mission methods ([`MISSION_NOT_BUILT`]). They raise
-//! errors naming the client function.
+//! Not yet: many mission methods ([`MISSION_NOT_BUILT`]). They raise errors naming the client function.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -1158,7 +1157,13 @@ impl UserData for LuaPathEpisode {
                 .and_then(|(u, id)| u.path_data().episode(id).map(|e| u.path_text(&e.summary, true)))
                 .unwrap_or_default())
         });
-        m.add_function("IsComplete", not_built("PathEpisode", "IsComplete", 0x1406798b0));
+        // FUN_1406798b0 -> FUN_140573130: whether the player has the episode, on their own path, with every mission that
+        // counts complete ([`Units::episode_reward_earned`]).
+        m.add_function("IsComplete", |lua, this: Value| {
+            let Some((u, id)) = ready_episode(lua, &this) else { return Ok(false) };
+            let path = u.player().and_then(|p| u.get(p)).map_or(crate::path::NO_PATH, |p| p.path);
+            Ok(u.episode_reward_earned(id, path))
+        });
         // FUN_140679960 -> FUN_1404a1aa0(row, ID, 1): the player's episode's missions whose record is complete
         // (vtable `+0x38`), optional ones (`PathMission.tbl` flag 0x40) included; 0 without a manager, player,
         // static episode or the episode held (`mgr + 0x40`).
@@ -1170,7 +1175,12 @@ impl UserData for LuaPathEpisode {
             let held = u.path_episodes.borrow();
             Ok(held.episodes.get(&id).map_or(0, |records| records.values().filter(|r| r.complete).count()))
         });
-        m.add_function("GetRewards", not_built("PathEpisode", "GetRewards", 0x140679c10));
+        // FUN_140679c10 -> FUN_1406ee640 on the static episode's rewards (`+0x28`): as a path level's, an empty table
+        // without a manager, player or episode.
+        m.add_function("GetRewards", |lua, this: Value| match ready_episode(lua, &this) {
+            Some((u, id)) => crate::path::episode_rewards(lua, &u, id),
+            None => lua.create_table(),
+        });
     }
 }
 

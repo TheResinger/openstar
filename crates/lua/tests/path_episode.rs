@@ -642,8 +642,11 @@ fn the_last_mission_makes_the_episodes_reward_available() {
     rt.eval("t", PATH_LOG).unwrap();
     snapshot(&units, 8, vec![record(33, true, 0), record(35, false, 0)]);
     log(&rt);
+    let complete = "return PlayerPathLib.GetEpisodes()[1]:IsComplete()";
+    assert_eq!(eval(&rt, complete), ["Boolean(false)"]);
     update(&units, 35, true, 0, 0);
     assert_eq!(log(&rt), "MissionComplete:35 RewardAvailable MissionUpdate:35");
+    assert_eq!(eval(&rt, complete), ["Boolean(true)"]);
 }
 
 #[test]
