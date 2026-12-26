@@ -30,6 +30,7 @@ Types: `bits` = unsigned value of that many bits, LSB first in the stream; `bool
 ## Behaviour
 
 - `FUN_14045e740` -> `FUN_14045ec90(unit, dead)`: writes `unit+0x250` / `unit+0x254` (skipping non-mortal unit kinds in mask `0x1042ce5d12` at `0x14045ecaf` when setting dead), refreshes activation state, stops casts of a dying unit (`FUN_140540070`), and sends C2S [0x0801 CancelCast](0x0801-CancelCast.md) (`reason = 6`) if the controlled unit was casting at `unit` `[code]`.
+- **The player's target dies:** it is let go, with 0x0185 (`FUN_14055afc0`, [key-bindings.md](../rules/key-bindings.md) §6.10.1) `[code]`.
 - **Local player dies (`dead == 1`):** emits combat-log record `0x16`, plays UI sound `0x121`, and closes open interaction windows (`FUN_1403a71f0(world, 0, 0x65, 1)`); the resurrect dialog itself comes from [0x01B3](0x01B3-PlayerControlState.md) (`ShowResurrectDialog`) `[code]`.
 - **Local player revives (`dead == 0`):** resets `world+0x1b80 = 0` and `(world+0x71a0)+0x54 = 0`, emits combat-log record `0x17`, restores `world+0x6490 = world+0x78`, and clears target `[code]`.
 - **Other units (`dead == 0`):** notifies loot-highlight manager `world+0x6c50` (`FUN_1406015c0`) `[code]`.

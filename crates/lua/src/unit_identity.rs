@@ -228,12 +228,13 @@ pub(crate) fn add_identity_methods<M: UserDataMethods<LuaUnit>>(m: &mut M) {
         Ok(flagged || matches!(c.archetype(creature), Some((12 | 31, _))))
     });
     // FUN_140653480: the id of the unit's base faction object (`unit + 0x110`, vtable `+0x18`), made from 0x0262's
-    // `initial_faction_id` when `Faction2` has it, else 0; nil for a missing unit. **PROVISIONAL**: the client also
-    // answers nil while the unit has flag 0x8 at `unit + 0x28` (0x0889), which this state does not model.
+    // `initial_faction_id` when `Faction2` has it, else 0; nil for a missing unit and for one with flag 0x8 at
+    // `unit + 0x28`.
     m.add_method("GetBaseFaction", |lua, this, ()| {
         let Some(u) = units(lua) else { return Ok(None) };
         let known = |f: u32| u.factions.as_ref().is_some_and(|t| t.has(f));
-        Ok(u.get(this.0).map(|s| if known(s.initial_faction) { s.initial_faction } else { 0 }))
+        let unit = u.get(this.0).filter(|s| s.ui_flags & crate::unit::UI_FLAG_HIDE_FACTION == 0);
+        Ok(unit.map(|s| if known(s.initial_faction) { s.initial_faction } else { 0 }))
     });
     // FUN_14065c700: `unit + 0xd4c`, which `FUN_1403a7c50` recomputes first for the local player (its equipped items'
     // average, `crate::item::average_item_level`); nil for a missing unit. PROVISIONAL: nothing else sets it, so any

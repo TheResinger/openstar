@@ -12,14 +12,15 @@
 //! [`crate::interaction`].
 //!
 //! **PROVISIONAL / not modelled:** the mount redirect (a target of kind 7 becomes its rider's unit, `FUN_14045b6b0`);
-//! the target flag `unit + 0x28 & 0x4000` that refuses a target and `unit + 0x24 & 1`; the visibility test
-//! `FUN_140466b90`; the placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; the
-//! target sounds 0x27 and 0x5c (`FUN_140051af0`); and the range at which a target drops when `player.stickyTargeting`
+//! `unit + 0x24 & 1`; the visibility test
+//! `FUN_140466b90`; the placement and spell-target states (`world + 0x6ce8`, `+0x70b0`) the clicks feed first; and the range at which a target drops when `player.stickyTargeting`
 //! is off (`world + 0x6404` / `+0x6408`, GameFormula 1009, `FUN_14055bac0`).
 
 use openstar_wire::TargetUnitChanged;
 
-use crate::activation::{FLAG_CHAIR, NONE};
+use openstar_rules::cast::method;
+
+use crate::activation::{FLAG_CHAIR, NONE, UI_FLAG_UNTARGETABLE};
 use crate::keybinding::*;
 use crate::unit::{ClientRequest, Units};
 
@@ -46,6 +47,10 @@ pub const TAB_RANGE: f32 = 50.0;
 pub const GAME_COMMAND_DEFAULT_ATTACK: u32 = 1;
 /// `CodeEnumGameCommandType` 3, `ActivateTarget`.
 pub const GAME_COMMAND_ACTIVATE_TARGET: u32 = 3;
+
+/// `SoundContext.tbl` rows for a target set and one let go (`FUN_140051af0(0, 0x27)` and `(0, 0x5c)`).
+const SOUND_SELECT: u32 = 0x27;
+const SOUND_DESELECT: u32 = 0x5c;
 
 /// Unit kinds (`unit + 0x80`, `Unit:GetType`).
 const KIND_NON_PLAYER: u32 = 0;
@@ -193,10 +198,14 @@ impl Units {
     /// The world's `SetTarget` (`FUN_14055b0e0`): nothing without a player or when `target` is already the target;
     /// else the threat list is emptied, the target (`unit + 0x108`) set, 0x0185 TargetUnitChanged sent and Apollo's
     /// `TargetUnitChanged` fired with the new target, after what the change does to units in stealth
-    /// ([`crate::unit_presence`]). Returns whether it changed.
+    /// ([`crate::unit_presence`]), and the select or deselect sound plays. A unit with `uiFlags` 0x4000 is refused.
+    /// Returns whether the target changed.
     pub fn target_unit(&self, target: u32) -> bool {
         let Some(player) = self.player() else { return false };
         if self.get(player).is_none_or(|p| p.target == target) {
+            return false;
+        }
+        if self.get(target).is_some_and(|u| u.ui_flags & UI_FLAG_UNTARGETABLE != 0) {
             return false;
         }
         log::debug!(target: "targeting", "target {target}");
@@ -211,7 +220,70 @@ impl Units {
         self.target_presence(old, target);
         let arg = self.unit_arg(target);
         self.fire("TargetUnitChanged", vec![arg]);
+        self.play_context_sound(if target == 0 { SOUND_DESELECT } else { SOUND_SELECT });
         true
+    }
+
+    /// `FUN_14055afc0`, as a unit is marked dead (`FUN_14045ec90`, from 0x088C and from 0x0937 at no health): the player
+    /// lets go of it when it is their target, but not of a player of their own faction. A cast of theirs aimed at it is
+    /// cancelled first, and the target goes on to the first unit of its cluster still alive (`FUN_140625d30`), else to
+    /// none.
+    ///
+    /// **PROVISIONAL**: a cast of method 2 or 7 (press-hold, charge-release) is released instead of cancelled
+    /// (`FUN_1403bef30`), which is not modelled: it is left alone.
+    pub(crate) fn target_died(&self, unit: u32) {
+        if unit == 0 || self.player_target() != unit {
+            return;
+        }
+        let player = self.player().unwrap_or(0);
+        let faction = |id| self.get(id).map(|u| u.faction);
+        if self.get(unit).is_some_and(|u| u.kind == KIND_PLAYER) && faction(unit) == faction(player) {
+            return;
+        }
+        let aimed = self.player_bar_cast().filter(|&id| self.cast(id).is_some_and(|c| c.target == unit));
+        if let Some(id) = aimed {
+            let how = self.cast(id).map_or(0, |c| self.spell(c.spell4_id).cast_method);
+            if !matches!(how, method::PRESS_HOLD | method::CHARGE_RELEASE) {
+                self.cancel_player_cast(id);
+            }
+        }
+        // The dead unit is still in its cluster, and passed over for being dead.
+        let next = self.cluster_units(unit).into_iter().find(|&id| self.get(id).is_some_and(|u| !u.dead));
+        self.target_unit(next.unwrap_or(0));
+    }
+
+    /// The target a spell's hits give a player who has none (`0x14053ecd7`..`0x14053ee08` in 0x07F4's handler): the
+    /// caster of a spell that hits the player and is not a beneficial one, else, for the player's own cast of a target
+    /// type 2, 3, 4, 7 or 8, the nearest of the units it hit. Not with `spell.disableAutoTargeting`.
+    pub(crate) fn target_from_hits(&self, spell4_id: u32, caster: u32, hit: &[u32]) {
+        let Some(player) = self.player() else { return };
+        if self.auto_targeting_off.get() || self.player_target() != 0 {
+            return;
+        }
+        let spell = self.spell(spell4_id);
+        let pick = if caster != player {
+            (hit.contains(&player) && !spell.beneficial).then_some(caster)
+        } else if matches!(spell.target_type, 2..=4 | 7 | 8) {
+            let from = self.unit_position(player);
+            let distance = |id: u32| match (from, self.unit_position(id)) {
+                (Some(a), Some(b)) => (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>(),
+                _ => f32::MAX,
+            };
+            hit.iter().copied().filter(|&id| id != player).min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        } else {
+            None
+        };
+        if let Some(unit) = pick.filter(|&id| id != 0) {
+            self.target_unit(unit);
+        }
+    }
+
+    /// 0x07FB's part of the same (`0x14053f293`): a spell that missed the player gives its caster as the target.
+    pub(crate) fn target_from_miss(&self, caster: u32, missed: u32) {
+        let free = self.player_target() == 0 && !self.auto_targeting_off.get();
+        if free && Some(missed) == self.player() && Some(caster) != self.player() {
+            self.target_unit(caster);
+        }
     }
 
     /// The local player's target (`unit + 0x108`), 0 for none.

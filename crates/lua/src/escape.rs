@@ -39,6 +39,26 @@ pub enum Escape {
     Nothing,
 }
 
+impl Units {
+    /// The cast the player's cast bar shows, if the store has it.
+    pub(crate) fn player_bar_cast(&self) -> Option<u32> {
+        let id = self.get(self.player()?)?.casting_id;
+        (id != 0 && self.cast(id).is_some()).then_some(id)
+    }
+
+    /// `FUN_14039cce0(world, casting_id, 6)`: 0x0801, and the player's cast bar stops (`FUN_1404698a0`).
+    pub(crate) fn cancel_player_cast(&self, casting_id: u32) {
+        self.push_request(ClientRequest::CancelCast(CancelCast {
+            casting_id,
+            reason: CAST_RESULT_SPELL_CANCELLED,
+            unknown_8: true,
+        }));
+        if let Some(p) = self.player() {
+            self.update(p, |u| u.casting_id = 0);
+        }
+    }
+}
+
 /// Escape going down (`down`) or up, with the in-game windows in `tree`.
 pub fn escape(units: &Units, tree: &mut WindowTree, down: bool) -> Escape {
     if tree.close_escapable() {
@@ -47,21 +67,11 @@ pub fn escape(units: &Units, tree: &mut WindowTree, down: bool) -> Escape {
         }
         return Escape::ClosedWindows;
     }
-    let player = units.player();
-    let casting_id = player.and_then(|p| units.get(p).map(|u| u.casting_id)).filter(|&id| id != 0);
-    if let Some(casting_id) = casting_id.filter(|&id| units.cast(id).is_some()) {
-        units.push_request(ClientRequest::CancelCast(CancelCast {
-            casting_id,
-            reason: CAST_RESULT_SPELL_CANCELLED,
-            unknown_8: true,
-        }));
-        // FUN_1404698a0: the player's cast bar stops.
-        if let Some(p) = player {
-            units.update(p, |u| u.casting_id = 0);
-        }
+    if let Some(casting_id) = units.player_bar_cast() {
+        units.cancel_player_cast(casting_id);
         return Escape::CancelledCast;
     }
-    if player.and_then(|p| units.get(p).map(|u| u.target)).is_some_and(|t| t != 0) {
+    if units.player_target() != 0 {
         units.target_unit(0);
         return Escape::ClearedTarget;
     }

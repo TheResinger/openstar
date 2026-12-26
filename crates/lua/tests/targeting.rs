@@ -13,7 +13,10 @@ use openstar_lua::targeting::{
     pick_tab_target, target_action, ClickOutcome, PlayerMotion, TabUnit, TargetAction, ENEMIES,
     GAME_COMMAND_DEFAULT_ATTACK,
 };
-use openstar_lua::{ClientRequest, UnitState, Units};
+use openstar_lua::openstar_wire::{
+    RegisterUnitVariant108, RegisterUnitVariant108Tag1, SpellGo, SpellStart, SpellTargetInfo, UnitDeathState, UnitDisplayFlags,
+};
+use openstar_lua::{ClientRequest, SoundRequest, UnitState, Units};
 
 const PLAYER: u32 = 1;
 const MOB: u32 = 2;
@@ -199,4 +202,84 @@ fn a_riders_carrier_is_marked_with_everyone_on_it() {
     // One that rides a unit the store does not know stands for itself.
     u.insert(MOB, UnitState { kind: 20, riding: (99, 0, 0), ..Default::default() });
     assert_eq!(u.marked_models(MOB), [MOB]);
+}
+
+fn dies(u: &Units, id: u32) {
+    u.apply(&AnyMessage::UnitDeathState(UnitDeathState { unit_id: id, dead: true, ..Default::default() }));
+}
+
+fn targets_sent(u: &Units) -> Vec<u32> {
+    let of = |r| if let ClientRequest::Target(t) = r { Some(t.target_unit_id) } else { None };
+    u.drain_requests().into_iter().filter_map(of).collect()
+}
+
+#[test]
+fn a_target_that_dies_is_let_go_with_its_sound() {
+    let u = units();
+    u.target_unit(MOB);
+    assert_eq!(targets_sent(&u), [MOB]);
+    assert_eq!(u.drain_context_sounds(), [SoundRequest::Context(0x27)]);
+    dies(&u, MOB);
+    assert_eq!((u.player_target(), targets_sent(&u)), (0, vec![0]));
+    assert_eq!(u.drain_context_sounds(), [SoundRequest::Context(0x5c)]);
+    // A corpse may be targeted again, and dying twice does nothing.
+    u.target_unit(MOB);
+    dies(&u, MOB);
+    assert_eq!(u.player_target(), MOB);
+}
+
+#[test]
+fn a_dead_target_passes_on_to_its_cluster_and_a_friendly_player_stays() {
+    let u = units();
+    const NEXT: u32 = 3;
+    const FRIEND: u32 = 4;
+    for id in [MOB, NEXT] {
+        u.apply(&AnyMessage::RegisterWorldUnit(RegisterWorldUnit {
+            unit_id: id,
+            kind_body_08: RegisterUnitKindBody::NonPlayer(RegisterUnitCreature::default()),
+            entries_88: alive(),
+            variant_108: RegisterUnitVariant108::Tag1(RegisterUnitVariant108Tag1 { value_0: 9, value_1: 0 }),
+            ..Default::default()
+        }));
+    }
+    u.target_unit(MOB);
+    dies(&u, MOB);
+    assert_eq!(u.player_target(), NEXT);
+    u.insert(FRIEND, UnitState { kind: 20, ..Default::default() });
+    u.target_unit(FRIEND);
+    dies(&u, FRIEND);
+    assert_eq!(u.player_target(), FRIEND);
+    // The player's own return to life lets go of any target.
+    u.apply(&AnyMessage::UnitDeathState(UnitDeathState { unit_id: PLAYER, dead: false, ..Default::default() }));
+    assert_eq!(u.player_target(), 0);
+}
+
+#[test]
+fn a_target_that_goes_or_may_not_be_one_is_let_go() {
+    let u = units();
+    u.target_unit(MOB);
+    u.apply(&AnyMessage::UnitDisplayFlags(UnitDisplayFlags { unit_id: MOB, flags_24: 0, flags_28: 0x4000 }));
+    assert_eq!(u.player_target(), 0);
+    assert!(!u.target_unit(MOB));
+    u.apply(&AnyMessage::UnitDisplayFlags(UnitDisplayFlags { unit_id: MOB, flags_24: 0, flags_28: 0 }));
+    assert!(u.target_unit(MOB));
+    u.drain_requests();
+    u.remove(MOB);
+    assert_eq!((u.player_target(), targets_sent(&u)), (0, vec![0]));
+}
+
+#[test]
+fn a_hit_from_another_unit_is_answered_with_a_target() {
+    let u = units();
+    let hit = |u: &Units, casting_id: u32| {
+        u.apply(&AnyMessage::SpellStart(SpellStart { casting_id, caster_unit_id: MOB, ..Default::default() }));
+        let targets = vec![SpellTargetInfo { unit_id: PLAYER, ..Default::default() }];
+        u.apply(&AnyMessage::SpellGo(SpellGo { casting_id, targets, ..Default::default() }));
+    };
+    hit(&u, 5);
+    assert_eq!(u.player_target(), MOB);
+    // One who has a target keeps it.
+    u.target_unit(PLAYER);
+    hit(&u, 6);
+    assert_eq!(u.player_target(), PLAYER);
 }
