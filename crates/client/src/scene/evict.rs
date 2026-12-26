@@ -87,6 +87,21 @@ impl Retiring {
     }
 }
 
+/// Free `thing` on another thread: a figure's animator has its body's every track, some 17 ms to free, and a town left
+/// behind has sixty of them.
+fn drop_elsewhere<T: Send + 'static>(thing: T) {
+    use std::sync::mpsc::{channel, Sender};
+    static TO: std::sync::LazyLock<Option<Sender<Box<dyn Send>>>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = channel::<Box<dyn Send>>();
+        let run = std::thread::Builder::new().name("scene-drop".into()).spawn(move || rx.into_iter().for_each(drop));
+        run.ok().map(|_| tx)
+    });
+    // Without the thread, or once it is gone, it is freed here.
+    if let Some(to) = &*TO {
+        let _ = to.send(Box::new(thing));
+    }
+}
+
 /// Count one frame off those `waiting`, and take out the ones that have waited theirs.
 fn due<T>(waiting: &mut Vec<(usize, T)>) -> Vec<T> {
     waiting.iter_mut().for_each(|(left, _)| *left = left.saturating_sub(1));
@@ -333,7 +348,8 @@ impl WorldView {
 
     fn drop_figure(&mut self, key: &Arc<str>) {
         self.remaking.remove(key);
-        if let Some(c) = self.characters.remove(key) {
+        if let Some(mut c) = self.characters.remove(key) {
+            drop_elsewhere(c.animator.take());
             self.retired_meshes.extend(character_meshes(c).into_iter().map(|m| (FRAMES_IN_FLIGHT + 1, m)));
         }
     }

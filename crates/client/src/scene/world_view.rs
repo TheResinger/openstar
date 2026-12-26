@@ -1866,12 +1866,17 @@ pub(super) fn figure_sets(costume: &Costume) -> u32 {
     sets_needed(&costume.body) + pieces + 2
 }
 
+/// How long a frame frees retired meshes and images for. **PROVISIONAL**: ours; the client's is not read.
+const FREE_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+
 impl WorldView {
-    /// Free the retired meshes no frame in flight draws any more. Call once per frame, after the renderer has
-    /// waited on the frame's slot.
+    /// Free the retired meshes no frame in flight draws any more, for [`FREE_BUDGET`] a frame: a place left behind has a
+    /// thousand and more with their textures, which took a second and more to free in one frame. Call once per frame,
+    /// after the renderer has waited on the frame's slot.
     pub(super) fn free_retired_meshes(&mut self, device: &ash::Device, allocator: &Arc<Mutex<Allocator>>) {
+        let start = std::time::Instant::now();
         for (left, mut mesh) in std::mem::take(&mut self.retired_meshes) {
-            if left <= 1 {
+            if left <= 1 && start.elapsed() < FREE_BUDGET {
                 mesh.destroy(device, allocator);
                 let textures = self.textures.get_mut();
                 for key in mesh.shared.drain(..) {
@@ -1881,14 +1886,14 @@ impl WorldView {
                     }
                 }
             } else {
-                self.retired_meshes.push((left - 1, mesh));
+                self.retired_meshes.push((left.saturating_sub(1), mesh));
             }
         }
         for (left, image) in std::mem::take(&mut self.retired_images) {
-            if left <= 1 {
+            if left <= 1 && start.elapsed() < FREE_BUDGET {
                 destroy_image(device, allocator, Some(image));
             } else {
-                self.retired_images.push((left - 1, image));
+                self.retired_images.push((left.saturating_sub(1), image));
             }
         }
         self.skies.free_retired(device, allocator);

@@ -38,10 +38,10 @@
 //! `AMR_..._Chest_Mordesh_M.m3`.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use openstar_net::Character;
-use openstar_vfs::m3::Model;
+use openstar_vfs::m3::{Bone, Model};
 use openstar_vfs::tbl::Tbl;
 use openstar_vfs::tex;
 use openstar_vfs::FileSystem;
@@ -286,6 +286,7 @@ fn assemble_visuals(
 ) -> Option<Costume> {
     let body_path = resolve_body_path(fs, race, sex)?;
     let mut body = load_model(fs, &body_path)?;
+    body.bones = shared_bones(&body_path, body.bones);
 
     let item_display = read_tbl(fs, "ClientData://DB/ItemDisplay.tbl");
     let Some(itd) = &item_display else {
@@ -1413,6 +1414,20 @@ fn qualify(path: &str) -> String {
 fn read_tbl(fs: &FileSystem, path: &str) -> Option<Tbl> {
     let bytes = fs.read(path).ok()?;
     Tbl::parse(&bytes).ok()
+}
+
+/// The bones of the body at `path`, the same for every figure that has it while any does. A body's bones carry every
+/// keyframe of its hundreds of sequences: a copy for each figure took 17 ms to free, and a town left behind has sixty.
+fn shared_bones(path: &str, bones: Arc<Vec<Bone>>) -> Arc<Vec<Bone>> {
+    static OF: Mutex<Option<HashMap<String, Weak<Vec<Bone>>>>> = Mutex::new(None);
+    let mut of = OF.lock().unwrap();
+    let of = of.get_or_insert_with(HashMap::new);
+    if let Some(shared) = of.get(path).and_then(Weak::upgrade) {
+        return shared;
+    }
+    of.retain(|_, bones| bones.strong_count() > 0);
+    of.insert(path.to_string(), Arc::downgrade(&bones));
+    bones
 }
 
 pub fn load_model(fs: &FileSystem, path: &str) -> Option<Model> {

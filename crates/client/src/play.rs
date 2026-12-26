@@ -2019,15 +2019,25 @@ impl WorldSession {
         }
         let used = gfx.memory_used();
         let height = gfx.height();
-        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used, height)).unwrap_or_default();
-        self.streamer.forget(&gone.keys, &gone.textures);
-        self.entities.forget(&gone.keys);
-        self.entities.forget(&gone.figures);
+        let gone = {
+            let _s = crate::frame_profile::span("stream: let go");
+            gfx.scene_mut().map(|scene| scene.world_let_go(used, height)).unwrap_or_default()
+        };
         let focus = [interest.x, interest.z];
-        if gone.wanted {
-            self.streamer.want_props(self.areas.values().map(|a| &**a), self.near.ids(), focus);
+        {
+            let _s = crate::frame_profile::span("stream: forget");
+            self.streamer.forget(&gone.keys, &gone.textures);
+            self.entities.forget(&gone.keys);
+            self.entities.forget(&gone.figures);
+            if gone.wanted {
+                self.streamer.want_props(self.areas.values().map(|a| &**a), self.near.ids(), focus);
+            }
         }
-        for loaded in self.streamer.poll() {
+        let polled = {
+            let _s = crate::frame_profile::span("stream: poll");
+            self.streamer.poll()
+        };
+        for loaded in polled {
             match loaded {
                 Loaded::Tile(tile) => {
                     self.swimming.tables.get_or_insert_with(|| tile.water_tables.clone());
@@ -2071,7 +2081,11 @@ impl WorldSession {
         if tiles_changed {
             self.near.tiles_changed();
         }
-        if let Some(came) = self.near.look(&self.areas, focus, self.view_distance) {
+        let came = {
+            let _s = crate::frame_profile::span("stream: look near");
+            self.near.look(&self.areas, focus, self.view_distance)
+        };
+        if let Some(came) = came {
             let _s = crate::frame_profile::span("stream: props near");
             self.streamer.want_props(self.areas.values().map(|a| &**a), &came, focus);
             if let Some(scene) = gfx.scene_mut() {
