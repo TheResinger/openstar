@@ -98,6 +98,10 @@ Everything else depends on this layer. What the binary showed, and where it is b
   is taken as the mip bias. Every scene texture reads through one of four samplers in set 3 (from binding 4), by
   how the texture is read outside 0..1 (`spec/rules/spell-animation.md` §5.1). A change
   rewrites those bindings once the frames in flight finish.
+- **Largest texture mip.** `lod.textureLodMin` is how many of the largest mips the world's textures are made without
+  (`spec/rules/textures.md` §4). The client picks it by the machine when it first starts, which is not ported
+  (`lod.defaults` below): while nobody has set it, it counts as 0 and not as its default 1. A change holds for textures
+  read after it, where the client reads its textures again.
 - **Render scale.** `lod.renderTargetScale` (the Render Scale list: 1, 0.75, 0.5) sizes the scene target, its depth
   buffer and the post chain against the window. A last copy stretches the graded and smoothed frame over the window, and
   the UI stays at full size.
@@ -116,7 +120,6 @@ Everything else depends on this layer. What the binary showed, and where it is b
   - `lod.fogMapSize` is the side, 32 to 128 texels, of the picture of the fog's colours the client draws each frame
     (`spec/rules/fog.md` §2). We work the colour out at each pixel instead, which no eye tells apart (§7 there has the
     measured differences), so the option has no visible effect.
-  - `lod.textureLodMin` needs a texture loader that skips the top mip levels.
   - `lod.defaults`, the quality preset, is chosen by `FUN_140017250` from the machine's cores, memory and GPU, which
     then sets the LOD variables. It is not ported.
 

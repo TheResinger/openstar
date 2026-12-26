@@ -332,7 +332,8 @@ What is ours, not the client's (**PROVISIONAL**):
   stratum, and the UI stays loaded across world changes.
 - Tiles and placements are freed as they go out of range. What they and the units
   show (models with the textures they share, humanoids' figures, held items, spell
-  effect models, ground layers) stays for a while after the last use, 60 s down to
+  effect models, ground layers, the textures of water, clutter and particles, cloud
+  models) stays for a while after the last use, 60 s down to
   none by how full the device is, and is read again when it is next wanted
   (`scene/evict.rs`, `gpu_memory.rs`). Kept for the world's life, two places of
   world 51 filled a 12 GiB card (2026-12-26). The client takes nine tenths of
@@ -342,13 +343,20 @@ What is ours, not the client's (**PROVISIONAL**):
   minute, and neither the world nor the UI ends for it. Each texture is decoded once while it stays, on up
   to 8 threads; world 990 loads offline in about 4.5 s (2026-12-20).
 - The models' textures are uploaded once each and shared (`TextureCache` in
-  `scene.rs`), as RGBA8 with one level. A copy per model ran out of device
+  `scene.rs`), with their stored mips and in DXT blocks as the client has them
+  (`spec/rules/textures.md`). A copy per model ran out of device
   memory in world 22 (at −3189, −913, −704; 2026-12-20, 12 GiB card):
   4741 uploads of 11.1 GiB for 1532 textures of 4.2 GiB. Shared, that spot
-  loads with 5.2 GiB in use. That is still the most of what a place takes.
-  Uploading block-compressed `.tex` as stored would save next to nothing: of 3000
-  textures of `Art/Prop` and `Art/Structure` 34 are DXT1 or DXT5, and 2920 are in
-  the DCT codec, which decodes to RGBA8.
+  loads with 5.2 GiB in use. That was with RGBA8 and one level. By the files' sizes
+  (`openstar --texture-memory`) the placed models' textures of world 51 come to
+  5,198 MiB so at the lake (4160, -640) and 1,730 in blocks with their mips, and
+  to 6,486 and 2,193 in Thayd (3984, -2300).
+- Of what the tiles place, the models are read of the props that are near: a cell
+  of 32 m that names them is within `lod.viewDistance` (`near.rs`;
+  `spec/rules/textures.md` §7). At the lake that leaves 1,325 MiB of textures, in
+  Thayd 1,885.
+- A texture of 1 MiB and more has an allocation of its own, given back with it, and
+  the rest shares blocks of 64 MiB (`gpu_memory.rs`).
 
 ### Other units
 

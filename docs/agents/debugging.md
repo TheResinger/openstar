@@ -45,6 +45,9 @@ The renderer can be checked without anyone looking at the screen:
   what is told to the server; `trace` adds where the camera and the actors are each frame. The test server sends a cinematic
   on a character's first entry only, so each run needs a new one (`--roster`, `create ... expert <name>` for a Veteran); the
   headless client answers the server as the window does.
+- `openstar --texture-memory <world id> <x> <z> [<distance>]` says what the textures of the models a map places about a point
+  take on the GPU, from the files alone: as RGBA8, as the client has them, of the near props, and by the mip each would be had
+  at (`texture_report.rs`).
 - `openstar --dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says: size, frames, rate and audio tracks.
   Without one it lists `BinkMovie.tbl`.
 - `openstar --dump-customization [<race> <sex> [<faction>] [<look>]]` prints what the create screen offers a race and sex:
@@ -85,7 +88,7 @@ The renderer can be checked without anyone looking at the screen:
   `OPENSTAR_GPU_MEMORY_LIMIT=<MiB>` has allocations fail past nine tenths of that, to see the client do without. `OPENSTAR_GPU_MEMORY_STOP_MIB=<MiB>`
   ends the client when it has more: set it on any run meant to fill the memory, and run one client at a time, as a card
   that several fill takes Windows down with it (2026-12-26). `RUST_LOG=info,openstar::scene=debug` also logs every
-  model texture uploaded, with its size.
+  model texture uploaded, with its size. `OPENSTAR_TEXTURE_BLOCKS=0` uploads RGBA8 where blocks would do, to compare pictures.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
   `OPENSTAR_LUA_FRAME_BUDGET_MS` / `OPENSTAR_LUA_SLOW_CALL_MS` set the warning
