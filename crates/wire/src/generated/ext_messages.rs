@@ -11895,6 +11895,38 @@ impl Message for AccountItemCooldowns {
     const DIRECTION: Direction = Direction::S2c;
 }
 
+/// 0x096F AccountWeeklyOmnibits (S2C).
+///
+/// Spec: `spec/protocol/0x096F-AccountWeeklyOmnibits.md` (status verified).
+///
+/// Client functions: read `FUN_14007ab50`; handler `FUN_140003fb0 (case 0x140004325)`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AccountWeeklyOmnibits {
+    /// OmniBits earned this week (`+0x00` -> `mgr + 0x168`)
+    /// Wire: 32 bits.
+    pub earned: u32,
+}
+
+impl Wire for AccountWeeklyOmnibits {
+    const MIN_BITS: usize = 32;
+
+    fn encode(&self, w: &mut BitWriter) -> Result<(), EncodeError> {
+        w.put(self.earned as u64, 32);
+        Ok(())
+    }
+
+    fn decode(r: &mut BitReader<'_>) -> Result<Self, DecodeError> {
+        let f_earned = r.read_bits(32)? as u32;
+        Ok(Self { earned: f_earned })
+    }
+}
+
+impl Message for AccountWeeklyOmnibits {
+    const OPCODE: u16 = 0x096F;
+    const NAME: &'static str = "AccountWeeklyOmnibits";
+    const DIRECTION: Direction = Direction::S2c;
+}
+
 /// 0x0971 AccountPrivilegeRestrictionUpdate (S2C).
 ///
 /// Spec: `spec/protocol/0x0971-AccountPrivilegeRestrictionUpdate.md` (status derived).

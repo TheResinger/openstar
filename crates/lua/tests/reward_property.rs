@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use openstar_lua::openstar_rules::{FormulaRow, Formulas};
-use openstar_lua::openstar_wire::{AnyMessage, RewardProperties, RewardPropertyEntry};
+use openstar_lua::openstar_wire::{AccountWeeklyOmnibits, AnyMessage, RewardProperties, RewardPropertyEntry};
 use openstar_lua::{GameInfo, GameLib, LuaRuntime, Units};
 
 fn info(rt: &LuaRuntime) -> String {
@@ -34,6 +34,9 @@ fn the_weekly_cap_is_the_formula_times_the_omnibit_cap_property() {
     let m = RewardProperties { entries: vec![entry(33, 2, 1.5f32.to_bits())] };
     units.apply(&AnyMessage::RewardProperties(m));
     assert_eq!(info(&rt), "Integer(2250) Integer(0)");
+    // 0x096F: what the account has earned of it.
+    assert!(units.apply(&AnyMessage::AccountWeeklyOmnibits(AccountWeeklyOmnibits { earned: 300 })));
+    assert_eq!(info(&rt), "Integer(2250) Integer(300)");
 }
 
 #[test]

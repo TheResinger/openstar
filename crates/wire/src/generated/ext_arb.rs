@@ -3270,6 +3270,13 @@ impl Arb for AccountItemCooldowns {
     }
 }
 
+impl Arb for AccountWeeklyOmnibits {
+    fn arb(g: &mut Gen) -> Self {
+        let f_earned = g.uint(32) as u32;
+        Self { earned: f_earned }
+    }
+}
+
 impl Arb for AccountPrivilegeRestrictionUpdate {
     fn arb(g: &mut Gen) -> Self {
         let f_privilege = g.uint(3) as u8;

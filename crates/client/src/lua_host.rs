@@ -174,8 +174,8 @@ pub(crate) fn read_ui_file(fs: &FileSystem, path: &str) -> Option<Vec<u8>> {
 }
 
 /// `TextId` / `Apollo.GetString` keys: `DB/LocalizedEnum.tbl` maps each
-/// `enumName` to a `localizedTextId` in `ClientDataEN://en-US.bin`.
-fn load_strings(fs: &FileSystem) -> anyhow::Result<HashMap<String, String>> {
+/// `enumName` to a `localizedTextId` in `ClientDataEN://en-US.bin`, which is kept too.
+fn load_strings(fs: &FileSystem) -> anyhow::Result<(HashMap<String, String>, openstar_vfs::ltex::LanguageFile)> {
     let tbl = openstar_vfs::tbl::Tbl::parse(&fs.read("ClientData://DB/LocalizedEnum.tbl")?)?;
     let text = openstar_vfs::ltex::LanguageFile::parse(&fs.read("ClientDataEN://en-US.bin")?)?;
     let (Some(name), Some(id)) = (tbl.field_index("enumName"), tbl.field_index("localizedTextId"))
@@ -188,7 +188,7 @@ fn load_strings(fs: &FileSystem) -> anyhow::Result<HashMap<String, String>> {
             out.insert(tbl.get_string(r, name), s);
         }
     }
-    Ok(out)
+    Ok((out, text))
 }
 
 /// The shared UI data (sprites, fonts, colours, templates, strings), loaded
@@ -206,7 +206,10 @@ pub(crate) fn load_ui_resources(fs: &Arc<FileSystem>, log_line: &mut dyn FnMut(S
         read_ui_file(&font_fs, &format!("UI/Fonts/{file}"))
     });
     match load_strings(fs) {
-        Ok(s) => res.strings = s,
+        Ok((strings, texts)) => {
+            res.strings = strings;
+            res.texts = Some(Rc::new(move |id| texts.get(id)));
+        }
         Err(e) => log_line(format!("UI strings unavailable: {e}")),
     }
     log_line(format!(
@@ -224,6 +227,8 @@ pub struct LuaHost {
     runtime: Option<LuaRuntime>,
     pub tree: Rc<RefCell<WindowTree>>,
     pub res: Rc<RefCell<UiResources>>,
+    /// `LocalizedText.tbl`, for the client's own texts: `res`'s, which is borrowed while the UI is drawn.
+    texts: Option<openstar_lua::openstar_ui::resources::TextById>,
     draw: DrawList,
     actions: Rc<RefCell<Vec<PreGameAction>>>,
     requests: Rc<RefCell<Vec<PreGameRequest>>>,
@@ -278,8 +283,6 @@ pub struct LuaHost {
     realm_messages: Rc<RefCell<Vec<String>>>,
     /// `PreGameLib.SetMusic`'s `SoundContext` row (`DAT_140c1bd5c`), which stays as the screens change.
     music: Option<u32>,
-    /// `LocalizedText.tbl`, for the client's own texts; read when the first is wanted.
-    texts: std::cell::OnceCell<Option<openstar_vfs::ltex::LanguageFile>>,
 }
 
 /// Quitting from the world closes the in-game UI too, so its addons save.
@@ -298,6 +301,7 @@ impl LuaHost {
             Some(fs) => load_ui_resources(fs, &mut log_line),
             None => UiResources::empty(),
         };
+        let texts = res.texts.clone();
         let res = Rc::new(RefCell::new(res));
         let cvars = openstar_lua::new_console_variables();
         let settings = crate::user_data::SettingsFiles::open(&cvars);
@@ -326,6 +330,7 @@ impl LuaHost {
             runtime: None,
             tree: Rc::new(RefCell::new(WindowTree::default())),
             res,
+            texts,
             draw: DrawList::default(),
             actions: Rc::default(),
             requests: Rc::default(),
@@ -356,7 +361,6 @@ impl LuaHost {
             realms: None,
             realm_messages: Rc::default(),
             music: None,
-            texts: Default::default(),
         }
     }
 
@@ -610,11 +614,7 @@ impl LuaHost {
 
     /// A `LocalizedText.tbl` row, empty without one (`FUN_14034bdd0`).
     pub fn text(&self, id: u32) -> String {
-        let texts = self.texts.get_or_init(|| {
-            let bytes = self.fs.as_ref()?.read("ClientDataEN://en-US.bin").ok()?;
-            openstar_vfs::ltex::LanguageFile::parse(&bytes).ok()
-        });
-        texts.as_ref().filter(|_| id != 0).and_then(|t| t.get(id)).unwrap_or_default()
+        self.texts.as_ref().filter(|_| id != 0).and_then(|text| text(id)).unwrap_or_default()
     }
 
     /// [`Self::text`] with what fills it in.

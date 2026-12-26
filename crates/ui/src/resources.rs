@@ -4,6 +4,7 @@
 //! 0x140a16316 in `WildStar64.exe`).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::color::ColorTable;
 use crate::font::{FontTable, Fonts};
@@ -35,7 +36,12 @@ pub struct UiResources {
     pub fonts: Fonts,
     /// `LocalizedEnum` key → text (`TextId="CRB_Login"`, `Apollo.GetString`).
     pub strings: HashMap<String, String>,
+    /// `LocalizedText` by id (`FUN_14034bdd0`).
+    pub texts: Option<TextById>,
 }
+
+/// A look-up of the localised texts by their `LocalizedText` id.
+pub type TextById = Rc<dyn Fn(u32) -> Option<String>>;
 
 fn text(bytes: &[u8]) -> String {
     // The UI XML is UTF-8 (some files with a BOM).
@@ -51,6 +57,7 @@ impl UiResources {
             templates: Templates::default(),
             fonts: Fonts::new(FontTable::default(), |_| None),
             strings: HashMap::new(),
+            texts: None,
         }
     }
 
@@ -104,6 +111,7 @@ impl UiResources {
             templates,
             fonts: Fonts::new(font_table, font_reader),
             strings: HashMap::new(),
+            texts: None,
         }
     }
 

@@ -319,13 +319,7 @@ impl ApiModule for Apollo {
         // --- strings (FUN_14011fab0 / 14011f7a0 / 14011f960) ---
         t.set(
             "GetString",
-            lua.create_function(|lua, key: String| {
-                // PROVISIONAL: unknown keys return the key itself until the
-                // client's localisation tables are loaded.
-                let h = host(lua);
-                let s = h.strings.borrow().get(&key).cloned();
-                Ok(s.unwrap_or(key))
-            })?,
+            lua.create_function(|lua, key: String| Ok(get_string(&host(lua), key)))?,
         )?;
         t.set(
             "StringToLower",
@@ -762,6 +756,51 @@ pub(crate) fn format_number(n: f64, digits: u8, group: bool) -> String {
 
 /// Copies the console variables the attached units read ([`crate::Units::sync_console_variables`]) after a script
 /// changed one.
+/// `FUN_14011fab0` -> `FUN_1400e2630`: the text of a `LocalizedEnum` name; else, for a key that is a number (as a Lua
+/// number is, turned into a string first), the text with that id, empty without one; else `#key#`. An empty key gives
+/// an empty text.
+///
+/// Where no texts are loaded (the tests, no game data) an unknown key is returned as it is.
+fn get_string(h: &Host, key: String) -> String {
+    if let Some(s) = h.strings.borrow().get(&key) {
+        return s.clone();
+    }
+    let texts = h.texts.borrow();
+    let Some(text) = texts.as_ref().filter(|_| !key.is_empty()) else { return key };
+    match leading_int(&key) {
+        0 => format!("#{key}#"),
+        id => u32::try_from(id).ok().and_then(|id| text(id)).unwrap_or_default(),
+    }
+}
+
+/// C's `_wtoi` (`FUN_1407df510`): the whole number `s` begins with, 0 for none.
+fn leading_int(s: &str) -> i32 {
+    let s = s.trim_start();
+    let digits = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    s[..s.len() - digits.len() + end].parse().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_is_a_text_id_and_an_unknown_name_is_marked() {
+        let rt = crate::LuaRuntime::new().unwrap();
+        let h = host(rt.lua());
+        h.strings.borrow_mut().insert("Cancel".into(), "Cancel it".into());
+        let get = |code: &str| rt.lua().load(format!("return Apollo.GetString({code})")).eval::<String>().unwrap();
+        // With no texts there is nothing to look a number up in.
+        assert_eq!(get("1"), "1");
+        h.texts.replace(Some(Rc::new(|id| (id == 1).then(|| "Cancel".to_string()))));
+        assert_eq!(get("'Cancel'"), "Cancel it");
+        assert_eq!((get("1"), get("'1'"), get("1.5")), ("Cancel".into(), "Cancel".into(), "Cancel".into()));
+        assert_eq!((get("99"), get("-1"), get("''")), (String::new(), String::new(), String::new()));
+        assert_eq!((get("'Mail_No'"), get("0")), ("#Mail_No#".into(), "#0#".into()));
+    }
+}
+
 fn sync_units(lua: &Lua) {
     if let Some(units) = crate::unit::units(lua) {
         units.sync_console_variables(&host(lua).cvars.borrow());

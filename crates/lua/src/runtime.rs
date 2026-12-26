@@ -856,6 +856,7 @@ impl LuaRuntime {
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
+        self.host.texts.replace(res.borrow().texts.clone());
         self.lua
             .set_app_data(Rc::new(UiHost::new(tree, res, files)));
     }
