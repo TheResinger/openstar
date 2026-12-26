@@ -686,17 +686,13 @@ impl Correction {
             [vk::DescriptorPoolSize::default().ty(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1)];
         let mut allocations = Vec::new();
         let mut allocate = |name, requirements, linear| -> Result<(vk::DeviceMemory, u64)> {
-            let a = allocator
-                .lock()
-                .unwrap()
-                .allocate(&AllocationCreateDesc {
-                    name,
-                    requirements,
-                    location: MemoryLocation::GpuOnly,
-                    linear,
-                    allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-                })
-                .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+            let a = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+                name,
+                requirements,
+                location: MemoryLocation::GpuOnly,
+                linear,
+                allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+            })?;
             let at = (unsafe { a.memory() }, a.offset());
             allocations.push(a);
             Ok(at)
@@ -850,17 +846,13 @@ fn create_target(
         )?
     };
     let requirements = unsafe { device.get_image_memory_requirements(image) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name,
-            requirements,
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name,
+        requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
     let view = unsafe {
         device.create_image_view(

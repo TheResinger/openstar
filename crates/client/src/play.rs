@@ -2005,6 +2005,13 @@ impl WorldSession {
                 scene.world_remove_far(t);
             }
         }
+        let used = gfx.memory_used();
+        let gone = gfx.scene_mut().map(|scene| scene.world_let_go(used)).unwrap_or_default();
+        self.streamer.forget(&gone.keys, &gone.textures);
+        self.entities.forget(&gone.keys);
+        if gone.wanted {
+            self.areas.values().for_each(|area| self.streamer.want_models(area));
+        }
         for loaded in self.streamer.poll() {
             match loaded {
                 Loaded::Tile(tile) => {
@@ -2028,6 +2035,7 @@ impl WorldSession {
                 }
                 Loaded::Building(building) => {
                     self.collision.add_building(&building.key, building.building.clone());
+                    self.streamer.want_building(&building);
                     if let Some(scene) = gfx.scene_mut() {
                         scene.world_add_building(building);
                     }
@@ -2052,6 +2060,7 @@ impl WorldSession {
             if !self.streamer.is_requested(tile.id) {
                 continue;
             }
+            self.streamer.want_models(&tile.area);
             if let Some(scene) = gfx.scene_mut() {
                 let _s = crate::frame_profile::span("stream: scene tile");
                 scene.world_add_tile(&tile);

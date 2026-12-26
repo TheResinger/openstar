@@ -24,6 +24,7 @@ mod dye;
 mod entities;
 mod env_map;
 mod frame_profile;
+mod gpu_memory;
 mod graphics;
 mod headless;
 mod highlight;
@@ -563,6 +564,12 @@ impl App {
         let (Some(session), Some(fs)) = (&self.world, &self.vfs) else { return };
         let camera = session.camera();
         let def = session.def.clone();
+        if let Some(gfx) = self.gfx.as_mut() {
+            if let Some(scene) = gfx.scene_idle() {
+                scene.leave_world();
+            }
+            gfx.log_memory("before the world");
+        }
         if let Some(scene) = self.gfx.as_mut().and_then(GfxContext::scene_idle) {
             if let Err(e) = scene.enter_world(def, camera, fs) {
                 self.login.push_log(format!("world unavailable: {e:#}"));
@@ -1137,6 +1144,11 @@ impl App {
             return;
         }
         self.lua.end_frame();
+        if gfx.memory_past_stop() {
+            gfx.log_memory("past OPENSTAR_GPU_MEMORY_STOP_MIB, ending");
+            event_loop.exit();
+            return;
+        }
 
         // Headless capture mode (OPENSTAR_CAPTURE): quit once the frame is saved.
         if gfx.capture_finished() {

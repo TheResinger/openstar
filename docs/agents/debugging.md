@@ -79,7 +79,12 @@ The renderer can be checked without anyone looking at the screen:
   each with its kind (`spec/rules/model-lights.md` §1), its place and how much of it arrives, and the building's room that
   point and the camera are in. The frame profile logs how many lights are in view and how full the lists of the view's cells are.
 - GPU memory: once a world has loaded, the log has a `gpu memory` line (in use, reserved, blocks, the device's
-  heap and allocation limit; `GfxContext::log_memory`). `RUST_LOG=info,openstar::scene=debug` also logs every
+  heap and allocation limit; `GfxContext::log_memory`). `OPENSTAR_GPU_MEMORY=<seconds>` logs it that often, with the bytes
+  and the number of allocations of each kind (buffers by name, textures by the first two folders of their path) and what the
+  scene holds of tiles, models, figures and so on, to see what grows.
+  `OPENSTAR_GPU_MEMORY_LIMIT=<MiB>` has allocations fail past nine tenths of that, to see the client do without. `OPENSTAR_GPU_MEMORY_STOP_MIB=<MiB>`
+  ends the client when it has more: set it on any run meant to fill the memory, and run one client at a time, as a card
+  that several fill takes Windows down with it (2026-12-26). `RUST_LOG=info,openstar::scene=debug` also logs every
   model texture uploaded, with its size.
 - Lua profiling (`crates/lua/src/profiler.rs`, log target `lua::perf`):
   `OPENSTAR_LUA_PROFILE=<frames>` logs a per-addon report every N frames;
@@ -195,7 +200,7 @@ The renderer can be checked without anyone looking at the screen:
   velocity the server is told), `near [<n>]` (the units
   nearby with their names and places), `walk <x> <z> [<within m>]` (runs there as autorun does, with collision; it says when it is there or
   stuck), `way <within m> <x> <z> <x> <z> ...` (the same from corner to corner without a stop, as for a ride), `face <x> <z> [<pitch>]`, `hold <InputAction id>` and `release <InputAction id>`
-  (as if the action's key were down, for the figure's move: 24 forward, 36 jump, 150 down in the water), `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
+  (as if the action's key were down, for the figure's move: 24 forward, 36 jump, 150 down in the water), `put <x> <y> <z>` (there at once, in an offline world), `stop`, `activate <unit id>` (0x0097, whether or not the unit offers it here) and
   `csi <casting id> <Spell4Base id>` (0x0805: a client-side interaction that went well). With `OPENSTAR_DRIVEN=1` for the keys and clicks a
   script can play a session through.
 - `RUST_LOG=info,messages=trace` prints every world message whole, both ways.

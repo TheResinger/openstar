@@ -16,7 +16,7 @@
 //! **PROVISIONAL**: the client's filter kernel is not ported, and the
 //! composited cubes (one a sky, its header's `+0x350` names it) are not drawn.
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use ash::vk;
 use glam::{Mat4, Vec3, Vec4};
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme, Allocator};
@@ -285,17 +285,13 @@ pub(crate) fn bind(
     name: &str,
 ) -> Result<Allocation> {
     let requirements = unsafe { device.get_image_memory_requirements(image) };
-    let allocation = allocator
-        .lock()
-        .unwrap()
-        .allocate(&AllocationCreateDesc {
-            name,
-            requirements,
-            location: MemoryLocation::GpuOnly,
-            linear: false,
-            allocation_scheme: AllocationScheme::GpuAllocatorManaged,
-        })
-        .map_err(|e| anyhow!("allocate {name}: {e}"))?;
+    let allocation = crate::gpu_memory::allocate_needed(allocator, &AllocationCreateDesc {
+        name,
+        requirements,
+        location: MemoryLocation::GpuOnly,
+        linear: false,
+        allocation_scheme: AllocationScheme::GpuAllocatorManaged,
+    })?;
     unsafe { device.bind_image_memory(image, allocation.memory(), allocation.offset())? };
     Ok(allocation)
 }
