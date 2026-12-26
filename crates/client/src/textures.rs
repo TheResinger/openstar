@@ -1,23 +1,51 @@
 //! What the client's textures are to the GPU (`spec/rules/textures.md`): the file's own mips, in DXT blocks where the
-//! client has them so. The files are read off the render thread, for a device that is known by then.
+//! client has them so. The files are read off the render thread, some of a world's before there is a device: what comes in
+//! blocks to one that has none is unpacked as it is uploaded ([`for_device`]).
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::Result;
 use ash::vk;
 use openstar_vfs::tex::{self, Levels, Texels};
 
-/// Whether textures are made into blocks, and how many of a world texture's largest levels are left out.
+/// Whether the device samples blocks, and how many of a world texture's largest levels are left out.
 static BLOCKS: AtomicBool = AtomicBool::new(true);
 static SKIP: AtomicU32 = AtomicU32::new(0);
 
-/// Tell whether the device samples blocks. `OPENSTAR_TEXTURE_BLOCKS=0` has it do without, to compare pictures.
+/// Tell whether the device samples blocks.
 pub fn set_blocks(device_has: bool) {
-    let wanted = std::env::var("OPENSTAR_TEXTURE_BLOCKS").map_or(true, |v| v != "0");
-    BLOCKS.store(device_has && wanted, Ordering::Relaxed);
-    if !(device_has && wanted) {
+    BLOCKS.store(device_has, Ordering::Relaxed);
+    if !blocks() {
         log::info!("textures: RGBA8, without blocks");
     }
+}
+
+/// Whether textures are made into blocks: `OPENSTAR_TEXTURE_BLOCKS=0` has the client do without, to compare pictures.
+fn blocks() -> bool {
+    static WANTED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("OPENSTAR_TEXTURE_BLOCKS").map_or(true, |v| v != "0"));
+    *WANTED && BLOCKS.load(Ordering::Relaxed)
+}
+
+/// `texture` as the device can have it.
+pub fn for_device(texture: &Levels) -> Cow<'_, Levels> {
+    if blocks() { Cow::Borrowed(texture) } else { unpacked(texture) }
+}
+
+fn unpacked(texture: &Levels) -> Cow<'_, Levels> {
+    let format = match texture.texels {
+        Texels::Rgba8 => return Cow::Borrowed(texture),
+        Texels::Bc1 => 13,
+        Texels::Bc2 => 14,
+        Texels::Bc3 => 15,
+    };
+    let side = |whole: u32, mip: usize| (whole >> mip).max(1) as usize;
+    let of = |(mip, level): (usize, &Vec<u8>)| {
+        tex::decode_blocks(level, side(texture.width, mip), side(texture.height, mip), format)
+    };
+    let levels = texture.levels.iter().enumerate().map(of).collect();
+    Cow::Owned(Levels { texels: Texels::Rgba8, levels, ..*texture })
 }
 
 /// How many of the largest levels the textures read from now on go without (`lod.textureLodMin`).
@@ -27,12 +55,12 @@ pub fn set_skip(levels: u32) {
 
 /// The world's texture of a `.tex` file's `bytes`: a model's, the ground's, the water's.
 pub fn of_world(bytes: &[u8]) -> Result<Levels> {
-    Ok(tex::levels(bytes, SKIP.load(Ordering::Relaxed), BLOCKS.load(Ordering::Relaxed))?)
+    Ok(tex::levels(bytes, SKIP.load(Ordering::Relaxed), blocks())?)
 }
 
 /// The UI's: its one full level, which the client asks for with flag 0x100.
 pub fn of_ui(bytes: &[u8]) -> Result<Levels> {
-    let mut levels = tex::levels(bytes, 0, BLOCKS.load(Ordering::Relaxed))?;
+    let mut levels = tex::levels(bytes, 0, blocks())?;
     levels.levels.truncate(1);
     Ok(levels)
 }
@@ -68,6 +96,18 @@ pub fn format(texels: Texels) -> vk::Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocks_are_unpacked_with_their_mips() {
+        // 8 x 4 of one red block repeated, and its next two mips.
+        let red = [0x00, 0xF8, 0, 0, 0, 0, 0, 0];
+        let levels = vec![red.repeat(2), red.to_vec(), red.to_vec()];
+        let texture = Levels { width: 8, height: 4, texels: Texels::Bc1, levels };
+        let plain = unpacked(&texture);
+        assert_eq!((plain.width, plain.height, plain.texels), (8, 4, Texels::Rgba8));
+        assert_eq!(plain.levels.iter().map(Vec::len).collect::<Vec<_>>(), [8 * 4 * 4, 4 * 2 * 4, 2 * 4]);
+        assert!(plain.levels.iter().flat_map(|l| l.as_chunks::<4>().0).all(|t| *t == [255, 0, 0, 255]));
+    }
 
     #[test]
     fn a_pixel_covers_more_the_further_off() {

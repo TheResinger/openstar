@@ -728,6 +728,7 @@ impl UiRenderer {
         for (path, result) in ready {
             let state = match result {
                 Some(t) => {
+                    let t = crate::textures::for_device(&t);
                     let format = crate::textures::format(t.texels);
                     match self.create_texture(queue, pool, t.width, t.height, format, &t.levels[0]) {
                         Ok(tex) => TexState::Ready(tex),

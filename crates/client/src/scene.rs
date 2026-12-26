@@ -5841,6 +5841,7 @@ impl GpuImage {
         texture: &Levels,
         name: &str,
     ) -> Result<GpuImage> {
+        let texture = textures::for_device(texture);
         let levels: Vec<&[u8]> = texture.levels.iter().map(Vec::as_slice).collect();
         let (width, height, format) = (texture.width, texture.height, textures::format(texture.texels));
         GpuImage::upload_levels(device, allocator, queue, command_pool, width, height, format, &levels, name)
