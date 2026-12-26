@@ -22,7 +22,7 @@ Initial snapshot of three client-option bitmasks (`world + 0x7BA0..+0x7BA8`) sen
 
 | # | bits | type | name | meaning |
 |---|---|---|---|---|
-| 0 | 4 | bits | `unknown_0` | spell/targeting option bitmask (`+0x00`, `world + 0x7BA0`, built by `FUN_1403c2c10`): `0x1` always set (tested in `FUN_14055bdc0` target-of-target assist), `0x2` `spell.useButtonDownForAbilities` (`DAT_140c45e90`), `0x4` auto-target option (`DAT_140c45ed0`), `0x8` `spell.holdToContinueCasting` (`DAT_140c45f30`) `[code]` |
+| 0 | 4 | bits | `unknown_0` | spell/targeting option bitmask (`+0x00`, `world + 0x7BA0`, built by `FUN_1403c2c10`): `0x1` always set (tested in `FUN_14055bdc0` target-of-target assist), `0x2` `spell.useButtonDownForAbilities` (`DAT_140c45e90`), `0x4` `spell.disableAutoTargeting` (`DAT_140c45ed0`), `0x8` `spell.holdToContinueCasting` (`DAT_140c45f30`) `[code]` |
 | 1 | 1 | bool | `unknown_4` | `cmbtlog.disableOtherPlayers` (`+0x04`, `world + 0x7BA4`, loaded by `FUN_1403c2ca0`); when `1`, client combat-log gate `FUN_1403c2ee0` drops [0x0247 CombatLog](0x0247-CombatLog.md) entries for other players `[code]` |
 | 2 | 14 | bits | `unknown_8` | 14-bit `cmbtlog.disable*` category mask (`+0x08`, `world + 0x7BA8`, tested per entry kind by `FUN_1403c2ee0`): `0x1` Absorption, `0x2` CCState, `0x4` Damage, `0x8` Deflect, `0x10` DelayDeath, `0x20` Dispel, `0x40` FallingDamage, `0x80` Heal, `0x100` Immunity, `0x200` Interrupted, `0x400` ModifyInterruptArmor, `0x800` Transference, `0x1000` VitalModifier, `0x2000` Death `[code]` |
 
@@ -37,6 +37,8 @@ the field's offset in the client's in-memory struct, which is how the codec addr
 - Field names `unknown_0`, `unknown_4`, and `unknown_8` are kept as they are: the generated code in `crates/wire` uses them.
 
 ## Evidence
+
+- Real-client capture of 2026-12-25: `0x0b, 0, 0` after each `0x00F1`, the console variables' values there.
 
 - Registry entry: opcode 213 (`struct_size = 12`, `size = FUN_14008a440`, `write = FUN_14008a450`), from `FUN_14006c290` at `0x140075639` `[code]`.
 

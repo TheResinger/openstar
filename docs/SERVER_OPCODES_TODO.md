@@ -8,7 +8,7 @@
 > (and the server's reply it must parse). Do not edit the table by hand: change
 > the `DONE` / `PARTIAL` sets in the script and regenerate.
 
-**Coverage:** 199 implemented, 6 partial, 181 to do (of 386 client → server opcodes; 339 have a spec file).
+**Coverage:** 201 implemented, 6 partial, 179 to do (of 386 client → server opcodes; 339 have a spec file).
 
 Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Status is the spec's: `verified`, `derived`, `complete`, or `unreversed` (no spec file yet).
 
@@ -46,7 +46,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x081D` | SplineKeepAliveQuery | `C2S` | `derived` | [`0x081D-SplineKeepAliveQuery.md`](../spec/protocol/0x081D-SplineKeepAliveQuery.md) |
 | [ ] | `0x0823` | SteamAuthSessionTicket | `C2S` | `derived` | [`0x0823-SteamAuthSessionTicket.md`](../spec/protocol/0x0823-SteamAuthSessionTicket.md) |
 
-## Movement and control  (9/15 done)
+## Movement and control  (10/15 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
@@ -61,7 +61,7 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [ ] | `0x037E` | Emote | `C2S` | `derived` | [`0x037E-Emote.md`](../spec/protocol/0x037E-Emote.md) |
 | [x] | `0x0635` | ControlAck | `C2S` | `verified` | [`0x0635-ControlAck.md`](../spec/protocol/0x0635-ControlAck.md) |
 | [x] | `0x0637` | ClientUnitCommands | `C2S` | `derived` | [`0x0637-ClientUnitCommands.md`](../spec/protocol/0x0637-ClientUnitCommands.md) |
-| [ ] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
+| [x] | `0x063A` | ZoneChanged | `C2S` | `verified` | [`0x063A-ZoneChanged.md`](../spec/protocol/0x063A-ZoneChanged.md) |
 | [x] | `0x063B` | ClientOptionValue | `C2S` | `derived` | [`0x063B-ClientOptionValue.md`](../spec/protocol/0x063B-ClientOptionValue.md) |
 | [x] | `0x071E` | CinematicCameraSplineReport | `C2S` | `derived` | [`0x071E-CinematicCameraSplineReport.md`](../spec/protocol/0x071E-CinematicCameraSplineReport.md) |
 | [x] | `0x07EA` | SetInteraction | `C2S` | `verified` | [`0x07EA-SetInteraction.md`](../spec/protocol/0x07EA-SetInteraction.md) |
@@ -401,11 +401,11 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 | [x] | `0x01B0` | VehicleBoardRequest | `C2S` | `verified` | [`0x01B0-VehicleBoardRequest.md`](../spec/protocol/0x01B0-VehicleBoardRequest.md) |
 | [ ] | `0x068E` | PetSetStance | `C2S` | `derived` | [`0x068E-PetSetStance.md`](../spec/protocol/0x068E-PetSetStance.md) |
 
-## Client options, telemetry and debug  (3/10 done)
+## Client options, telemetry and debug  (4/10 done)
 
 | | Opcode | Message | Dir | Status | Spec |
 |---|---|---|---|---|---|
-| [ ] | `0x00D5` | ClientOptionFlags | `C2S` | `derived` | [`0x00D5-ClientOptionFlags.md`](../spec/protocol/0x00D5-ClientOptionFlags.md) |
+| [x] | `0x00D5` | ClientOptionFlags | `C2S` | `derived` | [`0x00D5-ClientOptionFlags.md`](../spec/protocol/0x00D5-ClientOptionFlags.md) |
 | [~] | `0x012B` | SetPlayerPreferenceOption | `C2S` | `derived` | [`0x012B-SetPlayerPreferenceOption.md`](../spec/protocol/0x012B-SetPlayerPreferenceOption.md) |
 | [ ] | `0x023C` | ClientEventTelemetry | `C2S` | `derived` | [`0x023C-ClientEventTelemetry.md`](../spec/protocol/0x023C-ClientEventTelemetry.md) |
 | [ ] | `0x023E` | ClientRenderProfilerStats | `C2S` | `derived` | [`0x023E-ClientRenderProfilerStats.md`](../spec/protocol/0x023E-ClientRenderProfilerStats.md) |
@@ -476,8 +476,3 @@ Legend: `[x]` implemented in Openstar · `[~]` partial · `[ ]` not started. Sta
 - **Keepalive.** Openstar sends `Ping` (0x0000) as an in-world keepalive; the client
   pings every 500 ms and expects the echo (`_TRANSPORT-PING.md`). The pre-game
   keepalive is `PregameKeepAlive` (0x0241).
-- **Next milestone.** Login, realm, character select, world entry and the player's
-  movement are done. Next are the client's replies at world entry,
-  `ClientOptionFlags` (0x00D5) and `ClientOptionValue` (0x063B) (`_WORLD-ENTRY.md`
-  step 7; a server may ignore both), then targeting (`TargetUnitChanged`) and
-  interaction (`ActivateUnit`, `ActivateTarget`).

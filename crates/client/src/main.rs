@@ -77,6 +77,7 @@ mod world;
 mod world_camera;
 mod world_input;
 mod world_sky;
+mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
@@ -1413,11 +1414,16 @@ impl App {
             }
             // In-world traffic: taken by the world session above.
             NetEvent::PlayerUnit(_)
-            | NetEvent::InstanceSettings(_)
             | NetEvent::MovementControl(_)
             | NetEvent::EntityCommand(_) => {}
             // The rest is taken by the game state above.
             NetEvent::Message(m) => {
+            // Each 0x00F1 is answered with 0x00D5, before the session's 0x063B.
+            NetEvent::InstanceSettings(_) => {
+                if let Some(net) = &self.net {
+                    net.send(&server_reports::option_flags(self.lua.cvars()));
+                }
+            }
                 self.on_pregame_message(&m);
                 self.on_character_message(&m);
             }
