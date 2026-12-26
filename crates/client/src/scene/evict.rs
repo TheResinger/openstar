@@ -1,7 +1,8 @@
 //! What the world keeps on the GPU for later, and when it lets go of it.
 //!
 //! A prop's or a creature's model, the figure of a humanoid's look, the item models a creature holds, a spell effect's
-//! model and a ground layer are each uploaded once and shared by all that show them. They stay for a while after the last
+//! model and a ground layer are each uploaded once and shared by all that show them, a prop or building counting while it
+//! is near enough for the client to have it ([`crate::near`]). They stay for a while after the last
 //! of these is gone ([`gpu_memory::keep_seconds`]), as the player may turn round, and go then; the textures models share
 //! go with the last model that has them ([`super::PathCache`]). Kept for the world's life they filled a card of 12 GiB
 //! within a few flights over one continent.
@@ -96,8 +97,9 @@ impl WorldView {
                 }
             }
         };
-        self.props.values().for_each(|p| use_model(&p.path));
-        for b in self.placed_buildings.values() {
+        let near = |id: &u32| self.near.as_ref().is_none_or(|ids| ids.contains(id));
+        self.props.iter().filter(|(id, _)| near(id)).for_each(|(_, p)| use_model(&p.path));
+        for (_, b) in self.placed_buildings.iter().filter(|(id, _)| near(id)) {
             if buildings.contains(b.key.as_str()) {
                 continue;
             }

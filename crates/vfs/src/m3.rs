@@ -834,6 +834,9 @@ pub struct TextureRef {
     pub path: String,
     /// How it is read outside 0..1, along U and V (the record's `+0x04`, [`TextureAddress`]).
     pub address: [TextureAddress; 2],
+    /// How often it repeats over a metre of the model (the record's `+0x08`): with the distance, the level it is seen at
+    /// (`spec/rules/textures.md` §5).
+    pub density: f32,
 }
 
 /// How a texture is read outside 0..1 along one axis: two bits of the texture record's `u32` at `+0x04`, U in bits 0
@@ -1266,6 +1269,7 @@ pub(crate) fn read_texture_records(bytes: &[u8], data: usize, count: usize) -> R
             slot: (slot != NO_TEXTURE_SLOT).then_some(slot),
             path,
             address: TextureAddress::of(u32_at(bytes, r + 0x04)?),
+            density: f32::from_bits(u32_at(bytes, r + 0x08)?),
         });
     }
     Ok(textures)

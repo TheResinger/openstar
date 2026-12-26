@@ -39,6 +39,7 @@ mod nav_ground;
 mod nav_walk;
 mod nav_worker;
 mod natives_todo;
+mod near;
 mod options_ui;
 mod outline;
 mod store_ui;
@@ -83,6 +84,7 @@ mod server_reports;
 mod zone_sound;
 mod scancode;
 mod telegraph;
+mod texture_report;
 mod textures;
 
 use config::DataConfig;
@@ -1804,6 +1806,11 @@ fn main() -> anyhow::Result<()> {
     // client's mover, offline (`nav_walk.rs`).
     if let Some(i) = args.iter().position(|a| a == "--nav-walk") {
         return nav_walk::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
+    }
+    // Dev tool: `--texture-memory <world id> <x> <z> [<distance>]` sizes up the textures of a place (`texture_report.rs`),
+    // offline.
+    if let Some(i) = args.iter().position(|a| a == "--texture-memory") {
+        return texture_report::run(Arc::new(FileSystem::mount(data_cfg.resolve_data_dir())?), &args[i + 1..]);
     }
     // Dev tool: `--dump-movie [<BinkMovie.tbl id or path>]` prints what a movie's header says (`movies.rs`), offline.
     if let Some(i) = args.iter().position(|a| a == "--dump-movie") {

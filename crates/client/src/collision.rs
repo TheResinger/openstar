@@ -2211,6 +2211,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water: Vec::new(),
         };
         let areas = HashMap::from([((64u8, 64u8), Arc::new(Area { props: Vec::new(), cells: vec![cell] }))]);

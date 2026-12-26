@@ -816,6 +816,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water: Vec::new(),
         }
     }

@@ -114,6 +114,8 @@ pub(super) struct WorldView {
     textures: RefCell<TextureCache>,
     /// Placed props by their map-wide unique id.
     props: HashMap<u32, WorldProp>,
+    /// The ids of the props and buildings that are near enough to be there, all of them while `None`.
+    near: Option<Arc<HashSet<u32>>>,
     /// Placed buildings, likewise, and what each kind of them is made of, by [`BuildingRef::key`].
     placed_buildings: HashMap<u32, WorldBuilding>,
     buildings: HashMap<String, Arc<Building>>,
@@ -742,6 +744,7 @@ impl Scene {
             meshes: Vec::new(),
             textures: RefCell::new(TextureCache::new()),
             props: HashMap::new(),
+            near: None,
             placed_buildings: HashMap::new(),
             buildings: HashMap::new(),
             placements: None,
@@ -1422,6 +1425,13 @@ impl Scene {
             if !placed.tiles.contains(&tile.id) {
                 placed.tiles.push(tile.id);
             }
+        }
+    }
+
+    /// Which props and buildings are near enough to keep their models for ([`crate::near`]).
+    pub fn world_set_near(&mut self, ids: Arc<HashSet<u32>>) {
+        if let Some(w) = &mut self.world {
+            w.near = Some(ids);
         }
     }
 

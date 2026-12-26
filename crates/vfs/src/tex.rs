@@ -85,6 +85,11 @@ pub fn is_luminance8(bytes: &[u8]) -> bool {
         && u32_at(bytes, 0x1C) == 6
 }
 
+/// Whether a `.tex` is stored in the DCT codec.
+pub fn is_dct(bytes: &[u8]) -> bool {
+    bytes.len() >= DATA_START && u32_at(bytes, 0) == MAGIC && u32_at(bytes, 0x20) == 1
+}
+
 /// A `.tex`'s full-resolution width and height from its header, without
 /// decoding; `None` when the header is not a `.tex` one.
 pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -261,25 +266,8 @@ impl Levels {
 /// where the client's shaders read `(l, 0, 0, 1)`.
 pub fn levels(bytes: &[u8], skip: u32, blocks: bool) -> Result<Levels> {
     let header = Header::parse(bytes)?;
-    let stored = match (header.codec.is_none(), header.format) {
-        (true, 13) => Texels::Bc1,
-        (true, 14) => Texels::Bc2,
-        (true, 15) => Texels::Bc3,
-        _ => Texels::Rgba8,
-    };
-    let last = header.levels.len() as u32 - 1;
-    // The first level of a texture stored in blocks stays a whole number of them.
-    let blocks_evenly = (header.width / 4).trailing_zeros().min((header.height / 4).trailing_zeros());
-    let whole = if stored == Texels::Rgba8 { last } else { blocks_evenly };
-    let first = skip.min(last).min(whole) as usize;
+    let Form { first, texels, encode } = Form::of(&header, skip, blocks);
     let (width, height) = header.size(first);
-    let whole_blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
-    let encode = header.codec.is_some() && !header.keep_rgba8 && whole_blocks;
-    let texels = match stored {
-        _ if !blocks => Texels::Rgba8,
-        Texels::Rgba8 if encode => Texels::Bc3,
-        stored => stored,
-    };
     let levels = (first..header.levels.len()).map(|mip| {
         let (w, h) = header.size(mip);
         match texels {
@@ -293,6 +281,57 @@ pub fn levels(bytes: &[u8], skip: u32, blocks: bool) -> Result<Levels> {
         }
     });
     Ok(Levels { width: width as u32, height: height as u32, texels, levels: levels.collect() })
+}
+
+/// How the texels of the [`levels`] a texture would come out with are laid out, and the bytes of each, from its header
+/// alone.
+pub fn level_bytes(bytes: &[u8], skip: u32, blocks: bool) -> Result<(Texels, Vec<usize>)> {
+    let header = Header::parse(bytes)?;
+    let Form { first, texels, .. } = Form::of(&header, skip, blocks);
+    let of = |mip| texels.level_bytes(header.width >> mip, header.height >> mip);
+    Ok((texels, (first..header.levels.len()).map(of).collect()))
+}
+
+/// The largest level of a texture of `count` the client has while it is seen from as far as this and no nearer
+/// (`FUN_1402887a0`). `side` is its longer side in texels, `per_pixel` how much of it a pixel spans (0 to 1 is the whole
+/// texture), `least` and `bias` `lod.textureLodMin` and `lod.texLodBias`.
+pub fn level_of(side: u32, per_pixel: f32, least: u32, bias: f32, count: usize) -> usize {
+    let level = ((side as f32 * per_pixel).log2() + bias).max(least as f32);
+    if level < 1.0 { 0 } else { (level as usize).min(count.saturating_sub(1)) }
+}
+
+/// What [`levels`] makes of a texture.
+struct Form {
+    /// The largest level taken.
+    first: usize,
+    texels: Texels,
+    /// The blocks are to be made.
+    encode: bool,
+}
+
+impl Form {
+    fn of(header: &Header, skip: u32, blocks: bool) -> Form {
+        let stored = match (header.codec.is_none(), header.format) {
+            (true, 13) => Texels::Bc1,
+            (true, 14) => Texels::Bc2,
+            (true, 15) => Texels::Bc3,
+            _ => Texels::Rgba8,
+        };
+        let last = header.levels.len() as u32 - 1;
+        // The first level of a texture stored in blocks stays a whole number of them.
+        let blocks_evenly = (header.width / 4).trailing_zeros().min((header.height / 4).trailing_zeros());
+        let whole = if stored == Texels::Rgba8 { last } else { blocks_evenly };
+        let first = skip.min(last).min(whole) as usize;
+        let (width, height) = header.size(first);
+        let whole_blocks = width.is_multiple_of(4) && height.is_multiple_of(4);
+        let encode = header.codec.is_some() && !header.keep_rgba8 && whole_blocks;
+        let texels = match stored {
+            _ if !blocks => Texels::Rgba8,
+            Texels::Rgba8 if encode => Texels::Bc3,
+            stored => stored,
+        };
+        Form { first, texels, encode }
+    }
 }
 
 /// Decode each face of a texture at full resolution: the six of a cube (+x, -x, +y, -y, +z, -z), or the one of any other
@@ -722,8 +761,8 @@ mod tests {
         assert_eq!((l.width, l.height, l.texels), (16, 8, Texels::Bc3));
         // 16 x 8, 8 x 4, and a block each for 4 x 2, 2 x 1 and 1 x 1.
         assert_eq!(l.levels.iter().map(Vec::len).collect::<Vec<_>>(), [8, 2, 1, 1, 1].map(|blocks| blocks * 16));
-        let sizes = (0..5).map(|mip| l.texels.level_bytes(l.width >> mip, l.height >> mip));
-        assert!(sizes.eq(l.levels.iter().map(Vec::len)));
+        let sizes = l.levels.iter().map(Vec::len).collect();
+        assert_eq!(level_bytes(&constant(16, 8, 5), 0, true).unwrap(), (Texels::Bc3, sizes));
         // Alpha is the first channel, red the last; colours keep 5, 6 and 5 bits.
         assert_eq!(decode_blocks(&l.levels[0], 16, 8, 15)[..4], [41, 203, 255, 128]);
         // Without blocks, the same levels as RGBA8.
@@ -738,6 +777,14 @@ mod tests {
         // 4 x 2 is no whole number of blocks: the client takes RGBA8 then.
         assert_eq!(of(2), (4, 2, Texels::Rgba8, 3));
         assert_eq!(of(9), (1, 1, Texels::Rgba8, 1));
+    }
+
+    #[test]
+    fn a_texture_is_had_at_the_level_it_is_seen_at() {
+        // A texel a pixel or less takes the largest level, four the third.
+        assert_eq!([0.5, 1.0, 1.9, 2.0, 4.0, 1e6].map(|texels| level_of(1024, texels / 1024.0, 0, 0.0, 11)), [0, 0, 0, 1, 2, 10]);
+        // The setting holds from the start, the bias adds.
+        assert_eq!((level_of(1024, 0.0, 1, 0.0, 11), level_of(1024, 1.0 / 1024.0, 0, 1.0, 11), level_of(4, 0.0, 5, 0.0, 3)), (1, 1, 2));
     }
 
     #[test]

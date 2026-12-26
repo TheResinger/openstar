@@ -1003,10 +1003,14 @@ impl Streamer {
         }
     }
 
-    /// Have those of the models and buildings `area` places read that are not there nor on their way: the scene may have
-    /// let go of one ([`Streamer::forget`]) after the tile was read.
-    pub fn want_models(&self, area: &Area) {
-        self.shared.queue_area(area);
+    /// Have the models and buildings of those props of `areas` read whose ids are `wanted` and that are not there nor on
+    /// their way, the nearest to `(x, z)` first.
+    pub fn want_props<'a>(&self, areas: impl IntoIterator<Item = &'a Area>, wanted: &HashSet<u32>, [x, z]: [f32; 2]) {
+        let mut props: Vec<&Prop> =
+            areas.into_iter().flat_map(|a| &a.props).filter(|p| wanted.contains(&p.unique_id)).collect();
+        let distance = |p: &Prop| (p.position[0] - x).hypot(p.position[2] - z);
+        props.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        self.shared.queue_props(&props);
     }
 
     /// The same of what a building is made of.
@@ -1025,8 +1029,7 @@ impl Streamer {
         (queue.tiles.len() + queue.far.len(), queue.buildings.len() + queue.models.len())
     }
 
-    /// Models and buildings found in the loaded tiles and not delivered yet (queued or
-    /// being read).
+    /// Models and buildings asked for and not delivered yet (queued or being read).
     pub fn models_outstanding(&self) -> usize {
         self.shared.seen_models.lock().unwrap().len().saturating_sub(self.models_delivered)
     }
@@ -1091,8 +1094,6 @@ fn worker(fs: Arc<FileSystem>, map: String, shared: Arc<Shared>, tx: Sender<Load
                 let maps = tile_maps(&area);
                 let layers = tile_layers(&fs, &shared, &area);
                 let water = load_water(&fs, &shared, &area);
-                // Queue the models and buildings this tile places that no tile has yet.
-                shared.queue_area(&area);
                 let gpu_vertices = crate::scene::terrain_vertices(&terrain);
                 let water_tables = shared.water_tables.clone();
                 Loaded::Tile(Box::new(LoadedTile {
@@ -1192,12 +1193,12 @@ fn building_jobs<'a>(parts: &'a Building, sectors: &'a [SectorRef]) -> impl Iter
 }
 
 impl Shared {
-    /// Queue the models and the buildings `area` places that this world has not had yet.
-    fn queue_area(&self, area: &Area) {
-        self.queue_models(area.props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
+    /// Queue the models and the buildings of `props` that this world has not had yet.
+    fn queue_props(&self, props: &[&Prop]) {
+        self.queue_models(props.iter().filter(|p| is_drawn_prop(p)).map(|p| prop_job(&p.path, p.flags)));
         let fresh: Vec<BuildingRef> = {
             let mut seen = self.seen_models.lock().unwrap();
-            area.props.iter().filter_map(BuildingRef::of).filter(|b| seen.insert(b.key())).collect()
+            props.iter().filter_map(|p| BuildingRef::of(p)).filter(|b| seen.insert(b.key())).collect()
         };
         if !fresh.is_empty() {
             self.queue.lock().unwrap().buildings.extend(fresh);
@@ -1393,6 +1394,7 @@ mod tests {
             zone_map: None,
             blend_detail: None,
             clutter_map: None,
+            props: Vec::new(),
             water: Vec::new(),
         }
     }

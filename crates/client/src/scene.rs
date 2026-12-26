@@ -6152,7 +6152,7 @@ mod tests {
     fn a_layers_textures_are_read_outside_as_their_records_say() {
         use openstar_vfs::m3::{Material, MaterialLayer, TextureAddress::*, TextureRef};
         let textures = [[Clamp, Clamp], [Wrap, Border], [Mirror, Wrap]]
-            .map(|address| TextureRef { slot: None, path: String::new(), address });
+            .map(|address| TextureRef { slot: None, path: String::new(), address, density: 1.0 });
         let layer = |texture_a, texture_b| MaterialLayer { texture_a, texture_b, ..Default::default() };
         let layers = vec![layer(Some(0), Some(1)), layer(Some(2), None)];
         let material = Material { layers, ..Default::default() };
