@@ -6,7 +6,8 @@
 //! ([`crate::clouds`]). The skies are read on threads of their own.
 //!
 //! While the camera is in a room of a building the room's sky comes over the place's own the same way, in the group
-//! between the two (`FUN_140356560`, the scene's `+0xA40` and `+0x3B4`; `spec/rules/structure-i3.md` §4). The skies of the
+//! between the two (`FUN_140356560`, the scene's `+0xA40` and `+0x3B4`; `spec/rules/structure-i3.md` §4), for all but the
+//! light of the open air ([`openstar_vfs::sky::blend::blend`]). The skies of the
 //! rooms nearby are read too, as each lights its room ([`Scene::world_room_skies`]).
 //!
 //! A cinematic can put a sky over all of that, too ([`crate::play::cutscene`]). **PROVISIONAL**: it comes in and goes as an

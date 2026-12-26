@@ -453,7 +453,8 @@ SH, and a base-SH track at +104) and the colour track at +648 and sun track at
 - **Forward light** (`ModelPS` forward permutations, e.g. shader 10161 for
   key 0xA080, family 6 with no layer bits): `diffuse · cb2[6..7] · vcol ·
   SH(n) + emissive`, then fog toward cb2[0] (cb0[7..9], cb2[2].x = 1 unless
-  material flag 0x8000). There is no sun term. cb0[0..6] is filled in
+  material flag 0x8000). There is no sun term, and in a building's room the SH is the open air's
+  (`spec/rules/structure-i3.md` §4). cb0[0..6] is filled in
   `FUN_1403283c0` by `FUN_140262d50`, the same irradiance-weighted packing
   as the deferred pass (cb0[7..9] by `FUN_140262750`). Normal and SH are
   both in view space (see *View space* below), so `scene.wgsl` evaluates
