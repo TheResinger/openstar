@@ -674,8 +674,16 @@ mean heights, each weighted by how flat it is (`FUN_14037d790`):
 `centre = (wA·(h00+h11) + wB·(h10+h01)) / (2·(wA+wB))`. Bit 15 of a raw
 height (0x8000) marks a hole: the height is `(raw & 0x7FFF)·0.125 − 2048`, and
 collision skips the quad. Of Eastern's cells, 410 have hole bits set.
-Which corner's bit marks the quad is **PROVISIONAL** (we take its first
-corner). The terrain we draw uses the same four-triangle fan.
+The bit is that of the quad's first corner, its lowest x and z: so
+`FUN_14037e410` fills a cell's index buffer, twelve indices for each quad whose
+corner has not the bit (`0x14037e820`), and a cell without any takes one buffer
+they all share (3072 indices). So the ground is not drawn there either. The
+maps cut it where the mouth of a cave, a mine or a tunnel goes through it: a
+structure (`spec/rules/structure-i3.md`) stands in the hole, and the land runs
+on above its rooms. The holes under Thayd's Traverse Tunnels (world 51, 3983,
+−2279) are as wide as the portal in them. The `_Low` cells of Eastern and
+Western (6 112) have no hole bits.
+The terrain we draw uses the same four-triangle fan and leaves out the same quads.
 
 ### The mover: a swept ellipsoid
 
