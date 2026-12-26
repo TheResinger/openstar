@@ -354,9 +354,22 @@ pub struct Animation {
     pub blend_ms: u16,
     pub start_ms: u32,
     pub end_ms: u32,
+    /// The hours it is for, `u32` at 0x18 and 0x1C: from which second of the day until which, over midnight when the
+    /// first is the later. Equal for one that is for the whole day, as nearly all are.
+    pub hours: (u32, u32),
 }
 
 impl Animation {
+    /// Whether it may be picked at second `time` of the day (`0x1402f6d10`).
+    pub fn is_for(&self, time: u32) -> bool {
+        let (from, until) = self.hours;
+        match from.cmp(&until) {
+            std::cmp::Ordering::Equal => true,
+            std::cmp::Ordering::Less => (from..until).contains(&time),
+            std::cmp::Ordering::Greater => time < until || time >= from,
+        }
+    }
+
     /// Whether this sequence loops (`M3Animation.LoopFlag`, bit 0).
     pub fn loops(&self) -> bool {
         self.flags & 0x1 != 0
@@ -1398,6 +1411,7 @@ fn read_animations(bytes: &[u8]) -> Result<Vec<Animation>> {
             blend_ms: u16_at(bytes, r + 0x0A)?,
             start_ms: u32_at(bytes, r + 0x0C)?,
             end_ms: u32_at(bytes, r + 0x10)?,
+            hours: (u32_at(bytes, r + 0x18)?, u32_at(bytes, r + 0x1C)?),
         });
     }
     Ok(animations)

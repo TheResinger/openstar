@@ -166,8 +166,7 @@ pub(super) struct WorldView {
     /// The render states and glow colours of the creature models that have any, by the same key: each unit's are at the
     /// time of its own sequences.
     creature_states: HashMap<Arc<str>, crate::particles::MeshStates>,
-    /// The props' models' render states, by their index in `meshes`, with the start and the length of the sequence they
-    /// play, ms, and what the states make of the submeshes this frame, nothing where that is what the materials say.
+    /// The props' models' render states, by their index in `meshes`, with the sequence they play, and what the states make of the submeshes this frame, nothing where that is what the materials say.
     prop_states: HashMap<usize, PropStates>,
     /// The cameras inside the creature models that have any, by the same key.
     cameras: HashMap<Arc<str>, Vec<openstar_vfs::m3::Camera>>,
@@ -588,20 +587,20 @@ struct Lamp {
 impl Lamp {
     fn of(model: &Model, mask: impl Fn(&str) -> Option<MaskPlace>) -> Option<Lamp> {
         let lights = ModelLights::of(model, mask)?;
-        let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
-        let mut lamp = Lamp { lights, player: PropAnimator::playing(model, sequence), posed: Default::default(), reach: 0.0 };
-        lamp.play(0.0);
-        Some(lamp)
+        let play = PropPlay::of(model).unwrap_or_default();
+        Some(Lamp { lights, player: PropAnimator::playing(model, play), posed: Default::default(), reach: 0.0 })
     }
 
-    fn play(&mut self, elapsed_ms: f32) {
-        self.posed = self.lights.pose(self.player.track_time(elapsed_ms), &self.player.pose(elapsed_ms));
+    /// Its lights at scene time `elapsed_ms`, at second `hour` of the day.
+    fn play(&mut self, elapsed_ms: f32, hour: u32) {
+        self.player.play.advance(elapsed_ms, hour);
+        self.posed = self.lights.pose_layers(&self.player.play.layers(elapsed_ms), &self.player.pose(elapsed_ms));
         let spheres = self.posed.at(Mat4::IDENTITY, Vec4::ONE).filter_map(|l| l.bounds());
         self.reach = spheres.map(|(centre, radius)| centre.length() + radius).fold(0.0, f32::max);
     }
 }
 
-type PropStates = (crate::particles::MeshStates, (f32, f32), Vec<Option<crate::particles::EffectSubmesh>>);
+type PropStates = (crate::particles::MeshStates, PropPlay, Vec<Option<crate::particles::EffectSubmesh>>);
 
 /// What the loaded tiles place, by what of it is loaded.
 #[derive(Default)]
@@ -1534,8 +1533,8 @@ impl Scene {
                 let max = Vec3::from_array(model.aabb_max);
                 w.meshes.push(PropMesh { mesh, animator, center: (min + max) * 0.5, radius: (max - min).length() * 0.5 });
                 if let (false, Some(states)) = (creature || loaded.sector, crate::particles::MeshStates::of(model)) {
-                    let sequence = PropAnimator::sequence(model).unwrap_or((0.0, 0.0));
-                    w.prop_states.insert(w.meshes.len() - 1, (states, sequence, Vec::new()));
+                    let play = PropPlay::of(model).unwrap_or_default();
+                    w.prop_states.insert(w.meshes.len() - 1, (states, play, Vec::new()));
                 }
                 if !loaded.sector {
                     w.model_shapes.insert(loaded.path.clone(), std::sync::Arc::new(PickShape::new(model)));
@@ -2346,7 +2345,12 @@ impl WorldView {
         seen.resize(self.meshes.len(), false);
         self.model_posed.resize(self.meshes.len(), 0);
         let mut animated: Vec<(usize, Mat4)> = Vec::new();
-        for (i, pm) in self.meshes.iter().enumerate() {
+        for (i, pm) in self.meshes.iter_mut().enumerate() {
+            // In view or not, so that a model's bones, lights and textures all play the same.
+            pm.mesh.advance_play(elapsed_ms, self.sky_time);
+            if let Some(animator) = &mut pm.animator {
+                animator.play.advance(elapsed_ms, self.sky_time);
+            }
             if !std::mem::take(&mut seen[i]) && self.model_posed[i] >= FIRST_POSES {
                 continue;
             }
@@ -2358,10 +2362,11 @@ impl WorldView {
         }
         drop(span);
         for lamp in &mut self.lamps {
-            lamp.play(elapsed_ms);
+            lamp.play(elapsed_ms, self.sky_time);
         }
-        for (states, (start, length), now) in self.prop_states.values_mut() {
-            *now = states.at_layers(&[(*start + elapsed_ms.rem_euclid(length.max(1.0)), 1.0)]);
+        for (states, play, now) in self.prop_states.values_mut() {
+            play.advance(elapsed_ms, self.sky_time);
+            *now = states.at_layers(&play.layers(elapsed_ms));
         }
         let span = crate::frame_profile::span("    update: figures");
         // A figure's shared pose is drawn only by a unit that has no pose of its own yet; with none, it is not made.

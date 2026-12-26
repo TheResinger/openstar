@@ -13,7 +13,7 @@ use openstar_vfs::{i3, tex, FileSystem};
 use openstar_vfs::m3::{Light, LightKind, Model, RenderState};
 
 use crate::backdrop::sample_scalar;
-use crate::particles::{colour_track, render_states, At, StateValue};
+use crate::particles::{colour_at, render_states, At, StateValue};
 
 /// How many lights a frame can have (`scene.wgsl` `MODEL_LIGHTS`). The client has no such limit.
 pub const MAX_LIGHTS: usize = 512;
@@ -324,6 +324,12 @@ impl ModelLights {
         })
     }
 
+    /// Those that shine with the model's sequences at `layers`, on its bones as `skin` poses them.
+    pub fn pose_layers(&self, layers: &[crate::particles::Layer], skin: &[Mat4]) -> PosedLights {
+        let main = layers.last().map_or(0.0, |l| l.0).max(0.0) as u32;
+        self.pose_in(At { main, layers }, StateValue::DEFAULT, skin)
+    }
+
     /// Those that shine at `time_ms` of the model's timeline, on its bones as `skin` poses them.
     pub fn pose(&self, time_ms: f32, skin: &[Mat4]) -> PosedLights {
         self.pose_in(At { main: time_ms.max(0.0) as u32, layers: &[] }, StateValue::DEFAULT, skin)
@@ -331,12 +337,11 @@ impl ModelLights {
 
     /// The same of a model whose render states are `at` and build on `root`.
     pub fn pose_in(&self, at: At, root: StateValue, skin: &[Mat4]) -> PosedLights {
-        let time_ms = at.main as f32;
         let states = render_states(&self.states, at, None, root);
         let shining = self.lights.iter().zip(self.of.iter()).zip(self.masks.iter()).filter_map(|((light, &state), &masks)| {
             let state = states.get(usize::from(state)).unwrap_or(&StateValue::DEFAULT);
             let bone = skin.get(light.bone)?;
-            state.visible.then(|| Some((*bone, LightState { masks, ..light_state(light, time_ms, state)? }))).flatten()
+            state.visible.then(|| Some((*bone, LightState { masks, ..light_state(light, at, state)? }))).flatten()
         });
         PosedLights(shining.collect())
     }
@@ -351,13 +356,16 @@ impl ModelLights {
 /// An intensity under this is left out (`0x1402605d7`).
 const DIM: f32 = 1e-5;
 
-/// `light` at `time_ms`: `None` when it is too dim to be drawn.
-fn light_state(light: &Light, time_ms: f32, state: &StateValue) -> Option<LightState> {
-    let value = |track: &[(u32, f32)], default: f32| sample_scalar(track, time_ms).unwrap_or(default);
+/// `light` with its model's sequences at `at`, blended as the bones are (`FUN_140306cb0`, `FUN_1403068b0`): `None` when
+/// it is too dim to be drawn.
+fn light_state(light: &Light, at: At, state: &StateValue) -> Option<LightState> {
+    let value = |track: &[(u32, f32)], default: f32| {
+        at.blend(|t| sample_scalar(track, t as f32).unwrap_or(default), |a, b, k| a + (b - a) * k)
+    };
     let zero = |track: &[(u32, f32)]| value(track, 0.0);
     let intensity = value(&light.intensity, 1.0) * state.opacity;
     let colour = |track: &[(u32, [u8; 4])], default: Vec3| {
-        let c = if track.is_empty() { default } else { colour_track(track, time_ms).truncate() };
+        let c = if track.is_empty() { default } else { colour_at(track, at).truncate() };
         c * state.colour.truncate()
     };
     (intensity >= DIM).then(|| LightState {
@@ -473,7 +481,7 @@ mod tests {
     }
 
     fn light_block(light: &Light, time_ms: f32, at: Mat4, state: &StateValue) -> Option<LightBlock> {
-        light_state(light, time_ms, state).map(|l| l.block(at))
+        light_state(light, At { main: time_ms as u32, layers: &[] }, state).map(|l| l.block(at))
     }
 
     fn ramp(r: [f32; 2], v: f32) -> f32 {
@@ -599,6 +607,17 @@ mod tests {
         assert_eq!((l.y.w, l.z.w), (65535.0, 65535.0));
         l.set_rooms(1 << 31 | 5);
         assert_eq!((l.y.w, l.z.w), (5.0, 32768.0));
+    }
+
+    #[test]
+    fn a_light_fades_from_one_sequence_into_the_next() {
+        let night = Light { intensity: vec![(0, 0.0), (3300, 0.0), (6633, 1.0), (9967, 1.0)], ..beam() };
+        let at = |layers: &[crate::particles::Layer]| {
+            light_state(&night, At { main: 0, layers }, &StateValue::DEFAULT).map(|l| l.intensity)
+        };
+        assert_eq!(at(&[(3300.0, 1.0)]), None);
+        assert_eq!(at(&[(3300.0, 1.0), (6883.0, 0.25)]), Some(0.25));
+        assert_eq!(at(&[(7700.0, 1.0)]), Some(1.0));
     }
 
     #[test]

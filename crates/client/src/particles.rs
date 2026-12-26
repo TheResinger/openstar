@@ -1919,16 +1919,11 @@ impl MeshStates {
 /// A render state's colour track (`FUN_1403068b0`): packed `u32`s whose bytes are B, G, R, A over 255, linear between
 /// keys and blended over the sequences as the half-float tracks are ([`At::blend`]). A single key is read with its
 /// alpha forced to 255.
-fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
+pub(crate) fn colour_at(track: &[(u32, [u8; 4])], at: At) -> glam::Vec4 {
     match track {
         [(_, v)] => bgra(*v).truncate().extend(1.0),
         _ => colour_with_alpha_at(track, at),
     }
-}
-
-/// A colour track of a model at `time_ms` of its timeline ([`colour_at`]).
-pub fn colour_track(track: &[(u32, [u8; 4])], time_ms: f32) -> glam::Vec4 {
-    colour_at(track, At { main: time_ms.max(0.0) as u32, layers: &[] })
 }
 
 /// Packed `u32` colour bytes B, G, R, A as R, G, B, A over 255.
@@ -2195,7 +2190,7 @@ impl<'a> At<'a> {
     /// every playing sequence's time, the oldest first, each newer one's sample `s` mixed in by that sequence's
     /// weight `w`, `v = s + (v − s)(1 − w)` (the oldest's weight is not read). Integer tracks keep the main
     /// sequence's sample alone (§4).
-    fn blend<T: Copy>(&self, sample: impl Fn(u32) -> T, mix: impl Fn(T, T, f32) -> T) -> T {
+    pub(crate) fn blend<T: Copy>(&self, sample: impl Fn(u32) -> T, mix: impl Fn(T, T, f32) -> T) -> T {
         let Some(((first, _), newer)) = self.layers.split_first() else { return sample(self.main) };
         newer.iter().fold(sample(*first as u32), |v, &(t, w)| mix(sample(t as u32), v, 1.0 - w))
     }

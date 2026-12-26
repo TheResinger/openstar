@@ -177,7 +177,9 @@ which has neither visuals nor a cast time) are the creature's. `[data]`
 - **Priority** (`FUN_140542e20`): `onCaster + (T[stage] + p * 3) * 2`, `T = [1,1,1,0,2,2,0,0,1,3]`, with `p`
   `Spell4Base.modelSequencePriorityCaster` on the caster and `modelSequencePriorityTarget` on others.
 - **Variants** (`FUN_1402f6c40`): among a model's records of one sequence id, `sum * seed >> 16` picks by weight
-  (the M3 record's `u16@8`), with one seed for the whole cast.
+  (the M3 record's `u16@8`), with one seed for the whole cast. Records for other hours of the day are left out first
+  ([model-lights.md](model-lights.md) §2.1); of the spell effects' models only
+  `Buff_Hit_YLW.m3` names some, for its one stand, which plays at any hour then `[data]`.
 
 ### 3.1 An effect played without a cast
 

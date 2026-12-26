@@ -515,12 +515,16 @@ fn mix(parts: &[Part], bones: usize) -> (Vec<LocalTransform>, Vec<f32>) {
         .unzip()
 }
 
-/// Which of the `variants` of a sequence `seed` picks, each as likely as its weight (`FUN_1402f6c40`).
+/// Which of the `variants` of a sequence `seed` picks, each as likely as its weight, or as any other when they have none
+/// (`FUN_1402f6c40`).
 pub(crate) fn pick_variant<'a, I: Iterator<Item = &'a openstar_vfs::m3::Animation>>(
     variants: impl Fn() -> I,
     seed: u16,
 ) -> Option<&'a openstar_vfs::m3::Animation> {
     let total: u32 = variants().map(|a| a.weight as u32).sum();
+    if total == 0 {
+        return variants().nth((variants().count() * seed as usize) >> 16);
+    }
     let mut pick = ((total as u64 * seed as u64) >> 16) as u32;
     for a in variants() {
         if pick < a.weight as u32 {

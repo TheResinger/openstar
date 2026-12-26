@@ -80,7 +80,7 @@ struct ActorModel {
 }
 
 /// A prop's material states, their clock and what its submeshes draw with.
-type PropStates = (MeshStates, (f32, f32), Vec<Option<EffectSubmesh>>);
+type PropStates = (MeshStates, PropPlay, Vec<Option<EffectSubmesh>>);
 
 /// The stage as the scene shows it.
 #[derive(Default)]
@@ -353,8 +353,8 @@ impl Scene {
                 let (center, radius) = ((min + max) * 0.5, (max - min).length() * 0.5);
                 self.prop_meshes.push(PropMesh { mesh, animator, center, radius });
                 let index = self.prop_meshes.len() - 1;
-                if let Some((states, sequence)) = MeshStates::of(&model).zip(PropAnimator::sequence(&model)) {
-                    self.stage.prop_states.insert(index, (states, sequence, Vec::new()));
+                if let Some((states, play)) = MeshStates::of(&model).zip(PropPlay::of(&model)) {
+                    self.stage.prop_states.insert(index, (states, play, Vec::new()));
                 }
                 Some(index)
             }
@@ -717,8 +717,8 @@ impl Scene {
         let Some(camera) = v.camera else { return };
         let (eye, view) = (camera.eye, camera.view());
         let up = Vec3::new(view.x_axis.y, view.y_axis.y, view.z_axis.y);
-        for (states, (start, length), drawn) in v.prop_states.values_mut() {
-            *drawn = states.at(*start + elapsed_ms.rem_euclid(length.max(1.0)));
+        for (states, play, drawn) in v.prop_states.values_mut() {
+            *drawn = states.at(play.track_time(elapsed_ms));
         }
         for m in v.actors.values_mut().filter(|m| m.seen) {
             // The part of a sequence that blends in over another is not told apart: the last one's time counts.

@@ -48,6 +48,7 @@ mod outline;
 mod particle_pass;
 mod poses;
 mod preview;
+mod prop_play;
 mod ribbon_pass;
 mod screen_pass;
 mod shadow_pass;
@@ -67,6 +68,7 @@ pub use screen_pass::{screen_view, ScreenDraw, ScreenEffectsDraw};
 pub use sheath::{WeaponSequences, WeaponUse, SEQUENCES as SHEATH_SEQUENCES};
 pub use telegraphs::{TelegraphDraw, TelegraphStyle};
 pub use water_pass::SceneTargets;
+use prop_play::PropPlay;
 pub(crate) use world_view::{leaning, WORLD_NEAR};
 pub use world_view::{terrain_vertices, EffectMeshDraw, PickShape, TerrainVertices, UnitDraw};
 pub(crate) use upload::{shutdown as shutdown_uploads, submit as submit_uploads, wait_idle as wait_uploads};
@@ -175,13 +177,12 @@ struct TextureAnimator {
     /// Byte offset of the layer's two rows in the mesh's material buffer.
     offset: usize,
     animation: openstar_vfs::m3::TextureAnimation,
-    start_ms: f32,
-    length_ms: f32,
+    play: PropPlay,
 }
 
 impl TextureAnimator {
     fn rows(&self, elapsed_ms: f32) -> [[f32; 4]; 2] {
-        texture_rows(&self.animation, self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0)))
+        texture_rows(&self.animation, self.play.track_time(elapsed_ms))
     }
 }
 
@@ -1127,6 +1128,11 @@ fn character_meshes(c: Character) -> Vec<Mesh> {
 }
 
 impl Mesh {
+    /// Move what its textures' animations play on to scene time `elapsed_ms`, at second `hour` of the day.
+    fn advance_play(&mut self, elapsed_ms: f32, hour: u32) {
+        self.texture_animators.iter_mut().for_each(|a| a.play.advance(elapsed_ms, hour));
+    }
+
     /// Write this frame's animated texture transforms (see
     /// [`TextureAnimator`]) into the host-mapped material constants.
     /// Write the animated texture rows into frame `slot`'s copy.
@@ -1600,55 +1606,36 @@ pub(crate) fn prop_rest_skin(model: &Model) -> Option<Vec<Mat4>> {
 struct PropAnimator {
     bones: Arc<Vec<Bone>>,
     inverse_bind: Vec<Mat4>,
-    start_ms: f32,
-    length_ms: f32,
+    play: PropPlay,
 }
 
 impl PropAnimator {
-    /// Sequence 1118 (`AP_State0_Idle`), which a placed prop plays (its `+0x16c`, set at `0x1403759e1` and played by
-    /// `FUN_140379330`), if the model has it, else 150 (`DefaultStand`), else its first looping sequence.
-    /// **PROVISIONAL**: what a model without 1118 goes on to, and what an unanimated actor plays, was not read.
+    /// What a placed prop plays ([`PropPlay::of`]). **PROVISIONAL**: what an unanimated actor plays was not read.
     fn new(model: &Model) -> Option<PropAnimator> {
-        Some(PropAnimator::playing(model, PropAnimator::sequence(model)?))
+        Some(PropAnimator::playing(model, PropPlay::of(model)?))
     }
 
     /// One for a creature, which stands; its stand can be a single frame, as a cinematic's actors' are.
     fn of_creature(model: &Model) -> Option<PropAnimator> {
-        let still = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| (a.start_ms as f32, 0.0));
-        let sequence = PropAnimator::span(model, 150).or_else(|| PropAnimator::sequence(model)).or_else(still);
-        Some(PropAnimator::playing(model, sequence?))
+        let still = || model.animations.iter().find(|a| a.sequence_id == 150).map(|a| PropPlay::window(a.start_ms, 0));
+        let play = PropPlay::sequence(model, 150).or_else(|| PropPlay::of(model)).or_else(still);
+        Some(PropAnimator::playing(model, play?))
     }
 
-    /// The start and length in ms of sequence `id`, if the model has one with a length.
-    fn span(model: &Model, id: u16) -> Option<(f32, f32)> {
-        let anim = model.animations.iter().find(|a| a.sequence_id == id && a.end_ms > a.start_ms)?;
-        Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
-    }
-
-    fn playing(model: &Model, (start_ms, length_ms): (f32, f32)) -> PropAnimator {
+    fn playing(model: &Model, play: PropPlay) -> PropAnimator {
         PropAnimator {
             bones: model.bones.clone(),
             inverse_bind: model.bones.iter().map(|b| Mat4::from_cols_array(&b.inverse_bind)).collect(),
-            start_ms,
-            length_ms,
+            play,
         }
     }
 
-    /// The looped sequence's start and length in ms.
-    fn sequence(model: &Model) -> Option<(f32, f32)> {
-        PropAnimator::span(model, 1118).or_else(|| PropAnimator::span(model, 150)).or_else(|| {
-            let anim = model.animations.iter().find(|a| a.loops() && a.end_ms > a.start_ms)?;
-            Some((anim.start_ms as f32, (anim.end_ms - anim.start_ms) as f32))
-        })
-    }
-
-    /// The time of the model's timeline it is at.
-    fn track_time(&self, elapsed_ms: f32) -> f32 {
-        self.start_ms + elapsed_ms.rem_euclid(self.length_ms.max(1.0))
-    }
-
     fn pose(&self, elapsed_ms: f32) -> Vec<Mat4> {
-        backdrop::prop_pose(&self.bones, self.track_time(elapsed_ms))
+        let world = match self.play.layers(elapsed_ms)[..] {
+            [(time, _)] => backdrop::prop_pose(&self.bones, time),
+            ref layers => blended_world_transforms(&self.bones, layers.iter().copied()),
+        };
+        world
             .iter()
             .zip(&self.inverse_bind)
             .map(|(w, ib)| *w * *ib)
@@ -3429,8 +3416,8 @@ fn build_mesh(
     let mut uniforms: Vec<u8> = Vec::new();
     let mut texture_animators: Vec<TextureAnimator> = Vec::new();
     // The timeline texture animations loop over: the sequence the bones play
-    // (`PropAnimator::new`), else the tracks' whole length.
-    let sequence = PropAnimator::sequence(model).unwrap_or_else(|| {
+    // (`PropPlay::of`), else the tracks' whole length.
+    let play = PropPlay::of(model).unwrap_or_else(|| {
         let end = model
             .texture_animations
             .iter()
@@ -3439,7 +3426,7 @@ fn build_mesh(
             })
             .max()
             .unwrap_or(0);
-        (0.0, end as f32)
+        PropPlay::window(0, end)
     });
     // (blend group, index in it, layer views, offset into `uniforms`).
     let mut layered_draws: Vec<(Blend, usize, [vk::ImageView; MATERIAL_VIEWS], usize)> = Vec::new();
@@ -3547,8 +3534,7 @@ fn build_mesh(
                         texture_animators.push(TextureAnimator {
                             offset: offset + UV_TRANSFORM_OFFSET + 2 * 16 * layer,
                             animation: animation.clone(),
-                            start_ms: sequence.0,
-                            length_ms: sequence.1,
+                            play: play.clone(),
                         });
                     }
                 }

@@ -196,7 +196,7 @@ impl Skies {
                 let stride = m.mesh.skin_stride;
                 if let (Some(anim), Some(buf)) = (&m.animator, &mut m.mesh.skin_buffer) {
                     let by_the_day = s.sky.models.get(m.model).is_some_and(|model| model.kind & 0x2 != 0);
-                    let at = if by_the_day { time as f32 / 86400.0 * anim.length_ms } else { elapsed_ms };
+                    let at = if by_the_day { time as f32 / 86400.0 * anim.play.length_ms() } else { elapsed_ms };
                     write_skin_buffer(buf, slot, stride, &anim.pose_facing(at, m.mesh.rotation, Vec3::ZERO, up));
                 }
             }
@@ -348,7 +348,7 @@ impl Scene {
         for c in clouds {
             let Some(Some(m)) = skies.cloud_meshes.get(&c.model) else { continue };
             // Short of its end, where the sequence would start over.
-            let matrices = m.animator.pose(c.progress().min(0.9999) * m.animator.length_ms);
+            let matrices = m.animator.pose(c.progress().min(0.9999) * m.animator.play.length_ms());
             let world = c.world();
             let (centre, radius) = posed_sphere(&m.spheres, &matrices, world);
             log::trace!("cloud {} {} at {centre:.0}, radius {radius:.0}, opacity {:.2}", c.id, c.model, c.opacity);
